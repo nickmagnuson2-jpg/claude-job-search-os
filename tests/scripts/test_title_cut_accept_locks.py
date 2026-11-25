@@ -237,3 +237,33 @@ def test_accept_and_all_three_writers_at_once_never_deadlock(root):
     lines = [json.loads(ln) for ln in tcr.accepts_path(root).read_text().splitlines()]
     assert sum(ln["ruling"] == tcr.RECEIPT for ln in lines) == 1
     assert time.monotonic() - t0 < 120
+
+
+# --- Codex s3c F1 (P1): record_scan never writes without the store lock ------------
+
+def test_record_scan_does_not_write_when_the_lock_cannot_be_made(root, monkeypatch):
+    """A non-timeout lock failure used to fall back to an UNLOCKED write, which could change
+    accept's input inside accept's locked window. Now it degrades like a timeout: the page
+    still gets the previous keys, and nothing is written."""
+    later = "2026-01-07T16:30:00+00:00"
+    before = fs.scans_path(root).read_text()
+
+    @contextlib.contextmanager
+    def unmakeable(path, timeout=None):
+        raise PermissionError("lock dir not writable")
+        yield  # pragma: no cover
+    monkeypatch.setattr(fs, "file_lock", unmakeable)
+    got = fs.record_scan(root, later, ["k1"])
+    assert "lock unavailable" in got["error"] and "did not record" in got["error"]
+    assert got["previous"] == set(json.loads(before)[SCAN])
+    assert fs.scans_path(root).read_text() == before, "must not write without the lock"
+
+
+def test_record_scan_waits_at_most_its_timeout_then_degrades(root):
+    """Codex s3c F2: the page waits, boundedly; it does not 'never block'."""
+    with accept_paused_inside(root):
+        t0 = time.monotonic()
+        got = fs.record_scan(root, "2026-01-07T16:30:00+00:00", ["k1"], lock_timeout=0.5)
+        waited = time.monotonic() - t0
+    assert 0.4 <= waited < 2.0, waited
+    assert "busy" in got["error"]

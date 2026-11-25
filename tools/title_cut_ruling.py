@@ -319,13 +319,21 @@ def accept(root: Path, scan: str, by: str = "nick",
     the append. Until then the rebuild read them unlocked: a writer could replace a file
     after it was read, or the rebuild could pair a new queue with an old store.
 
-    WHY NO DEADLOCK. accept is the only holder of more than one of these locks, and it
-    always takes them in one fixed order (queue, store, targets, rulings, accepts). Every
-    writer (the scanner, record_scan, act_apply, mark) holds exactly one of them and takes
-    no other while holding it. A deadlock needs a cycle of holders each waiting for a lock
-    another holds; with a single multi-lock holder that acquires in a fixed order, no cycle
-    can form. A lock that cannot be had within lock_timeout refuses (exit 2), never waits
-    forever. test_title_cut_accept_locks.py runs accept and all three writers at once.
+    WHY NO DEADLOCK. A deadlock needs a cycle: two holders, each holding one lock and
+    waiting for one the other holds. accept is the ONLY code path that holds more than one
+    of these locks; every writer (the scanner, record_scan, act_apply, mark) holds at most
+    one and takes no other while holding it. A single-lock holder never waits while holding,
+    so no cycle can form (Codex s3c, claim 2). The fixed order (queue, store, targets,
+    rulings, accepts) is what keeps that true if a second multi-lock holder is ever added:
+    it must take the same order. A lock that cannot be had within lock_timeout refuses
+    (exit 2), never waits forever. test_title_cut_accept_locks.py runs accept and all three
+    writers at once.
+
+    SCOPE OF THE EXCLUSION. Writers are excluded when they take the lock. record_scan never
+    writes without it (Codex s3c F1). The scanner's _queue_lock deliberately fails OPEN when
+    its lock cannot be made at all (an unwritable lock dir); accept uses the same lock dir
+    and fails CLOSED there, so the gap needs the two to see different lock dirs
+    (JOBSEARCH_LOCK_DIR set differently). Hand edits are outside any advisory lock.
 
     Never observed: no friction-log row and no funnel-intake entry shows this race (searched
     2026-11-25). It is fixed on severity, because it corrupts accept's view of its inputs,

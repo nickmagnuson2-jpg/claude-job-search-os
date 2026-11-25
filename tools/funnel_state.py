@@ -206,8 +206,8 @@ def scans_path(root: Path) -> Path:
     return Path(root) / SCANS_REL
 
 
-# Seconds the page waits for the store's lock. Short on purpose: the page must never block
-# on an accept (org ruling, 2026-11-25); on a timeout it skips recording for this render.
+# Seconds the page waits for the store's lock: it blocks at most this long, then degrades
+# and skips recording for this render (org ruling, 2026-11-25; Codex s3c F2).
 RECORD_LOCK_TIMEOUT = 2.0
 
 
@@ -223,20 +223,23 @@ def record_scan(root: Path, scanned_at: str, keys: list[str], carry: bool = Fals
     LOCK (S3c, 2026-11-25). The read-modify-write runs under file_lock on the store, the lock
     title_cut_ruling.accept takes before rebuilding its list from this store. It holds only
     this one lock (see accept's docstring for why that rules out a deadlock). If the lock
-    is held past lock_timeout (an accept is running), the page still gets `previous` from an
-    unlocked read (the store is only ever replaced atomically) and this render records
-    nothing; the next render records the scan. It never blocks or fails the page."""
+    is held past lock_timeout (an accept is running), or cannot be taken at all, the page
+    still gets `previous` from an unlocked read (the store is only ever replaced atomically)
+    and this render records nothing; the next render records the scan. The page waits at
+    most lock_timeout and is never failed by the lock.
+
+    Never writes without the lock (Codex s3c F1, P1): writing unlocked after a non-timeout
+    lock error would let the page change accept's input inside accept's locked window. A
+    skipped record costs one render; the scan is recorded on the next."""
     with contextlib.ExitStack() as held:
         try:
             held.enter_context(file_lock(scans_path(root), timeout=lock_timeout))
-        except LockTimeout as e:
+        except OSError as e:  # LockTimeout (held) or the lock could not be made at all
             got = _record_scan(root, scanned_at, keys, carry, write=False)
-            return {"error": got["error"] or "cut-scan store busy (an accept is reading it); "
-                    f"this render did not record the scan: {e}", "previous": got["previous"]}
-        except OSError:
-            # The lock could not be made at all (not held): record as before the lock
-            # existed, the same fail-open the scanner's queue lock uses (scanner.py:681).
-            pass
+            why = "busy (an accept is reading it)" if isinstance(e, LockTimeout) else \
+                "lock unavailable"
+            return {"error": got["error"] or f"cut-scan store {why}; this render did not "
+                    f"record the scan: {e}", "previous": got["previous"]}
         return _record_scan(root, scanned_at, keys, carry, write=True)
 
 
