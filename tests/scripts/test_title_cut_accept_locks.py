@@ -5,7 +5,7 @@ files: the role queue (career_scanner), the cut-scan store (funnel_state.record_
 scan-targets.yaml (act_apply's target commands). Each writer now holds a file_lock on its
 own file, and accept holds all three (then the rulings and accepts locks) in one fixed
 order. A writer mid-change makes accept refuse; accept running makes a writer wait; the
-page render never blocks.
+page render waits at most its lock timeout (2 s), then degrades.
 
 Never observed in the friction log or the funnel-intake log; fixed on severity (it corrupts
 accept's view of its inputs). Fixtures only: every root is a tmp_path, never data/.
@@ -136,8 +136,9 @@ def accept_paused_inside(root):
 
 
 def test_record_scan_skips_recording_while_accept_holds_the_store(root):
-    """The page render never blocks on an accept (org ruling): it degrades and records
-    nothing for this render, and still returns the previous scan's keys."""
+    """The page render waits at most its lock timeout for an accept (org ruling; Codex s3c
+    F2), then degrades: it records nothing for this render and still returns the previous
+    scan's keys."""
     later = "2026-01-07T16:30:00+00:00"
     before = fs.scans_path(root).read_text()
     with accept_paused_inside(root) as result:
@@ -267,3 +268,43 @@ def test_record_scan_waits_at_most_its_timeout_then_degrades(root):
         waited = time.monotonic() - t0
     assert 0.4 <= waited < 2.0, waited
     assert "busy" in got["error"]
+
+
+# --- Grok s3c F1 (P1): the page must not lose its record to accept's wait -----------
+
+def test_scan_targets_is_accepts_first_lock(root):
+    """accept waits for a target command while holding nothing (org b7 ruling)."""
+    assert tcr._input_paths(root)[0] == root / "data" / "scan-targets.yaml"
+
+
+def test_the_page_records_while_accept_waits_for_a_target_command(root):
+    """A target command holds scan-targets; accept starts and waits for it. accept must not
+    be holding the store then, so the page records its new scan. Red with the old order
+    (queue, store, targets): accept held the store while waiting, the page timed out and
+    skipped, then listed cuts that accept refused."""
+    later = "2026-01-07T16:30:00+00:00"
+    result = {}
+    with held_by_another_thread(lambda: WRITER_LOCKS["act_apply (scan-targets)"](root)):
+        t = threading.Thread(target=lambda: result.update(
+            r=tcr.accept(root, SCAN, now=NOW, lock_timeout=10)))
+        t.start()
+        time.sleep(0.3)                     # accept is now waiting for the targets lock
+        got = fs.record_scan(root, later, ["k1"], lock_timeout=0.5)
+    t.join(15)
+    assert got["error"] is None, got
+    assert later in json.loads(fs.scans_path(root).read_text())
+    assert result["r"][0] == 0
+
+
+def test_a_scan_already_recorded_is_not_an_error_when_the_lock_is_busy(root):
+    """The skip only matters when a write was needed: a render of an already-recorded scan
+    loses nothing, so it reports no error (Grok s3c F1, defense in depth)."""
+    with accept_paused_inside(root):
+        got = fs.record_scan(root, SCAN, [], lock_timeout=0.2)
+    assert got == {"error": None, "previous": set()}
+
+
+def test_accept_refusal_for_an_unrecorded_scan_says_to_re_render(root):
+    code, out = tcr.accept(root, "2026-01-07T16:30:00+00:00", now=NOW)
+    assert code == 2
+    assert "re-render the page" in out["error"]

@@ -236,11 +236,16 @@ def record_scan(root: Path, scanned_at: str, keys: list[str], carry: bool = Fals
             held.enter_context(file_lock(scans_path(root), timeout=lock_timeout))
         except OSError as e:  # LockTimeout (held) or the lock could not be made at all
             got = _record_scan(root, scanned_at, keys, carry, write=False)
+            if got["present"]:
+                # Already recorded: the locked call would have written nothing either, so
+                # this render lost nothing (Grok s3c F1).
+                return {"error": got["error"], "previous": got["previous"]}
             why = "busy (an accept is reading it)" if isinstance(e, LockTimeout) else \
                 "lock unavailable"
             return {"error": got["error"] or f"cut-scan store {why}; this render did not "
                     f"record the scan: {e}", "previous": got["previous"]}
-        return _record_scan(root, scanned_at, keys, carry, write=True)
+        got = _record_scan(root, scanned_at, keys, carry, write=True)
+        return {"error": got["error"], "previous": got["previous"]}
 
 
 def _record_scan(root: Path, scanned_at: str, keys: list[str], carry: bool,
@@ -256,10 +261,11 @@ def _record_scan(root: Path, scanned_at: str, keys: list[str], carry: bool,
         scans = {}
     except (OSError, ValueError) as e:
         return {"error": f"cut-scan store unreadable, every cut shown as new: {e}",
-                "previous": None}
+                "previous": None, "present": False}
     earlier = sorted(k for k in scans if k < scanned_at)
     previous = set(scans[earlier[-1]]) if earlier else None
-    if write and scanned_at not in scans:
+    present = scanned_at in scans
+    if write and not present:
         # carry: boards failed in this scan, so the previous scan's keys are kept too.
         # Their roles are then neither lost nor shown as new tomorrow, and the baseline
         # still advances when a board fails every night (Grok F6 / Fable F1, round 2).
@@ -271,8 +277,9 @@ def _record_scan(root: Path, scanned_at: str, keys: list[str], carry: bool,
             tmp.write_text(json.dumps(kept, indent=0, sort_keys=True), encoding="utf-8")
             tmp.replace(path)
         except OSError as e:  # a disk or permission error degrades, never aborts the page
-            return {"error": f"cut-scan store not written: {e}", "previous": previous}
-    return {"error": None, "previous": previous}
+            return {"error": f"cut-scan store not written: {e}", "previous": previous,
+                    "present": present}
+    return {"error": None, "previous": previous, "present": present}
 
 
 def collect(root: Path, now: datetime) -> dict:

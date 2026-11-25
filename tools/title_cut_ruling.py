@@ -251,7 +251,9 @@ def shown_cuts(root: Path, scan: str) -> tuple[int, dict]:
         return 2, {"error": "cut-scan store is not an object of scans"}
     scan, why = resolve_scan(store, scan)
     if why:
-        return 2, {"error": why + " (the morning page records a scan when it shows it)"}
+        return 2, {"error": why + " (the morning page records a scan when it renders; if "
+                                  "this scan is on the page now, re-render the page and "
+                                  "accept again)"}
     current = loaded["scanned_at"]
     if scan != current:
         return 2, {"error": f"a newer scan has replaced that list: {current} ({_when(current)}). "
@@ -297,9 +299,14 @@ ACCEPT_LOCK_TIMEOUT = 30.0
 
 
 def _input_paths(root: Path) -> list[Path]:
-    """The three files shown_cuts rebuilds from, in accept's lock order."""
+    """The three files shown_cuts rebuilds from, in accept's lock order.
+
+    scan-targets.yaml FIRST (Grok s3c F1, org b7 2026-11-25): its writer, act_apply, may
+    hold it for up to TARGETS_LOCK_TIMEOUT, and accept should wait for that while holding
+    nothing. Taken after the store lock, that wait held the store and ran out the morning
+    page's 2 s, so the page skipped recording a scan it then showed."""
     from tools import funnel_state as fs  # lazy: funnel_state imports this module
-    return [role_queue_path(root), fs.scans_path(root), Path(root) / "data" / "scan-targets.yaml"]
+    return [Path(root) / "data" / "scan-targets.yaml", role_queue_path(root), fs.scans_path(root)]
 
 
 def accept(root: Path, scan: str, by: str = "nick",
@@ -323,7 +330,7 @@ def accept(root: Path, scan: str, by: str = "nick",
     waiting for one the other holds. accept is the ONLY code path that holds more than one
     of these locks; every writer (the scanner, record_scan, act_apply, mark) holds at most
     one and takes no other while holding it. A single-lock holder never waits while holding,
-    so no cycle can form (Codex s3c, claim 2). The fixed order (queue, store, targets,
+    so no cycle can form (Codex s3c, claim 2). The fixed order (targets, queue, store,
     rulings, accepts) is what keeps that true if a second multi-lock holder is ever added:
     it must take the same order. A lock that cannot be had within lock_timeout refuses
     (exit 2), never waits forever. test_title_cut_accept_locks.py runs accept and all three
@@ -339,15 +346,16 @@ def accept(root: Path, scan: str, by: str = "nick",
     2026-11-25). It is fixed on severity, because it corrupts accept's view of its inputs,
     and the evidence is the code path."""
     path = accepts_path(root)
-    # Every lock first, then ONE rebuild. The three inputs' locks (queue, store, targets)
+    # Every lock first, then ONE rebuild. The three inputs' locks (targets, queue, store)
     # keep each writer out while the list is rebuilt and appended; the rulings lock keeps a
-    # mark out (Grok F2, 2026-11-24). Until S3c, the list was rebuilt once before any lock
-    # and again inside the two log locks and compared (Codex r2 F1, Codex 11-25 F1(b)). With
-    # every input locked the two reads cannot differ, and the unlocked first read could
-    # itself see a writer mid-change and refuse (S3c's concurrency test caught it: a
-    # scan-targets rewrite read between its write and its mtime). The single in-lock rebuild
-    # keeps both guarantees: a rollover or targets edit before the locks is seen by the
-    # rebuild and refused there, and the cuts written below are the ones validated.
+    # mark out (Grok F2, 2026-11-24). At 084d9809 the list was rebuilt once before any lock
+    # and again inside the two log locks and compared (Codex r2 F1, Codex 11-25 F1(b)); the
+    # unlocked first read could itself see a writer mid-change and refuse (S3c's
+    # concurrency test caught it). With every input locked no writer can change the list
+    # between this rebuild and the append, and the cuts written are the ones it returned.
+    # What the rebuild refuses for a change made BEFORE the locks is only what shown_cuts
+    # checks: a newer scanned_at, or scan-targets.yaml newer than the store. A same-scan
+    # rewrite of the queue's cut list is read as the new list (Grok s3c F2).
     with contextlib.ExitStack() as held:
         try:
             for p in _input_paths(root) + [rulings_path(root), path]:
