@@ -38,6 +38,7 @@ or a scan-targets.yaml changed since the page showed it).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -51,7 +52,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from tools.count_report import report  # noqa: E402
 from tools.career_scanner.dedup import role_key  # noqa: E402
 from tools.career_scanner.scanner import cut_list_problem, role_queue_path  # noqa: E402
-from tools.inbox_lock import file_lock  # noqa: E402
+from tools.inbox_lock import LockTimeout, file_lock  # noqa: E402
 
 RULINGS_REL = Path("data") / "calibration" / "title-cut-rulings.jsonl"
 ACCEPTS_REL = Path("data") / "calibration" / "title-cut-accepts.jsonl"
@@ -290,33 +291,66 @@ def shown_cuts(root: Path, scan: str) -> tuple[int, dict]:
     return 0, {"scanned_at": scan, "cuts": shown}
 
 
+# Seconds accept waits for each input's writer to finish. accept is interactive, so on a
+# timeout it refuses and records nothing rather than reading a file mid-change.
+ACCEPT_LOCK_TIMEOUT = 30.0
+
+
+def _input_paths(root: Path) -> list[Path]:
+    """The three files shown_cuts rebuilds from, in accept's lock order."""
+    from tools import funnel_state as fs  # lazy: funnel_state imports this module
+    return [role_queue_path(root), fs.scans_path(root), Path(root) / "data" / "scan-targets.yaml"]
+
+
 def accept(root: Path, scan: str, by: str = "nick",
-           now: datetime | None = None) -> tuple[int, dict]:
+           now: datetime | None = None,
+           lock_timeout: float = ACCEPT_LOCK_TIMEOUT) -> tuple[int, dict]:
     """Record Nick's explicit acceptance of every cut on the page's list for `scan`, except
     the ones he ruled "should have shown" (in any scan) and the ones already accepted. This
     command is the only way a cut counts as agreed: a cut that is shown and never accepted
     counts for nothing (Nick, NEEDS-NICK 10, 2026-11-24). A scan is accepted once: a second
-    accept of it exits 1."""
-    code, got = shown_cuts(root, scan)
-    if code:
-        return code, got
-    scan = got["scanned_at"]
-    path = accepts_path(root)  # beside the cut-scan store, which shown_cuts found: the dir exists
-    # ONE lock over both logs, rulings first (mark takes the rulings lock), so a mark cannot
-    # land between reading the rulings and appending here (Grok F2, 2026-11-24). Inside it,
-    # the list is rebuilt and must equal the one validated above, so a scan rollover or a
-    # targets edit in between refuses instead of recording one scan late (Codex r2 F1).
-    with file_lock(rulings_path(root)), file_lock(path):
-        code, again = shown_cuts(root, scan)
+    accept of it exits 1.
+
+    LOCKS (S3c, 2026-11-25; S5 F1(a)). The in-lock rebuild below reads three files whose
+    writers each hold a file_lock on their own file: the role queue (career_scanner,
+    _write_role_queue_locked), the cut-scan store (funnel_state.record_scan) and
+    data/scan-targets.yaml (act_apply's target writes). accept takes those three locks, then
+    the rulings and accepts locks, so no writer can change an input between the rebuild and
+    the append. Until then the rebuild read them unlocked: a writer could replace a file
+    after it was read, or the rebuild could pair a new queue with an old store.
+
+    WHY NO DEADLOCK. accept is the only holder of more than one of these locks, and it
+    always takes them in one fixed order (queue, store, targets, rulings, accepts). Every
+    writer (the scanner, record_scan, act_apply, mark) holds exactly one of them and takes
+    no other while holding it. A deadlock needs a cycle of holders each waiting for a lock
+    another holds; with a single multi-lock holder that acquires in a fixed order, no cycle
+    can form. A lock that cannot be had within lock_timeout refuses (exit 2), never waits
+    forever. test_title_cut_accept_locks.py runs accept and all three writers at once.
+
+    Never observed: no friction-log row and no funnel-intake entry shows this race (searched
+    2026-11-25). It is fixed on severity, because it corrupts accept's view of its inputs,
+    and the evidence is the code path."""
+    path = accepts_path(root)
+    # Every lock first, then ONE rebuild. The three inputs' locks (queue, store, targets)
+    # keep each writer out while the list is rebuilt and appended; the rulings lock keeps a
+    # mark out (Grok F2, 2026-11-24). Until S3c, the list was rebuilt once before any lock
+    # and again inside the two log locks and compared (Codex r2 F1, Codex 11-25 F1(b)). With
+    # every input locked the two reads cannot differ, and the unlocked first read could
+    # itself see a writer mid-change and refuse (S3c's concurrency test caught it: a
+    # scan-targets rewrite read between its write and its mtime). The single in-lock rebuild
+    # keeps both guarantees: a rollover or targets edit before the locks is seen by the
+    # rebuild and refused there, and the cuts written below are the ones validated.
+    with contextlib.ExitStack() as held:
+        try:
+            for p in _input_paths(root) + [rulings_path(root), path]:
+                held.enter_context(file_lock(p, timeout=lock_timeout))
+        except LockTimeout as e:
+            return 2, {"error": "a scan, a page render or a target edit is writing an input "
+                                f"to this list; nothing recorded. Retry. ({e})"}
+        code, got = shown_cuts(root, scan)
         if code:
-            return code, again
-        # Whole cuts, not role keys: a cut whose key held while its reason or rule changed
-        # would otherwise be recorded with stale fields (Codex 11-25 F1(b)). What is written
-        # below comes from this in-lock rebuild.
-        if again["scanned_at"] != scan or again["cuts"] != got["cuts"]:
-            return 2, {"error": "the scan's list changed while accepting; nothing recorded. "
-                                "Re-read the page and accept again"}
-        got = again
+            return code, got
+        scan = got["scanned_at"]
         rulings, accepts = load_rulings(root), load_accepts(root)
         for log in (rulings, accepts):
             if log["error"]:

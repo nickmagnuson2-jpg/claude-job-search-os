@@ -31,6 +31,7 @@ subcommand; argparse rejects them after it with "unrecognized arguments"):
   PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . company-note-add "acme-ai" --content "..." --context "inbound email"
 """
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -47,6 +48,7 @@ from company_key import KeyIndex, exact as exact_company  # noqa: E402
 # in any user-supplied cell silently shifts every later column of the row, and nothing
 # downstream complains. See tools/pipe_write.py:sanitize_cell.
 from pipe_write import sanitize_cell  # noqa: E402
+from inbox_lock import LockTimeout, file_lock  # noqa: E402
 from md_table import find_section, is_sep_row, out_error, out_ok, parse_cols, read_file, table_insert_pos, write_atomic  # noqa: E402
 
 PIPELINE_FILE      = "data/job-pipeline.md"
@@ -598,6 +600,32 @@ def parse_args():
     return p.parse_args()
 
 
+# Seconds a target write waits for scan-targets.yaml's lock (held by title_cut_ruling.accept
+# while it rebuilds its list from this file; S3c, 2026-11-25).
+TARGETS_LOCK_TIMEOUT = 30.0
+
+
+@contextlib.contextmanager
+def _targets_locked(targets_path: Path, dry_run: bool):
+    """Hold scan-targets.yaml's file_lock across a target command's read-check-write.
+
+    act_apply is this file's only writer (company_queue reaches it through an act_apply
+    subprocess), and it holds no other lock while holding this one, so it cannot deadlock
+    against accept's fixed lock order (see title_cut_ruling.accept). A dry run writes
+    nothing and takes no lock. A lock held past the timeout refuses with code "locked";
+    the file is unchanged."""
+    if dry_run:
+        yield
+        return
+    with contextlib.ExitStack() as held:
+        try:
+            held.enter_context(file_lock(targets_path, timeout=TARGETS_LOCK_TIMEOUT))
+        except LockTimeout as e:
+            out_error(f"scan-targets.yaml is locked by another writer or an accept; "
+                      f"nothing written, retry: {e}", "locked")
+        yield
+
+
 def main() -> None:
     args = parse_args()
     if not args.command:
@@ -618,9 +646,11 @@ def main() -> None:
     elif args.command == "company-note-add":
         cmd_company_note_add(args, repo_root, args.dry_run)
     elif args.command == "target-add":
-        cmd_target_add(args, targets_path, args.dry_run)
+        with _targets_locked(targets_path, args.dry_run):
+            cmd_target_add(args, targets_path, args.dry_run)
     elif args.command == "target-reject":
-        cmd_target_reject(args, targets_path, args.dry_run)
+        with _targets_locked(targets_path, args.dry_run):
+            cmd_target_reject(args, targets_path, args.dry_run)
     else:
         out_error(f"Unknown command: {args.command}")
 

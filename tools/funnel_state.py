@@ -21,6 +21,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import re
 import sys
@@ -36,6 +37,7 @@ import title_cut_ruling  # noqa: E402
 from pipeline_history import normalize_name, same_company  # noqa: E402
 from stage_vocab import is_active_pursuit, is_terminal_stage  # noqa: E402
 from tools.career_scanner.dedup import role_key  # noqa: E402
+from tools.inbox_lock import LockTimeout, file_lock  # noqa: E402
 from tools.career_scanner.scanner import (  # noqa: E402
     geo_ok, role_queue_path, scannable, title_cut_reason)
 
@@ -204,13 +206,42 @@ def scans_path(root: Path) -> Path:
     return Path(root) / SCANS_REL
 
 
-def record_scan(root: Path, scanned_at: str, keys: list[str], carry: bool = False) -> dict:
+# Seconds the page waits for the store's lock. Short on purpose: the page must never block
+# on an accept (org ruling, 2026-11-25); on a timeout it skips recording for this render.
+RECORD_LOCK_TIMEOUT = 2.0
+
+
+def record_scan(root: Path, scanned_at: str, keys: list[str], carry: bool = False,
+                lock_timeout: float = RECORD_LOCK_TIMEOUT) -> dict:
     """Record this scan's cut keys; return the previous scan's keys.
 
     {"error", "previous"}: previous is a set, or None when there is no earlier scan (every
     cut is then new). The page re-renders every 15 minutes against the same scan, so a scan
     already recorded is not rewritten. A store that cannot be read is NOT overwritten:
-    every cut then counts as new and the error is returned for the page to show."""
+    every cut then counts as new and the error is returned for the page to show.
+
+    LOCK (S3c, 2026-11-25). The read-modify-write runs under file_lock on the store, the lock
+    title_cut_ruling.accept takes before rebuilding its list from this store. It holds only
+    this one lock (see accept's docstring for why that rules out a deadlock). If the lock
+    is held past lock_timeout (an accept is running), the page still gets `previous` from an
+    unlocked read (the store is only ever replaced atomically) and this render records
+    nothing; the next render records the scan. It never blocks or fails the page."""
+    with contextlib.ExitStack() as held:
+        try:
+            held.enter_context(file_lock(scans_path(root), timeout=lock_timeout))
+        except LockTimeout as e:
+            got = _record_scan(root, scanned_at, keys, carry, write=False)
+            return {"error": got["error"] or "cut-scan store busy (an accept is reading it); "
+                    f"this render did not record the scan: {e}", "previous": got["previous"]}
+        except OSError:
+            # The lock could not be made at all (not held): record as before the lock
+            # existed, the same fail-open the scanner's queue lock uses (scanner.py:681).
+            pass
+        return _record_scan(root, scanned_at, keys, carry, write=True)
+
+
+def _record_scan(root: Path, scanned_at: str, keys: list[str], carry: bool,
+                 write: bool) -> dict:
     path = scans_path(root)
     try:
         scans = json.loads(path.read_text(encoding="utf-8"))
@@ -225,7 +256,7 @@ def record_scan(root: Path, scanned_at: str, keys: list[str], carry: bool = Fals
                 "previous": None}
     earlier = sorted(k for k in scans if k < scanned_at)
     previous = set(scans[earlier[-1]]) if earlier else None
-    if scanned_at not in scans:
+    if write and scanned_at not in scans:
         # carry: boards failed in this scan, so the previous scan's keys are kept too.
         # Their roles are then neither lost nor shown as new tomorrow, and the baseline
         # still advances when a board fails every night (Grok F6 / Fable F1, round 2).

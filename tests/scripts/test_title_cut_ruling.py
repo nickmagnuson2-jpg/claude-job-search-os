@@ -646,24 +646,38 @@ def test_a_scan_rollover_between_validation_and_the_lock_is_refused(tmp_path, mo
     assert not [x for x in tcr.load_accepts(root)["rulings"] if x["ruling"] == "accepted"]
 
 
-def test_a_list_that_changed_under_the_lock_is_refused(tmp_path, monkeypatch):
+def test_accept_rebuilds_the_list_once_and_only_inside_every_lock(tmp_path, monkeypatch):
+    """S3c (2026-11-25) replaces the two-read compare (Codex r2 F1, Codex 11-25 F1(b)): with
+    the queue, store and targets locks held, the one rebuild cannot see a writer mid-change,
+    so a list that changed before the locks is refused by shown_cuts' own checks inside
+    them, and a list cannot change after the rebuild."""
+    import contextlib
     root = _page_root(tmp_path, [_sales_cut(1), _sales_cut(2)])
-    real, calls = tcr.shown_cuts, []
+    held, calls = [], []
+    real_lock, real_shown = tcr.file_lock, tcr.shown_cuts
 
-    def second_call_sees_a_shorter_list(r, scan):
-        code, got = real(r, scan)
-        calls.append(1)
-        if len(calls) == 2:
-            got = {**got, "cuts": got["cuts"][:1]}
-        return code, got
-    monkeypatch.setattr(tcr, "shown_cuts", second_call_sees_a_shorter_list)
-    code, out = tcr.accept(root, SCAN, now=NOW)
-    assert len(calls) == 2
-    assert code == 2 and "changed" in out["error"], out
-    assert not tcr.accepts_path(root).exists() or not tcr.load_accepts(root)["rulings"]
+    @contextlib.contextmanager
+    def track(path, *a, **k):
+        with real_lock(path, *a, **k) as h:
+            held.append(Path(path))
+            yield h
+        held.remove(Path(path))
+
+    def shown(r, scan):
+        calls.append(list(held))
+        return real_shown(r, scan)
+    monkeypatch.setattr(tcr, "file_lock", track)
+    monkeypatch.setattr(tcr, "shown_cuts", shown)
+    assert tcr.accept(root, SCAN, now=NOW)[0] == 0
+    every = [Path(p) for p in tcr._input_paths(root)] + [tcr.rulings_path(root),
+                                                        tcr.accepts_path(root)]
+    assert calls == [every], "one rebuild, with all five locks already held"
 
 
-def test_accept_holds_the_rulings_lock_then_the_accepts_lock(tmp_path, monkeypatch):
+def test_accept_holds_its_input_locks_then_the_rulings_then_the_accepts_lock(tmp_path, monkeypatch):
+    """S3c (2026-11-25): the three inputs' writer locks come first (queue, store, targets),
+    then the rulings and accepts locks, entered in one fixed order and released in reverse.
+    The fixed order is what rules out a deadlock (title_cut_ruling.accept docstring)."""
     import contextlib
     root = _page_root(tmp_path, [_sales_cut(1)])
     order, real = [], tcr.file_lock
@@ -676,8 +690,9 @@ def test_accept_holds_the_rulings_lock_then_the_accepts_lock(tmp_path, monkeypat
         order.append(("exit", Path(path)))
     monkeypatch.setattr(tcr, "file_lock", record)
     assert tcr.accept(root, SCAN, now=NOW)[0] == 0
-    r, a = tcr.rulings_path(root), tcr.accepts_path(root)
-    assert order == [("enter", r), ("enter", a), ("exit", a), ("exit", r)]
+    locks = [Path(p) for p in tcr._input_paths(root)] + [tcr.rulings_path(root),
+                                                         tcr.accepts_path(root)]
+    assert order == [("enter", p) for p in locks] + [("exit", p) for p in reversed(locks)]
 
 
 def test_a_mark_during_accept_waits_for_it(tmp_path, monkeypatch):
@@ -735,22 +750,16 @@ def test_the_adapter_emits_decision_writes_own_word_agree():
     assert [e["outcome"] for e in ev if e["type"] == "resolved"] == ["agree"]
 
 
-def test_a_same_key_change_under_the_lock_is_refused_and_never_recorded_stale(tmp_path, monkeypatch):
-    """Codex 11-25 F1(b): the re-check compared role keys only and appended from the FIRST
-    list, so a cut whose key held while its details changed was recorded with stale fields.
-    The whole cut is compared now, and the append writes the rebuilt list."""
+def test_the_recorded_cut_fields_come_from_the_in_lock_rebuild(tmp_path, monkeypatch):
+    """Codex 11-25 F1(b)'s guarantee, in S3c's form: what is written is exactly what the one
+    in-lock rebuild returned, so a cut whose details changed is never recorded stale."""
     root = _page_root(tmp_path, [_sales_cut(1)])
-    real, calls = tcr.shown_cuts, []
+    real = tcr.shown_cuts
 
-    def second_call_sees_new_details(r, scan):
+    def reworded(r, scan):
         code, got = real(r, scan)
-        calls.append(1)
-        if len(calls) == 2:
-            got = {**got, "cuts": [{**c, "reason": "a reworded gate reason"} for c in got["cuts"]]}
-        return code, got
-    monkeypatch.setattr(tcr, "shown_cuts", second_call_sees_new_details)
-    code, out = tcr.accept(root, SCAN, now=NOW)
-    assert len(calls) == 2
-    assert code == 2 and "changed" in out["error"], out
-    assert not tcr.accepts_path(root).exists() or not tcr.load_accepts(root)["rulings"]
-
+        return code, {**got, "cuts": [{**c, "reason": "a reworded gate reason"} for c in got["cuts"]]}
+    monkeypatch.setattr(tcr, "shown_cuts", reworded)
+    assert tcr.accept(root, SCAN, now=NOW)[0] == 0
+    cuts = [r for r in tcr.load_accepts(root)["rulings"] if r.get("ruling") == tcr.ACCEPTED]
+    assert [c["cut_reason"] for c in cuts] == ["a reworded gate reason"]
