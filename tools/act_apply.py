@@ -612,8 +612,8 @@ def _targets_locked(targets_path: Path, dry_run: bool):
     act_apply is this file's only writer (company_queue reaches it through an act_apply
     subprocess), and it holds no other lock while holding this one, so it cannot deadlock
     against accept's fixed lock order (see title_cut_ruling.accept). A dry run writes
-    nothing and takes no lock. A lock held past the timeout refuses with code "locked";
-    the file is unchanged."""
+    nothing and takes no lock. A lock held past the timeout, or one that cannot be made
+    at all, refuses with code "locked"; the file is unchanged."""
     if dry_run:
         yield
         return
@@ -623,6 +623,12 @@ def _targets_locked(targets_path: Path, dry_run: bool):
         except LockTimeout as e:
             out_error(f"scan-targets.yaml is locked by another writer or an accept; "
                       f"nothing written, retry: {e}", "locked")
+        except OSError as e:
+            # The lock cannot be made at all (an unwritable lock dir): refuse the same way,
+            # nothing written (Codex s3c rebased F1 = Grok s3c last-round F1). LockTimeout is
+            # an OSError, so it is caught above.
+            out_error(f"the scan-targets.yaml lock could not be made; nothing written: {e}",
+                      "locked")
         yield
 
 

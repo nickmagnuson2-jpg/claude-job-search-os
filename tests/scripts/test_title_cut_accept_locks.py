@@ -322,3 +322,26 @@ def test_accept_refuses_cleanly_when_a_lock_cannot_be_made(root, monkeypatch):
     assert code == 2
     assert "could not be made" in out["error"] and "nothing recorded" in out["error"]
     assert not tcr.accepts_path(root).exists()
+
+
+def test_targets_lock_refuses_cleanly_when_it_cannot_be_made(tmp_path, monkeypatch, capsys):
+    """Codex s3c rebased F1 = Grok s3c last-round F1: _targets_locked caught only LockTimeout,
+    so an unmakeable lock (an unwritable lock dir) raised out of target-add/target-reject.
+    It refuses with code "locked" now, and the body never runs, so nothing is written."""
+    @contextlib.contextmanager
+    def unmakeable(path, timeout=None):
+        raise PermissionError("lock dir not writable")
+        yield  # pragma: no cover
+    monkeypatch.setattr(aa, "file_lock", unmakeable)
+    targets = tmp_path / "scan-targets.yaml"
+    targets.write_text("companies: []\n")
+    ran = []
+    with pytest.raises(SystemExit) as exc:
+        with aa._targets_locked(targets, False):
+            ran.append(True)
+    assert exc.value.code == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["code"] == "locked"
+    assert "nothing written" in out["message"]
+    assert ran == []
+    assert targets.read_text() == "companies: []\n"
