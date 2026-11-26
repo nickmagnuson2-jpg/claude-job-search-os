@@ -353,9 +353,10 @@ def accept(root: Path, scan: str, by: str = "nick",
     # unlocked first read could itself see a writer mid-change and refuse (S3c's
     # concurrency test caught it). With every input locked no writer can change the list
     # between this rebuild and the append, and the cuts written are the ones it returned.
-    # What the rebuild refuses for a change made BEFORE the locks is only what shown_cuts
-    # checks: a newer scanned_at, or scan-targets.yaml newer than the store. A same-scan
-    # rewrite of the queue's cut list is read as the new list (Grok s3c F2).
+    # A change made BEFORE the locks is refused only where shown_cuts checks for it: an
+    # unreadable queue or store, a scan the store no longer holds or has no predecessor
+    # for, a newer scanned_at, or scan-targets.yaml newer than the store. A same-scan
+    # rewrite of the queue's cut list is read as the new list (Grok s3c F2, Codex final F2).
     with contextlib.ExitStack() as held:
         try:
             for p in _input_paths(root) + [rulings_path(root), path]:
@@ -363,6 +364,10 @@ def accept(root: Path, scan: str, by: str = "nick",
         except LockTimeout as e:
             return 2, {"error": "a scan, a page render or a target edit is writing an input "
                                 f"to this list; nothing recorded. Retry. ({e})"}
+        except OSError as e:
+            # The lock cannot be made at all (an unwritable lock dir): refuse cleanly, record
+            # nothing (Codex s3c final F1). LockTimeout is an OSError, so it is caught above.
+            return 2, {"error": f"the lock on an input could not be made; nothing recorded: {e}"}
         code, got = shown_cuts(root, scan)
         if code:
             return code, got

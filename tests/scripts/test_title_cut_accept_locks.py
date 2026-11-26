@@ -308,3 +308,17 @@ def test_accept_refusal_for_an_unrecorded_scan_says_to_re_render(root):
     code, out = tcr.accept(root, "2026-01-07T16:30:00+00:00", now=NOW)
     assert code == 2
     assert "re-render the page" in out["error"]
+
+
+def test_accept_refuses_cleanly_when_a_lock_cannot_be_made(root, monkeypatch):
+    """Codex s3c final F1: an unmakeable lock (not a held one) raised an uncaught OSError.
+    It is a clean refusal now, and nothing is recorded."""
+    @contextlib.contextmanager
+    def unmakeable(path, timeout=None):
+        raise PermissionError("lock dir not writable")
+        yield  # pragma: no cover
+    monkeypatch.setattr(tcr, "file_lock", unmakeable)
+    code, out = tcr.accept(root, SCAN, now=NOW)
+    assert code == 2
+    assert "could not be made" in out["error"] and "nothing recorded" in out["error"]
+    assert not tcr.accepts_path(root).exists()
