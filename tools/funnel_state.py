@@ -225,12 +225,16 @@ def record_scan(root: Path, scanned_at: str, keys: list[str], carry: bool = Fals
     this one lock (see accept's docstring for why that rules out a deadlock). If the lock
     is held past lock_timeout (an accept is running), or cannot be taken at all, the page
     still gets `previous` from an unlocked read (the store is only ever replaced atomically)
-    and this render records nothing; the next render records the scan. The page waits at
+    and this render records nothing; the next render that gets the lock records the scan.
+    If the lock can never be made (an unwritable lock dir), every render skips the record,
+    and title_cut_ruling.accept refuses that scan with its re-render message until the lock
+    works again (Grok s3c final F2). The page waits at
     most lock_timeout and is never failed by the lock.
 
     Never writes without the lock (Codex s3c F1, P1): writing unlocked after a non-timeout
     lock error would let the page change accept's input inside accept's locked window. A
-    skipped record costs one render; the scan is recorded on the next."""
+    skipped record usually costs one render: the scan is recorded by the next render that
+    gets the lock (never, while the lock cannot be made at all; see above)."""
     with contextlib.ExitStack() as held:
         try:
             held.enter_context(file_lock(scans_path(root), timeout=lock_timeout))

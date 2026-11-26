@@ -648,9 +648,10 @@ def test_a_scan_rollover_between_validation_and_the_lock_is_refused(tmp_path, mo
 
 def test_accept_rebuilds_the_list_once_and_only_inside_every_lock(tmp_path, monkeypatch):
     """S3c (2026-11-25) replaces the two-read compare (Codex r2 F1, Codex 11-25 F1(b)): with
-    the queue, store and targets locks held, the one rebuild cannot see a writer mid-change,
-    so a list that changed before the locks is refused by shown_cuts' own checks inside
-    them, and a list cannot change after the rebuild."""
+    the targets, queue and store locks held, the one rebuild cannot see a writer
+    mid-change, and the list cannot change after the rebuild. A change made BEFORE the locks
+    is refused only where shown_cuts checks for it: a newer scanned_at, or scan-targets.yaml
+    newer than the store (Grok s3c final F3)."""
     import contextlib
     root = _page_root(tmp_path, [_sales_cut(1), _sales_cut(2)])
     held, calls = [], []
@@ -675,7 +676,7 @@ def test_accept_rebuilds_the_list_once_and_only_inside_every_lock(tmp_path, monk
 
 
 def test_accept_holds_its_input_locks_then_the_rulings_then_the_accepts_lock(tmp_path, monkeypatch):
-    """S3c (2026-11-25): the three inputs' writer locks come first (queue, store, targets),
+    """S3c (2026-11-25): the three inputs' writer locks come first (targets, queue, store),
     then the rulings and accepts locks, entered in one fixed order and released in reverse.
     The fixed order is what rules out a deadlock (title_cut_ruling.accept docstring)."""
     import contextlib
