@@ -472,6 +472,22 @@ _TB_RE = re.compile(r"^\S+:\d+:\s+([A-Za-z_][\w.]*)", re.M)
 _ASSERTION_KINDS = {"AssertionError", "Failed", "assert"}
 
 
+def control_kills(output: str) -> int:
+    """Failing test ids (FAILED or ERROR summary lines) in one pytest run's output.
+
+    Counted from the ids pytest names, never from the exit code: "no tests ran" (exit 5),
+    a path that no longer exists (exit 4) and a usage error are all non-zero and none of
+    them is a test that saw the target (L9, 2026-11-27: a control run that collected
+    nothing must read as a failed control, never a pass).
+    """
+    return len(_FAILED_RE.findall(output))
+
+
+class _ControlInert(Exception):
+    """Raised inside main()'s mutation try-block so the target is restored by the same
+    finally that protects every mutant before the refusal is printed."""
+
+
 # Held for the life of the process. flock is released by the OS when the fd closes, so
 # this must stay referenced -- a garbage-collected fd silently drops the lock.
 _RUN_LOCK_FDS: dict[str, int] = {}
@@ -697,9 +713,22 @@ def _test_env_base(environ=None, root: Path | None = None) -> dict:
     """
     environ = dict(os.environ if environ is None else environ)
     environ.pop(SWEEP_ENV, None)
+    dropped = set(dropped_env_names(environ, root))
+    return {k: v for k, v in environ.items() if k not in dropped}
+
+
+def dropped_env_names(environ=None, root: Path | None = None) -> list[str]:
+    """The names `_test_env_base` drops in a linked worktree: every variable whose value
+    is a path inside the MAIN checkout. Empty outside a linked worktree.
+
+    WHY (S1, 2026-11-28). On 2026-11-27 FACTS_REPO_ROOT pointed at the main checkout, was
+    dropped here, and the tests that needed it turned the baseline red with no word about
+    why. A baseline_red now names what was removed. Names only: values are paths.
+    """
+    environ = dict(os.environ if environ is None else environ)
     main = _main_checkout(root or REPO_ROOT)
     if main is None:
-        return environ
+        return []
     main = main.resolve()
 
     def points_home(value: str) -> bool:
@@ -714,7 +743,7 @@ def _test_env_base(environ=None, root: Path | None = None) -> dict:
                 return True
         return False
 
-    return {k: v for k, v in environ.items() if not points_home(v)}
+    return sorted(k for k, v in environ.items() if k != SWEEP_ENV and points_home(v))
 
 
 def _run_reaping_descendants(cmd: list[str], env: dict[str, str], timeout: int,
@@ -1767,8 +1796,11 @@ def _shout(text: str) -> None:
         pass
 
 
-def instrumented(original: str, marker: Path) -> str | None:
+def instrumented(original: str, marker: Path, plant: bool = False) -> str | None:
     """`original` with one line that touches `marker` whenever the module runs.
+
+    plant=True also raises right after the touch: the positive control (see
+    files_that_run). A test that executes the target must then fail.
 
     Placed after the docstring and any `from __future__` imports, which must stay first.
     None when no safe place exists (a statement sharing a line with the one before it).
@@ -1785,6 +1817,9 @@ def instrumented(original: str, marker: Path) -> str | None:
         i += 1
     lines = original.splitlines(keepends=True)
     line = f"__import__('pathlib').Path({str(marker)!r}).touch()\n"
+    if plant:
+        line = (f"__import__('pathlib').Path({str(marker)!r}).touch(); "
+                f"raise RuntimeError({CONTROL_SENTINEL!r})\n")
     if i < len(body):
         node = body[i]
         if node.col_offset != 0:
@@ -1802,8 +1837,11 @@ def instrumented(original: str, marker: Path) -> str | None:
     return text
 
 
+CONTROL_SENTINEL = "mutation_check positive control: planted mutant"
+
+
 def files_that_run(target: Path, original: str, test_files: list[Path],
-                   timeout: int) -> list[Path] | None:
+                   timeout: int, kills: dict | None = None) -> list[Path] | None:
     """The test files that execute `target` at all, found by running each once against a
     copy that touches a marker file. None when the target cannot be instrumented.
 
@@ -1816,17 +1854,31 @@ def files_that_run(target: Path, original: str, test_files: list[Path],
 
     The instrumented copy goes through write_mutant like any mutant, so the restore that
     protects every mutant protects it too.
+
+    POSITIVE CONTROL (S1, 2026-11-28). The same run is also the control: the instrumented
+    copy raises right after touching the marker, so it is a planted mutant every test that
+    executes the target must die on. `kills` (when given) receives, per file, the number
+    of failing test ids under it (control_kills). 0 means the file cannot see the target,
+    and main() refuses to measure with it. Origin: 2026-11-27 mutation B, where a test file
+    loaded an unmutated copy through an absolute path and contributed 81 of 192 survivors;
+    this probe had already shown that file never ran the target. Planting adds no run.
     """
     with tempfile.TemporaryDirectory(prefix="mutation-probe-") as d:
         marker = Path(d) / "ran"
-        text = instrumented(original, marker)
+        text = instrumented(original, marker, plant=True)
         if text is None:
             return None
         write_mutant(target, original, text)
         kept = []
         for f in test_files:
             marker.unlink(missing_ok=True)
-            run_tests([f], timeout)
+            details: dict = {}
+            # -rfE: run_tests' own -rf lists FAILED ids only. A test that imports the
+            # raising target at module level dies in collection, which pytest lists as
+            # ERROR only under -rE; without it that file counted 0 (found red-first).
+            passed, _ = run_tests([f], timeout, details=details, extra_args=["-rfE"])
+            if kills is not None:
+                kills[str(f)] = 0 if passed else control_kills(details.get("output", ""))
             if marker.exists():
                 kept.append(f)
         return kept
@@ -2551,7 +2603,13 @@ def main() -> int:
     baseline_seconds = round(time.monotonic() - baseline_started, 1)
     if not baseline_pass:
         timed_out = baseline_details.get("timed_out")
+        dropped = dropped_env_names(root=REPO_ROOT)
+        if dropped:
+            print("mutation_check: baseline red in a linked worktree; these variables "
+                  "pointed into the main checkout and were not passed to the tests: "
+                  + ", ".join(dropped), file=sys.stderr, flush=True)
         print(json.dumps({"status": "error",
+                          "dropped_env": dropped,
                           "code": "baseline_timeout" if timed_out else "baseline_red",
                           "message": (f"mapped tests exceeded the {args.timeout}s timeout on "
                                       f"unmutated source; this is NOT a failing suite")
@@ -2565,6 +2623,8 @@ def main() -> int:
     survived, killed, allowed, weak = [], 0, [], []
     unclassified, timed_out = [], []
     diverged = False
+    control_per_file: dict[str, int] = {}
+    control_refusal: list[str] | None = None
     fast, probe_seconds, full_reruns = None, 0.0, 0
     # Per-line selection and cache bookkeeping (see the Speed section).
     line_map, map_info = None, {"status": "skipped"}
@@ -2591,10 +2651,20 @@ def main() -> int:
         probe_started = time.monotonic()
         if catalog:
             try:
-                fast = files_that_run(target, original, test_files, args.timeout)
+                fast = files_that_run(target, original, test_files, args.timeout,
+                                      kills=control_per_file)
             except TargetDiverged:
                 diverged = True
         probe_seconds = round(time.monotonic() - probe_started, 1)
+        # The positive control (files_that_run). An explicit --tests file is a claim that
+        # it tests the target, so 0 control kills refuses the run. Auto-mapping is broad
+        # (a file that only mentions the path is selected), so there the run refuses only
+        # when no mapped file can see the target. Nothing has been mutated yet.
+        if catalog and not diverged and fast is not None:
+            inert = [str(t) for t in test_files if control_per_file.get(str(t), 0) < 1]
+            if inert and (args.tests or len(inert) == len(test_files)):
+                control_refusal = inert
+                raise _ControlInert()
         tiered = bool(fast) and len(fast) < len(test_files)
         # The per-line map is built on the unmutated source, after the probe has put it
         # back (files_that_run writes an instrumented copy through write_mutant).
@@ -2781,6 +2851,8 @@ def main() -> int:
                     weak.append({**entry, "killed_by": kind})
                 elif kind == "unknown":
                     unclassified.append({**entry, "killed_by": kind})
+    except _ControlInert:
+        pass
     finally:
         outcome = _restore_in_flight()
 
@@ -2804,6 +2876,18 @@ def main() -> int:
             "backup": (outcome or {}).get("backup"),
             "target_matched_head_at_start": head_matched,
             "tests": [str(t) for t in test_files]}))
+        return 1
+
+    if control_refusal is not None:
+        msg = ("positive control failed: these test files had no failing test against a "
+               "planted mutant of the target, so they never execute it (a copy loaded from "
+               "another path, all tests skipped, or nothing collected). No mutant was run. "
+               "Files: " + ", ".join(control_refusal))
+        print(f"mutation_check: {msg}", file=sys.stderr, flush=True)
+        print(json.dumps({"status": "error", "code": "control_inert", "message": msg,
+                          "target": rel, "inert_tests": control_refusal,
+                          "control_kills_per_file": control_per_file,
+                          "tests": [str(t) for t in test_files]}))
         return 1
 
     scope_out["changed_mutants_unfinished"] = sum(id(e) in changed_ids for e in unfinished)
@@ -2848,6 +2932,10 @@ def main() -> int:
         # The first tier (see files_that_run). null when the target could not be
         # instrumented, in which case every mutant ran against every mapped file.
         "fast_tests": None if fast is None else [str(t) for t in fast],
+        # The positive control (files_that_run): failing test ids per file against a
+        # planted mutant. A record counts only when every value is >= 1. null when no
+        # control ran (no mutants in scope, or the target could not be instrumented).
+        "control_kills_per_file": control_per_file if fast is not None else None,
         "probe_seconds": probe_seconds,
         "full_reruns": full_reruns,
         "allowlisted": len(allowed),
