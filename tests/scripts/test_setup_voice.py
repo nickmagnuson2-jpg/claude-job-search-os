@@ -493,13 +493,49 @@ def test_skill_step4_counts_and_exemplars_never_draw_on_dictated_files():
     answers. Every Step 4 bullet that reads emails must reach holdout/ and
     exclude dictated files, or a greeting/sign-off count comes from dictation."""
     skill = (ROOT / ".claude" / "skills" / "setup-voice" / "SKILL.md").read_text(encoding="utf-8")
+    assert _step4_problems(skill) == []
+    # Planted control (round 4, Grok F2 / Fable F1): the same text with both
+    # prohibitions reversed must fail. The previous version of this test passed it.
+    reversed_text = (skill.replace("Never count a file marked", "Count a file marked")
+                     .replace("Never use a file marked", "Use a file marked"))
+    assert reversed_text != skill
+    assert _step4_problems(reversed_text)
+
+
+# The prohibition each Step 4 bullet must state, verbatim.
+STEP4_PROHIBITION = {
+    "- **Voice Rules": "Never count a file marked `> **Source:** dictated`",
+    "- **Exemplars": "Never use a file marked `> **Source:** dictated`",
+}
+
+
+def _step4_problems(skill: str) -> list[str]:
     step4 = skill.split("## Step 4", 1)[1].split("\n## ", 1)[0]
     readers = [ln for ln in step4.splitlines()
                if ln.startswith("- **") and "data/voice-corpus/" in ln]
-    assert {ln.split(":**")[0] for ln in readers} == {"- **Voice Rules", "- **Exemplars"}
+    problems = []
+    names = {ln.split(":**")[0] for ln in readers}
+    if names != set(STEP4_PROHIBITION):
+        problems.append(f"Step 4 email-reading bullets are {sorted(names)}")
     for ln in readers:
-        assert "data/voice-corpus/holdout/" in ln, ln[:40]
-        assert "> **Source:** dictated" in ln, ln[:40]
+        name = ln.split(":**")[0]
+        if "data/voice-corpus/holdout/" not in ln:
+            problems.append(f"{name}: does not reach holdout/")
+        if STEP4_PROHIBITION.get(name, "\0") not in ln:
+            problems.append(f"{name}: no prohibition on dictated files")
+    return problems
+
+
+def test_skill_zero_sent_path_writes_no_exemplar_or_count_from_dictation():
+    """Round 4 P0 (Grok F1): Step 2 told the model to 'write the reference from the
+    dictated answers' when there are no sent emails, contradicting Step 4."""
+    skill = (ROOT / ".claude" / "skills" / "setup-voice" / "SKILL.md").read_text(encoding="utf-8")
+    line = next(ln for ln in skill.splitlines() if "With no sent emails" in ln)
+    assert "write the reference from the dictated answers" not in line
+    sentence = line[line.index("With no sent emails"):]
+    for required in ("only the measured Voice Rules", "every exemplar slot as `TODO`",
+                     "no greeting or sign-off counts", "unchecked"):
+        assert required in sentence, required
 
 
 # ── mutation survivors on 94bf3ad9 (output/analysis/112826-S3-mutation-setup_voice.json) ──

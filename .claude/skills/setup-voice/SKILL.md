@@ -38,7 +38,7 @@ If `kept` is under 20, give the user `examples/data/voice-prompts.md`. They answ
   `PYTHONIOENCODING=utf-8 python3 tools/setup_voice.py ingest --input files/my-answers.txt --corpus data/voice-corpus --source dictated`
 Dictated answers are measured but never held out: the check is whether the reference fits what the user actually sent. Say plainly that dictated answers measure speech more than writing, so the reference will be weaker until real sent emails replace them.
 
-How many sent emails the check needs: `split` holds out up to 3 sent emails and needs 5 emails or answers left to measure. 5 dictated answers plus 3 sent emails is the smallest corpus with a full check. With 1 or 2 sent emails, the check runs on those (`holdout_short: true` in the output; say the check is partial). With no sent emails, `split` refuses: write the reference from the dictated answers and tell the user it is unchecked until they add sent emails.
+How many sent emails the check needs: `split` holds out up to 3 sent emails and needs 5 emails or answers left to measure. 5 dictated answers plus 3 sent emails is the smallest corpus with a full check. With 1 or 2 sent emails, the check runs on those (`holdout_short: true` in the output; say the check is partial). With no sent emails, `split` refuses. Then write only the measured Voice Rules (Step 4) from the dictated answers' numbers, leave every exemplar slot as `TODO`, take no greeting or sign-off counts, and tell the user the reference is unchecked until they add sent emails. Dictated text never becomes an exemplar or a greeting or sign-off count, on any path.
 
 ## Step 3: Hold out 3 and measure
 
