@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""The org's watch: every section's newest log heading with its age, the suite lock, and the
+latest capacity row, in one tracked command (S10, overnight 2026-11-29).
+
+Why: the org copied a watch script into each run's folder (watch1127, watch1128, watch1129),
+each with typed DAYS and LABELS that had to be edited per run. This reads the labels from the
+brief's `### S<n>:` headings and takes the run's start time as an argument, so a heading from
+an earlier run under the same label does not count.
+
+The heading pattern is built from tools/workstream_write.py's own HEADING_FMT and STAMP_FMT
+(imported, not copied): every section logs through that writer, and a change to its format
+reaches this reader with no second copy to keep in sync.
+
+Usage:
+  PYTHONIOENCODING=utf-8 python3 tools/swarm_watch.py --brief output/<run>/brief.md \
+      --since "2026-11-28 12:00" [--org "ORG 9f"] [--live S1 S2 ...] \
+      [--stale-min 30] [--org-stale-min 45] [--capacity output/<run>/lane-capacity.tsv] [--json]
+
+Flags per label: ok / STALE (live, newest heading at or past its threshold, or none at all) /
+idle (not live, has a heading) / idle-none (not live, no heading). --live defaults to every
+section in the brief. --org labels are always live.
+
+Exit: 0 nothing live is stale; 1 a live label is stale; 2 usage error (unknown --live label,
+unreadable brief, bad time).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import workstream_write as _ww  # noqa: E402  (HEADING_FMT / STAMP_FMT: the writer's format)
+
+SECTION_RE = re.compile(r"^### (S\d+[a-z]?):", re.M)
+STAMP_RE = r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2})"
+
+
+@dataclass(frozen=True)
+class Heading:
+    ts: datetime
+    file: str
+    title: str
+
+
+def section_labels(brief_text: str) -> list[str]:
+    """Section ids in brief order, from `### S<n>:` headings."""
+    seen: list[str] = []
+    for lab in SECTION_RE.findall(brief_text):
+        if lab not in seen:
+            seen.append(lab)
+    return seen
+
+
+def heading_regex(labels: list[str]) -> re.Pattern:
+    """The writer's heading format with the stamp and a label-prefixed title as groups."""
+    fmt = _ww.HEADING_FMT
+    pre, rest = fmt.split("{stamp}", 1)
+    mid, _ = rest.split("{title}", 1)
+    alts = "|".join(re.escape(l) for l in sorted(labels, key=len, reverse=True))
+    return re.compile("^" + re.escape(pre) + STAMP_RE + re.escape(mid) + r"((" + alts + r"):.*)$")
+
+
+def latest_headings(files: list[Path], labels: list[str], since: datetime) -> dict[str, Heading]:
+    """Newest heading per label at or after `since`, across `files`."""
+    if not labels:
+        return {}
+    pat = heading_regex(labels)
+    latest: dict[str, Heading] = {}
+    for f in files:
+        try:
+            text = f.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            m = pat.match(line)
+            if not m:
+                continue
+            ts = datetime.strptime(m.group(1), _ww.STAMP_FMT)
+            if ts < since:
+                continue
+            lab = m.group(3)
+            if lab not in latest or ts > latest[lab].ts:
+                latest[lab] = Heading(ts, f.name, m.group(2))
+    return latest
+
+
+def classify(latest: dict[str, Heading], sections: list[str], live: set[str], org_labels: list[str],
+             now: datetime, stale_min: float, org_stale_min: float) -> list[dict]:
+    rows = []
+    for lab in list(sections) + list(org_labels):
+        is_org = lab in org_labels
+        is_live = is_org or lab in live
+        limit = org_stale_min if is_org else stale_min
+        h = latest.get(lab)
+        if h is None:
+            rows.append({"label": lab, "flag": "STALE" if is_live else "idle-none", "ts": None,
+                         "age_min": None, "file": None, "title": None, "limit_min": limit})
+            continue
+        age = (now - h.ts).total_seconds() / 60
+        flag = ("STALE" if age >= limit else "ok") if is_live else "idle"
+        rows.append({"label": lab, "flag": flag, "ts": h.ts.strftime(_ww.STAMP_FMT),
+                     "age_min": round(age, 1), "file": h.file, "title": h.title, "limit_min": limit})
+    return rows
+
+
+def capacity_last_row(path: Path) -> dict | None:
+    """Last data row of a capacity tsv as {column: value}; None if missing or header-only."""
+    try:
+        lines = [l for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
+    except OSError:
+        return None
+    if len(lines) < 2:
+        return None
+    return dict(zip(lines[0].split("\t"), lines[-1].split("\t")))
+
+
+def suite_status(repo_root: Path) -> dict:
+    """`suite_record.py status` as {rc, state, detail}. rc 0 free, 1 held, 2 lock not found."""
+    r = subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "suite_record.py"), "status"],
+                       capture_output=True, text=True, cwd=repo_root,
+                       env={"PYTHONIOENCODING": "utf-8", "PATH": "/usr/bin:/bin:/opt/homebrew/bin"})
+    try:
+        detail = json.loads(r.stdout)
+    except ValueError:
+        detail = {"raw": r.stdout.strip()[:300], "stderr": r.stderr.strip()[:300]}
+    state = {0: "free", 1: "held", 2: "lock not found"}.get(r.returncode, "unknown")
+    return {"rc": r.returncode, "state": state, "detail": detail}
+
+
+def main_checkout() -> Path:
+    """The main checkout (data/ lives there, not in a worktree)."""
+    here = Path(__file__).resolve().parent
+    r = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                       capture_output=True, text=True, cwd=here)
+    if r.returncode == 0 and r.stdout.strip():
+        return Path(r.stdout.strip()).parent
+    return here.parent
+
+
+def _time(s: str) -> datetime:
+    try:
+        return datetime.strptime(s, _ww.STAMP_FMT)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected 'YYYY-MM-DD HH:MM', got {s!r}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--brief", required=True, type=Path, help="run brief; labels from its ### S<n>: headings")
+    ap.add_argument("--since", required=True, type=_time,
+                    help="run start 'YYYY-MM-DD HH:MM'; earlier headings do not count")
+    ap.add_argument("--live", nargs="*", default=None, help="live section ids (default: every section)")
+    ap.add_argument("--org", action="append", default=[], help="org label, e.g. 'ORG 9f' (always live)")
+    ap.add_argument("--stale-min", type=float, default=30.0)
+    ap.add_argument("--org-stale-min", type=float, default=45.0)
+    ap.add_argument("--workstreams", type=Path, default=None, help="default: <main checkout>/data/workstreams")
+    ap.add_argument("--capacity", type=Path, default=None, help="capacity tsv; its last row is shown")
+    ap.add_argument("--no-suite", action="store_true", help="skip the suite_record.py status call")
+    ap.add_argument("--now", type=_time, default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args(argv)
+
+    try:
+        sections = section_labels(a.brief.read_text(encoding="utf-8"))
+    except OSError as e:
+        ap.error(f"cannot read brief: {e}")
+    if not sections:
+        ap.error(f"no '### S<n>:' section headings in {a.brief}")
+    live = set(sections if a.live is None else a.live)
+    unknown = sorted(live - set(sections))
+    if unknown:
+        ap.error(f"--live names labels not in the brief: {', '.join(unknown)}")
+
+    root = main_checkout()
+    wsdir = a.workstreams or root / "data" / "workstreams"
+    now = a.now or datetime.now()
+    latest = latest_headings(sorted(wsdir.glob("*.md")), sections + a.org, a.since)
+    rows = classify(latest, sections, live, a.org, now, a.stale_min, a.org_stale_min)
+    suite = None if a.no_suite else suite_status(root)
+    cap = capacity_last_row(a.capacity) if a.capacity else None
+    stale = any(r["flag"] == "STALE" for r in rows)
+
+    if a.json:
+        print(json.dumps({"now": now.strftime("%Y-%m-%d %H:%M:%S"), "since": a.since.strftime(_ww.STAMP_FMT),
+                          "workstreams": str(wsdir), "stale": stale, "labels": rows, "suite": suite,
+                          "capacity": cap, "capacity_file": str(a.capacity) if a.capacity else None}, indent=1))
+    else:
+        for r in rows:
+            if r["ts"] is None:
+                print(f"{r['label']:7} NONE {'':>11} {r['flag']}")
+            else:
+                print(f"{r['label']:7} {r['ts'][11:]} {r['age_min']:5.0f} min {r['flag']:9} {r['file']}  "
+                      f"{r['title'][:70]}")
+        if suite is not None:
+            print(f"suite: rc {suite['rc']} ({suite['state']}) {json.dumps(suite['detail'])[:160]}")
+        if a.capacity:
+            print("capacity:", "\t".join(cap.values()) if cap else f"no data row in {a.capacity}")
+        print(f"since {a.since:%Y-%m-%d %H:%M}  now {now:%Y-%m-%d %H:%M:%S}")
+    return 1 if stale else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
