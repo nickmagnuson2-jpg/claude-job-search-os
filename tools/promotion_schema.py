@@ -512,6 +512,16 @@ def _asserts(node) -> bool:
 # and "runs it and checks nothing" cannot be told apart without a record. 2026-11-28: the
 # first run read two such rules as not_proven_unreached; that verdict is no longer written.
 #
+# A KILL COUNTS ONLY IF THE MUTATED FUNCTION RAN (Grok narrow F1, 2026-11-28). A mutant
+# changes the gate's TEXT too, so a node that reads the source and asserts on it fails
+# without running anything. Each mutant therefore carries an execution sentinel: its
+# enclosing function's first statement touches a marker file at an absolute path in a
+# per-run scratch directory (no environment needed, so a scrubbed child writes it too). A
+# failure with no marker is counted as unexecuted_kills and proves nothing.
+# A function the recorder saw run at IMPORT time is never a candidate (Fable narrow F2):
+# breaking it shows the node imports the gate. Node runs pass --show-capture=no, so the
+# node's own prints never reach the classifier (Grok narrow F2).
+#
 # Verdicts (each its own value; the cap is never folded into a plain "not proven", org 1e):
 #   proven                 a mutant made the node fail an ASSERTION (the mutant is recorded)
 #   not_proven_error_only  mutants made the node crash, never fail an assertion: the node
@@ -557,14 +567,32 @@ def kill_kind(out: str, test_file: Path) -> str:
     return "error"
 
 
-def tool_commit() -> str:
-    """The commit of THIS file's checkout, with '+dirty' when it has uncommitted changes,
-    so a ledger row says which code measured it (org 1e, 2026-11-28)."""
+# Every module whose code measures a reach row: the driver, the operators, the recorder, and
+# the ledger-path resolver (Fable narrow F1). Their files come from the modules as IMPORTED,
+# so the attribution names the code that actually ran.
+REACH_TOOL_MODULES = ("promotion_schema", "mutation_check", "mutation_linemap", "vault_paths")
+
+
+def reach_tool_files(root: Path = REPO_ROOT) -> list[str]:
+    """Repo-relative paths of the REACH_TOOL_MODULES files this process imported."""
+    import importlib
+    root = Path(root).resolve()
+    out = []
+    for name in REACH_TOOL_MODULES:
+        f = Path(sys.modules[__name__].__file__ if name == "promotion_schema"
+                 else importlib.import_module(name).__file__).resolve()
+        out.append(str(f.relative_to(root)) if root in f.parents else str(f))
+    return out
+
+
+def tool_commit(root: Path = REPO_ROOT, files: list[str] | None = None) -> str:
+    """The commit of the tools' checkout, with '+dirty' when any tool file has uncommitted
+    changes, so a ledger row says which code measured it (org 1e, 2026-11-28)."""
     def git(*a):
-        return subprocess.run(["git", *a], cwd=str(REPO_ROOT), capture_output=True,
+        return subprocess.run(["git", *a], cwd=str(root), capture_output=True,
                               text=True).stdout.strip()
     sha = git("rev-parse", "HEAD") or "unknown"
-    dirty = git("status", "--porcelain", "--", "tools/promotion_schema.py")
+    dirty = git("status", "--porcelain", "--", *(files or reach_tool_files(root)))
     return sha + ("+dirty" if dirty else "")
 
 
@@ -638,7 +666,7 @@ def _run_node(root: Path, node_id: str, env: dict, extra: list[str] | None = Non
     """('passed' | 'failed' | 'timeout' | 'other', output). 'failed' only when pytest names
     the node itself as FAILED or ERROR; a run that collected nothing is 'other'."""
     cmd = [sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider",
-           "--no-header", "--tb=line", "-rf", *(extra or []), node_id]
+           "--no-header", "--tb=line", "-rf", "--show-capture=no", *(extra or []), node_id]
     try:
         p = subprocess.run(cmd, cwd=str(root), env=env, capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=timeout)
@@ -653,9 +681,10 @@ def _run_node(root: Path, node_id: str, env: dict, extra: list[str] | None = Non
     return "other", out
 
 
-def _covered_lines(root: Path, gate_rel: str, node_id: str, env: dict) -> set | None:
-    """Gate lines the node executed, from one mutation_linemap pass. None when the pass
-    did not pass (the map from a red run is not trusted)."""
+def _covered_lines(root: Path, gate_rel: str, node_id: str, env: dict) -> tuple | None:
+    """(gate lines the node executed, gate lines run at import time), from one
+    mutation_linemap pass. None when the pass did not pass (a red run's map is not
+    trusted)."""
     import shutil
     import tempfile
     import mutation_check as mc
@@ -673,7 +702,8 @@ def _covered_lines(root: Path, gate_rel: str, node_id: str, env: dict) -> set | 
         status, _ = _run_node(root, node_id, e, ["-p", "_mutation_linemap"])
         if status != "passed":
             return None
-        return set(lm.by_line(lm.read_records(str(out))))
+        records = lm.read_records(str(out))
+        return set(lm.by_line(records)), set(records.get(lm.OUTSIDE, set()))
 
 
 def _now() -> str:
@@ -743,21 +773,28 @@ def measure_reach(repo_root: Path, rule: str, gate_rel: str, node_id: str, *,
             row.update(verdict="not_runnable",
                        reason=f"baseline on the re-printed gate {status}: {_tail(out)}")
             return row
-        covered = _covered_lines(wt, gate_rel, node_id, env)
-        if covered is None:
+        mapped = _covered_lines(wt, gate_rel, node_id, env)
+        if mapped is None:
             row.update(verdict="not_runnable", reason="baseline red under the line recorder")
             return row
+        covered, at_import = mapped
         row["coverage"] = "recorded" if covered else "none_recorded"
-        # No record is UNKNOWN: run every function-level mutant (see the header).
+        # No record is UNKNOWN: run every function-level mutant (see the header). A function
+        # seen running at import is never a candidate (Fable narrow F2).
         cands = reach_candidates(original, covered if covered else
                                  set(range(1, len(original.splitlines()) + 1)))
+        import_funcs = _functions_touching(original, at_import)
+        row["import_time_excluded"] = sum(1 for c in cands if c[3] in import_funcs)
+        cands = [c for c in cands if c[3] not in import_funcs]
         row["candidates"] = len(cands)
         if not cands:
             row.update(verdict="not_proven_survived",
                        reason="the gate has no function-level mutant to run")
             return row
         import mutation_check as mc
-        timeouts, row["error_kills"] = 0, 0
+        timeouts, row["error_kills"], row["unexecuted_kills"] = 0, 0, 0
+        marker_dir = Path(tempfile.mkdtemp(prefix="reach-marker-"))
+        row["marker_dir"] = str(marker_dir)
         for line, col, op, func in cands:
             if row["ran"] >= cap:
                 break
@@ -765,6 +802,8 @@ def measure_reach(repo_root: Path, rule: str, gate_rel: str, node_id: str, *,
             tree = m.visit(ast.parse(original))
             if not m.applied:
                 continue
+            marker = marker_dir / f"m{row['ran']}"
+            _add_sentinel(tree, line, marker)
             ast.fix_missing_locations(tree)
             gate.write_text(ast.unparse(tree), encoding="utf-8")
             try:
@@ -772,7 +811,11 @@ def measure_reach(repo_root: Path, rule: str, gate_rel: str, node_id: str, *,
             finally:
                 gate.write_text(original, encoding="utf-8")
             row["ran"] += 1
-            if status == "failed":
+            if status == "failed" and not marker.exists():
+                # The node failed, but the broken function never ran: the failure came from
+                # the changed TEXT (a source-reading test), not the gate (Grok narrow F1).
+                row["unexecuted_kills"] += 1
+            elif status == "failed":
                 # assertion: the node checked a value the mutant changed. error: the mutant
                 # crashed inside code the node runs, which proves reach but not a check.
                 kill = kill_kind(out, test)
@@ -811,10 +854,43 @@ def measure_reach(repo_root: Path, rule: str, gate_rel: str, node_id: str, *,
                               + (f", {timeouts} timed out" if timeouts else ""))
         return row
     finally:
+        if row.get("marker_dir"):
+            import shutil
+            shutil.rmtree(row["marker_dir"], ignore_errors=True)
         subprocess.run(["git", "worktree", "remove", "--force", str(wt)],
                        cwd=str(repo_root), capture_output=True, text=True)
         subprocess.run(["git", "worktree", "prune"], cwd=str(repo_root),
                        capture_output=True, text=True)
+
+
+def _functions_touching(src: str, lines: set) -> set:
+    """Names of the functions whose body holds any of `lines` (the import-time record)."""
+    out = set()
+    for n in ast.walk(ast.parse(src)):
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            body = range(n.body[0].lineno, (n.end_lineno or n.lineno) + 1)
+            if lines & set(body):
+                out.add(n.name)
+    return out
+
+
+def _add_sentinel(tree: ast.AST, line: int, marker: Path) -> None:
+    """Make the innermost function holding `line` touch `marker` first thing (after its
+    docstring). An absolute path and no environment: a scrubbed child still writes it."""
+    best = None
+    for n in ast.walk(tree):
+        if (isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and n.lineno <= line <= (n.end_lineno or n.lineno)):
+            if best is None or n.lineno >= best.lineno:
+                best = n
+    if best is None:
+        return
+    stmt = ast.parse(f"try:\n    open({str(marker)!r}, 'a').close()\nexcept Exception:\n"
+                     "    pass\n").body[0]
+    at = 1 if (best.body and isinstance(best.body[0], ast.Expr)
+               and isinstance(getattr(best.body[0], "value", None), ast.Constant)
+               and isinstance(best.body[0].value.value, str)) else 0
+    best.body.insert(at, stmt)
 
 
 def _tail(out: str) -> str:

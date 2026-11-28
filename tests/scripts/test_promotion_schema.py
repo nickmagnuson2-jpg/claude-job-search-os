@@ -1544,6 +1544,13 @@ def checked(text):
         text = None
     assert text is not None, "need text"
     return 1
+
+
+def _table():
+    return {"bad": 2}
+
+
+TABLE = _table()
 """
 
 REACH_TESTS = """\
@@ -1576,6 +1583,20 @@ def test_calls_guarded_and_checks_nothing():
 
 def test_calls_checked_and_checks_nothing():
     gate_example.checked("ok")
+
+
+def test_reads_the_gate_source():
+    src = (Path(__file__).resolve().parents[2] / "tools" / "gate_example.py").read_text()
+    assert "return 2" in src
+
+
+def test_asserts_on_a_constant_built_at_import():
+    assert gate_example.TABLE == {"bad": 2}
+
+
+def test_prints_a_fake_crash_line():
+    print(f"{Path(__file__).resolve()}:1: assert False")
+    gate_example.guarded("ok")
 
 
 def test_runs_the_gate_in_a_scrubbed_child():
@@ -1766,3 +1787,49 @@ def test_reach_rows_name_the_tool_commit_that_measured_them(reach_repo):
     row = _reach(reach_repo, "test_blocks_bad")
     assert row["tool_commit"] == ps.tool_commit()
     assert len(row["tool_commit"].split("+")[0]) == 40
+
+
+def test_reach_a_node_that_only_reads_the_gate_source_is_never_proven(reach_repo):
+    """Grok narrow F1 (2026-11-28): a mutant changes the gate's TEXT, so a node asserting on
+    the text fails without running the gate. Proof needs the mutated function to have run."""
+    row = _reach(reach_repo, "test_reads_the_gate_source")
+    assert row["verdict"] != "proven", row
+    assert row["unexecuted_kills"] >= 1
+
+
+def test_reach_a_function_run_only_at_import_is_not_a_candidate(reach_repo):
+    """Fable narrow F2 (2026-11-28): breaking a function that builds a module constant at
+    import shows the node imports the gate, which is the inference reach replaces."""
+    row = _reach(reach_repo, "test_asserts_on_a_constant_built_at_import")
+    assert row["verdict"] != "proven", row
+
+
+def test_reach_a_printed_crash_line_is_not_read_as_the_nodes_assertion(reach_repo):
+    """Grok narrow F2 (2026-11-28): the classifier must read pytest's report, not the
+    node's own prints."""
+    row = _reach(reach_repo, "test_prints_a_fake_crash_line")
+    assert row["verdict"] == "not_proven_error_only", row
+
+
+def test_tool_commit_is_dirty_when_any_tool_it_runs_on_is_edited(tmp_path):
+    """Fable narrow F1 (2026-11-28): the operators, the recorder and the ledger path come
+    from three other files; an edit to any of them changes what measured a row."""
+    root = tmp_path / "r"
+    (root / "tools").mkdir(parents=True)
+    files = [f"tools/{m}.py" for m in ps.REACH_TOOL_MODULES]
+    for f in files:
+        (root / f).write_text("x = 1\n", encoding="utf-8")
+    _git(root, "init", "-q")
+    _git(root, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "add", "-A")
+    _git(root, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-qm", "x")
+    assert not ps.tool_commit(root, files).endswith("+dirty")
+    for f in files:
+        (root / f).write_text("x = 2\n", encoding="utf-8")
+        assert ps.tool_commit(root, files).endswith("+dirty"), f
+        _git(root, "checkout", "-q", "--", f)
+
+
+def test_reach_tool_files_are_the_four_imported_modules_in_this_repo():
+    files = ps.reach_tool_files(REPO_ROOT)
+    assert [Path(f).name for f in files] == [f"{m}.py" for m in ps.REACH_TOOL_MODULES]
+    assert all(not Path(f).is_absolute() for f in files)
