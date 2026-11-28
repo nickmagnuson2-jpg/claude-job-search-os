@@ -1131,6 +1131,37 @@ def test_a_missing_sealed_conf_is_a_valid_state(tmp_path, monkeypatch):
     assert not _readable(repo, tmp_path / "peer")
 
 
+def test_a_sealed_conf_that_is_a_directory_refuses(tmp_path, monkeypatch):
+    """64.F1: an unreadable config used to be swallowed as "no config", which dropped every
+    configured seal and built the jail anyway: a privacy boundary failing OPEN. Missing is
+    the only valid absence; anything else that stops the read refuses the review."""
+    repo = tmp_path / "job-search"
+    (repo / "output").mkdir(parents=True)
+    conf = tmp_path / "sealed.conf"
+    conf.mkdir()
+    monkeypatch.setattr(cv, "SEALED_CONF", conf)
+    with pytest.raises(RuntimeError, match="sealed-path config"):
+        cv.seal_rules(repo)
+
+
+@pytest.mark.skipif(sys.platform == "win32" or getattr(__import__("os"), "geteuid", lambda: 1)() == 0,
+                    reason="chmod 000 does not block root or Windows")
+def test_an_unreadable_sealed_conf_refuses(tmp_path, monkeypatch):
+    """64.F1: a permission error on the config is not "no config". It refuses, naming the
+    file, instead of returning the peer-repo denies alone."""
+    repo = tmp_path / "job-search"
+    (repo / "output").mkdir(parents=True)
+    conf = tmp_path / "sealed.conf"
+    conf.write_text("/some/private/tree\n", encoding="utf-8")
+    conf.chmod(0)
+    monkeypatch.setattr(cv, "SEALED_CONF", conf)
+    try:
+        with pytest.raises(RuntimeError, match=str(conf)):
+            cv.seal_rules(repo)
+    finally:
+        conf.chmod(0o600)
+
+
 def test_peer_repos_are_sealed_and_this_repo_is_not(tmp_path):
     repo = tmp_path / "job-search"
     (repo / "output").mkdir(parents=True)

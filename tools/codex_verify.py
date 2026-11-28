@@ -296,7 +296,8 @@ def seal_rules(repo_root) -> list[str]:
 
     1. ANYTHING LISTED IN SEALED_CONF (and, from a linked worktree, the main checkout's
        copy, which the worktree lacks because it is gitignored). Private trees whose paths
-       must not appear in a public file. Absent or empty is fine.
+       must not appear in a public file. Absent or empty is fine; present but unreadable
+       raises RuntimeError (64.F1).
     2. PEER REPOS. Everything beside the review root under its parent folder, and, from a
        linked worktree, everything beside the main checkout too (2026-09-16, 2026-10-30).
        None of it is material for reviewing this repo's work.
@@ -317,8 +318,14 @@ def seal_rules(repo_root) -> list[str]:
                 line = line.strip()
                 if line and not line.startswith("#"):
                     rules.append(f'(deny file-read* (subpath "{Path(line).expanduser()}"))')
-        except OSError:
-            pass                  # no conf is a valid state, not an error
+        except FileNotFoundError:
+            continue              # no conf is a valid state: explicit empty
+        except OSError as exc:
+            # Unreadable is NOT absent (64.F1). Swallowing it dropped every configured seal
+            # and built the jail anyway, so the privacy boundary failed OPEN. Refuse instead.
+            raise RuntimeError(f"sealed-path config {conf} exists but cannot be read "
+                               f"({type(exc).__name__}: {exc}); refusing to build a jail "
+                               "without its seals") from exc
     for parent in dict.fromkeys([root.parent] + ([main.parent] if main else [])):
         # The parent itself, the root, and the folders on the way down to the root stay
         # readable (as themselves, so `cd` works). Entries outside the parent never match a
