@@ -330,7 +330,7 @@ VALUES = ("V1", "V2", "V3", "V4")
 SIZES = ("S", "M", "L")
 SIZE_MAX_FILES = {"S": 3, "M": 10}
 MIN_ACTION = 15
-# Next items dated on or after this day must carry done_when (Nick, 2026-11-17). Items dated
+# Next items dated on or after this day must carry done_when (owner ruling, 2026-11-17). Items dated
 # before it are grandfathered, so the live registry stayed valid on the day this shipped.
 DONE_WHEN_CUTOVER = _dt.date(2026, 11, 18)
 NEXT_KEYS, NEXT_OPTIONAL = {"date", "action"}, {"done_when"}

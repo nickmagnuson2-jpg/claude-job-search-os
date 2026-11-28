@@ -11,7 +11,7 @@ Subcommands:
 
 A drafted message is logged PLAIN with `log --direction none --capture <id>` (the id that
 open_draft.py prints), and becomes `(outbound)` only when `draft_capture.py confirm <id>
-unchanged|edited` runs `mark-sent` on it (Nick, 2026-11-04; findings 8.F1, 4.F3, 5.F3).
+unchanged|edited` runs `mark-sent` on it (owner ruling, 2026-11-04; findings 8.F1, 4.F3, 5.F3).
 Logging it outbound at draft time closed the contact's open reply before anything was sent.
 If the capture is already confirmed sent when it is logged, the entry is written outbound.
 
@@ -354,7 +354,7 @@ def apply_log(lines: list, name: str, log_date: str, entry_lines: list, directio
         if prev:
             return {"code": "possible_duplicate_reply",
                     "existing": {"date": prev[0], "type": prev[1], "summary": prev[2]},
-                    "message": (f"{name} already has a reply logged with no message from Nick "
+                    "message": (f"{name} already has a reply logged with no message from the user "
                                 f"after it ({prev[0]} | {prev[1]} | {prev[2][:80]}). If this is "
                                 f"that reply, do not log it again. If it is a new message from "
                                 f"them, rerun with --new-reply.")}
@@ -558,7 +558,7 @@ def cmd_log(args, networking_path: Path, repo_root: Path, dry_run: bool) -> None
         except Exception:
             pass  # todo creation is best-effort
 
-    # Auto-update outreach-log.md only when the caller said the contact reached Nick
+    # Auto-update outreach-log.md only when the caller said the contact reached the user
     # (--direction in or both). The summary is never read for this.
     outreach_updated = False
     if would_flip and not backdated:
@@ -792,8 +792,8 @@ def parse_args():
     log_p.add_argument("--followup", default=None)
     log_p.add_argument("--content",  default=None)
     log_p.add_argument("--direction", required=True, choices=("in", "out", "both", "none"),
-                       help="in: the contact reached Nick (type gets ' (inbound)', and the "
-                            "outreach-log row flips to Replied). out: Nick reached them "
+                       help="in: the contact reached the user (type gets ' (inbound)', and the "
+                            "outreach-log row flips to Replied). out: the user reached them "
                             "(' (outbound)', no flip). both: one note records a message "
                             "each way (' (two-way)', flips). none: neither, e.g. a note or "
                             "a meeting (type unchanged, no flip).")
@@ -803,7 +803,7 @@ def parse_args():
                             "with checked=true, or the refusal the log would give.")
     log_p.add_argument("--new-reply", dest="new_reply", action="store_true",
                        help="Log a reply even though the contact's newest directional entry "
-                            "is already a reply with no message from Nick after it. Use "
+                            "is already a reply with no message from the user after it. Use "
                             "only for a genuinely new message from them; without it the "
                             "log refuses with code possible_duplicate_reply.")
     log_p.add_argument("--no-todo", action="store_true",

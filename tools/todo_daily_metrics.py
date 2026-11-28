@@ -515,7 +515,7 @@ def parse_networking_touches_today(networking_content: str, today: date) -> list
             continue
         # Detect today-dated interaction header: #### YYYY-MM-DD | type | summary
         m2 = re.match(rf"^####\s+{re.escape(today_str)}\s*\|\s*([^|]+?)\s*\|\s*(.*)", line)
-        # A touch is Nick reaching out, so an inbound entry is not one. The channel is the
+        # A touch is the user reaching out, so an inbound entry is not one. The channel is the
         # base type, and only a one-word base counts (what the old `\w+` pattern matched).
         if (m2 and current_name and not _is_separator_row(current_name)
                 and direction(m2.group(1)) != "in"
@@ -637,7 +637,7 @@ def _git(repo_root: Path, *args, timeout: int = 20):
 def resolve_main(repo_root: Path, fetch: bool = False, branch: str = "main") -> dict:
     """Pick the ref that records what shipped: `origin/main`, with its age.
 
-    PRs merge on GitHub. Local `main` moves only when Nick pulls in the checkout that has
+    PRs merge on GitHub. Local `main` moves only when the user pulls in the checkout that has
     it, so reading it reported a merged PR as not shipped and its branch as still waiting
     (r1 review 2026-11-04, both reviewers). `origin/main` moves on any fetch or pull from
     any worktree, so it is the better record, and `as_of` (when that ref last changed)

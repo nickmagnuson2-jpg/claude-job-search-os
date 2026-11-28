@@ -7,7 +7,7 @@ WHY THIS EXISTS (read before changing the semantics)
 An interview prep doc's Logistics block once asserted: "CV already sent, do not
 re-offer it." The sole basis was that a draft file existed under output/. The CV had
 never been delivered: the address bounced and the recipient later asked for it
-again. Three false facts, and the damaging one was SUPPRESSIVE: it instructed Nick not
+again. Three false facts, and the damaging one was SUPPRESSIVE: it instructed the user not
 to take the corrective action.
 
 Two corrections to the naive fix are load-bearing, and both are easy to undo by
@@ -72,7 +72,7 @@ KNOWN_STATUSES = {
     # /standup's awaiting list and outreach_pending's overdue list forever.
     "Closed",
 }
-# A bounce is still a transmission — it left Nick's outbox. That is exactly why `sent`
+# A bounce is still a transmission — it left the user's outbox. That is exactly why `sent`
 # alone must never license a suppressive claim.
 #
 # `No reply` is here deliberately: it means "sent, and nobody wrote back", which is a

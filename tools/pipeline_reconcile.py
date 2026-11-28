@@ -35,7 +35,7 @@ DESIGN NOTES, each one earned:
    now surface as AMBIGUOUS candidates flagged `key_match` (tools/company_key.py),
    never as a resolution, because agent_collect drops whatever resolves here before it
    reaches the queue, a silent drop. Only pipeline_history, whose merges land on a
-   list Nick reads, auto-resolves with the strict key.
+   list the user reads, auto-resolves with the strict key.
 
 2. Every matched row is returned. The pipeline is role-granular (`Company | Role | Stage`),
    so one company can hold a closed row and a live one. Synthesizing a single company

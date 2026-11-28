@@ -14,7 +14,7 @@ two failure shapes the older per-hook logic collapsed into useless buckets:
     bash:cd, lumping every unrelated inline script together. We attribute to the
     real .py in the traceback, else the first imported module in the -c body.
 
-Origin: 2026-06-02 — Nick: "all errors should be logged automatically." Three of
+Origin: 2026-06-02 — owner ruling: "all errors should be logged automatically." Three of
 that session's errors WERE auto-logged but under coarse surfaces (bash:cd
 Traceback occ-10, kwarg-block under bash:git). This module fixes attribution so
 the auto-rows are promotable, not noise. Composes with

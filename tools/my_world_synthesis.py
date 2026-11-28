@@ -44,7 +44,7 @@ covered-through: {covered}
 
 > Claude's voice. Periodic cross-reflection pattern pass over data/reflections/.
 > Three axes: thinking patterns / decision biases / communication tendencies. Newest first.
-> Paired with the dated reflections (Nick's voice) and _themes.md (/reflect per-session synthesis).
+> Paired with the dated reflections (the user's voice) and _themes.md (/reflect per-session synthesis).
 
 ---
 """

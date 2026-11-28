@@ -17,7 +17,7 @@ Three tiers, from strictest:
                             com, llc, corp, technologies, the), ignores spaces, and
                             matches a bracketed alias ("Acme (Beta)" is also "Beta").
                             Keeps "ai": "Kestrix" and "Kestrix AI" can be different companies.
-                            Auto-resolve ONLY where a wrong merge is visible to Nick
+                            Auto-resolve ONLY where a wrong merge is visible to the user
                             (pipeline_history: the scanner and the skipped list).
   possible_duplicate(a, b)  loose key: the strict key with "ai" also dropped. Never
                             resolves anything. Callers tag a match "possible duplicate
@@ -25,7 +25,7 @@ Three tiers, from strictest:
 
 Why the split (ruling, org c0, 2026-11-21): a silent drop of a new company is the most
 costly error in a discovery path, because finding roles is the goal. A merge that lands
-on a list Nick reads can be seen and undone.
+on a list the user reads can be seen and undone.
 
 Measured on the S9 pairs: strict 8 of 21 same-company pairs, loose 15 of 21; 0 of 5
 judged-different pairs merged by either. Descriptor words ("health", "freight",
@@ -109,7 +109,7 @@ def same_company(a, b) -> bool:
 
 
 def possible_duplicate(a, b) -> bool:
-    """The loose tier: a tag for Nick, never a resolution."""
+    """The loose tier: a tag for the user, never a resolution."""
     return same_company(a, b) or _keys_match(a, b, loose=True)
 
 

@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """reply_classify.py - the ONE rule for "did the contact reply?" in a networking entry.
 
-The rule (Nick, 2026-10-30): the direction is recorded when an interaction is logged, never
+The rule (owner ruling, 2026-10-30): the direction is recorded when an interaction is logged, never
 read from the summary. `networking_write.py log --direction in|out|both|none` and the
 /remember ask store it in the interaction type:
 
-    "<type> (inbound)"   the contact reached Nick    -> 'reply'
-    "<type> (outbound)"  Nick reached the contact    -> 'send'
+    "<type> (inbound)"   the contact reached the user    -> 'reply'
+    "<type> (outbound)"  the user reached the contact    -> 'send'
     "<type> (two-way)"   both, in one note           -> 'both' (a reply AND a send)
     "<type>"             neither, or not recorded    -> None
 
-Two-way (Nick, 2026-10-30 13:42): one note can record a message each way ("Sent a nudge;
+Two-way (owner ruling, 2026-10-30 13:42): one note can record a message each way ("Sent a nudge;
 Sam replied"). A single label would drop one of them for good, so it counts as both.
 
 The bare legacy type "inbound" also reads as inbound. Nothing else counts, and the summary
@@ -33,7 +33,7 @@ phrasing those rules got wrong, so the rules never converged. They were replaced
 recorded field, after a one-off backfill (applied 2026-11-02, retired 2026-11-04; in git at
 162260f9:tools/networking_direction_backfill.py) labelled every existing entry with the
 verdict the old rules gave it. No reply or send verdict was lost; replies that also
-recorded a message from Nick became two-way, so they count as a send too. The old rules are in git at
+recorded a message from the user became two-way, so they count as a send too. The old rules are in git at
 dfccc00:tools/reply_classify.py, which is also the classifier the backfill read.
 """
 from __future__ import annotations
@@ -85,12 +85,12 @@ def classify(kind: str | None) -> str | None:
 
 
 def is_reply(kind: str | None) -> bool:
-    """True only when the type records that the contact reached Nick (inbound or two-way)."""
+    """True only when the type records that the contact reached the user (inbound or two-way)."""
     return classify(kind) in REPLY_VERDICTS
 
 
 def is_send(kind: str | None) -> bool:
-    """True only when the type records that Nick reached the contact (outbound or two-way)."""
+    """True only when the type records that the user reached the contact (outbound or two-way)."""
     return classify(kind) in SEND_VERDICTS
 
 
@@ -134,7 +134,7 @@ def open_reply(section_lines: list[str]) -> tuple[str, str, str] | None:
 
     Why (2026-11-02): one reply was being logged twice, once by /follow-up and again by
     /networking or /remember, or by a second /follow-up run, and day_check counted it twice.
-    A second reply from the same contact with no message from Nick in between is usually that
+    A second reply from the same contact with no message from the user in between is usually that
     same reply, so both writers refuse it unless the caller says it is a new one.
 
     "Newest" is the latest date; on the same date, the entry nearer the top of the section,

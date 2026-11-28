@@ -81,7 +81,7 @@ def all_backups(root: Path | None = None) -> list[Path]:
     # By whole path components. A bare string prefix let a root `.../wt1` claim the
     # backups of `.../wt10` (and `.../wt` those of `.../wt2`), which a parallel run with
     # one worktree per worker would hit on every pass. Codex F4, 2026-10-06; fixed
-    # 2026-10-28, approved by Nick.
+    # 2026-10-28, approved by the user.
     r = Path(root).resolve()
     return [b for b in found if source_of(b) == r or r in source_of(b).parents]
 

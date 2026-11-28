@@ -6,7 +6,7 @@ stderr-only), so "faster without losing function" had no number. The 2026-11-16 
 telemetry run (output/infra-backlog/111626-telemetry/111626-synthesis.md) measured the
 per-call cost directly: the PreToolUse:Bash wall p50 went from 113 ms to 239 ms in five
 weeks (W42 to W46) as hooks per call went from 17 to 24, and real blocks cost a retry turn
-each. RULING Q8 (data/workstreams/hooks.md, Nick, 2026-11-16) made it a standing probe.
+each. RULING Q8 (data/workstreams/hooks.md, owner ruling, 2026-11-16) made it a standing probe.
 
 WHAT IT READS. The Claude Code debug logs, ~/cc-debug-*.log, which exist only for sessions
 launched with --debug. Only files modified inside the window are opened, and only lines
@@ -40,7 +40,7 @@ workstream_state.py surfaces a workstream whenever its value changes: 50 ms band
 2026-11-16 p50 (244 ms) on a band edge, which would surface daily as noise.
 A reading that cannot be taken (no Bash timing in the window, an unreadable log, or a
 window that is not a real past interval: --days below 0 or a non-finite --now) is exit 2
-with {"error": ...} on stdout and the same text on stderr, never a zero: if Nick stops
+with {"error": ...} on stdout and the same text on stderr, never a zero: if the user stops
 launching with --debug, the probe errors, and an error always surfaces. The stderr copy is
 what workstream_state.py shows, since it reads only stderr when the exit is not ok.
 

@@ -144,7 +144,7 @@ def contact_note_refusal(note: str, destinations: list, net_content: str) -> dic
     elif refusal and refusal["code"] == "possible_duplicate_reply":
         e = refusal["existing"]
         refusal["message"] = (f"{refusal['name']} already has a reply logged with no message "
-                              f"from Nick after it ({e['date']} | {e['type']}). If this note is "
+                              f"from the user after it ({e['date']} | {e['type']}). If this note is "
                               f"that reply, it is already counted. If it is a new message from "
                               f"them, rerun this destination with \"new_reply\": true.")
     return refusal
@@ -170,7 +170,7 @@ def apply_contact_note(note: str, dest: dict, repo_root: Path) -> dict:
     if d not in ("in", "out", "both", "none"):
         return {"status": "error", "type": "contact_note", "code": "direction_required",
                 "message": "contact_note needs direction in, out, both or none: did they "
-                           "reach Nick (in), did Nick reach them (out), both in this note "
+                           "reach the user (in), did the user reach them (out), both in this note "
                            "(both), or neither (none)?"}
     summary = " ".join(note.split())  # one header line
     cmd = [_sys.executable, str(Path(__file__).resolve().parent / "networking_write.py"),

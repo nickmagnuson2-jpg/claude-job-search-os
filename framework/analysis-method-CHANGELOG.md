@@ -7,7 +7,7 @@
 that. The frame schema gains an optional `deck` field (a path relative to the frame's
 directory); `frame_write` passes it as `--deck`, and refuses a write whose declared deck is
 blank or not a file, because passing a missing deck would put F15 back to CANNOT_RUN while the
-frame claims a deck. No `schema_version` bump: the field is optional. Decided by Nick
+frame claims a deck. No `schema_version` bump: the field is optional. Decided by the user
 2026-09-23 as part of closeout build row B6. The other two parts of that row
 (`fit_chart_viewbox` invocation, `deck_to_pdf` refusal without a recorded waiver) are not built.
 
@@ -76,7 +76,7 @@ Cross-model review 2026-09-19, F3.
 
 ## 2026-08-31 — the frame location became canonical and enforced
 
-**Decision (Nick):** `output/<slug>/frame.yaml` is the canonical location for frame state.
+**Decision (owner ruling):** `output/<slug>/frame.yaml` is the canonical location for frame state.
 `framework/analysis-method.md` had declared this since v1; nothing enforced it, and three
 conventions were live in the tree simultaneously:
 

@@ -10,6 +10,12 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
+# The location policy is the user's (data/location.yaml, gitignored). Tests run under a
+# fixed fixture copy of the policy the scanner tests were written against, so they check
+# the same behaviour in any checkout; a test of another policy sets its own path.
+os.environ.setdefault("JOBSEARCH_LOCATION_CONFIG",
+                      str(REPO_ROOT / "tests/fixtures/location/sf-policy.yaml"))
+
 # Single source of truth for the refusal code and for what counts as a stranded backup,
 # shared with tools/mutation_check.py, which matches on the exit code. See that module.
 sys.path.insert(0, str(REPO_ROOT / "tools"))

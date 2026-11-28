@@ -84,7 +84,7 @@ def rule_id(bulk_rule: str) -> str:
     Keyed on the rule TEXT rather than an assigned number so an approval cannot
     silently transfer to a different rule if the rules are ever reordered or
     re-emitted. Change the wording and the id changes, which is the correct
-    behaviour: an approval applies to the rule Nick actually read.
+    behaviour: an approval applies to the rule the user actually read.
     """
     return hashlib.sha1(bulk_rule.encode("utf-8")).hexdigest()[:8]
 
@@ -201,7 +201,7 @@ def cohort_id(destination: str, confidence: str) -> str:
 
 
 def cmd_approve(root: Path, rule_ids: list[str], note: str, sign=None) -> None:
-    """Record Nick's approval of one or more bulk rules, each signed with his Touch ID key.
+    """Record the user's approval of one or more bulk rules, each signed with his Touch ID key.
 
     S16 (2026-10-27): the approver used to be a free argument any caller could pass, so a
     row saying "nick" proved nothing. Now every row carries a signature from

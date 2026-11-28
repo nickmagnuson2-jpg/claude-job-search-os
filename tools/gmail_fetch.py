@@ -291,7 +291,7 @@ def build_inbox_filename(date_str: str, sender: str, subject: str) -> str:
 
     date_str: RFC 2822 date from Gmail header, or epoch milliseconds as string.
               Examples: "Mon, 01 Mar 2026 10:30:00 +0000" or "1740825000000"
-    sender:   From header (e.g., "Nick <nick@example.com>" or "jobs@company.com")
+    sender:   From header (e.g., "Pat Example <pat@example.com>" or "jobs@company.com")
     subject:  Email subject line
 
     Returns: "YYYYMMDD-HHMMSS-{slug}.md"

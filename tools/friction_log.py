@@ -31,7 +31,7 @@ surface is block-as-designed, a `harness:<kind>` surface is harness, an "FP:" na
 false-positive-block; the auto-loggers write these markers), else "friction". A legacy row with an
 empty Kind cell is a defect until `migrate-kinds` assigns one; the migration applies only
 the plan whose SHA-256 the caller passes back, so the ledger cannot change between the
-report Nick approved and the write.
+report the user approved and the write.
 
 Examples:
   friction_log.py append living_log_append.py "rejects multi-line text" \\
@@ -733,7 +733,7 @@ def cmd_dedup(args: argparse.Namespace) -> None:
 # ---------------------------------------------------------------- migrate-kinds
 
 # Rules for a legacy row with no Kind, in order; the first that matches wins. Each is named
-# in the dry-run report, so Nick approves the rule set and its counts, not row by row.
+# in the dry-run report, so the user approves the rule set and its counts, not row by row.
 # Source: design v4 section 3 and org 68's rulings of 2026-11-22.
 MIGRATION_RULES = (
     ("block-surface", "block-as-designed",
@@ -846,7 +846,7 @@ def cmd_migrate_kinds(args: argparse.Namespace) -> None:
 # ------------------------------------------------------------------ close-stale
 # A counting, unresolved row whose last fire is past the half-life is closed as stale.
 # The half-life is never read here: learning_state.freshness_state decides, with tool
-# friction as kind MACHINERY (Nick, 2026-11-25: "the same method so the half live";
+# friction as kind MACHINERY (owner ruling, 2026-11-25: "the same method so the half live";
 # ruled 2026-11-22 07:03 in data/workstreams/memory-hygiene.md). The close is the RESOLVED
 # marker with a "(stale:" tag, so it counts as closed everywhere and reads apart from a fix;
 # a re-fire reopens it (reopened_fix, or the auto-loggers' --fix).
@@ -950,14 +950,14 @@ def cmd_close_stale(args: argparse.Namespace) -> None:
         "window": {"start": str(start), "end": str(end)},
         "due": {"count": len(plan["due"]), "rows": [_public(r) for r in plan["due"]]},
         "open": {"count": len(plan["open"]), "rows": [_public(r) for r in plan["open"]]},
-        # Rows with no date that the shared rule judged stale: shown so Nick's close list
+        # Rows with no date that the shared rule judged stale: shown so the user's close list
         # names any row that was swept in without a dated fire.
         "undated": [_public(r) for r in chosen_by["both"] if r["_last"] is None],
     }
     if args.dry_run:
         ok({"action": "dry-run", **report})
     if not args.scope:
-        fail(f"--apply needs --scope {'|'.join(STALE_SCOPES)} (no default: Nick picks it)")
+        fail(f"--apply needs --scope {'|'.join(STALE_SCOPES)} (no default: the user picks it)")
     if not args.expect_plan:
         fail("--apply needs --expect-plan <plan_sha256[scope] from the approved dry run>")
     chosen = chosen_by[args.scope]

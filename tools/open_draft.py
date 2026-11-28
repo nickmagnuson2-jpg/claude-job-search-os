@@ -47,7 +47,7 @@ STALE_AFTER_SECONDS = 120
 # The staging file is renamed once compose has been OPENED. Until 2026-10-06 the suffix
 # was `.sent`, which nothing here ever observed: opening a compose window is not sending.
 OPENED_SUFFIX = ".opened"
-# CVs are all named MMDDYY-magnuson.pdf, so two different ones look the same in a file
+# CVs are all named MMDDYY-<cv_stem>.pdf, so two different ones look the same in a file
 # picker. On 2026-10-08 the previous day's CV went out on a reply for that reason.
 DEFAULT_STAGING_DIR = os.path.join("~", "Documents", "to-send")
 # Only a folder carrying this marker is ever emptied, so pointing the override at an
@@ -77,7 +77,7 @@ def record_draft():
               f"no record to compare with what gets sent.")
         return
     print(f"\nDraft captured as {capture_id}.")
-    print("After Nick sends it (or decides not to), record which, in ONE of these forms:")
+    print("After the user sends it (or decides not to), record which, in ONE of these forms:")
     print(f"  PYTHONIOENCODING=utf-8 python3 tools/draft_capture.py confirm {capture_id} unchanged")
     print(f"  PYTHONIOENCODING=utf-8 python3 tools/draft_capture.py confirm {capture_id} edited "
           f"--body-file <file with the sent text> [--screenshot <image>]")
@@ -89,7 +89,7 @@ def record_draft():
           "--lesson \"<text from that row>\", or pass --no-lesson \"<why nothing was learned>\".")
     if waiting > 1:
         print(f"NOTE: {waiting - 1} earlier draft(s) are still unconfirmed "
-              f"(`draft_capture.py pending`). Ask Nick what happened to them.")
+              f"(`draft_capture.py pending`). Ask the user what happened to them.")
 
 
 def consume_draft():

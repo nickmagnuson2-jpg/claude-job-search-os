@@ -1,0 +1,7 @@
+# Test fixture: a New York policy, as a second user would write it.
+home:
+  terms: ["new york", "nyc", "manhattan", "brooklyn"]
+  aliases: {"n.y.c.": "nyc"}
+nearby: ["jersey city", "hoboken", "stamford"]
+region: ["new jersey", "long island", "westchester"]
+remote: drop

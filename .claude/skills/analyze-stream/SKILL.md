@@ -1,6 +1,6 @@
 ---
 name: analyze-stream
-description: Analyze a long recorded livestream, conference session, podcast, or workshop (45 min to many hours) for Nick. Downloads the audio, transcribes it with local Whisper in overlapping segments, reviews transcription anomalies, extracts evidence per chunk, synthesizes insights against Nick's goals and systems, and runs an adversarial verification pass before anything is reported. Use when Nick shares a stream or recording link, says "analyze this livestream", "run the pipeline on day 2", or a recording email arrives for an event he registered for.
+description: Analyze a long recorded livestream, conference session, podcast, or workshop (45 min to many hours) for the user. Downloads the audio, transcribes it with local Whisper in overlapping segments, reviews transcription anomalies, extracts evidence per chunk, synthesizes insights against the user's goals and systems, and runs an adversarial verification pass before anything is reported. Use when the user shares a stream or recording link, says "analyze this livestream", "run the pipeline on day 2", or a recording email arrives for an event he registered for.
 argument-hint: <url or "day N of <event>"> [stream_type] [focus]
 user-invocable: true
 allowed-tools: Read(*), Grep(*), Glob(*), Write(output/**), Write(data/source-transcripts/**), Bash, Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, mcp__claude_ai_Gmail__search_threads, mcp__claude_ai_Gmail__get_thread
@@ -10,7 +10,7 @@ allowed-tools: Read(*), Grep(*), Glob(*), Write(output/**), Write(data/source-tr
 
 Deterministic steps run through `tools/stream_pipeline.py` and `tools/stream_validate.py`. LLM steps run through the Agent tool with the prompts below. Every command prefixes `PYTHONIOENCODING=utf-8`.
 
-**Custody rule.** The source audio (m4a) is kept. Only WAVs are deleted (`clean-wav`). Never delete the m4a unless Nick asks for that specific file.
+**Custody rule.** The source audio (m4a) is kept. Only WAVs are deleted (`clean-wav`). Never delete the m4a unless the user asks for that specific file.
 
 **Profile guard.** Before synthesis, confirm `data/profile.md` and `data/goals.md` exist with real content.
 
@@ -27,11 +27,11 @@ Deterministic steps run through `tools/stream_pipeline.py` and `tools/stream_val
 ## Step 0: Discover the recording
 
 Check, and write down what each returned, before saying a recording does not exist:
-1. The URL Nick gave.
+1. The URL the user gave.
 2. Gmail: `search_threads` for the event name and "recording" in the last 7 days.
 3. The event page (Luma or vendor).
 4. The host's X account.
-5. **If the URL is a social repost of a video** (an X, LinkedIn or similar post whose video is not the poster's own recording), check what the video actually is before `transcribe`: find the original (search the title and the speaker) before `acquire`, then match one distinctive line from the start of the reupload against the original's official captions, in Step 1 between `acquire` and `transcribe`. A caption like "X dropped a 2-hour masterclass on Y" is a label, not evidence of content. Report the match (original id, offset, line) to Nick before spending on the pipeline. Origin 2026-11-02: an "agents masterclass" repost was Karpathy's early-2025 "How I use LLMs" from 7:01, with no agent content; see `feedback_a_url_slug_is_not_a_source`.
+5. **If the URL is a social repost of a video** (an X, LinkedIn or similar post whose video is not the poster's own recording), check what the video actually is before `transcribe`: find the original (search the title and the speaker) before `acquire`, then match one distinctive line from the start of the reupload against the original's official captions, in Step 1 between `acquire` and `transcribe`. A caption like "X dropped a 2-hour masterclass on Y" is a label, not evidence of content. Report the match (original id, offset, line) to the user before spending on the pipeline. Origin 2026-11-02: an "agents masterclass" repost was Karpathy's early-2025 "How I use LLMs" from 7:01, with no agent content; see `feedback_a_url_slug_is_not_a_source`.
 
 ## Step 1: Acquire and transcribe
 
@@ -43,11 +43,11 @@ PYTHONIOENCODING=utf-8 python3 tools/stream_pipeline.py acquire "<url>" --slug <
 ffmpeg -hide_banner -loglevel error -y -t 120 -i "<media>" -ar 16000 -ac 1 -c:a pcm_s16le "<media>.head.wav"
 whisper-cli -m ~/.cache/whisper-cpp/ggml-large-v3-turbo.bin -f "<media>.head.wav" -l en -otxt -of "<media>.head" -np
 ```
-Match one distinctive line from `<media>.head.txt` against the original's official captions and report the match to Nick. If nothing matches, or it matches a different talk than the post claims, stop here.
+Match one distinctive line from `<media>.head.txt` against the original's official captions and report the match to the user. If nothing matches, or it matches a different talk than the post claims, stop here.
 ```bash
 PYTHONIOENCODING=utf-8 python3 tools/stream_pipeline.py transcribe --slug <slug> --date <date>
 ```
-`acquire` tries without cookies. On HTTP 402/403, tell Nick and ask before retrying with browser cookies. `transcribe` runs in the background for long streams (about 25 min per 9 h on the current machine; segmented timing is still being measured). Report `failed` segments and `seam_recovered_cues` from its output.
+`acquire` tries without cookies. On HTTP 402/403, tell the user and ask before retrying with browser cookies. `transcribe` runs in the background for long streams (about 25 min per 9 h on the current machine; segmented timing is still being measured). Report `failed` segments and `seam_recovered_cues` from its output.
 
 ## Step 2: Review anomalies
 
@@ -62,7 +62,7 @@ For each anomaly, read the printed context and decide:
 ```bash
 PYTHONIOENCODING=utf-8 python3 tools/stream_pipeline.py dispose --slug <slug> --date <date> --id A3 --as hold_screen
 ```
-Show Nick the anomaly list with dispositions in the final report.
+Show the user the anomaly list with dispositions in the final report.
 
 ## Step 3: Chunk
 
@@ -73,7 +73,7 @@ It refuses while any anomaly is undisposed.
 
 ## Step 4: Extract (one goal-blind pass, parallel)
 
-One Agent per chunk, `model: sonnet`, all launched in one message. The prompt receives the chunk path and stream parameters only. **Do not include Nick's goals, profile, or CLAUDE.md.**
+One Agent per chunk, `model: sonnet`, all launched in one message. The prompt receives the chunk path and stream parameters only. **Do not include the user's goals, profile, or CLAUDE.md.**
 
 Prompt template:
 
@@ -92,13 +92,13 @@ After all return, run `stream_validate.py form` on every form yourself. The exte
 One Agent, `model: opus`. Inputs: all forms (items with `verified: false` may not be cited), raw chunks, `CLAUDE.md`, `data/goals.md`, `data/professional-identity.md`, prior analyses found by grepping `output/analysis/` for the subject name, stream parameters.
 
 Required in the prompt:
-- Read the forms, then do a **goal-aware retrieval pass over the raw chunks** for themes that matter to Nick and for findings that span chunks. Forms alone miss cross-chunk findings.
+- Read the forms, then do a **goal-aware retrieval pass over the raw chunks** for themes that matter to the user and for findings that span chunks. Forms alone miss cross-chunk findings.
 - Before recommending any build, check whether the repo already does it.
 - **Every quoted string is followed on the same line by an evidence tag**: `[transcript H:MM:SS]` or `[file relative/path.md]`. Quotes are verbatim from the tagged source.
 - A person's name not spoken on stream is followed by `(from the agenda)` in the same sentence.
 - Discount rules for the `stream_type` (vendor_demo: unscripted failures and conceded gaps weigh more than scripted wins; metrics are self-reported; a pre-made example is not live output).
 - Sections: 1 Verdict; 2 What the stream was (segments with times); 3 Evidence discount; 4 Capability shown vs claimed (table); 5 Systems insights (target file or skill, effort, confidence tag); 6 Search and wisdom insights (confidence tag); 7 Where it does NOT fit (non-empty); 8 Next actions or "nothing to build"; 9 Coverage note.
-- Confidence tags `(strong)`, `(lean)`, `(unsure)` on every item in 5 and 6. No em dashes. Plain literal language. No compensation, family, or other private personal content. No inferred role titles for Nick.
+- Confidence tags `(strong)`, `(lean)`, `(unsure)` on every item in 5 and 6. No em dashes. Plain literal language. No compensation, family, or other private personal content. No inferred role titles for the user.
 - Output path: `output/analysis/MMDDYY-<slug>.md`, with `Last updated:` header.
 
 Then run:
@@ -126,7 +126,7 @@ It writes `output/analysis/MMDDYY-<slug>-verify.md` with a ledger table `| ID | 
 2. Apply every SOFTEN, DROP, and FIX-FACT. Re-run `stream_validate.py doc`.
 3. Add a one-line verification note under the doc header with the verdict counts.
 4. `clean-wav`.
-5. Report to Nick: verdict, top insights with confidence tags, what verification changed, anomaly dispositions, cost (agent count, tokens if known), and any tuning observations for `output/analysis/091626-stream-pipeline-hand-run-learnings.md` (append new L# entries with measurements).
+5. Report to the user: verdict, top insights with confidence tags, what verification changed, anomaly dispositions, cost (agent count, tokens if known), and any tuning observations for `output/analysis/091626-stream-pipeline-hand-run-learnings.md` (append new L# entries with measurements).
 
 ## Known limits
 

@@ -5,7 +5,7 @@ The rules for each field are in `framework/artifact-workflow.md` section 2. Appe
 header; every Entry carries its own `duration` and `who`.
 
 `tools/check_build_log_present.py` reads `reader_ask:` (a quoted value, not the placeholder) and
-blocks build files in the folder until it is filled. Only Nick writes the alternative line,
+blocks build files in the folder until it is filled. Only the user writes the alternative line,
 `waived: nick YYYY-MM-DD (<reason>)`, for a build that is not for a reader.
 
 ```markdown

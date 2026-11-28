@@ -30,7 +30,7 @@ mattering, and the discount rule becomes structural instead of something to reme
 
 THE OUTPUT HAS A CONSUMER
 -------------------------
-Nick, 2026-09-03: "I want to make sure that we don't fall into the same trap as
+owner ruling, 2026-09-03: "I want to make sure that we don't fall into the same trap as
 yesterday, making sure that the output there actually feeds into something else." That
 trap is precise: the career scanner scored ~30 roles a night for three weeks into a file
 nothing read. So this tool does not merely write a report. Every run appends a ledger
@@ -215,10 +215,10 @@ class Model:
     # rendered-page review exists to catch. Default is "none": a model added tomorrow is
     # assumed blind until someone checks its help output.
     image_via: str = "none"
-    # PROMPT PII GATE (Nick, 2026-11-28: "make sure that no personal PII is passed to
+    # PROMPT PII GATE (owner ruling, 2026-11-28: "make sure that no personal PII is passed to
     # Grok"). The jail stops the model READING private files; this stops us SENDING
     # private text: run() scans the assembled prompt against the PII denylist before
-    # dispatch and refuses on any hit. Narrow by Nick's rule (start narrow, widen only on
+    # dispatch and refuses on any hit. Narrow by the user's rule (start narrow, widen only on
     # new fires): set for grok only.
     pii_gate: bool = False
 
@@ -431,7 +431,7 @@ def sandbox_policy(repo_root, extra_writable=(), deny_output: bool = False,
 # Directories searched for a model binary when it is not already on PATH. Claude Code's
 # Bash tool does not inherit the login shell's full PATH, so a binary the operator can
 # run interactively is invisible here. cursor-agent installs to ~/.local/bin, which is
-# on Nick's interactive PATH and not on this one -- the grok dispatch therefore died
+# on the user's interactive PATH and not on this one -- the grok dispatch therefore died
 # with "command not found" while codex worked, and the failure read as a normal non-zero
 # run rather than as a missing dependency. 2026-09-16.
 EXTRA_BIN_DIRS = (Path.home() / ".local" / "bin", Path.home() / "bin")
@@ -733,7 +733,7 @@ def gate_prompt(prompt: str, tokens: list[str], words: list[str]) -> tuple[str, 
     """(the prompt to send, the hits that must block). New text (target, claims,
     questions, every non-base diff line) BLOCKS on a denylist token or a target word.
     Base lines (removed, unchanged) are REDACTED in the prompt that is sent, never
-    excused: Nick, 2026-11-28, no personal PII passed to Grok (Grok r1 F1). Matching is
+    excused: owner ruling, 2026-11-28, no personal PII passed to Grok (Grok r1 F1). Matching is
     check_public_pii's own."""
     from check_public_pii import find_pii, find_target_words
 
@@ -1207,7 +1207,7 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
         "report_written": report.is_file(),
         "report_fresh": report_fresh,
         "verified": verified,
-        # THE TREE KEY (Nick, 2026-11-16): the gate accepts this row for a push whose
+        # THE TREE KEY (owner ruling, 2026-11-16): the gate accepts this row for a push whose
         # tip has this exact tree, whatever was committed after. Always present; None
         # means "unknown", which covers nothing (see reviewed_tree).
         "tree": tree,
@@ -1372,7 +1372,7 @@ def open_p0_line(repo_root: Path, paths) -> str:
     WHY (feedback_stop_when_findings_shrink_while_cost_stays_flat, built 2026-10-29). Review
     loops kept running after the last P0 closed because nothing on screen said which
     findings block. The count is the gate's own (cross_model_gate.open_p0_against: open,
-    or parked without Nick's acceptance), imported so the two cannot disagree.
+    or parked without the user's acceptance), imported so the two cannot disagree.
 
     From a linked worktree it reads the MAIN checkout's ledger (2026-11-22): that is where
     the gate reads and where finding_write records dispositions, so the worktree's copy

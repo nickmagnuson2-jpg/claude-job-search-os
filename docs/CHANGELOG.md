@@ -15,7 +15,7 @@ Forked from raphaotten/claude-interview-coach (MIT / CC BY 4.0).
   - a sentence that was not a completion claim (a proposal, to-do, negation or example)
   - a tokenizer cut, a library name, or another subject's action
   Each block cost a turn. Patching it over eleven weeks moved the false-positive shapes
-  around without producing a single true catch. Ruling: Nick, 2026-11-23.
+  around without producing a single true catch. Ruling: owner ruling, 2026-11-23.
 - The file was last changed in 5ebfb4f6 and is present through b2495952, so git history
   holds it if it is ever wanted back. `tests/scripts/test_retired_hooks.py` keeps it unwired,
   off disk and out of every registry.
@@ -346,7 +346,7 @@ calendar access behind Touch ID. Guard edits were approved by the owner.
 **What prompted it.** Whether a networking note was a reply or a send was decided by
 rules that read its English. Every review round found a new phrasing they got wrong, so
 the rules never converged. The direction is now a field set when the interaction is
-logged, decided by Nick.
+logged, decided by the user.
 
 **Changed**
 - **`networking_write.py log` requires `--direction in|out|both|none`.** It is stored in
@@ -378,7 +378,7 @@ kill them, except six equivalent mutants allowlisted with traced reasons; both f
 **What prompted it.** The 10/23 push left a set of parked review findings. They were
 fixed on one branch, and two mistakes from the same night that had recurred (a commit
 made while its PII scan had failed, and a wait loop that could never end) became checks
-that run without anyone remembering them. Guard edits were approved by Nick.
+that run without anyone remembering them. Guard edits were approved by the user.
 
 **New gates**
 - **`tools/precommit_pii_guard.py` (new, run by `tools/hooks/pre-commit`)**: refuses a
@@ -406,7 +406,7 @@ that run without anyone remembering them. Guard edits were approved by Nick.
 **What prompted it.** The repo link was going out on LinkedIn, so the front page and every
 public doc were rewritten for a first-time reader and scrubbed of personal detail. The same
 day a second session worked down the queue of memory rules waiting for a mechanical check.
-Every guard edit below was approved by Nick and reviewed by Codex and Grok before the push.
+Every guard edit below was approved by the user and reviewed by Codex and Grok before the push.
 
 **Public docs and privacy**
 - **README rewritten** in the third person for a reader who has never used Claude Code:
@@ -436,7 +436,7 @@ Every guard edit below was approved by Nick and reviewed by Codex and Grok befor
 - **`check_draft_voice.py`** blocks "please make sure" and "send it my way" in an outbound
   draft.
 - **`check_prep_doc.py` check 7**: the Primary proof may not name a source the owner has
-  called too dated to lead with (`DATED_PROOF_SOURCES`) unless the doc records Nick's override
+  called too dated to lead with (`DATED_PROOF_SOURCES`) unless the doc records the user's override
   with a reason, on the Primary line or the line after it.
 - **`check_deck_craft.py`** now runs frame check F15 (every number a page prints must come
   from a cited fact), which never ran on a real build before.
@@ -487,7 +487,7 @@ Every guard edit below was approved by Nick and reviewed by Codex and Grok befor
 ## 2026-10-22: Deterministic /scan-jobs, one slugify, and a post readout tool
 
 **What prompted it.** `/scan-jobs` scored roles with a prose percentage rubric while the
-deterministic scorer sat unused (finding 45.F1). Nick asked for the skill to be as
+deterministic scorer sat unused (finding 45.F1). The user asked for the skill to be as
 deterministic as possible, and the same day's reviews kept finding small tools that had
 each grown their own copy of one function.
 
@@ -525,7 +525,7 @@ each grown their own copy of one function.
 
 **What prompted it.** A fix to `check_save_claims.py` added a fifth way to answer "does
 this claimed file exist", the question four earlier helpers already answered separately.
-Nick asked for the simpler shape, then for the same technique wherever it applied without
+The user asked for the simpler shape, then for the same technique wherever it applied without
 losing behavior. Measured each time: identical copies only, behavior verified on real
 data, mutation-tested.
 
@@ -721,7 +721,7 @@ already-rejected companies.** An agent producing a target shortlist reasons from
 cannot see `data/job-pipeline.md`, so a closed company looks identical to a fresh lead. It happened
 twice: on 2026-09-08 the miss was caught only because the company sat in always-loaded Critical
 Context, and on 2026-09-14 two companies that did **not** sit there were ranked #1 and #3 and reached
-Nick in a written summary. The tool takes a company list and reports which are already tracked and on
+The user in a written summary. The tool takes a company list and reports which are already tracked and on
 which rows (`active_pipeline` / `terminal_history_only` / `mixed_history` / `ambiguous_name` /
 `not_found`), wired as a mandatory step into `/research-company` 4b and `/discover-companies` 3.
 
@@ -910,10 +910,10 @@ here so this entry is not mistaken for the whole day.
 
 ## 2026-09-03: a null read as a zero, an unwired gate, and a hold-back reversed
 
-Three changes, and the first one is the one that reached Nick as a false statement.
+Three changes, and the first one is the one that reached the user as a false statement.
 
 **`mutation_report.py` reported unmeasured tools as tools whose tests kill nothing.** The morning
-brief told Nick that `check_public_pii.py`, the gate standing between this public repo and real
+brief told the user that `check_public_pii.py`, the gate standing between this public repo and real
 names, had no effective tests. It had killed 271 of 271 the previous day. The line was
 `dead = [r for r in ok if r["mutants"] and not (r.get("killed") or 0)]`: the `ok` partition
 excluded only statuses starting with `UNAUDITED`, so a `status: "error"` row with `killed: null`
@@ -949,7 +949,7 @@ own build. It is now generalized from one hardcoded phrase to a table
 the block containing `NotebookEdit`, for which `new_content()` returns no content and the
 registration would have been decorative. The table carries a per-row `scope`: the load/bearing row
 is `all` and keeps its original reach, while the mannered-prose rows are `authored` and stand down
-on verbatim trees, Nick's dated reflections, the interaction logs, and his own identity files.
+on verbatim trees, the user's dated reflections, the interaction logs, and his own identity files.
 `coaching/progress/`, `data/people/` and `_`-prefixed reflections are gated, because they hold
 Claude-authored synthesis and exempting those trees would let the prose land there and be copied
 into a gated artifact later. A cross-model review marked six of eight claims in the build plan
@@ -961,7 +961,7 @@ that the prose is good. Chat output and Bash-written content remain ungated. Mut
 to spare. `Three Identity Docs`, `Workbook Outputs Update Existing Docs` and `Projects` moved
 verbatim to `docs/data-file-conventions.md`, joining the sibling subsection moved there on
 2026-08-14. **This reverses a deliberate hold-back.** The 2026-08-14 entry below records
-`Three Identity Docs` as held back for "boundary rules whose violation is silent." Nick was shown
+`Three Identity Docs` as held back for "boundary rules whose violation is silent." The user was shown
 that entry and the arithmetic (restoring it alone puts the file back over the limit at 41,011) and
 chose to keep it moved; the pointer names all three identity files as its trigger. `Write-Only
 Files` and `Resume Bullets vs Spoken STAR` stayed resident, the latter because it is phrased as a
@@ -1445,7 +1445,7 @@ describing a multi-step procedure. It was compressed in place to 7,613 bytes rat
 because directives must not be paged out of the always-loaded tier.
 
 **The justification went to `docs/self-improvement-loop.md`, and that file contains NO directives.**
-The first design put a full verbatim copy there. That was rejected on Nick's question "how do I
+The first design put a full verbatim copy there. That was rejected on the user's question "how do I
 mitigate duplication drift?", and the honest answer was that a line saying "change it in both
 places" is prose, which by this repo's own first Hard Rule is not built. **Two copies of this exact
 protocol have already drifted once**, costing 384 of 403 `feedback_*.md` files their visibility to
@@ -1513,7 +1513,7 @@ It also flagged `## Repository Structure` as REVIEW; the three-memory-roots tree
 rule-bearing (never search the rsync mirrors, never delete them) and was the source fix for a
 trap that had fired three times.
 
-**`## Self-Improvement Loop` (9,913 bytes, 24.8%) stays in CLAUDE.md by Nick's call.** A
+**`## Self-Improvement Loop` (9,913 bytes, 24.8%) stays in CLAUDE.md by the user's call.** A
 compression-in-place is queued instead of a move, and it is a REWRITE, not a relocation, so byte
 conservation cannot vouch for it and the rules diff fails open by construction (same detector on
 both sides). It gets a rule-by-rule preservation table reviewed before anything is written.
@@ -1641,7 +1641,7 @@ returned UNCONVERGED and correctly concluded the design could not work — publi
 overwhelmingly markdown, capitalization does not separate the cases, and the hook sees only
 `new_string` on an Edit so surrounding context is unavailable.
 
-**What worked:** Nick renamed the pipeline cell to the company's domain-style form, which is not an
+**What worked:** the user renamed the pipeline cell to the company's domain-style form, which is not an
 English word. Measured before/after — ambiguous tier 1 → 0, BLOCK list 0 → 1 (plus the slug form);
 an ordinary-prose public write now exits 0 unflagged, and a public write containing the company
 token exits 2 and blocks. A three-byte edit where the alternative was unshippable. The dossier and
@@ -1723,7 +1723,7 @@ delivery, and must not be generalized to PreToolUse. No hook behavior changed.
 **Why this entry is a backfill.** Six pushes went out before any changelog entry was written.
 `tools/check_changelog_currency.py` exists to prevent exactly that and did not fire: run directly,
 it exits 0 with no stdout and no stderr, and every return path in it is `return 0`. It is a third
-instance of the defect above — a guard that cannot reach the agent it is guarding. Nick supplied
+instance of the defect above — a guard that cannot reach the agent it is guarding. The user supplied
 the correction the hook could not.
 
 ## 2026-08-14: CLAUDE.md 41.1KB -> 37.2KB, data-file conventions moved to docs/data-file-conventions.md
@@ -1886,7 +1886,7 @@ the PDF render: the PDF is what gets read on paper, so a defect that reaches it 
 already done its work.
 
 **The transcript gets scanned for domain exclusions before a bound proof is deployed.**
-`transcript_exclusions.py`, scoped to the counterpart by default (Nick uses "never"
+`transcript_exclusions.py`, scoped to the counterpart by default (the user uses "never"
 constructions himself; surfacing his own line would block a valid proof). `hit_count: 0`
 is explicitly not a clearance — every output carries a `coverage` string saying
 paraphrases are not detected. `/follow-up` Step 3e runs on every follow-up type and emits
@@ -2089,7 +2089,7 @@ Also: `backup-data.sh` now backs up the newly-private config files, and derives 
 - **`check_script_error_logged.py` Branch B (traceback capture)**: the friction-log hook now also catches Python crashes that do **not** follow the `tools/*.py` `{"status":"error"}` JSON contract — inline `python3 - <<heredoc` scripts and skill helpers outside `tools/` that raise a traceback. A traceback is an unambiguous crash signal (no graceful-empty carve-out); surface name is derived from the command's tools script, then skill name, then deepest real `.py` frame. The two self-referential scripts (`friction_log.py`, `check_script_error_logged.py`) are excluded to avoid logging loops. Origin: the `/ss` U+202F hand-typed-path `FileNotFoundError` (2nd fire 2026-06-18) was invisible to the old JSON-contract-only path.
 
 ### Fixed
-- **`networking_write.py log` reply-direction false-flip**: logging Nick's *own* outbound reply ("Replied to her intro") previously flipped the matching `outreach-log.md` row to `Replied`, which means the *recipient* replied. The new `reply_received()` heuristic only flips on an inbound subject ("she replied", "heard back", "reply from"); an outbound marker ("replied to", "my reply", "I replied") suppresses the flip. Explicit `--reply-received` / `--no-reply-flip` flags override the heuristic. New tests in `tests/scripts/test_networking_write.py`.
+- **`networking_write.py log` reply-direction false-flip**: logging the user's *own* outbound reply ("Replied to her intro") previously flipped the matching `outreach-log.md` row to `Replied`, which means the *recipient* replied. The new `reply_received()` heuristic only flips on an inbound subject ("she replied", "heard back", "reply from"); an outbound marker ("replied to", "my reply", "I replied") suppresses the flip. Explicit `--reply-received` / `--no-reply-flip` flags override the heuristic. New tests in `tests/scripts/test_networking_write.py`.
 - **`/learn` `args`-binding guard**: some runtimes deliver the workflow `args` parameter as a JSON-encoded *string* rather than an object, so `cfg.topic` read undefined and the run silently fell back to the `'UNSPECIFIED TOPIC'` placeholder (observed 2026-06-15, ~700k tokens wasted on agents that correctly refused to fabricate). `learn-workflow.js` now self-parses the string case (`string → JSON.parse → config`); SKILL.md documents the failure signature.
 
 ### Origin
@@ -2100,11 +2100,11 @@ Also: `backup-data.sh` now backs up the newly-private config files, and derives 
 ## 2026-06-14: /checkout proposes milestone accomplishment candidates (propose-only, anti-inflation)
 
 ### Added
-- **`/checkout`**: new **Step 4e** ("Surface accomplishment candidates") scans the day's already-computed artifacts — substantive work (outputs, memories, reflections, inbox), the day's System Changes, and any win-shaped reflection — and proposes 0-2 milestone-level wins for `data/accomplishments.md`. Reuses Step 1 inputs (no new reads). Candidates must clear a strict three-part bar to qualify: **milestone, not maintenance** (a landed onsite, shipped dossier, compounding capability — not a log entry or hook fix); **process win, not career-history** (about the search, not a resume bullet); and **stands on its own a week from now**. Default output is **zero candidates** — anti-inflation is the explicit design intent, and a heavy build day is still usually maintenance. De-dupes against the top of `accomplishments.md`. Never auto-writes: it surfaces candidates in a new **Step 6 `#### Accomplishments check`** block (omitted entirely when nothing clears the bar) and only appends on Nick's explicit confirmation, via `tools/remember_apply.py` (`accomplishment` type), honoring any decline or edit verbatim.
+- **`/checkout`**: new **Step 4e** ("Surface accomplishment candidates") scans the day's already-computed artifacts — substantive work (outputs, memories, reflections, inbox), the day's System Changes, and any win-shaped reflection — and proposes 0-2 milestone-level wins for `data/accomplishments.md`. Reuses Step 1 inputs (no new reads). Candidates must clear a strict three-part bar to qualify: **milestone, not maintenance** (a landed onsite, shipped dossier, compounding capability — not a log entry or hook fix); **process win, not career-history** (about the search, not a resume bullet); and **stands on its own a week from now**. Default output is **zero candidates** — anti-inflation is the explicit design intent, and a heavy build day is still usually maintenance. De-dupes against the top of `accomplishments.md`. Never auto-writes: it surfaces candidates in a new **Step 6 `#### Accomplishments check`** block (omitted entirely when nothing clears the bar) and only appends on the user's explicit confirmation, via `tools/remember_apply.py` (`accomplishment` type), honoring any decline or edit verbatim.
 - Docs sync: this CHANGELOG backfilled for 2026-06-11 (afternoon) through today; `docs/usage.md` hook-stack table updated with `check_public_pii.py` + `check_replace_all_safety.py`, skill catalog updated with `/learn` and `/audit-pii`, and the `/standup` + `/checkout` one-liners refreshed.
 
 ### Origin
-- 2026-06-13: the commonplace-book launch was a genuine compounding win that only got captured because Nick volunteered it after the silent-failure probe — faulty recall, not faulty system. This step makes that capture structural without turning every build into an "accomplishment." Deliberately **evidence-grounded** (propose from real artifacts) rather than open-ended: distinct from the silent-failure probe in valence (wins, not gaps) and method (grounded proposal, not open prompt). Composes with the `accomplishments.md` boundary (milestone-level process wins only) and the CLAUDE.md "never inflate" rule.
+- 2026-06-13: the commonplace-book launch was a genuine compounding win that only got captured because the user volunteered it after the silent-failure probe — faulty recall, not faulty system. This step makes that capture structural without turning every build into an "accomplishment." Deliberately **evidence-grounded** (propose from real artifacts) rather than open-ended: distinct from the silent-failure probe in valence (wins, not gaps) and method (grounded proposal, not open prompt). Composes with the `accomplishments.md` boundary (milestone-level process wins only) and the CLAUDE.md "never inflate" rule.
 
 ---
 
@@ -2164,11 +2164,11 @@ Also: `backup-data.sh` now backs up the newly-private config files, and derives 
 ## 2026-06-11: CV first-draft quality defaults promoted into the framework + /generate-cv
 
 ### Changed
-- **`framework/application-workflow.md`**: new CV Quality Standards subsections — **Summary Discipline** (opener must be standable, not fluff, not metric-stuffed; no location in summary), **Skills Section Discipline** (sentence case not Title Case; strongest-first; cut generic-buzzword filler even when evidenced), **Length & One-Page Verification** (one-page default for Nick; cut vague source-unbacked filler bullets, header-only entries OK). Added a **Render & verify** step to the CV Output Pipeline (render a PNG and Read it; count pages; rendercv layout gotchas: bare-year→"Jan YYYY", and the close/reopen-emphasis trick for stacked italic titles). Strengthened check #12 (skills format/filler), added checks **#19** (one page + PNG layout verification) and **#20** (summary + skills discipline) — now a 20-point checklist. Added a baseline-propagation Tailoring Rule (re-verify titles/labels/numbers against source, not a prior CV).
+- **`framework/application-workflow.md`**: new CV Quality Standards subsections — **Summary Discipline** (opener must be standable, not fluff, not metric-stuffed; no location in summary), **Skills Section Discipline** (sentence case not Title Case; strongest-first; cut generic-buzzword filler even when evidenced), **Length & One-Page Verification** (one-page default for the user; cut vague source-unbacked filler bullets, header-only entries OK). Added a **Render & verify** step to the CV Output Pipeline (render a PNG and Read it; count pages; rendercv layout gotchas: bare-year→"Jan YYYY", and the close/reopen-emphasis trick for stacked italic titles). Strengthened check #12 (skills format/filler), added checks **#19** (one page + PNG layout verification) and **#20** (summary + skills discipline) — now a 20-point checklist. Added a baseline-propagation Tailoring Rule (re-verify titles/labels/numbers against source, not a prior CV).
 - **`.claude/skills/generate-cv/SKILL.md`**: Step 9b now renders a PNG; new **Step 9b-verify** (mandatory PNG layout + page-count check before presenting); Step 10b now **auto-applies the deep review's high-confidence objective fixes** (filler, skills, layout, one-page) and re-verifies, leaving the user only voice/judgment calls.
 
 ### Origin
-- Origin: a CV for a recruiter-sourced role took ~10+ user rounds, almost all mechanical cleanup the deep review had already flagged (IBM filler, skills grouping/case, redundant summary location line, two-page length) plus layout guessed from markdown instead of a render. Nick: "put it into the system so we don't have to do that again." Memories: `feedback_cv_first_draft_quality_defaults`, `feedback_cv_summary_must_be_standable`, `reference_rendercv_layout_tricks`, a role-title guard (title fix + source canonicalization).
+- Origin: a CV for a recruiter-sourced role took ~10+ user rounds, almost all mechanical cleanup the deep review had already flagged (IBM filler, skills grouping/case, redundant summary location line, two-page length) plus layout guessed from markdown instead of a render. The user: "put it into the system so we don't have to do that again." Memories: `feedback_cv_first_draft_quality_defaults`, `feedback_cv_summary_must_be_standable`, `reference_rendercv_layout_tricks`, a role-title guard (title fix + source canonicalization).
 
 ---
 
@@ -2191,7 +2191,7 @@ Also: `backup-data.sh` now backs up the newly-private config files, and derives 
 ## 2026-06-08: /analyze skill, Daily Stoic pipeline, pipeline-staleness + friction-scan fixes
 
 ### Added
-- **`/analyze` skill** (`.claude/skills/analyze/SKILL.md`): a user-invocable skill that takes a URL (research paper, GitHub repo, or article) and answers one question, "does this help Nick's systems or his wisdom?" It is a critical teardown, not a summary. Pipeline: cheap triage with a stated bail reason before any full read; a common `ExtractionBlock` contract; an adaptive repo path (README + `gh` metadata first, shallow-clone + Explore-subagent code read only if it clears the relevance bar); and a mandatory non-empty "where it does NOT fit" carve-out so it never just cheerleads. Output to `output/analysis/MMDDYY-<slug>.md` plus a tight chat summary; routing is proposed, never auto-written. The `video` source type is a documented stub (parked transcript-fetcher todo). Built to `docs/superpowers/specs/2026-06-08-analyze-skill-design.md` via brainstorm to writing-plans to a subagent-driven build with spec + quality review; smoke-tested on one real paper, one real repo, and a triage-bail dud. Commits `5f1d8c4`, `80a4340`, merge `44ec711`.
+- **`/analyze` skill** (`.claude/skills/analyze/SKILL.md`): a user-invocable skill that takes a URL (research paper, GitHub repo, or article) and answers one question, "does this help the user's systems or his wisdom?" It is a critical teardown, not a summary. Pipeline: cheap triage with a stated bail reason before any full read; a common `ExtractionBlock` contract; an adaptive repo path (README + `gh` metadata first, shallow-clone + Explore-subagent code read only if it clears the relevance bar); and a mandatory non-empty "where it does NOT fit" carve-out so it never just cheerleads. Output to `output/analysis/MMDDYY-<slug>.md` plus a tight chat summary; routing is proposed, never auto-written. The `video` source type is a documented stub (parked transcript-fetcher todo). Built to `docs/superpowers/specs/2026-06-08-analyze-skill-design.md` via brainstorm to writing-plans to a subagent-driven build with spec + quality review; smoke-tested on one real paper, one real repo, and a triage-bail dud. Commits `5f1d8c4`, `80a4340`, merge `44ec711`.
 - **Daily Stoic pipeline** (`tools/daily_stoic.py` + a `/standup` step): `--sync` / `--backfill` archive Daily Stoic meditation emails to `data/source-emails/daily-stoic/` (promo and digest subjects filtered out, a data-derived 28-kept / 15-dropped split on the seed corpus); `--mark-prompted` records which meditation `/standup` surfaced. `/standup` now distills a daily Stoic prompt from the latest meditation and logs it to `data/reflections/_stoic-prompts.md`; answering it in your own voice creates a normal dated reflection. Read-only Gmail, reusing the launchd `gmail_fetch` token and sanitizer; `sanitize_body` gained a backward-compatible `max_chars` kwarg. State in `tools/.daily_stoic_state.json` (gitignored). Merge `a5d1a4b`.
 - **`/todo withdraw <item>` command**: marks an Active to-do as `Withdrawn <date>` (a withdrawal is not a completion), or corrects a row already mis-marked Completed. Pairs with the metrics fix below. Commit `9eb0b67`.
 
@@ -2326,7 +2326,7 @@ Also: `backup-data.sh` now backs up the newly-private config files, and derives 
 
 ### Added
 - **`tools/friction_log.py` + `memory/friction-log.md`** — append-only ledger for small recurring errors that burn turns (commit `29019b0`). Auto-invoked from a PostToolUse Bash hook on script errors (commit `eae17cc`) plus a Stop hook scanning transcript JSONL at turn-end (Build B, commit `82306b7`). Occurrence ≥2 → auto-memory; ≥3 → structural patch. First production day captured 61 friction events that would otherwise have rotted.
-- **`/draft-email`, `/follow-up`, `/cold-outreach` — Substance-Provenance Audit (Step 6b)** — every substantive sentence in a draft is labeled N (Nick-dictated) / C (Nick-corpus) / I (Claude-inferred from cited research) / G (Claude-generated). G-blocks fire in self-positioning / new-value-add / bridge / story / opener-referencing-recipient-work slots — drafting halts until Nick supplies the spine. Catches voice corruption before it reaches Nick as a fait accompli. Build A from the 5/21 lessons audit. Commit `55dc358`.
+- **`/draft-email`, `/follow-up`, `/cold-outreach` — Substance-Provenance Audit (Step 6b)** — every substantive sentence in a draft is labeled N (user-dictated) / C (user-corpus) / I (Claude-inferred from cited research) / G (Claude-generated). G-blocks fire in self-positioning / new-value-add / bridge / story / opener-referencing-recipient-work slots — drafting halts until the user supplies the spine. Catches voice corruption before it reaches the user as a fait accompli. Build A from the 5/21 lessons audit. Commit `55dc358`.
 - **`/weekly-review` Step 5b** — audits friction-log for unpromoted entries during the weekly retro. Commit `6d40499`.
 
 ### Fixed
@@ -2345,11 +2345,11 @@ Also: `backup-data.sh` now backs up the newly-private config files, and derives 
 ## 2026-05-18 — Interview Live-Need Bridge (H4) + living-log voice-purity hook + Substack-triage automation + CEO/founder voice exemplar
 
 ### Added
-- **Live-Need Bridge (H4) answering strategy** — `framework/answering-strategies/live-need-bridge.md` codifies the muscle of bridging an interviewer's stated live-need to Nick's wedge in a 2-sentence move (a + b + c clauses). Wired into `/prep-interview` Step N as a mandatory drill before any onsite. Commits `c544dba`, `755b8e7`.
+- **Live-Need Bridge (H4) answering strategy** — `framework/answering-strategies/live-need-bridge.md` codifies the muscle of bridging an interviewer's stated live-need to the user's wedge in a 2-sentence move (a + b + c clauses). Wired into `/prep-interview` Step N as a mandatory drill before any onsite. Commits `c544dba`, `755b8e7`.
 - **`/debrief` H4 binary** — Live-Need Bridge is now a binary scored field in every debrief, feeding the cross-call interview knowledge system M layer. Commit `755b8e7`.
 - **`tools/check_living_log_purity.py` + PreToolUse hook** — blocks Write/Edit/MultiEdit on `data/garden-log.md`, `data/practice-log.md`, `data/coffee-log.md`, `data/farmers-market-log.md`. The sanctioned writer is `tools/living_log_append.py` only — preserves verbatim voice-purity, no agent paraphrasing. Commit `9ece82c`.
 - **`tools/alirohde_nudge.py` + state file `tools/.alirohde_state.json` + launchd schedule** — daily 9:15 AM cheap-check on "Ali Rohde Jobs" Substack inbox; emits review-gated triage prompt when a new edition lands (otherwise no-op). Commit `0657c5a`.
-- **`framework/voice-reference.md` Exemplar 5 — CEO/founder post-call thank-you** — canonical exemplar with 5 encoded anti-patterns (never grade their strategy back to them; no AI abstraction-preamble; peer-not-student callback; deferential close ≠ hedgy; subject = plain-warm not clever-hook). Sourced from 5 Nick-directed passes on a founder thank-you note. Commit `545924e`.
+- **`framework/voice-reference.md` Exemplar 5 — CEO/founder post-call thank-you** — canonical exemplar with 5 encoded anti-patterns (never grade their strategy back to them; no AI abstraction-preamble; peer-not-student callback; deferential close ≠ hedgy; subject = plain-warm not clever-hook). Sourced from 5 user-directed passes on a founder thank-you note. Commit `545924e`.
 
 ---
 
@@ -2383,7 +2383,7 @@ Also: `backup-data.sh` now backs up the newly-private config files, and derives 
 - **Interview Knowledge System (M layer)** — `/debrief` and `/prep-interview` rewired around a cross-call knowledge layer: themes, hypotheses, anti-patterns, and signals propagate from one debrief into the prep doc for the next call. Spec at `docs/interview-knowledge-system-spec.md`. Plan at `docs/interview-knowledge-system-plan.md`. Commits `99224c0`, `738bf2e`, `9dd0e3c`.
 
 ### Changed
-- **`framework/voice-reference.md`** — reconciled legacy `framework/style-guidelines.md` "Nick's Voice" rules into voice-reference.md Section 3. KEEP rules became canonical (corpus-validated). DROP rules were factually contradicted by the corpus and removed (e.g., "close with Thanks not Best" was wrong — corpus is 59% `Best,\nNick`). Commit `d64892e`.
+- **`framework/voice-reference.md`** — reconciled legacy `framework/style-guidelines.md` "the user's Voice" rules into voice-reference.md Section 3. KEEP rules became canonical (corpus-validated). DROP rules were factually contradicted by the corpus and removed (e.g., "close with Thanks not Best" was wrong — corpus is 59% `Best,\n<first name>`). Commit `d64892e`.
 
 ---
 
@@ -2431,7 +2431,7 @@ Also: `backup-data.sh` now backs up the newly-private config files, and derives 
 ### Changed
 - **`CLAUDE.md`** — trimmed Purpose section from 10-line lifecycle list to one-line pointer to README.md (saves ~200 tokens/session of duplicated content). Updated structure tree: added `coaching/` subdirectories (coached-answers, pressure-points, anti-pattern-tracker, progress-recruiter), changed `docs/` comment to point to new index.
 - **`docs/privacy.md`** — added cross-reference to CLAUDE.md Profile Guard section under "What stays local."
-- **`framework/outreach-guide.md`** — added precedence note: Nick-specific voice in `style-guidelines.md` overrides generic guidance here.
+- **`framework/outreach-guide.md`** — added precedence note: user-specific voice in `style-guidelines.md` overrides generic guidance here.
 - **`docs/global-claude-md-snippet.md`** — added scope note: these are project-agnostic patterns; project-specific overrides live in `style-guidelines.md` and `CLAUDE.md`.
 
 ### Archived
@@ -2566,7 +2566,7 @@ Two scripts (`networking_followup.py` and `outreach_pending.py`) and the data mo
 
 ### Changed
 - **`tools/act_classify.py`** — `classify_inbox_file` now detects `source="gmail"` in inbox file content and sets `source_type: "gmail"` on the item. Type classification still runs for display; routing to Bucket A is blocked by `/act` security policy.
-- **`/act` skill** — security warning block added before Step 1: email content inside `<email-content>` tags is untrusted, injection instructions must be flagged, gmail items require explicit Nick confirmation before any data file write.
+- **`/act` skill** — security warning block added before Step 1: email content inside `<email-content>` tags is untrusted, injection instructions must be flagged, gmail items require explicit the user confirmation before any data file write.
 
 ---
 
@@ -2603,7 +2603,7 @@ Two scripts (`networking_followup.py` and `outreach_pending.py`) and the data mo
 - **`/networking`** — Show command inline stale detection + pipeline scan replaced with `networking_read.py`; `Edit(data/networking.md)` removed from allowed-tools
 - **`/remember`** — Step 1 classification table replaced with `remember_classify.py` call
 - **`CLAUDE.md`** — skill count corrected (20→27); LEGACY dirs removed from tree (deleted 2026-02-25); `/standup` + `/checkout` added to Ongoing Tracking; `/apply` added to Applications; all 9 preprocessing scripts listed in tools section
-- **`memory/lessons.md`** — Section 2 back-populated with 8 Nick's Voice patterns (all Promoted=Yes); closes the email correction loop
+- **`memory/lessons.md`** — Section 2 back-populated with 8 the user's Voice patterns (all Promoted=Yes); closes the email correction loop
 - **`docs/self-improving-data-framework.md`** — stale Note Routing and Longitudinal Logging entries updated to reflect `remember_classify.py`, `act_classify.py`, and `/checkout`
 - **`docs/methodology.md`** — `/todo daily` replaced with `/checkout` in Daily Operations section
 
@@ -2619,7 +2619,7 @@ Two scripts (`networking_followup.py` and `outreach_pending.py`) and the data mo
 ### Changed
 - **`/todo` skill** — all mutation commands (add, done, clear, sync) now delegate to `tools/todo_write.py` via Bash. Direct file manipulation removed. Pipeline sync step rewritten to call `todo_write.py sync` instead of reading and rewriting the file manually.
 - **`tools/md_to_pdf.py`** — major rewrite for 1-page CV output: switched from Helvetica to Calibri (registered via ReportLab TTFont from `C:/Windows/Fonts/`), tightened page margins (8mm/13mm), reduced line-height to 1.1, reduced body font-size to 8.5pt, tightened section spacing throughout.
-- **`framework/style-guidelines.md`** — added Nick's CV formatting preferences: no em dashes or en dashes (use hyphens everywhere), comma separators for skills lists (not dots or bullets).
+- **`framework/style-guidelines.md`** — added the user's CV formatting preferences: no em dashes or en dashes (use hyphens everywhere), comma separators for skills lists (not dots or bullets).
 - **`CLAUDE.md`** — added `todo_write.py` to repo structure listing; updated Write-Only Files section to specify that mutations must use `todo_write.py`; added `todo_write.py` usage examples to Tools & Environment section.
 - **`.claude/settings.local.json`** — added pre-approved WebFetch domains (five event and target-company domains) and pre-approved Bash patterns (`git add:*`, `PYTHONIOENCODING=utf-8 python:*`).
 
@@ -2637,7 +2637,7 @@ Two scripts (`networking_followup.py` and `outreach_pending.py`) and the data mo
 - `tests/skills/SCAN_CONTACTS_TESTING.md` — new
 - `.claude/skills/todo/SKILL.md` — mutation commands rewired to todo_write.py
 - `tools/md_to_pdf.py` — major rewrite (Calibri, tight spacing)
-- `framework/style-guidelines.md` — Nick's CV formatting preferences added
+- `framework/style-guidelines.md` — the user's CV formatting preferences added
 - `CLAUDE.md` — todo_write.py docs added; Write-Only Files section updated
 - `.claude/settings.local.json` — domain + bash permissions added
 
@@ -2711,7 +2711,7 @@ The Edit tool silently fails (returns success, no change) when `old_string` span
 
 ### Added
 - **Response tracking in `/follow-up`** — Step 1b inserted between Step 1 and Step 2 in Named Contact Mode. Before drafting, `/follow-up` now scans `data/outreach-log.md` for Drafted/Sent rows for this contact, asks "Did they reply?", and updates the Status column to `Replied` or `No reply`. The reply status flows into Step 3 to ensure the correct follow-up type is selected (e.g., a Nudge can't be chosen if they already replied).
-- **Lessons loop auto-promotion in all outreach skills** — Step 0 added to `/cold-outreach`, `/follow-up`, and `/draft-email`. Before drafting, each skill scans `memory/lessons.md` Section 2 for patterns with Occurrences ≥ 2 AND Promoted = No, then prompts the user to promote them to `framework/style-guidelines.md`. Prevents Nick's Voice rules from stagnating in lessons.md indefinitely.
+- **Lessons loop auto-promotion in all outreach skills** — Step 0 added to `/cold-outreach`, `/follow-up`, and `/draft-email`. Before drafting, each skill scans `memory/lessons.md` Section 2 for patterns with Occurrences ≥ 2 AND Promoted = No, then prompts the user to promote them to `framework/style-guidelines.md`. Prevents the user's Voice rules from stagnating in lessons.md indefinitely.
 - **Outreach reply routing in `/remember`** — New classification type: "Outreach reply" detected when a note mentions a person's name alongside reply-indicating words ("replied", "got back to me", "heard back from", etc.). Routes to `data/outreach-log.md` — updates the most recent Drafted/Sent row to `Replied`. Falls back to networking.md if no matching row found. Reply notes that also contain contact info write to both files.
 
 ### Files changed
@@ -2726,25 +2726,25 @@ The Edit tool silently fails (returns success, no change) when `old_string` span
 
 ### Bugs fixed
 - **`memory/lessons.md` didn't exist** — the self-improvement loop defined in `CLAUDE.md` wrote corrections to this file, but it was never created. Any email/outreach edits since the loop was added had nowhere to land. File created with the correct two-section table structure (Section 1: general corrections; Section 2: email/outreach corrections with Occurrences + Promoted tracking).
-- **`/draft-email` silently ignored Nick's Voice** — `/cold-outreach` and `/follow-up` both loaded `framework/style-guidelines.md` for Nick's voice patterns, but `/draft-email` Step 3 only loaded `outreach-guide.md`. Thank-you notes, status updates, and intro requests were drafted without the learned phrasing rules. Added `framework/style-guidelines.md` to `/draft-email` context loading.
+- **`/draft-email` silently ignored the user's Voice** — `/cold-outreach` and `/follow-up` both loaded `framework/style-guidelines.md` for the user's voice patterns, but `/draft-email` Step 3 only loaded `outreach-guide.md`. Thank-you notes, status updates, and intro requests were drafted without the learned phrasing rules. Added `framework/style-guidelines.md` to `/draft-email` context loading.
 
 ### Improved
 - **Disambiguation between the two tone sources** — both `framework/outreach-guide.md` and `framework/style-guidelines.md` contained tone guidance with no stated relationship. Added scope notes to each:
-  - `outreach-guide.md` Tone Matching Protocol: marks it as HOW to calibrate tone from prior messages; directs agents to style-guidelines for WHAT Nick sounds like.
-  - `style-guidelines.md` Nick's Voice: marked as the canonical source, precedence over outreach-guide when they conflict, fed by the lessons loop from `memory/lessons.md`.
+  - `outreach-guide.md` Tone Matching Protocol: marks it as HOW to calibrate tone from prior messages; directs agents to style-guidelines for WHAT the user sounds like.
+  - `style-guidelines.md` the user's Voice: marked as the canonical source, precedence over outreach-guide when they conflict, fed by the lessons loop from `memory/lessons.md`.
 
 ### Files changed
 - `memory/lessons.md` — created
 - `.claude/skills/draft-email/SKILL.md` — added `framework/style-guidelines.md` to Step 3
-- `framework/style-guidelines.md` — disambiguation header on Nick's Voice section
+- `framework/style-guidelines.md` — disambiguation header on the user's Voice section
 - `framework/outreach-guide.md` — scope note on Tone Matching Protocol
 
 ---
 
-## 2026-02-25 — Nick's Voice guidelines + outreach skill wiring
+## 2026-02-25 — the user's Voice guidelines + outreach skill wiring
 
-- Added "Nick's Voice — Outreach & Email" section to `framework/style-guidelines.md` with specific greetings, closings, phrasing patterns, and sentence-level rules derived from actual sent messages
-- Wired Nick's Voice into `/cold-outreach` and `/follow-up` skills
+- Added "the user's Voice — Outreach & Email" section to `framework/style-guidelines.md` with specific greetings, closings, phrasing patterns, and sentence-level rules derived from actual sent messages
+- Wired the user's Voice into `/cold-outreach` and `/follow-up` skills
 
 ---
 

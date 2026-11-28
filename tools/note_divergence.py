@@ -9,7 +9,7 @@ This asks the inverse: **has something happened that the row does not know about
 whose `Date Updated` is 2026-09-16 sitting beside an `output/<slug>/` directory last
 written 2026-09-20 is a row describing a superseded state.
 
-Those two questions fail in opposite directions and only this one can send Nick back to
+Those two questions fail in opposite directions and only this one can send the user back to
 work he already finished.
 
 ORIGIN. Asked "what should I do", Claude answered from a client engagement's todo note,
@@ -41,7 +41,7 @@ comparison a baseline. **Todo rows carry no note-written date**: only a due date
 deadline rather than a timestamp, plus intermittent `[rev YYYY-MM-DD: ...]` markers that appear
 only when a field changed.
 
-**RESOLVED 2026-09-20, by Nick: the baseline IS recoverable, from the session transcripts.**
+**RESOLVED 2026-09-20, by the user: the baseline IS recoverable, from the session transcripts.**
 `~/.claude/projects/<project-slug>/*.jsonl` records every tool call with an ISO timestamp, so
 the last `todo_write.py add|update` naming a task is that note's write-date. Verified on the
 case that produced this tool: the last `todo_write.py update` naming the task fell on the same
@@ -70,7 +70,7 @@ from slug import slugify as _slugify  # noqa: E402
 from pipeline_staleness import parse_pipeline, read_file  # noqa: E402
 
 # Files that are never evidence of work. .DS_Store is written by Finder merely for
-# *looking* at a directory, so counting it would report divergence on any folder Nick
+# *looking* at a directory, so counting it would report divergence on any folder the user
 # happened to open — the exact false positive that makes a reporter ignorable.
 IGNORED_NAMES = {".DS_Store", ".gitkeep", "Thumbs.db"}
 IGNORED_SUFFIXES = {".tmp", ".swp", ".part"}

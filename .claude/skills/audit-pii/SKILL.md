@@ -31,18 +31,18 @@ Per `memory/feedback_nick_pii_redaction_boundary`:
 
 - **KEEP (public-safe):** real employers/schools (Zuora, McKinsey, Tuck, Duke, Yahoo,
   ESPN), public-figure authors (Ali Rohde, Ryan Holiday, Molly Graham), generic
-  products (Notion, Stripe, Anthropic, GitHub), Nick's own handle/name where already
+  products (Notion, Stripe, Anthropic, GitHub), the user's own handle/name where already
   public, Raphael attribution.
 - **SCRUB (leak):** pipeline/target companies, recruiter and contact names, real
   emails/phones, side-venture names, donor/WPI work, anything sealed.
-- **Ambiguous → flag, don't auto-edit.** Surface it and let Nick decide.
+- **Ambiguous → flag, don't auto-edit.** Surface it and let the user decide.
 
 ## Steps
 
 ### Step 0 — Check for leftover branches on the public remote
 
 Read the remote refs through the read-only GitHub API. **Do not run `git ls-remote`**: every remote
-is SSH through a Touch ID key, so it raises a prompt Nick did not start (fired twice, see
+is SSH through a Touch ID key, so it raises a prompt the user did not start (fired twice, see
 `memory/feedback_no_network_git_without_checking_touch_id_rule.md`).
 
 ```bash
@@ -52,7 +52,7 @@ gh api --paginate 'repos/<owner>/<repo>/pulls?state=open' --jq '.[] | select(.he
 
 The first lists every branch by bare name; the second (paged, hence `--paginate`) lists the branches in THIS repository that have an open PR (a fork's PR
 with the same branch name does not count). Only `main` and the names in the second list should
-appear in the first. Any other branch is a leftover: report it and ask Nick to delete it in the GitHub UI (the gh token is read-only). The
+appear in the first. Any other branch is a leftover: report it and ask the user to delete it in the GitHub UI (the gh token is read-only). The
 repo setting "Automatically delete head branches" removes a branch when its PR merges.
 
 **Pull refs (`refs/pull/N/head`) are expected, not a finding.** GitHub creates one for every PR
@@ -62,7 +62,7 @@ before the push: the pre-push denylist gate plus this skill's semantic pass on w
 pushed. Only a PII hit inside a PR's commits makes a pull ref matter; then the remedies are a
 GitHub Support sensitive-data-removal request or deleting and recreating the repo from a clean
 `main`. Origin: 2026-07-07 fable-audit finding, remediated 2026-07-08 by recreation
-(`memory/audit-2026-07-07.md`); rule narrowed 2026-11-05 (Nick) once every PR's ref was found
+(`memory/audit-2026-07-07.md`); rule narrowed 2026-11-05 (owner ruling) once every PR's ref was found
 to trip the old "any non-main ref is blocking" wording.
 
 ### Step 0b — Full-tree + history + remote-ref sweep (mandatory before any squash, filter-repo, or force-push)
@@ -233,9 +233,9 @@ right six times out of six has not been observed yet (2026-08-14: two of six wer
   with its remediation options (scrub-forward, which leaves history; or scrub plus history rewrite,
   which is what the July delete-and-recreate cost). Blocking a clean commit on a two-month-old
   public string is the overstated-severity failure, and it trains the gate to be ignored.
-- **AMBIGUOUS findings** are surfaced for Nick's decision, never auto-edited.
+- **AMBIGUOUS findings** are surfaced for the user's decision, never auto-edited.
 - **Known and accepted.** A small set of example-URL hostnames in `apply/SKILL.md` and
-  `generate-cv/SKILL.md` were reviewed on 2026-08-14 and accepted by Nick as-is. Do not re-gate a
+  `generate-cv/SKILL.md` were reviewed on 2026-08-14 and accepted by the user as-is. Do not re-gate a
   commit on them; surface a one-line note instead. **The list itself lives in the gitignored
   `memory/reference_accepted_public_pii_exceptions.md`** — enumerating them here, in a public file,
   with the reasoning for why each was a real entity, would disclose more than the strings already do.
@@ -293,7 +293,7 @@ right six times out of six has not been observed yet (2026-08-14: two of six wer
 ### Step 3b — Record the clean pass (mandatory, and ONLY on an all-clean verdict)
 
 The pre-push guard (`tools/prepush_pii_guard.py`) BLOCKS a push to the public repo whose
-pushed tip tree has no clean record (Nick, 2026-11-05). After an all-clean Step 3, and only
+pushed tip tree has no clean record (owner ruling, 2026-11-05). After an all-clean Step 3, and only
 then, record it for the commit that will be pushed:
 
 ```bash
@@ -308,14 +308,14 @@ PYTHONIOENCODING=utf-8 python3 tools/audit_pii_record.py record --tip "$(git rev
 - Never write a record for a pass with any SCRUB or unresolved AMBIGUOUS finding, for a pass
   whose semantic subagent did not run, or for a tree you did not scan.
 - Check with `python3 tools/audit_pii_record.py check --tip <sha>` (exit 0 = recorded).
-- The only way past the guard without a record is Nick typing `AUDIT_PII_WAIVE='<reason>' git push`,
+- The only way past the guard without a record is the user typing `AUDIT_PII_WAIVE='<reason>' git push`,
   which is recorded. Never set it yourself.
 - Limit: you write the record, so it proves the pass ran to a clean verdict on that tree. It
   does not prove the pass was any good; the cross-checks in Step 3 are what make it so.
 
 ### Step 4 — On fix-and-recommit
 
-If Nick approves fixes, apply them, re-run Steps 1–3 once, and confirm a fully green
+If the user approves fixes, apply them, re-run Steps 1–3 once, and confirm a fully green
 pass before handing back to the commit flow. The deterministic hook will also fire on
 each Write/Edit as a backstop.
 

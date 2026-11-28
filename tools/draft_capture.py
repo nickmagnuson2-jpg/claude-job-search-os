@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """draft_capture.py - keep the exact first draft, and what was actually sent, under one ID.
 
-WHY THIS EXISTS (2026-10-06). The question "how much does Nick have to fix a draft before
+WHY THIS EXISTS (2026-10-06). The question "how much does the user have to fix a draft before
 he sends it" could not be answered from anything on disk:
 
   * tools/.pending-draft.txt is ONE file. open_draft.py renamed it `.sent` the moment Gmail
@@ -14,7 +14,7 @@ he sends it" could not be answered from anything on disk:
 
 A plan to evaluate the drafting skills from historical draft-and-sent pairs failed review by
 three models for exactly this reason. What all of them asked for first is this file: record
-the draft at the moment it leaves, and record what was sent when Nick says so.
+the draft at the moment it leaves, and record what was sent when the user says so.
 
 WHAT IT RECORDS. One directory per draft under output/draft-captures/ (private, gitignored,
 in the nightly backup):
@@ -23,13 +23,13 @@ in the nightly backup):
     <id>/meta.json      id, kind, skill, recipient, subject, opened_at, status, and after
                         confirmation: confirmed_at, how the sent text was obtained, how
                         much of the draft changed, and for `edited` the word-level edits
-                        ([{op, draft, sent}]) that are the diff to show Nick
-    <id>/sent.txt       the text Nick sent, only when it differs from the draft
+                        ([{op, draft, sent}]) that are the diff to show the user
+    <id>/sent.txt       the text the user sent, only when it differs from the draft
 
 STATUS. `opened` means compose was opened and nothing else is known. It is NOT evidence of a
 send. Only `confirm` moves it: `unchanged`, `edited` or `not-sent`.
 
-THE NETWORKING ENTRY BECOMES A SEND ONLY HERE (2026-11-04, Nick's option (a); findings 8.F1,
+THE NETWORKING ENTRY BECOMES A SEND ONLY HERE (2026-11-04, the user's option (a); findings 8.F1,
 4.F3, 5.F3). The drafting skills log a draft's entry in data/networking.md PLAIN, with
 `networking_write.py log --direction none --capture <id>`, which records the entry's name,
 date, type and summary under `networking` in this capture's meta. `confirm <id> unchanged`
@@ -44,24 +44,24 @@ USAGE
     PYTHONIOENCODING=utf-8 python3 tools/draft_capture.py confirm latest unchanged
     PYTHONIOENCODING=utf-8 python3 tools/draft_capture.py confirm <id> edited --body-file sent.txt --screenshot shot.png
     PYTHONIOENCODING=utf-8 python3 tools/draft_capture.py confirm <id> not-sent
-    PYTHONIOENCODING=utf-8 python3 tools/draft_capture.py cv output/<slug>/MMDDYY-magnuson.content.yaml
+    PYTHONIOENCODING=utf-8 python3 tools/draft_capture.py cv output/<slug>/MMDDYY-<cv_stem>.content.yaml
 
 A REVISED EMAIL IS NOT RECORDED AS SENT UNTIL ITS EDITS ARE LEARNED FROM (2026-10-22). An email
 is revised when the sent text differs from the draft, or when earlier drafts to the same
-recipient and subject were replaced the same day (the edits Nick asked for in chat before
+recipient and subject were replaced the same day (the edits the user asked for in chat before
 compose opened). `confirm` then refuses unless it is given one of:
 
     --lesson "<text that appears in a memory/lessons.md table row>"   checked, not trusted
     --no-lesson "<why there is nothing to learn>"                     recorded in meta
 
 The audit that produced this found 5 of last week's sends with real edits and no lessons
-row; the only session that wrote one did so because Nick asked. `unlearned` lists revised
+row; the only session that wrote one did so because the user asked. `unlearned` lists revised
 sends confirmed without either flag (all of them, from before this gate existed).
 
     PYTHONIOENCODING=utf-8 python3 tools/draft_capture.py confirm <id> edited --body-file sent.txt --lesson "Casey Doe / Acme, 2026-10-22"
     PYTHONIOENCODING=utf-8 python3 tools/draft_capture.py unlearned
 
-`--screenshot` records where the sent text came from. Nick's habit is to screenshot the sent
+`--screenshot` records where the sent text came from. The user's habit is to screenshot the sent
 mail; the body file is then a transcription of that image, and the record says so, because
 a transcription is weaker evidence than a paste.
 """
@@ -90,7 +90,7 @@ SENT_NAME = "sent.txt"
 META_NAME = "meta.json"
 OUTCOMES = ("unchanged", "edited", "not-sent")
 # Kinds whose revisions must reach the lessons log. A CV is corrected in place by review
-# passes, so its edits are not Nick's voice corrections and are not held here.
+# passes, so its edits are not the user's voice corrections and are not held here.
 LESSON_KINDS = ("email",)
 # A reference shorter than this matches too many rows to mean one of them.
 MIN_LESSON_REF = 8
@@ -174,7 +174,7 @@ def capture_file_once(path: Path, kind: str, skill: str) -> tuple[str, bool]:
     """Capture a file the FIRST time it is seen, and never again. (id, was_new).
 
     For artifacts that are rewritten in place: a CV's content file is saved once and then
-    corrected by review passes and by Nick, at the same path. The first version to pass
+    corrected by review passes and by the user, at the same path. The first version to pass
     through here is the only one that can be compared with what is finally sent, so a
     later call for the same path returns the existing capture and stores nothing.
     """
@@ -237,7 +237,7 @@ def word_edits(draft: str, sent: str) -> list[dict]:
 
     This is the draft-vs-sent diff Claude presents and logs on a sent confirmation. It is
     computed here so that it is never described from memory, which once missed an edit and
-    once was offered only after Nick asked (feedback_show_computed_draft_vs_sent_diff).
+    once was offered only after the user asked (feedback_show_computed_draft_vs_sent_diff).
     `op` is replace, delete or insert. Whitespace and line breaks are not edits.
     """
     a, b = _words(draft), _words(sent)
@@ -253,7 +253,7 @@ def _thread_subject(subject: str) -> str:
 
 def earlier_versions(meta: dict) -> list[dict]:
     """Drafts replaced before this one: same kind, recipient and thread, opened earlier the
-    same day, never sent, and worded differently. Each is a revision Nick asked for before
+    same day, never sent, and worded differently. Each is a revision the user asked for before
     compose opened. Re-opening the same text (to copy it again) is not a revision."""
     if not meta.get("to"):
         return []
