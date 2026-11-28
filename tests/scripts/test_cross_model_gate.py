@@ -2582,3 +2582,63 @@ def test_a_misspelled_other_file_token_still_charges_every_run_path(tmp_path):
     _shared_run_p0(tmp_path, location=f"{_DC}:303 (entry in tools/mutation_allow.json:2)")
     v = g.check(tmp_path, [(_ALLOW, 3, 0)], since=0)
     assert v.blocked is True and "1.F1" in v.message, v.message
+
+
+# --- S12 mutation survivors (org 67 ruling): killing tests for blob_ids and the note ---
+# The narrowed tool run on 354d3a05 left these lines with surviving mutants. Each test
+# names the mutant it kills.
+
+def test_blob_ids_returns_a_dict_for_a_spec_it_cannot_ask_about(tmp_path):
+    """Kills RETURN_NONE at `if not ask: return out`: a spec with a newline is never sent
+    (the batch protocol is line-based), and the caller still gets a dict of None."""
+    _tree_repo(tmp_path)
+    assert g.blob_ids(tmp_path, ["HEAD:a\nb"]) == {"HEAD:a\nb": None}
+
+
+def test_blob_ids_returns_a_dict_when_git_cannot_start(tmp_path, monkeypatch):
+    """Kills RETURN_NONE in the OSError branch."""
+    import subprocess
+
+    def boom(*a, **k):
+        raise OSError("no git")
+    monkeypatch.setattr(subprocess, "run", boom)
+    assert g.blob_ids(tmp_path, ["HEAD:x.py"]) == {"HEAD:x.py": None}
+
+
+def test_blob_ids_returns_a_dict_when_git_fails(tmp_path, monkeypatch):
+    """Kills RETURN_NONE after a non-zero git exit."""
+    import subprocess
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(
+        a, 128, stdout="", stderr="fatal"))
+    assert g.blob_ids(tmp_path, ["HEAD:x.py"]) == {"HEAD:x.py": None}
+
+
+def test_blob_ids_trusts_no_line_when_git_answers_a_different_count(tmp_path, monkeypatch):
+    """Kills IF_FALSE on the line-count check: one answer for two questions cannot be
+    paired to its spec, so neither gets a blob id."""
+    import subprocess
+    sha = "a" * 40
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(
+        a, 0, stdout=f"{sha} blob\n", stderr=""))
+    assert g.blob_ids(tmp_path, ["HEAD:x.py", "HEAD:y.py"]) == {"HEAD:x.py": None,
+                                                                "HEAD:y.py": None}
+
+
+def test_blob_ids_gives_no_id_for_a_missing_path_or_a_directory(tmp_path):
+    """Kills IF_TRUE on the blob/sha check: git answers '<spec> missing' for a missing
+    path and '<id> tree' for a directory; neither is a blob."""
+    _tree_repo(tmp_path)
+    got = g.blob_ids(tmp_path, ["HEAD:nope.py", "HEAD:tools"])
+    assert got == {"HEAD:nope.py": None, "HEAD:tools": None}
+
+
+def test_a_row_that_blob_covered_all_its_paths_adds_no_different_tree_note(tmp_path):
+    """Kills DROP_CALL on `used...add(pth)` and IF_TRUE on the note's subset check: the
+    row on the old tree covered scanner.py fully by content, so the block (for a file no
+    row reviewed) must not blame 'a different tree'."""
+    git = _tree_repo(tmp_path)
+    _row(tmp_path, tree=git("rev-parse", "HEAD^{tree}"))
+    tip = _commit(git, tmp_path, {"tools/other_tool.py": "y = 1\n"}, "new file")
+    v = g.check(tmp_path, _PUSH + [("tools/other_tool.py", 200, 0)], since=0, tip=tip)
+    assert v.blocked is True and "Uncovered: tools/other_tool.py" in v.message
+    assert "different tree" not in v.message, v.message
