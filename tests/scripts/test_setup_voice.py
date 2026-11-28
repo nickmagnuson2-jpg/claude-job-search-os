@@ -409,3 +409,53 @@ def test_setup_voice_skill_installs_the_lessons_template():
     skill = (ROOT / ".claude" / "skills" / "setup-voice" / "SKILL.md").read_text(encoding="utf-8")
     assert "examples/memory/lessons.md" in skill
     assert "Write(memory/lessons.md)" in skill
+
+
+# ── round 2 P0 and Fable r2 F2: SKILL.md rules a model follows ───────────────
+
+def _skill_line(prefix: str) -> str:
+    skill = (ROOT / ".claude" / "skills" / "setup-voice" / "SKILL.md").read_text(encoding="utf-8")
+    lines = [ln for ln in skill.splitlines() if ln.lstrip().startswith(prefix)]
+    assert len(lines) == 1, prefix
+    return lines[0]
+
+
+def test_skill_exemplars_come_from_sent_emails_including_holdout():
+    """At 5 dictated + 3 sent, all sent emails are held out; exemplars must reach them."""
+    line = _skill_line("- **Exemplars:**")
+    assert "data/voice-corpus/holdout/" in line
+    assert "Never use a file marked `> **Source:** dictated`" in line
+    assert "not from `holdout/`" not in line
+
+
+def test_skill_never_sends_the_user_to_delete_the_corpus_folder():
+    line = _skill_line("3. If `data/voice-corpus/` already has emails")
+    assert "Never tell the user to delete anything" in line
+    assert "never tell them to delete or move the whole `data/voice-corpus/` folder" in line
+    assert "`data/voice-corpus/granola/`" in line and "left untouched" in line
+    assert "into a dated folder beside them" in line
+
+
+def test_skill_text_never_instructs_deleting_or_moving_the_corpus_folder():
+    """Any instruction to delete, or to move the whole corpus folder, outside a
+    'never' sentence fails. Planted controls below show the check fires."""
+    skill = (ROOT / ".claude" / "skills" / "setup-voice" / "SKILL.md").read_text(encoding="utf-8")
+    assert sv_skill_violations(skill) == []
+    assert sv_skill_violations("To start over, delete `data/voice-corpus/`.")
+    assert sv_skill_violations("Run rm -rf data/voice-corpus to reset.")
+    assert sv_skill_violations("Move data/voice-corpus/ to a backup folder.")
+    assert sv_skill_violations("Never tell the user to delete anything.") == []
+
+
+def sv_skill_violations(text: str) -> list[str]:
+    import re
+    bad = []
+    for sentence in re.split(r"(?<=[.:;])\s+", text):
+        low = sentence.lower()
+        if "never" in low:
+            continue
+        if re.search(r"\b(delete|remove|rm)\b", low):
+            bad.append(sentence)
+        elif re.search(r"\bmove\b[^.]*`?data/voice-corpus/?`?(?![\w/-])", low):
+            bad.append(sentence)
+    return bad

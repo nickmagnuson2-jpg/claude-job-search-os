@@ -16,13 +16,13 @@ You stay the author. Every exemplar in the file is a message you wrote; every ru
 
 1. `data/profile.md` exists with real content. If not: stop and say "Run `/import-cv` first."
 2. If `framework/voice-reference.md` already exists and has no `TODO` lines, ask before replacing it. Default: keep it and stop.
-3. If `data/voice-corpus/` already has emails, count them with the Glob tool (`data/voice-corpus/*.md`) and ask whether to add to them or start over. To start over, the user moves or deletes that folder themselves; this skill never deletes their emails. If `data/voice-corpus/holdout/` has files from an earlier run, run `PYTHONIOENCODING=utf-8 python3 tools/setup_voice.py unsplit --corpus data/voice-corpus` before adding more.
+3. If `data/voice-corpus/` already has emails, count them with the Glob tool (`data/voice-corpus/*.md`) and ask whether to add to them or start over. To start over, the user moves the `.md` files at the top of `data/voice-corpus/`, and the `holdout/` folder, into a dated folder beside them (for example `data/voice-corpus/archive-2026-01-15/`) themselves. Never tell the user to delete anything, and never tell them to delete or move the whole `data/voice-corpus/` folder or any other subfolder of it: other skills keep data there, and `data/voice-corpus/granola/` (the call transcripts `/debrief` reads) is left untouched. If `data/voice-corpus/holdout/` has files from an earlier run, run `PYTHONIOENCODING=utf-8 python3 tools/setup_voice.py unsplit --corpus data/voice-corpus` before adding more.
 
 ## Step 1: Collect 20-40 of your sent emails
 
 Ask which source the user has. Two are supported:
 
-- **Pasted emails (works with any mail account).** Ask the user to copy 20-40 of their own sent emails into one text file (for example `files/my-emails.txt`): each email starts with a `Subject: ...` line, emails are separated by a line of `=====`. Their own writing only: delete quoted replies they did not write, if the cleaner misses them. Then run:
+- **Pasted emails (works with any mail account).** Ask the user to copy 20-40 of their own sent emails into one text file (for example `files/my-emails.txt`): each email starts with a `Subject: ...` line, emails are separated by a line of `=====`. Their own writing only: cut quoted replies they did not write out of the pasted text, if the cleaner misses them. Then run:
   `PYTHONIOENCODING=utf-8 python3 tools/setup_voice.py ingest --input files/my-emails.txt --corpus data/voice-corpus`
 - **Gmail label (only if Gmail access is already set up).** This needs `tools/gmail_credentials.json` (see `tools/gmail_fetch.py` header). The Gmail connector in Claude cannot be used here: `check_gmail_read_mcp.py` blocks it. The user labels 20-40 sent emails `job-search/voice-ref`, then:
   `PYTHONIOENCODING=utf-8 python3 tools/voice_extract.py --sender <their address> --include-replies`
@@ -56,7 +56,7 @@ Ignore the report's "signature phrases" section and its sign-off field: the phra
 Start from the structure of `examples/framework/voice-reference.md`.
 
 - **Voice Rules:** 5-10 rules, each from a number in `data/voice-features-report.md` (sentence length, punctuation per 100 words, pronoun ratios) or a count you take from the emails in `data/voice-corpus/` (greetings and sign-offs: read each email's first and last lines and count each form, for example "Best, 14 of 22"). Write the number beside the rule. Do not add a rule the report does not show; if the user states a rule ("I never use exclamation points"), add it with "(stated by you)".
-- **Exemplars:** for each of the 5 categories, paste 2-3 of the user's emails from `data/voice-corpus/` verbatim (not from `holdout/`). If a category has none, leave its `TODO` and say so.
+- **Exemplars:** for each of the 5 categories, paste 2-3 of the user's sent emails verbatim, from `data/voice-corpus/` or `data/voice-corpus/holdout/`. Never use a file marked `> **Source:** dictated` as an exemplar: dictated answers feed the measured rules only. Exemplars are not part of the measurement, so taking one from `holdout/` does not affect the Step 5 check. If a category has no sent email, leave its `TODO` and say so.
 - Show the user the rules and the chosen exemplars before writing. Write only on their yes.
 
 ## Step 5: Check against the held-out emails
