@@ -7,6 +7,7 @@ Properties under test:
   * the reading is the MINIMUM of N memory_pressure readings (org 2f lesson 5);
   * the slot field applies the brief's floor: both >=40% with load1 < 10, one >=25%, none below.
 """
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -367,3 +368,15 @@ def test_each_row_is_flushed_so_a_piped_reader_sees_it(monkeypatch, tmp_path):
     monkeypatch.setattr(cp.sys, "stdout", rec)
     assert cp.main(["--out", str(tmp_path / "c.tsv"), "--readings", "1", "--gap", "0"]) == 0
     assert rec.flushes >= 1 and "".join(rec.text).startswith("2026-11-28 12:00:00")
+
+
+def test_imports_as_part_of_the_tools_package():
+    """Grok last round 14.F1 (P0): the module-level sys.path.insert is needed when a caller
+    imports the tool as a package (python3 -c "import tools.capacity_probe" from the repo root), which
+    test_shared_module_package_import.py does but mutation_check never maps here. Dropping the
+    line must fail this file too, so the mutant is killed, not allowlisted as equivalent."""
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    env["PYTHONIOENCODING"] = "utf-8"
+    r = subprocess.run([sys.executable, "-c", "import tools.capacity_probe"], cwd=REPO_ROOT,
+                       capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stderr[-600:]

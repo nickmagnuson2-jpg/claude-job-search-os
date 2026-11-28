@@ -12,6 +12,7 @@ LABELS (watch1127, watch1128, watch1129). The properties under test:
 import json
 import re
 import pytest
+import os
 import subprocess
 import sys
 from datetime import datetime
@@ -406,3 +407,15 @@ def test_a_short_last_capacity_row_is_flagged_not_truncated(tmp_path, capsys):
     line = [l for l in capsys.readouterr().out.splitlines() if l.startswith("capacity:")][0]
     # The exact flag line: the fallback branch would print the same words plus the population note.
     assert line == f"capacity: last row has 2 fields, header has 3 ({p})"
+
+
+def test_imports_as_part_of_the_tools_package():
+    """Grok last round 14.F1 (P0): the module-level sys.path.insert is needed when a caller
+    imports the tool as a package (python3 -c "import tools.swarm_watch" from the repo root), which
+    test_shared_module_package_import.py does but mutation_check never maps here. Dropping the
+    line must fail this file too, so the mutant is killed, not allowlisted as equivalent."""
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    env["PYTHONIOENCODING"] = "utf-8"
+    r = subprocess.run([sys.executable, "-c", "import tools.swarm_watch"], cwd=REPO_ROOT,
+                       capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stderr[-600:]
