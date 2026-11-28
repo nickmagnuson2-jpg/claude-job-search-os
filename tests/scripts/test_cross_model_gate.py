@@ -2573,3 +2573,12 @@ def test_a_same_basename_in_another_directory_is_not_a_mention_of_itself(tmp_pat
     _row(tmp_path, paths=["tools/a/x.py", "tools/b/y.py"],
          findings=[{"id": "F1", "severity": "P0", "summary": "x", "location": "tools/a/x.py:3"}])
     assert g.check(tmp_path, [("tools/b/y.py", 3, 0)], since=0).blocked is False
+
+
+def test_a_misspelled_other_file_token_still_charges_every_run_path(tmp_path):
+    """Fable r3 F1: kills deleting the path-looking-token fallback in finding_files. The
+    second file is misspelled (underscore), so its basename never appears and only the
+    path-looking token outside the run can widen the charge."""
+    _shared_run_p0(tmp_path, location=f"{_DC}:303 (entry in tools/mutation_allow.json:2)")
+    v = g.check(tmp_path, [(_ALLOW, 3, 0)], since=0)
+    assert v.blocked is True and "1.F1" in v.message, v.message
