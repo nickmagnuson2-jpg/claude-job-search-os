@@ -1541,3 +1541,82 @@ def test_a_check_refusal_is_the_error_shape_the_paragraph_names(main, capsys):
     (main / "data" / "workstreams" / "orchestration.md").write_text("# org\n", encoding="utf-8")
     code, data, _, _ = run(main, "check", capsys=capsys)      # both org files: org_file_split
     assert code == 1 and data["status"] == "error" and "unwritten_next" not in data
+
+
+# ---------------------------------------------------------------- mutation survivors (S6, b60dbf45)
+# output/analysis/112826-s6-mutation-decision_write-b60dbf45.json: 8 survivors, each a test gap.
+
+@pytest.mark.parametrize("window", ["", "   "])
+def test_pick_refuses_a_blank_window(main, capsys, window):           # survivor line 767
+    add(main, capsys)
+    code, data, _, _ = run(main, "pick", "Q1", "a", "--window", window, capsys=capsys)
+    assert code == 1 and data["code"] == "blank_field"
+    assert [e["type"] for e in events(main)] == ["asked"]
+
+
+@pytest.mark.parametrize("to", ["", "   "])
+def test_close_candidate_refuses_a_blank_target(main, capsys, to):    # survivor line 859
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: b | reason: x | window: aa")
+    run(main, "resolve", "Q1", "--why", "a one line why", capsys=capsys)
+    code, data, _, _ = run(main, "close-candidate", "Q1", "--to", to, capsys=capsys)
+    assert code == 1 and data["code"] == "blank_field"
+    assert dw.rule_candidates(events(main))[0]["closed"] is False
+
+
+def test_close_candidate_prints_where_the_rule_went(main, capsys):    # survivor line 869
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: b | reason: x | window: aa")
+    run(main, "resolve", "Q1", "--why", "a one line why", capsys=capsys)
+    code, data, _, _ = run(main, "close-candidate", "Q1", "--to", "memory/feedback_x.md",
+                           capsys=capsys)
+    assert data == {"status": "ok", "id": "Q1", "to": "memory/feedback_x.md"}
+
+
+def test_both_org_files_leave_the_item_unwritten_naming_the_split(main, capsys):   # 825
+    (main / "data" / "workstreams" / "orchestration.md").write_text("# org\n", encoding="utf-8")
+    add(main, capsys)                                   # alpha-work: no header, add_next refuses
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: aa")
+    code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    assert code == 0
+    n = data["next_item"]
+    assert n["status"] == "unwritten" and n["refusals"] == ["no_header_table", "org_file_split"]
+
+
+def test_an_org_question_tries_add_next_on_the_org_file_once(main, capsys, monkeypatch):  # 828
+    import workstream_write as ww
+    real, calls = ww.add_next, []
+
+    def counting(path, action, done_when):
+        calls.append(Path(path).name)
+        return real(path, action, done_when)
+
+    monkeypatch.setattr(ww, "add_next", counting)
+    add(main, capsys, owner="org", cls="order")         # org file has no header: refuses
+    rule(main, "overnight-swarm", "RULING Q1 | option: a | reason: fine | window: org")
+    code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    assert calls == ["overnight-swarm.md"]
+    assert data["next_item"]["status"] == "fallback-section"
+
+
+def test_an_unwritten_item_records_every_refusal_in_order(main, capsys):  # 833, 841
+    ws = main / "data" / "workstreams"
+    with_header(main, "overnight-swarm")
+    org = ws / "overnight-swarm.md"
+    org.write_text(org.read_text(encoding="utf-8").replace("```json next", "```json"),
+                   encoding="utf-8")                    # org: no next block, add_next refuses
+    (ws / "backlog-exempt.json").write_text(
+        json.dumps({"cutover": "2026-01-01", "exempt": ["overnight-swarm"]}), encoding="utf-8")
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: aa")
+    code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    n = data["next_item"]
+    assert n["status"] == "unwritten"
+    assert n["refusals"] == ["no_header_table", "next_block_invalid", "exempt_workstream"]
+
+
+def test_an_agreement_carries_no_rule_candidate(main, capsys):          # survivor line 940
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: aa")
+    code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    assert code == 0 and "rule_candidate" not in data

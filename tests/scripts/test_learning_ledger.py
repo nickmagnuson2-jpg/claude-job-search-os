@@ -523,3 +523,14 @@ def test_a_worktree_reads_the_main_checkout_queue(tmp_path):
 def test_the_live_ledger_lists_a_rulings_lane():
     report = ll.collect(REPO_ROOT, LIVE_MEMORY)
     assert report["lanes"]["rulings"]["records"] >= 3       # Q32, Q44, Q49 corrections (11-28)
+
+
+def test_a_queue_path_that_is_not_a_file_is_an_empty_lane(tmp_path):
+    """Mutation survivor (S6, b60dbf45, learning_ledger.py:234): read_lines returns empty only
+    for a missing path; a directory at the queue's path must read as an empty lane, not raise."""
+    root = tmp_path / "main"
+    (root / ".git").mkdir(parents=True)
+    (root / "data" / "run-manifest" / "questions.jsonl").mkdir(parents=True)
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    assert "rulings" not in ll.collect(root, mem)["lanes"]
