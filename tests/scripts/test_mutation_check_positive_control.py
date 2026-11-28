@@ -263,3 +263,51 @@ def test_baseline_red_in_a_linked_worktree_names_the_dropped_variable(tmp_path):
     assert "S1-INTENDED-RED" in d["output_tail"] and "S1-LEAKED" not in d["output_tail"]
     assert "S1_FIXTURE_HOME" in d["dropped_env"]
     assert "S1_FIXTURE_HOME" in r.stderr
+
+
+# --allow-source-only (org 2f ruling (b), 2026-11-27 20:05). A file that never runs the
+# target can still kill a mutant by READING its source (files_that_run's docstring); naming
+# it is an explicit claim, recorded in its own field, and the refusal stays the default.
+
+def _reads_source(tmp_path, src):
+    t = tmp_path / "test_reads_source.py"
+    t.write_text(f"def test_neg_written():\n    assert \"return 'neg'\" in open(r'{src}').read()\n",
+                 encoding="utf-8")
+    return t
+
+
+def test_an_inert_file_named_as_source_only_is_run_and_recorded(tmp_path):
+    src = _target(tmp_path)
+    good = _test_file(tmp_path, "test_good.py", tmp_path / "tools")
+    reads = _reads_source(tmp_path, src)
+    r = _run([str(src), "--tests", str(good), str(reads), "--allow-source-only", str(reads),
+              "--json"], tmp_path)
+    d = json.loads(r.stdout)
+    assert d.get("code") != "control_inert", r.stdout + r.stderr
+    assert d["source_only_tests"] == [str(reads)]
+    assert d["killed"] >= 1
+    assert src.read_text(encoding="utf-8") == SUBJECT
+
+
+def test_an_inert_file_not_named_is_still_refused_beside_a_named_one(tmp_path):
+    src = _target(tmp_path)
+    reads = _reads_source(tmp_path, src)
+    bad = _test_file(tmp_path, "test_inert.py", _elsewhere_copy(tmp_path))
+    r = _run([str(src), "--tests", str(reads), str(bad), "--allow-source-only", str(reads),
+              "--json"], tmp_path)
+    d = json.loads(r.stdout)
+    assert r.returncode != 0 and d["code"] == "control_inert"
+    assert d["inert_tests"] == [str(bad)]
+    assert d["source_only_tests"] == [str(reads)]
+
+
+def test_a_source_only_file_outside_tests_is_refused(tmp_path):
+    src = _target(tmp_path)
+    good = _test_file(tmp_path, "test_good.py", tmp_path / "tools")
+    other = _reads_source(tmp_path, src)
+    r = _run([str(src), "--tests", str(good), "--allow-source-only", str(other), "--json"],
+             tmp_path)
+    assert r.returncode != 0
+    d = json.loads(r.stdout)
+    assert d["code"] == "source_only_not_in_tests" and d["files"] == [str(other)]
+    assert "killed" not in d

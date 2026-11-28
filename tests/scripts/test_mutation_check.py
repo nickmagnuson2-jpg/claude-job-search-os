@@ -598,8 +598,9 @@ def test_a_genuine_isolation_failure_is_still_reported(tmp_path):
         "    assert getattr(builtins, '_SWEPT_MARK', None) == 1\n"
         "    assert f(1) == 'pos'\n" % (tmp_path / "tools"), encoding="utf-8")
 
-    r = _run([str(src), "--tests", str(setup), str(dep), "--isolation", "--json"],
-             cwd=tmp_path)
+    # test_0_setup only sets process state; it never runs the target by design.
+    r = _run([str(src), "--tests", str(setup), str(dep), "--allow-source-only", str(setup),
+              "--isolation", "--json"], cwd=tmp_path)
     d = json.loads(r.stdout)
     assert str(dep) in d["isolation_failures"], \
         "a test file that genuinely fails alone must still be named"
@@ -1382,6 +1383,17 @@ def _run_in_process_where_mutants_stall(tool, tmp_path, monkeypatch, capsys, tim
     monkeypatch.setattr(mc, "REPO_ROOT", tmp_path)
     monkeypatch.setenv("MUTATION_BACKUP_DIR", str(tmp_path / "store"))
     test_file = tmp_path / "tests" / "scripts" / "test_sample_tool.py"
+
+    # The runner above is fake, so the positive-control probe cannot see any file run the
+    # target. Stub the probe to say the file ran and its control killed once. Passing
+    # --allow-source-only here would record a false claim: this file is not a source reader
+    # (org 2f, 2026-11-27, S1 --allow-source-only plan).
+    def fake_files_that_run(_target, _original, files, _timeout, kills=None):
+        if kills is not None:
+            kills.update({str(f): 1 for f in files})
+        return list(files)
+
+    monkeypatch.setattr(mc, "files_that_run", fake_files_that_run)
     monkeypatch.setattr(mc.sys, "argv", ["mutation_check.py", str(tool), "--tests",
                                          str(test_file), "--json", "--timeout", str(timeout)])
     capsys.readouterr()
@@ -2220,7 +2232,8 @@ def test_a_file_that_never_runs_the_target_is_left_out_of_the_fast_tier(tmp_path
         def test_neg_branch_is_written():
             assert "return 'neg'" in Path(r'%s').read_text()
     """ % src), encoding="utf-8")
-    r = _run([str(src), "--tests", str(runs), str(reads)], cwd=tmp_path)
+    r = _run([str(src), "--tests", str(runs), str(reads), "--allow-source-only", str(reads)],
+             cwd=tmp_path)
     d = json.loads(r.stdout)
     assert d["fast_tests"] == [str(runs)]
     assert d["full_reruns"] >= 1

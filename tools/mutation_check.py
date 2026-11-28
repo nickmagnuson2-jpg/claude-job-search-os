@@ -2408,6 +2408,10 @@ def main() -> int:
     ap.add_argument("--wait", type=float, default=DEFAULT_RUN_LOCK_WAIT,
                     help="seconds to wait for the tree lock before giving up "
                          "(0 = fail immediately, the pre-2026-09-07 behaviour)")
+    ap.add_argument("--allow-source-only", action="append", default=[], metavar="FILE",
+                    help="a --tests file that never runs the target and kills mutants by "
+                         "READING its source; exempt from the positive-control refusal and "
+                         "recorded in source_only_tests. Must also be named in --tests.")
     ap.add_argument("--allow-live-wired", action="store_true",
                     help="mutate a wired hook in place even though CLAUDECODE is set. Only "
                          "when no session is issuing tool calls; prefer a linked worktree.")
@@ -2545,6 +2549,15 @@ def main() -> int:
                           "message": f"no test files map to {rel}; a file with no tests "
                                      "cannot be mutation-checked -- write one first"}))
         return 1
+    # --allow-source-only (org 2f ruling (b), 2026-11-27): an explicit claim, so a name that
+    # is not among the test files is a usage error, never an exemption of nothing.
+    source_only = [str(_under_root(f)) for f in args.allow_source_only]
+    stray = [f for f in source_only if f not in {str(x) for x in test_files}]
+    if stray:
+        print(json.dumps({"status": "error", "code": "source_only_not_in_tests",
+                          "message": "--allow-source-only names files that are not in --tests: "
+                                     + ", ".join(stray), "files": stray}))
+        return 1
 
     points = enumerate_mutants(tree)
     allow = load_allowlist()
@@ -2669,7 +2682,8 @@ def main() -> int:
         # when no mapped file can see the target. Nothing has been mutated yet.
         if catalog and not diverged and fast is not None:
             ran = {str(t) for t in fast}
-            inert = [str(t) for t in test_files if str(t) not in ran]
+            inert = [str(t) for t in test_files
+                     if str(t) not in ran and str(t) not in source_only]
             control_unkilled = [str(t) for t in test_files
                                 if str(t) in ran and control_per_file.get(str(t), 0) < 1]
             if control_unkilled:
@@ -2901,6 +2915,7 @@ def main() -> int:
         print(json.dumps({"status": "error", "code": "control_inert", "message": msg,
                           "target": rel, "inert_tests": control_refusal,
                           "control_kills_per_file": control_per_file,
+                          "source_only_tests": source_only,
                           "tests": [str(t) for t in test_files]}))
         return 1
 
@@ -2951,6 +2966,7 @@ def main() -> int:
         # listed in control_unkilled; a file that never ran it refuses the run. null when no
         # control ran (no mutants in scope, or the target could not be instrumented).
         "control_kills_per_file": control_per_file if fast is not None else None,
+        "source_only_tests": source_only,
         # Files that ran the target but where no test failed when it raised (Codex r1 F2).
         "control_unkilled": control_unkilled,
         "probe_seconds": probe_seconds,
