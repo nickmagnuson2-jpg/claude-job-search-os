@@ -686,6 +686,12 @@ def _review(repo, tree, paths, findings=()):
                 "findings": list(findings) if fam == "openai" else []}) + "\n")
 
 
+def _review_rows(repo):
+    p = repo / "tools" / ".cross-model-ledger.jsonl"
+    return [ln for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()] \
+        if p.exists() else []
+
+
 def _stacked(repo):
     """s6c's shape: parent P changes tools/x.py and was reviewed only at P's tree; child
     C, stacked on P, was reviewed only for its own path at C's tree."""
@@ -707,8 +713,15 @@ def test_a_stacked_branch_the_gate_would_refuse_never_starts(sr, repo, tmp_paren
     tree identity alone (see the next test for that case, which now clears)."""
     _p, _c = _stacked(repo)
     _git(repo, "checkout", "-q", "child")
-    _commit(repo, {"tools/x.py": _BIG + "#\n"}, "child edits the parent's file")
+    # Add ONLY x.py: `_commit` adds with -A, which would commit the untracked review ledger
+    # onto child, and the checkout of main would then delete it, so the gate would refuse
+    # an empty ledger and this test would pass without testing a changed blob (Grok and
+    # Fable narrow pass on e86645a7, F1 P0 each).
+    (repo / "tools" / "x.py").write_text(_BIG + "#\n", encoding="utf-8")
+    _git(repo, "add", "tools/x.py")
+    _git(repo, "commit", "-q", "-m", "child edits the parent's file")
     _git(repo, "checkout", "-q", "main")
+    assert len(_review_rows(repo)) == 4         # both reviews, two families each, still there
     code, out = _run(sr, repo, capsys, "child", "--base", "main")
     assert code == 1, out
     assert out["code"] == "gate_would_refuse"
