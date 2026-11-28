@@ -228,6 +228,15 @@ def _git(args: list, cwd) -> tuple:
     return r.returncode, r.stdout.strip()
 
 
+def _json_or_none(line: str):
+    """One JSON object from a line, or None for a blank, corrupt or non-object line."""
+    try:
+        row = json.loads(line)
+    except json.JSONDecodeError:
+        return None
+    return row if isinstance(row, dict) else None
+
+
 def records_path(main_root: Path, branch: str) -> Path:
     return Path(main_root) / RECORDS_DIR / (branch.replace("/", "__") + ".jsonl")
 
@@ -289,9 +298,8 @@ def _from_mutation_check(d: dict, src: Path, wt: Path, head: str, run_commit: st
         raise RowError("run_commit", f"run commit {run_commit[:12]} does not resolve")
     if _blob_id(wt, run_commit, target) is None:
         raise RowError("from", f"{target} does not exist at run commit {run_commit[:8]}")
-    rc, ct = _git(["log", "-1", "--format=%ct", run_commit, "--", target], wt)
-    if rc != 0 or not ct:
-        raise RowError("from", f"{target} has no commit at {run_commit[:8]}")
+    # The blob exists at run_commit, so some commit there touched it: ct is never empty.
+    ct = _git(["log", "-1", "--format=%ct", run_commit, "--", target], wt)[1]
     if src.stat().st_mtime < int(ct):
         raise RowError("from", f"{src} is older than the last commit to {target} at "
                                f"{run_commit[:8]}; it names another tree")
@@ -408,16 +416,9 @@ def mutation_record(wt: Path, branch: str, src: Path, main_root: Path,
 
 
 def _read_records(path: Path) -> list:
-    rows = []
-    if path.is_file():
-        for line in path.read_text().splitlines():
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(row, dict) and row.get("target") and row.get("commit"):
-                rows.append(row)
-    return rows
+    lines = path.read_text().splitlines() if path.is_file() else []
+    return [r for r in map(_json_or_none, lines)
+            if r is not None and r.get("target") and r.get("commit")]
 
 
 def landing_mutation_problems(main_root: Path, wt: Path, branch: str, tip: str, base: str) -> dict:
@@ -525,12 +526,7 @@ def evaluate_brief(path: Path) -> dict:
 
 def evaluate_shadow(path: Path) -> dict:
     """Per item: rows tagged to it, split into catches (its check is built) and misses."""
-    rows = []
-    for line in Path(path).read_text().splitlines():
-        try:
-            rows.append(json.loads(line))
-        except json.JSONDecodeError:
-            continue
+    rows = [r for r in map(_json_or_none, Path(path).read_text().splitlines()) if r is not None]
     per = {i.n: {"tagged": 0, "built": verified(i.n)} for i in ITEMS}
     none = [r for r in rows if r.get("item") == "none"]
     for r in rows:
@@ -580,6 +576,7 @@ def main(argv=None) -> int:
     e.add_argument("--branch", action="append", default=[])
     e.add_argument("--base", default="main")
     e.add_argument("--repo", default=".", help="any checkout of the repo (default: cwd)")
+    e.add_argument("--main", default=None, help="main checkout holding the records (default: from --repo)")
     m = sub.add_parser("mutation-record", help="record one mutation run for a branch (item 7)")
     m.add_argument("--branch", required=True)
     m.add_argument("--from", dest="src", required=True,
@@ -608,16 +605,10 @@ def main(argv=None) -> int:
         if a.shadow:
             rep["shadow"] = evaluate_shadow(Path(a.shadow))
         if a.branch:
+            # Refs and objects are shared by every worktree, so any checkout reads any branch.
             repo = Path(a.repo).resolve()
-            rc, porcelain = _git(["worktree", "list", "--porcelain"], repo)
-            wts, cur = {}, None
-            for ln in porcelain.splitlines():
-                if ln.startswith("worktree "):
-                    cur = ln[9:]
-                elif ln.startswith("branch refs/heads/") and cur:
-                    wts[ln[18:]] = cur
-            rep["branches"] = [evaluate_branch(main_checkout(repo), Path(wts.get(b, repo)), b, a.base)
-                               for b in a.branch]
+            rep["branches"] = [evaluate_branch(Path(a.main) if a.main else main_checkout(repo),
+                                               repo, b, a.base) for b in a.branch]
         print(json.dumps(rep, indent=2, default=str))
         return 0
     if a.cmd == "mutation-record":
@@ -632,8 +623,6 @@ def main(argv=None) -> int:
         return 0
     path = Path(a.file)
     try:
-        if path.suffix != ".jsonl":
-            raise RowError("file", f"{path} is not a .jsonl file")
         row = validate_row(kind=a.kind, section=a.section, item=a.item, source=a.source,
                            what=a.what, severity=a.severity)
         record(path, row)

@@ -765,3 +765,178 @@ def test_landing_refuses_a_record_whose_commit_is_gone(repo):
     path.write_text(json.dumps(row) + "\n")
     out = _land(repo)
     assert not out["ok"] and "does not resolve" in out["problems"][0]
+
+
+# --- survivors of run 1 (output/analysis/112826-s1-mutation-design_checklist-df18d962.json) ---
+
+def test_main_items_in_process(capsys):
+    assert dc.main(["items"]) == 0
+    items = json.loads(capsys.readouterr().out)
+    assert [i["n"] for i in items] == list(range(1, 14))
+
+
+def test_main_record_in_process_returns_zero(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("JOBSEARCH_LOCK_DIR", str(tmp_path / "l"))
+    f = tmp_path / "sub" / "dir" / "s.jsonl"            # parent does not exist yet
+    assert dc.main(["record", *_good(f)]) == 0
+    assert len(_rows(f)) == 1
+    assert dc.main(["record", *_good(tmp_path / "x.md")]) == 2
+
+
+def test_main_mutation_record_in_process_returns_zero(repo, monkeypatch, capsys):
+    monkeypatch.setenv("JOBSEARCH_LOCK_DIR", str(repo.parent / "l"))
+    rc = dc.main(["mutation-record", "--branch", "feat", "--from", str(_mc_json(repo)),
+                  "--worktree", str(repo), "--main", str(_main_root(repo))])
+    assert rc == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "ok"
+
+
+def test_main_evaluate_shadow_only(tmp_path, capsys):
+    f = tmp_path / "s.jsonl"
+    f.write_text(json.dumps({"item": 3}) + "\n")
+    assert dc.main(["evaluate", "--shadow", str(f)]) == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert set(rep) == {"status", "shadow"}
+
+
+def test_main_evaluate_brief_only(tmp_path, capsys):
+    assert dc.main(["evaluate", "--brief", str(_filled_brief(tmp_path))]) == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert set(rep) == {"status", "brief"} and rep["brief"]["sections"] == 1
+
+
+def test_main_evaluate_branch_uses_repo_base_and_main(repo, capsys):
+    dc.mutation_record(repo, "feat", _mc_json(repo), _main_root(repo))
+    assert dc.main(["evaluate", "--branch", "feat", "--repo", str(repo), "--base", "main",
+                    "--main", str(_main_root(repo))]) == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert set(rep) == {"status", "branches"}
+    b = rep["branches"][0]
+    assert b["tip"] == _g(repo, "rev-parse", "feat")
+    assert b["items"]["7"]["ok"] is True and b["items"]["7"]["records"] == 1
+
+
+def test_main_evaluate_branch_against_a_base_with_the_change_needs_no_record(repo, capsys):
+    # --base is used: measured against feat itself, the branch changes nothing in tools/.
+    assert dc.main(["evaluate", "--branch", "feat", "--repo", str(repo), "--base", "feat",
+                    "--main", str(_main_root(repo))]) == 0
+    assert json.loads(capsys.readouterr().out)["branches"][0]["items"]["7"]["ok"] is True
+
+
+def test_non_finding_row_has_no_severity_key():
+    row = dc.validate_row(kind="refusal", section="S1", item="7", source="412a86eb",
+                          what="x", severity=None)
+    assert "severity" not in row
+
+
+def test_rowerror_message_is_exactly_the_message():
+    e = dc.RowError("file", "the message")
+    assert str(e) == "the message" and e.field == "file"
+
+
+def test_blank_lines_in_an_existing_shadow_file_are_allowed(tmp_path):
+    f = tmp_path / "s.jsonl"
+    f.write_text(json.dumps({"a": 1}) + "\n\n   \n")
+    assert _run("record", *_good(f), env_lock=tmp_path / "l").returncode == 0
+
+
+def test_rel_paths(tmp_path):
+    wt = tmp_path / "wt"
+    (wt / "tests").mkdir(parents=True)
+    assert dc._rel(str(wt / "tests" / "test_x.py"), wt) == "tests/test_x.py"
+    assert dc._rel("/elsewhere/clone/tests/scripts/test_y.py", wt) == "tests/scripts/test_y.py"
+    assert dc._rel("/elsewhere/tools/z.py", wt) == "/elsewhere/tools/z.py"
+    assert dc._rel("tools/z.py", wt) == "tools/z.py"
+
+
+def test_run_commit_that_does_not_resolve_names_the_field(repo):
+    with pytest.raises(dc.RowError) as e:
+        dc.mutation_record(repo, "feat", _mc_json(repo), _main_root(repo), run_commit="1" * 40)
+    assert e.value.field == "run_commit"
+
+
+def test_target_missing_at_run_commit(repo):
+    base = _g(repo, "rev-parse", "main")
+    _g(repo, "checkout", "-q", "main")
+    _g(repo, "checkout", "-qb", "feat2")
+    (repo / "tools" / "new.py").write_text("Y = 1\n")
+    _g(repo, "add", "tools/new.py")
+    _g(repo, "commit", "-qm", "new")
+    run = _mc_json(repo, target=str(repo / "tools" / "new.py"))
+    with pytest.raises(dc.RowError) as e:
+        dc.mutation_record(repo, "feat2", run, _main_root(repo), run_commit=base)
+    assert "does not exist at run commit" in str(e.value)
+
+
+@pytest.mark.parametrize("tip,needle", [("abc", "40-hex"), ("1" * 40, "does not resolve")])
+def test_hand_tip_checks_name_their_cause(repo, tip, needle):
+    with pytest.raises(dc.RowError) as e:
+        _rec(repo, _hand_json(repo, tip=tip))
+    assert needle in str(e.value)
+
+
+def test_hand_target_missing_at_head(repo):
+    with pytest.raises(dc.RowError) as e:
+        _rec(repo, _hand_json(repo, target="tools/missing.py"))
+    assert "does not exist at HEAD" in str(e.value)
+
+
+def test_run_file_that_is_not_an_object_is_refused(repo):
+    p = repo.parent / "list.json"
+    p.write_text("[1, 2]")
+    with pytest.raises(dc.RowError) as e:
+        _rec(repo, p)
+    assert "not a JSON object" in str(e.value)
+
+
+def test_read_records_skips_garbage_and_incomplete_rows(tmp_path):
+    p = tmp_path / "r.jsonl"
+    good = {"target": "tools/t.py", "commit": "a" * 40}
+    p.write_text("garbage\n" + json.dumps({"target": "tools/t.py"}) + "\n[1]\n" + json.dumps(good) + "\n")
+    assert dc._read_records(p) == [good]
+    assert dc._read_records(tmp_path / "none.jsonl") == []
+
+
+def test_landing_no_record_is_one_exact_problem(repo):
+    out = _land(repo)
+    assert out["problems"] == ["item 7: no mutation record for feat in output/analysis/mutation-records/; "
+                               "run design_checklist.py mutation-record --branch feat --from <run json> "
+                               "in its worktree"]
+
+
+def test_landing_unresolved_commit_is_one_problem(repo):
+    _rec(repo, _mc_json(repo))
+    path = dc.records_path(_main_root(repo), "feat")
+    row = json.loads(path.read_text())
+    row["commit"] = "1" * 40
+    path.write_text(json.dumps(row) + "\n")
+    assert len(_land(repo)["problems"]) == 1
+
+
+def test_landing_hand_written_empty_reason_is_one_problem(repo):
+    _add_u(repo)
+    _rec(repo, _mc_json(repo))
+    path = dc.records_path(_main_root(repo), "feat")
+    row = json.loads(path.read_text())
+    row["not_mutated"] = {"tools/u.py": "  "}
+    path.write_text(json.dumps(row) + "\n")
+    out = _land(repo)
+    assert len(out["problems"]) == 1 and "no not_mutated reason" in out["problems"][0]
+
+
+def test_evaluate_branch_reports_only_landing_items(repo):
+    rep = dc.evaluate_branch(_main_root(repo), repo, "feat", "main")
+    assert set(rep["items"]) == {3, 5, 6, 7}
+    assert rep["tip"] == _g(repo, "rev-parse", "feat")
+    assert dc.evaluate_branch(_main_root(repo), repo, "nope", "main")["tip"] is None
+
+
+def test_audience_na_is_exactly_one_problem():
+    body = _na(FULL_SECTION, ["Audience"])
+    assert len(dc.section_problems("S9", body, "report exists")) == 1
+
+
+def test_evaluate_shadow_skips_non_object_lines(tmp_path):
+    f = tmp_path / "s.jsonl"
+    f.write_text("[1]\n\n" + json.dumps({"item": 7}) + "\n")
+    assert dc.evaluate_shadow(f)["rows"] == 1
