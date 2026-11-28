@@ -700,7 +700,15 @@ def _stacked(repo):
 
 
 def test_a_stacked_branch_the_gate_would_refuse_never_starts(sr, repo, tmp_parent, capsys):
+    """S12 (org 67 ruling, 11-28): the gate keys review coverage by blob content, so the
+    parent's review of tools/x.py covers the child's byte-identical copy. The refusal this
+    test guards is now a CHANGED blob: one byte added to x.py on the child after review.
+    Until S12 the child carried the parent's x.py unchanged and the refusal came from
+    tree identity alone (see the next test for that case, which now clears)."""
     _p, _c = _stacked(repo)
+    _git(repo, "checkout", "-q", "child")
+    _commit(repo, {"tools/x.py": _BIG + "#\n"}, "child edits the parent's file")
+    _git(repo, "checkout", "-q", "main")
     code, out = _run(sr, repo, capsys, "child", "--base", "main")
     assert code == 1, out
     assert out["code"] == "gate_would_refuse"
@@ -708,6 +716,18 @@ def test_a_stacked_branch_the_gate_would_refuse_never_starts(sr, repo, tmp_paren
     assert _ledger_rows(repo) == []
     assert len(_worktrees(repo)) == 1          # no temp worktree was ever added
     assert list(tmp_parent.iterdir()) == []
+
+
+def test_a_stacked_parent_file_reviewed_at_the_parent_tree_clears(sr, repo, tmp_parent,
+                                                                   capsys):
+    """S12 policy (org 67 ruling, 11-28): coverage is by content. The child carries the
+    parent's tools/x.py byte for byte, and the parent's review saw exactly those bytes, so
+    the gate clears and the suite runs. Before S12 this refused on tree identity alone."""
+    _p, _c = _stacked(repo)
+    code, out = _run(sr, repo, capsys, "child", "--base", "main")
+    assert code == 0, out
+    assert out["recorded"] is True
+    assert out["gate"].startswith("cleared")
 
 
 def test_a_branch_reviewed_at_its_tip_runs_and_says_the_gate_cleared(sr, repo, tmp_parent,
