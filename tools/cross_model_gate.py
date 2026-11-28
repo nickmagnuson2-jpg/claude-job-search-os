@@ -707,7 +707,7 @@ def blob_ids(repo_root: Path, specs) -> dict:
 
 
 def blob_coverage(repo_root: Path, rows, target: str | None, target_tree: str | None,
-                  paths) -> tuple[dict, set]:
+                  paths) -> tuple[dict, dict]:
     """Coverage of `paths` at commit `target` from tree rows of OTHER trees, by content.
 
     A usable row whose `tree` differs from `target_tree` covers path p when the blob at
@@ -718,10 +718,16 @@ def blob_coverage(repo_root: Path, rows, target: str | None, target_tree: str | 
     resolve all cover nothing. Prior art: S1's mutation-record freshness by blob,
     df18d962 (tools/design_checklist.py changed_paths).
 
-    Returns ({path: {model}}, {index into rows of each row that covered something}).
+    Returns ({path: {model}}, {index into rows: the paths that row covered}).
+
+    The row's tree object must still exist. codex_verify records a `git stash create`
+    tree for a dirty checkout, which nothing references, so `git gc` can prune it
+    (default prune window two weeks); after that the row matches only by exact tree.
+    That fails closed (an over-block, never a pass). Source fix, parked: codex_verify
+    records a ref for the stash tree (Fable r1 F3 on eaf4da0d).
     """
     if not target or not target_tree:
-        return {}, set()
+        return {}, {}
     want = set(paths)
     pairs = []
     for i, row in enumerate(rows):
@@ -733,16 +739,16 @@ def blob_coverage(repo_root: Path, rows, target: str | None, target_tree: str | 
             if isinstance(pth, str) and pth in want:
                 pairs.append((i, tree, pth))
     if not pairs:
-        return {}, set()
+        return {}, {}
     ids = blob_ids(repo_root, [f"{t}:{p}" for _i, t, p in pairs]
                    + [f"{target}:{p}" for p in {p for _i, _t, p in pairs}])
     cov: dict[str, set[str]] = {}
-    used: set = set()
+    used: dict[int, set[str]] = {}
     for i, tree, pth in pairs:
         have = ids.get(f"{target}:{pth}")
         if have is not None and ids.get(f"{tree}:{pth}") == have:
             cov.setdefault(pth, set()).add(row_model(rows[i]))
-            used.add(i)
+            used.setdefault(i, set()).add(pth)
     return cov, used
 
 
@@ -854,7 +860,7 @@ def check(repo_root: Path, changes: list[tuple[str, int, int]],
         """
         return bool(required & set(row.get("paths") or []))
 
-    by_blob, blob_used = blob_coverage(repo_root, rows, tip, pushed_tree, required)
+    by_blob, blob_paths = blob_coverage(repo_root, rows, tip, pushed_tree, required)
     for pth, models in by_blob.items():
         covered.setdefault(pth, set()).update(models)
     for i, row in enumerate(rows):
@@ -867,7 +873,9 @@ def check(repo_root: Path, changes: list[tuple[str, int, int]],
             # consulted.
             reviewed = row["tree"]
             if not (pushed_tree and isinstance(reviewed, str) and reviewed == pushed_tree):
-                if i not in blob_used:
+                # Noted unless the blob match covered every required path it names, so
+                # a partly covered row still explains the path it left (Fable r1 F4).
+                if not (required & set(row.get("paths") or [])) <= blob_paths.get(i, set()):
                     other_tree += _relevant(row)
                 continue
             for pth in row.get("paths") or []:
@@ -1123,6 +1131,7 @@ def open_p0_against(repo_root: Path, required: set) -> list[dict]:
     return [f for f in found if required & finding_files(f) and blocks_push(f)]
 
 
+_FILE_EXT = re.compile(r"\.[A-Za-z0-9]{1,8}$")
 _LOC_SPLIT = re.compile(r"[\s,;`'\"()\[\]]+")
 
 
@@ -1135,7 +1144,11 @@ def finding_files(f: dict) -> set:
     tools/mutation-allow.json; S3's 1754.F1 on docs/tools-reference.md blocked S10).
     Each location token's text before its first ':' is compared EXACTLY with the run's
     paths. Fails closed: a location that names none of them (empty, a label like a slide
-    name, a file outside the run) charges every run path, as before.
+    name, a file outside the run) charges every run path, as before. So does a location
+    with ANY path-looking token (one holding '/' or a file extension) that is not a run
+    path, even when another token matched: "tools/a.py:3 (entry in b.json:2)" may mean
+    run file tools/b.json, and dropping it would clear a push of that file past the P0
+    (Fable r1 F1 on eaf4da0d, ruled a P0 by effect by org 67).
     """
     run = {p for p in f.get("paths") or [] if isinstance(p, str)}
     loc = f.get("location")
@@ -1145,6 +1158,8 @@ def finding_files(f: dict) -> set:
             name = tok.split(":", 1)[0].strip()
             if name in run:
                 named.add(name)
+            elif "/" in name or _FILE_EXT.search(name):
+                return run
     return named or run
 
 

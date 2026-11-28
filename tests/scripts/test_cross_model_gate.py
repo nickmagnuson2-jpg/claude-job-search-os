@@ -2470,3 +2470,65 @@ def test_merge_chain_P0_on_a_file_outside_the_chain_does_not_block(tmp_path):
          findings=[{"id": "F1", "severity": "P0", "summary": "x",
                     "location": "docs/tools-reference.md:40"}])
     assert g.check_chain(tmp_path, base, m1).blocked is False
+
+
+# --- S12 round 2: review findings on eaf4da0d ----------------------------------------
+
+def test_a_location_naming_one_run_file_exactly_and_another_inexactly_blocks_both(tmp_path):
+    """Fable r1 F1 (P1): the inexact path-looking token must not be dropped silently."""
+    _shared_run_p0(tmp_path,
+                   location="tools/design_checklist.py:303 (entry in mutation-allow.json:2)")
+    assert g.check(tmp_path, [(_ALLOW, 3, 0)], since=0).blocked is True
+    assert g.check(tmp_path, [(_DC, 3, 0)], since=0).blocked is True
+
+
+def test_a_location_naming_only_real_run_paths_still_charges_narrowly(tmp_path):
+    """Org 67's control for the F1 fix: every path-looking token is a run path, so the
+    charge stays on those files and a push of the run's other file clears."""
+    _row(tmp_path, paths=[_DC, _ALLOW, "tools/other_tool.py"],
+         findings=[{"id": "F1", "severity": "P0", "summary": "x",
+                    "location": f"{_DC}:303 and tools/other_tool.py:9 (see line 4)"}])
+    assert g.check(tmp_path, [(_ALLOW, 3, 0)], since=0).blocked is False
+    assert g.check(tmp_path, [("tools/other_tool.py", 3, 0)], since=0).blocked is True
+    assert g.check(tmp_path, [(_DC, 3, 0)], since=0).blocked is True
+
+
+@pytest.mark.parametrize("location", [f"`{_DC}:303`", f"'{_DC}:303'", f"({_DC}:303)",
+                                      f"[{_DC}:303]", f"\"{_DC}\":303", f"{_DC}:303,",
+                                      f"see;{_DC}:303"])
+def test_a_delimited_single_file_location_does_not_charge_the_other_run_file(tmp_path,
+                                                                            location):
+    """Fable r1 F2: each delimiter class must split, or the P0 falls back and blocks."""
+    _shared_run_p0(tmp_path, location=location)
+    v = g.check(tmp_path, [(_ALLOW, 3, 0)], since=0)
+    assert v.blocked is False, v.message
+
+
+def test_a_path_absent_from_both_the_row_tree_and_the_tip_is_not_covered(tmp_path):
+    """Grok r1 F1: None == None must not count as the same blob."""
+    git = _tree_repo(tmp_path)
+    _row(tmp_path, tree=git("rev-parse", "HEAD^{tree}"), paths=["tools/ghost.py"])
+    tip = _commit(git, tmp_path, {"tests/scripts/test_extra.py": "pass\n"}, "tests")
+    v = g.check(tmp_path, [("tools/ghost.py", 0, 200)], since=0, tip=tip)
+    assert v.blocked is True
+
+
+def test_a_failed_run_tree_row_does_not_cover_by_blob(tmp_path):
+    """Grok r1 F2: row_is_usable gates the blob path too."""
+    git = _tree_repo(tmp_path)
+    _row(tmp_path, tree=git("rev-parse", "HEAD^{tree}"), verified=False)
+    tip = _commit(git, tmp_path, {"tests/scripts/test_extra.py": "pass\n"}, "tests")
+    assert g.check(tmp_path, _PUSH, since=0, tip=tip).blocked is True
+    _row(tmp_path, tree=git("rev-parse", f"{tip}~1^{{tree}}"))
+    assert g.check(tmp_path, _PUSH, since=0, tip=tip).blocked is False
+
+
+def test_a_row_that_covered_one_path_by_blob_still_notes_the_other(tmp_path):
+    """Fable r1 F4: the 'different tree' note survives a partial blob match."""
+    git = _tree_repo(tmp_path)
+    _commit(git, tmp_path, {"tools/other_tool.py": "y = 1\n"}, "second file")
+    _row(tmp_path, tree=git("rev-parse", "HEAD^{tree}"),
+         paths=["tools/career_scanner/scanner.py", "tools/other_tool.py"])
+    tip = _commit(git, tmp_path, {"tools/other_tool.py": "y = 2\n"}, "change one")
+    v = g.check(tmp_path, _PUSH + [("tools/other_tool.py", 200, 40)], since=0, tip=tip)
+    assert v.blocked is True and "different tree" in v.message
