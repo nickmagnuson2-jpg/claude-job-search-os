@@ -131,6 +131,30 @@
     "lanes": {},
     "due_total": 6
    }
+  },
+  "role_queue": {
+   "rc": 0,
+   "text": "",
+   "data": {
+    "exists": true,
+    "new_count": 0,
+    "target_drift": {
+     "drift": true,
+     "problems": [
+      "goals.md last reviewed 2025-12-17 (21 days; limit 14)"
+     ],
+     "titles": [],
+     "goals_stale": true,
+     "fact_drift": {
+      "drift": true,
+      "problems": [
+       "unreadable input: no fact records: nothing to check against"
+      ],
+      "today": "2026-01-07",
+      "error": "no fact records: nothing to check against"
+     }
+    }
+   }
   }
  }
 }

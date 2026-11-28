@@ -250,9 +250,23 @@ def test_nightly_on_stale_goals_lists_every_role_unranked(tmp_path, monkeypatch)
 
 
 def test_nightly_on_fresh_goals_ranks_and_reports_no_drift(tmp_path, monkeypatch):
+    # The fact sweep rides the same report since kb-drift-1128 and sets the top-level flag
+    # on its own drift; stub it clean so this test still isolates target drift.
+    import tools.facts as facts_mod
+    monkeypatch.setattr(facts_mod, "nightly",
+                        lambda root, today, records_file=None, short=False: {"drift": False})
     scanner, root, s = _nightly(tmp_path, monkeypatch, "2026-11-10")
     assert all(isinstance(r["score"], int) for r in s["roles"])
     assert s["goals_stale"] is False and s["target_drift"]["drift"] is False
+
+
+def test_fresh_goals_with_no_fact_records_still_report_drift(tmp_path, monkeypatch):
+    # kb-drift-1128: with no record in any home, the fact sweep reports drift (Fable 1665
+    # F3), and the top-level flag the renderers read says so.
+    scanner, root, s = _nightly(tmp_path, monkeypatch, "2026-11-10")
+    assert s["goals_stale"] is False
+    assert s["target_drift"]["fact_drift"]["drift"] is True
+    assert s["target_drift"]["drift"] is True
 
 
 def test_role_queue_read_reports_target_drift(tmp_path, monkeypatch):
