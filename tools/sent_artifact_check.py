@@ -12,7 +12,8 @@ the fact (READ-ONLY: no send, no label change) and, per message, lists:
 A message with anything left over must match one of:
   1. a BUILD-LOG (output/**/BUILD-LOG.md) whose `sent:` line names that recipient and date
      (a `data/outreach-log.md:<line>` pointer is followed to the row it names);
-  2. a CV attachment: exactly MMDDYY-magnuson.pdf or MMDDYY-magnuson-v<N>.pdf, a file of
+  2. a CV attachment: exactly MMDDYY-<stem>.pdf or MMDDYY-<stem>-v<N>.pdf, where <stem> is
+     the owner's CV stem from data/profile.md (facts.py owner; no profile, no CV pass), a file of
      that exact name somewhere under output/, with a .yaml of the same stem beside it
      (the RenderCV source). The filename alone is not enough: a build saved under the
      CV's file name would pass a filename test (finding 640.F3);
@@ -61,7 +62,18 @@ ACK_REL = Path("data") / "sent-artifact-ack.md"
 OUTREACH_REL = Path("data") / "outreach-log.md"
 DEFAULT_DAYS = 7
 
-CV_NAME = re.compile(r"^\d{6}-magnuson(?:-v\d+)?\.pdf$")
+def cv_name_re(repo_root: Path) -> re.Pattern | None:
+    """The CV filename rule for this repo's owner: MMDDYY-<stem>[-v<N>].pdf, the stem read
+    from data/profile.md through facts.owner_profile. None when the profile is missing or
+    has no Name: then no attachment passes as a CV, so it is flagged, never excused."""
+    import facts
+    try:
+        stem = facts.owner_profile(repo_root)["cv_stem"]
+    except facts.Unreadable:
+        return None
+    if not stem:
+        return None
+    return re.compile(r"^\d{6}-" + re.escape(stem) + r"(?:-v\d+)?\.pdf$")
 # Bare domains in plain text ("example.com/planner") carry no scheme, so they are found by
 # a TLD list. Scheme URLs, www. URLs and every HTML href are found regardless of TLD.
 _TLDS = ("com|net|org|io|ai|app|dev|co|me|so|xyz|page|site|tech|us|info|biz|gg|ly|sh|"
@@ -201,9 +213,12 @@ def message_items(msg: dict, fetch_body=None) -> tuple[list[str], list[str]]:
 
 def cv_index(repo_root: Path) -> set[str]:
     """CV PDF names under output/ that have a same-stem .yaml (RenderCV source) beside them."""
+    rx = cv_name_re(repo_root)
+    if rx is None:
+        return set()
     out = repo_root / "output"
     return {p.name for p in out.rglob("*.pdf")
-            if CV_NAME.match(p.name) and p.with_suffix(".yaml").is_file()}
+            if rx.match(p.name) and p.with_suffix(".yaml").is_file()}
 
 
 def load_ack(repo_root: Path) -> set[str]:

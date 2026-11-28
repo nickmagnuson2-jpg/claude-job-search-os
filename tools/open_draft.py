@@ -47,7 +47,7 @@ STALE_AFTER_SECONDS = 120
 # The staging file is renamed once compose has been OPENED. Until 2026-10-06 the suffix
 # was `.sent`, which nothing here ever observed: opening a compose window is not sending.
 OPENED_SUFFIX = ".opened"
-# CVs are all named MMDDYY-magnuson.pdf, so two different ones look the same in a file
+# CVs are all named MMDDYY-<cv_stem>.pdf, so two different ones look the same in a file
 # picker. On 2026-10-08 the previous day's CV went out on a reply for that reason.
 DEFAULT_STAGING_DIR = os.path.join("~", "Documents", "to-send")
 # Only a folder carrying this marker is ever emptied, so pointing the override at an

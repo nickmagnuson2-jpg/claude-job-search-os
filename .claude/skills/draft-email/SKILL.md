@@ -498,7 +498,7 @@ PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --append --date [YYYY-MM
   --summary "[subject line or 1-line summary]" --status Drafted --artifact [none | <type>:<ref>]
 ```
 
-`--artifact` is the Brief record line's `artifact` key: `none` when nothing rode along, otherwise a type (`cv`, `page`, `demo`, `deck`, `takehome`, `note`, ...; `tools/artifact_vocab.py`) and a ref, e.g. `cv:output/acme/102626-magnuson.pdf` or `page:output/acme/BUILD-LOG.md`. The writer prints `pointer: data/outreach-log.md:<line>`; for a build, that pointer is the BUILD-LOG's `sent:` line (`framework/artifact-workflow.md` step 7).
+`--artifact` is the Brief record line's `artifact` key: `none` when nothing rode along, otherwise a type (`cv`, `page`, `demo`, `deck`, `takehome`, `note`, ...; `tools/artifact_vocab.py`) and a ref, e.g. `cv:output/acme/102626-<cv_stem>.pdf` or `page:output/acme/BUILD-LOG.md`. The writer prints `pointer: data/outreach-log.md:<line>`; for a build, that pointer is the BUILD-LOG's `sent:` line (`framework/artifact-workflow.md` step 7).
 
 Confirm:
 ```

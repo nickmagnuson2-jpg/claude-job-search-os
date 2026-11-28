@@ -84,7 +84,7 @@ def test_the_report_never_prints_the_token(tmp_path):
 
 
 @pytest.mark.parametrize("line", ["robinwood lane", "a quillfeathers b", "robin-hood-x",
-                                  "other.robin.q@example.org.uk"])
+                                  "robin@example.com", "pat-robin x"])
 def test_only_whole_tokens_match(tmp_path, line):
     root = make(tmp_path, {"tools/b.py": f"# {line}\n"})
     r, rep = run(root)
@@ -140,5 +140,43 @@ def test_tokens_come_from_the_profile_fields():
     toks = facts.owner_tokens(PROFILE)
     assert toks[0] == "Robin Quillfeather"
     assert set(toks) == {"Robin Quillfeather", "Robin", "Quillfeather", "robin.q@example.org",
-                         "+1 (555) 010-7788", "robin-quill-xyz"}
+                         "+1 (555) 010-7788", "robin-quill-xyz", "robinquillfeather"}
 
+
+
+def test_the_joined_name_is_a_token(tmp_path):
+    root = make(tmp_path, {**CLEAN, "tools/b.py": "LABEL = 'com.robinquillfeather.jobs'\n"})
+    r, rep = run(root)
+    assert r.returncode == 1 and rep["hits"][0]["path"] == "tools/b.py"
+
+
+# ---------------------------------------------------------------- owner header fields
+
+def owner(root):
+    r = subprocess.run([sys.executable, str(SCRIPT), "--repo-root", str(root), "owner"],
+                       capture_output=True, text=True, env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    return r, (json.loads(r.stdout) if r.returncode == 0 else None)
+
+
+def test_owner_header_fields_come_from_the_profile(tmp_path):
+    root = make(tmp_path, {}, profile=PROFILE + "- **Location:** New York, NY. Open to hybrid.\n"
+                                    "- **GitHub:** github.com/rq-builds\n")
+    r, o = owner(root)
+    assert r.returncode == 0, r.stderr
+    assert o == {"name": "Robin Quillfeather", "header_name": "ROBIN QUILLFEATHER",
+                 "location": "New York, NY", "email": "robin.q@example.org",
+                 "phone": "+1 (555) 010-7788", "linkedin": "robin-quill-xyz",
+                 "github": "rq-builds", "cv_stem": "quillfeather",
+                 "pdf_title": "Robin Quillfeather - CV"}
+
+
+@pytest.mark.parametrize("profile", [None, "# Profile\n- **Location:** Boston, MA\n"])
+def test_owner_refuses_without_a_name(tmp_path, profile):
+    r, _ = owner(make(tmp_path, {}, profile=profile))
+    assert r.returncode == 2 and r.stdout.strip() == ""
+
+
+@pytest.mark.parametrize("name,stem", [("Pat Example", "example"), ("Pat O'Brien-Smith", "obrien-smith"),
+                                       ("Cher", "cher"), ("", "")])
+def test_cv_stem_is_the_surname(name, stem):
+    assert facts.cv_stem(name) == stem

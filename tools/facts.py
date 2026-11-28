@@ -44,6 +44,7 @@ EXIT CODES (absence is never printed as a value)
             (listed in its JSON) | 2 a home or the records file is unreadable or sealed
   sweep:    0 no stale form | 1 stale forms listed | 2 a scope is empty, unreadable or
             sealed, no records, or a malformed or conflicting record
+  owner:    0 the header fields as JSON | 2 no profile, or no Name line
   owner-literals: 0 none outside the allowlist and no stale allow entry | 1 literals
             listed, or an allow entry whose file no longer holds one | 2 no profile, a
             profile without a Name line, or an unreadable allowlist (never a clean 0)
@@ -504,6 +505,9 @@ def owner_tokens(profile_text: str) -> list[str]:
         handle = v.rsplit("/", 1)[-1] if v else ""
         if len(handle) > 2:
             toks.append(handle)
+    parts = re.findall(r"[A-Za-z]+", name)
+    if len(parts) > 1:
+        toks.append("".join(parts).lower())   # the joined form, as in a launchd label
     seen, out = set(), []
     for t in toks:
         if t.lower() not in seen:
@@ -512,9 +516,42 @@ def owner_tokens(profile_text: str) -> list[str]:
     return out
 
 
+def owner_profile(root: Path) -> dict:
+    """The owner's CV header fields, read from data/profile.md at call time. Raises
+    Unreadable when the profile is missing or has no Name line: a CV with no name, or with
+    someone else's, must never be built from a default."""
+    text = read_profile(root)
+    name = profile_field(text, "Name")
+    if not name:
+        raise Unreadable("data/profile.md has no '- **Name:**' line")
+    loc = profile_field(text, "Location")
+    loc = re.split(r"(?<=[A-Za-z])\.\s", loc, maxsplit=1)[0].rstrip(".") if loc else ""
+
+    def handle(label):
+        v = profile_field(text, label).rstrip("/")
+        return v.rsplit("/", 1)[-1] if v else ""
+
+    return {"name": name, "header_name": name.upper(), "location": loc,
+            "email": profile_field(text, "E-Mail") or profile_field(text, "Email"),
+            "phone": profile_field(text, "Mobile") or profile_field(text, "Phone"),
+            "linkedin": handle("LinkedIn"), "github": handle("GitHub"),
+            "cv_stem": cv_stem(name), "pdf_title": f"{name} - CV"}
+
+
+def cv_stem(name: str) -> str:
+    """The CV file stem: the surname, lowercased, letters, digits and hyphens only
+    ('Pat O'Brien-Smith' -> 'obrien-smith'). '' for an empty name."""
+    words = name.split()
+    if not words:
+        return ""
+    return re.sub(r"[^a-z0-9-]", "", words[-1].lower())
+
+
 def _token_re(tokens: list[str]) -> re.Pattern:
     alts = sorted((re.escape(t) for t in tokens), key=len, reverse=True)
-    return re.compile(r"(?<![\w@.-])(?:" + "|".join(alts) + r")(?![\w-])", re.I)
+    # A dot may precede a token (a launchd label, a dotted handle); a word character, @ or
+    # hyphen may not, so a token is never matched inside a longer word or address.
+    return re.compile(r"(?<![\w@-])(?:" + "|".join(alts) + r")(?![\w-]|@)", re.I)
 
 
 def tracked_files(root: Path, trees) -> list[str]:
@@ -958,6 +995,11 @@ def _cmd_set(args, root) -> int:
     return 0
 
 
+def _cmd_owner(args, root) -> int:
+    print(json.dumps(owner_profile(root), indent=2, ensure_ascii=False))
+    return 0
+
+
 def _cmd_owner_literals(args, root) -> int:
     trees = tuple(args.tree) if args.tree else OWNER_TREES
     rep = owner_literals(root, trees)
@@ -986,6 +1028,7 @@ def main(argv=None) -> int:
     w.add_argument("--under", required=True, help="text of the one field line it goes under")
     w.add_argument("--record", required=True, help="the whole '<!-- fact: ... -->' line")
     w.add_argument("--dry-run", action="store_true")
+    sub.add_parser("owner", help="the owner's CV header fields from data/profile.md, as JSON")
     o = sub.add_parser("owner-literals",
                        help="list the owner's identity literals in tracked public files")
     o.add_argument("--tree", action="append", default=[],
@@ -996,7 +1039,8 @@ def main(argv=None) -> int:
     root = Path(args.repo_root).resolve()
     try:
         return {"get": _cmd_get, "validate": _cmd_validate, "sweep": _cmd_sweep,
-                "set": _cmd_set, "owner-literals": _cmd_owner_literals}[args.cmd](args, root)
+                "set": _cmd_set, "owner-literals": _cmd_owner_literals,
+                "owner": _cmd_owner}[args.cmd](args, root)
     except (Unreadable, Conflict, ValueError) as e:   # a conflict is an error (Fable F4); validate reports one as exit 1
         print(f"ERROR: {e}", file=sys.stderr)
         return 2

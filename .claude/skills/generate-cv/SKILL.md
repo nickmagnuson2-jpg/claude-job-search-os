@@ -3,7 +3,7 @@ name: generate-cv
 description: Generate a tailored CV + interview cheat sheet for a specific role — follows the 11-step resume workflow, saves to output/, and updates the pipeline
 argument-hint: <job-url-or-jd> [context]
 user-invocable: true
-allowed-tools: AskUserQuestion, Read(*), Glob(data/*), Glob(plugins/*), Glob(framework/*), Write(output/**), Write(data/job-pipeline.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(python3 tools/projects_to_yaml.py:*), Bash(python3 tools/cv_merge_theme.py:*), Bash(~/.local/bin/rendercv render:*), Bash(rendercv render:*), Bash(rm -rf output/**/rendercv_output), Bash(rm -f output/**/*-magnuson.pdf)
+allowed-tools: AskUserQuestion, Read(*), Glob(data/*), Glob(plugins/*), Glob(framework/*), Write(output/**), Write(data/job-pipeline.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(python3 tools/projects_to_yaml.py:*), Bash(python3 tools/cv_merge_theme.py:*), Bash(~/.local/bin/rendercv render:*), Bash(rendercv render:*), Bash(rm -rf output/**/rendercv_output), Bash(rm -f output/**/*.pdf), Bash(PYTHONIOENCODING=utf-8 python3 tools/facts.py owner)
 ---
 
 # Generate CV — Tailored Resume + Cheat Sheet
@@ -80,34 +80,31 @@ If `data/plugin-activation.md` exists, read it. Glob `plugins/*/plugin.md` and c
 
 ### Step 6: Generate the CV YAML
 
-The CV is emitted as a **RenderCV YAML** in the same shape as the canonical reference `output/example-ventures/042826-cos-example.yaml`. The design block is NOT included here — it is composed in from the shared theme in Step 9b. Structure:
+The CV is emitted as a **RenderCV YAML** in the same shape as the canonical reference `output/example-ventures/042826-cos-example.yaml`. The design block is NOT included here — it is composed in from the shared theme in Step 9b.
+
+**The header comes from the user's profile, never from this file.** Run:
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/facts.py owner
+```
+It prints `header_name`, `location`, `email`, `phone`, `linkedin`, `github`, `cv_stem` and `pdf_title`, read from `data/profile.md`. Use each value as printed. It exits 2 when the profile has no Name line: stop and tell the user to run `/import-cv`; never fill the header from memory or another file. Education comes from `data/education.md`. Structure:
 
 ```yaml
 # yaml-language-server: $schema=https://raw.githubusercontent.com/rendercv/rendercv/refs/tags/v2.8/schema.json
 cv:
-  name: NICK MAGNUSON
-  location: San Francisco, CA
-  email: priya.anand@example.com
-  phone: tel:+1-415-555-0148
+  name: <header_name>
+  location: <location>
+  email: <email>
+  phone: tel:<phone, digits and hyphens>
   social_networks:
     - network: LinkedIn
-      username: nicholas-magnuson
+      username: <linkedin>
   sections:
     SUMMARY:
       - <3–4 line tailored summary>
     EXPERIENCE:
       - <entries from Step 5 stubs, tailored>
     EDUCATION:
-      - institution: TUCK SCHOOL OF BUSINESS AT DARTMOUTH
-        area: Management Science and Quantitative Methods (STEM)
-        degree: MBA
-        date: 2020 – 2022
-        location: Hanover, NH
-      - institution: DUKE UNIVERSITY
-        area: Public Policy, Markets and Management Certificate
-        degree: BA
-        date: 2011 – 2015
-        location: Durham, NC
+      - <one entry per school in data/education.md: institution in capitals, area, degree, date, location>
     ADDITIONAL INFORMATION:          # ORDER IS FIXED: Building, Skills, Hobbies. Spec: "Additional Information spec" below.
       - label: Building              # use "Building" NOT "Side project" (Nick: "side project is not what I am")
         details: "(github.com/<github-handle>)\n- <AI-app bullet, 2 lines max>\n- <job-search agent system bullet, exactly 1 full line>"
@@ -120,7 +117,7 @@ locale:
 settings:
   current_date: today
   bold_keywords: []
-  pdf_title: Nick Magnuson - CV
+  pdf_title: <pdf_title>
 ```
 
 Apply all **Tailoring Rules** and **CV Quality Standards** from `framework/application-workflow.md`. Key requirements:
@@ -212,7 +209,7 @@ Also grep the drafted content YAML for `—` before first render. No em dashes, 
 **Then the fixed-section check (BLOCKS the render):**
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/cv_fixed_sections.py output/<company-slug>/MMDDYY-magnuson.yaml
+PYTHONIOENCODING=utf-8 python3 tools/cv_fixed_sections.py output/<company-slug>/MMDDYY-<cv_stem>.yaml
 ```
 
 Exit 2 means the Skills details differ from the fixed line in this file, or the Building details do not start with `(github.com/`: the CV was templated off an older CV (fired twice, `feedback_never_template_a_cv_off_a_prior_cv`). Fix the YAML from this spec, never from a prior CV, and rerun until it exits 0. Do not render before it does. The script reads the Skills line from this file, so edit the spec here, not the script.
@@ -238,7 +235,7 @@ After all fixes, record a QC summary using the template in `framework/applicatio
 - **AI-thesis check, one line under the table:** if a sentence makes a claim about AI and the next sentence's proof is not AI work, flag it and rewrite (neutral thesis; AI goes in a later sentence that carries its own AI proof). Write "AI-thesis check: none" when there is none.
 - **A summary that reads like the JD is a warning, not a strength.** If a clause paraphrases the posting, its row must still name a bullet.
 
-**Final trace, after the last content edit.** Step 6b runs before the CV is saved, and Step 10b can still change the summary or its bullets. So after Step 10b's fixes (or after Step 9b-verify when `--no-deep-review` is set), redo the table against the final `output/<company-slug>/MMDDYY-magnuson.md`: every clause of the summary as it now reads appears exactly once, and every backing bullet carries its `file:line` in that file with a quote that matches it. A row from the earlier pass that no longer matches the file is redone, not carried over. **Every row must end Backed, Cut, or Descriptor** (Descriptor only for the company-descriptor rows above). A row that ends unbacked means: cut or rewrite the clause in the YAML, re-render, re-run Step 9b-verify, and redo this trace. **Any YAML edit, including a rewrite made in this trace or in Step 10b, voids the trace:** it is complete only when it was run against Markdown rendered from the current YAML, with no edit since. Step 11 does not start until then.
+**Final trace, after the last content edit.** Step 6b runs before the CV is saved, and Step 10b can still change the summary or its bullets. So after Step 10b's fixes (or after Step 9b-verify when `--no-deep-review` is set), redo the table against the final `output/<company-slug>/MMDDYY-<cv_stem>.md`: every clause of the summary as it now reads appears exactly once, and every backing bullet carries its `file:line` in that file with a quote that matches it. A row from the earlier pass that no longer matches the file is redone, not carried over. **Every row must end Backed, Cut, or Descriptor** (Descriptor only for the company-descriptor rows above). A row that ends unbacked means: cut or rewrite the clause in the YAML, re-render, re-run Step 9b-verify, and redo this trace. **Any YAML edit, including a rewrite made in this trace or in Step 10b, voids the trace:** it is complete only when it was run against Markdown rendered from the current YAML, with no edit since. Step 11 does not start until then.
 
 Copy the final table into the Step 11 display under "Summary trace". A QC summary without it is incomplete, and the CV is not presented.
 
@@ -250,18 +247,18 @@ Alongside the CV, generate a pre-interview cheat sheet following the structure, 
 
 - Generate date prefix: `MMDDYY` (today's date)
 - Use the company slug from Step 3 as the subfolder: `output/<company-slug>/`
-- **CV artifacts all use the `MMDDYY-magnuson` stem** (Nick's preference — clean person-named files for submission, no role title in CV filenames):
-  - CV YAML (content-only, no design block): `output/<company-slug>/MMDDYY-magnuson.content.yaml`
-  - CV YAML (final, design baked in, render-ready and reproducible standalone): `output/<company-slug>/MMDDYY-magnuson.yaml`
-  - CV PDF (the artifact you send): `output/<company-slug>/MMDDYY-magnuson.pdf`
-  - CV Markdown (rendercv-emitted, used by review skills): `output/<company-slug>/MMDDYY-magnuson.md`
+- **CV artifacts all use the `MMDDYY-<cv_stem>` stem**, `<cv_stem>` from `facts.py owner` (the user's surname: clean person-named files for submission, no role title in CV filenames; `tools/sent_artifact_check.py` recognises a sent CV by the same stem):
+  - CV YAML (content-only, no design block): `output/<company-slug>/MMDDYY-<cv_stem>.content.yaml`
+  - CV YAML (final, design baked in, render-ready and reproducible standalone): `output/<company-slug>/MMDDYY-<cv_stem>.yaml`
+  - CV PDF (the artifact you send): `output/<company-slug>/MMDDYY-<cv_stem>.pdf`
+  - CV Markdown (rendercv-emitted, used by review skills): `output/<company-slug>/MMDDYY-<cv_stem>.md`
 - Cheat sheet **does** include the role slug (it is role-specific, not interchangeable across roles at the same company): `output/<company-slug>/MMDDYY-[role-slug]-cheatsheet.md`
 - If a CV file at that path already exists (e.g. two applications at the same company on the same day), append `-v2`, `-v3` etc. to ALL four CV files in the set. The cheat sheet's role-slug already disambiguates it.
 
 ### Step 9: Save CV Source YAML
 
 Write the tailored content-only YAML from Step 6 to:
-`output/<company-slug>/MMDDYY-magnuson.content.yaml`
+`output/<company-slug>/MMDDYY-<cv_stem>.content.yaml`
 
 The `.content.yaml` MUST NOT contain a `design:` block — design lives in `framework/cv-themes/tuck-mbb.yaml` and is composed in by Step 9a. `tools/cv_merge_theme.py` will error if a design block is already present (that's how the duplication safety net works).
 
@@ -271,8 +268,8 @@ Merge the content YAML with the shared design theme:
 
 ```bash
 PYTHONIOENCODING=utf-8 python3 tools/cv_merge_theme.py \
-  --content output/<company-slug>/MMDDYY-magnuson.content.yaml \
-  --out     output/<company-slug>/MMDDYY-magnuson.yaml \
+  --content output/<company-slug>/MMDDYY-<cv_stem>.content.yaml \
+  --out     output/<company-slug>/MMDDYY-<cv_stem>.yaml \
   --json
 ```
 
@@ -280,12 +277,12 @@ The `.yaml` file is now complete and standalone — design + content baked toget
 
 ### Step 9b: Render PDF + Markdown + PNG
 
-**First, in its own call, delete the previous PDF:** `rm -f output/<company-slug>/MMDDYY-magnuson.pdf`. A failed render writes no PDF, so without this the last run's PDF survives and Step 9b-verify counts its pages as a pass (infrastructure-defects D5: a YAML colon in a bullet broke the render and `PAGES: 1` still printed).
+**First, in its own call, delete the previous PDF:** `rm -f output/<company-slug>/MMDDYY-<cv_stem>.pdf`. A failed render writes no PDF, so without this the last run's PDF survives and Step 9b-verify counts its pages as a pass (infrastructure-defects D5: a YAML colon in a bullet broke the render and `PAGES: 1` still printed).
 
 ```bash
-~/.local/bin/rendercv render output/<company-slug>/MMDDYY-magnuson.yaml \
-  --pdf-path       MMDDYY-magnuson.pdf \
-  --markdown-path  MMDDYY-magnuson.md \
+~/.local/bin/rendercv render output/<company-slug>/MMDDYY-<cv_stem>.yaml \
+  --pdf-path       MMDDYY-<cv_stem>.pdf \
+  --markdown-path  MMDDYY-<cv_stem>.md \
   --output-folder  rendercv_output \
   --dont-generate-html
 ```
@@ -299,9 +296,9 @@ The PDF is the artifact you send. The markdown is the rendercv-emitted version u
 Per `framework/application-workflow.md` § Render & verify. Do NOT skip — this is where the layout/length defects that otherwise force user iteration get caught.
 
 1. **`Read` the PNG** (`output/<company-slug>/rendercv_output/*_1.png`). Visually confirm: exactly one page for Nick; italics, line breaks, and spacing render cleanly (no stray asterisks, no broken emphasis, no awkward title wraps); page well-filled, not overflowing. Reasoning from the markdown alone misses these — the rendercv gotchas (bare-year → "Jan YYYY"; `\n` breaking position italics) are only visible in the render. **Bare-year fix (Nick, 2026-06-22):** for a single-year role, write the date as an UNQUOTED integer (`date: 2024`) — that renders as "2024". A quoted `date: '2024'` renders as "Jan 2024" (wrong, and it spotlights short stints / the silent gap). Multi-year ranges (`date: 2022 – 2024`) already render verbatim.
-2. **Count pages:** `PYTHONIOENCODING=utf-8 python3 -c "from pypdf import PdfReader; print(len(PdfReader('output/<company-slug>/MMDDYY-magnuson.pdf').pages))"`. For Nick this must be 1. Because Step 9b deleted the old PDF first, a failed render surfaces here as a missing file, never as a stale page count.
+2. **Count pages:** `PYTHONIOENCODING=utf-8 python3 -c "from pypdf import PdfReader; print(len(PdfReader('output/<company-slug>/MMDDYY-<cv_stem>.pdf').pages))"`. For Nick this must be 1. Because Step 9b deleted the old PDF first, a failed render surfaces here as a missing file, never as a stale page count.
 3. **If over one page or layout is off, fix it now and re-render** — trim per § Length & One-Page Verification (tighten summary → merge/cut weakest-oldest bullets → shorten the Building entry → drop filler, before touching design). Never hand over a 2-page CV or one with mechanical layout defects for the user to "edit down."
-3b. **Fill the page — don't leave a half-empty CV (Nick, 2026-06-22).** If there is meaningful blank space at the bottom, the CV is under-filled — bump sizing in the FINAL `MMDDYY-magnuson.yaml` design block (NOT the shared theme, so other CVs are unaffected) and re-render: body `11pt` / name `20pt`, `line_spacing: 0.6em`, `sections.space_between_regular_entries: 0.5em`, and `section_titles.space_above: 0.45cm` for clear breaks between SUMMARY / EXPERIENCE / EDUCATION / ADDITIONAL INFORMATION. Re-check it still holds at one page (Step 2). The target is a full, balanced single page, not a top-heavy one.
+3b. **Fill the page — don't leave a half-empty CV (Nick, 2026-06-22).** If there is meaningful blank space at the bottom, the CV is under-filled — bump sizing in the FINAL `MMDDYY-<cv_stem>.yaml` design block (NOT the shared theme, so other CVs are unaffected) and re-render: body `11pt` / name `20pt`, `line_spacing: 0.6em`, `sections.space_between_regular_entries: 0.5em`, and `section_titles.space_above: 0.45cm` for clear breaks between SUMMARY / EXPERIENCE / EDUCATION / ADDITIONAL INFORMATION. Re-check it still holds at one page (Step 2). The target is a full, balanced single page, not a top-heavy one.
 4. Once verified, `rm -rf output/<company-slug>/rendercv_output/`.
 
 ### Step 9c: Save Cheat Sheet
@@ -317,7 +314,7 @@ Write the cheat sheet from Step 7 to: `output/<company-slug>/MMDDYY-[role-slug]-
 
 ### Step 10b: Run Deep Review (always — do NOT skip)
 
-After saving the CV and updating the pipeline, automatically invoke `/review-cv-deep` against the just-saved CV. This is mandatory, not optional. The deep review produces a six-perspective audit (Recruiter / Hiring Manager / Competitor / Skeptic / Copy Editor / Source Auditor) saved to `output/<company-slug>/MMDDYY-magnuson-DEEP-REVIEW.md`.
+After saving the CV and updating the pipeline, automatically invoke `/review-cv-deep` against the just-saved CV. This is mandatory, not optional. The deep review produces a six-perspective audit (Recruiter / Hiring Manager / Competitor / Skeptic / Copy Editor / Source Auditor) saved to `output/<company-slug>/MMDDYY-<cv_stem>-DEEP-REVIEW.md`.
 
 **Rationale:** A single-pass inline review (Step 6b) catches surface issues but routinely misses (a) source-data fabrications detectable only by cross-referencing project files, (b) chronology bugs that a structured external-eyes pass surfaces, and (c) high-leverage missed assets documented in source files but absent from the CV. The 6-agent flow is the only reliable way to catch these. Speed is not an acceptable trade-off — every CV gets the same scrutiny.
 
@@ -378,9 +375,9 @@ the decisions instead of the artifact.
 ## CV Generated — [Role Title] at [Company]
 
 **Format:** [US/UK/DACH/international] | **Market:** [market]
-**CV PDF (send file):** `output/<company-slug>/MMDDYY-magnuson.pdf`
-**CV YAML (source):** `output/<company-slug>/MMDDYY-magnuson.yaml`
-**CV Markdown (for review):** `output/<company-slug>/MMDDYY-magnuson.md`
+**CV PDF (send file):** `output/<company-slug>/MMDDYY-<cv_stem>.pdf`
+**CV YAML (source):** `output/<company-slug>/MMDDYY-<cv_stem>.yaml`
+**CV Markdown (for review):** `output/<company-slug>/MMDDYY-<cv_stem>.md`
 **Cheat sheet:** `output/<company-slug>/MMDDYY-[role-slug]-cheatsheet.md`
 
 ### QC Summary (from Step 6b self-review)
@@ -391,7 +388,7 @@ the decisions instead of the artifact.
 - **Summary trace:** [the final Step 6b table, against the saved Markdown: each summary clause and each summary-only number, its backing bullet with line, verdict; clauses cut; the AI-thesis check line]
 
 ### Deep Review Verdict (from Step 10b — always runs)
-- **Deep review file:** `output/<company-slug>/MMDDYY-magnuson-DEEP-REVIEW.md`
+- **Deep review file:** `output/<company-slug>/MMDDYY-<cv_stem>-DEEP-REVIEW.md`
 - **Recruiter (phone invite?):** Yes / No / Maybe
 - **Hiring Manager (interview?):** Yes / No / Maybe
 - **Competitor shortlist rank:** N of 8
@@ -415,8 +412,8 @@ the decisions instead of the artifact.
 [✅ CV Used field updated in pipeline for [Company]] OR [⚠️ [Company] not in pipeline — add with: `/pipe add "[Company]" "[Role]"`]
 
 ### Suggested Next Step
-- Review output: `/review-cv output/<company-slug>/MMDDYY-magnuson.md`
-- Open the printable PDF: `open output/<company-slug>/MMDDYY-magnuson.pdf`
+- Review output: `/review-cv output/<company-slug>/MMDDYY-<cv_stem>.md`
+- Open the printable PDF: `open output/<company-slug>/MMDDYY-<cv_stem>.pdf`
 - When ready to apply: `/pipe update "[Company]" Applied`
 - Before interview: `/prep-interview "[Company]"`
 ```

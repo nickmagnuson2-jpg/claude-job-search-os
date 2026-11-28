@@ -102,7 +102,7 @@ shortcut it, and do not batch-generate templated variants. Items 2-4 below run o
 
 **Attachment (CV):** follow the `/cold-outreach` CV rule (the `ATTACH:` paragraph in
 `.claude/skills/cold-outreach/SKILL.md`, Step 8). Do not restate it here. When that rule says no
-attachment and a general deployment CV exists (`output/deployment-strategist/…magnuson.pdf`),
+attachment and a general deployment CV exists (`output/<slug>/MMDDYY-<cv_stem>.pdf`, `<cv_stem>` from `facts.py owner`),
 note it as "ready to send on reply".
 
 ### Step 5: Write the review queue file

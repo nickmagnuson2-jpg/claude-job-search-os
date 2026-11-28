@@ -44,7 +44,7 @@ USAGE
     PYTHONIOENCODING=utf-8 python3 tools/draft_capture.py confirm latest unchanged
     PYTHONIOENCODING=utf-8 python3 tools/draft_capture.py confirm <id> edited --body-file sent.txt --screenshot shot.png
     PYTHONIOENCODING=utf-8 python3 tools/draft_capture.py confirm <id> not-sent
-    PYTHONIOENCODING=utf-8 python3 tools/draft_capture.py cv output/<slug>/MMDDYY-magnuson.content.yaml
+    PYTHONIOENCODING=utf-8 python3 tools/draft_capture.py cv output/<slug>/MMDDYY-<cv_stem>.content.yaml
 
 A REVISED EMAIL IS NOT RECORDED AS SENT UNTIL ITS EDITS ARE LEARNED FROM (2026-10-22). An email
 is revised when the sent text differs from the draft, or when earlier drafts to the same

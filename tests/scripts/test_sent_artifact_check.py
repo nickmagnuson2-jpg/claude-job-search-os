@@ -49,6 +49,8 @@ def repo(tmp_path):
     (tmp_path / "tools").mkdir()
     (tmp_path / "output").mkdir()
     (tmp_path / "tools" / sac.BIO_NAME).write_text(json.dumps({"bio_urls": BIO}))
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "profile.md").write_text("# Profile\n\n- **Name:** Casey Doe\n")
     return tmp_path
 
 
@@ -96,41 +98,41 @@ def write_cv(repo, name, yaml=True, sub="acme"):
 
 
 def test_cv_attachment_with_its_yaml_passes(repo):
-    write_cv(repo, "102026-magnuson.pdf")
-    write_cv(repo, "102026-magnuson-v2.pdf", sub="other")
-    assert check(repo, message(leaf("text/plain", BIO_LINE), attach("102026-magnuson.pdf"))) is None
-    assert check(repo, message(attach("102026-magnuson-v2.pdf"))) is None
+    write_cv(repo, "102026-doe.pdf")
+    write_cv(repo, "102026-doe-v2.pdf", sub="other")
+    assert check(repo, message(leaf("text/plain", BIO_LINE), attach("102026-doe.pdf"))) is None
+    assert check(repo, message(attach("102026-doe-v2.pdf"))) is None
 
 
 def test_cv_named_attachment_without_yaml_flags(repo):
-    write_cv(repo, "102026-magnuson.pdf", yaml=False)
-    flag = check(repo, message(attach("102026-magnuson.pdf")))
-    assert flag["attachments"] == ["102026-magnuson.pdf"]
+    write_cv(repo, "102026-doe.pdf", yaml=False)
+    flag = check(repo, message(attach("102026-doe.pdf")))
+    assert flag["attachments"] == ["102026-doe.pdf"]
 
 
 def test_cv_name_with_no_file_under_output_flags(repo):
-    assert check(repo, message(attach("102026-magnuson.pdf"))) is not None
+    assert check(repo, message(attach("102026-doe.pdf"))) is not None
 
 
 def test_cv_yaml_must_sit_beside_the_pdf(repo):
-    write_cv(repo, "102026-magnuson.pdf", yaml=False, sub="a")
+    write_cv(repo, "102026-doe.pdf", yaml=False, sub="a")
     (repo / "output" / "b").mkdir()
-    (repo / "output" / "b" / "102026-magnuson.yaml").write_text("cv: {}")
-    assert check(repo, message(attach("102026-magnuson.pdf"))) is not None
+    (repo / "output" / "b" / "102026-doe.yaml").write_text("cv: {}")
+    assert check(repo, message(attach("102026-doe.pdf"))) is not None
 
 
-@pytest.mark.parametrize("name", ["102026-magnuson-deck.pdf", "1020-magnuson.pdf",
-                                  "102026-magnuson.html", "x102026-magnuson.pdf",
-                                  "102026-magnuson-v.pdf"])
+@pytest.mark.parametrize("name", ["102026-doe-deck.pdf", "1020-doe.pdf",
+                                  "102026-doe.html", "x102026-doe.pdf",
+                                  "102026-doe-v.pdf"])
 def test_cv_rule_is_exact_name_only(repo, name):
     write_cv(repo, name)
     assert check(repo, message(attach(name))) is not None
 
 
 def test_cv_pass_does_not_cover_another_item_on_the_same_message(repo):
-    write_cv(repo, "102026-magnuson.pdf")
+    write_cv(repo, "102026-doe.pdf")
     flag = check(repo, message(leaf("text/plain", "and https://acme-demo.app/x"),
-                               attach("102026-magnuson.pdf")))
+                               attach("102026-doe.pdf")))
     assert flag["attachments"] == [] and flag["urls"] == ["https://acme-demo.app/x"]
 
 
@@ -207,7 +209,7 @@ def test_bare_bio_line_passes(repo):
 
 
 def test_ack_file_match_passes(repo):
-    (repo / "data").mkdir()
+    (repo / "data").mkdir(exist_ok=True)
     (repo / "data" / "sent-artifact-ack.md").write_text(
         "# Acks\n\n- m9 | demo link Nick approved\nm7 |   \n# m5 | a heading, not an ack\n")
     msg = message(leaf("text/plain", "https://acme-demo.app/x"), mid="m9")
@@ -231,7 +233,7 @@ def build_log(repo, body, sub="acme/planner"):
 
 
 def test_build_log_sent_pointer_match_passes(repo):
-    (repo / "data").mkdir()
+    (repo / "data").mkdir(exist_ok=True)
     (repo / "data" / "outreach-log.md").write_text(
         "| Date | Skill | Channel | Recipient | Company | Summary | Status |\n"
         f"| {DAY} | follow-up | email | Casey Doe | Acme | planner | Sent |\n")
@@ -647,3 +649,18 @@ def test_connect_read_only_never_uses_the_writing_helper(monkeypatch):
     monkeypatch.setattr(sac, "get_or_refresh_creds", writing)
     monkeypatch.setattr(sac, "read_only_creds", lambda d: ("ro", d))
     assert sac.connect(Path("/t"), persist=False) == ("gmail", "v1", ("ro", Path("/t")))
+
+
+
+def test_cv_stem_comes_from_the_profile(repo):
+    """Another owner's stem is not a CV here; this owner's is."""
+    write_cv(repo, "102026-example.pdf")
+    assert check(repo, message(attach("102026-example.pdf"))) is not None
+    (repo / "data" / "profile.md").write_text("# Profile\n\n- **Name:** Pat Example\n")
+    assert check(repo, message(attach("102026-example.pdf"))) is None
+
+
+def test_no_profile_means_no_cv_passes(repo):
+    write_cv(repo, "102026-doe.pdf")
+    (repo / "data" / "profile.md").unlink()
+    assert check(repo, message(attach("102026-doe.pdf"))) is not None

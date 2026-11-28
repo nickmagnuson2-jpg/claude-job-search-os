@@ -272,8 +272,8 @@ Use `tools/pipe_write.py` (never Edit — rows exceed the Edit-safe length).
 **Dossier:** `output/<slug>/<slug>.md`
 
 ### CV
-- **PDF:** `output/<slug>/MMDDYY-magnuson.pdf`
-- **Deep review:** `output/<slug>/MMDDYY-magnuson-DEEP-REVIEW.md`
+- **PDF:** `output/<slug>/MMDDYY-<cv_stem>.pdf`
+- **Deep review:** `output/<slug>/MMDDYY-<cv_stem>-DEEP-REVIEW.md`
 - **Recruiter / Hiring Manager verdicts:** [from the delegate]
 - **Judgment calls left for you:** [claim and voice decisions only, not mechanical edits]
 
