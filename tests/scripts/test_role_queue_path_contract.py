@@ -969,7 +969,7 @@ def test_scan_with_no_location_policy_says_so(tmp_path, monkeypatch, capsys):
     assert "no location filter set" in capsys.readouterr().err
 
 
-def test_scan_with_a_policy_names_it(tmp_path, monkeypatch):
+def test_scan_with_a_policy_names_it(tmp_path, monkeypatch, capsys):
     from tools.career_scanner import company_scorer as cs
     p = tmp_path / "location.yaml"
     p.write_text("home: {terms: [new york]}\n")
@@ -977,6 +977,7 @@ def test_scan_with_a_policy_names_it(tmp_path, monkeypatch):
     cs._CACHE.clear()
     summary = _run_scan(tmp_path, monkeypatch, [_r("https://b/10")])
     assert summary["location_filter"] == f"policy {p}"
+    assert "NOTE:" not in capsys.readouterr().err   # the note is for a scan with no policy
 
 
 def test_scan_with_a_malformed_policy_records_a_failure_and_still_writes_the_queue(tmp_path, monkeypatch):

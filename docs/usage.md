@@ -503,6 +503,7 @@ Full list of the skills in `.claude/skills/`:
 | `/import-cv` | `<path>` or pasted text | Extract and merge CV data into `data/` files. Additive, safe to run repeatedly. |
 | `/extract-identity` | *(none, interactive)* | Guided conversation → `data/professional-identity.md` |
 | `/setup-goals` | *(none, interactive)* | Identity-aware goals setup → `data/goals.md` |
+| `/setup-voice` | *(none, interactive)* | Builds the voice corpus drafts are written from, out of your own sent email. Steps: `docs/onboarding.md` |
 | `/generate-cv` | `<job-url-or-jd> [context]` | 11-step tailored CV (PDF + YAML + Markdown) + cheat sheet in `output/<slug>/`; runs `/review-cv-deep` afterwards unless `--no-deep-review` is in the context |
 | `/apply` | `<job-url-or-jd> [context] [--cover-letter] [--no-deep-review] [--skip-research]` | Research-first application campaign: dossier → hiring-manager contact → cold-outreach brief → seeded CV + cheat sheet → confirmed pipeline update. Cover letter only with `--cover-letter` |
 | `/cover-letter` | `<job-url-or-jd> [context]` | Problem-Solution cover letter saved to `output/<slug>/` as Markdown + PDF |
