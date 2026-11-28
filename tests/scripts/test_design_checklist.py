@@ -1072,17 +1072,25 @@ def test_conftest_paths_terminates_on_an_absolute_path():
     assert r.stdout.strip() == str(["tests/scripts/conftest.py", "tests/conftest.py", "conftest.py"])
 
 
-def test_conftest_walk_has_no_stop_condition_a_mutant_can_disable():
-    # Org 67 (S1, 2026-11-28): at e1dcf8a4 the walk was `while True` with one stop line, and
-    # mutation_check's IF_FALSE on it looped forever (a timeout, which no record accepts).
-    # The walk must be bounded by construction: no IF mutant may sit inside conftest_paths.
-    r = subprocess.run([sys.executable, str(ROOT / "tools" / "mutation_check.py"),
-                        "tools/design_checklist.py", "--list", "--json"],
-                       cwd=str(ROOT), capture_output=True, text=True, timeout=120)
-    catalog = json.loads(r.stdout)["catalog"]
-    walk = [m for m in catalog if m["func"] == "conftest_paths"]
-    assert walk, "conftest_paths has no mutants at all; the catalog did not see it"
-    stops = [m for m in walk if m["op"] in ("IF_FALSE", "IF_TRUE") and "parent" in m["source"]]
-    assert stops == [], stops
-    assert "while True" not in (ROOT / "tools" / "design_checklist.py").read_text().split(
-        "def conftest_paths", 1)[1].split("\ndef ", 1)[0]
+@pytest.mark.parametrize("paths,want", [
+    (["/elsewhere/z.py"], []),                                   # absolute: outside the repo
+    (["/"], []),
+    (["."], []),                                                  # no parent: nothing to load
+    (["test_x.py"], ["conftest.py"]),
+    (["tests/scripts/test_x.py"], ["tests/scripts/conftest.py", "tests/conftest.py", "conftest.py"]),
+    (["tests/a/test_1.py", "tests/b/test_2.py"],
+     ["tests/a/conftest.py", "tests/conftest.py", "conftest.py", "tests/b/conftest.py"]),
+])
+def test_conftest_walk_terminates_with_the_expected_parents(paths, want):
+    # Org 67 (S1, 2026-11-28): the walk must end and return each test's parents for every
+    # input. Run in a subprocess with a timeout so a non-terminating walk fails the test
+    # instead of hanging the suite. Red by timeout on 732e4519 for the absolute inputs.
+    code = ("import sys, json; sys.path.insert(0, 'tools'); import design_checklist as dc; "
+            f"print(json.dumps(dc.conftest_paths({paths!r})))")
+    try:
+        r = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT), capture_output=True,
+                           text=True, timeout=10)
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"conftest_paths did not return within 10 s for {paths!r}")
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) == want
