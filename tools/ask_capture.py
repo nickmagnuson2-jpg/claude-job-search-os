@@ -15,7 +15,9 @@ Two ways in, one row format:
     It never exits non-zero: a capture failure must never block Nick's answer.
   - `backfill`: reads transcripts (*.jsonl in a project folder) and pairs each AskUserQuestion
     tool_use with its toolUseResult, whose shape is confirmed on 111 of 111 calls.
-Rows are keyed by content (session, question, answer), so the two never double count.
+Rows are keyed by (session, tool_use_id, question index): hook and backfill of one call share a
+key and never double count, and a re-ask is always a new row (Grok r1 F1). With no tool_use_id
+the key falls back to (session, question, options, answer, index).
 
 What a row says: the options in displayed order; `shown_lean`, the option whose label carries
 "(Recommended)" (the lean Nick actually saw, not one stamped when a question was filed); his
@@ -46,8 +48,9 @@ LEDGER_ENV = "ASK_CAPTURE_LEDGER"
 # A parenthetical that ENDS in "recommended" or "lean": the three markers in real labels since
 # 11-16 are "(Recommended)" 153, "(queue lean)" 15 and "(lean)" 4. Reading only the first stamped
 # Q23 and Q24's first asks blind (S16, 11-28). Ordinary words ("Approve the recommendations",
-# "Keep it lean") are not markers.
-LEAN_RE = re.compile(r"\([^()]*\b(?:recommended|lean)\)", re.I)
+# "Keep it lean") are not markers, and neither is a negated one ("(not recommended)", "(no
+# lean)": Fable r1 F3, which would make the anti-lean the shown lean).
+LEAN_RE = re.compile(r"\((?![^()]*\b(?:not|no|non)\b)[^()]*\b(?:recommended|lean)\)", re.I)
 QID_RE = re.compile(r"\bQ(\d+)\b")
 
 
@@ -105,7 +108,9 @@ def rows_from(payload: dict, source: str, at: str | None = None) -> list:
         picks = split_picks(answer, labels) if isinstance(answer, str) else []
         qids = sorted({f"Q{n}" for n in QID_RE.findall(text + " " + q.get("header", ""))},
                       key=lambda s: int(s[1:]))
-        row = {"type": "ask", "key": dw.sha(dw.canonical([session, text, answer])),
+        tid = payload.get("tool_use_id")
+        ident = [session, tid, i] if tid else [session, text, labels, answer, i]
+        row = {"type": "ask", "key": dw.sha(dw.canonical(ident)),
                "source": source, "at": at or dw.now(), "session_id": session,
                "tool_use_id": payload.get("tool_use_id"), "index": i, "header": q.get("header"),
                "question": text, "options": labels, "multi": bool(q.get("multiSelect")),
@@ -160,8 +165,11 @@ def transcript_payloads(path: Path):
     return out
 
 
-def backfill(transcripts: Path, ledger: Path) -> dict:
-    files = sorted(Path(transcripts).glob("*.jsonl"))
+def backfill(transcripts, ledger: Path) -> dict:
+    """Every *.jsonl in one folder or a list of folders (worktree sessions write under their own
+    project folder, Fable r1 F4)."""
+    dirs = [transcripts] if isinstance(transcripts, (str, Path)) else list(transcripts)
+    files = sorted(f for d in dirs for f in Path(d).glob("*.jsonl"))
     asks = added = 0
     for f in files:
         for payload, ts in transcript_payloads(f):
@@ -200,7 +208,7 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("hook")
     bf = sub.add_parser("backfill")
-    bf.add_argument("--transcripts", required=True)
+    bf.add_argument("--transcripts", required=True, nargs="+")
     bf.add_argument("--ledger", default=None)
     rp = sub.add_parser("report")
     rp.add_argument("--ledger", default=None)
@@ -208,7 +216,7 @@ def main(argv=None) -> int:
     if a.cmd == "hook":
         return hook()
     led = Path(a.ledger) if a.ledger else ledger_path(Path.cwd())
-    out = backfill(Path(a.transcripts), led) if a.cmd == "backfill" else report(led)
+    out = backfill([Path(x) for x in a.transcripts], led) if a.cmd == "backfill" else report(led)
     print(json.dumps(out, ensure_ascii=False))
     return 0
 

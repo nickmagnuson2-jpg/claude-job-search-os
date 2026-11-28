@@ -105,7 +105,9 @@ def test_every_lean_marker_seen_in_real_labels_counts_as_shown(label):
 
 
 @pytest.mark.parametrize("label", ["Approve the recommendations", "Lean on the team",
-                                   "Keep it lean", "Keep (recommended by S5, see notes)"])
+                                   "Keep it lean", "Keep (recommended by S5, see notes)",
+                                   "Drop it (not recommended)", "Drop it (no lean)",
+                                   "Drop it (Not Recommended)", "Keep (non-lean)"])
 def test_words_that_are_not_a_lean_marker_do_not_count(label):
     rows = ac.rows_from(payload([q("P?", [label, "Other"])], {"P?": "Other"}), source="hook")
     assert rows[0]["shown_lean"] is None
@@ -134,14 +136,36 @@ def test_options_keep_displayed_order_and_each_row_is_sealed():
         assert r["type"] == "ask" and r["source"] == "hook"
 
 
-def test_key_is_content_based_so_hook_and_backfill_agree():
+def test_hook_and_backfill_of_one_call_share_a_key():
     p = payload([q("P?", ["a", "b"])], {"P?": "a"})
-    hook_row = ac.rows_from(p, source="hook")[0]
-    p2 = dict(p, tool_use_id=None)
-    back_row = ac.rows_from(p2, source="backfill")[0]
-    assert hook_row["key"] == back_row["key"]
-    other = ac.rows_from(payload([q("P?", ["a", "b"])], {"P?": "b"}), source="hook")[0]
-    assert other["key"] != hook_row["key"]
+    assert ac.rows_from(p, source="hook")[0]["key"] == ac.rows_from(p, source="backfill")[0]["key"]
+
+
+def test_a_reask_is_a_new_row_even_with_the_same_answer(tmp_path):
+    """Grok r1 F1 (P0): the key was (session, question, answer), so an options-only re-ask with
+    the same answer collapsed with the first shown ask, and the hook writing the later one first
+    left only the bare row. Each call is its own row; written in either order, both stay."""
+    first = ac.rows_from(payload([q("Q1: which?", ["a (Recommended)", "b"])], {"Q1: which?": "b"},
+                                 tool_use_id="toolu_A"), source="backfill")
+    later = ac.rows_from(payload([q("Q1: which?", ["a", "b"])], {"Q1: which?": "b"},
+                                 tool_use_id="toolu_B"), source="hook")
+    led = tmp_path / "asks.jsonl"
+    assert ac.capture(led, later) == 1 and ac.capture(led, first) == 1
+    shown = sorted(json.loads(x)["shown_lean"] or "" for x in led.read_text().splitlines())
+    assert shown == ["", "a (Recommended)"]
+
+
+def test_without_a_tool_use_id_the_key_includes_the_options():
+    a = ac.rows_from(dict(payload([q("P?", ["a (Recommended)", "b"])], {"P?": "b"}), tool_use_id=None),
+                     source="hook")[0]
+    b = ac.rows_from(dict(payload([q("P?", ["a", "b"])], {"P?": "b"}), tool_use_id=None),
+                     source="hook")[0]
+    assert a["key"] != b["key"]
+
+
+def test_two_questions_with_the_same_text_in_one_call_are_two_rows():
+    rows = ac.rows_from(payload([q("P?", ["a", "b"]), q("P?", ["a", "b"])], {"P?": "a"}), source="hook")
+    assert len({r["key"] for r in rows}) == 2
 
 
 def test_another_tool_yields_no_rows():
@@ -263,8 +287,8 @@ def test_backfill_and_hook_do_not_double_count(tmp_path):
     qs, ans = [q("P?", ["a (Recommended)", "b"])], {"P?": "b"}
     (tdir / "s9.jsonl").write_text("\n".join(transcript_lines(qs, ans)) + "\n")
     led = tmp_path / "asks.jsonl"
-    ac.capture(led, ac.rows_from(payload(qs, ans, session="s9"), source="hook"))
-    assert ac.backfill(tdir, led)["added"] == 0
+    ac.capture(led, ac.rows_from(payload(qs, ans, session="s9", tool_use_id="toolu_9"), source="hook"))
+    assert ac.backfill(tdir, led)["added"] == 0         # the same call (toolu_9) in both
 
 
 def test_backfill_skips_a_tool_use_with_no_result(tmp_path):
@@ -273,3 +297,125 @@ def test_backfill_skips_a_tool_use_with_no_result(tmp_path):
     lines = transcript_lines([q("P?", ["a", "b"])], {"P?": "a"})
     (tdir / "s9.jsonl").write_text(lines[0] + "\n")
     assert ac.backfill(tdir, tmp_path / "asks.jsonl") == {"files": 1, "asks": 0, "added": 0}
+
+
+# ---------------------------------------------------------------- predicted mutation survivors
+def test_questions_come_from_the_response_when_the_input_has_none():
+    p = payload([q("P?", ["a (Recommended)", "b"])], {"P?": "b"})
+    p["tool_input"] = {}
+    rows = ac.rows_from(p, source="backfill")
+    assert len(rows) == 1 and rows[0]["outcome"] == "overturn"
+
+
+def test_row_fields_carry_the_payload():
+    rows = ac.rows_from(payload([q("P?", ["a", "b"], header="Hd", multi=True)], {"P?": "a"},
+                                tool_use_id="toolu_7"), source="hook", at="2026-01-01T00:00:00")
+    r = rows[0]
+    assert r["multi"] is True and r["header"] == "Hd" and r["tool_use_id"] == "toolu_7"
+    assert r["at"] == "2026-01-01T00:00:00" and r["session_id"] == "s1"
+    assert ac.rows_from(payload([q("P?", ["a", "b"])], {"P?": "a"}), source="hook")[0]["multi"] is False
+
+
+def test_q_ids_sort_by_number_not_text():
+    rows = ac.rows_from(payload([q("Q10 then Q9?", ["a", "b"])], {"Q10 then Q9?": "a"}), source="hook")
+    assert rows[0]["qids"] == ["Q9", "Q10"]
+
+
+def test_two_identical_rows_in_one_batch_are_written_once(tmp_path):
+    led = tmp_path / "asks.jsonl"
+    row = ac.rows_from(payload([q("P?", ["a", "b"])], {"P?": "a"}), source="hook")[0]
+    assert ac.capture(led, [row, dict(row)]) == 1
+    assert len(led.read_text().splitlines()) == 1
+
+
+def test_capturing_nothing_touches_nothing(tmp_path):
+    assert ac.capture(tmp_path / "asks.jsonl", []) == 0
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_split_picks_rejects_a_partial_label():
+    assert ac.split_picks("a, zzz", ["a", "b"]) == []
+    assert ac.split_picks("b", ["a", "b"]) == ["b"]
+    assert ac.split_picks("a, b", ["a", "b", "a, b"]) == ["a, b"]       # longest label wins
+
+
+def test_backfill_skips_malformed_shapes(tmp_path):
+    tdir = tmp_path / "proj"
+    tdir.mkdir()
+    good = transcript_lines([q("P?", ["a (Recommended)", "b"])], {"P?": "b"})
+    other_result = json.dumps({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "toolu_other", "content": "x"}]},
+        "toolUseResult": {"answers": {"P?": "a"}}})
+    string_result = json.dumps({"type": "user", "sessionId": "s9", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "toolu_9", "content": "x"}]}, "toolUseResult": "Error"})
+    noise = ["[]", json.dumps({"message": {"content": "plain text"}}),
+             json.dumps({"message": {"content": ["a string block"]}}), other_result]
+    (tdir / "s9.jsonl").write_text("\n".join([*noise, good[0], string_result, good[1]]) + "\n")
+    out = ac.backfill(tdir, tmp_path / "asks.jsonl")
+    assert out == {"files": 1, "asks": 1, "added": 1}
+
+
+def test_backfill_reads_session_id_from_either_field(tmp_path):
+    tdir = tmp_path / "proj"
+    tdir.mkdir()
+    use, res = transcript_lines([q("P?", ["a", "b"])], {"P?": "a"})
+    r = json.loads(res)
+    r["session_id"] = r.pop("sessionId")
+    (tdir / "s.jsonl").write_text(use + "\n" + json.dumps(r) + "\n")
+    led = tmp_path / "asks.jsonl"
+    ac.backfill(tdir, led)
+    assert json.loads(led.read_text())["session_id"] == "s9"
+
+
+def test_report_counts_unreadable_lines(tmp_path):
+    led = tmp_path / "asks.jsonl"
+    led.write_text("not json\n")
+    rep = ac.report(led)
+    assert rep["rows"] == 0 and len(rep["problems"]) == 1
+
+
+def test_hook_is_silent_on_garbage_and_on_a_payload_without_answers(tmp_path):
+    led = tmp_path / "asks.jsonl"
+    for bad in ("", "not json", "[]"):
+        assert run_hook(bad, led).stderr == ""
+    p = payload([q("P?", ["a", "b"])], {})
+    p["tool_response"] = "Your questions have been answered"
+    p["cwd"] = str(tmp_path)                               # not a checkout: ledger_path would fail
+    env = {k: v for k, v in os.environ.items() if k != "ASK_CAPTURE_LEDGER"}
+    env["PYTHONPATH"] = str(HOOK.parent)
+    r = subprocess.run([sys.executable, str(HOOK), "hook"], input=json.dumps(p), text=True,
+                       capture_output=True, env=env, timeout=20)
+    assert r.returncode == 0 and r.stderr == ""
+
+
+def test_cli_backfill_and_report(tmp_path):
+    tdir = tmp_path / "proj"
+    tdir.mkdir()
+    (tdir / "s9.jsonl").write_text("\n".join(transcript_lines([q("P?", ["a (Recommended)", "b"])],
+                                                              {"P?": "b"})) + "\n")
+    led = tmp_path / "asks.jsonl"
+    env = {**os.environ, "PYTHONPATH": str(HOOK.parent)}
+    r = subprocess.run([sys.executable, str(HOOK), "backfill", "--transcripts", str(tdir),
+                        "--ledger", str(led)], text=True, capture_output=True, env=env, timeout=20)
+    assert r.returncode == 0 and json.loads(r.stdout)["added"] == 1
+    r = subprocess.run([sys.executable, str(HOOK), "report", "--ledger", str(led)], text=True,
+                       capture_output=True, env=env, timeout=20)
+    assert json.loads(r.stdout)["outcomes"] == {"overturn": 1}
+
+
+def test_backfill_reads_several_transcript_folders(tmp_path):
+    """Worktree sessions write their transcripts under another project folder (Fable r1 F4)."""
+    dirs = []
+    for n, (qt, tid) in enumerate((("P?", "toolu_1"), ("R?", "toolu_2"))):
+        d = tmp_path / f"proj{n}"
+        d.mkdir()
+        (d / "s.jsonl").write_text("\n".join(transcript_lines([q(qt, ["a", "b"])], {qt: "a"},
+                                                               tool_use_id=tid)) + "\n")
+        dirs.append(d)
+    led = tmp_path / "asks.jsonl"
+    assert ac.backfill(dirs, led) == {"files": 2, "asks": 2, "added": 2}
+    env = {**os.environ, "PYTHONPATH": str(HOOK.parent)}
+    led2 = tmp_path / "asks2.jsonl"
+    r = subprocess.run([sys.executable, str(HOOK), "backfill", "--transcripts", *map(str, dirs),
+                        "--ledger", str(led2)], text=True, capture_output=True, env=env, timeout=20)
+    assert r.returncode == 0 and json.loads(r.stdout)["added"] == 2

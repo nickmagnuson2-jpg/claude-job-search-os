@@ -986,27 +986,58 @@ def cmd_takeover(p: dict, a) -> dict:
             "unrouted": [q for q in qs if q["route"].startswith("UNROUTED")]}
 
 
+QID_RE = re.compile(r"\bQ(\d+)\b")
+LEADING_QID_RE = re.compile(r"^\s*(Q\d+)\s*:")
+
+
+def primary_qid(c: dict):
+    """The one question a capture is about: the only Q id in its header, else a leading "Qn:" in
+    its text, else its only Q id. A capture citing another question ("Q51: ... (see Q23)") is
+    still Q51's (Grok r1 F2); anything else ambiguous is None."""
+    head = sorted(set(QID_RE.findall(c.get("header") or "")))
+    if len(head) == 1:
+        return f"Q{head[0]}"
+    m = LEADING_QID_RE.match(c.get("question") or "")
+    if m:
+        return m.group(1)
+    qids = c.get("qids") or []
+    return qids[0] if len(qids) == 1 else None
+
+
+def _instant(at):
+    """An ISO time as an aware datetime, or None. Queue events say "+00:00", transcripts ".000Z";
+    compared as strings the same second sorts wrong (Grok r1 F3)."""
+    try:
+        d = datetime.fromisoformat(str(at).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
 def seen_stamps(events: list, captures: list | None) -> dict:
-    """{question id: "shown" | "blind"} from the chat-box capture of the FIRST time Nick was
-    asked it (S16 P2). A capture is used only when it names exactly that one question, carries an
-    answer, is sealed unedited, and falls between the question's filing and its resolve. With no
-    usable capture a question has no entry and its filed stamp stands."""
-    if not captures:
-        return {}
-    filed = {e["id"]: e.get("at") or "" for e in events if e.get("type") == "asked"}
-    done = {e["id"]: e.get("at") or "" for e in events if e.get("type") == "resolved"}
-    first = {}
-    for c in captures:
+    """{question id: "shown" | "bare"} from chat-box captures (S16 P2, tools/ask_capture.py).
+    "shown": some capture of that question SHOWED a lean, at any time up to its resolve (asking
+    before filing is common: Fable r1 F2); it upgrades the ruling to shown. "bare": the only
+    usable captures, between filing and resolve, showed none. Bare is NOT proof Nick was blind,
+    since list, takeover, NEEDS-NICK and the morning page still print leans (Fable r1 F1, P0), so
+    ladder() counts it and never lets it move a rung. A capture is used only when it is a sealed,
+    unedited ask row with an answer, about one resolved question (primary_qid)."""
+    filed = {e["id"]: _instant(e.get("at")) for e in events if e.get("type") == "asked"}
+    done = {e["id"]: _instant(e.get("at")) for e in events if e.get("type") == "resolved"}
+    out = {}
+    for c in captures or []:
         if not isinstance(c, dict) or c.get("type") != "ask" or c.get("answer") is None:
             continue
-        if record_hash(c) != c.get("record_hash") or len(c.get("qids") or []) != 1:
+        if record_hash(c) != c.get("record_hash"):
             continue
-        qid, at = c["qids"][0], c.get("at") or ""
-        if qid not in filed or not (filed[qid] <= at <= done.get(qid, "9999")):
+        qid, at = primary_qid(c), _instant(c.get("at"))
+        if qid not in done or at is None or done[qid] is None or at > done[qid]:
             continue
-        if qid not in first or at < first[qid].get("at", ""):
-            first[qid] = c
-    return {q: ("shown" if c.get("shown_lean") else "blind") for q, c in first.items()}
+        if c.get("shown_lean"):
+            out[qid] = "shown"
+        elif filed.get(qid) is not None and at >= filed[qid]:
+            out.setdefault(qid, "bare")
+    return out
 
 
 def queue_ladder(p: dict, events: list, now: datetime | None = None) -> dict:
@@ -1015,6 +1046,16 @@ def queue_ladder(p: dict, events: list, now: datetime | None = None) -> dict:
     unreadable line in it is skipped (the capture is evidence for a stamp, never a gate)."""
     captures, _problems = read_lines(p["asks"]) if "asks" in p else ([], [])
     return ladder(events, now, captures=captures)
+
+
+def asks_problems(p: dict) -> list:
+    """Unreadable or edited capture rows, for `check` to list apart (Fable r1 F6): a skipped row
+    silently changes a stamp, but it is evidence, not the queue, so it never fails `check`."""
+    if "asks" not in p:
+        return []
+    rows, problems = read_lines(p["asks"])
+    return problems + [f"asks row {r.get('key', '?')[:12]}: edited outside the tool"
+                       for r in rows if record_hash(r) != r.get("record_hash")]
 
 
 def ladder(events: list, now: datetime | None = None, captures: list | None = None,
@@ -1038,8 +1079,10 @@ def ladder(events: list, now: datetime | None = None, captures: list | None = No
     COUNTED only, never fed to the rung (FIRST_PICKS_NOTE; Fable + Grok r1 F1): the rung and
     every other counter read exactly as they would with no pick events. A new-direction ruling
     (option none) is a correction. Order is the resolve time.
-    S16 P2: when `captures` (tools/ask_capture.py rows) show what Nick saw the first time he was
-    asked, that stamp replaces the filed one (seen_stamps; stamped_from_capture counts them).
+    S16 P2: a capture that SHOWED Nick a lean makes the ruling shown, whatever was filed
+    (shown_from_capture). A bare capture is counted (bare_first_asks, bare_first_ask_corrections)
+    and changes nothing else until P3 hides the lean on every surface. stamped_from_capture counts
+    rulings with any usable capture.
     Shown corrections are always counted (shown_corrections); whether they also demote is
     SHOWN_CORRECTION_DEMOTES. Shown agreements never climb under either setting."""
     demotes = SHOWN_CORRECTION_DEMOTES if shown_correction_demotes is None else shown_correction_demotes
@@ -1056,7 +1099,8 @@ def ladder(events: list, now: datetime | None = None, captures: list | None = No
             "days_since_sample": None, "lapsed": False, "last_ruling_at": None,
             "days_since_ruling": None, "first_picks": 0, "first_pick_corrections": 0,
             "new_directions": 0, "last_shown_ruling_at": None, "days_since_shown_ruling": None,
-            "shown_corrections": 0, "stamped_from_capture": 0})
+            "shown_corrections": 0, "stamped_from_capture": 0, "shown_from_capture": 0,
+            "bare_first_asks": 0, "bare_first_ask_corrections": 0})
         outcome = e.get("outcome")
         if e.get("first_pick") is not None:
             c["first_picks"] += 1
@@ -1067,7 +1111,13 @@ def ladder(events: list, now: datetime | None = None, captures: list | None = No
         stamp = seen.get(e["id"])
         if stamp is not None:
             c["stamped_from_capture"] += 1
-        shown = (stamp == "shown") if stamp is not None else e.get("lean_shown") is True
+        if stamp == "bare":
+            c["bare_first_asks"] += 1
+            if outcome in CORRECTING:
+                c["bare_first_ask_corrections"] += 1
+        if stamp == "shown" and e.get("lean_shown") is not True:
+            c["shown_from_capture"] += 1
+        shown = stamp == "shown" or e.get("lean_shown") is True
         if shown:
             c["shown_rulings"] += 1
             c["last_shown_ruling_at"] = e.get("at")
@@ -1175,7 +1225,7 @@ def cmd_check(p: dict) -> tuple[dict, int]:
              "promote": promote, "overrides": overrides, "citations": cited,
              "unwritten_next": unwritten, "first_picks": FIRST_PICKS_NOTE,
              "rule_candidates_open": [c["id"] for c in rule_candidates(events) if not c["closed"]],
-             "ladder": queue_ladder(p, events)},
+             "ladder": queue_ladder(p, events), "asks_problems": asks_problems(p)},
             (1 if problems else 0))
 
 
