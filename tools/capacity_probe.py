@@ -9,7 +9,8 @@ named `claude`, and the count of pytest and mutation_check runs.
 A run is matched on the process's parsed argv, never on a substring of its command line: a
 claude prompt, grep or echo that MENTIONS mutation_check is not a run (the org's 11:50 probe
 counted one). A run is argv[0] = pytest, or argv[0] = a python interpreter whose first
-non-option argument is `-m pytest`, a pytest script, or a mutation_check.py script.
+non-option argument is `-m pytest`, `-m [pkg.]mutation_check`, a pytest script, or a
+mutation_check.py script.
 A mutation_check.py run from a scratch copy counts (capacity_probe.sh required the path
 `tools/mutation_check.py` and read 0 while S7's scratch-copy run was live, 2026-11-28 12:12).
 The pytest that mutation_check spawns counts as a pytest process too.
@@ -96,7 +97,12 @@ def classify_argv(argv: list[str]) -> str | None:
     while i < len(argv):
         a = argv[i]
         if a == "-m":
-            return "pytest" if i + 1 < len(argv) and argv[i + 1] == "pytest" else None
+            mod = argv[i + 1] if i + 1 < len(argv) else ""
+            if mod == "pytest":
+                return "pytest"
+            if mod.rsplit(".", 1)[-1] == "mutation_check":
+                return "mutation"
+            return None
         if a == "-c":
             return None
         if a in OPTS_WITH_VALUE:

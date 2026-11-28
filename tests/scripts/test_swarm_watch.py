@@ -10,6 +10,7 @@ LABELS (watch1127, watch1128, watch1129). The properties under test:
   * a live label past its threshold is STALE and exits 1; an idle one is not.
 """
 import json
+import pytest
 import subprocess
 import sys
 from datetime import datetime
@@ -153,3 +154,92 @@ def test_cli_unknown_live_label_is_a_usage_error(tmp_path):
              "--since", "2026-11-28 12:00", "--live", "S7")
     assert r.returncode == 2
     assert "S7" in r.stdout + r.stderr
+
+
+# --- mutation r1 survivors (2026-11-28): branch spots, wrappers and main() -------------------
+
+def test_duplicate_section_headings_give_one_label():
+    assert sw.section_labels("### S1: a\n### S2: b\n### S1: again\n") == ["S1", "S2"]
+
+
+def test_no_labels_reads_nothing(tmp_path):
+    d = _ws(tmp_path, [_heading("2026-11-28 12:30", ": empty label")])
+    assert sw.latest_headings(sorted(d.glob("*.md")), [], datetime(2026, 11, 28)) == {}
+
+
+def test_unreadable_file_is_skipped(tmp_path):
+    d = _ws(tmp_path, [_heading("2026-11-28 12:30", "S1: good")], "b.md")
+    (d / "a.md").mkdir()  # a directory named *.md: read_text raises, the file is skipped
+    latest = sw.latest_headings(sorted(d.glob("*.md")), ["S1"], datetime(2026, 11, 28))
+    assert latest["S1"].file == "b.md"
+
+
+def test_an_older_heading_later_in_the_file_does_not_replace_a_newer_one(tmp_path):
+    d = _ws(tmp_path, [_heading("2026-11-28 12:40", "S1: newer"), _heading("2026-11-28 12:10", "S1: older")])
+    latest = sw.latest_headings(sorted(d.glob("*.md")), ["S1"], datetime(2026, 11, 28))
+    assert latest["S1"].title == "S1: newer"
+
+
+def test_suite_status_asks_suite_record():
+    s = sw.suite_status(REPO_ROOT)
+    assert s["rc"] in (0, 1, 2)
+    assert s["state"] == {0: "free", 1: "held", 2: "lock not found"}[s["rc"]]
+    assert isinstance(s["detail"], dict)
+
+
+def test_main_checkout_is_the_git_common_dir_parent(monkeypatch):
+    want = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                          capture_output=True, text=True, cwd=TOOLS).stdout.strip()
+    assert sw.main_checkout() == Path(want).parent
+    # git fails: fall back to the parent of tools/.
+    monkeypatch.setattr(sw.subprocess, "run",
+                        lambda *a, **k: subprocess.CompletedProcess(a[0], 128, "", "not a repo"))
+    assert sw.main_checkout() == TOOLS.parent
+
+
+def _brief(tmp_path):
+    p = tmp_path / "brief.md"
+    p.write_text(BRIEF, encoding="utf-8")
+    return p
+
+
+def test_main_text_output(monkeypatch, tmp_path, capsys):
+    d = _ws(tmp_path, [_heading("2026-11-28 12:30", "S1: this run")])
+    cap = tmp_path / "cap.tsv"
+    cap.write_text("time\tmem\n2026-11-28 12:38:00\t44\n", encoding="utf-8")
+    monkeypatch.setattr(sw, "suite_status", lambda root: {"rc": 1, "state": "held", "detail": {"status": "held"}})
+    rc = sw.main(["--brief", str(_brief(tmp_path)), "--workstreams", str(d), "--since", "2026-11-28 12:00",
+                  "--now", "2026-11-28 12:40", "--live", "S1", "--capacity", str(cap)])
+    out = capsys.readouterr().out.splitlines()
+    assert rc == 0
+    assert out[0].split()[:5] == ["S1", "12:30", "10", "min", "ok"] and "S1: this run" in out[0]
+    assert out[1].split() == ["S2", "NONE", "idle-none"]
+    assert out[3] == 'suite: rc 1 (held) {"status": "held"}'
+    assert out[4] == "capacity: 2026-11-28 12:38:00\t44"
+    assert out[5].startswith("since 2026-11-28 12:00  now 2026-11-28 12:40")
+
+
+def test_main_text_without_suite_or_capacity(monkeypatch, tmp_path, capsys):
+    d = _ws(tmp_path, [])
+    monkeypatch.setattr(sw, "suite_status", lambda root: (_ for _ in ()).throw(AssertionError("called")))
+    sw.main(["--brief", str(_brief(tmp_path)), "--workstreams", str(d), "--since", "2026-11-28 12:00",
+             "--now", "2026-11-28 12:40", "--no-suite"])
+    out = capsys.readouterr().out
+    assert "suite:" not in out and "capacity:" not in out
+
+
+def test_main_missing_capacity_file_says_so(tmp_path, capsys):
+    d = _ws(tmp_path, [])
+    sw.main(["--brief", str(_brief(tmp_path)), "--workstreams", str(d), "--since", "2026-11-28 12:00",
+             "--no-suite", "--capacity", str(tmp_path / "none.tsv")])
+    assert f"capacity: no data row in {tmp_path / 'none.tsv'}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("brief_text", [None, "# no sections here\n"])
+def test_main_bad_brief_is_a_usage_error(tmp_path, brief_text):
+    p = tmp_path / "brief.md"
+    if brief_text is not None:
+        p.write_text(brief_text, encoding="utf-8")
+    with pytest.raises(SystemExit) as e:
+        sw.main(["--brief", str(p), "--workstreams", str(tmp_path), "--since", "2026-11-28 12:00", "--no-suite"])
+    assert e.value.code == 2

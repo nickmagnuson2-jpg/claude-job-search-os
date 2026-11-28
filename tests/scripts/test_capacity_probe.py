@@ -119,3 +119,131 @@ def test_cli_rejects_zero_readings(tmp_path):
                         "--readings", "0"], capture_output=True, text=True,
                        env={"PYTHONIOENCODING": "utf-8", "PATH": "/usr/bin:/bin"})
     assert r.returncode == 2
+
+
+# --- mutation r1 survivors (2026-11-28): branch spots, wrappers and main() -------------------
+
+@pytest.mark.parametrize("cmd,want", [
+    ("python3 -m tools.mutation_check tools/x.py", "mutation"),   # module run counts
+    ("python3 -m mutation_check tools/x.py", "mutation"),
+    ("python3 -m pytest_cov report", None),                       # -m with another module
+    ("python3 -c mutation_check.py", None),                       # code string, not a script
+    ("python3 -W ignore tools/mutation_check.py x.py", "mutation"),  # option that takes a value
+    ("python3 -X dev -m pytest -q", "pytest"),
+    ("python3 -W ignore x.py tools/mutation_check.py", None),     # the script is x.py
+])
+def test_interpreter_options_and_modules(cmd, want):
+    assert cp.classify_argv(cmd.split()) == want
+
+
+def test_read_free_pct_runs_memory_pressure(monkeypatch):
+    seen = []
+
+    def fake_run(cmd, **kw):
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "System-wide memory free percentage: 33%\n", "")
+    monkeypatch.setattr(cp.subprocess, "run", fake_run)
+    assert cp.read_free_pct() == 33
+    assert seen == [["memory_pressure"]]
+
+    def broken(cmd, **kw):
+        raise OSError("no such tool")
+    monkeypatch.setattr(cp.subprocess, "run", broken)
+    assert cp.read_free_pct() is None
+
+
+def test_ps_returns_lines():
+    lines = cp._ps("comm")
+    assert isinstance(lines, list) and len(lines) > 1 and all(isinstance(l, str) for l in lines)
+
+
+def test_append_row_creates_missing_directory(tmp_path):
+    out = tmp_path / "new" / "dir" / "cap.tsv"
+    cp.append_row(out, dict.fromkeys(cp.COLUMNS, 1))
+    assert out.read_text(encoding="utf-8").splitlines()[1] == "\t".join(["1"] * len(cp.COLUMNS))
+
+
+def test_sample_fields(monkeypatch):
+    monkeypatch.setattr(cp, "read_free_pct", lambda: None)
+    monkeypatch.setattr(cp, "_ps", lambda f: ["claude", "zsh"] if f == "comm" else
+                        ["python3 -m pytest -q", "python3 tools/mutation_check.py t.py", "grep pytest"])
+    monkeypatch.setattr(cp.os, "getloadavg", lambda: (1.234, 2.5, 3.0))
+    row = cp.sample(2, 0)
+    assert row["mem_free_min_pct"] == ""
+    assert (row["load1"], row["load5"]) == ("1.23", "2.50")
+    assert (row["claude_sessions"], row["pytest_procs"], row["mutation_procs"]) == (1, 1, 1)
+    monkeypatch.setattr(cp, "read_free_pct", lambda: 41)
+    assert cp.sample(1, 0)["mem_free_min_pct"] == 41
+
+
+ROW = {"time": "2026-11-28 12:00:00", "mem_free_min_pct": 41, "load1": "3.00", "load5": "2.00",
+       "claude_sessions": 7, "pytest_procs": 0, "mutation_procs": 1}
+
+
+def _fake_sample(monkeypatch, row=ROW):
+    calls = []
+    monkeypatch.setattr(cp, "sample", lambda r, g: calls.append((r, g)) or dict(row))
+    return calls
+
+
+def test_main_text_mode_writes_row_and_names_the_policy(monkeypatch, tmp_path, capsys):
+    calls = _fake_sample(monkeypatch)
+    out = tmp_path / "c.tsv"
+    assert cp.main(["--out", str(out)]) == 0
+    assert calls == [(3, 5.0)]  # defaults: 3 readings, 5 s apart
+    printed = capsys.readouterr().out
+    assert "slots=2 (both>=40% & load1<10, one>=25%)" in printed
+    assert printed.startswith("2026-11-28 12:00:00\t41\t")
+    assert out.read_text(encoding="utf-8").splitlines()[1].startswith("2026-11-28 12:00:00\t41")
+
+
+def test_main_json_mode_with_policy_arguments(monkeypatch, tmp_path, capsys):
+    calls = _fake_sample(monkeypatch)
+    rc = cp.main(["--out", str(tmp_path / "c.tsv"), "--json", "--readings", "4", "--gap", "1",
+                  "--both-pct", "50", "--one-pct", "30", "--max-load", "2"])
+    assert rc == 0 and calls == [(4, 1.0)]
+    d = __import__("json").loads(capsys.readouterr().out)
+    assert d["slots"] == 1 and d["policy"] == {"both_pct": 50.0, "one_pct": 30.0, "max_load": 2.0}
+    assert d["readings"] == 4 and d["mem_free_min_pct"] == 41
+
+
+def test_main_empty_reading_is_zero_slots(monkeypatch, tmp_path, capsys):
+    _fake_sample(monkeypatch, {**ROW, "mem_free_min_pct": ""})
+    assert cp.main(["--out", str(tmp_path / "c.tsv"), "--json"]) == 0
+    assert __import__("json").loads(capsys.readouterr().out)["slots"] == 0
+
+
+def test_main_header_mismatch_exits_2_and_writes_nothing(monkeypatch, tmp_path, capsys):
+    _fake_sample(monkeypatch)
+    out = tmp_path / "c.tsv"
+    out.write_text("time\tother\n", encoding="utf-8")
+    assert cp.main(["--out", str(out)]) == 2
+    assert '"header_mismatch"' in capsys.readouterr().out
+    assert out.read_text(encoding="utf-8") == "time\tother\n"
+
+
+@pytest.mark.parametrize("args", [["--gap", "-1"], ["--interval", "-1"], ["--readings", "0"]])
+def test_main_usage_errors(monkeypatch, tmp_path, args):
+    _fake_sample(monkeypatch)
+    with pytest.raises(SystemExit) as e:
+        cp.main(["--out", str(tmp_path / "c.tsv"), *args])
+    assert e.value.code == 2
+
+
+def test_main_interval_loops_and_sleeps(monkeypatch, tmp_path):
+    _fake_sample(monkeypatch)
+    slept = []
+
+    class Stop(Exception):
+        pass
+
+    def sleep(s):
+        slept.append(s)
+        if len(slept) == 2:
+            raise Stop
+    monkeypatch.setattr(cp.time, "sleep", sleep)
+    out = tmp_path / "c.tsv"
+    with pytest.raises(Stop):
+        cp.main(["--out", str(out), "--interval", "7"])
+    assert slept == [7.0, 7.0]
+    assert len(out.read_text(encoding="utf-8").splitlines()) == 3  # header + 2 rows
