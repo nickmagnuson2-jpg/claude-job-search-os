@@ -280,6 +280,12 @@ REGISTRY: dict[tuple[str, str, str | None], object] = {
              forbid=r"^\s*sys\.exit\(0 if report\.clean\b")],
     ("scan_promotion_candidates.py", "fully_covered", None): [
         Branch("scan_promotion_candidates.py", "main", reads="fully_covered")],
+    # promotion_schema reach (S5, 2026-11-28): a reach row whose line recorder saw no gate
+    # line is UNKNOWN, never "executes nothing". measure_reach branches on it and writes
+    # the verdict unknown_recorder_gap (never proven) when no mutant proved or crashed.
+    ("promotion_schema.py", "coverage", None): [
+        Branch("promotion_schema.py", "measure_reach", reads="coverage",
+               literal="none_recorded")],
     ("check_frame_integrity.py", "under_coverage_floor", None): [
         Branch("check_frame_integrity.py", "main", reads="under_floor", closes="exit")],
     ("check_deck_geometry.py", "under_coverage_floor", None): [
