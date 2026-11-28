@@ -1,4 +1,4 @@
-"""ask_capture: every chat-box question and Nick's answer become one sealed row (S16, 11-29).
+"""ask_capture: every chat-box question and the owner's answer become one sealed row (S16, 11-29).
 
 Shapes come from the real transcript record of AskUserQuestion results (toolUseResult:
 questions[].options[].label, answers keyed by question text, annotations), with placeholder text.

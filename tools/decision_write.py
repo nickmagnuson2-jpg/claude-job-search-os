@@ -126,8 +126,8 @@ BLIND_CLASSES = {"workstream-status"}
 # D1(4) "A rung lapses after 30 days without a fresh audited sample".
 CLIMB_AT = 20
 LAPSE_DAYS = 30
-# Whether a correction made AFTER a shown lean demotes the class (S16 P2, D-1 for Nick). Off is
-# the 03-plan rule as built: shown rulings are counted apart and never move the rung. Nick,
+# Whether a correction made AFTER a shown lean demotes the class (S16 P2, D-1 for the owner). Off is
+# the 03-plan rule as built: shown rulings are counted apart and never move the rung. The owner,
 # 2026-11-28: "when I have those recommended ones and then I do correct, those corrections should
 # be weighted maybe even more". This switch is the ONLY place that rule lives; tests run both.
 SHOWN_CORRECTION_DEMOTES = False
@@ -141,7 +141,7 @@ SIGNING_NAMESPACE = "decision-approval"   # v2: approval_signing namespace for b
 QUESTIONS_REL = Path("data/run-manifest/questions.jsonl")
 PREDICTIONS_REL = Path("data/run-manifest/predictions.jsonl")
 TOPICS_REL = Path("data/run-manifest/ruling-topics.jsonl")
-ASKS_REL = Path("data/run-manifest/asks.jsonl")   # tools/ask_capture.py: what Nick saw, per question
+ASKS_REL = Path("data/run-manifest/asks.jsonl")   # tools/ask_capture.py: what the owner saw, per question
 GOALS_REL = Path("data/goals.md")
 PIPELINE_REL = Path("data/job-pipeline.md")
 COMPANIES_REL = Path("data/companies.yaml")
@@ -1018,7 +1018,7 @@ def seen_stamps(events: list, captures: list | None) -> dict:
     """{question id: "shown" | "bare"} from chat-box captures (S16 P2, tools/ask_capture.py).
     "shown": some capture of that question SHOWED a lean, at any time up to its resolve (asking
     before filing is common: Fable r1 F2); it upgrades the ruling to shown. "bare": the only
-    usable captures, between filing and resolve, showed none. Bare is NOT proof Nick was blind,
+    usable captures, between filing and resolve, showed none. Bare is NOT proof the owner was blind,
     since list, takeover, NEEDS-NICK and the morning page still print leans (Fable r1 F1, P0), so
     ladder() counts it and never lets it move a rung. A capture is used only when it is a sealed,
     unedited ask row with an answer, about one resolved question (primary_qid)."""
@@ -1079,7 +1079,7 @@ def ladder(events: list, now: datetime | None = None, captures: list | None = No
     COUNTED only, never fed to the rung (FIRST_PICKS_NOTE; Fable + Grok r1 F1): the rung and
     every other counter read exactly as they would with no pick events. A new-direction ruling
     (option none) is a correction. Order is the resolve time.
-    S16 P2: a capture that SHOWED Nick a lean makes the ruling shown, whatever was filed
+    S16 P2: a capture that SHOWED the owner a lean makes the ruling shown, whatever was filed
     (shown_from_capture). A bare capture is counted (bare_first_asks, bare_first_ask_corrections)
     and changes nothing else until P3 hides the lean on every surface. stamped_from_capture counts
     rulings with any usable capture.

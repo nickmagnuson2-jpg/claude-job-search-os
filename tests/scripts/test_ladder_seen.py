@@ -1,14 +1,14 @@
-"""The ladder counts what Nick saw (S16 P2, overnight 2026-11-29).
+"""The ladder counts what the owner saw (S16 P2, overnight 2026-11-29).
 
 Before: a ruling's shown/blind stamp was set by class when the question was filed, and pre-lean
 rows that showed "(Recommended)" counted as blind. Now a chat-box capture (tools/ask_capture.py)
-that SHOWED a lean upgrades the ruling to shown. A capture with no marker is NOT proof Nick was
+that SHOWED a lean upgrades the ruling to shown. A capture with no marker is NOT proof the owner was
 blind (list, takeover, NEEDS-NICK and the morning page still print leans; Fable r1 F1, P0), so
 it is counted (bare_first_asks) and never moves a rung, like S6's first picks, until P3 hides the
 lean on every surface.
 
-Whether a correction made after a shown lean demotes the class is Nick's ruling to make (D-1).
-Until he rules it sits behind one named switch, SHOWN_CORRECTION_DEMOTES, defaulting to the old
+Whether a correction made after a shown lean demotes the class is the owner's ruling to make (D-1).
+Until the owner rules it sits behind one named switch, SHOWN_CORRECTION_DEMOTES, defaulting to the old
 rule (it does not). Both settings are tested. Generic fixtures only (public repo).
 """
 import json
@@ -116,7 +116,7 @@ def legacy(i, outcome, day):
 
 
 def test_a_shown_capture_wins_over_a_later_bare_reask():
-    """Nick saw the lean once; an options-only re-ask does not make him blind again (Q23/Q24)."""
+    """The owner saw the lean once; an options-only re-ask does not make them blind again (Q23/Q24)."""
     evs = legacy(1, "correction", 1)
     for caps in ([blind_cap(1, 1), shown_cap(1, 1, answer="b")],
                  [shown_cap(1, 1, answer="b"), blind_cap(1, 1)]):

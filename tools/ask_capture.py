@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""ask_capture.py -- every question put to Nick in the chat box, and his answer, as one sealed row.
+"""ask_capture.py -- every question put to the owner in the chat box, and the answer, as one sealed row.
 
 Why this exists (S16, overnight 2026-11-29; output/overnight-112926/S16-ladder-redteam.md): the
 decision ladder learned nothing because recording a ruling was a second step an organizer had to
 remember. 229 chat-box questions were asked from 11-16 to 11-28 against 56 queue entries; none of
-the 20 where Nick went against the "(Recommended)" option was ever queued. Yet the session
-transcript already holds every question, the options as displayed, and Nick's answer. This tool
+the 20 where the owner went against the "(Recommended)" option was ever queued. Yet the session
+transcript already holds every question, the options as displayed, and the owner's answer. This tool
 reads that record instead of asking anyone to write a second one.
 
 Two ways in, one row format:
   - `hook`: a PostToolUse hook on AskUserQuestion (wiring staged, not live). It writes rows only
     when tool_response carries an answers map; that payload shape is undocumented (Step 0,
     2026-11-28), so with no map it writes nothing and leaves the question to the backfill.
-    It never exits non-zero: a capture failure must never block Nick's answer.
+    It never exits non-zero: a capture failure must never block the owner's answer.
   - `backfill`: reads transcripts (*.jsonl in a project folder) and pairs each AskUserQuestion
     tool_use with its toolUseResult, whose shape is confirmed on 111 of 111 calls.
 Rows are keyed by (session, tool_use_id, question index): hook and backfill of one call share a
@@ -20,7 +20,7 @@ key and never double count, and a re-ask is always a new row (Grok r1 F1). With 
 the key falls back to (session, question, options, answer, index).
 
 What a row says: the options in displayed order; `shown_lean`, the option whose label carries
-"(Recommended)" (the lean Nick actually saw, not one stamped when a question was filed); his
+"(Recommended)" (the lean the owner actually saw, not one stamped when a question was filed); the
 picks; and an outcome against the shown lean: agree, extend (the lean plus more), overturn,
 free-text (typed answer, never auto-scored), unscored (no lean shown) or no-answer.
 
@@ -197,7 +197,7 @@ def hook() -> int:
         rows = rows_from(p.data, source="hook")
         if rows:
             capture(ledger_path(Path(p.cwd or ".")), rows)
-    except Exception as e:                 # never block Nick's answer on a capture failure
+    except Exception as e:                 # never block the owner's answer on a capture failure
         print(f"ask_capture: not recorded ({type(e).__name__}: {e}); the nightly backfill "
               "will pick it up", file=sys.stderr)
     return 0
