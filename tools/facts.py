@@ -593,7 +593,9 @@ def owner_literals(root: Path, trees=OWNER_TREES, profile_text: str | None = Non
         raise Unreadable("data/profile.md has no Name line: no owner tokens to check")
     allow = load_owner_allow(root)
     rx = _token_re(tokens)
-    files = tracked_files(root, trees)
+    # The allowlist names the files it excuses (a launchd label is a path), so it is the
+    # census's own metadata and is not scanned.
+    files = [f for f in tracked_files(root, trees) if f != OWNER_ALLOW]
     hits, allowed = [], []
     for rel in files:
         try:

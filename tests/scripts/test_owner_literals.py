@@ -192,3 +192,13 @@ def test_profile_flag_reads_tokens_from_another_file(tmp_path):
     assert r.returncode == 1 and rep["hits"][0]["path"] == "tools/b.py"
     r, _ = run(root, "--profile", str(tmp_path / "missing.md"))
     assert r.returncode == 2
+
+
+def test_the_allowlist_file_itself_is_not_scanned(tmp_path):
+    allow = {"_about": "Robin's list", "files": [{"path": "tools/b.py", "reason": "names Robin",
+                                                  "owner": "S9"}]}
+    root = make(tmp_path, {**CLEAN, "tools/b.py": "# Robin\n",
+                           "tools/owner-literals-allow.json": json.dumps(allow)})
+    r, rep = run(root)
+    assert r.returncode == 0, rep
+    assert rep["files"] == 3 - 1 + 1   # a.py, SKILL.md, b.py; the allowlist is not counted
