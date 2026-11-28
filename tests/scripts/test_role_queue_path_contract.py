@@ -934,8 +934,23 @@ def test_standup_renders_drift_outside_the_new_count_gate():
     if not STANDUP_SKILL.is_file():
         pytest.skip("standup SKILL.md not present")
     text = STANDUP_SKILL.read_text(encoding="utf-8")
-    m = re.search(r"\*\*Drift[^\n]*\*\*(.*?)(?=\n\*\*|\n#)", text, re.S)
+    m = re.search(r"(\*\*Drift[^\n]*\*\*)(.*?)(?=\n\*\*|\n#)", text, re.S)
     assert m, "/standup has no drift step"
-    step = m.group(1)
+    heading, step = m.group(1), m.group(2)
     assert "target_drift" in step and "fact_drift" in step
-    assert "new_count" in step, "the drift step must say it renders whatever new_count is"
+    # The live rule, not a history sentence that happens to name new_count.
+    assert "EVERY day" in heading and "whatever `new_count` is" in heading, (
+        "the drift heading must carry the rule: render EVERY day, whatever new_count is")
+    assert not re.search(r"only when `?new_count`? is non-zero", heading + step), (
+        "the drift step must not instruct rendering only on a non-zero new_count")
+    # No other rule in the skill may silence a new_count-0 queue without exempting drift.
+    for para in re.split(r"\n\s*\n", text):
+        flat = " ".join(para.split())
+        if "new_count: 0" in flat and "nothing at all" in flat:
+            assert "Drift" in flat, (
+                "a 'new_count: 0 renders nothing at all' rule must exempt the Drift step: "
+                + flat[:160])
+    # The queue written before kb-drift-1128 (target_drift, no fact_drift) and the clean
+    # night use drift_view's own strings, so /standup cannot read either as silence.
+    assert "Fact sweep not in this queue" in step
+    assert "No drift." in step
