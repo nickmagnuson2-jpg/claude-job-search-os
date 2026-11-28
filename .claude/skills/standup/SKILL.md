@@ -150,6 +150,28 @@ PYTHONIOENCODING=utf-8 python3 tools/role_queue_read.py --repo-root . --ack '<ke
 Ack **by key, never by count**: keys identify what was actually put in front of Nick,
 so a role a scan inserted between the read and the ack is not silently consumed.
 
+**Drift (from `results.role_queue.data.target_drift`) — EVERY day, whatever `new_count` is.**
+The scan writes its drift report into the queue every night; before kb-drift-1128 this
+skill rendered the queue only when `new_count` was non-zero, so on a quiet night drift
+reached nobody (its only other renderer, `/scan-companies`, ran in 0 of 192 sessions in
+30 days). Read `target_drift` and its nested `fact_drift` (the `tools/facts.py` sweep):
+
+```
+🧭 **Drift:** goals.md last reviewed 2026-11-06 (21 days; limit 14) · Fact records missing (NEEDS-NICK N2)
+```
+
+- **Each `target_drift.problems` entry is one item**, as written.
+- **`fact_drift.error` containing "no fact records"** is its own item, `Fact records
+  missing (NEEDS-NICK N2)`: no record is in a home yet, so no copy was checked. It is
+  never a stale-fact count.
+- **Any other `fact_drift.error`** is `Fact sweep could not run: <error>`.
+- **Otherwise, counted hits** are `Stale facts: [N] lines (copies [X], artifacts [Y])`
+  from `fact_drift.scopes.*.hits`, plus the first `path:line key` from `first_hits`.
+- **No queue, or no `target_drift` in it, is "drift unknown"**, never "no drift". The
+  same null-vs-zero rule as the roles above.
+- The morning page renders the same block (`tools/morning_page.py` `drift_view`), so the
+  two cannot disagree.
+
 **New companies (from `results.company_queue.data`, `tools/company_queue.py`) — MONDAYS (first working day of the week) only, or whenever `oldest_first_seen` is more than 7 days old.**
 
 The weekly discovery job writes here, not to the inbox (funnel-intake decision 3, Nick 2026-11-06). Before this queue it left 44 unread blocks in `data/inbox.md`. Render at most 4 lines:

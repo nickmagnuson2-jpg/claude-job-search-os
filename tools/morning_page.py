@@ -381,6 +381,49 @@ def funnel_view(f: dict, day: dict) -> dict:
     }
 
 
+# facts.nightly's message when no record is in any home yet (facts.sweep raises it). Pinned
+# by test_records_missing_is_its_own_line_not_a_stale_fact against the real nightly.
+NO_RECORDS = "no fact records"
+FIRST_FACT_LINES = 3
+
+
+def drift_view(rq) -> dict:
+    """The drift block (kb-drift-1128): the target-drift report and the fact sweep that
+    ride the role queue, shown whatever new_count is. Lines only, every number read from
+    the queue. No queue, or a queue written before target-drift-1106, is 'unknown', never
+    'no drift' (the false-zero defect)."""
+    if not isinstance(rq, dict) or not rq.get("exists"):
+        return {"known": False, "lines": [], "note": "Drift unknown: no role queue to read."}
+    td = rq.get("target_drift")
+    if not isinstance(td, dict):
+        return {"known": False, "lines": [],
+                "note": "Drift unknown: this queue carries no drift report."}
+    lines = [str(p) for p in (td.get("problems") or [])]
+    fd = td.get("fact_drift")
+    if isinstance(fd, dict) and fd.get("drift"):
+        err = fd.get("error")
+        if err and NO_RECORDS in str(err):
+            lines.append("Fact records missing: no fact record is in any home yet, so no "
+                         "copy is checked (NEEDS-NICK N2).")
+        elif err:
+            lines.append(f"Fact sweep could not run: {err}")
+        else:
+            scopes = fd.get("scopes") or {}
+            n = {k: (scopes.get(k) or {}).get("hits") or 0 for k in ("copies", "artifacts")}
+            total = n["copies"] + n["artifacts"]
+            lines.append(f"Stale facts: {total} line{'' if total == 1 else 's'} "
+                         f"(copies {n['copies']}, artifacts {n['artifacts']})")
+            firsts = [h for k in ("copies", "artifacts")
+                      for h in (scopes.get(k) or {}).get("first_hits") or []]
+            lines += [f"{h.get('path')}:{h.get('line')} {h.get('key')}"
+                      for h in firsts[:FIRST_FACT_LINES]]
+    elif fd is None:
+        lines.append("Fact sweep not in this queue (written before kb-drift-1128).")
+    if td.get("drift") and not lines:
+        lines.append("Drift reported with no detail; run tools/target_drift.py.")
+    return {"known": True, "lines": lines, "note": None if lines else "No drift."}
+
+
 def build_view(src: dict, now: datetime) -> dict:
     today = now.date()
     col = src.get("collector") or {}
@@ -438,6 +481,7 @@ def build_view(src: dict, now: datetime) -> dict:
         "claude_read": read,
         "waiting_on_them": src.get("waiting_on_them") or {"error": "not read", "rows": None},
         "decisions": decisions_view(src.get("decisions") or {}),
+        "drift": drift_view(_data(col, "role_queue")),
     }
 
 
@@ -739,6 +783,9 @@ def render(view: dict, now: datetime, demo: bool) -> str:
                 'confirmations, debrief scores, P0 sign-offs, coaching decisions.</p>')
 
     funnel = render_funnel(view["funnel"])
+    dr = view["drift"]
+    drift = (_list(dr["lines"], "") if dr["lines"]
+             else f'<p class="muted">{_e(dr["note"])}</p>')
     dv = view["decisions"]
     decisions = render_decisions(dv)
     total = f" ({dv['total']})" if dv.get("total") is not None else ""
@@ -796,6 +843,7 @@ def render(view: dict, now: datetime, demo: bool) -> str:
 <div class="read" id="claude-read"><strong>Claude's read:</strong> {read_html}</div>
 <main>
 <section id="b3" class="funnel"><h2>Funnel</h2>{funnel}</section>
+<section id="drift"><h2>Drift</h2>{drift}</section>
 <section id="b1"><h2>Today's must-dos</h2>{must}</section>
 <section id="b2"><h2>Waiting on me</h2>{waiting}</section>
 <section id="decisions"><h2>Decisions waiting{total}</h2>{decisions}</section>

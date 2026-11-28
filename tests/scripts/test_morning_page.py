@@ -669,3 +669,77 @@ def test_a_ruling_with_a_non_text_role_key_is_skipped_not_a_crash():
     src["funnel"]["rulings"]["rulings"].append({"key": "y", "role_key": {"a": 1}, "by": "nick"})
     b3 = _section(mp.render(mp.build_view(src, NOW), NOW, demo=True), "b3")
     assert "Your rulings in the log: 3</h3>" in b3
+
+
+# --- drift (S3 kb-drift-1128, overnight 11-28) ------------------------------------------
+
+def _drift_view(target_drift, exists=True):
+    col = {"results": {"role_queue": {"rc": 0, "data": {"exists": exists, "new_count": 0,
+                                                        "target_drift": target_drift}}}}
+    return mp.render(mp.build_view({"collector": col}, NOW), NOW, demo=True)
+
+
+def _drift_text(page):
+    return re.sub(r"<[^>]+>", " ", _section(page, "drift"))
+
+
+def test_records_missing_is_its_own_line_not_a_stale_fact(tmp_path):
+    # Fable 1665 F3: until N2 puts records in their homes, facts.nightly reports drift every
+    # night with "no fact records". Pinned against the REAL nightly, so a message change in
+    # facts.py breaks this test instead of silently turning the line into "could not run".
+    sys.path.insert(0, str(REPO))
+    from datetime import date
+    from tools.facts import nightly
+    root = tmp_path / "repo"
+    (root / "data/projects").mkdir(parents=True)
+    (root / "data/projects/acme.md").write_text("# Acme\n")
+    (root / "data/profile.md").write_text("# Profile\n\n- **Name:** Pat Example\n")
+    (root / "data/goals.md").write_text("# Goals\n")
+    (root / "output/facts").mkdir(parents=True)          # the registered copy list, as live
+    (root / "notes.md").write_text("Pat Example.\n")
+    (root / "output/facts/copies.txt").write_text("notes.md\n")
+    fd = nightly(root, date(2026, 11, 27), short=True)
+    assert "no fact records" in fd.get("error", ""), fd   # the shape the live repo has tonight
+    text = _drift_text(_drift_view({"drift": True, "problems": [], "fact_drift": fd}))
+    assert "Fact records missing" in text and "N2" in text, text
+    assert "Stale facts" not in text and "could not run" not in text
+
+
+def test_a_failed_fact_sweep_says_why():
+    text = _drift_text(_drift_view({"drift": True, "problems": [],
+                                    "fact_drift": {"drift": True, "error": "scope copies is empty"}}))
+    assert "Fact sweep could not run: scope copies is empty" in text, text
+
+
+def test_stale_facts_show_counts_and_the_first_lines():
+    fd = {"drift": True, "scopes": {
+        "copies": {"hits": 1, "first_hits": [{"path": "data/company-notes/acme.md", "line": 4,
+                                              "key": "role_title.acme", "kind": "superseded"}]},
+        "artifacts": {"hits": 0, "first_hits": []}}}
+    text = _drift_text(_drift_view({"drift": True, "problems": [], "fact_drift": fd}))
+    assert "Stale facts: 1 line (copies 1, artifacts 0)" in text, text
+    assert "data/company-notes/acme.md:4 role_title.acme" in text
+
+
+def test_target_drift_problems_are_listed_on_a_zero_new_night():
+    text = _drift_text(_drift_view({"drift": True,
+                                    "problems": ["goals.md last reviewed 2026-11-06 (21 days; limit 14)"]}))
+    assert "goals.md last reviewed 2026-11-06 (21 days; limit 14)" in text
+
+
+def test_no_queue_is_drift_unknown_never_no_drift():
+    # A missing queue is not a clean night (the false-zero defect, role_queue_read).
+    text = _drift_text(_drift_view(None, exists=False))
+    assert "unknown" in text.lower() and "No drift" not in text
+
+
+def test_a_clean_night_says_so():
+    text = _drift_text(_drift_view({"drift": False, "problems": [],
+                                    "fact_drift": {"drift": False, "scopes": {
+                                        "copies": {"hits": 0, "first_hits": []},
+                                        "artifacts": {"hits": 0, "first_hits": []}}}}))
+    assert "No drift" in text, text
+
+
+def test_demo_shows_a_drift_line():
+    assert "Fact records missing" in _drift_text(demo_html())
