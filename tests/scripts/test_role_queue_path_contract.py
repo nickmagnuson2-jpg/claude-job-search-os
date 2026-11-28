@@ -954,3 +954,40 @@ def test_standup_renders_drift_outside_the_new_count_gate():
     # night use drift_view's own strings, so /standup cannot read either as silence.
     assert "Fact sweep not in this queue" in step
     assert "No drift." in step
+
+
+# ---------------------------------------------------------------------------
+# The location policy in the nightly scan (owner ruling G2, 2026-11-28; repo-anonymize.md)
+# ---------------------------------------------------------------------------
+
+def test_scan_with_no_location_policy_says_so(tmp_path, monkeypatch, capsys):
+    from tools.career_scanner import company_scorer as cs
+    monkeypatch.setenv(cs.LOCATION_CONFIG_ENV, str(tmp_path / "absent.yaml"))
+    cs._CACHE.clear()
+    summary = _run_scan(tmp_path, monkeypatch, [_r("https://b/9")])
+    assert "no location filter set" in summary["location_filter"]
+    assert "no location filter set" in capsys.readouterr().err
+
+
+def test_scan_with_a_policy_names_it(tmp_path, monkeypatch):
+    from tools.career_scanner import company_scorer as cs
+    p = tmp_path / "location.yaml"
+    p.write_text("home: {terms: [new york]}\n")
+    monkeypatch.setenv(cs.LOCATION_CONFIG_ENV, str(p))
+    cs._CACHE.clear()
+    summary = _run_scan(tmp_path, monkeypatch, [_r("https://b/10")])
+    assert summary["location_filter"] == f"policy {p}"
+
+
+def test_scan_with_a_malformed_policy_records_a_failure_and_still_writes_the_queue(tmp_path, monkeypatch):
+    from tools.career_scanner import company_scorer as cs
+    from tools.career_scanner.scanner import role_queue_path
+    p = tmp_path / "location.yaml"
+    p.write_text("home: {}\n")
+    monkeypatch.setenv(cs.LOCATION_CONFIG_ENV, str(p))
+    cs._CACHE.clear()
+    summary = _run_scan(tmp_path, monkeypatch, [_r("https://b/11")])
+    assert summary["fetch_failures"] == 1 and summary["new_roles"] == 0
+    assert "location.yaml" in summary["fetch_failure_detail"][0]["reason"]
+    assert "location.yaml" in summary["location_filter"]
+    assert role_queue_path(tmp_path).is_file()

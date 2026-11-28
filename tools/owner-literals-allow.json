@@ -32,11 +32,6 @@
       "owner": "S2 next item"
     },
     {
-      "path": "tools/career_scanner/scanner.py",
-      "reason": "owned by S8 tonight; swept after it lands",
-      "owner": "S8"
-    },
-    {
       "path": "tools/check_ats_raw_fetch.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
       "owner": "owner install path"
