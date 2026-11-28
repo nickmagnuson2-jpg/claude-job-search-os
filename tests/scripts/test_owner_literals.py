@@ -282,3 +282,19 @@ def test_main_returns_0_for_owner_and_owner_literals(tmp_path, capsys):
     root = make(tmp_path, {**CLEAN})
     assert facts.main(["--repo-root", str(root), "owner"]) == 0
     assert facts.main(["--repo-root", str(root), "owner-literals"]) == 0
+
+
+def test_an_exact_entry_matches_a_path_with_glob_characters(tmp_path):
+    """fnmatch reads '[1]' as a character class, so only the exact lookup covers it."""
+    allow = {"files": [{"path": "tools/x[1].py", "reason": "guarded", "owner": "S9"}]}
+    root = make(tmp_path, {**CLEAN, "tools/x[1].py": "# Robin\n",
+                           "tools/owner-literals-allow.json": json.dumps(allow)})
+    r, rep = run(root)
+    assert r.returncode == 0, rep
+    assert rep["allowed"] == 1
+
+
+def test_full_lists_every_hit_past_the_default_keep(tmp_path):
+    root = make(tmp_path, {**CLEAN, "tools/b.py": "# Robin\n" * 25})
+    r, rep = run(root)                      # run() passes --full
+    assert rep["counted"] == 25 and len(rep["hits"]) == 25
