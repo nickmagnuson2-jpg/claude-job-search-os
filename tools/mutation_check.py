@@ -2224,6 +2224,51 @@ def worktree_argv(argv: list[str]) -> list[str]:
     return [_in_repo(a) for a in argv if not _is_in_worktree_flag(a)]
 
 
+def git_blob_id(data: bytes) -> str:
+    """The id git gives `data` as a blob (`git hash-object`, SHA-1 object format), computed
+    here so a file outside any repo, or a run with no git, still gets one."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def run_identity(target: Path, original: str, test_files: list,
+                 root: Path | None = None) -> tuple[str | None, dict[str, str]]:
+    """(HEAD commit, {path: blob id}) for the files this run measures.
+
+    WHY (S1/S7 follow-up, 11-28): the JSON named no commit, so design_checklist's
+    mutation-record took the run's commit as a typed --run-commit, a number a session
+    could get wrong. The target's blob is of `original`, the content the run measured
+    and restores, which differs from HEAD's when the file has uncommitted edits; each
+    test file's blob is of its content when the run started. Paths are repo-relative
+    where the file is inside the repo, absolute otherwise. The commit is None when git
+    cannot answer (not a repo, no git), never a guess.
+    """
+    root = Path(root or REPO_ROOT)
+    commit = None
+    try:
+        r = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=str(root),
+                           env=_env_without_git(), capture_output=True, text=True,
+                           timeout=15)
+        if r.returncode == 0 and r.stdout.strip():
+            commit = r.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    def key(path: Path) -> str:
+        q = Path(path).resolve()
+        try:
+            return q.relative_to(root.resolve()).as_posix()
+        except ValueError:
+            return str(q)
+
+    blobs = {key(target): git_blob_id(original.encode("utf-8"))}
+    for t in test_files:
+        try:
+            blobs[key(t)] = git_blob_id(Path(t).read_bytes())
+        except OSError:
+            blobs[key(t)] = None
+    return commit, blobs
+
+
 def _env_without_git() -> dict[str, str]:
     """The environment minus GIT_*. An inherited GIT_DIR (a hook, a caller's override)
     would make `git worktree add HEAD` read another checkout's HEAD (Grok 214344b883 F2)."""
@@ -2623,6 +2668,9 @@ def main() -> int:
                          indent=2))
         return 0
 
+    # Taken before the baseline: what the run measured, not what the tree holds after it.
+    run_commit, blobs = run_identity(target, original, test_files)
+
     # Baseline: the suite must be green BEFORE mutating, or every result is meaningless.
     baseline_details: dict = {}
     baseline_started = time.monotonic()
@@ -2953,6 +3001,10 @@ def main() -> int:
         # True means: put back to the pre-run content AND read back. Not inferred.
         "target_restored": True,
         "target_matched_head_at_start": head_matched,
+        # The commit and the blob of every file measured (run_identity), so a record is
+        # tied to a tree without a typed commit.
+        "run_commit": run_commit,
+        "blobs": blobs,
         "tests": [str(t) for t in test_files],
         "killed": killed,
         "survived": len(survived),
