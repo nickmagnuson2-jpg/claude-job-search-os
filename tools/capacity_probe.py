@@ -13,7 +13,9 @@ non-option argument is `-m pytest`, `-m [pkg.]mutation_check`, a pytest script, 
 mutation_check.py script.
 A mutation_check.py run from a scratch copy counts (capacity_probe.sh required the path
 `tools/mutation_check.py` and read 0 while S7's scratch-copy run was live, 2026-11-28 12:12).
-The pytest that mutation_check spawns counts as a pytest process too.
+The pytest that mutation_check spawns counts as a pytest process too. An --in-worktree run
+is one parent plus one child mutation_check process; the child (parent pid is a mutation
+run) is not counted again.
 Sessions are counted from `ps -axo comm=`, not `pgrep -x claude`: pgrep leaves out its own
 ancestors, so run from inside a claude session it reads one short (12:12: pgrep 9, ps 10,
 the missing pid was the calling session's own claude).
@@ -120,12 +122,27 @@ def classify_argv(argv: list[str]) -> str | None:
     return None
 
 
-def count_jobs(cmdlines: list[str]) -> dict[str, int]:
+def count_jobs(rows: list[str]) -> dict[str, int]:
+    """Runs per kind over `ps -axo pid=,ppid=,args=` rows (a bare args line is also accepted).
+
+    A mutation process whose parent is itself a mutation process is the --in-worktree child
+    of a run already counted (mutation_check.py runs the worktree's copy and waits on it), so
+    it is not counted again (Fable r2 F1, P0: one run read as 2). Its pytest children still
+    count as pytest processes."""
+    procs = []
+    for line in rows:
+        parts = line.split()
+        if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+            pid, ppid, argv = int(parts[0]), int(parts[1]), parts[2:]
+        else:
+            pid, ppid, argv = None, None, parts
+        procs.append((pid, ppid, classify_argv(argv)))
+    mutation_pids = {pid for pid, _, k in procs if k == "mutation" and pid is not None}
     out = {"pytest": 0, "mutation": 0}
-    for line in cmdlines:
-        k = classify_argv(line.split())
-        if k:
-            out[k] += 1
+    for pid, ppid, k in procs:
+        if not k or (k == "mutation" and ppid in mutation_pids):
+            continue
+        out[k] += 1
     return out
 
 
@@ -133,8 +150,10 @@ def count_named(comms: list[str], name: str) -> int:
     return sum(1 for c in comms if _base(c.strip()) == name)
 
 
-def _ps(field: str) -> list[str]:
-    r = subprocess.run(["ps", "-axo", f"{field}="], capture_output=True, text=True)
+def _ps(fields: str) -> list[str]:
+    """`ps -axo` with the comma-separated `fields`, headers suppressed."""
+    spec = ",".join(f"{f}=" for f in fields.split(","))
+    r = subprocess.run(["ps", "-axo", spec], capture_output=True, text=True)
     return r.stdout.splitlines()
 
 
@@ -166,7 +185,7 @@ def append_row(path: Path, row: dict) -> None:
 def sample(readings: int, gap: float) -> dict:
     mem = min_free_pct(read_free_pct, readings, gap)
     l1, l5, _ = os.getloadavg()
-    jobs = count_jobs(_ps("args"))
+    jobs = count_jobs(_ps("pid,ppid,args"))
     return {"time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "mem_free_min_pct": "" if mem is None else mem,
             "load1": f"{l1:.2f}", "load5": f"{l5:.2f}",

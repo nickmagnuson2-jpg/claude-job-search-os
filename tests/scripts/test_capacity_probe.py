@@ -247,3 +247,27 @@ def test_main_interval_loops_and_sleeps(monkeypatch, tmp_path):
         cp.main(["--out", str(out), "--interval", "7"])
     assert slept == [7.0, 7.0]
     assert len(out.read_text(encoding="utf-8").splitlines()) == 3  # header + 2 rows
+
+
+# --- Fable r2 F1 P0 (2026-11-28): one --in-worktree run is one run ---------------------------
+
+def test_in_worktree_parent_and_child_count_once():
+    """mutation_check --in-worktree keeps its parent alive while the child runs the worktree's
+    copy (mutation_check.py:2285). One run must read as 1, not 2."""
+    table = [
+        "  100     1 python3 tools/mutation_check.py tools/x.py --in-worktree",
+        "  200   100 /opt/homebrew/bin/python3.14 /tmp/s/wt/tools/mutation_check.py tools/x.py",
+        "  300   200 /opt/homebrew/bin/python3.14 -m pytest -q tests/scripts/test_x.py",
+    ]
+    assert cp.count_jobs(table) == {"pytest": 1, "mutation": 1}
+
+
+def test_two_independent_runs_count_twice():
+    table = ["  100     1 python3 tools/mutation_check.py a.py", "  101     1 python3 tools/mutation_check.py b.py"]
+    assert cp.count_jobs(table) == {"pytest": 0, "mutation": 2}
+
+
+def test_ps_rows_carry_pid_and_ppid():
+    rows = cp._ps("pid,ppid,args")
+    pid, ppid = rows[0].split()[:2]
+    assert pid.isdigit() and ppid.isdigit()
