@@ -427,3 +427,29 @@ def test_a_name_with_no_letters_is_refused_not_stemmed(tmp_path, name):   # r3 G
     r, _ = owner(make(tmp_path, {}, profile=f"- **Name:** {name}\n"))
     assert r.returncode == 2
     assert "no letters" in r.stderr
+
+
+# ---------------------------------------------------------------- mutation survivors (S2, 2026-11-28; org 1e ruling 15:14)
+
+def test_no_name_line_gives_no_empty_or_name_tokens():                   # mutant L509 IF_TRUE `if name:`
+    assert facts.owner_tokens("- **E-Mail:** pat@example.org\n") == ["pat@example.org"]
+
+
+def test_a_one_part_name_adds_no_joined_token():                         # mutant L522 IF_TRUE
+    # 'Al.' is the name token; a bare 'al' would match every word 'al' in tracked files.
+    assert facts.owner_tokens("- **Name:** Al.\n") == ["Al."]
+
+
+def test_owner_names_the_missing_name_line(tmp_path):                    # mutant L538 IF_FALSE
+    r, _ = owner(make(tmp_path, {}, profile="- **Location:** Austin, TX\n"))
+    assert r.returncode == 2
+    assert "no '- **Name:**' line" in r.stderr
+
+
+def test_cv_stem_suffix_loop_is_bounded(tmp_path):                       # mutant L622 DROP_CALL timed out
+    """Run in a subprocess with a timeout: a loop that stops popping must fail, not hang."""
+    code = ("import sys; sys.path.insert(0, %r); import facts; "
+            "print(facts.cv_stem('Pat Example Jr. III'))" % str(SCRIPT.parent))
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=20,
+                       env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    assert r.returncode == 0 and r.stdout.strip() == "example"

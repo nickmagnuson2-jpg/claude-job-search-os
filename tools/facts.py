@@ -616,7 +616,11 @@ def cv_stem(name: str) -> str:
     '' for an empty name."""
     import unicodedata
     words = unicodedata.normalize("NFC", name.split(",", 1)[0]).split()
-    while len(words) > 1 and words[-1].lower().replace(".", "") in _NAME_SUFFIX:
+    # Bounded: at most one pass per word, so a loop that stopped shrinking `words` would end
+    # instead of hanging (mutation 112826-S2-mutation-facts.json, L622 timed out; org 1e ruling).
+    for _ in range(len(words)):
+        if not (len(words) > 1 and words[-1].lower().replace(".", "") in _NAME_SUFFIX):
+            break
         if words[-1].lower() == "v" and len(words) < 3:
             break                     # 'Michael V': V is the surname (review r3 1416 G1 F3)
         words.pop()
