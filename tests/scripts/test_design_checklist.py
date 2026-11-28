@@ -981,3 +981,37 @@ def test_record_after_a_last_line_without_newline_keeps_both_rows(tmp_path):
     lines = f.read_text().splitlines()
     assert len(lines) == 2 and json.loads(lines[0]) == {"a": 1}
     assert json.loads(lines[1])["kind"] == "refusal"
+
+
+def test_mutation_record_after_a_last_line_without_newline_keeps_both_rows(repo):
+    # Grok r2 F3 / Fable r2 F7: the second writer needs the same guard as record.
+    path = dc.records_path(_main_root(repo), "feat")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"target": "tools/old.py", "commit": "a" * 40}))   # no newline
+    _rec(repo, _mc_json(repo))
+    rows = dc._read_records(path)
+    assert [r["target"] for r in rows] == ["tools/old.py", "tools/t.py"]
+
+
+def test_cli_landing_check_prints_the_landing_result(repo):
+    tip = _g(repo, "rev-parse", "feat")
+    r = subprocess.run([sys.executable, str(TOOL), "landing-check", "--main", str(_main_root(repo)),
+                        "--worktree", str(repo), "--branch", "feat", "--tip", tip, "--base", "main"],
+                       capture_output=True, text=True)
+    assert r.returncode == 1
+    assert json.loads(r.stdout)["problems"][0].startswith("item 7: no mutation record for feat")
+    _rec(repo, _mc_json(repo))
+    r = subprocess.run([sys.executable, str(TOOL), "landing-check", "--main", str(_main_root(repo)),
+                        "--worktree", str(repo), "--branch", "feat", "--tip", tip, "--base", "main"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0 and json.loads(r.stdout)["ok"] is True
+
+
+@pytest.mark.parametrize("sep", [" ", " ", "\u0085"])
+def test_line_separator_in_what_does_not_split_the_row(tmp_path, sep):
+    # Fable r2 F4: written raw, these split the row under splitlines() and evaluate drops it.
+    f = tmp_path / "s.jsonl"
+    r = _run("record", *_good(f, **{"--what": f"before{sep}after"}), env_lock=tmp_path / "l")
+    assert r.returncode == 0, r.stdout
+    assert len(f.read_text().splitlines()) == 1
+    assert dc.evaluate_shadow(f)["rows"] == 1

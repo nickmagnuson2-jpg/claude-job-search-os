@@ -160,7 +160,8 @@ def _strip_comments(text: str) -> str:
 
 
 def _field(body: str, name: str) -> str | None:
-    m = re.search(rf"^- \*\*{re.escape(name)}:\*\*\s*(.*)$", body, re.M)
+    # [ \t]*, not \s*: \s crossed the newline, so an empty field read the next line (Fable r2 F1).
+    m = re.search(rf"^- \*\*{re.escape(name)}:\*\*[ \t]*(.*)$", body, re.M)
     return m.group(1).strip() if m and m.group(1).strip() else None
 
 

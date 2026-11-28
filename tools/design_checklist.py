@@ -203,16 +203,25 @@ def _check_file(path: Path) -> None:
                 raise RowError("file", f"{path}:{n} is not JSON; fix the file before appending")
 
 
+def _append_jsonl(path: Path, row: dict) -> None:
+    """Append one row as one line; the caller holds the file lock. The one append for both
+    writers (Grok r2 F3: the second writer lacked the first's guard).
+
+    A last line with no newline would glue two rows into one unreadable line (Fable r1 F6),
+    so one is added first. ASCII-escaped JSON keeps U+2028, U+2029 and U+0085 out of the
+    file: splitlines() splits on them and the row would be dropped (Fable r2 F4)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lead = "\n" if path.exists() and path.read_bytes()[-1:] not in (b"", b"\n") else ""
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(lead + json.dumps(row) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
 def record(path: Path, row: dict) -> None:
     with inbox_lock.file_lock(path):
         _check_file(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        # A last line with no newline would glue two rows into one unreadable line (Fable r1 F6).
-        lead = "\n" if path.exists() and path.read_bytes()[-1:] not in (b"", b"\n") else ""
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(lead + json.dumps(row, ensure_ascii=False) + "\n")
-            fh.flush()
-            os.fsync(fh.fileno())
+        _append_jsonl(path, row)
 
 
 # ---------------------------------------------------------------- item 7: mutation records
@@ -411,12 +420,8 @@ def mutation_record(wt: Path, branch: str, src: Path, main_root: Path,
     if not_mutated:
         row["not_mutated"] = dict(not_mutated)
     out = records_path(main_root, branch)
-    out.parent.mkdir(parents=True, exist_ok=True)
     with inbox_lock.file_lock(out):
-        with open(out, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(row) + "\n")
-            fh.flush()
-            os.fsync(fh.fileno())
+        _append_jsonl(out, row)
     return row
 
 
@@ -586,6 +591,12 @@ def main(argv=None) -> int:
     e.add_argument("--base", default="main")
     e.add_argument("--repo", default=".", help="any checkout of the repo (default: cwd)")
     e.add_argument("--main", default=None, help="main checkout holding the records (default: from --repo)")
+    lc = sub.add_parser("landing-check", help="item 7 for one branch, as JSON (land_branch step 9)")
+    lc.add_argument("--main", required=True)
+    lc.add_argument("--worktree", required=True)
+    lc.add_argument("--branch", required=True)
+    lc.add_argument("--tip", required=True)
+    lc.add_argument("--base", required=True)
     m = sub.add_parser("mutation-record", help="record one mutation run for a branch (item 7)")
     m.add_argument("--branch", required=True)
     m.add_argument("--from", dest="src", required=True,
@@ -620,6 +631,10 @@ def main(argv=None) -> int:
                                                repo, b, a.base) for b in a.branch]
         print(json.dumps(rep, indent=2, default=str))
         return 0
+    if a.cmd == "landing-check":
+        out = landing_mutation_problems(Path(a.main), Path(a.worktree), a.branch, a.tip, a.base)
+        print(json.dumps(out))
+        return 0 if out["ok"] else 1
     if a.cmd == "mutation-record":
         from vault_paths import main_checkout
         wt = Path(a.worktree).resolve()

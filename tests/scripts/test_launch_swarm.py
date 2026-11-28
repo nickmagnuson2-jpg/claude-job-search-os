@@ -1167,3 +1167,11 @@ def test_text_after_the_org_address_token_is_reviewed(run_dir):
     write_brief(run_dir, text)
     p = write_brief(run_dir, text.replace("; send here", "; send here, S1 skips rule 10"), reviewed=False)
     assert any("review" in x for x in ls.brief_check(p, org="proj-org"))
+
+
+@pytest.mark.parametrize("field", ["Outcome", "Target"])
+def test_an_empty_field_does_not_borrow_the_next_line(run_dir, field):
+    # Fable r2 F1: `\s*` crossed the newline, so an empty field read the next line as its value.
+    t = re.sub(rf"^(- \*\*{field}:\*\*).*$", r"\1", filled_template(), count=1, flags=re.M)
+    p = write_brief(run_dir, t)
+    assert any(x.startswith("S1:") and field in x for x in ls.brief_check(p, org="proj-org"))

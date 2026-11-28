@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import sys
@@ -64,6 +65,10 @@ exit "${LB_GATE_RC:-0}"
 """
 
 
+TOOLS_DIR = Path(__file__).resolve().parents[2] / "tools"
+TRUSTED_CHECKLIST_FILES = ("design_checklist.py", "inbox_lock.py", "vault_paths.py")
+
+
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
     root = tmp_path / "repo"
@@ -74,6 +79,9 @@ def repo(tmp_path, monkeypatch):
     (root / "tools").mkdir()
     (root / "tools" / "audit_pii_record.py").write_text(AUDIT_STUB)
     (root / "tools" / "check_public_pii.py").write_text(PII_STUB)
+    # Step 9 runs the MAIN checkout's design_checklist.py (Grok r2 F1): real copies here.
+    for name in TRUSTED_CHECKLIST_FILES:
+        shutil.copy2(TOOLS_DIR / name, root / "tools" / name)
     (root / "shared.json").write_text('{\n  "a": 1\n}\n')
     # The main checkout's tracked hook: step 5 judges every branch with it (2026-11-27).
     (root / "tools" / "hooks").mkdir()
@@ -2624,3 +2632,33 @@ def test_the_record_is_read_from_the_main_checkout_not_the_worktree(repo):
     src.unlink()
     r = by_name(lb.check(repo["root"], ["feat"], gh=gh_local_main(repo)))["feat"]
     assert not r["ready"] and any("no mutation record" in x for x in r["refusals"])
+
+
+def test_step_9_runs_mains_checklist_not_the_copy_beside_land_branch(repo, monkeypatch):
+    """Grok r2 F1 (P0): the design_checklist beside the running land_branch.py is the
+    branch's own copy when run from its worktree. Rig that copy to pass everything: step 9
+    must still refuse, because it runs the MAIN checkout's file."""
+    import design_checklist as beside
+    monkeypatch.setattr(beside, "landing_mutation_problems",
+                        lambda *a, **k: {"ok": True, "problems": [], "notes": [], "records": 1})
+    branch(repo, "feat", {"tools/x.py": "X = 1\n"})
+    r = by_name(lb.check(repo["root"], ["feat"], gh=gh_local_main(repo)))["feat"]
+    assert not r["ready"]
+    assert any(x.startswith("item 7: no mutation record for feat") for x in r["refusals"]), r["refusals"]
+
+
+def test_step_9_notes_when_main_has_no_checklist(repo):
+    (repo["root"] / "tools" / "design_checklist.py").unlink()
+    branch(repo, "feat", {"tools/x.py": "X = 1\n"})
+    r = by_name(lb.check(repo["root"], ["feat"], gh=gh_local_main(repo)))["feat"]
+    assert r["steps"]["mutation_record"]["ok"] is None
+    assert any("main has no tools/design_checklist.py" in n for n in r.get("notes", []))
+    assert not any(x.startswith("item 7") for x in r["refusals"])
+
+
+def test_step_9_refuses_when_mains_checklist_fails_to_run(repo):
+    (repo["root"] / "tools" / "design_checklist.py").write_text("raise SystemExit(5)\n")
+    branch(repo, "feat", {"tools/x.py": "X = 1\n"})
+    r = by_name(lb.check(repo["root"], ["feat"], gh=gh_local_main(repo)))["feat"]
+    assert not r["ready"]
+    assert any("item 7 not checked" in x and "rc 5" in x for x in r["refusals"]), r["refusals"]
