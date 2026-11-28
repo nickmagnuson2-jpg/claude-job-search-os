@@ -299,11 +299,13 @@ def _from_mutation_check(d: dict, src: Path, wt: Path, head: str, run_commit: st
         raise RowError("run_commit", f"run commit {run_commit[:12]} does not resolve")
     if _blob_id(wt, run_commit, target) is None:
         raise RowError("from", f"{target} does not exist at run commit {run_commit[:8]}")
-    # The blob exists at run_commit, so some commit there touched it: ct is never empty.
-    ct = _git(["log", "-1", "--format=%ct", run_commit, "--", target], wt)[1]
+    # The run must postdate the last commit touching the target OR any mapped test at
+    # run_commit: a test-only commit after the run means the run never saw those tests
+    # (Grok r1 F1, P0, 2026-11-28). The target's blob exists there, so ct is never empty.
+    ct = _git(["log", "-1", "--format=%ct", run_commit, "--", target, *tests], wt)[1]
     if src.stat().st_mtime < int(ct):
-        raise RowError("from", f"{src} is older than the last commit to {target} at "
-                               f"{run_commit[:8]}; it names another tree")
+        raise RowError("from", f"{src} is older than the last commit to {target} or its tests "
+                               f"at {run_commit[:8]}; it names another tree")
     moved = changed_paths(wt, run_commit, head, [target, *tests])
     if moved:
         raise RowError("from", f"{', '.join(moved)} differ between run commit {run_commit[:8]} "

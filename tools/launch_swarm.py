@@ -244,12 +244,20 @@ def _open(row: dict) -> list:
 # differ, since brief_check checks the Organizer line against --org on its own (evidence report
 # 112826, friction: every org change voided the reviews and L6 was opened by hand). Standby is
 # NOT here: a standby line can carry handover content (org 9f ruling, 2026-11-28).
-ORG_LINE_RE = re.compile(r"^(?:Organizer|Org address):.*$\n?", re.M)
+# Only the org's NAME is exempt, never the rest of the line: deleting the whole line let text
+# appended to it, or a new Org address line, launch unreviewed (Grok r1 F3, 2026-11-28).
+ORGANIZER_NAME_RE = re.compile(r"^(Organizer: \*\*)[^*\n]+(\*\*)", re.M)
+ORG_ADDRESS_LINE_RE = re.compile(r"^Org address:.*$", re.M)
+ORG_TOKEN_RE = re.compile(r"(?:\S+ )?\[[0-9a-f]{6}\]")
 
 
 def review_text(text: str) -> str:
-    """The brief text a review is matched on: stripped, with the org lines removed."""
-    return ORG_LINE_RE.sub("", text.strip()).strip()
+    """The brief text a review is matched on: stripped, with the org's name on the Organizer
+    line and its session tokens on an Org address line replaced by ORG. Everything else on
+    those lines, and any added line, is still compared."""
+    t = ORGANIZER_NAME_RE.sub(r"\1ORG\2", text.strip())
+    t = ORG_ADDRESS_LINE_RE.sub(lambda m: ORG_TOKEN_RE.sub("ORG", m.group(0)), t)
+    return t.strip()
 
 
 def framed_briefs(row: dict) -> list:

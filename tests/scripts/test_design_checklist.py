@@ -949,3 +949,16 @@ def test_rel_resolves_relative_paths_against_the_worktree(tmp_path, monkeypatch)
     monkeypatch.chdir(tmp_path)                       # cwd is NOT the worktree
     assert dc._rel("a/../tools/z.py", wt) == "tools/z.py"
     assert dc._rel("./tests/x.py", wt) == "tests/x.py"
+
+
+# --- Grok r1 F1 (P0): a run recorded after a later test-only commit -------------------------
+
+def test_run_recorded_after_a_test_only_commit_is_refused(repo):
+    run = _mc_json(repo)                       # the run measured the old tests
+    time.sleep(1.1)
+    (repo / "tests" / "test_t.py").write_text("def test_f(): assert 2\n")
+    _g(repo, "commit", "-qam", "tests after the run")
+    with pytest.raises(dc.RowError) as e:
+        _rec(repo, run)                        # default --run-commit HEAD
+    assert "older than the last commit" in str(e.value)
+    assert not dc.records_path(_main_root(repo), "feat").exists()
