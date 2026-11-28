@@ -157,7 +157,7 @@ reached nobody (its only other renderer, `/scan-companies`, ran in 0 of 192 sess
 30 days). Read `target_drift` and its nested `fact_drift` (the `tools/facts.py` sweep):
 
 ```
-🧭 **Drift:** goals.md last reviewed 2026-11-06 (21 days; limit 14) · Fact records missing (NEEDS-NICK N2)
+🧭 **Drift:** goals.md last reviewed 2026-01-01 (21 days; limit 14) · Fact records missing (NEEDS-NICK N2)
 ```
 
 - **Each `target_drift.problems` entry is one item**, as written.

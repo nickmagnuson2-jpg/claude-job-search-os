@@ -784,8 +784,10 @@ def render(view: dict, now: datetime, demo: bool) -> str:
 
     funnel = render_funnel(view["funnel"])
     dr = view["drift"]
-    drift = (_list(dr["lines"], "") if dr["lines"]
-             else f'<p class="muted">{_e(dr["note"])}</p>')
+    # Every drift line, never capped at MAX_ITEMS: _list drops the tail silently, and the
+    # tail is where the stale-facts count sits (Fable r1 F1, P0).
+    drift = ("<ul>" + "".join(f"<li>{_e(x)}</li>" for x in dr["lines"]) + "</ul>"
+             if dr["lines"] else f'<p class="muted">{_e(dr["note"])}</p>')
     dv = view["decisions"]
     decisions = render_decisions(dv)
     total = f" ({dv['total']})" if dv.get("total") is not None else ""

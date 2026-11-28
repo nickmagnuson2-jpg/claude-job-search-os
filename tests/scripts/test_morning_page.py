@@ -723,8 +723,8 @@ def test_stale_facts_show_counts_and_the_first_lines():
 
 def test_target_drift_problems_are_listed_on_a_zero_new_night():
     text = _drift_text(_drift_view({"drift": True,
-                                    "problems": ["goals.md last reviewed 2026-11-06 (21 days; limit 14)"]}))
-    assert "goals.md last reviewed 2026-11-06 (21 days; limit 14)" in text
+                                    "problems": ["goals.md last reviewed 2026-01-01 (21 days; limit 14)"]}))
+    assert "goals.md last reviewed 2026-01-01 (21 days; limit 14)" in text
 
 
 def test_no_queue_is_drift_unknown_never_no_drift():
@@ -743,3 +743,17 @@ def test_a_clean_night_says_so():
 
 def test_demo_shows_a_drift_line():
     assert "Fact records missing" in _drift_text(demo_html())
+
+
+def test_every_drift_line_is_shown_however_many_target_problems():
+    # Fable r1 F1 (P0): drift lines went through _list, which keeps MAX_ITEMS and drops the
+    # rest silently, so a fifth line (the stale-facts count) vanished from the page.
+    problems = [f"target problem {i}" for i in range(6)]
+    fd = {"drift": True, "scopes": {
+        "copies": {"hits": 1, "first_hits": [{"path": "data/company-notes/acme.md", "line": 4,
+                                              "key": "role_title.acme", "kind": "superseded"}]},
+        "artifacts": {"hits": 0, "first_hits": []}}}
+    text = _drift_text(_drift_view({"drift": True, "problems": problems, "fact_drift": fd}))
+    for p in problems:
+        assert p in text, p
+    assert "Stale facts: 1 line" in text and "data/company-notes/acme.md:4" in text, text
