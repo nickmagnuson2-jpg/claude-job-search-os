@@ -1500,7 +1500,7 @@ def _decision_paragraph():
 def test_the_standup_paragraph_prints_unwritten_next_whatever_the_status():
     p = _decision_paragraph()
     assert "whatever `status` says" in p
-    assert "only when `results.decision_check.data` is null" in p
+    assert "when `results.decision_check.data` is null" in p    # null data: unavailable
     assert "or `status` is `problems`" not in p
 
 
@@ -1527,3 +1527,17 @@ def test_a_retry_that_succeeds_seals_no_refusal(main, capsys, monkeypatch):
     run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
     ev = [e for e in events(main) if e["type"] == "resolved"][0]
     assert ev["next_item"]["status"] == "written" and ev["next_item"]["refusal"] is None
+
+
+def test_the_standup_paragraph_shows_a_check_refusal_as_unavailable():
+    """Fable r4 F1 (org 1e: a silent pass): check's own refusal emits {"status": "error"} with no
+    lists, which the collector marks partial; it must print as unavailable, never as nothing."""
+    p = _decision_paragraph()
+    assert "any other `status`" in p and "Decision queue unavailable" in p
+    assert "only when `results.decision_check.data` is null" not in p
+
+
+def test_a_check_refusal_is_the_error_shape_the_paragraph_names(main, capsys):
+    (main / "data" / "workstreams" / "orchestration.md").write_text("# org\n", encoding="utf-8")
+    code, data, _, _ = run(main, "check", capsys=capsys)      # both org files: org_file_split
+    assert code == 1 and data["status"] == "error" and "unwritten_next" not in data
