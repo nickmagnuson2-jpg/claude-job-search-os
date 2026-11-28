@@ -283,10 +283,12 @@ def conftest_paths(tests) -> list:
     without touching them (Grok r3 F1, org 1e ruling 2026-11-28)."""
     out = []
     for t in tests:
+        if Path(t).is_absolute():
+            continue          # outside the repo: no repo conftest.py governs it (Fable r3 F4)
         d = Path(t).parent
         while True:
             out.append(str(d / "conftest.py") if str(d) != "." else "conftest.py")
-            if str(d) in (".", ""):
+            if str(d) in (".", "") or d == d.parent:   # d == d.parent: never loop at a root
                 break
             d = d.parent
     return list(dict.fromkeys(out))

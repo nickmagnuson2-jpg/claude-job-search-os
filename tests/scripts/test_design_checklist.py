@@ -1054,3 +1054,18 @@ def test_conftest_paths_for_a_test_file():
     assert dc.conftest_paths(["tests/scripts/test_x.py"]) == [
         "tests/scripts/conftest.py", "tests/conftest.py", "conftest.py"]
     assert dc.conftest_paths([]) == []
+
+
+def test_conftest_paths_terminates_on_an_absolute_path():
+    # Fable r3 F4 (org 67: fix): Path('/').parent is '/', so the loop never ended and
+    # mutation-record hung holding the records lock. Run in a subprocess so a hang fails
+    # the test instead of hanging the suite.
+    code = ("import sys; sys.path.insert(0, 'tools'); import design_checklist as dc; "
+            "print(dc.conftest_paths(['/elsewhere/z.py', 'tests/scripts/test_x.py']))")
+    try:
+        r = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT), capture_output=True,
+                           text=True, timeout=10)
+    except subprocess.TimeoutExpired:
+        pytest.fail("conftest_paths did not return within 10 s on an absolute path")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == str(["tests/scripts/conftest.py", "tests/conftest.py", "conftest.py"])
