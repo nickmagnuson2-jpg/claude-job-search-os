@@ -81,9 +81,11 @@ MOVES = {"conversations", "applications", "speed"}
 # schema demands: brief_check refuses the launch without them.
 SECTION_FIELDS = ("Outcome", "Baseline", "Target", "Needs Nick", "Governing workstream", "Requires")
 # The value may not start with "(": "`cmd` = (run 2026-01-01)" has a date and no value (Codex S5 r1 1.F2).
-# Anchored: the FIRST command's value is the one checked, so a later fragment cannot carry
-# a malformed first one (Codex S5 r2 F2).
-BASELINE_RE = re.compile(r"\s*`[^`]+`\s*=\s*[^\s(]")
+# Any command whose value starts with "(" is refused, so a later well-formed fragment cannot
+# carry a malformed one (Codex S5 r2 F2). Not anchored to the first command: a real Baseline
+# may open with a command and prose ("`cmd`, run from the main checkout: lists 10 of 12").
+BASELINE_RE = re.compile(r"`[^`]+`\s*=\s*[^\s(]")
+BASELINE_BAD_RE = re.compile(r"`[^`]+`\s*=\s*\(")
 DATE_RE = re.compile(r"\b\d{4}-\d\d-\d\d\b")
 WORKSTREAM_RE = re.compile(r"`(data/workstreams/[^`]+\.md)`")
 PREMISE_RE = re.compile(r"^`([^`]+)`\s*=\s*(.+?)\s*$")
@@ -412,7 +414,8 @@ def section_field_problems(s: "Section", root: Path) -> list:
         if not v:
             out.append(f"{s.id}: no '- **{name}:**' line")
     base = values["Baseline"]
-    if base and not (BASELINE_RE.match(base) and DATE_RE.search(base)):
+    if base and (BASELINE_BAD_RE.search(base) or not (BASELINE_RE.search(base)
+                                                   and DATE_RE.search(base))):
         out.append(f"{s.id}: Baseline needs a backticked command, the value it printed and the "
                    f"date it ran ('`<cmd>` = <value> (run YYYY-MM-DD ...)')")
     ws = values["Governing workstream"]

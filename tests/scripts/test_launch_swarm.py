@@ -862,6 +862,14 @@ def test_a_baseline_without_command_value_and_date_is_refused(run_dir, value):
     assert any("S1:" in x and "Baseline" in x for x in ls.brief_check(p, org="proj-org"))
 
 
+def test_a_baseline_that_opens_with_a_command_and_prose_passes(run_dir):
+    # The shape of output/overnight-112826/brief.md S2: the value comes later, in prose and
+    # in a second command. Anchoring to the first command refused it (S5b, 2026-11-27).
+    p = _section_brief(run_dir, Baseline="`grep -c x f`, run from the main checkout: lists 10 "
+                                         "of 12; `wc -l g` = 4 (run 2026-01-01 18:17 on main)")
+    assert ls.brief_check(p, org="proj-org") == []
+
+
 def test_a_complete_baseline_passes(run_dir):
     p = _section_brief(run_dir, Baseline="`grep -c x f` = 0 (run 2026-01-01 18:17 on main)")
     assert ls.brief_check(p, org="proj-org") == []
