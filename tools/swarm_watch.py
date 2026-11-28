@@ -38,6 +38,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import workstream_write as _ww  # noqa: E402  (HEADING_FMT / STAMP_FMT: the writer's format)
 import launch_swarm as _ls  # noqa: E402  (parse_brief: the launcher's own section parser)
+import vault_paths as _vp  # noqa: E402  (main_checkout: the one resolver)
 
 # strftime directives the writer's STAMP_FMT may use, as regex pieces.
 _DIRECTIVES = {"%Y": r"\d{4}", "%m": r"\d{2}", "%d": r"\d{2}", "%H": r"\d{2}", "%M": r"\d{2}", "%S": r"\d{2}"}
@@ -178,13 +179,9 @@ def suite_status(repo_root: Path) -> dict:
 
 
 def main_checkout() -> Path:
-    """The main checkout (data/ lives there, not in a worktree)."""
-    here = Path(__file__).resolve().parent
-    r = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                       capture_output=True, text=True, cwd=here)
-    if r.returncode == 0 and r.stdout.strip():
-        return Path(r.stdout.strip()).parent
-    return here.parent
+    """The main checkout (data/ lives there, not in a worktree), from vault_paths.main_checkout:
+    the one definition (test_main_checkout_single_source), a file read with no git subprocess."""
+    return _vp.main_checkout(Path(__file__).resolve().parent.parent)
 
 
 def _time(s: str) -> datetime:

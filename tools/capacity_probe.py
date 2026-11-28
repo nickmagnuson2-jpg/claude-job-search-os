@@ -47,6 +47,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from count_report import format_line  # noqa: E402  (a count states its reach)
+
 COLUMNS = ("time", "mem_free_min_pct", "load1", "load5", "claude_sessions", "pytest_procs", "mutation_procs")
 FREE_RE = re.compile(r"free percentage:\s*(\d+)%", re.I)
 PYTHON_RE = re.compile(r"^python[0-9.]*$", re.I)
@@ -122,8 +125,15 @@ def classify_argv(argv: list[str]) -> str | None:
     return None
 
 
-def count_jobs(rows: list[str]) -> dict[str, int]:
-    """Runs per kind over `ps -axo pid=,ppid=,args=` rows (a bare args line is also accepted).
+SCOPE = "processes in ps -axo pid,ppid,args"
+NOT_A_RUN = "not a pytest or mutation run"
+WT_CHILD = "--in-worktree child of a counted run"
+
+
+def job_counts(rows: list[str]) -> tuple[dict[str, int], int, dict[str, int]]:
+    """(runs per kind, population, exclusions) over `ps -axo pid=,ppid=,args=` rows (a bare
+    args line is also accepted). Every row is either counted or excluded with a reason, so
+    the three conserve, as count_report requires.
 
     A mutation process whose parent is itself a mutation process is the --in-worktree child
     of a run already counted (mutation_check.py runs the worktree's copy and waits on it), so
@@ -139,11 +149,20 @@ def count_jobs(rows: list[str]) -> dict[str, int]:
         procs.append((pid, ppid, classify_argv(argv)))
     mutation_pids = {pid for pid, _, k in procs if k == "mutation" and pid is not None}
     out = {"pytest": 0, "mutation": 0}
+    excluded = {NOT_A_RUN: 0, WT_CHILD: 0}
     for pid, ppid, k in procs:
-        if not k or (k == "mutation" and ppid in mutation_pids):
-            continue
-        out[k] += 1
-    return out
+        if not k:
+            excluded[NOT_A_RUN] += 1
+        elif k == "mutation" and ppid in mutation_pids:
+            excluded[WT_CHILD] += 1
+        else:
+            out[k] += 1
+    return out, len(procs), {r: n for r, n in excluded.items() if n}
+
+
+def count_jobs(rows: list[str]) -> dict[str, int]:
+    """Runs per kind; see job_counts for what is excluded and why."""
+    return job_counts(rows)[0]
 
 
 def count_named(comms: list[str], name: str) -> int:
@@ -185,12 +204,14 @@ def append_row(path: Path, row: dict) -> None:
 def sample(readings: int, gap: float) -> dict:
     mem = min_free_pct(read_free_pct, readings, gap)
     l1, l5, _ = os.getloadavg()
-    jobs = count_jobs(_ps("pid,ppid,args"))
+    jobs, population, excluded = job_counts(_ps("pid,ppid,args"))
     return {"time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "mem_free_min_pct": "" if mem is None else mem,
             "load1": f"{l1:.2f}", "load5": f"{l5:.2f}",
             "claude_sessions": count_named(_ps("comm"), "claude"),
-            "pytest_procs": jobs["pytest"], "mutation_procs": jobs["mutation"]}
+            "pytest_procs": jobs["pytest"], "mutation_procs": jobs["mutation"],
+            # The counts' reach (count_report): not a tsv column, so the file keeps its shape.
+            "scope": format_line(SCOPE, population, sum(jobs.values()), excluded)}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -221,6 +242,7 @@ def main(argv: list[str] | None = None) -> int:
         if a.json:
             print(json.dumps({**row, "slots": n, "policy": policy, "readings": a.readings, "out": str(a.out)}))
         else:
+            print(row["scope"], file=sys.stderr)
             print("\t".join(str(row[c]) for c in COLUMNS) + f"\tslots={n} "
                   f"(both>={a.both_pct:g}% & load1<{a.max_load:g}, one>={a.one_pct:g}%)")
         sys.stdout.flush()

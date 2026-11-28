@@ -233,15 +233,12 @@ def test_suite_status_asks_suite_record():
     assert isinstance(s["detail"], dict)
 
 
-def test_main_checkout_is_the_git_common_dir_parent(monkeypatch):
+def test_main_checkout_is_vault_paths_answer():
+    """One definition: swarm_watch asks vault_paths.main_checkout (test_main_checkout_single_source)."""
+    import vault_paths
     want = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
                           capture_output=True, text=True, cwd=TOOLS).stdout.strip()
-    assert sw.main_checkout() == Path(want).parent
-    # git fails: fall back to the parent of tools/.
-    monkeypatch.setattr(sw.subprocess, "run",
-                        lambda *a, **k: subprocess.CompletedProcess(a[0], 128, "", "not a repo"))
-    assert sw.main_checkout() == TOOLS.parent
-
+    assert sw.main_checkout() == vault_paths.main_checkout(TOOLS.parent) == Path(want).parent
 
 def _brief(tmp_path):
     p = tmp_path / "brief.md"

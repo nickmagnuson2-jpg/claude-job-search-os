@@ -187,7 +187,8 @@ def test_sample_fields(monkeypatch):
 
 
 ROW = {"time": "2026-11-28 12:00:00", "mem_free_min_pct": 41, "load1": "3.00", "load5": "2.00",
-       "claude_sessions": 7, "pytest_procs": 0, "mutation_procs": 1}
+       "claude_sessions": 7, "pytest_procs": 0, "mutation_procs": 1,
+       "scope": "scope: processes in ps -axo pid,ppid,args | population 9 | included 1 | excluded: not a pytest or mutation run 8"}
 
 
 def _fake_sample(monkeypatch, row=ROW):
@@ -281,3 +282,35 @@ def test_ps_rows_carry_pid_and_ppid():
     rows = cp._ps("pid,ppid,args")
     pid, ppid = rows[0].split()[:2]
     assert pid.isdigit() and ppid.isdigit()
+
+
+# --- suite 76b77d41 (2026-11-28): a printed count states its reach (test_tools_announce_reach) ---
+
+def test_job_counts_state_population_and_exclusions():
+    table = [
+        "  100     1 python3 tools/mutation_check.py tools/x.py --in-worktree",
+        "  200   100 python3 /tmp/s/wt/tools/mutation_check.py tools/x.py",
+        "  300   200 python3 -m pytest -q",
+        "  400     1 /bin/zsh",
+        "  401     1 grep mutation_check.py",
+    ]
+    counts, population, excluded = cp.job_counts(table)
+    assert counts == {"pytest": 1, "mutation": 1}
+    assert population == 5
+    assert excluded == {"not a pytest or mutation run": 2, "--in-worktree child of a counted run": 1}
+    assert population == sum(counts.values()) + sum(excluded.values())
+    assert cp.count_jobs(table) == counts
+
+
+def test_sample_carries_a_count_report_scope_line(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(cp, "_ps", lambda f: ["claude"] if f == "comm" else
+                        ["  1 0 python3 -m pytest -q", "  2 0 /bin/zsh"])
+    monkeypatch.setattr(cp, "read_free_pct", lambda: 50)
+    row = cp.sample(1, 0)
+    assert row["scope"] == ("scope: processes in ps -axo pid,ppid,args | population 2 | included 1"
+                            " | excluded: not a pytest or mutation run 1")
+    assert "scope" not in cp.COLUMNS            # the tsv columns stay as they were
+    assert cp.main(["--out", str(tmp_path / "c.tsv"), "--readings", "1", "--gap", "0"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err.strip().endswith("not a pytest or mutation run 1")
+    assert "scope:" not in (tmp_path / "c.tsv").read_text(encoding="utf-8")
