@@ -29,6 +29,10 @@ def filled_template() -> str:
     t = t.replace("<MMDDYY>", "010126").replace("<MMDD>", "0101").replace("YYYY-MM-DD", "2026-01-01", 2)  # title and date lines; rule 12 keeps the format text
     t = t.replace("<conversations / applications / speed>", "speed")  # Codex r1 F2: a real value, not "filled"
     t = t.replace("| <S1> |", "| S1 |")  # Codex r2 F1: a backlog row names a real section
+    # S5 (2026-11-28): the section fields an org fills with real values, not "filled".
+    t = t.replace("<YYYY-MM-DD HH:MM>", "2026-01-01 00:00")
+    t = t.replace("<branches that must already be on main, or none; in-run dependencies after a ';'>", "none")
+    t = t.replace("<NEEDS-NICK rows this section depends on, or none>", "none")
     t = re.sub(r"<[^<>\n]*>", "filled", t)
     return t
 
@@ -38,6 +42,9 @@ def run_dir(tmp_path):
     d = tmp_path / "output" / "overnight-010126"
     d.mkdir(parents=True)
     (d / "NEEDS-NICK.md").write_text("# Needs Nick\n")
+    ws = tmp_path / "data" / "workstreams"
+    ws.mkdir(parents=True, exist_ok=True)
+    (ws / "filled.md").write_text("# filled\n")   # the filled template's Governing workstream
     return d
 
 
@@ -199,7 +206,7 @@ def _run_logged(cmd: str, tmp_path, log_rel: str) -> str:
     """Run a printed logging command for real, against a temp workstream, and return it."""
     import subprocess
     target = tmp_path / "data" / "workstreams" / "probe.md"
-    target.parent.mkdir(parents=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("# Probe\n", encoding="utf-8")
     cmd = cmd.replace(log_rel, str(target))
     r = subprocess.run(["bash", "-c", cmd], cwd=ROOT, capture_output=True, text=True, timeout=60)
@@ -807,4 +814,159 @@ def test_a_brief_copied_from_the_template_with_its_comment_kept_can_be_reviewed(
     p = write_brief(run_dir, comment + "\n" + filled_template(), reviewed=False)
     for c in [x.split("Review it with:\n", 1)[1].strip() for x in ls.brief_check(p, org="proj-org")]:
         subprocess.run(["zsh", "-c", c], check=True, timeout=30)
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+
+# ── S5 (2026-11-28): a section cannot launch without a measured outcome ─────────────────
+# Spec: output/overnight-112826/brief.md section S5; org 2f rulings 2026-11-27 (plan, Premise guard).
+
+def _section_brief(run_dir, **override) -> Path:
+    """The filled template with S1's field lines replaced, added, or removed (value None)."""
+    t = filled_template()
+    for name, value in override.items():
+        name = name.replace("_", " ")
+        pat = re.compile(rf"^- \*\*{re.escape(name)}:\*\*.*\n", re.M)
+        line = "" if value is None else f"- **{name}:** {value}\n"
+        if pat.search(t):
+            t = pat.sub(lambda _m: line, t, count=1)
+        else:
+            assert value is not None, name
+            t = t.replace("- **Input:**", line + "- **Input:**", 1)
+    return write_brief(run_dir, t)
+
+
+def test_the_filled_template_carries_every_new_section_field():
+    t = filled_template()
+    for name in ("Outcome", "Baseline", "Target", "Needs Nick", "Governing workstream", "Requires"):
+        assert f"- **{name}:**" in t, name
+
+
+@pytest.mark.parametrize("field", ["Outcome", "Baseline", "Target", "Needs Nick",
+                                   "Governing workstream", "Requires"])
+def test_a_section_missing_a_required_field_is_refused(run_dir, field):
+    p = _section_brief(run_dir, **{field.replace(" ", "_"): None})
+    problems = ls.brief_check(p, org="proj-org")
+    assert any(x.startswith("S1:") and field in x for x in problems), problems
+
+
+@pytest.mark.parametrize("value", [
+    "0 (run 2026-01-01)",                         # no backticked command
+    "`grep -c x f` (run 2026-01-01)",             # no value after the command
+    "`grep -c x f` = 0",                          # no date
+])
+def test_a_baseline_without_command_value_and_date_is_refused(run_dir, value):
+    p = _section_brief(run_dir, Baseline=value)
+    assert any("S1:" in x and "Baseline" in x for x in ls.brief_check(p, org="proj-org"))
+
+
+def test_a_complete_baseline_passes(run_dir):
+    p = _section_brief(run_dir, Baseline="`grep -c x f` = 0 (run 2026-01-01 18:17 on main)")
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_a_governing_workstream_that_does_not_exist_is_refused(run_dir):
+    p = _section_brief(run_dir, Governing_workstream="`data/workstreams/nope.md`")
+    assert any("S1:" in x and "Governing workstream" in x for x in ls.brief_check(p, org="proj-org"))
+
+
+def test_a_governing_workstream_outside_data_workstreams_is_refused(run_dir):
+    p = _section_brief(run_dir, Governing_workstream="`output/overnight-010126/NEEDS-NICK.md`")
+    assert any("S1:" in x and "Governing workstream" in x for x in ls.brief_check(p, org="proj-org"))
+
+
+def _git_repo(root: Path) -> None:
+    import os
+    import subprocess
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    g = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+         "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-C", str(root)]
+    for args in (["init", "-q", "-b", "main"], ["commit", "-q", "--allow-empty", "-m", "a"],
+                 ["branch", "landed"], ["checkout", "-q", "-b", "pending"],
+                 ["commit", "-q", "--allow-empty", "-m", "b"], ["checkout", "-q", "main"]):
+        subprocess.run(g + args, check=True, env=env, capture_output=True)
+
+
+def test_requires_naming_a_branch_not_on_main_is_refused(run_dir, tmp_path):
+    _git_repo(tmp_path)
+    p = _section_brief(run_dir, Requires="landed and pending on main (run addition)")
+    problems = ls.brief_check(p, org="proj-org")
+    assert any("S1:" in x and "Requires" in x and "pending" in x for x in problems), problems
+    assert not any("landed" in x for x in problems)
+
+
+def test_requires_with_branches_on_main_and_an_in_run_clause_passes(run_dir, tmp_path):
+    _git_repo(tmp_path)
+    p = _section_brief(run_dir, Requires="landed on main; S1's branch READY (pending)")
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_requires_naming_no_branch_and_not_none_is_refused(run_dir, tmp_path):
+    _git_repo(tmp_path)
+    p = _section_brief(run_dir, Requires="the push lands first")
+    assert any("S1:" in x and "Requires" in x for x in ls.brief_check(p, org="proj-org"))
+
+
+def test_a_done_when_naming_data_is_refused_when_needs_nick_is_none(run_dir):
+    p = _section_brief(run_dir, Done_when="`data/job-todos.md` has the row")
+    assert any("S1:" in x and "Done when" in x for x in ls.brief_check(p, org="proj-org"))
+
+
+def test_a_done_when_naming_an_install_passes_when_needs_nick_names_a_row(run_dir):
+    p = _section_brief(run_dir, Done_when="the hook install is staged", Needs_Nick="N3 (install)")
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def _tools(tmp_path):
+    tools = tmp_path / "tools"
+    tools.mkdir(exist_ok=True)
+    (tools / "a.py").write_text("import os\n")
+
+
+def test_a_premise_whose_command_prints_the_wrong_value_is_refused(run_dir, tmp_path):
+    _tools(tmp_path)
+    p = _section_brief(run_dir, Premise="`grep -l 'import sweep' tools/*.py | wc -l` = 8")
+    problems = ls.brief_check(p, org="proj-org")
+    assert any("S1:" in x and "Premise" in x and "8" in x for x in problems), problems
+
+
+def test_a_premise_whose_command_prints_the_claimed_value_passes(run_dir, tmp_path):
+    _tools(tmp_path)
+    p = _section_brief(run_dir, Premise="`grep -l 'import sweep' tools/*.py | wc -l` = 0")
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+SEALED = "job-search-" + "sealed"   # the sibling's name, never read by any test here
+
+
+@pytest.mark.parametrize("cmd", [
+    f"cat ../{SEALED}/x.md | wc -l",
+    "grep -c KEY .env.local",
+    "wc -l /etc/hosts",
+    "wc -l ../outside.txt",
+    "wc -l ~/notes.txt",
+])
+def test_a_premise_that_reaches_outside_the_repo_is_refused_without_running(run_dir, tmp_path, cmd):
+    marker = tmp_path / "ran"
+    p = _section_brief(run_dir, Premise=f"`touch ran; {cmd}` = 0")
+    problems = ls.brief_check(p, org="proj-org")
+    assert any("S1:" in x and "Premise" in x for x in problems), problems
+    assert not marker.exists(), "a refused Premise must not run"
+
+
+def test_a_premise_that_hangs_is_refused_by_the_timeout(run_dir, monkeypatch):
+    monkeypatch.setattr(ls, "PREMISE_TIMEOUT", 1)
+    p = _section_brief(run_dir, Premise="`sleep 5; echo 0` = 0")
+    assert any("S1:" in x and "Premise" in x and "time" in x for x in ls.brief_check(p, org="proj-org"))
+
+
+def test_the_dry_run_exits_2_on_a_section_missing_outcome(run_dir, capsys):
+    p = _section_brief(run_dir, Outcome=None)
+    assert ls.main([str(p), "--org", "proj-org", "--dry-run", "--repo", str(run_dir.parents[1])]) == 2
+    assert "Outcome" in capsys.readouterr().err
+
+
+def test_a_premise_may_call_a_program_by_its_absolute_path(run_dir, tmp_path):
+    _tools(tmp_path)
+    p = _section_brief(run_dir, Premise="`/usr/bin/grep -l 'import sweep' tools/a.py | wc -l` = 0")
     assert ls.brief_check(p, org="proj-org") == []

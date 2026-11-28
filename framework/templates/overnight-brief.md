@@ -76,6 +76,21 @@ Ranked by value to the search before any section is written: live processes firs
 
 ### S1: <title> | moves: <conversations / applications / speed>
 
+<!-- Outcome-first (Nick, 2026-11-27; launch_swarm.brief_check refuses a section without these):
+Baseline holds a backticked command, the value it printed, and the date it ran. Governing
+workstream names an existing data/workstreams/*.md. Requires names branches that must already
+be on main (each is checked with git merge-base --is-ancestor), or none; an in-run dependency
+(another section's branch READY) goes after a ';' and is not checked. A Done when that names
+data/, memory/ or an install needs a Needs Nick row. Optional: '- **Premise:** `<command>` =
+<value>' for a claim the section rests on; the check runs it in the repo root (refusing any
+command that names the sealed sibling, an env file, or a path outside the repo) and refuses a
+mismatch. -->
+- **Outcome:** <the measured result this section moves>
+- **Baseline:** `<command>` = <value> (run <YYYY-MM-DD HH:MM> on <branch or sha>)
+- **Target:** <the value the Baseline command must print after>
+- **Needs Nick:** <NEEDS-NICK rows this section depends on, or none>
+- **Governing workstream:** `data/workstreams/<file>.md`
+- **Requires:** <branches that must already be on main, or none; in-run dependencies after a ';'>
 - **Input:** <files, rulings, with paths>
 - **Do:** <steps>
 - **Owns:** <every file or path this section writes; no other section writes them>

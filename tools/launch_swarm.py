@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -75,6 +76,21 @@ LOGGING_BLOCK_MARK = "LOGGING IS MANDATORY"
 SECTION_RE = re.compile(r"^### ([SL]\d+): (.*?)\s*$", re.M)
 PLACEHOLDER_RE = re.compile(r"<[^<>\n]+>")
 MOVES = {"conversations", "applications", "speed"}
+# Outcome-first (Nick, 2026-11-27, knowledge-base.md next item; S5 2026-11-28). A section must
+# say what it moves, how that was measured before, and what it must reach. These are fields a
+# schema demands: brief_check refuses the launch without them.
+SECTION_FIELDS = ("Outcome", "Baseline", "Target", "Needs Nick", "Governing workstream", "Requires")
+BASELINE_RE = re.compile(r"`[^`]+`\s*=\s*\S")
+DATE_RE = re.compile(r"\b\d{4}-\d\d-\d\d\b")
+WORKSTREAM_RE = re.compile(r"`(data/workstreams/[^`]+\.md)`")
+PREMISE_RE = re.compile(r"^`([^`]+)`\s*=\s*(.+?)\s*$")
+# Absolute program paths a Premise may call: /usr/bin/grep is how this repo bypasses the
+# gitignore-blind grep wrapper (CLAUDE.md), so programs are allowed and data paths are not.
+PROGRAM_DIRS = ("/bin/", "/usr/bin/", "/usr/local/bin/", "/opt/homebrew/bin/")
+PREMISE_TIMEOUT = 30          # seconds; a Premise is a quick count, not a job
+PREMISE_OUTPUT_CAP = 2000     # characters of output kept for the comparison and the message
+# A Done when that writes these needs Nick (rule 3, hard limits): it must name a Needs Nick row.
+NICK_ONLY_RE = re.compile(r"(?<![\w/])(?:data|memory)/|\binstall", re.I)
 TEMPLATE = Path(__file__).resolve().parents[1] / "framework" / "templates" / "overnight-brief.md"
 LEDGER_ROOT = Path(__file__).resolve().parents[1]
 REVIEW_FAMILIES = {"openai": "codex", "xai": "grok"}  # family -> the /verify model that supplies it
@@ -266,12 +282,126 @@ def review_warnings(text: str, ledger_root: Path) -> list:
     return out
 
 
+def repo_root_of(brief: Path, fallback: Path) -> Path:
+    """The checkout the brief lives in: the nearest ancestor holding a .git entry (a linked
+    worktree has a .git FILE). A worktree copy of this tool then still checks the main
+    checkout's data/ and branches, where the brief is. `fallback` when none is found."""
+    for d in Path(brief).resolve().parents:
+        if (d / ".git").exists():
+            return d
+    return Path(fallback)
+
+
+def _branches(root: Path) -> set:
+    r = subprocess.run(["git", "-C", str(root), "for-each-ref", "--format=%(refname:short)",
+                        "refs/heads"], capture_output=True, text=True, env=_git_env())
+    return set(r.stdout.split()) if r.returncode == 0 else set()
+
+
+def _git_env() -> dict:
+    # Every GIT_* of the caller removed, so an exported GIT_DIR cannot point the check at
+    # another repository.
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
+def _requires_problems(sid: str, requires: str, root: Path) -> list:
+    """Requires: 'none', or a first clause naming branches that must already be on main.
+    Clauses after a ';' are in-run dependencies (another section's branch READY) and are
+    not checked here (Fable 1665 F4)."""
+    first = requires.split(";", 1)[0]
+    if re.fullmatch(r"\s*none\.?\s*", first, re.I):
+        return []
+    known = _branches(root)
+    named = [w for w in re.findall(r"[A-Za-z0-9][\w./-]*", first) if w in known and w != "main"]
+    if not named:
+        return [f"{sid}: Requires names no local branch and is not 'none' ({first.strip()!r}); "
+                f"name the branches that must be on main, or write none"]
+    out = []
+    for b in named:
+        r = subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", b, "main"],
+                           capture_output=True, env=_git_env())
+        if r.returncode != 0:
+            out.append(f"{sid}: Requires names {b}, which is not an ancestor of main")
+    return out
+
+
+def _premise_refusal(cmd: str, root: Path) -> str | None:
+    """Why a Premise command may not run, or None. It runs through a subprocess, where no
+    PreToolUse guard sees it (org 2f, 2026-11-27), so the guards' boundaries are applied
+    here: never the sealed sibling, never an env file, never a path outside the repo."""
+    if re.search(r"job-search-sealed|sealed", cmd, re.I):
+        return "names the sealed directory"
+    if re.search(r"(^|[\s/'\"=])\.env", cmd):
+        return "names an env file"
+    for tok in re.findall(r"[^\s'\";|&<>()]+", cmd):
+        if tok.startswith("~") or ".." in tok.split("/"):
+            return f"names a path outside the repo ({tok})"
+        if tok.startswith("/") and not tok.startswith(PROGRAM_DIRS):
+            try:
+                Path(tok).resolve().relative_to(root.resolve())
+            except ValueError:
+                return f"names a path outside the repo ({tok})"
+    return None
+
+
+def _premise_problems(sid: str, premise: str, root: Path) -> list:
+    m = PREMISE_RE.match(premise)
+    if not m:
+        return [f"{sid}: Premise must read '`<command>` = <value>' ({premise!r})"]
+    cmd, want = m.group(1), m.group(2).strip()
+    why = _premise_refusal(cmd, root)
+    if why:
+        return [f"{sid}: Premise not run: the command {why}"]
+    try:
+        r = subprocess.run(["/bin/sh", "-c", cmd], cwd=str(root), capture_output=True, text=True,
+                           timeout=PREMISE_TIMEOUT, env=_git_env())
+    except subprocess.TimeoutExpired:
+        return [f"{sid}: Premise command timed out after {PREMISE_TIMEOUT}s: {cmd}"]
+    got = (r.stdout or "")[:PREMISE_OUTPUT_CAP].strip()
+    if got != want:
+        return [f"{sid}: Premise claims {want!r} but the command prints {got[:200]!r}: {cmd}"]
+    return []
+
+
+def section_field_problems(s: "Section", root: Path) -> list:
+    """The Outcome-first fields of one section (S5, 2026-11-28)."""
+    out = []
+    values = {name: _field(s.body, name) for name in SECTION_FIELDS}
+    for name, v in values.items():
+        if not v:
+            out.append(f"{s.id}: no '- **{name}:**' line")
+    base = values["Baseline"]
+    if base and not (BASELINE_RE.search(base) and DATE_RE.search(base)):
+        out.append(f"{s.id}: Baseline needs a backticked command, the value it printed and the "
+                   f"date it ran ('`<cmd>` = <value> (run YYYY-MM-DD ...)')")
+    ws = values["Governing workstream"]
+    if ws:
+        paths = WORKSTREAM_RE.findall(ws)
+        if not paths:
+            out.append(f"{s.id}: Governing workstream names no `data/workstreams/<file>.md`")
+        for rel in paths:
+            if not (root / rel).is_file():
+                out.append(f"{s.id}: Governing workstream {rel} does not exist")
+    if values["Requires"]:
+        out += _requires_problems(s.id, values["Requires"], root)
+    nick = values["Needs Nick"]
+    if s.done_when and nick and re.fullmatch(r"\s*none\.?\s*", nick, re.I) \
+            and NICK_ONLY_RE.search(s.done_when):
+        out.append(f"{s.id}: Done when names data/, memory/ or an install, which needs Nick, "
+                   f"but Needs Nick is none")
+    premise = _field(s.body, "Premise")
+    if premise:
+        out += _premise_problems(s.id, premise, root)
+    return out
+
+
 def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Path | None = None) -> list:
     """Every reason this brief may not launch; [] means it may."""
     path = Path(path)
     raw = path.read_text()
     b = parse_brief(raw)
     problems = []
+    root = repo_root_of(path, LEDGER_ROOT if ledger_root is None else ledger_root)
 
     if b.org is None:
         problems.append("no 'Organizer: **<name>**' line")
@@ -344,6 +474,7 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
             problems.append(f"{s.id}: no '- **Workarounds:**' line")
         for p in re.findall(r"`([^`]+)`", s.owns or ""):
             owners.setdefault(p, []).append(s.id)
+        problems += section_field_problems(s, root)
     for p, ids in owners.items():
         if len(ids) > 1:
             problems.append(f"{p} is owned by more than one section: {', '.join(ids)}")
