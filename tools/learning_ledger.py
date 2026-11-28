@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """learning_ledger.py -- one record shape across every lane the learning loop captures into.
 
-THE PROBLEM. The loop captures into five places in four formats, and only ONE of them has a
-drain that runs without a human:
+THE PROBLEM. The loop captured into five stores in four formats (a sixth, the rulings lane,
+was added 2026-11-29), and only ONE of the first five has a drain that runs without a human:
 
     lane                     format                          auto-detector   drain
     memory/feedback_*.md     YAML frontmatter                none            scan_promotion_candidates.py
@@ -19,7 +19,7 @@ all. A rule at 2 fires in lessons.md is invisible to the only scanner that exist
 
 WHAT THIS DOES, AND DELIBERATELY DOES NOT DO. It NORMALIZES; it does not migrate. Every file
 keeps its own format, its own writers, and its own history -- nothing is reformatted and
-nothing is lost. This reads all five and yields one record shape:
+nothing is lost. This reads all six and yields one record shape:
 
     {lane, ref, what, when, occurrences, disposition, evidence}
 

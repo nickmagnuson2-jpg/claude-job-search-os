@@ -84,6 +84,10 @@ def commands(target_date: str, read_only: bool = False,
         # which no surface printed. Summary only; the full record list stays in the tool.
         "learning_ledger": ["tools/learning_ledger.py", "--memory-dir", memory, *r,
                             "--json", "--summary"],
+        # S6 (2026-11-29, Fable r2 3.F1): the decision queue's check. unwritten_next is a ruling
+        # whose next item no workstream accepted, and rule_candidates_open a correction whose
+        # why has not become a rule; nothing else reads either. `check` writes nothing.
+        "decision_check": ["tools/decision_write.py", *r, "check"],
         # B4 (2026-11-22): the nightly memory_usage scan's one-line freshness summary. Reads
         # the file the scan wrote; never runs the scan itself.
         "memory_freshness": ["tools/memory_usage.py", "--project-dir",

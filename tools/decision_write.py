@@ -156,6 +156,7 @@ LEAN_FIELDS = ("lean", "lean_label", "lean_shown", "rests_on", "if_nothing", "gr
 RULING_RE = re.compile(r"^RULING (Q\d+) \| option: *(\S+) *\| reason: *(.*?) *\| window: *(.*?) *$")
 NONE_OPTION = "none"          # a ruling that rejects every option (S6); reserved as a label
 CORRECTING = ("correction", "new-direction")   # outcomes that need a why and file a candidate
+TRANSIENT_WRITE = ("lock_timeout", "concurrent_modification")   # retried once, not refusals
 FIRST_PICKS_NOTE = ("first picks are display-only: they never move a rung until the two-step "
                     "(show, pick, then lean) is the default (Q54); list and the morning page "
                     "still print every lean")
@@ -806,11 +807,16 @@ def write_next_item(p: dict, q: dict, ruling: dict) -> dict:
         (p["workstreams"] / f"{q['owner']}.md").relative_to(p["main"]).as_posix()
     action, done_when = next_item_text(q, ruling, intended)
     rec = {"intended": intended, "action": action, "done_when": done_when, "refusal": None}
-    try:
-        ww.add_next(target, action, done_when)
-        return dict(rec, status="written", file=intended)
-    except ww.WriteError as e:
-        rec["refusal"] = e.code
+    # A lock held by another writer is not a refusal of the file: retry once before falling
+    # back, or a 30 s contention misfiles the item into the org file for good (Fable r2 3.F7).
+    for attempt in (1, 2):
+        try:
+            ww.add_next(target, action, done_when)
+            return dict(rec, status="written", file=intended)
+        except ww.WriteError as e:
+            rec["refusal"] = e.code
+            if e.code not in TRANSIENT_WRITE or attempt == 2:
+                break
     refusals = [rec["refusal"]]
     try:
         org = org_file(p)
@@ -1010,14 +1016,14 @@ def ladder(events: list, now: datetime | None = None) -> dict:
             c["first_picks"] += 1
             if e.get("first_pick_outcome") == "correction":
                 c["first_pick_corrections"] += 1
+        if outcome == "new-direction":          # counted shown or blind (Fable r2 3.F6)
+            c["new_directions"] += 1
         if e.get("lean_shown") is True:
             c["shown_rulings"] += 1
             c["last_shown_ruling_at"] = e.get("at")
             continue
         c["blind_rulings"] += 1
         c["last_ruling_at"] = e.get("at")
-        if outcome == "new-direction":
-            c["new_directions"] += 1
         if outcome in CORRECTING:
             c["corrections"] += 1
             c["agreements_since_correction"] = 0

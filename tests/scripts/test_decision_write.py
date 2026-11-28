@@ -1388,3 +1388,99 @@ def test_a_why_on_a_resolved_event_is_an_open_candidate_until_closed(main, capsy
 def test_check_says_first_picks_are_display_only(main, capsys):
     code, data, _, _ = run(main, "check", capsys=capsys)
     assert "display-only" in data["first_picks"] and "Q54" in data["first_picks"]
+
+
+# ---------------------------------------------------------------- follow-on (org 1e, Fable r2)
+# 3.F1: unwritten_next existed only in `check` output, and nothing ran `check` (grep over
+# tools/launchd, .claude/skills, standup_collect.py, framework/templates, morning_page.py: 0).
+# A ruling whose next item went unwritten produced no visible work. /standup now reads it.
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def test_standup_collect_runs_decision_check_read_only(tmp_path):
+    import standup_collect as sc
+    for ro in (False, True):
+        argv = sc.commands("2026-01-02", read_only=ro, root=tmp_path)["decision_check"]
+        assert argv == ["tools/decision_write.py", "--repo-root", ".", "check"]
+
+
+def test_the_standup_skill_renders_unwritten_next_in_step_1_and_the_template():
+    skill = (REPO / ".claude" / "skills" / "standup" / "SKILL.md").read_text(encoding="utf-8")
+    anchor = "Learning lanes: [due_total] due across [N] lanes"
+    step1, template = skill[:skill.index(anchor)], skill[skill.index(anchor):]
+    assert "results.decision_check.data" in step1 and "unwritten_next" in step1
+    block = "\n".join(template.splitlines()[:5])
+    assert "unwritten_next" in block and "rule_candidates_open" in block
+
+
+def test_check_on_a_live_shaped_queue_lists_the_unwritten_item_for_standup(main, capsys):
+    """The exact JSON standup reads: id, intended file, refusals and the action to carry."""
+    ws = main / "data" / "workstreams"
+    (ws / "backlog-exempt.json").write_text(
+        json.dumps({"cutover": "2026-01-01", "exempt": ["overnight-swarm"]}), encoding="utf-8")
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: aa")
+    run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    code, data, _, _ = run(main, "check", capsys=capsys)
+    u = data["unwritten_next"][0]
+    assert u["id"] == "Q1" and u["intended"] == "data/workstreams/alpha-work.md"
+    assert u["refusals"] and "Q1" in u["action"]
+
+
+# 3.F6: new_directions was counted after the lean_shown skip, so every shown-lean option-none
+# ruling (all live rulings carry a shown lean) read 0.
+
+def test_a_shown_lean_new_direction_is_counted_but_never_moves_the_rung():
+    evs = [{"type": "asked", "id": "Q1", "class": "scope", "lean_shown": True},
+           {"type": "resolved", "id": "Q1", "outcome": "new-direction", "lean_shown": True,
+            "at": "2026-01-01T00:00:00+00:00"}]
+    c = dw.ladder(evs)["scope"]
+    assert c["new_directions"] == 1 and c["corrections"] == 0 and c["shown_rulings"] == 1
+
+
+# 3.F7: a transient lock on the owner file misfiled the item into the org file for good.
+
+@pytest.mark.parametrize("code_", ["lock_timeout", "concurrent_modification"])
+def test_a_transient_add_next_failure_is_retried_once_before_falling_back(main, capsys,
+                                                                          monkeypatch, code_):
+    import workstream_write as ww
+    ws = with_header(main, "alpha-work")
+    real, calls = ww.add_next, []
+
+    def flaky(path, action, done_when):
+        calls.append(path)
+        if len(calls) == 1:
+            raise ww.WriteError(code_, "busy")
+        return real(path, action, done_when)
+
+    monkeypatch.setattr(ww, "add_next", flaky)
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: aa")
+    code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    assert code == 0 and data["next_item"]["status"] == "written"
+    assert len(next_items(ws)) == 2 and [Path(c).name for c in calls] == ["alpha-work.md"] * 2
+
+
+def test_a_real_refusal_is_not_retried(main, capsys, monkeypatch):
+    import workstream_write as ww
+    real, calls = ww.add_next, []
+
+    def counting(path, action, done_when):
+        calls.append(Path(path).name)
+        return real(path, action, done_when)
+
+    monkeypatch.setattr(ww, "add_next", counting)
+    with_header(main, "overnight-swarm")
+    add(main, capsys)                                   # alpha-work has no header: a refusal
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: aa")
+    run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    assert calls == ["alpha-work.md", "overnight-swarm.md"]
+
+
+# 3.F8: the ledger docstring named five lanes above a six-lane table.
+
+def test_the_ledger_docstring_counts_six_lanes():
+    import learning_ledger as ll
+    doc = ll.__doc__
+    assert "reads all five" not in doc and "five places" not in doc
