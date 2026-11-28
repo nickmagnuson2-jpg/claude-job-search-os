@@ -667,3 +667,16 @@ def test_ingest_finds_a_free_name_when_many_numbers_are_taken(tmp_path):
         (tmp_path / f"{i:03d}-same.md").write_text("# x\n\n> **Source:** test\n\nold\n", encoding="utf-8")
     report = sv.ingest([{"subject": "same", "body": _plain(1)}], tmp_path)
     assert report["files"] == ["020-same.md"]
+
+
+def test_ingest_bound_counts_entries_whatever_their_case(tmp_path):
+    """Fable narrow-review F1: on a case-insensitive volume (the macOS default),
+    'NNN-same.MD' blocks the name 'NNN-same.md' but a case-sensitive '*.md' glob
+    does not count it. The bound must count every entry, so the email still lands.
+    On a case-sensitive volume the uppercase files block nothing and it lands on 000."""
+    for i in range(10):
+        (tmp_path / f"{i:03d}-same.MD").write_text("old\n", encoding="utf-8")
+    report = sv.ingest([{"subject": "same", "body": _plain(1)}], tmp_path)
+    assert report["kept"] == 1
+    if (tmp_path / "000-SAME.md").exists():   # case-insensitive volume
+        assert report["files"] == ["010-same.md"]
