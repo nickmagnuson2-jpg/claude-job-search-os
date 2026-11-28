@@ -650,6 +650,39 @@ def test_codex_plus_grok_does_not_mention_the_standin(run_dir, tmp_ledger, monke
     assert not any("Fable stood in" in w for w in ls.review_warnings(t, tmp_ledger))
 
 
+# 2026-11-28 (Nick, org 9f): "let fable fill in for codex as well". While Codex is out the
+# stand-in fills the openai slot the same way, still one slot only: the other review family
+# must be present, so Fable never clears a brief alone (cross_model_gate.families_cover).
+def test_during_the_standin_grok_plus_fable_launches_and_says_so(run_dir, tmp_ledger, monkeypatch):
+    monkeypatch.setattr(ls.cmg, "fable_standin_active", lambda today=None: True)
+    t = filled_template()
+    p = write_brief(run_dir, t, reviewed=False)
+    add_row(tmp_ledger, t, "grok", "xai")
+    add_row(tmp_ledger, t, "fable", "anthropic")
+    assert ls.brief_check(p, org="proj-org") == []
+    warns = ls.review_warnings(t, tmp_ledger)
+    assert any("Fable stood in for Codex" in w for w in warns)
+    assert not any("Fable stood in for Grok" in w for w in warns)
+
+
+def test_after_the_standin_expires_fable_does_not_fill_the_codex_slot(run_dir, tmp_ledger, monkeypatch):
+    monkeypatch.setattr(ls.cmg, "fable_standin_active", lambda today=None: False)
+    t = filled_template()
+    p = write_brief(run_dir, t, reviewed=False)
+    add_row(tmp_ledger, t, "grok", "xai")
+    add_row(tmp_ledger, t, "fable", "anthropic")
+    assert any("no codex review" in x for x in ls.brief_check(p, org="proj-org"))
+    assert not any("Fable stood in" in w for w in ls.review_warnings(t, tmp_ledger))
+
+
+def test_during_the_standin_fable_fills_one_slot_never_both(monkeypatch):
+    monkeypatch.setattr(ls.cmg, "fable_standin_active", lambda today=None: True)
+    assert ls.with_standin({"anthropic"}) == {"anthropic"}
+    assert ls.with_standin({"openai"}) == {"openai"}
+    assert ls.with_standin({"openai", "anthropic"}) == {"openai", "anthropic", "xai"}
+    assert ls.with_standin({"xai", "anthropic"}) == {"xai", "anthropic", "openai"}
+
+
 def test_two_rows_of_one_family_do_not_make_two_families(run_dir, tmp_ledger):
     t = filled_template()
     p = write_brief(run_dir, t, reviewed=False)
