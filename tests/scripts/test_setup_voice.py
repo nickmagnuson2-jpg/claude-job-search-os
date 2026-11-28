@@ -1,0 +1,252 @@
+"""Tests for tools/setup_voice.py, the deterministic half of /setup-voice.
+
+The skill collects a new user's sent emails, the script cleans them into the
+corpus format voice_features.py reads, holds 3 out, and checks the held-out
+emails against the ranges measured on the rest. The check also runs the
+mechanical voice gate (check_draft_voice.PATTERNS) over the user's OWN held-out
+emails: a hit there means the gate would block how this user actually writes.
+
+All inputs are synthetic placeholder emails; no real names.
+"""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+TOOLS = ROOT / "tools"
+if str(TOOLS) not in sys.path:
+    sys.path.insert(0, str(TOOLS))
+
+import setup_voice as sv  # noqa: E402
+import voice_features  # noqa: E402
+
+
+# A plain, even style: short sentences, a couple of commas, one question.
+def _plain(i: int) -> str:
+    return (
+        f"Hi Alex,\n\nThanks for the time on the call about item {i}. "
+        "I liked hearing how the team runs its weekly planning, and the data work sounds useful. "
+        "Would a short follow-up next week work for you? "
+        "I can send two times that suit me.\n\nBest,\nSam"
+    )
+
+
+# A very different style: long run-on sentences, many exclamations, no questions.
+LOUD = (
+    "Hey!!! So I was thinking about all of the amazing things that your team is doing and "
+    "I just could not stop thinking about how incredible it would be to be part of it and "
+    "to help in every way possible with every single project that you have going on right now!!! "
+    "Amazing!!! Wow!!! Seriously amazing!!! Cannot wait!!! So excited!!! Truly the best!!!"
+)
+
+
+def _write_corpus(d: Path, bodies):
+    d.mkdir(parents=True, exist_ok=True)
+    for i, body in enumerate(bodies):
+        (d / f"{i:02d}-email.md").write_text(
+            f"# Subject {i}\n\n> **Source:** test\n\n{body}\n", encoding="utf-8"
+        )
+
+
+# ── parse_pasted ─────────────────────────────────────────────────────────────
+
+def test_parse_pasted_splits_blocks_and_reads_subject():
+    text = "Subject: First one\nHello there.\n=====\nNo subject line here.\n=======\nSubject: Third\nBody three."
+    emails = sv.parse_pasted(text)
+    assert [e["subject"] for e in emails] == ["First one", "(no subject)", "Third"]
+    assert emails[0]["body"] == "Hello there."
+    assert emails[1]["body"] == "No subject line here."
+
+
+def test_parse_pasted_drops_empty_blocks():
+    assert sv.parse_pasted("=====\n\n=====\nSubject: x\nbody\n=====\n   \n") == [
+        {"subject": "x", "body": "body"}
+    ]
+
+
+def test_parse_pasted_four_equals_is_not_a_separator():
+    emails = sv.parse_pasted("Subject: a\nline one\n====\nline two")
+    assert len(emails) == 1
+    assert "====" in emails[0]["body"]
+
+
+# ── ingest ───────────────────────────────────────────────────────────────────
+
+def test_ingest_writes_files_voice_features_reads_back(tmp_path):
+    body = _plain(1)
+    report = sv.ingest([{"subject": "Call follow-up", "body": body}], tmp_path)
+    assert report["kept"] == 1 and report["skipped_too_short"] == 0
+    files = sorted(tmp_path.glob("*.md"))
+    assert len(files) == 1
+    parsed = voice_features.parse_email_body(files[0].read_text(encoding="utf-8"))
+    assert parsed == body.strip()
+
+
+def test_ingest_strips_quoted_reply(tmp_path):
+    body = _plain(2) + "\n\nOn Mon, Apr 28, 2026 at 2:00 PM, Pat <pat@example.com> wrote:\n> old text"
+    sv.ingest([{"subject": "s", "body": body}], tmp_path)
+    text = next(tmp_path.glob("*.md")).read_text(encoding="utf-8")
+    assert "old text" not in text and "wrote:" not in text
+
+
+def test_ingest_skips_short_emails_at_voice_extract_threshold(tmp_path):
+    report = sv.ingest(
+        [{"subject": "a", "body": "x" * 89}, {"subject": "b", "body": "y" * 90}], tmp_path
+    )
+    assert report["kept"] == 1
+    assert report["skipped_too_short"] == 1
+
+
+def test_ingest_never_overwrites_existing_files(tmp_path):
+    sv.ingest([{"subject": "Same subject", "body": _plain(1)}], tmp_path)
+    sv.ingest([{"subject": "Same subject", "body": _plain(2)}], tmp_path)
+    files = sorted(tmp_path.glob("*.md"))
+    assert len(files) == 2
+    bodies = {voice_features.parse_email_body(f.read_text(encoding="utf-8")) for f in files}
+    assert bodies == {_plain(1), _plain(2)}
+
+
+# ── split ────────────────────────────────────────────────────────────────────
+
+def test_split_moves_k_files_into_holdout(tmp_path):
+    _write_corpus(tmp_path, [_plain(i) for i in range(8)])
+    report = sv.split(tmp_path, k=3)
+    assert len(report["holdout"]) == 3
+    assert len(list((tmp_path / "holdout").glob("*.md"))) == 3
+    assert len(list(tmp_path.glob("*.md"))) == 5
+    assert report["train_count"] == 5
+
+
+def test_split_is_deterministic(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    _write_corpus(a, [_plain(i) for i in range(8)])
+    _write_corpus(b, [_plain(i) for i in range(8)])
+    assert sv.split(a, k=3)["holdout"] == sv.split(b, k=3)["holdout"]
+
+
+def test_split_refuses_when_training_would_be_too_small(tmp_path):
+    _write_corpus(tmp_path, [_plain(i) for i in range(4)])
+    with pytest.raises(ValueError, match="training"):
+        sv.split(tmp_path, k=3)
+    assert not (tmp_path / "holdout").exists() or not any((tmp_path / "holdout").iterdir())
+
+
+def test_split_allows_exact_minimum_training(tmp_path):
+    _write_corpus(tmp_path, [_plain(i) for i in range(3 + sv.MIN_TRAIN)])
+    assert sv.split(tmp_path, k=3)["train_count"] == sv.MIN_TRAIN
+
+
+def test_split_refuses_second_run(tmp_path):
+    _write_corpus(tmp_path, [_plain(i) for i in range(8)])
+    sv.split(tmp_path, k=3)
+    with pytest.raises(ValueError, match="holdout"):
+        sv.split(tmp_path, k=3)
+
+
+# ── check ────────────────────────────────────────────────────────────────────
+
+def test_check_consistent_holdout_passes(tmp_path):
+    _write_corpus(tmp_path, [_plain(i) for i in range(8)])
+    sv.split(tmp_path, k=3)
+    report = sv.check(tmp_path)
+    assert report["holdout_count"] == 3
+    assert report["inconsistent"] == 0
+    assert all(e["consistent"] for e in report["emails"])
+    assert report["gate_blocked"] == 0
+
+
+def test_check_planted_off_voice_email_is_flagged(tmp_path):
+    """Positive control: a held-out email in a different voice must fail."""
+    _write_corpus(tmp_path, [_plain(i) for i in range(6)])
+    hold = tmp_path / "holdout"
+    _write_corpus(hold, [_plain(10), LOUD])
+    report = sv.check(tmp_path)
+    by_body = {e["file"]: e for e in report["emails"]}
+    assert by_body["00-email.md"]["consistent"] is True
+    assert by_body["01-email.md"]["consistent"] is False
+    assert report["inconsistent"] == 1
+    assert by_body["01-email.md"]["in_range"] < sv.MIN_IN_RANGE
+
+
+def test_check_reports_gate_hits_on_users_own_email(tmp_path):
+    _write_corpus(tmp_path, [_plain(i) for i in range(6)])
+    hold = tmp_path / "holdout"
+    _write_corpus(hold, [_plain(10).replace("Thanks", "I genuinely appreciated it. Thanks")])
+    report = sv.check(tmp_path)
+    assert report["gate_blocked"] == 1
+    hits = report["emails"][0]["gate_hits"]
+    assert any("genuinely" in h for h in hits)
+
+
+def test_check_reports_stacked_really(tmp_path):
+    _write_corpus(tmp_path, [_plain(i) for i in range(6)])
+    hold = tmp_path / "holdout"
+    _write_corpus(hold, [_plain(10) + " I really liked it and really mean it."])
+    report = sv.check(tmp_path)
+    assert any('"really"' in h for h in report["emails"][0]["gate_hits"])
+
+
+def test_check_ranges_come_from_training_only(tmp_path):
+    _write_corpus(tmp_path, [_plain(i) for i in range(6)])
+    _write_corpus(tmp_path / "holdout", [LOUD])
+    report = sv.check(tmp_path)
+    train_max = max(
+        voice_features.compute_features(_plain(i))["punctuation_per_100w"]["exclamation"]
+        for i in range(6)
+    )
+    assert report["ranges"]["exclamation_per_100w"][1] == train_max
+
+
+def test_check_in_range_boundaries_are_inclusive(tmp_path):
+    _write_corpus(tmp_path, [_plain(i) for i in range(6)])
+    _write_corpus(tmp_path / "holdout", [_plain(0)])
+    report = sv.check(tmp_path)
+    assert report["emails"][0]["in_range"] == 1.0
+
+
+def test_check_requires_holdout(tmp_path):
+    _write_corpus(tmp_path, [_plain(i) for i in range(6)])
+    with pytest.raises(ValueError, match="holdout"):
+        sv.check(tmp_path)
+
+
+# ── CLI ──────────────────────────────────────────────────────────────────────
+
+def _run(*args):
+    return subprocess.run(
+        [sys.executable, str(TOOLS / "setup_voice.py"), *args],
+        capture_output=True, text=True, env={"PYTHONIOENCODING": "utf-8", "PATH": "/usr/bin:/bin"},
+    )
+
+
+def test_cli_end_to_end_exit_codes(tmp_path):
+    pasted = tmp_path / "pasted.txt"
+    pasted.write_text(
+        "\n=====\n".join(f"Subject: note {i}\n{_plain(i)}" for i in range(8)), encoding="utf-8"
+    )
+    corpus = tmp_path / "corpus"
+    r = _run("ingest", "--input", str(pasted), "--corpus", str(corpus))
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)["kept"] == 8
+    r = _run("split", "--corpus", str(corpus))
+    assert r.returncode == 0, r.stderr
+    r = _run("check", "--corpus", str(corpus))
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)["inconsistent"] == 0
+
+
+def test_cli_check_exit_1_on_inconsistent(tmp_path):
+    _write_corpus(tmp_path, [_plain(i) for i in range(6)])
+    _write_corpus(tmp_path / "holdout", [LOUD])
+    r = _run("check", "--corpus", str(tmp_path))
+    assert r.returncode == 1
+    assert json.loads(r.stdout)["inconsistent"] == 1
+
+
+def test_cli_usage_error_exit_2(tmp_path):
+    r = _run("split", "--corpus", str(tmp_path / "missing"))
+    assert r.returncode == 2
+    assert "error" in json.loads(r.stdout)
