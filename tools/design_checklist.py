@@ -247,12 +247,30 @@ def _rel(path: str, wt: Path) -> str:
     return str(p)
 
 
+def _blob_id(wt: Path, commit: str, rel: str) -> str | None:
+    rc, out = _git(["rev-parse", "--verify", "--quiet", f"{commit}:{rel}"], wt)
+    return out if rc == 0 and out else None
+
+
+def _resolves(wt: Path, commit: str) -> bool:
+    return _git(["cat-file", "-e", f"{commit}^{{commit}}"], wt)[0] == 0
+
+
+def changed_paths(wt: Path, a: str, b: str, paths) -> list:
+    """The paths whose content differs between commits a and b (a path missing in one counts).
+
+    CONTENT, not history: a rebase restamps every commit and gives a new sha, but a run on
+    a byte-identical target and tests measured the same code (S2's finding via org 9f,
+    2026-11-28; committer time and ancestry both refused valid runs after a rebase)."""
+    return [x for x in dict.fromkeys(paths) if _blob_id(wt, a, x) != _blob_id(wt, b, x)]
+
+
 def _blob(wt: Path, commit: str, rel: str) -> bytes | None:
     r = subprocess.run(["git", "show", f"{commit}:{rel}"], cwd=str(wt), capture_output=True)
     return r.stdout if r.returncode == 0 else None
 
 
-def _from_mutation_check(d: dict, src: Path, wt: Path, head: str) -> dict:
+def _from_mutation_check(d: dict, src: Path, wt: Path, head: str, run_commit: str) -> dict:
     if d.get("status") != "ok":
         raise RowError("from", f"mutation_check status is {d.get('status')!r}, not 'ok'")
     for k in ("killed", "survived", "allowlisted"):
@@ -264,14 +282,26 @@ def _from_mutation_check(d: dict, src: Path, wt: Path, head: str) -> dict:
     if d.get("target_matched_head_at_start") is not True:
         raise RowError("from", "the run did not start with the target matching HEAD")
     target = _rel(d.get("target") or "", wt)
-    rc, ct = _git(["log", "-1", "--format=%ct", head, "--", target], wt)
+    tests = sorted({_rel(t, wt) for t in d.get("tests") or []})
+    # mutation_check's JSON names no commit (source fix filed with S7's owner, org 9f): the
+    # run's commit comes from --run-commit (default HEAD), and is checked two ways.
+    if not _resolves(wt, run_commit):
+        raise RowError("run_commit", f"run commit {run_commit[:12]} does not resolve")
+    if _blob_id(wt, run_commit, target) is None:
+        raise RowError("from", f"{target} does not exist at run commit {run_commit[:8]}")
+    rc, ct = _git(["log", "-1", "--format=%ct", run_commit, "--", target], wt)
     if rc != 0 or not ct:
-        raise RowError("from", f"{target} has no commit at HEAD")
+        raise RowError("from", f"{target} has no commit at {run_commit[:8]}")
     if src.stat().st_mtime < int(ct):
-        raise RowError("from", f"{src} is older than the last commit to {target}; it names another tree")
+        raise RowError("from", f"{src} is older than the last commit to {target} at "
+                               f"{run_commit[:8]}; it names another tree")
+    moved = changed_paths(wt, run_commit, head, [target, *tests])
+    if moved:
+        raise RowError("from", f"{', '.join(moved)} differ between run commit {run_commit[:8]} "
+                               f"and HEAD; it names another tree")
     unfinished = int(d.get("unfinished") or 0)
-    return {"kind": "mutation_check", "target": target,
-            "tests": sorted({_rel(t, wt) for t in d.get("tests") or []}),
+    return {"kind": "mutation_check", "target": target, "run_commit": run_commit,
+            "tests": tests,
             "mutants": d["killed"] + d["survived"] + d["allowlisted"] + unfinished,
             "killed": d["killed"], "survived": d["survived"], "explained": d["allowlisted"],
             "unfinished": unfinished, "unexplained": d["survived"] + unfinished}
@@ -283,10 +313,10 @@ def _from_hand(d: dict, wt: Path, head: str) -> dict:
     rows = d.get("rows")
     if not re.fullmatch(r"[0-9a-f]{40}", tip):
         raise RowError("from", "hand-mutation JSON needs a 40-hex 'tip'")
-    if _git(["merge-base", "--is-ancestor", tip, head], wt)[0] != 0:
-        raise RowError("from", f"tip {tip[:8]} is not in HEAD's history; it names another tree")
-    if _git(["diff", "--quiet", tip, head, "--", target], wt)[0] != 0:
-        raise RowError("from", f"{target} changed between tip {tip[:8]} and HEAD; it names another tree")
+    if not _resolves(wt, tip):
+        raise RowError("from", f"tip {tip[:8]} does not resolve; it names another tree")
+    if changed_paths(wt, tip, head, [target]):
+        raise RowError("from", f"{target} differs between tip {tip[:8]} and HEAD; it names another tree")
     blob = _blob(wt, head, target)
     if blob is None:
         raise RowError("from", f"{target} does not exist at HEAD")
@@ -314,6 +344,10 @@ def _from_hand(d: dict, wt: Path, head: str) -> dict:
             explained += 1
         tests.update(TEST_PATH_RE.findall(r.get("cmd") or ""))
         n[v] += 1
+    moved = changed_paths(wt, tip, head, sorted(tests))
+    if moved:
+        raise RowError("from", f"{', '.join(moved)} differ between tip {tip[:8]} and HEAD; "
+                               f"it names another tree")
     if not (n["killed"] + n["survived"]):
         raise RowError("from", "hand-mutation JSON has no mutant rows")
     if not n["baseline_pass"]:
@@ -340,7 +374,7 @@ def parse_not_mutated(items: list) -> dict:
 
 
 def mutation_record(wt: Path, branch: str, src: Path, main_root: Path,
-                    not_mutated: dict | None = None) -> dict:
+                    not_mutated: dict | None = None, run_commit: str | None = None) -> dict:
     """Validate one mutation run's file against the branch at HEAD and append its row."""
     wt = Path(wt)
     for f, reason in (not_mutated or {}).items():
@@ -357,7 +391,7 @@ def mutation_record(wt: Path, branch: str, src: Path, main_root: Path,
     if not isinstance(d, dict):
         raise RowError("from", f"{src} is not a JSON object")
     body = _from_hand(d, wt, head) if d.get("kind") == "hand-mutation" \
-        else _from_mutation_check(d, Path(src), wt, head)
+        else _from_mutation_check(d, Path(src), wt, head, run_commit or head)
     row = {"ts": datetime.now().astimezone().isoformat(timespec="seconds"), "branch": branch,
            "commit": head, "tree": _git(["rev-parse", "HEAD^{tree}"], wt)[1],
            "source": str(src), "source_sha256": _sha256(Path(src).read_bytes()), **body}
@@ -389,9 +423,9 @@ def _read_records(path: Path) -> list:
 def landing_mutation_problems(main_root: Path, wt: Path, branch: str, tip: str, base: str) -> dict:
     """Item 7 at landing: {"ok", "problems", "notes", "records"} for one branch.
 
-    Refused: a branch that changes tools/ Python with no record; a record whose commit is not
-    in the tip's history, or whose target or tests changed between it and the tip (it names
-    another tree); a record with unexplained survivors or unfinished mutants; a changed tools/
+    Refused: a branch that changes tools/ Python with no record; a record whose commit does
+    not resolve, or whose target or tests differ in CONTENT between it and the tip (it names
+    another tree; a rebase that leaves them byte-identical keeps the record); a record with unexplained survivors or unfinished mutants; a changed tools/
     Python file with neither a record of its own nor a not_mutated reason recorded at or after
     its last change (org 9f ruling, 2026-11-28). Accepted reasons are printed as notes."""
     rows = _read_records(records_path(main_root, branch))
@@ -410,11 +444,10 @@ def landing_mutation_problems(main_root: Path, wt: Path, branch: str, tip: str, 
         latest[row["target"]] = row
     for target, row in latest.items():
         c = row["commit"]
-        if _git(["merge-base", "--is-ancestor", c, tip], wt)[0] != 0:
-            out["problems"].append(f"item 7: record for {target} names commit {c[:8]}, not in {branch}'s history")
+        if not _resolves(wt, c):
+            out["problems"].append(f"item 7: record for {target} names commit {c[:8]}, which does not resolve")
             continue
-        paths = [target, *row.get("tests", [])]
-        if _git(["diff", "--quiet", c, tip, "--", *paths], wt)[0] != 0:
+        if changed_paths(wt, c, tip, [target, *row.get("tests", [])]):
             out["problems"].append(f"item 7: {target} or its tests changed since the record at {c[:8]}; "
                                    f"rerun the mutation and record it")
         if row.get("unexplained", 1) != 0:
@@ -432,8 +465,7 @@ def landing_mutation_problems(main_root: Path, wt: Path, branch: str, tip: str, 
                                    f"no not_mutated reason (org 9f ruling, 2026-11-28)")
             continue
         reason, c = excused[f]
-        if _git(["merge-base", "--is-ancestor", c, tip], wt)[0] != 0 or \
-                _git(["diff", "--quiet", c, tip, "--", f], wt)[0] != 0:
+        if not _resolves(wt, c) or changed_paths(wt, c, tip, [f]):
             out["problems"].append(f"item 7: {f} changed since its not_mutated reason at {c[:8]}")
             continue
         out["notes"].append(f"item 7: {f} not mutated: {reason}")
@@ -554,6 +586,9 @@ def main(argv=None) -> int:
                    help="mutation_check --json output, or a hand-mutation JSON (kind hand-mutation)")
     m.add_argument("--worktree", default=".", help="the branch's worktree (default: cwd)")
     m.add_argument("--main", default=None, help="main checkout (default: from the worktree)")
+    m.add_argument("--run-commit", default=None,
+                   help="the commit a mutation_check run measured (default HEAD); after a "
+                        "rebase, the pre-rebase commit. Its target and tests must match HEAD")
     m.add_argument("--not-mutated", action="append", default=[], metavar="tools/F.py=REASON",
                    help="a changed file this run does not mutate, with the reason (repeatable)")
     a = ap.parse_args(argv)
@@ -590,7 +625,7 @@ def main(argv=None) -> int:
         wt = Path(a.worktree).resolve()
         try:
             row = mutation_record(wt, a.branch, Path(a.src), Path(a.main) if a.main else main_checkout(wt),
-                                  parse_not_mutated(a.not_mutated))
+                                  parse_not_mutated(a.not_mutated), a.run_commit)
         except RowError as e:
             return _refuse(e)
         print(json.dumps({"status": "ok", "row": row}))

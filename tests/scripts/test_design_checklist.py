@@ -501,13 +501,22 @@ def test_landing_keeps_record_when_other_files_change(repo):
     assert _land(repo)["ok"]
 
 
-def test_landing_refuses_record_from_another_history(repo):
+def test_landing_refuses_record_from_another_history_with_other_content(repo):
+    _rec(repo, _mc_json(repo))
+    _g(repo, "reset", "-q", "--hard", "HEAD~1")
+    (repo / "tools" / "t.py").write_text(TARGET_SRC + "# differs\n")
+    _g(repo, "commit", "-qam", "rewritten")
+    out = _land(repo)
+    assert not out["ok"] and "changed since" in out["problems"][0]
+
+
+def test_landing_keeps_record_from_another_history_with_same_content(repo):
+    # Content decides, not ancestry (org 9f, 2026-11-28): the same bytes were measured.
     _rec(repo, _mc_json(repo))
     _g(repo, "reset", "-q", "--hard", "HEAD~1")
     (repo / "tools" / "t.py").write_text(TARGET_SRC)
     _g(repo, "commit", "-qam", "rewritten")
-    out = _land(repo)
-    assert not out["ok"] and "history" in out["problems"][0]
+    assert _land(repo)["ok"]
 
 
 def _add_u(repo, text="X = 1\n"):
@@ -649,3 +658,110 @@ def test_cli_evaluate_shadow(tmp_path):
     r = _run("evaluate", "--shadow", str(f))
     assert r.returncode == 0
     assert json.loads(r.stdout)["shadow"]["catches"] == 1
+
+
+# --- rebase keeps a record valid; content decides (S2's finding via org 9f, 2026-11-28) -------
+
+def _rebase_onto_unrelated(repo):
+    """Put an unrelated commit on main and rebase feat onto it: every feat commit restamped."""
+    before = _g(repo, "rev-parse", "feat")
+    _g(repo, "checkout", "-q", "main")
+    (repo / "NOTES.md").write_text("unrelated\n")
+    _g(repo, "add", "NOTES.md")
+    _g(repo, "commit", "-qm", "unrelated")
+    _g(repo, "checkout", "-q", "feat")
+    time.sleep(2)  # committer times move forward by whole seconds, as a real later rebase does
+    _g(repo, "rebase", "-q", "main")
+    assert _g(repo, "rev-parse", "feat") != before
+    return before
+
+
+def _age(p, seconds=5):
+    t = time.time() - seconds
+    os.utime(p, (t, t))
+    return p
+
+
+def test_mc_run_from_before_a_rebase_records_with_run_commit(repo):
+    run = _mc_json(repo)
+    old = _rebase_onto_unrelated(repo)
+    old_ct = int(_g(repo, "log", "-1", "--format=%ct", old))
+    new_ct = int(_g(repo, "log", "-1", "--format=%ct", "HEAD"))
+    assert new_ct >= old_ct + 1
+    os.utime(run, (old_ct + 0.5, old_ct + 0.5))  # after the original commit, before the restamp
+    with pytest.raises(dc.RowError):
+        _rec(repo, run)                                   # HEAD's restamped time: refused
+    row = dc.mutation_record(repo, "feat", run, _main_root(repo), run_commit=old)
+    assert row["run_commit"] == old and row["commit"] == _g(repo, "rev-parse", "HEAD")
+
+
+def test_mc_run_commit_with_a_different_target_is_refused(repo):
+    run = _mc_json(repo)
+    old = _g(repo, "rev-parse", "HEAD")
+    (repo / "tools" / "t.py").write_text(TARGET_SRC.replace("1", "2"))
+    _g(repo, "commit", "-qam", "one byte")
+    with pytest.raises(dc.RowError) as e:
+        dc.mutation_record(repo, "feat", run, _main_root(repo), run_commit=old)
+    assert "tools/t.py" in str(e.value) and "another tree" in str(e.value)
+
+
+def test_mc_run_commit_with_a_different_test_file_is_refused(repo):
+    run = _mc_json(repo)
+    old = _g(repo, "rev-parse", "HEAD")
+    (repo / "tests" / "test_t.py").write_text("def test_f(): assert 1\n")
+    _g(repo, "commit", "-qam", "test change")
+    with pytest.raises(dc.RowError) as e:
+        dc.mutation_record(repo, "feat", run, _main_root(repo), run_commit=old)
+    assert "tests/test_t.py" in str(e.value)
+
+
+def test_mc_run_commit_must_exist(repo):
+    with pytest.raises(dc.RowError):
+        dc.mutation_record(repo, "feat", _mc_json(repo), _main_root(repo), run_commit="1" * 40)
+
+
+def test_mc_run_older_than_its_run_commit_is_refused(repo):
+    run = _age(_mc_json(repo), 3600 * 24 * 365)
+    with pytest.raises(dc.RowError) as e:
+        dc.mutation_record(repo, "feat", run, _main_root(repo), run_commit=_g(repo, "rev-parse", "HEAD"))
+    assert "older" in str(e.value)
+
+
+def test_hand_record_survives_a_rebase(repo):
+    p = _hand_json(repo)                       # tip = feat before the rebase
+    _rebase_onto_unrelated(repo)
+    row = _rec(repo, p)
+    assert row["killed"] == 2
+
+
+def test_hand_record_with_a_changed_test_file_is_refused(repo):
+    p = _hand_json(repo)
+    (repo / "tests" / "test_t.py").write_text("def test_f(): assert 1\n")
+    _g(repo, "commit", "-qam", "test change")
+    with pytest.raises(dc.RowError) as e:
+        _rec(repo, p)
+    assert "tests/test_t.py" in str(e.value)
+
+
+def test_landing_keeps_a_record_across_a_rebase(repo):
+    _rec(repo, _mc_json(repo))
+    _rebase_onto_unrelated(repo)
+    out = _land(repo)
+    assert out["ok"], out
+
+
+def test_landing_keeps_a_not_mutated_reason_across_a_rebase(repo):
+    _add_u(repo)
+    dc.mutation_record(repo, "feat", _mc_json(repo), _main_root(repo), {"tools/u.py": "constant only"})
+    _rebase_onto_unrelated(repo)
+    assert _land(repo)["ok"]
+
+
+def test_landing_refuses_a_record_whose_commit_is_gone(repo):
+    _rec(repo, _mc_json(repo))
+    path = dc.records_path(_main_root(repo), "feat")
+    row = json.loads(path.read_text())
+    row["commit"] = "1" * 40
+    path.write_text(json.dumps(row) + "\n")
+    out = _land(repo)
+    assert not out["ok"] and "does not resolve" in out["problems"][0]
