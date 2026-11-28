@@ -28,6 +28,19 @@ from tools import codex_verify as cv  # noqa: E402
 from tools import cross_model_gate as gate  # noqa: E402
 
 
+def _require_model_binary(model):
+    """Skip, naming the binary, when this model's CLI is not installed on this machine.
+
+    Asks cv.resolve_binary, the resolver the product dispatches through, and not
+    shutil.which: cursor-agent installs to ~/.local/bin, which is often NOT on the PATH
+    a test harness runs with, so a which-check would skip on a machine that has it."""
+    binary = cv.MODELS[model].argv[0]
+    try:
+        cv.resolve_binary(binary)
+    except RuntimeError:
+        pytest.skip(f"optional dependency {binary} (the {model} CLI) is not installed")
+
+
 # --- the prompt ---------------------------------------------------------------
 
 def _prompt(tmp_path, target="the drain fixes", question="", prior=None):
@@ -975,6 +988,7 @@ def test_every_wired_gate_model_exists_in_codex_verify():
 
 @pytest.mark.parametrize("name", ["codex", "grok"])
 def test_jailed_argv_dispatches_the_named_model(tmp_path, name):
+    _require_model_binary(name)
     argv = cv.jailed_argv(tmp_path, tmp_path / "p.sb", name)
     assert argv[0] == "sandbox-exec"
     # The binary is resolved to an ABSOLUTE path (2026-09-16), so membership of the
@@ -1046,6 +1060,7 @@ def test_each_model_uses_its_own_transports(tmp_path, monkeypatch, model,
     """Eight mutants survived on these two branches because no test ran a second model
     through run(). The transports are the only measured per-model variation, so they
     are the part that must not silently collapse into one."""
+    _require_model_binary(model)
     repo = _fake_repo(tmp_path)
     report = repo / "output" / "analysis" / "r.md"
     block = "MODEL-STDOUT\n## FINDINGS (machine-readable)\n[]\n"
@@ -1628,6 +1643,8 @@ def test_run_refuses_a_blind_model_before_dispatching_it(tmp_path, monkeypatch):
 
 def test_no_images_leaves_the_command_line_exactly_as_it_was(tmp_path):
     """Guards the splice against changing a run that passes no image at all."""
+    _require_model_binary("codex")
+    _require_model_binary("grok")
     policy = tmp_path / "p.sb"
     policy.write_text("(version 1)\n")
     assert (cv.jailed_argv(REPO_ROOT, policy, "codex", images=[])
