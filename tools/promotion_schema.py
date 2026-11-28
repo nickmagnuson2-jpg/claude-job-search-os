@@ -493,24 +493,27 @@ def _asserts(node) -> bool:
 # gates are wired hooks), the cited node runs alone and must pass; one recorder pass
 # (mutation_linemap, stdlib sys.monitoring, follows subprocess hooks) names the gate lines
 # that node executes; then mutation_check's own operators break those lines one at a time
-# and the node runs again. The first failure proves the node observes the gate.
+# and the node runs again. The first failure that counts (below) is the proof: an assertion
+# in the node's own test file, with the mutated function's execution marker present. Other
+# failures are tallied and the loop goes on.
 #
 # Module-level lines are never candidates: breaking them shows only that the test IMPORTS
 # the gate, which is the name inference this replaces.
 #
-# WHAT "proven" SHOWS, AND ITS LIMIT. The node failed an assertion IN ITS OWN FILE when one
-# line of the gate that it executes was broken. That is reach: the node observes some
-# decision of the gate. It is not proof that the node checks the rule's ORIGIN decision; on
-# 2026-11-28 several of the 23 proven rules were killed in a helper (a message formatter, a
-# worktree parser). Read a proven row as "this test sees the gate", never as "this test
-# replays the origin".
+# WHAT "proven" SHOWS, AND ITS LIMIT. One mutant made the node fail an assertion IN ITS
+# OWN FILE while the mutated function's marker was set. That is reach: the node observes
+# some decision of the gate. It is not proof that the node checks the rule's ORIGIN
+# decision; on 2026-11-28 several proven rules were killed in a helper (a message
+# formatter, a worktree parser). Read a proven row as "this test sees the gate", never as
+# "this test replays the origin". The kill is also NOT re-checked against the unmutated
+# gate (see the parked list).
 #
 # A MISSING LINE RECORD IS UNKNOWN (mutation_linemap's own rule): a child started with a
-# scrubbed environment never loads the recorder. So no recorded line never means "executes
-# nothing". Every function-level mutant then runs (capped); a kill decides as usual, and if
-# every mutant survives the verdict is unknown_recorder_gap, because "never runs the gate"
-# and "runs it and checks nothing" cannot be told apart without a record. 2026-11-28: the
-# first run read two such rules as not_proven_unreached; that verdict is no longer written.
+# scrubbed environment never loads the recorder. When NO gate line at all is recorded, every
+# function-level mutant runs (capped) and kills decide as usual. When SOME lines are
+# recorded, only those run: the unrecorded lines of a partial record are not candidates (see
+# the parked list). 2026-11-28: the first run read two no-record rules as
+# not_proven_unreached; that verdict is no longer written.
 #
 # A KILL COUNTS ONLY IF THE MUTATED FUNCTION RAN (Grok narrow F1, 2026-11-28). A mutant
 # changes the gate's TEXT too, so a node that reads the source and asserts on it fails
@@ -518,9 +521,15 @@ def _asserts(node) -> bool:
 # enclosing function's first statement touches a marker file at an absolute path in a
 # per-run scratch directory (no environment needed, so a scrubbed child writes it too). A
 # failure with no marker is counted as unexecuted_kills and proves nothing.
-# KNOWN FALSE-PROOF CLASSES, PARKED (final review round 2f701c4d, 2026-11-28; org 1e ruled
-# that round the last of the night, so these are recorded, not fixed). A "proven" row can
-# still be wrong when:
+#
+# A function the recorder saw run at IMPORT time in the PARENT process is not a candidate
+# (Fable narrow F2): breaking it shows the node imports the gate. This exclusion has no
+# effect on a child the recorder cannot see (parked list). Node runs pass
+# --show-capture=no, so the node's own prints never reach the classifier (Grok narrow F2).
+#
+# KNOWN FALSE-PROOF CLASSES, PARKED (review rounds of 2026-11-28; org 1e ruled the round on
+# 2f701c4d the last of the night, so these are recorded, not fixed). A "proven" row can be
+# wrong when:
 #   - the node runs the mutated function AND asserts on the gate's source TEXT (for example
 #     calls blocks("bad"), ignores the result, then asserts "return 2" in the file): the
 #     sentinel shows the function ran, and the text assertion fails on the mutant
@@ -528,33 +537,42 @@ def _asserts(node) -> bool:
 #     the mutated statement;
 #   - the node loads the gate INSIDE its body (exec_module, reload, run_path), so
 #     import-built constants are recorded under the node's id, not as import time, and an
-#     assertion on such a constant proves nothing about a decision (Fable final F1).
-# Source fix (not built): line-level execution evidence for the mutated statement itself,
-# with a sentinel on that statement rather than at function entry. Until then, read
-# "proven" with the limit above and these two classes in mind.
-# Also parked: tool_commit trusts git's output without its exit status (Fable final F3);
-# -rf hides ERROR lines, so a collection or fixture crash counts as survived (Fable F4,
-# under-proves only); one-line functions always read as import-time (Fable F5,
-# under-proves only).
+#     assertion on such a constant proves nothing about a decision (Fable final F1);
+#   - the gate runs in a scrubbed child: nothing is recorded, so the child's import-time
+#     helpers stay candidates, the sentinel marks them, and a constant built at the child's
+#     import can read proven (Grok caveat F1, rated P0 as a header omission);
+#   - the node's failure was not caused by the mutant (a flaky assertion, or state left by
+#     an orphaned grandchild of a timed-out mutant run; _run_node uses plain
+#     subprocess.run): the kill is not re-run against the unmutated gate (Fable caveat F2).
+# Source fix (not built): line-level execution evidence for the mutated statement itself
+# (a sentinel on that statement, not at function entry), recorder-independent exclusion of
+# import-time code, and a confirming unmutated re-run after each kill. Until then, read
+# "proven" with the limit above and these four classes in mind.
+# Also parked, each under-proving only (a true reach can read not proven): a partial record
+# drops its unrecorded lines (Fable caveat F1); -rf hides ERROR lines, so a collection or
+# fixture crash counts as survived (Fable F4); one-line functions always read as
+# import-time (Fable F5). And tool_commit trusts git's output without its exit status
+# (Fable final F3).
 #
-# A function the recorder saw run at IMPORT time is never a candidate (Fable narrow F2):
-# breaking it shows the node imports the gate. Node runs pass --show-capture=no, so the
-# node's own prints never reach the classifier (Grok narrow F2).
-#
-# Verdicts (each its own value; the cap is never folded into a plain "not proven", org 1e):
-#   proven                 a mutant made the node fail an ASSERTION (the mutant is recorded)
-#   not_proven_error_only  mutants made the node crash, never fail an assertion: the node
-#                          runs the gate but checks nothing it decides (Grok r1 F1)
-#   not_proven_survived    every candidate mutant ran and the node still passed
-#   not_proven_cap         REACH_CAP mutants ran without a failure; the rest were not run
-#   unknown_recorder_gap   no line was recorded and every mutant survived (see above)
+# Verdicts, as the code writes them (each its own value; the cap is never folded into a
+# plain "not proven", org 1e). After the loop the order is cap, then error-only, then gap,
+# then survived:
+#   proven                 see above
+#   not_proven_cap         REACH_CAP mutants ran and candidates remained, whatever their
+#                          outcome: crashes, unexecuted kills and a no-record run included
+#   not_proven_error_only  some mutant crashed the node with the marker set (any exception
+#                          other than an own-file assertion) and none proved: the node runs
+#                          the gate; whether it checks a decision is not shown either way
+#   unknown_recorder_gap   no gate line was recorded, no crash, no proof (unexecuted kills
+#                          and timeouts may have occurred)
+#   not_proven_survived    a record existed and no mutant proved or crashed, including runs
+#                          with timeouts or unexecuted kills, and a gate with 0 candidates
 #   not_proven_unreached   NO LONGER WRITTEN; rows from the 2026-11-28 14:09 run carry it
-#   not_runnable           the node does not pass on the unmutated (or re-printed) gate,
-#                          the scratch worktree could not be made, the gate or test path
-#                          escapes the repo (Grok r1 F2: the mutant would land outside it),
-#                          the gate is not Python (Fable r1 F2: the operators are Python
-#                          AST operators), or measuring the rule raised (recorded, and the
-#                          run goes on to the next rule)
+#   not_runnable           the gate or test path escapes the repo; the gate is not Python;
+#                          the scratch worktree could not be made; the gate or test file is
+#                          not in HEAD; the node does not pass on the unmutated or re-printed
+#                          gate, or under the line recorder; or measuring the rule raised
+#                          (recorded, and the run goes on to the next rule)
 REACH_CAP = 80
 REACH_TIMEOUT = 120
 REACH_VERDICTS = ("proven", "not_proven_error_only", "not_proven_survived", "not_proven_cap",
