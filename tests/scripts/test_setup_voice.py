@@ -530,12 +530,70 @@ def test_skill_zero_sent_path_writes_no_exemplar_or_count_from_dictation():
     """Round 4 P0 (Grok F1): Step 2 told the model to 'write the reference from the
     dictated answers' when there are no sent emails, contradicting Step 4."""
     skill = (ROOT / ".claude" / "skills" / "setup-voice" / "SKILL.md").read_text(encoding="utf-8")
-    line = next(ln for ln in skill.splitlines() if "With no sent emails" in ln)
-    assert "write the reference from the dictated answers" not in line
-    sentence = line[line.index("With no sent emails"):]
-    for required in ("only the measured Voice Rules", "every exemplar slot as `TODO`",
-                     "no greeting or sign-off counts", "unchecked"):
-        assert required in sentence, required
+    assert _zero_sent_problems(skill) == []
+    # Planted controls (final round, Grok F1): the previous test passed both.
+    negated = skill.replace("leave every exemplar slot as `TODO`",
+                            "do not leave every exemplar slot as `TODO`")
+    assert negated != skill and _zero_sent_problems(negated)
+    elsewhere = skill.replace(
+        "## Step 5", "With no sent emails, write the reference from the dictated answers.\n\n## Step 5", 1)
+    assert elsewhere != skill and _zero_sent_problems(elsewhere)
+
+
+# TRIPWIRE, not a guarantee: these word checks over our own SKILL prose catch a careless
+# edit (honest-authoring threat model, org 1e ruling 2026-11-28), not phrasing built to
+# slip past them.
+_NEGATION = re.compile(r"\b(?:not|never|no longer|don't|do not)\b", re.I)
+ZERO_SENT_REQUIRED = ("only the measured Voice Rules", "every exemplar slot as `TODO`",
+                      "no greeting or sign-off counts", "unchecked")
+
+
+def _sentences(text: str) -> list[str]:
+    return [s for s in re.split(r"(?<=[.:;])\s+|\n+", text) if s.strip()]
+
+
+def _zero_sent_problems(skill: str) -> list[str]:
+    problems = []
+    if "write the reference from the dictated answers" in skill:
+        problems.append("the old 0-sent instruction is back")
+    start = skill.index("With no sent emails")
+    block = _sentences(skill[start:].split("\n", 1)[0])
+    for phrase in ZERO_SENT_REQUIRED:
+        holders = [s for s in block if phrase in s]
+        if not holders:
+            problems.append(f"missing: {phrase}")
+        elif any(_NEGATION.search(s[:s.index(phrase)]) and phrase != "no greeting or sign-off counts"
+                 for s in holders):
+            problems.append(f"negated: {phrase}")
+    return problems
+
+
+_DICTATED_ACTION = re.compile(r"\b(?:use|paste|count|copy|take|quote|include)\w*\b", re.I)
+
+
+def test_skill_step4_has_no_sentence_that_uses_dictated_files():
+    """Final round, Grok F2: every Step 4 sentence that mentions dictated files and
+    tells the model to use, paste, count, copy, take, quote or include something must
+    put 'never' before that verb. A tripwire for honest authoring (see above)."""
+    skill = (ROOT / ".claude" / "skills" / "setup-voice" / "SKILL.md").read_text(encoding="utf-8")
+    assert _step4_dictated_uses(skill) == []
+    for planted in ("Also paste one dictated answer as an exemplar.",
+                    "You may count dictated sign-offs too."):
+        variant = skill.replace("## Step 5", planted + "\n\n## Step 5", 1)
+        assert _step4_dictated_uses(variant) == [planted], planted
+
+
+def _step4_dictated_uses(skill: str) -> list[str]:
+    step4 = skill.split("## Step 4", 1)[1].split("\n## ", 1)[0]
+    bad = []
+    for s in _sentences(step4):
+        low = s.lower()
+        if "dictat" not in low:
+            continue
+        verbs = [m.start() for m in _DICTATED_ACTION.finditer(low)]
+        if any("never" not in low[:v] for v in verbs):
+            bad.append(s.strip())
+    return bad
 
 
 # ── mutation survivors on 94bf3ad9 (output/analysis/112826-S3-mutation-setup_voice.json) ──
@@ -566,3 +624,11 @@ def test_main_returns_zero_on_success(tmp_path, capsys):
     _write_corpus(tmp_path, [_plain(i) for i in range(8)])
     assert sv.main(["split", "--corpus", str(tmp_path)]) == 0
     assert json.loads(capsys.readouterr().out)["train_count"] == 5
+
+
+def test_skill_step3_says_never_to_copy_the_openers_sample():
+    """Final round, Fable F1: voice_features' "Openers" sample quotes every corpus
+    file, dictated answers included. A tripwire for honest authoring."""
+    skill = (ROOT / ".claude" / "skills" / "setup-voice" / "SKILL.md").read_text(encoding="utf-8")
+    step3 = skill.split("## Step 3", 1)[1].split("\n## ", 1)[0]
+    assert "Never copy the report's \"Openers\" sample into the reference" in step3

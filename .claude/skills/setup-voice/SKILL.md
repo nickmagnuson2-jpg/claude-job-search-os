@@ -49,7 +49,7 @@ PYTHONIOENCODING=utf-8 python3 tools/voice_features.py --corpus data/voice-corpu
 
 If `split` refuses, read its `error`: too few to measure means go back to Step 2; no sent emails means the reference stays unchecked (Step 2). `voice_features.py` reads only the top level of the corpus, so the 3 held-out emails are not in the measurement.
 
-Ignore the report's "signature phrases" section and its sign-off field: the phrases are a fixed list, not measured from your emails, and the sign-off field only recognizes one name, so for you it is empty. Read openers and sign-offs from the emails themselves (Step 4).
+Ignore the report's "signature phrases" section and its sign-off field: the phrases are a fixed list, not measured from your emails, and the sign-off field only recognizes one name, so for you it is empty. Never copy the report's "Openers" sample into the reference either: it quotes the first words of every corpus file, dictated answers included. Read openers and sign-offs from the sent emails themselves (Step 4).
 
 ## Step 4: Write framework/voice-reference.md
 
