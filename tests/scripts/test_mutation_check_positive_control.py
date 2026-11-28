@@ -50,8 +50,7 @@ def _test_file(tmp_path, name, import_dir, extra=""):
         from subject import classify
         def test_pos(): assert classify(1) == 'pos'
         def test_neg(): assert classify(-1) == 'neg'
-        {extra}
-    """), encoding="utf-8")
+    """) + extra, encoding="utf-8")
     return t
 
 
@@ -153,3 +152,40 @@ def test_baseline_red_names_the_dropped_env_vars(tmp_path):
     d = json.loads(r.stdout)
     assert d["code"] == "baseline_red"
     assert d["dropped_env"] == []   # tmp_path is not a linked worktree
+
+
+# ── Codex r1 (2026-11-27, report 112726-codex-S1-mut-control-r1.md) ─────────────
+
+def test_a_failure_without_execution_is_not_a_control_kill(tmp_path):
+    # F1: the file loads another copy for behavior and also reads the target's source.
+    # The planted text makes that source test fail, but the target never ran, so the
+    # failure is not a control kill and the run is refused.
+    src = _target(tmp_path)
+    t = _test_file(tmp_path, "test_reads_source.py", _elsewhere_copy(tmp_path), extra=(
+        f"def test_source_clean():\n"
+        f"    from pathlib import Path\n"
+        f"    assert 'positive control' not in Path(r'{src}').read_text()\n"))
+    r = _run([str(src), "--tests", str(t), "--json"], tmp_path)
+    d = json.loads(r.stdout)
+    assert r.returncode != 0 and d["code"] == "control_inert"
+    assert d["control_kills_per_file"] == {str(t): 0}
+    assert d["inert_tests"] == [str(t)]
+
+
+def test_a_file_that_runs_the_target_but_expects_it_to_fail_is_not_refused(tmp_path):
+    # F2: a negative-path subprocess test passes under the planted raise. The target ran
+    # (marker), so the file is not inert; it is listed as unkilled, not refused.
+    src = _target(tmp_path)
+    src.write_text(SUBJECT + "if __name__ == '__main__':\n    import sys\n"
+                   "    sys.exit(0 if sys.argv[1:] == ['ok'] else 3)\n", encoding="utf-8")
+    t = tmp_path / "test_cli.py"
+    t.write_text(textwrap.dedent(f"""
+        import subprocess, sys
+        def test_rejects_bad():
+            assert subprocess.run([sys.executable, r'{src}', 'bad']).returncode != 0
+    """), encoding="utf-8")
+    r = _run([str(src), "--tests", str(t), "--json", "--max-hours", "0"], tmp_path)
+    d = json.loads(r.stdout)
+    assert d.get("code") != "control_inert", r.stdout + r.stderr
+    assert d["control_kills_per_file"] == {str(t): 0}
+    assert d["control_unkilled"] == [str(t)]

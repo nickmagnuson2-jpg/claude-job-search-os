@@ -1858,8 +1858,10 @@ def files_that_run(target: Path, original: str, test_files: list[Path],
     POSITIVE CONTROL (S1, 2026-11-28). The same run is also the control: the instrumented
     copy raises right after touching the marker, so it is a planted mutant every test that
     executes the target must die on. `kills` (when given) receives, per file, the number
-    of failing test ids under it (control_kills). 0 means the file cannot see the target,
-    and main() refuses to measure with it. Origin: 2026-11-27 mutation B, where a test file
+    of failing test ids under it (control_kills), counted only when the marker shows the
+    target ran. A file that never ran the target cannot see a mutant, and main() refuses
+    to measure with it. A file that ran it but passed anyway (a test that expects the
+    target to fail, Codex r1 F2) is not refused; main() lists it as unkilled. Origin: 2026-11-27 mutation B, where a test file
     loaded an unmutated copy through an absolute path and contributed 81 of 192 survivors;
     this probe had already shown that file never ran the target. Planting adds no run.
     """
@@ -1877,9 +1879,13 @@ def files_that_run(target: Path, original: str, test_files: list[Path],
             # raising target at module level dies in collection, which pytest lists as
             # ERROR only under -rE; without it that file counted 0 (found red-first).
             passed, _ = run_tests([f], timeout, details=details, extra_args=["-rfE"])
+            ran = marker.exists()
             if kills is not None:
-                kills[str(f)] = 0 if passed else control_kills(details.get("output", ""))
-            if marker.exists():
+                # A failure counts only when the target ran (Codex r1 F1): a file that
+                # loads another copy can still fail by READING the planted source.
+                kills[str(f)] = control_kills(details.get("output", "")) \
+                    if ran and not passed else 0
+            if ran:
                 kept.append(f)
         return kept
 
@@ -2625,6 +2631,7 @@ def main() -> int:
     diverged = False
     control_per_file: dict[str, int] = {}
     control_refusal: list[str] | None = None
+    control_unkilled: list[str] = []
     fast, probe_seconds, full_reruns = None, 0.0, 0
     # Per-line selection and cache bookkeeping (see the Speed section).
     line_map, map_info = None, {"status": "skipped"}
@@ -2661,7 +2668,14 @@ def main() -> int:
         # (a file that only mentions the path is selected), so there the run refuses only
         # when no mapped file can see the target. Nothing has been mutated yet.
         if catalog and not diverged and fast is not None:
-            inert = [str(t) for t in test_files if control_per_file.get(str(t), 0) < 1]
+            ran = {str(t) for t in fast}
+            inert = [str(t) for t in test_files if str(t) not in ran]
+            control_unkilled = [str(t) for t in test_files
+                                if str(t) in ran and control_per_file.get(str(t), 0) < 1]
+            if control_unkilled:
+                print("mutation_check: positive control: these files run the target but no "
+                      "test failed when it raised on import; they cannot detect a crash of "
+                      "it: " + ", ".join(control_unkilled), file=sys.stderr, flush=True)
             if inert and (args.tests or len(inert) == len(test_files)):
                 control_refusal = inert
                 raise _ControlInert()
@@ -2879,10 +2893,10 @@ def main() -> int:
         return 1
 
     if control_refusal is not None:
-        msg = ("positive control failed: these test files had no failing test against a "
-               "planted mutant of the target, so they never execute it (a copy loaded from "
-               "another path, all tests skipped, or nothing collected). No mutant was run. "
-               "Files: " + ", ".join(control_refusal))
+        msg = ("positive control failed: these test files never executed the target "
+               "under a planted mutant of it (a copy loaded from another path, all tests "
+               "skipped, or nothing collected), so they cannot see a mutant. No mutant was "
+               "run. Files: " + ", ".join(control_refusal))
         print(f"mutation_check: {msg}", file=sys.stderr, flush=True)
         print(json.dumps({"status": "error", "code": "control_inert", "message": msg,
                           "target": rel, "inert_tests": control_refusal,
@@ -2933,9 +2947,12 @@ def main() -> int:
         # instrumented, in which case every mutant ran against every mapped file.
         "fast_tests": None if fast is None else [str(t) for t in fast],
         # The positive control (files_that_run): failing test ids per file against a
-        # planted mutant. A record counts only when every value is >= 1. null when no
+        # planted mutant, counted only when the target ran. 0 for a file that ran it is
+        # listed in control_unkilled; a file that never ran it refuses the run. null when no
         # control ran (no mutants in scope, or the target could not be instrumented).
         "control_kills_per_file": control_per_file if fast is not None else None,
+        # Files that ran the target but where no test failed when it raised (Codex r1 F2).
+        "control_unkilled": control_unkilled,
         "probe_seconds": probe_seconds,
         "full_reruns": full_reruns,
         "allowlisted": len(allowed),
