@@ -1531,6 +1531,12 @@ def blocks(text):
 
 def describe(text):
     return "checked " + text
+
+
+def guarded(text):
+    if text is None:
+        raise ValueError("no text")
+    return len(text)
 """
 
 REACH_TESTS = """\
@@ -1555,6 +1561,10 @@ def test_never_calls_the_gate():
 
 def test_is_red():
     assert gate_example.blocks("bad") == 0
+
+
+def test_calls_guarded_and_checks_nothing():
+    gate_example.guarded("ok")
 """
 
 
@@ -1653,3 +1663,27 @@ def test_reach_snapshot_names_the_folder_and_counts_its_rule_files(tmp_path):
     snap = ps.memory_snapshot(tmp_path)
     assert snap["files"] == 2 and snap["path"] == str(tmp_path.resolve())
     assert snap["newest_mtime"]
+
+
+def test_reach_a_node_killed_only_by_crashes_is_not_proven(reach_repo):
+    """Grok r1 F1 (2026-11-28): a mutant that makes the gate RAISE fails the node without
+    the node checking anything. That shows the node runs the gate, not that it checks it,
+    so it is never "proven"."""
+    row = _reach(reach_repo, "test_calls_guarded_and_checks_nothing")
+    assert row["verdict"] == "not_proven_error_only", row
+    assert row["error_kills"] >= 1 and row.get("mutant") is None
+
+
+@pytest.mark.parametrize("gate", ["../escape/gate_example.py", "/tmp/gate_example.py"])
+def test_reach_a_gate_path_outside_the_repo_is_refused_before_any_write(reach_repo, gate):
+    """Grok r1 F2 (2026-11-28): the mutant is written to <worktree>/<gate>, so a path that
+    climbs out would rewrite a file outside the scratch worktree."""
+    outside = reach_repo.parent / "escape" / "gate_example.py"
+    outside.parent.mkdir()
+    outside.write_text(REACH_GATE, encoding="utf-8")
+    before = ps.file_sha256(outside)
+    row = ps.measure_reach(reach_repo, "feedback_x.md", gate,
+                           REACH_NODE.format("test_blocks_bad"),
+                           scratch_parent=reach_repo.parent)
+    assert row["verdict"] == "not_runnable" and "escapes" in row["reason"], row
+    assert ps.file_sha256(outside) == before

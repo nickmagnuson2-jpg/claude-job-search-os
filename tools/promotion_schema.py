@@ -499,16 +499,19 @@ def _asserts(node) -> bool:
 # the gate, which is the name inference this replaces.
 #
 # Verdicts (each its own value; the cap is never folded into a plain "not proven", org 1e):
-#   proven                 a mutant made the node fail (the mutant is recorded)
+#   proven                 a mutant made the node fail an ASSERTION (the mutant is recorded)
+#   not_proven_error_only  mutants made the node crash, never fail an assertion: the node
+#                          runs the gate but checks nothing it decides (Grok r1 F1)
 #   not_proven_survived    every candidate mutant ran and the node still passed
 #   not_proven_cap         REACH_CAP mutants ran without a failure; the rest were not run
 #   not_proven_unreached   the node executes no function-level line of the gate
 #   not_runnable           the node does not pass on the unmutated (or re-printed) gate,
-#                          or the scratch worktree could not be made
+#                          the scratch worktree could not be made, or the gate or test path
+#                          escapes the repo (Grok r1 F2: the mutant would land outside it)
 REACH_CAP = 80
 REACH_TIMEOUT = 120
-REACH_VERDICTS = ("proven", "not_proven_survived", "not_proven_cap", "not_proven_unreached",
-                  "not_runnable")
+REACH_VERDICTS = ("proven", "not_proven_error_only", "not_proven_survived", "not_proven_cap",
+                  "not_proven_unreached", "not_runnable")
 # Under the MAIN checkout's output/ (gitignored): never data/ or the memory tier (org 1e).
 REACH_LEDGER = Path("output") / "rule-reach" / "reach-ledger.jsonl"
 _FAILED_NODE = re.compile(r"^(?:FAILED|ERROR)\s+(\S+)", re.M)
@@ -640,6 +643,12 @@ def measure_reach(repo_root: Path, rule: str, gate_rel: str, node_id: str, *,
     row = {"rule": rule, "gate": gate_rel, "evidence": node_id, "cap": cap,
            "verdict": None, "reason": "", "mutant": None, "candidates": 0, "ran": 0,
            "survived": 0, "measured_at": _now()}
+    # Refuse before anything is made or written: a path that climbs out of the repo would put
+    # the mutant outside the scratch worktree (Grok r1 F2).
+    if _escapes_repo(gate_rel) or _escapes_repo(test_rel):
+        row.update(verdict="not_runnable",
+                   reason=f"gate or test path escapes the repo: {gate_rel!r}, {test_rel!r}")
+        return row
     parent = Path(scratch_parent or Path.home() / "Library" / "Caches" / "claude-worktrees")
     parent.mkdir(parents=True, exist_ok=True)
     wt = Path(tempfile.mkdtemp(prefix="reach-", dir=str(parent))).resolve()
@@ -654,6 +663,10 @@ def measure_reach(repo_root: Path, rule: str, gate_rel: str, node_id: str, *,
         row["base"] = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(wt),
                                      capture_output=True, text=True).stdout.strip()
         gate, test = wt / gate_rel, wt / test_rel
+        if not all(wt in q.resolve().parents for q in (gate, test)):
+            row.update(verdict="not_runnable",
+                       reason="gate or test path escapes the repo after resolving links")
+            return row
         if not gate.is_file() or not test.is_file():
             row.update(verdict="not_runnable", reason="gate or test file not in HEAD")
             return row
@@ -685,7 +698,7 @@ def measure_reach(repo_root: Path, rule: str, gate_rel: str, node_id: str, *,
                        reason="the node executes no function-level line of the gate")
             return row
         import mutation_check as mc
-        timeouts = 0
+        timeouts, row["error_kills"] = 0, 0
         for line, col, op, func in cands:
             if row["ran"] >= cap:
                 break
@@ -706,18 +719,30 @@ def measure_reach(repo_root: Path, rule: str, gate_rel: str, node_id: str, *,
                 kinds = set(mc._SUMMARY_RE.findall(out)) | set(mc._TB_RE.findall(out))
                 kill = ("assertion" if kinds & mc._ASSERTION_KINDS
                         else "error" if kinds else "unknown")
-                row.update(verdict="proven", kill_kind=kill,
-                           reason=f"{op} in {func} at line {line} failed the node ({kill})",
-                           mutant={"line": line, "col": col, "op": op, "function": func})
-                return row
-            if status == "timeout":
+                if kill == "assertion":
+                    row.update(verdict="proven", kill_kind=kill,
+                               reason=f"{op} in {func} at line {line} failed an assertion "
+                                      "in the node",
+                               mutant={"line": line, "col": col, "op": op, "function": func})
+                    return row
+                # A crash shows the node RUNS the gate, not that it checks a decision.
+                row["error_kills"] += 1
+                row.setdefault("first_error_kill",
+                               {"line": line, "col": col, "op": op, "function": func,
+                                "kind": kill})
+            elif status == "timeout":
                 timeouts += 1
             else:
                 row["survived"] += 1
         row["timeouts"] = timeouts
         if row["ran"] >= cap and row["ran"] < len(cands):
             row.update(verdict="not_proven_cap",
-                       reason=f"not proven: cap {cap} reached, {row['survived']} survived")
+                       reason=f"not proven: cap {cap} reached, {row['survived']} survived"
+                              + (f", {row['error_kills']} crashed" if row["error_kills"] else ""))
+        elif row["error_kills"]:
+            row.update(verdict="not_proven_error_only",
+                       reason=f"not proven: {row['error_kills']} of {row['ran']} mutants crashed "
+                              "the node (not an assertion failure), the rest survived")
         else:
             row.update(verdict="not_proven_survived",
                        reason=f"not proven: {row['survived']} of {row['ran']} survived"
