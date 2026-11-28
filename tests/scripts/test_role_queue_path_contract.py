@@ -841,3 +841,116 @@ def test_an_unwritable_lock_dir_still_fails_open(tmp_path, monkeypatch):
     monkeypatch.setattr(sc.inbox_lock, "file_lock", unwritable)
     _run_scan(tmp_path, monkeypatch, [_r("https://b/1")])
     assert read_queue(tmp_path)["exists"] is True
+
+
+# ---------------------------------------------------------------- S3 kb-drift-1128
+# Drift reaches the morning page on a zero-new night (overnight 11-28, outcome O2). The
+# target-drift report rode the queue from 2026-11-06 and its only renderer was
+# /scan-companies; /standup renders the queue only when new_count is non-zero, and the
+# morning page had no drift block at all. This drives the real chain: scanner -> queue ->
+# role_queue_read (the collector's own argv) -> morning_page.build_view -> render.
+
+STALE_FACTS = {
+    "drift": True, "today": "2026-11-27", "keys": ["role_title.acme"],
+    "scopes": {
+        "copies": {"files": 3, "hits": 1, "held": 0, "unreadable": 0,
+                   "would_block_on_next_edit": 1,
+                   "first_hits": [{"path": "data/company-notes/acme.md", "line": 4,
+                                   "key": "role_title.acme", "kind": "superseded"}]},
+        "artifacts": {"files": 9, "hits": 2, "held": 1, "unreadable": 0,
+                      "would_block_on_next_edit": 2,
+                      "first_hits": [{"path": "output/acme/112026-acme-prep.md", "line": 18,
+                                      "key": "role_title.acme", "kind": "superseded"}]}}}
+
+
+def _scan_with(tmp_path, monkeypatch, fact_report=None, fact_raises=None, target=None):
+    import tools.facts as facts_mod
+    import tools.target_drift as td
+
+    def fake_nightly(root, today, records_file=None, short=False):
+        if fact_raises is not None:
+            raise fact_raises
+        return dict(fact_report)
+    monkeypatch.setattr(facts_mod, "nightly", fake_nightly)
+    if target is not None:
+        monkeypatch.setattr(td, "nightly", lambda root, today: dict(target))
+    return _run_scan(tmp_path, monkeypatch, [])          # 0 roles: a new_count = 0 night
+
+
+def _collect_role_queue(tmp_path):
+    """The collector's own argv for the role queue, pointed at tmp_path."""
+    import tools.standup_collect as sc_mod
+    argv = list(sc_mod.commands("2026-11-27", read_only=True, root=tmp_path)["role_queue"])
+    argv[0] = str(REPO_ROOT / argv[0])
+    argv[argv.index("--repo-root") + 1] = str(tmp_path)
+    return {"results": {"role_queue": sc_mod.run_one(argv, tmp_path, read_only=True)}}
+
+
+def _page(collector):
+    sys.path.insert(0, str(REPO_ROOT / "tools"))
+    import morning_page as mp
+    from datetime import datetime
+    now = datetime(2026, 11, 27, 7, 0)
+    return mp.render(mp.build_view({"collector": collector}, now), now, demo=True)
+
+
+def _drift_section(page):
+    m = re.search(r'<section id="drift"[^>]*>(.*?)</section>', page, re.S)
+    assert m, "the morning page has no drift section"
+    return re.sub(r"<[^>]+>", " ", m.group(1))
+
+
+def test_fact_drift_reaches_the_morning_page_on_a_zero_new_night(tmp_path, monkeypatch):
+    _scan_with(tmp_path, monkeypatch, fact_report=STALE_FACTS)
+    col = _collect_role_queue(tmp_path)
+    data = col["results"]["role_queue"]["data"]
+    assert data["new_count"] == 0
+    assert data["target_drift"]["fact_drift"]["drift"] is True, "fact_drift did not ride the queue"
+    text = _drift_section(_page(col))
+    assert "Stale facts: 3 lines" in text, text
+    assert "output/acme/112026-acme-prep.md:18" in text, text
+
+
+def test_fact_drift_alone_sets_the_top_level_drift_flag(tmp_path, monkeypatch):
+    # A nested key does not set the flag the renderers read (synthesis S3).
+    _scan_with(tmp_path, monkeypatch, fact_report=STALE_FACTS,
+               target={"drift": False, "problems": [], "titles": []})
+    td = _collect_role_queue(tmp_path)["results"]["role_queue"]["data"]["target_drift"]
+    assert td["drift"] is True
+
+
+def test_a_raising_fact_sweep_cannot_stop_the_queue(tmp_path, monkeypatch):
+    # career-scan has 24 clean runs; the fact sweep must never be the thing that stops it
+    # writing the queue (org 2f condition, 19:13). The error rides the queue as drift.
+    _scan_with(tmp_path, monkeypatch, fact_raises=RuntimeError("sweep exploded"))
+    data = _collect_role_queue(tmp_path)["results"]["role_queue"]["data"]
+    assert data["exists"] is True
+    fd = data["target_drift"]["fact_drift"]
+    assert fd["drift"] is True and "sweep exploded" in fd["error"]
+    assert "Fact sweep could not run" in _drift_section(_page(_collect_role_queue(tmp_path)))
+
+
+def test_standup_renders_drift_outside_the_new_count_gate():
+    if not STANDUP_SKILL.is_file():
+        pytest.skip("standup SKILL.md not present")
+    text = STANDUP_SKILL.read_text(encoding="utf-8")
+    m = re.search(r"(\*\*Drift[^\n]*\*\*)(.*?)(?=\n\*\*|\n#)", text, re.S)
+    assert m, "/standup has no drift step"
+    heading, step = m.group(1), m.group(2)
+    assert "target_drift" in step and "fact_drift" in step
+    # The live rule, not a history sentence that happens to name new_count.
+    assert "EVERY day" in heading and "whatever `new_count` is" in heading, (
+        "the drift heading must carry the rule: render EVERY day, whatever new_count is")
+    assert not re.search(r"only when `?new_count`? is non-zero", heading + step), (
+        "the drift step must not instruct rendering only on a non-zero new_count")
+    # No other rule in the skill may silence a new_count-0 queue without exempting drift.
+    for para in re.split(r"\n\s*\n", text):
+        flat = " ".join(para.split())
+        if "new_count: 0" in flat and "nothing at all" in flat:
+            assert "Drift" in flat, (
+                "a 'new_count: 0 renders nothing at all' rule must exempt the Drift step: "
+                + flat[:160])
+    # The queue written before kb-drift-1128 (target_drift, no fact_drift) and the clean
+    # night use drift_view's own strings, so /standup cannot read either as silence.
+    assert "Fact sweep not in this queue" in step
+    assert "No drift." in step

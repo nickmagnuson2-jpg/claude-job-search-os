@@ -150,6 +150,34 @@ PYTHONIOENCODING=utf-8 python3 tools/role_queue_read.py --repo-root . --ack '<ke
 Ack **by key, never by count**: keys identify what was actually put in front of Nick,
 so a role a scan inserted between the read and the ack is not silently consumed.
 
+**Drift (from `results.role_queue.data.target_drift`) — EVERY day, whatever `new_count` is.**
+The scan writes its drift report into the queue every night; before kb-drift-1128 this
+skill rendered the queue only when `new_count` was non-zero, so on a quiet night drift
+reached nobody (its only other renderer, `/scan-companies`, ran in 0 of 192 sessions in
+30 days). Read `target_drift` and its nested `fact_drift` (the `tools/facts.py` sweep):
+
+```
+🧭 **Drift:** goals.md last reviewed 2026-01-01 (21 days; limit 14) · Fact records missing (NEEDS-NICK N2)
+```
+
+- **Each `target_drift.problems` entry is one item**, as written.
+- **`fact_drift.error` containing "no fact records"** is its own item, `Fact records
+  missing (NEEDS-NICK N2)`: no record is in a home yet, so no copy was checked. It is
+  never a stale-fact count.
+- **Any other `fact_drift.error`** is `Fact sweep could not run: <error>`.
+- **Otherwise, counted hits** are `Stale facts: [N] lines (copies [X], artifacts [Y])`
+  from `fact_drift.scopes.*.hits`, plus the first `path:line key` from `first_hits`.
+- **`target_drift` present but no `fact_drift` in it** (a queue written before
+  kb-drift-1128, which is every morning until the next scan writes) adds the item
+  `Fact sweep not in this queue (written before kb-drift-1128).` It is never read as clean.
+- **No queue, or no `target_drift` in it, is "drift unknown"**, never "no drift". The
+  same null-vs-zero rule as the roles above.
+- **A `target_drift` with no item from any rule above is `No drift.`**, said once; this
+  step never renders as silence.
+- The morning page renders the same block (`tools/morning_page.py` `drift_view`). Where
+  this list and `drift_view` differ in wording or in how many `path:line key` lines show,
+  `drift_view`'s output is the one to copy.
+
 **New companies (from `results.company_queue.data`, `tools/company_queue.py`) — MONDAYS (first working day of the week) only, or whenever `oldest_first_seen` is more than 7 days old.**
 
 The weekly discovery job writes here, not to the inbox (funnel-intake decision 3, Nick 2026-11-06). Before this queue it left 44 unread blocks in `data/inbox.md`. Render at most 4 lines:
@@ -216,8 +244,9 @@ career-scan defect in a new costume, and the whole reason findings carry a
 - **Nothing open, nothing parked and zero waivers renders nothing at all** — same rule
   as the role queue. A daily "0 findings" line trains the reader to skip the section.
 
-Empty queue with `new_count: 0` renders **nothing at all** — a daily "0 new roles" line
-trains the reader to skip the section, which is how the original defect stayed invisible.
+Empty queue with `new_count: 0` renders **nothing at all** for the roles — a daily
+"0 new roles" line trains the reader to skip the section, which is how the original defect
+stayed invisible. The Drift step above is exempt: it renders every day.
 
 **This metric drives Today's Top 3 (mandatory).** After computing it, ask: *what would produce a
 conversation this week?* If the **7d conversations count is 0 or 1**, Today's Top 3 must be shaped
@@ -227,7 +256,9 @@ explicitly in one line: `Top 3 is conversation-shaped: 7d conversations = N.` If
 normally. Origin: 2026-09-01, Nick's metric change, wired here rather than `/weekly-review` because
 he did not run that skill (deleted 2026-10-29).
 
-**Learning lanes (from `results.learning_ledger.data`, S7):** one line, `Learning lanes: <due_total> due across <N> lanes`, inside the queue-depth block below. `due_total` counts the records `learning_state` calls due across all five capture lanes (memory: occurrences reached the rule's own `reopen_at`; friction and lessons: the ladder, 2, on an open row), which no other surface shows. If the source failed, say "learning ledger unavailable" and continue.
+**Learning lanes (from `results.learning_ledger.data`, S7):** one line, `Learning lanes: <due_total> due across <N> lanes`, inside the queue-depth block below. `due_total` counts the records `learning_state` calls due across all five capture lanes (memory: occurrences reached the rule's own `reopen_at`; friction and lessons: the ladder, 2, on an open row), plus the rulings lane (S6, 2026-11-29): a correction Nick made in the decision queue whose one-line why has not yet become a rule (`decision_write.py close-candidate` closes it). No other surface shows these. If the source failed, say "learning ledger unavailable" and continue.
+
+**Decision queue (from `results.decision_check.data`, S6 2026-11-29):** lines after the memory-freshness line in the queue-depth block, each only when its list is non-empty. Read the lists whatever `status` says: `check` sets `problems` for unrelated defects (a stale topic anchor, an interrupted add) and still returns both lists, which is why the collector reports it as partial, not failed. (1) `unwritten_next`: a ruling whose next item no workstream file accepted, so it is work nobody holds. Print `⚠️ Ruling with no next item: <id> for <intended> (<refusals>): <action>`, one per entry. (2) `rule_candidates_open`: corrections Nick made whose one-line why has not yet become a rule. Print `Corrections awaiting a rule: <ids>`. (3) If `status` is `problems`, add `Decision queue: <N> problems, run decision_write.py check`. Print `Decision queue unavailable` when `results.decision_check.data` is null (the source failed) or carries any other `status` than `ok` or `problems` (check refused, e.g. `org_file_split`, and returned no lists); never print nothing in that case, because silence reads as a clean queue. Never resolve, pick or close anything from /standup.
 
 **Memory freshness (from `results.memory_freshness.text`, B4 2026-11-22):** print the one line verbatim, inside the queue-depth block below, after the learning-lanes line. It counts memory rules as current / unverified / unknown by kind, from the nightly `memory_usage.py` transcript scan, and says what changed since the last run. **Never call a rule "unused" or suggest deleting one from this line:** unverified means no re-confirmation was observed, and the scan has known gaps. If the line says "no run yet" or the source failed, say "memory freshness unavailable" and continue.
 
@@ -661,6 +692,7 @@ Output the brief in this exact format:
 📥 **Queues:** inbox [N / N] · todos [N] overdue (oldest [N]d) · promotion [N] ([N] partial) · pipeline [N] stale — **total [N]**
 Learning lanes: [due_total] due across [N] lanes
 [results.memory_freshness.text, verbatim; if it says "no run yet" or the source failed: Memory freshness unavailable]
+[Per entry of results.decision_check.data.unwritten_next, whatever its status: ⚠️ Ruling with no next item: [id] for [intended] ([refusals]): [action]] [If rule_candidates_open is non-empty: Corrections awaiting a rule: [ids]] [If status is problems: Decision queue: [N] problems, run decision_write.py check] [If data is null, or status is neither ok nor problems: Decision queue unavailable]
 [If complete=false: ⚠️ [N] of 4 queues unreadable: [names]]
 [If total_open=null: **Queues: UNREADABLE** — say this, never omit the line]
 
