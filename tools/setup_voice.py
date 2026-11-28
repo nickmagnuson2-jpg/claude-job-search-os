@@ -97,11 +97,16 @@ def ingest(emails: list[dict], corpus: Path, source: str = "pasted") -> dict:
             short += 1
             continue
         slug = slugify(e["subject"], 40, "email")
-        while True:
+        # Bounded: N files can block at most N of N+1 consecutive names, so a free
+        # name always turns up within N+1 tries. Running out means the folder
+        # check itself is broken, and that must stop with an error, never hang.
+        for _ in range(len(list(corpus.glob("*.md"))) + 1):
             path = corpus / f"{n:03d}-{slug}.md"
             n += 1
             if not path.exists():
                 break
+        else:
+            raise ValueError(f"no free file name for {slug!r} in {corpus}")
         path.write_text(
             f"# {e['subject']}\n\n> **Source:** {source}\n\n{cleaned}\n", encoding="utf-8"
         )

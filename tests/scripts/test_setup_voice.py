@@ -632,3 +632,38 @@ def test_skill_step3_says_never_to_copy_the_openers_sample():
     skill = (ROOT / ".claude" / "skills" / "setup-voice" / "SKILL.md").read_text(encoding="utf-8")
     step3 = skill.split("## Step 3", 1)[1].split("\n## ", 1)[0]
     assert "Never copy the report's \"Openers\" sample into the reference" in step3
+
+
+# ── ingest's name loop is bounded (org 1e ruling (a), 2026-11-28) ───────────
+
+def test_ingest_name_loop_ends_with_an_error_naming_the_folder(tmp_path):
+    """If every candidate name looks taken (the flipped-check mutant, or a broken
+    filesystem), ingest must stop with an error naming the folder, never hang."""
+    code = (
+        "import pathlib, sys\n"
+        f"sys.path.insert(0, {str(TOOLS)!r})\n"
+        "import setup_voice as sv\n"
+        "pathlib.Path.exists = lambda self: True\n"
+        "try:\n"
+        f"    sv.ingest([{{'subject': 's', 'body': 'x' * 200}}], pathlib.Path({str(tmp_path)!r}))\n"
+        "except ValueError as exc:\n"
+        "    print('ERR', exc)\n"
+    )
+    try:
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                           timeout=20, env={"PYTHONIOENCODING": "utf-8", "PATH": "/usr/bin:/bin"})
+    except subprocess.TimeoutExpired:
+        pytest.fail("ingest's name loop did not end within 20 s")
+    assert r.stdout.startswith("ERR"), r.stdout + r.stderr
+    assert str(tmp_path) in r.stdout
+
+
+def test_ingest_finds_a_free_name_when_many_numbers_are_taken(tmp_path):
+    """The bound must never refuse a real folder. Worst case: 10 files, and the
+    numbering starts at the file count (010), where every name up to 019 is taken
+    for this subject. The free name is the 11th tried, the last the bound allows
+    (pigeonhole: N files can block at most N of N+1 consecutive names)."""
+    for i in range(10, 20):
+        (tmp_path / f"{i:03d}-same.md").write_text("# x\n\n> **Source:** test\n\nold\n", encoding="utf-8")
+    report = sv.ingest([{"subject": "same", "body": _plain(1)}], tmp_path)
+    assert report["files"] == ["020-same.md"]
