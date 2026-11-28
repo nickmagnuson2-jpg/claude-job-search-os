@@ -1,9 +1,9 @@
 ---
 name: setup-voice
-description: Build your voice reference (framework/voice-reference.md) from 20-40 of your own sent emails, or from 5 dictated answers when you have fewer, and check it against 3 held-out emails. The drafting skills write from this file, so run it once before your first outreach draft.
+description: Build your voice reference (framework/voice-reference.md) from 20-40 of your own sent emails, adding 5 dictated answers when you have fewer, and check it against up to 3 of your sent emails held out. The drafting skills write from this file, so run it once before your first outreach draft.
 argument-hint: "[pasted-emails-file | gmail]"
 user-invocable: true
-allowed-tools: Read(*), Glob(*), Bash(PYTHONIOENCODING=utf-8 python3 tools/setup_voice.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/voice_extract.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/voice_features.py:*), Write(framework/voice-reference.md), Write(data/voice-corpus/**)
+allowed-tools: Read(*), Glob(*), Bash(PYTHONIOENCODING=utf-8 python3 tools/setup_voice.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/voice_extract.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/voice_features.py:*), Write(framework/voice-reference.md), Write(data/voice-corpus/**), Write(memory/lessons.md), Bash(PYTHONIOENCODING=utf-8 python3 tools/lessons_write.py:*)
 ---
 
 # Setup Voice: your voice reference, built from what you actually sent
@@ -16,7 +16,7 @@ You stay the author. Every exemplar in the file is a message you wrote; every ru
 
 1. `data/profile.md` exists with real content. If not: stop and say "Run `/import-cv` first."
 2. If `framework/voice-reference.md` already exists and has no `TODO` lines, ask before replacing it. Default: keep it and stop.
-3. If `data/voice-corpus/` already has emails, say how many (`ls data/voice-corpus/*.md | wc -l`) and ask whether to add to them or start over. Never delete files there without a yes.
+3. If `data/voice-corpus/` already has emails, count them with the Glob tool (`data/voice-corpus/*.md`) and ask whether to add to them or start over. To start over, the user moves or deletes that folder themselves; this skill never deletes their emails. If `data/voice-corpus/holdout/` has files from an earlier run, run `PYTHONIOENCODING=utf-8 python3 tools/setup_voice.py unsplit --corpus data/voice-corpus` before adding more.
 
 ## Step 1: Collect 20-40 of your sent emails
 
@@ -30,11 +30,15 @@ Ask which source the user has. Two are supported:
 
 Pick emails that are real outreach: first notes to strangers, thank-yous, follow-ups, scheduling replies. Short one-liners teach little; the cleaner drops anything under 90 characters.
 
-Read the `kept` and `skipped_too_short` counts from the JSON output and report them.
+Report the `count` line from the JSON output as printed (it states how many blocks were read, kept, and dropped as too short).
 
 ## Step 2: Fewer than 20 emails? Add 5 dictated answers
 
-If `kept` is under 20, give the user `examples/data/voice-prompts.md`. They answer the 5 prompts by dictation or fast typing into one file in the same pasted format, and you ingest it into the same corpus with the `ingest` command above. Say plainly that dictated answers measure speech more than writing, so the reference will be weaker until real sent emails replace them.
+If `kept` is under 20, give the user `examples/data/voice-prompts.md`. They answer the 5 prompts by dictation or fast typing into one file in the same pasted format (for example `files/my-answers.txt`), and you ingest it with `--source dictated`:
+  `PYTHONIOENCODING=utf-8 python3 tools/setup_voice.py ingest --input files/my-answers.txt --corpus data/voice-corpus --source dictated`
+Dictated answers are measured but never held out: the check is whether the reference fits what the user actually sent. Say plainly that dictated answers measure speech more than writing, so the reference will be weaker until real sent emails replace them.
+
+How many sent emails the check needs: `split` holds out up to 3 sent emails and needs 5 emails or answers left to measure. 5 dictated answers plus 3 sent emails is the smallest corpus with a full check. With 1 or 2 sent emails, the check runs on those (`holdout_short: true` in the output; say the check is partial). With no sent emails, `split` refuses: write the reference from the dictated answers and tell the user it is unchecked until they add sent emails.
 
 ## Step 3: Hold out 3 and measure
 
@@ -43,15 +47,15 @@ PYTHONIOENCODING=utf-8 python3 tools/setup_voice.py split --corpus data/voice-co
 PYTHONIOENCODING=utf-8 python3 tools/voice_features.py --corpus data/voice-corpus --output-json data/voice-features.json --output-md data/voice-features-report.md
 ```
 
-`split` needs at least 8 emails (3 held out, 5 to measure). If it refuses, go back to Step 2. `voice_features.py` reads only the top level of the corpus, so the 3 held-out emails are not in the measurement.
+If `split` refuses, read its `error`: too few to measure means go back to Step 2; no sent emails means the reference stays unchecked (Step 2). `voice_features.py` reads only the top level of the corpus, so the 3 held-out emails are not in the measurement.
 
-Ignore the report's "signature phrases" section: those phrases are a fixed list, not measured from your emails.
+Ignore the report's "signature phrases" section and its sign-off field: the phrases are a fixed list, not measured from your emails, and the sign-off field only recognizes one name, so for you it is empty. Read openers and sign-offs from the emails themselves (Step 4).
 
 ## Step 4: Write framework/voice-reference.md
 
 Start from the structure of `examples/framework/voice-reference.md`.
 
-- **Voice Rules:** 5-10 rules, each from a number in `data/voice-features-report.md` (sentence length, punctuation per 100 words, pronoun ratios, openers, sign-offs). Write the number beside the rule. Do not add a rule the report does not show; if the user states a rule ("I never use exclamation points"), add it with "(stated by you)".
+- **Voice Rules:** 5-10 rules, each from a number in `data/voice-features-report.md` (sentence length, punctuation per 100 words, pronoun ratios) or a count you take from the emails in `data/voice-corpus/` (greetings and sign-offs: read each email's first and last lines and count each form, for example "Best, 14 of 22"). Write the number beside the rule. Do not add a rule the report does not show; if the user states a rule ("I never use exclamation points"), add it with "(stated by you)".
 - **Exemplars:** for each of the 5 categories, paste 2-3 of the user's emails from `data/voice-corpus/` verbatim (not from `holdout/`). If a category has none, leave its `TODO` and say so.
 - Show the user the rules and the chosen exemplars before writing. Write only on their yes.
 
@@ -63,12 +67,14 @@ PYTHONIOENCODING=utf-8 python3 tools/setup_voice.py check --corpus data/voice-co
 
 Report both numbers from the JSON, with their denominators:
 
-- `inconsistent` of `holdout_count`: a held-out email with fewer than 60% of its measured features inside the training range. 0 is the pass. If one fails, read its `out_of_range` list: usually the corpus mixes two kinds of email (long formal notes and short replies). Add more of the kind that failed and rerun from Step 3 with a fresh corpus copy.
+- `inconsistent` of `holdout_count`: a held-out email with fewer than 60% of its measured features inside the training range. 0 is the pass. If one fails, read its `out_of_range` list: usually the corpus mixes two kinds of email (long formal notes and short replies). Run `unsplit` (Step 0), add more emails of the kind that failed with `ingest`, and rerun from Step 3.
 - `gate_blocked` of `holdout_count`: held-out emails that the mechanical voice check (`tools/check_draft_voice.py`) would flag. These are the user's own words, so a hit means that check's rule does not fit this user. List the `gate_hits` text to the user and add each one to the Voice Rules section as "Known conflict: the draft check flags <pattern>, which you use." Do not edit the check.
 
 Exit 0 means both are 0; exit 1 means at least one is not.
 
 ## Step 6: How the reference improves
+
+If `memory/lessons.md` does not exist (check with the Glob tool), read `examples/memory/lessons.md` and Write its text, unchanged, to `memory/lessons.md`. Never overwrite an existing `memory/lessons.md`. Corrections are recorded in it only through `PYTHONIOENCODING=utf-8 python3 tools/lessons_write.py append-row` (a new correction) and `bump` (one that came back); a hook blocks other writers.
 
 Tell the user: when they correct a draft's wording ("I would never say that", "too formal"), the correction is recorded as a row in `memory/lessons.md` Section 2. `/cold-outreach` Step 0 reads that file, and a correction recorded twice is offered for promotion into this file's Voice Rules, on their yes. Replacing dictated answers with real sent emails and rerunning this skill makes the reference sharper.
 

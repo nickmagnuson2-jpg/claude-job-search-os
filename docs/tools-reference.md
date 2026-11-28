@@ -339,6 +339,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `voice_corpus_audit.py` | Falsifiable test for the two-tier capture principle. |
 | `voice_extract.py` | Pull labeled Gmail emails, clean to prose-only, save corpus. |
 | `voice_features.py` | Compute quantitative voice features across data/voice-corpus/. |
+| `setup_voice.py` | The deterministic half of `/setup-voice`: ingest pasted emails or dictated answers into a voice corpus, hold up to 3 sent emails out, check them against the rest. |
 | `wispr_pull.py` | Pull Wispr Flow Notes (the synced phone+desktop thoughts feature) into the Obsidian vault inbox as voice-pure markdown. |
 | `workstream_probe.py` | small, generic probes for data/workstreams/*.md. |
 | `workstream_state.py` | Generic probe runner for the workstreams registry (`data/workstreams/*.md`). |

@@ -12,9 +12,12 @@ tools by import and changes none of them:
                                     block how this user actually writes
 
 Subcommands (each prints JSON to stdout):
-  ingest --input FILE --corpus DIR   pasted emails, blocks separated by a line of
-                                     5+ '=' ; optional first line 'Subject: ...'
-  split  --corpus DIR [--k 3]        move k emails, chosen by filename hash, into DIR/holdout/
+  ingest --input FILE --corpus DIR [--source pasted|dictated]
+                                     pasted emails or dictated answers, blocks separated
+                                     by a line of 5+ '=' ; optional first line 'Subject: ...'
+  split  --corpus DIR [--k 3]        move up to k SENT emails (never dictated answers),
+                                     chosen by filename hash, into DIR/holdout/
+  unsplit --corpus DIR               move the held-out emails back, so split can rerun
   check  --corpus DIR                held-out emails vs the training emails' ranges
 
 Exit codes: 0 ok (check: every held-out email consistent and no gate hits);
@@ -34,6 +37,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from slug import slugify  # noqa: E402
+from count_report import format_line  # noqa: E402
 from voice_extract import clean_body  # noqa: E402
 import voice_features  # noqa: E402
 import check_draft_voice  # noqa: E402
@@ -42,6 +46,8 @@ MIN_CHARS = 90          # voice_extract.py's too-short floor, kept identical
 MIN_TRAIN = 5           # fewest training emails a range is computed from
 MIN_IN_RANGE = 0.6      # share of features a held-out email must keep in range
 HOLDOUT_DIR = "holdout"
+SOURCES = ("pasted", "dictated")
+DICTATED_MARK = "> **Source:** dictated"
 SEPARATOR = re.compile(r"^={5,}\s*$", re.MULTILINE)
 SUBJECT = re.compile(r"^Subject:\s*(.*)$", re.IGNORECASE)
 
@@ -75,9 +81,12 @@ def parse_pasted(text: str) -> list[dict]:
     return emails
 
 
-def ingest(emails: list[dict], corpus: Path) -> dict:
+def ingest(emails: list[dict], corpus: Path, source: str = "pasted") -> dict:
     """Clean each email and write it in the format voice_features reads.
-    Never overwrites: a taken name moves to the next free number."""
+    Never overwrites: a taken name moves to the next free number. A dictated
+    answer is marked so split never holds it out in place of a sent email."""
+    if source not in SOURCES:
+        raise ValueError(f"unknown source {source!r}; one of {', '.join(SOURCES)}")
     corpus = Path(corpus)
     corpus.mkdir(parents=True, exist_ok=True)
     kept, short, files = 0, 0, []
@@ -94,20 +103,31 @@ def ingest(emails: list[dict], corpus: Path) -> dict:
             if not path.exists():
                 break
         path.write_text(
-            f"# {e['subject']}\n\n> **Source:** pasted\n\n{cleaned}\n", encoding="utf-8"
+            f"# {e['subject']}\n\n> **Source:** {source}\n\n{cleaned}\n", encoding="utf-8"
         )
         kept += 1
         files.append(path.name)
-    return {"kept": kept, "skipped_too_short": short, "files": files, "corpus": str(corpus)}
+    count = format_line(f"blocks in the {source} input", population=len(emails),
+                        included=kept, excluded={"under 90 characters": short})
+    return {"kept": kept, "skipped_too_short": short, "files": files,
+            "corpus": str(corpus), "count": count}
 
 
 def _key(name: str) -> str:
     return hashlib.sha256(name.encode("utf-8")).hexdigest()
 
 
+def _is_dictated(path: Path) -> bool:
+    return DICTATED_MARK in path.read_text(encoding="utf-8")
+
+
 def split(corpus: Path, k: int = 3) -> dict:
-    """Move k emails into corpus/holdout/. Refuses a second split and a
+    """Move up to k sent emails into corpus/holdout/. Dictated answers always
+    stay in training: the check is whether the reference fits what the user
+    actually sent. Refuses a second split, a corpus with no sent emails, and a
     training set under MIN_TRAIN."""
+    if k < 1:
+        raise ValueError(f"k must be at least 1, got {k}")
     corpus = Path(corpus)
     if not corpus.is_dir():
         raise ValueError(f"corpus directory not found: {corpus}")
@@ -115,15 +135,40 @@ def split(corpus: Path, k: int = 3) -> dict:
     if hold.exists() and any(hold.glob("*.md")):
         raise ValueError(f"holdout already split: {hold}")
     files = sorted(corpus.glob("*.md"), key=lambda p: _key(p.name))
-    if len(files) - k < MIN_TRAIN:
+    sent = [p for p in files if not _is_dictated(p)]
+    if not sent:
+        raise ValueError("no sent emails to hold out; the reference cannot be checked")
+    chosen = sent[:k]
+    if len(files) - len(chosen) < MIN_TRAIN:
         raise ValueError(
-            f"{len(files)} emails leaves {len(files) - k} for training; need {MIN_TRAIN}"
+            f"{len(files)} emails leaves {len(files) - len(chosen)} for training; "
+            f"need {MIN_TRAIN}"
         )
     hold.mkdir(exist_ok=True)
-    chosen = files[:k]
     for p in chosen:
         p.rename(hold / p.name)
-    return {"holdout": sorted(p.name for p in chosen), "train_count": len(files) - k}
+    return {
+        "holdout": sorted(p.name for p in chosen),
+        "train_count": len(files) - len(chosen),
+        "holdout_short": len(chosen) < k,
+    }
+
+
+def unsplit(corpus: Path) -> dict:
+    """Move every held-out email back to the corpus top level. Refuses a
+    name collision before moving anything."""
+    hold = Path(corpus) / HOLDOUT_DIR
+    held = sorted(hold.glob("*.md")) if hold.is_dir() else []
+    if not held:
+        raise ValueError(f"no holdout emails in {hold}")
+    taken = [p.name for p in held if (Path(corpus) / p.name).exists()]
+    if taken:
+        raise ValueError(f"already exists in the corpus: {', '.join(taken)}")
+    for p in held:
+        p.rename(Path(corpus) / p.name)
+    if not any(hold.iterdir()):
+        hold.rmdir()
+    return {"restored": len(held)}
 
 
 def _measure(path: Path) -> tuple[str, dict]:
@@ -182,18 +227,23 @@ def main(argv=None) -> int:
     a = sub.add_parser("ingest")
     a.add_argument("--input", required=True)
     a.add_argument("--corpus", required=True)
+    a.add_argument("--source", choices=SOURCES, default="pasted")
     s = sub.add_parser("split")
     s.add_argument("--corpus", required=True)
     s.add_argument("--k", type=int, default=3)
+    u = sub.add_parser("unsplit")
+    u.add_argument("--corpus", required=True)
     c = sub.add_parser("check")
     c.add_argument("--corpus", required=True)
     args = ap.parse_args(argv)
     try:
         if args.cmd == "ingest":
             text = Path(args.input).read_text(encoding="utf-8")
-            result = ingest(parse_pasted(text), Path(args.corpus))
+            result = ingest(parse_pasted(text), Path(args.corpus), source=args.source)
         elif args.cmd == "split":
             result = split(Path(args.corpus), k=args.k)
+        elif args.cmd == "unsplit":
+            result = unsplit(Path(args.corpus))
         else:
             result = check(Path(args.corpus))
     except (ValueError, OSError) as exc:

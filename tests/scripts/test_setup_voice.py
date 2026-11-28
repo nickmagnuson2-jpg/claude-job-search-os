@@ -250,3 +250,162 @@ def test_cli_usage_error_exit_2(tmp_path):
     r = _run("split", "--corpus", str(tmp_path / "missing"))
     assert r.returncode == 2
     assert "error" in json.loads(r.stdout)
+
+
+# ── dictated answers and unsplit (Grok r1 F1, F2) ────────────────────────────
+
+def _ingest_mixed(corpus: Path, n_dictated: int, n_emails: int):
+    sv.ingest([{"subject": f"answer {i}", "body": _plain(i)} for i in range(n_dictated)],
+              corpus, source="dictated")
+    sv.ingest([{"subject": f"email {i}", "body": _plain(100 + i)} for i in range(n_emails)],
+              corpus)
+
+
+def _sources(paths):
+    return sorted(
+        "dictated" if "**Source:** dictated" in p.read_text(encoding="utf-8") else "email"
+        for p in paths
+    )
+
+
+def test_ingest_marks_dictated_source_and_body_still_parses(tmp_path):
+    sv.ingest([{"subject": "a", "body": _plain(1)}], tmp_path, source="dictated")
+    text = next(tmp_path.glob("*.md")).read_text(encoding="utf-8")
+    assert "> **Source:** dictated" in text
+    assert voice_features.parse_email_body(text) == _plain(1)
+
+
+def test_ingest_rejects_unknown_source(tmp_path):
+    with pytest.raises(ValueError, match="source"):
+        sv.ingest([{"subject": "a", "body": _plain(1)}], tmp_path, source="other")
+
+
+def test_split_five_dictated_three_emails_holds_out_the_emails(tmp_path):
+    _ingest_mixed(tmp_path, 5, 3)
+    report = sv.split(tmp_path, k=3)
+    assert report["train_count"] == 5
+    assert _sources((tmp_path / "holdout").glob("*.md")) == ["email"] * 3
+    assert _sources(tmp_path.glob("*.md")) == ["dictated"] * 5
+
+
+def test_split_holds_out_only_the_emails_that_exist(tmp_path):
+    _ingest_mixed(tmp_path, 6, 2)
+    report = sv.split(tmp_path, k=3)
+    assert len(report["holdout"]) == 2
+    assert report["train_count"] == 6
+    assert report["holdout_short"] is True
+
+
+def test_split_full_holdout_is_not_short(tmp_path):
+    _ingest_mixed(tmp_path, 5, 3)
+    assert sv.split(tmp_path, k=3)["holdout_short"] is False
+
+
+def test_split_refuses_when_only_dictated(tmp_path):
+    _ingest_mixed(tmp_path, 8, 0)
+    with pytest.raises(ValueError, match="no sent emails"):
+        sv.split(tmp_path, k=3)
+    assert not any((tmp_path / "holdout").glob("*.md")) if (tmp_path / "holdout").exists() else True
+
+
+def test_split_emails_beyond_k_stay_in_training(tmp_path):
+    _ingest_mixed(tmp_path, 5, 6)
+    report = sv.split(tmp_path, k=3)
+    assert report["train_count"] == 8
+    assert _sources(tmp_path.glob("*.md")) == ["dictated"] * 5 + ["email"] * 3
+
+
+def test_unsplit_restores_and_split_runs_again(tmp_path):
+    _write_corpus(tmp_path, [_plain(i) for i in range(8)])
+    first = sv.split(tmp_path, k=3)
+    report = sv.unsplit(tmp_path)
+    assert report["restored"] == 3
+    assert len(list(tmp_path.glob("*.md"))) == 8
+    assert not (tmp_path / "holdout").exists()
+    assert sv.split(tmp_path, k=3)["holdout"] == first["holdout"]
+
+
+def test_unsplit_refuses_without_holdout(tmp_path):
+    _write_corpus(tmp_path, [_plain(i) for i in range(8)])
+    with pytest.raises(ValueError, match="holdout"):
+        sv.unsplit(tmp_path)
+
+
+def test_unsplit_refuses_name_collision_and_moves_nothing(tmp_path):
+    _write_corpus(tmp_path, [_plain(i) for i in range(8)])
+    held = sv.split(tmp_path, k=3)["holdout"]
+    (tmp_path / held[0]).write_text("# x\n\n> **Source:** test\n\nnew\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="exists"):
+        sv.unsplit(tmp_path)
+    assert len(list((tmp_path / "holdout").glob("*.md"))) == 3
+
+
+def test_cli_dictated_and_unsplit(tmp_path):
+    pasted = tmp_path / "answers.txt"
+    pasted.write_text("\n=====\n".join(f"Subject: a {i}\n{_plain(i)}" for i in range(5)),
+                      encoding="utf-8")
+    corpus = tmp_path / "corpus"
+    r = _run("ingest", "--input", str(pasted), "--corpus", str(corpus), "--source", "dictated")
+    assert r.returncode == 0, r.stderr
+    assert "dictated" in next(corpus.glob("*.md")).read_text(encoding="utf-8")
+    sv.ingest([{"subject": f"e {i}", "body": _plain(50 + i)} for i in range(3)], corpus)
+    assert _run("split", "--corpus", str(corpus)).returncode == 0
+    r = _run("unsplit", "--corpus", str(corpus))
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)["restored"] == 3
+
+
+# ── Fable r1 F2, F6, F8 ──────────────────────────────────────────────────────
+
+def test_ingest_overwrite_guard_moves_past_a_taken_name(tmp_path):
+    """n starts at the file count, so a file already named 001-<slug> collides."""
+    taken = tmp_path / "001-same-subject.md"
+    taken.write_text("# keep\n\n> **Source:** test\n\noriginal text\n", encoding="utf-8")
+    report = sv.ingest([{"subject": "Same subject", "body": _plain(1)}], tmp_path)
+    assert taken.read_text(encoding="utf-8").endswith("original text\n")
+    assert report["files"] == ["002-same-subject.md"]
+
+
+def test_ingest_count_line_states_population_and_exclusions(tmp_path):
+    report = sv.ingest(
+        [{"subject": "a", "body": "x" * 10}, {"subject": "b", "body": _plain(1)}], tmp_path
+    )
+    assert "population 2" in report["count"]
+    assert "included 1" in report["count"]
+    assert "under 90 characters 1" in report["count"]
+
+
+@pytest.mark.parametrize("k", [0, -1])
+def test_split_refuses_k_below_one(tmp_path, k):
+    _write_corpus(tmp_path, [_plain(i) for i in range(8)])
+    with pytest.raises(ValueError, match="k"):
+        sv.split(tmp_path, k=k)
+    assert len(list(tmp_path.glob("*.md"))) == 8
+
+
+# ── Fable r1 F5: a fresh clone's correction loop has a file to write ─────────
+
+LESSONS_TEMPLATE = ROOT / "examples" / "memory" / "lessons.md"
+
+
+def test_lessons_template_accepts_a_correction_through_the_writer(tmp_path):
+    """The template must be a file tools/lessons_write.py will append a row to."""
+    target = tmp_path / "lessons.md"
+    target.write_text(LESSONS_TEMPLATE.read_text(encoding="utf-8"), encoding="utf-8")
+    env = {"PYTHONIOENCODING": "utf-8", "PATH": "/usr/bin:/bin",
+           "LESSONS_PATH": str(target), "MEMORY_DIR": str(tmp_path)}
+    r = subprocess.run(
+        [sys.executable, str(TOOLS / "lessons_write.py"), "append-row",
+         "--pattern", "Draft opened with a thank-you for a call that never happened",
+         "--rule", "Open with the reason for writing", "--occurrences", "1",
+         "--promoted", "No", "--date", "2026-01-15"],
+        capture_output=True, text=True, env=env,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "| Draft opened with a thank-you" in target.read_text(encoding="utf-8")
+
+
+def test_setup_voice_skill_installs_the_lessons_template():
+    skill = (ROOT / ".claude" / "skills" / "setup-voice" / "SKILL.md").read_text(encoding="utf-8")
+    assert "examples/memory/lessons.md" in skill
+    assert "Write(memory/lessons.md)" in skill
