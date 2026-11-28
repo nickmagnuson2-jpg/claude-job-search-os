@@ -655,3 +655,37 @@ def test_a_placeholder_value_is_refused(bw, brief, capsys, argv):
     """Fable r1 F3: brief_check truncates its placeholder list at 8, so check each value."""
     out = _refused(bw, capsys, brief, argv[0], brief, *argv[1:])
     assert out["code"] == "bad_value" and "placeholder" in out["message"]
+
+
+# ---- review round 2 (Grok + Fable on 58128f81), org 67 ruling --------------------------------
+
+def test_a_reword_seen_only_on_the_candidate_side_fails_closed(bw, brief, capsys, monkeypatch):
+    """Grok r2 F2: the current text fully reviewed reads [], the candidate reads a line this
+    reader cannot place; that must refuse, not count as 'nothing voided'."""
+    real, old = bw.review_check, brief.read_text()
+
+    def fake(text, root, path):
+        if Path(root) != Path(ls.LEDGER_ROOT):
+            return real(text, root, path)  # the empty-root lines brief_check's diff drops
+        return [] if text == old else ["Codex review is missing for this text (openai)"]
+    monkeypatch.setattr(bw, "review_check", fake)
+    out = _refused(bw, capsys, brief, "add-row", brief, *ROW)
+    assert out["code"] == "review_coverage_unknown"
+    assert "Codex review is missing" in out["message"]
+
+
+def test_a_relative_path_without_needs_nick_is_still_editable(bw, brief, capsys, monkeypatch):
+    """Fable r2 F1: the old side named a relative parent, the candidate an absolute one."""
+    (brief.parent / "NEEDS-NICK.md").unlink()
+    monkeypatch.chdir(brief.parent.parent)
+    code, out = call(bw, capsys, "add-row", Path(brief.parent.name) / brief.name, *ROW)
+    assert code == 0, out
+    assert any("NEEDS-NICK.md does not exist" in p for p in out["old_problems"])
+
+
+def test_a_placeholder_in_a_field_name_is_refused(bw, brief, capsys):
+    """Grok r2 F3 / Fable r2 F2: field names skipped the per-value placeholder check."""
+    full = list(SEC)
+    full[full.index("Do")] = "<zz>"
+    out = _refused(bw, capsys, brief, "add-section", brief, *full)
+    assert out["code"] == "bad_value" and "placeholder" in out["message"]

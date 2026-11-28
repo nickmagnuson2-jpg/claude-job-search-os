@@ -190,6 +190,7 @@ def _render_section(a) -> list[str]:
         name = name.strip() if isinstance(name, str) else name
         if not name or re.search(r"[:*`\n\r]", name):
             raise WriteError("bad_value", f"field name {name!r} is empty or holds ':', '*', '`' or a newline")
+        _line_value(name, f"field name {name!r}")  # the placeholder check (Grok r2 F3, Fable r2 F2)
         out.append(f"- **{name}:** {_line_value(value, f'field {name!r}')}")
     return out
 
@@ -265,12 +266,16 @@ def checked(path: Path, old: str, new: str, void_reviews: bool) -> dict:
     if fresh:
         raise WriteError("new_problems", f"the edit adds {len(fresh)} brief_check problem(s); nothing written",
                          new_problems=fresh)
-    old_missing, unknown = _review_state(old, path)
+    old_missing, old_unknown = _review_state(old, path)
+    new_missing, new_unknown = _review_state(new, path)
+    # Either side unreadable means coverage is unknown: a reword seen only on the candidate
+    # side used to read as 'nothing voided' (Grok r2 F2).
+    unknown = old_unknown + [u for u in new_unknown if u not in old_unknown]
     if unknown and not void_reviews:
         raise WriteError("review_coverage_unknown", "cannot tell which reviews cover the current text "
                          f"({'; '.join(u[:200] for u in unknown)}); pass --void-reviews to write anyway",
                          review_lines=unknown)
-    voided = sorted(_review_state(new, path)[0] - old_missing)
+    voided = sorted(new_missing - old_missing)
     if voided and not void_reviews:
         raise WriteError("voids_reviews", f"the edit voids the review rows of famil(ies) {', '.join(voided)} "
                          "that cover the current text; pass --void-reviews to do it on purpose",
@@ -279,7 +284,9 @@ def checked(path: Path, old: str, new: str, void_reviews: bool) -> dict:
 
 
 def apply(path: Path, edit, void_reviews: bool) -> dict:
-    path = Path(path)
+    # Resolved first, so the current file and the candidate (mkstemp returns an absolute path)
+    # name the same parent in brief_check's strings (Fable r2 F1).
+    path = Path(path).resolve()
     if not path.is_file():
         raise WriteError("not_found", f"{path} is not an existing file; this writer never creates a brief")
     seen = {}
