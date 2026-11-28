@@ -1121,7 +1121,7 @@ def test_resolve_carries_the_first_pick_and_its_outcome(main, capsys):
     code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
     assert code == 0
     ev = [e for e in events(main) if e["type"] == "resolved"][0]
-    assert ev["first_pick"] == "b" and ev["picked_before_lean"] is True
+    assert ev["first_pick"] == "b" and "picked_before_lean" not in ev   # derived, never stored
     assert ev["first_pick_outcome"] == "correction"           # b against the hidden prediction a
     assert data["first_pick"] == "b"
 
@@ -1131,8 +1131,7 @@ def test_resolve_without_a_pick_records_none(main, capsys):
     rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: aa")
     run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
     ev = [e for e in events(main) if e["type"] == "resolved"][0]
-    assert ev["first_pick"] is None and ev["picked_before_lean"] is False
-    assert ev["first_pick_outcome"] is None
+    assert ev["first_pick"] is None and ev["first_pick_outcome"] is None
 
 
 def test_a_picked_event_edited_by_hand_refuses_resolve(main, capsys):
@@ -1264,14 +1263,17 @@ def test_a_correction_files_a_rule_candidate(main, capsys):
     code, data, _, _ = run(main, "resolve", "Q1", "--why", "the lean ignored part two's date",
                            capsys=capsys)
     assert code == 0 and data["outcome"] == "correction"
-    rc = [e for e in events(main) if e["type"] == "rule-candidate"]
-    assert len(rc) == 1
-    c = rc[0]
+    # Grok r1 F3 / Fable r1 F6: no second event to fail between appends; the candidate IS the
+    # resolved event's why.
+    assert [e["type"] for e in events(main)] == ["asked", "resolved"]
+    res = events(main)[-1]
+    assert res["why"] == "the lean ignored part two's date" and res["predicted"] == "a"
+    c = dw.rule_candidates(events(main))
+    assert len(c) == 1
+    c = c[0]
     assert c["id"] == "Q1" and c["why"] == "the lean ignored part two's date"
     assert c["option"] == "b" and c["predicted"] == "a" and c["owner"] == "alpha-work"
-    assert c["record_hash"] == dw.record_hash(c)
-    res = [e for e in events(main) if e["type"] == "resolved"][0]
-    assert res["why"] == "the lean ignored part two's date"
+    assert c["class"] == "scope" and c["closed"] is False
     assert data["rule_candidate"]["why"] == "the lean ignored part two's date"
 
 
@@ -1295,7 +1297,7 @@ def test_option_none_resolves_as_new_direction(main, capsys):
     assert code == 0 and data["outcome"] == "new-direction"
     res = [e for e in events(main) if e["type"] == "resolved"][0]
     assert res["option"] == "none" and res["outcome"] == "new-direction"
-    assert [e["type"] for e in events(main)].count("rule-candidate") == 1
+    assert len(dw.rule_candidates(events(main))) == 1
     new = next_items(ws)[-1]
     assert "Q1" in new["action"] and "none of the options" in new["action"]
     assert "back to the drawing board" in new["action"]
@@ -1358,3 +1360,31 @@ def test_rule_candidates_lists_open_ones_only(main, capsys):
     p = dw.paths(main)
     cands = dw.rule_candidates(dw.load_events(p["questions"]))
     assert [(c["id"], c["closed"]) for c in cands] == [("Q1", True), ("Q2", False)]
+
+
+# ---------------------------------------------------------------- r1 fixes (Grok + Fable, 2026-11-28)
+
+def test_an_org_question_whose_org_file_refuses_add_next_gets_a_dated_section(main, capsys):
+    """Grok r1 F2 / Fable r1 F3: the owner file IS the org file, and add_section must still run."""
+    org = main / "data" / "workstreams" / "overnight-swarm.md"   # heading only: no next block
+    add(main, capsys, owner="org", cls="order")
+    rule(main, "overnight-swarm", "RULING Q1 | option: a | reason: fine | window: org")
+    code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    assert code == 0 and data["next_item"]["status"] == "fallback-section"
+    assert "Q1 ruling: next item" in org.read_text(encoding="utf-8")
+
+
+def test_a_why_on_a_resolved_event_is_an_open_candidate_until_closed(main, capsys):
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: b | reason: x | window: aa")
+    run(main, "resolve", "Q1", "--why", "a one line why", capsys=capsys)
+    code, data, _, _ = run(main, "check", capsys=capsys)
+    assert data["rule_candidates_open"] == ["Q1"]
+    run(main, "close-candidate", "Q1", "--to", "memory/feedback_x.md", capsys=capsys)
+    code, data, _, _ = run(main, "check", capsys=capsys)
+    assert data["rule_candidates_open"] == []
+
+
+def test_check_says_first_picks_are_display_only(main, capsys):
+    code, data, _, _ = run(main, "check", capsys=capsys)
+    assert "display-only" in data["first_picks"] and "Q54" in data["first_picks"]

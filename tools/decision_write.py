@@ -69,16 +69,20 @@ Rulings become work and rules (S6, overnight 2026-11-29). Before it, 3 of the 11
 not be recorded (Q23, Q24, Q36), and resolve wrote no work for anyone, routed or not.
   - TWO-STEP: `show` prints a question with no lean; `pick` records Nick's first pick as a sealed
     "picked" event and only then prints the lean. resolve copies the pick and its outcome against
-    the hidden prediction onto the resolved event, and the ladder counts it as a blind item.
+    the hidden prediction onto the resolved event. FIRST PICKS ARE DISPLAY-ONLY: list, takeover
+    and the morning page still print every lean, so a pick cannot be proven blind (Fable + Grok
+    r1 F1, P0). The ladder counts them (first_picks, first_pick_corrections) and never lets them
+    move a rung until Nick makes the two-step the default (Q54).
   - NEXT ITEM: resolve appends a next item to the question's OWN workstream (owner_file), never to
     a route, so an UNROUTED question still produces work. If that file refuses, the item goes to
     the organizer's file naming the intended file and the refusal; if that refuses too, as a dated
     section there; if everything refuses, the resolve still lands, the item is printed, and
     `check` lists it under unwritten_next. Written BEFORE the resolved event, so a crash between
     them leaves a duplicate item on retry, never a ruling without one.
-  - WHY: a correction (or new direction) refuses without `--why "<one line>"`, stores it on the
-    resolved event and appends a sealed "rule-candidate" event; `close-candidate` records where
-    the rule went. learning_ledger.py reads these as its rulings lane.
+  - WHY: a correction (or new direction) refuses without `--why "<one line>"` and stores it, with
+    the prediction it overturned, on the resolved event. That event IS the rule candidate (one
+    append, so no second event can fail to land: Grok r1 F3); `close-candidate` records where the
+    rule went. learning_ledger.py reads these as its rulings lane.
   - NONE: `RULING Q12 | option: none | ...` records a ruling that rejects every option (outcome
     new-direction, a correction on the ladder). `none` is reserved: add refuses it as a label.
 """
@@ -152,6 +156,9 @@ LEAN_FIELDS = ("lean", "lean_label", "lean_shown", "rests_on", "if_nothing", "gr
 RULING_RE = re.compile(r"^RULING (Q\d+) \| option: *(\S+) *\| reason: *(.*?) *\| window: *(.*?) *$")
 NONE_OPTION = "none"          # a ruling that rejects every option (S6); reserved as a label
 CORRECTING = ("correction", "new-direction")   # outcomes that need a why and file a candidate
+FIRST_PICKS_NOTE = ("first picks are display-only: they never move a rung until the two-step "
+                    "(show, pick, then lean) is the default (Q54); list and the morning page "
+                    "still print every lean")
 SHOW_HIDDEN = ("lean", "lean_label", "rests_on")   # what `show` withholds until the first pick
 
 
@@ -811,28 +818,34 @@ def write_next_item(p: dict, q: dict, ruling: dict) -> dict:
         return dict(rec, status="unwritten", file=None, refusals=refusals + [r.code])
     org_rel = org.resolve().relative_to(main).as_posix() if org.exists() else None
     fb_action = f"[for {intended}: add_next refused {rec['refusal']}] {action}"
-    if org.resolve() != target.resolve():
+    if org.resolve() != target.resolve():       # the org file's add_next already refused above
         try:
             ww.add_next(org, fb_action, done_when)
             return dict(rec, status="fallback", file=org_rel, action=fb_action)
         except ww.WriteError as e:
             refusals.append(e.code)
-        body = (f"- next item for {intended} (add_next refused {rec['refusal']}; this file "
-                f"refused it too: {refusals[-1]})\n- action: {action}\n- done when: {done_when}")
-        try:
-            ww.add_section(org, f"{q['id']} ruling: next item for {intended}", body)
-            return dict(rec, status="fallback-section", file=org_rel)
-        except ww.WriteError as e:
-            refusals.append(e.code)
+    # A dated section in the org file, for every owner, the org included (Grok r1 F2).
+    body = (f"- next item for {intended} (refused: {', '.join(refusals)})\n"
+            f"- action: {action}\n- done when: {done_when}")
+    try:
+        ww.add_section(org, f"{q['id']} ruling: next item for {intended}", body)
+        return dict(rec, status="fallback-section", file=org_rel)
+    except ww.WriteError as e:
+        refusals.append(e.code)
     return dict(rec, status="unwritten", file=None, refusals=refusals)
 
 
 def rule_candidates(events: list) -> list:
-    """Every rule-candidate event, in file order, with whether a candidate-closed event names it
-    and where the rule went."""
+    """Every rule candidate, in file order: a resolved event carrying a why (a correction or new
+    direction since S6), with its question's owner and class, whether a candidate-closed event
+    names it, and where the rule went."""
+    asked = {e["id"]: e for e in events if e.get("type") == "asked"}
     closed = {e["id"]: e.get("to") for e in events if e.get("type") == "candidate-closed"}
-    return [dict(e, closed=e["id"] in closed, to=closed.get(e["id"]))
-            for e in events if e.get("type") == "rule-candidate"]
+    return [{"id": e["id"], "at": e.get("at"), "why": e["why"], "option": e.get("option"),
+             "predicted": e.get("predicted"), "outcome": e.get("outcome"),
+             "owner": asked.get(e["id"], {}).get("owner"), "class": asked.get(e["id"], {}).get("class"),
+             "closed": e["id"] in closed, "to": closed.get(e["id"])}
+            for e in events if e.get("type") == "resolved" and e.get("why")]
 
 
 def cmd_close_candidate(p: dict, a) -> dict:
@@ -902,17 +915,12 @@ def cmd_resolve(p: dict, a) -> dict:
             "file": ruling["file"], "line": ruling["line"], "line_hash": ruling["line_hash"],
             "outcome": outcome, "lean_shown": q.get("lean_shown") is True,
             "lean_label": q.get("lean_label"),
-            "first_pick": first_pick, "picked_before_lean": pick is not None,
+            "first_pick": first_pick,
             "first_pick_outcome": (None if pick is None
                                    else "agree" if first_pick == pred["option"] else "correction"),
-            "why": why, "next_item": nxt,
+            "why": why, "predicted": pred["option"] if why is not None else None,
+            "next_item": nxt,
             "approval": "none", "payload_hash": sha(payload), "signature": None}))
-        candidate = None
-        if why is not None:
-            candidate = sealed({"type": "rule-candidate", "id": a.id, "at": now(), "why": why,
-                                "option": ruling["option"], "predicted": pred["option"],
-                                "owner": q["owner"], "class": q["class"]})
-            append(p["questions"], candidate)
         if topic:
             with inbox_lock.file_lock(p["topics"]):
                 append(p["topics"], topic)
@@ -922,7 +930,7 @@ def cmd_resolve(p: dict, a) -> dict:
            "ruling": ruling, "prediction": {"option": pred["option"], "reason": pred["reason"]},
            "outcome": outcome, "lean_shown": q.get("lean_shown") is True, "approval": "none",
            "first_pick": first_pick, "next_item": nxt}
-    if candidate:
+    if why is not None:
         out["rule_candidate"] = {"id": a.id, "why": why}
     if topic:
         out["topic"] = {"key": topic["key"], "file": topic["file"], "line": topic["line_at_add"],
@@ -981,10 +989,10 @@ def ladder(events: list, now: datetime | None = None) -> dict:
     correction voids it until 20 more. last_ruling_at is the latest blind ruling, for display;
     last_shown_ruling_at is the latest shown-lean one (org 9f, 11-28: the 21 shown-lean rulings
     of that day were invisible in last_ruling_at).
-    Shown-lean rulings are counted apart and never feed the rung, EXCEPT a first pick recorded
-    before the lean was shown (S6 `pick`): it is blind to the lean, so it feeds the rung with its
-    own outcome against the hidden prediction (first_picks, first_pick_corrections). A
-    new-direction ruling (option none) is a correction. Order is the resolve time."""
+    Shown-lean rulings are counted apart and never feed the rung. A first pick (S6 `pick`) is
+    COUNTED only, never fed to the rung (FIRST_PICKS_NOTE; Fable + Grok r1 F1): the rung and
+    every other counter read exactly as they would with no pick events. A new-direction ruling
+    (option none) is a correction. Order is the resolve time."""
     now = now or datetime.now(timezone.utc)
     cls_of = {e["id"]: e.get("class") for e in events if e.get("type") == "asked"}
     res = sorted((e for e in events if e.get("type") == "resolved" and e.get("id") in cls_of),
@@ -998,12 +1006,11 @@ def ladder(events: list, now: datetime | None = None) -> dict:
             "days_since_ruling": None, "first_picks": 0, "first_pick_corrections": 0,
             "new_directions": 0, "last_shown_ruling_at": None, "days_since_shown_ruling": None})
         outcome = e.get("outcome")
-        if e.get("picked_before_lean") is True and e.get("first_pick_outcome") in ("agree", "correction"):
-            outcome = e["first_pick_outcome"]
+        if e.get("first_pick") is not None:
             c["first_picks"] += 1
-            if outcome == "correction":
+            if e.get("first_pick_outcome") == "correction":
                 c["first_pick_corrections"] += 1
-        elif e.get("lean_shown") is True:
+        if e.get("lean_shown") is True:
             c["shown_rulings"] += 1
             c["last_shown_ruling_at"] = e.get("at")
             continue
@@ -1103,7 +1110,7 @@ def cmd_check(p: dict) -> tuple[dict, int]:
                  and isinstance(e.get("next_item"), dict) and e["next_item"].get("status") == "unwritten"]
     return ({"status": "ok" if not problems else "problems", "problems": problems,
              "promote": promote, "overrides": overrides, "citations": cited,
-             "unwritten_next": unwritten,
+             "unwritten_next": unwritten, "first_picks": FIRST_PICKS_NOTE,
              "rule_candidates_open": [c["id"] for c in rule_candidates(events) if not c["closed"]],
              "ladder": ladder(events)},
             (1 if problems else 0))

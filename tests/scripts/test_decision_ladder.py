@@ -317,16 +317,20 @@ def test_newest_org_row_helper():
     assert dw.newest_org_row(["no table here"]) == []
 
 
-# --- S6 (overnight-112926): first picks made before the lean, and the shown-ruling clock -------
+# --- S6 (overnight-112926): first picks counted for display; the shown-ruling clock ----------
 # Org 9f 12:3x: last_ruling_at is the latest BLIND ruling, so the 21 shown-lean rulings of 11-28
-# were invisible in it. A first pick recorded before the lean is shown is blind to the lean, so
-# it feeds the rung with its own outcome against the hidden prediction.
+# were invisible in it. Fable r1 F1 / Grok r1 F1 (P0): the morning page prints every lean, so a
+# pick cannot be proven blind; first picks are COUNTED and never move the rung until Nick makes
+# the two-step the default (Q54). Fable r1 F2: the ruling's own outcome still reaches the counters.
 
-def picked(i, cls, first_outcome, day):
-    return [asked(i, cls, shown=True),
-            {"type": "resolved", "id": f"Q{i}", "outcome": "agree", "lean_shown": True,
-             "picked_before_lean": True, "first_pick": "a", "first_pick_outcome": first_outcome,
-             "at": (T0 + timedelta(days=day)).isoformat()}]
+def with_pick(evs, first="b", first_outcome="correction"):
+    out = []
+    for e in evs:
+        if e["type"] == "resolved":
+            # picked_before_lean is what 3bda1ea8 wrote; the ladder must ignore it now.
+            e = dict(e, first_pick=first, first_pick_outcome=first_outcome, picked_before_lean=True)
+        out.append(e)
+    return out
 
 
 def test_last_shown_ruling_at_is_reported_beside_the_blind_one():
@@ -343,22 +347,35 @@ def test_no_shown_ruling_leaves_the_shown_clock_empty():
     assert c["last_shown_ruling_at"] is None and c["days_since_shown_ruling"] is None
 
 
-def test_twenty_first_picks_before_the_lean_climb_to_r2():
-    evs = []
-    for n in range(20):
-        evs += picked(n + 1, "scope", "agree", n)
-    c = dw.ladder(evs, now=at(21))["scope"]
-    assert c["first_picks"] == 20 and c["rung"] == "R2"
-    assert c["shown_rulings"] == 0                     # a first pick is not a shown-lean ruling
+PICK_COUNTERS = ("first_picks", "first_pick_corrections")
 
 
-def test_a_first_pick_correction_demotes():
-    evs = []
-    for n in range(20):
-        evs += picked(n + 1, "scope", "agree", n)
-    evs += picked(21, "scope", "correction", 21)
-    c = dw.ladder(evs, now=at(22))["scope"]
-    assert c["rung"] == "R1" and c["corrections"] == 1 and c["first_pick_corrections"] == 1
+@pytest.mark.parametrize("shown", [True, False])
+@pytest.mark.parametrize("outcomes", [["agree"] * 20, ["agree"] * 19 + ["correction"],
+                                      ["agree"] * 20 + ["new-direction"], ["amendment", "agree"]])
+def test_picks_leave_the_rung_and_every_other_counter_identical(shown, outcomes):
+    """Org 1e condition 1: the same queue with and without pick events reads the same."""
+    base = history(outcomes, shown=shown)
+    plain = dw.ladder(base, now=at(40))["workstream-status"]
+    picked = dw.ladder(with_pick(base), now=at(40))["workstream-status"]
+    assert {k: v for k, v in picked.items() if k not in PICK_COUNTERS} == \
+           {k: v for k, v in plain.items() if k not in PICK_COUNTERS}
+    assert picked["first_picks"] == len(outcomes) and plain["first_picks"] == 0
+    assert picked["first_pick_corrections"] == len(outcomes)
+
+
+def test_twenty_shown_lean_picks_never_climb():
+    c = dw.ladder(with_pick(history(["agree"] * 20, cls="scope", shown=True), "a", "agree"),
+                  now=at(21))["scope"]
+    assert c["rung"] == "R1" and c["first_picks"] == 20 and c["shown_rulings"] == 20
+
+
+def test_the_ruling_outcome_reaches_the_counters_when_a_pick_exists():
+    """Fable r1 F2: a matching pick must not hide a new-direction ruling from the counters."""
+    evs = with_pick(history(["agree"] * 20 + ["new-direction"]), "a", "agree")
+    c = dw.ladder(evs, now=at(30))["workstream-status"]
+    assert c["rung"] == "R1" and c["corrections"] == 1 and c["new_directions"] == 1
+    assert c["first_pick_corrections"] == 0
 
 
 def test_a_new_direction_outcome_counts_as_a_correction():

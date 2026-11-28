@@ -441,17 +441,12 @@ def _resolved(i, outcome, option="b", why=None):
          "outcome": outcome, "option": option}
     if why:
         e["why"] = why
+        e["predicted"] = "a"
     return e
 
 
-def _candidate(i, why, option="b"):
-    return {"type": "rule-candidate", "id": f"Q{i}", "at": f"2026-11-2{i}T10:00:01+00:00",
-            "why": why, "option": option, "predicted": "a", "owner": "alpha-work", "class": "scope"}
-
-
 def test_a_rule_candidate_is_a_due_record_in_the_rulings_lane(tmp_path):
-    root, mem = queue_repo(tmp_path, [_asked(1), _resolved(1, "correction", why="w one"),
-                                      _candidate(1, "w one")])
+    root, mem = queue_repo(tmp_path, [_asked(1), _resolved(1, "correction", why="w one")])
     report = ll.collect(root, mem)
     recs = [r for r in report["records"] if r["lane"] == "rulings"]
     assert len(recs) == 1
@@ -463,12 +458,20 @@ def test_a_rule_candidate_is_a_due_record_in_the_rulings_lane(tmp_path):
 
 def test_a_closed_candidate_is_promoted_and_not_due(tmp_path):
     root, mem = queue_repo(tmp_path, [
-        _asked(1), _resolved(1, "correction", why="w"), _candidate(1, "w"),
+        _asked(1), _resolved(1, "correction", why="w"),
         {"type": "candidate-closed", "id": "Q1", "at": "2026-11-22T00:00:00+00:00",
          "to": "memory/feedback_x.md"}])
     r = [r for r in ll.collect(root, mem)["records"] if r["lane"] == "rulings"][0]
     assert r["due"] is False and r["disposition"] == ll.DISPOSITION_DONE
     assert "memory/feedback_x.md" in r["evidence"]
+
+
+def test_the_candidate_is_the_resolved_events_why_with_no_second_event(tmp_path):
+    """Grok r1 F3 / Fable r1 F6: a why whose second append failed never drained."""
+    root, mem = queue_repo(tmp_path, [_asked(1), _resolved(1, "correction", why="only here")])
+    r = [r for r in ll.collect(root, mem)["records"] if r["lane"] == "rulings"][0]
+    assert r["due"] is True and r["what"] == "only here"
+    assert "alpha-work" in r["evidence"] and "scope" in r["evidence"]
 
 
 def test_a_correction_from_before_the_why_field_is_listed_never_due(tmp_path):
@@ -479,7 +482,7 @@ def test_a_correction_from_before_the_why_field_is_listed_never_due(tmp_path):
 
 def test_a_new_direction_is_a_rulings_record(tmp_path):
     root, mem = queue_repo(tmp_path, [_asked(1), _resolved(1, "new-direction", option="none",
-                                                           why="redo"), _candidate(1, "redo", "none")])
+                                                           why="redo")])
     recs = [r for r in ll.collect(root, mem)["records"] if r["lane"] == "rulings"]
     assert len(recs) == 1 and recs[0]["due"] is True
 
@@ -508,8 +511,7 @@ def test_a_corrupt_queue_is_a_defect_record_never_due(tmp_path):
 
 
 def test_a_worktree_reads_the_main_checkout_queue(tmp_path):
-    root, mem = queue_repo(tmp_path, [_asked(1), _resolved(1, "correction", why="w"),
-                                      _candidate(1, "w")])
+    root, mem = queue_repo(tmp_path, [_asked(1), _resolved(1, "correction", why="w")])
     (root / ".git" / "worktrees" / "x").mkdir(parents=True)
     wt = tmp_path / "wt"
     wt.mkdir()

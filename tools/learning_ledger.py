@@ -219,8 +219,8 @@ def read_rulings(repo_root: Path) -> list[dict]:
 
     Read through decision_write, from the MAIN checkout (a worktree reads the live queue, as
     every decision_write command does). One record per correction or new-direction ruling:
-      - with a rule-candidate event (the one-line why resolve now demands): due until a
-        candidate-closed event says where the rule went, then promoted;
+      - with a why on the resolved event (the one-line why resolve now demands; the event is the
+        candidate): due until a candidate-closed event says where the rule went, then promoted;
       - without one (resolved before the why existed): listed, never due, because there is no
         why to turn into a rule and inventing one would be a guess.
     Agreements and amendments are not records: they confirm the prediction, nothing to learn.
