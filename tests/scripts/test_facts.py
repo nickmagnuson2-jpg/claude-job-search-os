@@ -1050,3 +1050,133 @@ def test_a_ban_before_a_semicolon_does_not_excuse_the_next_clause(line):
     # reporting a line, never toward excusing a stale form.
     hits = {h["key"]: h["held"] for h in facts.judge_text(line, _acme_pair(), **KW)}
     assert hits["role_title.acme"] is None
+
+
+# ---------------------------------------------------------------- set: the one writer
+
+NEW = ('<!-- fact: reports_to.acme | as_of: 2026-10-02 | source: nick "name the CEO" '
+       '| forms: cv=reporting to the CEO -->')
+
+
+def _home(root):
+    return (root / "data/projects/acme.md").read_text()
+
+
+def test_set_writes_a_valid_record_under_its_field_line(tmp_path):
+    root = make_repo(tmp_path)
+    r = run(root, "set", "--home", "data/projects/acme.md", "--under", "**Role:**",
+            "--record", NEW)
+    assert r.returncode == 0, r.stderr
+    lines = _home(root).splitlines()
+    i = next(n for n, l in enumerate(lines) if "**Role:**" in l)
+    # placed after the field line and the record already under it, indented like it
+    assert lines[i + 1].strip() == TITLE
+    assert lines[i + 2] == "  " + NEW
+    assert run(root, "get", "reports_to.acme").stdout.strip() == "reporting to the CEO"
+
+
+def test_set_refuses_a_malformed_record_and_writes_nothing(tmp_path):
+    root = make_repo(tmp_path)
+    before = _home(root)
+    bad = NEW.replace("as_of: 2026-10-02", "as_of: 10/02/2026")
+    r = run(root, "set", "--home", "data/projects/acme.md", "--under", "**Role:**",
+            "--record", bad)
+    assert r.returncode == 1
+    assert "YYYY-MM-DD" in r.stderr
+    assert _home(root) == before
+
+
+@pytest.mark.parametrize("record", [
+    "fact: reports_to.acme | as_of: 2026-10-02 | source: agent | forms: cv=x",     # no comment
+    NEW + " " + NEW,                                                               # two records
+    NEW.replace("-->", ""),                                                        # unclosed
+    NEW.replace("\n", "") + "\n" + NEW,                                            # two lines
+])
+def test_set_takes_exactly_one_closed_record_on_one_line(tmp_path, record):
+    root = make_repo(tmp_path)
+    before = _home(root)
+    r = run(root, "set", "--home", "data/projects/acme.md", "--under", "**Role:**",
+            "--record", record)
+    assert r.returncode == 1, r.stdout
+    assert _home(root) == before
+
+
+def test_set_refuses_a_record_that_conflicts_with_one_in_the_homes(tmp_path):
+    root = make_repo(tmp_path)
+    before = _home(root)
+    clash = TITLE.replace("cv=Chief of Widgets, Gadgets", "cv=Something Else")
+    r = run(root, "set", "--home", "data/goals.md", "--under", "# Goals", "--record", clash)
+    assert r.returncode == 1
+    assert "disagree" in r.stderr
+    assert _home(root) == before and (root / "data/goals.md").read_text() == "# Goals\n"
+
+
+def test_set_refuses_a_file_that_is_not_a_home(tmp_path):
+    root = make_repo(tmp_path)
+    (root / "data/networking.md").write_text("# Net\n- **Role:** x\n")
+    r = run(root, "set", "--home", "data/networking.md", "--under", "**Role:**", "--record", NEW)
+    assert r.returncode == 2
+    assert "not a home" in r.stderr
+    assert "fact:" not in (root / "data/networking.md").read_text()
+
+
+@pytest.mark.parametrize("anchor,why", [("**Nope:**", "no line"), ("Chief", "2 lines")])
+def test_set_needs_an_anchor_matching_exactly_one_line(tmp_path, anchor, why):
+    root = make_repo(tmp_path)
+    (root / "data/projects/acme.md").write_text(
+        "# Acme Chief\n\n- **Role:** Chief of Widgets\n")
+    before = _home(root)
+    r = run(root, "set", "--home", "data/projects/acme.md", "--under", anchor, "--record", NEW)
+    assert r.returncode == 2
+    assert why in r.stderr
+    assert _home(root) == before
+
+
+def test_set_ignores_the_anchor_inside_a_fact_record(tmp_path):
+    """An anchor text that also sits inside a record line still names the one field line."""
+    root = make_repo(tmp_path)
+    r = run(root, "set", "--home", "data/projects/acme.md", "--under", "Chief of Widgets",
+            "--record", NEW)
+    assert r.returncode == 0, r.stderr
+
+
+def test_set_is_idempotent(tmp_path):
+    root = make_repo(tmp_path)
+    args = ("set", "--home", "data/projects/acme.md", "--under", "**Role:**", "--record", NEW)
+    assert run(root, *args).returncode == 0
+    once = _home(root)
+    r = run(root, *args)
+    assert r.returncode == 0 and '"unchanged"' in r.stdout
+    assert _home(root) == once
+
+
+def test_set_refuses_when_a_home_already_holds_a_malformed_record(tmp_path):
+    root = make_repo(tmp_path)
+    (root / "data/goals.md").write_text("# Goals\n<!-- fact: broken -->\n")
+    before = _home(root)
+    r = run(root, "set", "--home", "data/projects/acme.md", "--under", "**Role:**", "--record", NEW)
+    assert r.returncode == 2
+    assert _home(root) == before
+
+
+def test_set_dry_run_writes_nothing_and_reports_the_line(tmp_path):
+    root = make_repo(tmp_path)
+    before = _home(root)
+    r = run(root, "set", "--home", "data/projects/acme.md", "--under", "**Role:**",
+            "--record", NEW, "--dry-run")
+    assert r.returncode == 0, r.stderr
+    assert '"dry-run"' in r.stdout and '"line": 5' in r.stdout
+    assert _home(root) == before
+
+
+def test_set_refuses_a_home_reached_through_the_sealed_sibling(tmp_path):
+    root = make_repo(tmp_path / "repo")
+    sealed = tmp_path / (root.name + "-sealed")
+    sealed.mkdir()
+    target = sealed / "acme.md"
+    target.write_text("# Acme\n- **Role:** x\n")
+    (root / "data/projects/acme.md").unlink()
+    (root / "data/projects/acme.md").symlink_to(target)
+    r = run(root, "set", "--home", "data/projects/acme.md", "--under", "**Role:**", "--record", NEW)
+    assert r.returncode == 2
+    assert "fact:" not in target.read_text()

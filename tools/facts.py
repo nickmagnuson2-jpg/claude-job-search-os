@@ -44,6 +44,14 @@ EXIT CODES (absence is never printed as a value)
             (listed in its JSON) | 2 a home or the records file is unreadable or sealed
   sweep:    0 no stale form | 1 stale forms listed | 2 a scope is empty, unreadable or
             sealed, no records, or a malformed or conflicting record
+  set:      0 written, or already present (unchanged) | 1 the record is malformed, not one
+            closed record on one line, or conflicts with a record in the homes
+            | 2 the file is not a home, the anchor matches 0 or 2+ lines, or a home is
+            unreadable, sealed or already holds a malformed record
+
+`set` is the ONE writer of a record (owner ruling, 2026-11-28: every governed state needs a
+codified writer). It validates with the same parser and resolve() the readers use, then
+writes the line under the field it describes, indented, after any record already there.
 
 Every real key and value lives in gitignored files; this file holds only generic code.
 """
@@ -677,6 +685,66 @@ def nightly(root: Path, today: date, records_file: Path | None = None,
                 "today": today.isoformat(), "error": f"{type(e).__name__}: {e}"}
 
 
+# ---------------------------------------------------------------- set (the one writer)
+
+class Refused(Exception):
+    """set refuses: exit 1 for the record itself, exit 2 for where it would go."""
+
+    def __init__(self, msg: str, code: int):
+        super().__init__(msg)
+        self.code = code
+
+
+def _one_record(record: str) -> Record:
+    """The single closed record on a single line, parsed; Refused(1) otherwise."""
+    if "\n" in record or "\r" in record:
+        raise Refused("the record must be one line", 1)
+    line = record.strip()
+    if not (RECORD_START.match(line) and line.endswith("-->")):
+        raise Refused("the record must be one '<!-- fact: ... -->' comment", 1)
+    recs, errs = scan_text(line, "<record>")
+    if errs:
+        raise Refused(errs[0].replace("<record>:1: ", ""), 1)
+    if len(recs) != 1:
+        raise Refused(f"the record line holds {len(recs)} records, not 1", 1)
+    return recs[0]
+
+
+def set_record(root: Path, home: str, under: str, record: str, dry_run: bool = False) -> dict:
+    """Validate `record` and write it under the one line of `home` containing `under`."""
+    root = Path(root)
+    new = _one_record(record)
+    homes = home_paths(root)
+    target = root / home
+    if target.resolve() not in {p.resolve() for p in homes} or Path(home).is_absolute():
+        raise Refused(f"{home} is not a home ({', '.join(HOME_GLOBS + HOME_FILES)})", 2)
+    records, errors = load(root)          # guards the sealed paths of every home
+    if errors:
+        raise Refused(f"a home already holds a malformed record: {errors[0]}", 2)
+    resolve([r for r in records if r.key == new.key] + [new])   # Conflict -> exit 1
+    text = target.read_text(encoding="utf-8")
+    lines = text.splitlines(keepends=True)
+    if any(l.strip() == record.strip() for l in lines):
+        return {"status": "unchanged", "home": home, "key": new.key}
+    hits = [i for i, l in enumerate(lines) if under in FACT_COMMENT_RE.sub("", l)]
+    if len(hits) != 1:
+        where = "no line" if not hits else f"{len(hits)} lines ({', '.join(str(i + 1) for i in hits[:5])})"
+        raise Refused(f"--under {under!r} must match exactly one line of {home}; it matches {where}", 2)
+    at = hits[0] + 1
+    while at < len(lines) and RECORD_START.match(lines[at].strip()):
+        at += 1
+    if lines[hits[0]] and not lines[hits[0]].endswith("\n"):
+        lines[hits[0]] += "\n"
+    lines.insert(at, "  " + record.strip() + "\n")
+    out = {"status": "dry-run" if dry_run else "written", "home": home, "key": new.key,
+           "line": at + 1}
+    if not dry_run:
+        tmp = target.with_name(f".{target.name}.facts-set.tmp")
+        tmp.write_text("".join(lines), encoding="utf-8")
+        os.replace(tmp, target.resolve())
+    return out
+
+
 # ---------------------------------------------------------------- CLI
 
 def _cmd_get(args, root) -> int:
@@ -730,6 +798,19 @@ def _cmd_sweep(args, root) -> int:
     return 1 if report["drift"] else 0
 
 
+def _cmd_set(args, root) -> int:
+    try:
+        out = set_record(root, args.home, args.under, args.record, args.dry_run)
+    except Refused as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return e.code
+    except Conflict as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return 1
+    print(json.dumps(out, indent=2))
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--repo-root", default=".")
@@ -744,10 +825,16 @@ def main(argv=None) -> int:
     s.add_argument("--today")
     s.add_argument("--copy", action="append", default=[],
                    help="an extra copy file to check (repeatable), in addition to the registered list")
+    w = sub.add_parser("set", help="validate a record and write it under its field line")
+    w.add_argument("--home", required=True, help="repo-relative home file")
+    w.add_argument("--under", required=True, help="text of the one field line it goes under")
+    w.add_argument("--record", required=True, help="the whole '<!-- fact: ... -->' line")
+    w.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
     root = Path(args.repo_root).resolve()
     try:
-        return {"get": _cmd_get, "validate": _cmd_validate, "sweep": _cmd_sweep}[args.cmd](args, root)
+        return {"get": _cmd_get, "validate": _cmd_validate, "sweep": _cmd_sweep,
+                "set": _cmd_set}[args.cmd](args, root)
     except (Unreadable, Conflict, ValueError) as e:   # a conflict is an error (Fable F4); validate reports one as exit 1
         print(f"ERROR: {e}", file=sys.stderr)
         return 2
