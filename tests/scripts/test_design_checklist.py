@@ -1015,3 +1015,42 @@ def test_line_separator_in_what_does_not_split_the_row(tmp_path, sep):
     assert r.returncode == 0, r.stdout
     assert len(f.read_text().splitlines()) == 1
     assert dc.evaluate_shadow(f)["rows"] == 1
+
+
+# --- Grok r3 F1 (org 1e: P1, fix): a conftest.py on the tests' paths changes what they check --
+
+def _conftest(repo, rel, text):
+    p = repo / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text)
+    _g(repo, "add", rel)
+    _g(repo, "commit", "-qm", f"edit {rel}")
+
+
+@pytest.mark.parametrize("rel", ["tests/conftest.py", "conftest.py"])
+def test_landing_refuses_a_conftest_change_after_a_clean_record(repo, rel):
+    _rec(repo, _mc_json(repo))
+    _conftest(repo, rel, "import pytest\ncollect_ignore = ['test_t.py']\n")
+    out = _land(repo)
+    assert not out["ok"] and "changed since the record" in out["problems"][0], out
+
+
+def test_record_refuses_a_conftest_change_between_run_commit_and_head(repo):
+    run = _mc_json(repo)
+    old = _g(repo, "rev-parse", "HEAD")
+    _conftest(repo, "tests/conftest.py", "collect_ignore = ['test_t.py']\n")
+    with pytest.raises(dc.RowError) as e:
+        dc.mutation_record(repo, "feat", run, _main_root(repo), run_commit=old)
+    assert "tests/conftest.py" in str(e.value)
+
+
+def test_a_conftest_on_another_tree_does_not_void_the_record(repo):
+    _rec(repo, _mc_json(repo))
+    _conftest(repo, "docs/conftest.py", "X = 1\n")
+    assert _land(repo)["ok"]
+
+
+def test_conftest_paths_for_a_test_file():
+    assert dc.conftest_paths(["tests/scripts/test_x.py"]) == [
+        "tests/scripts/conftest.py", "tests/conftest.py", "conftest.py"]
+    assert dc.conftest_paths([]) == []

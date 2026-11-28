@@ -277,6 +277,21 @@ def _resolves(wt: Path, commit: str) -> bool:
     return _git(["cat-file", "-e", f"{commit}^{{commit}}"], wt)[0] == 0
 
 
+def conftest_paths(tests) -> list:
+    """Every conftest.py pytest loads for these test files: one per directory from each
+    test's own up to the repo root. A change there alters what the listed tests check
+    without touching them (Grok r3 F1, org 1e ruling 2026-11-28)."""
+    out = []
+    for t in tests:
+        d = Path(t).parent
+        while True:
+            out.append(str(d / "conftest.py") if str(d) != "." else "conftest.py")
+            if str(d) in (".", ""):
+                break
+            d = d.parent
+    return list(dict.fromkeys(out))
+
+
 def changed_paths(wt: Path, a: str, b: str, paths) -> list:
     """The paths whose content differs between commits a and b (a path missing in one counts).
 
@@ -313,11 +328,12 @@ def _from_mutation_check(d: dict, src: Path, wt: Path, head: str, run_commit: st
     # The run must postdate the last commit touching the target OR any mapped test at
     # run_commit: a test-only commit after the run means the run never saw those tests
     # (Grok r1 F1, P0, 2026-11-28). The target's blob exists there, so ct is never empty.
-    ct = _git(["log", "-1", "--format=%ct", run_commit, "--", target, *tests], wt)[1]
+    support = [*tests, *conftest_paths(tests)]
+    ct = _git(["log", "-1", "--format=%ct", run_commit, "--", target, *support], wt)[1]
     if src.stat().st_mtime < int(ct):
         raise RowError("from", f"{src} is older than the last commit to {target} or its tests "
                                f"at {run_commit[:8]}; it names another tree")
-    moved = changed_paths(wt, run_commit, head, [target, *tests])
+    moved = changed_paths(wt, run_commit, head, [target, *support])
     if moved:
         raise RowError("from", f"{', '.join(moved)} differ between run commit {run_commit[:8]} "
                                f"and HEAD; it names another tree")
@@ -366,7 +382,7 @@ def _from_hand(d: dict, wt: Path, head: str) -> dict:
             explained += 1
         tests.update(TEST_PATH_RE.findall(r.get("cmd") or ""))
         n[v] += 1
-    moved = changed_paths(wt, tip, head, sorted(tests))
+    moved = changed_paths(wt, tip, head, [*sorted(tests), *conftest_paths(sorted(tests))])
     if moved:
         raise RowError("from", f"{', '.join(moved)} differ between tip {tip[:8]} and HEAD; "
                                f"it names another tree")
@@ -462,7 +478,8 @@ def landing_mutation_problems(main_root: Path, wt: Path, branch: str, tip: str, 
         if not _resolves(wt, c):
             out["problems"].append(f"item 7: record for {target} names commit {c[:8]}, which does not resolve")
             continue
-        if changed_paths(wt, c, tip, [target, *row.get("tests", [])]):
+        tests = row.get("tests", [])
+        if changed_paths(wt, c, tip, [target, *tests, *conftest_paths(tests)]):
             out["problems"].append(f"item 7: {target} or its tests changed since the record at {c[:8]}; "
                                    f"rerun the mutation and record it")
         if row.get("unexplained", 1) != 0:
