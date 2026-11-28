@@ -31,7 +31,9 @@ EQUIVALENT MUTANTS ARE REAL
     Some mutants cannot change behavior (a redundant guard that a later check subsumes).
     Those may be allowlisted in `tools/mutation-allow.json`, but ONLY with a written
     reason. The reason is a required field, not a shrug: an allowlist without one is how
-    this decays back into "green means done."
+    this decays back into "green means done." An entry never covers a mutant that TIMED
+    OUT: that is a hang to bound in code, not a claim about behaviour. A matching entry
+    is named in `allowlist_ignored_timeouts` and the timeout still fails the run.
 
 USAGE
     PYTHONIOENCODING=utf-8 python3 tools/mutation_check.py tools/foo.py
@@ -42,7 +44,7 @@ USAGE
 
 EXIT CODES
     0  every mutant killed (or allowlisted with a reason)
-    2  at least one mutant SURVIVED, or an isolation run failed
+    2  at least one mutant SURVIVED or TIMED OUT, or an isolation run failed
     1  usage / setup error (no tests mapped, unparseable target, ...), or the target
        could not be put back: `code` is target_diverged (another process edited it
        during the run, and it was left as found) or target_not_restored
@@ -2697,6 +2699,7 @@ def main() -> int:
 
     survived, killed, allowed, weak = [], 0, [], []
     unclassified, timed_out = [], []
+    ignored_timeouts: list = []     # allowlist entries matching a timed-out mutant
     diverged = False
     control_per_file: dict[str, int] = {}
     control_refusal: list[str] | None = None
@@ -2927,6 +2930,12 @@ def main() -> int:
                 # that a suite protects a behaviour it does not. A mutant that really does
                 # hang is named here instead, where someone can read it.
                 timed_out.append(entry)
+                # The allowlist never covers one (org 67 ruling, 11-28, on org 1e's 15:13
+                # precedent: bound the loop in code). Before, timeouts were never looked
+                # up, so an entry for one was inert and read as an accepted survivor
+                # (Fable r4 F4 on S3); now a matching entry is named, not obeyed.
+                if key in allow and str(allow[key]).strip():
+                    ignored_timeouts.append({**entry, "reason": allow[key]})
             else:
                 killed += 1
                 # Killed WITHOUT an assertion firing: the suite noticed the mutation
@@ -3010,6 +3019,7 @@ def main() -> int:
         "survived": len(survived),
         "timed_out": len(timed_out),
         "timed_out_mutants": timed_out,
+        "allowlist_ignored_timeouts": ignored_timeouts,
         "timeout": args.timeout,
         # The unmutated suite's own duration: the margin every mutant run has under the
         # same limit, and the only measurement of how much slower a night run is.
@@ -3088,8 +3098,11 @@ def main() -> int:
             # stopped early; they stay in their own fields.
             result["status"] = "incomplete"
 
-    # An unfinished run is not a pass: exit 2 so nothing reads it as green.
-    hard_fail = bool(survived) or bool(result.get("isolation_failures")) or bool(unfinished)
+    # An unfinished run is not a pass: exit 2 so nothing reads it as green. Nor is a run
+    # with a timed-out mutant (org 67 ruling, 11-28): it exited 0 with status
+    # mutants_timed_out, which a caller reading only the exit code took as a pass.
+    hard_fail = (bool(survived) or bool(result.get("isolation_failures")) or bool(unfinished)
+                 or bool(timed_out))
     if args.strict:
         hard_fail = hard_fail or bool(weak) or bool(audit["assertion_free"]) \
             or bool(audit["tautological"])
