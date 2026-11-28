@@ -37,6 +37,7 @@ USAGE
     PYTHONIOENCODING=utf-8 python3 tools/mutation_check.py tools/foo.py
     ... tools/foo.py --tests tests/scripts/test_foo.py --json
     ... tools/foo.py --isolation          # also run each mapped test file ALONE
+    ... --tests a.py b.py --allow-source-only b.py   # b only READS the source
     ... --list                            # show mutants without running them
 
 EXIT CODES
@@ -2551,7 +2552,14 @@ def main() -> int:
         return 1
     # --allow-source-only (org 2f ruling (b), 2026-11-27): an explicit claim, so a name that
     # is not among the test files is a usage error, never an exemption of nothing.
-    source_only = [str(_under_root(f)) for f in args.allow_source_only]
+    # Auto-mapped runs count the exempted file in "every mapped file is inert", so the flag
+    # would disable that refusal (Fable S1 source-only r1 F1): it needs explicit --tests.
+    if args.allow_source_only and not args.tests:
+        print(json.dumps({"status": "error", "code": "source_only_needs_tests",
+                          "message": "--allow-source-only needs explicit --tests; in an "
+                                     "auto-mapped run it would disable the inert refusal"}))
+        return 1
+    source_only = list(dict.fromkeys(str(_under_root(f)) for f in args.allow_source_only))
     stray = [f for f in source_only if f not in {str(x) for x in test_files}]
     if stray:
         print(json.dumps({"status": "error", "code": "source_only_not_in_tests",

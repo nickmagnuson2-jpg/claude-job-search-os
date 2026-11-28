@@ -311,3 +311,31 @@ def test_a_source_only_file_outside_tests_is_refused(tmp_path):
     d = json.loads(r.stdout)
     assert d["code"] == "source_only_not_in_tests" and d["files"] == [str(other)]
     assert "killed" not in d
+
+
+def test_source_only_without_explicit_tests_is_refused(tmp_path):
+    # Fable S1 source-only r1 F1: auto-mapped, the exempted file stayed in the denominator of
+    # "every mapped file is inert", so naming one disabled the refusal. The 11-27 shape: the
+    # only executing-looking file loads another copy, the other only reads the source.
+    src = _target(tmp_path)
+    _mapped(tmp_path, "test_subject.py", _elsewhere_copy(tmp_path))
+    reads = tmp_path / "tests" / "scripts" / "test_subject_reads.py"
+    reads.write_text(f"def test_neg():\n    assert \"return 'neg'\" in open(r'{src}').read()\n",
+                     encoding="utf-8")
+    r = _run([str(src), "--json", "--whole-file", "--allow-source-only", str(reads)], tmp_path)
+    d = json.loads(r.stdout)
+    assert r.returncode != 0 and d["code"] == "source_only_needs_tests", r.stdout + r.stderr
+    assert "killed" not in d
+    assert src.read_text(encoding="utf-8") == SUBJECT
+
+
+def test_a_file_named_twice_as_source_only_is_recorded_once(tmp_path):
+    # Fable S1 source-only r1 F3.
+    src = _target(tmp_path)
+    good = _test_file(tmp_path, "test_good.py", tmp_path / "tools")
+    reads = _reads_source(tmp_path, src)
+    r = _run([str(src), "--tests", str(good), str(reads), "--allow-source-only", str(reads),
+              "--allow-source-only", str(tmp_path / "." / reads.name), "--json",
+              "--max-hours", "0"], tmp_path)
+    d = json.loads(r.stdout)
+    assert d["source_only_tests"] == [str(reads)], r.stdout + r.stderr

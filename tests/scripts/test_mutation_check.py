@@ -587,9 +587,13 @@ def test_a_genuine_isolation_failure_is_still_reported(tmp_path):
     src.write_text("def f(n):\n    if n > 0:\n        return 'pos'\n    return 'neg'\n",
                    encoding="utf-8")
     setup = tmp_path / "test_0_setup.py"
+    # The setup file imports the target (unused) so the positive control sees it run;
+    # it is not a source reader, so it does not take --allow-source-only (Fable S1 r1 F2).
     setup.write_text(
-        "import builtins\n"
-        "def test_sets_process_state(): builtins._SWEPT_MARK = 1\n", encoding="utf-8")
+        "import builtins, sys; sys.path.insert(0, r'%s')\n"
+        "import subject  # noqa: F401\n"
+        "def test_sets_process_state(): builtins._SWEPT_MARK = 1\n" % (tmp_path / "tools"),
+        encoding="utf-8")
     dep = tmp_path / "test_1_dep.py"
     dep.write_text(
         "import builtins, sys; sys.path.insert(0, r'%s')\n"
@@ -598,9 +602,8 @@ def test_a_genuine_isolation_failure_is_still_reported(tmp_path):
         "    assert getattr(builtins, '_SWEPT_MARK', None) == 1\n"
         "    assert f(1) == 'pos'\n" % (tmp_path / "tools"), encoding="utf-8")
 
-    # test_0_setup only sets process state; it never runs the target by design.
-    r = _run([str(src), "--tests", str(setup), str(dep), "--allow-source-only", str(setup),
-              "--isolation", "--json"], cwd=tmp_path)
+    r = _run([str(src), "--tests", str(setup), str(dep), "--isolation", "--json"],
+             cwd=tmp_path)
     d = json.loads(r.stdout)
     assert str(dep) in d["isolation_failures"], \
         "a test file that genuinely fails alone must still be named"
