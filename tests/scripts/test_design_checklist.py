@@ -549,6 +549,7 @@ def test_not_mutated_reason_voided_by_a_later_change(repo):
     _add_u(repo, "X = 2\n")
     out = _land(repo)
     assert not out["ok"] and "changed since its not_mutated reason" in out["problems"][0]
+    assert out["notes"] == []          # a voided reason is not also printed as accepted
 
 
 @pytest.mark.parametrize("arg", ["tools/u.py=", "tools/u.py=   ", "tools/u.py", "u.py=docs",
@@ -940,3 +941,11 @@ def test_evaluate_shadow_skips_non_object_lines(tmp_path):
     f = tmp_path / "s.jsonl"
     f.write_text("[1]\n\n" + json.dumps({"item": 7}) + "\n")
     assert dc.evaluate_shadow(f)["rows"] == 1
+
+
+def test_rel_resolves_relative_paths_against_the_worktree(tmp_path, monkeypatch):
+    wt = tmp_path / "wt"
+    (wt / "tools").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)                       # cwd is NOT the worktree
+    assert dc._rel("a/../tools/z.py", wt) == "tools/z.py"
+    assert dc._rel("./tests/x.py", wt) == "tests/x.py"

@@ -246,14 +246,15 @@ def _sha256(data: bytes) -> str:
 
 
 def _rel(path: str, wt: Path) -> str:
-    p = Path(path)
-    if p.is_absolute():
-        try:
-            return str(p.resolve().relative_to(Path(wt).resolve()))
-        except ValueError:
-            m = TEST_PATH_RE.search(str(p))
-            return m.group(0) if m else str(p)
-    return str(p)
+    """A run's path relative to the worktree. A relative path is taken as relative to the
+    worktree (pathlib's `/` leaves an absolute path as it is); a path outside the worktree
+    keeps its tests/... tail, or stays as given."""
+    p = (Path(wt) / path).resolve()
+    try:
+        return str(p.relative_to(Path(wt).resolve()))
+    except ValueError:
+        m = TEST_PATH_RE.search(str(path))
+        return m.group(0) if m else str(path)
 
 
 def _blob_id(wt: Path, commit: str, rel: str) -> str | None:
