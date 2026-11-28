@@ -237,7 +237,7 @@ def read_rulings(repo_root: Path) -> list[dict]:
     if problems:
         return [{"lane": "rulings", "ref": "questions.jsonl", "what": problems[0], "when": "",
                  "occurrences": 0, "disposition": DISPOSITION_OPEN, "due": False,
-                 "evidence": f"queue defect: {len(problems)} line(s); run decision_write.py check"}]
+                 "evidence": "queue defect: a line that does not parse; run decision_write.py check"}]
     cands = {c["id"]: c for c in dw.rule_candidates(events)}
     out = []
     for e in events:
