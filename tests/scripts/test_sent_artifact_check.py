@@ -664,3 +664,10 @@ def test_no_profile_means_no_cv_passes(repo):
     write_cv(repo, "102026-doe.pdf")
     (repo / "data" / "profile.md").unlink()
     assert check(repo, message(attach("102026-doe.pdf"))) is not None
+
+
+def test_a_name_with_no_stem_characters_passes_no_cv(repo):
+    """A profile name that leaves an empty stem must not make 'MMDDYY-.pdf' a CV."""
+    (repo / "data" / "profile.md").write_text("# Profile\n\n- **Name:** ?\n")
+    write_cv(repo, "102026-.pdf")
+    assert check(repo, message(attach("102026-.pdf"))) is not None

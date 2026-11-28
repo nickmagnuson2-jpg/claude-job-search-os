@@ -623,7 +623,7 @@ def _allow_entry(rel: str, allow: dict) -> str | None:
     (fnmatch; `*` crosses folders) that matches it. None when no entry covers it."""
     if rel in allow:
         return rel
-    return next((p for p in allow if any(c in p for c in "*?[") and fnmatch.fnmatch(rel, p)), None)
+    return next((p for p in allow if fnmatch.fnmatch(rel, p)), None)
 
 
 def _kind(found: str, tokens: list[str]) -> str:
@@ -894,11 +894,13 @@ class Refused(Exception):
 
 def _one_record(record: str) -> Record:
     """The single closed record on a single line, parsed; Refused(1) otherwise."""
+    # Checked here, not left to scan_text: "<record>\nstray text" and "text <record>" each
+    # parse as exactly one valid record, and the stray text would be written into the home.
     if "\n" in record or "\r" in record:
         raise Refused("the record must be one line", 1)
     line = record.strip()
     if not (RECORD_START.match(line) and line.endswith("-->")):
-        raise Refused("the record must be one '<!-- fact: ... -->' comment", 1)
+        raise Refused("the record must be one '<!-- fact: ... -->' comment and nothing else", 1)
     recs, errs = scan_text(line, "<record>")
     if errs:
         raise Refused(errs[0].replace("<record>:1: ", ""), 1)

@@ -1091,6 +1091,10 @@ def test_set_refuses_a_malformed_record_and_writes_nothing(tmp_path):
     NEW + " " + NEW,                                                               # two records
     NEW.replace("-->", ""),                                                        # unclosed
     NEW.replace("\n", "") + "\n" + NEW,                                            # two lines
+    NEW + "\nstray text",                                                         # a record + a stray line
+    NEW + "\r",                                                                   # a carriage return
+    "note " + NEW,                                                                # text before the record
+    NEW + " trailing",                                                            # text after it
 ])
 def test_set_takes_exactly_one_closed_record_on_one_line(tmp_path, record):
     root = make_repo(tmp_path)
@@ -1226,3 +1230,25 @@ def test_a_coached_answer_is_judged_as_prose_for_a_record_without_a_spoken_form(
                             path="coaching/coached-answers/pitch.md", audience="spoken",
                             as_at=date(2026, 11, 27))
     assert [h["kind"] for h in hits] == ["superseded"]
+
+
+def test_set_refusal_message_is_the_reason_alone(tmp_path):
+    root = make_repo(tmp_path)
+    (root / "data/networking.md").write_text("# Net\n- **Role:** x\n")
+    r = run(root, "set", "--home", "data/networking.md", "--under", "**Role:**", "--record", NEW)
+    assert r.stderr.startswith("REFUSED: data/networking.md is not a home")
+    assert "('" not in r.stderr
+
+
+def test_set_under_a_last_line_without_newline(tmp_path):
+    root = make_repo(tmp_path)
+    (root / "data/goals.md").write_text("# Goals\n- Base floor: x")
+    r = run(root, "set", "--home", "data/goals.md", "--under", "Base floor", "--record", NEW)
+    assert r.returncode == 0, r.stderr
+    assert (root / "data/goals.md").read_text() == f"# Goals\n- Base floor: x\n  {NEW}\n"
+
+
+def test_set_main_returns_0(tmp_path):
+    root = make_repo(tmp_path)
+    assert facts.main(["--repo-root", str(root), "set", "--home", "data/projects/acme.md",
+                       "--under", "**Role:**", "--record", NEW]) == 0

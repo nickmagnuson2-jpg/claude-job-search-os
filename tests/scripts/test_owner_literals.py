@@ -221,3 +221,64 @@ def test_a_glob_entry_matching_no_hit_is_stale(tmp_path):
     root = make(tmp_path, {**CLEAN, "tools/owner-literals-allow.json": json.dumps(allow)})
     r, rep = run(root)
     assert r.returncode == 1 and rep["stale_allow"] == ["tools/jobs/*.plist"]
+
+
+# ---------------------------------------------------------------- mutation-survivor tests (S2, 2026-11-28)
+
+def test_tokens_are_unique_even_when_a_handle_repeats_a_name_part():
+    prof = "- **Name:** Robin Quillfeather\n- **GitHub:** github.com/robin\n"
+    toks = facts.owner_tokens(prof)
+    assert len(toks) == len({t.lower() for t in toks})
+    assert [t.lower() for t in toks].count("robin") == 1
+
+
+def test_not_a_git_repo_refuses(tmp_path):
+    root = tmp_path / "plain"
+    (root / "data").mkdir(parents=True)
+    (root / "data/profile.md").write_text(PROFILE)
+    r, _ = run(root)
+    assert r.returncode == 2 and "git ls-files" in r.stderr
+
+
+def test_a_tracked_binary_file_is_skipped_not_fatal(tmp_path):
+    root = make(tmp_path, {**CLEAN, "tools/b.py": "# Robin\n"})
+    (root / "tools/blob.bin").write_bytes(b"\xff\xfe\x00Robin\x80")
+    git(root, "add", "tools/blob.bin")
+    r, rep = run(root)
+    assert r.returncode == 1 and [h["path"] for h in rep["hits"]] == ["tools/b.py"]
+
+
+def test_keep_limits_the_listed_hits_without_full(tmp_path):
+    root = make(tmp_path, {**CLEAN, "tools/b.py": "# Robin\n# Robin\n# Robin\n"})
+    r = subprocess.run([sys.executable, str(SCRIPT), "--repo-root", str(root), "owner-literals",
+                        "--keep", "1"], capture_output=True, text=True,
+                       env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    rep = json.loads(r.stdout)
+    assert rep["counted"] == 3 and len(rep["hits"]) == 1
+    r = subprocess.run([sys.executable, str(SCRIPT), "--repo-root", str(root), "owner-literals"],
+                       capture_output=True, text=True, env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    assert len(json.loads(r.stdout)["hits"]) == 3   # the default keep is 20
+
+
+def _sealed_layout(tmp_path):
+    root = make(tmp_path, {**CLEAN}, profile=None)
+    sealed = tmp_path / (root.name + "-sealed")
+    sealed.mkdir()
+    (sealed / "profile.md").write_text(PROFILE)
+    return root, sealed / "profile.md"
+
+
+def test_a_profile_in_the_sealed_sibling_is_refused(tmp_path):
+    root, sealed_profile = _sealed_layout(tmp_path)
+    r, _ = run(root, "--profile", str(sealed_profile))
+    assert r.returncode == 2
+    (root / "data").mkdir()
+    (root / "data/profile.md").symlink_to(sealed_profile)
+    r, _ = owner(root)
+    assert r.returncode == 2
+
+
+def test_main_returns_0_for_owner_and_owner_literals(tmp_path, capsys):
+    root = make(tmp_path, {**CLEAN})
+    assert facts.main(["--repo-root", str(root), "owner"]) == 0
+    assert facts.main(["--repo-root", str(root), "owner-literals"]) == 0

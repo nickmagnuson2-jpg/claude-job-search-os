@@ -151,3 +151,33 @@ def test_scan_refuses_a_malformed_policy(tmp_path):
     r, out = assess(scan_root(tmp_path, "home: {}\n"))
     assert r.returncode != 0
     assert "bad_location_config" in r.stdout + r.stderr
+
+
+def test_load_policy_of_an_absent_file_is_none(tmp_path):
+    assert cs.load_policy(tmp_path / "absent.yaml") is None
+
+
+def test_aliases_must_be_a_mapping(policy, tmp_path):
+    p = tmp_path / "location.yaml"
+    p.write_text("home: {terms: [nyc], aliases: [n.y.c.]}\n")
+    policy(p)
+    with pytest.raises(cs.LocationConfigError, match="aliases"):
+        cs.location_band("NYC")
+
+
+def test_the_policy_is_read_once_until_the_file_changes(policy, tmp_path, monkeypatch):
+    p = tmp_path / "location.yaml"
+    p.write_text("home: {terms: [boston]}\n")
+    policy(p)
+    calls = []
+    real = cs.load_policy
+    monkeypatch.setattr(cs, "load_policy", lambda path=None: calls.append(path) or real(path))
+    for _ in range(3):
+        cs.location_band("Boston, MA")
+    assert len(calls) == 1
+    q = tmp_path / "other.yaml"
+    q.write_text("home: {terms: [chicago]}\n")
+    monkeypatch.setenv(cs.LOCATION_CONFIG_ENV, str(q))   # not policy(): that clears the cache
+    assert cs.location_band("Chicago") == "sf"
+    cs.location_band("Boston, MA")
+    assert len(cs._CACHE) == 1
