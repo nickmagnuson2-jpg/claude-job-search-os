@@ -711,3 +711,11 @@ def test_from_a_worktree_the_void_check_reads_the_main_checkouts_ledger(bw, brie
 def test_in_the_main_checkout_the_ledger_root_is_unchanged(bw, tmp_path):
     (tmp_path / ".git").mkdir(exist_ok=True)
     assert bw._ledger_root() == ls.LEDGER_ROOT
+
+
+def test_a_refusal_message_is_the_plain_sentence(bw, brief, capsys):
+    """Mutation r1 survivor: without WriteError's super().__init__(message), str(e) is the
+    args tuple ('duplicate', '...'), which every substring check above still matched."""
+    out = _refused(bw, capsys, brief, "add-row", brief, "--rank", "1", "--item", "x", "--moves",
+                   "speed", "--evidence", "e", "--section", "S1")
+    assert out["message"] == "rank 1 is already in the backlog; use replace-row"
