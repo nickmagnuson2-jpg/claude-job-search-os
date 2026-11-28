@@ -349,7 +349,7 @@ def _premise_refusal(cmd: str, root: Path) -> str | None:
     """Why a Premise command may not run, or None. It runs through a subprocess, where no
     PreToolUse guard sees it (org 2f, 2026-11-27), so the guards' boundaries are applied
     here: never the sealed sibling, never an env file, never a path outside the repo."""
-    if re.search(r"job-search-sealed|sealed", cmd, re.I):
+    if re.search(r"sealed", cmd, re.I):
         return "names the sealed directory"
     if re.search(r"(^|[\s/'\"=])\.env", cmd):
         return "names an env file"

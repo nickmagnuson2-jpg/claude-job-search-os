@@ -946,7 +946,7 @@ def test_a_premise_whose_command_prints_the_claimed_value_passes(run_dir, tmp_pa
     assert ls.brief_check(p, org="proj-org") == []
 
 
-SEALED = "job-search-" + "sealed"   # the sibling's name, never read by any test here
+SEALED = "example-sealed"   # any name containing "sealed" takes the same refusal path
 
 
 @pytest.mark.parametrize("cmd", [
