@@ -140,14 +140,25 @@ def classify(latest: dict[str, Heading], sections: list[str], live: set[str], or
 
 
 def capacity_last_row(path: Path) -> dict | None:
-    """Last data row of a capacity tsv as {column: value}; None if missing or header-only."""
+    """Last data row of a capacity tsv as {column: value}; None if missing or header-only. A row
+    whose field count differs from the header's carries `_error` instead of being cut to fit
+    (Fable coverage F4)."""
     try:
         lines = [l for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
     except OSError:
         return None
     if len(lines) < 2:
         return None
-    return dict(zip(lines[0].split("\t"), lines[-1].split("\t")))
+    header, last = lines[0].split("\t"), lines[-1].split("\t")
+    if len(last) != len(header):
+        return {"_error": f"last row has {len(last)} fields, header has {len(header)}"}
+    return dict(zip(header, last))
+
+
+def capacity_note(path: Path) -> str:
+    """Where the reprinted probe counts' population lives (Grok coverage 9.F2): the probe writes
+    its count_report scope line to JSON and stderr, not to the tsv, so the watch cannot show it."""
+    return f"from {path}; the counts' population is in the probe's scope line, not shown"
 
 
 def suite_status(repo_root: Path) -> dict:
@@ -232,7 +243,8 @@ def main(argv: list[str] | None = None) -> int:
     if a.json:
         print(json.dumps({"now": now.strftime("%Y-%m-%d %H:%M:%S"), "since": a.since.strftime(_ww.STAMP_FMT),
                           "workstreams": str(wsdir), "stale": stale, "labels": rows, "suite": suite,
-                          "bad_headings": bad, "capacity": cap, "capacity_file": str(a.capacity) if a.capacity else None}, indent=1))
+                          "bad_headings": bad, "capacity": cap, "capacity_file": str(a.capacity) if a.capacity else None,
+                          "capacity_note": capacity_note(a.capacity) if a.capacity else None}, indent=1))
     else:
         for r in rows:
             if r["ts"] is None:
@@ -243,7 +255,12 @@ def main(argv: list[str] | None = None) -> int:
         if suite is not None:
             print(f"suite: rc {suite['rc']} ({suite['state']}) {json.dumps(suite['detail'])[:160]}")
         if a.capacity:
-            print("capacity:", "\t".join(cap.values()) if cap else f"no data row in {a.capacity}")
+            if not cap:
+                print(f"capacity: no data row in {a.capacity}")
+            elif "_error" in cap:
+                print(f"capacity: {cap['_error']} ({a.capacity})")
+            else:
+                print("capacity:", "\t".join(cap.values()), f"({capacity_note(a.capacity)})")
         if bad:
             print(f"bad heading stamps (skipped): {', '.join(bad)}")
         print(f"since {a.since:%Y-%m-%d %H:%M}  now {now:%Y-%m-%d %H:%M:%S}")

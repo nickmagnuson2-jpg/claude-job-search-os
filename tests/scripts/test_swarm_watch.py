@@ -258,7 +258,7 @@ def test_main_text_output(monkeypatch, tmp_path, capsys):
     assert out[0].split()[:5] == ["S1", "12:30", "10", "min", "ok"] and "S1: this run" in out[0]
     assert out[1].split() == ["S2", "NONE", "idle-none"]
     assert out[3] == 'suite: rc 1 (held) {"status": "held"}'
-    assert out[4] == "capacity: 2026-11-28 12:38:00\t44"
+    assert out[4] == f"capacity: 2026-11-28 12:38:00\t44 ({sw.capacity_note(cap)})"
     assert out[5].startswith("since 2026-11-28 12:00  now 2026-11-28 12:40")
 
 
@@ -374,3 +374,33 @@ def test_main_text_names_bad_stamps_and_json_lists_them(tmp_path, capsys):
     sw.main(["--brief", str(_brief(tmp_path)), "--workstreams", str(d2), "--since", "2026-11-28 12:00",
              "--now", "2026-11-28 12:40", "--no-suite", "--live", "S1"])
     assert "bad heading stamps" not in capsys.readouterr().out
+
+
+# --- coverage review 6759ed85, Grok 9.F2 (org 1e ruling): reprinted counts name their scope ----
+
+def test_reprinted_capacity_counts_say_where_their_population_is(tmp_path, capsys):
+    d = _ws(tmp_path, [])
+    cap = tmp_path / "cap.tsv"
+    cap.write_text("time\tmem_free_min_pct\tload1\tload5\tclaude_sessions\tpytest_procs\tmutation_procs\n"
+                   "2026-11-28 12:38:00\t44\t1.00\t1.00\t7\t2\t1\n", encoding="utf-8")
+    args = ["--brief", str(_brief(tmp_path)), "--workstreams", str(d), "--since", "2026-11-28 12:00",
+            "--now", "2026-11-28 12:40", "--no-suite", "--capacity", str(cap)]
+    sw.main(args)
+    out = capsys.readouterr().out
+    line = [l for l in out.splitlines() if l.startswith("capacity:")][0]
+    assert f"from {cap}" in line and "population is in the probe's scope line, not shown" in line
+    sw.main(args + ["--json"])
+    note = json.loads(capsys.readouterr().out)["capacity_note"]
+    assert str(cap) in note and "population is in the probe's scope line, not shown" in note
+
+
+def test_a_short_last_capacity_row_is_flagged_not_truncated(tmp_path, capsys):
+    """Fable coverage F4: zip() dropped the trailing columns of a short row silently."""
+    p = tmp_path / "cap.tsv"
+    p.write_text("time\tmem\tclaude_sessions\n2026-11-28 12:38:00\t44\n", encoding="utf-8")
+    row = sw.capacity_last_row(p)
+    assert row["_error"] == "last row has 2 fields, header has 3"
+    d = _ws(tmp_path, [])
+    sw.main(["--brief", str(_brief(tmp_path)), "--workstreams", str(d), "--since", "2026-11-28 12:00",
+             "--no-suite", "--capacity", str(p)])
+    assert "capacity: last row has 2 fields, header has 3" in capsys.readouterr().out

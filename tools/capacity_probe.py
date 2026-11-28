@@ -32,7 +32,7 @@ Usage:
 
 --interval 0 (default) takes one sample and exits; a positive value loops. The tsv's columns
 match capacity_probe.sh, so an existing file keeps appending; a file with any other header is
-refused (exit 2) rather than misaligned. Exit 0 ok, 2 usage or header error.
+refused (exit 2) rather than misaligned. Exit 0 ok, 1 ps failed (the row records ps_failed), 2 usage or header error.
 """
 from __future__ import annotations
 
@@ -59,6 +59,10 @@ OPTS_WITH_VALUE = {"-W", "-X", "-Q"}
 
 class HeaderMismatch(Exception):
     pass
+
+
+class PsFailed(Exception):
+    """ps exited nonzero: its table is not a reading, so no count may be taken from it."""
 
 
 def parse_free_pct(text: str) -> int | None:
@@ -125,8 +129,9 @@ def classify_argv(argv: list[str]) -> str | None:
     return None
 
 
-SCOPE = "processes in ps -axo pid,ppid,args"
+SCOPE = "processes in ps -axo pid=,ppid=,args="
 NOT_A_RUN = "not a pytest or mutation run"
+PS_FAILED = "ps_failed"
 WT_CHILD = "--in-worktree child of a counted run"
 
 
@@ -170,9 +175,12 @@ def count_named(comms: list[str], name: str) -> int:
 
 
 def _ps(fields: str) -> list[str]:
-    """`ps -axo` with the comma-separated `fields`, headers suppressed."""
+    """`ps -axo` with the comma-separated `fields`, headers suppressed. Raises PsFailed when ps
+    exits nonzero: an empty table read as data recorded 0 runs (Fable coverage F2)."""
     spec = ",".join(f"{f}=" for f in fields.split(","))
     r = subprocess.run(["ps", "-axo", spec], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise PsFailed(f"ps failed (rc {r.returncode}): {r.stderr.strip()[:200]}")
     return r.stdout.splitlines()
 
 
@@ -202,13 +210,20 @@ def append_row(path: Path, row: dict) -> None:
 
 
 def sample(readings: int, gap: float) -> dict:
+    """One row. If ps fails, the three counts read `ps_failed` and the scope line says why:
+    the tsv records the error in the row, never zeros."""
     mem = min_free_pct(read_free_pct, readings, gap)
     l1, l5, _ = os.getloadavg()
-    jobs, population, excluded = job_counts(_ps("pid,ppid,args"))
-    return {"time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "mem_free_min_pct": "" if mem is None else mem,
-            "load1": f"{l1:.2f}", "load5": f"{l5:.2f}",
-            "claude_sessions": count_named(_ps("comm"), "claude"),
+    row = {"time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+           "mem_free_min_pct": "" if mem is None else mem,
+           "load1": f"{l1:.2f}", "load5": f"{l5:.2f}"}
+    try:
+        jobs, population, excluded = job_counts(_ps("pid,ppid,args"))
+        sessions = count_named(_ps("comm"), "claude")
+    except PsFailed as e:
+        return {**row, "claude_sessions": PS_FAILED, "pytest_procs": PS_FAILED,
+                "mutation_procs": PS_FAILED, "scope": f"scope: {e}"}
+    return {**row, "claude_sessions": sessions,
             "pytest_procs": jobs["pytest"], "mutation_procs": jobs["mutation"],
             # The counts' reach (count_report): not a tsv column, so the file keeps its shape.
             "scope": format_line(SCOPE, population, sum(jobs.values()), excluded)}
@@ -247,7 +262,7 @@ def main(argv: list[str] | None = None) -> int:
                   f"(both>={a.both_pct:g}% & load1<{a.max_load:g}, one>={a.one_pct:g}%)")
         sys.stdout.flush()
         if a.interval <= 0:
-            return 0
+            return 1 if row["pytest_procs"] == PS_FAILED else 0
         time.sleep(a.interval)
 
 

@@ -188,7 +188,7 @@ def test_sample_fields(monkeypatch):
 
 ROW = {"time": "2026-11-28 12:00:00", "mem_free_min_pct": 41, "load1": "3.00", "load5": "2.00",
        "claude_sessions": 7, "pytest_procs": 0, "mutation_procs": 1,
-       "scope": "scope: processes in ps -axo pid,ppid,args | population 9 | included 1 | excluded: not a pytest or mutation run 8"}
+       "scope": "scope: processes in ps -axo pid=,ppid=,args= | population 9 | included 1 | excluded: not a pytest or mutation run 8"}
 
 
 def _fake_sample(monkeypatch, row=ROW):
@@ -307,10 +307,32 @@ def test_sample_carries_a_count_report_scope_line(monkeypatch, tmp_path, capsys)
                         ["  1 0 python3 -m pytest -q", "  2 0 /bin/zsh"])
     monkeypatch.setattr(cp, "read_free_pct", lambda: 50)
     row = cp.sample(1, 0)
-    assert row["scope"] == ("scope: processes in ps -axo pid,ppid,args | population 2 | included 1"
+    assert row["scope"] == ("scope: processes in ps -axo pid=,ppid=,args= | population 2 | included 1"
                             " | excluded: not a pytest or mutation run 1")
     assert "scope" not in cp.COLUMNS            # the tsv columns stay as they were
     assert cp.main(["--out", str(tmp_path / "c.tsv"), "--readings", "1", "--gap", "0"]) == 0
     captured = capsys.readouterr()
     assert captured.err.strip().endswith("not a pytest or mutation run 1")
     assert "scope:" not in (tmp_path / "c.tsv").read_text(encoding="utf-8")
+
+
+# --- coverage review 6759ed85 (org 1e ruling): a record is never silently wrong ---------------
+
+def test_a_failed_ps_is_an_error_not_zeros(monkeypatch, tmp_path, capsys):
+    """Fable coverage F2: ps's exit code was ignored, so a failed ps wrote 0 runs as data."""
+    monkeypatch.setattr(cp.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(
+        cmd, 1, "", "ps: sysctl failed"))
+    with pytest.raises(cp.PsFailed):
+        cp._ps("pid,ppid,args")
+    monkeypatch.setattr(cp, "read_free_pct", lambda: 50)
+    row = cp.sample(1, 0)
+    assert (row["claude_sessions"], row["pytest_procs"], row["mutation_procs"]) == ("ps_failed",) * 3
+    assert row["scope"].startswith("scope: ps failed (rc 1)")
+    out = tmp_path / "c.tsv"
+    assert cp.main(["--out", str(out), "--readings", "1", "--gap", "0"]) == 1
+    assert out.read_text(encoding="utf-8").splitlines()[1].endswith("\tps_failed\tps_failed\tps_failed")
+
+
+def test_scope_names_the_exact_ps_argument():
+    """Grok coverage 9.F3: the scope must name the command the code runs."""
+    assert cp.SCOPE == "processes in ps -axo pid=,ppid=,args="
