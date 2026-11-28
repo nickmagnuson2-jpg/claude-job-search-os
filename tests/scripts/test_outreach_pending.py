@@ -131,11 +131,11 @@ def test_cross_reference_networking_reply(tmp_path):
 
         ### Sam Carter — Harbor Bikes
 
-        #### 2026-04-14 | text | Sam replied. Call set for Friday 2026-04-17 at 2pm.
+        #### 2026-04-14 | text (inbound) | Sam replied. Call set for Friday 2026-04-17 at 2pm.
 
         **Follow-up:** 2026-04-17
 
-        #### 2026-04-07 | text | Sent a first text after a friend shared the number
+        #### 2026-04-07 | text (outbound) | Sent a first text after a friend shared the number
 
         **Follow-up:** —
     """)
@@ -177,7 +177,7 @@ def test_cross_reference_tolerates_name_and_company_drift(tmp_path):
 
         ### Casey Doe-Smith — Acme
 
-        #### 2026-04-14 | email | Casey replied. Call scheduled.
+        #### 2026-04-14 | email (inbound) | Casey replied. Call scheduled.
 
         **Follow-up:** —
     """)
@@ -217,7 +217,7 @@ def test_cross_reference_no_later_interaction(tmp_path):
 
         ### Sam Carter — Harbor Bikes
 
-        #### 2026-04-07 | text | Sent a first text after a friend shared the number
+        #### 2026-04-07 | text (outbound) | Sent a first text after a friend shared the number
 
         **Follow-up:** —
     """)
@@ -496,7 +496,7 @@ def _op_log(*rows):
 
 def test_parse_networking_interactions_ignores_entries_before_any_heading():
     from datetime import date
-    text = "#### 2026-02-01 | email | orphan\n### Ann Example — Acme\n#### 2026-02-03 | email | x\n"
+    text = "#### 2026-02-01 | email (inbound) | orphan\n### Ann Example — Acme\n#### 2026-02-03 | email (inbound) | x\n"
     assert _op.parse_networking_interactions(text) == {
         _op.reconcile_key("Ann Example", "Acme"): date(2026, 2, 3)}
 
@@ -584,3 +584,61 @@ def test_delivered_row_is_awaiting_when_no_reply(tmp_path):
                         "--repo-root", str(tmp_path))
     assert [e["name"] for e in result["awaiting_response_overdue"]] == ["Sarah Chen"]
     assert result["recent_outreach"]["replied"] == 0
+
+
+# --- 289.F2: only a recorded reply counts ----------------------------------------------
+# Every later dated networking entry used to count as the contact answering, so the owner's
+# own follow-up, a note, or a draft (logged PLAIN until mark-sent) upgraded "Sent" to
+# "Replied" and inflated the response rate /standup and /check show. The rule is
+# tools/reply_classify.py's (owner ruling 2026-10-30): an (inbound) or (two-way) type, or
+# the bare legacy "inbound". outreach_metrics imports this function, so both tools move.
+
+@pytest.mark.parametrize("etype", ["email", "linkedin", "other", "note", "call", "text",
+                                   "email-sent", "email (outbound)", "linkedin (outbound)"])
+def test_an_entry_not_recorded_as_a_reply_does_not_count(etype):
+    text = f"### Ann Example — Acme\n#### 2026-02-03 | {etype} | something\n"
+    assert _op.parse_networking_interactions(text) == {}
+
+
+@pytest.mark.parametrize("etype", ["email (inbound)", "linkedin (two-way)", "inbound",
+                                   "Email (Inbound)"])
+def test_a_recorded_reply_counts(etype):
+    from datetime import date
+    text = f"### Ann Example — Acme\n#### 2026-02-03 | {etype} | they wrote back\n"
+    assert _op.parse_networking_interactions(text) == {
+        _op.reconcile_key("Ann Example", "Acme"): date(2026, 2, 3)}
+
+
+def test_later_non_replies_neither_erase_nor_advance_the_reply_date():
+    from datetime import date
+    text = ("### Ann Example — Acme\n#### 2026-02-03 | email (inbound) | reply\n"
+            "#### 2026-02-09 | email (outbound) | my nudge\n#### 2026-02-10 | email | draft\n")
+    assert _op.parse_networking_interactions(text) == {
+        _op.reconcile_key("Ann Example", "Acme"): date(2026, 2, 3)}
+
+
+@pytest.mark.parametrize("later", ["email (outbound) | Bumped my coffee ask",
+                                   "email | Draft of a second nudge, not yet sent"])
+def test_my_own_later_message_does_not_turn_sent_into_replied(tmp_path, later):
+    """289.F2 end to end: the owner's follow-up, or his draft logged plain, leaves the
+    touch awaiting."""
+    write_fixture(tmp_path, "data/outreach-log.md", """\
+        # Outreach Log
+
+        | Date | Type | Channel | Name | Company | Subject | Status |
+        |------|------|---------|------|---------|---------|--------|
+        | 2026-04-07 | cold-outreach | email | Sam Carter | Harbor Bikes | Coffee ask | Sent |
+    """)
+    write_fixture(tmp_path, "data/networking.md", f"""\
+        ## Interaction Log
+
+        ### Sam Carter — Harbor Bikes
+
+        #### 2026-04-12 | {later}
+    """)
+    result = run_script("outreach_pending.py", "--target-date", "2026-04-14",
+                        "--days-threshold-overdue", "5", "--repo-root", str(tmp_path))
+    assert result["recent_outreach"]["replied"] == 0
+    awaiting = ([e["name"] for e in result["awaiting_response"]] +
+                [e["name"] for e in result["awaiting_response_overdue"]])
+    assert "Sam Carter" in awaiting
