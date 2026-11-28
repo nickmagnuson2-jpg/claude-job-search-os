@@ -398,3 +398,54 @@ def test_morning_page_pluralises_shown_corrections_and_checks_the_field():
     assert err is None
     bad, err = mp.checked_ladder({"ladder": {"design-shape": dict(c, shown_corrections="2")}})
     assert bad is None and "invalid" in err
+
+
+# ---------------------------------------------------------------- predicted survivors, round-1 code
+def test_a_time_with_no_zone_is_read_as_utc():
+    evs = legacy(1, "agree", 0)
+    c = dw.sealed({k: v for k, v in dict(shown_cap(1, 0), at="2026-01-01T01:00:00").items()
+                   if k != "record_hash"})
+    assert dw.seen_stamps(evs, [c]) == {"Q1": "shown"}
+    late = dw.sealed({k: v for k, v in dict(shown_cap(1, 0), at="2026-01-01T03:00:00").items()
+                      if k != "record_hash"})
+    assert dw.seen_stamps(evs, [late]) == {}
+
+
+def test_an_unreadable_resolve_time_uses_no_capture():
+    evs = [asked(1), dict(resolved(1, "agree", 0), at="soon")]
+    assert dw.seen_stamps(evs, [shown_cap(1, 0), blind_cap(1, 0)]) == {}
+
+
+def test_an_unreadable_filing_time_blocks_bare_but_not_shown_evidence():
+    evs = [dict(asked(1), at="earlier"), resolved(1, "agree", 0)]
+    assert dw.seen_stamps(evs, [blind_cap(1, 0)]) == {}
+    assert dw.seen_stamps(evs, [shown_cap(1, 0)]) == {"Q1": "shown"}
+
+
+def test_the_header_id_wins_over_a_leading_id():
+    assert dw.primary_qid({"header": "Q5", "question": "Q6: which?", "qids": ["Q5", "Q6"]}) == "Q5"
+    assert dw.primary_qid({"header": "", "question": "Q6: which? (see Q5)", "qids": ["Q5", "Q6"]}) == "Q6"
+    assert dw.primary_qid({"header": None, "question": None, "qids": ["Q9"]}) == "Q9"
+    assert dw.primary_qid({"header": "", "question": "which?", "qids": []}) is None
+
+
+def test_asks_problems_without_an_asks_path_is_empty_and_names_an_edited_row(main):
+    assert dw.asks_problems({"main": main}) == []
+    write_queue(main, [], [dict(blind_cap(1, 0), answer="a")])
+    probs = dw.asks_problems(dw.paths(main))
+    assert len(probs) == 1 and "edited outside the tool" in probs[0]
+
+
+def test_a_bare_correction_on_a_legacy_row_is_both_a_blind_and_a_bare_correction():
+    c = lad(legacy(1, "correction", 0), [blind_cap(1, 0)])["design-shape"]
+    assert c["corrections"] == 1 and c["bare_first_ask_corrections"] == 1 and c["blind_rulings"] == 1
+
+
+def test_a_bare_agreement_is_not_a_bare_correction():
+    c = lad([asked(1), resolved(1, "agree", 0)], [blind_cap(1, 0, answer="a")])["design-shape"]
+    assert c["bare_first_asks"] == 1 and c["bare_first_ask_corrections"] == 0
+
+
+def test_a_shown_capture_on_a_shown_filed_ruling_is_not_an_upgrade():
+    c = lad([asked(1), resolved(1, "agree", 0)], [shown_cap(1, 0)])["design-shape"]
+    assert c["shown_from_capture"] == 0 and c["stamped_from_capture"] == 1 and c["shown_rulings"] == 1

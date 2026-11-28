@@ -419,3 +419,16 @@ def test_backfill_reads_several_transcript_folders(tmp_path):
     r = subprocess.run([sys.executable, str(HOOK), "backfill", "--transcripts", *map(str, dirs),
                         "--ledger", str(led2)], text=True, capture_output=True, env=env, timeout=20)
     assert r.returncode == 0 and json.loads(r.stdout)["added"] == 2
+
+
+def test_without_a_tool_use_id_the_key_includes_the_question_index():
+    rows = ac.rows_from(dict(payload([q("P?", ["a", "b"]), q("P?", ["a", "b"])], {"P?": "a"}),
+                             tool_use_id=None), source="hook")
+    assert len({r["key"] for r in rows}) == 2
+
+
+def test_with_a_tool_use_id_the_key_ignores_answer_text():
+    a = ac.rows_from(payload([q("P?", ["a", "b"])], {"P?": "a"}, tool_use_id="t1"), source="hook")[0]
+    b = ac.rows_from(payload([q("P?", ["a", "b"])], {"P?": "b"}, tool_use_id="t1"), source="hook")[0]
+    c = ac.rows_from(payload([q("P?", ["a", "b"])], {"P?": "a"}, tool_use_id="t2"), source="hook")[0]
+    assert a["key"] == b["key"] and a["key"] != c["key"]
