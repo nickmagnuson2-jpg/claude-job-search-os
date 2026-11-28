@@ -855,6 +855,7 @@ def test_a_section_missing_a_required_field_is_refused(run_dir, field):
     "`grep -c x f` (run 2026-01-01)",             # no value after the command
     "`grep -c x f` = 0",                          # no date
     "`cmd` = (run 2026-01-01)",                   # the date where the value goes (Codex S5 r1 1.F2)
+    "`first` = (run 2026-01-01) `second` = 1",   # a later fragment cannot carry it (Codex S5 r2 F2)
 ])
 def test_a_baseline_without_command_value_and_date_is_refused(run_dir, value):
     p = _section_brief(run_dir, Baseline=value)
@@ -1014,3 +1015,26 @@ def test_no_premise_runs_when_sandbox_exec_is_missing(run_dir, tmp_path, monkeyp
     problems = ls.brief_check(p, org="proj-org")
     assert any("S1:" in x and "Premise" in x and "sandbox" in x for x in problems), problems
     assert not (tmp_path / "ran").exists()
+
+
+# Codex S5 r2 F1: reads were denied only in four trees, so a file elsewhere outside the repo
+# (here /etc/hosts) was readable through a symlink or a path built at run time.
+
+def _hosts_lines() -> str:
+    return str(len(Path("/etc/hosts").read_text(errors="replace").splitlines()))
+
+
+def test_a_premise_cannot_read_a_system_file_through_an_in_repo_symlink(run_dir, tmp_path):
+    (tmp_path / "hostlink").symlink_to("/etc/hosts")
+    want = _hosts_lines()
+    p = _section_brief(run_dir, Premise=f"`cat hostlink | wc -l | tr -d ' '` = {want}")
+    problems = ls.brief_check(p, org="proj-org")
+    assert any("S1:" in x and "Premise" in x for x in problems), problems
+
+
+def test_a_premise_cannot_read_a_system_file_named_at_run_time(run_dir, tmp_path):
+    want = _hosts_lines()
+    # The slash is an octal escape, so the lexical scan sees no absolute path.
+    p = _section_brief(run_dir, Premise=f"`cat $(printf '\\057etc/hosts') | wc -l | tr -d ' '` = {want}")
+    problems = ls.brief_check(p, org="proj-org")
+    assert any("S1:" in x and "Premise" in x for x in problems), problems

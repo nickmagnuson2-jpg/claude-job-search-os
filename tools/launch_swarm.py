@@ -81,7 +81,9 @@ MOVES = {"conversations", "applications", "speed"}
 # schema demands: brief_check refuses the launch without them.
 SECTION_FIELDS = ("Outcome", "Baseline", "Target", "Needs Nick", "Governing workstream", "Requires")
 # The value may not start with "(": "`cmd` = (run 2026-01-01)" has a date and no value (Codex S5 r1 1.F2).
-BASELINE_RE = re.compile(r"`[^`]+`\s*=\s*[^\s(]")
+# Anchored: the FIRST command's value is the one checked, so a later fragment cannot carry
+# a malformed first one (Codex S5 r2 F2).
+BASELINE_RE = re.compile(r"\s*`[^`]+`\s*=\s*[^\s(]")
 DATE_RE = re.compile(r"\b\d{4}-\d\d-\d\d\b")
 WORKSTREAM_RE = re.compile(r"`(data/workstreams/[^`]+\.md)`")
 PREMISE_RE = re.compile(r"^`([^`]+)`\s*=\s*(.+?)\s*$")
@@ -93,7 +95,15 @@ PREMISE_OUTPUT_CAP = 2000     # characters of output kept for the comparison and
 # The token scan is lexical; /bin/sh follows symlinks, $(...), $HOME and cd at run time, so the
 # Premise runs under a kernel profile, and no Premise runs without one (Codex S5 r1 1.F1).
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
-SANDBOX_TREES = ("/Users", "/private/var/folders", "/private/tmp", "/Volumes")
+# Reads of file DATA are denied by default and allowed only here, plus the root and its git
+# common dir (Codex S5 r2 F1: a deny list of four trees left /etc readable). Metadata stays
+# readable so paths resolve. /bin/sh aborts (rc 134) without "/" and /private/var/select.
+SANDBOX_READ_DATA = (("literal", "/"), ("subpath", "/usr"), ("subpath", "/bin"),
+                     ("subpath", "/sbin"), ("subpath", "/System"), ("subpath", "/Library"),
+                     ("subpath", "/opt/homebrew"), ("subpath", "/dev"),
+                     ("subpath", "/private/var/db/dyld"), ("subpath", "/private/var/select"),
+                     ("subpath", "/private/var/db/timezone"),
+                     ("literal", "/private/etc/localtime"))
 # A Done when that writes these needs Nick (rule 3, hard limits): it must name a Needs Nick row.
 NICK_ONLY_RE = re.compile(r"(?<![\w/])(?:data|memory)/|\binstall", re.I)
 TEMPLATE = Path(__file__).resolve().parents[1] / "framework" / "templates" / "overnight-brief.md"
@@ -350,7 +360,9 @@ def _premise_refusal(cmd: str, root: Path) -> str | None:
 
 
 def _sandbox_profile(root: Path) -> str:
-    """Reads only inside the root and its git common dir, never an env file, no writes."""
+    """File data readable only in system program trees, the root and its git common dir;
+    never an env file; no writes except /dev/null. A rule on a specific operation beats a
+    file-read* rule whatever the order, so every read rule here names file-read-data."""
     real = root.resolve()
     allow = [real]
     r = subprocess.run(["git", "-C", str(real), "rev-parse", "--path-format=absolute",
@@ -358,12 +370,14 @@ def _sandbox_profile(root: Path) -> str:
     if r.returncode == 0 and r.stdout.strip():
         allow.append(Path(r.stdout.strip()).resolve())
     q = lambda s: '"' + str(s).replace("\\", "\\\\").replace('"', '\\"') + '"'
-    trees = " ".join(f"(subpath {q(t)})" for t in SANDBOX_TREES)
+    reads = [f"({kind} {q(path)})" for kind, path in SANDBOX_READ_DATA]
+    reads += [f"(subpath {q(a)})" for a in allow]
     return ("(version 1)(allow default)"
-            f"(deny file-read* {trees})"
-            f"(allow file-read* {' '.join(f'(subpath {q(a)})' for a in allow)})"
-            '(deny file-read* (regex #"/\\.env[^/]*$"))'
-            f"(deny file-write* {trees})")
+            "(deny file-read-data)"
+            f"(allow file-read-data {' '.join(reads)})"
+            '(deny file-read-data (regex #"/\\.env[^/]*$"))'
+            "(deny file-write*)"
+            '(allow file-write* (literal "/dev/null"))')
 
 
 def _premise_problems(sid: str, premise: str, root: Path) -> list:
@@ -398,7 +412,7 @@ def section_field_problems(s: "Section", root: Path) -> list:
         if not v:
             out.append(f"{s.id}: no '- **{name}:**' line")
     base = values["Baseline"]
-    if base and not (BASELINE_RE.search(base) and DATE_RE.search(base)):
+    if base and not (BASELINE_RE.match(base) and DATE_RE.search(base)):
         out.append(f"{s.id}: Baseline needs a backticked command, the value it printed and the "
                    f"date it ran ('`<cmd>` = <value> (run YYYY-MM-DD ...)')")
     ws = values["Governing workstream"]
