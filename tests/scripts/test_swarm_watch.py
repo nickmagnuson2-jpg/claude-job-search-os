@@ -403,4 +403,6 @@ def test_a_short_last_capacity_row_is_flagged_not_truncated(tmp_path, capsys):
     d = _ws(tmp_path, [])
     sw.main(["--brief", str(_brief(tmp_path)), "--workstreams", str(d), "--since", "2026-11-28 12:00",
              "--no-suite", "--capacity", str(p)])
-    assert "capacity: last row has 2 fields, header has 3" in capsys.readouterr().out
+    line = [l for l in capsys.readouterr().out.splitlines() if l.startswith("capacity:")][0]
+    # The exact flag line: the fallback branch would print the same words plus the population note.
+    assert line == f"capacity: last row has 2 fields, header has 3 ({p})"

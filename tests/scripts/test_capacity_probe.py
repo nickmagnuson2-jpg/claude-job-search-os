@@ -242,11 +242,21 @@ def test_main_usage_errors(monkeypatch, tmp_path, args):
 
 
 def test_main_interval_loops_and_sleeps(monkeypatch, tmp_path):
-    _fake_sample(monkeypatch)
     slept = []
 
     class Stop(Exception):
         pass
+
+    calls = []
+
+    def bounded_sample(r, g):
+        # A loop that stopped sleeping must still end fast (mutation r3: dropping the sleep
+        # made this test spin to the 300 s timeout).
+        calls.append(1)
+        if len(calls) > 3:
+            raise Stop
+        return dict(ROW)
+    monkeypatch.setattr(cp, "sample", bounded_sample)
 
     def sleep(s):
         slept.append(s)
@@ -336,3 +346,24 @@ def test_a_failed_ps_is_an_error_not_zeros(monkeypatch, tmp_path, capsys):
 def test_scope_names_the_exact_ps_argument():
     """Grok coverage 9.F3: the scope must name the command the code runs."""
     assert cp.SCOPE == "processes in ps -axo pid=,ppid=,args="
+
+
+
+def test_each_row_is_flushed_so_a_piped_reader_sees_it(monkeypatch, tmp_path):
+    """mutation r3: dropping sys.stdout.flush() survived. The org runs the probe with stdout
+    piped to a file it reads while the loop runs; an unflushed row sits in the buffer."""
+    _fake_sample(monkeypatch)
+
+    class Recorder:
+        def __init__(self):
+            self.text, self.flushes = [], 0
+
+        def write(self, t):
+            self.text.append(t)
+
+        def flush(self):
+            self.flushes += 1
+    rec = Recorder()
+    monkeypatch.setattr(cp.sys, "stdout", rec)
+    assert cp.main(["--out", str(tmp_path / "c.tsv"), "--readings", "1", "--gap", "0"]) == 0
+    assert rec.flushes >= 1 and "".join(rec.text).startswith("2026-11-28 12:00:00")
