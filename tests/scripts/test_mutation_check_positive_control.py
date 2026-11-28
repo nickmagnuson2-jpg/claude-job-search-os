@@ -189,3 +189,77 @@ def test_a_file_that_runs_the_target_but_expects_it_to_fail_is_not_refused(tmp_p
     assert d.get("code") != "control_inert", r.stdout + r.stderr
     assert d["control_kills_per_file"] == {str(t): 0}
     assert d["control_unkilled"] == [str(t)]
+
+
+# ── Hand-mutation survivors (S1, 2026-11-27, output/analysis/112726-s1-hand-mutation.md) ──
+
+def test_refusal_happens_before_any_mutant_runs(tmp_path):
+    # M9: the refusal must stop the run before mutation, not print it after every mutant
+    # ran. The good file counts its own collections: one for the baseline, one for the
+    # probe, and any more would be mutant runs.
+    src = _target(tmp_path)
+    counter = tmp_path / "collections.txt"
+    good = _test_file(tmp_path, "test_good.py", tmp_path / "tools", extra=(
+        f"with open(r'{counter}', 'a') as _fh:\n    _fh.write('x')\n"))
+    bad = _test_file(tmp_path, "test_inert.py", _elsewhere_copy(tmp_path))
+    r = _run([str(src), "--tests", str(good), str(bad), "--json"], tmp_path)
+    assert json.loads(r.stdout)["code"] == "control_inert"
+    # Under the probe the planted raise stops the good file in collection, after its
+    # import line, so the counter line is never reached there: 1 = the baseline only.
+    assert counter.read_text() == "x", "mutants ran before the refusal"
+
+
+def _mapped(tmp_path, name, import_dir):
+    d = tmp_path / "tests" / "scripts"
+    d.mkdir(parents=True, exist_ok=True)
+    return _test_file(d, name, import_dir)
+
+
+def test_auto_mapped_tests_that_all_never_run_the_target_are_refused(tmp_path):
+    # M8 (Fable 3.F3): with no --tests, the run refuses when no mapped file ran it.
+    src = _target(tmp_path)
+    t = _mapped(tmp_path, "test_subject.py", _elsewhere_copy(tmp_path))
+    r = _run([str(src), "--json", "--whole-file"], tmp_path)
+    d = json.loads(r.stdout)
+    assert r.returncode != 0 and d["code"] == "control_inert", r.stdout + r.stderr
+    assert d["inert_tests"] == [str(t)]
+
+
+def test_auto_mapped_tests_with_one_live_file_are_not_refused(tmp_path):
+    src = _target(tmp_path)
+    good = _mapped(tmp_path, "test_subject.py", tmp_path / "tools")
+    bad = _mapped(tmp_path, "test_subject_inert.py", _elsewhere_copy(tmp_path))
+    r = _run([str(src), "--json", "--whole-file", "--max-hours", "0"], tmp_path)
+    d = json.loads(r.stdout)
+    assert d.get("code") != "control_inert", r.stdout + r.stderr
+    assert d["control_kills_per_file"][str(good)] >= 1
+    assert d["control_kills_per_file"][str(bad)] == 0
+
+
+def test_baseline_red_in_a_linked_worktree_names_the_dropped_variable(tmp_path):
+    # M14 (Fable 3.F4): the call on the baseline_red path, not only the helper.
+    main = tmp_path / "main"
+    main.mkdir()
+    git = ["git", "-c", "user.email=t@example.com", "-c", "user.name=t"]
+    subprocess.run([*git, "init", "-q", str(main)], check=True)
+    (main / "README").write_text("x\n", encoding="utf-8")
+    subprocess.run([*git, "-C", str(main), "add", "README"], check=True)
+    subprocess.run([*git, "-C", str(main), "commit", "-qm", "init"], check=True)
+    wt = tmp_path / "wt"
+    subprocess.run([*git, "-C", str(main), "worktree", "add", "-q", "--detach", str(wt)],
+                   check=True)
+    src = _target(wt)
+    t = wt / "test_red.py"
+    # The child records whether the variable reached it, so the test checks that it was
+    # really dropped and not only reported as dropped (Codex tests-r1 F1).
+    t.write_text("import os\n"
+                 "def test_red():\n"
+                 "    assert 'S1_FIXTURE_HOME' not in os.environ, 'S1-LEAKED'\n"
+                 "    assert False, 'S1-INTENDED-RED'\n", encoding="utf-8")
+    r = _run([str(src), "--tests", str(t), "--json"], wt,
+             env_extra={"S1_FIXTURE_HOME": str(main / "sub")})
+    d = json.loads(r.stdout)
+    assert d["code"] == "baseline_red"
+    assert "S1-INTENDED-RED" in d["output_tail"] and "S1-LEAKED" not in d["output_tail"]
+    assert "S1_FIXTURE_HOME" in d["dropped_env"]
+    assert "S1_FIXTURE_HOME" in r.stderr
