@@ -126,6 +126,11 @@ BLIND_CLASSES = {"workstream-status"}
 # D1(4) "A rung lapses after 30 days without a fresh audited sample".
 CLIMB_AT = 20
 LAPSE_DAYS = 30
+# Whether a correction made AFTER a shown lean demotes the class (S16 P2, D-1 for Nick). Off is
+# the 03-plan rule as built: shown rulings are counted apart and never move the rung. Nick,
+# 2026-11-28: "when I have those recommended ones and then I do correct, those corrections should
+# be weighted maybe even more". This switch is the ONLY place that rule lives; tests run both.
+SHOWN_CORRECTION_DEMOTES = False
 SPEND_THRESHOLD_USD = 5.0          # Nick, 2026-11-07: the total a decision commits
 ORG = "org"
 ORG_FILE = "orchestration"         # the organizer's rulings live in its own workstream
@@ -136,6 +141,7 @@ SIGNING_NAMESPACE = "decision-approval"   # v2: approval_signing namespace for b
 QUESTIONS_REL = Path("data/run-manifest/questions.jsonl")
 PREDICTIONS_REL = Path("data/run-manifest/predictions.jsonl")
 TOPICS_REL = Path("data/run-manifest/ruling-topics.jsonl")
+ASKS_REL = Path("data/run-manifest/asks.jsonl")   # tools/ask_capture.py: what Nick saw, per question
 GOALS_REL = Path("data/goals.md")
 PIPELINE_REL = Path("data/job-pipeline.md")
 COMPANIES_REL = Path("data/companies.yaml")
@@ -196,7 +202,7 @@ def paths(main: Path) -> dict:
     return {"main": main, "questions": main / QUESTIONS_REL, "predictions": main / PREDICTIONS_REL,
             "workstreams": main / WORKSTREAMS_REL, "board": main / BOARD_REL,
             "topics": main / TOPICS_REL, "pipeline": main / PIPELINE_REL,
-            "companies": main / COMPANIES_REL}
+            "companies": main / COMPANIES_REL, "asks": main / ASKS_REL}
 
 
 def org_file(p: dict) -> Path:
@@ -980,7 +986,39 @@ def cmd_takeover(p: dict, a) -> dict:
             "unrouted": [q for q in qs if q["route"].startswith("UNROUTED")]}
 
 
-def ladder(events: list, now: datetime | None = None) -> dict:
+def seen_stamps(events: list, captures: list | None) -> dict:
+    """{question id: "shown" | "blind"} from the chat-box capture of the FIRST time Nick was
+    asked it (S16 P2). A capture is used only when it names exactly that one question, carries an
+    answer, is sealed unedited, and falls between the question's filing and its resolve. With no
+    usable capture a question has no entry and its filed stamp stands."""
+    if not captures:
+        return {}
+    filed = {e["id"]: e.get("at") or "" for e in events if e.get("type") == "asked"}
+    done = {e["id"]: e.get("at") or "" for e in events if e.get("type") == "resolved"}
+    first = {}
+    for c in captures:
+        if not isinstance(c, dict) or c.get("type") != "ask" or c.get("answer") is None:
+            continue
+        if record_hash(c) != c.get("record_hash") or len(c.get("qids") or []) != 1:
+            continue
+        qid, at = c["qids"][0], c.get("at") or ""
+        if qid not in filed or not (filed[qid] <= at <= done.get(qid, "9999")):
+            continue
+        if qid not in first or at < first[qid].get("at", ""):
+            first[qid] = c
+    return {q: ("shown" if c.get("shown_lean") else "blind") for q, c in first.items()}
+
+
+def queue_ladder(p: dict, events: list, now: datetime | None = None) -> dict:
+    """ladder() over the queue with the main checkout's capture ledger: the one call `check` and
+    the morning page make, so the two never disagree. A missing ledger is the old ladder; an
+    unreadable line in it is skipped (the capture is evidence for a stamp, never a gate)."""
+    captures, _problems = read_lines(p["asks"]) if "asks" in p else ([], [])
+    return ladder(events, now, captures=captures)
+
+
+def ladder(events: list, now: datetime | None = None, captures: list | None = None,
+           shown_correction_demotes: bool | None = None) -> dict:
     """THE trust-ladder count, per class: the one function `check` and the morning page read.
     Rules from the rulings only (output/codify-ui-102726/03-plan.md, closed 2026-10-28):
       D2: a class climbs R1 -> R2 on 20 held-out items with zero corrections; under 20 stays R1.
@@ -999,7 +1037,13 @@ def ladder(events: list, now: datetime | None = None) -> dict:
     Shown-lean rulings are counted apart and never feed the rung. A first pick (S6 `pick`) is
     COUNTED only, never fed to the rung (FIRST_PICKS_NOTE; Fable + Grok r1 F1): the rung and
     every other counter read exactly as they would with no pick events. A new-direction ruling
-    (option none) is a correction. Order is the resolve time."""
+    (option none) is a correction. Order is the resolve time.
+    S16 P2: when `captures` (tools/ask_capture.py rows) show what Nick saw the first time he was
+    asked, that stamp replaces the filed one (seen_stamps; stamped_from_capture counts them).
+    Shown corrections are always counted (shown_corrections); whether they also demote is
+    SHOWN_CORRECTION_DEMOTES. Shown agreements never climb under either setting."""
+    demotes = SHOWN_CORRECTION_DEMOTES if shown_correction_demotes is None else shown_correction_demotes
+    seen = seen_stamps(events, captures)
     now = now or datetime.now(timezone.utc)
     cls_of = {e["id"]: e.get("class") for e in events if e.get("type") == "asked"}
     res = sorted((e for e in events if e.get("type") == "resolved" and e.get("id") in cls_of),
@@ -1011,7 +1055,8 @@ def ladder(events: list, now: datetime | None = None) -> dict:
             "amendments": 0, "agreements_since_correction": 0, "last_sample_at": None,
             "days_since_sample": None, "lapsed": False, "last_ruling_at": None,
             "days_since_ruling": None, "first_picks": 0, "first_pick_corrections": 0,
-            "new_directions": 0, "last_shown_ruling_at": None, "days_since_shown_ruling": None})
+            "new_directions": 0, "last_shown_ruling_at": None, "days_since_shown_ruling": None,
+            "shown_corrections": 0, "stamped_from_capture": 0})
         outcome = e.get("outcome")
         if e.get("first_pick") is not None:
             c["first_picks"] += 1
@@ -1019,9 +1064,20 @@ def ladder(events: list, now: datetime | None = None) -> dict:
                 c["first_pick_corrections"] += 1
         if outcome == "new-direction":          # counted shown or blind (Fable r2 3.F6)
             c["new_directions"] += 1
-        if e.get("lean_shown") is True:
+        stamp = seen.get(e["id"])
+        if stamp is not None:
+            c["stamped_from_capture"] += 1
+        shown = (stamp == "shown") if stamp is not None else e.get("lean_shown") is True
+        if shown:
             c["shown_rulings"] += 1
             c["last_shown_ruling_at"] = e.get("at")
+            if outcome in CORRECTING:
+                c["shown_corrections"] += 1
+                if demotes:
+                    c["corrections"] += 1
+                    c["agreements_since_correction"] = 0
+                    c["last_sample_at"] = None
+                    c["rung"] = "R1"
             continue
         c["blind_rulings"] += 1
         c["last_ruling_at"] = e.get("at")
@@ -1119,7 +1175,7 @@ def cmd_check(p: dict) -> tuple[dict, int]:
              "promote": promote, "overrides": overrides, "citations": cited,
              "unwritten_next": unwritten, "first_picks": FIRST_PICKS_NOTE,
              "rule_candidates_open": [c["id"] for c in rule_candidates(events) if not c["closed"]],
-             "ladder": ladder(events)},
+             "ladder": queue_ladder(p, events)},
             (1 if problems else 0))
 
 

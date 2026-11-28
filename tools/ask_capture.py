@@ -43,7 +43,11 @@ import inbox_lock  # noqa: E402
 TOOL = "AskUserQuestion"
 ASKS_REL = Path("data/run-manifest/asks.jsonl")
 LEDGER_ENV = "ASK_CAPTURE_LEDGER"
-LEAN_RE = re.compile(r"\(recommended\)", re.I)
+# A parenthetical that ENDS in "recommended" or "lean": the three markers in real labels since
+# 11-16 are "(Recommended)" 153, "(queue lean)" 15 and "(lean)" 4. Reading only the first stamped
+# Q23 and Q24's first asks blind (S16, 11-28). Ordinary words ("Approve the recommendations",
+# "Keep it lean") are not markers.
+LEAN_RE = re.compile(r"\([^()]*\b(?:recommended|lean)\)", re.I)
 QID_RE = re.compile(r"\bQ(\d+)\b")
 
 

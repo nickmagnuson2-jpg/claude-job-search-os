@@ -95,6 +95,22 @@ def test_recommended_label_is_matched_case_insensitively():
     assert rows[0]["outcome"] == "overturn"
 
 
+@pytest.mark.parametrize("label", ["Update it (queue lean)", "Keep (lean)", "Keep (org lean)",
+                                   "Keep (Recommended)"])
+def test_every_lean_marker_seen_in_real_labels_counts_as_shown(label):
+    """Real labels since 11-16 carry three markers: (Recommended) 153, (queue lean) 15,
+    (lean) 4. Reading only the first stamped Q23 and Q24's first asks blind (S16, 11-28)."""
+    rows = ac.rows_from(payload([q("P?", [label, "Other"])], {"P?": "Other"}), source="hook")
+    assert rows[0]["shown_lean"] == label and rows[0]["outcome"] == "overturn"
+
+
+@pytest.mark.parametrize("label", ["Approve the recommendations", "Lean on the team",
+                                   "Keep it lean", "Keep (recommended by S5, see notes)"])
+def test_words_that_are_not_a_lean_marker_do_not_count(label):
+    rows = ac.rows_from(payload([q("P?", [label, "Other"])], {"P?": "Other"}), source="hook")
+    assert rows[0]["shown_lean"] is None
+
+
 def test_unanswered_question_is_recorded_as_no_answer():
     rows = ac.rows_from(payload([q("P?", ["A (Recommended)", "B"])], {}), source="hook")
     assert rows[0]["answer"] is None
