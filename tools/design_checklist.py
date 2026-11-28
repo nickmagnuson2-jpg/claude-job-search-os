@@ -207,8 +207,10 @@ def record(path: Path, row: dict) -> None:
     with inbox_lock.file_lock(path):
         _check_file(path)
         path.parent.mkdir(parents=True, exist_ok=True)
+        # A last line with no newline would glue two rows into one unreadable line (Fable r1 F6).
+        lead = "\n" if path.exists() and path.read_bytes()[-1:] not in (b"", b"\n") else ""
         with open(path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+            fh.write(lead + json.dumps(row, ensure_ascii=False) + "\n")
             fh.flush()
             os.fsync(fh.fileno())
 
@@ -436,8 +438,12 @@ def landing_mutation_problems(main_root: Path, wt: Path, branch: str, tip: str, 
     rc, names = _git(["diff", "--name-only", f"{base}...{tip}", "--", "tools/"], wt)
     changed = [x for x in names.splitlines() if x.endswith(".py")] if rc == 0 else []
     out = {"ok": True, "problems": [], "notes": [], "records": len(rows)}
+    if rc != 0:
+        # Fail closed: without the list of changed files nothing below can be checked
+        # (Fable r1 F4: a failed diff with a record present read as ok).
+        out["problems"].append(f"item 7: could not list the files {branch} changes against {base}")
     if not rows:
-        if changed or rc != 0:
+        if changed:
             out["problems"].append(
                 f"item 7: no mutation record for {branch} in {RECORDS_DIR}/; run "
                 f"design_checklist.py mutation-record --branch {branch} --from <run json> in its worktree")

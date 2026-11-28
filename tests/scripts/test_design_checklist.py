@@ -962,3 +962,22 @@ def test_run_recorded_after_a_test_only_commit_is_refused(repo):
         _rec(repo, run)                        # default --run-commit HEAD
     assert "older than the last commit" in str(e.value)
     assert not dc.records_path(_main_root(repo), "feat").exists()
+
+
+# --- Fable r1 F4 and F6 (silent passes; org 1e ruling) --------------------------------------
+
+def test_landing_fails_closed_when_the_diff_cannot_run(repo):
+    _rec(repo, _mc_json(repo))
+    out = dc.landing_mutation_problems(_main_root(repo), repo, "feat",
+                                       _g(repo, "rev-parse", "feat"), "no-such-base")
+    assert not out["ok"]
+    assert any("could not list" in p for p in out["problems"]), out
+
+
+def test_record_after_a_last_line_without_newline_keeps_both_rows(tmp_path):
+    f = tmp_path / "s.jsonl"
+    f.write_text(json.dumps({"a": 1}))              # no trailing newline
+    assert _run("record", *_good(f), env_lock=tmp_path / "l").returncode == 0
+    lines = f.read_text().splitlines()
+    assert len(lines) == 2 and json.loads(lines[0]) == {"a": 1}
+    assert json.loads(lines[1])["kind"] == "refusal"
