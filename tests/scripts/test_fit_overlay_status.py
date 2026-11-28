@@ -185,3 +185,15 @@ def test_a_queue_written_before_the_key_reads_as_unknown_not_warned(tmp_path):
                  encoding="utf-8")
     out = read_queue(tmp_path)
     assert out["fit_overlay"] is None and out["fit_overlay_warning"] is None
+
+
+@pytest.mark.parametrize("status", [None, 123, ["unusable: x"], "loaded", "absent", ""])
+def test_only_an_unusable_status_string_warns(status):
+    """scorer.fit_overlay_warning is the one warning text; a non-string status (an old or
+    hand-edited queue) is no warning, never a crash."""
+    assert scorer.fit_overlay_warning(status) is None
+
+
+def test_an_unusable_status_warns_with_the_spec_path():
+    assert scorer.fit_overlay_warning("unusable: ParserError") == (
+        "fit overlay OFF for this scan (data/calibration/fit-spec.yaml unusable: ParserError)")

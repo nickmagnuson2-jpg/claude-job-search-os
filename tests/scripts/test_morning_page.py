@@ -808,7 +808,10 @@ def test_no_fit_warning_prints_nothing():
     assert "fit overlay" not in text.lower(), text
 
 
-def test_a_non_string_fit_warning_is_not_rendered():
-    """A malformed queue field is ignored, never a crash or a 'None' line."""
-    text = _drift_text(_fit_page(["not", "a", "string"]))
-    assert "fit overlay" not in text.lower() and "None" not in text
+@pytest.mark.parametrize("bad", [["not", "a", "string"], 123, "", None])
+def test_a_non_string_or_empty_fit_warning_is_not_rendered(bad):
+    """A malformed queue field is ignored, never a crash or an empty warning line. The
+    warning paragraph's id is the check, so a list rendered through str() also fails it
+    (Fable r2 6.F3: the old text check passed with the type guard removed)."""
+    page = _fit_page(bad)
+    assert 'id="fit-overlay"' not in page
