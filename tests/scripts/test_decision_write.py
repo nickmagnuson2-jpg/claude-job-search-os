@@ -1484,3 +1484,46 @@ def test_the_ledger_docstring_counts_six_lanes():
     import learning_ledger as ll
     doc = ll.__doc__
     assert "reads all five" not in doc and "five places" not in doc
+
+
+# ---------------------------------------------------------------- r3 (Fable F1 P0 = Grok F1)
+# The rendering instruction printed "check failed" and dropped unwritten_next whenever check's
+# status was "problems", which any of ten unrelated problem sources sets, while the list sat in
+# the same JSON. Only a source with no data is "unavailable"; the list prints whatever status.
+
+def _decision_paragraph():
+    skill = (REPO / ".claude" / "skills" / "standup" / "SKILL.md").read_text(encoding="utf-8")
+    start = skill.index("**Decision queue (from `results.decision_check.data`")
+    return skill[start:skill.index("\n\n", start)]
+
+
+def test_the_standup_paragraph_prints_unwritten_next_whatever_the_status():
+    p = _decision_paragraph()
+    assert "whatever `status` says" in p
+    assert "only when `results.decision_check.data` is null" in p
+    assert "or `status` is `problems`" not in p
+
+
+def test_the_standup_paragraph_does_not_promise_a_top_3_slot():
+    """Fable r3 F3: the Top 3 algorithm admits no decision-queue entry."""
+    assert "Top 3" not in _decision_paragraph()
+
+
+def test_a_retry_that_succeeds_seals_no_refusal(main, capsys, monkeypatch):
+    """Fable r3 F2: a cleared lock_timeout was sealed as next_item.refusal beside 'written'."""
+    import workstream_write as ww
+    with_header(main, "alpha-work")
+    real, calls = ww.add_next, []
+
+    def flaky(path, action, done_when):
+        calls.append(1)
+        if len(calls) == 1:
+            raise ww.WriteError("lock_timeout", "busy")
+        return real(path, action, done_when)
+
+    monkeypatch.setattr(ww, "add_next", flaky)
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: aa")
+    run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    ev = [e for e in events(main) if e["type"] == "resolved"][0]
+    assert ev["next_item"]["status"] == "written" and ev["next_item"]["refusal"] is None

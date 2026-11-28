@@ -812,7 +812,8 @@ def write_next_item(p: dict, q: dict, ruling: dict) -> dict:
     for attempt in (1, 2):
         try:
             ww.add_next(target, action, done_when)
-            return dict(rec, status="written", file=intended)
+            # A cleared transient error is not a refusal of the file (Fable r3 F2).
+            return dict(rec, status="written", file=intended, refusal=None)
         except ww.WriteError as e:
             rec["refusal"] = e.code
             if e.code not in TRANSIENT_WRITE or attempt == 2:
