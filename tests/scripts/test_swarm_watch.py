@@ -296,3 +296,40 @@ def test_age_is_not_rounded_twice():
     rows = sw.classify(h, ["S1"], live={"S1"}, org_labels=[], now=datetime(2026, 11, 28, 12, 2, 31, 800000),
                        stale_min=30, org_stale_min=45)
     assert f"{rows[0]['age_min']:5.0f}".strip() == "3"
+
+
+# --- Fable r2 F2/F3 (2026-11-28): the lock the watch asks is the lock run holds ---------------
+
+def test_suite_status_passes_the_callers_environment(monkeypatch, tmp_path):
+    """F2: a JOBSEARCH_LOCK_DIR override must reach suite_record.py status, or the watch
+    probes another lock and prints free while a suite runs. GIT_* is not passed on."""
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen.update(kw.get("env") or {})
+        return subprocess.CompletedProcess(cmd, 0, '{"status": "free"}', "")
+    monkeypatch.setenv("JOBSEARCH_LOCK_DIR", str(tmp_path))
+    monkeypatch.setenv("GIT_DIR", "/nowhere")
+    monkeypatch.setattr(sw.subprocess, "run", fake_run)
+    sw.suite_status(REPO_ROOT)
+    assert seen.get("JOBSEARCH_LOCK_DIR") == str(tmp_path)
+    assert seen.get("PYTHONIOENCODING") == "utf-8"
+    assert "GIT_DIR" not in seen
+
+
+def test_suite_status_real_lock_answers_free_or_held():
+    """F3: rc 2 (lock not found) is not an acceptable answer from this repo."""
+    s = sw.suite_status(REPO_ROOT)
+    assert s["rc"] in (0, 1), s
+    assert s["detail"]["status"] == s["state"]
+
+
+def test_a_crashed_status_call_is_an_error_not_held(monkeypatch):
+    """F3: a traceback exits 1 too; only a JSON 'held' answer reads as held."""
+    monkeypatch.setattr(sw.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(
+        cmd, 1, "", "Traceback (most recent call last):\n  ImportError: x"))
+    s = sw.suite_status(REPO_ROOT)
+    assert s["state"] == "error"
+    monkeypatch.setattr(sw.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(
+        cmd, 1, '{"status": "held", "branch": "b"}', ""))
+    assert sw.suite_status(REPO_ROOT)["state"] == "held"

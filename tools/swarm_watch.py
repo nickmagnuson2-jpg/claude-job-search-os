@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -149,15 +150,30 @@ def capacity_last_row(path: Path) -> dict | None:
 
 
 def suite_status(repo_root: Path) -> dict:
-    """`suite_record.py status` as {rc, state, detail}. rc 0 free, 1 held, 2 lock not found."""
+    """`suite_record.py status` as {rc, state, detail}. state: free (rc 0), held (rc 1 with a
+    JSON answer saying held), lock not found (rc 2), else error (a crash also exits 1, and
+    must not read as held; Fable r2 F3).
+
+    The caller's environment is passed on minus GIT_* (Fable r2 F2): suite_record locates its
+    lock through inbox_lock, which honours JOBSEARCH_LOCK_DIR, so a rebuilt environment would
+    probe a different lock than the one `run` holds and print free while a suite runs."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["PYTHONIOENCODING"] = "utf-8"
     r = subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "suite_record.py"), "status"],
-                       capture_output=True, text=True, cwd=repo_root,
-                       env={"PYTHONIOENCODING": "utf-8", "PATH": "/usr/bin:/bin:/opt/homebrew/bin"})
+                       capture_output=True, text=True, cwd=repo_root, env=env)
     try:
         detail = json.loads(r.stdout)
     except ValueError:
         detail = {"raw": r.stdout.strip()[:300], "stderr": r.stderr.strip()[:300]}
-    state = {0: "free", 1: "held", 2: "lock not found"}.get(r.returncode, "unknown")
+    answered = isinstance(detail, dict) and detail.get("status")
+    if r.returncode == 0 and answered == "free":
+        state = "free"
+    elif r.returncode == 1 and answered == "held":
+        state = "held"
+    elif r.returncode == 2:
+        state = "lock not found"
+    else:
+        state = "error"
     return {"rc": r.returncode, "state": state, "detail": detail}
 
 
