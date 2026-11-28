@@ -1,8 +1,9 @@
 """company_scorer.py - deterministic company-fit scorer for /discover-companies.
 
 Scores a discovered company 1-10 against goals.md. Geography is a hard GATE
-applied before the weighted dimensions (per the goals.md SF hard filter:
-SF the city in-person/hybrid; not Peninsula/South-Bay commute; not outside Bay).
+applied before the weighted dimensions, from the user's location policy in
+data/location.yaml (home area passes; flagged nearby towns are penalised; outside
+the region is excluded; no policy file means no location filter).
 
 Weighted dimensions (geo-valid companies only), defaults configurable via
 discover-presets.yaml scoring_weights:
@@ -10,8 +11,11 @@ discover-presets.yaml scoring_weights:
   sector  (0.30) - industry/description vs target_industries from goals.md
   keyword (0.20) - lane keywords present in description (tiebreaker)
 """
+import os
 import re
+from dataclasses import dataclass
 from difflib import SequenceMatcher
+from pathlib import Path
 
 DEFAULT_WEIGHTS = {"stage": 0.50, "sector": 0.30, "keyword": 0.20}
 
@@ -20,54 +24,152 @@ DEFAULT_WEIGHTS = {"stage": 0.50, "sector": 0.30, "keyword": 0.20}
 # geo bands read as one ladder: SF 0.0 < Bay 0.2 < UNKNOWN 0.5 < Peninsula 0.6 < out 1.0.
 _UNKNOWN_LOCATION_PENALTY = 0.5
 
-# Peninsula / South Bay commute towns (checked BEFORE the "san francisco"
-# substring so "South San Francisco" is correctly treated as Peninsula).
-_PENINSULA_SOUTHBAY = [
-    "south san francisco", "san mateo", "redwood city", "mountain view",
-    "palo alto", "menlo park", "sunnyvale", "santa clara", "san jose",
-    "cupertino", "foster city", "burlingame", "daly city", "millbrae",
-]
-_BAY_TERMS = ["bay area", "oakland", "berkeley", "alameda", "emeryville"]
+# ---------------------------------------------------------------- the location policy
+#
+# The home area, the flagged commute towns and the wider region are the USER's policy, read
+# from the gitignored data/location.yaml (template: examples/data/location.yaml; owner
+# ruling G1, 2026-11-28). No owner value is a code default: with no config, every location
+# passes and the scan says "no location filter set" (G2). Band codes are unchanged for the
+# consumers: "sf" = the home area, "peninsula" = a flagged nearby town, "bay" = the wider
+# region.
+#
+# Classification order is mechanism, the same for every user: home first (a multi-office
+# string naming home anywhere is home), then nearby, then region, then remote, else
+# excluded. A home term is a whole word not preceded by one of `not_after` ("South San
+# Francisco" is a nearby town, not home); nearby and region terms are substrings.
 
-
-# SF proper as a whole word: "San Francisco" (not "South San Francisco") or "SF"
-# (not "SFO", "asf"). scan-drops-1106, 2026-11-06: only the substring "san francisco"
-# used to count, so "SF", "SF, CA", "NYC / SF" and "Hybrid (3 days in SF)" were
-# dropped as outside the Bay (Grok 941.F3, confirmed by running geo_ok on main).
-_SF = re.compile(r"(?<!south )\b(?:san francisco|sf)\b")
-_DOTTED_SF = re.compile(r"(?<![a-z.])s\.f\.")   # "S.F." reads as "san francisco" (r1, r2)
+LOCATION_CONFIG_ENV = "JOBSEARCH_LOCATION_CONFIG"
+_REPO = Path(__file__).resolve().parents[2]
+NO_FILTER_NOTE = "no location filter set: every location passes (add data/location.yaml; template examples/data/location.yaml)"
 _REMOTE = re.compile(r"\b(?:remote|anywhere|work from home|wfh)\b")
 
 
-def location_band(location) -> str:
+class LocationConfigError(ValueError):
+    """data/location.yaml exists but cannot be used. The scan stops rather than guess."""
+
+
+@dataclass(frozen=True)
+class LocationPolicy:
+    home: tuple
+    not_after: tuple
+    aliases: tuple          # ((pattern, replacement), ...)
+    nearby: tuple
+    region: tuple
+    remote: str             # "drop" (the only value the role and company gates read today)
+    source: str
+
+
+def policy_path() -> Path:
+    """The policy file: $JOBSEARCH_LOCATION_CONFIG, else <repo>/data/location.yaml."""
+    env = os.environ.get(LOCATION_CONFIG_ENV)
+    return Path(env) if env else _REPO / "data" / "location.yaml"
+
+
+def _terms(v, key) -> tuple:
+    if v is None:
+        return ()
+    if not isinstance(v, list) or not all(isinstance(t, str) and t.strip() for t in v):
+        raise LocationConfigError(f"{key}: a list of non-empty strings")
+    return tuple(" ".join(t.lower().split()) for t in v)
+
+
+def load_policy(path: Path | None = None) -> LocationPolicy | None:
+    """The policy at `path` (default policy_path()); None when the file does not exist.
+    Raises LocationConfigError on a file that exists but is malformed or has no home."""
+    import yaml
+    path = Path(path) if path else policy_path()
+    if not path.is_file():
+        return None
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, UnicodeError, yaml.YAMLError) as e:
+        raise LocationConfigError(f"{path}: {e}") from e
+    if not isinstance(data, dict):
+        raise LocationConfigError(f"{path}: expected a mapping")
+    unknown = set(data) - {"home", "nearby", "region", "remote"}
+    if unknown:
+        raise LocationConfigError(f"{path}: unknown key(s) {sorted(unknown)}")
+    home = data.get("home") or {}
+    if not isinstance(home, dict) or not _terms(home.get("terms"), "home.terms"):
+        raise LocationConfigError(f"{path}: home.terms is required (the places that count as home)")
+    aliases = home.get("aliases") or {}
+    if not isinstance(aliases, dict):
+        raise LocationConfigError(f"{path}: home.aliases: a mapping of spelling -> term")
+    remote = data.get("remote", "drop")
+    if remote != "drop":
+        raise LocationConfigError(f"{path}: remote: only 'drop' is supported so far")
+    return LocationPolicy(
+        home=_terms(home.get("terms"), "home.terms"),
+        not_after=_terms(home.get("not_after"), "home.not_after"),
+        aliases=tuple((str(k).lower(), str(v).lower()) for k, v in aliases.items()),
+        nearby=_terms(data.get("nearby"), "nearby"), region=_terms(data.get("region"), "region"),
+        remote=remote, source=str(path))
+
+
+_CACHE: dict = {}
+
+
+def current_policy() -> LocationPolicy | None:
+    """load_policy() for the configured path, re-read when the file's mtime changes."""
+    path = policy_path()
+    try:
+        key = (str(path), path.stat().st_mtime_ns)
+    except OSError:
+        return None
+    if key not in _CACHE:
+        _CACHE.clear()
+        _CACHE[key] = load_policy(path)
+    return _CACHE[key]
+
+
+def _home_re(pol: LocationPolicy) -> re.Pattern:
+    alts = "|".join(re.escape(t) for t in sorted(pol.home, key=len, reverse=True))
+    behind = "".join(f"(?<!{re.escape(w)} )" for w in pol.not_after)
+    return re.compile(behind + r"\b(?:" + alts + r")\b")
+
+
+def _alias_re(spelling: str) -> re.Pattern:
+    # "s.f." as written, not inside a longer dotted token (r1, r2 of scan-drops-1106)
+    return re.compile(r"(?<![a-z.])" + re.escape(spelling))
+
+
+def location_band(location, policy: LocationPolicy | None | str = "current") -> str:
     """The ONE location classifier: sf | peninsula | bay | remote | excluded | unknown.
 
-    A multi-office string ("NYC / SF", "San Francisco, Palo Alto") is SF when SF proper
-    appears ANYWHERE in it, checked before the Peninsula: a Peninsula office listed
-    beside SF used to drop the role (Grok 941.F2). Remote only when no office in the Bay
-    is named. geo_gate (companies) and scanner.geo_ok (roles) map this band to their
-    own policy; neither classifies on its own.
+    A multi-office string ("NYC / SF", "San Francisco, Palo Alto") is home when a home
+    term appears ANYWHERE in it, checked before the nearby towns: a nearby office listed
+    beside home used to drop the role (Grok 941.F2). Remote only when no office in the
+    policy is named. geo_gate (companies) and scanner.geo_ok (roles) map this band to
+    their own policy; neither classifies on its own. With no policy file, every location
+    is "unknown", which both gates pass (G2).
     """
+    pol = current_policy() if policy == "current" else policy
     # Punctuation other than "." reads as a space, so "South-San Francisco" and "South, San
-    # Francisco" are the Peninsula town (Codex F2 / Grok F4 r1; Codex F2 r2). Offices split by
-    # commas or slashes still each match ("Austin, San Francisco" is SF).
+    # Francisco" are the nearby town (Codex F2 / Grok F4 r1; Codex F2 r2). Offices split by
+    # commas or slashes still each match ("Austin, San Francisco" is home).
     loc = " ".join(re.sub(r"[^\w.]+", " ", location or "").split()).lower()
-    loc = _DOTTED_SF.sub("san francisco", loc)
-    if not loc:
+    if pol is None or not loc:
         return "unknown"
-    if _SF.search(loc):
+    for spelling, term in pol.aliases:
+        loc = _alias_re(spelling).sub(term, loc)
+    if _home_re(pol).search(loc):
         return "sf"
-    if any(t in loc for t in _PENINSULA_SOUTHBAY):
+    if any(t in loc for t in pol.nearby):
         return "peninsula"
-    if any(t in loc for t in _BAY_TERMS):
+    if any(t in loc for t in pol.region):
         return "bay"
     if _REMOTE.search(loc):
         return "remote"
     return "excluded"
 
 
+def location_filter_note() -> str:
+    """'' when a policy is set; the no-filter sentence otherwise, for the scan to print."""
+    return "" if current_policy() is not None else NO_FILTER_NOTE
+
+
 def is_peninsula(location: str) -> bool:
-    """True if the location is a Peninsula / South-Bay commute town and not SF.
+    """True if the location is a flagged nearby town (band "peninsula") and not home.
 
     Exposed separately from geo_gate because the two consumers want different
     behaviour for the same fact. The company-discovery path wants Peninsula
@@ -93,7 +195,7 @@ def geo_gate(location: str) -> dict:
     failed geography outright).
 
     Remote-only is excluded for a company and, in scanner.geo_ok, for a role (goals.md
-    hard filter; Nick, 2026-11-06).
+    hard filter; owner ruling, 2026-11-06).
     """
     band = location_band(location)
     return {"band": band, **_COMPANY_GATE[band]}

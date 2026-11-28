@@ -1,0 +1,153 @@
+"""The location policy comes from the user's data/location.yaml (owner rulings G1, G2,
+2026-11-28; repo-anonymize.md).
+
+A New York user's roles are listed under a New York policy; with no policy every location
+passes and the scan says so; a malformed policy stops the scan instead of guessing. Every
+policy here is a fixture.
+"""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO))
+from tools.career_scanner import company_scorer as cs  # noqa: E402
+from tools.career_scanner.scanner import geo_ok  # noqa: E402
+
+FIX = REPO / "tests/fixtures/location"
+
+
+@pytest.fixture
+def policy(monkeypatch):
+    def use(path):
+        monkeypatch.setenv(cs.LOCATION_CONFIG_ENV, str(path))
+        cs._CACHE.clear()
+    yield use
+    cs._CACHE.clear()
+
+
+@pytest.mark.parametrize("loc,band,role_ok", [
+    ("New York, NY", "sf", True), ("NYC", "sf", True), ("Brooklyn, NY", "sf", True),
+    ("N.Y.C.", "sf", True), ("San Francisco / New York", "sf", True),
+    ("Jersey City, NJ", "peninsula", False), ("Long Island, NY", "bay", True),
+    ("San Francisco, CA", "excluded", False), ("Remote - US", "remote", False), ("", "unknown", True),
+])
+def test_a_new_york_policy_lists_new_york_roles(policy, loc, band, role_ok):
+    policy(FIX / "nyc-policy.yaml")
+    assert cs.location_band(loc) == band
+    assert geo_ok(loc) is role_ok
+
+
+@pytest.mark.parametrize("loc", ["New York, NY", "San Francisco, CA", "Remote", "Jersey City, NJ",
+                                 "Boston, MA", ""])
+def test_no_policy_file_passes_every_location_and_says_so(policy, tmp_path, loc):
+    policy(tmp_path / "absent.yaml")
+    assert cs.location_band(loc) == "unknown"
+    assert geo_ok(loc) is True
+    assert cs.geo_gate(loc)["excluded"] is False
+    assert "no location filter set" in cs.location_filter_note()
+
+
+def test_a_policy_file_clears_the_note(policy):
+    policy(FIX / "nyc-policy.yaml")
+    assert cs.location_filter_note() == ""
+
+
+@pytest.mark.parametrize("text,why", [
+    ("home: {}\n", "home.terms"),
+    ("nearby: [a]\n", "home.terms"),
+    ("home: {terms: [nyc]}\nremote: pass\n", "only 'drop'"),
+    ("home: {terms: [nyc]}\ncity: x\n", "unknown key"),
+    ("home: {terms: [nyc, '']}\n", "non-empty"),
+    ("home: {terms: nyc}\n", "list"),
+    ("home: [\n", "while parsing"),
+    ("- a\n", "mapping"),
+])
+def test_a_malformed_policy_is_an_error_never_a_pass(policy, tmp_path, text, why):
+    p = tmp_path / "location.yaml"
+    p.write_text(text)
+    policy(p)
+    with pytest.raises(cs.LocationConfigError, match=why.replace("(", r"\(")):
+        cs.location_band("New York, NY")
+
+
+def test_an_edited_policy_is_reread(policy, tmp_path):
+    p = tmp_path / "location.yaml"
+    p.write_text("home: {terms: [boston]}\n")
+    policy(p)
+    assert cs.location_band("Boston, MA") == "sf"
+    p.write_text("home: {terms: [chicago]}\n")
+    os.utime(p, ns=(p.stat().st_mtime_ns + 10**9,) * 2)
+    assert cs.location_band("Boston, MA") == "excluded"
+
+
+def test_not_after_stops_a_home_match(policy):
+    policy(FIX / "sf-policy.yaml")
+    assert cs.location_band("South San Francisco, CA") == "peninsula"
+    assert cs.location_band("South San Francisco / San Francisco") == "sf"
+
+
+def test_the_example_template_is_a_valid_policy():
+    pol = cs.load_policy(REPO / "examples/data/location.yaml")
+    assert pol is not None and pol.home and pol.remote == "drop"
+
+
+# ---------------------------------------------------------------- scan_jobs assess, end to end
+
+AD = {"title": "Data Analyst", "company": "Acme Markets", "location": "New York, NY",
+      "url": "https://jobs.example.com/1", "description": "SQL and dashboards."}
+
+
+def assess(root, env_policy=None):
+    env = {k: v for k, v in os.environ.items() if k != cs.LOCATION_CONFIG_ENV}
+    env["PYTHONIOENCODING"] = "utf-8"
+    if env_policy:
+        env[cs.LOCATION_CONFIG_ENV] = str(env_policy)
+    r = subprocess.run([sys.executable, str(REPO / "tools/scan_jobs.py"), "assess",
+                        "--repo-root", str(root)], input=json.dumps([AD]),
+                       capture_output=True, text=True, env=env)
+    return r, json.loads(r.stdout or "{}")
+
+
+def scan_root(tmp_path, policy_text=None):
+    root = tmp_path / "repo"
+    (root / "data").mkdir(parents=True)
+    (root / "data/goals.md").write_text("# Goals\n")
+    if policy_text is not None:
+        (root / "data/location.yaml").write_text(policy_text)
+    return root
+
+
+def _row(out):
+    return (out.get("new") or out.get("cached") or [{}])[0]
+
+
+def test_scan_reads_the_scanned_repos_policy(tmp_path):
+    root = scan_root(tmp_path, (FIX / "nyc-policy.yaml").read_text())
+    r, out = assess(root)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _row(out).get("status") == "listed"
+    assert out["location_filter"].startswith("policy ")
+
+
+def test_scan_under_the_sf_policy_excludes_the_same_role(tmp_path):
+    root = scan_root(tmp_path, (FIX / "sf-policy.yaml").read_text())
+    r, out = assess(root)
+    assert _row(out).get("status") == "excluded"
+
+
+def test_scan_with_no_policy_lists_it_and_prints_the_note(tmp_path):
+    r, out = assess(scan_root(tmp_path))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _row(out).get("status") == "listed"
+    assert "no location filter set" in out["location_filter"]
+
+
+def test_scan_refuses_a_malformed_policy(tmp_path):
+    r, out = assess(scan_root(tmp_path, "home: {}\n"))
+    assert r.returncode != 0
+    assert "bad_location_config" in r.stdout + r.stderr

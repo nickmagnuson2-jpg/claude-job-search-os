@@ -29,6 +29,7 @@ Usage:
 """
 import hashlib
 import json
+import os
 import re
 import sys
 from datetime import date
@@ -41,6 +42,8 @@ from name_dedup import normalize_name  # noqa: E402
 from slug import slugify  # noqa: E402
 from tools.pipeline_history import history, load_history  # noqa: E402
 from tools.career_scanner.scanner import geo_ok  # noqa: E402
+from tools.career_scanner.company_scorer import (  # noqa: E402
+    LOCATION_CONFIG_ENV, LocationConfigError, current_policy, location_filter_note)
 from tools.career_scanner.scorer import load_scoring_context, score_role, unranked_reason  # noqa: E402
 
 CACHE = Path(".claude/skills/scan-jobs/cache.md")
@@ -245,7 +248,11 @@ def assess(ads: list, root: Path) -> dict:
                and not r.get("already_in_pipeline")]
     if not stale:
         propose.sort(key=lambda r: -r["score"])
+    # G2 (owner ruling, 2026-11-28): with no location policy every location passes, and
+    # the output says so rather than passing silently.
+    note = location_filter_note()
     return {"found": len(ads), "cached": cached, "new": new, "propose_for_pipeline": propose,
+            "location_filter": note or f"policy {current_policy().source}",
             "rules_version": version,
             "goals_stale": stale, "goals_last_reviewed": ctx["goals_last_reviewed"],
             "goals_age_days": ctx["goals_age_days"],
@@ -312,6 +319,12 @@ def main(argv=None) -> int:
     ap.add_argument("--repo-root", default=".")
     args = ap.parse_args(argv)
     root = Path(args.repo_root).resolve()
+    # The location policy of the repo being scanned, not of wherever this file lives.
+    os.environ.setdefault(LOCATION_CONFIG_ENV, str(root / "data" / "location.yaml"))
+    try:
+        current_policy()
+    except LocationConfigError as e:
+        out_error(f"data/location.yaml cannot be used: {e}", "bad_location_config")
     try:
         data = json.loads(sys.stdin.read())
     except json.JSONDecodeError as e:
