@@ -414,9 +414,9 @@ def scan_all_targets(repo_root: Path, dry_run: bool = False, today=None) -> dict
     # Whether the revealed-fit overlay is on (115.F3). An unusable spec used to switch it
     # off in silence; it now rides the summary and the queue, and says so on stderr.
     fit_overlay = scoring_ctx.get("fit_overlay")
-    if str(fit_overlay).startswith("unusable"):
-        print(f"  WARNING: fit overlay OFF for this scan "
-              f"(data/calibration/fit-spec.yaml {fit_overlay})", file=sys.stderr)
+    from tools.career_scanner.scorer import fit_overlay_warning
+    if fit_overlay_warning(fit_overlay):
+        print(f"  WARNING: {fit_overlay_warning(fit_overlay)}", file=sys.stderr)
     drift = {**target_drift(repo_root, today), "goals_stale": stale}
     drift["fact_drift"] = _fact_drift(repo_root, today)
     if drift["fact_drift"].get("drift"):

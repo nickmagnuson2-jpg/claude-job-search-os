@@ -31,6 +31,7 @@ from tools.career_scanner.scanner import (  # noqa: E402
     _queue_lock, cut_list_problem, read_pending, role_queue_path, read_queue_payload,
     write_queue_payload, PENDING_WARN_AT)
 from tools.career_scanner.dedup import role_key  # noqa: E402
+from tools.career_scanner.scorer import fit_overlay_warning  # noqa: E402  (one warning text, 115.F3)
 
 # A daily job that has not produced a queue in this long is not "quiet", it is broken.
 STALE_AFTER_HOURS = 36
@@ -160,20 +161,13 @@ def read_queue(repo_root: Path, top: int = 5) -> dict:
         # 115.F3: "unusable: ..." means this scan ranked without the revealed-fit overlay.
         # None on a queue written before the key existed; no warning is invented then.
         "fit_overlay": payload.get("fit_overlay"),
-        "fit_overlay_warning": _fit_overlay_warning(payload.get("fit_overlay")),
+        "fit_overlay_warning": fit_overlay_warning(payload.get("fit_overlay")),
         "order": order,
         "roles": [_summarise(r) for r in new[:top]],
         # The reader acknowledges BY KEY, never by count. Acking "the top 5" would
         # silently consume whatever a scan inserted between the read and the ack.
         "ack_keys": [role_key(r) for r in new[:top]],
     }
-
-
-def _fit_overlay_warning(status) -> str | None:
-    """The line /standup surfaces when the scan ran with an unusable fit-spec, else None."""
-    if isinstance(status, str) and status.startswith("unusable"):
-        return f"fit overlay OFF for this scan (data/calibration/fit-spec.yaml {status})"
-    return None
 
 
 def acknowledge(repo_root: Path, keys: list[str] | None = None) -> dict:

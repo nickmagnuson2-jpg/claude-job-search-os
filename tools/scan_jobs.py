@@ -44,7 +44,8 @@ from tools.pipeline_history import history, load_history  # noqa: E402
 from tools.career_scanner.scanner import geo_ok  # noqa: E402
 from tools.career_scanner.company_scorer import (  # noqa: E402
     LOCATION_CONFIG_ENV, LocationConfigError, current_policy, location_filter_note)
-from tools.career_scanner.scorer import load_scoring_context, score_role, unranked_reason  # noqa: E402
+from tools.career_scanner.scorer import (  # noqa: E402
+    fit_overlay_warning, load_scoring_context, score_role, unranked_reason)
 
 CACHE = Path(".claude/skills/scan-jobs/cache.md")
 REQUIRED = ("title", "company")
@@ -260,6 +261,10 @@ def assess(ads: list, root: Path) -> dict:
             "rules_version": version,
             "goals_stale": stale, "goals_last_reviewed": ctx["goals_last_reviewed"],
             "goals_age_days": ctx["goals_age_days"],
+            # 115.F3: whether the revealed-fit overlay ranked this scan, and the line to show
+            # when it did not (an unusable data/calibration/fit-spec.yaml).
+            "fit_overlay": ctx.get("fit_overlay"),
+            "fit_overlay_warning": fit_overlay_warning(ctx.get("fit_overlay")),
             "rechecked_unchanged": rechecked_unchanged, "skipped_repeats": repeats}
 
 

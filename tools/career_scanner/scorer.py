@@ -153,6 +153,14 @@ def load_fit_spec_with_status(repo_root: Path) -> tuple[dict, str]:
     return spec, "loaded"
 
 
+def fit_overlay_warning(status) -> str | None:
+    """The one line every reader shows when a scan ranked without the overlay, else None.
+    Only an `unusable` status warns: `loaded` is on, and `absent` is a valid state."""
+    if isinstance(status, str) and status.startswith("unusable"):
+        return f"fit overlay OFF for this scan (data/calibration/fit-spec.yaml {status})"
+    return None
+
+
 # The colon may sit inside or just outside the bold (Grok F7, review r1).
 _OPEN_TO_WORK = re.compile(r"\*\*Open to Work titles[^*]*(?::\*\*|\*\*:)(.*)$", re.IGNORECASE)
 # A word, then a period, then whitespace or the line's end: a candidate sentence end.
