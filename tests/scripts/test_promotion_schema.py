@@ -1537,6 +1537,13 @@ def guarded(text):
     if text is None:
         raise ValueError("no text")
     return len(text)
+
+
+def checked(text):
+    if text == "":
+        text = None
+    assert text is not None, "need text"
+    return 1
 """
 
 REACH_TESTS = """\
@@ -1565,6 +1572,19 @@ def test_is_red():
 
 def test_calls_guarded_and_checks_nothing():
     gate_example.guarded("ok")
+
+
+def test_calls_checked_and_checks_nothing():
+    gate_example.checked("ok")
+
+
+def test_runs_the_gate_in_a_scrubbed_child():
+    import subprocess
+    root = Path(__file__).resolve().parents[2]
+    r = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, 'tools'); "
+                        "import gate_example; sys.exit(gate_example.blocks('bad'))"],
+                       cwd=str(root), env={"PATH": "/usr/bin:/bin"})
+    assert r.returncode == 2
 """
 
 
@@ -1612,10 +1632,21 @@ def test_reach_a_node_that_runs_the_gate_but_survives_every_mutant_is_not_proven
     assert row["survived"] == row["candidates"] > 0
 
 
-def test_reach_a_node_that_never_executes_a_gate_line_is_unreached(reach_repo):
+def test_reach_no_recorded_gate_line_is_unknown_so_every_function_mutant_runs(reach_repo):
+    """A missing line record is UNKNOWN (mutation_linemap): a child with a scrubbed
+    environment records nothing. So no recorded line never reads as "executes nothing";
+    every function-level mutant runs, and the node's failures decide."""
     row = _reach(reach_repo, "test_never_calls_the_gate")
-    assert row["verdict"] == "not_proven_unreached", row
-    assert row["candidates"] == 0
+    # Every mutant survived, and with no record that cannot tell "never runs the gate"
+    # from "runs it and checks nothing": its own verdict, never not_proven_unreached (org 1e).
+    assert row["verdict"] == "unknown_recorder_gap", row
+    assert row["coverage"] == "none_recorded" and row["candidates"] == row["survived"] > 0
+
+
+def test_reach_a_gate_run_by_a_scrubbed_child_is_still_proven(reach_repo):
+    row = _reach(reach_repo, "test_runs_the_gate_in_a_scrubbed_child")
+    assert row["verdict"] == "proven", row
+    assert row["coverage"] == "none_recorded" and row["mutant"]["function"] == "blocks"
 
 
 def test_reach_a_red_node_is_not_runnable_and_no_mutant_runs(reach_repo):
@@ -1687,3 +1718,51 @@ def test_reach_a_gate_path_outside_the_repo_is_refused_before_any_write(reach_re
                            scratch_parent=reach_repo.parent)
     assert row["verdict"] == "not_runnable" and "escapes" in row["reason"], row
     assert ps.file_sha256(outside) == before
+
+
+def test_reach_an_assert_that_fires_inside_the_gate_is_not_the_nodes_check(reach_repo):
+    """Fable r1 F1 (2026-11-28): a mutant can make the GATE's own assert fire. The node
+    asserted nothing, so that failure is a crash in code it runs, not a check it makes."""
+    row = _reach(reach_repo, "test_calls_checked_and_checks_nothing")
+    assert row["verdict"] == "not_proven_error_only", row
+    assert row["first_error_kill"]["function"] == "checked"
+
+
+def test_reach_a_gate_that_is_not_python_is_not_runnable(reach_repo):
+    """Fable r1 F2 (2026-11-28): I8 accepts .sh and extensionless gates, and the mutation
+    operators are Python AST operators."""
+    sh = reach_repo / "tools" / "gate_example.sh"
+    sh.write_text("#!/bin/sh\nexit 2\n", encoding="utf-8")
+    _git(reach_repo, "add", "-A")
+    _git(reach_repo, "-c", "user.email=t@example.invalid", "-c", "user.name=t",
+         "commit", "-qm", "sh gate")
+    row = ps.measure_reach(reach_repo, "feedback_x.md", "tools/gate_example.sh",
+                           REACH_NODE.format("test_blocks_bad"),
+                           scratch_parent=reach_repo.parent)
+    assert row["verdict"] == "not_runnable" and "not Python" in row["reason"], row
+
+
+def test_reach_main_records_a_crashing_rule_and_measures_the_rest(tmp_path, monkeypatch, capsys):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    for n in ("feedback_a.md", "feedback_b.md"):
+        write_rule(mem, n, promoted="yes", exit_path="exit1", promoted_date="2026-11-28",
+                   reopen_gate="3rd fire", exit1_gate="tools/x.py",
+                   exit1_evidence="tests/scripts/test_x.py::test_x")
+    def fake(root, rule, gate, node, cap=80):
+        if rule == "feedback_a.md":
+            raise SyntaxError("boom")
+        return {"rule": rule, "verdict": "proven"}
+    monkeypatch.setattr(ps, "measure_reach", fake)
+    led = tmp_path / "led.jsonl"
+    assert ps.reach_main(["--memory-dir", str(mem), "--ledger", str(led)]) == 0
+    rows = ps.load_reach(led)
+    assert rows["feedback_a.md"]["verdict"] == "not_runnable"
+    assert "SyntaxError" in rows["feedback_a.md"]["reason"]
+    assert rows["feedback_b.md"]["verdict"] == "proven"
+
+
+def test_reach_rows_name_the_tool_commit_that_measured_them(reach_repo):
+    row = _reach(reach_repo, "test_blocks_bad")
+    assert row["tool_commit"] == ps.tool_commit()
+    assert len(row["tool_commit"].split("+")[0]) == 40

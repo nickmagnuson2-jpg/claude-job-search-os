@@ -498,23 +498,74 @@ def _asserts(node) -> bool:
 # Module-level lines are never candidates: breaking them shows only that the test IMPORTS
 # the gate, which is the name inference this replaces.
 #
+# WHAT "proven" SHOWS, AND ITS LIMIT. The node failed an assertion IN ITS OWN FILE when one
+# line of the gate that it executes was broken. That is reach: the node observes some
+# decision of the gate. It is not proof that the node checks the rule's ORIGIN decision; on
+# 2026-11-28 several of the 23 proven rules were killed in a helper (a message formatter, a
+# worktree parser). Read a proven row as "this test sees the gate", never as "this test
+# replays the origin".
+#
+# A MISSING LINE RECORD IS UNKNOWN (mutation_linemap's own rule): a child started with a
+# scrubbed environment never loads the recorder. So no recorded line never means "executes
+# nothing". Every function-level mutant then runs (capped); a kill decides as usual, and if
+# every mutant survives the verdict is unknown_recorder_gap, because "never runs the gate"
+# and "runs it and checks nothing" cannot be told apart without a record. 2026-11-28: the
+# first run read two such rules as not_proven_unreached; that verdict is no longer written.
+#
 # Verdicts (each its own value; the cap is never folded into a plain "not proven", org 1e):
 #   proven                 a mutant made the node fail an ASSERTION (the mutant is recorded)
 #   not_proven_error_only  mutants made the node crash, never fail an assertion: the node
 #                          runs the gate but checks nothing it decides (Grok r1 F1)
 #   not_proven_survived    every candidate mutant ran and the node still passed
 #   not_proven_cap         REACH_CAP mutants ran without a failure; the rest were not run
-#   not_proven_unreached   the node executes no function-level line of the gate
+#   unknown_recorder_gap   no line was recorded and every mutant survived (see above)
+#   not_proven_unreached   NO LONGER WRITTEN; rows from the 2026-11-28 14:09 run carry it
 #   not_runnable           the node does not pass on the unmutated (or re-printed) gate,
-#                          the scratch worktree could not be made, or the gate or test path
-#                          escapes the repo (Grok r1 F2: the mutant would land outside it)
+#                          the scratch worktree could not be made, the gate or test path
+#                          escapes the repo (Grok r1 F2: the mutant would land outside it),
+#                          the gate is not Python (Fable r1 F2: the operators are Python
+#                          AST operators), or measuring the rule raised (recorded, and the
+#                          run goes on to the next rule)
 REACH_CAP = 80
 REACH_TIMEOUT = 120
 REACH_VERDICTS = ("proven", "not_proven_error_only", "not_proven_survived", "not_proven_cap",
-                  "not_proven_unreached", "not_runnable")
+                  "unknown_recorder_gap", "not_proven_unreached", "not_runnable")
 # Under the MAIN checkout's output/ (gitignored): never data/ or the memory tier (org 1e).
 REACH_LEDGER = Path("output") / "rule-reach" / "reach-ledger.jsonl"
 _FAILED_NODE = re.compile(r"^(?:FAILED|ERROR)\s+(\S+)", re.M)
+# `--tb=line` prints one crash line per failure: `<path>:<line>: <message>`, where path is
+# the frame that raised. An assertion counts as the NODE's check only when it was raised in
+# the node's own test file (Fable r1 F1: an assert inside the gate is the gate crashing).
+_CRASH_LINE = re.compile(r"^(/\S+?):(\d+): (.*)$", re.M)
+_ASSERT_MSG = re.compile(r"^(?:assert\b|AssertionError\b|Failed\b)")
+
+
+def kill_kind(out: str, test_file: Path) -> str:
+    """'assertion' when a crash line names the node's own test file with an assertion,
+    'error' for any other crash line, 'unknown' when pytest printed none."""
+    lines = _CRASH_LINE.findall(out or "")
+    if not lines:
+        return "unknown"
+    own = Path(test_file).resolve()
+    for path, _, msg in lines:
+        try:
+            same = Path(path).resolve() == own
+        except OSError:
+            same = False
+        if same and _ASSERT_MSG.match(msg):
+            return "assertion"
+    return "error"
+
+
+def tool_commit() -> str:
+    """The commit of THIS file's checkout, with '+dirty' when it has uncommitted changes,
+    so a ledger row says which code measured it (org 1e, 2026-11-28)."""
+    def git(*a):
+        return subprocess.run(["git", *a], cwd=str(REPO_ROOT), capture_output=True,
+                              text=True).stdout.strip()
+    sha = git("rev-parse", "HEAD") or "unknown"
+    dirty = git("status", "--porcelain", "--", "tools/promotion_schema.py")
+    return sha + ("+dirty" if dirty else "")
 
 
 def file_sha256(path: Path) -> str:
@@ -642,12 +693,17 @@ def measure_reach(repo_root: Path, rule: str, gate_rel: str, node_id: str, *,
     test_rel = node_id.split("::", 1)[0]
     row = {"rule": rule, "gate": gate_rel, "evidence": node_id, "cap": cap,
            "verdict": None, "reason": "", "mutant": None, "candidates": 0, "ran": 0,
-           "survived": 0, "measured_at": _now()}
+           "survived": 0, "measured_at": _now(), "tool_commit": tool_commit()}
     # Refuse before anything is made or written: a path that climbs out of the repo would put
     # the mutant outside the scratch worktree (Grok r1 F2).
     if _escapes_repo(gate_rel) or _escapes_repo(test_rel):
         row.update(verdict="not_runnable",
                    reason=f"gate or test path escapes the repo: {gate_rel!r}, {test_rel!r}")
+        return row
+    if Path(gate_rel).suffix != ".py":
+        row.update(verdict="not_runnable",
+                   reason=f"gate {gate_rel!r} is not Python; the mutation operators are "
+                          "Python AST operators, so reach cannot be measured this way")
         return row
     parent = Path(scratch_parent or Path.home() / "Library" / "Caches" / "claude-worktrees")
     parent.mkdir(parents=True, exist_ok=True)
@@ -691,11 +747,14 @@ def measure_reach(repo_root: Path, rule: str, gate_rel: str, node_id: str, *,
         if covered is None:
             row.update(verdict="not_runnable", reason="baseline red under the line recorder")
             return row
-        cands = reach_candidates(original, covered)
+        row["coverage"] = "recorded" if covered else "none_recorded"
+        # No record is UNKNOWN: run every function-level mutant (see the header).
+        cands = reach_candidates(original, covered if covered else
+                                 set(range(1, len(original.splitlines()) + 1)))
         row["candidates"] = len(cands)
         if not cands:
-            row.update(verdict="not_proven_unreached",
-                       reason="the node executes no function-level line of the gate")
+            row.update(verdict="not_proven_survived",
+                       reason="the gate has no function-level mutant to run")
             return row
         import mutation_check as mc
         timeouts, row["error_kills"] = 0, 0
@@ -716,9 +775,7 @@ def measure_reach(repo_root: Path, rule: str, gate_rel: str, node_id: str, *,
             if status == "failed":
                 # assertion: the node checked a value the mutant changed. error: the mutant
                 # crashed inside code the node runs, which proves reach but not a check.
-                kinds = set(mc._SUMMARY_RE.findall(out)) | set(mc._TB_RE.findall(out))
-                kill = ("assertion" if kinds & mc._ASSERTION_KINDS
-                        else "error" if kinds else "unknown")
+                kill = kill_kind(out, test)
                 if kill == "assertion":
                     row.update(verdict="proven", kill_kind=kill,
                                reason=f"{op} in {func} at line {line} failed an assertion "
@@ -743,6 +800,11 @@ def measure_reach(repo_root: Path, rule: str, gate_rel: str, node_id: str, *,
             row.update(verdict="not_proven_error_only",
                        reason=f"not proven: {row['error_kills']} of {row['ran']} mutants crashed "
                               "the node (not an assertion failure), the rest survived")
+        elif row["coverage"] == "none_recorded":
+            row.update(verdict="unknown_recorder_gap",
+                       reason=f"no gate line was recorded and {row['survived']} of "
+                              f"{row['ran']} mutants survived: never runs the gate, or runs "
+                              "it and checks nothing, cannot be told apart")
         else:
             row.update(verdict="not_proven_survived",
                        reason=f"not proven: {row['survived']} of {row['ran']} survived"
@@ -809,7 +871,12 @@ def reach_main(argv: list[str]) -> int:
     snapshot = memory_snapshot(args.memory_dir)
     tally: dict[str, int] = {}
     for name, gate, ev in rules:
-        row = measure_reach(args.repo_root, name, gate, ev, cap=args.cap)
+        try:
+            row = measure_reach(args.repo_root, name, gate, ev, cap=args.cap)
+        except Exception as e:  # one rule's failure must not end the run (Fable r1 F2)
+            row = {"rule": name, "gate": gate, "evidence": ev, "verdict": "not_runnable",
+                   "reason": f"measuring raised {type(e).__name__}: {str(e)[:200]}",
+                   "measured_at": _now(), "tool_commit": tool_commit()}
         row["memory_snapshot"] = snapshot
         append_reach(ledger, row)
         tally[row["verdict"]] = tally.get(row["verdict"], 0) + 1
