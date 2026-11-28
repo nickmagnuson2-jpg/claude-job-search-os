@@ -992,3 +992,13 @@ def test_scan_with_a_malformed_policy_records_a_failure_and_still_writes_the_que
     assert "location.yaml" in summary["fetch_failure_detail"][0]["reason"]
     assert "location.yaml" in summary["location_filter"]
     assert role_queue_path(tmp_path).is_file()
+
+
+def test_the_location_filter_reaches_the_queue(tmp_path, monkeypatch):
+    """1745.F1/F2, 1752.F1, 1747.F3 (P0-C): /standup reads the queue, not stderr."""
+    from tools.career_scanner import company_scorer as cs
+    from tools.career_scanner.scanner import read_queue_payload
+    monkeypatch.setenv(cs.LOCATION_CONFIG_ENV, str(tmp_path / "absent.yaml"))
+    cs._CACHE.clear()
+    _run_scan(tmp_path, monkeypatch, [_r("https://b/12")])
+    assert "no location filter set" in read_queue_payload(tmp_path)["location_filter"]

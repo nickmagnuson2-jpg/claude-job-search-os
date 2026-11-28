@@ -298,3 +298,58 @@ def test_full_lists_every_hit_past_the_default_keep(tmp_path):
     root = make(tmp_path, {**CLEAN, "tools/b.py": "# Robin\n" * 25})
     r, rep = run(root)                      # run() passes --full
     assert rep["counted"] == 25 and len(rep["hits"]) == 25
+
+
+# ---------------------------------------------------------------- review round 1 (S2, 2026-11-28)
+
+def _owner_of(tmp_path, profile):
+    r, o = owner(make(tmp_path, {}, profile=profile))
+    assert r.returncode == 0, r.stderr
+    return o
+
+
+@pytest.mark.parametrize("loc,want", [
+    ("St. Louis, MO. Open to remote.", "St. Louis, MO"),          # 1753.F3 / 1749.F4 (P1 item 1)
+    ("Ft. Worth, TX", "Ft. Worth, TX"),
+    ("Washington, D.C. Hybrid only.", "Washington, D.C"),
+    ("New York, NY. Wants Manhattan.", "New York, NY"),
+])
+def test_location_keeps_abbreviations_and_drops_the_trailing_note(tmp_path, loc, want):
+    o = _owner_of(tmp_path, f"- **Name:** Pat Example\n- **Location:** {loc}\n")
+    assert o["location"] == want
+
+
+@pytest.mark.parametrize("name,stem", [
+    ("Pat Example, MBA", "example"), ("Pat Example PhD", "example"),     # 1748.F2 / 1753.F6 (item 2)
+    ("Pat Example Jr.", "example"), ("Pat Example III", "example"),
+    ("Dr. Pat Example, M.D.", "example"),
+    ("Anna Müller", "muller"), ("José García", "garcia"),                # 1749.F9 (item 3)
+])
+def test_cv_stem_skips_credentials_and_folds_accents(name, stem):
+    assert facts.cv_stem(name) == stem
+
+
+def test_a_non_ascii_name_part_is_a_census_token(tmp_path):            # 1753.F4 / 1749.F2 (item 3)
+    prof = "- **Name:** José García\n"
+    root = make(tmp_path, {**CLEAN, "tools/b.py": "# ask José\n"}, profile=prof)
+    r, rep = run(root)
+    assert r.returncode == 1 and rep["hits"][0]["path"] == "tools/b.py"
+
+
+def test_a_phone_line_is_a_census_token_like_mobile(tmp_path):         # 1749.F3 (item 4)
+    prof = "- **Name:** Robin Quillfeather\n- **Phone:** +1 (555) 010-9999\n"
+    assert "+1 (555) 010-9999" in facts.owner_tokens(prof)
+
+
+def test_a_handle_drops_its_query_string(tmp_path):                    # 1753.F8 (item 5)
+    o = _owner_of(tmp_path, "- **Name:** Pat Example\n"
+                            "- **LinkedIn:** https://www.linkedin.com/in/pat-ex/?utm_source=x#top\n")
+    assert o["linkedin"] == "pat-ex"
+    assert "pat-ex" in facts.owner_tokens("- **Name:** Pat Example\n"
+                                          "- **LinkedIn:** linkedin.com/in/pat-ex?x=1\n")
+
+
+def test_no_name_line_refuses_even_with_other_tokens(tmp_path):       # 1753.F9 (item 6)
+    root = make(tmp_path, {**CLEAN}, profile="# Profile\n- **E-Mail:** a@example.org\n")
+    r, _ = run(root)
+    assert r.returncode == 2 and "Name" in r.stderr

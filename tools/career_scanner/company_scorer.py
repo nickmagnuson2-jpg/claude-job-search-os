@@ -65,12 +65,19 @@ def policy_path() -> Path:
     return Path(env) if env else _REPO / "data" / "location.yaml"
 
 
+def _norm(text: str) -> str:
+    """Punctuation other than "." reads as a space; lowercased; spaces collapsed. The same
+    for a job's location and the policy's terms, so 'washington, dc' meets 'Washington,
+    DC' (review 1747.F1)."""
+    return " ".join(re.sub(r"[^\w.]+", " ", text or "").split()).lower()
+
+
 def _terms(v, key) -> tuple:
     if v is None:
         return ()
     if not isinstance(v, list) or not all(isinstance(t, str) and t.strip() for t in v):
         raise LocationConfigError(f"{key}: a list of non-empty strings")
-    return tuple(" ".join(t.lower().split()) for t in v)
+    return tuple(_norm(t) for t in v)
 
 
 def load_policy(path: Path | None = None) -> LocationPolicy | None:
@@ -90,6 +97,9 @@ def load_policy(path: Path | None = None) -> LocationPolicy | None:
     if unknown:
         raise LocationConfigError(f"{path}: unknown key(s) {sorted(unknown)}")
     home = data.get("home") or {}
+    extra = set(home) - {"terms", "aliases", "not_after"} if isinstance(home, dict) else set()
+    if extra:   # a typo'd key under home is an error, as at the top level (review 1747.F2)
+        raise LocationConfigError(f"{path}: unknown key(s) under home: {sorted(extra)}")
     if not isinstance(home, dict) or not _terms(home.get("terms"), "home.terms"):
         raise LocationConfigError(f"{path}: home.terms is required (the places that count as home)")
     aliases = home.get("aliases") or {}
@@ -101,7 +111,7 @@ def load_policy(path: Path | None = None) -> LocationPolicy | None:
     return LocationPolicy(
         home=_terms(home.get("terms"), "home.terms"),
         not_after=_terms(home.get("not_after"), "home.not_after"),
-        aliases=tuple((str(k).lower(), str(v).lower()) for k, v in aliases.items()),
+        aliases=tuple((str(k).lower(), _norm(str(v))) for k, v in aliases.items()),
         nearby=_terms(data.get("nearby"), "nearby"), region=_terms(data.get("region"), "region"),
         remote=remote, source=str(path))
 
@@ -147,7 +157,7 @@ def location_band(location, policy: LocationPolicy | None | str = "current") -> 
     # Punctuation other than "." reads as a space, so "South-San Francisco" and "South, San
     # Francisco" are the nearby town (Codex F2 / Grok F4 r1; Codex F2 r2). Offices split by
     # commas or slashes still each match ("Austin, San Francisco" is home).
-    loc = " ".join(re.sub(r"[^\w.]+", " ", location or "").split()).lower()
+    loc = _norm(location)
     if pol is None or not loc:
         return "unknown"
     for spelling, term in pol.aliases:

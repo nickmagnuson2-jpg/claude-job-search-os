@@ -1252,3 +1252,41 @@ def test_set_main_returns_0(tmp_path):
     root = make_repo(tmp_path)
     assert facts.main(["--repo-root", str(root), "set", "--home", "data/projects/acme.md",
                        "--under", "**Role:**", "--record", NEW]) == 0
+
+
+def test_a_spoken_form_does_not_excuse_the_same_text_superseded_in_writing():
+    """Review 1749.F1 / 1748.F1 / 1753.F1 / 1750.F1: the spoken form equals a form
+    superseded for prose; in a written artifact it is stale, not covered."""
+    hits = facts.judge_text("I was Chief of Widgets to the Widget Officer.", _prefix_cur(),
+                            path="output/acme/120126-acme-prep.md", audience="prose",
+                            as_at=date(2026, 12, 1))
+    assert [(h["form"], h["held"]) for h in hits] == [("Chief of Widgets to the Widget Officer", None)]
+
+
+def test_the_full_cv_title_still_covers_the_short_form_in_prose():
+    """The owner's case: a prose line naming the full title (without the reporting line)
+    contains the superseded short form; the cv form, current everywhere, covers it."""
+    hits = facts.judge_text("Chief of Widgets, Gadgets, and Head of Ops, 2025-2026",
+                            _prefix_cur(), path="output/acme/120126-acme-prep.md",
+                            audience="prose", as_at=date(2026, 12, 1))
+    assert hits == []
+
+
+def test_set_under_a_record_line_without_newline_keeps_records_on_separate_lines(tmp_path):
+    """1748.F4 (P1 item 7): the last record under the field lacks a trailing newline."""
+    root = make_repo(tmp_path)
+    (root / "data/projects/acme.md").write_text(f"# Acme\n- **Role:** Chief\n  {TITLE}")
+    args = ("set", "--home", "data/projects/acme.md", "--under", "**Role:**", "--record", NEW)
+    assert run(root, *args).returncode == 0
+    lines = (root / "data/projects/acme.md").read_text().splitlines()
+    assert lines[-2].strip() == TITLE and lines[-1].strip() == NEW
+    r = run(root, *args)
+    assert '"unchanged"' in r.stdout
+
+
+def test_artifact_scope_finds_cvs_by_the_stripped_stem(tmp_path):
+    """1753.F2 / 1748.F3 (P0-B): O'Brien's CVs are named MMDDYY-obrien.yaml."""
+    (tmp_path / "output/acme").mkdir(parents=True)
+    cv = tmp_path / "output/acme/120126-obrien.yaml"
+    cv.write_text("cv: {}\n")
+    assert cv in facts.artifact_scope(tmp_path, "Pat O'Brien")

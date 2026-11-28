@@ -118,10 +118,14 @@ def _cached(ad: dict, past: list, cached: list, repeats: list) -> None:
 
 def rules_version(root: Path) -> str:
     """The version of the rules a verdict was judged under: 8 hex of the logic version and
-    fit-spec.yaml's text. A cached verdict from another version is re-checked when its ad
+    fit-spec.yaml's text and the location policy's text. A cached verdict from another version is re-checked when its ad
     is seen again (scan-drops-1106, Codex 940.F2 / Grok 941.F4)."""
     spec = read_file(Path(root) / FIT_SPEC) or ""
-    basis = "\n".join([RULES_LOGIC, spec])
+    # The location policy in force decides listed/excluded too, so an edited policy
+    # re-checks cached ads (review 1752.F2).
+    from tools.career_scanner.company_scorer import policy_path
+    policy = read_file(policy_path()) or ""
+    basis = "\n".join([RULES_LOGIC, spec, policy])
     return hashlib.sha1(basis.encode("utf-8")).hexdigest()[:8]
 
 

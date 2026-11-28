@@ -181,3 +181,33 @@ def test_the_policy_is_read_once_until_the_file_changes(policy, tmp_path, monkey
     assert cs.location_band("Chicago") == "sf"
     cs.location_band("Boston, MA")
     assert len(cs._CACHE) == 1
+
+
+@pytest.mark.parametrize("text,loc,band", [
+    ("home: {terms: ['washington, dc']}\n", "Washington, DC", "sf"),          # 1747.F1 (item 8)
+    ("home: {terms: [winston-salem]}\n", "Winston-Salem, NC", "sf"),
+    ("home: {terms: [dc], aliases: {'d.c.': dc}}\n", "Washington D.C.", "sf"),
+])
+def test_policy_terms_are_normalised_like_locations(policy, tmp_path, text, loc, band):
+    p = tmp_path / "location.yaml"
+    p.write_text(text)
+    policy(p)
+    assert cs.location_band(loc) == band
+
+
+def test_an_unknown_key_under_home_is_an_error(policy, tmp_path):         # 1747.F2 (item 8)
+    p = tmp_path / "location.yaml"
+    p.write_text("home: {terms: [sf], alias: {'s.f.': sf}}\n")
+    policy(p)
+    with pytest.raises(cs.LocationConfigError, match="alias"):
+        cs.location_band("SF")
+
+
+def test_scan_rules_version_changes_with_the_location_policy(tmp_path, monkeypatch):  # 1752.F2 (item 9)
+    sys.path.insert(0, str(REPO / "tools"))
+    import scan_jobs
+    root = scan_root(tmp_path, "home: {terms: [boston]}\n")
+    monkeypatch.setenv(cs.LOCATION_CONFIG_ENV, str(root / "data/location.yaml"))
+    before = scan_jobs.rules_version(root)
+    (root / "data/location.yaml").write_text("home: {terms: [chicago]}\n")
+    assert scan_jobs.rules_version(root) != before

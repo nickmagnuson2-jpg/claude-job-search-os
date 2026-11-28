@@ -456,7 +456,8 @@ def scan_all_targets(repo_root: Path, dry_run: bool = False, today=None) -> dict
                    "location_filter": location_filter}
         if not dry_run:
             with _queue_lock(repo_root):
-                _write_role_queue_locked(repo_root, [], [], errors, drift=drift)
+                _write_role_queue_locked(repo_root, [], [], errors, drift=drift,
+                                         location_filter=location_filter)
         return summary
 
     all_roles = []
@@ -560,7 +561,7 @@ def scan_all_targets(repo_root: Path, dry_run: bool = False, today=None) -> dict
     if not dry_run:
         with _queue_lock(repo_root):
             _write_role_queue_locked(repo_root, truly_new, standing, errors, cuts, repeats,
-                                     drift=drift)
+                                     drift=drift, location_filter=location_filter)
             save_seen(repo_root, seen)
         if extra:  # a fetch that cannot report raw counts observed nothing to record
             _flag_empty_boards(repo_root, targets, raw_counts, today, summary, observed_at)
@@ -824,7 +825,8 @@ def _write_role_queue_locked(repo_root: Path, new_roles: list[dict],
                              standing: list[dict], errors: list[dict],
                              cuts: list[dict] | None = None,
                              repeats: list[dict] | None = None,
-                             drift: dict | None = None) -> Path:
+                             drift: dict | None = None,
+                             location_filter: str | None = None) -> Path:
     """The merge itself. Caller MUST already hold _queue_lock."""
     from tools.career_scanner.dedup import role_key
 
@@ -854,7 +856,7 @@ def _write_role_queue_locked(repo_root: Path, new_roles: list[dict],
         have.add(key)
         pending.append(role)
     return write_queue_payload(repo_root, _queue_payload(
-        pending, new_roles, standing, errors, cuts, repeats, drift))
+        pending, new_roles, standing, errors, cuts, repeats, drift, location_filter))
 
 
 def cut_list_problem(payload: dict) -> str | None:
@@ -884,7 +886,8 @@ def _queue_payload(pending: list[dict], new_roles: list[dict],
                    standing: list[dict], errors: list[dict],
                    cuts: list[dict] | None = None,
                    repeats: list[dict] | None = None,
-                   drift: dict | None = None) -> dict:
+                   drift: dict | None = None,
+                   location_filter: str | None = None) -> dict:
     from datetime import datetime, timezone
 
     return {
@@ -911,4 +914,7 @@ def _queue_payload(pending: list[dict], new_roles: list[dict],
         # On stale goals no role in this scan was ranked (target-drift-1106).
         "target_drift": drift,
         "goals_stale": (drift or {}).get("goals_stale"),
+        # The location policy this scan used, or the no-filter note (owner ruling G2): the
+        # queue is what /standup reads, so stderr alone is not enough (review 1745.F1).
+        "location_filter": location_filter,
     }

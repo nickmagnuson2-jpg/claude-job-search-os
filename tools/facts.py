@@ -419,7 +419,11 @@ def judge_text(text: str, records: dict, *, path: str, audience: str, as_at: dat
             # current form, not a copy of the stale one: "Title, Dept" superseded while
             # "Title, Dept, and Head of Ops" is current (owner ruling 2026-11-28, the short
             # form superseded in writing).
+            # A form that is itself stale for this audience covers nothing: the spoken
+            # title can equal a form superseded in writing (review 1749.F1, 1753.F1).
+            stale_texts = {t.lower() for t, _k, _g in checks}
             covered = [(c.start(), c.end()) for v in rec.forms.values()
+                       if v.lower() not in stale_texts
                        for c in _form_re(v).finditer(line)]
             for form, kind, generic in checks:
                 m = next((x for x in _form_re(form).finditer(line)
@@ -495,17 +499,17 @@ def owner_tokens(profile_text: str) -> list[str]:
     name = profile_field(profile_text, "Name")
     if name:
         toks.append(name)
-        toks += [p for p in re.findall(r"[A-Za-z][A-Za-z'-]+", name) if len(p) > 2]
-    for label in ("E-Mail", "Email", "Mobile"):
+        # Any script's letters, not ASCII only (review 1753.F4, 1749.F2).
+        toks += [p for p in re.findall(r"[^\W\d_][\w'-]*", name) if len(p) > 2]
+    for label in ("E-Mail", "Email", "Mobile", "Phone"):   # Phone too, as owner_profile reads it
         v = profile_field(profile_text, label)
         if v:
             toks.append(v)
     for label in ("LinkedIn", "GitHub"):
-        v = profile_field(profile_text, label).rstrip("/")
-        handle = v.rsplit("/", 1)[-1] if v else ""
+        handle = _handle(profile_field(profile_text, label))
         if len(handle) > 2:
             toks.append(handle)
-    parts = re.findall(r"[A-Za-z]+", name)
+    parts = re.findall(r"[^\W\d_]+", name)
     if len(parts) > 1:
         toks.append("".join(parts).lower())   # the joined form, as in a launchd label
     seen, out = set(), []
@@ -524,12 +528,10 @@ def owner_profile(root: Path) -> dict:
     name = profile_field(text, "Name")
     if not name:
         raise Unreadable("data/profile.md has no '- **Name:**' line")
-    loc = profile_field(text, "Location")
-    loc = re.split(r"(?<=[A-Za-z])\.\s", loc, maxsplit=1)[0].rstrip(".") if loc else ""
+    loc = _first_sentence(profile_field(text, "Location"))
 
     def handle(label):
-        v = profile_field(text, label).rstrip("/")
-        return v.rsplit("/", 1)[-1] if v else ""
+        return _handle(profile_field(text, label))
 
     return {"name": name, "header_name": name.upper(), "location": loc,
             "email": profile_field(text, "E-Mail") or profile_field(text, "Email"),
@@ -538,10 +540,42 @@ def owner_profile(root: Path) -> dict:
             "cv_stem": cv_stem(name), "pdf_title": f"{name} - CV"}
 
 
+# A period ends the location sentence unless the word before it is one of these
+# abbreviations ("St. Louis, MO. Open to remote." -> "St. Louis, MO"; review 1753.F3).
+_LOC_ABBREV = {"st", "ft", "mt", "pt", "dr", "mr", "ms", "mrs"}
+# Credentials and generational suffixes after a surname (review 1748.F2, 1753.F6).
+_NAME_SUFFIX = {"jr", "sr", "ii", "iii", "iv", "phd", "mba", "md", "dds", "esq", "cpa", "jd"}
+
+
+def _first_sentence(loc: str) -> str:
+    """The location up to the first sentence end that is not an abbreviation's period."""
+    for m in re.finditer(r"(\S+)\.\s+", loc or ""):
+        if m.group(1).lower().strip(".") not in _LOC_ABBREV:
+            return loc[:m.start(1) + len(m.group(1))].strip()
+    return (loc or "").strip().rstrip(".")
+
+
+def _handle(url: str) -> str:
+    """The last path segment of a profile URL, without query or fragment (review 1753.F8)."""
+    v = re.split(r"[?#]", (url or "").strip(), maxsplit=1)[0].rstrip("/")
+    return v.rsplit("/", 1)[-1] if v else ""
+
+
+def _fold(text: str) -> str:
+    """Accents folded to ASCII ('Müller' -> 'Muller'; review 1749.F9)."""
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFKD", text)
+                   if not unicodedata.combining(c))
+
+
 def cv_stem(name: str) -> str:
-    """The CV file stem: the surname, lowercased, letters, digits and hyphens only
-    ('Pat O'Brien-Smith' -> 'obrien-smith'). '' for an empty name."""
-    words = name.split()
+    """The CV file stem: the surname, accents folded, lowercased, letters, digits and
+    hyphens only ("Pat O'Brien-Smith" -> 'obrien-smith'). Text after a comma and a trailing
+    credential or suffix are not the surname ('Pat Example, MBA', 'Pat Example Jr.').
+    '' for an empty name."""
+    words = _fold(name.split(",", 1)[0]).split()
+    while len(words) > 1 and words[-1].lower().replace(".", "") in _NAME_SUFFIX:
+        words.pop()
     if not words:
         return ""
     return re.sub(r"[^a-z0-9-]", "", words[-1].lower())
@@ -589,7 +623,8 @@ def owner_literals(root: Path, trees=OWNER_TREES, profile_text: str | None = Non
     root = Path(root)
     text = read_profile(root) if profile_text is None else profile_text
     tokens = owner_tokens(text)
-    if not tokens:
+    # The name is the token that matters most: an e-mail alone is not a census (1753.F9).
+    if not profile_field(text, "Name"):
         raise Unreadable("data/profile.md has no Name line: no owner tokens to check")
     allow = load_owner_allow(root)
     rx = _token_re(tokens)
@@ -757,7 +792,7 @@ def artifact_scope(root: Path, owner: str) -> list[Path]:
     """Search-facing files under output/ by name, plus coached answers. A CV is a YAML
     whose name carries the owner's surname; dossiers are output/<slug>/<slug>.md."""
     root = Path(root)
-    surname = owner.split()[-1].lower() if owner else ""
+    surname = cv_stem(owner)   # the stem the CV files are named with (review 1753.F2)
     out = []
     base = root / "output"
     for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
@@ -932,8 +967,10 @@ def set_record(root: Path, home: str, under: str, record: str, dry_run: bool = F
     at = hits[0] + 1
     while at < len(lines) and RECORD_START.match(lines[at].strip()):
         at += 1
-    if lines[hits[0]] and not lines[hits[0]].endswith("\n"):
-        lines[hits[0]] += "\n"
+    # The line the record goes after may be the file's last line, without a newline: the
+    # anchor itself, or the last record under it (review 1748.F4).
+    if not lines[at - 1].endswith("\n"):
+        lines[at - 1] += "\n"
     lines.insert(at, "  " + record.strip() + "\n")
     out = {"status": "dry-run" if dry_run else "written", "home": home, "key": new.key,
            "line": at + 1}
