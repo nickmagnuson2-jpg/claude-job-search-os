@@ -44,6 +44,9 @@ EXIT CODES (absence is never printed as a value)
             (listed in its JSON) | 2 a home or the records file is unreadable or sealed
   sweep:    0 no stale form | 1 stale forms listed | 2 a scope is empty, unreadable or
             sealed, no records, or a malformed or conflicting record
+  owner-literals: 0 none outside the allowlist and no stale allow entry | 1 literals
+            listed, or an allow entry whose file no longer holds one | 2 no profile, a
+            profile without a Name line, or an unreadable allowlist (never a clean 0)
   set:      0 written, or already present (unchanged) | 1 the record is malformed, not one
             closed record on one line, or conflicts with a record in the homes
             | 2 the file is not a home, the anchor matches 0 or 2+ lines, or a home is
@@ -62,6 +65,7 @@ import fnmatch
 import json
 import os
 import re
+import subprocess
 import sys
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -445,8 +449,135 @@ def owner_name(root: Path) -> str:
         # '' here silently dropped surname-matched CVs from the artifact scope and weakened
         # generic-form anchoring (Codex 1641 F1): an unread profile fails the run instead.
         raise Unreadable(f"data/profile.md could not be read for the owner's name: {e}") from e
-    m = re.search(r"^\s*-\s*\*\*Name:\*\*\s*(.+?)\s*$", text, re.M)
+    return profile_field(text, "Name")
+
+
+def profile_field(text: str, label: str) -> str:
+    """The value of a `- **<label>:** value` line in a profile ('' when absent)."""
+    m = re.search(r"^\s*-\s*\*\*" + re.escape(label) + r":\*\*\s*(.+?)\s*$", text, re.M)
     return m.group(1) if m else ""
+
+
+def read_profile(root: Path) -> str:
+    """data/profile.md's text. Unreadable when missing, undecodable or sealed."""
+    path = Path(root) / "data/profile.md"
+    _guard_sealed([path], Path(root))
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as e:
+        raise Unreadable(f"data/profile.md could not be read: {e}") from e
+
+
+# ---------------------------------------------------------------- owner literals
+
+# Public trees the guard covers. A literal of the owner's identity in a tracked file here
+# reaches every other user of the repo (repo-anonymize.md, plan step 1).
+OWNER_TREES = ("tools/", ".claude/skills/")
+OWNER_ALLOW = "tools/owner-literals-allow.json"
+
+
+def owner_tokens(profile_text: str) -> list[str]:
+    """The owner's identity literals from a profile: the full name and each name part of
+    3+ letters, the e-mail, the mobile number, and the LinkedIn and GitHub handles. Read at
+    call time from the gitignored profile; never written into a tracked file."""
+    toks = []
+    name = profile_field(profile_text, "Name")
+    if name:
+        toks.append(name)
+        toks += [p for p in re.findall(r"[A-Za-z][A-Za-z'-]+", name) if len(p) > 2]
+    for label in ("E-Mail", "Email", "Mobile"):
+        v = profile_field(profile_text, label)
+        if v:
+            toks.append(v)
+    for label in ("LinkedIn", "GitHub"):
+        v = profile_field(profile_text, label).rstrip("/")
+        handle = v.rsplit("/", 1)[-1] if v else ""
+        if len(handle) > 2:
+            toks.append(handle)
+    seen, out = set(), []
+    for t in toks:
+        if t.lower() not in seen:
+            seen.add(t.lower())
+            out.append(t)
+    return out
+
+
+def _token_re(tokens: list[str]) -> re.Pattern:
+    alts = sorted((re.escape(t) for t in tokens), key=len, reverse=True)
+    return re.compile(r"(?<![\w@.-])(?:" + "|".join(alts) + r")(?![\w-])", re.I)
+
+
+def tracked_files(root: Path, trees) -> list[str]:
+    r = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--", *trees],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise Unreadable(f"git ls-files failed: {r.stderr.strip()}")
+    return sorted(p for p in r.stdout.split("\0") if p)
+
+
+def load_owner_allow(root: Path) -> dict:
+    """path -> {reason, owner}. Every entry needs a reason and an owner (the section or
+    person whose change removes it); an entry without both is an error, never a pass."""
+    path = Path(root) / OWNER_ALLOW
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError) as e:
+        raise Unreadable(f"{OWNER_ALLOW}: {e}") from e
+    out = {}
+    for e in data.get("files", []):
+        if not (isinstance(e, dict) and str(e.get("path", "")).strip()
+                and str(e.get("reason", "")).strip() and str(e.get("owner", "")).strip()):
+            raise Unreadable(f"{OWNER_ALLOW}: an entry needs path, reason and owner: {e!r}")
+        out[e["path"]] = {"reason": e["reason"], "owner": e["owner"]}
+    return out
+
+
+def owner_literals(root: Path, trees=OWNER_TREES, profile_text: str | None = None) -> dict:
+    """Every owner literal in tracked files under `trees`, split into counted and allowed.
+    Raises Unreadable when the profile is missing or yields no tokens: no tokens means
+    nothing was checked, so it is never reported clean."""
+    root = Path(root)
+    text = read_profile(root) if profile_text is None else profile_text
+    tokens = owner_tokens(text)
+    if not tokens:
+        raise Unreadable("data/profile.md has no Name line: no owner tokens to check")
+    allow = load_owner_allow(root)
+    rx = _token_re(tokens)
+    files = tracked_files(root, trees)
+    hits, allowed = [], []
+    for rel in files:
+        try:
+            body = (root / rel).read_text(encoding="utf-8")
+        except UnicodeError:
+            continue                      # binary file: no prose to carry a literal
+        except OSError as e:
+            raise Unreadable(f"{rel}: {e}") from e
+        for i, line in enumerate(body.splitlines(), 1):
+            for m in rx.finditer(line):
+                (allowed if rel in allow else hits).append(
+                    {"path": rel, "line": i, "kind": _kind(m.group(0), tokens)})
+    stale = sorted(p for p in allow if not any(h["path"] == p for h in allowed))
+    by_tree = {t: sum(1 for h in hits + allowed if h["path"].startswith(t)) for t in trees}
+    return {"trees": list(trees), "files": len(files), "tokens": len(tokens),
+            "counted": len(hits), "allowed": len(allowed), "by_tree": by_tree,
+            "stale_allow": stale, "hits": hits,
+            "allowed_files": sorted({h["path"] for h in allowed})}
+
+
+def _kind(found: str, tokens: list[str]) -> str:
+    """Which kind of token matched, never the token itself (reports reach public logs)."""
+    low = found.lower()
+    if tokens and low == tokens[0].lower():
+        return "full-name"
+    if "@" in found:
+        return "email"
+    if any(ch.isdigit() for ch in found):
+        return "number"
+    if "-" in found:
+        return "handle"
+    return "name-part"
 
 
 # ---------------------------------------------------------------- sweep (build 2)
@@ -811,6 +942,15 @@ def _cmd_set(args, root) -> int:
     return 0
 
 
+def _cmd_owner_literals(args, root) -> int:
+    trees = tuple(args.tree) if args.tree else OWNER_TREES
+    rep = owner_literals(root, trees)
+    if not args.full:
+        rep = {**rep, "hits": rep["hits"][:args.keep]}
+    print(json.dumps(rep, indent=2))
+    return 1 if rep["counted"] or rep["stale_allow"] else 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--repo-root", default=".")
@@ -830,11 +970,17 @@ def main(argv=None) -> int:
     w.add_argument("--under", required=True, help="text of the one field line it goes under")
     w.add_argument("--record", required=True, help="the whole '<!-- fact: ... -->' line")
     w.add_argument("--dry-run", action="store_true")
+    o = sub.add_parser("owner-literals",
+                       help="list the owner's identity literals in tracked public files")
+    o.add_argument("--tree", action="append", default=[],
+                   help="a tracked tree to check (repeatable); default tools/ and .claude/skills/")
+    o.add_argument("--full", action="store_true", help="every hit, not the first --keep")
+    o.add_argument("--keep", type=int, default=20)
     args = ap.parse_args(argv)
     root = Path(args.repo_root).resolve()
     try:
         return {"get": _cmd_get, "validate": _cmd_validate, "sweep": _cmd_sweep,
-                "set": _cmd_set}[args.cmd](args, root)
+                "set": _cmd_set, "owner-literals": _cmd_owner_literals}[args.cmd](args, root)
     except (Unreadable, Conflict, ValueError) as e:   # a conflict is an error (Fable F4); validate reports one as exit 1
         print(f"ERROR: {e}", file=sys.stderr)
         return 2

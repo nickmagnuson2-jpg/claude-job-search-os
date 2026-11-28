@@ -1,0 +1,144 @@
+"""facts.py owner-literals: the owner's identity literals in tracked public files.
+
+The suite runs in a worktree with no data/, so this test builds its own git repo with a
+fixture profile and a planted tracked file carrying the fixture's tokens: the check must
+fail on the plant every run, which proves the wiring. The real-token run is the named
+command `facts.py owner-literals` against the real profile, recorded in the run's
+fresh-clone report (repo-anonymize.md, step 1). Every name here is a placeholder.
+"""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "tools"))
+import facts  # noqa: E402
+
+SCRIPT = REPO / "tools" / "facts.py"
+PROFILE = ("# Profile\n\n- **Name:** Robin Quillfeather\n- **E-Mail:** robin.q@example.org\n"
+           "- **Mobile:** +1 (555) 010-7788\n"
+           "- **LinkedIn:** https://www.linkedin.com/in/robin-quill-xyz/\n")
+
+
+def git(root, *args):
+    subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True,
+                   env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+                        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
+
+
+def make(tmp_path, files: dict, profile: str | None = PROFILE) -> Path:
+    root = tmp_path / "repo"
+    root.mkdir()
+    git(root, "init", "-q")
+    if profile is not None:
+        (root / "data").mkdir()
+        (root / "data/profile.md").write_text(profile)
+    for rel, text in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+        git(root, "add", rel)
+    return root
+
+
+def run(root, *args):
+    r = subprocess.run([sys.executable, str(SCRIPT), "--repo-root", str(root),
+                        "owner-literals", "--full", *args], capture_output=True, text=True,
+                       env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    return r, (json.loads(r.stdout) if r.stdout.strip().startswith("{") else None)
+
+
+CLEAN = {"tools/a.py": "# ask the user\nx = 1\n", ".claude/skills/s/SKILL.md": "Ask the user.\n"}
+
+
+def test_clean_tree_passes(tmp_path):
+    r, rep = run(make(tmp_path, CLEAN))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert rep["counted"] == 0 and rep["files"] == 2 and rep["tokens"] >= 4
+
+
+@pytest.mark.parametrize("line,kind", [
+    ("ask Robin first", "name-part"),
+    ("QUILLFEATHER wrote this", "name-part"),
+    ("by Robin Quillfeather", "full-name"),
+    ("mail robin.q@example.org", "email"),
+    ("call +1 (555) 010-7788", "number"),
+    ("see linkedin.com/in/robin-quill-xyz", "handle"),
+    ("principal = 'robin'", "name-part"),
+])
+def test_a_planted_literal_fails_the_check(tmp_path, line, kind):
+    root = make(tmp_path, {**CLEAN, "tools/b.py": f"# {line}\n"})
+    r, rep = run(root)
+    assert r.returncode == 1
+    assert [(h["path"], h["line"], h["kind"]) for h in rep["hits"]][0] == ("tools/b.py", 1, kind)
+
+
+def test_the_report_never_prints_the_token(tmp_path):
+    root = make(tmp_path, {**CLEAN, "tools/b.py": "# Robin Quillfeather\n"})
+    r, _ = run(root)
+    assert "Quillfeather" not in r.stdout and "Robin" not in r.stdout
+
+
+@pytest.mark.parametrize("line", ["robinwood lane", "a quillfeathers b", "robin-hood-x",
+                                  "other.robin.q@example.org.uk"])
+def test_only_whole_tokens_match(tmp_path, line):
+    root = make(tmp_path, {"tools/b.py": f"# {line}\n"})
+    r, rep = run(root)
+    assert rep["counted"] == 0, rep["hits"]
+
+
+def test_untracked_and_out_of_tree_files_are_not_checked(tmp_path):
+    root = make(tmp_path, {**CLEAN, "docs/x.md": "Robin\n"})
+    (root / "tools/untracked.py").write_text("# Robin\n")
+    r, rep = run(root)
+    assert r.returncode == 0, rep["hits"]
+    r, rep = run(root, "--tree", "docs/")
+    assert r.returncode == 1 and rep["by_tree"] == {"docs/": 1}
+
+
+def test_an_allowlisted_file_is_reported_but_does_not_fail(tmp_path):
+    allow = {"files": [{"path": "tools/b.py", "reason": "guarded; change staged",
+                        "owner": "S9"}]}
+    root = make(tmp_path, {**CLEAN, "tools/b.py": "# Robin\n",
+                           "tools/owner-literals-allow.json": json.dumps(allow)})
+    r, rep = run(root)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert rep["counted"] == 0 and rep["allowed"] == 1 and rep["allowed_files"] == ["tools/b.py"]
+
+
+@pytest.mark.parametrize("entry", [{"path": "tools/b.py", "reason": "", "owner": "S9"},
+                                   {"path": "tools/b.py", "reason": "x"},
+                                   {"path": "", "reason": "x", "owner": "S9"}])
+def test_an_allow_entry_without_reason_or_owner_is_an_error(tmp_path, entry):
+    root = make(tmp_path, {**CLEAN, "tools/b.py": "# Robin\n",
+                           "tools/owner-literals-allow.json": json.dumps({"files": [entry]})})
+    r, _ = run(root)
+    assert r.returncode == 2
+    assert "reason and owner" in r.stderr
+
+
+def test_a_stale_allow_entry_fails(tmp_path):
+    allow = {"files": [{"path": "tools/a.py", "reason": "was guarded", "owner": "S9"}]}
+    root = make(tmp_path, {**CLEAN, "tools/owner-literals-allow.json": json.dumps(allow)})
+    r, rep = run(root)
+    assert r.returncode == 1 and rep["stale_allow"] == ["tools/a.py"]
+
+
+@pytest.mark.parametrize("profile", [None, "# Profile\n\nno name line\n"])
+def test_no_profile_or_no_name_refuses_never_passes(tmp_path, profile):
+    root = make(tmp_path, {**CLEAN, "tools/b.py": "# Robin\n"}, profile=profile)
+    r, _ = run(root)
+    assert r.returncode == 2
+    assert r.stdout.strip() == ""
+
+
+def test_tokens_come_from_the_profile_fields():
+    toks = facts.owner_tokens(PROFILE)
+    assert toks[0] == "Robin Quillfeather"
+    assert set(toks) == {"Robin Quillfeather", "Robin", "Quillfeather", "robin.q@example.org",
+                         "+1 (555) 010-7788", "robin-quill-xyz"}
+
