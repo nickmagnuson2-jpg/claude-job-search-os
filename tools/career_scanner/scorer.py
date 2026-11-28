@@ -134,8 +134,12 @@ def load_fit_spec_with_status(repo_root: Path) -> tuple[dict, str]:
     carries the status to its summary, the role queue and /standup.
     """
     path = repo_root / "data" / "calibration" / "fit-spec.yaml"
-    if not path.exists():
+    try:
+        path.lstat()      # the path itself: a dangling symlink is unusable, not absent
+    except FileNotFoundError:
         return {}, "absent"
+    except OSError as exc:  # e.g. a parent that cannot be searched
+        return {}, f"unusable: {type(exc).__name__}"
     try:
         import yaml  # PyYAML — already a repo dep (cv themes, discover presets)
         spec = yaml.safe_load(path.read_text(encoding="utf-8"))

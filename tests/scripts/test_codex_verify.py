@@ -1162,6 +1162,29 @@ def test_an_unreadable_sealed_conf_refuses(tmp_path, monkeypatch):
         conf.chmod(0o600)
 
 
+def test_a_dangling_sealed_conf_symlink_refuses(tmp_path, monkeypatch):
+    """A symlink whose target is gone raises FileNotFoundError on read, the same as no
+    config. It is a config someone put there, so it refuses (Grok/Fable r1 P1)."""
+    repo = tmp_path / "job-search"
+    (repo / "output").mkdir(parents=True)
+    conf = tmp_path / "sealed.conf"
+    conf.symlink_to(tmp_path / "moved-away.conf")
+    monkeypatch.setattr(cv, "SEALED_CONF", conf)
+    with pytest.raises(RuntimeError, match="sealed-path config"):
+        cv.seal_rules(repo)
+
+
+def test_a_sealed_conf_with_bad_bytes_is_the_named_refusal(tmp_path, monkeypatch):
+    """Non-UTF-8 bytes used to escape as a UnicodeDecodeError traceback (Fable r1 P2)."""
+    repo = tmp_path / "job-search"
+    (repo / "output").mkdir(parents=True)
+    conf = tmp_path / "sealed.conf"
+    conf.write_bytes(b"/a/tree\n\xff\xfe\n")
+    monkeypatch.setattr(cv, "SEALED_CONF", conf)
+    with pytest.raises(RuntimeError, match="sealed-path config"):
+        cv.seal_rules(repo)
+
+
 def test_peer_repos_are_sealed_and_this_repo_is_not(tmp_path):
     repo = tmp_path / "job-search"
     (repo / "output").mkdir(parents=True)

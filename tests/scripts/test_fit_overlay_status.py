@@ -75,6 +75,28 @@ def test_a_spec_that_is_a_directory_is_unusable(tmp_path):
     assert spec == {} and status.startswith("unusable: ")
 
 
+def test_a_dangling_spec_symlink_is_unusable_not_absent(tmp_path):
+    """Path.exists() is False for a dangling link, which read as `absent`, a valid state
+    (Grok/Fable r1 P1). A link someone put there is a spec that cannot be used."""
+    root = _root(tmp_path)
+    (root / "data" / "calibration" / "fit-spec.yaml").symlink_to(tmp_path / "gone.yaml")
+    spec, status = scorer.load_fit_spec_with_status(root)
+    assert spec == {} and status.startswith("unusable: ")
+
+
+@pytest.mark.skipif(sys.platform == "win32" or getattr(__import__("os"), "geteuid", lambda: 1)() == 0,
+                    reason="chmod 000 does not block root or Windows")
+def test_a_spec_whose_folder_cannot_be_searched_is_unusable(tmp_path):
+    root = _root(tmp_path, GOOD)
+    cal = root / "data" / "calibration"
+    cal.chmod(0)
+    try:
+        spec, status = scorer.load_fit_spec_with_status(root)
+    finally:
+        cal.chmod(0o700)
+    assert spec == {} and status == "unusable: PermissionError"
+
+
 def test_missing_pyyaml_is_unusable(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "yaml", None)     # `import yaml` raises ImportError
     spec, status = scorer.load_fit_spec_with_status(_root(tmp_path, GOOD))
