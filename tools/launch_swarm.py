@@ -80,7 +80,8 @@ MOVES = {"conversations", "applications", "speed"}
 # say what it moves, how that was measured before, and what it must reach. These are fields a
 # schema demands: brief_check refuses the launch without them.
 SECTION_FIELDS = ("Outcome", "Baseline", "Target", "Needs Nick", "Governing workstream", "Requires")
-BASELINE_RE = re.compile(r"`[^`]+`\s*=\s*\S")
+# The value may not start with "(": "`cmd` = (run 2026-01-01)" has a date and no value (Codex S5 r1 1.F2).
+BASELINE_RE = re.compile(r"`[^`]+`\s*=\s*[^\s(]")
 DATE_RE = re.compile(r"\b\d{4}-\d\d-\d\d\b")
 WORKSTREAM_RE = re.compile(r"`(data/workstreams/[^`]+\.md)`")
 PREMISE_RE = re.compile(r"^`([^`]+)`\s*=\s*(.+?)\s*$")
@@ -89,6 +90,10 @@ PREMISE_RE = re.compile(r"^`([^`]+)`\s*=\s*(.+?)\s*$")
 PROGRAM_DIRS = ("/bin/", "/usr/bin/", "/usr/local/bin/", "/opt/homebrew/bin/")
 PREMISE_TIMEOUT = 30          # seconds; a Premise is a quick count, not a job
 PREMISE_OUTPUT_CAP = 2000     # characters of output kept for the comparison and the message
+# The token scan is lexical; /bin/sh follows symlinks, $(...), $HOME and cd at run time, so the
+# Premise runs under a kernel profile, and no Premise runs without one (Codex S5 r1 1.F1).
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+SANDBOX_TREES = ("/Users", "/private/var/folders", "/private/tmp", "/Volumes")
 # A Done when that writes these needs Nick (rule 3, hard limits): it must name a Needs Nick row.
 NICK_ONLY_RE = re.compile(r"(?<![\w/])(?:data|memory)/|\binstall", re.I)
 TEMPLATE = Path(__file__).resolve().parents[1] / "framework" / "templates" / "overnight-brief.md"
@@ -344,6 +349,23 @@ def _premise_refusal(cmd: str, root: Path) -> str | None:
     return None
 
 
+def _sandbox_profile(root: Path) -> str:
+    """Reads only inside the root and its git common dir, never an env file, no writes."""
+    real = root.resolve()
+    allow = [real]
+    r = subprocess.run(["git", "-C", str(real), "rev-parse", "--path-format=absolute",
+                        "--git-common-dir"], capture_output=True, text=True, env=_git_env())
+    if r.returncode == 0 and r.stdout.strip():
+        allow.append(Path(r.stdout.strip()).resolve())
+    q = lambda s: '"' + str(s).replace("\\", "\\\\").replace('"', '\\"') + '"'
+    trees = " ".join(f"(subpath {q(t)})" for t in SANDBOX_TREES)
+    return ("(version 1)(allow default)"
+            f"(deny file-read* {trees})"
+            f"(allow file-read* {' '.join(f'(subpath {q(a)})' for a in allow)})"
+            '(deny file-read* (regex #"/\\.env[^/]*$"))'
+            f"(deny file-write* {trees})")
+
+
 def _premise_problems(sid: str, premise: str, root: Path) -> list:
     m = PREMISE_RE.match(premise)
     if not m:
@@ -352,9 +374,14 @@ def _premise_problems(sid: str, premise: str, root: Path) -> list:
     why = _premise_refusal(cmd, root)
     if why:
         return [f"{sid}: Premise not run: the command {why}"]
+    if not os.access(SANDBOX_EXEC, os.X_OK):
+        return [f"{sid}: Premise not run: {SANDBOX_EXEC} is missing, and a Premise runs only "
+                f"inside the sandbox"]
+    env = dict(_git_env(), GIT_CONFIG_GLOBAL="/dev/null")
     try:
-        r = subprocess.run(["/bin/sh", "-c", cmd], cwd=str(root), capture_output=True, text=True,
-                           timeout=PREMISE_TIMEOUT, env=_git_env())
+        r = subprocess.run([SANDBOX_EXEC, "-p", _sandbox_profile(root), "/bin/sh", "-c", cmd],
+                           cwd=str(root.resolve()), capture_output=True, text=True,
+                           timeout=PREMISE_TIMEOUT, env=env)
     except subprocess.TimeoutExpired:
         return [f"{sid}: Premise command timed out after {PREMISE_TIMEOUT}s: {cmd}"]
     got = (r.stdout or "")[:PREMISE_OUTPUT_CAP].strip()

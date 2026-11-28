@@ -854,6 +854,7 @@ def test_a_section_missing_a_required_field_is_refused(run_dir, field):
     "0 (run 2026-01-01)",                         # no backticked command
     "`grep -c x f` (run 2026-01-01)",             # no value after the command
     "`grep -c x f` = 0",                          # no date
+    "`cmd` = (run 2026-01-01)",                   # the date where the value goes (Codex S5 r1 1.F2)
 ])
 def test_a_baseline_without_command_value_and_date_is_refused(run_dir, value):
     p = _section_brief(run_dir, Baseline=value)
@@ -970,3 +971,46 @@ def test_a_premise_may_call_a_program_by_its_absolute_path(run_dir, tmp_path):
     _tools(tmp_path)
     p = _section_brief(run_dir, Premise="`/usr/bin/grep -l 'import sweep' tools/a.py | wc -l` = 0")
     assert ls.brief_check(p, org="proj-org") == []
+
+
+# Codex S5 r1 1.F1: the token scan is lexical, and /bin/sh resolves symlinks, $(...) and cd at
+# run time, so the Premise runs under a sandbox-exec profile and fails closed without it.
+
+def test_a_premise_cannot_read_an_outside_file_through_an_in_repo_symlink(run_dir, tmp_path):
+    outside = tmp_path.parent / (tmp_path.name + "-outside")
+    outside.mkdir()
+    (outside / "f.txt").write_text("OUTSIDE-SECRET\n")
+    (tmp_path / "link").symlink_to(outside / "f.txt")
+    p = _section_brief(run_dir, Premise="`cat link` = OUTSIDE-SECRET")
+    problems = ls.brief_check(p, org="proj-org")
+    assert any("S1:" in x and "Premise" in x for x in problems), problems
+    assert not any("OUTSIDE-SECRET'" in x and "prints 'OUTSIDE" in x for x in problems), problems
+
+
+def test_a_premise_cannot_read_an_env_file_built_at_run_time(run_dir, tmp_path):
+    (tmp_path / ".env").write_text("ENV-SECRET\n")
+    p = _section_brief(run_dir, Premise="`cat $(printf '.%s' env)` = ENV-SECRET")
+    problems = ls.brief_check(p, org="proj-org")
+    assert any("S1:" in x and "Premise" in x for x in problems), problems
+    assert not any("prints 'ENV-SECRET" in x for x in problems), problems
+
+
+def test_a_premise_cannot_write_a_file(run_dir, tmp_path):
+    p = _section_brief(run_dir, Premise="`touch made; ls made | wc -l` = 1")
+    problems = ls.brief_check(p, org="proj-org")
+    assert any("S1:" in x and "Premise" in x for x in problems), problems
+    assert not (tmp_path / "made").exists()
+
+
+def test_a_premise_may_run_git_inside_the_sandbox(run_dir, tmp_path):
+    _git_repo(tmp_path)
+    p = _section_brief(run_dir, Premise="`git rev-list --count main` = 1")
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_no_premise_runs_when_sandbox_exec_is_missing(run_dir, tmp_path, monkeypatch):
+    monkeypatch.setattr(ls, "SANDBOX_EXEC", str(tmp_path / "no-sandbox-exec"))
+    p = _section_brief(run_dir, Premise="`touch ran; echo 0` = 0")
+    problems = ls.brief_check(p, org="proj-org")
+    assert any("S1:" in x and "Premise" in x and "sandbox" in x for x in problems), problems
+    assert not (tmp_path / "ran").exists()
