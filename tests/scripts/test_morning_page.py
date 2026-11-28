@@ -3,6 +3,7 @@
 Demo mode reads only tests/fixtures/morning_page/, which are placeholders; one test runs
 those fixtures through the public PII denylist scan.
 """
+import html
 import json
 import plistlib
 import re
@@ -781,3 +782,33 @@ def test_drift_with_no_detail_is_never_shown_as_clean():
     text = _drift_text(_drift_view({"drift": True, "problems": [],
                                     "fact_drift": {"drift": False}}))
     assert "Drift reported with no detail" in text and "No drift" not in text, text
+
+
+# --- fit overlay (115.F3 reader, 1893.F1) ----------------------------------------------
+# role_queue_read emits fit_overlay_warning when the scan ranked without the revealed-fit
+# overlay. The code-rendered page read the queue only for drift, so the warning sat in the
+# object it already held and was never shown.
+
+def _fit_page(warning, new_count=0):
+    data = {"exists": True, "new_count": new_count, "target_drift": {"drift": False,
+            "problems": [], "fact_drift": {"drift": False, "scopes": {}}},
+            "fit_overlay_warning": warning}
+    col = {"results": {"role_queue": {"rc": 0, "data": data}}}
+    return mp.render(mp.build_view({"collector": col}, NOW), NOW, demo=True)
+
+
+def test_an_unusable_fit_spec_is_shown_on_a_zero_new_night():
+    w = "fit overlay OFF for this scan (data/calibration/fit-spec.yaml unusable: ParserError)"
+    text = _drift_text(_fit_page(w))
+    assert w in html.unescape(text), text
+
+
+def test_no_fit_warning_prints_nothing():
+    text = _drift_text(_fit_page(None))
+    assert "fit overlay" not in text.lower(), text
+
+
+def test_a_non_string_fit_warning_is_not_rendered():
+    """A malformed queue field is ignored, never a crash or a 'None' line."""
+    text = _drift_text(_fit_page(["not", "a", "string"]))
+    assert "fit overlay" not in text.lower() and "None" not in text
