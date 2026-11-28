@@ -69,6 +69,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # so `import tools.<name>` finds siblings too (S2b, 2026-11-25)
 import cross_model_gate as cmg  # tools/ is sys.path[0] when this runs as a script
 from finding_write import read_lines
+import design_checklist  # the 13 items: one definition, read at launch and at landing
 
 REQUIRED_HEADINGS = ("Ranked backlog", "Rules for every session", "Sections", "Close-out: run metrics")
 RULE_COUNT = 18
@@ -238,10 +239,22 @@ def _open(row: dict) -> list:
             if isinstance(f, dict) and not (f.get("disposition") or "").strip()]
 
 
+# The lines an org change rewrites. A review of the brief still covers it when only these
+# differ, since brief_check checks the Organizer line against --org on its own (evidence report
+# 112826, friction: every org change voided the reviews and L6 was opened by hand). Standby is
+# NOT here: a standby line can carry handover content (org 9f ruling, 2026-11-28).
+ORG_LINE_RE = re.compile(r"^(?:Organizer|Org address):.*$\n?", re.M)
+
+
+def review_text(text: str) -> str:
+    """The brief text a review is matched on: stripped, with the org lines removed."""
+    return ORG_LINE_RE.sub("", text.strip()).strip()
+
+
 def framed_briefs(row: dict) -> list:
-    """The stripped brief text a review row carries between its START/END markers, if any."""
+    """The brief text a review row carries between its START/END markers, if any, as review_text."""
     m = BRIEF_FRAME_RE.search(row.get("target") or "")
-    return [m.group(1).strip()] if m else []
+    return [review_text(m.group(1))] if m else []
 
 
 def with_standin(have: set) -> set:
@@ -257,7 +270,7 @@ def with_standin(have: set) -> set:
 
 def review_check(text: str, ledger_root: Path, brief_path: Path | None = None) -> list:
     """Every reason the ledger does not show this brief text reviewed and dispositioned."""
-    body = text.strip()
+    body = review_text(text)
     rows, corrupt = _ledger_rows(ledger_root)
     if corrupt:
         return [f"{cmg.ledger_path(ledger_root)} has {corrupt} unreadable line(s); "
@@ -281,7 +294,7 @@ def review_check(text: str, ledger_root: Path, brief_path: Path | None = None) -
 
 def review_warnings(text: str, ledger_root: Path) -> list:
     """Open P0s on reviews of an EARLIER text of this brief (same title line). Not blocking."""
-    body = text.strip()
+    body = review_text(text)
     title = next((ln for ln in body.splitlines() if ln.startswith("# ")), None)  # None matches no line
     out = []
     for n, r in _ledger_rows(ledger_root)[0]:
@@ -525,9 +538,13 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
         for p in re.findall(r"`([^`]+)`", s.owns or ""):
             owners.setdefault(p, []).append(s.id)
         problems += section_field_problems(s, root)
+        problems += design_checklist.section_problems(s.id, s.body, s.done_when)
     for p, ids in owners.items():
         if len(ids) > 1:
             problems.append(f"{p} is owned by more than one section: {', '.join(ids)}")
+
+    head = b.text.split("\n## ", 1)[0]   # the run-level lines sit above the first heading
+    problems += design_checklist.run_problems(head)
 
     checked = "\n".join(
         [ln for ln in b.text.splitlines() if re.match(r"^(# |Organizer:|Standby org:|Needs Nick:)", ln)]

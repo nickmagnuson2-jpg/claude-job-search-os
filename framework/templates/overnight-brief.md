@@ -33,6 +33,9 @@ Keep the headings exactly as written; the checker reads them.
 Organizer: **<org-session-name>**
 Standby org: **<standby-session-name>** (takes over if the organizer runs out of context; named before launch)
 Needs Nick: `output/overnight-<MMDDYY>/NEEDS-NICK.md` (exists before the first dispatch; every question for Nick is listed there as it arises)
+Review bar: <every review's bar for this run: threat model, what counts as a finding, when review stops>
+Clean base: <the commit every section branches from; no branch cut from an unlanded branch>
+Provider fallback: <which sections keep landing, in what order, if a review provider runs out; the rest stop at their last reviewed commit>
 
 **Governing test (Nick, 2026-11-18):** "Will this help me get a job?" Each section names which of conversations, applications or speed of a repeatable workflow it moves.
 
@@ -101,6 +104,18 @@ mismatch. A Baseline value may not start with "(". -->
 - **Log file:** `data/workstreams/<file>.md`
 - **Done when:** <the named files that exist, with every listed field filled>
 - **Workarounds:** a workaround needs a filed source fix in the same report: the branch that fixes the source, or a NEEDS-NICK item when the fix is Nick's call.
+<!-- Design checklist (tools/design_checklist.py ITEMS; launch_swarm.brief_check refuses a
+section without these lines). Writer, Writer guard, Reader and Breaking it may read
+"n/a: no state written" only when Done when names no commit, branch, mutation, READY or tools/
+path. Audience starts with product, factory or owner-only. land_branch checks Breaking it at
+landing: a design_checklist.py mutation-record row for the branch, 0 unexplained survivors. -->
+- **One definition:** <the rule or constant this section defines, where its one definition lives, and the single-source test; or none>
+- **Writer:** <the script that writes the state this section changes>
+- **Writer guard:** <the guard or test that refuses any other writer>
+- **Reader:** <what reads this output (hook, launchd job, skill step, /standup) and when Nick last ran it>
+- **Breaking it:** <the mutation run or hand mutation that proves the tests, recorded with design_checklist.py mutation-record>
+- **Audience:** <product / factory / owner-only>
+- **Shared files:** <which copy of a shared ledger or file this section writes, or none>
 
 ## Org work
 

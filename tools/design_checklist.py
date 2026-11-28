@@ -42,22 +42,43 @@ class Item:
     key: str
     text: str
     checked_at: tuple  # "launch" (brief_check reads a field) and/or "landing" (land_branch)
+    scope: str = "section"  # "section": a '- **<field>:**' line per section; "run": a header line
+    field: str | None = None  # the brief line that carries it; None when another check owns it
+    owner: str | None = None  # the check that verifies it when it is not verified here
 
+
+# Items 4-7 may read "n/a: no state written" in a research-only section (brief 112926 S1 Do).
+NA_ITEMS = (4, 5, 6, 7)
+NA_RE = re.compile(r"^n/a: no state written\b", re.I)
+AUDIENCES = ("product", "factory", "owner-only")
 
 ITEMS = (
-    Item(1, "measure_first", "a Baseline command, its value and the date it ran, before any build", ("launch",)),
-    Item(2, "source_fault", "a workaround names the source fix filed in the same report", ("launch",)),
-    Item(3, "one_definition", "a rule or domain constant has one definition, guarded by a single-source test", ("landing",)),
-    Item(4, "script_writer", "state the section writes goes through a named script writer", ("launch",)),
-    Item(5, "no_hand_writes", "the writer is the only writer: a guard or test names it", ("landing",)),
-    Item(6, "wired_reader", "every output has a reader that references it, and when Nick last ran it", ("landing",)),
-    Item(7, "proven_by_breaking", "a mutation record for the branch tree with 0 unexplained survivors", ("landing",)),
-    Item(8, "numbers_have_sources", "every number names its command and denominator", ("launch",)),
-    Item(9, "audience", "the output's audience: product, factory or owner-only", ("launch",)),
-    Item(10, "shared_file_ownership", "which copy of a shared ledger or file the section writes", ("launch",)),
-    Item(11, "review_bar", "every review states its bar: threat model, what counts, when it stops", ("launch",)),
-    Item(12, "clean_base", "the branch is cut from main, not from an unlanded branch", ("launch",)),
-    Item(13, "provider_fallback", "what the section does when a review provider runs out", ("launch",)),
+    Item(1, "measure_first", "a Baseline command, its value and the date it ran, before any build",
+         ("launch",), field="Baseline", owner="launch_swarm.section_field_problems"),
+    Item(2, "source_fault", "a workaround names the source fix filed in the same report",
+         ("launch",), field="Workarounds", owner="launch_swarm.brief_check"),
+    Item(3, "one_definition", "a rule or domain constant has one definition, guarded by a single-source test",
+         ("launch", "landing"), field="One definition"),
+    Item(4, "script_writer", "state the section writes goes through a named script writer",
+         ("launch",), field="Writer"),
+    Item(5, "no_hand_writes", "the writer is the only writer: a guard or test names it",
+         ("launch", "landing"), field="Writer guard"),
+    Item(6, "wired_reader", "every output has a reader that references it, and when Nick last ran it",
+         ("launch", "landing"), field="Reader"),
+    Item(7, "proven_by_breaking", "a mutation record for the branch with 0 unexplained survivors",
+         ("launch", "landing"), field="Breaking it"),
+    Item(8, "numbers_have_sources", "every number names its command and denominator",
+         ("launch",), scope="run", owner="launch_swarm.brief_check rule 8 verbatim"),
+    Item(9, "audience", "the output's audience: product, factory or owner-only",
+         ("launch",), field="Audience"),
+    Item(10, "shared_file_ownership", "which copy of a shared ledger or file the section writes",
+         ("launch",), field="Shared files"),
+    Item(11, "review_bar", "every review states its bar: threat model, what counts, when it stops",
+         ("launch",), scope="run", field="Review bar"),
+    Item(12, "clean_base", "the branch is cut from main, not from an unlanded branch",
+         ("launch",), scope="run", field="Clean base"),
+    Item(13, "provider_fallback", "what the section does when a review provider runs out",
+         ("launch",), scope="run", field="Provider fallback"),
 )
 BY_N = {i.n: i for i in ITEMS}
 
@@ -70,6 +91,61 @@ SOURCE_RES = (
     re.compile(r"^https?://\S+$"),
     re.compile(r"^[\w.~-]+(?:/[\w.@~-]+)*\.\w+(?::\d+(?:-\d+)?)?$"),
 )
+
+
+# A Done when naming any of these is building state, so items 4-7 cannot be n/a.
+BUILDS_STATE_RE = re.compile(r"\b(?:commit|branch|mutation|READY)\b|\btools/", re.I)
+PLACEHOLDER_RE = re.compile(r"<[^<>\n]+>")
+
+
+def _line(body: str, name: str) -> str | None:
+    m = re.search(rf"^- \*\*{re.escape(name)}:\*\*[ \t]*(.*)$", body, re.M)
+    return m.group(1).strip() if m and m.group(1).strip() else None
+
+
+def _header(text: str, name: str) -> str | None:
+    m = re.search(rf"^{re.escape(name)}:[ \t]*(.*)$", text, re.M)
+    return m.group(1).strip() if m and m.group(1).strip() else None
+
+
+def launch_fields() -> list:
+    """The items whose launch field this module verifies (the rest name their owner)."""
+    return [i for i in ITEMS if "launch" in i.checked_at and i.field and not i.owner]
+
+
+def section_problems(sid: str, body: str, done_when: str | None) -> list:
+    """Every checklist field missing or malformed in one section's body."""
+    out = []
+    for it in launch_fields():
+        if it.scope != "section":
+            continue
+        v = _line(body, it.field)
+        tag = f"{sid}: item {it.n} ({it.key})"
+        if not v:
+            out.append(f"{tag}: no '- **{it.field}:**' line")
+            continue
+        if NA_RE.match(v):
+            if it.n not in NA_ITEMS:
+                out.append(f"{tag}: only items 4-7 may be 'n/a: no state written'")
+            elif done_when and BUILDS_STATE_RE.search(done_when):
+                out.append(f"{tag}: '{it.field}' is n/a but Done when names a commit, branch, "
+                           f"mutation, READY or tools/ path, which writes state")
+            continue
+        if it.n == 9 and not re.match(rf"^(?:{'|'.join(AUDIENCES)})\b", v, re.I):
+            out.append(f"{tag}: Audience must start with one of {', '.join(AUDIENCES)}")
+    return out
+
+
+def run_problems(text: str) -> list:
+    """The run-level header lines (items 11-13): 'Review bar: ...' and the rest."""
+    out = []
+    for it in launch_fields():
+        if it.scope != "run":
+            continue
+        v = _header(text, it.field)
+        if not v or PLACEHOLDER_RE.fullmatch(v):
+            out.append(f"item {it.n} ({it.key}): no '{it.field}: <text>' header line")
+    return out
 
 
 class RowError(ValueError):

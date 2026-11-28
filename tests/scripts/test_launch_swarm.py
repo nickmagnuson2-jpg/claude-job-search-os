@@ -33,6 +33,7 @@ def filled_template() -> str:
     t = t.replace("<YYYY-MM-DD HH:MM>", "2026-01-01 00:00")
     t = t.replace("<branches that must already be on main, or none; in-run dependencies after a ';'>", "none")
     t = t.replace("<NEEDS-NICK rows this section depends on, or none>", "none")
+    t = t.replace("<product / factory / owner-only>", "factory")  # design checklist item 9
     t = re.sub(r"<[^<>\n]*>", "filled", t)
     return t
 
@@ -1073,3 +1074,70 @@ def test_a_section_with_two_premise_lines_is_refused(run_dir, tmp_path):
 def test_a_done_when_naming_memory_or_an_install_is_refused_when_needs_nick_is_none(run_dir, done):
     p = _section_brief(run_dir, Done_when=done)
     assert any("S1:" in x and "Done when" in x for x in ls.brief_check(p, org="proj-org"))
+
+
+# ---------------------------------------------------------------- design checklist (S1, 2026-11-28)
+# The 13 items live in tools/design_checklist.py; brief_check reads its launch fields.
+
+import design_checklist as dc  # noqa: E402
+
+
+def test_the_template_carries_every_checklist_field():
+    t = TEMPLATE.read_text()
+    for it in dc.launch_fields():
+        mark = f"- **{it.field}:**" if it.scope == "section" else f"\n{it.field}: "
+        assert mark in t, it.field
+
+
+@pytest.mark.parametrize("field", [i.field for i in dc.launch_fields() if i.scope == "section"])
+def test_a_section_missing_a_checklist_field_is_refused(run_dir, field):
+    t = re.sub(rf"^- \*\*{re.escape(field)}:\*\*.*\n", "", filled_template(), flags=re.M)
+    p = write_brief(run_dir, t)
+    problems = ls.brief_check(p, org="proj-org")
+    assert any(x.startswith("S1: item") and field in x for x in problems), problems
+
+
+@pytest.mark.parametrize("field", [i.field for i in dc.launch_fields() if i.scope == "run"])
+def test_a_brief_missing_a_run_checklist_line_is_refused(run_dir, field):
+    t = re.sub(rf"^{re.escape(field)}:.*\n", "", filled_template(), flags=re.M)
+    p = write_brief(run_dir, t)
+    assert any(field in x and "header line" in x for x in ls.brief_check(p, org="proj-org"))
+
+
+def test_a_run_line_inside_a_section_does_not_count(run_dir):
+    t = re.sub(r"^Review bar:.*\n", "", filled_template(), flags=re.M)
+    t = t.replace("- **Owns:**", "Review bar: hidden in a section\n- **Owns:**", 1)
+    p = write_brief(run_dir, t)
+    assert any("Review bar" in x for x in ls.brief_check(p, org="proj-org"))
+
+
+def test_an_org_change_keeps_the_reviews(run_dir):
+    text = filled_template()
+    write_brief(run_dir, text)          # reviewed under proj-org
+    moved = text.replace("Organizer: **proj-org**", "Organizer: **proj-org2**")
+    assert moved != text
+    p = write_brief(run_dir, moved, reviewed=False)
+    assert ls.brief_check(p, org="proj-org2") == []
+
+
+def test_an_org_address_change_keeps_the_reviews(run_dir):
+    text = filled_template().replace("Organizer: **proj-org**",
+                                     "Organizer: **proj-org**\nOrg address: proj-org [aaaaaa]")
+    write_brief(run_dir, text)
+    p = write_brief(run_dir, text.replace("[aaaaaa]", "[bbbbbb]"), reviewed=False)
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_a_standby_change_voids_the_reviews(run_dir):
+    text = filled_template()
+    write_brief(run_dir, text)
+    p = write_brief(run_dir, text.replace("**proj-standby**", "**proj-standby2**"), reviewed=False)
+    assert any("no codex review" in x or "no grok review" in x for x in ls.brief_check(p, org="proj-org"))
+
+
+def test_any_other_edit_still_voids_the_reviews(run_dir):
+    text = filled_template()
+    write_brief(run_dir, text)
+    p = write_brief(run_dir, text.replace("Organizer: **proj-org**",
+                                          "Organizer: **proj-org**\nextra line"), reviewed=False)
+    assert any("review" in x for x in ls.brief_check(p, org="proj-org"))

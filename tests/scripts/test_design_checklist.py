@@ -169,3 +169,91 @@ def test_concurrent_writers_lose_no_row(tmp_path):
     for p in procs:
         assert p.wait() == 0
     assert len(_rows(f)) == 8
+
+
+# --- launch fields (items 3-7, 9, 10 per section; 11-13 per run) -----------------------------
+
+FULL_SECTION = """
+- **One definition:** stage vocab lives in tools/stage_vocab.py; test_stage_single_source.py
+- **Writer:** tools/pipe_write.py
+- **Writer guard:** tests/scripts/test_pipe_write_only_writer.py
+- **Reader:** /standup step 3; Nick ran it 2026-01-01
+- **Breaking it:** mutation_check on tools/pipe_write.py, record via design_checklist.py mutation-record
+- **Audience:** product
+- **Shared files:** tools/.suite-ledger.jsonl in the main checkout only
+"""
+RUN_HEADER = "Review bar: threat model X\nClean base: from main\nProvider fallback: stop at last reviewed commit\n"
+
+
+def _drop(body, field):
+    import re
+    return re.sub(rf"^- \*\*{re.escape(field)}:\*\*.*\n", "", body, flags=re.M)
+
+
+def test_full_section_has_no_problems():
+    assert dc.section_problems("S1", FULL_SECTION, "branch READY") == []
+    assert dc.run_problems(RUN_HEADER) == []
+
+
+@pytest.mark.parametrize("field,n", [("One definition", 3), ("Writer", 4), ("Writer guard", 5),
+                                     ("Reader", 6), ("Breaking it", 7), ("Audience", 9),
+                                     ("Shared files", 10)])
+def test_each_missing_section_field_is_named(field, n):
+    probs = dc.section_problems("S1", _drop(FULL_SECTION, field), "x")
+    assert len(probs) == 1 and f"item {n} " in probs[0] and field in probs[0], probs
+
+
+def test_empty_field_counts_as_missing():
+    body = FULL_SECTION.replace("- **Writer:** tools/pipe_write.py", "- **Writer:**   ")
+    assert any("item 4 " in p for p in dc.section_problems("S1", body, "x"))
+
+
+@pytest.mark.parametrize("field", ["Review bar", "Clean base", "Provider fallback"])
+def test_each_missing_run_line_is_named(field):
+    import re
+    text = re.sub(rf"^{field}:.*\n", "", RUN_HEADER, flags=re.M)
+    probs = dc.run_problems(text)
+    assert len(probs) == 1 and field in probs[0]
+
+
+def test_run_line_left_as_placeholder_is_refused():
+    assert dc.run_problems(RUN_HEADER.replace("threat model X", "<bar>"))
+
+
+def test_audience_must_be_one_of_three():
+    bad = FULL_SECTION.replace("- **Audience:** product", "- **Audience:** everyone")
+    assert any("item 9 " in p for p in dc.section_problems("S1", bad, "x"))
+    for ok in ("factory", "owner-only: Nick's data", "Product"):
+        good = FULL_SECTION.replace("- **Audience:** product", f"- **Audience:** {ok}")
+        assert dc.section_problems("S1", good, "x") == [], ok
+
+
+def _na(body, fields):
+    for f in fields:
+        import re
+        body = re.sub(rf"^(- \*\*{re.escape(f)}:\*\*).*$", r"\1 n/a: no state written", body, flags=re.M)
+    return body
+
+
+def test_research_section_may_mark_4_to_7_na():
+    body = _na(FULL_SECTION, ["Writer", "Writer guard", "Reader", "Breaking it"])
+    assert dc.section_problems("S9", body, "output/x/report.md exists with every row sourced") == []
+
+
+@pytest.mark.parametrize("done", ["the branch is READY", "commit lands", "tools/x.py exists",
+                                  "mutation record clean"])
+def test_na_refused_when_done_when_builds_state(done):
+    body = _na(FULL_SECTION, ["Writer"])
+    probs = dc.section_problems("S9", body, done)
+    assert len(probs) == 1 and "item 4 " in probs[0] and "n/a" in probs[0], probs
+
+
+@pytest.mark.parametrize("field", ["One definition", "Audience", "Shared files"])
+def test_na_only_for_items_4_to_7(field):
+    body = _na(FULL_SECTION, [field])
+    assert any("only items 4-7" in p for p in dc.section_problems("S9", body, "report exists"))
+
+
+def test_items_owned_elsewhere_are_not_rechecked_here():
+    # 1 (Baseline), 2 (Workarounds), 8 (rule 8) are verified by launch_swarm; one check each.
+    assert {i.n for i in dc.launch_fields()} == {3, 4, 5, 6, 7, 9, 10, 11, 12, 13}
