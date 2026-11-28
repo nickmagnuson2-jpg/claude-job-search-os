@@ -10,7 +10,8 @@ output/overnight-<MMDDYY>/NEEDS-NICK.md, then launch with:
 
 tools/launch_swarm.py refuses to open any window unless this brief passes its checks (the
 headings below, the org line matching --org, the backlog before the sections, each
-section's Owns / Log file / Done when lines, and NEEDS-NICK.md existing). It also writes
+section's Owns / Log file / Done when lines and its Outcome / Baseline / Target / Needs Nick /
+Governing workstream / Requires lines, a Premise when present, and NEEDS-NICK.md existing). It also writes
 each session's launch prompt, including the logging block, so that text lives only there.
 
 REVIEW BEFORE LAUNCH. The launcher also refuses unless the cross-model ledger holds a Codex
@@ -82,9 +83,11 @@ workstream names an existing data/workstreams/*.md. Requires names branches that
 be on main (each is checked with git merge-base --is-ancestor), or none; an in-run dependency
 (another section's branch READY) goes after a ';' and is not checked. A Done when that names
 data/, memory/ or an install needs a Needs Nick row. Optional: '- **Premise:** `<command>` =
-<value>' for a claim the section rests on; the check runs it in the repo root (refusing any
-command that names the sealed sibling, an env file, or a path outside the repo) and refuses a
-mismatch. -->
+<value>' for a claim the section rests on, one per section; the check refuses any command
+that names the sealed sibling, an env file, or a path outside the repo, runs the rest in the
+repo root under sandbox-exec (file data readable only in the repo, its git dir and system
+program trees; no env file; no writes; no Premise runs without sandbox-exec), and refuses a
+mismatch. A Baseline value may not start with "(". -->
 - **Outcome:** <the measured result this section moves>
 - **Baseline:** `<command>` = <value> (run <YYYY-MM-DD HH:MM> on <branch or sha>)
 - **Target:** <the value the Baseline command must print after>

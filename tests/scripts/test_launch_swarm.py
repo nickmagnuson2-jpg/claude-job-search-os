@@ -1046,3 +1046,30 @@ def test_a_premise_cannot_read_a_system_file_named_at_run_time(run_dir, tmp_path
     p = _section_brief(run_dir, Premise=f"`cat $(printf '\\057etc/hosts') | wc -l | tr -d ' '` = {want}")
     problems = ls.brief_check(p, org="proj-org")
     assert any("S1:" in x and "Premise" in x for x in problems), problems
+
+
+# Fable S5 r1 F1: a branch name ending a sentence kept its period, was not a branch, and was
+# dropped unchecked beside a valid one.
+def test_requires_checks_a_branch_that_ends_a_sentence(run_dir, tmp_path):
+    _git_repo(tmp_path)
+    p = _section_brief(run_dir, Requires="landed and pending.")
+    problems = ls.brief_check(p, org="proj-org")
+    assert any("S1:" in x and "Requires" in x and "pending" in x for x in problems), problems
+
+
+# Fable S5 r1 F2: only the first Premise line ran.
+def test_a_section_with_two_premise_lines_is_refused(run_dir, tmp_path):
+    _tools(tmp_path)
+    t = _section_brief(run_dir, Premise="`grep -l 'import sweep' tools/*.py | wc -l` = 0").read_text()
+    # The wrong claim is the SECOND line; a first-line-only check never sees it.
+    t = t.replace("- **Input:**", "- **Premise:** `echo 1` = 2\n- **Input:**", 1)
+    p = write_brief(run_dir, t)
+    problems = ls.brief_check(p, org="proj-org")
+    assert any("S1:" in x and "Premise" in x for x in problems), problems
+
+
+# Fable S5 r1 F8: the memory/ and install arms of the Done-when check had no refusing test.
+@pytest.mark.parametrize("done", ["`memory/lessons.md` has the row", "the guard install is live"])
+def test_a_done_when_naming_memory_or_an_install_is_refused_when_needs_nick_is_none(run_dir, done):
+    p = _section_brief(run_dir, Done_when=done)
+    assert any("S1:" in x and "Done when" in x for x in ls.brief_check(p, org="proj-org"))

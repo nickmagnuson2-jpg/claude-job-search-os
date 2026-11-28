@@ -329,7 +329,10 @@ def _requires_problems(sid: str, requires: str, root: Path) -> list:
     if re.fullmatch(r"\s*none\.?\s*", first, re.I):
         return []
     known = _branches(root)
-    named = [w for w in re.findall(r"[A-Za-z0-9][\w./-]*", first) if w in known and w != "main"]
+    # Trailing sentence punctuation is not part of a branch name ("a and b." checks b; Fable
+    # S5 r1 F1). A misspelled name is still dropped (parked: name branches in backticks).
+    words = [w.rstrip(".,;:") for w in re.findall(r"[A-Za-z0-9][\w./-]*", first)]
+    named = [w for w in words if w in known and w != "main"]
     if not named:
         return [f"{sid}: Requires names no local branch and is not 'none' ({first.strip()!r}); "
                 f"name the branches that must be on main, or write none"]
@@ -434,7 +437,10 @@ def section_field_problems(s: "Section", root: Path) -> list:
         out.append(f"{s.id}: Done when names data/, memory/ or an install, which needs Nick, "
                    f"but Needs Nick is none")
     premise = _field(s.body, "Premise")
-    if premise:
+    if len(re.findall(r"^- \*\*Premise:\*\*", s.body, re.M)) > 1:
+        # _field reads the first line only, so a second claim would go unchecked (Fable S5 r1 F2).
+        out.append(f"{s.id}: more than one Premise line; one Premise per section")
+    elif premise:
         out += _premise_problems(s.id, premise, root)
     return out
 
