@@ -16,8 +16,10 @@ each session's launch prompt, including the logging block, so that text lives on
 
 REVIEW BEFORE LAUNCH. The launcher also refuses unless the cross-model ledger holds a Codex
 AND a Grok review of the brief's exact current text, with every finding dispositioned
-(tools/finding_write.py set <run>.<id>). Run both commands from the repo root after the
-last edit; any later edit voids them. They inline the brief between ===BRIEF START=== and
+(tools/finding_write.py set <run>.<id>). While cross_model_gate.FABLE_STANDIN_UNTIL is
+active, a Fable review fills either one missing slot, never both. Run both commands from the
+repo root after the last edit; any later edit voids them, except a change to the Organizer or
+Org address line (a Standby change still voids them). They inline the brief between ===BRIEF START=== and
 ===BRIEF END===, which is how the launcher matches a review to the brief:
 
   PYTHONIOENCODING=utf-8 python3 tools/codex_verify.py --model codex --target "Plan review of this overnight swarm brief (shape: framework/templates/overnight-brief.md). A finding must show a section that cannot reach its Done-when, a claim false against the named code, a violated constraint, two sections editing one tracked file, or a misstated number. Severity P0/P1/P2. ===BRIEF START===$(cat 'output/overnight-<MMDDYY>/brief.md')===BRIEF END==="

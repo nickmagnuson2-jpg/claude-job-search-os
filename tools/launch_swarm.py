@@ -69,6 +69,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # so `import tools.<name>` finds siblings too (S2b, 2026-11-25)
 import cross_model_gate as cmg  # tools/ is sys.path[0] when this runs as a script
 from finding_write import read_lines
+from vault_paths import main_checkout
 import design_checklist  # the 13 items: one definition, read at launch and at landing
 
 REQUIRED_HEADINGS = ("Ranked backlog", "Rules for every session", "Sections", "Close-out: run metrics")
@@ -383,10 +384,10 @@ def _sandbox_profile(root: Path) -> str:
     file-read* rule whatever the order, so every read rule here names file-read-data."""
     real = root.resolve()
     allow = [real]
-    r = subprocess.run(["git", "-C", str(real), "rev-parse", "--path-format=absolute",
-                        "--git-common-dir"], capture_output=True, text=True, env=_git_env())
-    if r.returncode == 0 and r.stdout.strip():
-        allow.append(Path(r.stdout.strip()).resolve())
+    # The common git dir, from the one main-checkout resolver (test_main_checkout_single_source).
+    common = main_checkout(real) / ".git"
+    if common.is_dir():
+        allow.append(common.resolve())
     q = lambda s: '"' + str(s).replace("\\", "\\\\").replace('"', '\\"') + '"'
     reads = [f"({kind} {q(path)})" for kind, path in SANDBOX_READ_DATA]
     reads += [f"(subpath {q(a)})" for a in allow]
