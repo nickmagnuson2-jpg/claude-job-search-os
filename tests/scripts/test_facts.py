@@ -1180,3 +1180,49 @@ def test_set_refuses_a_home_reached_through_the_sealed_sibling(tmp_path):
     r = run(root, "set", "--home", "data/projects/acme.md", "--under", "**Role:**", "--record", NEW)
     assert r.returncode == 2
     assert "fact:" not in target.read_text()
+
+
+# ---------------------------------------------------------------- a stale form inside a current one
+
+PREFIX = ('<!-- fact: role_title.acme | as_of: 2026-11-28 | source: owner "B" '
+          '| forms: cv=Chief of Widgets, Gadgets, and Head of Ops; '
+          'spoken=chief of widgets to the widget officer '
+          '| supersedes: "Chief of Widgets, Gadgets" until cv 2026-11-28, prose 2026-11-28, '
+          'source owner; "Chief of Widgets to the Widget Officer" until prose 2026-11-26, source owner -->')
+
+
+def _prefix_cur():
+    [r], _ = facts.scan_text(PREFIX, "data/projects/acme.md")
+    return {r.key: r}
+
+
+def test_a_superseded_form_inside_the_current_form_is_not_a_hit():
+    hits = facts.judge_text("- Chief of Widgets, Gadgets, and Head of Ops at Acme",
+                            _prefix_cur(), path="output/acme/120126-acme-prep.md",
+                            audience="prose", as_at=date(2026, 12, 1))
+    assert hits == []
+
+
+def test_the_superseded_short_form_alone_still_counts():
+    hits = facts.judge_text("- Chief of Widgets, Gadgets at Acme", _prefix_cur(),
+                            path="output/acme/120126-acme-prep.md", audience="prose",
+                            as_at=date(2026, 12, 1))
+    assert [(h["form"], h["held"]) for h in hits] == [("Chief of Widgets, Gadgets", None)]
+
+
+def test_coached_answers_are_judged_as_spoken():
+    assert facts._audience(Path("coaching/coached-answers/pitch.md")) == "spoken"
+    assert facts._audience(Path("output/acme/x-prep.md")) == "prose"
+    assert facts._audience(Path("output/acme/x.yaml")) == "cv"
+    # a form superseded only in writing is not stale when spoken
+    hits = facts.judge_text("I was chief of widgets to the widget officer", _prefix_cur(),
+                            path="coaching/coached-answers/pitch.md", audience="spoken",
+                            as_at=date(2026, 12, 1))
+    assert hits == []
+
+
+def test_a_coached_answer_is_judged_as_prose_for_a_record_without_a_spoken_form(cur):
+    hits = facts.judge_text("I was Widget Boss there.", cur,
+                            path="coaching/coached-answers/pitch.md", audience="spoken",
+                            as_at=date(2026, 11, 27))
+    assert [h["kind"] for h in hits] == ["superseded"]

@@ -408,17 +408,27 @@ def judge_text(text: str, records: dict, *, path: str, audience: str, as_at: dat
         # a stale copy (data/projects/*.md is in the copy scope, Fable 1654 F2).
         line = FACT_COMMENT_RE.sub(" ", line)
         for rec in live:
+            # Spoken is its own audience only for a record that holds a spoken form; for
+            # any other record a coached answer is judged as prose, as before.
+            aud = audience if audience != "spoken" or "spoken" in rec.forms else "prose"
             checks = [(t, "banned", g) for t, g in rec.banned]
             checks += [(s.text, "superseded", False) for s in rec.supersedes
-                       if _until(s, audience) is not None and as_at > _until(s, audience)]
+                       if _until(s, aud) is not None and as_at > _until(s, aud)]
+            # A stale form that sits inside one of the record's own current forms is the
+            # current form, not a copy of the stale one: "Title, Dept" superseded while
+            # "Title, Dept, and Head of Ops" is current (owner ruling 2026-11-28, the short
+            # form superseded in writing).
+            covered = [(c.start(), c.end()) for v in rec.forms.values()
+                       for c in _form_re(v).finditer(line)]
             for form, kind, generic in checks:
-                if not _form_re(form).search(line):
+                m = next((x for x in _form_re(form).finditer(line)
+                          if not any(a <= x.start() and x.end() <= b for a, b in covered)), None)
+                if m is None:
                     continue
                 held = None
                 ov = OVERRIDE_RE.search(line)
                 if ov is not None:
                     held = "override" if ov.group(1).strip() else None
-                m = _form_re(form).search(line)
                 before = _window(line[:m.start()])
                 if held is None and is_guardrail(_form_re(form).sub(" ", line), rec,
                                                  related[rec.key], before=before, stale=form):
@@ -665,7 +675,13 @@ def _guard_sealed(paths: list[Path], root: Path) -> None:
 
 
 def _audience(path: Path) -> str:
-    return "cv" if path.suffix in (".yaml", ".yml") else "prose"
+    """cv for a CV YAML, spoken for a coached answer (rehearsed speech: the owner ruled
+    on 2026-11-28 that a spoken title may differ from the written one), prose otherwise."""
+    if path.suffix in (".yaml", ".yml"):
+        return "cv"
+    if "coaching/coached-answers/" in path.as_posix():
+        return "spoken"
+    return "prose"
 
 
 def file_date(path: Path) -> date:
