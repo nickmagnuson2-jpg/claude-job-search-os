@@ -59,6 +59,17 @@ def test_standup_invokes_the_reader_by_name():
     )
 
 
+def test_standup_surfaces_the_fit_overlay_warning():
+    """115.F3: role_queue_read emits fit_overlay_warning when the scan ran without the
+    revealed-fit overlay. /standup renders only the fields its rules name, so a warning
+    the skill does not name reaches nobody, which is the defect restated."""
+    if not STANDUP_SKILL.is_file():
+        pytest.skip("standup SKILL.md not present")
+    text = STANDUP_SKILL.read_text(encoding="utf-8")
+    assert "`fit_overlay_warning` non-null is surfaced always" in text, (
+        "/standup does not name fit_overlay_warning, so an unusable fit-spec is silent")
+
+
 def test_standup_no_longer_globs_the_directory_that_never_had_career_scan_files():
     """The dead branch must be gone, not merely supplemented.
 

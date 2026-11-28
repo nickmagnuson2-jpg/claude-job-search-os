@@ -126,6 +126,10 @@ Five rules, all mandatory:
   [companies]`. Every ATS parser returns `[]` on HTTP error, so without this a scan in
   which every board 404s reports a clean zero. A scan that examined nothing must never
   look like a scan that found nothing.
+- **`fit_overlay_warning` non-null is surfaced always, even at `new_count` 0**, as
+  `⚠️ <fit_overlay_warning>`. It means data/calibration/fit-spec.yaml could not be used,
+  so this scan ranked every role without the revealed-fit overlay (115.F3). Null
+  (`fit_overlay` loaded, absent, or a queue written before the key) prints nothing.
 - **Every role carries its literal `/apply <url>`.** The handoff is the point: surfaced
   → dossier → hiring manager → outreach brief → CV is one copy-paste, with no
   re-derivation of what the scan already knew.
