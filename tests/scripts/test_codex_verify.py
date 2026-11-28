@@ -41,6 +41,14 @@ def _require_model_binary(model):
         pytest.skip(f"optional dependency {binary} (the {model} CLI) is not installed")
 
 
+def test_the_binary_lookup_defaults_the_skip_relies_on_are_pinned():
+    # Keeps the optional-dependency skip above honest: it trusts these values, so a change
+    # to them must fail here instead of silently skipping the grok tests where grok exists.
+    assert cv.EXTRA_BIN_DIRS == (Path.home() / ".local" / "bin", Path.home() / "bin")
+    assert cv.MODELS["grok"].argv[0] == "cursor-agent"
+    assert cv.MODELS["codex"].argv[0] == "codex"
+
+
 # --- the prompt ---------------------------------------------------------------
 
 def _prompt(tmp_path, target="the drain fixes", question="", prior=None):
