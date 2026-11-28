@@ -510,13 +510,62 @@ def test_landing_refuses_record_from_another_history(repo):
     assert not out["ok"] and "history" in out["problems"][0]
 
 
-def test_landing_notes_changed_tool_without_its_own_record(repo):
-    _rec(repo, _mc_json(repo))
-    (repo / "tools" / "u.py").write_text("X = 1\n")
+def _add_u(repo, text="X = 1\n"):
+    (repo / "tools" / "u.py").write_text(text)
     _g(repo, "add", "tools/u.py")
     _g(repo, "commit", "-qm", "u")
+
+
+def test_landing_refuses_changed_tool_without_record_or_reason(repo):
+    _add_u(repo)
+    _rec(repo, _mc_json(repo))
     out = _land(repo)
-    assert out["ok"] and out["notes"] == ["item 7: tools/u.py changed with no mutation record of its own"]
+    assert not out["ok"]
+    assert out["problems"] == ["item 7: tools/u.py changed with no mutation record of its own and "
+                               "no not_mutated reason (org 9f ruling, 2026-11-28)"]
+
+
+def test_landing_accepts_not_mutated_with_reason_and_prints_it(repo):
+    _add_u(repo)
+    dc.mutation_record(repo, "feat", _mc_json(repo), _main_root(repo),
+                       {"tools/u.py": "constant only, no branch"})
+    out = _land(repo)
+    assert out["ok"], out
+    assert out["notes"] == ["item 7: tools/u.py not mutated: constant only, no branch"]
+
+
+def test_not_mutated_reason_voided_by_a_later_change(repo):
+    _add_u(repo)
+    dc.mutation_record(repo, "feat", _mc_json(repo), _main_root(repo), {"tools/u.py": "constant only"})
+    _add_u(repo, "X = 2\n")
+    out = _land(repo)
+    assert not out["ok"] and "changed since its not_mutated reason" in out["problems"][0]
+
+
+@pytest.mark.parametrize("arg", ["tools/u.py=", "tools/u.py=   ", "tools/u.py", "u.py=docs",
+                                 "tools/u.md=docs"])
+def test_not_mutated_without_reason_or_bad_path_refused(arg):
+    with pytest.raises(dc.RowError) as e:
+        dc.parse_not_mutated([arg])
+    assert e.value.field == "not_mutated"
+
+
+def test_not_mutated_empty_reason_refused_in_process(repo):
+    with pytest.raises(dc.RowError):
+        dc.mutation_record(repo, "feat", _mc_json(repo), _main_root(repo), {"tools/u.py": " "})
+    assert not dc.records_path(_main_root(repo), "feat").exists()
+
+
+def test_cli_not_mutated_flag(repo):
+    _add_u(repo)
+    r = subprocess.run([sys.executable, str(TOOL), "mutation-record", "--branch", "feat",
+                        "--from", str(_mc_json(repo)), "--worktree", str(repo),
+                        "--main", str(_main_root(repo)), "--not-mutated", "tools/u.py=docstring only"],
+                       capture_output=True, text=True,
+                       env=os.environ | {"JOBSEARCH_LOCK_DIR": str(repo.parent / "l")})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert json.loads(r.stdout)["row"]["not_mutated"] == {"tools/u.py": "docstring only"}
+    assert _land(repo)["ok"]
 
 
 def test_landing_branch_without_tools_python_needs_no_record(repo):
@@ -527,3 +576,76 @@ def test_landing_branch_without_tools_python_needs_no_record(repo):
     _g(repo, "commit", "-qm", "docs")
     tip = _g(repo, "rev-parse", "docs")
     assert dc.landing_mutation_problems(_main_root(repo), repo, "docs", tip, "main")["ok"]
+
+
+# --- evaluate ---------------------------------------------------------------------------------
+
+def _filled_brief(tmp_path, drop_field=None):
+    import re
+    import test_launch_swarm as tls
+    t = tls.filled_template()
+    if drop_field:
+        t = re.sub(rf"^- \*\*{re.escape(drop_field)}:\*\*.*\n", "", t, flags=re.M)
+    d = tmp_path / "output" / "overnight-010126"
+    d.mkdir(parents=True, exist_ok=True)
+    ws = tmp_path / "data" / "workstreams"
+    ws.mkdir(parents=True, exist_ok=True)
+    (ws / "filled.md").write_text("# filled\n")
+    p = d / "brief.md"
+    p.write_text(t)
+    return p
+
+
+def test_evaluate_brief_all_items_pass_on_the_filled_template(tmp_path):
+    rep = dc.evaluate_brief(_filled_brief(tmp_path))
+    assert rep["sections"] == 1
+    assert {n: (v["pass"], v["of"]) for n, v in rep["items"].items()} == {n: (1, 1) for n in range(1, 14)}
+
+
+@pytest.mark.parametrize("field,n", [("Writer", 4), ("Audience", 9), ("Baseline", 1), ("Workarounds", 2)])
+def test_evaluate_brief_names_the_missing_item(tmp_path, field, n):
+    rep = dc.evaluate_brief(_filled_brief(tmp_path, field))
+    assert (rep["items"][n]["pass"], rep["items"][n]["of"]) == (0, 1)
+    assert rep["items"][n]["fails"]
+    others = {k: v["pass"] for k, v in rep["items"].items() if k != n}
+    assert set(others.values()) == {1}, others
+
+
+def test_evaluate_shadow_counts_catches_misses_and_none(tmp_path):
+    f = tmp_path / "s.jsonl"
+    rows = [{"item": 7}, {"item": 7}, {"item": 4}, {"item": 3}, {"item": "none"}, {"item": "none"}]
+    f.write_text("".join(json.dumps(r) + "\n" for r in rows) + "garbage\n")
+    rep = dc.evaluate_shadow(f)
+    assert (rep["rows"], rep["tagged_none"]) == (6, 2)
+    assert rep["items"][7]["tagged"] == 2 and rep["items"][4]["tagged"] == 1
+    assert rep["catches"] == 4 and rep["misses"] == 2
+    assert rep["catch_rate"].startswith("4 of 6 rows")
+
+
+def test_verified_marks_landing_only_items_unbuilt_except_7(monkeypatch):
+    assert dc.verified(7) and dc.verified(4) and dc.verified(1)
+    monkeypatch.setattr(dc, "LANDING_VERIFIERS", {})
+    assert dc.verified(7)  # still has a launch field
+    monkeypatch.setattr(dc, "ITEMS", tuple(i if i.n != 7 else dc.Item(7, "x", "x", ("landing",)) for i in dc.ITEMS))
+    monkeypatch.setattr(dc, "BY_N", {i.n: i for i in dc.ITEMS})
+    assert not dc.verified(7)
+
+
+def test_evaluate_branch_reports_item_7_and_unbuilt_items(repo):
+    rep = dc.evaluate_branch(_main_root(repo), repo, "feat", "main")
+    assert rep["items"][7]["ok"] is False
+    for n in (3, 5, 6):
+        assert rep["items"][n]["ok"] is None and rep["items"][n]["notes"] == ["no landing verifier built"]
+
+
+def test_cli_evaluate_needs_an_input():
+    r = _run("evaluate")
+    assert r.returncode == 2 and json.loads(r.stdout)["status"] == "refused"
+
+
+def test_cli_evaluate_shadow(tmp_path):
+    f = tmp_path / "s.jsonl"
+    f.write_text(json.dumps({"item": 7}) + "\n")
+    r = _run("evaluate", "--shadow", str(f))
+    assert r.returncode == 0
+    assert json.loads(r.stdout)["shadow"]["catches"] == 1

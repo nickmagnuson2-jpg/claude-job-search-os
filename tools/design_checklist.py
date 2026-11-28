@@ -324,9 +324,28 @@ def _from_hand(d: dict, wt: Path, head: str) -> dict:
             "unexplained": n["survived"] - explained}
 
 
-def mutation_record(wt: Path, branch: str, src: Path, main_root: Path) -> dict:
+def parse_not_mutated(items: list) -> dict:
+    """--not-mutated FILE=REASON pairs; an empty reason refuses, as in mutation-allow.json
+    (org 9f ruling, 2026-11-28: an unmutated changed file is accepted only with a reason)."""
+    out = {}
+    for x in items or []:
+        f, sep, reason = x.partition("=")
+        f, reason = f.strip(), reason.strip()
+        if not sep or not f.startswith("tools/") or not f.endswith(".py"):
+            raise RowError("not_mutated", f"{x!r} is not tools/<file>.py=<reason>")
+        if not reason:
+            raise RowError("not_mutated", f"{f}: an unmutated file needs a non-empty reason")
+        out[f] = reason
+    return out
+
+
+def mutation_record(wt: Path, branch: str, src: Path, main_root: Path,
+                    not_mutated: dict | None = None) -> dict:
     """Validate one mutation run's file against the branch at HEAD and append its row."""
     wt = Path(wt)
+    for f, reason in (not_mutated or {}).items():
+        if not (reason or "").strip():
+            raise RowError("not_mutated", f"{f}: an unmutated file needs a non-empty reason")
     rc, head = _git(["rev-parse", "HEAD"], wt)
     rc2, tip = _git(["rev-parse", f"refs/heads/{branch}"], wt)
     if rc or rc2 or head != tip:
@@ -342,6 +361,8 @@ def mutation_record(wt: Path, branch: str, src: Path, main_root: Path) -> dict:
     row = {"ts": datetime.now().astimezone().isoformat(timespec="seconds"), "branch": branch,
            "commit": head, "tree": _git(["rev-parse", "HEAD^{tree}"], wt)[1],
            "source": str(src), "source_sha256": _sha256(Path(src).read_bytes()), **body}
+    if not_mutated:
+        row["not_mutated"] = dict(not_mutated)
     out = records_path(main_root, branch)
     out.parent.mkdir(parents=True, exist_ok=True)
     with inbox_lock.file_lock(out):
@@ -370,8 +391,9 @@ def landing_mutation_problems(main_root: Path, wt: Path, branch: str, tip: str, 
 
     Refused: a branch that changes tools/ Python with no record; a record whose commit is not
     in the tip's history, or whose target or tests changed between it and the tip (it names
-    another tree); a record with unexplained survivors or unfinished mutants. A changed tools/
-    file with no record of its own is a note, not a refusal (a branch may prove one module)."""
+    another tree); a record with unexplained survivors or unfinished mutants; a changed tools/
+    Python file with neither a record of its own nor a not_mutated reason recorded at or after
+    its last change (org 9f ruling, 2026-11-28). Accepted reasons are printed as notes."""
     rows = _read_records(records_path(main_root, branch))
     rc, names = _git(["diff", "--name-only", f"{base}...{tip}", "--", "tools/"], wt)
     changed = [x for x in names.splitlines() if x.endswith(".py")] if rc == 0 else []
@@ -398,10 +420,108 @@ def landing_mutation_problems(main_root: Path, wt: Path, branch: str, tip: str, 
         if row.get("unexplained", 1) != 0:
             out["problems"].append(f"item 7: record for {target} has {row.get('unexplained')} "
                                    f"unexplained survivor(s) or unfinished mutant(s)")
+    excused = {}
+    for row in rows:                      # later rows override earlier reasons for a file
+        for f, reason in (row.get("not_mutated") or {}).items():
+            excused[f] = (reason, row["commit"])
     for f in changed:
-        if f not in latest:
-            out["notes"].append(f"item 7: {f} changed with no mutation record of its own")
+        if f in latest:
+            continue
+        if f not in excused or not (excused[f][0] or "").strip():
+            out["problems"].append(f"item 7: {f} changed with no mutation record of its own and "
+                                   f"no not_mutated reason (org 9f ruling, 2026-11-28)")
+            continue
+        reason, c = excused[f]
+        if _git(["merge-base", "--is-ancestor", c, tip], wt)[0] != 0 or \
+                _git(["diff", "--quiet", c, tip, "--", f], wt)[0] != 0:
+            out["problems"].append(f"item 7: {f} changed since its not_mutated reason at {c[:8]}")
+            continue
+        out["notes"].append(f"item 7: {f} not mutated: {reason}")
     out["ok"] = not out["problems"]
+    return out
+
+
+# ---------------------------------------------------------------- evaluate (close-out)
+# Which items have a built verifier: an item tagged on a shadow row counts as a CATCH only when
+# its check now runs; tagged to an item with no verifier, or tagged none, it is a MISS.
+LANDING_VERIFIERS = {7: "landing_mutation_problems"}
+
+
+def verified(n: int) -> bool:
+    it = BY_N[n]
+    return bool(it.field or it.owner) and "launch" in it.checked_at or n in LANDING_VERIFIERS
+
+
+def evaluate_brief(path: Path) -> dict:
+    """Per launch item: how many sections (or the run, for run items) pass, out of how many,
+    with each failing line. Items 1 and 2 use launch_swarm's own checks; item 8 is rule 8
+    matching the template verbatim."""
+    import launch_swarm
+    path = Path(path)
+    b = launch_swarm.parse_brief(path.read_text())
+    root = launch_swarm.repo_root_of(path, launch_swarm.LEDGER_ROOT)
+    head = b.text.split("\n## ", 1)[0]
+    per = {i.n: {"pass": 0, "of": 0, "fails": []} for i in ITEMS}
+
+    def tally(n, bad):
+        per[n]["of"] += 1
+        per[n]["pass"] += not bad
+        per[n]["fails"] += bad
+
+    for s in b.sections:
+        mine = section_problems(s.id, s.body, s.done_when)
+        owned = launch_swarm.section_field_problems(s, root)
+        for it in ITEMS:
+            if it.scope != "section":
+                continue
+            if it.owner:
+                bad = [p for p in owned if it.field in p]
+                if it.n == 2 and not s.workarounds:
+                    bad.append(f"{s.id}: no '- **Workarounds:**' line")
+            else:
+                bad = [p for p in mine if f"item {it.n} " in p]
+            tally(it.n, bad)
+    runp = run_problems(head)
+    for it in ITEMS:
+        if it.scope == "run" and it.field:
+            tally(it.n, [p for p in runp if p.startswith(f"item {it.n} ")])
+    want, have = launch_swarm.template_rules(), launch_swarm._rule_lines(b.text)
+    ok8 = 8 in want and want[8].match(have.get(8, ""))
+    tally(8, [] if ok8 else ["rule 8 missing or not the template's text"])
+    return {"brief": str(path), "sections": len(b.sections), "items": per}
+
+
+def evaluate_shadow(path: Path) -> dict:
+    """Per item: rows tagged to it, split into catches (its check is built) and misses."""
+    rows = []
+    for line in Path(path).read_text().splitlines():
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    per = {i.n: {"tagged": 0, "built": verified(i.n)} for i in ITEMS}
+    none = [r for r in rows if r.get("item") == "none"]
+    for r in rows:
+        if isinstance(r.get("item"), int) and r["item"] in per:
+            per[r["item"]]["tagged"] += 1
+    catches = sum(v["tagged"] for v in per.values() if v["built"])
+    return {"shadow": str(path), "rows": len(rows), "tagged_none": len(none),
+            "catches": catches, "misses": len(rows) - catches, "items": per,
+            "catch_rate": f"{catches} of {len(rows)} rows are tagged to an item with a built check "
+                          f"(a launch field, or a landing check: items {sorted(LANDING_VERIFIERS)}); "
+                          f"{len(none)} tagged none"}
+
+
+def evaluate_branch(main_root: Path, wt: Path, branch: str, base: str) -> dict:
+    rc, tip = _git(["rev-parse", f"refs/heads/{branch}"], wt)
+    out = {"branch": branch, "tip": tip if rc == 0 else None, "items": {}}
+    for it in ITEMS:
+        if "landing" not in it.checked_at:
+            continue
+        if it.n in LANDING_VERIFIERS and rc == 0:
+            out["items"][it.n] = landing_mutation_problems(main_root, wt, branch, tip, base)
+        else:
+            out["items"][it.n] = {"ok": None, "problems": [], "notes": ["no landing verifier built"]}
     return out
 
 
@@ -422,22 +542,55 @@ def main(argv=None) -> int:
     r.add_argument("--what", required=True)
     r.add_argument("--severity")
     sub.add_parser("items", help="print the 13 items as JSON")
+    e = sub.add_parser("evaluate", help="per-item results over a brief, branches and shadow rows")
+    e.add_argument("--brief")
+    e.add_argument("--shadow")
+    e.add_argument("--branch", action="append", default=[])
+    e.add_argument("--base", default="main")
+    e.add_argument("--repo", default=".", help="any checkout of the repo (default: cwd)")
     m = sub.add_parser("mutation-record", help="record one mutation run for a branch (item 7)")
     m.add_argument("--branch", required=True)
     m.add_argument("--from", dest="src", required=True,
                    help="mutation_check --json output, or a hand-mutation JSON (kind hand-mutation)")
     m.add_argument("--worktree", default=".", help="the branch's worktree (default: cwd)")
     m.add_argument("--main", default=None, help="main checkout (default: from the worktree)")
+    m.add_argument("--not-mutated", action="append", default=[], metavar="tools/F.py=REASON",
+                   help="a changed file this run does not mutate, with the reason (repeatable)")
     a = ap.parse_args(argv)
 
     if a.cmd == "items":
         print(json.dumps([i.__dict__ for i in ITEMS], indent=2))
         return 0
+    if a.cmd == "evaluate":
+        if not (a.brief or a.shadow or a.branch):
+            print(json.dumps({"status": "refused", "field": "evaluate",
+                              "message": "give --brief, --shadow or --branch"}))
+            return 2
+        from vault_paths import main_checkout
+        rep = {"status": "ok"}
+        if a.brief:
+            rep["brief"] = evaluate_brief(Path(a.brief))
+        if a.shadow:
+            rep["shadow"] = evaluate_shadow(Path(a.shadow))
+        if a.branch:
+            repo = Path(a.repo).resolve()
+            rc, porcelain = _git(["worktree", "list", "--porcelain"], repo)
+            wts, cur = {}, None
+            for ln in porcelain.splitlines():
+                if ln.startswith("worktree "):
+                    cur = ln[9:]
+                elif ln.startswith("branch refs/heads/") and cur:
+                    wts[ln[18:]] = cur
+            rep["branches"] = [evaluate_branch(main_checkout(repo), Path(wts.get(b, repo)), b, a.base)
+                               for b in a.branch]
+        print(json.dumps(rep, indent=2, default=str))
+        return 0
     if a.cmd == "mutation-record":
         from vault_paths import main_checkout
         wt = Path(a.worktree).resolve()
         try:
-            row = mutation_record(wt, a.branch, Path(a.src), Path(a.main) if a.main else main_checkout(wt))
+            row = mutation_record(wt, a.branch, Path(a.src), Path(a.main) if a.main else main_checkout(wt),
+                                  parse_not_mutated(a.not_mutated))
         except RowError as e:
             return _refuse(e)
         print(json.dumps({"status": "ok", "row": row}))
