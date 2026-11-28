@@ -34,9 +34,9 @@ THE CHECKS, in order, each a refusal that leaves the file byte-identical:
     no function returning the covering families; that refactor is filed for its owner.
   * any unfilled '<...>' placeholder in a value.
 
-WHERE TO RUN IT. The ledger read is launch_swarm.LEDGER_ROOT, the checkout this file is
-imported from. Briefs live in the main checkout's gitignored output/, so run it from main;
-from a worktree it reads that worktree's ledger.
+WHICH LEDGER. Review coverage is read from the MAIN checkout's ledger
+(vault_paths.main_checkout of launch_swarm.LEDGER_ROOT), so a run from a linked worktree
+sees the same review rows as a run from main.
 
 The read-modify-write runs under inbox_lock.atomic_update (lock plus temp file and rename).
 The candidate is checked as a temp file beside the brief, so brief_check's NEEDS-NICK.md
@@ -62,6 +62,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from inbox_lock import ConcurrentModification, LockTimeout, atomic_update  # noqa: E402
 import launch_swarm as _ls  # noqa: E402
+import vault_paths  # noqa: E402
 from launch_swarm import brief_check, review_check  # noqa: E402
 
 LOCK_TIMEOUT_S = 10.0
@@ -228,6 +229,13 @@ def _org(text: str) -> str:
     return _ls.parse_brief(text).org or ""
 
 
+def _ledger_root() -> Path:
+    """The main checkout's root, whose ledger holds the brief's review rows. From a linked
+    worktree, launch_swarm.LEDGER_ROOT is the worktree, whose ledger has no rows for the brief,
+    so a void read as 'nothing voided' (Grok and Fable r3 F1, P0)."""
+    return vault_paths.main_checkout(_ls.LEDGER_ROOT)
+
+
 def _review_state(text: str, path: Path) -> tuple[set, list]:
     """(families with no review covering this text, review_check lines this reader cannot place).
 
@@ -235,7 +243,7 @@ def _review_state(text: str, path: Path) -> tuple[set, list]:
     ledger, or a reworded message) makes coverage UNKNOWN, and the caller fails closed
     (Grok and Fable r1 F1)."""
     missing, unknown = set(), []
-    for p in review_check(text, _ls.LEDGER_ROOT, path.resolve()):
+    for p in review_check(text, _ledger_root(), path.resolve()):
         m = MISSING_REVIEW_RE.match(p)
         if m:
             missing.add(m.group(1))

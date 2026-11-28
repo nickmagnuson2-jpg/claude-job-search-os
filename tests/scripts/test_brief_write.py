@@ -689,3 +689,25 @@ def test_a_placeholder_in_a_field_name_is_refused(bw, brief, capsys):
     full[full.index("Do")] = "<zz>"
     out = _refused(bw, capsys, brief, "add-section", brief, *full)
     assert out["code"] == "bad_value" and "placeholder" in out["message"]
+
+
+# ---- review round 3 (Grok F1 + Fable F1, P0), org 67 ruling ----------------------------------
+
+def test_from_a_worktree_the_void_check_reads_the_main_checkouts_ledger(bw, brief, capsys, tmp_path,
+                                                                         monkeypatch):
+    """Grok/Fable r3 F1: run from a linked worktree, LEDGER_ROOT is the worktree, whose ledger has
+    no rows for the brief, so a void of main's reviews read as 'nothing voided'."""
+    main = tmp_path / "main"
+    (main / ".git" / "worktrees" / "wt").mkdir(parents=True)
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    (wt / ".git").write_text(f"gitdir: {main / '.git' / 'worktrees' / 'wt'}\n")
+    review(main, brief.read_text())            # the reviews live in main's ledger only
+    monkeypatch.setattr(ls, "LEDGER_ROOT", wt)  # the script runs from the worktree
+    out = _refused(bw, capsys, brief, "add-row", brief, *ROW)
+    assert out["code"] == "voids_reviews" and out["voided_reviews"] == ["openai", "xai"]
+
+
+def test_in_the_main_checkout_the_ledger_root_is_unchanged(bw, tmp_path):
+    (tmp_path / ".git").mkdir(exist_ok=True)
+    assert bw._ledger_root() == ls.LEDGER_ROOT
