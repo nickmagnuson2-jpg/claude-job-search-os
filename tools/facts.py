@@ -564,8 +564,8 @@ def tracked_files(root: Path, trees) -> list[str]:
 
 
 def load_owner_allow(root: Path) -> dict:
-    """path -> {reason, owner}. Every entry needs a reason and an owner (the section or
-    person whose change removes it); an entry without both is an error, never a pass."""
+    """path or glob -> {reason, owner}. Every entry needs a reason and an owner (the section
+    or person whose change removes it); an entry without both is an error, never a pass."""
     path = Path(root) / OWNER_ALLOW
     if not path.is_file():
         return {}
@@ -593,9 +593,9 @@ def owner_literals(root: Path, trees=OWNER_TREES, profile_text: str | None = Non
         raise Unreadable("data/profile.md has no Name line: no owner tokens to check")
     allow = load_owner_allow(root)
     rx = _token_re(tokens)
-    # The allowlist names the files it excuses (a launchd label is a path), so it is the
-    # census's own metadata and is not scanned.
-    files = [f for f in tracked_files(root, trees) if f != OWNER_ALLOW]
+    # The allowlist is scanned like any tracked file: it is public, so its entries name
+    # files by glob ("tools/launchd/*.plist"), never by a path that spells the owner.
+    files = tracked_files(root, trees)
     hits, allowed = [], []
     for rel in files:
         try:
@@ -606,14 +606,24 @@ def owner_literals(root: Path, trees=OWNER_TREES, profile_text: str | None = Non
             raise Unreadable(f"{rel}: {e}") from e
         for i, line in enumerate(body.splitlines(), 1):
             for m in rx.finditer(line):
-                (allowed if rel in allow else hits).append(
-                    {"path": rel, "line": i, "kind": _kind(m.group(0), tokens)})
-    stale = sorted(p for p in allow if not any(h["path"] == p for h in allowed))
+                entry = _allow_entry(rel, allow)
+                (allowed if entry else hits).append(
+                    {"path": rel, "line": i, "kind": _kind(m.group(0), tokens),
+                     **({"entry": entry} if entry else {})})
+    stale = sorted(p for p in allow if not any(h.get("entry") == p for h in allowed))
     by_tree = {t: sum(1 for h in hits + allowed if h["path"].startswith(t)) for t in trees}
     return {"trees": list(trees), "files": len(files), "tokens": len(tokens),
             "counted": len(hits), "allowed": len(allowed), "by_tree": by_tree,
             "stale_allow": stale, "hits": hits,
             "allowed_files": sorted({h["path"] for h in allowed})}
+
+
+def _allow_entry(rel: str, allow: dict) -> str | None:
+    """The allowlist entry covering `rel`: an exact path first, else the first glob
+    (fnmatch; `*` crosses folders) that matches it. None when no entry covers it."""
+    if rel in allow:
+        return rel
+    return next((p for p in allow if any(c in p for c in "*?[") and fnmatch.fnmatch(rel, p)), None)
 
 
 def _kind(found: str, tokens: list[str]) -> str:

@@ -194,11 +194,30 @@ def test_profile_flag_reads_tokens_from_another_file(tmp_path):
     assert r.returncode == 2
 
 
-def test_the_allowlist_file_itself_is_not_scanned(tmp_path):
-    allow = {"_about": "Robin's list", "files": [{"path": "tools/b.py", "reason": "names Robin",
-                                                  "owner": "S9"}]}
+
+def test_the_allowlist_file_itself_is_scanned(tmp_path):
+    """The allowlist is a tracked public file: a literal in it is a leak like any other
+    (audit-pii semantic pass, 2026-11-28: launchd paths and owner fields named the owner)."""
+    allow = {"files": [{"path": "tools/b.py", "reason": "names Robin", "owner": "S9"}]}
     root = make(tmp_path, {**CLEAN, "tools/b.py": "# Robin\n",
                            "tools/owner-literals-allow.json": json.dumps(allow)})
     r, rep = run(root)
+    assert r.returncode == 1
+    assert [h["path"] for h in rep["hits"]] == ["tools/owner-literals-allow.json"]
+
+
+def test_an_allow_entry_may_be_a_glob(tmp_path):
+    allow = {"files": [{"path": "tools/jobs/*.plist", "reason": "job labels", "owner": "owner"}]}
+    root = make(tmp_path, {**CLEAN, "tools/jobs/a.plist": "<string>com.robinquillfeather.a</string>\n",
+                           "tools/jobs/sub/b.plist": "<string>com.robinquillfeather.b</string>\n",
+                           "tools/owner-literals-allow.json": json.dumps(allow)})
+    r, rep = run(root)
     assert r.returncode == 0, rep
-    assert rep["files"] == 3 - 1 + 1   # a.py, SKILL.md, b.py; the allowlist is not counted
+    assert rep["allowed"] == 2
+
+
+def test_a_glob_entry_matching_no_hit_is_stale(tmp_path):
+    allow = {"files": [{"path": "tools/jobs/*.plist", "reason": "job labels", "owner": "owner"}]}
+    root = make(tmp_path, {**CLEAN, "tools/owner-literals-allow.json": json.dumps(allow)})
+    r, rep = run(root)
+    assert r.returncode == 1 and rep["stale_allow"] == ["tools/jobs/*.plist"]

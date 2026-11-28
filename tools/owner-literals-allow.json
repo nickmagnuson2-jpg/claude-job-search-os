@@ -1,9 +1,9 @@
 {
-  "_about": "Files that still carry an owner literal, each with why and who removes it. tools/facts.py owner-literals reads this; an entry without reason or owner is an error, and an entry whose file is clean fails as stale. Origin: repo-anonymize.md, S2 2026-11-28.",
+  "_about": "Files (or globs) that still carry an owner literal, each with why and who removes it. tools/facts.py owner-literals reads this; an entry without reason or owner is an error, and an entry whose file is clean fails as stale. Origin: repo-anonymize.md, S2 2026-11-28.",
   "files": [
     {
       "path": ".claude/skills/prep-interview/SKILL.md",
-      "reason": "approval principal 'nick' is read here (Q51 in data/run-manifest/questions.jsonl)",
+      "reason": "the approval principal label is read here (Q51 in data/run-manifest/questions.jsonl)",
       "owner": "Q51"
     },
     {
@@ -14,21 +14,21 @@
     {
       "path": "tools/approval_signing.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/build_check.py",
-      "reason": "approval principal 'nick' is read here (Q51 in data/run-manifest/questions.jsonl)",
+      "reason": "the approval principal label is read here (Q51 in data/run-manifest/questions.jsonl)",
       "owner": "Q51"
     },
     {
       "path": "tools/calendar_approval.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/calibration_review.py",
-      "reason": "the 'nick-declined' label is a value in written calibration files; a rename needs a reader for both spellings",
+      "reason": "the owner-named declined label is a value in written calibration files; a rename needs a reader for both spellings",
       "owner": "S2 next item"
     },
     {
@@ -39,166 +39,166 @@
     {
       "path": "tools/check_ats_raw_fetch.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_automation_health.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_banned_phrase.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_build_log_present.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_calendar_mcp.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_changelog_currency.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_data_projects.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_deck_geometry.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_doc_precedence.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_draft_artifact.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_draft_pleasantry.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_draft_voice.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_eic_review.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_email_via_skill.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_gmail_read_mcp.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_guard_edit_approval.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_handoff_producer.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_network_git.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_new_toplevel_dir_protected.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_pipe_close_via_update.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_pipeline_exit_status.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_plan_partner_critique.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_prep_doc.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_public_pii.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_sealed_read.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_stale_file_claim.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_todo_write_kwargs.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_unquoted_glob.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_voice_pure.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_workstream_heading_time.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/check_zuora_principal_title.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/coaching_metrics.py",
-      "reason": "parses '(Nick)' labels in written coaching logs; needs a reader for an owner-neutral label first",
+      "reason": "parses owner-name labels in written coaching logs; needs a reader for an owner-neutral label first",
       "owner": "S2 next item"
     },
     {
       "path": "tools/cross_model_gate.py",
-      "reason": "--nick-deferred is a CLI flag in use in ledgers and docs; a rename needs an alias",
+      "reason": "an owner-named CLI flag is in use in ledgers and docs; a rename needs an alias",
       "owner": "S2 next item"
     },
     {
@@ -209,7 +209,7 @@
     {
       "path": "tools/eic_review.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/gen_pii_denylist.py",
@@ -219,37 +219,37 @@
     {
       "path": "tools/gmail_fetch.py",
       "reason": "launchd job label prefix of the owner's installed jobs; templating the plists renames live jobs and needs the owner's install window",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/hook-unwired-allow.json",
       "reason": "read by a guard or installed as a git hook; changed only through the guard install path",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/hook-warn-allow.json",
       "reason": "read by a guard or installed as a git hook; changed only through the guard install path",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/hook_command_lint.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/hooks/pre-push",
       "reason": "read by a guard or installed as a git hook; changed only through the guard install path",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/inbox_decision_log.py",
-      "reason": "approval principal 'nick' is read here (Q51 in data/run-manifest/questions.jsonl)",
+      "reason": "the approval principal label is read here (Q51 in data/run-manifest/questions.jsonl)",
       "owner": "Q51"
     },
     {
       "path": "tools/job_quiesce.py",
       "reason": "launchd job label prefix of the owner's installed jobs; templating the plists renames live jobs and needs the owner's install window",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/land_branch.py",
@@ -262,79 +262,14 @@
       "owner": "S1"
     },
     {
-      "path": "tools/launchd/com.nickmagnuson.jobsearch.agent-discover-collect.plist",
+      "path": "tools/launchd/*.plist",
       "reason": "launchd job label prefix of the owner's installed jobs; templating the plists renames live jobs and needs the owner's install window",
-      "owner": "NEEDS-NICK"
-    },
-    {
-      "path": "tools/launchd/com.nickmagnuson.jobsearch.alirohde-triage.plist",
-      "reason": "launchd job label prefix of the owner's installed jobs; templating the plists renames live jobs and needs the owner's install window",
-      "owner": "NEEDS-NICK"
-    },
-    {
-      "path": "tools/launchd/com.nickmagnuson.jobsearch.automation-health.plist",
-      "reason": "launchd job label prefix of the owner's installed jobs; templating the plists renames live jobs and needs the owner's install window",
-      "owner": "NEEDS-NICK"
-    },
-    {
-      "path": "tools/launchd/com.nickmagnuson.jobsearch.booking-tracker.plist",
-      "reason": "launchd job label prefix of the owner's installed jobs; templating the plists renames live jobs and needs the owner's install window",
-      "owner": "NEEDS-NICK"
-    },
-    {
-      "path": "tools/launchd/com.nickmagnuson.jobsearch.career-scan.plist",
-      "reason": "launchd job label prefix of the owner's installed jobs; templating the plists renames live jobs and needs the owner's install window",
-      "owner": "NEEDS-NICK"
-    },
-    {
-      "path": "tools/launchd/com.nickmagnuson.jobsearch.detector-scan.plist",
-      "reason": "launchd job label prefix of the owner's installed jobs; templating the plists renames live jobs and needs the owner's install window",
-      "owner": "NEEDS-NICK"
-    },
-    {
-      "path": "tools/launchd/com.nickmagnuson.jobsearch.gmail-fetch-personal.plist",
-      "reason": "launchd job label prefix of the owner's installed jobs; templating the plists renames live jobs and needs the owner's install window",
-      "owner": "NEEDS-NICK"
-    },
-    {
-      "path": "tools/launchd/com.nickmagnuson.jobsearch.gmail-fetch.plist",
-      "reason": "launchd job label prefix of the owner's installed jobs; templating the plists renames live jobs and needs the owner's install window",
-      "owner": "NEEDS-NICK"
-    },
-    {
-      "path": "tools/launchd/com.nickmagnuson.jobsearch.granola-auto-debrief.plist",
-      "reason": "launchd job label prefix of the owner's installed jobs; templating the plists renames live jobs and needs the owner's install window",
-      "owner": "NEEDS-NICK"
-    },
-    {
-      "path": "tools/launchd/com.nickmagnuson.jobsearch.memory-promotion-scan.plist",
-      "reason": "launchd job label prefix of the owner's installed jobs; templating the plists renames live jobs and needs the owner's install window",
-      "owner": "NEEDS-NICK"
-    },
-    {
-      "path": "tools/launchd/com.nickmagnuson.jobsearch.memory-usage.plist",
-      "reason": "launchd job label prefix of the owner's installed jobs; templating the plists renames live jobs and needs the owner's install window",
-      "owner": "NEEDS-NICK"
-    },
-    {
-      "path": "tools/launchd/com.nickmagnuson.jobsearch.morning-page.plist",
-      "reason": "launchd job label prefix of the owner's installed jobs; templating the plists renames live jobs and needs the owner's install window",
-      "owner": "NEEDS-NICK"
-    },
-    {
-      "path": "tools/launchd/disarmed/com.nickmagnuson.jobsearch.mutation-sweep.plist",
-      "reason": "launchd job label prefix of the owner's installed jobs; templating the plists renames live jobs and needs the owner's install window",
-      "owner": "NEEDS-NICK"
-    },
-    {
-      "path": "tools/launchd/disarmed/com.nickmagnuson.jobsearch.sent-artifact-check.plist",
-      "reason": "launchd job label prefix of the owner's installed jobs; templating the plists renames live jobs and needs the owner's install window",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/launchd/install.sh",
       "reason": "launchd job label prefix of the owner's installed jobs; templating the plists renames live jobs and needs the owner's install window",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/learning_ledger.py",
@@ -349,7 +284,7 @@
     {
       "path": "tools/mannered-phrases.txt",
       "reason": "read by a guard or installed as a git hook; changed only through the guard install path",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/meeting_vocab.py",
@@ -359,7 +294,7 @@
     {
       "path": "tools/memory_frontmatter.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/memory_write.py",
@@ -388,22 +323,22 @@
     },
     {
       "path": "tools/run_metrics.py",
-      "reason": "'nick' is a catcher-class value in written run reports and a CLI flag (--nick-cap-min); a rename needs both spellings read",
+      "reason": "an owner-named catcher class is a value in written run reports and in a CLI flag; a rename needs both spellings read",
       "owner": "S2 next item"
     },
     {
       "path": "tools/scorer_eval.py",
-      "reason": "the 'nick-declined' label is a value in written calibration files; a rename needs a reader for both spellings",
+      "reason": "the owner-named declined label is a value in written calibration files; a rename needs a reader for both spellings",
       "owner": "S2 next item"
     },
     {
       "path": "tools/shell_writes.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
-      "owner": "NEEDS-NICK"
+      "owner": "owner install path"
     },
     {
       "path": "tools/source_corrections.py",
-      "reason": "\"NICK'S CALL\" is a correction marker already written in data files; the reader must accept both spellings first",
+      "reason": "an owner-named correction marker already written in data files; the reader must accept both spellings first",
       "owner": "S2 next item"
     },
     {
@@ -413,7 +348,7 @@
     },
     {
       "path": "tools/title_cut_ruling.py",
-      "reason": "approval principal 'nick' is read here (Q51 in data/run-manifest/questions.jsonl)",
+      "reason": "the approval principal label is read here (Q51 in data/run-manifest/questions.jsonl)",
       "owner": "Q51"
     },
     {
