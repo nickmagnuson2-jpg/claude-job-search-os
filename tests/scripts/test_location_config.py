@@ -235,3 +235,8 @@ def test_a_home_term_ending_in_a_period_matches(tmp_path):               # r2 13
     pol = _pol(tmp_path, "home:\n  terms: [washington d.c.]\n")
     assert cs.location_band("Washington D.C.", pol) == "sf"
     assert cs.location_band("Washington D.C. (hybrid)", pol) == "sf"
+
+
+def test_an_alias_is_not_rewritten_inside_a_longer_word():                # r3 1416 G4 F2, G3 F1
+    assert cs._alias_re("ny").sub("new york", "nyc") == "nyc"
+    assert cs._alias_re("ny").sub("new york", "ny 10001") == "new york 10001"

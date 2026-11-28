@@ -376,14 +376,54 @@ def test_cv_stem_folds_unfoldable_letters_and_is_never_empty(name, stem):
     assert facts.cv_stem(name) == stem
 
 
-def test_owner_reads_the_address_import_cv_writes_and_skips_todo_comments(tmp_path):   # G1 F5, G4 F1, F5
-    prof = ("- **Name:** Pat Example\n- **Address:** Austin, TX\n"
+def test_owner_never_parses_an_address_and_says_location_is_missing(tmp_path):
+    """r2 G1 F5 / G4 F1 F5, then r3 1416 G1 F1 (P0): an Address is a postal line; parsing it
+    gave 'P.O.' as the CV location. Org 1e ruling 14:30: no Location -> empty, said loudly."""
+    prof = ("- **Name:** Pat Example\n- **Address:** P.O. Box 123, Austin, TX\n"
             "- **E-Mail:** <!-- TODO: Add email -->\n- **Mobile:** <!-- TODO: Add phone -->\n")
-    o = _owner_of(tmp_path, prof)
-    assert o["location"] == "Austin, TX"
+    r, o = owner(make(tmp_path, {}, profile=prof))
+    assert r.returncode == 0, r.stderr
+    assert o["location"] == ""
+    assert "no Location in profile; set Location: <City, ST>" in r.stderr
     assert o["email"] == "" and o["phone"] == ""
+
+
+def test_owner_with_a_location_prints_no_location_note(tmp_path):
+    r, o = owner(make(tmp_path, {}, profile="- **Name:** Pat Example\n- **Location:** Austin, TX\n"))
+    assert r.returncode == 0 and o["location"] == "Austin, TX"
+    assert "no Location" not in r.stderr
 
 
 def test_a_todo_comment_is_not_a_census_token():                       # G4 F5
     toks = facts.owner_tokens("- **Name:** Pat Example\n- **E-Mail:** <!-- TODO: Add email -->\n")
     assert not any("TODO" in t for t in toks)
+
+
+# ---------------------------------------------------------------- review round 3 (S2, 2026-11-28; org 1e ruling 14:30)
+
+@pytest.mark.parametrize("loc,want", [
+    ("Austin, TX. open to remote", "Austin, TX"),                      # r3 1416 G1 F3: a regression in 38da0640
+    ("U.S. remote, based in Austin, TX", "U.S. remote, based in Austin, TX"),
+])
+def test_a_lowercase_word_continues_only_after_a_dotted_abbreviation(loc, want):
+    assert facts._first_sentence(loc) == want
+
+
+@pytest.mark.parametrize("name,stem", [
+    ("Пётр Йорданов", "йорданов"),          # r3 G1 F2 / G3 F2: the letters are kept, not folded
+    ("Leyla Əliyeva", "əliyeva"),            # r3 G1 F1 / G1 F4: a letter with no fold is kept
+    ("Pat Buħagiar", "buħagiar"),
+    ("Michael V", "v"),                      # r3 G1 F3: V is the surname when it is the second word
+    ("Ana Đorđević", "dordevic"), ("Kari Bjørnæs", "bjornaes"),   # r3 G3 F4: every map entry
+    ("Lena Œhler", "oehler"), ("Anna Þórsdóttir", "thorsdottir"),
+    ("Jon Guðmundsson", "gudmundsson"), ("Ayşe Yıldız", "yildiz"),
+])
+def test_cv_stem_folds_per_letter_and_keeps_letters_with_no_fold(name, stem):
+    assert facts.cv_stem(name) == stem
+
+
+@pytest.mark.parametrize("name", ["?", "---", "..."])
+def test_a_name_with_no_letters_is_refused_not_stemmed(tmp_path, name):   # r3 G1 F7
+    r, _ = owner(make(tmp_path, {}, profile=f"- **Name:** {name}\n"))
+    assert r.returncode == 2
+    assert "no letters" in r.stderr

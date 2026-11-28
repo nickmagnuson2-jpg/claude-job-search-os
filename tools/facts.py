@@ -538,16 +538,23 @@ def owner_profile(root: Path) -> dict:
     if not name:
         raise Unreadable("data/profile.md has no '- **Name:**' line")
     # import-cv writes Address; a hand-written profile may say Location (review r2 1353 G4 F1).
-    loc = _first_sentence(profile_field(text, "Location") or profile_field(text, "Address"))
+    # Location only. Address is a postal line, never parsed into a CV location: two rounds of
+    # address rules each made a new silent error ('P.O. Box 123, Austin, TX' -> 'P.O.'; review
+    # r3 1416 G1 F1, P0; org 1e ruling 14:30). With no Location the field is empty and the
+    # owner command says so (LOCATION_MISSING), a loud absence instead of a wrong value.
+    loc = _first_sentence(profile_field(text, "Location"))
 
     def handle(label):
         return _handle(profile_field(text, label))
 
+    stem = cv_stem(name)
+    if not stem:   # '?' used to stem to 'cv' and pass as a CV name (review r3 1416 G1 F7)
+        raise Unreadable(f"data/profile.md Name {name!r} has no letters or digits for a CV file name")
     return {"name": name, "header_name": name.upper(), "location": loc,
             "email": profile_field(text, "E-Mail") or profile_field(text, "Email"),
             "phone": profile_field(text, "Mobile") or profile_field(text, "Phone"),
             "linkedin": handle("LinkedIn"), "github": handle("GitHub"),
-            "cv_stem": cv_stem(name), "pdf_title": f"{name} - CV"}
+            "cv_stem": stem, "pdf_title": f"{name} - CV"}
 
 
 # A period ends the location sentence unless the word before it is one of these
@@ -567,6 +574,9 @@ def _dotted(word: str) -> bool:
     return "." in word
 
 
+LOCATION_MISSING = "no Location in profile; set Location: <City, ST>"
+
+
 def _first_sentence(loc: str) -> str:
     """The location up to the first sentence end. A period followed by a lowercase word
     ends nothing ('U.S. remote, based in Austin'); an abbreviation's period ('St.') ends
@@ -575,7 +585,9 @@ def _first_sentence(loc: str) -> str:
     loc = (loc or "").strip()
     for m in re.finditer(r"(\S+)\.\s+(?=(\S))", loc):
         word, nxt = m.group(1), m.group(2)
-        if word.lower().strip(".") in _LOC_ABBREV or nxt.islower():
+        # A lowercase word continues only after a dotted abbreviation ('U.S. remote'); after
+        # any other word the period ends the sentence ('Austin, TX. open to remote'; r3 G1 F3).
+        if word.lower().strip(".") in _LOC_ABBREV or (nxt.islower() and _dotted(word)):
             continue
         end = m.start(1) + len(word) + (1 if _dotted(word) else 0)
         return loc[:end].strip()
@@ -602,18 +614,27 @@ def cv_stem(name: str) -> str:
     hyphens only ("Pat O'Brien-Smith" -> 'obrien-smith'). Text after a comma and a trailing
     credential or suffix are not the surname ('Pat Example, MBA', 'Pat Example Jr.').
     '' for an empty name."""
-    words = _fold(name.split(",", 1)[0]).split()
+    import unicodedata
+    words = unicodedata.normalize("NFC", name.split(",", 1)[0]).split()
     while len(words) > 1 and words[-1].lower().replace(".", "") in _NAME_SUFFIX:
+        if words[-1].lower() == "v" and len(words) < 3:
+            break                     # 'Michael V': V is the surname (review r3 1416 G1 F3)
         words.pop()
     if not words:
         return ""
-    stem = re.sub(r"[^a-z0-9-]", "", words[-1].lower())
-    # A surname in a script with no ASCII fold (Cyrillic, Greek, CJK, Arabic, Hebrew) keeps
-    # its own letters; an empty stem named every CV 'MMDDYY-.pdf' (review r2 1353 G2 F2,
-    # G4 F3). Never empty for a non-empty name.
-    if not stem.strip("-"):
-        stem = re.sub(r"[^\w-]", "", words[-1].lower()).strip("_") or "cv"
-    return stem
+    # Per letter: its ASCII fold when it has one ('ü' -> 'u', 'ß' -> 'ss'), else the letter
+    # itself, lowercased. A whole-word fold dropped letters with no fold ('Əliyeva' ->
+    # 'liyeva') and rewrote others ('Йорданов' -> 'иорданов'; review r3 1416 G1 F1, F2).
+    # '' only for a name with no letters or digits, so sent_artifact_check's no-stem guard
+    # still fires (r3 G1 F7).
+    out = []
+    for c in words[-1]:
+        f = _fold(c).lower()
+        if re.fullmatch(r"[a-z0-9]+", f):
+            out.append(f)
+        elif c == "-" or c.isalnum():
+            out.append(c.lower())
+    return "".join(out).strip("-")
 
 
 def _token_re(tokens: list[str]) -> re.Pattern:
@@ -1086,7 +1107,10 @@ def _cmd_set(args, root) -> int:
 
 
 def _cmd_owner(args, root) -> int:
-    print(json.dumps(owner_profile(root), indent=2, ensure_ascii=False))
+    prof = owner_profile(root)
+    if not prof["location"]:
+        print(f"NOTE: {LOCATION_MISSING}", file=sys.stderr)
+    print(json.dumps(prof, indent=2, ensure_ascii=False))
     return 0
 
 

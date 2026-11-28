@@ -86,7 +86,7 @@ The CV is emitted as a **RenderCV YAML** in the same shape as the canonical refe
 ```bash
 PYTHONIOENCODING=utf-8 python3 tools/facts.py owner
 ```
-It prints `header_name`, `location`, `email`, `phone`, `linkedin`, `github`, `cv_stem` and `pdf_title`, read from `data/profile.md`. Use each value as printed. It exits 2 when the profile has no Name line: stop and tell the user to run `/import-cv`; never fill the header from memory or another file. Education comes from `data/education.md`. Structure:
+It prints `header_name`, `location`, `email`, `phone`, `linkedin`, `github`, `cv_stem` and `pdf_title`, read from `data/profile.md`. Use each value as printed. It exits 2 when the profile has no Name line, or a Name with no letters: stop and tell the user to run `/import-cv`; never fill the header from memory or another file. When it prints `NOTE: no Location in profile; set Location: <City, ST>`, the location is empty: tell the user to add a `- **Location:**` line to `data/profile.md`, and never fill it from the Address line or anywhere else. Education comes from `data/education.md`. Structure:
 
 ```yaml
 # yaml-language-server: $schema=https://raw.githubusercontent.com/rendercv/rendercv/refs/tags/v2.8/schema.json
