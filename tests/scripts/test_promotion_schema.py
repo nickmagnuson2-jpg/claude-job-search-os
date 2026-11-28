@@ -1644,3 +1644,12 @@ def test_reach_ledger_appends_and_the_newest_row_per_rule_wins(tmp_path):
     rows = ps.load_reach(led)
     assert rows["feedback_x.md"]["verdict"] == "proven"
     assert len(led.read_text().splitlines()) == 3
+
+
+def test_reach_snapshot_names_the_folder_and_counts_its_rule_files(tmp_path):
+    write_rule(tmp_path, "feedback_a.md", promoted="no")
+    write_rule(tmp_path, "feedback_b.md", promoted="no")
+    (tmp_path / "MEMORY.md").write_text("x", encoding="utf-8")
+    snap = ps.memory_snapshot(tmp_path)
+    assert snap["files"] == 2 and snap["path"] == str(tmp_path.resolve())
+    assert snap["newest_mtime"]

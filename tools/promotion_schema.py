@@ -752,6 +752,17 @@ def completed_exit1_rules(memory_dir: Path) -> list[tuple[str, str, str]]:
     return out
 
 
+def memory_snapshot(memory_dir: Path) -> dict:
+    """Which rule files a reach run read: the folder, its feedback_*.md count, and the
+    newest mtime among them (for a copy, the time it was taken). Computed, never typed."""
+    files = sorted(Path(memory_dir).glob("feedback_*.md"))
+    from datetime import datetime
+    newest = max((f.stat().st_mtime for f in files), default=None)
+    return {"path": str(Path(memory_dir).resolve()), "files": len(files),
+            "newest_mtime": (datetime.fromtimestamp(newest).astimezone()
+                             .isoformat(timespec="seconds") if newest else None)}
+
+
 def reach_main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="promotion_schema.py reach",
                                  description="Break each exit1 gate and run its cited node; "
@@ -770,9 +781,11 @@ def reach_main(argv: list[str]) -> int:
     if not rules:
         print(json.dumps({"status": "error", "message": "no completed exit1 rules selected"}))
         return 1
+    snapshot = memory_snapshot(args.memory_dir)
     tally: dict[str, int] = {}
     for name, gate, ev in rules:
         row = measure_reach(args.repo_root, name, gate, ev, cap=args.cap)
+        row["memory_snapshot"] = snapshot
         append_reach(ledger, row)
         tally[row["verdict"]] = tally.get(row["verdict"], 0) + 1
         print(json.dumps({k: row.get(k) for k in ("rule", "verdict", "reason", "ran")}),
