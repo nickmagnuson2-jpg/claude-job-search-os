@@ -28,7 +28,15 @@ THE CHECKS, in order, each a refusal that leaves the file byte-identical:
   * voided reviews: when the current text is covered by review rows in the real ledger and
     the candidate is not, the edit is refused unless --void-reviews is passed (org 67 ruling,
     2026-11-28: voiding a reviewed brief is a deliberate act). The JSON names the voided
-    families either way. The families come from launch_swarm.review_check's own lines.
+    families either way. The families are read from launch_swarm.review_check's lines; any
+    line this reader cannot place (a corrupt ledger, a reworded message) means coverage is
+    unknown, and the write is refused without --void-reviews (fails closed). launch_swarm has
+    no function returning the covering families; that refactor is filed for its owner.
+  * any unfilled '<...>' placeholder in a value.
+
+WHERE TO RUN IT. The ledger read is launch_swarm.LEDGER_ROOT, the checkout this file is
+imported from. Briefs live in the main checkout's gitignored output/, so run it from main;
+from a worktree it reads that worktree's ledger.
 
 The read-modify-write runs under inbox_lock.atomic_update (lock plus temp file and rename).
 The candidate is checked as a temp file beside the brief, so brief_check's NEEDS-NICK.md
@@ -65,8 +73,9 @@ FIELDS = {  # name -> regex whose group 1 is the value span replaced
 }
 FORBIDDEN = {"Organizer": "*", "Standby org": "*", "Needs Nick": "`"}
 SECTION_ID_RE = re.compile(r"[SL]\d+")
-PIPE_REASON = ("brief_check splits a backlog row and a section heading on every '|', escaped "
-               "('\\|') or not, so a pipe breaks the row; write 'or' or '/' instead")
+PIPE_REASON = ("brief_check splits a backlog row on every '|', escaped ('\\|') or not, so a pipe "
+               "breaks the row (the org 9f break); a section heading is split at '| moves:', so a pipe "
+               "in a title or moves is refused too; write 'or' or '/' instead")
 MISSING_REVIEW_RE = re.compile(r"^no \w+ review \(family (\w+)\)")
 
 
@@ -103,6 +112,11 @@ def _line_value(value: str, what: str) -> str:
         raise WriteError("bad_value", f"{what} is empty")
     if "\n" in value or "\r" in value:
         raise WriteError("bad_value", f"{what} holds a newline; a brief line is one line")
+    if _ls.PLACEHOLDER_RE.search(value):
+        # Checked per value: brief_check reports placeholders as one string truncated to 8
+        # tokens, so a string diff cannot see a 9th (Fable r1 F3).
+        raise WriteError("bad_value", f"{what} holds an unfilled placeholder "
+                         f"{_ls.PLACEHOLDER_RE.search(value).group(0)!r}")
     return value.strip()
 
 
@@ -135,7 +149,7 @@ def set_field(text: str, name: str, value: str) -> str:
 
 def _render_row(a) -> str:
     rank = _line_value(a.rank, "--rank")
-    if not rank.isdigit():
+    if not (rank.isascii() and rank.isdigit()):
         raise WriteError("bad_value", f"--rank {rank!r} is not a number")
     cells = [rank] + [_cell(v, f"--{n}") for n, v in
                       (("item", a.item), ("moves", a.moves), ("evidence", a.evidence), ("section", a.section))]
@@ -150,7 +164,10 @@ def edit_row(text: str, a, replace: bool) -> str:
     if len(table) < 2:
         raise WriteError("no_match", "'## Ranked backlog' has no table (header and separator rows)")
     rows = table[2:]
-    same = [i for i in rows if lines[i].strip().strip("|").split("|")[0].strip() == rank]
+    def rank_of(i: int):
+        cell = lines[i].strip().strip("|").split("|")[0].strip()
+        return int(cell) if cell.isascii() and cell.isdigit() else cell
+    same = [i for i in rows if rank_of(i) == int(rank)]  # '01' is rank 1 (Fable r1 F2)
     if replace:
         if len(same) != 1:
             raise WriteError("no_match" if not same else "duplicate",
@@ -189,7 +206,9 @@ def edit_section(text: str, a, replace: bool) -> str:
             raise WriteError("no_match" if not mine else "duplicate",
                              f"replace-section needs exactly one section {sid}; found {len(mine)}")
         start = mine[0]
-        stop = next((i for i in range(start + 1, end) if masked[i].startswith("### ")), end)
+        # The next section heading, parse_brief's own boundary: an inner '### Notes' stays part of
+        # the section and is replaced with it (Grok r1 F2, Fable r1 F4).
+        stop = next((i for i in heads if i > start), end)
     else:
         if mine:
             raise WriteError("duplicate", f"section {sid} is already in the brief; use replace-section")
@@ -208,9 +227,20 @@ def _org(text: str) -> str:
     return _ls.parse_brief(text).org or ""
 
 
-def _missing_families(text: str, path: Path) -> set:
-    return {m.group(1) for p in review_check(text, _ls.LEDGER_ROOT, path.resolve())
-            if (m := MISSING_REVIEW_RE.match(p))}
+def _review_state(text: str, path: Path) -> tuple[set, list]:
+    """(families with no review covering this text, review_check lines this reader cannot place).
+
+    A line that is neither 'no <model> review (family <f>)' nor 'open finding ...' (a corrupt
+    ledger, or a reworded message) makes coverage UNKNOWN, and the caller fails closed
+    (Grok and Fable r1 F1)."""
+    missing, unknown = set(), []
+    for p in review_check(text, _ls.LEDGER_ROOT, path.resolve()):
+        m = MISSING_REVIEW_RE.match(p)
+        if m:
+            missing.add(m.group(1))
+        elif not p.startswith("open finding "):
+            unknown.append(p)
+    return missing, unknown
 
 
 def checked(path: Path, old: str, new: str, void_reviews: bool) -> dict:
@@ -225,23 +255,27 @@ def checked(path: Path, old: str, new: str, void_reviews: bool) -> dict:
             root = Path(empty)
             # The review lines an empty ledger produces are the same on both sides; drop them
             # (review_check's own output, so no copy of its wording lives here).
-            before = [p for p in brief_check(path, _org(old), ledger_root=root)
-                      if p not in review_check(old, root, path.resolve())]
+            old_rev, new_rev = review_check(old, root, path.resolve()), review_check(new, root, cand.resolve())
+            before = [p for p in brief_check(path, _org(old), ledger_root=root) if p not in old_rev]
             after = [p.replace(str(cand.resolve()), str(path.resolve())).replace(str(cand), str(path))
-                     for p in brief_check(cand, _org(new), ledger_root=root)
-                     if p not in review_check(new, root, cand.resolve())]
+                     for p in brief_check(cand, _org(new), ledger_root=root) if p not in new_rev]
     finally:
         cand.unlink(missing_ok=True)
     fresh = [p for p in after if p not in set(before)]
     if fresh:
         raise WriteError("new_problems", f"the edit adds {len(fresh)} brief_check problem(s); nothing written",
                          new_problems=fresh)
-    voided = sorted(_missing_families(new, path) - _missing_families(old, path))
+    old_missing, unknown = _review_state(old, path)
+    if unknown and not void_reviews:
+        raise WriteError("review_coverage_unknown", "cannot tell which reviews cover the current text "
+                         f"({'; '.join(u[:200] for u in unknown)}); pass --void-reviews to write anyway",
+                         review_lines=unknown)
+    voided = sorted(_review_state(new, path)[0] - old_missing)
     if voided and not void_reviews:
         raise WriteError("voids_reviews", f"the edit voids the review rows of famil(ies) {', '.join(voided)} "
                          "that cover the current text; pass --void-reviews to do it on purpose",
                          voided_reviews=voided)
-    return {"old_problems": before, "voided_reviews": voided}
+    return {"old_problems": before, "voided_reviews": voided, "review_coverage_unknown": unknown}
 
 
 def apply(path: Path, edit, void_reviews: bool) -> dict:
@@ -253,7 +287,7 @@ def apply(path: Path, edit, void_reviews: bool) -> dict:
     def transform(text: str) -> str:
         new = edit(text)
         seen.update(checked(path, text, new, void_reviews) if new != text
-                    else {"old_problems": [], "voided_reviews": []})
+                    else {"old_problems": [], "voided_reviews": [], "review_coverage_unknown": []})
         return new
 
     try:

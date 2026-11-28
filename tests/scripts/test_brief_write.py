@@ -541,3 +541,117 @@ def test_voided_families_are_only_the_ones_that_covered_the_old_text(bw, brief, 
     add_row(tmp_path, brief.read_text(), "codex", "openai")  # codex only
     out = _refused(bw, capsys, brief, "add-row", brief, *ROW)
     assert out["code"] == "voids_reviews" and out["voided_reviews"] == ["openai"]
+
+
+# ---- review round 1 (Grok + Fable on 2b5c2756) ----------------------------------------------
+
+def test_a_corrupt_ledger_line_fails_closed(bw, brief, capsys, tmp_path):
+    """Grok/Fable r1 F1: review_check returns only the corruption line, so voids were invisible."""
+    review(tmp_path, brief.read_text())
+    with (tmp_path / "tools" / ".cross-model-ledger.jsonl").open("a") as fh:
+        fh.write("{not json\n")
+    out = _refused(bw, capsys, brief, "add-row", brief, *ROW)
+    assert out["code"] == "review_coverage_unknown" and "unreadable" in out["message"]
+    code, out = call(bw, capsys, "add-row", brief, *ROW, "--void-reviews")
+    assert code == 0 and out["review_coverage_unknown"]
+
+
+def test_a_reworded_review_message_fails_closed(bw, brief, capsys, monkeypatch):
+    """Fable r1 F5: the families are read from review_check's wording; drift must refuse."""
+    monkeypatch.setattr(bw, "review_check", lambda *a, **k: ["no Codex review covers it (openai)"])
+    out = _refused(bw, capsys, brief, "add-row", brief, *ROW)
+    assert out["code"] == "review_coverage_unknown"
+
+
+def test_open_findings_do_not_make_coverage_unknown(bw, brief, capsys, tmp_path):
+    from test_launch_swarm import add_row
+    text = brief.read_text()
+    add_row(tmp_path, text, "codex", "openai", findings=[{"id": "F1", "severity": "P2", "summary": "s"}])
+    add_row(tmp_path, text, "grok", "xai")
+    out = _refused(bw, capsys, brief, "add-row", brief, *ROW)
+    assert out["code"] == "voids_reviews" and out["voided_reviews"] == ["openai", "xai"]
+
+
+@pytest.mark.parametrize("rank", ["01", "001"])
+def test_a_rank_spelled_with_zeros_is_the_same_rank(bw, brief, capsys, rank):
+    out = _refused(bw, capsys, brief, "add-row", brief, "--rank", rank, "--item", "x", "--moves",
+                   "speed", "--evidence", "e", "--section", "S1")
+    assert out["code"] == "duplicate"
+    code, out = call(bw, capsys, "replace-row", brief, "--rank", rank, "--item", "x2", "--moves",
+                     "speed", "--evidence", "e", "--section", "S1")
+    assert code == 0, out
+
+
+def test_a_non_ascii_digit_rank_is_refused(bw, brief, capsys):
+    out = _refused(bw, capsys, brief, "add-row", brief, "--rank", "²", "--item", "x", "--moves",
+                   "speed", "--evidence", "e", "--section", "S1")
+    assert out["code"] == "bad_value"
+
+
+def test_replace_section_replaces_an_inner_subheading_too(bw, brief, capsys):
+    """Grok r1 F2 / Fable r1 F4: the span ends at the next SECTION heading, as parse_brief reads it."""
+    argv = list(SEC)
+    argv[argv.index("build it")] = "build it"
+    call(bw, capsys, "add-section", brief, *argv)
+    text = brief.read_text()
+    brief.write_text(text.replace("- **Workarounds:** none\n",
+                                  "- **Workarounds:** none\n\n### Notes\n\n- **Owns:** `stale.py`\n", 1))
+    a2 = list(SEC)
+    a2[a2.index("build it")] = "rebuilt"
+    code, out = call(bw, capsys, "replace-section", brief, *a2)
+    assert code == 0, out
+    new = brief.read_text()
+    assert "### Notes" not in new and "stale.py" not in new and "rebuilt" in new
+    assert "## Org work" in new
+
+
+def test_replace_section_before_another_section_keeps_the_next_one(bw, brief, capsys):
+    call(bw, capsys, "add-section", brief, *SEC)
+    a3 = list(SEC)
+    a3[1] = "S3"
+    a3[a3.index("`tools/x.py`")] = "`tools/y.py`"
+    call(bw, capsys, "add-section", brief, *a3)
+    a2 = list(SEC)
+    a2[a2.index("build it")] = "rebuilt"
+    assert call(bw, capsys, "replace-section", brief, *a2)[0] == 0
+    ids = [s.id for s in ls.parse_brief(brief.read_text()).sections]
+    assert ids[-2:] == ["S2", "S3"]
+    assert "\n\n### S3:" in brief.read_text()
+
+
+@pytest.mark.parametrize("col", ["--item", "--moves", "--evidence", "--section"])
+@pytest.mark.parametrize("cell", [r"x \| y", "x | y"])
+def test_a_pipe_in_any_row_column_is_refused(bw, brief, capsys, col, cell):
+    """Grok r1 F4: every column, since brief_check reads cells [2:5] and ignores extras."""
+    argv = list(ROW)
+    argv[argv.index(col) + 1] = cell
+    out = _refused(bw, capsys, brief, "add-row", brief, *argv)
+    assert out["code"] == "pipe_in_cell"
+
+
+def test_the_pipe_reason_names_rows_and_headings_correctly(bw):
+    assert "every '|'" in bw.PIPE_REASON and "'| moves:'" in bw.PIPE_REASON
+
+
+@pytest.mark.parametrize("argv", [
+    ["set-field", "Standby org", "proj-standby-9"],
+    ["add-section"] + SEC,
+    ["replace-row", "--rank", "1", "--item", "changed", "--moves", "speed", "--evidence", "e",
+     "--section", "S1"],
+])
+def test_every_command_refuses_a_review_void_without_the_flag(bw, brief, capsys, tmp_path, argv):
+    review(tmp_path, brief.read_text())
+    out = _refused(bw, capsys, brief, argv[0], brief, *argv[1:])
+    assert out["code"] == "voids_reviews"
+    code, out = call(bw, capsys, argv[0], brief, *argv[1:], "--void-reviews")
+    assert code == 0 and out["voided_reviews"] == ["openai", "xai"]
+
+
+@pytest.mark.parametrize("argv", [
+    ["add-row", "--rank", "2", "--item", "<zz>", "--moves", "speed", "--evidence", "e", "--section", "S1"],
+    ["set-field", "Organizer", "<org>"],
+])
+def test_a_placeholder_value_is_refused(bw, brief, capsys, argv):
+    """Fable r1 F3: brief_check truncates its placeholder list at 8, so check each value."""
+    out = _refused(bw, capsys, brief, argv[0], brief, *argv[1:])
+    assert out["code"] == "bad_value" and "placeholder" in out["message"]
