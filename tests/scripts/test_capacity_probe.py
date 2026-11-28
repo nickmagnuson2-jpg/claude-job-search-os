@@ -19,6 +19,16 @@ sys.path.insert(0, str(TOOLS))
 
 import capacity_probe as cp  # noqa: E402
 
+
+@pytest.fixture(autouse=True)
+def _no_real_sleep(monkeypatch):
+    """A test that reaches a real sleep is a loop that did not stop (mutation r2: a mutant
+    that made main() loop forever ran each test to the 300 s timeout). Tests that expect a
+    sleep patch their own."""
+    def guard(s):
+        raise RuntimeError(f"unexpected sleep({s}) in a test")
+    monkeypatch.setattr(cp.time, "sleep", guard)
+
 MENTIONS = [
     "claude -p run tools/mutation_check.py on the branch and python3 -m pytest after",
     "/usr/bin/grep mutation_check.py tools/",

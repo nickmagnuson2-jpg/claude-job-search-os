@@ -10,6 +10,7 @@ LABELS (watch1127, watch1128, watch1129). The properties under test:
   * a live label past its threshold is STALE and exits 1; an idle one is not.
 """
 import json
+import re
 import pytest
 import subprocess
 import sys
@@ -333,3 +334,46 @@ def test_a_crashed_status_call_is_an_error_not_held(monkeypatch):
     monkeypatch.setattr(sw.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(
         cmd, 1, '{"status": "held", "branch": "b"}', ""))
     assert sw.suite_status(REPO_ROOT)["state"] == "held"
+
+
+# --- mutation r2 survivors on ffea7c5d (2026-11-28) ------------------------------------------
+
+def _fake_status(monkeypatch, rc, out):
+    monkeypatch.setattr(sw.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, rc, out, ""))
+    return sw.suite_status(REPO_ROOT)
+
+
+def test_suite_status_states(monkeypatch):
+    assert _fake_status(monkeypatch, 0, '{"status": "free"}')["state"] == "free"
+    assert _fake_status(monkeypatch, 0, "not json")["state"] == "error"
+    assert _fake_status(monkeypatch, 0, '{"status": "held"}')["state"] == "error"
+    assert _fake_status(monkeypatch, 1, '{"status": "free"}')["state"] == "error"
+    assert _fake_status(monkeypatch, 2, '{"status": "error", "code": "git_error"}')["state"] == "lock not found"
+    assert _fake_status(monkeypatch, 3, "")["state"] == "error"
+
+
+def test_stamp_regex_refuses_a_directive_it_has_no_pattern_for():
+    with pytest.raises(ValueError):
+        sw.stamp_regex("%Y-%m-%d %I:%M %p")
+    assert re.fullmatch(sw.stamp_regex("%Y-%m-%d %H:%M"), "2026-11-28 12:30")
+
+
+def test_bad_stamps_without_a_bad_list_are_still_skipped(tmp_path):
+    d = _ws(tmp_path, [_heading("2026-13-40 99:99", "S1: bad"), _heading("2026-11-28 12:30", "S1: good")])
+    latest = sw.latest_headings(sorted(d.glob("*.md")), ["S1"], datetime(2026, 11, 28))
+    assert latest["S1"].title == "S1: good"
+
+
+def test_main_text_names_bad_stamps_and_json_lists_them(tmp_path, capsys):
+    d = _ws(tmp_path, [_heading("2026-13-40 99:99", "S1: bad"), _heading("2026-11-28 12:30", "S1: good")])
+    args = ["--brief", str(_brief(tmp_path)), "--workstreams", str(d), "--since", "2026-11-28 12:00",
+            "--now", "2026-11-28 12:40", "--no-suite", "--live", "S1"]
+    sw.main(args)
+    assert "bad heading stamps (skipped): orchestration.md:3" in capsys.readouterr().out
+    sw.main(args + ["--json"])
+    assert json.loads(capsys.readouterr().out)["bad_headings"] == ["orchestration.md:3"]
+    (tmp_path / "clean").mkdir()
+    d2 = _ws(tmp_path / "clean", [_heading("2026-11-28 12:30", "S1: good")])
+    sw.main(["--brief", str(_brief(tmp_path)), "--workstreams", str(d2), "--since", "2026-11-28 12:00",
+             "--now", "2026-11-28 12:40", "--no-suite", "--live", "S1"])
+    assert "bad heading stamps" not in capsys.readouterr().out
