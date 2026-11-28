@@ -20,8 +20,8 @@ Scan all active companies in `data/scan-targets.yaml`, fetch open roles from the
 
 Verify both `data/profile.md` and `data/goals.md` exist and contain real content (not just TODO placeholders).
 
-- If `data/profile.md` is missing or empty: STOP. Tell owner ruling: "data/profile.md is missing or incomplete. Run `/import-cv` first to populate your profile, or manually create data/profile.md with your name, background, and career context."
-- If `data/goals.md` is missing or all TODOs: STOP. Tell owner ruling: "data/goals.md is missing or incomplete. Copy framework/templates/goals.md to data/goals.md and fill in your search thesis and target criteria before running skills."
+- If `data/profile.md` is missing or empty: STOP. Tell the user: "data/profile.md is missing or incomplete. Run `/import-cv` first to populate your profile, or manually create data/profile.md with your name, background, and career context."
+- If `data/goals.md` is missing or all TODOs: STOP. Tell the user: "data/goals.md is missing or incomplete. Copy framework/templates/goals.md to data/goals.md and fill in your search thesis and target criteria before running skills."
 
 ### Step 1: Verify Scan Targets
 

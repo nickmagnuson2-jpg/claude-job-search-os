@@ -122,7 +122,7 @@ The minimal-diff rule in `voice-pure-dictation.md` constrains what may be ADDED.
 
 ### Measured 2026-08-20 on drafted artifacts (n=13)
 
-**An earlier revision of this section claimed no instrument existed. That was wrong.** It was based on grepping `output/` for phrases like "as sent by nick," which returned 1. The instrument is `memory/lessons.md` Section 2, where send-time edits are recorded as analyzed corrections tagged "sent-vs-draft diff," with the Claude text and the user's replacement quoted. Scope error: the claim was broader than the search. Left recorded here because a future session would otherwise re-derive the same false absence.
+**An earlier revision of this section claimed no instrument existed. That was wrong.** It was based on grepping `output/` for phrases like "as sent by <owner>," which returned 1. The instrument is `memory/lessons.md` Section 2, where send-time edits are recorded as analyzed corrections tagged "sent-vs-draft diff," with the Claude text and the user's replacement quoted. Scope error: the claim was broader than the search. Left recorded here because a future session would otherwise re-derive the same false absence.
 
 **Scope:** 78 Section-2 rows; 13 record an actual send-time edit to a Claude draft. Classification below is Claude's and should be spot-checked; the criterion is whether the defect concerns **what to say and what to lead with** (selection) or **how to word it** (style).
 

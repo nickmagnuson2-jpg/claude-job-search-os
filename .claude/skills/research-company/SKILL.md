@@ -83,7 +83,7 @@ Also check `output/` for any existing industry dossier (`output/<industry-slug>/
 
 If `output/<slug>/<slug>.md` already exists:
 - Check the "Last updated" date in the file.
-- **< 14 days old**: Ask owner ruling: "Existing research from [date] found. Refresh or view existing?"
+- **< 14 days old**: Ask the user: "Existing research from [date] found. Refresh or view existing?"
   - If "view", display the existing file and stop.
   - If "refresh", continue to Step 3.
 - **>= 14 days old**: Inform the user the research is stale and auto-refresh: "Research from [date] is stale — refreshing now."

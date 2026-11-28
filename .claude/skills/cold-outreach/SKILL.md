@@ -59,7 +59,7 @@ Before drafting, surface any accumulated voice patterns ready to be canonized:
 3. If none found, skip silently and proceed to Step 1.
 4. If any found, surface them before proceeding:
    ```
-   [N] outreach rule(s) ready to add to your the user's Voice guidelines:
+   [N] outreach rule(s) ready to add to the user's Voice guidelines:
 
    1. Pattern: [pattern text]
       Rule: [rule text]

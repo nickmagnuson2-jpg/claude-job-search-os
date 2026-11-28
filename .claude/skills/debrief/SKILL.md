@@ -350,7 +350,7 @@ Origin: an interview round at a target company happened and `/debrief` closed ev
 
 ### Step 10: Predictions for next call
 
-Ask owner ruling: "Based on this debrief, what's the focus for your next
+Ask the user: "Based on this debrief, what's the focus for your next
 session?" Record under `## Predictions for Next Session` in the per-call
 file. `/prep-interview` reads this back at the start of the next call.
 

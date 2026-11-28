@@ -2383,7 +2383,7 @@ Also: `backup-data.sh` now backs up the newly-private config files, and derives 
 - **Interview Knowledge System (M layer)** — `/debrief` and `/prep-interview` rewired around a cross-call knowledge layer: themes, hypotheses, anti-patterns, and signals propagate from one debrief into the prep doc for the next call. Spec at `docs/interview-knowledge-system-spec.md`. Plan at `docs/interview-knowledge-system-plan.md`. Commits `99224c0`, `738bf2e`, `9dd0e3c`.
 
 ### Changed
-- **`framework/voice-reference.md`** — reconciled legacy `framework/style-guidelines.md` "the user's Voice" rules into voice-reference.md Section 3. KEEP rules became canonical (corpus-validated). DROP rules were factually contradicted by the corpus and removed (e.g., "close with Thanks not Best" was wrong — corpus is 59% `Best,\nNick`). Commit `d64892e`.
+- **`framework/voice-reference.md`** — reconciled legacy `framework/style-guidelines.md` "the user's Voice" rules into voice-reference.md Section 3. KEEP rules became canonical (corpus-validated). DROP rules were factually contradicted by the corpus and removed (e.g., "close with Thanks not Best" was wrong — corpus is 59% `Best,\n<first name>`). Commit `d64892e`.
 
 ---
 
