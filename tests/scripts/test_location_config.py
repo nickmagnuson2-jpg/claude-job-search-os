@@ -211,3 +211,27 @@ def test_scan_rules_version_changes_with_the_location_policy(tmp_path, monkeypat
     before = scan_jobs.rules_version(root)
     (root / "data/location.yaml").write_text("home: {terms: [chicago]}\n")
     assert scan_jobs.rules_version(root) != before
+
+
+# ---------------------------------------------------------------- review round 2 (S2, 2026-11-28; org 1e ruling 14:05)
+
+def _pol(tmp_path, body):
+    p = tmp_path / "loc.yaml"
+    p.write_text(body)
+    return cs.load_policy(p)
+
+
+def test_alias_and_region_terms_match_whole_words_only(tmp_path):          # r2 1353 G3 F2, F3
+    pol = _pol(tmp_path, "home:\n  terms: [new york]\n  aliases: {ny: new york}\nregion: [ny]\n")
+    assert cs.location_band("NYC", pol) == "excluded"          # not 'new yorkc', not home by accident
+    assert cs.location_band("NY", pol) == "sf"
+    assert cs.location_band("Sunnyvale, CA", pol) == "excluded"
+    pol2 = _pol(tmp_path, "home:\n  terms: [new york]\nnearby: [rye]\n")
+    assert cs.location_band("Rye, NY", pol2) == "peninsula"
+    assert cs.location_band("Ryegate, VT", pol2) == "excluded"
+
+
+def test_a_home_term_ending_in_a_period_matches(tmp_path):               # r2 1353 G3 F4, G1 F4
+    pol = _pol(tmp_path, "home:\n  terms: [washington d.c.]\n")
+    assert cs.location_band("Washington D.C.", pol) == "sf"
+    assert cs.location_band("Washington D.C. (hybrid)", pol) == "sf"

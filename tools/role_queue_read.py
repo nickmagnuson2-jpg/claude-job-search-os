@@ -153,6 +153,10 @@ def read_queue(repo_root: Path, top: int = 5) -> dict:
         # None on a queue written before that branch.
         "target_drift": payload["target_drift"] if isinstance(payload.get("target_drift"), dict) else None,
         "goals_stale": payload.get("goals_stale"),
+        # "no location filter set ..." when the scan ran with no data/location.yaml, the
+        # policy path when one was used, the error when it was unusable; None on a queue
+        # written before the key existed (review r2 1353, P0 R2-B).
+        "location_filter": payload.get("location_filter"),
         "order": order,
         "roles": [_summarise(r) for r in new[:top]],
         # The reader acknowledges BY KEY, never by count. Acking "the top 5" would

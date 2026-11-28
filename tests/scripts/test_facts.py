@@ -1290,3 +1290,35 @@ def test_artifact_scope_finds_cvs_by_the_stripped_stem(tmp_path):
     cv = tmp_path / "output/acme/120126-obrien.yaml"
     cv.write_text("cv: {}\n")
     assert cv in facts.artifact_scope(tmp_path, "Pat O'Brien")
+
+
+# ---------------------------------------------------------------- review round 2 (S2, 2026-11-28; org 1e ruling 14:05)
+
+@pytest.mark.parametrize("part,old,new", [
+    ("banned", '| banned: "Widget Intern"; "Engagement Lead" generic ', '| banned: "Widget Intern" '),
+    ("rule", "| rule: full title everywhere ", "| rule: full title on the CV only "),
+    ("supersedes", 'until cv 2026-09-01, prose 2026-10-01', 'until cv 2026-09-02, prose 2026-10-01'),
+])
+def test_set_refuses_a_same_date_record_that_differs_outside_the_forms(tmp_path, part, old, new):
+    """r2 1353 G2 F1 (P0 R2-A): only forms were compared, so the amendment was written and
+    max() kept the earlier record."""
+    root = make_repo(tmp_path)
+    assert TITLE.count(old) == 1, part
+    amended = TITLE.replace(old, new)
+    r = run(root, "set", "--home", "data/goals.md", "--under", "# Goals", "--record", amended)
+    assert r.returncode == 1, (part, r.stdout, r.stderr)
+    assert "disagree" in r.stderr
+    assert (root / "data/goals.md").read_text() == "# Goals\n"
+
+
+def test_a_cv_stem_is_matched_as_a_whole_part_of_the_file_name(tmp_path):   # r2 1353 G3 F1
+    root = make_repo(tmp_path)
+    d = root / "output/acme"
+    d.mkdir(parents=True)
+    (d / "acme.md").write_text("# Acme\n")
+    frame = d / "frame.yaml"
+    frame.write_text("x: 1\n")
+    cv = d / "112826-ram-v2.yaml"
+    cv.write_text("x: 1\n")
+    scope = facts.artifact_scope(root, "Pat Ram")
+    assert cv in scope and frame not in scope

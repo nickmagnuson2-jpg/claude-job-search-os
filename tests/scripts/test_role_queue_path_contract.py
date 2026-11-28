@@ -1002,3 +1002,29 @@ def test_the_location_filter_reaches_the_queue(tmp_path, monkeypatch):
     cs._CACHE.clear()
     _run_scan(tmp_path, monkeypatch, [_r("https://b/12")])
     assert "no location filter set" in read_queue_payload(tmp_path)["location_filter"]
+
+
+# ---------------------------------------------------------------- review round 2 (S2, 2026-11-28; org 1e ruling 14:05)
+
+def test_read_queue_returns_the_location_filter(tmp_path, monkeypatch):
+    """r2 1353 (P0 R2-B): /standup calls read_queue, which dropped the key."""
+    from tools.career_scanner import company_scorer as cs
+    monkeypatch.setenv(cs.LOCATION_CONFIG_ENV, str(tmp_path / "absent.yaml"))
+    cs._CACHE.clear()
+    _run_scan(tmp_path, monkeypatch, [_r("https://b/13")])
+    assert "no location filter set" in (read_queue(tmp_path).get("location_filter") or "")
+
+
+def test_the_nightly_scan_reads_the_policy_of_the_scanned_repo(tmp_path, monkeypatch):
+    """r2 1353 G2 F2, G3 F6: a scan with --repo-root used this checkout's policy."""
+    from tools.career_scanner import company_scorer as cs
+    monkeypatch.delenv(cs.LOCATION_CONFIG_ENV, raising=False)
+    cs._CACHE.clear()
+    pol = tmp_path / "data" / "location.yaml"
+    pol.parent.mkdir(parents=True, exist_ok=True)
+    pol.write_text("home:\n  terms: [new york]\n")
+    try:
+        _run_scan(tmp_path, monkeypatch, [_r("https://b/14")])
+        assert read_queue(tmp_path)["location_filter"] == f"policy {pol}"
+    finally:
+        cs._CACHE.clear()

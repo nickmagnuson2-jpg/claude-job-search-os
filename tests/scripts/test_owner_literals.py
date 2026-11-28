@@ -311,7 +311,7 @@ def _owner_of(tmp_path, profile):
 @pytest.mark.parametrize("loc,want", [
     ("St. Louis, MO. Open to remote.", "St. Louis, MO"),          # 1753.F3 / 1749.F4 (P1 item 1)
     ("Ft. Worth, TX", "Ft. Worth, TX"),
-    ("Washington, D.C. Hybrid only.", "Washington, D.C"),
+    ("Washington, D.C. Hybrid only.", "Washington, D.C."),   # r2 1353 G4 F2: keeps its period
     ("New York, NY. Wants Manhattan.", "New York, NY"),
 ])
 def test_location_keeps_abbreviations_and_drops_the_trailing_note(tmp_path, loc, want):
@@ -353,3 +353,37 @@ def test_no_name_line_refuses_even_with_other_tokens(tmp_path):       # 1753.F9 
     root = make(tmp_path, {**CLEAN}, profile="# Profile\n- **E-Mail:** a@example.org\n")
     r, _ = run(root)
     assert r.returncode == 2 and "Name" in r.stderr
+
+
+# ---------------------------------------------------------------- review round 2 (S2, 2026-11-28; org 1e ruling 14:05)
+
+@pytest.mark.parametrize("loc,want", [
+    ("Washington, D.C.", "Washington, D.C."),                         # G2 F6, G4 F2
+    ("U.S. remote, based in Austin, TX", "U.S. remote, based in Austin, TX"),   # G1 F6
+    ("New York, NY.", "New York, NY"),
+])
+def test_location_keeps_a_dotted_abbreviation_and_a_lowercase_continuation(tmp_path, loc, want):
+    o = _owner_of(tmp_path, f"- **Name:** Pat Example\n- **Location:** {loc}\n")
+    assert o["location"] == want
+
+
+@pytest.mark.parametrize("name,stem", [
+    ("Anna Weiß", "weiss"), ("Søren Møller", "moller"), ("Ewa Łaszczyk", "laszczyk"),   # G1 F2, G2 F2
+    ("Pat Example V", "example"), ("Pat Example CFA", "example"),
+    ("Иван Петров", "петров"), ("王 小明", "小明"),                                      # G4 F3
+])
+def test_cv_stem_folds_unfoldable_letters_and_is_never_empty(name, stem):
+    assert facts.cv_stem(name) == stem
+
+
+def test_owner_reads_the_address_import_cv_writes_and_skips_todo_comments(tmp_path):   # G1 F5, G4 F1, F5
+    prof = ("- **Name:** Pat Example\n- **Address:** Austin, TX\n"
+            "- **E-Mail:** <!-- TODO: Add email -->\n- **Mobile:** <!-- TODO: Add phone -->\n")
+    o = _owner_of(tmp_path, prof)
+    assert o["location"] == "Austin, TX"
+    assert o["email"] == "" and o["phone"] == ""
+
+
+def test_a_todo_comment_is_not_a_census_token():                       # G4 F5
+    toks = facts.owner_tokens("- **Name:** Pat Example\n- **E-Mail:** <!-- TODO: Add email -->\n")
+    assert not any("TODO" in t for t in toks)

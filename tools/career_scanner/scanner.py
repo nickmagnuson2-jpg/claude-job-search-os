@@ -417,7 +417,13 @@ def scan_all_targets(repo_root: Path, dry_run: bool = False, today=None) -> dict
         # A nested key does not set the flag the renderers read (KB synthesis S3).
         drift["drift"] = True
 
-    # The user's location policy (data/location.yaml; owner rulings G1, G2, 2026-11-28).
+    # The user's location policy (data/location.yaml; owner rulings G1, G2, 2026-11-28),
+    # read from the repo being scanned, not from wherever this file lives, as scan_jobs
+    # does (review r2 1353 G2/G3: --repo-root from another clone applied this checkout's
+    # policy). An explicit $JOBSEARCH_LOCATION_CONFIG still wins.
+    import os
+    from tools.career_scanner.company_scorer import LOCATION_CONFIG_ENV
+    os.environ.setdefault(LOCATION_CONFIG_ENV, str(Path(repo_root) / "data" / "location.yaml"))
     # No file: every location passes and the scan says so. A malformed file is a failure
     # recorded like an unreadable scan-targets.yaml, never a guess and never a crash.
     from tools.career_scanner.company_scorer import (

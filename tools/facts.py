@@ -293,10 +293,17 @@ def resolve(candidates: list) -> Record | None:
     best = max(candidates, key=lambda r: (SOURCE_RANK[r.source_kind], r.as_of))
     ties = [r for r in candidates
             if (SOURCE_RANK[r.source_kind], r.as_of) == (SOURCE_RANK[best.source_kind], best.as_of)]
-    if any(r.forms != best.forms for r in ties):
+    # Every part of the record, not the forms only: an amendment of banned, supersedes or
+    # rule at the same rank and date was written by set, and max() kept the earlier one
+    # (review r2 1353 G2 F1, P0 R2-A). The source quote and where it sits do not count.
+    if any(_content(r) != _content(best) for r in ties):
         raise Conflict(f"{best.key}: {len(ties)} records of source {best.source_kind}, "
                        f"as_of {best.as_of}, disagree")
     return best
+
+
+def _content(r: Record) -> tuple:
+    return (r.forms, r.rule, r.banned, r.supersedes)
 
 
 def current(records: list) -> dict:
@@ -470,7 +477,9 @@ def owner_name(root: Path) -> str:
 def profile_field(text: str, label: str) -> str:
     """The value of a `- **<label>:** value` line in a profile ('' when absent)."""
     m = re.search(r"^\s*-\s*\*\*" + re.escape(label) + r":\*\*\s*(.+?)\s*$", text, re.M)
-    return m.group(1) if m else ""
+    # import-cv writes '<!-- TODO: Add email -->' for a field it could not fill; that is
+    # no value, not the value (review r2 1353 G4 F5, G1 F5).
+    return re.sub(r"<!--.*?-->", "", m.group(1)).strip() if m else ""
 
 
 def read_profile(root: Path) -> str:
@@ -528,7 +537,8 @@ def owner_profile(root: Path) -> dict:
     name = profile_field(text, "Name")
     if not name:
         raise Unreadable("data/profile.md has no '- **Name:**' line")
-    loc = _first_sentence(profile_field(text, "Location"))
+    # import-cv writes Address; a hand-written profile may say Location (review r2 1353 G4 F1).
+    loc = _first_sentence(profile_field(text, "Location") or profile_field(text, "Address"))
 
     def handle(label):
         return _handle(profile_field(text, label))
@@ -544,15 +554,33 @@ def owner_profile(root: Path) -> dict:
 # abbreviations ("St. Louis, MO. Open to remote." -> "St. Louis, MO"; review 1753.F3).
 _LOC_ABBREV = {"st", "ft", "mt", "pt", "dr", "mr", "ms", "mrs"}
 # Credentials and generational suffixes after a surname (review 1748.F2, 1753.F6).
-_NAME_SUFFIX = {"jr", "sr", "ii", "iii", "iv", "phd", "mba", "md", "dds", "esq", "cpa", "jd"}
+_NAME_SUFFIX = {"jr", "sr", "ii", "iii", "iv", "v", "phd", "mba", "md", "dds", "esq", "cpa",
+                "jd", "cfa"}
+# Latin letters NFKD does not decompose (review r2 1353: 'Weiß' -> 'wei', 'Møller' -> 'mller').
+_UNFOLDABLE = {"ß": "ss", "ø": "o", "Ø": "o", "ł": "l", "Ł": "l", "đ": "d", "Đ": "d",
+               "æ": "ae", "Æ": "ae", "œ": "oe", "Œ": "oe", "þ": "th", "Þ": "th",
+               "ð": "d", "Ð": "d", "ı": "i"}
+
+
+def _dotted(word: str) -> bool:
+    """An abbreviation whose final period is part of it: 'D.C', 'U.S' (before that period)."""
+    return "." in word
 
 
 def _first_sentence(loc: str) -> str:
-    """The location up to the first sentence end that is not an abbreviation's period."""
-    for m in re.finditer(r"(\S+)\.\s+", loc or ""):
-        if m.group(1).lower().strip(".") not in _LOC_ABBREV:
-            return loc[:m.start(1) + len(m.group(1))].strip()
-    return (loc or "").strip().rstrip(".")
+    """The location up to the first sentence end. A period followed by a lowercase word
+    ends nothing ('U.S. remote, based in Austin'); an abbreviation's period ('St.') ends
+    nothing; a dotted abbreviation keeps its final period ('Washington, D.C.'; review r2
+    1353 G1 F6, G4 F2, G2 F6)."""
+    loc = (loc or "").strip()
+    for m in re.finditer(r"(\S+)\.\s+(?=(\S))", loc):
+        word, nxt = m.group(1), m.group(2)
+        if word.lower().strip(".") in _LOC_ABBREV or nxt.islower():
+            continue
+        end = m.start(1) + len(word) + (1 if _dotted(word) else 0)
+        return loc[:end].strip()
+    last = loc.rsplit(None, 1)[-1] if loc else ""
+    return loc if _dotted(last.rstrip(".")) else loc.rstrip(".")
 
 
 def _handle(url: str) -> str:
@@ -564,6 +592,7 @@ def _handle(url: str) -> str:
 def _fold(text: str) -> str:
     """Accents folded to ASCII ('Müller' -> 'Muller'; review 1749.F9)."""
     import unicodedata
+    text = "".join(_UNFOLDABLE.get(c, c) for c in text)
     return "".join(c for c in unicodedata.normalize("NFKD", text)
                    if not unicodedata.combining(c))
 
@@ -578,7 +607,13 @@ def cv_stem(name: str) -> str:
         words.pop()
     if not words:
         return ""
-    return re.sub(r"[^a-z0-9-]", "", words[-1].lower())
+    stem = re.sub(r"[^a-z0-9-]", "", words[-1].lower())
+    # A surname in a script with no ASCII fold (Cyrillic, Greek, CJK, Arabic, Hebrew) keeps
+    # its own letters; an empty stem named every CV 'MMDDYY-.pdf' (review r2 1353 G2 F2,
+    # G4 F3). Never empty for a non-empty name.
+    if not stem.strip("-"):
+        stem = re.sub(r"[^\w-]", "", words[-1].lower()).strip("_") or "cv"
+    return stem
 
 
 def _token_re(tokens: list[str]) -> re.Pattern:
@@ -805,7 +840,10 @@ def artifact_scope(root: Path, owner: str) -> list[Path]:
             low = name.lower()
             if p.suffix.lower() not in ARTIFACT_SUFFIXES:
                 continue
-            is_cv = surname and surname in low and p.suffix.lower() in (".yaml", ".yml")
+            # The stem as a whole hyphen- or dot-delimited part of the name, not a
+            # substring: stem 'ram' is not in 'frame.yaml' (review r2 1353 G3 F1).
+            is_cv = (bool(surname) and p.suffix.lower() in (".yaml", ".yml")
+                     and re.search(r"(?<![^\W_])" + re.escape(surname) + r"(?![^\W_])", low) is not None)
             is_dossier = p.parent.parent == base and p.stem == p.parent.name
             if is_cv or is_dossier or any(fnmatch.fnmatch(low, g) for g in ARTIFACT_NAMES):
                 out.append(p)

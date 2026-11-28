@@ -135,12 +135,21 @@ def current_policy() -> LocationPolicy | None:
 def _home_re(pol: LocationPolicy) -> re.Pattern:
     alts = "|".join(re.escape(t) for t in sorted(pol.home, key=len, reverse=True))
     behind = "".join(f"(?<!{re.escape(w)} )" for w in pol.not_after)
-    return re.compile(behind + r"\b(?:" + alts + r")\b")
+    # (?<!\w)/(?!\w), not \b: a term ending in "." ("washington d.c.") never meets a \b
+    # before a space or the end of the text (review r2 1353 G3 F4, G1 F4).
+    return re.compile(behind + r"(?<!\w)(?:" + alts + r")(?!\w)")
+
+
+def _term_in(term: str, loc: str) -> bool:
+    """A whole policy term in the location: 'ny' is not in 'sunnyvale' (review r2 1353 G3 F2)."""
+    return re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", loc) is not None
 
 
 def _alias_re(spelling: str) -> re.Pattern:
-    # "s.f." as written, not inside a longer dotted token (r1, r2 of scan-drops-1106)
-    return re.compile(r"(?<![a-z.])" + re.escape(spelling))
+    # "s.f." as written, not inside a longer dotted token (r1, r2 of scan-drops-1106), and
+    # not the start of a longer word: alias 'ny' must not turn 'nyc' into 'new yorkc'
+    # (review r2 1353 G3 F3).
+    return re.compile(r"(?<![a-z.])" + re.escape(spelling) + r"(?![a-z0-9])")
 
 
 def location_band(location, policy: LocationPolicy | None | str = "current") -> str:
@@ -164,9 +173,9 @@ def location_band(location, policy: LocationPolicy | None | str = "current") -> 
         loc = _alias_re(spelling).sub(term, loc)
     if _home_re(pol).search(loc):
         return "sf"
-    if any(t in loc for t in pol.nearby):
+    if any(_term_in(t, loc) for t in pol.nearby):
         return "peninsula"
-    if any(t in loc for t in pol.region):
+    if any(_term_in(t, loc) for t in pol.region):
         return "bay"
     if _REMOTE.search(loc):
         return "remote"
