@@ -13,13 +13,13 @@ and a sweep that lists the copies and artifacts still stating an old or banned f
 
 THE RECORD (one line, opened and closed on that line, under the field it describes)
 -----------------------------------------------------------------------------------
-    <!-- fact: <key> | as_of: YYYY-MM-DD | source: nick "<words>" | forms: cv=<v>; prose=<v>
+    <!-- fact: <key> | as_of: YYYY-MM-DD | source: owner "<words>" | forms: cv=<v>; prose=<v>
          | rule: <text> | banned: "<form>"; "<form>" generic
-         | supersedes: "<old>" until cv YYYY-MM-DD, prose YYYY-MM-DD, source nick -->
+         | supersedes: "<old>" until cv YYYY-MM-DD, prose YYYY-MM-DD, source owner -->
 
 (shown wrapped here; a real record is a single line). Parts are separated by " | ".
 
-- source is one of three disjoint kinds: `nick "<verbatim words>"`, `nick_file <path>`
+- source is one of three disjoint kinds: `owner "<verbatim words>"`, `owner_file <path>`
   (copied from a file the owner wrote), `agent [<detail>]` (an extraction or inference).
 - forms: one or more `audience=value`, separated by `;` before the next `audience=`.
 - banned: forms that were never correct. `generic` after a form marks one other people
@@ -28,7 +28,7 @@ THE RECORD (one line, opened and closed on that line, under the field it describ
 
 RESOLUTION (the owner's ruling, 2026-11-26 14:09: "Your words first, then date")
 -------------------------------------------------------------------------------
-Highest source rank wins (nick > nick_file > agent); within a rank, the latest as_of. An
+Highest source rank wins (owner > owner_file > agent); within a rank, the latest as_of. An
 agent value never displaces an owner value, however new. Two records of the same rank and
 date with different values are a conflict: get refuses (exit 2) rather than pick one.
 
@@ -70,7 +70,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from source_corrections import COMMENT_RE  # noqa: E402  (one comment pattern, by import)
 
-SOURCE_RANK = {"agent": 0, "nick_file": 1, "nick": 2}
+SOURCE_RANK = {"agent": 0, "owner_file": 1, "owner": 2}
 HOME_GLOBS = ("data/projects/*.md",)
 HOME_FILES = ("data/profile.md", "data/goals.md")
 
@@ -136,18 +136,18 @@ def _source(s: str) -> tuple[str, str]:
     s = s.strip()
     kind, _, rest = s.partition(" ")
     rest = rest.strip()
-    if kind == "nick":
+    if kind == "owner":
         m = re.fullmatch(r'"(.+)"', rest)
         if not m or not m.group(1).strip():
-            raise Malformed('source nick needs the owner\'s words in quotes')
+            raise Malformed('source owner needs the owner\'s words in quotes')
         return kind, m.group(1)
-    if kind == "nick_file":
+    if kind == "owner_file":
         if not rest:
-            raise Malformed("source nick_file needs the path of the owner's file")
+            raise Malformed("source owner_file needs the path of the owner's file")
         return kind, rest
     if kind == "agent":
         return kind, rest
-    raise Malformed(f"source must be nick, nick_file or agent, not {kind!r}")
+    raise Malformed(f"source must be owner, owner_file or agent, not {kind!r}")
 
 
 def _forms(s: str) -> dict:
