@@ -549,9 +549,10 @@ def cv_stem(name: str) -> str:
 
 def _token_re(tokens: list[str]) -> re.Pattern:
     alts = sorted((re.escape(t) for t in tokens), key=len, reverse=True)
-    # A dot may precede a token (a launchd label, a dotted handle); a word character, @ or
-    # hyphen may not, so a token is never matched inside a longer word or address.
-    return re.compile(r"(?<![\w@-])(?:" + "|".join(alts) + r")(?![\w-]|@)", re.I)
+    # A dot or a hyphen may sit beside a token (a launchd label, "<Name>-words", a CLI flag
+    # spelled with the name); a word character may not, so a token is never matched inside
+    # a longer word, and a name followed by @ is someone's address, not the token.
+    return re.compile(r"(?<![\w@])(?:" + "|".join(alts) + r")(?!\w|@)", re.I)
 
 
 def tracked_files(root: Path, trees) -> list[str]:
@@ -1002,7 +1003,14 @@ def _cmd_owner(args, root) -> int:
 
 def _cmd_owner_literals(args, root) -> int:
     trees = tuple(args.tree) if args.tree else OWNER_TREES
-    rep = owner_literals(root, trees)
+    text = None
+    if args.profile:
+        _guard_sealed([args.profile], root)
+        try:
+            text = args.profile.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as e:
+            raise Unreadable(f"--profile {args.profile}: {e}") from e
+    rep = owner_literals(root, trees, profile_text=text)
     if not args.full:
         rep = {**rep, "hits": rep["hits"][:args.keep]}
     print(json.dumps(rep, indent=2))
@@ -1035,6 +1043,9 @@ def main(argv=None) -> int:
                    help="a tracked tree to check (repeatable); default tools/ and .claude/skills/")
     o.add_argument("--full", action="store_true", help="every hit, not the first --keep")
     o.add_argument("--keep", type=int, default=20)
+    o.add_argument("--profile", type=Path,
+                   help="read the owner's tokens from this profile, not <repo-root>/data/profile.md "
+                        "(a worktree or a fresh clone has no data/)")
     args = ap.parse_args(argv)
     root = Path(args.repo_root).resolve()
     try:

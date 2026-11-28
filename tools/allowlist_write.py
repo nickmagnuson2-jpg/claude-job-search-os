@@ -72,7 +72,7 @@ def serialize(data: dict) -> str:
 
     tools/merge_chain.py resolves a mutation-allow.json merge conflict to exactly these
     bytes and the push gate recomputes them, so this function is the single definition
-    both the writer and the gate import (Nick, 2026-11-18: allowlist conflicts are
+    both the writer and the gate import (owner ruling, 2026-11-18: allowlist conflicts are
     resolved by allowlist_merge + _dump)."""
     return json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
 

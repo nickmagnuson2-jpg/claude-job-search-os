@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """sent_artifact_check.py - flag any artifact that left by Gmail with no record of it.
 
-Proposal 1c-D (output/codify-102326/v2/06-proposals.md). Nick attaches files and presses Send
+Proposal 1c-D (output/codify-102326/v2/06-proposals.md). The user attaches files and presses Send
 himself, so no check before Gmail can see what is finally sent. This reads Gmail Sent after
 the fact (READ-ONLY: no send, no label change) and, per message, lists:
   (a) every attachment filename on that message's OWN MIME parts (not `has:attachment`,
@@ -22,7 +22,7 @@ Anything else is a flag.
 
 Reply quotes (Gmail's "On ... wrote:" block, `>` lines, and the HTML gmail_quote element)
 are not scanned: the quoted message was scanned when it was sent, and the other party's
-links in it are not Nick's artifact. Forwarded content IS scanned, because it is new to the
+links in it are not the user's artifact. Forwarded content IS scanned, because it is new to the
 recipient.
 
 Usage:

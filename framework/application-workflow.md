@@ -18,7 +18,7 @@ Read the following files in parallel — skip any that don't exist, never fail. 
 | 6 | `data/certifications.md` | ✅ | — | Certifications with status |
 | 7 | `data/project-index.md` | ✅ | ✅ | Lightweight project index for relevance scanning |
 | 8 | `data/companies.md` | ✅ | — | Own companies (if applicable) |
-| 9 | `framework/style-guidelines.md` | ✅ | ✅ | Tone conventions, Nick's Voice section |
+| 9 | `framework/style-guidelines.md` | ✅ | ✅ | Tone conventions, the user's Voice section |
 | 9b | `framework/voice-reference.md` | — | ✅ | **EMPIRICAL voice reference (corpus-validated rules + verbatim exemplars).** MUST read both rules AND exemplars sections — research finding: rules alone underperform; rules + 2-3 exemplars beats both. |
 | 10 | `data/company-notes/<company-slug>.md` | ✅ | ✅ | Personal notes, call context, observations |
 | 11 | `data/networking.md` | — | ✅ | Check for contacts at this company (informs hook) |

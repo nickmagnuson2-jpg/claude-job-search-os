@@ -22,7 +22,7 @@ What this file does NOT own any more: parsing the todo table. "Is the row live" 
 todo_write.active_rows(), which reads the ## Active section only (37.F1: the old local
 parser scanned the whole file, so a Pending row stranded under ## Completed read as live).
 
-Known residual (spec section 6, Nick's decision, not built): nothing stops another caller
+Known residual (spec section 6, the user's decision, not built): nothing stops another caller
 from running `todo_write.py done` on a recurring row. `due` reports that afterwards as
 RETIRED; it does not prevent it.
 

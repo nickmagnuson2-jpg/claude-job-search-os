@@ -83,7 +83,7 @@ Also check `output/` for any existing industry dossier (`output/<industry-slug>/
 
 If `output/<slug>/<slug>.md` already exists:
 - Check the "Last updated" date in the file.
-- **< 14 days old**: Ask the user: "Existing research from [date] found. Refresh or view existing?"
+- **< 14 days old**: Ask owner ruling: "Existing research from [date] found. Refresh or view existing?"
   - If "view", display the existing file and stop.
   - If "refresh", continue to Step 3.
 - **>= 14 days old**: Inform the user the research is stale and auto-refresh: "Research from [date] is stale — refreshing now."
@@ -436,7 +436,7 @@ After the manifest, synthesize the agent findings:
 
 4b. **Reconcile the shortlist against the pipeline (MANDATORY — do not skip, do not eyeball).**
 
-   Agent 5 reasons from the public web and cannot see `data/job-pipeline.md`. A company Nick already closed looks identical to a fresh lead and the rationale is confident either way. Run:
+   Agent 5 reasons from the public web and cannot see `data/job-pipeline.md`. A company the user already closed looks identical to a fresh lead and the rationale is confident either way. Run:
 
    ```bash
    PYTHONIOENCODING=utf-8 python3 tools/pipeline_reconcile.py --repo-root . --format markdown \
@@ -448,12 +448,12 @@ After the manifest, synthesize the agent findings:
    **Paste the returned block into the dossier**, under the Similar Companies section. It must land in the artifact, not only in chat: both recorded failures were relayed in chat and the dossier is what a later session reads.
 
    Then act on it:
-   - **`Previously closed — reconsider?`** — keep the company visible, annotate it with the stage and date. **Never silently drop it.** A closed loop is information Nick may still want; a missing row reads as an oversight.
+   - **`Previously closed — reconsider?`** — keep the company visible, annotate it with the stage and date. **Never silently drop it.** A closed loop is information the user may still want; a missing row reads as an oversight.
    - **`Currently pursuing`** — say so; the value is different from a fresh lead.
    - **`Mixed history`** — has both closed and live rows. **Never exclude.**
    - **`Similar names`** — resolved by nobody. Check by hand before writing anything about that company.
 
-   Origin: `feedback_diff_agent_recommendations_against_closed_rows`, 2 fires. The first was caught only because the company sat in always-loaded Critical Context; on the second, two companies that did not reached Nick ranked #1 and #3.
+   Origin: `feedback_diff_agent_recommendations_against_closed_rows`, 2 fires. The first was caught only because the company sat in always-loaded Critical Context; on the second, two companies that did not reached the user ranked #1 and #3.
 5. **Contradiction audit** — Before writing the final dossier, scan all agent outputs for numerical claims (funding amounts, headcount, revenue, market size, growth rates). If the same metric appears in multiple agent outputs with different values, treat this as a contradiction and apply the contradiction protocol — report both values with sources and mark `[Needs verification]` — even if individual agents didn't flag it.
 5b. **Web cross-check (mandatory)** — Diff Agent 6 (Web) findings against Agents 1-4 (Exa). Produce a short `### Web Cross-Check` block placed just before the Evidence Summary Table, containing exactly: (a) **New** — material facts/sources Web surfaced that no Exa agent found; (b) **Contradictions** — any fact where Web and an Exa agent disagree (apply the `[Needs verification]` protocol); (c) **Freshness delta** — whether Web's newest source is more or less recent than the Exa agents'; (d) **Blocked URLs** — any Web 403/429/JS-only URLs Agent 6 reported (these mark Exa's structural advantage); (e) **Verdict** — one line: did Web materially change the dossier this run (yes/no + the single biggest delta), or was it redundant. This block is the standing record for whether web is earning its place in the ensemble — keep it even when "redundant this run." Pattern inverted 2026-05-19 from prior Exa-cross-check; rationale in `output/halcyon/051926-ai-native-case-AB-verdict.md`.
 6. **Write BLUFs** — For each major section of the dossier, draft a single bold opening sentence summarizing the key takeaway for the candidate. The BLUF answers: "If the reader only reads this one sentence, what must they know?" Keep BLUFs factual and specific — never generic filler like "The company has an interesting business model."
@@ -729,7 +729,7 @@ Create the output directory `output/<slug>/` if needed, then write to `output/<s
 
 ### Step 8b: Render PDF (mandatory terminal artifact)
 
-After saving the markdown dossier in Step 8, render a printable PDF as the closing action. Per `memory/feedback_print_prep_pdfs`, Nick reads high-stakes dossiers on paper before live calls.
+After saving the markdown dossier in Step 8, render a printable PDF as the closing action. Per `memory/feedback_print_prep_pdfs`, the user reads high-stakes dossiers on paper before live calls.
 
 ```bash
 PYTHONIOENCODING=utf-8 python3 tools/md_to_pdf_doc.py output/<slug>/<slug>.md
@@ -741,7 +741,7 @@ Then offer print:
 
 > Generated `output/<slug>/<slug>.pdf`. Run `lpr output/<slug>/<slug>.pdf` to send to default printer (recommended for upcoming calls with this company).
 
-Do NOT auto-print without Nick's confirmation.
+Do NOT auto-print without the user's confirmation.
 
 ### Step 9: Display Summary
 

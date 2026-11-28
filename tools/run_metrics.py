@@ -9,7 +9,7 @@ remembers to log.
 
 WHAT IT REPORTS for a time window (one run):
   * per session: name, first and last line in the window, active minutes (gaps over the
-    idle cap excluded), Nick's prompts and Nick-minutes, branches seen.
+    idle cap excluded), the user's prompts and user-minutes, branches seen.
   * per branch: first commit, landing time on the main ref, minutes from one to the other.
   * failure candidates: each event that reads as a caught failure, and who caught it
     (nick | org | peer | hook | self). CANDIDATES, not a count: validated 2026-11-23 on
@@ -19,9 +19,9 @@ WHAT IT REPORTS for a time window (one run):
   * run fields (RUN_FIELDS), which the overnight brief template asks every run to write.
 
 DEFINITIONS (stated here because each one is a choice):
-  * Nick prompt: a user line whose `origin.kind` is "human". Peer messages, task
-    notifications, tool results and meta lines are not Nick.
-  * Nick-minutes: for each Nick prompt, the time since the session's previous assistant
+  * The user prompt: a user line whose `origin.kind` is "human". Peer messages, task
+    notifications, tool results and meta lines are not the user.
+  * user-minutes: for each the user prompt, the time since the session's previous assistant
     line, capped at --nick-cap-min (default 10). A first prompt with no earlier output
     counts 0. This measures reading-and-replying time, not wall-clock attention.
   * Session name: found by matching the body of a SendMessage this session sent to a
@@ -30,7 +30,7 @@ DEFINITIONS (stated here because each one is a choice):
   * Failure and catcher. These are text heuristics, so validate them against a hand-coded
     table before trusting counts:
       - hook: a tool error naming a hook script, with "BLOCKED" or "hook error";
-      - nick: a Nick prompt matching CORRECTION_RE;
+      - nick: a user prompt matching CORRECTION_RE;
       - org/peer: a received cross-session message matching CORRECTION_RE, classed org
         when the sender is in --org;
       - self: a message this session sent matching SELF_CORRECTION_RE.
@@ -108,7 +108,7 @@ CORRECTION_RE = re.compile(
     r"\b(wrong|incorrect|correction|corrected|mistake|stale|missed|overwr\w*|race|"
     r"not true|isn't true|that's not|you didn't|didn't you|why (?:did|didn't|aren't|isn't)|duplicate)\b",
     re.I)
-# Nick catches by asking or redirecting more often than by naming an error.
+# The user catches by asking or redirecting more often than by naming an error.
 NICK_CATCH_RE = re.compile(r"^\s*(?:why\b|are you\b|did you\b|have you\b|again\b|make sure\b)", re.I)
 SELF_CORRECTION_RE = re.compile(r"\b(correction|corrected|i was wrong|my mistake|i misstated|retract\w*)\b", re.I)
 HOOK_RE = re.compile(r"(check_[a-z0-9_]+\.py|[a-z0-9_]+_guard\.py)")
@@ -300,7 +300,7 @@ def is_touch(record: dict) -> bool:
 
 
 def is_typed(record: dict) -> bool:
-    """run_metrics' Nick-prompt rule: a human-origin user line, not meta, not a sidechain."""
+    """run_metrics' user-prompt rule: a human-origin user line, not meta, not a sidechain."""
     return (record.get("type") == "user" and (record.get("origin") or {}).get("kind") == "human"
             and not record.get("isMeta") and not record.get("isSidechain"))
 
@@ -453,7 +453,7 @@ class SealedResult:
 
 def nick_messages(path: Path, sealed_config: Path | None = None, window: int = SEALED_WINDOW,
                   is_typed=is_typed) -> SealedResult:
-    """Nick's typed messages in one transcript, with every sealed-window turn removed.
+    """The user's typed messages in one transcript, with every sealed-window turn removed.
     `line` is the record's 1-based line in the file. Text of excluded turns is never read
     into the result."""
     scan = scan_sealed(path, sealed_markers(sealed_config), window, is_typed)
@@ -512,7 +512,7 @@ def load_session(path: Path, start: float, end: float, markers=None) -> Session 
             except ValueError:
                 continue
             if t < start:
-                # Keep the last output before the window: a Nick prompt just inside the
+                # Keep the last output before the window: a user prompt just inside the
                 # window replies to it (Codex r1 F1). It is look-behind, not activity.
                 if d.get("type") == "assistant":
                     s.lookbehind = max(s.lookbehind or t, t)

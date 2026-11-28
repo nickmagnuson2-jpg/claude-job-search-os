@@ -170,7 +170,7 @@ that writes it, so a linked worktree has its own ledger. Staged by `tools/backup
 gate treats a row with no provenance fields as usable.
 
 **Finding.** `id`, `severity`, `location`, `summary`, `disposition` (`null` until set), and once set,
-`why` and `dispositioned`. A parked P0 that Nick accepts also carries `accepted_by`, `accepted_at`,
+`why` and `dispositioned`. A parked P0 that the user accepts also carries `accepted_by`, `accepted_at`,
 `accepted_why`.
 
 **Address.** `<line number>.<finding id>`, for example `12.F3`, where the line number counts
@@ -178,7 +178,7 @@ non-blank lines from 1. Stable because the file is append-only.
 
 **Dispositions.** `fixed` and `rejected` close a finding. `parked` means verified and deferred: it
 stays listed in `/standup`, and a parked P0 keeps blocking pushes until `finding_write.py accept`,
-which is Nick's to run. Every disposition requires `--why`, and changing one requires `--force` and
+which is the user's to run. Every disposition requires `--why`, and changing one requires `--force` and
 clears any acceptance.
 
 **Writers and the lock.** `codex_verify.py` and the gate's waiver path append through
@@ -270,7 +270,7 @@ The highest matching tier wins, and every path matching a rule at that tier must
 required slots when at least one family outside Anthropic has also covered the path, and the clear
 message says so. From 2026-11-13 the normal rule applies with nothing to revert.
 
-**Waiver.** `CODEX_VERIFY_WAIVE="<why>" git push`, typed by Nick. It is recorded as a ledger row
+**Waiver.** `CODEX_VERIFY_WAIVE="<why>" git push`, typed by the user. It is recorded as a ledger row
 whenever it skips a required verification or an open P0, and `/standup` prints the running count.
 
 ---

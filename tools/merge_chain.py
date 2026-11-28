@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """merge_chain.py -- the one rule for a push of merge commits that adds nothing of its own.
 
-WHY (Nick, 2026-11-18: "No PRs"; build brief output/overnight-merge-back/
+WHY (owner ruling, 2026-11-18: "No PRs"; build brief output/overnight-merge-back/
 111826-merge-push-build-brief.md). Ready branches land as a chain of merge commits pushed
 straight to main: M1 = merge(main, b1), M2 = merge(M1, b2), ... Each branch was reviewed,
 audited and suite-checked at its own tip, so a merge may be trusted only when it is exactly
@@ -17,7 +17,7 @@ THE RULE, for the first-parent walk base..tip:
   - each commit's tree equals expected_tree(p1, p2).
 
 expected_tree(p1, p2) is `git merge-tree --write-tree p1 p2` when that merge is clean. The
-ONE exception (Nick's ruling, 2026-11-18): when the only conflicted path is
+ONE exception (the user's ruling, 2026-11-18): when the only conflicted path is
 tools/mutation-allow.json, that file is replaced by allowlist_merge.merge() of its three
 versions written in allowlist_write.serialize() form, and every other path stays git's
 merge. Any other conflict has no expected tree.

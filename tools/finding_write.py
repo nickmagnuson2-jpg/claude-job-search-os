@@ -23,15 +23,15 @@ A disposition ALWAYS carries a reason. An allowlist without justification is how
 gate decays back into "green means done", so --why is required and may not be blank.
 
 ACCEPTING A PARKED P0 (2026-10-14). A parked P0 keeps blocking every push to its paths
-until Nick accepts it:
+until the user accepts it:
   ! PYTHONIOENCODING=utf-8 python3 tools/finding_write.py accept 1.F3 --why "..."
 
 Until this existed, `parked` unblocked a P0 exactly as `fixed` did, so parking became
 the routine way past the gate: 102 parked P0s by 2026-10-14. Parking is still how the
 agent records "real, deferred"; accepting is the separate decision that the debt may
-ship, and it is Nick's. Nothing local stops the agent from running `accept`: a hook that
+ship, and it is the user's. Nothing local stops the agent from running `accept`: a hook that
 tried (2026-10-14) was bypassed in three straight review rounds and deleted. The control
-is that every push needs Nick's Touch ID (2026-10-15), so `accept` is workflow state he
+is that every push needs the user's Touch ID (2026-10-15), so `accept` is workflow state he
 sees at push time, not a lock. Changing a finding's disposition clears any acceptance,
 so a re-park needs a fresh one.
 
@@ -79,7 +79,7 @@ DISPOSITIONS = ("fixed", "rejected", "parked")
 # The fields an acceptance writes. Listed once so set_disposition clears exactly these.
 ACCEPT_FIELDS = ("accepted_by", "accepted_at", "accepted_why")
 # accepted_by for the P0s that were parked before acceptance existed, grandfathered
-# in one pass on Nick's decision (2026-10-14) so core files did not all start blocking.
+# in one pass on the user's decision (2026-10-14) so core files did not all start blocking.
 LEGACY_ACCEPTOR = "legacy-2026-10-14"
 # What set/accept write on a finding: copied verbatim onto main's mirror, never recomputed,
 # so the two copies cannot differ by a timestamp. A field absent here is removed there.
@@ -482,7 +482,7 @@ def main(argv=None) -> int:
     p_set.add_argument("--force", action="store_true",
                        help="overwrite an existing disposition")
 
-    p_acc = sub.add_parser("accept", help="Nick only: let a parked P0 stop blocking pushes")
+    p_acc = sub.add_parser("accept", help="the user only: let a parked P0 stop blocking pushes")
     p_acc.add_argument("addr", help="'<run>.<finding id>', e.g. 1.F3")
     p_acc.add_argument("--why", required=True,
                        help="why this debt may ship unpaid, recorded on the finding")

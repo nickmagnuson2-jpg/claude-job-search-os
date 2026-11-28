@@ -77,7 +77,7 @@ every Active todo whose company has reached a terminal pipeline stage.
 
   | Keep | Why |
   |---|---|
-  | `Follow up: <person>` rows | Relationships outlive the opportunity. This is the category Nick most wants preserved. |
+  | `Follow up: <person>` rows | Relationships outlive the opportunity. This is the category the user most wants preserved. |
   | `PARKED — <system build>`, `[INFRA] …` | Infra todos that merely name-drop a company. |
   | "Capture X learnings into …" | Learning tasks survive the company closing. |
   | Anything naming a **live** company alongside the closed one | e.g. a submission package routed through a closed marketplace. |

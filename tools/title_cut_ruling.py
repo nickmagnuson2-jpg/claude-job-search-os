@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
-"""title_cut_ruling.py - Nick's rulings on roles the career scan cut at fetch (the R1 log).
+"""title_cut_ruling.py - the user's rulings on roles the career scan cut at fetch (the R1 log).
 
 Funnel step 1 (data/workstreams/funnel-intake.md, "Start here", 2026-11-17). The nightly
 scan drops roles on title (and a few on location) before scoring; every drop is already
 recorded, with its reason, in the role queue's `cut_at_fetch` list (scanner.py,
-fetch_company_roles). Nothing showed that list to Nick, so a wrong cut was never seen.
-The morning page now lists every cut with a short key, and this tool records Nick's
+fetch_company_roles). Nothing showed that list to the user, so a wrong cut was never seen.
+The morning page now lists every cut with a short key, and this tool records the user's
 "should have shown" ruling on one, with his reason, as one JSON line in a gitignored log.
 
 The autonomy ladder (funnel-intake.md, "Autonomy ladder"): these rulings are the R1
 disagreement log. A title class returns to silent auto-cut only after 20 consecutive cuts
-with 0 corrections from Nick, so a ruling must be Nick's: `--by` defaults to nick, and a
+with 0 corrections from the user, so a ruling must be the user's: `--by` defaults to nick, and a
 session recording its own labels must pass `--by claude`.
 
 Read-only on the queue: it is read directly and never quarantined or rewritten here.
 
 Acceptances (L2b, 2026-11-24). A class can climb only if agreement is recorded too, so
-`accept --scan` records Nick's EXPLICIT acceptance of the cuts the morning page put in front
-of him for the current scan. Nick, NEEDS-NICK 10, 2026-11-24: "a title cut ... that I saw
+`accept --scan` records the user's EXPLICIT acceptance of the cuts the morning page put in front
+of him for the current scan. The user, NEEDS-NICK 10, 2026-11-24: "a title cut ... that I saw
 but didn't correct. Does not count as accepted. I need an explicit acceptance." So nothing
 here infers agreement from silence: a cut counts toward the ladder only through a line in
 one of the two logs. Acceptances live in their own log, written only by this tool, because
@@ -182,7 +182,7 @@ def _check_and_append(root: Path, cut: dict, scanned_at, reason: str, by: str,
     if prior["error"]:
         return 2, {"error": prior["error"]}
     for r in prior["rulings"]:
-        # Per author: a label Claude recorded must never block Nick's own ruling (Grok F3).
+        # Per author: a label Claude recorded must never block the user's own ruling (Grok F3).
         if r.get("role_key") == role_key(cut) and (r.get("by") or "nick") == by:
             return 1, {"error": f"already ruled on {r.get('ruled_at')}: {r.get('reason')}",
                        "ruling": r}
@@ -220,13 +220,13 @@ def resolve_scan(store: dict, scan: str) -> tuple[str | None, str | None]:
 
 
 def shown_cuts(root: Path, scan: str) -> tuple[int, dict]:
-    """The cuts the morning page put in front of Nick for `scan`: its two-minute list, cuts
+    """The cuts the morning page put in front of the user for `scan`: its two-minute list, cuts
     to_review and new against the stored scan before it (morning_page.py "to_look"), decided
     by funnel_state's own functions, never re-derived here.
 
     The CURRENT scan only (b7, 2026-11-24, after Codex r1 F1): the store keeps role keys, not
     the list the page showed, so an older scan's list could only be rebuilt from today's queue
-    and today's scan-targets, and could then include a cut Nick was never shown. Nick's rule
+    and today's scan-targets, and could then include a cut the user was never shown. The user's rule
     is an explicit acceptance of what he saw, so that is refused. For the same reason, a
     scan-targets.yaml changed since the page recorded the scan is refused: to_review would be
     judged against a config the page did not use.
@@ -292,10 +292,10 @@ def shown_cuts(root: Path, scan: str) -> tuple[int, dict]:
 
 def accept(root: Path, scan: str, by: str = "nick",
            now: datetime | None = None) -> tuple[int, dict]:
-    """Record Nick's explicit acceptance of every cut on the page's list for `scan`, except
+    """Record the user's explicit acceptance of every cut on the page's list for `scan`, except
     the ones he ruled "should have shown" (in any scan) and the ones already accepted. This
     command is the only way a cut counts as agreed: a cut that is shown and never accepted
-    counts for nothing (Nick, NEEDS-NICK 10, 2026-11-24). A scan is accepted once: a second
+    counts for nothing (the user, NEEDS-NICK 10, 2026-11-24). A scan is accepted once: a second
     accept of it exits 1."""
     code, got = shown_cuts(root, scan)
     if code:
@@ -349,16 +349,16 @@ def accept(root: Path, scan: str, by: str = "nick",
 
 
 def ladder_events(rulings: list, accepts: list) -> list:
-    """Nick's corrections and acceptances as decision_write.ladder() events, one asked +
+    """The user's corrections and acceptances as decision_write.ladder() events, one asked +
     resolved pair per line; class = the gate's cut reason at cut time (20 distinct values over
-    753 cuts in the 11-24 queue, none carrying a per-role detail). Only Nick's lines count.
+    753 cuts in the 11-24 queue, none carrying a per-role detail). Only the user's lines count.
 
     The outcome is "agree", decision_write's own word; ladder() counts any outcome other than
     "correction" toward the climb, so the word is for consistency, not the count.
 
     lean_shown is False here and ONLY here, never stored in either log: the title-cut rule
     (funnel-intake.md "Autonomy ladder", D2 of 2026-10-28: "20 consecutive cuts with 0
-    corrections") counts every cut Nick explicitly reviewed, and the cut is the gate's action
+    corrections") counts every cut the user explicitly reviewed, and the cut is the gate's action
     under review, not a lean Claude showed him. ladder() skips only lean_shown is True, so an
     absent field would count the same; False is set to state the fact, not because the count
     requires it (Grok full-branch F2, 2026-11-24)."""

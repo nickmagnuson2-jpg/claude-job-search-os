@@ -77,7 +77,7 @@ def record_draft():
               f"no record to compare with what gets sent.")
         return
     print(f"\nDraft captured as {capture_id}.")
-    print("After Nick sends it (or decides not to), record which, in ONE of these forms:")
+    print("After the user sends it (or decides not to), record which, in ONE of these forms:")
     print(f"  PYTHONIOENCODING=utf-8 python3 tools/draft_capture.py confirm {capture_id} unchanged")
     print(f"  PYTHONIOENCODING=utf-8 python3 tools/draft_capture.py confirm {capture_id} edited "
           f"--body-file <file with the sent text> [--screenshot <image>]")
@@ -89,7 +89,7 @@ def record_draft():
           "--lesson \"<text from that row>\", or pass --no-lesson \"<why nothing was learned>\".")
     if waiting > 1:
         print(f"NOTE: {waiting - 1} earlier draft(s) are still unconfirmed "
-              f"(`draft_capture.py pending`). Ask Nick what happened to them.")
+              f"(`draft_capture.py pending`). Ask the user what happened to them.")
 
 
 def consume_draft():

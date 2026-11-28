@@ -100,13 +100,13 @@ def read_queue(repo_root: Path, top: int = 5) -> dict:
     if not isinstance(new, list):
         new = []
     new = [r for r in new if isinstance(r, dict)]
-    # Nick's stated ordering, 2026-09-02: "ranked by fit, and then secondarily by when
+    # The user's stated ordering, 2026-09-02: "ranked by fit, and then secondarily by when
     # they were published." Score first, recency as the tiebreaker. Sorting by date
     # alone floated a 3/10 SEO role above every in-lane role on the first live run.
     # On stale goals (target-drift-1106) no score is trusted, including scores pending rows
     # kept from earlier scans: ordering by them, with an unscored role as 0, put tonight's
     # roles below every leftover (Codex F3 / Grok F1, review r1). Posting date alone,
-    # Nick's secondary key, is the order then, and `order` says so.
+    # The user's secondary key, is the order then, and `order` says so.
     if payload.get("goals_stale") is True:
         order = "posting date (else first seen), newest first (goals.md stale: not ranked by fit)"
         # An undated posting (generic boards write none) sorts by the day the scan first
@@ -147,7 +147,7 @@ def read_queue(repo_root: Path, top: int = 5) -> dict:
         "cut_at_fetch_by_reason": None if cuts is None else dict(
             Counter(c.get("reason", "") for c in cuts)),
         "cut_at_fetch_error": cut_error,
-        # Exact repeats of postings Nick passed on, held back WITH their labels (Grok F6).
+        # Exact repeats of postings the user passed on, held back WITH their labels (Grok F6).
         "skipped_repeats": [r for r in (payload.get("skipped_repeats") or []) if isinstance(r, dict)],
         # The target-drift report and goals.md staleness from THIS scan (target-drift-1106);
         # None on a queue written before that branch.
@@ -166,7 +166,7 @@ def acknowledge(repo_root: Path, keys: list[str] | None = None) -> dict:
 
     Reading does not consume: if /standup dies mid-render the roles must still be
     there tomorrow. Only an explicit ack -- issued after the roles have actually been
-    put in front of Nick -- removes them.
+    put in front of the user -- removes them.
 
     Args:
         keys: role_key values to clear, normally the `ack_keys` from the read that

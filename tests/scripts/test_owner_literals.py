@@ -69,6 +69,8 @@ def test_clean_tree_passes(tmp_path):
     ("call +1 (555) 010-7788", "number"),
     ("see linkedin.com/in/robin-quill-xyz", "handle"),
     ("principal = 'robin'", "name-part"),
+    ("count Robin-words only", "name-part"),
+    ("--robin-deferred flag", "name-part"),
 ])
 def test_a_planted_literal_fails_the_check(tmp_path, line, kind):
     root = make(tmp_path, {**CLEAN, "tools/b.py": f"# {line}\n"})
@@ -83,8 +85,8 @@ def test_the_report_never_prints_the_token(tmp_path):
     assert "Quillfeather" not in r.stdout and "Robin" not in r.stdout
 
 
-@pytest.mark.parametrize("line", ["robinwood lane", "a quillfeathers b", "robin-hood-x",
-                                  "robin@example.com", "pat-robin x"])
+@pytest.mark.parametrize("line", ["robinwood lane", "a quillfeathers b", "robin@example.com",
+                                  "xrobin y"])
 def test_only_whole_tokens_match(tmp_path, line):
     root = make(tmp_path, {"tools/b.py": f"# {line}\n"})
     r, rep = run(root)
@@ -180,3 +182,13 @@ def test_owner_refuses_without_a_name(tmp_path, profile):
                                        ("Cher", "cher"), ("", "")])
 def test_cv_stem_is_the_surname(name, stem):
     assert facts.cv_stem(name) == stem
+
+
+def test_profile_flag_reads_tokens_from_another_file(tmp_path):
+    root = make(tmp_path, {**CLEAN, "tools/b.py": "# Robin\n"}, profile=None)
+    other = tmp_path / "elsewhere.md"
+    other.write_text(PROFILE)
+    r, rep = run(root, "--profile", str(other))
+    assert r.returncode == 1 and rep["hits"][0]["path"] == "tools/b.py"
+    r, _ = run(root, "--profile", str(tmp_path / "missing.md"))
+    assert r.returncode == 2

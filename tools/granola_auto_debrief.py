@@ -155,7 +155,7 @@ def vault_for_project(project: str, pconfig: dict = None) -> Path:
 
     The destination seam: a project rule may carry `vault: <path>`. Work meetings
     belong in a work vault, not personal-OS, and this keeps that a one-line config
-    change instead of a rewrite once Nick is employed.
+    change instead of a rewrite once the user is employed.
     """
     for rule in (pconfig or {}).get("rules", []):
         if rule.get("project") == project and rule.get("vault"):
@@ -537,7 +537,7 @@ def format_inbox_entry(meeting: dict, analysis: dict, meeting_type: str = "netwo
 
     meeting_type selects the destination vault's idiom: a 'personal' entry points
     at /meeting and names its project, a 'networking' entry points at /debrief.
-    Pointing a personal-OS call at /debrief is what sent Nick into the interview
+    Pointing a personal-OS call at /debrief is what sent the user into the interview
     rubric for a partner meeting on 2026-08-06.
 
     Args:

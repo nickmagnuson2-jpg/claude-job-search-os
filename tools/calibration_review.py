@@ -13,7 +13,7 @@ adjudication before they harden into scoring weight. This tool is that step:
                extractor_label, records human_color + human_labeled=true.
                Prints a diff of what changed.
 
-Nick edits the worksheet in Obsidian; nothing is fabricated — a blank COLOR just
+The user edits the worksheet in Obsidian; nothing is fabricated — a blank COLOR just
 means no added context. Read-only on everything except company-outcomes.json (and
 only on `apply`). Regenerate the ledger afterward with `scorer_eval.py ledger`.
 
@@ -67,7 +67,7 @@ BUCKETS = [
      lambda r: r.get("final_label") == "engaged" and not (r.get("needs_review") or r.get("disagreement"))),
     ("REJECTED-EARLY (applied, screened out) — confirm or correct",
      lambda r: r.get("final_label") == "rejected-early" and not (r.get("needs_review") or r.get("disagreement"))),
-    ("NICK-DECLINED (you passed) — confirm or correct",
+    ("USER-DECLINED (you passed) — confirm or correct",
      lambda r: r.get("final_label") == "nick-declined" and not (r.get("needs_review") or r.get("disagreement"))),
     ("UNLABELED (backlog / pending / never pursued) — add color; relabel any that had a process",
      lambda r: r.get("final_label") == "unlabeled" and not (r.get("needs_review") or r.get("disagreement"))),

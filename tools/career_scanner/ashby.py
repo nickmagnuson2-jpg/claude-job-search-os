@@ -132,7 +132,7 @@ def _fetch_board(slug: str, errors: list | None, include_compensation: bool) -> 
         if state == "live":
             # A live board with postings is not "no board". With 0 postings it is an
             # empty board: detect_board reads `postings` and keeps it a scan target that
-            # /standup names (Nick 2026-11-19, "empty boards can stay scan targets, but I
+            # /standup names (owner ruling, 2026-11-19, "empty boards can stay scan targets, but I
             # want them to bring it up").
             errors.append({"reason": f"posting API HTTP 404, but the hosted board is live "
                                      f"({detail} postings): {HOSTED}{quote_segment(slug)}",

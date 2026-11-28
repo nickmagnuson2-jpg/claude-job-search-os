@@ -1,16 +1,16 @@
 ---
 name: outreach-batch
-description: Batch cold outreach for a company — finds and ranks contacts (contact_finder + evidence gate), writes an Outreach Brief for each of the top N to one review queue file, stops for Nick's spine, then drafts a Nick-voice cold email from each stated spine with provenance tags. No auto-send; you approve/edit/send each one.
+description: Batch cold outreach for a company — finds and ranks contacts (contact_finder + evidence gate), writes an Outreach Brief for each of the top N to one review queue file, stops for the user's spine, then drafts a user-voice cold email from each stated spine with provenance tags. No auto-send; you approve/edit/send each one.
 argument-hint: <company-name> [count] [draft:N]
 user-invocable: true
 allowed-tools: Read(*), Glob(data/*), Grep(data/*), Write(output/**), Write(data/networking.md), Bash(*), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch
 ---
 
-# Outreach Batch — Contact Finder → Ranked Briefs → Nick's Spine → Drafts → Review Queue
+# Outreach Batch — Contact Finder → Ranked Briefs → the user's Spine → Drafts → Review Queue
 
 Wire the acquisition engine (`tools/contact_finder.py`) through the ranking gate
 (from `/scan-contacts`) into batch cold-email drafting (from `/cold-outreach`),
-landing everything in ONE review queue file. Nick reviews, edits, and sends each
+landing everything in ONE review queue file. The user reviews, edits, and sends each
 draft on his own — **nothing is auto-sent**.
 
 This skill is orchestration only. It does NOT reimplement the evidence gate, the
@@ -41,14 +41,14 @@ If no arguments, show this usage block and stop.
 ### Step 1: Profile guard
 
 Confirm `data/profile.md` and `data/goals.md` exist with real content (not TODOs).
-If either is missing/placeholder, stop and tell Nick to run `/import-cv` or fill
+If either is missing/placeholder, stop and tell the user to run `/import-cv` or fill
 `data/goals.md`. (Same guard as `/scan-contacts` and `/cold-outreach`.)
 
 ### Step 2: Acquire + gate + rank (delegate to /scan-contacts logic)
 
 Run the `/scan-contacts` pipeline for the company, Steps 2–5:
 1. `PYTHONIOENCODING=utf-8 python3 tools/contact_finder.py --company "<company>" --num <count>` — deterministic acquisition.
-2. **Evidence-span employment gate (MANDATORY):** quote-or-drop every candidate on provable CURRENT employment at THIS company. This is the fabrication guard — these are strangers Nick cannot sanity-check from memory. Drop anyone without a citable current-employment quote. (scan-contacts Step 3.)
+2. **Evidence-span employment gate (MANDATORY):** quote-or-drop every candidate on provable CURRENT employment at THIS company. This is the fabrication guard — these are strangers the user cannot sanity-check from memory. Drop anyone without a citable current-employment quote. (scan-contacts Step 3.)
 3. Rank survivors on role_proximity / warm_tie / reachability / personalization_surface (scan-contacts Step 4).
 
 Report honest-signal handling exactly as `/scan-contacts` does (an `exa_error` or `all_filtered` is a tooling miss, NOT "nobody works here").
@@ -62,7 +62,7 @@ generic-coded email fails worse than one fewer draft. Note who you dropped and w
 ### Step 4: Brief each one, then STOP for the spine (delegate to /cold-outreach Steps 4 and 5b)
 
 **Batch does not exempt the `/cold-outreach` default (changed 2026-10-01): no draft is written
-before Nick states the spine.** This step previously went straight from research to drafting; that
+before the user states the spine.** This step previously went straight from research to drafting; that
 contradicted `/cold-outreach` Step 5b and is closed as of 2026-10-06.
 
 For EACH selected contact:
@@ -72,13 +72,13 @@ For EACH selected contact:
   positioning, the hook, hard don'ts. Write every Brief to the queue file (Step 5) with status
   `AWAITING-SPINE`.
 
-Then **stop and ask Nick for the spine**: the organizing claim, the hook, the proofs, the ask. He
+Then **stop and ask the user for the spine**: the organizing claim, the hook, the proofs, the ask. He
 may give one spine that covers several contacts or one per contact. A contact with no stated spine
 stays `AWAITING-SPINE` and gets no draft.
 
 ### Step 4b: Draft from the spine (delegate to /cold-outreach Steps 6-7)
 
-For each contact whose spine Nick has stated, run the `/cold-outreach` drafting flow — do not
+For each contact whose spine the user has stated, run the `/cold-outreach` drafting flow — do not
 shortcut it, and do not batch-generate templated variants. Items 2-4 below run only here:
 
 1. **Step 4 (research-personalization gate):** a real Exa pass on the company + this
@@ -126,7 +126,7 @@ Write all Briefs, and later the drafts, to `output/outreach-queue/MMDDYY-<compan
 
 **Outreach Brief:** <why-now · verified recipient facts · sourced proofs · positioning · hook · hard don'ts>
 
-**Spine (Nick's, verbatim):** <organizing claim · hook · proofs · ask, or blank while AWAITING-SPINE>
+**Spine (the user's, verbatim):** <organizing claim · hook · proofs · ask, or blank while AWAITING-SPINE>
 
 **Subject:** <subject, after the spine>
 
@@ -146,11 +146,11 @@ with the CV path when **CV:** is attached, write
 ```
 
 Contacts that hit a `NEEDS-RESEARCH` or `NEEDS-SPINE` stop appear in the queue with
-that flag and no body, so Nick can decide whether to source the missing piece.
+that flag and no body, so the user can decide whether to source the missing piece.
 
 ### Step 6: Present summary + send instructions
 
-Show a compact table (rank, name, role, status, subject once drafted) and point Nick to the queue
+Show a compact table (rank, name, role, status, subject once drafted) and point the user to the queue
 file. After Step 4 the table shows Briefs awaiting his spine; after Step 4b it shows drafts. Remind him: review/edit in the file, then to send any one, either invoke
 `/cold-outreach "<Name>" "<Company>"` (which reopens the full single flow) or use
 the per-contact "To send" stub. **This skill never opens Gmail or sends.**
@@ -158,15 +158,15 @@ the per-contact "To send" stub. **This skill never opens Gmail or sends.**
 ### Step 7: Logging
 
 Do NOT auto-log to `data/networking.md` / `data/outreach-log.md` at batch time —
-these are drafts, not sends. Logging happens per-contact when Nick actually sends
+these are drafts, not sends. Logging happens per-contact when the user actually sends
 (handled by `/cold-outreach` Step 9, or log manually on send). You MAY add gated
 contacts to `data/networking.md` as `Source: exa-scan` rows (as `/scan-contacts`
-Step 6 does) if Nick asks — otherwise leave the roster untouched.
+Step 6 does) if the user asks — otherwise leave the roster untouched.
 
 ## Notes
 
 - **No auto-send is a hard invariant of this skill.** The whole point of a review
-  queue is a human gate between batch generation and Nick's outbox.
+  queue is a human gate between batch generation and the user's outbox.
 - Public-repo PII gate: examples here are placeholders; real names appear only at
   runtime in `output/outreach-queue/` (gitignored output). Run `/audit-pii` before
   committing any change to this skill.

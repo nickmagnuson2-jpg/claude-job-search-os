@@ -14,9 +14,9 @@ Ad schema (one object per listing; copy text verbatim, do not summarize):
   {"title", "company", "location", "description", "url", "ad_date", "department", "team"}
   title and company are required; the rest may be "" when the listing does not show them.
 
-THE SCORE ONLY RANKS (Nick, 2026-11-06). It used to set the status through cutoffs
+THE SCORE ONLY RANKS (owner ruling, 2026-11-06). It used to set the status through cutoffs
 (shortlisted >= 7, maybe 5-6, skip <= 4), and only shortlisted roles were proposed. On the
-back-test that day it separated roles Nick wanted from roles he passed on at AUC 0.60 (172
+back-test that day it separated roles the user wanted from roles he passed on at AUC 0.60 (172
 pipeline rows), and 16 of 28 wanted roles with posting text scored skip. Until a rebuilt
 score clears the back-test, status is `listed` for every role that passes the location gate
 and `excluded` for one that does not; proposals are every listed role, highest score first,
@@ -107,7 +107,7 @@ def cached_index(cache_text: str) -> tuple[set, set, set]:
 
 def _cached(ad: dict, past: list, cached: list, repeats: list) -> None:
     """File a cached ad, with the same history verdict the nightly scanner gives it: a held-back
-    ad (an exact repeat of a posting Nick passed on, or an ad at a company that declined him)
+    ad (an exact repeat of a posting the user passed on, or an ad at a company that declined him)
     goes to the visible held-back list, not `cached`, which the skill reports as a count
     (Codex F1 / Grok F2 r1; Codex F1 r2; R9 2026-11-18)."""
     h = history(ad, past)
@@ -139,7 +139,7 @@ def _ad_ids(ad: dict) -> list:
 
 
 def machine_verdicts(cache_text: str) -> dict:
-    """id -> {status, version} for each row THIS SCRIPT wrote. A row Nick wrote by hand
+    """id -> {status, version} for each row THIS SCRIPT wrote. A row the user wrote by hand
     carries no marker and is absent: his verdicts are never re-judged."""
     out = {}
     for line in cache_text.splitlines():
@@ -229,7 +229,7 @@ def assess(ads: list, root: Path) -> dict:
                 continue
             row["reason"] = f"{reason} (re-checked under new rules; was {was})"
             row["rechecked"] = True
-        # Pipeline history (Nick, 2026-11-06): every role is labelled. A held-back role (an
+        # Pipeline history (owner ruling, 2026-11-06): every role is labelled. A held-back role (an
         # exact repeat of a posting he passed on, or a role at a company that declined him,
         # R9 2026-11-18) goes onto skipped_repeats with its label, never silently.
         h = history(ad, past)
@@ -240,7 +240,7 @@ def assess(ads: list, root: Path) -> dict:
         if h["already_in_pipeline"]:
             row["already_in_pipeline"] = True
         if h["possible_match"]:
-            row["possible_match"] = h["possible_match"]   # Nick decides, never dropped
+            row["possible_match"] = h["possible_match"]   # the user decides, never dropped
         new.append(row)
     # A role already in the pipeline as the same role is not proposed again; a different
     # role at a company with history is, carrying its label.

@@ -94,7 +94,7 @@ def load_scoring_context(repo_root: Path, today: date | None = None) -> dict:
     if profile_text is not None:
         result["skills"] = _extract_skills(profile_text)
 
-    # Revealed-fit overlay (deterministic; distilled from Nick's 52 hand-labels).
+    # Revealed-fit overlay (deterministic; distilled from the user's 52 hand-labels).
     result["fit_spec"] = load_fit_spec(repo_root)
 
     return result
@@ -117,7 +117,7 @@ def load_fit_spec(repo_root: Path) -> dict:
     """Load the revealed-fit overlay (data/calibration/fit-spec.yaml), or {}.
 
     The overlay encodes the title-shape screen + reasoned not-fit taxonomy from
-    Nick's 52 hand-labels (output/analysis/071526-fit-function.md), letting the
+    the user's 52 hand-labels (output/analysis/071526-fit-function.md), letting the
     scorer rank against his REVEALED fit function, not just the STATED thesis in
     goals.md. Graceful by design: a missing file, missing PyYAML, or a parse error
     all return {} so score_role behaves exactly as before (overlay = 0).
@@ -144,7 +144,7 @@ _PERIOD_AFTER_WORD = re.compile(r"(\w+)\.(?=\s|$)")
 _TITLE_ABBREVIATIONS = {"asst", "assoc", "exec", "dept", "corp", "intl", "govt", "mgmt",
                         "admin", "mktg", "coord", "supv", "engr", "prog", "tech", "natl"}
 _LAST_REVIEWED = re.compile(r"^Last reviewed:\s*(\S+)", re.MULTILINE)
-# Days goals.md may go unreviewed before the scorer refuses to rank (Nick, 2026-11-06:
+# Days goals.md may go unreviewed before the scorer refuses to rank (owner ruling, 2026-11-06:
 # "14 days"). target-drift-1106.
 GOALS_FRESH_DAYS = 14
 
@@ -164,7 +164,7 @@ def _target_criteria(text: str) -> list[str]:
 def _extract_target_titles(text: str) -> list[str]:
     """The titles on the Open to Work line inside goals.md `## Target Criteria`.
 
-    That line is the one source for target titles (Nick, 2026-11-06: "LinkedIn is true").
+    That line is the one source for target titles (owner ruling, 2026-11-06: "LinkedIn is true").
     Nothing else in the file is read: until target-drift-1106 a "Role types" heading
     anywhere in goals.md started a list, so a superseded ranked list kept feeding the
     scorer after a thesis refresh. Titles are semicolon-separated. The list
@@ -365,13 +365,13 @@ def score_role(role: dict, context: dict) -> int:
 def _fit_overlay_adjustment(role: dict, fit_spec: dict) -> float:
     """Revealed-fit deterministic overlay: points added to the raw 4-dim score.
 
-    Encodes the title-shape screen and the reasoned not-fit taxonomy from Nick's
+    Encodes the title-shape screen and the reasoned not-fit taxonomy from the user's
     52 hand-labels (output/analysis/071526-fit-function.md):
       - an in-lane title (Deployment Strategist / Forward Deployed) is necessary
         but NOT sufficient — if the scope reads GTM/quota/CS it is screened out
         (the Context case);
       - CoS/BizOps/CS/Growth titles and off-lane domains (CPQ/deal-pricing) are
-        reasoned down-ranks (Nick's own declines — the highest-signal negatives).
+        reasoned down-ranks (the user's own declines — the highest-signal negatives).
     Returns 0.0 when no fit_spec is loaded, so the scorer is unchanged without it.
     """
     if not fit_spec:

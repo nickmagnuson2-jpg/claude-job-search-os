@@ -65,13 +65,13 @@ Proceed to Step 2 with the resolved `destinations[]`. If the script fails or ret
 
 ### Step 1.2: Record who reached whom (required for a contact note)
 
-If `direction_needed` is `true`, ask Nick once, naming the contact:
+If `direction_needed` is `true`, ask the user once, naming the contact:
 
 > "Did Sam reach you, or did you reach Sam?"
 
 Map the answer, and set it as `"direction"` on every `contact_note` in `destinations[]`:
-- they reached Nick (they wrote, replied, called, texted) → `"in"`. This also marks the contact's newest open `outreach-log.md` row `Replied`.
-- Nick reached them (he sent, replied, followed up) → `"out"`.
+- they reached the user (they wrote, replied, called, texted) → `"in"`. This also marks the contact's newest open `outreach-log.md` row `Replied`.
+- The user reached them (he sent, replied, followed up) → `"out"`.
 - both, in this one note (he sent, and they replied) → `"both"`. This counts as a reply and a send, and also marks the outreach row `Replied`.
 - neither (a meeting, an observation, something heard about them) → `"none"`.
 
@@ -79,7 +79,7 @@ Never infer the direction from the note's wording, even when it reads like a rep
 
 ### Step 1.5: Structure decision and accomplishment captures
 
-If any destination `type` is `decision` or `accomplishment`, the entry is a chronological log entry that should be structured, not a flat sentence. Before writing, prompt Nick for the missing fields, assemble a multi-line body, and pass THAT as `--note` in Step 3 (not the raw `$ARGUMENTS`). The writer adds the `## YYYY-MM-DD` header, so do not include a date header in the assembled body.
+If any destination `type` is `decision` or `accomplishment`, the entry is a chronological log entry that should be structured, not a flat sentence. Before writing, prompt the user for the missing fields, assemble a multi-line body, and pass THAT as `--note` in Step 3 (not the raw `$ARGUMENTS`). The writer adds the `## YYYY-MM-DD` header, so do not include a date header in the assembled body.
 
 **For a `decision`** ask (skip any already clear from the note):
 - What did you decide?
@@ -103,7 +103,7 @@ What landed: [win]
 Why it matters: [significance]
 ```
 
-**Escape hatch:** if Nick says "just log it" / "skip the questions" or gives a one-liner and declines to elaborate, write the raw note flat (no assembly). Don't force the fields when he wants speed.
+**Escape hatch:** if the user says "just log it" / "skip the questions" or gives a one-liner and declines to elaborate, write the raw note flat (no assembly). Don't force the fields when he wants speed.
 
 ### Step 2: Read Target File(s)
 
@@ -133,11 +133,11 @@ Parse the response:
 
 If the script fails or classify returned empty destinations: fall back to writing `data/notes.md` as general_note. Never for a `direction_required` refusal: that means Step 1.2 was skipped, so go back to Step 1.2, ask the direction, and rerun with ONLY the refused `contact_note` destinations (every one, if the note names several contacts), now carrying the direction (in a multi-destination call the other destinations were already written, so rerunning the whole list writes them twice); the note belongs in `networking.md`.
 
-A `possible_duplicate_reply` refusal (direction `in` or `both`; nothing in the call was written) means the contact's newest entry is already a reply with no message from Nick after it, shown in `existing` (or that this same call already carries a reply note for that contact); nothing was written for that contact. Show Nick the entry. Because the call wrote nothing, always rerun it: without that contact note if the note is the same reply (it is already counted), with that destination as direction `out` if the refused direction was `both` (so Nick's message is still counted), or with `"new_reply": true` on it if Nick says it is a new message. Every other destination in the call is rerun unchanged. (This differs from `direction_required` above, where the other destinations were already written and only the refused note is rerun.) Rerun that one destination with `"new_reply": true` only if he says it is a new message from them.
+A `possible_duplicate_reply` refusal (direction `in` or `both`; nothing in the call was written) means the contact's newest entry is already a reply with no message from the user after it, shown in `existing` (or that this same call already carries a reply note for that contact); nothing was written for that contact. Show the user the entry. Because the call wrote nothing, always rerun it: without that contact note if the note is the same reply (it is already counted), with that destination as direction `out` if the refused direction was `both` (so the user's message is still counted), or with `"new_reply": true` on it if the user says it is a new message. Every other destination in the call is rerun unchanged. (This differs from `direction_required` above, where the other destinations were already written and only the refused note is rerun.) Rerun that one destination with `"new_reply": true` only if he says it is a new message from them.
 
 A `locked` refusal means another `/remember`, `/follow-up` or `/networking` held `data/networking.md` for 30 seconds. This call holds that lock from its pre-flight to its last destination, so nothing in it was written: rerun the whole call once the other writer has finished.
 
-A `not_found` refusal on a `contact_note` means the contact is not in the Contacts table of `data/networking.md`: the note is logged through `networking_write.py log` (the only writer of that file, since 2026-11-04), which logs only to a listed contact, and nothing was written for it. This is not a script failure, so do not fall back to `data/notes.md`. The refusal comes from the pre-flight, so nothing in the call was written (the same holds for `file_not_found`, a missing `networking.md`). Ask Nick whether to add the contact (`PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . add "<Name>" --company "<Company>"`), then rerun the whole call, or rerun it without that `contact_note` if he does not want the contact added.
+A `not_found` refusal on a `contact_note` means the contact is not in the Contacts table of `data/networking.md`: the note is logged through `networking_write.py log` (the only writer of that file, since 2026-11-04), which logs only to a listed contact, and nothing was written for it. This is not a script failure, so do not fall back to `data/notes.md`. The refusal comes from the pre-flight, so nothing in the call was written (the same holds for `file_not_found`, a missing `networking.md`). Ask the user whether to add the contact (`PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . add "<Name>" --company "<Company>"`), then rerun the whole call, or rerun it without that `contact_note` if he does not want the contact added.
 
 ### Step 4: Confirm
 

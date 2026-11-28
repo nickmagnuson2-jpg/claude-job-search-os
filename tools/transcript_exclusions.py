@@ -58,7 +58,7 @@ PHRASES = [
     r"commoditi[sz]ed",
 ]
 # Near-misses that must NOT fire. "never mind" / "I've never seen" are conversational,
-# not exclusions; matching them would train Nick to ignore the output.
+# not exclusions; matching them would train the user to ignore the output.
 _PHRASE_RES = [(re.compile(rf"\b{p}\b", re.I), p) for p in PHRASES]
 
 # --wide: low-precision second pass, kept in a SEPARATE array. Never merged into hits.
@@ -72,7 +72,7 @@ _WIDE_RE = re.compile(r"never|not\s|don't|won't|no longer|commoditi|table stakes
 _TRANSCRIPT_HEADING_RE = re.compile(r"^##\s+Verbatim transcript\s*$", re.I)
 # The body ENDS at the next heading or horizontal rule. Verified against a live file:
 # the transcript is followed by `---` and a `## Granola Private Notes` section holding
-# Nick's TYPED notes, which carry no speaker markers. "Everything after the heading"
+# The user's TYPED notes, which carry no speaker markers. "Everything after the heading"
 # swallows them into the final speaker segment and can report typed text as something
 # the interviewer said out loud.
 _BODY_END_RE = re.compile(r"^(##\s|---\s*$)")
@@ -119,7 +119,7 @@ def parse_speaker_labels(text: str) -> dict:
     names = {}
     for label, canon in (("me", "Me"), ("them", "Them"),
                          ("microphone", "Me"), ("speaker", "Them")):
-        # Matches "Me = Nick", "Them: = Jane Doe", "'Microphone' = Nick".
+        # Matches "Me = the user", "Them: = Jane Doe", "'Microphone' = the user".
         m = re.search(rf"['\"`]?{label}['\"`]?:?\s*=\s*([^.;,]+)", note, re.I)
         if m and canon not in names:
             names[canon] = m.group(1).strip().strip("*`'\" ")

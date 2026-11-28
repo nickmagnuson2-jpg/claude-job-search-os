@@ -420,4 +420,4 @@ nothing said which got what, so both accumulated both and the workstream drifted
 
 The memory corpus is where a rule goes to be FOUND, by grep. This document is where it goes to
 be USED. Landing a method learning only in memory leaves the method unaware of it -- which is
-exactly what happened on 2026-09-21 until Nick asked where the updates had been going.
+exactly what happened on 2026-09-21 until the user asked where the updates had been going.
