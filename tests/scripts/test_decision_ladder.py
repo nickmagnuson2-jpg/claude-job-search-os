@@ -67,7 +67,7 @@ def rule_and_resolve(root, capsys, qid, option, flag="--same-reason"):
     f.write_text(f.read_text(encoding="utf-8")
                  + f"\nRULING {qid} | option: {option} | reason: because | window: aa\n",
                  encoding="utf-8")
-    args = ["resolve", qid] + ([flag] if flag else [])
+    args = ["resolve", qid] + ([flag] if flag else ["--why", "a test correction"])
     return run(root, capsys, *args)
 
 
@@ -315,3 +315,53 @@ def test_routing_still_reads_the_workstreams_table(main, capsys):
 def test_newest_org_row_helper():
     assert dw.newest_org_row(NEW_TABLE.splitlines()) == ["**org** (job-search-new) [abc123]"]
     assert dw.newest_org_row(["no table here"]) == []
+
+
+# --- S6 (overnight-112926): first picks made before the lean, and the shown-ruling clock -------
+# Org 9f 12:3x: last_ruling_at is the latest BLIND ruling, so the 21 shown-lean rulings of 11-28
+# were invisible in it. A first pick recorded before the lean is shown is blind to the lean, so
+# it feeds the rung with its own outcome against the hidden prediction.
+
+def picked(i, cls, first_outcome, day):
+    return [asked(i, cls, shown=True),
+            {"type": "resolved", "id": f"Q{i}", "outcome": "agree", "lean_shown": True,
+             "picked_before_lean": True, "first_pick": "a", "first_pick_outcome": first_outcome,
+             "at": (T0 + timedelta(days=day)).isoformat()}]
+
+
+def test_last_shown_ruling_at_is_reported_beside_the_blind_one():
+    evs = history(["agree"], cls="scope") + history(["agree"], cls="scope", shown=True, start=2)
+    evs[-1]["at"] = (T0 + timedelta(days=3)).isoformat()
+    c = dw.ladder(evs, now=at(10))["scope"]
+    assert c["last_ruling_at"] == (T0).isoformat()
+    assert c["last_shown_ruling_at"] == (T0 + timedelta(days=3)).isoformat()
+    assert c["days_since_shown_ruling"] == 7
+
+
+def test_no_shown_ruling_leaves_the_shown_clock_empty():
+    c = dw.ladder(history(["agree"]), now=at(5))["workstream-status"]
+    assert c["last_shown_ruling_at"] is None and c["days_since_shown_ruling"] is None
+
+
+def test_twenty_first_picks_before_the_lean_climb_to_r2():
+    evs = []
+    for n in range(20):
+        evs += picked(n + 1, "scope", "agree", n)
+    c = dw.ladder(evs, now=at(21))["scope"]
+    assert c["first_picks"] == 20 and c["rung"] == "R2"
+    assert c["shown_rulings"] == 0                     # a first pick is not a shown-lean ruling
+
+
+def test_a_first_pick_correction_demotes():
+    evs = []
+    for n in range(20):
+        evs += picked(n + 1, "scope", "agree", n)
+    evs += picked(21, "scope", "correction", 21)
+    c = dw.ladder(evs, now=at(22))["scope"]
+    assert c["rung"] == "R1" and c["corrections"] == 1 and c["first_pick_corrections"] == 1
+
+
+def test_a_new_direction_outcome_counts_as_a_correction():
+    evs = history(["agree"] * 20 + ["new-direction"])
+    c = dw.ladder(evs, now=at(30))["workstream-status"]
+    assert c["rung"] == "R1" and c["corrections"] == 1 and c["new_directions"] == 1

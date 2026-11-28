@@ -412,3 +412,112 @@ def test_summary_json_drops_the_records(tmp_path, capsys):
     assert set(out) == {"total", "lanes", "due_total"}
     assert _ll.main(["--memory-dir", str(mem), "--repo-root", str(tmp_path), "--json"]) == 0
     assert "records" in _json.loads(capsys.readouterr().out)
+
+
+# ---------------------------------------------------------------- the rulings lane (S6, 11-29)
+# Baseline 2026-11-28: `/usr/bin/grep -c questions.jsonl tools/learning_ledger.py` = 0, so a
+# correction Nick made in the decision queue never reached any learning lane.
+
+import decision_write as dw  # noqa: E402
+
+
+def queue_repo(tmp_path, events):
+    root = tmp_path / "main"
+    (root / ".git").mkdir(parents=True)
+    q = root / "data" / "run-manifest" / "questions.jsonl"
+    q.parent.mkdir(parents=True)
+    q.write_text("".join(json.dumps(dw.sealed(e)) + "\n" for e in events), encoding="utf-8")
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    return root, mem
+
+
+def _asked(i, owner="alpha-work", cls="scope"):
+    return {"type": "asked", "id": f"Q{i}", "owner": owner, "class": cls, "question": f"q{i}?"}
+
+
+def _resolved(i, outcome, option="b", why=None):
+    e = {"type": "resolved", "id": f"Q{i}", "at": f"2026-11-2{i}T10:00:00+00:00",
+         "outcome": outcome, "option": option}
+    if why:
+        e["why"] = why
+    return e
+
+
+def _candidate(i, why, option="b"):
+    return {"type": "rule-candidate", "id": f"Q{i}", "at": f"2026-11-2{i}T10:00:01+00:00",
+            "why": why, "option": option, "predicted": "a", "owner": "alpha-work", "class": "scope"}
+
+
+def test_a_rule_candidate_is_a_due_record_in_the_rulings_lane(tmp_path):
+    root, mem = queue_repo(tmp_path, [_asked(1), _resolved(1, "correction", why="w one"),
+                                      _candidate(1, "w one")])
+    report = ll.collect(root, mem)
+    recs = [r for r in report["records"] if r["lane"] == "rulings"]
+    assert len(recs) == 1
+    r = recs[0]
+    assert r["ref"] == "questions.jsonl:Q1" and r["what"] == "w one"
+    assert r["due"] is True and r["disposition"] == ll.DISPOSITION_OPEN
+    assert report["lanes"]["rulings"]["due"] == 1
+
+
+def test_a_closed_candidate_is_promoted_and_not_due(tmp_path):
+    root, mem = queue_repo(tmp_path, [
+        _asked(1), _resolved(1, "correction", why="w"), _candidate(1, "w"),
+        {"type": "candidate-closed", "id": "Q1", "at": "2026-11-22T00:00:00+00:00",
+         "to": "memory/feedback_x.md"}])
+    r = [r for r in ll.collect(root, mem)["records"] if r["lane"] == "rulings"][0]
+    assert r["due"] is False and r["disposition"] == ll.DISPOSITION_DONE
+    assert "memory/feedback_x.md" in r["evidence"]
+
+
+def test_a_correction_from_before_the_why_field_is_listed_never_due(tmp_path):
+    root, mem = queue_repo(tmp_path, [_asked(1), _resolved(1, "correction")])
+    r = [r for r in ll.collect(root, mem)["records"] if r["lane"] == "rulings"][0]
+    assert r["due"] is False and "no why recorded" in r["evidence"]
+
+
+def test_a_new_direction_is_a_rulings_record(tmp_path):
+    root, mem = queue_repo(tmp_path, [_asked(1), _resolved(1, "new-direction", option="none",
+                                                           why="redo"), _candidate(1, "redo", "none")])
+    recs = [r for r in ll.collect(root, mem)["records"] if r["lane"] == "rulings"]
+    assert len(recs) == 1 and recs[0]["due"] is True
+
+
+def test_agreements_and_amendments_are_not_rulings_records(tmp_path):
+    root, mem = queue_repo(tmp_path, [_asked(1), _resolved(1, "agree", option="a"),
+                                      _asked(2), _resolved(2, "amendment", option="a")])
+    assert "rulings" not in ll.collect(root, mem)["lanes"]
+
+
+def test_no_queue_or_no_main_checkout_is_not_an_error(tmp_path):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    assert "rulings" not in ll.collect(tmp_path, mem)["lanes"]     # no .git: not a checkout
+    (tmp_path / ".git").mkdir()
+    assert "rulings" not in ll.collect(tmp_path, mem)["lanes"]     # a checkout, no queue file
+
+
+def test_a_corrupt_queue_is_a_defect_record_never_due(tmp_path):
+    root, mem = queue_repo(tmp_path, [_asked(1)])
+    q = root / "data" / "run-manifest" / "questions.jsonl"
+    q.write_text(q.read_text(encoding="utf-8") + "not json\n", encoding="utf-8")
+    recs = [r for r in ll.collect(root, mem)["records"] if r["lane"] == "rulings"]
+    assert len(recs) == 1 and recs[0]["due"] is False
+    assert "queue defect" in recs[0]["evidence"]
+
+
+def test_a_worktree_reads_the_main_checkout_queue(tmp_path):
+    root, mem = queue_repo(tmp_path, [_asked(1), _resolved(1, "correction", why="w"),
+                                      _candidate(1, "w")])
+    (root / ".git" / "worktrees" / "x").mkdir(parents=True)
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    (wt / ".git").write_text(f"gitdir: {root / '.git' / 'worktrees' / 'x'}\n", encoding="utf-8")
+    assert ll.collect(wt, mem)["lanes"]["rulings"]["records"] == 1
+
+
+@pytest.mark.live_data(LIVE_MEMORY, "data/run-manifest/questions.jsonl")
+def test_the_live_ledger_lists_a_rulings_lane():
+    report = ll.collect(REPO_ROOT, LIVE_MEMORY)
+    assert report["lanes"]["rulings"]["records"] >= 3       # Q32, Q44, Q49 corrections (11-28)

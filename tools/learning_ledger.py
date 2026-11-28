@@ -10,6 +10,8 @@ drain that runs without a human:
     memory/lessons.md S1     | # | Pattern | Rule | Date |    none           none
     memory/lessons.md S2     | Pattern | Rule | Occ | Prom |  none           documented, no scanner
     anti-pattern-tracker.md  ### heading + **Status:**       none           read by prep, no ladder
+    run-manifest/questions.jsonl  sealed JSON events         YES (resolve)  close-candidate
+                             (the rulings lane, S6 2026-11-29: a correction's one-line why)
 
 So "is this the 2nd fire?" -- the question the whole loop turns on -- can only be answered
 for two of the five, and "what is due for promotion across everything" cannot be answered at
@@ -210,11 +212,60 @@ def read_antipatterns(path: Path) -> list[dict]:
     return out
 
 
+def read_rulings(repo_root: Path) -> list[dict]:
+    """The sixth lane (S6, 2026-11-29): Nick's corrections in the decision queue. Before it, a
+    ruling that overturned the organizer's prediction reached no learning lane at all
+    (`grep -c questions.jsonl` on this file read 0 on 2026-11-28).
+
+    Read through decision_write, from the MAIN checkout (a worktree reads the live queue, as
+    every decision_write command does). One record per correction or new-direction ruling:
+      - with a rule-candidate event (the one-line why resolve now demands): due until a
+        candidate-closed event says where the rule went, then promoted;
+      - without one (resolved before the why existed): listed, never due, because there is no
+        why to turn into a rule and inventing one would be a guess.
+    Agreements and amendments are not records: they confirm the prediction, nothing to learn.
+    No main checkout or no queue file is an empty lane, not an error; a queue line that does
+    not parse is one defect record, never due."""
+    import decision_write as dw
+    try:
+        p = dw.paths(dw.resolve_main(repo_root))
+    except dw.Refusal:
+        return []
+    if not p["questions"].is_file():
+        return []
+    events, problems = dw.read_lines(p["questions"])
+    if problems:
+        return [{"lane": "rulings", "ref": "questions.jsonl", "what": problems[0], "when": "",
+                 "occurrences": 0, "disposition": DISPOSITION_OPEN, "due": False,
+                 "evidence": f"queue defect: {len(problems)} line(s); run decision_write.py check"}]
+    cands = {c["id"]: c for c in dw.rule_candidates(events)}
+    out = []
+    for e in events:
+        if e.get("type") != "resolved" or e.get("outcome") not in dw.CORRECTING:
+            continue
+        c = cands.get(e["id"])
+        base = {"lane": "rulings", "ref": f"questions.jsonl:{e['id']}", "when": e.get("at") or "",
+                "occurrences": 1}
+        if c is None:
+            out.append(dict(base, what=e.get("reason") or e["id"], disposition=DISPOSITION_OPEN,
+                            due=False, evidence=f"{e['outcome']} to option {e.get('option')}; "
+                                                "no why recorded (resolved before the why field)"))
+        elif c["closed"]:
+            out.append(dict(base, what=c["why"], disposition=DISPOSITION_DONE, due=False,
+                            evidence=f"rule went to {c['to']}"))
+        else:
+            out.append(dict(base, what=c["why"], disposition=DISPOSITION_OPEN, due=True,
+                            evidence=f"{e['outcome']}: ruled {c['option']}, predicted "
+                                     f"{c['predicted']} ({c['owner']}, {c['class']})"))
+    return out
+
+
 def collect(repo_root: Path, memory_dir: Path) -> dict:
     records = (read_memory(memory_dir)
                + read_lessons(repo_root / "memory" / "lessons.md")
                + read_friction(repo_root / "memory" / "friction-log.md")
-               + read_antipatterns(repo_root / "coaching" / "anti-pattern-tracker.md"))
+               + read_antipatterns(repo_root / "coaching" / "anti-pattern-tracker.md")
+               + read_rulings(repo_root))
     lanes: dict[str, dict] = {}
     for r in records:
         s = lanes.setdefault(r["lane"], {"records": 0, "open": 0, "due": 0, "promoted": 0,
