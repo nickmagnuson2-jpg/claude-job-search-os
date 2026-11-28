@@ -1939,12 +1939,18 @@ def test_merge_chain_row_for_the_wrong_branch_tree_does_not_cover(tmp_path):
     assert g.check_chain(tmp_path, base, m2).blocked is True
 
 
-def test_merge_chain_row_for_the_merge_tree_does_not_cover(tmp_path):
-    """Nobody reviews a merge tree; a row claiming one is not branch evidence."""
+def test_merge_chain_row_for_the_merge_tree_covers_only_by_content(tmp_path):
+    """S12 (org 1e GO, 11-28): coverage is keyed by content, so a row on a merge tree
+    covers a path exactly when that tree holds the branch tip's blob there. Until S12 this
+    test asserted a merge-tree row covers nothing, which tree keying implied. The guard it
+    kept moves to content: one changed byte at the branch tip and the row covers nothing."""
     git, base, t1, t2, m1, m2, tr = _two_branch_chain(tmp_path)
     _row(tmp_path, tree=tr[m1], paths=["tools/career_scanner/scanner.py"])
     _row(tmp_path, tree=tr[m2], paths=["tools/report_extra.py"])
-    assert g.check_chain(tmp_path, base, m2).blocked is True
+    assert g.check_chain(tmp_path, base, m2).blocked is False
+    t2b = _branch(git, tmp_path, t2, "two-b", {"tools/report_extra.py": _BIG + "#\n"})
+    m2b = _mc.build(tmp_path, m1, t2b, "two-b")
+    assert g.check_chain(tmp_path, base, m2b).blocked is True
 
 
 def test_merge_chain_ignores_legacy_time_rows(tmp_path):
@@ -2076,6 +2082,9 @@ def _chain_cli(tmp_path, *args, numstat=""):
 
 
 def test_cli_base_clears_a_covered_chain_and_blocks_without_base(tmp_path):
+    """Without --base the push is judged whole by check(). Since S12 that judges content,
+    so branch-tip rows cover the unchanged merge; a merge commit that edits a reviewed
+    file by hand (here, an amend of the last merge) changes its blob and still blocks."""
     git, base, t1, t2, m1, m2, tr = _two_branch_chain(tmp_path)
     _row(tmp_path, tree=tr[t1], paths=["tools/career_scanner/scanner.py"])
     _row(tmp_path, tree=tr[t2], paths=["tools/report_extra.py"])
@@ -2084,7 +2093,15 @@ def test_cli_base_clears_a_covered_chain_and_blocks_without_base(tmp_path):
               numstat=numstat)
     assert ok.returncode == 0, ok.stderr
     no_base = _chain_cli(tmp_path, "--since", str(_FAR_FUTURE), "--tip", m2, numstat=numstat)
-    assert no_base.returncode == 2
+    assert no_base.returncode == 0, no_base.stderr
+    git("checkout", "-q", "--detach", m2)
+    (tmp_path / "tools" / "report_extra.py").write_text(_BIG + "#\n")
+    git("commit", "-q", "-a", "--amend", "--no-edit")
+    hand = git("rev-parse", "HEAD")
+    git("checkout", "-q", "main")
+    numstat = git("diff", "--numstat", base, hand) + "\n"
+    edited = _chain_cli(tmp_path, "--since", str(_FAR_FUTURE), "--tip", hand, numstat=numstat)
+    assert edited.returncode == 2 and "tools/report_extra.py" in edited.stderr
 
 
 def test_cli_base_on_a_non_chain_keeps_todays_rule(tmp_path):
@@ -2269,3 +2286,187 @@ def test_gpt5_label_maps_to_openai():
     assert g.row_model({"model": "gpt5"}) == "openai"
     assert "gpt5" not in g.LEGACY_MODEL_FAMILIES, "the parity-tested map stays wired-only"
 
+
+
+# --- S12 (11-29 swarm): coverage keyed by content, P0s charged by the finding's file -----
+#
+# Tree keying voided every review of a byte-identical file the moment any later commit
+# landed (S10 76b77d41, S3 5c567c21, S6 b60dbf45, S2 f172a96f: a Grok + Fable pair each).
+# A tree row whose tree differs from the tip now still covers path p when the reviewed
+# tree and the tip hold the SAME blob at p. Everything else fails closed: a changed blob,
+# a path missing at the tip, a row tree git cannot resolve.
+
+def _commit(git, root, files, msg):
+    for rel, text in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    git("add", "-A")
+    git("commit", "-qm", msg)
+    return git("rev-parse", "HEAD")
+
+
+def test_a_tests_only_commit_after_the_review_still_covers_the_unchanged_file(tmp_path):
+    """RED before S12: the tests-only commit gave the tip a new tree, voiding the row."""
+    git = _tree_repo(tmp_path)
+    _row(tmp_path, tree=git("rev-parse", "HEAD^{tree}"))
+    tip = _commit(git, tmp_path, {"tests/scripts/test_extra.py": "def test_x(): pass\n"},
+                  "tests only")
+    v = g.check(tmp_path, _PUSH, since=_FAR_FUTURE, tip=tip)
+    assert v.blocked is False, v.message
+
+
+def test_a_one_byte_change_after_the_review_still_blocks(tmp_path):
+    """Planted control (org 1e): a row on an older tree whose blob at p differs by one
+    byte must not cover p, even alongside an unrelated commit and a recent stamp."""
+    git = _tree_repo(tmp_path)
+    _row(tmp_path, tree=git("rev-parse", "HEAD^{tree}"),
+         recorded="2099-01-01T00:00:00+00:00")
+    _commit(git, tmp_path, {"tools/career_scanner/scanner.py": "x = 1 \n"}, "one byte")
+    tip = _commit(git, tmp_path, {"tests/scripts/test_extra.py": "pass\n"}, "tests")
+    v = g.check(tmp_path, _PUSH, since=0, tip=tip)
+    assert v.blocked is True
+    assert "tools/career_scanner/scanner.py" in v.message
+
+
+def test_blob_coverage_is_per_path_not_per_row(tmp_path):
+    """One row reviewed two files; one changed since. Only the unchanged one is covered."""
+    git = _tree_repo(tmp_path)
+    _commit(git, tmp_path, {"tools/other_tool.py": "y = 1\n"}, "second file")
+    _row(tmp_path, tree=git("rev-parse", "HEAD^{tree}"),
+         paths=["tools/career_scanner/scanner.py", "tools/other_tool.py"])
+    tip = _commit(git, tmp_path, {"tools/other_tool.py": "y = 2\n"}, "change one")
+    v = g.check(tmp_path, _PUSH + [("tools/other_tool.py", 200, 40)], since=0, tip=tip)
+    assert v.blocked is True
+    assert "Uncovered: tools/other_tool.py" in v.message
+    assert "scanner.py" not in v.message.split("Uncovered:")[1].split("\n")[0]
+
+
+def test_a_path_deleted_after_the_review_is_not_covered_by_its_old_blob(tmp_path):
+    git = _tree_repo(tmp_path)
+    _row(tmp_path, tree=git("rev-parse", "HEAD^{tree}"))
+    git("rm", "-q", "tools/career_scanner/scanner.py")
+    _commit(git, tmp_path, {"README.md": "x\n"}, "delete")
+    v = g.check(tmp_path, _PUSH, since=0, tip=git("rev-parse", "HEAD"))
+    assert v.blocked is True
+
+
+def test_a_row_tree_git_cannot_resolve_covers_nothing(tmp_path):
+    git = _tree_repo(tmp_path)
+    _row(tmp_path, tree="f" * 40, recorded="2099-01-01T00:00:00+00:00")
+    v = g.check(tmp_path, _PUSH, since=0, tip=git("rev-parse", "HEAD"))
+    assert v.blocked is True
+
+
+def test_blob_coverage_still_needs_the_family_rule(tmp_path):
+    """CLAUDE.md is tier 2. Two families reviewing the same blob on two different trees
+    combine; one family on its own does not clear."""
+    git = _tree_repo(tmp_path)
+    _commit(git, tmp_path, {"CLAUDE.md": "rule\n"}, "rule")
+    _row(tmp_path, tree=git("rev-parse", "HEAD^{tree}"), paths=["CLAUDE.md"], model="codex")
+    tip = _commit(git, tmp_path, {"tests/scripts/test_a.py": "pass\n"}, "tests")
+    push = [("CLAUDE.md", 1, 0)]
+    assert g.check(tmp_path, push, since=0, tip=tip).blocked is True
+    _row(tmp_path, tree=git("rev-parse", "HEAD^{tree}"), paths=["CLAUDE.md"], model="grok")
+    tip2 = _commit(git, tmp_path, {"tests/scripts/test_b.py": "pass\n"}, "more tests")
+    v = g.check(tmp_path, push, since=0, tip=tip2)
+    assert v.blocked is False, v.message
+
+
+def test_blob_coverage_needs_a_tip(tmp_path):
+    """No tip, nothing to compare against: a tree row covers nothing (unchanged rule)."""
+    git = _tree_repo(tmp_path)
+    _row(tmp_path, tree=git("rev-parse", "HEAD^{tree}"))
+    assert g.check(tmp_path, _PUSH, since=0, tip=None).blocked is True
+
+
+def test_merge_chain_branch_with_a_tests_only_commit_after_review_clears(tmp_path):
+    """RED before S12: the branch tip moved past the reviewed tree by a tests-only commit."""
+    git = _chain_repo(tmp_path)
+    base = git("rev-parse", "HEAD")
+    t1 = _branch(git, tmp_path, base, "one", {"tools/career_scanner/scanner.py": _BIG})
+    reviewed = git("rev-parse", f"{t1}^{{tree}}")
+    git("checkout", "-q", "one")
+    t1b = _commit(git, tmp_path, {"tests/scripts/test_one.py": "pass\n"}, "tests")
+    git("checkout", "-q", "main")
+    m1 = _mc.build(tmp_path, base, t1b, "one")
+    _row(tmp_path, tree=reviewed, paths=["tools/career_scanner/scanner.py"])
+    v = g.check_chain(tmp_path, base, m1)
+    assert v is not None and v.blocked is False, v and v.message
+
+
+def test_merge_chain_one_byte_change_after_review_blocks(tmp_path):
+    git = _chain_repo(tmp_path)
+    base = git("rev-parse", "HEAD")
+    t1 = _branch(git, tmp_path, base, "one", {"tools/career_scanner/scanner.py": _BIG})
+    reviewed = git("rev-parse", f"{t1}^{{tree}}")
+    git("checkout", "-q", "one")
+    t1b = _commit(git, tmp_path, {"tools/career_scanner/scanner.py": _BIG + "\n"}, "byte")
+    git("checkout", "-q", "main")
+    m1 = _mc.build(tmp_path, base, t1b, "one")
+    _row(tmp_path, tree=reviewed, paths=["tools/career_scanner/scanner.py"])
+    v = g.check_chain(tmp_path, base, m1)
+    assert v.blocked is True and "tools/career_scanner/scanner.py" in v.message
+
+
+# A P0 is charged to a push only when the finding's OWN file is pushed. Until S12 it was
+# charged on any path its review run named: S1's 1818.F1 (tools/design_checklist.py)
+# blocked S3 because both branches touched tools/mutation-allow.json.
+
+_DC, _ALLOW = "tools/design_checklist.py", "tools/mutation-allow.json"
+
+
+def _shared_run_p0(tmp_path, location=f"{_DC}:303"):
+    _row(tmp_path, paths=[_DC, _ALLOW],
+         findings=[{"id": "F1", "severity": "P0", "summary": "x", "location": location}])
+
+
+def test_a_P0_on_a_file_outside_the_push_does_not_block(tmp_path):
+    """RED before S12."""
+    _shared_run_p0(tmp_path)
+    v = g.check(tmp_path, [(_ALLOW, 3, 0)], since=0)
+    assert v.blocked is False, v.message
+
+
+def test_a_P0_on_a_pushed_file_still_blocks(tmp_path):
+    _shared_run_p0(tmp_path)
+    v = g.check(tmp_path, [(_DC, 3, 0), (_ALLOW, 3, 0)], since=0)
+    assert v.blocked is True and "1.F1" in v.message
+
+
+@pytest.mark.parametrize("location", ["", "  ", None, "SLIDES:47", "tools/elsewhere.py:3"])
+def test_a_P0_whose_location_names_no_run_path_blocks_on_every_run_path(tmp_path, location):
+    """Fails closed: when the finding's file cannot be placed among its run's paths, the
+    P0 is charged as before, to every path of the run."""
+    _shared_run_p0(tmp_path, location=location)
+    v = g.check(tmp_path, [(_ALLOW, 3, 0)], since=0)
+    assert v.blocked is True and "1.F1" in v.message
+
+
+@pytest.mark.parametrize("location", [f"{_ALLOW}:2, {_DC}:303", f"`{_DC}:303` and `{_ALLOW}`",
+                                      f"{_DC}:303-310; {_ALLOW}:1"])
+def test_a_P0_located_in_two_run_files_blocks_either(tmp_path, location):
+    _shared_run_p0(tmp_path, location=location)
+    assert g.check(tmp_path, [(_ALLOW, 3, 0)], since=0).blocked is True
+    assert g.check(tmp_path, [(_DC, 3, 0)], since=0).blocked is True
+
+
+def test_a_P0_location_prefix_of_a_longer_name_is_not_that_file(tmp_path):
+    """tools/design_checklist.py.bak is not tools/design_checklist.py."""
+    _row(tmp_path, paths=[_DC, _ALLOW, _DC + ".bak"],
+         findings=[{"id": "F1", "severity": "P0", "summary": "x",
+                    "location": f"{_DC}.bak:3"}])
+    assert g.check(tmp_path, [(_DC, 3, 0)], since=0).blocked is False
+    assert g.check(tmp_path, [(_DC + ".bak", 3, 0)], since=0).blocked is True
+
+
+def test_merge_chain_P0_on_a_file_outside_the_chain_does_not_block(tmp_path):
+    """RED before S12: S3's 1754.F1 on docs/tools-reference.md blocked S10 this way."""
+    git = _chain_repo(tmp_path)
+    base = git("rev-parse", "HEAD")
+    t1 = _branch(git, tmp_path, base, "one", {"notes.txt": "tiny\n"})
+    m1 = _mc.build(tmp_path, base, t1, "one")
+    _row(tmp_path, paths=["notes.txt", "docs/tools-reference.md"],
+         findings=[{"id": "F1", "severity": "P0", "summary": "x",
+                    "location": "docs/tools-reference.md:40"}])
+    assert g.check_chain(tmp_path, base, m1).blocked is False
