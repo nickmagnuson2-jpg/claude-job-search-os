@@ -257,3 +257,273 @@ def test_na_only_for_items_4_to_7(field):
 def test_items_owned_elsewhere_are_not_rechecked_here():
     # 1 (Baseline), 2 (Workarounds), 8 (rule 8) are verified by launch_swarm; one check each.
     assert {i.n for i in dc.launch_fields()} == {3, 4, 5, 6, 7, 9, 10, 11, 12, 13}
+
+
+# --- item 7: mutation-record and the landing check ------------------------------------------
+
+import hashlib  # noqa: E402
+import os  # noqa: E402
+import time  # noqa: E402
+
+TARGET_SRC = "def f(x):\n    return x + 1\n"
+
+
+def _g(repo, *args):
+    r = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+@pytest.fixture
+def repo(tmp_path):
+    """main with tools/t.py; branch feat changes it and its test. Records go to tmp/main."""
+    r = tmp_path / "wt"
+    (r / "tools").mkdir(parents=True)
+    (r / "tests").mkdir()
+    _g(r, "init", "-q", "-b", "main")
+    _g(r, "config", "user.email", "t@example.com")
+    _g(r, "config", "user.name", "t")
+    (r / "tools" / "t.py").write_text("def f(x):\n    return x\n")
+    (r / "tests" / "test_t.py").write_text("def test_f(): pass\n")
+    _g(r, "add", "-A")
+    _g(r, "commit", "-qm", "base")
+    _g(r, "checkout", "-qb", "feat")
+    (r / "tools" / "t.py").write_text(TARGET_SRC)
+    _g(r, "commit", "-qam", "feat")
+    return r
+
+
+def _main_root(repo):
+    return repo.parent / "main"
+
+
+def _mc_json(repo, **over):
+    d = {"status": "ok", "target": str(repo / "tools" / "t.py"), "killed": 4, "survived": 0,
+         "allowlisted": 1, "survivors": [], "unfinished": 0, "target_matched_head_at_start": True,
+         "tests": [str(repo / "tests" / "test_t.py")]}
+    d.update(over)
+    p = repo.parent / "mc.json"
+    p.write_text(json.dumps(d))
+    return p
+
+
+def _hand_json(repo, rows=None, **over):
+    blob = (repo / "tools" / "t.py").read_bytes()
+    rows = rows if rows is not None else [
+        {"id": "B", "old": None, "new": None, "cmd": "pytest tests/test_t.py", "rc": 0, "verdict": "baseline_pass"},
+        {"id": "M0", "old": "def f(x):", "new": "raise SystemExit\ndef f(x):", "cmd": "pytest tests/test_t.py", "rc": 1, "verdict": "red_control"},
+        {"id": "M1", "old": "x + 1", "new": "x - 1", "cmd": "pytest tests/test_t.py", "rc": 1, "verdict": "killed"},
+        {"id": "M2", "old": "return", "new": "return 0 or", "cmd": "pytest tests/test_t.py", "rc": 1, "verdict": "killed"},
+    ]
+    d = {"kind": "hand-mutation", "target": "tools/t.py", "tip": _g(repo, "rev-parse", "HEAD"),
+         "target_sha256_before": hashlib.sha256(blob).hexdigest(),
+         "target_sha256_after": hashlib.sha256(blob).hexdigest(), "rows": rows}
+    d.update(over)
+    p = repo.parent / "hand.json"
+    p.write_text(json.dumps(d))
+    return p
+
+
+def _rec(repo, src):
+    return dc.mutation_record(repo, "feat", src, _main_root(repo))
+
+
+def _land(repo):
+    tip = _g(repo, "rev-parse", "feat")
+    return dc.landing_mutation_problems(_main_root(repo), repo, "feat", tip, "main")
+
+
+def test_mutation_check_record_counts_from_the_file(repo):
+    row = _rec(repo, _mc_json(repo))
+    assert (row["killed"], row["survived"], row["explained"], row["unexplained"]) == (4, 0, 1, 0)
+    assert row["target"] == "tools/t.py" and row["tests"] == ["tests/test_t.py"]
+    assert row["commit"] == _g(repo, "rev-parse", "HEAD")
+    assert row["tree"] == _g(repo, "rev-parse", "HEAD^{tree}")
+    assert len(dc._read_records(dc.records_path(_main_root(repo), "feat"))) == 1
+
+
+def test_hand_record_counts_from_verdicts(repo):
+    row = _rec(repo, _hand_json(repo))
+    assert (row["kind"], row["mutants"], row["killed"], row["unexplained"]) == ("hand", 2, 2, 0)
+    assert row["tests"] == ["tests/test_t.py"]
+
+
+@pytest.mark.parametrize("over,needle", [
+    ({"status": "error"}, "status"),
+    ({"survived": 1}, "survivors list"),
+    ({"target_matched_head_at_start": False}, "matching HEAD"),
+    ({"killed": "4"}, "integer"),
+])
+def test_bad_mutation_check_json_refused(repo, over, needle):
+    with pytest.raises(dc.RowError) as e:
+        _rec(repo, _mc_json(repo, **over))
+    assert needle in str(e.value)
+    assert not dc.records_path(_main_root(repo), "feat").exists()
+
+
+def test_mutation_check_json_older_than_target_commit_refused(repo):
+    p = _mc_json(repo)
+    old = time.time() - 3600 * 24 * 365
+    os.utime(p, (old, old))
+    with pytest.raises(dc.RowError) as e:
+        _rec(repo, p)
+    assert "another tree" in str(e.value)
+
+
+def _hrows(**change):
+    rows = [
+        {"id": "B", "old": None, "new": None, "cmd": "pytest tests/test_t.py", "rc": 0, "verdict": "baseline_pass"},
+        {"id": "M1", "old": "x + 1", "new": "x - 1", "cmd": "pytest tests/test_t.py", "rc": 1, "verdict": "killed"},
+    ]
+    rows[1].update(change)
+    return rows
+
+
+@pytest.mark.parametrize("rows,needle", [
+    (_hrows(verdict="killed", rc=0), "does not follow"),
+    (_hrows(verdict="survived", rc=1), "does not follow"),
+    (_hrows(verdict="baseline_red"), "malformed"),
+    (_hrows(rc="1"), "malformed"),
+    (_hrows(old="not in file"), "old text"),
+    (_hrows(new="x + 1"), "equals old"),
+    (_hrows()[1:], "baseline_pass"),
+    (_hrows()[:1], "no mutant rows"),
+    ([], "no rows"),
+    ([{"id": "B", "old": None, "cmd": "c", "rc": 1, "verdict": "baseline_pass"}] + _hrows()[1:], "does not follow"),
+    ([{"id": "M0", "old": "def f", "new": "x", "cmd": "c", "rc": 0, "verdict": "red_control"}] + _hrows(), "does not follow"),
+])
+def test_bad_hand_json_refused(repo, rows, needle):
+    with pytest.raises(dc.RowError) as e:
+        _rec(repo, _hand_json(repo, rows=rows))
+    assert needle in str(e.value)
+
+
+def test_hand_json_not_restored_refused(repo):
+    with pytest.raises(dc.RowError) as e:
+        _rec(repo, _hand_json(repo, target_sha256_after="0" * 64))
+    assert "restored" in str(e.value)
+
+
+def test_hand_json_tip_outside_history_refused(repo):
+    with pytest.raises(dc.RowError) as e:
+        _rec(repo, _hand_json(repo, tip="1" * 40))
+    assert "another tree" in str(e.value)
+
+
+def test_hand_json_target_changed_since_tip_refused(repo):
+    p = _hand_json(repo)
+    (repo / "tools" / "t.py").write_text(TARGET_SRC + "# more\n")
+    _g(repo, "commit", "-qam", "later")
+    with pytest.raises(dc.RowError) as e:
+        _rec(repo, p)
+    assert "another tree" in str(e.value)
+
+
+def test_explained_survivor_is_not_unexplained(repo):
+    rows = _hrows(rc=0, verdict="survived", reason="equivalent: x+1 vs x-1 never read")
+    row = _rec(repo, _hand_json(repo, rows=rows))
+    assert (row["survived"], row["explained"], row["unexplained"]) == (1, 1, 0)
+    rows = _hrows(rc=0, verdict="survived")
+    assert _rec(repo, _hand_json(repo, rows=rows))["unexplained"] == 1
+
+
+def test_record_refused_off_the_branch_tip(repo):
+    _g(repo, "checkout", "-q", "main")
+    with pytest.raises(dc.RowError) as e:
+        _rec(repo, _mc_json(repo))
+    assert e.value.field == "branch"
+
+
+def test_cli_mutation_record_writes_row(repo):
+    r = subprocess.run([sys.executable, str(TOOL), "mutation-record", "--branch", "feat",
+                        "--from", str(_mc_json(repo)), "--worktree", str(repo),
+                        "--main", str(_main_root(repo))], capture_output=True, text=True,
+                       env=os.environ | {"JOBSEARCH_LOCK_DIR": str(repo.parent / "l")})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert json.loads(r.stdout)["row"]["killed"] == 4
+    bad = subprocess.run([sys.executable, str(TOOL), "mutation-record", "--branch", "feat",
+                          "--from", str(repo.parent / "missing.json"), "--worktree", str(repo),
+                          "--main", str(_main_root(repo))], capture_output=True, text=True)
+    assert bad.returncode == 2 and json.loads(bad.stdout)["field"] == "from"
+
+
+# landing
+
+def test_landing_refuses_branch_with_no_record(repo):
+    out = _land(repo)
+    assert not out["ok"] and "no mutation record" in out["problems"][0]
+
+
+def test_landing_passes_with_clean_record(repo):
+    _rec(repo, _mc_json(repo))
+    out = _land(repo)
+    assert out["ok"], out
+    assert out["notes"] == []
+
+
+def test_landing_refuses_unexplained_survivor(repo):
+    _rec(repo, _mc_json(repo, survived=1, survivors=[{"line": 2}]))
+    out = _land(repo)
+    assert not out["ok"] and "unexplained" in out["problems"][0]
+
+
+def test_landing_refuses_unfinished_mutants(repo):
+    _rec(repo, _mc_json(repo, unfinished=2))
+    assert not _land(repo)["ok"]
+
+
+def test_landing_latest_record_per_target_wins(repo):
+    _rec(repo, _mc_json(repo, survived=1, survivors=[{}]))
+    _rec(repo, _mc_json(repo))
+    assert _land(repo)["ok"]
+
+
+def test_landing_refuses_when_target_changed_after_record(repo):
+    _rec(repo, _mc_json(repo))
+    (repo / "tools" / "t.py").write_text(TARGET_SRC + "# fix\n")
+    _g(repo, "commit", "-qam", "review fix")
+    out = _land(repo)
+    assert not out["ok"] and "changed since" in out["problems"][0]
+
+
+def test_landing_refuses_when_tests_changed_after_record(repo):
+    _rec(repo, _mc_json(repo))
+    (repo / "tests" / "test_t.py").write_text("def test_f(): assert True\n")
+    _g(repo, "commit", "-qam", "test change")
+    assert not _land(repo)["ok"]
+
+
+def test_landing_keeps_record_when_other_files_change(repo):
+    _rec(repo, _mc_json(repo))
+    (repo / "README.md").write_text("docs\n")
+    _g(repo, "add", "README.md")
+    _g(repo, "commit", "-qm", "docs")
+    assert _land(repo)["ok"]
+
+
+def test_landing_refuses_record_from_another_history(repo):
+    _rec(repo, _mc_json(repo))
+    _g(repo, "reset", "-q", "--hard", "HEAD~1")
+    (repo / "tools" / "t.py").write_text(TARGET_SRC)
+    _g(repo, "commit", "-qam", "rewritten")
+    out = _land(repo)
+    assert not out["ok"] and "history" in out["problems"][0]
+
+
+def test_landing_notes_changed_tool_without_its_own_record(repo):
+    _rec(repo, _mc_json(repo))
+    (repo / "tools" / "u.py").write_text("X = 1\n")
+    _g(repo, "add", "tools/u.py")
+    _g(repo, "commit", "-qm", "u")
+    out = _land(repo)
+    assert out["ok"] and out["notes"] == ["item 7: tools/u.py changed with no mutation record of its own"]
+
+
+def test_landing_branch_without_tools_python_needs_no_record(repo):
+    _g(repo, "checkout", "-q", "main")
+    _g(repo, "checkout", "-qb", "docs")
+    (repo / "README.md").write_text("docs\n")
+    _g(repo, "add", "README.md")
+    _g(repo, "commit", "-qm", "docs")
+    tip = _g(repo, "rev-parse", "docs")
+    assert dc.landing_mutation_problems(_main_root(repo), repo, "docs", tip, "main")["ok"]

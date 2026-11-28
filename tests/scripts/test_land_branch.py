@@ -110,6 +110,17 @@ def branch(repo, name, files: dict, upstream: str | None = None):
     return wt, sh(wt, "rev-parse", "HEAD")
 
 
+def record_mutation(repo, wt, name, target, survived=0):
+    """A mutation-record row for `name`, through design_checklist's writer (item 7)."""
+    import json as _json
+    import design_checklist as dc
+    run = repo["tmp"] / f"mc-{name}-{target.replace('/', '_')}.json"
+    run.write_text(_json.dumps({"status": "ok", "target": target, "killed": 3, "survived": survived,
+                                "allowlisted": 0, "survivors": [{}] * survived, "unfinished": 0,
+                                "target_matched_head_at_start": True, "tests": []}))
+    return dc.mutation_record(wt, name, run, repo["root"])
+
+
 def gh_for(heads: dict, commits: dict):
     def gh(path, root, paginate=False):
         if path.endswith("git/matching-refs/heads"):
@@ -1638,7 +1649,8 @@ def test_a_branch_that_edits_the_gate_is_judged_by_mains_gate(gj):
 def test_a_branch_with_an_old_own_gate_passes_on_mains_gate_with_a_note(gj):
     """pipe-closedate's shape: cut before a gate change, so its own gate refuses it."""
     set_main_gate(gj, GATE_PASS)
-    branch(gj, "feat", {"tools/cross_model_gate.py": GATE_OWN_BLOCK})
+    wt, _ = branch(gj, "feat", {"tools/cross_model_gate.py": GATE_OWN_BLOCK})
+    record_mutation(gj, wt, "feat", "tools/cross_model_gate.py")
     r = by_name(lb.check(gj["root"], ["feat"], gh=gh_local_main(gj)))["feat"]
     assert r["ready"], r["refusals"]
     assert r["steps"]["gate"]["ok"] is True
@@ -2565,3 +2577,50 @@ def test_a_missing_suite_tool_is_unsupported_without_running_anything(tmp_path, 
         raise AssertionError(f"ran a subprocess for a missing tool: {a}")
     monkeypatch.setattr(lb.subprocess, "run", ran)
     assert lb.suite_supports_wait(tmp_path / "missing.py") is False
+
+
+# ---------------------------------------------------------------- item 7: mutation record (S1, 2026-11-28)
+def test_a_branch_changing_tools_python_without_a_mutation_record_is_refused(repo):
+    branch(repo, "feat", {"tools/x.py": "X = 1\n"})
+    r = by_name(lb.check(repo["root"], ["feat"], gh=gh_local_main(repo)))["feat"]
+    assert not r["ready"]
+    assert any(x.startswith("item 7: no mutation record for feat") for x in r["refusals"]), r["refusals"]
+    assert r["steps"]["mutation_record"]["ok"] is False
+
+
+def test_a_branch_with_a_clean_mutation_record_is_ready(repo):
+    wt, _ = branch(repo, "feat", {"tools/x.py": "X = 1\n"})
+    record_mutation(repo, wt, "feat", "tools/x.py")
+    r = by_name(lb.check(repo["root"], ["feat"], gh=gh_local_main(repo)))["feat"]
+    assert r["ready"], r["refusals"]
+    assert r["steps"]["mutation_record"] == {"ok": True, "problems": [], "notes": [], "records": 1}
+
+
+def test_a_mutation_record_with_a_survivor_is_refused(repo):
+    wt, _ = branch(repo, "feat", {"tools/x.py": "X = 1\n"})
+    record_mutation(repo, wt, "feat", "tools/x.py", survived=1)
+    r = by_name(lb.check(repo["root"], ["feat"], gh=gh_local_main(repo)))["feat"]
+    assert not r["ready"] and any("unexplained" in x for x in r["refusals"])
+
+
+def test_a_mutation_record_from_before_a_target_change_is_refused(repo):
+    wt, _ = branch(repo, "feat", {"tools/x.py": "X = 1\n"})
+    record_mutation(repo, wt, "feat", "tools/x.py")
+    (wt / "tools" / "x.py").write_text("X = 2\n")
+    sh(wt, "commit", "-qam", "fix")
+    r = by_name(lb.check(repo["root"], ["feat"], gh=gh_local_main(repo)))["feat"]
+    assert not r["ready"] and any("changed since the record" in x for x in r["refusals"])
+
+
+def test_the_record_is_read_from_the_main_checkout_not_the_worktree(repo):
+    import design_checklist as dc
+    wt, _ = branch(repo, "feat", {"tools/x.py": "X = 1\n"})
+    record_mutation(repo, wt, "feat", "tools/x.py")
+    # a copy only in the worktree's own output/ does not count
+    src = dc.records_path(repo["root"], "feat")
+    dst = dc.records_path(wt, "feat")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_text(src.read_text())
+    src.unlink()
+    r = by_name(lb.check(repo["root"], ["feat"], gh=gh_local_main(repo)))["feat"]
+    assert not r["ready"] and any("no mutation record" in x for x in r["refusals"])

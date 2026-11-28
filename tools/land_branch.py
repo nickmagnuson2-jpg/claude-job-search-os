@@ -40,6 +40,11 @@ For each branch:
   7. `tools/check_public_pii.py --scan --stdin-paths` over the branch's added/modified files.
   8. Optional (--suite): `tools/suite_record.py check --tip <sha>` when that tool exists;
      skipped with a notice when it does not.
+  9. Design checklist item 7: the branch's row in the main checkout's
+     output/analysis/mutation-records/<branch>.jsonl, written by `design_checklist.py
+     mutation-record`. Refused when the branch changes tools/ Python and has no row, when a
+     row's commit is not in the tip's history or its target or tests changed since, or when a
+     row has unexplained survivors or unfinished mutants (design_checklist.landing_mutation_problems).
 
 Steps 5 to 8 judge with the MAIN CHECKOUT's copies of those tools, never the branch's: a
 branch that edits its own gate, audit or PII scanner must not get to judge itself (Codex r1 F1,
@@ -78,6 +83,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from count_report import format_line  # noqa: E402  (a count states its reach)
+import design_checklist  # noqa: E402  (item 7: the mutation record, one definition)
 import merge_chain as mc  # noqa: E402  (one rule for a valid merge, shared with both gates)
 import stack_check  # noqa: E402  (codify #3: one stacking rule, shared with suite_record)
 
@@ -420,6 +426,18 @@ def pii_scan(tools: Path | None, wt: Path, files: list[str]) -> dict:
     return res
 
 
+def mutation_record_check(tools: Path | None, wt: Path, branch: str, tip: str,
+                          main_ref: str | None) -> dict:
+    """Design checklist item 7 at landing (brief 112926 S1): the branch's mutation record in
+    the MAIN checkout's output/analysis/mutation-records/, read by design_checklist's one
+    definition. Refused when missing, naming another tree, or with unexplained survivors."""
+    if tools is None:
+        return {"ok": False, "problems": [f"item 7 not checked: {NO_TRUSTED}"], "notes": []}
+    if not main_ref:
+        return {"ok": False, "problems": ["item 7 not checked: no main ref"], "notes": []}
+    return design_checklist.landing_mutation_problems(tools.parent, wt, branch, tip, main_ref)
+
+
 def suite_check(tools: Path | None, wt: Path, tip: str) -> dict:
     if tools is None:
         return {"rc": None, "ok": False, "error": NO_TRUSTED}
@@ -537,6 +555,11 @@ def check_branch(root: Path, branch: str, worktrees: dict, gh_state: dict | None
         # An ambiguous-tier match is settled by a recorded /audit-pii pass for this tree.
         r["refusals"].append(f"ambiguous PII matches with no clean audit record: "
                              f"{len(p['ambiguous'])}")
+    mr = mutation_record_check(tools, wt, branch, tip, main_ref)
+    r["steps"]["mutation_record"] = mr
+    r["refusals"] += mr["problems"]
+    if mr["notes"]:
+        r.setdefault("notes", []).extend(mr["notes"])
     if want_suite:
         s = suite_check(tools, wt, tip)
         r["steps"]["suite"] = s

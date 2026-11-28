@@ -24,9 +24,11 @@ refuses is a row with no reference at all, which is the row the close-out cannot
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import datetime
@@ -211,6 +213,198 @@ def record(path: Path, row: dict) -> None:
             os.fsync(fh.fileno())
 
 
+# ---------------------------------------------------------------- item 7: mutation records
+# One row per (branch, target) in <main checkout>/output/analysis/mutation-records/<branch>.jsonl,
+# written only by `mutation-record`, read by land_branch through landing_mutation_problems.
+# Counts come from the run's own file, never from an argument (org 9f condition, 2026-11-28:
+# a hand .md table is a typed number, so hand mutations come in as JSON rows, one per mutant).
+RECORDS_DIR = Path("output") / "analysis" / "mutation-records"
+HAND_VERDICTS = ("killed", "survived", "baseline_pass", "red_control")
+TEST_PATH_RE = re.compile(r"tests/[\w./-]+\.py")
+
+
+def _git(args: list, cwd) -> tuple:
+    r = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True)
+    return r.returncode, r.stdout.strip()
+
+
+def records_path(main_root: Path, branch: str) -> Path:
+    return Path(main_root) / RECORDS_DIR / (branch.replace("/", "__") + ".jsonl")
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _rel(path: str, wt: Path) -> str:
+    p = Path(path)
+    if p.is_absolute():
+        try:
+            return str(p.resolve().relative_to(Path(wt).resolve()))
+        except ValueError:
+            m = TEST_PATH_RE.search(str(p))
+            return m.group(0) if m else str(p)
+    return str(p)
+
+
+def _blob(wt: Path, commit: str, rel: str) -> bytes | None:
+    r = subprocess.run(["git", "show", f"{commit}:{rel}"], cwd=str(wt), capture_output=True)
+    return r.stdout if r.returncode == 0 else None
+
+
+def _from_mutation_check(d: dict, src: Path, wt: Path, head: str) -> dict:
+    if d.get("status") != "ok":
+        raise RowError("from", f"mutation_check status is {d.get('status')!r}, not 'ok'")
+    for k in ("killed", "survived", "allowlisted"):
+        if not isinstance(d.get(k), int):
+            raise RowError("from", f"mutation_check JSON has no integer {k!r}")
+    survivors = d.get("survivors")
+    if not isinstance(survivors, list) or len(survivors) != d["survived"]:
+        raise RowError("from", "survivors list does not match the survived count")
+    if d.get("target_matched_head_at_start") is not True:
+        raise RowError("from", "the run did not start with the target matching HEAD")
+    target = _rel(d.get("target") or "", wt)
+    rc, ct = _git(["log", "-1", "--format=%ct", head, "--", target], wt)
+    if rc != 0 or not ct:
+        raise RowError("from", f"{target} has no commit at HEAD")
+    if src.stat().st_mtime < int(ct):
+        raise RowError("from", f"{src} is older than the last commit to {target}; it names another tree")
+    unfinished = int(d.get("unfinished") or 0)
+    return {"kind": "mutation_check", "target": target,
+            "tests": sorted({_rel(t, wt) for t in d.get("tests") or []}),
+            "mutants": d["killed"] + d["survived"] + d["allowlisted"] + unfinished,
+            "killed": d["killed"], "survived": d["survived"], "explained": d["allowlisted"],
+            "unfinished": unfinished, "unexplained": d["survived"] + unfinished}
+
+
+def _from_hand(d: dict, wt: Path, head: str) -> dict:
+    target = d.get("target") or ""
+    tip = d.get("tip") or ""
+    rows = d.get("rows")
+    if not re.fullmatch(r"[0-9a-f]{40}", tip):
+        raise RowError("from", "hand-mutation JSON needs a 40-hex 'tip'")
+    if _git(["merge-base", "--is-ancestor", tip, head], wt)[0] != 0:
+        raise RowError("from", f"tip {tip[:8]} is not in HEAD's history; it names another tree")
+    if _git(["diff", "--quiet", tip, head, "--", target], wt)[0] != 0:
+        raise RowError("from", f"{target} changed between tip {tip[:8]} and HEAD; it names another tree")
+    blob = _blob(wt, head, target)
+    if blob is None:
+        raise RowError("from", f"{target} does not exist at HEAD")
+    if d.get("target_sha256_after") != _sha256(blob):
+        raise RowError("from", "target_sha256_after is not the target's sha256 at HEAD (not restored)")
+    if not isinstance(rows, list) or not rows:
+        raise RowError("from", "hand-mutation JSON has no rows")
+    text = blob.decode("utf-8", "replace")
+    n = {v: 0 for v in HAND_VERDICTS}
+    explained, tests = 0, set()
+    for r in rows:
+        v, rc = r.get("verdict"), r.get("rc")
+        if v not in HAND_VERDICTS or not isinstance(rc, int):
+            raise RowError("from", f"row {r.get('id')!r}: verdict {v!r} / rc {rc!r} malformed")
+        want = ("killed" if rc != 0 else "survived") if v in ("killed", "survived") else v
+        if v == "baseline_pass" and rc != 0 or v == "red_control" and rc == 0 or v != want:
+            raise RowError("from", f"row {r.get('id')!r}: verdict {v!r} does not follow from rc {rc}")
+        if v in ("killed", "survived"):
+            old = r.get("old") or ""
+            if not old or old not in text:
+                raise RowError("from", f"row {r.get('id')!r}: its old text is not in {target} at HEAD")
+            if (r.get("new") or "") == old:
+                raise RowError("from", f"row {r.get('id')!r}: new text equals old text")
+        if v == "survived" and (r.get("reason") or "").strip():
+            explained += 1
+        tests.update(TEST_PATH_RE.findall(r.get("cmd") or ""))
+        n[v] += 1
+    if not (n["killed"] + n["survived"]):
+        raise RowError("from", "hand-mutation JSON has no mutant rows")
+    if not n["baseline_pass"]:
+        raise RowError("from", "hand-mutation JSON has no baseline_pass row (tests green on the original)")
+    return {"kind": "hand", "target": target, "tests": sorted(tests),
+            "mutants": n["killed"] + n["survived"], "killed": n["killed"],
+            "survived": n["survived"], "explained": explained, "unfinished": 0,
+            "unexplained": n["survived"] - explained}
+
+
+def mutation_record(wt: Path, branch: str, src: Path, main_root: Path) -> dict:
+    """Validate one mutation run's file against the branch at HEAD and append its row."""
+    wt = Path(wt)
+    rc, head = _git(["rev-parse", "HEAD"], wt)
+    rc2, tip = _git(["rev-parse", f"refs/heads/{branch}"], wt)
+    if rc or rc2 or head != tip:
+        raise RowError("branch", f"HEAD of {wt} is not the tip of {branch}; run it in the branch's worktree")
+    try:
+        d = json.loads(Path(src).read_text())
+    except (OSError, json.JSONDecodeError) as e:
+        raise RowError("from", f"{src} is not readable JSON: {e}")
+    if not isinstance(d, dict):
+        raise RowError("from", f"{src} is not a JSON object")
+    body = _from_hand(d, wt, head) if d.get("kind") == "hand-mutation" \
+        else _from_mutation_check(d, Path(src), wt, head)
+    row = {"ts": datetime.now().astimezone().isoformat(timespec="seconds"), "branch": branch,
+           "commit": head, "tree": _git(["rev-parse", "HEAD^{tree}"], wt)[1],
+           "source": str(src), "source_sha256": _sha256(Path(src).read_bytes()), **body}
+    out = records_path(main_root, branch)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with inbox_lock.file_lock(out):
+        with open(out, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+    return row
+
+
+def _read_records(path: Path) -> list:
+    rows = []
+    if path.is_file():
+        for line in path.read_text().splitlines():
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(row, dict) and row.get("target") and row.get("commit"):
+                rows.append(row)
+    return rows
+
+
+def landing_mutation_problems(main_root: Path, wt: Path, branch: str, tip: str, base: str) -> dict:
+    """Item 7 at landing: {"ok", "problems", "notes", "records"} for one branch.
+
+    Refused: a branch that changes tools/ Python with no record; a record whose commit is not
+    in the tip's history, or whose target or tests changed between it and the tip (it names
+    another tree); a record with unexplained survivors or unfinished mutants. A changed tools/
+    file with no record of its own is a note, not a refusal (a branch may prove one module)."""
+    rows = _read_records(records_path(main_root, branch))
+    rc, names = _git(["diff", "--name-only", f"{base}...{tip}", "--", "tools/"], wt)
+    changed = [x for x in names.splitlines() if x.endswith(".py")] if rc == 0 else []
+    out = {"ok": True, "problems": [], "notes": [], "records": len(rows)}
+    if not rows:
+        if changed or rc != 0:
+            out["problems"].append(
+                f"item 7: no mutation record for {branch} in {RECORDS_DIR}/; run "
+                f"design_checklist.py mutation-record --branch {branch} --from <run json> in its worktree")
+        out["ok"] = not out["problems"]
+        return out
+    latest = {}
+    for row in rows:
+        latest[row["target"]] = row
+    for target, row in latest.items():
+        c = row["commit"]
+        if _git(["merge-base", "--is-ancestor", c, tip], wt)[0] != 0:
+            out["problems"].append(f"item 7: record for {target} names commit {c[:8]}, not in {branch}'s history")
+            continue
+        paths = [target, *row.get("tests", [])]
+        if _git(["diff", "--quiet", c, tip, "--", *paths], wt)[0] != 0:
+            out["problems"].append(f"item 7: {target} or its tests changed since the record at {c[:8]}; "
+                                   f"rerun the mutation and record it")
+        if row.get("unexplained", 1) != 0:
+            out["problems"].append(f"item 7: record for {target} has {row.get('unexplained')} "
+                                   f"unexplained survivor(s) or unfinished mutant(s)")
+    for f in changed:
+        if f not in latest:
+            out["notes"].append(f"item 7: {f} changed with no mutation record of its own")
+    out["ok"] = not out["problems"]
+    return out
+
+
 def _refuse(e: RowError) -> int:
     print(json.dumps({"status": "refused", "field": e.field, "message": str(e)}))
     return 2
@@ -228,10 +422,25 @@ def main(argv=None) -> int:
     r.add_argument("--what", required=True)
     r.add_argument("--severity")
     sub.add_parser("items", help="print the 13 items as JSON")
+    m = sub.add_parser("mutation-record", help="record one mutation run for a branch (item 7)")
+    m.add_argument("--branch", required=True)
+    m.add_argument("--from", dest="src", required=True,
+                   help="mutation_check --json output, or a hand-mutation JSON (kind hand-mutation)")
+    m.add_argument("--worktree", default=".", help="the branch's worktree (default: cwd)")
+    m.add_argument("--main", default=None, help="main checkout (default: from the worktree)")
     a = ap.parse_args(argv)
 
     if a.cmd == "items":
         print(json.dumps([i.__dict__ for i in ITEMS], indent=2))
+        return 0
+    if a.cmd == "mutation-record":
+        from vault_paths import main_checkout
+        wt = Path(a.worktree).resolve()
+        try:
+            row = mutation_record(wt, a.branch, Path(a.src), Path(a.main) if a.main else main_checkout(wt))
+        except RowError as e:
+            return _refuse(e)
+        print(json.dumps({"status": "ok", "row": row}))
         return 0
     path = Path(a.file)
     try:
