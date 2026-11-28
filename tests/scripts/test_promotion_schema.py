@@ -1512,3 +1512,135 @@ def test_asserts_returns_a_bool():
     tree = ast.parse("def test_a():\n    f()\n\ndef test_b():\n    assert f()\n")
     a, b = tree.body
     assert ps._asserts(a) is False and ps._asserts(b) is True
+
+
+# ---------------------------------------------------------------- Q23 reach: break the gate
+#
+# Nick, 2026-11-28 (Q23): reach is not inferred from the test's text. The gate is broken on
+# purpose, one mutant at a time, on lines the cited node executes, and the node must fail.
+# Each test below runs real pytest in a throwaway git repo. Every name is a placeholder.
+
+import subprocess  # noqa: E402
+
+REACH_GATE = """\
+def blocks(text):
+    if text == "bad":
+        return 2
+    return 0
+
+
+def describe(text):
+    return "checked " + text
+"""
+
+REACH_TESTS = """\
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+import gate_example
+
+
+def test_blocks_bad():
+    assert gate_example.blocks("bad") == 2
+
+
+def test_calls_but_checks_nothing_about_the_result():
+    gate_example.blocks("bad")
+    assert True
+
+
+def test_never_calls_the_gate():
+    assert 1 + 1 == 2
+
+
+def test_is_red():
+    assert gate_example.blocks("bad") == 0
+"""
+
+
+def _git(root, *args):
+    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True,
+                          check=True).stdout
+
+
+@pytest.fixture()
+def reach_repo(tmp_path):
+    root = tmp_path / "repo"
+    (root / "tools").mkdir(parents=True)
+    (root / "tests" / "scripts").mkdir(parents=True)
+    (root / "tools" / "gate_example.py").write_text(REACH_GATE, encoding="utf-8")
+    (root / "tests" / "scripts" / "test_gate_example.py").write_text(REACH_TESTS,
+                                                                     encoding="utf-8")
+    _git(root, "init", "-q")
+    _git(root, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "add", "-A")
+    _git(root, "-c", "user.email=t@example.invalid", "-c", "user.name=t",
+         "commit", "-qm", "fixture")
+    return root
+
+
+REACH_NODE = "tests/scripts/test_gate_example.py::{}"
+
+
+def _reach(root, test, cap=ps.REACH_CAP):
+    return ps.measure_reach(root, "feedback_x.md", "tools/gate_example.py",
+                            REACH_NODE.format(test), cap=cap, scratch_parent=root.parent)
+
+
+def test_reach_a_node_that_fails_when_the_gate_breaks_is_proven(reach_repo):
+    row = _reach(reach_repo, "test_blocks_bad")
+    assert row["verdict"] == "proven", row
+    assert row["mutant"]["function"] == "blocks"
+    assert row["kill_kind"] == "assertion"
+    assert row["gate_sha256"] == ps.file_sha256(reach_repo / "tools" / "gate_example.py")
+    assert row["test_sha256"] == ps.file_sha256(
+        reach_repo / "tests" / "scripts" / "test_gate_example.py")
+
+
+def test_reach_a_node_that_runs_the_gate_but_survives_every_mutant_is_not_proven(reach_repo):
+    row = _reach(reach_repo, "test_calls_but_checks_nothing_about_the_result")
+    assert row["verdict"] == "not_proven_survived", row
+    assert row["survived"] == row["candidates"] > 0
+
+
+def test_reach_a_node_that_never_executes_a_gate_line_is_unreached(reach_repo):
+    row = _reach(reach_repo, "test_never_calls_the_gate")
+    assert row["verdict"] == "not_proven_unreached", row
+    assert row["candidates"] == 0
+
+
+def test_reach_a_red_node_is_not_runnable_and_no_mutant_runs(reach_repo):
+    row = _reach(reach_repo, "test_is_red")
+    assert row["verdict"] == "not_runnable", row
+    assert "baseline" in row["reason"]
+    assert row.get("mutant") is None
+
+
+def test_reach_hitting_the_cap_is_its_own_verdict_never_plain_not_proven(reach_repo):
+    row = _reach(reach_repo, "test_calls_but_checks_nothing_about_the_result", cap=1)
+    assert row["verdict"] == "not_proven_cap", row
+    assert row["reason"] == "not proven: cap 1 reached, 1 survived"
+
+
+def test_reach_removes_its_scratch_worktree_and_leaves_the_gate_untouched(reach_repo):
+    before = _git(reach_repo, "worktree", "list")
+    gate = (reach_repo / "tools" / "gate_example.py").read_text(encoding="utf-8")
+    _reach(reach_repo, "test_blocks_bad")
+    assert _git(reach_repo, "worktree", "list") == before
+    assert (reach_repo / "tools" / "gate_example.py").read_text(encoding="utf-8") == gate
+    assert not [p for p in reach_repo.parent.iterdir() if p.name.startswith("reach-")]
+
+
+def test_reach_module_level_lines_are_never_candidates():
+    src = "import os\nif os.sep == '/':\n    X = 1\n\ndef f(a):\n    if a:\n        return 1\n"
+    cands = ps.reach_candidates(src, covered={1, 2, 3, 5, 6, 7})
+    assert cands and all(c[3] == "f" for c in cands)
+
+
+def test_reach_ledger_appends_and_the_newest_row_per_rule_wins(tmp_path):
+    led = tmp_path / "out" / "reach.jsonl"
+    ps.append_reach(led, {"rule": "feedback_x.md", "verdict": "not_runnable"})
+    ps.append_reach(led, {"rule": "feedback_y.md", "verdict": "proven"})
+    ps.append_reach(led, {"rule": "feedback_x.md", "verdict": "proven"})
+    rows = ps.load_reach(led)
+    assert rows["feedback_x.md"]["verdict"] == "proven"
+    assert len(led.read_text().splitlines()) == 3
