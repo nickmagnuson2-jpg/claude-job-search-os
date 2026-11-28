@@ -9,6 +9,7 @@ emails: a hit there means the gate would block how this user actually writes.
 All inputs are synthetic placeholder emails; no real names.
 """
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -445,17 +446,87 @@ def test_skill_text_never_instructs_deleting_or_moving_the_corpus_folder():
     assert sv_skill_violations("Run rm -rf data/voice-corpus to reset.")
     assert sv_skill_violations("Move data/voice-corpus/ to a backup folder.")
     assert sv_skill_violations("Never tell the user to delete anything.") == []
+    # Grok r3 P0: the exact 6435397d start-over sentence this check exists to block.
+    origin = ("To start over, the user moves or deletes that folder themselves; "
+              "this skill never deletes their emails.")
+    assert sv_skill_violations(origin)
+    assert sv_skill_violations("The user deletes the old corpus first.")
+    assert sv_skill_violations("Remove the holdout folder, then rerun.")
+    assert sv_skill_violations("Renaming data/voice-corpus/ resets the corpus.")
+    assert sv_skill_violations("The user moves that folder to the desktop.")
+    # 'never' protects only a verb that comes after it.
+    assert sv_skill_violations("Delete the corpus, but never the transcripts.")
+    # Moving files OUT of the corpus folder is the sanctioned start-over, not a violation.
+    assert sv_skill_violations(
+        "The user moves the `.md` files at the top of `data/voice-corpus/` into a dated folder.") == []
+
+
+_DELETE_VERB = re.compile(r"\b(?:delet\w*|remov\w*|eras\w*|trash\w*|rm)\b")
+# A move or rename whose object is the corpus folder itself ('that folder' or the
+# bare path), not files taken out of it ("moves the .md files at the top of ...").
+_MOVE_FOLDER = re.compile(
+    r"\b(?:mov\w*|renam\w*)\b(?:\s+or\s+\w+)?\s+(?:the\s+(?:whole\s+)?)?"
+    r"(?:that\s+folder|`?data/voice-corpus/?`?(?![\w/-]))")
 
 
 def sv_skill_violations(text: str) -> list[str]:
-    import re
+    """Sentences in SKILL text that tell the user to delete something, or to move
+    or rename the corpus folder as a whole.
+
+    A TRIPWIRE for honest authoring of our own SKILL text, not a guarantee: it is a
+    word check (verb stems, and a 'never' that counts only when it comes before the
+    verb in the same sentence), so a sentence phrased to slip past it can. The
+    threat model is a careless edit to this repo's own skill, not adversarial input
+    (org 1e ruling, 2026-11-28)."""
     bad = []
     for sentence in re.split(r"(?<=[.:;])\s+", text):
         low = sentence.lower()
-        if "never" in low:
-            continue
-        if re.search(r"\b(delete|remove|rm)\b", low):
-            bad.append(sentence)
-        elif re.search(r"\bmove\b[^.]*`?data/voice-corpus/?`?(?![\w/-])", low):
+        hits = [m.start() for m in _DELETE_VERB.finditer(low)]
+        hits += [m.start() for m in _MOVE_FOLDER.finditer(low)]
+        if any("never" not in low[:pos] for pos in hits):
             bad.append(sentence)
     return bad
+
+
+def test_skill_step4_counts_and_exemplars_never_draw_on_dictated_files():
+    """Fable r3 F1: at 5 dictated + 3 sent, the top level holds only dictated
+    answers. Every Step 4 bullet that reads emails must reach holdout/ and
+    exclude dictated files, or a greeting/sign-off count comes from dictation."""
+    skill = (ROOT / ".claude" / "skills" / "setup-voice" / "SKILL.md").read_text(encoding="utf-8")
+    step4 = skill.split("## Step 4", 1)[1].split("\n## ", 1)[0]
+    readers = [ln for ln in step4.splitlines()
+               if ln.startswith("- **") and "data/voice-corpus/" in ln]
+    assert {ln.split(":**")[0] for ln in readers} == {"- **Voice Rules", "- **Exemplars"}
+    for ln in readers:
+        assert "data/voice-corpus/holdout/" in ln, ln[:40]
+        assert "> **Source:** dictated" in ln, ln[:40]
+
+
+# ── mutation survivors on 94bf3ad9 (output/analysis/112826-S3-mutation-setup_voice.json) ──
+
+def test_split_missing_corpus_says_not_found(tmp_path):
+    with pytest.raises(ValueError, match="corpus directory not found"):
+        sv.split(tmp_path / "missing", k=3)
+
+
+def test_unsplit_keeps_holdout_folder_holding_other_files(tmp_path):
+    _write_corpus(tmp_path, [_plain(i) for i in range(8)])
+    sv.split(tmp_path, k=3)
+    note = tmp_path / "holdout" / "notes.txt"
+    note.write_text("kept", encoding="utf-8")
+    assert sv.unsplit(tmp_path) == {"restored": 3}
+    assert note.read_text(encoding="utf-8") == "kept"
+    assert len(list(tmp_path.glob("*.md"))) == 8
+
+
+def test_check_refuses_too_few_training_emails(tmp_path):
+    _write_corpus(tmp_path, [_plain(i) for i in range(sv.MIN_TRAIN - 1)])
+    _write_corpus(tmp_path / "holdout", [_plain(10)])
+    with pytest.raises(ValueError, match="training emails"):
+        sv.check(tmp_path)
+
+
+def test_main_returns_zero_on_success(tmp_path, capsys):
+    _write_corpus(tmp_path, [_plain(i) for i in range(8)])
+    assert sv.main(["split", "--corpus", str(tmp_path)]) == 0
+    assert json.loads(capsys.readouterr().out)["train_count"] == 5
