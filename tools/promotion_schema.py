@@ -518,6 +518,25 @@ def _asserts(node) -> bool:
 # enclosing function's first statement touches a marker file at an absolute path in a
 # per-run scratch directory (no environment needed, so a scrubbed child writes it too). A
 # failure with no marker is counted as unexecuted_kills and proves nothing.
+# KNOWN FALSE-PROOF CLASSES, PARKED (final review round 2f701c4d, 2026-11-28; org 1e ruled
+# that round the last of the night, so these are recorded, not fixed). A "proven" row can
+# still be wrong when:
+#   - the node runs the mutated function AND asserts on the gate's source TEXT (for example
+#     calls blocks("bad"), ignores the result, then asserts "return 2" in the file): the
+#     sentinel shows the function ran, and the text assertion fails on the mutant
+#     (Grok final F1, Fable final F2). The sentinel marks function entry, not execution of
+#     the mutated statement;
+#   - the node loads the gate INSIDE its body (exec_module, reload, run_path), so
+#     import-built constants are recorded under the node's id, not as import time, and an
+#     assertion on such a constant proves nothing about a decision (Fable final F1).
+# Source fix (not built): line-level execution evidence for the mutated statement itself,
+# with a sentinel on that statement rather than at function entry. Until then, read
+# "proven" with the limit above and these two classes in mind.
+# Also parked: tool_commit trusts git's output without its exit status (Fable final F3);
+# -rf hides ERROR lines, so a collection or fixture crash counts as survived (Fable F4,
+# under-proves only); one-line functions always read as import-time (Fable F5,
+# under-proves only).
+#
 # A function the recorder saw run at IMPORT time is never a candidate (Fable narrow F2):
 # breaking it shows the node imports the gate. Node runs pass --show-capture=no, so the
 # node's own prints never reach the classifier (Grok narrow F2).
