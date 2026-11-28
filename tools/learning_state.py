@@ -80,6 +80,10 @@ LESSONS_WIDTH = len(LESSONS_COLUMNS)
 
 # ---------------------------------------------------------------- kinds and freshness
 HALF_LIFE_DAYS = {"MACHINERY": 60, "FACT": 180, "LESSON": 240}
+# The one definition of the kind vocabulary. A rule's kind lives in its own frontmatter as
+# `kind`, written only by memory_write.py through validate_fields (Nick, 2026-11-28, Q36:
+# no separate map file, one codified definition, scripts as the only writers).
+KINDS = tuple(HALF_LIFE_DAYS)
 # The 6/12 classes, with PRINCIPLE and HYBRID merged (Nick, 2026-11-22, on a calibration
 # where independent full reads agreed on that boundary only 65-73% of the time).
 KIND_OF_CLASS = {"MACHINERY": "MACHINERY", "FACT": "FACT", "LESSON": "LESSON",
@@ -315,6 +319,7 @@ def validate_fields(fields: dict, *, keys=None, memory_dir: Path | None = None,
       reopen_at    a positive int when present
       occurrences  a non-negative integer when present (_count, the rule due_state uses)
       terminal     "yes" or "no" when present
+      kind         one of KINDS when present, exactly (no case folding, no class names)
     """
     check = set(fields) if keys is None else set(keys)
     out = []
@@ -335,6 +340,8 @@ def validate_fields(fields: dict, *, keys=None, memory_dir: Path | None = None,
         out.append(f"occurrences: {fields['occurrences']!r} is not a non-negative integer")
     if "terminal" in check and "terminal" in fields and fields["terminal"] not in ("yes", "no"):
         out.append(f"terminal: {fields['terminal']!r} is not yes or no")
+    if "kind" in check and "kind" in fields and fields["kind"] not in KINDS:
+        out.append(f"kind: {fields['kind']!r} is outside {'|'.join(KINDS)}")
     return out
 
 
@@ -455,6 +462,14 @@ def kind_of(row: dict | None) -> str | None:
     if not row or row.get("source") not in TRUSTED_KIND_SOURCES:
         return None
     return KIND_OF_CLASS.get(str(row.get("kind", "")).upper())
+
+
+def kind_from_fields(fields: dict | None) -> str | None:
+    """The kind a rule's own frontmatter carries, or None when it is absent or outside
+    KINDS. Exact match only: a lower-case or a 6/12 class name is not guessed into a kind,
+    because validate_fields would have refused to write it."""
+    value = (fields or {}).get("kind")
+    return value if value in KINDS else None
 
 
 def reconfirms(session_breadth: int) -> bool:

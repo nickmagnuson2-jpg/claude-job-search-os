@@ -224,6 +224,27 @@ def test_validate_reports_each_key():
     assert sorted(x.split(":")[0] for x in out) == ["exit_path", "promoted", "reopen_at", "terminal"]
 
 
+def test_validate_kind_accepts_exactly_the_kinds():
+    for k in ls.KINDS:
+        assert ls.validate_fields({"kind": k}) == []
+    for bad in ("lesson", "PRINCIPLE", "HYBRID", "", "OTHER"):
+        out = ls.validate_fields({"kind": bad})
+        assert len(out) == 1 and out[0].startswith("kind:"), (bad, out)
+
+
+def test_kinds_is_the_half_life_table():
+    assert ls.KINDS == ("MACHINERY", "FACT", "LESSON")
+    assert set(ls.KINDS) == set(ls.HALF_LIFE_DAYS)
+
+
+def test_kind_from_fields_reads_only_a_valid_kind():
+    assert ls.kind_from_fields({"kind": "FACT"}) == "FACT"
+    assert ls.kind_from_fields({"kind": "fact"}) is None
+    assert ls.kind_from_fields({"kind": "HYBRID"}) is None
+    assert ls.kind_from_fields({}) is None
+    assert ls.kind_from_fields(None) is None
+
+
 def test_validate_limited_to_keys():
     f = {"promoted": "Encoded", "reopen_at": 3}
     assert ls.validate_fields(f, keys=["reopen_at"]) == []
