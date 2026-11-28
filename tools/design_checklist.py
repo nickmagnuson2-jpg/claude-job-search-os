@@ -285,12 +285,10 @@ def conftest_paths(tests) -> list:
     for t in tests:
         if Path(t).is_absolute():
             continue          # outside the repo: no repo conftest.py governs it (Fable r3 F4)
-        d = Path(t).parent
-        while True:
+        # Path.parents is finite, so the walk is bounded by construction: there is no stop
+        # condition for a mutant to disable (org 67: a while-loop's IF_FALSE mutant hung).
+        for d in Path(t).parents:
             out.append(str(d / "conftest.py") if str(d) != "." else "conftest.py")
-            if str(d) in (".", "") or d == d.parent:   # d == d.parent: never loop at a root
-                break
-            d = d.parent
     return list(dict.fromkeys(out))
 
 

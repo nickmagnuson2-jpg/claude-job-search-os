@@ -1058,8 +1058,9 @@ def test_conftest_paths_for_a_test_file():
 
 def test_conftest_paths_terminates_on_an_absolute_path():
     # Fable r3 F4 (org 67: fix): Path('/').parent is '/', so the loop never ended and
-    # mutation-record hung holding the records lock. Run in a subprocess so a hang fails
-    # the test instead of hanging the suite.
+    # mutation-record hung during validation, before it takes the records lock (Fable F3 on
+    # e1dcf8a4 corrected an earlier claim that it held the lock). Run in a subprocess so a
+    # hang fails the test instead of hanging the suite.
     code = ("import sys; sys.path.insert(0, 'tools'); import design_checklist as dc; "
             "print(dc.conftest_paths(['/elsewhere/z.py', 'tests/scripts/test_x.py']))")
     try:
@@ -1069,3 +1070,19 @@ def test_conftest_paths_terminates_on_an_absolute_path():
         pytest.fail("conftest_paths did not return within 10 s on an absolute path")
     assert r.returncode == 0, r.stderr
     assert r.stdout.strip() == str(["tests/scripts/conftest.py", "tests/conftest.py", "conftest.py"])
+
+
+def test_conftest_walk_has_no_stop_condition_a_mutant_can_disable():
+    # Org 67 (S1, 2026-11-28): at e1dcf8a4 the walk was `while True` with one stop line, and
+    # mutation_check's IF_FALSE on it looped forever (a timeout, which no record accepts).
+    # The walk must be bounded by construction: no IF mutant may sit inside conftest_paths.
+    r = subprocess.run([sys.executable, str(ROOT / "tools" / "mutation_check.py"),
+                        "tools/design_checklist.py", "--list", "--json"],
+                       cwd=str(ROOT), capture_output=True, text=True, timeout=120)
+    catalog = json.loads(r.stdout)["catalog"]
+    walk = [m for m in catalog if m["func"] == "conftest_paths"]
+    assert walk, "conftest_paths has no mutants at all; the catalog did not see it"
+    stops = [m for m in walk if m["op"] in ("IF_FALSE", "IF_TRUE") and "parent" in m["source"]]
+    assert stops == [], stops
+    assert "while True" not in (ROOT / "tools" / "design_checklist.py").read_text().split(
+        "def conftest_paths", 1)[1].split("\ndef ", 1)[0]
