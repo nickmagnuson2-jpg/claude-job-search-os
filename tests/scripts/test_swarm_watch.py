@@ -159,7 +159,52 @@ def test_cli_unknown_live_label_is_a_usage_error(tmp_path):
 # --- mutation r1 survivors (2026-11-28): branch spots, wrappers and main() -------------------
 
 def test_duplicate_section_headings_give_one_label():
-    assert sw.section_labels("### S1: a\n### S2: b\n### S1: again\n") == ["S1", "S2"]
+    assert sw.section_labels("## Sections\n### S1: a\n### S2: b\n### S1: again\n") == ["S1", "S2"]
+
+
+def test_labels_follow_the_launcher_parser():
+    """Grok r1 F2: commented-out sections do not count; L lanes do; only the Sections block."""
+    text = ("# Run\n### S98: outside the Sections block\n<!--\n### S99: parked | moves: speed\n-->\n"
+            "## Sections\n### L1: load | moves: speed\n### S1: first | moves: speed\n## Org work\n")
+    assert sw.section_labels(text) == ["L1", "S1"]
+
+
+def test_stamp_pattern_follows_the_writer_format(monkeypatch, tmp_path):
+    """Grok r1 F4: the stamp regex comes from STAMP_FMT, not a second copy."""
+    monkeypatch.setattr(ww, "STAMP_FMT", "%Y-%m-%d %H:%M:%S")
+    d = _ws(tmp_path, ["## 2026-11-28 12:30:05 by `date` | S1: with seconds"])
+    latest = sw.latest_headings(sorted(d.glob("*.md")), ["S1"], datetime(2026, 11, 28))
+    assert latest["S1"].ts == datetime(2026, 11, 28, 12, 30, 5)
+
+
+def test_an_impossible_stamp_is_reported_not_fatal(tmp_path):
+    """Grok r1 F3: one bad heading must not kill the watch."""
+    d = _ws(tmp_path, [_heading("2026-13-40 99:99", "S1: bad stamp"), _heading("2026-11-28 12:30", "S1: good")])
+    bad = []
+    latest = sw.latest_headings(sorted(d.glob("*.md")), ["S1"], datetime(2026, 11, 28), bad=bad)
+    assert latest["S1"].title == "S1: good"
+    assert bad == ["orchestration.md:3"]
+
+
+def test_cli_live_with_no_ids_is_a_usage_error(tmp_path):
+    """Grok r1 F1: `--live` with nothing after it used to make every lane idle, exit 0."""
+    d = _ws(tmp_path, [])
+    r = _run("--brief", str(_brief(tmp_path)), "--workstreams", str(d), "--no-suite", "--json",
+             "--since", "2026-11-28 12:00", "--live")
+    assert r.returncode == 2
+
+
+def test_cli_since_filters_an_earlier_run_heading(tmp_path):
+    """Grok r1 F5: the CLI itself passes --since through (planted earlier-run heading for S2)."""
+    d = _ws(tmp_path, [_heading("2026-11-27 23:50", "S2: earlier run"), _heading("2026-11-28 12:30", "S1: this run")])
+    args = ["--brief", str(_brief(tmp_path)), "--workstreams", str(d), "--no-suite", "--json",
+            "--now", "2026-11-28 12:40", "--live", "S1", "S2"]
+    r = _run(*args, "--since", "2026-11-28 12:00")
+    rows = {x["label"]: x for x in json.loads(r.stdout)["labels"]}
+    assert r.returncode == 1 and rows["S2"]["flag"] == "STALE" and rows["S2"]["ts"] is None
+    r = _run(*args, "--since", "2026-11-27 23:00")
+    rows = {x["label"]: x for x in json.loads(r.stdout)["labels"]}
+    assert rows["S2"]["ts"] == "2026-11-27 23:50"
 
 
 def test_no_labels_reads_nothing(tmp_path):
@@ -243,3 +288,11 @@ def test_main_bad_brief_is_a_usage_error(tmp_path, brief_text):
     with pytest.raises(SystemExit) as e:
         sw.main(["--brief", str(p), "--workstreams", str(tmp_path), "--since", "2026-11-28 12:00", "--no-suite"])
     assert e.value.code == 2
+
+
+def test_age_is_not_rounded_twice():
+    """2.53 min printed with no decimals is 3, as the org's watch prints it; round(2.53, 1) = 2.5 printed is 2."""
+    h = {"S1": sw.Heading(datetime(2026, 11, 28, 12, 0, 0), "o.md", "S1: x")}
+    rows = sw.classify(h, ["S1"], live={"S1"}, org_labels=[], now=datetime(2026, 11, 28, 12, 2, 31, 800000),
+                       stale_min=30, org_stale_min=45)
+    assert f"{rows[0]['age_min']:5.0f}".strip() == "3"

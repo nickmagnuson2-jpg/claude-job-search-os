@@ -4,7 +4,7 @@ latest capacity row, in one tracked command (S10, overnight 2026-11-29).
 
 Why: the org copied a watch script into each run's folder (watch1127, watch1128, watch1129),
 each with typed DAYS and LABELS that had to be edited per run. This reads the labels from the
-brief's `### S<n>:` headings and takes the run's start time as an argument, so a heading from
+brief's `## Sections` block through launch_swarm.parse_brief and takes the run's start time as an argument, so a heading from
 an earlier run under the same label does not count.
 
 The heading pattern is built from tools/workstream_write.py's own HEADING_FMT and STAMP_FMT
@@ -36,9 +36,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import workstream_write as _ww  # noqa: E402  (HEADING_FMT / STAMP_FMT: the writer's format)
+import launch_swarm as _ls  # noqa: E402  (parse_brief: the launcher's own section parser)
 
-SECTION_RE = re.compile(r"^### (S\d+[a-z]?):", re.M)
-STAMP_RE = r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2})"
+# strftime directives the writer's STAMP_FMT may use, as regex pieces.
+_DIRECTIVES = {"%Y": r"\d{4}", "%m": r"\d{2}", "%d": r"\d{2}", "%H": r"\d{2}", "%M": r"\d{2}", "%S": r"\d{2}"}
 
 
 @dataclass(frozen=True)
@@ -49,12 +50,31 @@ class Heading:
 
 
 def section_labels(brief_text: str) -> list[str]:
-    """Section ids in brief order, from `### S<n>:` headings."""
+    """Section ids in brief order, read by launch_swarm.parse_brief (the launcher's parser:
+    the `## Sections` block only, HTML comments stripped, S and L ids), so the watch sees
+    exactly the lanes the launcher opened (Grok r1 F2)."""
     seen: list[str] = []
-    for lab in SECTION_RE.findall(brief_text):
-        if lab not in seen:
-            seen.append(lab)
+    for sec in _ls.parse_brief(brief_text).sections:
+        if sec.id not in seen:
+            seen.append(sec.id)
     return seen
+
+
+def stamp_regex(fmt: str) -> str:
+    """A capture group matching what strftime(fmt) writes, built from the writer's STAMP_FMT
+    (Grok r1 F4: no second copy of the stamp shape)."""
+    out, i = [], 0
+    while i < len(fmt):
+        tok = fmt[i:i + 2]
+        if tok in _DIRECTIVES:
+            out.append(_DIRECTIVES[tok])
+            i += 2
+        elif fmt[i] == "%":
+            raise ValueError(f"STAMP_FMT directive {tok!r} has no pattern here")
+        else:
+            out.append(re.escape(fmt[i]))
+            i += 1
+    return "(" + "".join(out) + ")"
 
 
 def heading_regex(labels: list[str]) -> re.Pattern:
@@ -63,11 +83,14 @@ def heading_regex(labels: list[str]) -> re.Pattern:
     pre, rest = fmt.split("{stamp}", 1)
     mid, _ = rest.split("{title}", 1)
     alts = "|".join(re.escape(l) for l in sorted(labels, key=len, reverse=True))
-    return re.compile("^" + re.escape(pre) + STAMP_RE + re.escape(mid) + r"((" + alts + r"):.*)$")
+    return re.compile("^" + re.escape(pre) + stamp_regex(_ww.STAMP_FMT) + re.escape(mid) + r"((" + alts + r"):.*)$")
 
 
-def latest_headings(files: list[Path], labels: list[str], since: datetime) -> dict[str, Heading]:
-    """Newest heading per label at or after `since`, across `files`."""
+def latest_headings(files: list[Path], labels: list[str], since: datetime,
+                    bad: list[str] | None = None) -> dict[str, Heading]:
+    """Newest heading per label at or after `since`, across `files`. A heading whose stamp has
+    the right shape but is not a real time (2026-13-40 99:99) is skipped and named in `bad`
+    as file:line, never fatal (Grok r1 F3)."""
     if not labels:
         return {}
     pat = heading_regex(labels)
@@ -77,11 +100,16 @@ def latest_headings(files: list[Path], labels: list[str], since: datetime) -> di
             text = f.read_text(encoding="utf-8")
         except OSError:
             continue
-        for line in text.splitlines():
+        for n, line in enumerate(text.splitlines(), 1):
             m = pat.match(line)
             if not m:
                 continue
-            ts = datetime.strptime(m.group(1), _ww.STAMP_FMT)
+            try:
+                ts = datetime.strptime(m.group(1), _ww.STAMP_FMT)
+            except ValueError:
+                if bad is not None:
+                    bad.append(f"{f.name}:{n}")
+                continue
             if ts < since:
                 continue
             lab = m.group(3)
@@ -105,7 +133,7 @@ def classify(latest: dict[str, Heading], sections: list[str], live: set[str], or
         age = (now - h.ts).total_seconds() / 60
         flag = ("STALE" if age >= limit else "ok") if is_live else "idle"
         rows.append({"label": lab, "flag": flag, "ts": h.ts.strftime(_ww.STAMP_FMT),
-                     "age_min": round(age, 1), "file": h.file, "title": h.title, "limit_min": limit})
+                     "age_min": age, "file": h.file, "title": h.title, "limit_min": limit})
     return rows
 
 
@@ -155,7 +183,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--brief", required=True, type=Path, help="run brief; labels from its ### S<n>: headings")
     ap.add_argument("--since", required=True, type=_time,
                     help="run start 'YYYY-MM-DD HH:MM'; earlier headings do not count")
-    ap.add_argument("--live", nargs="*", default=None, help="live section ids (default: every section)")
+    ap.add_argument("--live", nargs="+", default=None,
+                    help="live section ids, at least one (omit the flag for every section)")
     ap.add_argument("--org", action="append", default=[], help="org label, e.g. 'ORG 9f' (always live)")
     ap.add_argument("--stale-min", type=float, default=30.0)
     ap.add_argument("--org-stale-min", type=float, default=45.0)
@@ -171,7 +200,7 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as e:
         ap.error(f"cannot read brief: {e}")
     if not sections:
-        ap.error(f"no '### S<n>:' section headings in {a.brief}")
+        ap.error(f"no sections in the '## Sections' block of {a.brief}")
     live = set(sections if a.live is None else a.live)
     unknown = sorted(live - set(sections))
     if unknown:
@@ -180,7 +209,8 @@ def main(argv: list[str] | None = None) -> int:
     root = main_checkout()
     wsdir = a.workstreams or root / "data" / "workstreams"
     now = a.now or datetime.now()
-    latest = latest_headings(sorted(wsdir.glob("*.md")), sections + a.org, a.since)
+    bad: list[str] = []
+    latest = latest_headings(sorted(wsdir.glob("*.md")), sections + a.org, a.since, bad=bad)
     rows = classify(latest, sections, live, a.org, now, a.stale_min, a.org_stale_min)
     suite = None if a.no_suite else suite_status(root)
     cap = capacity_last_row(a.capacity) if a.capacity else None
@@ -189,7 +219,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.json:
         print(json.dumps({"now": now.strftime("%Y-%m-%d %H:%M:%S"), "since": a.since.strftime(_ww.STAMP_FMT),
                           "workstreams": str(wsdir), "stale": stale, "labels": rows, "suite": suite,
-                          "capacity": cap, "capacity_file": str(a.capacity) if a.capacity else None}, indent=1))
+                          "bad_headings": bad, "capacity": cap, "capacity_file": str(a.capacity) if a.capacity else None}, indent=1))
     else:
         for r in rows:
             if r["ts"] is None:
@@ -201,6 +231,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"suite: rc {suite['rc']} ({suite['state']}) {json.dumps(suite['detail'])[:160]}")
         if a.capacity:
             print("capacity:", "\t".join(cap.values()) if cap else f"no data row in {a.capacity}")
+        if bad:
+            print(f"bad heading stamps (skipped): {', '.join(bad)}")
         print(f"since {a.since:%Y-%m-%d %H:%M}  now {now:%Y-%m-%d %H:%M:%S}")
     return 1 if stale else 0
 
