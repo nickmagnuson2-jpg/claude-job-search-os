@@ -1661,7 +1661,11 @@ def test_a_tree_row_covers_nothing_when_the_tip_tree_is_unknown(tmp_path, tip):
 @pytest.mark.parametrize("tree", [None, "", 42])
 def test_a_tree_row_with_no_usable_tree_covers_nothing(tmp_path, tree):
     """codex_verify writes `tree: null` when it could not read the tree. That row is
-    not legacy: it must not fall back to the time rule."""
+    not legacy: it must not fall back to the time rule.
+    The "" case is also the only test killing removal of the _SHA_RE check in
+    blob_coverage: an empty tree makes the spec ":<path>", which git resolves to the
+    INDEX, and on a clean checkout that equals the tip's blob (Fable r2 F3, S12). Keep it.
+    """
     git = _tree_repo(tmp_path)
     _row(tmp_path, tree=tree, recorded="2099-01-01T00:00:00+00:00")
     assert g.check(tmp_path, _PUSH, since=0, tip=git("rev-parse", "HEAD")).blocked is True
@@ -2532,3 +2536,40 @@ def test_a_row_that_covered_one_path_by_blob_still_notes_the_other(tmp_path):
     tip = _commit(git, tmp_path, {"tools/other_tool.py": "y = 2\n"}, "change one")
     v = g.check(tmp_path, _PUSH + [("tools/other_tool.py", 200, 40)], since=0, tip=tip)
     assert v.blocked is True and "different tree" in v.message
+
+
+# --- S12 round 3 candidate: narrow only when no other run file is mentioned ------------
+
+@pytest.mark.parametrize("location", [
+    "tools/cross_model_gate.py:1131 and pre-push:119",          # Fable r2 F1
+    "tools/cross_model_gate.py:303|tools/hooks/pre-push:2",      # Fable r2 F2
+    "tools/cross_model_gate.py:303 -> pre-push:2",
+    "tools/cross_model_gate.py:303 – tools/hooks/pre-push:2",
+    "tools/cross_model_gate.py:303 and pre-push#L2",             # Grok r2 F1
+    "tools/cross_model_gate.py:303 (the PRE-PUSH hook)",
+])
+def test_a_second_run_file_named_in_any_shape_is_still_charged(tmp_path, location):
+    run = ["tools/cross_model_gate.py", "tools/hooks/pre-push"]
+    _row(tmp_path, paths=run, findings=[{"id": "F1", "severity": "P0", "summary": "x",
+                                         "location": location}])
+    # Both paths are enforcement assets, so the push also needs a review; the assertion
+    # is on the P0 address, which only the finding charge puts in the message.
+    for pushed in run:
+        v = g.check(tmp_path, [(pushed, 3, 0)], since=0)
+        assert v.blocked is True and "1.F1" in v.message, (pushed, v.message)
+
+
+@pytest.mark.parametrize("location", ["mutation-allow.json#L2 and tools/design_checklist.py",
+                                      f"{_DC}:303|{_ALLOW}:2"])
+def test_basename_and_joiner_shapes_with_the_other_named_file(tmp_path, location):
+    _shared_run_p0(tmp_path, location=location)
+    v = g.check(tmp_path, [(_ALLOW, 3, 0)], since=0)
+    assert v.blocked is True and "1.F1" in v.message
+
+
+def test_a_same_basename_in_another_directory_is_not_a_mention_of_itself(tmp_path):
+    """Removing the exactly named path first: run [tools/a/x.py, tools/b/y.py], location
+    'tools/a/x.py:3' mentions x.py only through the named path, so y.py is not charged."""
+    _row(tmp_path, paths=["tools/a/x.py", "tools/b/y.py"],
+         findings=[{"id": "F1", "severity": "P0", "summary": "x", "location": "tools/a/x.py:3"}])
+    assert g.check(tmp_path, [("tools/b/y.py", 3, 0)], since=0).blocked is False

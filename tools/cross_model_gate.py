@@ -1160,6 +1160,19 @@ def finding_files(f: dict) -> set:
                 named.add(name)
             elif "/" in name or _FILE_EXT.search(name):
                 return run
+        # Any OTHER run file mentioned anywhere, in any shape (an extensionless basename,
+        # basename#L2, after a joiner the splitter does not split on, any case), also
+        # falls back. The exactly named paths are removed first, so a same-named file in
+        # another directory is not a mention of itself. Fable r2 F1/F2 and Grok r2 F1 on
+        # ac538261: three variants of r1 F1 in one round said the token shape was the
+        # wrong thing to check; the question is whether another run file was meant.
+        if named:
+            rest = loc.lower()
+            for n in named:
+                rest = rest.replace(n.lower(), " ")
+            for other in run - named:
+                if other.rsplit("/", 1)[-1].lower() in rest:
+                    return run
     return named or run
 
 
