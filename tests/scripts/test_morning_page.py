@@ -757,3 +757,27 @@ def test_every_drift_line_is_shown_however_many_target_problems():
     for p in problems:
         assert p in text, p
     assert "Stale facts: 1 line" in text and "data/company-notes/acme.md:4" in text, text
+
+
+# Mutation killers (S3 mutation at f5931302: 7 survivors in drift_view's fallback branches).
+# Each pins its own branch's text, so a neighbouring branch's similar line cannot stand in.
+
+def test_a_missing_queue_names_the_missing_queue():
+    text = _drift_text(_drift_view({"drift": False, "problems": []}, exists=False))
+    assert "no role queue to read" in text, text
+
+
+def test_a_queue_without_a_drift_report_says_so():
+    text = _drift_text(_drift_view(None, exists=True))
+    assert "this queue carries no drift report" in text, text
+
+
+def test_a_queue_written_before_the_fact_sweep_says_the_sweep_is_absent():
+    text = _drift_text(_drift_view({"drift": False, "problems": []}))
+    assert "Fact sweep not in this queue" in text and "No drift" not in text, text
+
+
+def test_drift_with_no_detail_is_never_shown_as_clean():
+    text = _drift_text(_drift_view({"drift": True, "problems": [],
+                                    "fact_drift": {"drift": False}}))
+    assert "Drift reported with no detail" in text and "No drift" not in text, text
