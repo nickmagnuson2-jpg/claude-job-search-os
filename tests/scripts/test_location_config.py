@@ -271,3 +271,53 @@ def test_remote_drop_is_still_the_default(policy, tmp_path):
     policy(p)
     assert cs.current_policy().remote == "drop"
     assert geo_ok("Remote") is False and cs.geo_gate("Remote")["excluded"] is True
+
+
+# --- /setup-goals writes data/location.yaml through the loader (O5, S1 2026-11-29) ------------
+
+SCORER = REPO / "tools/career_scanner/company_scorer.py"
+
+
+def _write(root, *args):
+    r = subprocess.run([sys.executable, str(SCORER), "write-location", "--repo-root", str(root),
+                        *args], capture_output=True, text=True,
+                       env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    return r.returncode, (json.loads(r.stdout) if r.stdout.strip().startswith("{") else None), r
+
+
+NY = ["--home", "new york", "--home", "nyc", "--home", "brooklyn", "--alias", "n.y.c.=nyc",
+      "--nearby", "jersey city", "--region", "long island", "--remote", "drop",
+      "--check", "New York, NY", "--check", "San Francisco, CA", "--check", "Remote"]
+
+
+def test_a_new_york_answer_writes_a_policy_that_bands_new_york_home(tmp_path, policy):
+    (tmp_path / "data").mkdir()
+    code, out, r = _write(tmp_path, *NY)
+    assert code == 0, r.stderr
+    path = tmp_path / "data/location.yaml"
+    assert out["written"] == str(path)
+    assert out["checks"] == {"New York, NY": "home", "San Francisco, CA": "excluded",
+                             "Remote": "remote"}
+    policy(path)                                   # the scan's own loader reads it back
+    assert cs.location_band("Brooklyn, NY") == "home"
+    assert cs.location_band("N.Y.C.") == "home"
+    assert cs.location_band("San Francisco, CA") == "excluded"
+    assert geo_ok("Jersey City, NJ") is False and geo_ok("Long Island, NY") is True
+
+
+def test_an_existing_policy_is_not_replaced_without_replace(tmp_path):
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data/location.yaml").write_text("home: {terms: [boston]}\n")
+    code, out, _ = _write(tmp_path, *NY)
+    assert code == 1 and out["refused"].startswith("data/location.yaml exists")
+    assert (tmp_path / "data/location.yaml").read_text() == "home: {terms: [boston]}\n"
+    code, out, _ = _write(tmp_path, *NY, "--replace")
+    assert code == 0 and out["checks"]["New York, NY"] == "home"
+
+
+def test_a_policy_the_loader_refuses_is_never_written(tmp_path):
+    (tmp_path / "data").mkdir()
+    code, out, _ = _write(tmp_path, "--nearby", "jersey city")       # no home term
+    assert code == 2 and "home.terms" in out["error"]
+    assert not (tmp_path / "data/location.yaml").exists()
+    assert not list((tmp_path / "data").glob("*.tmp"))

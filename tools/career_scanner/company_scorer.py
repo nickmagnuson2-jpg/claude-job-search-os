@@ -11,8 +11,10 @@ discover-presets.yaml scoring_weights:
   sector  (0.30) - industry/description vs target_industries from goals.md
   keyword (0.20) - lane keywords present in description (tiebreaker)
 """
+import json
 import os
 import re
+import sys
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -406,3 +408,71 @@ def score_company(candidate: dict, context: dict,
         "geo_band": gate["band"],
         "excluded": False,
     }
+
+
+# ---------------------------------------------------------------- writing data/location.yaml
+#
+# /setup-goals turns the user's geography answer into data/location.yaml with this command
+# (O5, S1 2026-11-29). The file is built, read back through load_policy (the scan's own
+# loader) from a temp file, and only then moved into place: a policy the loader refuses is
+# never written. It prints the band each --check location gets, so the user sees the
+# verdicts before the first scan.
+
+def render_policy(home, aliases, not_after, nearby, region, remote) -> str:
+    """The YAML text for a policy (json-quoted strings are valid YAML)."""
+    q = lambda xs: "[" + ", ".join(json.dumps(x) for x in xs) + "]"
+    lines = ["# Written by /setup-goals (company_scorer.py write-location); edit freely.",
+             "# Template and the rules for each key: examples/data/location.yaml.",
+             "home:", f"  terms: {q(home)}"]
+    if aliases:
+        lines.append("  aliases: {" + ", ".join(f"{json.dumps(k)}: {json.dumps(v)}"
+                                                for k, v in aliases) + "}")
+    if not_after:
+        lines.append(f"  not_after: {q(not_after)}")
+    lines += [f"nearby: {q(nearby)}", f"region: {q(region)}", f"remote: {remote}"]
+    return "\n".join(lines) + "\n"
+
+
+def write_location(repo_root: Path, home, aliases, not_after, nearby, region, remote,
+                   checks, replace: bool = False) -> tuple[int, dict]:
+    target = Path(repo_root) / "data" / "location.yaml"
+    if target.exists() and not replace:
+        return 1, {"refused": "data/location.yaml exists; pass --replace after the user agrees"}
+    tmp = target.with_suffix(".yaml.tmp")
+    tmp.parent.mkdir(parents=True, exist_ok=True)
+    tmp.write_text(render_policy(home, aliases, not_after, nearby, region, remote),
+                   encoding="utf-8")
+    try:
+        pol = load_policy(tmp)
+    except LocationConfigError as e:
+        tmp.unlink()
+        return 2, {"error": str(e).replace(str(tmp), "data/location.yaml")}
+    os.replace(tmp, target)
+    return 0, {"written": str(target),
+               "checks": {c: location_band(c, pol) for c in checks}}
+
+
+def main(argv=None) -> int:
+    import argparse
+    ap = argparse.ArgumentParser(description="Write data/location.yaml from a geography answer.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    w = sub.add_parser("write-location")
+    w.add_argument("--repo-root", default=str(_REPO))
+    w.add_argument("--home", action="append", default=[], help="a place that counts as home")
+    w.add_argument("--alias", action="append", default=[], help="spelling=home term")
+    w.add_argument("--not-after", action="append", default=[])
+    w.add_argument("--nearby", action="append", default=[])
+    w.add_argument("--region", action="append", default=[])
+    w.add_argument("--remote", choices=REMOTE_VALUES, default="drop")
+    w.add_argument("--check", action="append", default=[], help="a location to show the band of")
+    w.add_argument("--replace", action="store_true")
+    a = ap.parse_args(argv)
+    aliases = [tuple(x.split("=", 1)) for x in a.alias if "=" in x]
+    code, out = write_location(Path(a.repo_root), a.home, aliases, a.not_after, a.nearby,
+                               a.region, a.remote, a.check, a.replace)
+    print(json.dumps(out, indent=2, ensure_ascii=False))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
