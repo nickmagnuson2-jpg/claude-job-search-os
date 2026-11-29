@@ -250,3 +250,11 @@ def test_a_message_with_a_newline_pattern_like_a_cat_file_header_reads_whole(rep
     rc, out, _ = _run(repo)
     assert rc == 2 and json.loads(out)["hits"][0]["sha"] == bad
     assert scm.read_messages(repo, [bad])[0][1].rstrip("\n") == tricky
+
+
+def test_an_annotated_tag_tip_resolves_to_its_commit(repo):
+    sha = _commit(repo, "fix: clean")
+    _git(repo, "tag", "-a", "-m", "a tag", "v1")
+    assert _git(repo, "rev-parse", "v1") != sha          # the tag object is not the commit
+    rc, out, _ = _run(repo, "--tip", "v1")
+    assert rc == 0 and json.loads(out)["tip"] == sha
