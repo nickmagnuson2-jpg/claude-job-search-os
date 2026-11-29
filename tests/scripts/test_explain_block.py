@@ -252,5 +252,78 @@ def test_claude_project_dir_env_wins_when_set(tmp_path):
     assert json.loads(r.stdout)["hook"] == "check_network_git"
 
 
+def test_torn_first_line_is_skipped(tmp_path):
+    p = tmp_path / "s.jsonl"
+    p.write_text("{torn\n" + json.dumps(_result_record(_block_text("check_bare_python"))) + "\n")
+    assert eb.last_block(p)["hook"] == "check_bare_python"
+
+
+def test_user_records_without_list_content_are_skipped(tmp_path):
+    # A typed prompt is a user record whose content is a string; some records carry no
+    # content at all. Neither is a tool result and neither may crash the reader.
+    p = _write(tmp_path, [
+        {"type": "user", "message": {"role": "user", "content": None}},
+        {"type": "user", "message": "not a dict"},
+        {"type": "user", "message": {"role": "user", "content": "please draft it"}},
+        _result_record(_block_text("check_draft_voice")),
+    ])
+    assert eb.last_block(p)["hook"] == "check_draft_voice"
+
+
+def test_error_result_with_no_text_content_is_not_a_block(tmp_path):
+    rec = _result_record("x")
+    rec["message"]["content"][0]["content"] = None
+    p = _write(tmp_path, [rec])
+    assert eb.last_block(p) is None
+
+
+def test_main_returns_0_for_a_readable_transcript(tmp_path, capsys):
+    p = _write(tmp_path, [_result_record(_block_text("check_bare_python"))])
+    assert eb.main(["--transcript", str(p)]) == 0
+    assert json.loads(capsys.readouterr().out)["hook"] == "check_bare_python"
+
+
+def _folder_for(config, path):
+    import os
+    folder = config / "projects" / os.path.abspath(str(path)).replace("/", "-")
+    folder.mkdir(parents=True)
+    return folder
+
+
+def test_stale_pwd_naming_another_directory_is_ignored(tmp_path):
+    # $PWD that does not name the working directory (a stale value) must not be used.
+    config = tmp_path / "claude-config"
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    _write(_folder_for(config, REPO_ROOT), [_result_record(_block_text("check_bare_python"))], name="s.jsonl")
+    r = subprocess.run(
+        [sys.executable, "tools/explain_block.py"],
+        capture_output=True, text=True, cwd=str(REPO_ROOT),
+        env={"PYTHONIOENCODING": "utf-8", "PATH": "/usr/bin:/bin",
+             "CLAUDE_CONFIG_DIR": str(config), "PWD": str(elsewhere)},
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert json.loads(r.stdout)["hook"] == "check_bare_python"
+
+
+def test_pwd_is_not_applied_to_a_script_outside_the_working_directory(tmp_path):
+    # Working directory reached through a symlink, script run by its absolute path from
+    # somewhere else: the script's own path is kept.
+    other = tmp_path / "other"
+    other.mkdir()
+    link = tmp_path / "other-link"
+    link.symlink_to(other, target_is_directory=True)
+    config = tmp_path / "claude-config"
+    _write(_folder_for(config, REPO_ROOT), [_result_record(_block_text("check_network_git"))], name="s.jsonl")
+    r = subprocess.run(
+        [sys.executable, str(SCRIPT)],
+        capture_output=True, text=True, cwd=str(link),
+        env={"PYTHONIOENCODING": "utf-8", "PATH": "/usr/bin:/bin",
+             "CLAUDE_CONFIG_DIR": str(config), "PWD": str(link)},
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert json.loads(r.stdout)["hook"] == "check_network_git"
+
+
 def test_newest_transcript_none_for_empty_dir(tmp_path):
     assert eb.newest_transcript(tmp_path) is None
