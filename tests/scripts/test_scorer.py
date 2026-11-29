@@ -622,3 +622,24 @@ def test_the_career_scan_marks_every_role_ranked_on_demo_goals(tmp_path, monkeyp
 def test_real_goals_add_no_note(tmp_path, monkeypatch):
     out = _scan(tmp_path, monkeypatch, {"goals_stale": False})
     assert out["goals_demo"] is False and "goals_note" not in out["roles"][0]
+
+
+def test_a_scan_jobs_row_on_demo_goals_carries_the_demo_note(tmp_path):
+    # /scan-jobs builds its own row reason (tools/scan_jobs.py); on the demo goals file
+    # every listed row says so, through scorer.scored_reason.
+    import json as _json
+    import subprocess as _sp
+    import sys as _sys
+    repo = Path(__file__).resolve().parents[2]
+    root = tmp_path / "repo"
+    (root / "data").mkdir(parents=True)
+    (root / "data/goals.md").write_text((repo / "examples/data/goals.md").read_text())
+    ad = {"title": "Account Executive", "company": "Acme", "location": "",
+          "url": "https://jobs.example.com/1", "description": "Enterprise SaaS sales."}
+    env = {k: v for k, v in os.environ.items() if k != "JOBSEARCH_LOCATION_CONFIG"}
+    r = _sp.run([_sys.executable, str(repo / "tools/scan_jobs.py"), "assess", "--repo-root",
+                 str(root)], input=_json.dumps([ad]), capture_output=True, text=True,
+                env={**env, "PYTHONIOENCODING": "utf-8"})
+    out = _json.loads(r.stdout)
+    row = (out.get("new") or out.get("cached"))[0]
+    assert row["reason"].startswith("score ") and row["reason"].endswith(f"({_sc.DEMO_NOTE})"), row
