@@ -834,3 +834,46 @@ def test_a_hand_edit_of_the_user_list_is_refused(tool_name, tool_input):
 ])
 def test_fixtures_other_names_and_other_tools_are_not_the_user_list(tool_name, tool_input):
     assert _run(tool_name, tool_input)[0] == 0
+
+
+# --- Fable round 1 on da4adb16: 1.F3 (worktree), 1.F5 (signatures and separators) -------
+
+@pytest.mark.parametrize("tail", [
+    "> Best,\n> Sam\n-- \nSam Lee, Acme\n",                 # plain-text signature delimiter
+    "> Best,\n> Sam\n--\n",                                 # bare two dashes
+    "Thanks again for the time.\nBest,\nSam\n=====\n",       # separator between pasted emails
+    "Thanks again for the time.\nBest,\nSam\n-----\n",       # dashed separator
+    "> Thanks for the time.\n-----\n",                       # under a quote line
+])
+def test_a_signature_or_separator_under_exemplar_text_does_not_close_the_section(tail):
+    """1.F5: the user's own pasted mail stays verbatim after a '-- ' or a rule line."""
+    content = ("## Exemplars\n\n### Cold outreach\n" + tail
+               + "\n### Post-call thank-you\n" + EXEMPLAR_PHRASE + "\n")
+    assert hook.violations(VOICE_REF, content, TABLE) == [], tail
+
+
+def test_a_one_line_paragraph_over_a_rule_still_closes_the_section():
+    """2023.F2 still holds: a real setext heading (one-line paragraph) closes Exemplars."""
+    content = "## Exemplars\n\n> hi\n\nNotes\n=====\n\n" + EXEMPLAR_PHRASE + "\n"
+    assert [h[0] for h in hook.violations(VOICE_REF, content, TABLE)] == [8]
+
+
+def _git(*args, cwd):
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
+def test_in_a_linked_worktree_the_hook_reads_the_main_checkouts_user_list(tmp_path):
+    """1.F3: the writer writes <main checkout>/data/user-phrases.txt; a worktree has no data/."""
+    main = tmp_path / "main"
+    (main / "tools").mkdir(parents=True)
+    _copy_tools(SCRIPT.parent, main / "tools")
+    _git("init", "-q", cwd=main)
+    _git("-c", "user.email=t@example.com", "-c", "user.name=t", "add", "tools", cwd=main)
+    _git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", "x", cwd=main)
+    _git("worktree", "add", "-q", str(tmp_path / "wt"), cwd=main)
+    (main / "data").mkdir()
+    (main / "data" / "user-phrases.txt").write_text(USER_ROW)
+    script = tmp_path / "wt" / "tools" / "check_banned_phrase.py"
+    code, err = _run_clone(script, "Write", {"file_path": "output/acme/draft.md",
+                                             "content": "I read how you scaled support.\n"})
+    assert code == 2 and "state what you read and why it matters" in err, err

@@ -186,3 +186,36 @@ def test_the_template_voice_gate_section_switches_the_rules(tmp_path):
     code, err = _draft(root, "Great to meet you!\n")
     assert code == 2 and "end the sentence with a period" in err, err
     assert _draft(root, "I will circle  back next week.\n")[0] == 2
+
+
+# --- Fable round 1 on da4adb16: 1.F3 (worktree), 1.F6 (heading suffix) ---------------
+
+def test_a_voice_gate_heading_with_a_suffix_still_switches_the_rules(tmp_path):
+    """1.F6: '## Voice Gate (my rows)' fell back to the owner's rules silently."""
+    gate = GATE.replace("## Voice Gate\n", "## Voice Gate (my rows)\n")
+    root = _clone(tmp_path, voice_reference=_voice_ref(gate))
+    assert _draft(root, OWNER_ONLY_BODY)[0] == 0
+    assert _draft(root, "That launch was awesome.\n")[0] == 2
+
+
+def test_a_heading_that_only_starts_with_voice_gate_does_not_switch(tmp_path):
+    root = _clone(tmp_path, voice_reference=_voice_ref(GATE.replace("## Voice Gate\n",
+                                                                    "## Voice Gateway notes\n")))
+    assert _draft(root, OWNER_ONLY_BODY)[0] == 2
+
+
+def test_in_a_linked_worktree_the_hook_reads_the_main_checkouts_files(tmp_path):
+    """1.F3: data/ and framework/voice-reference.md are gitignored and live in the main checkout."""
+    main = _clone(tmp_path)
+    g = ["-c", "user.email=t@example.com", "-c", "user.name=t"]
+    for args in (["init", "-q"], g + ["add", "tools"], g + ["commit", "-qm", "x"],
+                 ["worktree", "add", "-q", str(tmp_path / "wt")]):
+        subprocess.run(["git", *args], cwd=main, check=True, capture_output=True)
+    (main / "framework").mkdir()
+    (main / "framework" / "voice-reference.md").write_text(_voice_ref(GATE), encoding="utf-8")
+    (main / "data").mkdir()
+    (main / "data" / "user-phrases.txt").write_text(USER_LIST, encoding="utf-8")
+    wt = tmp_path / "wt"
+    assert _draft(wt, OWNER_ONLY_BODY)[0] == 0, "her Voice Gate in the main checkout was not read"
+    code, err = _draft(wt, "I read how you scaled support.\n")
+    assert code == 2 and "state what you read and why" in err, err
