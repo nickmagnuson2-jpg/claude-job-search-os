@@ -1599,12 +1599,27 @@ def test_main_records_a_sole_clearing_push(tmp_path, monkeypatch):
     monkeypatch.setattr(g, "WIRED_MODELS", ("codex", "grok", "fable"))
     monkeypatch.setattr(g, "fable_sole_active", lambda today=None: True)
     monkeypatch.delenv("CODEX_VERIFY_WAIVE", raising=False)
+    monkeypatch.delenv(g.PREVIEW_ENV, raising=False)
     _row(tmp_path, paths=["CLAUDE.md"], model="fable")
     numstat = tmp_path / "numstat.txt"
     numstat.write_text("3\t1\tCLAUDE.md\n")
     assert g.main(["--repo-root", str(tmp_path), "--numstat", str(numstat)]) == 0
     rows = (tmp_path / g.SOLE_LEDGER).read_text().splitlines()
     assert len(rows) == 1 and json.loads(rows[0])["kind"] == "check"
+
+
+def test_a_preview_run_of_the_hook_records_nothing(tmp_path, monkeypatch):
+    """standin-1205 r2 F1: land_branch.preview_gate runs the real hook for a push that has
+    not happened; PREVIEW_ENV suppresses the record and leaves the verdict alone."""
+    monkeypatch.setattr(g, "WIRED_MODELS", ("codex", "grok", "fable"))
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: True)
+    monkeypatch.delenv("CODEX_VERIFY_WAIVE", raising=False)
+    monkeypatch.setenv(g.PREVIEW_ENV, "1")
+    _row(tmp_path, paths=["CLAUDE.md"], model="fable")
+    numstat = tmp_path / "numstat.txt"
+    numstat.write_text("3\t1\tCLAUDE.md\n")
+    assert g.main(["--repo-root", str(tmp_path), "--numstat", str(numstat)]) == 0
+    assert not (tmp_path / g.SOLE_LEDGER).exists()
 
 
 def test_the_sole_record_lands_in_the_main_checkout_from_a_worktree(tmp_path):

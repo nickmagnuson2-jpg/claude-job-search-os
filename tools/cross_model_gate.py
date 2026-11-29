@@ -285,6 +285,10 @@ FABLE_STANDIN_UNTIL = date(2026, 12, 5)
 # one-slot rule ("Fable fills one slot, never all") still holds wherever this is off.
 FABLE_SOLE_UNTIL = date(2026, 12, 5)
 SOLE_LEDGER = Path("tools") / ".cross-model-ledger-fable-sole.jsonl"
+# Set by land_branch.preview_gate, which runs the real pre-push hook in a throwaway worktree
+# for a push that has not happened (merge-push previews, `land_branch check`, --dry-run).
+# It suppresses only the sole RECORD, never the verdict (Fable standin-1205 r2 F1).
+PREVIEW_ENV = "CROSS_MODEL_GATE_PREVIEW"
 
 
 def fable_standin_active(today: date | None = None) -> bool:
@@ -1304,11 +1308,13 @@ def main(argv=None) -> int:
                   f"  recorded; total waivers: {waiver_count(root)}", file=sys.stderr)
         return 0
 
-    # record=True: this is the pre-push hook's call, the one place a sole-cleared verdict
-    # is a push and not a preview (suite_record's pre-check calls check_chain directly).
-    v = check_chain(root, args.base, args.tip, record=True) if args.base else None
+    # Record only a real push: the pre-push hook's call, unless land_branch.preview_gate ran
+    # the hook as a preview (PREVIEW_ENV). suite_record's pre-check calls check_chain
+    # directly and never records. The env var changes nothing about the verdict.
+    record = not os.environ.get(PREVIEW_ENV, "").strip()
+    v = check_chain(root, args.base, args.tip, record=record) if args.base else None
     if v is None:
-        v = check(root, changes, since=args.since, tip=args.tip, record=True)
+        v = check(root, changes, since=args.since, tip=args.tip, record=record)
     if v.blocked:
         print(f"\nBLOCKED: cross-model verification\n\n{v.message}\n", file=sys.stderr)
         return 2

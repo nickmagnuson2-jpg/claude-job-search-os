@@ -118,8 +118,9 @@ MAIN_NAMES = {"main", "origin/main", "refs/heads/main", "refs/remotes/origin/mai
 
 # ---------------------------------------------------------------- process helpers
 def run(cmd: list[str], cwd: str | Path | None = None, stdin: str | None = None,
-        timeout: int = 600) -> tuple[int, str, str]:
+        timeout: int = 600, extra_env: dict | None = None) -> tuple[int, str, str]:
     env = {k: v for k, v in os.environ.items() if k not in WAIVER_ENV}
+    env.update(extra_env or {})
     env.setdefault("PYTHONIOENCODING", "utf-8")
     env["PYTHONDONTWRITEBYTECODE"] = "1"     # a cold run must not create __pycache__ (Codex r2)
     try:
@@ -1006,8 +1007,11 @@ def preview_gate(root: Path, main: Path, checkers: Path, base: str, tip: str, ur
         hook = wt / "tools" / "hooks" / "pre-push"
         if not hook.is_file():
             return {"rc": None, "ok": False, "reason": f"no hook at {checkers}/hooks/pre-push"}
+        # A preview, not a push: the gate must not record a sole-cleared push that has not
+        # happened (cross_model_gate.PREVIEW_ENV; Fable standin-1205 r2 F1).
         rc, out, err = run(["bash", str(hook), "origin", url], cwd=wt,
-                           stdin=f"{tip} {tip} refs/heads/main {base}\n")
+                           stdin=f"{tip} {tip} refs/heads/main {base}\n",
+                           extra_env={"CROSS_MODEL_GATE_PREVIEW": "1"})
         return {"rc": rc, "ok": rc == 0, "tail": tail(out + err, 12),
                 "reason": None if rc == 0 else gate_reason(out + err)}
     finally:
