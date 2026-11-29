@@ -115,7 +115,9 @@ had been to append another prefix, which treats the symptom.
 
 Skip everything else (private `data/**`, gitignored caches, `output/**`, the denylist).
 After the last commit the working tree is clean, so also take the branch's committed
-changes: `git diff --name-only origin/main...HEAD`, filtered the same way.
+changes: `git diff --name-only --diff-filter=AM origin/main...HEAD` (added and modified
+only, as `land_branch.changed_files` takes them: a deleted file ships no content and
+`--scan` cannot read it), filtered the same way.
 
 If the public-file set is still empty, report "No public files changed", skip the `--scan`
 command below (on an empty list it exits 1 by design), and go to Step 1c: the branch's
@@ -161,8 +163,8 @@ Commit messages are published with the push, exactly as files are. Run the scann
 every commit the push would send; never pipe `git log` by hand (owner ruling, 2026-11-28):
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/scan_commit_messages.py \
-  --messages-out "<scratchpad>/audit-pii-messages.txt"
+msgs="$(mktemp -t audit-pii-messages)"
+PYTHONIOENCODING=utf-8 python3 tools/scan_commit_messages.py --messages-out "$msgs"
 ```
 
 The default range is every commit reachable from `HEAD` that is not under
@@ -179,9 +181,13 @@ guard scans pushed messages (branch `prepush-guard-1129`, which imports this sca
   findings as `<commit SHA8 message>`. A message is fixed only by rewording that unpushed
   commit, so say so.
 - Exit 1 = the scan could not run (missing or empty denylist, a rev that does not
-  resolve). The audit is not done; fix the cause and rerun.
+  resolve), or the messages file was refused or could not be written. The audit is not done; fix the cause and rerun.
 - Exit 0 = no denylist hit. `warned[]` lists ordinary words that are also a pipeline
   company name; the Step 2 subagent reads those messages anyway.
+
+The messages file goes to a temp dir, never into the repo: the scanner refuses (exit 1) a
+`--messages-out` path inside a checkout that git does not ignore, because that file is the
+very content this step keeps off the remote.
 
 Keep the stderr line `commit messages scanned: N (range ...)`: it goes into the report
 under "3b — Merge and present" in Step 3, verbatim, including when N is 0 and the line says the range is empty.

@@ -293,3 +293,37 @@ def test_help_exits_0():
 def test_main_returns_0_on_a_clean_range(repo, capsys):
     _commit(repo, "fix: clean")
     assert scm.main(["--repo-root", str(repo)]) == 0
+
+
+def test_messages_out_inside_the_checkout_and_not_ignored_is_refused(repo):
+    _commit(repo, "fix: clean")
+    target = repo / "msgs.txt"
+    rc, out, err = _run(repo, "--messages-out", str(target))
+    assert rc == 1 and json.loads(out)["clean"] is False
+    assert "not ignored" in err
+    assert not target.exists()
+
+
+def test_messages_out_at_an_ignored_path_inside_the_checkout_is_allowed(repo):
+    sha = _commit(repo, "fix: clean")
+    with open(repo / ".gitignore", "a") as fh:
+        fh.write("*.msgs\n")
+    target = repo / "audit.msgs"
+    rc, _, err = _run(repo, "--messages-out", str(target))
+    assert rc == 0, err
+    assert target.read_text().startswith(f"--- {sha}\n")
+
+
+def test_an_unwritable_messages_out_exits_1_with_the_report(repo, tmp_path):
+    _commit(repo, "fix: clean")
+    rc, out, err = _run(repo, "--messages-out", str(tmp_path / "no-such-dir" / "m.txt"))
+    report = json.loads(out)
+    assert rc == 1
+    assert report["scanned"] == 1 and report["clean"] is False
+    assert "could not write" in report["error"] and "Traceback" not in err
+
+
+def test_an_unwritable_messages_out_still_reports_a_hit_as_2(repo, tmp_path):
+    bad = _commit(repo, "fix: Zorpcorp case")
+    rc, out, _ = _run(repo, "--messages-out", str(tmp_path / "no-such-dir" / "m.txt"))
+    assert rc == 2 and json.loads(out)["hits"][0]["sha"] == bad

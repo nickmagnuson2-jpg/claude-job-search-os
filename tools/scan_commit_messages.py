@@ -51,12 +51,13 @@ def _git(root: Path, *args: str, stdin: bytes | None = None) -> bytes:
 
 
 def resolve_commit(root: Path, rev: str) -> str:
-    """The full sha of `rev` as a commit, or ScanError (git exits 1 under --verify).
+    """The full sha of `rev` as a commit, or ScanError.
 
-    The `^{commit}` suffix is also what keeps a rev that starts with '-' from being read
-    as an option: "--all^{commit}" is no option git knows, so it fails as a bad rev.
-    Executed 2026-11-28 on git 2.53 for --all, --git-dir=..., --show-toplevel,
-    --symbolic-full-name and -h: rc 1 each, the same with --end-of-options added."""
+    `--verify` is what keeps a rev that starts with '-' from being acted on: it demands
+    exactly one revision and exits 1 otherwise. Executed 2026-11-28 on git 2.53:
+    `rev-parse --verify --quiet --all` exits 1 even with no suffix, and "<opt>^{commit}"
+    exits 1 for --all, --git-dir=..., --show-toplevel, --symbolic-full-name and -h, with
+    or without --end-of-options. The `^{commit}` suffix peels a tag to its commit."""
     try:
         out = _git(root, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}")
     except ScanError:
@@ -133,6 +134,30 @@ def scan_range(root: Path, tip: str = "HEAD", base: str | None = None,
     return result
 
 
+def messages_out_refusal(path: str) -> str | None:
+    """Why `path` must not receive the messages, or None.
+
+    The file holds every unpushed commit message, which is the content this scan exists
+    to keep off the public remote. A path inside a git checkout that git does not ignore
+    is one `git add -A` from being committed, so it is refused. A path outside any
+    checkout (a temp dir) or an ignored one is allowed."""
+    target = Path(path).expanduser().absolute()
+    parent = target.parent
+    if not parent.is_dir():
+        return None              # the write itself fails and is reported as unwritable
+    inside = subprocess.run(["git", "-C", str(parent), "rev-parse", "--is-inside-work-tree"],
+                            capture_output=True, text=True)
+    if inside.returncode != 0 or inside.stdout.strip() != "true":
+        return None
+    ignored = subprocess.run(["git", "-C", str(parent), "check-ignore", "-q", str(target)],
+                             capture_output=True)
+    if ignored.returncode == 0:
+        return None
+    return (f"--messages-out {path} is inside a git checkout and not ignored, so the "
+            "messages could be committed; write it to a temp dir, e.g. "
+            '"$(mktemp -t audit-pii-messages)"')
+
+
 def summary_line(result: dict) -> str:
     n = result["scanned"]
     if n == 0:
@@ -161,6 +186,12 @@ def main(argv=None) -> int:
         return 1
     root = Path(args.repo_root).resolve() if args.repo_root else pii.repo_root()
 
+    refusal = messages_out_refusal(args.messages_out) if args.messages_out else None
+    if refusal:
+        print(json.dumps({"error": refusal, "clean": False}, indent=2))
+        print(f"BLOCKED: {refusal}", file=sys.stderr)
+        return 1
+
     try:
         result = scan_range(root, args.tip, args.base, args.remote, args.all_remotes)
     except (ScanError, ValueError, OSError) as exc:
@@ -168,11 +199,17 @@ def main(argv=None) -> int:
         print(f"BLOCKED: commit-message scan could not run: {exc}", file=sys.stderr)
         return 1
 
-    if args.messages_out:
-        Path(args.messages_out).write_text(
-            "".join(f"--- {m['sha']}\n{m['message']}\n" for m in result["messages"]),
-            encoding="utf-8")
     report = {k: v for k, v in result.items() if k != "messages"}
+    write_error = None
+    if args.messages_out:
+        try:
+            Path(args.messages_out).write_text(
+                "".join(f"--- {m['sha']}\n{m['message']}\n" for m in result["messages"]),
+                encoding="utf-8")
+        except OSError as exc:
+            write_error = f"could not write --messages-out {args.messages_out}: {exc}"
+            report["error"] = write_error
+            report["clean"] = False
     print(json.dumps(report, indent=2))
     print(summary_line(result), file=sys.stderr)
     for w in result["warned"]:
@@ -183,6 +220,10 @@ def main(argv=None) -> int:
             print(f"BLOCKED: commit {h['sha'][:8]} message names {', '.join(h['tokens'])}",
                   file=sys.stderr)
         return 2
+    if write_error:
+        # The scan ran, but the semantic pass would get no messages: not a pass.
+        print(f"BLOCKED: {write_error}", file=sys.stderr)
+        return 1
     return 0
 
 
