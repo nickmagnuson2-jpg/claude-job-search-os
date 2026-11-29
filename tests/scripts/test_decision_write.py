@@ -500,18 +500,22 @@ def test_approval_payload_is_the_v2_signing_seam(main, capsys):
     assert ev["payload_hash"] == dw.sha(payload) and ev["signature"] is None
 
 
-# ------------------------------------------------------------------ T11: routing from the board
+# ------------------------------------------------------------------ T11: routing from the Owner row
+# (Q53, 2026-11-28: was the sessions board; the board fixture stays in place to show it is ignored)
 
 def test_T11_routing_is_one_row_or_unrouted(main, capsys):
+    set_owner(main, "alpha-work", "aa")
+    set_owner(main, "beta-work", "bb")
+    set_owner(main, "gamma-work", "bb", "cc")                     # two Owner rows
     add(main, capsys, owner="alpha-work", question="q1?")
     add(main, capsys, owner="beta-work", question="q2?")
-    add(main, capsys, owner="gamma-work", question="q3?")          # on two rows
-    add(main, capsys, owner="delta-work", question="q4?")          # on none
+    add(main, capsys, owner="gamma-work", question="q3?")
+    add(main, capsys, owner="delta-work", question="q4?")          # no Owner row
     add(main, capsys, owner="org", question="q5?", cls="order")
     code, data, _, _ = run(main, "list", "--json", capsys=capsys)
     route = {q["id"]: q["route"] for q in data["open"]}
-    assert route == {"Q1": "aa", "Q2": "bb", "Q3": "UNROUTED: ambiguous (bb, cc)",
-                     "Q4": "UNROUTED: no session holds delta-work", "Q5": "org"}
+    assert route == {"Q1": "aa", "Q2": "bb", "Q3": "UNROUTED: gamma-work has more than one Owner row",
+                     "Q4": "UNROUTED: delta-work has no Owner row", "Q5": "org"}
 
 
 def test_board_session_name_parsing():
@@ -520,14 +524,17 @@ def test_board_session_name_parsing():
     assert dw.session_name(" plain ") == "plain"
 
 
-def test_a_missing_board_leaves_everything_unrouted(main, capsys):
-    (main / "output" / "overnight-merge-back" / "SESSIONS.md").unlink()
+def test_a_missing_workstreams_folder_leaves_everything_unrouted(main, capsys):
     add(main, capsys)
+    import shutil
+    shutil.rmtree(main / "data" / "workstreams")
     code, data, _, _ = run(main, "list", "--json", capsys=capsys)
-    assert data["open"][0]["route"].startswith("UNROUTED") and data["board"] == "missing"
+    assert data["open"][0]["route"].startswith("UNROUTED")
+    assert data["routing"] == "missing: no data/workstreams folder"
 
 
 def test_list_text_says_where_to_answer_and_flags_big_items(main, capsys):
+    set_owner(main, "alpha-work", "aa")
     add(main, capsys, cls="push", question="Push it?")
     add(main, capsys, owner="delta-work", question="Other?")
     code, _, out, _ = run(main, "list", capsys=capsys)
@@ -545,6 +552,7 @@ def test_list_filters_by_owner(main, capsys):
 # ------------------------------------------------------------------ T10: organizer handover
 
 def test_T10_takeover_checks_the_board_records_the_step_and_shows_org_work(main, capsys):
+    set_owner(main, "alpha-work", "aa")
     add(main, capsys, owner="org", cls="order", question="Land which first?")
     add(main, capsys, owner="delta-work", question="Unrouted one?")
     add(main, capsys, owner="alpha-work", question="Not org's?")
@@ -740,92 +748,17 @@ def test_check_names_each_bad_line_once(main, capsys):
     assert data["problems"] == ["questions.jsonl line 1: not JSON", "questions.jsonl line 3: not an object"]
 
 
-BOARD_EDGES = """# Board
-
-Intro prose mentioning workstreams.
-
-| Other | Table |
-|---|---|
-| **zz** | alpha-work |
-
-| Session | Owns | Workstreams |
-|---|---|---|
-| **aa** | a | alpha-work |
-| **bb** | missing a cell |
-| **cc** | c | - |
-| **dd** | d | delta-work, |
-Prose ends the table.
-| **ee** | e | alpha-work |
-
-| Session | Owns | Workstreams |
-|---|---|---|
-| **ff** | f | beta-work |
-"""
-
-
-CLEAN_EDGES = """# Board
-
-Intro prose mentioning workstreams.
-
-| Other | Table |
-|---|---|
-| **zz** | alpha-work |
-
-| Session | Owns | Workstreams |
-|---|---|---|
-| **aa** | a | alpha-work |
-| **cc** | c | - |
-| **dd** | d | delta-work, |
-Prose ends the table.
-| **ee** | e | alpha-work |
-"""
-
-
-def test_board_reads_the_workstreams_table_and_stops_at_prose(tmp_path):
-    f = tmp_path / "SESSIONS.md"
-    f.write_text(CLEAN_EDGES)
-    rows, status = dw.read_board(f)
-    assert status == "ok"
-    assert [(s, ws) for _, s, ws in rows] == [("aa", ["alpha-work"]), ("cc", []), ("dd", ["delta-work"])]
-
-
-def test_a_jagged_row_or_a_second_table_makes_the_board_unreadable(tmp_path):
-    """Code review r1 (Grok F1): a dropped row could hide a second holder, so nothing is guessed."""
-    f = tmp_path / "SESSIONS.md"
-    f.write_text(BOARD_EDGES)
-    rows, status = dw.read_board(f)
-    assert rows is None and status == "unreadable: more than one Workstreams table"
-    f.write_text("| Session | Owns | Workstreams |\n|---|---|---|\n| **aa** | a | alpha-work |\n"
-                 "| **bb** | missing a cell |\n")
-    rows, status = dw.read_board(f)
-    assert rows is None and status == "unreadable: line 4 has 2 cells, the header has 3"
-
-
-def test_board_without_a_separator_or_the_column_is_unreadable(tmp_path):
-    f = tmp_path / "SESSIONS.md"
-    f.write_text("| Session | Workstreams |\n| **aa** | alpha-work |\n")
-    assert dw.read_board(f) == (None, "unreadable: no separator under the Workstreams header")
-    f.write_text("| Session | Owns |\n|---|---|\n| **aa** | alpha-work |\n")
-    assert dw.read_board(f) == (None, "unreadable: no Workstreams table")
-    f.write_text("| Session | Workstreams |")
-    assert dw.read_board(f) == (None, "unreadable: no separator under the Workstreams header")
-    assert dw.read_board(tmp_path / "absent.md") == (None, "missing")
-
-
-def test_an_unreadable_board_unroutes_every_question_loudly(main, capsys):
-    b = main / "output" / "overnight-merge-back" / "SESSIONS.md"
-    b.write_text(b.read_text() + "| **zz** | broken |\n")
-    add(main, capsys)
-    code, data, _, _ = run(main, "list", "--json", capsys=capsys)
-    assert data["board"].startswith("unreadable: line")
-    assert data["open"][0]["route"] == f"UNROUTED: board {data['board']}"
+# The read_board parser tests (BOARD_EDGES, CLEAN_EDGES, jagged rows, a second table, no
+# separator, an unreadable board) were removed with read_board (Q53, 2026-11-28): routing reads
+# the Owner row, and its unrouted cases are the Q53 tests at the end of this file.
 
 
 def test_list_text_prints_each_option_and_a_count(main, capsys):
     add(main, capsys)
     code, _, out, _ = run(main, "list", capsys=capsys)
     assert "    a: ship it now\n    b: wait for part two\n" in out
-    assert out.rstrip().endswith("board: ok\nscope: open questions in data/run-manifest/questions.jsonl"
+    assert out.rstrip().endswith("routing: ok: each workstream's Owner row in data/workstreams\n"
+                                 "scope: open questions in data/run-manifest/questions.jsonl"
                                  " | population 1 | included 1 | excluded: none")
 
 
@@ -857,16 +790,15 @@ def test_a_prediction_edited_before_resolve_is_refused(main, capsys):
 
 def test_routes_come_only_from_routing(main, capsys, monkeypatch):
     """The seam (org relay 2026-11-07): ownership is read in ONE place. With routing() replaced
-    and read_board() broken, list still works and shows only routing()'s answers."""
+    and the Owner-row reader broken, list still works and shows only routing()'s answers."""
     add(main, capsys)
     add(main, capsys, owner="org", cls="order", question="Order?")
     monkeypatch.setattr(dw, "routing", lambda p: ((lambda owner: f"via-seam:{owner}"), "seam"))
-    real = dw.read_board
-    monkeypatch.setattr(dw, "read_board", lambda path: (_ for _ in ()).throw(AssertionError("bypass")))
+    monkeypatch.setattr(dw, "owner_row_route",
+                        lambda p, owner: (_ for _ in ()).throw(AssertionError("bypass")))
     code, data, _, _ = run(main, "list", "--json", capsys=capsys)
-    assert code == 0 and data["board"] == "seam"
+    assert code == 0 and data["routing"] == "seam"
     assert {q["route"] for q in data["open"]} == {"via-seam:alpha-work", "via-seam:org"}
-    monkeypatch.setattr(dw, "read_board", real)     # takeover's org-row check reads the board itself
     code, data, _, _ = run(main, "takeover", "--org", "org", capsys=capsys)
     assert code == 0 and data["org_questions"][0]["route"] == "via-seam:org"
 
@@ -960,6 +892,7 @@ def test_a_duplicate_prediction_is_refused_and_reported(main, capsys):
 
 def test_the_window_is_recorded_beside_the_route_and_never_enforced(main, capsys):
     """Codex code r1 F1 rejected: requiring window == route would make a typed name evidence again."""
+    set_owner(main, "alpha-work", "aa")
     add(main, capsys)
     rule(main, "alpha-work", "RULING Q1 | option: b | reason: relayed | window: org")
     code, data, _, _ = run(main, "resolve", "Q1", "--why", "a test correction", capsys=capsys)
@@ -989,13 +922,6 @@ def test_ids_come_from_questions_even_when_predictions_are_lost(main, capsys):
 def test_a_non_finite_spend_is_refused(main, capsys, raw):
     code, data, _, _ = add(main, capsys, f"--usd={raw}", cls="spend")
     assert code == 1 and data["code"] == "bad_usd"
-
-
-def test_a_row_with_no_session_name_makes_the_board_unreadable(tmp_path):
-    f = tmp_path / "SESSIONS.md"
-    f.write_text("| Session | Owns | Workstreams |\n|---|---|---|\n| **aa** | a | alpha-work |\n"
-                 "|  | b | beta-work |\n")
-    assert dw.read_board(f) == (None, "unreadable: line 4 has no session name")
 
 
 def test_a_ruling_resolved_with_a_relative_root_checks_clean_from_a_worktree(main, worktree, capsys,
@@ -1167,7 +1093,9 @@ def test_resolve_writes_a_next_item_into_the_owner_workstream(main, capsys):
 
 def test_an_unrouted_question_still_gets_its_next_item(main, capsys):
     """Org 9f, 12:3x: 22 of 46 resolutions were UNROUTED; routing must not gate the work."""
-    ws = with_header(main, "delta-work")                      # on no board row
+    ws = with_header(main, "delta-work")
+    ws.write_text(ws.read_text(encoding="utf-8").replace("| **Owner** | aa |", "| **Owner** | unheld |"),
+                  encoding="utf-8")                           # held by no session: UNROUTED
     add(main, capsys, owner="delta-work")
     rule(main, "delta-work", "RULING Q1 | option: a | reason: fine | window: aa")
     code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
@@ -1385,9 +1313,11 @@ def test_a_why_on_a_resolved_event_is_an_open_candidate_until_closed(main, capsy
     assert data["rule_candidates_open"] == []
 
 
-def test_check_says_first_picks_are_display_only(main, capsys):
+def test_check_says_first_picks_feed_the_rung(main, capsys):
+    """Was test_check_says_first_picks_are_display_only; Q54 (2026-11-28) made picks feed the rung."""
     code, data, _, _ = run(main, "check", capsys=capsys)
-    assert "display-only" in data["first_picks"] and "Q54" in data["first_picks"]
+    assert "Q54" in data["first_picks"] and "blind" in data["first_picks"]
+    assert "display-only" not in data["first_picks"]
 
 
 # ---------------------------------------------------------------- follow-on (org 1e, Fable r2)
@@ -1620,3 +1550,207 @@ def test_an_agreement_carries_no_rule_candidate(main, capsys):          # surviv
     rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: aa")
     code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
     assert code == 0 and "rule_candidate" not in data
+
+
+# ================================================================== Q53 and Q54 (Nick, ruled
+# 2026-11-28 21:29). Q53 "owner": a question routes from its workstream header's own Owner row,
+# never from the sessions board, which went stale on 11-27 and left 6 of 6 open questions
+# UNROUTED. Q54 "yes": the two-step is the default. list, show, takeover and the listing the
+# morning page renders withhold the lean of an open question until its first pick is recorded,
+# and a recorded first pick feeds the trust ladder's rung as a blind item.
+
+def set_owner(root, slug, *owners, table=True):
+    """Give a workstream file a header table with one Owner row per value in `owners`."""
+    p = root / "data" / "workstreams" / f"{slug}.md"
+    rows = "".join(f"| **Owner** | {o} |\n" for o in owners)
+    head = (f"| Field | Value |\n|---|---|\n| **Status** | ACTIVE |\n{rows}\n" if table else rows)
+    p.write_text(f"# Workstream: {slug}\n\n{head}\nBody prose.\n", encoding="utf-8")
+    return p
+
+
+def test_Q53_a_question_routes_to_its_workstreams_owner_row(main, capsys):
+    set_owner(main, "alpha-work", "s1")
+    set_owner(main, "beta-work", "s2")
+    add(main, capsys, owner="alpha-work", question="q1?")
+    add(main, capsys, owner="beta-work", question="q2?")
+    add(main, capsys, owner="org", cls="order", question="q3?")
+    code, data, _, _ = run(main, "list", "--json", capsys=capsys)
+    assert code == 0
+    assert {q["id"]: q["route"] for q in data["open"]} == {"Q1": "s1", "Q2": "s2", "Q3": "org"}
+
+
+def test_Q53_the_sessions_board_is_not_read_for_routing(main, capsys):
+    """The fixture board gives alpha-work to aa; the Owner row says s9, and the Owner row wins.
+    Deleting the board changes nothing."""
+    set_owner(main, "alpha-work", "s9")
+    add(main, capsys)
+    code, data, _, _ = run(main, "list", "--json", capsys=capsys)
+    assert data["open"][0]["route"] == "s9"
+    assert "board" not in data and data["routing"].startswith("ok")
+    (main / "output" / "overnight-merge-back" / "SESSIONS.md").unlink()
+    code, data, _, _ = run(main, "list", "--json", capsys=capsys)
+    assert data["open"][0]["route"] == "s9"
+
+
+@pytest.mark.parametrize("owners,table,expected", [
+    ((), True, "UNROUTED: delta-work has no Owner row"),
+    (("s1",), False, "UNROUTED: delta-work has no Owner row"),          # a row outside any table
+    (("s1", "s2"), True, "UNROUTED: delta-work has more than one Owner row"),
+    (("unheld",), True, "UNROUTED: delta-work Owner row is unheld"),
+    (("s1 (S6)",), True, "UNROUTED: delta-work Owner row 's1 (S6)' is not a session name"),
+])
+def test_Q53_an_owner_row_that_names_no_one_session_is_unrouted_with_its_reason(
+        main, capsys, owners, table, expected):
+    set_owner(main, "delta-work", *owners, table=table)
+    add(main, capsys, owner="delta-work")
+    code, data, _, _ = run(main, "list", "--json", capsys=capsys)
+    assert data["open"][0]["route"] == expected
+
+
+def test_Q53_a_missing_workstream_file_is_unrouted(main, capsys):
+    add(main, capsys, owner="delta-work")
+    (main / "data" / "workstreams" / "delta-work.md").unlink()
+    code, data, _, _ = run(main, "list", "--json", capsys=capsys)
+    assert data["open"][0]["route"] == "UNROUTED: no workstream file data/workstreams/delta-work.md"
+
+
+def test_Q53_only_the_first_header_table_is_read(main, capsys):
+    p = set_owner(main, "alpha-work", "s1")
+    p.write_text(p.read_text(encoding="utf-8")
+                 + "\n| Field | Value |\n|---|---|\n| **Owner** | s2 |\n", encoding="utf-8")
+    add(main, capsys)
+    code, data, _, _ = run(main, "list", "--json", capsys=capsys)
+    assert data["open"][0]["route"] == "s1"
+
+
+def test_Q53_resolve_records_the_owner_row_route(main, capsys):
+    set_owner(main, "alpha-work", "s1")
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: s1")
+    code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    assert code == 0
+    assert [e for e in events(main) if e["type"] == "resolved"][0]["route_at_resolve"] == "s1"
+
+
+def test_Q53_show_reports_the_owner_row_route(main, capsys):
+    set_owner(main, "alpha-work", "s1")
+    add(main, capsys)
+    code, data, _, _ = run(main, "show", "Q1", capsys=capsys)
+    assert data["route"] == "s1"
+
+
+# ---------------------------------------------------------------- Q54: the lean is withheld
+
+HIDDEN = ("lean", "lean_label", "rests_on")
+
+
+def test_Q54_list_withholds_the_lean_until_the_first_pick(main, capsys):
+    add(main, capsys)
+    code, data, out, _ = run(main, "list", "--json", capsys=capsys)
+    q = data["open"][0]
+    assert all(k not in q for k in HIDDEN) and q["lean_withheld"] is True
+    assert "the default" not in out
+    run(main, "pick", "Q1", "b", "--window", "s1", capsys=capsys)
+    code, data, out, _ = run(main, "list", "--json", capsys=capsys)
+    q = data["open"][0]
+    assert q["lean"] == "a: the default" and q["lean_withheld"] is False
+
+
+def test_Q54_the_listing_the_morning_page_renders_withholds_the_lean(main, capsys):
+    add(main, capsys)
+    add(main, capsys, question="Second?")
+    run(main, "pick", "Q2", "a", "--window", "s1", capsys=capsys)
+    qs, _status = dw.listing(dw.paths(dw.resolve_main(main)))
+    by = {q["id"]: q for q in qs}
+    assert all(k not in by["Q1"] for k in HIDDEN)
+    assert by["Q2"]["lean_label"] == "a"
+
+
+def test_Q54_takeover_withholds_the_lean_of_unpicked_questions(main, capsys):
+    add(main, capsys, owner="org", cls="order", question="Land which first?")
+    code, data, out, _ = run(main, "takeover", "--org", "org", capsys=capsys)
+    assert code == 0 and all(k not in data["org_questions"][0] for k in HIDDEN)
+    assert "the default" not in out
+
+
+def test_Q54_show_reveals_the_lean_after_the_pick(main, capsys):
+    add(main, capsys)
+    run(main, "pick", "Q1", "a", "--window", "s1", capsys=capsys)
+    code, data, _, _ = run(main, "show", "Q1", capsys=capsys)
+    assert data["question"]["lean"] == "a: the default"
+    assert data["question"]["lean_withheld"] is False
+
+
+def test_Q54_a_hand_edited_pick_keeps_the_lean_withheld(main, capsys):
+    add(main, capsys)
+    run(main, "pick", "Q1", "b", "--window", "s1", capsys=capsys)
+    qf = main / "data" / "run-manifest" / "questions.jsonl"
+    qf.write_text(qf.read_text(encoding="utf-8").replace('"window": "s1"', '"window": "s2"'),
+                  encoding="utf-8")
+    code, data, _, _ = run(main, "list", "--json", capsys=capsys)
+    assert all(k not in data["open"][0] for k in HIDDEN)
+
+
+# ---------------------------------------------------------------- Q54: first picks feed the rung
+
+def _picked_history(outcomes, shown=True, cls="scope"):
+    """asked + picked + resolved per item. Every resolve shows the lean (lean_shown True) and agrees;
+    the first pick's outcome is what the ladder must score."""
+    from datetime import datetime, timedelta, timezone
+    t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    evs = []
+    for i, fo in enumerate(outcomes, 1):
+        at = lambda h: (t0 + timedelta(days=i, hours=h)).isoformat()   # noqa: E731
+        evs += [{"type": "asked", "id": f"Q{i}", "class": cls, "lean_shown": shown, "at": at(0)},
+                dw.sealed({"type": "picked", "id": f"Q{i}", "at": at(1), "option": "a", "window": "s"}),
+                {"type": "resolved", "id": f"Q{i}", "outcome": "agree", "lean_shown": shown,
+                 "at": at(2), "first_pick": "a" if fo == "agree" else "b",
+                 "first_pick_outcome": fo}]
+    return evs, t0
+
+
+def test_Q54_twenty_agreeing_first_picks_climb_even_when_the_lean_was_shown_after():
+    evs, t0 = _picked_history(["agree"] * 20)
+    from datetime import timedelta
+    c = dw.ladder(evs, now=t0 + timedelta(days=22))["scope"]
+    assert c["rung"] == "R2" and c["blind_rulings"] == 20 and c["shown_rulings"] == 0
+    assert c["first_picks"] == 20 and c["first_picks_fed"] == 20
+
+
+def test_Q54_a_first_pick_correction_resets_to_R1_though_the_ruling_agreed():
+    evs, t0 = _picked_history(["agree"] * 20 + ["correction"])
+    from datetime import timedelta
+    c = dw.ladder(evs, now=t0 + timedelta(days=23))["scope"]
+    assert c["rung"] == "R1" and c["corrections"] == 1 and c["agreements_since_correction"] == 0
+    assert c["first_pick_corrections"] == 1
+
+
+def test_Q54_a_capture_that_showed_the_lean_before_the_pick_is_not_blind():
+    import ask_capture as ac
+    evs, t0 = _picked_history(["agree"])
+    p = {"tool_name": "AskUserQuestion", "session_id": "s", "tool_use_id": None,
+         "tool_input": {"questions": [{"question": "Q1: which?", "header": "H",
+                                       "options": [{"label": "a (Recommended)"}, {"label": "b"}]}]},
+         "tool_response": {"answers": {"Q1: which?": "a (Recommended)"}}}
+    from datetime import timedelta
+    before = ac.rows_from(p, source="backfill", at=(t0 + timedelta(days=1, minutes=30)).isoformat())
+    after = ac.rows_from(p, source="backfill", at=(t0 + timedelta(days=1, minutes=90)).isoformat())
+    c = dw.ladder(evs, now=t0 + timedelta(days=3), captures=before)["scope"]
+    assert c["blind_rulings"] == 0 and c["shown_rulings"] == 1 and c["first_picks_fed"] == 0
+    c = dw.ladder(evs, now=t0 + timedelta(days=3), captures=after)["scope"]
+    assert c["blind_rulings"] == 1 and c["first_picks_fed"] == 1
+
+
+def test_Q54_pick_then_resolve_counts_one_blind_ruling_end_to_end(main, capsys):
+    add(main, capsys)                                          # predicts a, lean shown True
+    run(main, "pick", "Q1", "a", "--window", "s1", capsys=capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: s1")
+    run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    code, data, _, _ = run(main, "check", capsys=capsys)
+    c = data["ladder"]["scope"]
+    assert c["blind_rulings"] == 1 and c["shown_rulings"] == 0 and c["first_picks_fed"] == 1
+
+
+def test_Q54_check_says_first_picks_feed_the_rung():
+    assert "display-only" not in dw.FIRST_PICKS_NOTE
+    assert "Q54" in dw.FIRST_PICKS_NOTE and "blind" in dw.FIRST_PICKS_NOTE
