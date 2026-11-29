@@ -230,3 +230,14 @@ def test_a_legacy_owner_named_label_reads_as_self_declined(tmp_path):
     assert se.scorer_label(led["Beta"]) is None        # not the owner's name: unrecognised
     assert se.declined_spellings(tmp_path) == {"self-declined", "robin-declined"}
     assert se.declined_spellings(tmp_path / "nowhere") == {"self-declined"}
+
+
+
+# --- mutation survivors (S1 7161c0a6): the report's table header and rows -------------------
+
+def test_the_report_table_names_self_declined_and_shows_each_domain_row():
+    t = {"positive": 1, "negative": 2, "self-declined": 3, "unlabeled": 4, "resolved": 3,
+         "total": 10, "metric_ready": False}
+    md = se.render_report({"which-company": t})
+    assert "| Domain | Positive | Negative | self-declined | Unlabeled |" in md
+    assert "| which-company | 1 | 2 | 3 | 4 |" in md

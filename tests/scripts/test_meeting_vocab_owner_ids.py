@@ -2,6 +2,8 @@
 tools/.owner-identity.txt, never from a name written in the code (S1 2026-11-29: the census
 over every tracked file). Every name here is synthetic."""
 import sys
+
+import pytest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -41,4 +43,31 @@ def test_the_owner_identifiers_have_a_neutral_name_and_the_old_import_still_reso
     import subprocess as _sp
     r = _sp.run([sys.executable, "-c", "import sys; sys.path.insert(0, 'tools'); "
                  "import granola_auto_debrief"], cwd=str(REPO_ROOT), capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+
+# --- mutation survivors (S1 7161c0a6) ---------------------------------------------------------
+
+def test_profile_name_is_empty_text_without_a_profile(tmp_path):
+    assert mv._profile_name(tmp_path) == ""
+
+
+@pytest.mark.parametrize("attendee,mine", [
+    ({"name": "Robin Quillfeather", "email": ""}, True),
+    ({"name": "", "email": "rq@example.org"}, True),
+    ({"name": "Casey Ortiz", "email": "casey@example.org"}, False),
+    ({"name": "", "email": ""}, False),
+])
+def test_is_owner_matches_a_name_or_an_email_token(monkeypatch, attendee, mine):
+    monkeypatch.setattr(mv, "OWNER_IDENTIFIERS", ("robin quillfeather", "rq@example.org"))
+    assert mv._is_owner(attendee) is mine
+    assert mv._is_nick(attendee) is mine
+
+
+def test_the_module_imports_as_part_of_the_tools_package():
+    import subprocess as _sp
+    r = _sp.run([sys.executable, "-I", "-c",
+                 f"import sys; sys.path.insert(0, {str(REPO_ROOT)!r}); import tools.meeting_vocab"],
+                capture_output=True, text=True)
     assert r.returncode == 0, r.stderr

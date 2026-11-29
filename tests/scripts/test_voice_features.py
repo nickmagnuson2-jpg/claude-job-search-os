@@ -74,6 +74,14 @@ def test_one_too_short_floor_shared_by_both_corpus_writers():
     import setup_voice
     import voice_extract
     assert setup_voice.MIN_CHARS is voice_extract.MIN_CHARS
+    assert setup_voice.too_short is voice_extract.too_short
+
+
+def test_the_too_short_floor_is_exactly_min_chars():
+    import voice_extract
+    n = voice_extract.MIN_CHARS
+    assert voice_extract.too_short("x" * (n - 1)) is True
+    assert voice_extract.too_short("x" * n) is False
 
 
 def test_the_holdout_gate_reads_the_users_table_once_the_new_hook_exists(monkeypatch):
@@ -112,3 +120,37 @@ def test_links_greetings_and_the_users_name_are_not_phrases():
     assert "data model" in phrases
     assert not [p for p in phrases if "robin" in p or "quillfeather" in p or "example" in p
                 or "hi dan" in p or "https" in p]
+
+
+
+# --- mutation survivors, mvp-code-1129 7161c0a6 (S1 2026-11-29) ------------------------------
+
+def test_a_phrase_inside_a_longer_one_in_the_same_emails_is_dropped():
+    bodies = ["Our quarterly operating cadence matters. " * 1,
+              "Set the quarterly operating cadence today.",
+              "A quarterly operating cadence again."]
+    assert vf.derive_phrases(bodies) == ["quarterly operating cadence"]
+
+
+def test_a_shorter_phrase_in_more_emails_than_the_longer_one_is_kept():
+    bodies = ["The quarterly operating cadence works.", "The quarterly operating cadence again.",
+              "An operating cadence alone.", "Operating cadence once more."]
+    out = vf.derive_phrases(bodies)
+    assert out[0] == "operating cadence" and "quarterly operating cadence" in out
+
+
+def test_derive_phrases_stops_at_top():
+    bodies = ["alpha beta gamma delta epsilon zeta"] * 3
+    assert len(vf.derive_phrases(bodies, top=2)) == 2
+
+
+def test_user_name_parts_is_empty_outside_a_repo_with_a_profile(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert vf._user_name_parts() == []
+
+
+def test_the_module_imports_as_part_of_the_tools_package():
+    r = subprocess.run([sys.executable, "-I", "-c",
+                        f"import sys; sys.path.insert(0, {str(REPO)!r}); import tools.voice_features"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr

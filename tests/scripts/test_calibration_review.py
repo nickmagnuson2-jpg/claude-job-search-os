@@ -144,3 +144,12 @@ def test_the_old_spelling_is_valid_only_with_the_matching_profile(tmp_path):
     _relabel(_sheet(root), "Acme Widgets", "robin-declined")
     code, out = _apply(root)
     assert code == 1 and out["skipped"][0]["skipped"] == "invalid label 'robin-declined'"
+
+
+
+def test_the_module_imports_as_part_of_the_tools_package():
+    # mutation survivor (S1 7161c0a6): the sys.path line that lets it import scorer_eval
+    r = subprocess.run([sys.executable, "-I", "-c",
+                        f"import sys; sys.path.insert(0, {str(SCRIPT.parents[1])!r}); "
+                        "import tools.calibration_review"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr

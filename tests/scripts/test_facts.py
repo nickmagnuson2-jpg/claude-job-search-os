@@ -1359,3 +1359,19 @@ def test_a_spoken_date_on_the_record_wins_over_the_written_one():
                             path="coaching/coached-answers/pitch.md", audience="spoken",
                             as_at=date(2026, 12, 1))
     assert hits == []
+
+
+
+# --- mutation survivors (S1 7161c0a6): owner_first returns '' with no profile, else the first name
+
+def test_owner_first_is_the_lowercased_first_name(tmp_path):
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data/profile.md").write_text("# P\n\n- **Name:** Robin Quillfeather\n")
+    assert facts.owner_first(tmp_path) == "robin"
+
+
+def test_owner_first_is_empty_text_without_a_profile_or_name(tmp_path):
+    assert facts.owner_first(tmp_path) == ""
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data/profile.md").write_text("# P\n")
+    assert facts.owner_first(tmp_path) == ""

@@ -2842,3 +2842,10 @@ def test_print_only_is_not_skipped_for_a_missing_reviewer(monkeypatch, capsys):
 def test_the_verify_skill_says_how_to_handle_a_skipped_reviewer():
     skill = (REPO_ROOT / ".claude/skills/verify/SKILL.md").read_text(encoding="utf-8")
     assert "skipped: no key for" in skill and f"exits {cv.SKIPPED_RC}" in skill
+
+
+
+def test_missing_reviewer_is_empty_text_when_the_cli_resolves(monkeypatch):
+    # mutation survivor (S1 7161c0a6): the found case returns '' exactly
+    monkeypatch.setattr(cv.shutil, "which", lambda n: "/usr/bin/" + n)
+    assert cv.missing_reviewer("grok") == ""

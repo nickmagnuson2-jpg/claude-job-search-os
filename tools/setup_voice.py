@@ -38,7 +38,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from slug import slugify  # noqa: E402
 from count_report import format_line  # noqa: E402
-from voice_extract import MIN_CHARS, clean_body  # noqa: E402
+from voice_extract import MIN_CHARS, clean_body, too_short  # noqa: E402
 import voice_features  # noqa: E402
 import check_draft_voice  # noqa: E402
 
@@ -92,7 +92,7 @@ def ingest(emails: list[dict], corpus: Path, source: str = "pasted") -> dict:
     n = len(list(corpus.glob("*.md")))
     for e in emails:
         cleaned = clean_body(e["body"])
-        if len(cleaned) < MIN_CHARS:
+        if too_short(cleaned):
             short += 1
             continue
         slug = slugify(e["subject"], 40, "email")

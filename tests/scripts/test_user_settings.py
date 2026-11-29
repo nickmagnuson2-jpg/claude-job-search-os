@@ -56,3 +56,17 @@ def test_no_research_skill_forces_a_model():
         text = (REPO / f".claude/skills/{skill}/SKILL.md").read_text(encoding="utf-8")
         assert 'model: "haiku"' not in text and 'model: "opus"' not in text
         assert "user_settings.py" in text and "get research_subagent_model" in text
+
+
+
+# --- mutation survivors (S1 7161c0a6) ---------------------------------------------------------
+
+def test_a_settings_file_that_is_not_a_mapping_is_an_error(tmp_path):
+    root = _settings(tmp_path, "- haiku\n")
+    code, out, err = _get(root)
+    assert code == 2 and "mapping" in err
+
+
+def test_main_returns_zero_in_process(tmp_path, capsys):
+    assert us.main(["--repo-root", str(tmp_path), "get", "research_subagent_model"]) == 0
+    assert capsys.readouterr().out.strip() == "haiku"

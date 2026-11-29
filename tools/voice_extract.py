@@ -37,6 +37,11 @@ SENDER_EMAIL = "you@example.com"  # set to your own sender address
 # The too-short floor for a corpus email, in characters after cleaning. The one constant:
 # setup_voice.py imports it, so a pasted email and a Gmail-pulled one meet the same bar (F7).
 MIN_CHARS = 90
+
+
+def too_short(cleaned: str) -> bool:
+    """True when a cleaned email body is under the MIN_CHARS floor (not kept in the corpus)."""
+    return len(cleaned) < MIN_CHARS
 DEFAULT_LABEL = "job-search/voice-ref"
 
 
@@ -217,7 +222,7 @@ def main():
         cleaned = clean_body(raw_body)
 
         # Filter: too short
-        if len(cleaned) < MIN_CHARS:
+        if too_short(cleaned):
             skipped_too_short += 1
             continue
 

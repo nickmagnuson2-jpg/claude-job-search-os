@@ -834,3 +834,9 @@ def test_a_non_string_or_empty_fit_warning_is_not_rendered(bad):
     (Fable r2 6.F3: the old text check passed with the type guard removed)."""
     page = _fit_page(bad)
     assert 'id="fit-overlay"' not in page
+
+
+
+def test_owner_name_is_empty_text_without_a_profile(tmp_path):
+    # mutation survivor (S1 7161c0a6)
+    assert mp._owner_name(tmp_path) == ""

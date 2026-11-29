@@ -344,3 +344,21 @@ def test_an_alias_without_an_equals_sign_is_refused(tmp_path):
     code, out, _ = _write(tmp_path, "--home", "nyc", "--alias", "n.y.c.")
     assert code == 2 and "--alias" in out["error"] and "=" in out["error"]
     assert not (tmp_path / "data/location.yaml").exists()
+
+
+
+def test_write_location_creates_data_and_omits_empty_keys(tmp_path):
+    # mutation survivors (S1 7161c0a6): mkdir of data/, and the aliases / not_after lines
+    code, out, r = _write(tmp_path, "--home", "nyc")
+    assert code == 0, r.stderr
+    text = (tmp_path / "data/location.yaml").read_text()
+    assert "aliases:" not in text and "not_after:" not in text
+
+
+def test_write_location_writes_not_after_and_the_loader_applies_it(tmp_path, policy):
+    (tmp_path / "data").mkdir()
+    code, out, _ = _write(tmp_path, "--home", "san francisco", "--not-after", "south",
+                          "--nearby", "south san francisco", "--check", "South San Francisco, CA")
+    assert code == 0
+    assert "not_after:" in (tmp_path / "data/location.yaml").read_text()
+    assert out["checks"]["South San Francisco, CA"] == "nearby"
