@@ -154,3 +154,72 @@ def test_the_module_imports_as_part_of_the_tools_package():
                         f"import sys; sys.path.insert(0, {str(REPO)!r}); import tools.voice_features"],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
+
+
+# --- rerun survivors, 2e63b61b (S1 2026-11-29) -------------------------------------------------
+
+class _Exec:
+    def __init__(self, value):
+        self.value = value
+
+    def execute(self):
+        return self.value
+
+
+class _Messages:
+    def __init__(self, msgs):
+        self.msgs = msgs
+
+    def list(self, **kw):
+        return _Exec({"messages": [{"id": k} for k in self.msgs]})
+
+    def get(self, userId, id, format):
+        return _Exec(self.msgs[id])
+
+
+class _Service:
+    def __init__(self, msgs):
+        self._m = _Messages(msgs)
+
+    def users(self):
+        return self
+
+    def messages(self):
+        return self._m
+
+
+def test_the_gmail_pull_skips_a_body_under_the_floor_and_keeps_one_at_it(tmp_path, monkeypatch, capsys):
+    """voice_extract.main's call site of too_short (the helper alone was tested; the loop that
+    calls it was not, because it needs Gmail). A stub service feeds one short and one long
+    email from the user."""
+    import types
+    import voice_extract as ve
+    n = ve.MIN_CHARS
+    hdr = [{"name": "From", "value": "me@example.org"}, {"name": "To", "value": "x@example.org"},
+           {"name": "Subject", "value": "Hello"}, {"name": "Date", "value": "Mon, 2 Nov 2026 10:00:00 +0000"}]
+    msgs = {"a": {"payload": {"headers": hdr, "_text": "y" * (n - 1)}},
+            "b": {"payload": {"headers": hdr, "_text": "z" * (n + 5)}}}
+    fake = types.ModuleType("googleapiclient.discovery")
+    fake.build = lambda *a, **k: _Service(msgs)
+    monkeypatch.setitem(sys.modules, "googleapiclient", types.ModuleType("googleapiclient"))
+    monkeypatch.setitem(sys.modules, "googleapiclient.discovery", fake)
+    monkeypatch.setattr(ve, "get_or_refresh_creds", lambda d: None)
+    monkeypatch.setattr(ve, "find_label_id", lambda s, name: "L1")
+    monkeypatch.setattr(ve, "extract_body", lambda p: p["_text"])
+    monkeypatch.setattr(ve, "clean_body", lambda t: t)
+    monkeypatch.setattr(sys, "argv", ["voice_extract.py", "--repo-root", str(tmp_path),
+                                      "--sender", "me@example.org", "--dry-run"])
+    ve.main()
+    out = json.loads(capsys.readouterr().out)
+    assert out["skipped_too_short"] == 1 and out["kept"] == 1
+    assert out["messages"][0]["char_count"] == n + 5
+
+
+def test_the_package_import_can_reach_facts_for_the_users_name():
+    # voice_features imports facts inside _user_name_parts; without its sys.path line a package
+    # import could not find it and the name exclusion would fail silently.
+    r = subprocess.run([sys.executable, "-I", "-c",
+                        f"import sys; sys.path.insert(0, {str(REPO)!r}); import tools.voice_features; "
+                        "import importlib.util; assert importlib.util.find_spec('facts'), 'facts not reachable'"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
