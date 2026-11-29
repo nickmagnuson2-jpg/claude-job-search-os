@@ -389,13 +389,13 @@ Anything to capture? Run `/remember "..."` for insights, contacts, or decisions 
 
 ### Step 6a: Capture today's chat-box answers (mandatory until the ask_capture hook is live, non-blocking)
 
-Run before Step 7, so the backup includes what it adds. Every question put to the user in the chat box and their answer becomes one row in `data/run-manifest/asks.jsonl`, which the decision ladder reads (`decision_write.py check`). Until the PostToolUse hook staged in `output/overnight-112926b/S6-staging/` is installed, this backfill is the only capture: 229 chat-box questions from 11-16 to 11-28 reached the queue as 56 entries. After the hook is live, keep running it, because it also catches answers the hook missed. It adds nothing twice: rows are keyed by session, tool call and question index.
+Run before Step 7, so the backup includes what it adds. Every question put to the user in the chat box and their answer becomes one row in `data/run-manifest/asks.jsonl`, which the decision ladder reads (`decision_write.py check`). Until the PostToolUse hook staged in `output/overnight-112926b/S6-staging/` is installed, this backfill is the only capture: from 11-16 to 11-28, 229 chat-box questions were asked while the queue held 56 entries, and none of the 20 answers that went against the recommended option was queued. After the hook is live, keep running it, because it also catches answers the hook missed. It adds nothing twice: rows are keyed by session, tool call and question index.
 
 ```bash
 PYTHONIOENCODING=utf-8 python3 tools/ask_capture.py backfill
 ```
 
-With no `--transcripts` it reads this project's transcript folder and every worktree session folder, because worktree sessions write transcripts under their own project folders. Read the JSON it prints and add one line under `#### System Changes` in the Step 6 summary: `Chat-box answers captured: <added> new (<asks> questions read in <files> transcripts)`. On a non-zero exit or no JSON, write `Chat-box answers: not captured (<one-line reason>)` and continue. Never block checkout on it.
+With no `--transcripts` it reads this project's transcript folder and the session folders of this repository's worktrees (worktree sessions write transcripts under their own project folders; other repositories' folders are left out). Read the JSON it prints and add one line under `#### System Changes` in the Step 6 summary: `Chat-box answers captured: <added> new (<asks> questions read in <files> transcripts)`. On a non-zero exit or no JSON, write `Chat-box answers: not captured (<one-line reason>)` and continue. Never block checkout on it.
 
 ### Step 7: Back up private data (closing action — mandatory, non-blocking)
 

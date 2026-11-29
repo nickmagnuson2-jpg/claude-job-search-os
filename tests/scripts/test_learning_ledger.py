@@ -495,7 +495,8 @@ def test_a_new_direction_is_a_rulings_record(tmp_path):
 def test_agreements_and_amendments_are_not_rulings_records(tmp_path):
     root, mem = queue_repo(tmp_path, [_asked(1), _resolved(1, "agree", option="a"),
                                       _asked(2), _resolved(2, "amendment", option="a")])
-    assert "rulings" not in ll.collect(root, mem)["lanes"]
+    # Since Fable r1 F5 a present source prints a zero row; agreements still add no record.
+    assert ll.collect(root, mem)["lanes"]["rulings"]["records"] == 0
 
 
 def test_no_queue_or_no_main_checkout_is_not_an_error(tmp_path):
@@ -716,11 +717,37 @@ def test_the_live_ledger_lists_a_swarm_lessons_lane():
     assert report["lanes"]["swarm-lessons"]["records"] > 1000   # 1,186 measured 11-28
 
 
-def test_a_lessons_file_without_last_updated_takes_its_first_date(tmp_path):
+def test_a_lessons_file_without_last_updated_never_takes_a_date_from_its_text(tmp_path):
+    """Superseded by Fable r1 F9: the first date in the text is not trusted as the run date."""
     repo = _swarm_repo(tmp_path, text="# Lessons, run of 2026-11-26\n\n1. **A lesson.** text\n")
-    assert ll.read_swarm_lessons(repo, _mem_with(tmp_path))[0]["when"] == "2026-11-26"
+    assert ll.read_swarm_lessons(repo, _mem_with(tmp_path))[0]["when"].endswith("-11-28")
 
 
-def test_a_lessons_file_with_no_date_has_an_empty_when(tmp_path):
-    repo = _swarm_repo(tmp_path, text="# Lessons\n\n1. **A lesson.** text\n")
+
+
+# ---- Fable r1 (2026-11-29) F5, F9
+
+def test_F5_a_present_but_empty_lane_prints_a_zero_row(tmp_path):
+    mem = tmp_path / "mem"; mem.mkdir()
+    repo = tmp_path / "repo"
+    (repo / "memory").mkdir(parents=True)
+    (repo / "memory" / "friction-log.md").write_text("# empty\n", encoding="utf-8")
+    report = ll.collect(repo, mem)
+    assert report["lanes"]["friction"]["records"] == 0
+    assert "friction" not in report["absent"]
+
+
+def test_F9_with_no_last_updated_line_the_fire_date_is_the_folder_date(tmp_path):
+    """The first date in the file can be a cited rule's origin (2026-08-13), not the run date."""
+    import os
+    repo = _swarm_repo(tmp_path, folder="lessons-1128",
+                       text="# Lessons\n\n1. **A lesson.** Same as the 2026-08-13 incident.\n")
+    f = repo / "output" / "lessons-1128" / "S1-abc.md"
+    t = 1764288000   # 2025-11-28 UTC: the year comes from the file's mtime
+    os.utime(f, (t, t))
+    assert ll.read_swarm_lessons(repo, _mem_with(tmp_path))[0]["when"] == "2025-11-28"
+
+
+def test_F9_a_folder_with_no_date_falls_back_to_empty(tmp_path):
+    repo = _swarm_repo(tmp_path, folder="lessons-misc", text="# Lessons\n\n1. **A lesson.** x\n")
     assert ll.read_swarm_lessons(repo, _mem_with(tmp_path))[0]["when"] == ""

@@ -76,8 +76,9 @@ TRIPWIRE_ENV = "CLAUDECODE"
 AUTO_BUMP_ENABLED = False
 # A lesson that creates or proposes its rule is not a fire of it, and one that says not to
 # bump is the author's own call; both go to Nick (11-29b live sample: 'Captured as feedback_x').
-NOT_A_FIRE_RE = re.compile(r"captured as|new rule|new feedback|\bcreated?\b|"
-                           r"do not bump|don't bump|not bump twice", re.I)
+NOT_A_FIRE_RE = re.compile(r"captured as|new rule|new feedback|\bcreat(?:e|es|ed|ing)\b|"
+                           r"\bpropos(?:e|es|ed|ing|al)\b|do not bump|don't bump|"
+                           r"not bump twice", re.I)
 
 
 def default_memory_dir() -> Path:
@@ -155,6 +156,7 @@ def cmd_bump(args, memory_dir: Path) -> int:
 def plan_lesson_bumps(repo_root: Path, memory_dir: Path) -> dict:
     """Sort the swarm-lessons lane into bump / already_recorded / to_nick. Reads only."""
     plan = {"bump": [], "already_recorded": [], "to_nick": []}
+    planned: set = set()
     for r in read_swarm_lessons(repo_root, memory_dir):
         if r["match"] == "none":
             continue
@@ -171,9 +173,14 @@ def plan_lesson_bumps(repo_root: Path, memory_dir: Path) -> dict:
             continue
         body = (memory_dir / r["rule"]).read_text(encoding="utf-8", errors="replace")
         folder = r["ref"].split("/")[1] if r["ref"].count("/") >= 2 else r["ref"]
-        if r["ref"] in body or folder in body:
+        # Whole-name match: lessons-1129 must not match lessons-1129b (Fable r1 F3).
+        cited = re.search(rf"{re.escape(folder)}(?![A-Za-z0-9])", body)
+        # One fire per (rule, swarm folder), decided here so the dry run prints exactly what the
+        # enabled path writes (Fable r1 F2).
+        if r["ref"] in body or cited or (r["rule"], folder) in planned:
             plan["already_recorded"].append(item)
             continue
+        planned.add((r["rule"], folder))
         fire = f"{r['when']}: swarm lesson {r['ref']} names this rule (exact match)"
         plan["bump"].append(dict(item, fire=fire, command=(
             "PYTHONIOENCODING=utf-8 python3 tools/memory_write.py bump "
@@ -189,19 +196,13 @@ def cmd_bump_from_lessons(args, memory_dir: Path) -> int:
         return emit({"action": "refused", "reasons": [
             "the automatic exact-match bump is not enabled (Nick enables it); "
             "run with --dry-run to print the commands"]}, 1)
-    bumped, refused, done = [], [], set()
-    for b in plan["bump"]:
-        # Two lessons of one folder naming one rule are one fire per folder (the 11-28 rule).
-        key = (b["rule"], b["ref"].split("/")[1])
-        if key in done:
-            plan["already_recorded"].append(b)
-            continue
+    bumped, refused = [], []
+    for b in plan["bump"]:   # already one per (rule, swarm folder): plan_lesson_bumps dedups
         try:
             n = mf.record_fire(memory_dir / b["rule"], b["fire"])
         except mf.WriteRefused as exc:
             refused.append(dict(b, reasons=list(exc.reasons)))
             continue
-        done.add(key)
         bumped.append({"rule": b["rule"], "ref": b["ref"], "occurrences": n})
     return emit({"action": "bumped", "bumped": bumped, "refused": refused,
                  "already_recorded": plan["already_recorded"], "to_nick": plan["to_nick"]}, 0)

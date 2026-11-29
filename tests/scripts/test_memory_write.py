@@ -322,3 +322,44 @@ def test_bump_from_lessons_uses_the_ledgers_one_match_function():
     import learning_ledger as ll
     import memory_write as mw
     assert mw.exact_rule_match is ll.exact_rule_match
+
+
+# ---- Fable r1 (2026-11-29) F2, F3, F10
+
+def _swarm_with(tmp_path, mem, files: dict):
+    (mem / "feedback_example_rule.md").write_text(
+        RULE.replace("  last_cited: 2026-11-01\n", "  reopen_at: 9\n  last_cited: 2026-11-01\n"),
+        encoding="utf-8")
+    repo = tmp_path / "repo2"
+    for rel, text in files.items():
+        f = repo / "output" / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text, encoding="utf-8")
+    return repo
+
+
+def test_F2_the_dry_run_plans_one_bump_per_rule_and_folder(tmp_path, mem):
+    repo = _swarm_with(tmp_path, mem, {"lessons-1128/a.md": "Last updated: 2026-11-28\n\n"
+                                       "1. **One.** feedback_example_rule.md fired.\n"
+                                       "2. **Two.** feedback_example_rule.md fired again.\n"})
+    code, out, _ = run(["bump-from-lessons", "--repo-root", str(repo), "--dry-run"], mem)
+    assert code == 0 and len(out["bump"]) == 1
+    assert [x["ref"] for x in out["already_recorded"]] == ["output/lessons-1128/a.md#2"]
+
+
+def test_F3_a_folder_that_prefixes_another_is_not_already_recorded(tmp_path, mem):
+    repo = _swarm_with(tmp_path, mem, {"lessons-1129/a.md": "Last updated: 2026-11-29\n\n"
+                                       "1. **One.** feedback_example_rule.md fired.\n"})
+    rule = mem / "feedback_example_rule.md"
+    rule.write_text(rule.read_text(encoding="utf-8") + "\nCited from output/lessons-1129b/x.md.\n",
+                    encoding="utf-8")
+    code, out, _ = run(["bump-from-lessons", "--repo-root", str(repo), "--dry-run"], mem)
+    assert len(out["bump"]) == 1 and out["already_recorded"] == []
+
+
+@pytest.mark.parametrize("text", ["This lesson proposes feedback_example_rule.md as a rule.",
+                                  "This creates feedback_example_rule.md from the incident."])
+def test_F10_a_lesson_that_proposes_or_creates_the_rule_goes_to_nick(tmp_path, mem, text):
+    repo = _swarm_with(tmp_path, mem, {"lessons-1128/a.md": f"Last updated: 2026-11-28\n\n1. {text}\n"})
+    code, out, _ = run(["bump-from-lessons", "--repo-root", str(repo), "--dry-run"], mem)
+    assert out["bump"] == [] and len(out["to_nick"]) == 1

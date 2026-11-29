@@ -134,6 +134,18 @@ def _lesson_items(text: str) -> list[str]:
     return [" ".join(i) for i in items]
 
 
+def _folder_date(folder: str, f: Path) -> str:
+    import datetime as _dt
+    fm = re.fullmatch(r"lessons-(\d{2})(\d{2})[a-z]?", folder)
+    if not fm:
+        return ""
+    year = _dt.datetime.fromtimestamp(f.stat().st_mtime, _dt.timezone.utc).year
+    try:
+        return _dt.date(year, int(fm.group(1)), int(fm.group(2))).isoformat()
+    except ValueError:
+        return ""
+
+
 def read_swarm_lessons(repo_root: Path, memory_dir: Path) -> list[dict]:
     """The swarm-lessons lane. Two sources under output/lessons-*/: the markdown files sessions
     wrote by hand (read-only adapter; nothing is reformatted), and lessons.jsonl, written only
@@ -147,10 +159,10 @@ def read_swarm_lessons(repo_root: Path, memory_dir: Path) -> list[dict]:
         for f in sorted(d.glob("*.md")):
             text = f.read_text(encoding="utf-8", errors="replace")
             m = re.search(r"^Last updated:\s*(\d{4}-\d{2}-\d{2})", text, re.M)
-            # No "Last updated" line (51 of 79 named-rule lessons, 11-29b): the file's first
-            # YYYY-MM-DD, which in these files is the run date in the title or first entry.
-            first = DATE_RE.search(text)
-            when = m.group(1) if m else first.group(1) if first else ""
+            # No "Last updated" line (51 of 79 named-rule lessons, 11-29b): the run date is the
+            # folder's MMDD with the year of the file's mtime. Not the file's first date, which can
+            # be a cited rule's origin date (Fable r1 F9). No MMDD in the name: no date.
+            when = m.group(1) if m else _folder_date(d.name, f)
             rel = f.relative_to(repo_root).as_posix()
             for n, item in enumerate(_lesson_items(text), 1):
                 match, rule = exact_rule_match(item, memory_dir)
@@ -365,6 +377,10 @@ def read_rulings(repo_root: Path) -> list[dict]:
     return out
 
 
+ALL_LANES = ("memory", "lessons-1", "lessons-2", "friction", "anti-pattern", "rulings",
+             "swarm-lessons")
+
+
 def absent_lanes(repo_root: Path, memory_dir: Path) -> list[str]:
     """The lanes whose source does not exist from here. Each is named, never dropped silently."""
     import decision_write as dw
@@ -403,9 +419,15 @@ def collect(repo_root: Path, memory_dir: Path) -> dict:
         # "due" is each lane reader's learning_state verdict; nothing is re-derived here.
         if r["due"]:
             s["due"] += 1
+    absent = absent_lanes(repo_root, memory_dir)
+    # A lane whose source exists but holds no records prints a zero row, so "present and empty"
+    # never looks like "never read" (Fable r1 F5).
+    for lane in ALL_LANES:
+        if lane not in absent:
+            lanes.setdefault(lane, {"records": 0, "open": 0, "due": 0, "promoted": 0,
+                                    "terminal": 0})
     return {"total": len(records), "lanes": lanes, "records": records,
-            "due_total": sum(v["due"] for v in lanes.values()),
-            "absent": absent_lanes(repo_root, memory_dir)}
+            "due_total": sum(v["due"] for v in lanes.values()), "absent": absent}
 
 
 def main(argv: list[str]) -> int:

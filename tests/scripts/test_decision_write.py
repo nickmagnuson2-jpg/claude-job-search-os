@@ -1766,3 +1766,62 @@ def test_asks_problems_names_a_row_whose_key_is_null_or_a_number(tmp_path, key):
                    encoding="utf-8")
     probs = dw.asks_problems({"asks": led})
     assert len(probs) == 1 and "edited outside the tool" in probs[0]
+
+
+# ---- Fable r1 F1 (P0, 2026-11-29): a chat-box question asked BEFORE `add` carries no Q id, so the
+# capture that showed its lean could not be tied to the question, and a later pick counted blind.
+
+def _untied_capture(question, labels, answer, at):
+    import ask_capture as ac
+    p = {"tool_name": "AskUserQuestion", "session_id": "s", "tool_use_id": None,
+         "tool_input": {"questions": [{"question": question, "header": "Route",
+                                       "options": [{"label": l} for l in labels]}]},
+         "tool_response": {"answers": {question: answer}}}
+    return ac.rows_from(p, source="backfill", at=at)
+
+
+def _one_filed(question="Which way should routing go?", options=("a: owner row", "b: the board")):
+    from datetime import datetime, timedelta, timezone
+    t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    at = lambda h: (t0 + timedelta(hours=h)).isoformat()   # noqa: E731
+    evs = [{"type": "asked", "id": "Q1", "class": "scope", "lean_shown": True, "at": at(1),
+            "question": question, "options": list(options)},
+           dw.sealed({"type": "picked", "id": "Q1", "at": at(2), "option": "a", "window": "s"}),
+           {"type": "resolved", "id": "Q1", "outcome": "agree", "lean_shown": True, "at": at(3),
+            "first_pick": "a", "first_pick_outcome": "agree"}]
+    return evs, t0, at
+
+
+def test_F1_an_untied_capture_with_the_same_question_text_makes_the_pick_shown():
+    from datetime import timedelta
+    evs, t0, at = _one_filed()
+    caps = _untied_capture("which way should routing go?", ["owner row (Recommended)", "the board"],
+                           "owner row (Recommended)", at(0))
+    c = dw.ladder(evs, now=t0 + timedelta(days=2), captures=caps)["scope"]
+    assert c["first_picks_fed"] == 0 and c["blind_rulings"] == 0
+
+
+def test_F1_an_untied_capture_with_the_same_options_makes_the_pick_shown():
+    from datetime import timedelta
+    evs, t0, at = _one_filed()
+    caps = _untied_capture("Routing: pick one", ["a: owner row (Recommended)", "b: the board"],
+                           "a: owner row (Recommended)", at(0))
+    c = dw.ladder(evs, now=t0 + timedelta(days=2), captures=caps)["scope"]
+    assert c["first_picks_fed"] == 0 and c["blind_rulings"] == 0
+
+
+def test_F1_an_untied_capture_of_another_question_leaves_the_pick_blind():
+    from datetime import timedelta
+    evs, t0, at = _one_filed()
+    caps = _untied_capture("Lunch?", ["soup (Recommended)", "salad"], "soup (Recommended)", at(0))
+    c = dw.ladder(evs, now=t0 + timedelta(days=2), captures=caps)["scope"]
+    assert c["first_picks_fed"] == 1 and c["blind_rulings"] == 1
+
+
+def test_F1_an_untied_capture_after_the_pick_leaves_the_pick_blind():
+    from datetime import timedelta
+    evs, t0, at = _one_filed()
+    caps = _untied_capture("which way should routing go?", ["owner row (Recommended)", "the board"],
+                           "owner row (Recommended)", at(2.5))
+    c = dw.ladder(evs, now=t0 + timedelta(days=2), captures=caps)["scope"]
+    assert c["first_picks_fed"] == 1

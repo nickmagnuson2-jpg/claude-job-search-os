@@ -1128,12 +1128,58 @@ def seen_stamps(events: list, captures: list | None) -> dict:
     return out
 
 
+_LEAN_MARK_RE = re.compile(r"\s*\([^()]*\b(?:recommended|lean)\)", re.I)
+_LEAD_QID_RE = re.compile(r"^\s*Q\d+\s*[:.-]\s*")
+
+
+def _norm_text(text) -> str:
+    return norm(_LEAN_MARK_RE.sub("", _LEAD_QID_RE.sub("", str(text or ""))))
+
+
+def _option_keys(options) -> set:
+    """Each option both whole ("a: owner row") and as its text ("owner row"), lean marks removed."""
+    keys = set()
+    for o in options or []:
+        t = _norm_text(o)
+        keys.add(t)
+        m = OPTION_RE.match(str(o))
+        if m:
+            keys.add(_norm_text(m.group(2)))
+    return keys
+
+
+def untied_capture_matches(c: dict, q: dict) -> bool:
+    """Whether a capture with no Q id is the same question as asked event `q` (Fable r1 F1, P0):
+    the same question text, or the same option set (two or more options, every displayed label
+    one of q's options, whole or as its text). Asking in the chat box before `add` allocates an id
+    is common, so without this tie a pick made after a shown lean counted blind."""
+    if _norm_text(c.get("question")) and _norm_text(c.get("question")) == _norm_text(q.get("question")):
+        return True
+    labels = [_norm_text(l) for l in c.get("options") or []]
+    keys = _option_keys(q.get("options"))
+    return len(labels) >= 2 and len(labels) == len(q.get("options") or []) and all(
+        l in keys for l in labels)
+
+
 def first_shown_capture(events: list, captures: list | None) -> dict:
-    """{question id: the earliest instant a usable capture SHOWED that question's lean}."""
+    """{question id: the earliest instant a capture SHOWED that question's lean}: usable captures
+    tied by Q id, plus sealed captures with no Q id tied by untied_capture_matches. Used only to
+    decide whether a first pick was blind (blind_pick); seen_stamps keeps the Q-id tie alone."""
     out = {}
     for qid, at, c in usable_captures(events, captures):
         if c.get("shown_lean") and (qid not in out or at < out[qid]):
             out[qid] = at
+    asked = [e for e in events if e.get("type") == "asked"]
+    for c in captures or []:
+        if (not isinstance(c, dict) or c.get("type") != "ask" or not c.get("shown_lean")
+                or primary_qid(c) is not None or record_hash(c) != c.get("record_hash")):
+            continue
+        at = _instant(c.get("at"))
+        if at is None:
+            continue
+        for q in asked:
+            if untied_capture_matches(c, q) and (q["id"] not in out or at < out[q["id"]]):
+                out[q["id"]] = at
     return out
 
 
