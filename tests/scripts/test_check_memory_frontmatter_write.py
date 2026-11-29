@@ -722,3 +722,112 @@ def test_a_create_must_set_a_whole_number_count(mem, value):
 def test_a_create_with_count_zero_is_allowed(mem):
     body = RULE.replace("widget", "new").replace("occurrences: 2", "occurrences: 0")
     assert hook(write(mem / "feedback_new_rule.md", body), mem)[0] == 0
+
+
+# ------------------------------------------------------------------ D4 (Nick 2026-11-29)
+# N11: a read-only repo tool run from a linked worktree's tools/ was read and judged, while
+# the same tool under main's tools/ is exempt. In process, with TOOLS_DIR pointed at a real
+# main checkout made by git, so the worktree is a real one.
+
+def _d4_repo(tmp_path):
+    main = tmp_path / "main"
+    (main / "tools").mkdir(parents=True)
+    (main / "tools" / "keep.py").write_text("x = 1\n", encoding="utf-8")
+    git = ["git", "-c", "user.email=t@example.com", "-c", "user.name=t"]
+    subprocess.run(git + ["init", "-q", str(main)], check=True)
+    subprocess.run(git + ["-C", str(main), "add", "."], check=True)
+    subprocess.run(git + ["-C", str(main), "commit", "-q", "-m", "init"], check=True)
+    wt = tmp_path / "wt"
+    subprocess.run(git + ["-C", str(main), "worktree", "add", "-q", "-b", "w", str(wt)],
+                   check=True)
+    return main, wt
+
+
+def _d4_actions(mem, tools_dir, script, monkeypatch):
+    sys.path.insert(0, str(TOOLS))
+    import check_memory_frontmatter_write as h
+    monkeypatch.setattr(h, "TOOLS_DIR", Path(tools_dir))
+    monkeypatch.setattr(h, "memory_dir", lambda: mem)
+    return h.bash_actions(f"python3 {script}", str(mem.parent),
+                          lambda q: h.in_scope(q), h._names_scope)
+
+
+def _d4_probe(mem):
+    return (f"p = '{mem}/feedback_widget_rule.md'\nopen(p).read()\n"
+            "out = open(p + '.bak', 'w')\nout.write('x')\n")
+
+
+def test_d4_a_worktree_tool_is_exempt_like_mains(mem, tmp_path, monkeypatch):
+    main, wt = _d4_repo(tmp_path)
+    (wt / "tools" / "reach.py").write_text(_d4_probe(mem), encoding="utf-8")
+    got = _d4_actions(mem, main / "tools", wt / "tools" / "reach.py", monkeypatch)
+    assert not [a for a in got if a.shape.startswith("blocked")], got
+
+
+def test_d4_a_tool_outside_the_repo_is_still_judged(mem, tmp_path, monkeypatch):
+    main, _ = _d4_repo(tmp_path)
+    other = tmp_path / "other" / "tools"
+    other.mkdir(parents=True)
+    (other / "reach.py").write_text(_d4_probe(mem), encoding="utf-8")
+    got = _d4_actions(mem, main / "tools", other / "reach.py", monkeypatch)
+    assert [a for a in got if a.shape.startswith("blocked")], got
+
+
+# ------------------------------------------------------------------ D5 (Nick 2026-11-29)
+# N2: a script that only READ a rule file and wrote f-string scratch paths was blocked
+# (the regex rule treats an f-string target as opaque). Python scripts are now judged by
+# shell_writes._PyWrites, the analysis the guard hook uses; unresolvable still blocks.
+
+@pytest.mark.parametrize("script,blocked", [
+    # N2's shape: read the rule, write an f-string scratch path
+    ("out='/tmp/s9-n2'\nt=open('{m}/feedback_widget_rule.md').read()\n"
+     "open(f'{{out}}/r.json','w').write(t)", False),
+    # copy a rule OUT to scratch (what S4 did by hand), and through a mkdtemp dir
+    ("import shutil\nshutil.copy('{m}/feedback_widget_rule.md', '/tmp/s9-copy.md')", False),
+    ("import shutil, tempfile, os\nd=tempfile.mkdtemp()\n"
+     "shutil.copy('{m}/feedback_widget_rule.md', os.path.join(d, 'r.md'))", False),
+    # still blocked: an f-string that lands on the rule file
+    ("m='{m}'\nopen(f'{{m}}/feedback_widget_rule.md','w').write('x')", True),
+    # an unknown dir with a rule-file name
+    ("import os\nd=os.getcwd()\nt=open('{m}/feedback_widget_rule.md').read()\n"
+     "open(f'{{d}}/feedback_widget_rule.md','w').write(t)", True),
+    # a format spec is not folded
+    ("n=1\nt=open('{m}/feedback_widget_rule.md').read()\nopen(f'{{n:03d}}','w').write(t)", True),
+    # moving the rule away is a write to it
+    ("import shutil\nshutil.move('{m}/feedback_widget_rule.md', '/tmp/s9-moved.md')", True),
+    # a script the analysis cannot read keeps the regex verdict (an f-string target: opaque)
+    ("import yaml\nout='/tmp/x'\nt=open('{m}/feedback_widget_rule.md').read()\n"
+     "open(f'{{out}}/r.json','w').write(t)", True),
+])
+def test_d5_python_scripts_are_judged_by_resolved_targets(mem, script, blocked):
+    cmd = "python3 - <<'PY'\n" + script.format(m=mem) + "\nPY"
+    code, err = hook(bash(cmd), mem)
+    assert code == (2 if blocked else 0), (script, err)
+
+
+# ------------------------------------------------------------------ fail closed (ORG 11, 2026-11-29)
+# Replay 1 of S9's package: judge_bash raised IndexError on 17 real commands (base and staged
+# alike) and the hook exited 1, which lets the call through. The shape: backticks inside a
+# double-quoted word give a token span past the end of the command (shell_tokens offsets).
+
+_TICKS = 'sed -n 1,200p notes.md | grep -n "python3\\|```\\|Step\\|##" | head -40'
+
+
+def test_backticks_in_double_quotes_are_judged_not_crashed(mem):
+    code, err = hook(bash(_TICKS), mem)
+    assert code == 0, err
+    assert "Traceback" not in err
+
+
+def test_a_parse_error_fails_closed(mem, monkeypatch):
+    sys.path.insert(0, str(TOOLS))
+    import check_memory_frontmatter_write as h
+
+    def boom(*a, **k):
+        raise IndexError("planted")
+    monkeypatch.setattr(h, "bash_actions", boom)
+
+    class P:
+        tool_name, tool_input, command, cwd = "Bash", {}, "echo hi", str(mem.parent)
+    reasons = h.judge(P())
+    assert reasons and "could not be parsed" in reasons[0], reasons

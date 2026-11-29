@@ -192,3 +192,146 @@ def test_a_copy_or_tee_that_opens_a_compound_body_is_seen(tmp_path):
                      ("if true; then echo x | tee out/t.md; fi", "out/t.md")):
         assert _hits(cmd, tmp_path, rel), cmd
 
+
+
+# --- D7 / N19 (Nick 2026-11-29): one simple command's write targets, unjoined -----------
+
+def _one(command):
+    from shell_tokens import simple_commands
+    cmds = simple_commands(command)
+    assert len(cmds) == 1, cmds
+    return sw.simple_command_write_targets(cmds[0], {})
+
+
+def test_command_write_targets_cover_the_shared_extractor_forms():
+    assert _one("echo x > ../tools/g.py") == ["../tools/g.py"]
+    assert _one("echo x >> a.md") == ["a.md"]
+    assert _one("echo x 2> err.log") == ["err.log"]
+    assert _one("tee -a one.md two.md") == ["one.md", "two.md"]
+    assert _one("sed -i '' s/a/b/ f.py") == ["f.py"]
+    assert _one("dd if=/dev/zero of=out.bin") == ["out.bin"]
+
+
+def test_command_write_targets_are_not_joined_to_a_directory():
+    """Relative stays relative: the caller joins it to the directory it tracked."""
+    assert _one("echo x > rel/a.md") == ["rel/a.md"]
+
+
+def test_command_write_targets_skip_reads_heredocs_and_fd_dups():
+    assert _one("cat < in.md") == []
+    assert _one("cat <<'EOF' > out.md\nbody\nEOF") == ["out.md"]
+    assert _one("echo x >&2") == []
+    assert _one("grep -n 'cp ' tools/g.py") == []        # replay 1: a pattern is not a copy
+
+
+def test_write_targets_keep_their_three_starts(tmp_path, monkeypatch):
+    """bash_write_targets is unchanged: process cwd, root and the payload cwd."""
+    a, b, c = (tmp_path / n for n in "abc")
+    for d in (a, b, c):
+        d.mkdir()
+    monkeypatch.chdir(a)
+    got = sw.bash_write_targets("echo x > f.md", str(c), str(b))
+    assert got == [str(a / "f.md"), str(b / "f.md"), str(c / "f.md")]
+
+
+# --- D4 (Nick 2026-11-29): this repo's tools/ in a linked worktree ---------------------
+import subprocess  # noqa: E402
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture
+def repo_and_worktrees(tmp_path):
+    """A real main checkout with two linked worktrees, made by git itself."""
+    main = tmp_path / "main"
+    (main / "tools").mkdir(parents=True)
+    (main / "tools" / "t.py").write_text("x = 1\n", encoding="utf-8")
+    git = ["git", "-c", "user.email=t@example.com", "-c", "user.name=t"]
+    subprocess.run(git + ["init", "-q", str(main)], check=True)
+    subprocess.run(git + ["-C", str(main), "add", "."], check=True)
+    subprocess.run(git + ["-C", str(main), "commit", "-q", "-m", "init"], check=True)
+    wts = []
+    for n in ("wt1", "wt2"):
+        wt = tmp_path / n
+        subprocess.run(git + ["-C", str(main), "worktree", "add", "-q", "-b", n, str(wt)],
+                       check=True)
+        wts.append(wt)
+    return main, wts[0], wts[1]
+
+
+def test_repo_tools_dir_accepts_main_and_its_worktrees(repo_and_worktrees):
+    main, wt1, wt2 = repo_and_worktrees
+    assert sw.is_repo_tools_dir(main / "tools", main / "tools")
+    assert sw.is_repo_tools_dir(wt1 / "tools", main / "tools")
+    # a hook running from a worktree accepts main and the sibling worktrees
+    assert sw.is_repo_tools_dir(main / "tools", wt1 / "tools")
+    assert sw.is_repo_tools_dir(wt2 / "tools", wt1 / "tools")
+
+
+def test_repo_tools_dir_refuses_other_folders(repo_and_worktrees, tmp_path):
+    main, wt1, _ = repo_and_worktrees
+    assert not sw.is_repo_tools_dir(wt1 / "scripts", main / "tools")     # not tools/
+    (tmp_path / "other" / "tools").mkdir(parents=True)
+    assert not sw.is_repo_tools_dir(tmp_path / "other" / "tools", main / "tools")
+    assert not sw.is_repo_tools_dir(wt1, main / "tools")
+
+
+def test_repo_tools_dir_refuses_a_forged_worktree(repo_and_worktrees, tmp_path):
+    """A one-line .git file pointing into main's worktree list is not a worktree: the
+    entry's own gitdir file must point back at it."""
+    main, wt1, _ = repo_and_worktrees
+    entry = next((main / ".git" / "worktrees").iterdir())
+    forged = tmp_path / "forged"
+    (forged / "tools").mkdir(parents=True)
+    (forged / ".git").write_text(f"gitdir: {entry}\n", encoding="utf-8")
+    assert not sw.is_repo_tools_dir(forged / "tools", main / "tools")
+    # an entry under another repo's worktrees/ is refused too
+    other = tmp_path / "other"
+    (other / ".git" / "worktrees" / "x").mkdir(parents=True)
+    (other / ".git" / "worktrees" / "x" / "gitdir").write_text(
+        str(forged / ".git") + "\n", encoding="utf-8")
+    (forged / ".git").write_text(f"gitdir: {other}/.git/worktrees/x\n", encoding="utf-8")
+    assert not sw.is_repo_tools_dir(forged / "tools", main / "tools")
+
+
+def test_repo_tools_dir_refuses_a_broken_marker(repo_and_worktrees, tmp_path):
+    main, _, _ = repo_and_worktrees
+    bad = tmp_path / "bad"
+    (bad / "tools").mkdir(parents=True)
+    (bad / ".git").write_text("not a gitdir line\n", encoding="utf-8")
+    assert not sw.is_repo_tools_dir(bad / "tools", main / "tools")
+    (bad / ".git").write_bytes(b"\xff\xfe")
+    assert not sw.is_repo_tools_dir(bad / "tools", main / "tools")
+
+
+# --- D6 (Nick 2026-11-29): which checkout of this repo holds a path ---------------------
+
+def test_checkout_root_of_finds_main_and_worktrees(repo_and_worktrees, tmp_path):
+    import os
+    main, wt1, wt2 = repo_and_worktrees
+    real = os.path.realpath
+    assert sw.checkout_root_of(main / "tools" / "x.py", main / "tools") == real(main)
+    assert sw.checkout_root_of(wt1 / "a" / "b" / "c.py", main / "tools") == real(wt1)
+    assert sw.checkout_root_of(wt2 / "x.py", wt1 / "tools") == real(wt2)
+    assert sw.checkout_root_of(tmp_path / "elsewhere" / "x.py", main / "tools") is None
+
+
+def test_checkout_root_of_refuses_a_forged_worktree(repo_and_worktrees, tmp_path):
+    main, _, _ = repo_and_worktrees
+    entry = next((main / ".git" / "worktrees").iterdir())
+    forged = tmp_path / "forged"
+    forged.mkdir()
+    (forged / ".git").write_text(f"gitdir: {entry}\n", encoding="utf-8")
+    assert sw.checkout_root_of(forged / "tools" / "x.py", main / "tools") is None
+
+
+def test_checkout_root_of_prefers_the_nearest_checkout(repo_and_worktrees):
+    """A worktree placed inside the main checkout's folder is judged as itself."""
+    import os
+    import subprocess as sp
+    main, _, _ = repo_and_worktrees
+    inner = main / "nested-wt"
+    sp.run(["git", "-C", str(main), "worktree", "add", "-q", "-b", "inner", str(inner)],
+           check=True)
+    assert sw.checkout_root_of(inner / "tools" / "x.py", main / "tools") == \
+        os.path.realpath(inner)
