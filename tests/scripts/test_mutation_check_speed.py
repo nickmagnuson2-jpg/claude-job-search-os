@@ -1293,7 +1293,8 @@ def test_e2e_a_mutant_only_an_unexecuting_file_sees_is_killed_by_the_full_set(tm
     reads.write_text(f"def test_neg_written():\n"
                      f"    assert \"return 'neg'\" in open(r'{src}').read()\n")
     d = json.loads(_run([str(src), "--whole-file", "--no-cache", "--tests", str(t),
-                         str(reads), "--json"], tmp_path).stdout)
+                         str(reads), "--allow-source-only", str(reads), "--json"],
+                        tmp_path).stdout)
     assert d["fast_tests"] == [str(t)] and d["full_reruns"] >= 1, d["fast_tests"]
     assert not [s for s in d["survivors"] if "'neg'" in s["source"]], d["survivors"]
 
@@ -1322,7 +1323,8 @@ def test_e2e_the_full_set_reruns_only_mutants_that_survive_the_file_tier(tmp_pat
     reads.write_text(f"def test_neg_written():\n"
                      f"    assert \"return 'neg'\" in open(r'{src}').read()\n")
     d = json.loads(_run([str(src), "--whole-file", "--no-line-map", "--no-cache",
-                         "--tests", str(t), str(reads), "--json"], tmp_path).stdout)
+                         "--tests", str(t), str(reads), "--allow-source-only", str(reads),
+                         "--json"], tmp_path).stdout)
     total = d["killed"] + d["survived"] + d["allowlisted"]
     assert d["fast_tests"] == [str(t)]
     assert 1 <= d["full_reruns"] < total, (d["full_reruns"], total)
