@@ -36,6 +36,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import inbox_lock  # noqa: E402
+from count_report import format_line  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -106,8 +107,12 @@ def _line(body: str, name: str) -> str | None:
 
 
 def _header(text: str, name: str) -> str | None:
-    m = re.search(rf"^{re.escape(name)}:[ \t]*(.*)$", text, re.M)
-    return m.group(1).strip() if m and m.group(1).strip() else None
+    """The value of the first run-level line that starts with `name:`, or None if empty."""
+    prefix = f"{name}:"
+    for line in text.split("\n"):
+        if line.startswith(prefix):
+            return line[len(prefix):].strip() or None
+    return None
 
 
 def launch_fields() -> list:
@@ -564,11 +569,17 @@ def evaluate_shadow(path: Path) -> dict:
         if isinstance(r.get("item"), int) and r["item"] in per:
             per[r["item"]]["tagged"] += 1
     catches = sum(v["tagged"] for v in per.values() if v["built"])
+    unbuilt = sum(v["tagged"] for v in per.values() if not v["built"])
+    rate = format_line(
+        f"shadow rows in {path}; included = tagged to an item with a built check "
+        f"(a launch field, or a landing check: items {sorted(LANDING_VERIFIERS)})",
+        population=len(rows), included=catches,
+        excluded={"tagged to an item with no built check": unbuilt,
+                  "tagged none": len(none),
+                  "no valid item": len(rows) - catches - unbuilt - len(none)})
     return {"shadow": str(path), "rows": len(rows), "tagged_none": len(none),
             "catches": catches, "misses": len(rows) - catches, "items": per,
-            "catch_rate": f"{catches} of {len(rows)} rows are tagged to an item with a built check "
-                          f"(a launch field, or a landing check: items {sorted(LANDING_VERIFIERS)}); "
-                          f"{len(none)} tagged none"}
+            "catch_rate": rate}
 
 
 def evaluate_branch(main_root: Path, wt: Path, branch: str, base: str) -> dict:

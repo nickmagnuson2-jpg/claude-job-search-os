@@ -66,7 +66,7 @@ exit "${LB_GATE_RC:-0}"
 
 
 TOOLS_DIR = Path(__file__).resolve().parents[2] / "tools"
-TRUSTED_CHECKLIST_FILES = ("design_checklist.py", "inbox_lock.py", "vault_paths.py")
+TRUSTED_CHECKLIST_FILES = ("design_checklist.py", "count_report.py", "inbox_lock.py", "vault_paths.py")
 
 
 @pytest.fixture

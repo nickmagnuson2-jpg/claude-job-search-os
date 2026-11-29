@@ -629,7 +629,36 @@ def test_evaluate_shadow_counts_catches_misses_and_none(tmp_path):
     assert (rep["rows"], rep["tagged_none"]) == (6, 2)
     assert rep["items"][7]["tagged"] == 2 and rep["items"][4]["tagged"] == 1
     assert rep["catches"] == 4 and rep["misses"] == 2
-    assert rep["catch_rate"].startswith("4 of 6 rows")
+    assert rep["catch_rate"].endswith(
+        "| population 6 | included 4 | excluded: tagged to an item with no built check 0, "
+        "tagged none 2, no valid item 0")
+
+
+def test_evaluate_shadow_catch_rate_names_every_exclusion(tmp_path, monkeypatch):
+    # count_report's line must conserve: item 3 unbuilt, two none, one unknown item.
+    monkeypatch.setattr(dc, "verified", lambda n: n != 3)
+    f = tmp_path / "s.jsonl"
+    rows = [{"item": 7}, {"item": 4}, {"item": 3}, {"item": "none"}, {"item": "none"}, {"item": 99}]
+    f.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    rep = dc.evaluate_shadow(f)
+    assert rep["catch_rate"] == (
+        f"scope: shadow rows in {f}; included = tagged to an item with a built check "
+        f"(a launch field, or a landing check: items {sorted(dc.LANDING_VERIFIERS)}) "
+        "| population 6 | included 2 | excluded: tagged to an item with no built check 1, "
+        "tagged none 2, no valid item 1")
+    assert (rep["catches"], rep["misses"]) == (2, 4)
+
+
+@pytest.mark.parametrize("text,want", [
+    ("Organizer: job-search-x [ab12]\nOrganizer: other", "job-search-x [ab12]"),
+    ("Note\nOrganizer:   spaced  \r\n", "spaced"),
+    ("Organizer:\nOrganizer: later", None),  # the first line decides, as before
+    ("  Organizer: indented\nxOrganizer: glued", None),
+    ("organizer: lower", None),
+    ("", None),
+])
+def test_header_reads_the_first_line_with_the_prefix(text, want):
+    assert dc._header(text, "Organizer") == want
 
 
 def test_verified_marks_landing_only_items_unbuilt_except_7(monkeypatch):
