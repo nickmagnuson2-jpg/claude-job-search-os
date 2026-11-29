@@ -1215,13 +1215,35 @@ def test_repo_root_of_finds_the_nearest_git_entry(tmp_path):
     assert ls.repo_root_of(tmp_path / "x" / "brief.md", tmp_path / "fallback") == tmp_path / "fallback"
 
 
-def test_sandbox_profile_grants_a_linked_worktrees_common_git_dir(tmp_path):
+def test_repo_root_of_takes_a_linked_worktrees_git_file_and_the_nearest_one(tmp_path):
+    # A linked worktree's .git is a FILE; the function exists for that case (Fable F2 on
+    # dfab8648). Nested inside an outer checkout, the nearer entry wins.
+    (tmp_path / "outer" / ".git").mkdir(parents=True)
+    wt = tmp_path / "outer" / "wt"
+    (wt / "output").mkdir(parents=True)
+    (wt / ".git").write_text("gitdir: /elsewhere/.git/worktrees/wt\n")
+    assert ls.repo_root_of(wt / "output" / "brief.md", tmp_path / "fb") == wt.resolve()
+
+
+def _git_isolated(root: Path, *args) -> None:
+    """git with every caller GIT_* removed and no global identity, signing or hooks: the
+    same isolation as _git_repo above (Grok and Fable F1 on dfab8648)."""
+    import os
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    g = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+         "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-C", str(root)]
+    subprocess.run(g + list(args), check=True, env=env, capture_output=True)
+
+
+def test_sandbox_profile_grants_a_linked_worktrees_common_git_dir(tmp_path, monkeypatch):
+    for k in [k for k in __import__("os").environ if k.startswith("GIT_")]:
+        monkeypatch.delenv(k)
     main = tmp_path / "main"
     main.mkdir()
-    for args in (["init", "-q", "-b", "main"], ["config", "user.email", "t@example.com"],
-                 ["config", "user.name", "t"], ["commit", "-q", "--allow-empty", "-m", "x"],
-                 ["worktree", "add", "-q", str(tmp_path / "wt"), "-b", "w"]):
-        subprocess.run(["git", "-C", str(main), *args], check=True, capture_output=True)
+    _git_isolated(main, "init", "-q", "-b", "main")
+    _git_isolated(main, "commit", "-q", "--allow-empty", "-m", "x")
+    _git_isolated(main, "worktree", "add", "-q", str(tmp_path / "wt"), "-b", "w")
     prof = ls._sandbox_profile(tmp_path / "wt")
     assert f'(subpath "{(main / ".git").resolve()}")' in prof
 
