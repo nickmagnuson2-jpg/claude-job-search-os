@@ -43,6 +43,7 @@ from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import facts  # noqa: E402  (owner_first: the old declined spelling)
 import stage_vocab  # single source of truth for stage classification
 from pipe_read import parse_all_rows  # noqa: E402
 from outreach_read import parse_rows as parse_outreach_rows  # noqa: E402
@@ -69,9 +70,9 @@ NOTES_ENGAGEMENT_PHRASES = (
 # company fit-outcome). Per the calibration taxonomy these are EXCLUDED from the
 # positive/negative resolved set: a company the user self-passed on may still be a
 # great fit he skipped for timing/preference. Detected only when NO mutual
-# engagement occurred first (an engaged-then-Nick-withdrew company is still a
+# engagement occurred first (an engaged-then-user-withdrew company is still a
 # positive fit signal — mutual interest existed).
-NICK_DECLINE_SIGNALS = (
+SELF_DECLINE_SIGNALS = (
     "passed (self", "considered - passed", "considered-passed",
     "withdrawn", "skipped", "self-passed", "deprioritized",
 )
@@ -81,8 +82,17 @@ NICK_DECLINE_SIGNALS = (
 # AUC 0.95 on pure noise). Do not report a metric under this floor.
 MIN_RESOLVED_FOR_METRIC = 30
 
-POSITIVE, NEGATIVE, NICK_DECLINED, UNLABELED = (
-    "positive", "negative", "nick-declined", "unlabeled")
+POSITIVE, NEGATIVE, SELF_DECLINED, UNLABELED = (
+    "positive", "negative", "self-declined", "unlabeled")
+
+
+def declined_spellings(repo_root: Path) -> set:
+    """Every spelling of the self-declined label a written record may carry: the current one,
+    and the old one that put the owner's first name where "self" is now (81 records in the
+    owner's ledger on 2026-11-29). The old spelling is built from data/profile.md at run
+    time, never written here (S1 2026-11-29)."""
+    first = facts.owner_first(repo_root)
+    return {SELF_DECLINED} | ({f"{first}-declined"} if first else set())
 
 import re
 
@@ -100,9 +110,9 @@ def _reached_engagement(stage: str, notes: str = "") -> bool:
     return any(p in nt for p in NOTES_ENGAGEMENT_PHRASES)
 
 
-def _nick_declined(stage: str) -> bool:
+def _self_declined(stage: str) -> bool:
     s = (stage or "").lower()
-    return any(sig in s for sig in NICK_DECLINE_SIGNALS)
+    return any(sig in s for sig in SELF_DECLINE_SIGNALS)
 
 
 def classify_company_outcome(stage: str, notes: str = "") -> str:
@@ -112,7 +122,7 @@ def classify_company_outcome(stage: str, notes: str = "") -> str:
       positive      = mutual engagement occurred (screen/interview/onsite/offer),
                       found in EITHER the stage or the notes, regardless of who
                       eventually closed it.
-      nick-declined = the user self-passed / withdrew / deprioritized and no engagement
+      self-declined = the user self-passed / withdrew / deprioritized and no engagement
                       occurred — his preference, excluded from pos/neg.
       negative      = terminal (they closed/rejected) without engagement — an early
                       screen-out.
@@ -124,8 +134,8 @@ def classify_company_outcome(stage: str, notes: str = "") -> str:
     """
     if _reached_engagement(stage, notes):
         return POSITIVE
-    if _nick_declined(stage):
-        return NICK_DECLINED
+    if _self_declined(stage):
+        return SELF_DECLINED
     if stage_vocab.is_terminal_stage(stage):
         return NEGATIVE
     return UNLABELED
@@ -164,12 +174,12 @@ def _pipeline_rows(content: str):
 #   not-fit  → negative  (reasoned fit-negative: domain/role-shape/whole-lane miss)
 #   neutral  → EXCLUDED   (logistics/geo/comp/culture knockout, counterfactual-yes —
 #                          a preference knockout, never a fit outcome; bucketed with
-#                          nick-declined so it drops out of the resolved set)
+#                          self-declined so it drops out of the resolved set)
 #   unknown  → unlabeled (no matching-shape role / never assessed / in-flight)
 FIT_VERDICT_MAP = {
     "fit": POSITIVE,
     "not-fit": NEGATIVE,
-    "neutral": NICK_DECLINED,  # excluded from resolved (preference knockout, not fit)
+    "neutral": SELF_DECLINED,  # excluded from resolved (preference knockout, not fit)
     "unknown": UNLABELED,
 }
 
@@ -177,7 +187,7 @@ FIT_VERDICT_MAP = {
 LEDGER_LABEL_MAP = {
     "engaged": POSITIVE,
     "rejected-early": NEGATIVE,
-    "nick-declined": NICK_DECLINED,
+    "self-declined": SELF_DECLINED,
     "unlabeled": UNLABELED,
 }
 
@@ -206,7 +216,10 @@ def load_verified_ledger(repo_root: Path) -> dict:
         records = json.loads(path.read_text(encoding="utf-8"))
     except (ValueError, OSError):
         return {}
-    return {r["entity"]: r for r in records if isinstance(r, dict) and r.get("entity")}
+    legacy = declined_spellings(repo_root) - {SELF_DECLINED}
+    return {r["entity"]: ({**r, "final_label": SELF_DECLINED}
+                          if r.get("final_label") in legacy else r)
+            for r in records if isinstance(r, dict) and r.get("entity")}
 
 
 def resolve_company_outcomes(repo_root: Path) -> list:
@@ -258,10 +271,10 @@ def resolve_contact_outcomes(repo_root: Path) -> list:
 # ---------------------------------------------------------------------------
 
 def _tally(rows: list) -> dict:
-    counts = {POSITIVE: 0, NEGATIVE: 0, NICK_DECLINED: 0, UNLABELED: 0}
+    counts = {POSITIVE: 0, NEGATIVE: 0, SELF_DECLINED: 0, UNLABELED: 0}
     for r in rows:
         counts[r["label"]] = counts.get(r["label"], 0) + 1
-    # Resolved = the labels a fit-scorer is graded on. nick-declined and unlabeled
+    # Resolved = the labels a fit-scorer is graded on. self-declined and unlabeled
     # are deliberately EXCLUDED (preference / unknown, not a fit outcome).
     resolved = counts[POSITIVE] + counts[NEGATIVE]
     counts["resolved"] = resolved
@@ -300,7 +313,7 @@ def render_report(inv: dict) -> str:
     for name, t in inv.items():
         if name.startswith("_"):
             continue
-        lines.append(f"| {name} | {t['positive']} | {t['negative']} | {t['nick-declined']} | {t['unlabeled']} | "
+        lines.append(f"| {name} | {t['positive']} | {t['negative']} | {t['self-declined']} | {t['unlabeled']} | "
                      f"{t['resolved']} | {t['total']} | {'yes' if t['metric_ready'] else 'no'} |")
     lines.append("")
     lines.append("## Readiness")

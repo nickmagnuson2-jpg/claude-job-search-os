@@ -482,6 +482,19 @@ def owner_name(root: Path) -> str:
     return profile_field(text, "Name")
 
 
+def owner_first(root: Path) -> str:
+    """The owner's first name from data/profile.md's Name line, lowercased; '' when there is
+    no readable profile or Name line. Tools that still READ a label written with the owner's
+    first name (calibration's declined label, run_metrics' correction source) build that
+    old spelling from this at run time, so the code names no owner (S1 2026-11-29)."""
+    try:
+        name = profile_field(read_profile(Path(root)), "Name")
+    except Unreadable:
+        return ""
+    parts = re.findall(r"[^\W\d_][\w'-]*", name)
+    return parts[0].lower() if parts else ""
+
+
 def profile_field(text: str, label: str) -> str:
     """The value of a `- **<label>:** value` line in a profile ('' when absent)."""
     m = re.search(r"^\s*-\s*\*\*" + re.escape(label) + r":\*\*\s*(.+?)\s*$", text, re.M)
