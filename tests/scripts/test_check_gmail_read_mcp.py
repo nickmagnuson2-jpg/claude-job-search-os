@@ -123,7 +123,7 @@ def test_the_stale_session_block_says_why_and_how_to_fix_it():
     assert "check_calendar_mcp.py" in p.stderr and "Restart the session" in p.stderr
 
 
-# --- opt-in levels for the voice corpus (F5; Nick's S2-1 ruling, 2026-11-29) ---
+# --- opt-in levels for the voice corpus (F5; owner ruling S2-1, 2026-11-29) ---
 # data/email-sources.yaml (template examples/data/email-sources.yaml) holds one key,
 # gmail_connector_access, with three values. Both opt-in levels are off by default.
 #   off            every Gmail read blocks, as before
