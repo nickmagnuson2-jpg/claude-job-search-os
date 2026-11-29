@@ -251,7 +251,9 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `check_deck_craft.py` | Run the mechanizable subset of Sections A-C of framework/deck-rubric.md against a rendered deck. |
 | `check_deck_geometry.py` | the deck rules that can only be checked against the RENDER. |
 | `check_frame_integrity.py` | Run the deterministic subset of Section F against a frame.yaml. |
+| `check_heavy_grant.py` | PreToolUse hook (Bash): while the organizer's gate is on (`heavy_grant.py gate on`), blocks a command-position `mutation_check.py`, `mutation_sweep.py` or `suite_record.py run` that has no fresh grant from `heavy_grant.py` for its worktree. Staged for the owner's install by swarm 112926b S8. |
 | `check_hook_warn_tier.py` | Not a hook: a guard test over `tools/check_*.py` that flags any hook which writes to stderr and exits 0, a shape whose output reaches nobody. |
+| `check_review_in_progress.py` | PreToolUse hook (Write/Edit/MultiEdit/NotebookEdit): blocks a write into a checkout a running `codex_verify.py` review is reading (found with `ps` and `lsof`); gitignored targets pass. Does not see Bash writes. Staged for the owner's install by swarm 112926b S8. |
 | `check_status_query_verification.py` | UserPromptSubmit hook (absence-assertion reminder), built and **deliberately unwired** on precision (CLAUDE.md, Self-Improvement Loop Step 3). |
 | `chrome_runner.py` | Find headless Chrome, and run it against a deck. The mechanism, once. |
 | `coaching_metrics.py` | Longitudinal projection of interview performance, for the console. |
@@ -288,6 +290,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `funnel_state.py` | the numbers the morning page's funnel section shows. |
 | `gmail_attachments.py` | Durably save Gmail attachments for a label or query. |
 | `granola_fetch.py` | REST API client for fetching Granola meetings and transcripts. |
+| `heavy_grant.py` | The organizer's heavy-job grants and gate: `grant --kind suite|mutation --worktree P --mem-free PCT --load1 N --by ORG`, `check`, `list`, `gate on --hours H --by ORG` / `gate off` / `gate status`. The only writer of `output/heavy-grants/` in the main checkout; `check_heavy_grant.py` reads it. |
 | `hook_command_lint.py` | shared literal-context stripping for command-detection PreToolUse hooks (check_bare_python.py, check_todo_write_kwargs.py). |
 | `hook_telemetry.py` | the hooks workstream's speed and block-rate PROBE. |
 | `inbox_decision_log.py` | schema-checked append + coverage report for the inbox drain. |
