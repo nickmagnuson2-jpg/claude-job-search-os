@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -68,6 +69,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # so `import tools.<name>` finds siblings too (S2b, 2026-11-25)
 import cross_model_gate as cmg  # tools/ is sys.path[0] when this runs as a script
 from finding_write import read_lines
+from vault_paths import main_checkout
+import design_checklist  # the 13 items: one definition, read at launch and at landing
 
 REQUIRED_HEADINGS = ("Ranked backlog", "Rules for every session", "Sections", "Close-out: run metrics")
 RULE_COUNT = 18
@@ -75,6 +78,38 @@ LOGGING_BLOCK_MARK = "LOGGING IS MANDATORY"
 SECTION_RE = re.compile(r"^### ([SL]\d+): (.*?)\s*$", re.M)
 PLACEHOLDER_RE = re.compile(r"<[^<>\n]+>")
 MOVES = {"conversations", "applications", "speed"}
+# Outcome-first (Nick, 2026-11-27, knowledge-base.md next item; S5 2026-11-28). A section must
+# say what it moves, how that was measured before, and what it must reach. These are fields a
+# schema demands: brief_check refuses the launch without them.
+SECTION_FIELDS = ("Outcome", "Baseline", "Target", "Needs Nick", "Governing workstream", "Requires")
+# The value may not start with "(": "`cmd` = (run 2026-01-01)" has a date and no value (Codex S5 r1 1.F2).
+# Any command whose value starts with "(" is refused, so a later well-formed fragment cannot
+# carry a malformed one (Codex S5 r2 F2). Not anchored to the first command: a real Baseline
+# may open with a command and prose ("`cmd`, run from the main checkout: lists 10 of 12").
+BASELINE_RE = re.compile(r"`[^`]+`\s*=\s*[^\s(]")
+BASELINE_BAD_RE = re.compile(r"`[^`]+`\s*=\s*\(")
+DATE_RE = re.compile(r"\b\d{4}-\d\d-\d\d\b")
+WORKSTREAM_RE = re.compile(r"`(data/workstreams/[^`]+\.md)`")
+PREMISE_RE = re.compile(r"^`([^`]+)`\s*=\s*(.+?)\s*$")
+# Absolute program paths a Premise may call: /usr/bin/grep is how this repo bypasses the
+# gitignore-blind grep wrapper (CLAUDE.md), so programs are allowed and data paths are not.
+PROGRAM_DIRS = ("/bin/", "/usr/bin/", "/usr/local/bin/", "/opt/homebrew/bin/")
+PREMISE_TIMEOUT = 30          # seconds; a Premise is a quick count, not a job
+PREMISE_OUTPUT_CAP = 2000     # characters of output kept for the comparison and the message
+# The token scan is lexical; /bin/sh follows symlinks, $(...), $HOME and cd at run time, so the
+# Premise runs under a kernel profile, and no Premise runs without one (Codex S5 r1 1.F1).
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+# Reads of file DATA are denied by default and allowed only here, plus the root and its git
+# common dir (Codex S5 r2 F1: a deny list of four trees left /etc readable). Metadata stays
+# readable so paths resolve. /bin/sh aborts (rc 134) without "/" and /private/var/select.
+SANDBOX_READ_DATA = (("literal", "/"), ("subpath", "/usr"), ("subpath", "/bin"),
+                     ("subpath", "/sbin"), ("subpath", "/System"), ("subpath", "/Library"),
+                     ("subpath", "/opt/homebrew"), ("subpath", "/dev"),
+                     ("subpath", "/private/var/db/dyld"), ("subpath", "/private/var/select"),
+                     ("subpath", "/private/var/db/timezone"),
+                     ("literal", "/private/etc/localtime"))
+# A Done when that writes these needs Nick (rule 3, hard limits): it must name a Needs Nick row.
+NICK_ONLY_RE = re.compile(r"(?<![\w/])(?:data|memory)/|\binstall", re.I)
 TEMPLATE = Path(__file__).resolve().parents[1] / "framework" / "templates" / "overnight-brief.md"
 LEDGER_ROOT = Path(__file__).resolve().parents[1]
 REVIEW_FAMILIES = {"openai": "codex", "xai": "grok"}  # family -> the /verify model that supplies it
@@ -125,7 +160,8 @@ def _strip_comments(text: str) -> str:
 
 
 def _field(body: str, name: str) -> str | None:
-    m = re.search(rf"^- \*\*{re.escape(name)}:\*\*\s*(.*)$", body, re.M)
+    # [ \t]*, not \s*: \s crossed the newline, so an empty field read the next line (Fable r2 F1).
+    m = re.search(rf"^- \*\*{re.escape(name)}:\*\*[ \t]*(.*)$", body, re.M)
     return m.group(1).strip() if m and m.group(1).strip() else None
 
 
@@ -205,10 +241,30 @@ def _open(row: dict) -> list:
             if isinstance(f, dict) and not (f.get("disposition") or "").strip()]
 
 
+# The lines an org change rewrites. A review of the brief still covers it when only these
+# differ, since brief_check checks the Organizer line against --org on its own (evidence report
+# 112826, friction: every org change voided the reviews and L6 was opened by hand). Standby is
+# NOT here: a standby line can carry handover content (org 9f ruling, 2026-11-28).
+# Only the org's NAME is exempt, never the rest of the line: deleting the whole line let text
+# appended to it, or a new Org address line, launch unreviewed (Grok r1 F3, 2026-11-28).
+ORGANIZER_NAME_RE = re.compile(r"^(Organizer: \*\*)[^*\n]+(\*\*)", re.M)
+ORG_ADDRESS_LINE_RE = re.compile(r"^Org address:.*$", re.M)
+ORG_TOKEN_RE = re.compile(r"(?:\S+ )?\[[0-9a-f]{6}\]")
+
+
+def review_text(text: str) -> str:
+    """The brief text a review is matched on: stripped, with the org's name on the Organizer
+    line and its session tokens on an Org address line replaced by ORG. Everything else on
+    those lines, and any added line, is still compared."""
+    t = ORGANIZER_NAME_RE.sub(r"\1ORG\2", text.strip())
+    t = ORG_ADDRESS_LINE_RE.sub(lambda m: ORG_TOKEN_RE.sub("ORG", m.group(0)), t)
+    return t.strip()
+
+
 def framed_briefs(row: dict) -> list:
-    """The stripped brief text a review row carries between its START/END markers, if any."""
+    """The brief text a review row carries between its START/END markers, if any, as review_text."""
     m = BRIEF_FRAME_RE.search(row.get("target") or "")
-    return [m.group(1).strip()] if m else []
+    return [review_text(m.group(1))] if m else []
 
 
 def with_standin(have: set) -> set:
@@ -224,7 +280,7 @@ def with_standin(have: set) -> set:
 
 def review_check(text: str, ledger_root: Path, brief_path: Path | None = None) -> list:
     """Every reason the ledger does not show this brief text reviewed and dispositioned."""
-    body = text.strip()
+    body = review_text(text)
     rows, corrupt = _ledger_rows(ledger_root)
     if corrupt:
         return [f"{cmg.ledger_path(ledger_root)} has {corrupt} unreadable line(s); "
@@ -248,7 +304,7 @@ def review_check(text: str, ledger_root: Path, brief_path: Path | None = None) -
 
 def review_warnings(text: str, ledger_root: Path) -> list:
     """Open P0s on reviews of an EARLIER text of this brief (same title line). Not blocking."""
-    body = text.strip()
+    body = review_text(text)
     title = next((ln for ln in body.splitlines() if ln.startswith("# ")), None)  # None matches no line
     out = []
     for n, r in _ledger_rows(ledger_root)[0]:
@@ -266,12 +322,159 @@ def review_warnings(text: str, ledger_root: Path) -> list:
     return out
 
 
+def repo_root_of(brief: Path, fallback: Path) -> Path:
+    """The checkout the brief lives in: the nearest ancestor holding a .git entry (a linked
+    worktree has a .git FILE). A worktree copy of this tool then still checks the main
+    checkout's data/ and branches, where the brief is. `fallback` when none is found."""
+    for d in Path(brief).resolve().parents:
+        if (d / ".git").exists():
+            return d
+    return Path(fallback)
+
+
+def _branches(root: Path) -> set:
+    r = subprocess.run(["git", "-C", str(root), "for-each-ref", "--format=%(refname:short)",
+                        "refs/heads"], capture_output=True, text=True, env=_git_env())
+    return set(r.stdout.split()) if r.returncode == 0 else set()
+
+
+def _git_env() -> dict:
+    # Every GIT_* of the caller removed, so an exported GIT_DIR cannot point the check at
+    # another repository.
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
+def _requires_problems(sid: str, requires: str, root: Path) -> list:
+    """Requires: 'none', or a first clause naming branches that must already be on main.
+    Clauses after a ';' are in-run dependencies (another section's branch READY) and are
+    not checked here (Fable 1665 F4)."""
+    first = requires.split(";", 1)[0]
+    if re.fullmatch(r"\s*none\.?\s*", first, re.I):
+        return []
+    known = _branches(root)
+    # Trailing sentence punctuation is not part of a branch name ("a and b." checks b; Fable
+    # S5 r1 F1). A misspelled name is still dropped (parked: name branches in backticks).
+    words = [w.rstrip(".,;:") for w in re.findall(r"[A-Za-z0-9][\w./-]*", first)]
+    named = [w for w in words if w in known and w != "main"]
+    if not named:
+        return [f"{sid}: Requires names no local branch and is not 'none' ({first.strip()!r}); "
+                f"name the branches that must be on main, or write none"]
+    out = []
+    for b in named:
+        r = subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", b, "main"],
+                           capture_output=True, env=_git_env())
+        if r.returncode != 0:
+            out.append(f"{sid}: Requires names {b}, which is not an ancestor of main")
+    return out
+
+
+def _premise_refusal(cmd: str, root: Path) -> str | None:
+    """Why a Premise command may not run, or None. It runs through a subprocess, where no
+    PreToolUse guard sees it (org 2f, 2026-11-27), so the guards' boundaries are applied
+    here: never the sealed sibling, never an env file, never a path outside the repo."""
+    if re.search(r"sealed", cmd, re.I):
+        return "names the sealed directory"
+    if re.search(r"(^|[\s/'\"=])\.env", cmd):
+        return "names an env file"
+    for tok in re.findall(r"[^\s'\";|&<>()]+", cmd):
+        if tok.startswith("~") or ".." in tok.split("/"):
+            return f"names a path outside the repo ({tok})"
+        if tok.startswith("/") and not tok.startswith(PROGRAM_DIRS):
+            try:
+                Path(tok).resolve().relative_to(root.resolve())
+            except ValueError:
+                return f"names a path outside the repo ({tok})"
+    return None
+
+
+def _sandbox_profile(root: Path) -> str:
+    """File data readable only in system program trees, the root and its git common dir;
+    never an env file; no writes except /dev/null. A rule on a specific operation beats a
+    file-read* rule whatever the order, so every read rule here names file-read-data."""
+    real = root.resolve()
+    allow = [real]
+    # The common git dir, from the one main-checkout resolver (test_main_checkout_single_source).
+    common = main_checkout(real) / ".git"
+    if common.is_dir():
+        allow.append(common.resolve())
+    q = lambda s: '"' + str(s).replace("\\", "\\\\").replace('"', '\\"') + '"'
+    reads = [f"({kind} {q(path)})" for kind, path in SANDBOX_READ_DATA]
+    reads += [f"(subpath {q(a)})" for a in allow]
+    return ("(version 1)(allow default)"
+            "(deny file-read-data)"
+            f"(allow file-read-data {' '.join(reads)})"
+            '(deny file-read-data (regex #"/\\.env[^/]*$"))'
+            "(deny file-write*)"
+            '(allow file-write* (literal "/dev/null"))')
+
+
+def _premise_problems(sid: str, premise: str, root: Path) -> list:
+    m = PREMISE_RE.match(premise)
+    if not m:
+        return [f"{sid}: Premise must read '`<command>` = <value>' ({premise!r})"]
+    cmd, want = m.group(1), m.group(2).strip()
+    why = _premise_refusal(cmd, root)
+    if why:
+        return [f"{sid}: Premise not run: the command {why}"]
+    if not os.access(SANDBOX_EXEC, os.X_OK):
+        return [f"{sid}: Premise not run: {SANDBOX_EXEC} is missing, and a Premise runs only "
+                f"inside the sandbox"]
+    env = dict(_git_env(), GIT_CONFIG_GLOBAL="/dev/null")
+    try:
+        r = subprocess.run([SANDBOX_EXEC, "-p", _sandbox_profile(root), "/bin/sh", "-c", cmd],
+                           cwd=str(root.resolve()), capture_output=True, text=True,
+                           timeout=PREMISE_TIMEOUT, env=env)
+    except subprocess.TimeoutExpired:
+        return [f"{sid}: Premise command timed out after {PREMISE_TIMEOUT}s: {cmd}"]
+    got = (r.stdout or "")[:PREMISE_OUTPUT_CAP].strip()
+    if got != want:
+        return [f"{sid}: Premise claims {want!r} but the command prints {got[:200]!r}: {cmd}"]
+    return []
+
+
+def section_field_problems(s: "Section", root: Path) -> list:
+    """The Outcome-first fields of one section (S5, 2026-11-28)."""
+    out = []
+    values = {name: _field(s.body, name) for name in SECTION_FIELDS}
+    for name, v in values.items():
+        if not v:
+            out.append(f"{s.id}: no '- **{name}:**' line")
+    base = values["Baseline"]
+    if base and (BASELINE_BAD_RE.search(base) or not (BASELINE_RE.search(base)
+                                                   and DATE_RE.search(base))):
+        out.append(f"{s.id}: Baseline needs a backticked command, the value it printed and the "
+                   f"date it ran ('`<cmd>` = <value> (run YYYY-MM-DD ...)')")
+    ws = values["Governing workstream"]
+    if ws:
+        paths = WORKSTREAM_RE.findall(ws)
+        if not paths:
+            out.append(f"{s.id}: Governing workstream names no `data/workstreams/<file>.md`")
+        for rel in paths:
+            if not (root / rel).is_file():
+                out.append(f"{s.id}: Governing workstream {rel} does not exist")
+    if values["Requires"]:
+        out += _requires_problems(s.id, values["Requires"], root)
+    nick = values["Needs Nick"]
+    if s.done_when and nick and re.fullmatch(r"\s*none\.?\s*", nick, re.I) \
+            and NICK_ONLY_RE.search(s.done_when):
+        out.append(f"{s.id}: Done when names data/, memory/ or an install, which needs Nick, "
+                   f"but Needs Nick is none")
+    premise = _field(s.body, "Premise")
+    if len(re.findall(r"^- \*\*Premise:\*\*", s.body, re.M)) > 1:
+        # _field reads the first line only, so a second claim would go unchecked (Fable S5 r1 F2).
+        out.append(f"{s.id}: more than one Premise line; one Premise per section")
+    elif premise:
+        out += _premise_problems(s.id, premise, root)
+    return out
+
+
 def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Path | None = None) -> list:
     """Every reason this brief may not launch; [] means it may."""
     path = Path(path)
     raw = path.read_text()
     b = parse_brief(raw)
     problems = []
+    root = repo_root_of(path, LEDGER_ROOT if ledger_root is None else ledger_root)
 
     if b.org is None:
         problems.append("no 'Organizer: **<name>**' line")
@@ -344,9 +547,14 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
             problems.append(f"{s.id}: no '- **Workarounds:**' line")
         for p in re.findall(r"`([^`]+)`", s.owns or ""):
             owners.setdefault(p, []).append(s.id)
+        problems += section_field_problems(s, root)
+        problems += design_checklist.section_problems(s.id, s.body, s.done_when)
     for p, ids in owners.items():
         if len(ids) > 1:
             problems.append(f"{p} is owned by more than one section: {', '.join(ids)}")
+
+    head = b.text.split("\n## ", 1)[0]   # the run-level lines sit above the first heading
+    problems += design_checklist.run_problems(head)
 
     checked = "\n".join(
         [ln for ln in b.text.splitlines() if re.match(r"^(# |Organizer:|Standby org:|Needs Nick:)", ln)]

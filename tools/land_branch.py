@@ -40,6 +40,11 @@ For each branch:
   7. `tools/check_public_pii.py --scan --stdin-paths` over the branch's added/modified files.
   8. Optional (--suite): `tools/suite_record.py check --tip <sha>` when that tool exists;
      skipped with a notice when it does not.
+  9. Design checklist item 7: the branch's row in the main checkout's
+     output/analysis/mutation-records/<branch>.jsonl, written by `design_checklist.py
+     mutation-record`. Refused when the branch changes tools/ Python and has no row, when a
+     row's commit is not in the tip's history or its target or tests changed since, or when a
+     row has unexplained survivors or unfinished mutants (design_checklist.landing_mutation_problems).
 
 Steps 5 to 8 judge with the MAIN CHECKOUT's copies of those tools, never the branch's: a
 branch that edits its own gate, audit or PII scanner must not get to judge itself (Codex r1 F1,
@@ -420,6 +425,40 @@ def pii_scan(tools: Path | None, wt: Path, files: list[str]) -> dict:
     return res
 
 
+def mutation_record_check(tools: Path | None, wt: Path, branch: str, tip: str,
+                          main_ref: str | None) -> dict:
+    """Design checklist item 7 at landing (brief 112926 S1): the branch's mutation record in
+    the MAIN checkout's output/analysis/mutation-records/, judged by the MAIN checkout's
+    tools/design_checklist.py run as a subprocess, like steps 6 to 8. The copy beside this
+    file is the branch's own when run from its worktree, so it never judges (Grok r2 F1).
+
+    Bootstrap (org 1e ruling, 2026-11-28): a main checkout with no design_checklist.py at all
+    gets a note, not a refusal, until the branch that adds it lands. A copy that exists and
+    fails to run refuses."""
+    if tools is None:
+        return {"ok": False, "problems": [f"item 7 not checked: {NO_TRUSTED}"], "notes": []}
+    if not main_ref:
+        return {"ok": False, "problems": ["item 7 not checked: no main ref"], "notes": []}
+    judge = tools / "design_checklist.py"
+    if not judge.is_file():
+        return {"ok": None, "problems": [], "notes": [
+            "item 7 not checked: main has no tools/design_checklist.py (it lands with "
+            "brief-fields-1128; until then no mutation record is required)"]}
+    rc, out, err = run([sys.executable, str(judge), "landing-check", "--main", str(tools.parent),
+                        "--worktree", str(wt), "--branch", branch, "--tip", tip,
+                        "--base", main_ref], cwd=tools.parent)
+    try:
+        res = json.loads(out) if rc in (0, 1) else None
+    except json.JSONDecodeError:
+        res = None
+    if not isinstance(res, dict) or not isinstance(res.get("problems"), list):
+        why = (err or out or "").strip().splitlines()[-1:] or [""]
+        return {"ok": False, "notes": [], "problems": [
+            f"item 7 not checked: main's design_checklist.py landing-check rc {rc}: {why[0][:200]}"]}
+    return {"ok": bool(res.get("ok")), "problems": res["problems"], "notes": res.get("notes", []),
+            "records": res.get("records")}
+
+
 def suite_check(tools: Path | None, wt: Path, tip: str) -> dict:
     if tools is None:
         return {"rc": None, "ok": False, "error": NO_TRUSTED}
@@ -537,6 +576,11 @@ def check_branch(root: Path, branch: str, worktrees: dict, gh_state: dict | None
         # An ambiguous-tier match is settled by a recorded /audit-pii pass for this tree.
         r["refusals"].append(f"ambiguous PII matches with no clean audit record: "
                              f"{len(p['ambiguous'])}")
+    mr = mutation_record_check(tools, wt, branch, tip, main_ref)
+    r["steps"]["mutation_record"] = mr
+    r["refusals"] += mr["problems"]
+    if mr["notes"]:
+        r.setdefault("notes", []).extend(mr["notes"])
     if want_suite:
         s = suite_check(tools, wt, tip)
         r["steps"]["suite"] = s
