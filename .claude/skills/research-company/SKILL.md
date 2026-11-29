@@ -92,11 +92,17 @@ If `output/<slug>/<slug>.md` already exists:
 
 ### Step 3: Launch 6 Parallel Research Agents
 
-Use the Task tool to launch **six parallel subagents** (`subagent_type: "general-purpose"`, `model: "haiku"`, `max_turns: 20`). **Agents 1-5 use Exa MCP as primary retrieval** (`mcp__exa__web_search_exa`, `mcp__exa__web_fetch_exa`); **Agent 6 is the web cross-check** using WebSearch/WebFetch only. This pattern is the post-2026-05-19 A/B verdict: Exa decisively beats web on primary-source reach (company eng blogs, live job posts, paywalled coaching, Glassdoor first-person), but keeping one web agent preserves source diversity (anti-monoculture per [[feedback_research_source_diversity_not_monoculture]]) and creates an independent corpus the synthesis step can diff for contradictions and coverage gaps.
+First read the user's subagent model (default `haiku`; the user sets it in `data/settings.yaml`, template `examples/data/settings.yaml`):
+
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/user_settings.py get research_subagent_model
+```
+
+Exit 2 means the setting is malformed: show the user the error and stop. Then use the Task tool to launch **six parallel subagents** (`subagent_type: "general-purpose"`, `model:` the printed value, `max_turns: 20`). **Agents 1-5 use Exa MCP as primary retrieval** (`mcp__exa__web_search_exa`, `mcp__exa__web_fetch_exa`); **Agent 6 is the web cross-check** using WebSearch/WebFetch only. This pattern is the post-2026-05-19 A/B verdict: Exa decisively beats web on primary-source reach (company eng blogs, live job posts, paywalled coaching, Glassdoor first-person), but keeping one web agent preserves source diversity (anti-monoculture per [[feedback_research_source_diversity_not_monoculture]]) and creates an independent corpus the synthesis step can diff for contradictions and coverage gaps.
 
 **Model tiering — explicit by design:**
-- **The 6 parallel research agents run on Haiku.** Right tool for breadth: cheap, fast, parallelizable. Their job is gather-and-cite, not reason-across-sources.
-- **Synthesis (Step 4) and Executive Summary writing (Step 8) stay on the orchestrator's model (Opus/Sonnet 4.x).** This is where cross-agent contradiction detection, BLUF authoring, and rubric-application happen — the reasoning that Haiku underperforms on. The orchestrator must not delegate Step 4 or Step 8 to a sub-agent.
+- **The 6 parallel research agents run on the user's setting, Haiku by default.** Right tool for breadth: cheap, fast, parallelizable; every subagent spends the user's plan usage, so a Pro user keeps Haiku. Their job is gather-and-cite, not reason-across-sources.
+- **Synthesis (Step 4) and Executive Summary writing (Step 8) stay on the orchestrator's model (the model of the user's own session).** This is where cross-agent contradiction detection, BLUF authoring, and rubric-application happen — the reasoning that Haiku underperforms on. The orchestrator must not delegate Step 4 or Step 8 to a sub-agent.
 - **`max_turns: 20` is intentional.** Earlier versions used 12; the competitive-landscape agent in particular routinely needs 15-20 tool calls to verify careers pages and triangulate across aggregator sources. Lower caps throttle the most useful agent.
 
 **Each agent receives:**
