@@ -168,7 +168,9 @@ def test_a_usable_or_absent_spec_raises_no_warning(tmp_path, monkeypatch, capsys
     from tools.role_queue_read import read_queue
     root = _root(tmp_path, spec_text)
     assert _scan(root, monkeypatch)["fit_overlay"] == status
-    assert "fit overlay OFF" not in capsys.readouterr().err
+    # No WARNING line at all: a scan with a usable or absent spec must not print one, not
+    # even an empty one (mutation survivor scanner.py:418 IF_TRUE printed "WARNING: None").
+    assert "WARNING" not in capsys.readouterr().err
     out = read_queue(root)
     assert out["fit_overlay"] == status and out["fit_overlay_warning"] is None
 
