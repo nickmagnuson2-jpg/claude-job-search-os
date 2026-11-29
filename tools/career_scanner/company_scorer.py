@@ -22,8 +22,8 @@ from pathlib import Path
 DEFAULT_WEIGHTS = {"stage": 0.50, "sector": 0.30, "keyword": 0.20}
 
 # Cost of an UNVERIFIED location, as a fraction of the raw score. Sits between the
-# Bay-not-SF band (0.2) and the Peninsula band (0.6). Named rather than inlined so the
-# geo bands read as one ladder: SF 0.0 < Bay 0.2 < UNKNOWN 0.5 < Peninsula 0.6 < out 1.0.
+# region band (0.2) and the nearby band (0.6). Named rather than inlined so the geo bands
+# read as one ladder: home 0.0 < region 0.2 < UNKNOWN 0.5 < nearby 0.6 < out 1.0.
 _UNKNOWN_LOCATION_PENALTY = 0.5
 
 # ---------------------------------------------------------------- the location policy
@@ -216,9 +216,9 @@ def is_nearby(location: str) -> bool:
     """True if the location is a flagged nearby town (band "nearby") and not home.
 
     Exposed separately from geo_gate because the two consumers want different
-    behaviour for the same fact. The company-discovery path wants Peninsula
+    behaviour for the same fact. The company-discovery path wants a nearby town
     *flagged* (penalty 0.6, still scored); the nightly role scan wants it
-    *dropped*, per the goals.md hard filter.
+    *dropped* (scanner.geo_ok).
     """
     return location_band(location) == "nearby"
 
@@ -232,17 +232,18 @@ def geo_gate(location: str) -> dict:
     Returns dict: pass (bool), penalty (0-1 multiplier subtracted),
     flag (bool, surface for review), excluded (bool, floor score to 1), band.
 
-    Unknown location: don't exclude, but do NOT score it as San Francisco. Until
-    2026-09-14 this returned penalty 0.0, byte-identical to the SF branch, so a company
+    Unknown location: don't exclude, but do NOT score it as home. Until 2026-09-14
+    this returned penalty 0.0, byte-identical to the home branch, so a company
     with no location data sorted as if it were verified local. That is how a New York
     company reached score 5 and led a 45-company triage. It is not excluded, because
-    enrichment genuinely misses the location of real SF companies and excluding would
-    trade a fail-open for a silent fail-closed. The penalty sits between the Bay (0.2)
-    and Peninsula (0.6) bands: most unknowns in practice are not SF (12 of 44 screened
-    failed geography outright).
+    enrichment genuinely misses the location of real home-area companies and excluding
+    would trade a fail-open for a silent fail-closed. The penalty sits between the region
+    (0.2) and nearby (0.6) bands: most unknowns in practice were not home (12 of 44
+    screened failed geography outright, 2026-09-14).
 
-    Remote-only is excluded for a company and, in scanner.geo_ok, for a role (goals.md
-    hard filter; owner ruling, 2026-11-06).
+    Remote-only is excluded for a company and, in scanner.geo_ok, for a role, unless the
+    policy says `remote: pass` (then kept, flagged; the default `drop` follows the owner
+    ruling of 2026-11-06).
     """
     band = location_band(location)
     if band == "remote" and remote_passes():
@@ -467,7 +468,11 @@ def main(argv=None) -> int:
     w.add_argument("--check", action="append", default=[], help="a location to show the band of")
     w.add_argument("--replace", action="store_true")
     a = ap.parse_args(argv)
-    aliases = [tuple(x.split("=", 1)) for x in a.alias if "=" in x]
+    bad = [x for x in a.alias if "=" not in x or not all(p.strip() for p in x.split("=", 1))]
+    if bad:   # a mistyped alias must not vanish (Fable r1 2045.F9)
+        print(json.dumps({"error": f"--alias takes spelling=home term; not {bad}"}, indent=2))
+        return 2
+    aliases = [tuple(p.strip() for p in x.split("=", 1)) for x in a.alias]
     code, out = write_location(Path(a.repo_root), a.home, aliases, a.not_after, a.nearby,
                                a.region, a.remote, a.check, a.replace)
     print(json.dumps(out, indent=2, ensure_ascii=False))

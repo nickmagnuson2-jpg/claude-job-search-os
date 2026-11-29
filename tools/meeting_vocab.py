@@ -121,7 +121,9 @@ def _load_owner_identifiers(config_path=None, repo_root=None) -> tuple:
     except OSError:
         pass
     return tuple(ids)
-NICK_IDENTIFIERS = _load_owner_identifiers()
+OWNER_IDENTIFIERS = _load_owner_identifiers()
+# The old name, kept so granola_auto_debrief's import resolves until it switches.
+NICK_IDENTIFIERS = OWNER_IDENTIFIERS
 DEFAULT_SEALED_CONFIG = DEFAULT_REPO_ROOT / "tools" / ".sealed-meetings.txt"
 def unclassified_reason() -> str:
     """Why a meeting classified "unknown", for the operator. A missing sealed-meeting config
@@ -277,10 +279,10 @@ def _transcript_text(transcript) -> str:
                 parts.append(str(seg))
         return "\n".join(parts)
     return transcript or ""
-def _is_nick(attendee: dict) -> bool:
+def _is_owner(attendee: dict) -> bool:
     name = str(attendee.get("name", "")).lower()
     email = str(attendee.get("email", "")).lower()
-    return any(tok in name or tok in email for tok in NICK_IDENTIFIERS)
+    return any(tok in name or tok in email for tok in OWNER_IDENTIFIERS)
 def _attendee_is_sealed_contact(attendee: dict, config: dict) -> bool:
     name = str(attendee.get("name", "")).lower()
     email = str(attendee.get("email", "")).lower()
@@ -364,7 +366,7 @@ def classify_meeting(meeting: dict, config: dict = None, pconfig: dict = None) -
     # verifiably a real multi-party call. Granola populates attendees from the
     # calendar, so an in-person session has either no attendees at all OR just
     # the owner (a self-created event). Both mean "nobody external is on record."
-    external = [a for a in attendees if not _is_nick(a) and not _attendee_is_sealed_contact(a, config)]
+    external = [a for a in attendees if not _is_owner(a) and not _attendee_is_sealed_contact(a, config)]
 
     # 3. No external attendee on record: scan the transcript for a sealed contact name.
     #    Gated on `external`, NOT on `attendees`. Gating on `attendees` skipped this
@@ -391,6 +393,12 @@ def classify_meeting(meeting: dict, config: dict = None, pconfig: dict = None) -
 
     # 6. No external party, no sealed signal, no project match -> fail closed.
     return "unknown"
+
+
+def _is_nick(attendee: dict) -> bool:
+    """The old name of _is_owner, kept for granola_auto_debrief's re-export and the
+    single-source test that lists it; new code calls _is_owner."""
+    return _is_owner(attendee)
 
 
 # ---------------------------------------------------------------------------
@@ -639,12 +647,12 @@ def split_transcript_turns(text: str) -> tuple[list[str], list[str]]:
         # No channel-style label. Try NAMED speakers before giving up: a transcript written
         # `**Robin:** / **Taylor:**` is perfectly attributable, and treating it as unparseable
         # is what kept a real behavioural screen out of every per-speaker analysis.
-        named = _named_speaker_turns(text, NICK_IDENTIFIERS)
+        named = _named_speaker_turns(text, OWNER_IDENTIFIERS)
         if named:
             return named
         # Anonymous diarization (`Speaker A:` / `Speaker B:`), which needs a declared
         # owner mapping and declines without one.
-        anon = _anon_speaker_turns(text, NICK_IDENTIFIERS)
+        anon = _anon_speaker_turns(text, OWNER_IDENTIFIERS)
         return anon if anon else ([], [])
     owner: list[str] = []
     other: list[str] = []

@@ -32,3 +32,13 @@ def test_no_profile_leaves_only_the_config_identifiers(tmp_path):
 def test_a_missing_config_degrades_to_the_profile_name(tmp_path):
     root = _root(tmp_path, "Robin Quillfeather")
     assert mv._load_owner_identifiers(tmp_path / "absent.txt", repo_root=root) == ("robin quillfeather",)
+
+
+def test_the_owner_identifiers_have_a_neutral_name_and_the_old_import_still_resolves():
+    # Fable r1 2045.F2: the constant and helper carried the owner's first name.
+    assert mv.OWNER_IDENTIFIERS == mv.NICK_IDENTIFIERS        # alias for old importers
+    assert callable(mv._is_owner)
+    import subprocess as _sp
+    r = _sp.run([sys.executable, "-c", "import sys; sys.path.insert(0, 'tools'); "
+                 "import granola_auto_debrief"], cwd=str(REPO_ROOT), capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr

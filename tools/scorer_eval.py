@@ -308,7 +308,7 @@ def _readiness_line(name: str, t: dict) -> str:
 
 def render_report(inv: dict) -> str:
     lines = ["# Scorer evaluation — label inventory (read-only baseline)", ""]
-    lines.append("| Domain | Positive | Negative | user-declined | Unlabeled | Resolved | Total | Metric-ready? |")
+    lines.append("| Domain | Positive | Negative | self-declined | Unlabeled | Resolved | Total | Metric-ready? |")
     lines.append("|---|---|---|---|---|---|---|---|")
     for name, t in inv.items():
         if name.startswith("_"):

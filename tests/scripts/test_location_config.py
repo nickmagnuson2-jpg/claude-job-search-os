@@ -321,3 +321,26 @@ def test_a_policy_the_loader_refuses_is_never_written(tmp_path):
     assert code == 2 and "home.terms" in out["error"]
     assert not (tmp_path / "data/location.yaml").exists()
     assert not list((tmp_path / "data").glob("*.tmp"))
+
+
+def test_setup_goals_may_run_its_location_writer():
+    # Fable r1 2045.F11: Step 5b runs the writer through Bash, and the skill's allowed-tools
+    # granted only Read and Write(data/goals.md), so the step could not run.
+    import re as _re
+    skill = (REPO / ".claude/skills/setup-goals/SKILL.md").read_text(encoding="utf-8")
+    front = skill.split("\n---", 1)[0]
+    allowed = _re.search(r"^allowed-tools:(.*)$", front, _re.M).group(1)
+    cmd = "PYTHONIOENCODING=utf-8 python3 tools/career_scanner/company_scorer.py write-location"
+    assert cmd in skill
+    grants = [g.strip() for g in allowed.split(",")]
+    assert "Bash" in grants or any(
+        g.startswith("Bash(") and cmd.startswith(g[5:].rstrip(")").rstrip("*").rstrip(":"))
+        for g in grants), allowed
+
+
+def test_an_alias_without_an_equals_sign_is_refused(tmp_path):
+    # Fable r1 2045.F9: a mistyped --alias was dropped and the run still exited 0.
+    (tmp_path / "data").mkdir()
+    code, out, _ = _write(tmp_path, "--home", "nyc", "--alias", "n.y.c.")
+    assert code == 2 and "--alias" in out["error"] and "=" in out["error"]
+    assert not (tmp_path / "data/location.yaml").exists()

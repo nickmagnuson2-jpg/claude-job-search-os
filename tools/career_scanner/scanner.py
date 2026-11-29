@@ -221,12 +221,13 @@ ROLE_LOCATION_PASS = ("home", "region", "unknown")
 
 
 def geo_ok(location: str) -> bool:
-    """Whether a role's location clears the goals.md SF hard filter.
+    """Whether a role's location clears the user's location policy (data/location.yaml).
 
-    Drops anything outside the Bay, anything on the Peninsula / South Bay only, and
-    remote-only (goals.md hard filter; owner ruling, 2026-11-06). An SF office anywhere in a
-    multi-office string passes ("San Francisco or Remote" too). An empty location is
-    NOT dropped: unknown is not the same as disqualifying.
+    Passes home and region; drops a nearby town only, anything outside the policy, and
+    remote-only unless the policy says `remote: pass` (the default `drop` matches the owner
+    ruling of 2026-11-06). A home office anywhere in a multi-office string passes ("<home>
+    or Remote" too). An empty location is NOT dropped: unknown is not the same as
+    disqualifying. With no policy file every location is unknown and passes (G2).
     """
     from tools.career_scanner.company_scorer import location_band, remote_passes
     band = location_band(location)

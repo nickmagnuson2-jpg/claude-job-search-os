@@ -3,7 +3,7 @@ name: setup-goals
 description: Identity-aware goals setup — reads professional-identity.md, derives what it can, then asks only the fields it can't infer (comp, stage, geography, phase, thesis) and writes data/goals.md and data/location.yaml
 argument-hint: (no arguments needed)
 user-invocable: true
-allowed-tools: Read(*), Write(data/goals.md)
+allowed-tools: Read(*), Write(data/goals.md), Bash(PYTHONIOENCODING=utf-8 python3 tools/career_scanner/company_scorer.py write-location:*)
 ---
 
 # Setup Goals — Identity-Aware Goals File Builder
