@@ -583,3 +583,39 @@ def test_figurative_role_substitution_is_exempt_in_interaction_log():
     """networking.md quotes other people's words; scope=authored stands down there."""
     code, err = _write("data/networking.md", "The role rhymes with chief-of-staff.\n")
     assert code == 0, f"interaction log was gated; exit {code}; stderr={err!r}"
+
+
+# --- N26 addendum (Nick, 2026-11-28): the user's own words in voice-reference exemplars ---
+VOICE_REF = "framework/voice-reference.md"
+
+
+def _voice_ref(exemplar_line: str, rules_line: str = "- Short sentences, 12 words on average.") -> str:
+    return ("# Voice Reference\n\n## Voice Rules\n\n" + rules_line + "\n\n"
+            "## Exemplars (the generative spine)\n\n### Cold outreach (first contact)\n"
+            "> " + exemplar_line + "\n\n## Notes\n\nnothing here\n")
+
+
+def test_scope_all_phrase_inside_a_verbatim_exemplar_passes():
+    content = _voice_ref("That point was the load-bearing part of my pitch.")
+    assert hook.violations(VOICE_REF, content, TABLE) == []
+    code, _ = _write(VOICE_REF, content)
+    assert code == 0, "a user's own email, pasted as an exemplar, must not block the Write"
+
+
+def test_same_phrase_outside_the_exemplars_still_blocks():
+    phrase = "That point was the load-bearing part of my pitch."
+    # control: another file
+    assert hook.violations("output/analysis/note.md", phrase, TABLE)
+    # the Voice Rules section of the same file is written by the model, not the user
+    assert hook.violations(VOICE_REF, _voice_ref("Thanks for the call.", "- " + phrase), TABLE)
+    # a section after Exemplars is judged again
+    after = _voice_ref("Thanks for the call.").replace("nothing here", phrase)
+    assert [h[0] for h in hook.violations(VOICE_REF, after, TABLE)] == [len(after.splitlines())]
+
+
+def test_exemplar_headings_and_other_paths_named_voice_reference_are_judged():
+    heading = _voice_ref("Thanks for the call.").replace(
+        "### Cold outreach (first contact)", "### The load-bearing outreach")
+    assert hook.violations(VOICE_REF, heading, TABLE)
+    elsewhere = _voice_ref("That point was the load-bearing part of my pitch.")
+    assert hook.violations("output/drafts/voice-reference-notes.md", elsewhere, TABLE)

@@ -252,6 +252,30 @@ def new_content(tool_name: str, tool_input: dict) -> str:
     return ""
 
 
+# The user's own words, copied verbatim (Nick, 2026-11-28, NEEDS-NICK N26 addendum:
+# "exempt the user's own words"). /setup-voice pastes a new user's real sent emails into
+# the Exemplars section of framework/voice-reference.md. A banned phrase there is the
+# user's, not the writer's, so no row judges it, scope=all included; rewording it would
+# corrupt the exemplar. Only that section of that file stands down: its ### headings, the
+# Voice Rules section and every other file are judged as before. Judged on the text being
+# written, so a Write of the whole file is exempt there and an Edit fragment without the
+# section heading is not.
+VERBATIM_EXEMPLAR_PATH = re.compile(r"(?:^|/)framework/voice-reference\.md$", re.IGNORECASE)
+EXEMPLARS_HEADING = re.compile(r"^##\s+Exemplars\b", re.IGNORECASE)
+
+
+def verbatim_exemplar_lines(content: str) -> set[int]:
+    """1-based line numbers inside the '## Exemplars' section, excluding its headings."""
+    inside, lines = False, set()
+    for i, line in enumerate(content.splitlines(), start=1):
+        if line.startswith("## "):
+            inside = bool(EXEMPLARS_HEADING.match(line))
+            continue
+        if inside and not line.startswith("#"):
+            lines.add(i)
+    return lines
+
+
 def violations(path: str, content: str,
                table: list[tuple[re.Pattern, str, str]]) -> list[tuple[int, str, str]]:
     """Return (line_no, matched_text, replacement) per blocking hit. Empty = clean."""
@@ -268,9 +292,10 @@ def violations(path: str, content: str,
     if not rows:
         return []
 
+    verbatim = verbatim_exemplar_lines(content) if VERBATIM_EXEMPLAR_PATH.search(path) else set()
     hits: list[tuple[int, str, str]] = []
     for i, line in enumerate(content.splitlines(), start=1):
-        if BAN_MARKER.search(line):
+        if BAN_MARKER.search(line) or i in verbatim:
             continue
         for pattern, _scope, replacement in rows:
             m = pattern.search(line)
