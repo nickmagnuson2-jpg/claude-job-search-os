@@ -202,3 +202,42 @@ def test_a_correction_logged_twice_blocks_the_phrase_in_both_hooks(clone):
     r = subprocess.run([sys.executable, str(clone / "tools" / "check_draft_voice.py")],
                        input=payload, capture_output=True, text=True, cwd=clone, env=env)
     assert r.returncode == 2 and "say what you read" in r.stderr, r.stderr
+
+
+# --- the private-layer template (framework/templates/private-layer/) ---------------------
+
+TEMPLATE = REPO / "framework" / "templates" / "private-layer"
+
+
+def test_the_template_phrase_list_loads_through_the_hooks_loader(clone):
+    sys.path.insert(0, str(clone / "tools"))
+    try:
+        import importlib
+        cbp = importlib.import_module("check_banned_phrase")
+        rows = cbp.load_user_table(TEMPLATE / "user-phrases.txt")
+    finally:
+        sys.path.remove(str(clone / "tools"))
+        sys.modules.pop("check_banned_phrase", None)
+    assert [(p.pattern, s, r) for p, s, r in rows] == [
+        (r"\bI\s+read\s+how\b", "authored", "say what you read and why it matters"),
+        (r"\bper\s+my\s+last\b", "all", "ask the question again plainly")]
+
+
+def test_the_template_rows_are_what_the_writer_produces(clone):
+    _writer(clone, "add", "--phrase", "I read how",
+            "--replacement", "say what you read and why it matters")
+    written = [line for line in _list_text(clone).splitlines() if not line.startswith("#")]
+    sample = (TEMPLATE / "user-phrases.txt").read_text().splitlines()
+    assert written[0] in sample
+
+
+def test_the_template_files_exist_and_name_the_real_paths():
+    names = {p.name for p in TEMPLATE.iterdir()}
+    assert {"README.md", "CLAUDE.local.md", "memory-rule.md", "user-phrases.txt",
+            "voice-gate-section.md"} <= names
+    readme = (TEMPLATE / "README.md").read_text()
+    for path in ("tools/user_phrases_write.py", "tools/lessons_write.py",
+                 "data/user-phrases.txt", "/new-guard", "examples/memory/"):
+        assert path in readme, path
+    for path in ("tools/user_phrases_write.py", "tools/lessons_write.py"):
+        assert (REPO / path).exists(), path

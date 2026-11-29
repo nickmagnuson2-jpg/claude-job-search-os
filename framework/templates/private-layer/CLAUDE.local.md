@@ -1,0 +1,26 @@
+# CLAUDE.local.md (private: git ignores this file)
+
+<!-- Copy this file to the repo root as CLAUDE.local.md and fill it. Claude Code loads it with
+CLAUDE.md every session. Put here what is true only for you; the public CLAUDE.md holds
+what is true for every user. Delete any section you do not need. -->
+
+## Who I am
+
+- Name and current situation: see `data/profile.md` and `data/goals.md` (both private). Do not restate them here; point to them.
+- Titles I held, exactly as written in `data/profile.md`. Never describe a level or function I did not hold.
+
+## My rules
+
+<!-- One bullet per rule, each with the date you made it and why. Example: -->
+- **No exclamation points in outreach** (2026-01-15): they read as forced in my emails. Enforced by my Voice Gate section, not only by this line.
+
+## My paths
+
+- My memory folder: `~/.claude/projects/<your-project-slug>/memory/` (the slug is this repo's path with `/` replaced by `-`).
+- Any private sibling folder the assistant must never read: name it here, and add it to the guard's sealed list with `tools/vault_paths.py`'s config.
+
+## How I want corrections handled
+
+- When I correct a draft's wording, record it with `tools/lessons_write.py append-row`; when it comes back, `bump`.
+- A phrase I correct twice goes into my phrase list through `tools/user_phrases_write.py add`, on my yes.
+- A rule that needs a structural check gets a hook through `/new-guard`; I install the settings change myself.

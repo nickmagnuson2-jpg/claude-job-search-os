@@ -165,3 +165,15 @@ def test_both_hooks_share_one_loader():
     text = (Path(staged) if staged else root).joinpath("check_draft_voice.py").read_text()
     assert "from check_banned_phrase import TableError, load_user_table, parse_rows" in text
     assert "def load_user_table" not in text and "def parse_rows" not in text
+
+
+def test_the_template_voice_gate_section_switches_the_rules(tmp_path):
+    """framework/templates/private-layer/voice-gate-section.md, pasted as written, works."""
+    sample = (REPO_TOOLS.parent / "framework" / "templates" / "private-layer"
+              / "voice-gate-section.md").read_text(encoding="utf-8")
+    section = sample[sample.index("## Voice Gate"):]
+    root = _clone(tmp_path, voice_reference=_voice_ref(section))
+    assert _draft(root, OWNER_ONLY_BODY)[0] == 0
+    code, err = _draft(root, "Great to meet you!\n")
+    assert code == 2 and "end the sentence with a period" in err, err
+    assert _draft(root, "I will circle  back next week.\n")[0] == 2
