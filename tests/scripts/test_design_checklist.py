@@ -1123,3 +1123,73 @@ def test_conftest_walk_terminates_with_the_expected_parents(paths, want):
         pytest.fail(f"conftest_paths did not return within 10 s for {paths!r}")
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout) == want
+
+
+# --- L28 (owner-approved 2026-11-29, swarm 112926b S8): every test INPUT voids a record ------
+# A commit that edits a pytest config file or a helper module a mapped test imports changes
+# what the tests check as surely as a conftest.py does, so it voids the record too.
+
+@pytest.mark.parametrize("rel,text", [
+    ("pytest.ini", "[pytest]\naddopts = -k 'not test_f'\n"),
+    ("pyproject.toml", "[tool.pytest.ini_options]\naddopts = \"-k 'not test_f'\"\n"),
+    ("setup.cfg", "[tool:pytest]\naddopts = -k 'not test_f'\n"),
+    ("tox.ini", "[pytest]\naddopts = -k 'not test_f'\n"),
+    ("tests/pytest.ini", "[pytest]\naddopts = -k 'not test_f'\n"),
+    (".pytest.toml", "[pytest]\naddopts = [\"-k\", \"not test_f\"]\n"),
+])
+def test_landing_refuses_a_pytest_config_change_after_a_clean_record(repo, rel, text):
+    _rec(repo, _mc_json(repo))
+    _conftest(repo, rel, text)
+    out = _land(repo)
+    assert not out["ok"] and "changed since the record" in out["problems"][0], out
+
+
+def _with_helper(repo):
+    """test_t.py imports tests/helper_mod.py; committed on feat before the record."""
+    (repo / "tests" / "helper_mod.py").write_text("EXPECTED = 2\n")
+    (repo / "tests" / "test_t.py").write_text(
+        "import helper_mod\n\ndef test_f():\n    assert helper_mod.EXPECTED\n")
+    _g(repo, "add", "-A")
+    _g(repo, "commit", "-qm", "helper")
+
+
+def test_landing_refuses_an_imported_helper_change_after_a_clean_record(repo):
+    _with_helper(repo)
+    _rec(repo, _mc_json(repo))
+    _conftest(repo, "tests/helper_mod.py", "EXPECTED = 0\n")
+    out = _land(repo)
+    assert not out["ok"] and "changed since the record" in out["problems"][0], out
+
+
+def test_record_refuses_a_helper_change_between_run_commit_and_head(repo):
+    _with_helper(repo)
+    run = _mc_json(repo)
+    old = _g(repo, "rev-parse", "HEAD")
+    _conftest(repo, "tests/helper_mod.py", "EXPECTED = 0\n")
+    with pytest.raises(dc.RowError) as e:
+        dc.mutation_record(repo, "feat", run, _main_root(repo), run_commit=old)
+    assert "tests/helper_mod.py" in str(e.value)
+
+
+def test_a_helper_no_mapped_test_imports_does_not_void_the_record(repo):
+    _rec(repo, _mc_json(repo))
+    _conftest(repo, "tests/other_helper.py", "X = 1\n")
+    assert _land(repo)["ok"]
+
+
+def test_a_pytest_config_on_another_tree_does_not_void_the_record(repo):
+    _rec(repo, _mc_json(repo))
+    _conftest(repo, "docs/pytest.ini", "[pytest]\n")
+    assert _land(repo)["ok"]
+
+
+def test_test_inputs_names_config_and_helpers(repo):
+    _with_helper(repo)
+    _conftest(repo, "tests/pytest.ini", "[pytest]\n")   # prefix-matched: listed when present
+    tip = _g(repo, "rev-parse", "HEAD")
+    got = dc.record_test_inputs(repo, ["tests/test_t.py"], [tip])
+    for want in ("tests/test_t.py", "tests/conftest.py", "conftest.py",
+                 "pyproject.toml", "setup.cfg", "tox.ini", "tests/pytest.ini",
+                 "tests/helper_mod.py"):
+        assert want in got, (want, got)
+    assert "tests/other_helper.py" not in got

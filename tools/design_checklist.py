@@ -297,6 +297,59 @@ def conftest_paths(tests) -> list:
     return list(dict.fromkeys(out))
 
 
+def _dirs_of(tests) -> list:
+    """Each directory from each in-repo test's own up to the repo root ("" for the root)."""
+    out = []
+    for t in tests:
+        if Path(t).is_absolute():
+            continue
+        for d in Path(t).parents:     # finite: bounded by construction
+            out.append("" if str(d) == "." else d.as_posix())
+    return list(dict.fromkeys(out))
+
+
+def _ls(wt: Path, commit: str, dirs) -> set:
+    """Paths of the files directly inside `dirs` at `commit` (empty when it does not resolve)."""
+    out = set()
+    for d in dirs:
+        rc, names = _git(["ls-tree", "--name-only", commit, "--", f"{d}/" if d else "."], wt)
+        if rc == 0:
+            out.update(x for x in names.splitlines() if x)
+    return out
+
+
+def record_test_inputs(wt: Path, tests, commits) -> list:
+    """Every file whose change alters what `tests` check, at any of `commits` (L28, owner
+    approved 2026-11-29): the tests, each conftest.py pytest loads for them, the pytest
+    configuration files pytest reads from their directories up to the root (pytest.ini,
+    pyproject.toml, setup.cfg, tox.ini and any pytest.* / .pytest.* file; the names are
+    mutation_check's, imported, so the two checks cannot disagree), and every module in
+    those directories that a test imports (a helper). A file present at only one commit
+    still counts, so an added or deleted helper or config file voids a record."""
+    from mutation_check import (_PYTEST_CONFIG_FILES, _PYTEST_CONFIG_PREFIXES,
+                                _imported_names)
+    tests = sorted(dict.fromkeys(tests))
+    dirs = _dirs_of(tests)
+    out = [*tests, *conftest_paths(tests)]
+    for d in dirs:
+        out += [f"{d}/{n}" if d else n for n in sorted(_PYTEST_CONFIG_FILES)]
+    present = set()
+    names = set()
+    for c in commits:
+        present |= _ls(wt, c, dirs)
+        for t in tests:
+            if not Path(t).is_absolute():
+                blob = _blob(wt, c, t)
+                if blob is not None:
+                    names |= _imported_names(blob.decode("utf-8", "replace"))
+    for p in sorted(present):
+        name = Path(p).name
+        if name.startswith(_PYTEST_CONFIG_PREFIXES) or (
+                p.endswith(".py") and Path(p).stem in names):
+            out.append(p)
+    return list(dict.fromkeys(out))
+
+
 def changed_paths(wt: Path, a: str, b: str, paths) -> list:
     """The paths whose content differs between commits a and b (a path missing in one counts).
 
@@ -333,7 +386,7 @@ def _from_mutation_check(d: dict, src: Path, wt: Path, head: str, run_commit: st
     # The run must postdate the last commit touching the target OR any mapped test at
     # run_commit: a test-only commit after the run means the run never saw those tests
     # (Grok r1 F1, P0, 2026-11-28). The target's blob exists there, so ct is never empty.
-    support = [*tests, *conftest_paths(tests)]
+    support = [x for x in record_test_inputs(wt, tests, [run_commit, head]) if x != target]
     ct = _git(["log", "-1", "--format=%ct", run_commit, "--", target, *support], wt)[1]
     if src.stat().st_mtime < int(ct):
         raise RowError("from", f"{src} is older than the last commit to {target} or its tests "
@@ -387,7 +440,7 @@ def _from_hand(d: dict, wt: Path, head: str) -> dict:
             explained += 1
         tests.update(TEST_PATH_RE.findall(r.get("cmd") or ""))
         n[v] += 1
-    moved = changed_paths(wt, tip, head, [*sorted(tests), *conftest_paths(sorted(tests))])
+    moved = changed_paths(wt, tip, head, record_test_inputs(wt, sorted(tests), [tip, head]))
     if moved:
         raise RowError("from", f"{', '.join(moved)} differ between tip {tip[:8]} and HEAD; "
                                f"it names another tree")
@@ -484,7 +537,7 @@ def landing_mutation_problems(main_root: Path, wt: Path, branch: str, tip: str, 
             out["problems"].append(f"item 7: record for {target} names commit {c[:8]}, which does not resolve")
             continue
         tests = row.get("tests", [])
-        if changed_paths(wt, c, tip, [target, *tests, *conftest_paths(tests)]):
+        if changed_paths(wt, c, tip, [target, *record_test_inputs(wt, tests, [c, tip])]):
             out["problems"].append(f"item 7: {target} or its tests changed since the record at {c[:8]}; "
                                    f"rerun the mutation and record it")
         if row.get("unexplained", 1) != 0:
