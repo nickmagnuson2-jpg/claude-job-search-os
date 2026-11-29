@@ -20,15 +20,20 @@ HOW. Two detached checkouts of the branch tip, under MUTATION_SELF_TREES_DIR (de
   target/  the tree the engine mutates: cwd and MUTATION_REPO_ROOT point here.
 SELF is engine/tools/mutation_check.py, the target is target/tools/mutation_check.py, so
 the engine's own refusal never fires and the restore logic that runs is the unmutated copy.
-MUTATION_BACKUP_DIR is a private directory inside the run directory, so a mutant that
-breaks backup paths in the target's code cannot touch the shared store other runs use.
+MUTATION_BACKUP_DIR is a private directory under the trees dir, so a mutant that breaks
+backup paths in the target's code cannot touch the shared store other runs use. It must
+sit OUTSIDE the main checkout: the engine's _test_env_base drops, by value, every variable
+pointing into it, and the test subprocesses (where the mutant runs) would then fall back
+to the shared store (r1 Grok F4, Fable F2). It is removed after the run unless a
+*.mutation_backup was stranded there. Every git call drops GIT_*.
 The branch's own worktree is never touched: a --target-tree that is checked out on a branch
 is refused.
 
 RECORD. The engine's stdout is kept verbatim as run.json, and manifest.json records the
 hashes (engine, target before and after, run.json, writer). Recording refuses a run.json
 whose sha256 no longer matches the manifest (hand-edited), any `kind: hand-mutation` JSON,
-an engine status other than ok, and a target that is not back to the tip's blob. Then it
+an engine status other than ok (a survivors run comes back with its survivor list), a
+--list run directory, and a target that is not back to the tip's blob. Then it
 calls the record writer (S1's design_checklist.py mutation-record) with --worktree set to a
 detached checkout at the tip: that writer requires HEAD == refs/heads/<branch>, which a
 detached checkout at the same commit meets.
@@ -46,6 +51,7 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import uuid
@@ -79,8 +85,15 @@ def _now() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+def _no_git_env() -> dict:
+    """os.environ without GIT_*. An inherited GIT_DIR makes git ignore cwd and answer for
+    another checkout; the engine strips them for the same reason (r1 Grok F3, Fable F6)."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
 def _git(args: list, cwd, check: bool = True) -> str:
-    r = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True)
+    r = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True,
+                       env=_no_git_env())
     if check and r.returncode != 0:
         raise Refusal("git_failed", f"git {' '.join(args)}: {r.stderr.strip()}")
     return r.stdout.strip() if r.returncode == 0 else ""
@@ -91,7 +104,8 @@ def _sha(data: bytes) -> str:
 
 
 def _blob(repo: Path, ref: str, rel: str) -> bytes:
-    r = subprocess.run(["git", "show", f"{ref}:{rel}"], cwd=str(repo), capture_output=True)
+    r = subprocess.run(["git", "show", f"{ref}:{rel}"], cwd=str(repo), capture_output=True,
+                       env=_no_git_env())
     if r.returncode != 0:
         raise Refusal("no_such_blob", f"{rel} does not exist at {ref}")
     return r.stdout
@@ -110,33 +124,35 @@ def _inside(a: Path, b: Path) -> bool:
     return a == b or b in a.parents
 
 
-def check_separation(engine: Path, target: Path, engine_tree: Path | None,
-                     target_tree: Path) -> None:
+def check_separation(engine: Path, target: Path, target_tree: Path) -> None:
     """Refuse (self_target) any layout where the engine could be the file it mutates."""
     if engine.resolve() == target.resolve():
         raise Refusal("self_target", f"the engine {engine} is the target {target}")
     if _inside(engine, target_tree):
         raise Refusal("self_target", f"the engine {engine} lies inside the target tree "
                                      f"{target_tree}, which the run mutates")
-    if engine_tree is not None and (_inside(engine_tree, target_tree)
-                                    or _inside(target_tree, engine_tree)):
-        raise Refusal("self_target", f"the engine tree {engine_tree} and the target tree "
-                                     f"{target_tree} overlap")
 
 
 def _make_tree(repo: Path, parent: Path, tip: str) -> Path:
     d = parent / f"selfmut-{uuid.uuid4().hex[:10]}"
     _git(["worktree", "add", "--detach", str(d), tip], repo)
     # Untracked marker, outside the index: teardown removes only trees carrying it.
-    (Path(_git(["rev-parse", "--git-dir"], d)) / MARKER).write_text(tip + "\n")
+    (Path(_git(["rev-parse", "--absolute-git-dir"], d)) / MARKER).write_text(tip + "\n")
     return d
 
 
-def _remove_tree(repo: Path, d: Path) -> None:
-    gitdir = Path(_git(["rev-parse", "--git-dir"], d, check=False) or "/nonexistent")
+def _remove_tree(repo: Path, d: Path) -> bool:
+    """Remove a tree this driver made. True when it is gone or was never ours to remove;
+    False when git refused (a locked worktree, r1 Fable F3), reported, never silent."""
+    gitdir = Path(_git(["rev-parse", "--absolute-git-dir"], d, check=False) or "/nonexistent")
     if not (gitdir / MARKER).exists():
-        return
+        return True
     _git(["worktree", "remove", "--force", str(d)], repo, check=False)
+    if d.exists():
+        print(f"mutation_self: could not remove {d}; remove it with "
+              f"`git worktree remove --force --force {d}`", file=sys.stderr)
+        return False
+    return True
 
 
 def _check_target_tree(d: Path, tip: str) -> None:
@@ -166,6 +182,15 @@ def _restored(target_tree: Path, want: bytes) -> bool:
         return False
 
 
+def _refuse_not_ok(d: dict, **extra) -> None:
+    """Only status ok is recordable; the writer refuses every other status too. A survivors
+    run comes back with its survivor list, to be killed or allowlisted before a rerun."""
+    if d.get("status") != "ok":
+        raise Refusal("engine_not_ok", f"engine status {d.get('status')!r}, not 'ok'", rc=1,
+                      engine_status=d.get("status"), engine_code=d.get("code"),
+                      survivors=d.get("survivors"), **extra)
+
+
 def _record(repo: Path, run_dir: Path, writer: Path, worktree: Path | None) -> dict:
     """Validate run_dir against its manifest, then hand run.json to the writer."""
     mpath, rpath = run_dir / "manifest.json", run_dir / "run.json"
@@ -187,9 +212,10 @@ def _record(repo: Path, run_dir: Path, writer: Path, worktree: Path | None) -> d
     if d.get("kind") == "hand-mutation":
         raise Refusal("hand_mutation_refused", "a hand-mutation JSON is never recorded "
                                                "through this script")
-    if d.get("status") != "ok":
-        raise Refusal("engine_not_ok", f"engine status {d.get('status')!r}, not 'ok'", rc=1,
-                      engine_status=d.get("status"), engine_code=d.get("code"))
+    if m.get("list") or "--list" in (m.get("argv") or []):
+        raise Refusal("list_run_not_recordable", "a --list run enumerates mutants and "
+                                                 "measures none; it is never a record")
+    _refuse_not_ok(d)
     if not m.get("target_restored"):
         raise Refusal("target_not_restored", "the target was not back to the tip's blob "
                                              "after the run")
@@ -205,7 +231,7 @@ def _record(repo: Path, run_dir: Path, writer: Path, worktree: Path | None) -> d
         argv = [sys.executable, str(writer), "mutation-record", "--branch", branch,
                 "--from", str(rpath), "--worktree", str(worktree), "--run-commit", tip]
         r = subprocess.run(argv, capture_output=True, text=True, cwd=str(worktree),
-                           env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+                           env={**_no_git_env(), "PYTHONIOENCODING": "utf-8"})
     finally:
         if made is not None:
             _remove_tree(repo, made)
@@ -238,6 +264,7 @@ def cmd_run(a) -> dict:
         Path(_git(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo)).parent \
         / "output" / "analysis" / "mutation-self"
     made: list = []
+    out: dict = {}
     try:
         if a.target_tree:
             target_tree = Path(a.target_tree).resolve()
@@ -253,7 +280,7 @@ def cmd_run(a) -> dict:
             made.append(engine_tree)
             engine = engine_tree / TARGET_REL
         target = target_tree / TARGET_REL
-        check_separation(engine, target, engine_tree, target_tree)
+        check_separation(engine, target, target_tree)
         engine_bytes = engine.read_bytes() if engine.is_file() else b""
         if _sha(engine_bytes) != _sha(pinned):
             raise Refusal("engine_not_pinned", f"{engine} is not byte-identical to "
@@ -263,7 +290,12 @@ def cmd_run(a) -> dict:
 
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         run_dir = runs / f"{a.branch.replace('/', '__')}-{tip[:8]}-{stamp}-{uuid.uuid4().hex[:6]}"
-        backup = run_dir / "backups"
+        run_dir.mkdir(parents=True)
+        # NOT under the run dir: that defaults into the main checkout, and the engine's
+        # _test_env_base drops, by value, every variable pointing there, so the test
+        # subprocesses (where the mutant runs) fell back to the shared store (r1 Grok F4,
+        # Fable F2). The trees dir is outside the main checkout.
+        backup = trees / f"{run_dir.name}-backups"
         backup.mkdir(parents=True)
         argv = [sys.executable, str(engine), TARGET_REL, "--changed-lines-only",
                 "--base", a.base, "--json", "--max-hours", str(a.max_hours)]
@@ -288,6 +320,8 @@ def cmd_run(a) -> dict:
                   "run_json_sha256": _sha(r.stdout), "target_sha256_after": _sha(after),
                   "target_restored": after == target_blob and not stranded,
                   "stranded_backups": stranded})
+        if not stranded:
+            shutil.rmtree(backup, ignore_errors=True)   # only the engine's lock file is left
         if writer.is_file():
             m.update({"writer": str(writer), "writer_sha256": _sha(writer.read_bytes())})
         (run_dir / "manifest.json").write_text(json.dumps(m, indent=2))
@@ -305,18 +339,17 @@ def cmd_run(a) -> dict:
         if a.list:
             out.update({"mutants": d.get("mutants"), "engine_status": d.get("status")})
             return out
-        if d.get("status") != "ok":
-            raise Refusal("engine_not_ok", f"engine status {d.get('status')!r}, not 'ok'",
-                          rc=1, engine_status=d.get("status"), engine_code=d.get("code"),
-                          run_dir=str(run_dir))
+        _refuse_not_ok(d, run_dir=str(run_dir))
         out["counts"] = {k: d.get(k) for k in ("killed", "survived", "allowlisted",
                                                "unfinished")}
         if not a.no_record:
             out["record"] = _record(repo, run_dir, writer, target_tree)
         return out
     finally:
-        for d in made:
-            _remove_tree(repo, d)
+        # `out` is the object already returned, so a tree left behind reaches the caller.
+        left = [str(tree) for tree in made if not _remove_tree(repo, tree)]
+        if left:
+            out["trees_left"] = left
 
 
 def cmd_record(a) -> dict:

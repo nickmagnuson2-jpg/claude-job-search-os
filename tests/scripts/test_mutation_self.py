@@ -28,7 +28,11 @@ if log:
     with open(log, "a") as f:
         f.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "file": __file__,
                             "root": os.environ.get("MUTATION_REPO_ROOT"),
-                            "backup": os.environ.get("MUTATION_BACKUP_DIR")}) + "\n")
+                            "backup": os.environ.get("MUTATION_BACKUP_DIR"),
+                            "inherited": sorted(k for k in os.environ if k in (
+                                "MUTATION_IN_WORKTREE_CHILD", "MUTATION_TREE_LOCK_HELD",
+                                "MUTATION_CHECK_ACTIVE", "MUTATION_SWEEP_ACTIVE",
+                                "MUTATION_CACHE_DIR"))}) + "\n")
 target = root / sys.argv[1]
 if mode == "dirty":
     target.write_text(target.read_text() + "# left mutated\n")
@@ -41,6 +45,11 @@ if mode == "stranded":
 if "--list" in sys.argv:
     print(json.dumps({"status": "ok", "target": sys.argv[1], "mutants": 7, "catalog": []},
                      indent=2))
+elif mode == "survivors":
+    print(json.dumps({"status": "survivors", "killed": 1, "survived": 1, "allowlisted": 0,
+                      "survivors": [{"line": 2, "op": "Gt->GtE"}], "unfinished": 0,
+                      "target_matched_head_at_start": True}))
+    sys.exit(2)
 elif mode == "notok":
     print(json.dumps({"status": "incomplete", "killed": 1, "survived": 0, "allowlisted": 0,
                       "survivors": [], "unfinished": 3}))
@@ -170,8 +179,13 @@ def test_engine_runs_with_the_target_as_root_and_a_private_backup_dir(fx):
     assert Path(call["cwd"]).resolve() == target_tree.resolve()
     assert Path(call["root"]).resolve() == target_tree.resolve()
     assert Path(call["file"]).resolve() != (target_tree / "tools" / "mutation_check.py").resolve()
-    assert call["backup"] and Path(call["backup"]).resolve().is_relative_to(
-        Path(out["run_dir"]).resolve())
+    # Outside the main checkout: the engine's _test_env_base drops, by value, every variable
+    # pointing into it, so a backup dir there never reaches the tests (r1 Grok F4, Fable F2).
+    assert call["backup"]
+    backup = Path(call["backup"]).resolve()
+    assert not backup.is_relative_to(fx["repo"].resolve())
+    assert backup.is_relative_to(fx["trees"].resolve())
+    assert out["manifest"]["backup_dir"] == call["backup"]
     assert call["argv"][0] == "tools/mutation_check.py"
     assert "--changed-lines-only" in call["argv"] and fx["base"] in call["argv"]
     assert call["argv"][call["argv"].index("--tests") + 1:] == ["tests/scripts/test_x.py"]
@@ -251,9 +265,10 @@ def test_an_engine_run_that_is_not_ok_is_not_recorded(fx):
 
 
 def test_the_frozen_branch_and_its_worktree_are_unchanged(fx):
+    # A stub that DOES write to the target (r1 Fable F5): the frozen tree stays clean.
     head_before = _git(["rev-parse", "HEAD"], fx["frozen_wt"])
-    rc, out = _run(fx, *_run_args(fx))
-    assert rc == 0, out
+    rc, out = _run(fx, *_run_args(fx), env_extra={"STUB_MODE": "dirty"})
+    assert rc == 2 and out.get("code") == "target_not_restored", out
     assert _git(["rev-parse", "HEAD"], fx["frozen_wt"]) == head_before == fx["tip"]
     assert _git(["status", "--porcelain"], fx["frozen_wt"]) == ""
     assert _git(["rev-parse", "refs/heads/frozen"], fx["repo"]) == fx["tip"]
@@ -306,3 +321,94 @@ def test_a_stranded_mutation_backup_refuses_the_record(fx):
     assert [Path(x).name for x in out["stranded_backups"]] == [
         "%2Fsome%2Ftree%2Ftools%2Fmutation_check.py.mutation_backup"]
     assert not _lines(fx["writer_log"])
+
+
+def test_the_default_runs_dir_keeps_the_backup_dir_outside_the_main_checkout(fx):
+    # No --runs-dir: the run dir defaults under the main checkout (here the fixture repo).
+    args = _run_args(fx)
+    i = args.index("--runs-dir")
+    del args[i:i + 2]
+    rc, out = _run(fx, *args)
+    assert rc == 0, out
+    assert Path(out["run_dir"]).resolve().is_relative_to(fx["repo"].resolve())
+    (call,) = _lines(fx["stub_log"])
+    assert not Path(call["backup"]).resolve().is_relative_to(fx["repo"].resolve())
+
+
+def test_record_refuses_a_list_run_dir(fx):
+    # r1 Grok F2, Fable F1: a --list run.json is status ok with no counts.
+    rc, out = _run(fx, *_run_args(fx, "--list"))
+    assert rc == 0, out
+    rc, out2 = _run(fx, "record", "--repo", str(fx["repo"]), "--run-dir", out["run_dir"],
+                    "--writer", str(fx["writer"]))
+    assert rc == 2 and out2.get("code") == "list_run_not_recordable", out2
+    assert not _lines(fx["writer_log"])
+
+
+def test_an_inherited_git_dir_does_not_hide_a_branch_target_tree(fx):
+    # r1 Grok F3, Fable F6: with GIT_DIR on a detached checkout, git ignored cwd and the
+    # frozen branch's own worktree passed the detached check.
+    t = _detached(fx, "decoy")
+    gitdir = _git(["rev-parse", "--absolute-git-dir"], t)
+    rc, out = _run(fx, *_run_args(fx, "--target-tree", str(fx["frozen_wt"])),
+                   env_extra={"GIT_DIR": gitdir, "GIT_WORK_TREE": str(t)})
+    assert rc == 2 and out.get("code") == "target_tree_not_detached", out
+    assert not _lines(fx["stub_log"])
+    assert _git(["status", "--porcelain"], fx["frozen_wt"]) == ""
+
+
+def test_a_survivors_run_is_refused_with_its_survivor_list(fx):
+    # r1 Grok F1: the writer records status ok only, so a survivors run is not recorded,
+    # and the survivors come back so they can be killed or allowlisted before a rerun.
+    rc, out = _run(fx, *_run_args(fx), env_extra={"STUB_MODE": "survivors"})
+    assert rc == 1 and out.get("code") == "engine_not_ok", out
+    assert out["engine_status"] == "survivors"
+    assert out["survivors"] == [{"line": 2, "op": "Gt->GtE"}]
+    assert not _lines(fx["writer_log"])
+
+
+def test_inherited_mutation_state_is_not_passed_to_the_engine(fx):
+    # r1 Fable F7: STRIP_ENV is enforced, not only declared.
+    names = ["MUTATION_IN_WORKTREE_CHILD", "MUTATION_TREE_LOCK_HELD", "MUTATION_CHECK_ACTIVE",
+             "MUTATION_SWEEP_ACTIVE", "MUTATION_CACHE_DIR"]
+    rc, out = _run(fx, *_run_args(fx), env_extra={n: "/x" for n in names})
+    assert rc == 0, out
+    (call,) = _lines(fx["stub_log"])
+    assert call["inherited"] == []
+
+
+def test_a_tree_git_will_not_remove_is_reported(fx):
+    # r1 Fable F3: a failed removal was silent and the run said ok.
+    sys.path.insert(0, str(REPO_ROOT / "tools"))
+    import mutation_self as ms
+    d = ms._make_tree(fx["repo"], fx["trees"], fx["tip"])
+    _git(["worktree", "lock", str(d)], fx["repo"])
+    try:
+        assert ms._remove_tree(fx["repo"], d) is False
+        assert d.exists()
+    finally:
+        _git(["worktree", "unlock", str(d)], fx["repo"])
+        _git(["worktree", "remove", "--force", str(d)], fx["repo"])
+
+
+def test_the_engines_real_scrub_keeps_the_private_backup_dir_for_the_tests(fx):
+    # ORG 38 ruling on r1 B: the TEST SUBPROCESSES, where the mutant runs, must see the
+    # private dir. This runs the engine's own _test_env_base (not the stub) on the env the
+    # driver hands the engine, for a linked worktree of the fixture repo.
+    sys.path.insert(0, str(REPO_ROOT / "tools"))
+    import mutation_check as mc
+    import mutation_self as ms
+    t = _detached(fx, "scrubbed")
+    args = _run_args(fx)              # default runs dir: inside the (fixture) main checkout
+    i = args.index("--runs-dir")
+    del args[i:i + 2]
+    rc, out = _run(fx, *args)
+    assert rc == 0, out
+    private = Path(out["manifest"]["backup_dir"])
+    kept = mc._test_env_base(ms._engine_env(t, private), root=t)
+    assert kept.get("MUTATION_BACKUP_DIR") == str(private)
+    # Control: the same scrub drops a backup dir inside the main checkout, which is where
+    # df84a06e put it by default. Without this the assertion above could pass vacuously.
+    inside = fx["repo"] / "output" / "analysis" / "mutation-self" / "x" / "backups"
+    dropped = mc._test_env_base(ms._engine_env(t, inside), root=t)
+    assert "MUTATION_BACKUP_DIR" not in dropped
