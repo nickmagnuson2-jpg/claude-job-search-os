@@ -101,6 +101,36 @@ BUILDS_STATE_RE = re.compile(r"\b(?:commit|branch|mutation|READY)\b|\btools/", r
 PLACEHOLDER_RE = re.compile(r"<[^<>\n]+>")
 
 
+# Item 12 (Target (c), Nick 2026-11-29 14:28 RULING): a stated base is checked against main
+# with git, not only for the presence of a 'Clean base:' line. A base is a sha written as
+# "from main <sha>", "from <branch> at <sha>" or "from <sha>".
+REPO = Path(__file__).resolve().parents[1]
+MAIN_REF = "main"
+BASE_RE = re.compile(r"\bfrom\s+(?:main\s+|[\w./-]+\s+at\s+)?([0-9a-f]{7,40})\b")
+
+
+def base_problems(text: str, tag: str, repo: Path | None = None) -> list:
+    """One problem per stated base in `text` that does not resolve to a commit, or is not an
+    ancestor of main (git merge-base --is-ancestor)."""
+    repo = REPO if repo is None else Path(repo)
+    out = []
+    for sha in dict.fromkeys(BASE_RE.findall(text or "")):
+        head = f"{tag}: item 12 (clean_base): base {sha}"
+        rc, _ = _git(["rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}"], repo)
+        if rc != 0:
+            out.append(f"{head} does not resolve to a commit in {repo}")
+            continue
+        r = subprocess.run(["git", "merge-base", "--is-ancestor", sha, MAIN_REF], cwd=str(repo),
+                           capture_output=True, text=True)
+        if r.returncode == 1:
+            out.append(f"{head} is not on {MAIN_REF}; cut the branch from main, not from an "
+                       "unlanded branch")
+        elif r.returncode != 0:
+            out.append(f"{head}: merge-base --is-ancestor failed (rc {r.returncode}): "
+                       f"{r.stderr.strip()[:200]}")
+    return out
+
+
 def _line(body: str, name: str) -> str | None:
     m = re.search(rf"^- \*\*{re.escape(name)}:\*\*[ \t]*(.*)$", body, re.M)
     return m.group(1).strip() if m and m.group(1).strip() else None
@@ -140,6 +170,7 @@ def section_problems(sid: str, body: str, done_when: str | None) -> list:
             continue
         if it.n == 9 and not re.match(rf"^(?:{'|'.join(AUDIENCES)})\b", v, re.I):
             out.append(f"{tag}: Audience must start with one of {', '.join(AUDIENCES)}")
+    out += base_problems(body, sid)          # item 12: every base this section states
     return out
 
 
@@ -152,6 +183,8 @@ def run_problems(text: str) -> list:
         v = _header(text, it.field)
         if not v or PLACEHOLDER_RE.fullmatch(v):
             out.append(f"item {it.n} ({it.key}): no '{it.field}: <text>' header line")
+        elif it.n == 12:
+            out += [p.split(": ", 1)[1] for p in base_problems(v, "Clean base")]
     return out
 
 
@@ -590,8 +623,10 @@ def evaluate_brief(path: Path) -> dict:
         per[n]["pass"] += not bad
         per[n]["fails"] += bad
 
+    sec12 = []                            # item 12 is run-scope but checks section bases too
     for s in b.sections:
         mine = section_problems(s.id, s.body, s.done_when)
+        sec12 += [p for p in mine if "item 12 (" in p]
         owned = launch_swarm.section_field_problems(s, root)
         for it in ITEMS:
             if it.scope != "section":
@@ -606,7 +641,8 @@ def evaluate_brief(path: Path) -> dict:
     runp = run_problems(head)
     for it in ITEMS:
         if it.scope == "run" and it.field:
-            tally(it.n, [p for p in runp if p.startswith(f"item {it.n} ")])
+            tally(it.n, [p for p in runp if p.startswith(f"item {it.n} ")]
+                  + (sec12 if it.n == 12 else []))
     want, have = launch_swarm.template_rules(), launch_swarm._rule_lines(b.text)
     ok8 = 8 in want and want[8].match(have.get(8, ""))
     tally(8, [] if ok8 else ["rule 8 missing or not the template's text"])

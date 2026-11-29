@@ -1193,3 +1193,82 @@ def test_test_inputs_names_config_and_helpers(repo):
                  "tests/helper_mod.py"):
         assert want in got, (want, got)
     assert "tests/other_helper.py" not in got
+
+
+# --- Target (c) (Nick 2026-11-29 14:28 RULING, swarm 112926b S8): item 12 checks ancestry ---
+# Item 12 (clean_base) passed on the presence of a 'Clean base:' line. It now runs
+# `git merge-base --is-ancestor <base> main` for every base a section or the Clean base line
+# states ("from main <sha>", "from <branch> at <sha>", "from <sha>").
+
+@pytest.fixture
+def based(tmp_path):
+    """main with two commits; side branch with one commit main does not contain."""
+    r = tmp_path / "b"
+    r.mkdir()
+    _g(r, "init", "-q", "-b", "main")
+    _g(r, "config", "user.email", "t@example.com")
+    _g(r, "config", "user.name", "t")
+    (r / "a").write_text("1")
+    _g(r, "add", "-A")
+    _g(r, "commit", "-qm", "one")
+    on_main = _g(r, "rev-parse", "HEAD")
+    _g(r, "checkout", "-qb", "side")
+    (r / "a").write_text("2")
+    _g(r, "commit", "-qam", "side")
+    off_main = _g(r, "rev-parse", "HEAD")
+    _g(r, "checkout", "-q", "main")
+    return r, on_main, off_main
+
+
+def test_item12_passes_a_section_base_that_is_on_main(based):
+    r, on, _ = based
+    body = f"- **Do:** branch `x` from main {on[:8]}; build it.\n"
+    assert dc.base_problems(body, "S1", repo=r) == []
+
+
+@pytest.mark.parametrize("phrase", ["from main {s}", "from land-x-1129 at {s}", "from {s}"])
+def test_item12_fails_a_planted_base_not_on_main(based, phrase):
+    r, _, off = based
+    body = "- **Do:** branch `x` " + phrase.format(s=off[:8]) + ".\n"
+    probs = dc.base_problems(body, "S1", repo=r)
+    assert len(probs) == 1 and probs[0].startswith("S1: item 12 (clean_base): base "), probs
+    assert "is not on main" in probs[0]
+
+
+def test_item12_fails_a_base_that_does_not_resolve(based):
+    r, _, _ = based
+    probs = dc.base_problems("branch from main deadbeef0\n", "S2", repo=r)
+    assert len(probs) == 1 and "does not resolve" in probs[0], probs
+
+
+def test_item12_section_problems_runs_the_ancestry_check(based, monkeypatch):
+    """Wiring: launch_swarm calls section_problems, so the check must run inside it."""
+    r, _, off = based
+    monkeypatch.setattr(dc, "REPO", r)
+    body = f"- **Do:** branch `x` from main {off[:8]}.\n"
+    assert any("item 12 (clean_base)" in p for p in dc.section_problems("S3", body, None))
+
+
+def test_item12_run_problems_checks_the_clean_base_line(based, monkeypatch):
+    r, on, off = based
+    monkeypatch.setattr(dc, "REPO", r)
+    good = f"Clean base: every section branches from main {on[:8]}.\n"
+    bad = f"Clean base: every section branches from main {off[:8]}.\n"
+    assert not [p for p in dc.run_problems(good) if p.startswith("item 12 ")]
+    hit = [p for p in dc.run_problems(bad) if p.startswith("item 12 ")]
+    assert len(hit) == 1 and "is not on main" in hit[0], hit
+
+
+def test_item12_evaluate_counts_a_section_base_not_on_main(based, monkeypatch, tmp_path):
+    r, _, off = based
+    monkeypatch.setattr(dc, "REPO", r)
+    brief = tmp_path / "brief.md"
+    common = _g(ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    real = Path(common).parent / "output" / "swarm-112926b" / "brief.md"   # main checkout
+    if not real.is_file():
+        pytest.skip("needs a real brief to evaluate (gitignored output/)")
+    text = real.read_text(encoding="utf-8").replace(
+        "- **Requires:** none\n", f"- **Requires:** none; branch from main {off[:8]}\n", 1)
+    brief.write_text(text, encoding="utf-8")
+    fails = dc.evaluate_brief(brief)["items"][12]["fails"]
+    assert any("is not on main" in f for f in fails), fails
