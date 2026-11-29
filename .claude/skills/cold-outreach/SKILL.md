@@ -68,6 +68,9 @@ Before drafting, surface any accumulated voice patterns ready to be canonized:
    Promote now? Each goes to the file its layer names in item 5. (Y / N)
    ```
 5. **If approved (Y):** For each rule, promote by LAYER per the `memory/lessons.md` Section 2 loop (indexed in `framework/style-guidelines.md`): **voice mechanics** → the Voice Rules section of `framework/voice-reference.md` (the section `/setup-voice` writes); **drafting judgment** (what to say/cut/position per audience) → `framework/content-rules.yaml` + its `content-rules.md` index, applying the C1 generalizability gate; **CV/format** → `framework/style-guidelines.md`. Then mark the lessons.md row promoted with `PYTHONIOENCODING=utf-8 python3 tools/lessons_write.py set-promoted <row-match> Yes` (a hook blocks other writers).
+   **A phrase the user never wants gets enforced, not only written down.** When the promoted correction names a literal phrase (a word, an opener, a sign-off, a punctuation mark), also add it to the user's own phrase list, so the draft check and the prose check both block it from the next draft on:
+   `PYTHONIOENCODING=utf-8 python3 tools/user_phrases_write.py add --phrase "<the phrase>" --replacement "<what to write instead>" --lesson "<row-match>"`
+   Use the phrase exactly as it appeared in the draft. A refusal (`already listed`, an empty replacement) is reported to the user as printed; do not reword the phrase to get it accepted. A correction about judgment ("too formal", "cut the second paragraph") has no phrase and is not added.
 6. **If declined (N):** skip and proceed. Rules remain in lessons.md for next time.
 
 ---

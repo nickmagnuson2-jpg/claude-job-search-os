@@ -749,3 +749,21 @@ def test_style_guidelines_carry_no_one_persons_corpus_measurement():
     text = (ROOT / "framework" / "style-guidelines.md").read_text(encoding="utf-8")
     assert not re.search(r"per 100 words in corpus|labeled emails|canonical exemplar", text)
     assert "Exemplar 5" not in text
+
+
+# ── S7 insertions (output/overnight-112926b/S7-staging/S2-step-texts.md): they describe
+# S7's staged hooks and tools/user_phrases_write.py, so this branch lands with or after S7.
+def test_cold_outreach_step0_enforces_a_promoted_phrase_through_the_writer():
+    step0 = _cold_step("0", "1")
+    item5 = step0.split("5. **If approved (Y):**")[1].split("6. **If declined (N):**")[0]
+    assert "tools/user_phrases_write.py add --phrase" in item5
+    assert "--lesson" in item5 and "reported to the user as printed" in item5
+
+
+def test_setup_voice_step4_writes_a_voice_gate():
+    # S7's 2b sentence for Step 5 is held: its "remove it from the block" trips the
+    # never-tell-the-user-to-delete tripwire above; a reworded 2b goes back to S7.
+    skill = SETUP_SKILL.read_text(encoding="utf-8")
+    step4 = skill.split("## Step 4")[1].split("## Step 5")[0]
+    assert "- **Voice Gate:** add a `## Voice Gate` section after Voice Rules." in step4
+    assert step4.index("- **Exemplars:**") < step4.index("- **Voice Gate:**") < step4.index("- Show the user")
