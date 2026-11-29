@@ -397,7 +397,7 @@ def _until(s: Superseded, audience: str, spoken_form: str = "") -> date | None:
     """The date a superseded form stopped being correct for this audience, or None when the
     record gives none for it: then the form is not stale for this audience. A date is never
     borrowed from another audience (Codex r1 F4), with one ruled exception: spoken answers
-    take the written (prose) date when the record gives no spoken one (Q56 b, Nick
+    take the written (prose) date when the record gives no spoken one (Q56 b, owner
     2026-11-28), unless the record says otherwise by naming that form as its current
     spoken form."""
     if audience in s.until:
