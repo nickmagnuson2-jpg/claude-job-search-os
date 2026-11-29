@@ -63,6 +63,7 @@ from pathlib import Path
 # so "any file there" is not a stranded backup (found on real data, 2026-11-28).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from conftest_guard import SUFFIX as BACKUP_SUFFIX  # noqa: E402
+from vault_paths import main_checkout  # noqa: E402  (the one main-checkout resolver)
 
 TARGET_REL = "tools/mutation_check.py"
 DEFAULT_WRITER = Path.home() / "Library" / "Caches" / "claude-worktrees" / \
@@ -258,8 +259,7 @@ def cmd_run(a) -> dict:
     trees = Path(os.environ.get(TREES_ENV) or
                  Path.home() / "Library" / "Caches" / "claude-worktrees").resolve()
     runs = Path(a.runs_dir) if a.runs_dir else \
-        Path(_git(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo)).parent \
-        / "output" / "analysis" / "mutation-self"
+        Path(main_checkout(repo)) / "output" / "analysis" / "mutation-self"
     made: list = []
     out: dict = {}
     try:

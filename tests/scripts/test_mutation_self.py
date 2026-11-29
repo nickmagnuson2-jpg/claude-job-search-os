@@ -629,3 +629,18 @@ def test_trees_left_reaches_the_output_of_a_run(fx, monkeypatch, capsys):
                 _git(["worktree", "remove", "--force", line.split(" ", 1)[1]], fx["repo"])
     assert rc == 0
     assert len(out["trees_left"]) == 2
+
+
+def test_the_default_runs_dir_is_the_main_checkouts_from_a_linked_worktree(fx):
+    # The default runs dir comes from vault_paths.main_checkout, the repo's one resolver
+    # (test_main_checkout_single_source.py). From the main checkout and from a linked
+    # worktree it is the same path: <main checkout>/output/analysis/mutation-self.
+    want = (fx["repo"] / "output" / "analysis" / "mutation-self").resolve()
+    for repo in (fx["repo"], fx["frozen_wt"]):
+        args = _run_args(fx)
+        i = args.index("--runs-dir")
+        del args[i:i + 2]
+        args[args.index("--repo") + 1] = str(repo)
+        rc, out = _run(fx, *args)
+        assert rc == 0, out
+        assert Path(out["run_dir"]).resolve().parent == want, (repo, out["run_dir"])
