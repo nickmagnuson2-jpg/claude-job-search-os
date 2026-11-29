@@ -49,7 +49,7 @@ import tempfile
 import time
 import sys
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -1358,7 +1358,7 @@ def refuse_guard_review_without_bar(paths, bar: str) -> str:
         "Rule: memory feedback_set_the_bar_before_a_bypass_review.md")
 
 
-def gate_requirement(paths, model: str) -> str:
+def gate_requirement(paths, model: str, today: date | None = None) -> str:
     """What the pre-push gate will demand for these paths, and whether this run counts.
 
     Printed before dispatch so the reviewer is chosen against the gate, not discovered
@@ -1374,8 +1374,12 @@ def gate_requirement(paths, model: str) -> str:
     family = MODELS[model].family
     outside = sorted(f"{name}={m.family}" for name, m in MODELS.items()
                      if m.family != gate.AUTHOR_FAMILY)
-    counts = ("does NOT count (same family as the author)" if family == gate.AUTHOR_FAMILY
-              else "counts as one")
+    # Inside the sole-reviewer window (owner ruling L1 c, 2026-11-29) the gate takes an
+    # author-family row for every slot, so this run counts; outside it, it does not.
+    counts = ("counts as one" if family != gate.AUTHOR_FAMILY
+              else f"counts for every slot until {gate.FABLE_SOLE_UNTIL.isoformat()} "
+                   f"(sole-reviewer window)" if gate.fable_sole_active(today)
+              else "does NOT count (same family as the author)")
     return (f"GATE: tier {tier} ({reason}) for {', '.join(triggers)}.\n"
             f"Push needs {need} distinct model family(ies) outside {gate.AUTHOR_FAMILY} "
             f"({', '.join(outside)}), each recorded after the newest pushed commit. "

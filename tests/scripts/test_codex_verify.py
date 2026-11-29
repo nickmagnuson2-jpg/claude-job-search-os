@@ -17,6 +17,7 @@ import json
 import re
 import subprocess
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -1889,7 +1890,8 @@ def test_guard_review_with_a_bar_or_no_guard_dispatches():
 # the reviewer was picked without reading the gate's tier and family rules).
 def test_gate_requirement_names_tier_need_and_whether_this_run_counts():
     paths = ["tools/check_sealed_read.py"]
-    fable = cv.gate_requirement(paths, "fable")
+    after = cv.gate.FABLE_SOLE_UNTIL + timedelta(days=1)   # outside the sole window
+    fable = cv.gate_requirement(paths, "fable", today=after)
     assert fable.startswith("GATE: tier 3") and "tools/check_sealed_read.py" in fable
     assert "needs 2 distinct" in fable and "(fable=anthropic) does NOT count" in fable
     assert "(codex=openai, grok=xai)" in fable
@@ -1899,6 +1901,19 @@ def test_gate_requirement_names_tier_need_and_whether_this_run_counts():
     assert "needs 1 distinct" not in tier1
     assert cv.gate_requirement(["data/x.md"], "codex") == ""
     assert cv.gate_requirement(None, "codex") == ""
+
+
+def test_gate_requirement_says_a_fable_run_counts_inside_the_sole_window():
+    # standin-1205 (owner ruling L1 c, 2026-11-29): a Fable row covers every slot until
+    # FABLE_SOLE_UNTIL, so the banner must not tell a section its Fable run does not count.
+    paths = ["tools/check_sealed_read.py"]
+    inside = cv.gate.FABLE_SOLE_UNTIL
+    banner = cv.gate_requirement(paths, "fable", today=inside)
+    assert "does NOT count" not in banner
+    assert f"counts for every slot until {inside.isoformat()}" in banner
+    after = cv.gate_requirement(paths, "fable", today=inside + timedelta(days=1))
+    assert "does NOT count (same family as the author)" in after
+    assert "counts as one" in cv.gate_requirement(paths, "grok", today=inside)
 
 
 def test_main_prints_the_gate_requirement(capsys):
