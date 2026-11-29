@@ -36,6 +36,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check_public_pii as pii  # noqa: E402
 import commit_msg_pii_guard as msg_guard  # noqa: E402
+import count_report  # noqa: E402
 
 
 class ScanError(Exception):
@@ -166,10 +167,11 @@ def messages_out_refusal(path: str) -> str | None:
 
 
 def summary_line(result: dict) -> str:
+    """The reach line: scope is the range, population every commit in it, all included
+    (no commit in the range is skipped), so the count states what it covers."""
     n = result["scanned"]
-    if n == 0:
-        return f"commit messages scanned: 0 (range {result['range']} empty)"
-    return f"commit messages scanned: {n} (range {result['range']})"
+    scope = f"commit messages scanned, range {result['range']}" + (" (empty)" if n == 0 else "")
+    return count_report.format_line(scope, n, n)
 
 
 def main(argv=None) -> int:

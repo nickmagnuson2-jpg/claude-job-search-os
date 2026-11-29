@@ -72,7 +72,7 @@ def test_a_denylisted_token_in_an_unpushed_message_blocks_with_its_sha(repo):
     assert report["hits"] == [{"sha": bad, "tokens": ["Zorpcorp"]}]
     assert report["clean"] is False
     assert bad[:8] in err and "Zorpcorp" in err
-    assert "commit messages scanned: 1" in err
+    assert "scope: commit messages scanned, range HEAD --not --remotes=origin | population 1 | included 1 | excluded: none" in err
 
 
 def test_a_token_in_the_body_after_a_blank_line_blocks(repo):
@@ -98,7 +98,7 @@ def test_a_clean_range_passes(repo):
     report = json.loads(out)
     assert rc == 0, err
     assert report["clean"] is True and report["hits"] == [] and report["scanned"] == 2
-    assert "commit messages scanned: 2" in err
+    assert "commit messages scanned" in err and "| population 2 | included 2 |" in err
 
 
 def test_a_pushed_commit_is_not_rescanned(repo):
@@ -153,7 +153,7 @@ def test_an_empty_range_passes_and_says_so(repo):
     rc, out, err = _run(repo, "--base", "HEAD")
     assert rc == 0
     assert json.loads(out)["scanned"] == 0
-    assert "commit messages scanned: 0 (range HEAD..HEAD empty)" in err
+    assert "scope: commit messages scanned, range HEAD..HEAD (empty) | population 0 | included 0" in err
 
 
 @pytest.mark.parametrize("flag", ["--base", "--tip"])

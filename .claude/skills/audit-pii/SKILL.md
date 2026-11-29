@@ -189,7 +189,7 @@ The messages file goes to a temp dir, never into the repo: the scanner refuses (
 `--messages-out` path inside a checkout that git does not ignore, because that file is the
 very content this step keeps off the remote.
 
-Keep the stderr line `commit messages scanned: N (range ...)`: it goes into the report
+Keep the stderr reach line `scope: commit messages scanned, range ... | population N | included N | excluded: none`: it goes into the report
 under "3b — Merge and present" in Step 3, verbatim, including when N is 0 and the line says the range is empty.
 
 A denylist match cannot see a count, a private directory name, or a name not yet on the
@@ -252,7 +252,7 @@ findings. De-duplicate by (file, text). Present grouped by file:
 
 ```
 ## PII Audit — N file(s) scanned
-commit messages scanned: N (range ...)
+scope: commit messages scanned, range ... | population N | included N | excluded: none
 
 ### <commit SHA8 message>
 - ⛔ SCRUB  "<text>"  (<type>) → reword the unpushed commit
