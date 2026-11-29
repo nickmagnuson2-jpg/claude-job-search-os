@@ -258,3 +258,38 @@ def test_an_annotated_tag_tip_resolves_to_its_commit(repo):
     assert _git(repo, "rev-parse", "v1") != sha          # the tag object is not the commit
     rc, out, _ = _run(repo, "--tip", "v1")
     assert rc == 0 and json.loads(out)["tip"] == sha
+
+
+def test_the_tool_imports_as_a_package_from_the_repo_root():
+    """`import tools.scan_commit_messages` from the repo root, PYTHONPATH unset: the
+    module's own sys.path insert is what lets it import check_public_pii."""
+    env = {k: v for k, v in _env().items() if k != "PYTHONPATH"}
+    r = subprocess.run([sys.executable, "-c", "import tools.scan_commit_messages"],
+                       cwd=REPO_ROOT, env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+def test_an_empty_sha_list_starts_no_git_process(monkeypatch, repo):
+    def no_git(*_a, **_k):
+        raise AssertionError("git called for an empty list")
+    monkeypatch.setattr(scm, "_git", no_git)
+    assert scm.read_messages(repo, []) == []
+
+
+def test_the_default_range_names_the_destination_remote(repo):
+    _commit(repo, "fix: clean")
+    rc, out, err = _run(repo)
+    assert rc == 0
+    assert json.loads(out)["range"] == "HEAD --not --remotes=origin"
+    assert "--remotes=origin" in err
+
+
+def test_help_exits_0():
+    r = subprocess.run([sys.executable, str(SCRIPT), "--help"], env=_env(),
+                       capture_output=True, text=True)
+    assert r.returncode == 0 and "--messages-out" in r.stdout
+
+
+def test_main_returns_0_on_a_clean_range(repo, capsys):
+    _commit(repo, "fix: clean")
+    assert scm.main(["--repo-root", str(repo)]) == 0
