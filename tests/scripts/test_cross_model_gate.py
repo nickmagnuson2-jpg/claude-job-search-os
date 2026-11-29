@@ -719,6 +719,7 @@ def test_a_same_family_row_ALONE_does_not_cover_a_path(tmp_path, monkeypatch):
     from the family that WROTE the code is additive, never sufficient, so one Fable row
     must not clear even a tier-1 path."""
     monkeypatch.setattr(g, "WIRED_MODELS", ("codex", "grok", "fable"))
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: False)  # the normal rule (2026-12-06 on)
     _row(tmp_path, paths=["tools/thing.py"], model="fable")
     v = g.check(tmp_path, [("tools/thing.py", 400, 10)], since=0)
     assert v.blocked is True, "a same-family verifier cleared a push on its own"
@@ -735,6 +736,7 @@ def test_a_same_family_row_CANNOT_fill_a_slot_a_tier_demands(tmp_path, monkeypat
     earns its keep through the findings it produces, not by clearing a push."""
     monkeypatch.setattr(g, "WIRED_MODELS", ("codex", "grok", "fable"))
     monkeypatch.setattr(g, "fable_standin_active", lambda today=None: False)  # the normal rule
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: False)
     _row(tmp_path, paths=["CLAUDE.md"], model="codex")
     _row(tmp_path, paths=["CLAUDE.md"], model="fable")
     assert g.check(tmp_path, [("CLAUDE.md", 3, 1)], since=0).blocked is True
@@ -758,6 +760,7 @@ def test_a_label_only_fable_row_resolves_to_the_author_family(tmp_path, monkeypa
     by codex_verify carry `family`; a hand-written or third-party row may not."""
     assert g.row_model({"model": "fable"}) == "anthropic"
     monkeypatch.setattr(g, "WIRED_MODELS", ("codex", "grok", "fable"))
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: False)  # the normal rule (2026-12-06 on)
     _row(tmp_path, paths=["tools/thing.py"], model="fable")   # no family field
     assert g.check(tmp_path, [("tools/thing.py", 400, 10)], since=0).blocked is True
 
@@ -1538,16 +1541,57 @@ def test_cli_RECORDS_a_waiver_that_bypasses_an_open_P0_on_a_small_push(tmp_path)
 
 # --- Grok-outage exception (Nick, 2026-10-30; again 2026-11-26): Fable stands in for one slot ---
 
-def test_the_fable_standin_expires_after_2026_11_30():
+def test_the_fable_standin_and_sole_windows_end_2026_12_05():
+    """Nick 2026-11-29 (L1 c): both windows end 2026-12-05; the normal rule returns 12-06."""
     from datetime import date
-    for day in (28, 29, 30):     # every day of the window, so `==` cannot pass (Grok r1 F3)
-        assert g.fable_standin_active(date(2026, 11, day)) is True
-    assert g.fable_standin_active(date(2026, 12, 1)) is False
+    days = [date(2026, 11, d) for d in (28, 29, 30)] + [date(2026, 12, d) for d in range(1, 6)]
+    for day in days:             # every day of the window, so `==` cannot pass (Grok r1 F3)
+        assert g.fable_standin_active(day) is True
+        assert g.fable_sole_active(day) is True
+    assert g.fable_standin_active(date(2026, 12, 6)) is False
+    assert g.fable_sole_active(date(2026, 12, 6)) is False
+
+
+def test_during_the_sole_window_fable_alone_clears_and_is_recorded(tmp_path, monkeypatch):
+    monkeypatch.setattr(g, "WIRED_MODELS", ("codex", "grok", "fable"))
+    monkeypatch.setattr(g, "fable_standin_active", lambda today=None: True)
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: True)
+    _row(tmp_path, paths=["CLAUDE.md"], model="fable")
+    v = g.check(tmp_path, [("CLAUDE.md", 3, 1)], since=0, tip=None)
+    assert v.blocked is False and "Fable as sole reviewer" in v.message
+    rows = [json.loads(x) for x in (tmp_path / g.SOLE_LEDGER).read_text().splitlines()]
+    assert len(rows) == 1 and rows[0]["paths"] == ["CLAUDE.md"] and rows[0]["kind"] == "check"
+    assert rows[0]["until"] == "2026-12-05"
+
+
+def test_after_the_sole_window_fable_alone_blocks_and_records_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(g, "WIRED_MODELS", ("codex", "grok", "fable"))
+    monkeypatch.setattr(g, "fable_standin_active", lambda today=None: False)
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: False)
+    _row(tmp_path, paths=["CLAUDE.md"], model="fable")
+    assert g.check(tmp_path, [("CLAUDE.md", 3, 1)], since=0).blocked is True
+    assert not (tmp_path / g.SOLE_LEDGER).exists()
+
+
+def test_two_outside_families_never_count_as_sole(tmp_path, monkeypatch):
+    monkeypatch.setattr(g, "WIRED_MODELS", ("codex", "grok", "fable"))
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: True)
+    _row(tmp_path, paths=["CLAUDE.md"], model="codex")
+    _row(tmp_path, paths=["CLAUDE.md"], model="grok")
+    _row(tmp_path, paths=["CLAUDE.md"], model="fable")
+    v = g.check(tmp_path, [("CLAUDE.md", 3, 1)], since=0)
+    assert v.blocked is False and "sole reviewer" not in v.message
+    assert not (tmp_path / g.SOLE_LEDGER).exists()
+
+
+def test_the_sole_record_never_raises(tmp_path):
+    g.record_sole(tmp_path / "no-such-dir", "abc", ["x"], "check")   # OSError swallowed
 
 
 def test_during_the_exception_codex_plus_fable_clears_and_says_so(tmp_path, monkeypatch):
     monkeypatch.setattr(g, "WIRED_MODELS", ("codex", "grok", "fable"))
     monkeypatch.setattr(g, "fable_standin_active", lambda today=None: True)
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: False)
     _row(tmp_path, paths=["CLAUDE.md"], model="codex")
     _row(tmp_path, paths=["CLAUDE.md"], model="fable")
     v = g.check(tmp_path, [("CLAUDE.md", 3, 1)], since=0)
@@ -1557,6 +1601,7 @@ def test_during_the_exception_codex_plus_fable_clears_and_says_so(tmp_path, monk
 def test_during_the_exception_fable_alone_never_clears(tmp_path, monkeypatch):
     monkeypatch.setattr(g, "WIRED_MODELS", ("codex", "grok", "fable"))
     monkeypatch.setattr(g, "fable_standin_active", lambda today=None: True)
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: False)
     _row(tmp_path, paths=["CLAUDE.md"], model="fable")
     assert g.check(tmp_path, [("CLAUDE.md", 3, 1)], since=0).blocked is True
 
@@ -1564,6 +1609,7 @@ def test_during_the_exception_fable_alone_never_clears(tmp_path, monkeypatch):
 def test_codex_plus_grok_does_not_mention_the_exception(tmp_path, monkeypatch):
     monkeypatch.setattr(g, "WIRED_MODELS", ("codex", "grok", "fable"))
     monkeypatch.setattr(g, "fable_standin_active", lambda today=None: True)
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: False)
     _row(tmp_path, paths=["CLAUDE.md"], model="codex")
     _row(tmp_path, paths=["CLAUDE.md"], model="grok")
     v = g.check(tmp_path, [("CLAUDE.md", 3, 1)], since=0)
@@ -2156,6 +2202,7 @@ def test_merge_chain_whose_diff_git_cannot_read_blocks(tmp_path, monkeypatch):
 def test_merge_chain_reports_the_fable_standin(tmp_path, monkeypatch):
     """Same family rule as check(), including the (expired) Grok-outage exception."""
     monkeypatch.setattr(g, "fable_standin_active", lambda today=None: True)
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: False)
     git = _chain_repo(tmp_path)
     base = git("rev-parse", "HEAD")
     t1 = _branch(git, tmp_path, base, "one", {"CLAUDE.md": "rule\n"})

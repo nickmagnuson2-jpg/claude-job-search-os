@@ -272,12 +272,41 @@ LABEL_ALIASES = {"gpt5": "openai"}
 #               the pair is Grok (xai) plus Fable, still one family outside the author's.
 #               Owner ruling: "the Fable stand-in should be until 11:30" (orchestration.md
 #               RULING, 11-28; Grok prompts are PII-scanned first, codex_verify pii_gate).
-FABLE_STANDIN_UNTIL = date(2026, 11, 30)
+#   2026-11-29: Grok hit its weekly limit too (resets in 6 days) while Codex was still out,
+#               so no family outside Anthropic was left. Nick picked "Fable fills BOTH
+#               review slots until 12-05" over buying credits (orchestration.md RULING,
+#               2026-11-29 10:46). Both dates below end 2026-12-05; on 2026-12-06 the
+#               normal rule (no stand-in) returns. The change to this file could itself be
+#               reviewed only by Fable. Every push cleared by Fable alone is recorded in
+#               SOLE_LEDGER so that week's Fable-only reviews can be counted later.
+FABLE_STANDIN_UNTIL = date(2026, 12, 5)
+# Sole-reviewer window: while active, the author family's row covers every slot a path
+# needs, with no family from outside. Separate from the one-slot stand-in above, so the
+# one-slot rule ("Fable fills one slot, never all") still holds wherever this is off.
+FABLE_SOLE_UNTIL = date(2026, 12, 5)
+SOLE_LEDGER = Path("tools") / ".cross-model-ledger-fable-sole.jsonl"
 
 
 def fable_standin_active(today: date | None = None) -> bool:
     """True while the Grok-outage exception lets the author family fill one slot."""
     return (today or date.today()) <= FABLE_STANDIN_UNTIL
+
+
+def fable_sole_active(today: date | None = None) -> bool:
+    """True while the 2026-11-29 ruling lets the author family fill every slot."""
+    return (today or date.today()) <= FABLE_SOLE_UNTIL
+
+
+def record_sole(repo_root: Path, tip: str | None, paths: list[str], kind: str) -> None:
+    """Append one row per verdict cleared by Fable alone. Never raises: the record is for
+    counting later, and a write failure must not change the push decision."""
+    row = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "kind": kind,
+           "tip": tip, "paths": sorted(set(paths)), "until": FABLE_SOLE_UNTIL.isoformat()}
+    try:
+        with open(Path(repo_root) / SOLE_LEDGER, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row) + "\n")
+    except OSError:
+        pass
 
 
 def models_required(tier: int) -> int:
@@ -752,7 +781,8 @@ def blob_coverage(repo_root: Path, rows, target: str | None, target_tree: str | 
     return cov, used
 
 
-def families_cover(fams: set, need: int, standin_used: list, pth: str) -> bool:
+def families_cover(fams: set, need: int, standin_used: list, pth: str,
+                   sole_used: list | None = None) -> bool:
     """Enough distinct families, AND at least one from outside the author's.
 
     The second condition is what keeps a same-family verifier additive. Without it,
@@ -776,6 +806,12 @@ def families_cover(fams: set, need: int, standin_used: list, pth: str) -> bool:
     if (fable_standin_active() and AUTHOR_FAMILY in fams and outside
             and len(outside) + 1 >= need):
         standin_used.append(pth)
+        return True
+    # Sole-reviewer window (see FABLE_SOLE_UNTIL): no outside family is reachable, so the
+    # author family covers every slot. Recorded by the caller through sole_used.
+    if fable_sole_active() and AUTHOR_FAMILY in fams:
+        if sole_used is not None:
+            sole_used.append(pth)
         return True
     return False
 
@@ -901,9 +937,10 @@ def check(repo_root: Path, changes: list[tuple[str, int, int]],
     # failure this gate exists to defeat, so they count once.
     need = max(1, v.need_models)
     standin_used: list[str] = []
+    sole_used: list[str] = []
 
     def path_is_covered(pth: str) -> bool:
-        return families_cover(covered.get(pth, set()), need, standin_used, pth)
+        return families_cover(covered.get(pth, set()), need, standin_used, pth, sole_used)
 
     missing = sorted(p for p in required if not path_is_covered(p))
     # EVERY CHANGED PATH, not the trigger set. `required` is narrowed to the highest-tier
@@ -917,6 +954,11 @@ def check(repo_root: Path, changes: list[tuple[str, int, int]],
         if standin_used:
             v.message += (f"; NOTE: {len(standin_used)} path(s) cleared with Fable standing in "
                           f"for Grok (exception until {FABLE_STANDIN_UNTIL.isoformat()})")
+        if sole_used:
+            v.message += (f"; NOTE: {len(sole_used)} path(s) cleared with Fable as sole reviewer "
+                          f"(no outside family; until {FABLE_SOLE_UNTIL.isoformat()}; recorded in "
+                          f"{SOLE_LEDGER})")
+            record_sole(repo_root, tip, sole_used, "check")
         return v
 
     v.blocked = True
@@ -1033,6 +1075,7 @@ def check_chain(repo_root: Path, base: str, tip: str | None) -> Verdict | None:
 
     gaps: list[str] = []
     standin_used: list[str] = []
+    sole_used: list[str] = []
     for m, changes in per_merge:
         mv = qualifies(changes)
         mine = {p for p, _a, _r in changes}
@@ -1049,7 +1092,8 @@ def check_chain(repo_root: Path, base: str, tip: str | None) -> Verdict | None:
         for p, ms in blob_coverage(repo_root, rows, m.p2, branch_tree, required)[0].items():
             cov.setdefault(p, set()).update(ms)
         missing = sorted(p for p in required
-                         if not families_cover(cov.get(p, set()), need, standin_used, p))
+                         if not families_cover(cov.get(p, set()), need, standin_used, p,
+                                               sole_used))
         if missing:
             gaps.append(f"  merge {m.sha[:8]} (branch tip {m.p2[:8]}, tier {tier}, "
                         f"{need} model(s)): " + ", ".join(missing[:6])
@@ -1065,6 +1109,11 @@ def check_chain(repo_root: Path, base: str, tip: str | None) -> Verdict | None:
         if standin_used:
             v.message += (f"; NOTE: {len(standin_used)} path(s) cleared with Fable standing "
                           f"in for Grok (exception until {FABLE_STANDIN_UNTIL.isoformat()})")
+        if sole_used:
+            v.message += (f"; NOTE: {len(sole_used)} path(s) cleared with Fable as sole reviewer "
+                          f"(no outside family; until {FABLE_SOLE_UNTIL.isoformat()}; recorded in "
+                          f"{SOLE_LEDGER})")
+            record_sole(repo_root, tip, sole_used, "chain")
         return v
     v.blocked = True
     parts = [f"This push {v.reason}."]

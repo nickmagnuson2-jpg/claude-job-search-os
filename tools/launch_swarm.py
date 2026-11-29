@@ -276,9 +276,15 @@ def with_standin(have: set) -> set:
     missing review slot, Grok's (11-26) or Codex's (11-28, "let fable fill in for codex as
     well"), and only when the other review family is present, so Fable never clears a brief
     alone and never fills both slots."""
-    if cmg.AUTHOR_FAMILY not in have or not cmg.fable_standin_active():
+    if cmg.AUTHOR_FAMILY not in have:
         return have
     missing = set(REVIEW_FAMILIES) - have
+    # Sole-reviewer window (cmg.FABLE_SOLE_UNTIL, Nick 2026-11-29: Codex and Grok both out):
+    # Fable fills every missing slot. Off on 2026-12-06, when the one-slot rule below holds.
+    if cmg.fable_sole_active():
+        return have | missing
+    if not cmg.fable_standin_active():
+        return have
     if len(missing) == 1:
         return have | missing
     return have
