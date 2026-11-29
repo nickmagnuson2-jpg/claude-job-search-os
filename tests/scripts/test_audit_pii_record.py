@@ -171,3 +171,19 @@ def test_an_edit_plus_a_new_line_lists_only_the_new_line(repo):
     (c,) = out["conflicts"]
     assert c["added"] == [f"docs/b.md:1: brand new line about {TOKEN}"]
     assert c["carried"] == 1
+
+
+# --- Fable r2 F3 (P1, 2026-11-29): a removed carried line cancels only an EDIT of itself ----
+
+def test_moving_the_token_to_a_new_line_in_another_file_is_an_addition(repo):
+    _commit(repo, "docs/a.md", "intro\nsee the example here\n")      # carried line removed
+    _commit(repo, "docs/b.md", f"brand new line about {TOKEN}\n")    # new line elsewhere
+    code, out = _record(repo, "--keep-public", f"docs/b.md:{TOKEN}")
+    assert code == 1 and out["code"] == "keep_under_removal", out
+    assert out["conflicts"][0]["added"] == [f"docs/b.md:1: brand new line about {TOKEN}"]
+
+
+def test_an_unrelated_new_line_in_the_same_file_is_an_addition(repo):
+    _commit(repo, "docs/a.md", f"intro\n{TOKEN} launched a different product line today\n")
+    code, out = _record(repo, "--keep-public", f"docs/a.md:{TOKEN}")
+    assert code == 1 and out["code"] == "keep_under_removal", out

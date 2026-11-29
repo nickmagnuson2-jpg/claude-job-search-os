@@ -109,8 +109,12 @@ PLACEHOLDER_RE = re.compile(r"<[^<>\n]+>")
 REPO = Path(__file__).resolve().parents[1]
 MAIN_REF = "main"
 BASE_RE = re.compile(
-    r"(?:\bfrom\s+main\s+|\bfrom\s+[\w./-]+\s+at\s+|\bbranch(?:es)?\b[^.;\n]{0,60}?\bfrom\s+)"
+    r"(?:\bfrom\s+main\s+|\bfrom\s+[\w./-]+\s+at\s+|\bbranch(?:es)?\s+`[^`\n]+`\s+from\s+)"
     r"`?([0-9a-f]{7,40})`?(?![\w])")
+# The branch form needs the branch NAME in backticks right before "from" (Fable r2 F4: "the
+# branch rules from 112926b" read a swarm id as a base). The Clean base line's own first
+# word may also be a bare sha, the template's literal form (Fable r2 F5).
+LEAD_SHA_RE = re.compile(r"^`?([0-9a-f]{7,40})`?(?![\w])")
 
 
 def base_problems(text: str, tag: str, repo: Path | None = None) -> list:
@@ -188,7 +192,9 @@ def run_problems(text: str) -> list:
         if not v or PLACEHOLDER_RE.fullmatch(v):
             out.append(f"item {it.n} ({it.key}): no '{it.field}: <text>' header line")
         elif it.n == 12:
-            out += [p.split(": ", 1)[1] for p in base_problems(v, "Clean base")]
+            lead = LEAD_SHA_RE.match(v)
+            stated = v + (f" from main {lead.group(1)}" if lead else "")
+            out += [p.split(": ", 1)[1] for p in base_problems(stated, "Clean base")]
     return out
 
 

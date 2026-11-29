@@ -1355,3 +1355,26 @@ def test_item12_still_reads_the_real_brief_phrasings(based):
             f"S5's harness branches from main {s}. Branch `m` from main {s}.")
     assert dc.BASE_RE.findall(text) == [s] * 4
     assert dc.base_problems(text, "run", repo=r) == []
+
+
+# --- Fable r2 F4, F5 (P1, 2026-11-29) ------------------------------------------------------
+
+@pytest.mark.parametrize("prose", [
+    "carry the branch rules from 112926b forward",
+    "the branches from 112926b were landed in order",
+])
+def test_item12_branch_prose_with_a_swarm_id_is_not_a_base(based, prose):
+    r, _, _ = based
+    assert dc.base_problems(f"- **Do:** {prose}.\n", "S1", repo=r) == []
+
+
+@pytest.mark.parametrize("value", ["{s}", "`{s}`", "{s} (main after push 3)"])
+def test_item12_checks_a_bare_sha_leading_the_clean_base_line(based, monkeypatch, value):
+    r, on, off = based
+    monkeypatch.setattr(dc, "REPO", r)
+    bad = [p for p in dc.run_problems("Clean base: " + value.format(s=off[:8]) + "\n")
+           if p.startswith("item 12 ")]
+    assert len(bad) == 1 and "is not on main" in bad[0], bad
+    good = [p for p in dc.run_problems("Clean base: " + value.format(s=on[:8]) + "\n")
+            if p.startswith("item 12 ")]
+    assert good == []

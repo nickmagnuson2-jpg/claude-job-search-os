@@ -182,20 +182,27 @@ def _diff_lines(root: Path, rng: str) -> list[tuple[str, str, int, str]]:
     return rows
 
 
+PAIR_FLOOR = 0.6     # SequenceMatcher ratio at which an added line counts as an edit
+
+
 def _net_added(rows, pat) -> list[str]:
     """The `+` lines carrying the token that are NEW, not edits of a removed line that
     carried it (Fable r1 F2: a reflowed line was reported as an addition). Each removed
-    line with the token is paired with the most similar added line with it, and the pair
-    cancels; what remains is listed. Bounded: one pass per removed line."""
+    line with the token cancels the most similar added line with it IN THE SAME FILE when
+    they are at least PAIR_FLOOR similar; what remains is listed. Bounded: one pass per
+    removed line."""
     import difflib
     plus = [(p, n, x) for s, p, n, x in rows if s == "+" and pat.search(x)]
     minus = [(p, x) for s, p, _, x in rows if s == "-" and pat.search(x)]
     for mp, mx in minus:
-        if not plus:
-            break
-        best = max(range(len(plus)), key=lambda i: (plus[i][0] == mp,
-                   difflib.SequenceMatcher(None, mx, plus[i][2]).ratio()))
-        plus.pop(best)
+        # Only an edit of the same line cancels it: same file, and at least PAIR_FLOOR
+        # similar (Fable r2 F3: a removed line in a.md cancelled a brand-new line in b.md).
+        same = [i for i in range(len(plus)) if plus[i][0] == mp]
+        if not same:
+            continue
+        best = max(same, key=lambda i: difflib.SequenceMatcher(None, mx, plus[i][2]).ratio())
+        if difflib.SequenceMatcher(None, mx, plus[best][2]).ratio() >= PAIR_FLOOR:
+            plus.pop(best)
     return [f"{p}:{n}: {x}" for p, n, x in plus]
 
 
