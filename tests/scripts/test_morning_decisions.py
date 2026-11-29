@@ -453,3 +453,21 @@ def test_a_withheld_lean_shows_as_withheld_not_as_missing():
     picked = mp._decision_li(_q(3, lean="a: x because", lean_label="a", lean_shown=True,
                                 lean_withheld=False, rests_on=["data/x.md:1"]))
     assert "Lean: a: x because" in picked and "<code>data/x.md:1</code>" in picked
+
+
+# S6 Fable r3 3.F3 (routed to S1, owner of morning_page.py): a first pick that does not feed the
+# rung (S6's --unseen rule) was invisible; the line shows first picks beside the fed count.
+
+def test_first_picks_show_beside_the_fed_count():
+    sec = _ladder_section({"scope": _rung(first_picks=5, first_picks_fed=3)})
+    assert "5 first picks (3 fed the rung)" in sec
+
+
+def test_first_picks_without_a_fed_count_still_show():
+    sec = _ladder_section({"scope": _rung(first_picks=2)})
+    assert "2 first picks" in sec and "fed the rung" not in sec
+
+
+def test_no_first_pick_clause_when_there_are_none():
+    sec = _ladder_section({"scope": _rung(first_picks=0, first_picks_fed=0)})
+    assert "first pick" not in sec

@@ -662,6 +662,12 @@ def _ladder_line(cls: str, c: dict) -> str:
     if c.get("shown_corrections"):
         n_sc = c["shown_corrections"]
         parts.append(f"{n_sc} shown-lean correction" + ("" if n_sc == 1 else "s"))
+    # A first pick feeds the rung only when attested (S6's --unseen rule); show both counts so
+    # an unattested pick is visible (S6 Fable r3 3.F3).
+    if c.get("first_picks"):
+        fp, fed = c["first_picks"], c.get("first_picks_fed")
+        parts.append(f"{fp} first pick" + ("" if fp == 1 else "s")
+                     + (f" ({fed} fed the rung)" if fed is not None else ""))
     return ", ".join(_e(x) for x in parts)
 
 
