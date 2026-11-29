@@ -56,6 +56,35 @@ incoming file, a peer staging the other side's version would pass. No exemption 
 ancestors (criss-cross), or for `git merge --squash`, which writes no MERGE_HEAD. The
 exemption fails closed on any git or OS error.
 
+STALE-REVIEW NOTE (added 2026-11-29, S12; exit code unchanged)
+------------------------------------------------------------------
+After the guard passes, it prints a NOTE on stderr when this commit takes away
+cross-model review coverage that HEAD had (memory:
+feedback_a_commit_stales_every_review_on_the_push_range, 13 fires). The push gate
+(tools/cross_model_gate.py) covers a path by a ledger row of the exact tree, or of
+another tree whose blob of that path is unchanged (blob_coverage, eaf4da0d). A commit
+that changes a reviewed file's content therefore voids that review, correctly, and the
+writer found out only at push time, then re-reviewed the paths one round at a time. The
+note names every path the commit staled and every other path the gate still needs, and
+prints one re-review command for all of them, at commit time.
+
+  * The push range is merge-base(origin/main, or main) to the tree this commit writes
+    (`git write-tree` of the index git hands the hook). During a merge the base is
+    the newest merge-base over HEAD and every merge head, so a merge of main does not
+    count main's own files.
+  * Coverage before is at HEAD; after, at the new tree. Only paths the gate requires
+    for this range are judged (cross_model_gate.qualifies), with the gate's own
+    families_cover.
+  * Not a block: about 1 commit in 5 on a branch stales a review (replay of 590 branch
+    commits, 2026-11-20..29: 126), and nearly all are the fix a review asked for. The
+    note is what makes the next re-review one round.
+  * Silent when this checkout has no tools/cross_model_gate.py or the repo has neither
+    origin/main nor main; one line naming the error on any other failure. None of these
+    changes the exit code.
+  * The exact-tree half repeats check()'s loop (cross_model_gate.py, the `"tree" in row`
+    branch). tests/scripts/test_concurrent_commit_guard.py holds a parity test against
+    check(); source fix filed: a coverage_at() in cross_model_gate that both call.
+
 WHAT IT CANNOT DETECT (read before trusting a pass)
 ---------------------------------------------------
   * A path this session named in ANY Bash command counts, including `cat <path>` or
@@ -520,6 +549,113 @@ def _message(v: Verdict, peers: list[int]) -> str:
         f"    {WAIVE_ENV}='<why>' git commit ...\n")
 
 
+# ------------------------------------------------------------------ stale-review note
+
+def _load_gate():
+    """tools/cross_model_gate.py beside this file, or None when this checkout has none."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if not os.path.isfile(os.path.join(here, "cross_model_gate.py")):
+        return None
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import cross_model_gate
+    return cross_model_gate
+
+
+def _numstat(root: Path, a: str, b: str) -> list[tuple[str, int, int]]:
+    rows = []
+    for line in _git(root, "diff", "--numstat", "--no-renames", a, b).splitlines():
+        added, removed, path = line.split("\t", 2)
+        rows.append((path, int(added) if added.isdigit() else 0,
+                     int(removed) if removed.isdigit() else 0))
+    return rows
+
+
+def _push_base(root: Path) -> str | None:
+    """merge-base of main and this commit's parents: origin/main when it resolves, else
+    main. During a merge, the newest base over HEAD and every merge head. None when
+    neither ref resolves: such a repo has no push range to judge."""
+    main_ref = None
+    for ref in ("origin/main", "main"):
+        r = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+                           cwd=str(root), capture_output=True, text=True)
+        if r.returncode == 0:
+            main_ref = ref
+            break
+    if main_ref is None:
+        return None
+    bases = [_git(root, "merge-base", main_ref, h).strip()
+             for h in ["HEAD", *merge_heads(root)]]
+    for b in bases:
+        if all(subprocess.run(["git", "merge-base", "--is-ancestor", o, b],
+                              cwd=str(root)).returncode == 0 for o in bases):
+            return b
+    return bases[0]
+
+
+def coverage_at(gate, root: Path, rows: list[dict], rev: str, required: set[str]) -> dict:
+    """{path: {family}} at `rev` (a commit or a tree): rows of its exact tree cover every
+    path they name; rows of another tree cover a path whose blob is unchanged. The first
+    half is check()'s `"tree" in row` branch, repeated (parity test in the guard's tests;
+    source fix filed for a shared coverage_at in cross_model_gate)."""
+    tree = gate.tip_tree(root, rev)
+    cov: dict[str, set[str]] = {}
+    for row in rows:
+        if tree and gate.row_is_usable(row) and row.get("tree") == tree:
+            for pth in row.get("paths") or []:
+                if pth in required:
+                    cov.setdefault(pth, set()).add(gate.row_model(row))
+    for pth, fams in gate.blob_coverage(root, rows, rev, tree, required)[0].items():
+        cov.setdefault(pth, set()).update(fams)
+    return cov
+
+
+def stale_review_note(root: Path) -> str:
+    """The NOTE text when this commit stales review coverage HEAD had, else ''.
+
+    Never raises: '' when this checkout has no gate or the repo has no main, one line
+    on any other error."""
+    try:
+        gate = _load_gate()
+        if gate is None:
+            return ""
+        base = _push_base(root)
+        if base is None:
+            return ""
+        new = _git(root, "write-tree").strip()
+        v = gate.qualifies(_numstat(root, base, new))
+        if not v.qualified:
+            return ""
+        required = set(v.triggers)
+        rows, _corrupt, _why = gate.read_gate_ledger(root)
+        need = max(1, v.need_models)
+
+        def ok(cov, pth):
+            return gate.families_cover(cov.get(pth, set()), need, [], pth, [])
+
+        before = coverage_at(gate, root, rows, "HEAD", required)
+        after = coverage_at(gate, root, rows, new, required)
+        staled = sorted(p for p in required if ok(before, p) and not ok(after, p))
+        if not staled:
+            return ""
+        also = sorted(p for p in required if not ok(after, p) and p not in staled)
+        fams = sorted(set().union(*(before.get(p, set()) for p in staled)))
+        lines = [f"\nNOTE (commit proceeds): this commit stales the review of "
+                 f"{len(staled)} path(s) that HEAD had covered ({', '.join(fams)}), "
+                 f"because it changes them:"]
+        lines += [f"    {p}" for p in staled]
+        if also:
+            lines.append(f"The push gate also needs {len(also)} path(s) no review "
+                         f"covers yet:")
+            lines += [f"    {p}" for p in also]
+        lines.append("Re-review all of them in one round before the push:")
+        lines.append("    PYTHONIOENCODING=utf-8 python3 tools/codex_verify.py --paths "
+                     + " ".join(staled + also) + " ...")
+        return "\n".join(lines) + "\n"
+    except Exception as exc:  # noqa: BLE001 -- a note must never change the commit
+        return f"(stale-review note skipped: {exc})\n"
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--repo-root", default=".")
@@ -541,11 +677,13 @@ def main(argv=None) -> int:
                        os.environ.get("GIT_INDEX_FILE", "")),
                    merged=merged_unchanged(root, staged))
         if not v.blocked:
+            print(stale_review_note(root), end="", file=sys.stderr)
             return 0
         if waive:
             log = record_waiver(root, v.paths, waive, v.mode)
             print(f"concurrent-session commit guard WAIVED: {waive}\n"
                   f"  {len(v.paths)} path(s) recorded in {log}", file=sys.stderr)
+            print(stale_review_note(root), end="", file=sys.stderr)
             return 0
         if not need_peers:
             peers = peer_sessions(live_process_rows(), os.getpid(), root)
