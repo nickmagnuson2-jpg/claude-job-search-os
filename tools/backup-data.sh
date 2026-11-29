@@ -143,6 +143,7 @@ STAGE_PATHS=(
   "$WORK_TREE/tools/.owner-identity.txt"
   "$WORK_TREE/tools/.private-backup.conf"
   "$WORK_TREE/tools/.cross-model-ledger.jsonl"
+  "$WORK_TREE/tools/.cross-model-ledger-fable-sole.jsonl"
   "$WORK_TREE/tools/.personal-recipients.txt"
   "$WORK_TREE/tools/.local-validators.json"
 )

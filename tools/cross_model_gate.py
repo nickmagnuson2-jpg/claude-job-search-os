@@ -297,13 +297,25 @@ def fable_sole_active(today: date | None = None) -> bool:
     return (today or date.today()) <= FABLE_SOLE_UNTIL
 
 
+def sole_ledger_root(repo_root: Path) -> Path:
+    """Where the sole record lives: the main checkout, even when the gate runs from a linked
+    worktree (land_branch pushes from a throwaway one, deleted after the push; Fable
+    standin-1205 F1). Falls back to repo_root when main cannot be placed: a record in the
+    wrong place beats none, and the record never changes the verdict."""
+    try:
+        return main_checkout_of(repo_root) or Path(repo_root)
+    except (RuntimeError, OSError):
+        return Path(repo_root)
+
+
 def record_sole(repo_root: Path, tip: str | None, paths: list[str], kind: str) -> None:
-    """Append one row per verdict cleared by Fable alone. Never raises: the record is for
-    counting later, and a write failure must not change the push decision."""
+    """Append one row per PUSH cleared by Fable alone, in the main checkout's sole ledger.
+    Never raises: the record is for counting later, and a write failure must not change the
+    push decision."""
     row = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "kind": kind,
            "tip": tip, "paths": sorted(set(paths)), "until": FABLE_SOLE_UNTIL.isoformat()}
     try:
-        with open(Path(repo_root) / SOLE_LEDGER, "a", encoding="utf-8") as fh:
+        with open(sole_ledger_root(repo_root) / SOLE_LEDGER, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(row) + "\n")
     except OSError:
         pass
@@ -817,7 +829,7 @@ def families_cover(fams: set, need: int, standin_used: list, pth: str,
 
 
 def check(repo_root: Path, changes: list[tuple[str, int, int]],
-          since: float, tip: str | None = None) -> Verdict:
+          since: float, tip: str | None = None, record: bool = False) -> Verdict:
     """Block a qualifying push that no verification covers.
 
     TWO KEYS, chosen per row (owner ruling, 2026-11-16: "Tree hash").
@@ -958,7 +970,8 @@ def check(repo_root: Path, changes: list[tuple[str, int, int]],
             v.message += (f"; NOTE: {len(sole_used)} path(s) cleared with Fable as sole reviewer "
                           f"(no outside family; until {FABLE_SOLE_UNTIL.isoformat()}; recorded in "
                           f"{SOLE_LEDGER})")
-            record_sole(repo_root, tip, sole_used, "check")
+            if record:   # only the real push records; previews (suite_record) do not
+                record_sole(repo_root, tip, sole_used, "check")
         return v
 
     v.blocked = True
@@ -997,7 +1010,8 @@ def check(repo_root: Path, changes: list[tuple[str, int, int]],
     return v
 
 
-def check_chain(repo_root: Path, base: str, tip: str | None) -> Verdict | None:
+def check_chain(repo_root: Path, base: str, tip: str | None,
+                record: bool = False) -> Verdict | None:
     """The gate for a push of merge commits (owner ruling, 2026-11-18: "No PRs").
 
     land_branch.py --merge-push builds M1 = merge(main, b1), M2 = merge(M1, b2), ...
@@ -1113,7 +1127,8 @@ def check_chain(repo_root: Path, base: str, tip: str | None) -> Verdict | None:
             v.message += (f"; NOTE: {len(sole_used)} path(s) cleared with Fable as sole reviewer "
                           f"(no outside family; until {FABLE_SOLE_UNTIL.isoformat()}; recorded in "
                           f"{SOLE_LEDGER})")
-            record_sole(repo_root, tip, sole_used, "chain")
+            if record:
+                record_sole(repo_root, tip, sole_used, "chain")
         return v
     v.blocked = True
     parts = [f"This push {v.reason}."]
@@ -1289,9 +1304,11 @@ def main(argv=None) -> int:
                   f"  recorded; total waivers: {waiver_count(root)}", file=sys.stderr)
         return 0
 
-    v = check_chain(root, args.base, args.tip) if args.base else None
+    # record=True: this is the pre-push hook's call, the one place a sole-cleared verdict
+    # is a push and not a preview (suite_record's pre-check calls check_chain directly).
+    v = check_chain(root, args.base, args.tip, record=True) if args.base else None
     if v is None:
-        v = check(root, changes, since=args.since, tip=args.tip)
+        v = check(root, changes, since=args.since, tip=args.tip, record=True)
     if v.blocked:
         print(f"\nBLOCKED: cross-model verification\n\n{v.message}\n", file=sys.stderr)
         return 2

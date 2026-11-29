@@ -1318,3 +1318,10 @@ def test_the_sole_window_needs_a_fable_row(monkeypatch):
     monkeypatch.setattr(ls.cmg, "fable_sole_active", lambda today=None: True)
     assert ls.with_standin(set()) == set()
     assert ls.with_standin({"openai"}) == {"openai"}
+
+
+def test_the_sole_window_names_both_slots(monkeypatch):
+    """standin-1205 F5: with Fable alone in the sole window, both slots are named, in order."""
+    monkeypatch.setattr(ls.cmg, "fable_sole_active", lambda today=None: True)
+    assert ls.standin_slot({"anthropic"}) == "codex and grok"
+    assert ls.standin_slot({"anthropic", "xai"}) == "codex"
