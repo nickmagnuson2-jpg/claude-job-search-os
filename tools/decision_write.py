@@ -49,7 +49,7 @@ Usage:
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py add --owner <workstream|org> \
       --class <class> --question "..." --option "a: ..." --option "b: ..." --acts "..." \
       --predict a --predict-reason "..." [--usd N|unknown] [--commitment] [--by <session>] \
-      --lean "a: <why>" --rests-on <path>:<line> [--rests-on ...] --if-nothing "..." \
+      (--lean "a: <why>" | --blind) --rests-on <path>:<line> [--rests-on ...] --if-nothing "..." \
       --group time-bound|role|policy [--by-date YYYY-MM-DD (time-bound only)]
       [--why-not-answered "<why the cited ruling does not cover this>"]
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py topic-add --key <slug> --pattern <regex> \
@@ -85,6 +85,20 @@ not be recorded (Q23, Q24, Q36), and resolve wrote no work for anyone, routed or
     rule went. learning_ledger.py reads these as its rulings lane.
   - NONE: `RULING Q12 | option: none | ...` records a ruling that rejects every option (outcome
     new-direction, a correction on the ladder). `none` is reserved: add refuses it as a label.
+
+Blind questions of any class (S26, overnight 2026-11-29). The owner's rule that night: questions
+for him are asked "blind, options only". Before, only a BLIND_CLASSES class could be asked with no
+lean, so a design question asked blind had to be filed under the wrong class, where it counted in
+that class's R1 measure. `add --blind` stores no lean (lean and lean_label None, lean_shown False)
+on any class and keeps the class as given; every reader already reads lean_shown False as blind,
+so the ruling counts as a blind ruling of its own class. --blind with --lean is refused. A question
+whose lean was already shown is never re-asked blind: --blind refuses (lean_already_shown) when the
+queue holds an asked event, open or resolved, under ANY owner (the owner saw the lean whoever asked),
+with the same question text under norm() (lowercased, whitespace runs collapsed, ends stripped) and
+a lean that was shown: stamped lean_shown True, shown by a chat-box capture, or not provably hidden
+(a lean or lean_label stored, or a record hash that no longer matches: fail closed). A reworded
+re-ask passes that check; a chat-box capture that showed a lean still makes the ruling count shown
+(seen_stamps), and the sealed record hash catches a hand-edited stamp.
 """
 import argparse
 import hashlib
@@ -588,6 +602,13 @@ def cmd_add(p: dict, a) -> dict:
         for q in open_questions(events).values():
             if q["owner"] == owner and norm(q["question"]) == norm(a.question):
                 raise Refusal("duplicate_question", f"{q['id']} already asks this", existing=q["id"])
+        if lean["lean_shown"] is False:
+            captures, _problems = read_lines(p["asks"]) if "asks" in p else ([], [])
+            shown = shown_before(events, a.question, captures)
+            if shown is not None:
+                raise Refusal("lean_already_shown", f"{shown} asked this with a shown lean; a question "
+                                                    "whose lean was shown is never re-asked blind",
+                              existing=shown)
         # Ids come from BOTH files: an add interrupted between its two appends leaves a prediction
         # with no question, and its id must never be handed out again.
         used = [e["id"] for e in events if e.get("type") == "asked"] + [x.get("id") for x in preds]
@@ -617,15 +638,51 @@ def cmd_add(p: dict, a) -> dict:
     return {"status": "ok", "question": public_view(q), **extra}
 
 
+def capture_shown_ids(captures: list | None) -> set:
+    """Question ids a chat-box capture SHOWED a lean for, at any time: a sealed, unedited ask row
+    with an answer and a shown lean, about one question (primary_qid), as seen_stamps reads it."""
+    out = set()
+    for c in captures or []:
+        if (isinstance(c, dict) and c.get("type") == "ask" and c.get("answer") is not None
+                and c.get("shown_lean") and record_hash(c) == c.get("record_hash")):
+            qid = primary_qid(c)
+            if qid is not None:
+                out.add(qid)
+    return out
+
+
+def lean_was_shown(e: dict, via_box: set) -> bool:
+    """Whether an asked event's lean may have reached the owner. Fails closed (Grok r1 F2): a lean
+    or lean_label stored, or an edited record, counts as shown, so a hand-flipped stamp never opens
+    a blind re-ask."""
+    return (e.get("lean_shown") is True or e.get("id") in via_box
+            or e.get("lean") is not None or e.get("lean_label") is not None
+            or record_hash(e) != e.get("record_hash"))
+
+
+def shown_before(events: list, question: str, captures: list | None = None):
+    """The id of an asked event, open or resolved, under any owner (Fable r1 F1), with the same
+    question under norm() whose lean was shown (lean_was_shown), else None; the first such event
+    wins. Captures are the chat-box rows (capture_shown_ids)."""
+    via_box = capture_shown_ids(captures)
+    for e in events:
+        if (e.get("type") == "asked" and norm(e.get("question") or "") == norm(question)
+                and lean_was_shown(e, via_box)):
+            return e.get("id")
+    return None
+
+
 def lean_fields(p: dict, a, labels: list) -> dict:
     """The fields rule 8 requires on every new question: the lean (an option label and why), the
     data lines it rests on (each must exist in the main checkout), what happens if Nick does
     nothing, and the group (time-bound needs a date; no other group takes one).
-    A class in BLIND_CLASSES takes NO lean: one given is refused, so a shown lean can never be
-    stored on a question the ladder counts as blind. Its other fields are context and stay."""
-    blind = a.cls in BLIND_CLASSES
+    A class in BLIND_CLASSES, or any class with --blind, takes NO lean: one given is refused, so a
+    shown lean can never be stored on a question the ladder counts as blind. Its other fields are
+    context and stay."""
+    blind = a.cls in BLIND_CLASSES or bool(getattr(a, "blind", False))
     if blind and a.lean is not None:
-        raise Refusal("lean_on_blind_class", f"{a.cls} is asked blind (BLIND_CLASSES): drop --lean")
+        why = "BLIND_CLASSES" if a.cls in BLIND_CLASSES else "--blind"
+        raise Refusal("lean_on_blind_class", f"{a.cls} is asked blind here ({why}): drop --lean")
     if not blind and a.lean is None:
         raise Refusal("lean_required", f"--lean is required for class {a.cls} (rule 8)")
     for name, val in (("lean", a.lean), ("if-nothing", a.if_nothing)):
@@ -1247,7 +1304,11 @@ def parser() -> argparse.ArgumentParser:
     add.add_argument("--by", default="unknown", help="the session adding the question")
     add.add_argument("--dry-run", action="store_true")
     add.add_argument("--lean", default=None,
-                     help="'<option label>: <why>', shown to Nick (rule 8); refused on a BLIND_CLASSES class")
+                     help="'<option label>: <why>', shown to Nick (rule 8); refused with --blind or on a "
+                          "BLIND_CLASSES class")
+    add.add_argument("--blind", action="store_true",
+                     help="ask with NO lean, any class (the class is kept); refused with --lean, and "
+                          "for a question already asked with a shown lean")
     add.add_argument("--rests-on", action="append", required=True,
                      help="'<repo-relative path>:<line>' the lean rests on; repeatable")
     add.add_argument("--if-nothing", required=True, help="what happens if Nick does nothing")
