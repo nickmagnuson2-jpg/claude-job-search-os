@@ -35,9 +35,9 @@ def reconcile_candidates(candidates, pipeline_path):
     `Acme` / `Acme AI` and `Beacon` / `Beacon.ai` passed it.
 
     A name that resolves to any pipeline company, open or closed, is dropped as known:
-    the collector's own policy (load_known_names) is that a company Nick looked at and
+    the collector's own policy (load_known_names) is that a company the user looked at and
     turned down is never re-proposed. A near-match is kept and marked `possible_match`,
-    because whether it is the same company is Nick's call. If the check cannot run,
+    because whether it is the same company is the user's call. If the check cannot run,
     candidates pass through unchanged.
     """
     try:
@@ -163,7 +163,7 @@ def main():
             cands = reconcile_candidates(cands, PIPELINE)
             cands = score_company_candidates(cands, weights, preset.get("keywords"))
         fresh, updated = diff_unseen(cands, set(seen.get(name, [])))
-        # Decision 3, funnel-intake.md (Nick, 2026-11-06): discovery output goes to the
+        # Decision 3, funnel-intake.md (owner ruling, 2026-11-06): discovery output goes to the
         # queue /standup reads, not the inbox. The inbox was a drain nothing read:
         # 36 unreviewed blocks on 10/19, 44 on 11/17.
         if fresh and not queue_fresh(name, entity, fresh, args.today):

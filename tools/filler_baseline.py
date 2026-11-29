@@ -4,7 +4,7 @@
 WHY THIS EXISTS
 ---------------
 A debrief once reported "lowest filler density in the corpus, on the highest
-Nick-word count in the corpus." Measured over the actual corpus it was 8th of 37 real
+user-word count in the corpus." Measured over the actual corpus it was 8th of 37 real
 calls. The splitter had been validated -- correctly, against three already-logged files --
 and that validation was then treated as licence for a corpus-wide superlative assembled
 from a five-row hand-picked comparison table. 13th fire of
@@ -144,17 +144,17 @@ def parse_file(p: Path) -> dict:
     # Delegated to meeting_vocab so the three on-disk label formats are decoded in ONE
     # place. Hardcoding `Me:` here is what made 5 Microphone:/Speaker: transcripts score
     # zero and vanish from the baseline (2026-08-24).
-    nick, them = split_transcript_turns(raw)
-    if not nick and not them:
+    own, them = split_transcript_turns(raw)
+    if not own and not them:
         return {
             "file": p.name, "excluded": True,
             "reason": ("corrupted speaker labels -- parses to zero turns "
                        f"({corrupt} dict-shaped labels found)")
             if corrupt else "no recognised speaker labels (solo note, or a new label format)",
         }
-    nw = sum(len(t.split()) for t in nick)
+    nw = sum(len(t.split()) for t in own)
     tw = sum(len(t.split()) for t in them)
-    text = " ".join(nick).lower()
+    text = " ".join(own).lower()
     counts = {k: len(re.findall(v, text)) for k, v in CORE.items()}
     extra = {k: len(re.findall(v, text)) for k, v in EXTRA.items()}
     core = sum(counts.values())
@@ -219,7 +219,7 @@ def main() -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--scope", choices=["real", "all"], default="real")
     ap.add_argument("--min-words", type=int, default=300,
-                    help="exclude transcripts below this Nick-word count; density is noise "
+                    help="exclude transcripts below this user-word count; density is noise "
                          "on short samples (default 300)")
     ap.add_argument("--rank", metavar="SUBSTRING",
                     help="report one file's rank WITH its denominator and scope")
@@ -249,7 +249,7 @@ def main() -> int:
             return 1
         r = hits[0]
         claim = (f"{r['density_pct']}% filler, rank {r['rank']} of {d['denominator']} "
-                 f"({args.scope} calls, >={args.min_words} Nick-words)")
+                 f"({args.scope} calls, >={args.min_words} user-words)")
         out = {"status": "ok", "file": r["file"], "rank": r["rank"],
                "denominator": d["denominator"], "scope": args.scope,
                "min_words": args.min_words, "density_pct": r["density_pct"],

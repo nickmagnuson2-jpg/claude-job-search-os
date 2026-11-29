@@ -5,7 +5,7 @@ description: Pull recent Wispr Flow voice dictations and use them in the current
 
 # Wispr — Voice Dictation Ingest
 
-Bridge between Wispr Flow's voice-captured Notes and the current Claude conversation. Lets Nick dictate context (for thank-you notes, debriefs, brain dumps, mid-task captures) and have it land in the conversation as text Claude can use immediately.
+Bridge between Wispr Flow's voice-captured Notes and the current Claude conversation. Lets the user dictate context (for thank-you notes, debriefs, brain dumps, mid-task captures) and have it land in the conversation as text Claude can use immediately.
 
 ## When to invoke
 
@@ -13,7 +13,7 @@ Bridge between Wispr Flow's voice-captured Notes and the current Claude conversa
 - `/wispr` (with or without arguments)
 - "Pull my wispr" / "grab my voice notes" / "ingest the wispr"
 - "I just dictated" / "I'm done dictating" / "I dictated some things"
-- After Nick said he'd dictate and now signals he's back
+- After the user said he'd dictate and now signals he's back
 
 **Do NOT auto-invoke** — only on user signal. Voice capture is intentional; respect that.
 
@@ -52,12 +52,12 @@ If `Found: 0`:
 Look at the last 5–10 turns of conversation. Two cases:
 
 **Case A — Active task waiting on this content.** Examples:
-- Drafting thank-you notes after a call and Nick said he'd dictate context per person
-- Building a CV angle and Nick said he'd dictate his own framing
-- Post-call debrief workflow and Nick is dictating takeaways
-- Cover letter problem-statement work and Nick is dictating "their problem"
+- Drafting thank-you notes after a call and the user said he'd dictate context per person
+- Building a CV angle and the user said he'd dictate his own framing
+- Post-call debrief workflow and the user is dictating takeaways
+- Cover letter problem-statement work and the user is dictating "their problem"
 
-→ **Apply the content to that workflow.** Do not ask. Surface the transcript first (so Nick can see what landed), then proceed with the task.
+→ **Apply the content to that workflow.** Do not ask. Surface the transcript first (so the user can see what landed), then proceed with the task.
 
 **Case B — No active task that needs this.** Conversation is in a planning, status, or general state.
 
@@ -85,11 +85,11 @@ Always show the user what Wispr captured, formatted for readability:
 {full content}
 ```
 
-For long transcripts (>500 chars per chunk), still show the full text — voice captures lose meaning when summarized. If 5+ chunks, lead with a 1-line summary per chunk and offer "show all in full" if Nick wants.
+For long transcripts (>500 chars per chunk), still show the full text — voice captures lose meaning when summarized. If 5+ chunks, lead with a 1-line summary per chunk and offer "show all in full" if the user wants.
 
 ### Step 4.5: Date + framing anchor check (MANDATORY before any dated reflection file)
 
-Before writing ANY file whose name encodes a date (`YYYY-MM-DD-*.md` in `data/reflections/` or `<personal-vault>/data/reflections/`), perform this check and surface the result to Nick. Do NOT write the file until Nick has confirmed the date and framing.
+Before writing ANY file whose name encodes a date (`YYYY-MM-DD-*.md` in `data/reflections/` or `<personal-vault>/data/reflections/`), perform this check and surface the result to the user. Do NOT write the file until the user has confirmed the date and framing.
 
 **Origin:** A post-interview voice note was routed to a filename that used the Wispr capture date instead of the event date stated in the note, and was labeled pre-interview when the calendar already showed the interview had happened. See [[feedback_reflection_event_date_not_capture_date]]. This is the same gap-filling failure mode as [[feedback_silent_gap_filling_on_screenshot_parsing]] and [[feedback_cross_context_name_conflation]], third documented occurrence, hence structural enforcement here.
 
@@ -100,27 +100,27 @@ Before writing ANY file whose name encodes a date (`YYYY-MM-DD-*.md` in `data/re
 2. **Resolve the anchor to an absolute date.**
    - Explicit calendar anchor in the rumble ("May 26") → that is the filename date. Authoritative.
    - Relative anchor ("yesterday", "this morning") → resolve against the Wispr capture date, BUT recognize the capture itself may lag the event by hours-to-days. If the relative anchor is ambiguous, ask.
-   - No anchor at all → filename date = Wispr capture date, AND state that explicitly so Nick can correct.
+   - No anchor at all → filename date = Wispr capture date, AND state that explicitly so the user can correct.
 
-3. **Scan for any scheduled event the rumble references.** Check `data/job-pipeline.md` first (authoritative for interview/round dates), then the memory corpus: MEMORY.md's Critical Context block covers only always-visible facts now — full event-level detail (e.g., an interviewer dossier memory with "Runs Mon 3/2 case") lives in `memory/index-coaching.md` or `memory/index-projects.md` (check MEMORY.md's Topic Shards router table if unsure which). If the rumble mentions an interview, call, deadline, or other event found in any of these, the pre/post/upcoming framing in the filename MUST be consistent with that calendar. Concretely: if the source says event X is on date D, and the rumble is dated >D, the framing is "post-X", not "pre-X". If you cannot find the event anywhere but the rumble suggests one is scheduled, ask Nick to confirm the date.
+3. **Scan for any scheduled event the rumble references.** Check `data/job-pipeline.md` first (authoritative for interview/round dates), then the memory corpus: MEMORY.md's Critical Context block covers only always-visible facts now — full event-level detail (e.g., an interviewer dossier memory with "Runs Mon 3/2 case") lives in `memory/index-coaching.md` or `memory/index-projects.md` (check MEMORY.md's Topic Shards router table if unsure which). If the rumble mentions an interview, call, deadline, or other event found in any of these, the pre/post/upcoming framing in the filename MUST be consistent with that calendar. Concretely: if the source says event X is on date D, and the rumble is dated >D, the framing is "post-X", not "pre-X". If you cannot find the event anywhere but the rumble suggests one is scheduled, ask the user to confirm the date.
 
-4. **Surface the proposal to Nick in one line BEFORE writing.** Format:
+4. **Surface the proposal to the user in one line BEFORE writing.** Format:
 
    > Proposing: `<filename>` — date from <"rumble first line" | "Wispr capture (no anchor in text)" | "relative anchor resolved against capture">; framing <pre/post/none> based on <pipeline/memory event reference | no scheduled event referenced>. Confirm?
 
-   Do NOT write the file until Nick confirms. A rename after-the-fact requires updating wiki-links from anywhere it was referenced (the [[wispr-YYYY-MM-DD-HHMMSS-*]] back-pointer from any synthesis destination, plus the source archive in `~/Documents/Obsidian/00-voice-corpus-archive/`).
+   Do NOT write the file until the user confirms. A rename after-the-fact requires updating wiki-links from anywhere it was referenced (the [[wispr-YYYY-MM-DD-HHMMSS-*]] back-pointer from any synthesis destination, plus the source archive in `~/Documents/Obsidian/00-voice-corpus-archive/`).
 
 **Anti-patterns this step is designed against:**
 
-- **Capture-timestamp-as-event-date.** The Wispr DB's modified-after timestamp is when Wispr saw the note, not when Nick was reflecting. They are routinely hours-to-days apart.
+- **Capture-timestamp-as-event-date.** The Wispr DB's modified-after timestamp is when Wispr saw the note, not when the user was reflecting. They are routinely hours-to-days apart.
 - **Pre/post labels invented from rumble mood alone.** "Anxious about the onsite" reads pre-event to a naive scan, but the same mood applies post-event during waiting. The calendar in MEMORY.md resolves the ambiguity.
 - **Silent rename later.** Once a reflection is referenced via [[wiki-link]] from a synthesis destination, renaming the file orphans the link. Get the name right at write-time.
 
-**Skip this step ONLY when:** the destination is not a dated reflection file — i.e., living-log appends via `living_log_append.py` (where the date is an explicit arg Nick can see), `data/inbox.md` routing (no per-entry filename), or mid-task application where no file is written.
+**Skip this step ONLY when:** the destination is not a dated reflection file — i.e., living-log appends via `living_log_append.py` (where the date is an explicit arg the user can see), `data/inbox.md` routing (no per-entry filename), or mid-task application where no file is written.
 
 ### Step 4.7: Topic-match gate (MANDATORY when a topic is claimed)
 
-Before assembling a routing proposal or applying the transcript, **verify that the pulled chunks actually mention the topic that was claimed** — either by Nick (preceding conversation: "I just dictated about Acme AI prep") or by Claude's intent detection in Step 3 (inferred topic from filename, recent calendar, or surrounding conversation).
+Before assembling a routing proposal or applying the transcript, **verify that the pulled chunks actually mention the topic that was claimed** — either by the user (preceding conversation: "I just dictated about Acme AI prep") or by Claude's intent detection in Step 3 (inferred topic from filename, recent calendar, or surrounding conversation).
 
 **When the gate fires:**
 - A topic claim was made (explicit user phrase, OR Claude inferred a specific topic in Step 3)
@@ -144,7 +144,7 @@ Before assembling a routing proposal or applying the transcript, **verify that t
 Pulled N chunks; zero contain any of: <keyword list>.
 
 This usually means:
- (a) the topic claim is wrong (Nick dictated something different than expected)
+ (a) the topic claim is wrong (the user dictated something different than expected)
  (b) the pull window is wrong (different time range than the dictation)
  (c) Wispr-rendering swapped the topic word for a near-variant (per
      memory/feedback_default_to_canonical_spelling_when_memory_flags_wispr_rendering)
@@ -153,7 +153,7 @@ Options:
  1. Re-pull with different parameters (correct topic, different time window)
  2. Override and proceed — the claim was wrong, route the chunks anyway
     based on actual content
- 3. Surface the actual chunks for Nick to review and re-direct
+ 3. Surface the actual chunks for the user to review and re-direct
 ```
 
 Default to option 3 when in doubt — never silently proceed to Step 5 with a mismatched topic claim.
@@ -169,7 +169,7 @@ Default to option 3 when in doubt — never silently proceed to Step 5 with a mi
 
 ### Step 5: Apply or route
 
-**Apply (Case A or "use now"):** Use the transcript as input to the active workflow. Quote the relevant phrases when scaffolding so Nick can verify Claude understood his voice.
+**Apply (Case A or "use now"):** Use the transcript as input to the active workflow. Quote the relevant phrases when scaffolding so the user can verify Claude understood his voice.
 
 **Route (Case B or "route to inbox"):** Write to `data/inbox.md` **through the locked
 writer, never a raw Write/Edit** — one call per dictation chunk:
@@ -214,7 +214,7 @@ captured: YYYY-MM-DD HH:MM
 ---
 ```
 
-`voice: pure-voice` is non-negotiable — the file is Nick's verbatim dictation, no agent rewriting. The same label MUST be set on any new file written by this skill: dictation chunks routed verbatim to `data/inbox.md` are also `pure-voice` (no separate frontmatter needed for inbox entries since `data/inbox.md` is one file; if substantive enough to break out into its own file, frontmatter applies).
+`voice: pure-voice` is non-negotiable — the file is the user's verbatim dictation, no agent rewriting. The same label MUST be set on any new file written by this skill: dictation chunks routed verbatim to `data/inbox.md` are also `pure-voice` (no separate frontmatter needed for inbox entries since `data/inbox.md` is one file; if substantive enough to break out into its own file, frontmatter applies).
 
 The new reflection file MUST also include `[[wiki-links]]` to:
 - Related prior reflections (e.g., `[[2026-04-27-role-closure]]`)
@@ -243,13 +243,13 @@ The script is the ONLY sanctioned writer (deterministic, verbatim — it never p
 - **DB not found:** Tell user the path checked (`~/Library/Application Support/Wispr Flow/flow.sqlite`) and ask if Wispr Flow is installed/running.
 - **All chunks low-signal** (test/empty/file-uri): script auto-skips those. Tell user "Pulled N chunks, all filtered as low-signal (test/empty/etc.). Try `/wispr all` if you think real content was missed."
 - **Mixed relevance:** if some chunks clearly belong in the active workflow and others are unrelated captures, propose a split: "Chunks 1 and 3 are about Casey — feeding into the thank-you. Chunk 2 looks like a separate capture — route to inbox?"
-- **Nick said he'd dictate but pull returns nothing:** check if Wispr Flow is open and synced. The DB only updates when Wispr's local app sees the dictation. Suggest manually checking the Wispr app, or widening the window.
-- **Cross-device dictation:** Wispr syncs phone + desktop. Phone notes typically arrive within seconds via cloud. If Nick dictated on phone and the pull is empty, sync may be lagging — wait 10–20 seconds, retry.
-- **Edited Wispr notes don't re-import:** if Nick edits a previously-pulled Note in Wispr Flow, the edit isn't picked up by default (state's `imported_ids` blocks it). To re-pull an edited note: delete the file in `~/Documents/Obsidian/00-voice-corpus-archive/` and run `/wispr all`. Rare in practice — Wispr notes are typically write-once.
+- **The user said he'd dictate but pull returns nothing:** check if Wispr Flow is open and synced. The DB only updates when Wispr's local app sees the dictation. Suggest manually checking the Wispr app, or widening the window.
+- **Cross-device dictation:** Wispr syncs phone + desktop. Phone notes typically arrive within seconds via cloud. If the user dictated on phone and the pull is empty, sync may be lagging — wait 10–20 seconds, retry.
+- **Edited Wispr notes don't re-import:** if the user edits a previously-pulled Note in Wispr Flow, the edit isn't picked up by default (state's `imported_ids` blocks it). To re-pull an edited note: delete the file in `~/Documents/Obsidian/00-voice-corpus-archive/` and run `/wispr all`. Rare in practice — Wispr notes are typically write-once.
 
 ## Voice-corpus discipline (downstream-saver rule)
 
-Wispr captures are voice-corpus material. Nick's intentional dictations — at the desk, on a walk, after a call — are the cleanest record of how he thinks when speaking freely. Long-term reference for voice extraction (`tools/voice_extract.py` corpus), narrative pattern detection, framing rehearsals, and "what did I actually say" lookup. They MUST be reachable in the Obsidian vault graph.
+Wispr captures are voice-corpus material. The user's intentional dictations — at the desk, on a walk, after a call — are the cleanest record of how he thinks when speaking freely. Long-term reference for voice extraction (`tools/voice_extract.py` corpus), narrative pattern detection, framing rehearsals, and "what did I actually say" lookup. They MUST be reachable in the Obsidian vault graph.
 
 **Rule for any downstream skill or human action that writes a Wispr-derived artifact (or an artifact informed by a Wispr capture) to disk:**
 
@@ -259,15 +259,15 @@ Wispr captures are voice-corpus material. Nick's intentional dictations — at t
 4. **When routing to `data/inbox.md`** (Case B): inbox entries are short. No wiki-link required if the capture is small (< 50 words). For substantive multi-paragraph inbox entries, add a wiki-link footer pointing to related project files or `[[two-tier-capture]]`.
 5. **Disambiguate filenames** that exist in multiple folders (e.g., `[[projects/zuora]]` vs `[[company-notes/zuora]]`).
 6. **Skip wiki-links** for `data/project-background/` files (sealed by design).
-7. **Explicit-instruction rule:** when a Wispr chunk explicitly says "add this thought to X", "queue this up", "put this in the workbook", "add a to-do for X", or any other directive that converts the rumble into an action against another file — the destination artifact MUST include a `(Source: [[wispr-YYYY-MM-DD-HHMMSS-slug]], Wispr HH:MM.)` footer pointing back to the source vault file. This applies to inbox entries, workbook addenda, project-file updates, conviction docs, etc. Rationale: the explicit instruction is high-signal voice corpus — the linkage lets future-Nick (or downstream skills) trace the synthesized version back to the moment of intent.
+7. **Explicit-instruction rule:** when a Wispr chunk explicitly says "add this thought to X", "queue this up", "put this in the workbook", "add a to-do for X", or any other directive that converts the rumble into an action against another file — the destination artifact MUST include a `(Source: [[wispr-YYYY-MM-DD-HHMMSS-slug]], Wispr HH:MM.)` footer pointing back to the source vault file. This applies to inbox entries, workbook addenda, project-file updates, conviction docs, etc. Rationale: the explicit instruction is high-signal voice corpus — the linkage lets the user later (or downstream skills) trace the synthesized version back to the moment of intent.
 
 The principle: the moment a Wispr capture leaves the 00-voice-corpus-archive archive and lands somewhere referenced (reflection, project file, output artifact), the wiki-link discipline kicks in. The graph connects the voice corpus to wherever it informed work.
 
 ## Behavior notes
 
-- **Voice purity:** The script reads only the `Notes` table (intentional captures), never `History` (raw dictation noise). Transcripts surfaced in chat are faithful to what Nick spoke.
+- **Voice purity:** The script reads only the `Notes` table (intentional captures), never `History` (raw dictation noise). Transcripts surfaced in chat are faithful to what the user spoke.
 - **Vault-first:** Files go to `~/Documents/Obsidian/00-voice-corpus-archive/` (Obsidian vault). The project's `data/inbox.md` only gets entries when Step 5 routes them. Voice archive lives in the vault; project-relevant captures live in the project.
-- **No agent rewriting of voice content.** Transcripts surface verbatim. When applying to a task (Case A), Claude scaffolds *around* Nick's voice, never replaces it.
+- **No agent rewriting of voice content.** Transcripts surface verbatim. When applying to a task (Case A), Claude scaffolds *around* the user's voice, never replaces it.
 - **State file:** `tools/.wispr-state.json` tracks the last-imported timestamp + a list of imported note IDs (capped at 500). Don't manually edit unless re-pull is needed.
 
 ## Examples
@@ -275,9 +275,9 @@ The principle: the moment a Wispr capture leaves the 00-voice-corpus-archive arc
 ### Example 1: Mid-task dictation (Case A)
 
 ```
-Nick: I'll dictate context for the thank-you notes after that call, give me a few minutes.
-[Nick steps away, dictates into Wispr Flow]
-Nick: I'm back / I'm done
+The user: I'll dictate context for the thank-you notes after that call, give me a few minutes.
+[the user steps away, dictates into Wispr Flow]
+The user: I'm back / I'm done
 
 Claude: [invokes /wispr, runs pull --print]
 Wispr — 4 dictations since 09:43:
@@ -302,7 +302,7 @@ I have context for Casey, Jordan, Riley, and Morgan. Starting with Casey's thank
 ### Example 2: Standalone capture (Case B)
 
 ```
-Nick: /wispr
+The user: /wispr
 
 Claude: [pull --print, gets 2 chunks]
 Wispr — 2 dictations:
@@ -315,7 +315,7 @@ Wispr — 2 dictations:
 
 These look like captures, not active-task input. Use now, route to data/inbox.md, or both?
 
-Nick: route both
+The user: route both
 
 Claude: [appends both to data/inbox.md, confirms]
 Saved 2 dictations to data/inbox.md.
@@ -324,12 +324,12 @@ Saved 2 dictations to data/inbox.md.
 ### Example 3: Empty pull
 
 ```
-Nick: I just dictated, pull it
+The user: I just dictated, pull it
 
 Claude: [pull --print, 0 found]
 No new dictations since last pull (cursor at 11:32). Want me to widen — try `/wispr 30m` or `/wispr 2h`?
 
-Nick: /wispr 30m
+The user: /wispr 30m
 
 Claude: [pull --since 30m --print, gets the missed chunk]
 Found it — Wispr was lagging on sync. Here's what landed:
@@ -343,7 +343,7 @@ Found it — Wispr was lagging on sync. Here's what landed:
 ### Example 4: Mixed chunks (proposed split)
 
 ```
-Nick: I'm done dictating
+The user: I'm done dictating
 
 Claude: [pull --print, gets 3 chunks]
 Wispr — 3 dictations:
@@ -369,5 +369,5 @@ Sound right?
 - Not a transcription service (Wispr does that locally)
 - Not voice synthesis (Claude doesn't speak back)
 - Not a real-time stream (poll-based, user-triggered)
-- Not auto-applied — Nick signals when to pull; Claude decides apply vs. route based on context
+- Not auto-applied — the user signals when to pull; Claude decides apply vs. route based on context
 - Not a replacement for `/remember` — `/remember` is typed; `/wispr` is voice. They route to the same inbox when capture is the intent.

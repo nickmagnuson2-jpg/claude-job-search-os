@@ -40,7 +40,7 @@ Parse the JSON output. The script reads all source files and returns:
 **Do not re-read the source files** — use these values directly in Steps 3–7. Specifically: **do NOT call Read on `data/job-todos.md` with a `limit:` parameter** — silent truncation past line 120 produces wrong rankings (origin: 2026-05-13 /standup miss + same-day /checkout fix; see `memory/feedback_todos_full_file_read_required.md`).
 
 Also read separately (not covered by the metrics script):
-- **Workstreams moved since the morning `/standup`:** run `PYTHONIOENCODING=utf-8 python3 tools/workstream_state.py --json` and read `summary.names` with each row's `previous` and `value`. A name whose row is `typed` (no probe, so no `previous` or `value`) renders as `[name]: typed, no probe`. **Never acknowledge here**: `/standup` owns the ack, so "moved" means moved since Nick last saw it. If `/standup` did not run today, say the comparison spans more than a day. A row in `error` is shown, never dropped.
+- **Workstreams moved since the morning `/standup`:** run `PYTHONIOENCODING=utf-8 python3 tools/workstream_state.py --json` and read `summary.names` with each row's `previous` and `value`. A name whose row is `typed` (no probe, so no `previous` or `value`) renders as `[name]: typed, no probe`. **Never acknowledge here**: `/standup` owns the ack, so "moved" means moved since the user last saw it. If `/standup` did not run today, say the comparison spans more than a day. A row in `error` is shown, never dropped.
 - `data/weekly-review-log.md` — for tomorrow's top 3 cross-reference (Step 6). Since 2026-10-29 its newest entry is written by Monday's `/standup` (Step 2w); `/weekly-review` was deleted.
 - `data/reflections/_longitudinal.md` (if present) — read the TOP entry only (newest). Surface 1-2 headline lines from its three axes (thinking patterns / decision biases / communication tendencies) as the longitudinal read in the checkout summary. This is the `/my-world` deep-pass output; skip silently if the file does not exist.
 
@@ -157,13 +157,13 @@ Patterns to sweep (run each in parallel, treat absent matches as no-op):
 
 Display closures under `#### System Changes` in the checkout summary as: `Auto-closed N prep todo(s): [task fragments]`.
 
-If `status: error, "Multiple matches"` is returned by any sweep, surface the matches and ask Nick before closing. Don't guess.
+If `status: error, "Multiple matches"` is returned by any sweep, surface the matches and ask the user before closing. Don't guess.
 
 Origin: an audit that found a phantom-overdue prep todo. Skill workflows can fail to close their trigger todos; `/checkout` is the daily safety net.
 
 ### Step 4c: Audit unexpected state — diagnose, don't close (mandatory)
 
-Before declaring checkout complete, audit any tracked items in unexpected state. **Don't reflexively close anything in this step.** The point is to surface gaps, name causes, and let Nick decide.
+Before declaring checkout complete, audit any tracked items in unexpected state. **Don't reflexively close anything in this step.** The point is to surface gaps, name causes, and let the user decide.
 
 Origin: 2026-05-27 task #4 reflexive close — see `memory/feedback_diagnose_unexpected_state_before_closing.md`. Family N=3 with `feedback_audit_before_claiming_done_at_session_end` + `feedback_end_of_session_gap_audit`.
 
@@ -172,17 +172,17 @@ Origin: 2026-05-27 task #4 reflexive close — see `memory/feedback_diagnose_une
 1. **Claude Code session task state.** Call `TaskList` **if it is available in this session** — it is not present in every harness build. If the tool does not exist, do NOT silently skip: state one line in the State Audit section ("`TaskList` unavailable this session — stuck-task surface not audited") and continue with the other four surfaces. An unaudited surface reported as clean is the failure this whole step exists to prevent. When available, for each task with `status: in_progress`:
    - Note when it was last updated (from the task data).
    - State your best guess at root cause: "work completed but never closed," "work blocked," "abandoned," "actively in progress."
-   - Surface the task + cause to Nick. Do NOT close it without explicit confirmation.
+   - Surface the task + cause to the user. Do NOT close it without explicit confirmation.
 
 2. **Job-todos overdue >7 days.** From `active_remaining` (Step 1 output), filter for items where `due` is more than 7 days in the past AND status is still `Pending`. For each:
    - State why it's overdue (trigger event happened but skill didn't close? skill never ran? trigger never fired?).
-   - Don't auto-close. Surface for Nick's decision.
+   - Don't auto-close. Surface for the user's decision.
 
 3. **Pipeline entries with no movement in 14+ days.** From `pipeline_snapshot.active_process`, identify stages that haven't changed in 2+ weeks. State whether this is normal cadence (recruiter ghosting) or unexpected (mid-process stall). Don't change stages — just flag.
 
 4. **Networking contacts with pending follow-ups overdue.** From `networking_activity`, identify contacts with pending to-dos past their due date. Surface for follow-up decision.
 
-5. **Overdue todos that read as already-done.** For each `Pending` todo in `active_remaining` overdue by 7+ days (same set as audit #2), fuzzy-match its text against the top 5 entries of `data/accomplishments.md` and `data/decisions.md`, plus today's `substantive_work` output paths — not just today's Done list, since this catches work completed on an earlier day whose todo was never closed (e.g. a "ship N projects" todo left open for weeks after the last of N shipped). A match is a strong keyword/entity overlap (same project name, same deliverable noun), not a topic-level resemblance. Surface each candidate match for Nick's confirm; on "yes, close it," run `todo_write.py done`. Never auto-close — this is a fuzzy match, more error-prone than the exact-slug patterns in Step 4b. Origin: 2026-07-09 — two High-priority todos (a shipped-project todo and a completed voice-pass todo) sat open for weeks/a day respectively and surfaced as false "Today's Top 3" items in `/standup` before Nick caught it.
+5. **Overdue todos that read as already-done.** For each `Pending` todo in `active_remaining` overdue by 7+ days (same set as audit #2), fuzzy-match its text against the top 5 entries of `data/accomplishments.md` and `data/decisions.md`, plus today's `substantive_work` output paths — not just today's Done list, since this catches work completed on an earlier day whose todo was never closed (e.g. a "ship N projects" todo left open for weeks after the last of N shipped). A match is a strong keyword/entity overlap (same project name, same deliverable noun), not a topic-level resemblance. Surface each candidate match for the user's confirm; on "yes, close it," run `todo_write.py done`. Never auto-close — this is a fuzzy match, more error-prone than the exact-slug patterns in Step 4b. Origin: 2026-07-09 — two High-priority todos (a shipped-project todo and a completed voice-pass todo) sat open for weeks/a day respectively and surfaced as false "Today's Top 3" items in `/standup` before the user caught it.
 
 **Display under a new section `#### State Audit (diagnose, don't close)`** in the checkout summary. Format:
 
@@ -198,7 +198,7 @@ Origin: 2026-05-27 task #4 reflexive close — see `memory/feedback_diagnose_une
 
 ### Step 4d: Granola debrief cascade (propose only)
 
-Scan today's Granola meetings for calls that were never debriefed, and surface them so the day's residue is visible before checkout closes. **Propose only. Never auto-run `/debrief`** — `/debrief` is Nick-first cold-scoring, and auto-running it inside `/checkout` would corrupt that methodology.
+Scan today's Granola meetings for calls that were never debriefed, and surface them so the day's residue is visible before checkout closes. **Propose only. Never auto-run `/debrief`** — `/debrief` is user-first cold-scoring, and auto-running it inside `/checkout` would corrupt that methodology.
 
 Origin: an external personal-OS system's `/eod` cascade (E3, build queue 2026-05-28). Composes with the T7 raw-Granola precondition gate in `/debrief`.
 
@@ -226,7 +226,7 @@ Origin: an external personal-OS system's `/eod` cascade (E3, build queue 2026-05
 
 ### Step 4e: Surface accomplishment candidates (propose, never auto-log)
 
-Scan the day's work for milestone-level wins worth logging to `data/accomplishments.md`, and PROPOSE them for Nick's confirmation. This is the evidence-grounded counterpart to the silent-failure probe: checkout already computed the day's artifacts, so a real win should not depend on Nick remembering to mention it.
+Scan the day's work for milestone-level wins worth logging to `data/accomplishments.md`, and PROPOSE them for the user's confirmation. This is the evidence-grounded counterpart to the silent-failure probe: checkout already computed the day's artifacts, so a real win should not depend on the user remembering to mention it.
 
 **Inputs (all from Step 1 — no new reads):** `substantive_work` (outputs, memories, reflections, inbox), the day's `#### System Changes`, and any win-shaped reflection in `substantive_work.reflections_paths`.
 
@@ -239,14 +239,14 @@ Scan the day's work for milestone-level wins worth logging to `data/accomplishme
 
 **De-dupe:** read the top entries of `data/accomplishments.md` and skip anything already logged today or already proposed this session.
 
-**Output:** feed candidates into the `#### Accomplishments check` block in Step 6. On Nick's explicit confirmation, append via:
+**Output:** feed candidates into the `#### Accomplishments check` block in Step 6. On the user's explicit confirmation, append via:
 
 ```bash
 PYTHONIOENCODING=utf-8 python3 tools/remember_apply.py \
   --note-file <tmpfile> --destinations '[{"type":"accomplishment"}]' --repo-root .
 ```
 
-Match the file's entry style: a `What landed:` / `Why it matters:` / `Source:` body. The script writes a bare `## YYYY-MM-DD` header with the title on the next line; after writing, merge them into `## YYYY-MM-DD: <title>` to match the existing entries (sibling-format drift observed 2026-06-13). Wait for explicit approval before writing; if Nick declines or edits the wording, honor that verbatim.
+Match the file's entry style: a `What landed:` / `Why it matters:` / `Source:` body. The script writes a bare `## YYYY-MM-DD` header with the title on the next line; after writing, merge them into `## YYYY-MM-DD: <title>` to match the existing entries (sibling-format drift observed 2026-06-13). Wait for explicit approval before writing; if the user declines or edits the wording, honor that verbatim.
 
 ### Step 4f: Resolve day context BEFORE any cadence or displacement line (mandatory)
 
@@ -272,7 +272,7 @@ On a non-working day:
 - `data/goals.md` Search Principle 4 governs the infrastructure-vs-outreach pattern
   specifically. **Read it, do not recall it** — it is a weekday-morning test by construction
   and it states the energy is "a signal, not a guilt trigger."
-- Nick's own recorded ordering is evidence about his priorities, not a schedule he owes
+- The user's own recorded ordering is evidence about his priorities, not a schedule he owes
   compliance to on his own time.
 
 **Also check the session boundary, not just the calendar boundary.** `/checkout` metrics are
@@ -383,9 +383,9 @@ Anything to capture? Run `/remember "..."` for insights, contacts, or decisions 
 **Silent-failure probe:** Did anything happen today the system didn't catch? A call that never got logged, a decision made in your head, a setback, an idea you didn't write down? If so, let's route it now.
 ```
 
-**On the silent-failure probe (Step 6 close):** this is an open-ended, reflective human prompt, not another automated scan. Step 4c audits *known* surfaces (stuck tasks, overdue todos, stalled pipeline); this probe catches what no structured audit can see because the system was never told about it. Ask it plainly, then stop and let Nick answer. Don't pre-fill guesses, don't turn it into a checklist. If Nick names something, route it via `/remember`, the relevant write script, or the right skill.
+**On the silent-failure probe (Step 6 close):** this is an open-ended, reflective human prompt, not another automated scan. Step 4c audits *known* surfaces (stuck tasks, overdue todos, stalled pipeline); this probe catches what no structured audit can see because the system was never told about it. Ask it plainly, then stop and let the user answer. Don't pre-fill guesses, don't turn it into a checklist. If the user names something, route it via `/remember`, the relevant write script, or the right skill.
 
-**On the accomplishments check (Step 4e / Step 6):** evidence-grounded by design (Nick's call, 2026-06-13) — checkout proposes from the day's real artifacts so a win isn't lost to faulty recall. Distinct from the silent-failure probe in valence (wins, not gaps) and method (grounded proposal, not open-ended). But the milestone bar is strict and ZERO candidates is the common, correct output: do NOT manufacture a win to fill the section, and never auto-log. Origin: 2026-06-13 — the commonplace-book launch was a genuine compounding win that only got captured because Nick volunteered it after the silent-failure probe; this step makes that capture structural without turning every build into an "accomplishment." Composes with the `accomplishments.md` boundary (milestone-level process wins, not daily tasks) and CLAUDE.md "never inflate."
+**On the accomplishments check (Step 4e / Step 6):** evidence-grounded by design (the user's call, 2026-06-13) — checkout proposes from the day's real artifacts so a win isn't lost to faulty recall. Distinct from the silent-failure probe in valence (wins, not gaps) and method (grounded proposal, not open-ended). But the milestone bar is strict and ZERO candidates is the common, correct output: do NOT manufacture a win to fill the section, and never auto-log. Origin: 2026-06-13 — the commonplace-book launch was a genuine compounding win that only got captured because the user volunteered it after the silent-failure probe; this step makes that capture structural without turning every build into an "accomplishment." Composes with the `accomplishments.md` boundary (milestone-level process wins, not daily tasks) and CLAUDE.md "never inflate."
 
 ### Step 7: Back up private data (closing action — mandatory, non-blocking)
 

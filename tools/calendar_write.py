@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
 """
 calendar_write.py — create, update or delete one Google Calendar event, each only after
-Nick approves that exact request with Touch ID.
+The user approves that exact request with Touch ID.
 
-Replaces the claude.ai Calendar connector's writes. Nick, 2026-10-28: "I dont love all the
+Replaces the claude.ai Calendar connector's writes. owner ruling, 2026-10-28: "I dont love all the
 access that I just gave but The Touch ID gate is nice", and "See how I did the Gmail fetch
 with the airgapped script". So this works the way gmail_fetch.py and calendar_fetch.py do:
-Nick's own OAuth client (tools/gmail_credentials.json), its OWN token file
+The user's own OAuth client (tools/gmail_credentials.json), its OWN token file
 (tools/calendar_write_token.json, gitignored, 0600), and ONE scope, calendar.events.owned,
-which allows events on calendars Nick owns and nothing else: no settings, no sharing, no
+which allows events on calendars the user owns and nothing else: no settings, no sharing, no
 other people's calendars, no mail.
 
 Enforcement tier: a check a gate reads, inside the tool. Before any request reaches Google
 the tool shows the same dialog as tools/check_calendar_mcp.py (tools/calendar_approval.py,
 one copy), signs the canonical request under the calendar-write-approval namespace with
-Nick's Secure Enclave key (Touch ID prompts), and verifies the signature. Decline, timeout,
+The user's Secure Enclave key (Touch ID prompts), and verifies the signature. Decline, timeout,
 no signer line, a failed or unverified signature, or any error: exit 2, nothing sent.
 Every decision is logged by hash to the gate's log (calendar_approval.DECISION_LOG).
 
@@ -78,7 +78,7 @@ def _when(value: str, tz: str) -> dict:
         _usage(f"not an ISO 8601 date or time: {value!r}")
     # Google wants RFC 3339, which requires seconds: "2026-10-29T09:00" got HTTP 400 on the
     # first live create (2026-10-28) while the fake service in the tests accepted it.
-    # Normalized here, before the dialog, so Nick signs and sees the value that is sent.
+    # Normalized here, before the dialog, so the user signs and sees the value that is sent.
     return {"dateTime": when.isoformat(timespec="seconds"), "timeZone": tz}
 
 
@@ -92,7 +92,7 @@ def _shown_in_full(name: str, value: str, limit: int = ca.FIELD_CHARS) -> None:
 
 
 def build_request(args) -> dict:
-    """The exact request sent to Google, which is also what Nick signs."""
+    """The exact request sent to Google, which is also what the user signs."""
     for name in ("calendar", "event_id", "title", "location", "start", "end"):
         value = getattr(args, name, None)
         if value is not None:

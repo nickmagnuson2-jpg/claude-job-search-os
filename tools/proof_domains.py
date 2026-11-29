@@ -4,7 +4,7 @@ proof_domains.py — Closed enum of the domains a prep-doc proof can belong to.
 
 WHY A CLOSED ENUM (this is the whole point of the workstream). /prep-interview binds a
 primary AND a reserve proof so that an interviewer excluding one domain mid-call does
-not leave Nick with nothing. That guarantee is only real if the two domains actually
+not leave the user with nothing. That guarantee is only real if the two domains actually
 differ. With free-text tags, `customer-experience` and `customer-ops` are different
 strings naming the SAME domain — so a naive string-compare checker goes green on a doc
 whose "reserve" would be excluded by the very same sentence that excluded the primary.

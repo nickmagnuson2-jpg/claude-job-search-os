@@ -38,7 +38,7 @@ hold," so the fix has to be recorded before a later fire can mean anything.
 ORIGIN. Three instruments re-derived in one afternoon on a client take-home:
 per-number provenance tagging, the function test for cutting, and the read-surface audit.
 All three existed in an earlier engagement corpus. `framework/deck-rubric.md` had named its own consumer
-for five weeks while nothing pointed back at it. Nick's framing, the same day: archaeology
+for five weeks while nothing pointed back at it. The user's framing, the same day: archaeology
 that does not land is waste, and half-closed strands cost twice.
 
 Usage:

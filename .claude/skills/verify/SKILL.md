@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Run second models (Codex, plus Grok and Fable) against work that matters and land the result where something reads it. Use when verifying a plan, a handoff, a build log, or a large code change before pushing; when a push is blocked by the cross-model gate; when a finished document for a named reader (a take-home, brief, deck, page or cover letter) needs an accuracy, usefulness and confidentiality review (tools/reader_review.py); or when Nick says "verify this", "have codex check this", "validate this with codex", "second opinion". Also covers the diverge mode for an independent take on a goal.
+description: Run second models (Codex, plus Grok and Fable) against work that matters and land the result where something reads it. Use when verifying a plan, a handoff, a build log, or a large code change before pushing; when a push is blocked by the cross-model gate; when a finished document for a named reader (a take-home, brief, deck, page or cover letter) needs an accuracy, usefulness and confidentiality review (tools/reader_review.py); or when the user says "verify this", "have codex check this", "validate this with codex", "second opinion". Also covers the diverge mode for an independent take on a goal.
 ---
 
 # /verify
@@ -188,7 +188,7 @@ Every run appends a row to `tools/.cross-model-ledger.jsonl`, which has two real
 
 - **`tools/cross_model_gate.py`** — the pre-push gate. A push carrying a governed
   document, a wired hook, or a large/broad code change is BLOCKED unless a verification
-  covers it, or Nick types `CODEX_VERIFY_WAIVE="why" git push`.
+  covers it, or the user types `CODEX_VERIFY_WAIVE="why" git push`.
 - **`/standup`** — surfaces open findings and the running waiver count.
 
 **Findings arrive undispositioned on purpose.** A finding stays open until someone marks
@@ -209,7 +209,7 @@ it. This section holds only what the gate cannot know.
    the tree it read (`tree`); it covers a push only when that equals the pushed tip's
    tree, so a commit after a review voids it unless the tree is unchanged (a message
    amend or same-tree re-commit keeps it). Rows with no `tree` predate 2026-11-16 and
-   are voided by any later commit. Before telling Nick to push, run the gate's dry run
+   are voided by any later commit. Before telling the user to push, run the gate's dry run
    (`cross_model_gate.py --since <newest commit's epoch> --tip <tip sha> --numstat
    <file>`); exit 0 means clear.
 
@@ -228,13 +228,13 @@ it. This section holds only what the gate cannot know.
    nothing, but a scrub it finds needs a commit, and a commit makes the earlier reviews
    stale: the gate counts a review only if it was recorded at or after the newest commit
    being pushed.
-2. **A real P0 you are not fixing: park it, tell Nick, and stop.** Parking
+2. **A real P0 you are not fixing: park it, tell the user, and stop.** Parking
    (`finding_write.py set <addr> --disposition parked --why ...`) records why it is
-   deferred. It does not unblock the push. A parked P0 blocks until Nick accepts it with
+   deferred. It does not unblock the push. A parked P0 blocks until the user accepts it with
    `finding_write.py accept`. Never run `accept` or set `CODEX_VERIFY_WAIVE` yourself:
-   nothing local can stop you, which is why every push needs Nick's Touch ID. List the
+   nothing local can stop you, which is why every push needs the user's Touch ID. List the
    addresses and reasons for him; he accepts and pushes with `! <command>`.
-3. **Never propose the waiver as the way out.** Nick, 2026-09-23: "I don't want to have
+3. **Never propose the waiver as the way out.** owner ruling, 2026-09-23: "I don't want to have
    to waive anything."
 
 `/standup` lists parked P0s awaiting acceptance by name, and shows every other parked

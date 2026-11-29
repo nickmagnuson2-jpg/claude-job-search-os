@@ -31,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from stage_vocab import is_terminal_stage  # noqa: E402
 from outreach_status import UNRESOLVED_READ_STATUSES  # noqa: E402
 from pipe_read import parse_all_rows  # noqa: E402
+from reply_classify import is_reply  # noqa: E402  (the one reply rule, 289.F2)
 from md_table import read_file_narrow as read_file  # noqa: E402
 from outreach_read import parse_rows as parse_outreach_rows  # noqa: E402
 
@@ -68,7 +69,11 @@ def reconcile_key(name: str, company: str) -> str:
 
 
 def parse_networking_interactions(networking_content: str) -> dict[str, date | None]:
-    """Parse networking.md Interaction Log to find most recent interaction date per contact.
+    """Parse networking.md Interaction Log for the most recent RECORDED REPLY per contact.
+
+    A reply is what tools/reply_classify.py says it is (owner ruling 2026-10-30): an
+    (inbound) or (two-way) type. Any other later entry, the owner's follow-up or a draft
+    logged plain, used to count and inflated the response rate (289.F2).
 
     Returns {reconcile_key: latest_interaction_date}, keyed by the normalized
     first-name + first-company-token (see reconcile_key) so reconciliation against
@@ -88,9 +93,12 @@ def parse_networking_interactions(networking_content: str) -> dict[str, date | N
         if current_key is None:
             continue
 
-        # Match #### YYYY-MM-DD | type | summary
-        entry_match = re.match(r"^####\s+(\d{4}-\d{2}-\d{2})\s*\|", line)
-        if entry_match:
+        # Match #### YYYY-MM-DD | type | summary. Only a RECORDED reply counts: an entry
+        # whose type reply_classify reads as inbound or two-way (289.F2). The owner's own
+        # follow-ups, notes and drafts (logged plain until mark-sent) are not the contact
+        # answering.
+        entry_match = re.match(r"^####\s+(\d{4}-\d{2}-\d{2})\s*\|([^|]*)", line)
+        if entry_match and is_reply(entry_match.group(2).strip()):
             try:
                 entry_date = datetime.strptime(entry_match.group(1), "%Y-%m-%d").date()
             except ValueError:

@@ -17,13 +17,13 @@ import facts  # noqa: E402
 
 SCRIPT = REPO / "tools" / "facts.py"
 
-TITLE = ('<!-- fact: role_title.acme | as_of: 2026-10-01 | source: nick "use the full title" '
+TITLE = ('<!-- fact: role_title.acme | as_of: 2026-10-01 | source: owner "use the full title" '
          '| forms: cv=Chief of Widgets, Gadgets; prose=Chief of Widgets, reporting to the CEO '
          '| rule: full title everywhere | banned: "Widget Intern"; "Engagement Lead" generic '
-         '| supersedes: "Widget Boss" until cv 2026-09-01, prose 2026-10-01, source nick -->')
+         '| supersedes: "Widget Boss" until cv 2026-09-01, prose 2026-10-01, source owner -->')
 
 
-def rec(source="nick \"x\"", as_of="2026-01-01", value="A", key="k"):
+def rec(source="owner \"x\"", as_of="2026-01-01", value="A", key="k"):
     body = f"{key} | as_of: {as_of} | source: {source} | forms: cv={value}"
     return facts.parse_record(body)
 
@@ -31,33 +31,33 @@ def rec(source="nick \"x\"", as_of="2026-01-01", value="A", key="k"):
 # ---------------------------------------------------------------- resolve: the owner's ruling
 
 def test_agent_value_never_beats_owner_value_even_when_newer():
-    owner = rec('nick "my words"', "2026-01-01", "Owner Title")
+    owner = rec('owner "my words"', "2026-01-01", "Owner Title")
     agent = rec("agent extracted", "2026-11-01", "Agent Title")
     assert facts.resolve([agent, owner]).value() == "Owner Title"
     assert facts.resolve([owner, agent]).value() == "Owner Title"
 
 
 def test_owner_file_beats_agent_and_owner_words_beat_owner_file():
-    words = rec('nick "said"', "2026-01-01", "W")
-    copied = rec("nick_file data/reflections/x.md", "2026-06-01", "F")
+    words = rec('owner "said"', "2026-01-01", "W")
+    copied = rec("owner_file data/reflections/x.md", "2026-06-01", "F")
     agent = rec("agent", "2026-11-01", "G")
     assert facts.resolve([agent, copied]).value() == "F"
     assert facts.resolve([agent, copied, words]).value() == "W"
 
 
 def test_within_a_rank_the_later_date_wins():
-    old = rec('nick "a"', "2026-01-01", "Old")
-    new = rec('nick "b"', "2026-02-01", "New")
+    old = rec('owner "a"', "2026-01-01", "Old")
+    new = rec('owner "b"', "2026-02-01", "New")
     assert facts.resolve([old, new]).value() == "New"
     assert facts.resolve([new, old]).value() == "New"
 
 
 def test_same_rank_same_date_different_values_is_a_conflict():
-    a = rec('nick "a"', "2026-01-01", "One")
-    b = rec('nick "b"', "2026-01-01", "Two")
+    a = rec('owner "a"', "2026-01-01", "One")
+    b = rec('owner "b"', "2026-01-01", "Two")
     with pytest.raises(facts.Conflict):
         facts.resolve([a, b])
-    assert facts.resolve([a, rec('nick "c"', "2026-01-01", "One")]).value() == "One"
+    assert facts.resolve([a, rec('owner "c"', "2026-01-01", "One")]).value() == "One"
 
 
 def test_resolve_of_nothing_is_none():
@@ -72,10 +72,10 @@ def test_full_record_parses_with_semicolons_inside_a_form():
     assert r.key == "role_title.acme" and r.line == 2
     assert r.forms == {"cv": "Chief of Widgets, Gadgets",
                        "prose": "Chief of Widgets, reporting to the CEO"}
-    assert r.source_kind == "nick" and r.source_detail == "use the full title"
+    assert r.source_kind == "owner" and r.source_detail == "use the full title"
     assert r.banned == [("Widget Intern", False), ("Engagement Lead", True)]
     [s] = r.supersedes
-    assert s.text == "Widget Boss" and s.source == "nick"
+    assert s.text == "Widget Boss" and s.source == "owner"
     assert s.until == {"cv": date(2026, 9, 1), "prose": date(2026, 10, 1)}
 
 
@@ -88,10 +88,10 @@ def test_a_form_value_may_carry_its_own_semicolon():
 @pytest.mark.parametrize("body,why", [
     ("k | as_of: 2026-1-01 | source: agent | forms: cv=A", "not YYYY-MM-DD"),
     ("k | as_of: 2026-13-01 | source: agent | forms: cv=A", "month"),
-    ("k | as_of: 2026-01-01 | source: nick | forms: cv=A", "quotes"),
-    ("k | as_of: 2026-01-01 | source: nick \"\" | forms: cv=A", "quotes"),
-    ("k | as_of: 2026-01-01 | source: nick_file | forms: cv=A", "path"),
-    ("k | as_of: 2026-01-01 | source: someone | forms: cv=A", "nick, nick_file or agent"),
+    ("k | as_of: 2026-01-01 | source: owner | forms: cv=A", "quotes"),
+    ("k | as_of: 2026-01-01 | source: owner \"\" | forms: cv=A", "quotes"),
+    ("k | as_of: 2026-01-01 | source: owner_file | forms: cv=A", "path"),
+    ("k | as_of: 2026-01-01 | source: someone | forms: cv=A", "owner, owner_file or agent"),
     ("k | as_of: 2026-01-01 | source: agent | forms: A", "audience=value"),
     ("k | as_of: 2026-01-01 | source: agent", "no forms"),
     ("k | source: agent | forms: cv=A", "no as_of"),
@@ -187,7 +187,7 @@ def test_get_fails_closed_on_any_malformed_record(tmp_path):
 def test_get_refuses_a_conflict(tmp_path):
     root = make_repo(tmp_path / "repo")
     with open(root / "data/profile.md", "a") as fh:
-        fh.write('<!-- fact: role_title.acme | as_of: 2026-10-01 | source: nick "other" '
+        fh.write('<!-- fact: role_title.acme | as_of: 2026-10-01 | source: owner "other" '
                  '| forms: cv=Different -->\n')
     assert run(root, "get", "role_title.acme").returncode == 2
 
@@ -383,8 +383,8 @@ def test_file_date_reads_the_mmddyy_prefix(tmp_path):
 
 
 def test_a_form_banned_by_two_records_is_one_hit_per_line():
-    a = facts.parse_record('a | as_of: 2026-01-01 | source: nick "x" | forms: cv=A | banned: "Widget Intern"')
-    b = facts.parse_record('b | as_of: 2026-01-01 | source: nick "x" | forms: cv=B | banned: "Widget Intern"')
+    a = facts.parse_record('a | as_of: 2026-01-01 | source: owner "x" | forms: cv=A | banned: "Widget Intern"')
+    b = facts.parse_record('b | as_of: 2026-01-01 | source: owner "x" | forms: cv=B | banned: "Widget Intern"')
     hits = facts.judge_text("Pat, Widget Intern\nPat, Widget Intern", {"a": a, "b": b},
                             path="output/x/112026-x-prep.md", audience="prose",
                             as_at=date(2026, 11, 27), owner="Pat Example")
@@ -392,11 +392,11 @@ def test_a_form_banned_by_two_records_is_one_hit_per_line():
 
 
 def test_a_line_naming_a_related_records_current_form_is_documenting_the_fix():
-    title = facts.parse_record('role_title.acme | as_of: 2026-01-01 | source: nick "x" | '
+    title = facts.parse_record('role_title.acme | as_of: 2026-01-01 | source: owner "x" | '
                                'forms: cv=Chief of Widgets | banned: "Widget Intern"')
-    boss = facts.parse_record('reports_to.acme | as_of: 2026-01-01 | source: nick "x" | '
+    boss = facts.parse_record('reports_to.acme | as_of: 2026-01-01 | source: owner "x" | '
                               'forms: cv=reporting to the CEO; abbr=CWO')
-    other = facts.parse_record('reports_to.zeta | as_of: 2026-01-01 | source: nick "x" | '
+    other = facts.parse_record('reports_to.zeta | as_of: 2026-01-01 | source: owner "x" | '
                                'forms: cv=Zeta Boss')
     recs = {r.key: r for r in (title, boss, other)}
     kw = dict(path="output/x/112026-x-prep.md", audience="prose", as_at=date(2026, 11, 27),
@@ -408,10 +408,10 @@ def test_a_line_naming_a_related_records_current_form_is_documenting_the_fix():
 
 
 def test_a_current_name_inside_the_stale_form_does_not_excuse_it():
-    title = facts.parse_record('role_title.acme | as_of: 2026-11-26 | source: nick "x" | '
+    title = facts.parse_record('role_title.acme | as_of: 2026-11-26 | source: owner "x" | '
                                'forms: cv=Chief of Widgets | supersedes: "Aide to the Chief Widget '
-                               'Officer" until 2026-11-26, source nick')
-    boss = facts.parse_record('reports_to.acme | as_of: 2026-01-01 | source: nick "x" | '
+                               'Officer" until 2026-11-26, source owner')
+    boss = facts.parse_record('reports_to.acme | as_of: 2026-01-01 | source: owner "x" | '
                               'forms: name=Chief Widget Officer')
     hits = facts.judge_text("Pat was Aide to the Chief Widget Officer.",
                             {r.key: r for r in (title, boss)}, path="output/x/112726-x-prep.md",
@@ -434,9 +434,9 @@ def _two(order):
     # The generic (held) record sorts FIRST when order is True and LAST when False, so the
     # key-sorted iteration in judge_text really meets both orders (Fable F11).
     gk, sk = ("a", "b") if order else ("b", "a")
-    gen = facts.parse_record(f'{gk} | as_of: 2026-01-01 | source: nick "x" | forms: cv=A | '
+    gen = facts.parse_record(f'{gk} | as_of: 2026-01-01 | source: owner "x" | forms: cv=A | '
                              'banned: "Widget Lead" generic')
-    strict = facts.parse_record(f'{sk} | as_of: 2026-01-01 | source: nick "x" | forms: cv=B | '
+    strict = facts.parse_record(f'{sk} | as_of: 2026-01-01 | source: owner "x" | forms: cv=B | '
                                 'banned: "Widget Lead"')
     recs = [gen, strict] if order else [strict, gen]
     return facts.judge_text("Their Widget Lead joined.", {r.key: r for r in recs},
@@ -502,8 +502,8 @@ def test_sweep_fails_closed_on_a_missing_extra_copy(tmp_path):
 
 
 def test_a_supersedes_date_for_one_audience_does_not_apply_to_another():
-    r = facts.parse_record('k | as_of: 2026-10-01 | source: nick "x" | forms: cv=New | '
-                           'supersedes: "Old Title" until cv 2026-09-01, source nick')
+    r = facts.parse_record('k | as_of: 2026-10-01 | source: owner "x" | forms: cv=New | '
+                           'supersedes: "Old Title" until cv 2026-09-01, source owner')
     kw = dict(path="output/x/112726-x-prep.md", as_at=date(2026, 11, 27), owner="Pat Example")
     assert facts.judge_text("Pat, Old Title.", {"k": r}, audience="prose", **kw) == []
     assert len(facts.judge_text("Pat, Old Title.", {"k": r}, audience="cv", **kw)) == 1
@@ -546,7 +546,7 @@ def test_a_home_symlinked_into_the_sealed_sibling_is_refused(tmp_path):
 def test_sweep_exits_2_with_no_traceback_on_a_records_conflict(tmp_path):
     root = make_sweep_repo(tmp_path)
     with open(root / "data/profile.md", "a") as fh:
-        fh.write('<!-- fact: role_title.acme | as_of: 2026-10-01 | source: nick "other" '
+        fh.write('<!-- fact: role_title.acme | as_of: 2026-10-01 | source: owner "other" '
                  '| forms: cv=Different -->\n')     # same rank and date as TITLE: a conflict
     r = run(root, "sweep")
     assert r.returncode == 2 and r.stdout == ""
@@ -871,7 +871,7 @@ def test_get_error_messages_reach_stderr(tmp_path):
     r = run(root, "get", "role_title.acme", "--audience", "spoken")
     assert "NO RECORD for role_title.acme in audience 'spoken'" in r.stderr
     with open(root / "data/profile.md", "a") as fh:
-        fh.write('<!-- fact: role_title.acme | as_of: 2026-10-01 | source: nick "other" '
+        fh.write('<!-- fact: role_title.acme | as_of: 2026-10-01 | source: owner "other" '
                  '| forms: cv=Different -->\n')
     r = run(root, "get", "role_title.acme")
     assert r.returncode == 2 and "ERROR:" in r.stderr and "disagree" in r.stderr
@@ -885,7 +885,7 @@ def test_validate_reports_conflicts_and_keys_as_json(tmp_path):
     import json as _json
     root = make_repo(tmp_path / "repo")
     with open(root / "data/profile.md", "a") as fh:
-        fh.write('<!-- fact: role_title.acme | as_of: 2026-10-01 | source: nick "other" '
+        fh.write('<!-- fact: role_title.acme | as_of: 2026-10-01 | source: owner "other" '
                  '| forms: cv=Different -->\n')
     r = run(root, "validate")
     assert r.returncode == 1
@@ -924,12 +924,12 @@ def test_the_sealed_rules_are_read_once_per_root_per_process(tmp_path, monkeypat
 # skipped the record homes, and an unreadable profile silently emptied the owner's name.
 
 def _acme_pair():
-    title = facts.parse_record('role_title.acme | as_of: 2026-11-26 | source: nick "x" | '
+    title = facts.parse_record('role_title.acme | as_of: 2026-11-26 | source: owner "x" | '
                                'forms: cv=Chief of Widgets | supersedes: "Aide to the CWO" '
-                               'until 2026-11-26, source nick')
-    boss = facts.parse_record('reports_to.acme | as_of: 2026-11-26 | source: nick "x" | '
+                               'until 2026-11-26, source owner')
+    boss = facts.parse_record('reports_to.acme | as_of: 2026-11-26 | source: owner "x" | '
                               'forms: name=Chief Widget Officer; abbr=CWO')
-    espn = facts.parse_record('role_title.zeta | as_of: 2026-01-01 | source: nick "x" | '
+    espn = facts.parse_record('role_title.zeta | as_of: 2026-01-01 | source: owner "x" | '
                               'forms: cv=Analyst | banned: "Gizmo" generic')
     return {r.key: r for r in (title, boss, espn)}
 
@@ -948,9 +948,9 @@ def test_naming_the_principal_the_stale_form_already_names_does_not_excuse_it():
 
 def test_a_related_form_the_stale_form_does_not_contain_still_documents_the_fix():
     # The hook-parity case stays held: the line names the boss the stale form leaves out.
-    title = facts.parse_record('role_title.acme | as_of: 2026-11-26 | source: nick "x" | '
+    title = facts.parse_record('role_title.acme | as_of: 2026-11-26 | source: owner "x" | '
                                'forms: cv=Chief of Widgets | banned: "Aide to the Widget Lead"')
-    boss = facts.parse_record('reports_to.acme | as_of: 2026-11-26 | source: nick "x" | '
+    boss = facts.parse_record('reports_to.acme | as_of: 2026-11-26 | source: owner "x" | '
                               'forms: abbr=CWO')
     hits = facts.judge_text("Aide to the Widget Lead: it was the CWO.",
                             {r.key: r for r in (title, boss)}, **KW)
@@ -988,7 +988,7 @@ def test_a_record_comment_is_not_judged_as_prose():
     # The home line that holds the record names its banned and superseded forms; that is
     # the record, not a stale copy. Prose on the same line is still judged.
     recs = _acme_pair()
-    rec_line = ('<!-- fact: role_title.acme | as_of: 2026-11-26 | source: nick "x" | '
+    rec_line = ('<!-- fact: role_title.acme | as_of: 2026-11-26 | source: owner "x" | '
                 'forms: cv=Chief of Widgets | supersedes: "Aide to the CWO" until 2026-11-26 -->')
     assert facts.judge_text(rec_line, recs, **KW) == []
     hits = facts.judge_text("Pat, Aide to the CWO " + rec_line, recs, **KW)
@@ -1050,3 +1050,275 @@ def test_a_ban_before_a_semicolon_does_not_excuse_the_next_clause(line):
     # reporting a line, never toward excusing a stale form.
     hits = {h["key"]: h["held"] for h in facts.judge_text(line, _acme_pair(), **KW)}
     assert hits["role_title.acme"] is None
+
+
+# ---------------------------------------------------------------- set: the one writer
+
+NEW = ('<!-- fact: reports_to.acme | as_of: 2026-10-02 | source: owner "name the CEO" '
+       '| forms: cv=reporting to the CEO -->')
+
+
+def _home(root):
+    return (root / "data/projects/acme.md").read_text()
+
+
+def test_set_writes_a_valid_record_under_its_field_line(tmp_path):
+    root = make_repo(tmp_path)
+    r = run(root, "set", "--home", "data/projects/acme.md", "--under", "**Role:**",
+            "--record", NEW)
+    assert r.returncode == 0, r.stderr
+    lines = _home(root).splitlines()
+    i = next(n for n, l in enumerate(lines) if "**Role:**" in l)
+    # placed after the field line and the record already under it, indented like it
+    assert lines[i + 1].strip() == TITLE
+    assert lines[i + 2] == "  " + NEW
+    assert run(root, "get", "reports_to.acme").stdout.strip() == "reporting to the CEO"
+
+
+def test_set_refuses_a_malformed_record_and_writes_nothing(tmp_path):
+    root = make_repo(tmp_path)
+    before = _home(root)
+    bad = NEW.replace("as_of: 2026-10-02", "as_of: 10/02/2026")
+    r = run(root, "set", "--home", "data/projects/acme.md", "--under", "**Role:**",
+            "--record", bad)
+    assert r.returncode == 1
+    assert "YYYY-MM-DD" in r.stderr
+    assert _home(root) == before
+
+
+@pytest.mark.parametrize("record", [
+    "fact: reports_to.acme | as_of: 2026-10-02 | source: agent | forms: cv=x",     # no comment
+    NEW + " " + NEW,                                                               # two records
+    NEW.replace("-->", ""),                                                        # unclosed
+    NEW.replace("\n", "") + "\n" + NEW,                                            # two lines
+    NEW + "\nstray text",                                                         # a record + a stray line
+    NEW + "\r",                                                                   # a carriage return
+    "note " + NEW,                                                                # text before the record
+    NEW + " trailing",                                                            # text after it
+])
+def test_set_takes_exactly_one_closed_record_on_one_line(tmp_path, record):
+    root = make_repo(tmp_path)
+    before = _home(root)
+    r = run(root, "set", "--home", "data/projects/acme.md", "--under", "**Role:**",
+            "--record", record)
+    assert r.returncode == 1, r.stdout
+    assert _home(root) == before
+
+
+def test_set_refuses_a_record_that_conflicts_with_one_in_the_homes(tmp_path):
+    root = make_repo(tmp_path)
+    before = _home(root)
+    clash = TITLE.replace("cv=Chief of Widgets, Gadgets", "cv=Something Else")
+    r = run(root, "set", "--home", "data/goals.md", "--under", "# Goals", "--record", clash)
+    assert r.returncode == 1
+    assert "disagree" in r.stderr
+    assert _home(root) == before and (root / "data/goals.md").read_text() == "# Goals\n"
+
+
+def test_set_refuses_a_file_that_is_not_a_home(tmp_path):
+    root = make_repo(tmp_path)
+    (root / "data/networking.md").write_text("# Net\n- **Role:** x\n")
+    r = run(root, "set", "--home", "data/networking.md", "--under", "**Role:**", "--record", NEW)
+    assert r.returncode == 2
+    assert "not a home" in r.stderr
+    assert "fact:" not in (root / "data/networking.md").read_text()
+
+
+@pytest.mark.parametrize("anchor,why", [("**Nope:**", "no line"), ("Chief", "2 lines")])
+def test_set_needs_an_anchor_matching_exactly_one_line(tmp_path, anchor, why):
+    root = make_repo(tmp_path)
+    (root / "data/projects/acme.md").write_text(
+        "# Acme Chief\n\n- **Role:** Chief of Widgets\n")
+    before = _home(root)
+    r = run(root, "set", "--home", "data/projects/acme.md", "--under", anchor, "--record", NEW)
+    assert r.returncode == 2
+    assert why in r.stderr
+    assert _home(root) == before
+
+
+def test_set_ignores_the_anchor_inside_a_fact_record(tmp_path):
+    """An anchor text that also sits inside a record line still names the one field line."""
+    root = make_repo(tmp_path)
+    r = run(root, "set", "--home", "data/projects/acme.md", "--under", "Chief of Widgets",
+            "--record", NEW)
+    assert r.returncode == 0, r.stderr
+
+
+def test_set_is_idempotent(tmp_path):
+    root = make_repo(tmp_path)
+    args = ("set", "--home", "data/projects/acme.md", "--under", "**Role:**", "--record", NEW)
+    assert run(root, *args).returncode == 0
+    once = _home(root)
+    r = run(root, *args)
+    assert r.returncode == 0 and '"unchanged"' in r.stdout
+    assert _home(root) == once
+
+
+def test_set_refuses_when_a_home_already_holds_a_malformed_record(tmp_path):
+    root = make_repo(tmp_path)
+    (root / "data/goals.md").write_text("# Goals\n<!-- fact: broken -->\n")
+    before = _home(root)
+    r = run(root, "set", "--home", "data/projects/acme.md", "--under", "**Role:**", "--record", NEW)
+    assert r.returncode == 2
+    assert _home(root) == before
+
+
+def test_set_dry_run_writes_nothing_and_reports_the_line(tmp_path):
+    root = make_repo(tmp_path)
+    before = _home(root)
+    r = run(root, "set", "--home", "data/projects/acme.md", "--under", "**Role:**",
+            "--record", NEW, "--dry-run")
+    assert r.returncode == 0, r.stderr
+    assert '"dry-run"' in r.stdout and '"line": 5' in r.stdout
+    assert _home(root) == before
+
+
+def test_set_refuses_a_home_reached_through_the_sealed_sibling(tmp_path):
+    root = make_repo(tmp_path / "repo")
+    sealed = tmp_path / (root.name + "-sealed")
+    sealed.mkdir()
+    target = sealed / "acme.md"
+    target.write_text("# Acme\n- **Role:** x\n")
+    (root / "data/projects/acme.md").unlink()
+    (root / "data/projects/acme.md").symlink_to(target)
+    r = run(root, "set", "--home", "data/projects/acme.md", "--under", "**Role:**", "--record", NEW)
+    assert r.returncode == 2
+    assert "fact:" not in target.read_text()
+
+
+# ---------------------------------------------------------------- a stale form inside a current one
+
+PREFIX = ('<!-- fact: role_title.acme | as_of: 2026-11-28 | source: owner "B" '
+          '| forms: cv=Chief of Widgets, Gadgets, and Head of Ops; '
+          'spoken=chief of widgets to the widget officer '
+          '| supersedes: "Chief of Widgets, Gadgets" until cv 2026-11-28, prose 2026-11-28, '
+          'source owner; "Chief of Widgets to the Widget Officer" until prose 2026-11-26, source owner -->')
+
+
+def _prefix_cur():
+    [r], _ = facts.scan_text(PREFIX, "data/projects/acme.md")
+    return {r.key: r}
+
+
+def test_a_superseded_form_inside_the_current_form_is_not_a_hit():
+    hits = facts.judge_text("- Chief of Widgets, Gadgets, and Head of Ops at Acme",
+                            _prefix_cur(), path="output/acme/120126-acme-prep.md",
+                            audience="prose", as_at=date(2026, 12, 1))
+    assert hits == []
+
+
+def test_the_superseded_short_form_alone_still_counts():
+    hits = facts.judge_text("- Chief of Widgets, Gadgets at Acme", _prefix_cur(),
+                            path="output/acme/120126-acme-prep.md", audience="prose",
+                            as_at=date(2026, 12, 1))
+    assert [(h["form"], h["held"]) for h in hits] == [("Chief of Widgets, Gadgets", None)]
+
+
+def test_coached_answers_are_judged_as_spoken():
+    assert facts._audience(Path("coaching/coached-answers/pitch.md")) == "spoken"
+    assert facts._audience(Path("output/acme/x-prep.md")) == "prose"
+    assert facts._audience(Path("output/acme/x.yaml")) == "cv"
+    # a form superseded only in writing is not stale when spoken
+    hits = facts.judge_text("I was chief of widgets to the widget officer", _prefix_cur(),
+                            path="coaching/coached-answers/pitch.md", audience="spoken",
+                            as_at=date(2026, 12, 1))
+    assert hits == []
+
+
+def test_a_coached_answer_is_judged_as_prose_for_a_record_without_a_spoken_form(cur):
+    hits = facts.judge_text("I was Widget Boss there.", cur,
+                            path="coaching/coached-answers/pitch.md", audience="spoken",
+                            as_at=date(2026, 11, 27))
+    assert [h["kind"] for h in hits] == ["superseded"]
+
+
+def test_set_refusal_message_is_the_reason_alone(tmp_path):
+    root = make_repo(tmp_path)
+    (root / "data/networking.md").write_text("# Net\n- **Role:** x\n")
+    r = run(root, "set", "--home", "data/networking.md", "--under", "**Role:**", "--record", NEW)
+    assert r.stderr.startswith("REFUSED: data/networking.md is not a home")
+    assert "('" not in r.stderr
+
+
+def test_set_under_a_last_line_without_newline(tmp_path):
+    root = make_repo(tmp_path)
+    (root / "data/goals.md").write_text("# Goals\n- Base floor: x")
+    r = run(root, "set", "--home", "data/goals.md", "--under", "Base floor", "--record", NEW)
+    assert r.returncode == 0, r.stderr
+    assert (root / "data/goals.md").read_text() == f"# Goals\n- Base floor: x\n  {NEW}\n"
+
+
+def test_set_main_returns_0(tmp_path):
+    root = make_repo(tmp_path)
+    assert facts.main(["--repo-root", str(root), "set", "--home", "data/projects/acme.md",
+                       "--under", "**Role:**", "--record", NEW]) == 0
+
+
+def test_a_spoken_form_does_not_excuse_the_same_text_superseded_in_writing():
+    """Review 1749.F1 / 1748.F1 / 1753.F1 / 1750.F1: the spoken form equals a form
+    superseded for prose; in a written artifact it is stale, not covered."""
+    hits = facts.judge_text("I was Chief of Widgets to the Widget Officer.", _prefix_cur(),
+                            path="output/acme/120126-acme-prep.md", audience="prose",
+                            as_at=date(2026, 12, 1))
+    assert [(h["form"], h["held"]) for h in hits] == [("Chief of Widgets to the Widget Officer", None)]
+
+
+def test_the_full_cv_title_still_covers_the_short_form_in_prose():
+    """The owner's case: a prose line naming the full title (without the reporting line)
+    contains the superseded short form; the cv form, current everywhere, covers it."""
+    hits = facts.judge_text("Chief of Widgets, Gadgets, and Head of Ops, 2025-2026",
+                            _prefix_cur(), path="output/acme/120126-acme-prep.md",
+                            audience="prose", as_at=date(2026, 12, 1))
+    assert hits == []
+
+
+def test_set_under_a_record_line_without_newline_keeps_records_on_separate_lines(tmp_path):
+    """1748.F4 (P1 item 7): the last record under the field lacks a trailing newline."""
+    root = make_repo(tmp_path)
+    (root / "data/projects/acme.md").write_text(f"# Acme\n- **Role:** Chief\n  {TITLE}")
+    args = ("set", "--home", "data/projects/acme.md", "--under", "**Role:**", "--record", NEW)
+    assert run(root, *args).returncode == 0
+    lines = (root / "data/projects/acme.md").read_text().splitlines()
+    assert lines[-2].strip() == TITLE and lines[-1].strip() == NEW
+    r = run(root, *args)
+    assert '"unchanged"' in r.stdout
+
+
+def test_artifact_scope_finds_cvs_by_the_stripped_stem(tmp_path):
+    """1753.F2 / 1748.F3 (P0-B): O'Brien's CVs are named MMDDYY-obrien.yaml."""
+    (tmp_path / "output/acme").mkdir(parents=True)
+    cv = tmp_path / "output/acme/120126-obrien.yaml"
+    cv.write_text("cv: {}\n")
+    assert cv in facts.artifact_scope(tmp_path, "Pat O'Brien")
+
+
+# ---------------------------------------------------------------- review round 2 (S2, 2026-11-28; org 1e ruling 14:05)
+
+@pytest.mark.parametrize("part,old,new", [
+    ("banned", '| banned: "Widget Intern"; "Engagement Lead" generic ', '| banned: "Widget Intern" '),
+    ("rule", "| rule: full title everywhere ", "| rule: full title on the CV only "),
+    ("supersedes", 'until cv 2026-09-01, prose 2026-10-01', 'until cv 2026-09-02, prose 2026-10-01'),
+])
+def test_set_refuses_a_same_date_record_that_differs_outside_the_forms(tmp_path, part, old, new):
+    """r2 1353 G2 F1 (P0 R2-A): only forms were compared, so the amendment was written and
+    max() kept the earlier record."""
+    root = make_repo(tmp_path)
+    assert TITLE.count(old) == 1, part
+    amended = TITLE.replace(old, new)
+    r = run(root, "set", "--home", "data/goals.md", "--under", "# Goals", "--record", amended)
+    assert r.returncode == 1, (part, r.stdout, r.stderr)
+    assert "disagree" in r.stderr
+    assert (root / "data/goals.md").read_text() == "# Goals\n"
+
+
+def test_a_cv_stem_is_matched_as_a_whole_part_of_the_file_name(tmp_path):   # r2 1353 G3 F1
+    root = make_repo(tmp_path)
+    d = root / "output/acme"
+    d.mkdir(parents=True)
+    (d / "acme.md").write_text("# Acme\n")
+    frame = d / "frame.yaml"
+    frame.write_text("x: 1\n")
+    cv = d / "112826-ram-v2.yaml"
+    cv.write_text("x: 1\n")
+    scope = facts.artifact_scope(root, "Pat Ram")
+    assert cv in scope and frame not in scope

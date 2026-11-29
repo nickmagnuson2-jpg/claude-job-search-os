@@ -71,7 +71,7 @@ Spend a few minutes running skills against the demo data. When you are ready to 
 
 ## Step 4: Import your own data
 
-Three setup skills turn the system from a demo into yours. Run them in order.
+Four setup skills turn the system from a demo into yours. Run them in order.
 
 ```
 /import-cv path/to/your-cv.pdf
@@ -90,6 +90,14 @@ A guided coaching conversation that produces `data/professional-identity.md`: yo
 ```
 
 Reads your identity doc, derives what it can (target industries, non-negotiables), then asks only the fields it cannot infer: compensation, company stage, geography, current phase, and search thesis. Writes `data/goals.md`.
+
+```
+/setup-voice
+```
+
+Builds the voice corpus your drafts are written from, out of email you actually sent. The steps and what to do with only a few sent emails are in `docs/onboarding.md`.
+
+**Where you will work.** Copy `examples/data/location.yaml` to `data/location.yaml` and list your home area, the towns you would commute to, and the wider region. Without it the job scans keep every location and say "no location filter set".
 
 > **You should see:** `data/profile.md`, `data/professional-identity.md`, and `data/goals.md` all populated with real content. These three are the foundation. Generative skills check that profile and goals exist and will stop and send you back here if either is missing or still all TODOs.
 

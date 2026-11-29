@@ -15,6 +15,8 @@ sibling normaliser below.
 The status column decays (a send is logged, the reply often is not), which is why the
 networking cross-reference is load-bearing rather than a nicety: it moved the measured
 response rate from 34% to 58% on the live file.
+Since 289.F2 (2026-11-28) only a RECORDED reply counts (tools/reply_classify.py: an
+(inbound) or (two-way) type), so the owner's own follow-ups and drafts no longer do.
 
 Usage:
   PYTHONIOENCODING=utf-8 python3 tools/outreach_metrics.py [--repo-root PATH]

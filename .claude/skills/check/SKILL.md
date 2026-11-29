@@ -1,6 +1,6 @@
 ---
 name: check
-description: Midday "where am I" read, any time of day. Today's sends, replies logged, calls, applications, pipeline moves and to-dos closed, counted from the logs by a script, with the week so far against the weekly targets. Read-only, in chat. Use when Nick says "/check", "where am I today", "how's my day going".
+description: Midday "where am I" read, any time of day. Today's sends, replies logged, calls, applications, pipeline moves and to-dos closed, counted from the logs by a script, with the week so far against the weekly targets. Read-only, in chat. Use when the user says "/check", "where am I today", "how's my day going".
 argument-hint: "[YYYY-MM-DD]"
 user-invocable: true
 allowed-tools: Bash(PYTHONIOENCODING=utf-8 python3 tools/day_check.py:*)
@@ -38,7 +38,7 @@ Metrics). Do not turn a weekly target into a daily one.
 ## Step 3: one line, no more
 
 At most one plain sentence on the day so far, only from the numbers (for example, the week's
-applications against the weekly target). No advice list, no plan. If Nick wants a plan, that is
+applications against the weekly target). No advice list, no plan. If the user wants a plan, that is
 `/standup` or `/checkout`.
 
 ## What the counts mean

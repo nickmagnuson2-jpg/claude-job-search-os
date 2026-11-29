@@ -14,9 +14,9 @@ Ad schema (one object per listing; copy text verbatim, do not summarize):
   {"title", "company", "location", "description", "url", "ad_date", "department", "team"}
   title and company are required; the rest may be "" when the listing does not show them.
 
-THE SCORE ONLY RANKS (Nick, 2026-11-06). It used to set the status through cutoffs
+THE SCORE ONLY RANKS (owner ruling, 2026-11-06). It used to set the status through cutoffs
 (shortlisted >= 7, maybe 5-6, skip <= 4), and only shortlisted roles were proposed. On the
-back-test that day it separated roles Nick wanted from roles he passed on at AUC 0.60 (172
+back-test that day it separated roles the user wanted from roles he passed on at AUC 0.60 (172
 pipeline rows), and 16 of 28 wanted roles with posting text scored skip. Until a rebuilt
 score clears the back-test, status is `listed` for every role that passes the location gate
 and `excluded` for one that does not; proposals are every listed role, highest score first,
@@ -29,6 +29,7 @@ Usage:
 """
 import hashlib
 import json
+import os
 import re
 import sys
 from datetime import date
@@ -41,7 +42,10 @@ from name_dedup import normalize_name  # noqa: E402
 from slug import slugify  # noqa: E402
 from tools.pipeline_history import history, load_history  # noqa: E402
 from tools.career_scanner.scanner import geo_ok  # noqa: E402
-from tools.career_scanner.scorer import load_scoring_context, score_role, unranked_reason  # noqa: E402
+from tools.career_scanner.company_scorer import (  # noqa: E402
+    LOCATION_CONFIG_ENV, LocationConfigError, current_policy, location_filter_note)
+from tools.career_scanner.scorer import (  # noqa: E402
+    fit_overlay_warning, load_scoring_context, score_role, unranked_reason)
 
 CACHE = Path(".claude/skills/scan-jobs/cache.md")
 REQUIRED = ("title", "company")
@@ -104,7 +108,7 @@ def cached_index(cache_text: str) -> tuple[set, set, set]:
 
 def _cached(ad: dict, past: list, cached: list, repeats: list) -> None:
     """File a cached ad, with the same history verdict the nightly scanner gives it: a held-back
-    ad (an exact repeat of a posting Nick passed on, or an ad at a company that declined him)
+    ad (an exact repeat of a posting the user passed on, or an ad at a company that declined him)
     goes to the visible held-back list, not `cached`, which the skill reports as a count
     (Codex F1 / Grok F2 r1; Codex F1 r2; R9 2026-11-18)."""
     h = history(ad, past)
@@ -115,10 +119,14 @@ def _cached(ad: dict, past: list, cached: list, repeats: list) -> None:
 
 def rules_version(root: Path) -> str:
     """The version of the rules a verdict was judged under: 8 hex of the logic version and
-    fit-spec.yaml's text. A cached verdict from another version is re-checked when its ad
+    fit-spec.yaml's text and the location policy's text. A cached verdict from another version is re-checked when its ad
     is seen again (scan-drops-1106, Codex 940.F2 / Grok 941.F4)."""
     spec = read_file(Path(root) / FIT_SPEC) or ""
-    basis = "\n".join([RULES_LOGIC, spec])
+    # The location policy in force decides listed/excluded too, so an edited policy
+    # re-checks cached ads (review 1752.F2).
+    from tools.career_scanner.company_scorer import policy_path
+    policy = read_file(policy_path()) or ""
+    basis = "\n".join([RULES_LOGIC, spec, policy])
     return hashlib.sha1(basis.encode("utf-8")).hexdigest()[:8]
 
 
@@ -136,7 +144,7 @@ def _ad_ids(ad: dict) -> list:
 
 
 def machine_verdicts(cache_text: str) -> dict:
-    """id -> {status, version} for each row THIS SCRIPT wrote. A row Nick wrote by hand
+    """id -> {status, version} for each row THIS SCRIPT wrote. A row the user wrote by hand
     carries no marker and is absent: his verdicts are never re-judged."""
     out = {}
     for line in cache_text.splitlines():
@@ -226,7 +234,7 @@ def assess(ads: list, root: Path) -> dict:
                 continue
             row["reason"] = f"{reason} (re-checked under new rules; was {was})"
             row["rechecked"] = True
-        # Pipeline history (Nick, 2026-11-06): every role is labelled. A held-back role (an
+        # Pipeline history (owner ruling, 2026-11-06): every role is labelled. A held-back role (an
         # exact repeat of a posting he passed on, or a role at a company that declined him,
         # R9 2026-11-18) goes onto skipped_repeats with its label, never silently.
         h = history(ad, past)
@@ -237,7 +245,7 @@ def assess(ads: list, root: Path) -> dict:
         if h["already_in_pipeline"]:
             row["already_in_pipeline"] = True
         if h["possible_match"]:
-            row["possible_match"] = h["possible_match"]   # Nick decides, never dropped
+            row["possible_match"] = h["possible_match"]   # the user decides, never dropped
         new.append(row)
     # A role already in the pipeline as the same role is not proposed again; a different
     # role at a company with history is, carrying its label.
@@ -245,10 +253,18 @@ def assess(ads: list, root: Path) -> dict:
                and not r.get("already_in_pipeline")]
     if not stale:
         propose.sort(key=lambda r: -r["score"])
+    # G2 (owner ruling, 2026-11-28): with no location policy every location passes, and
+    # the output says so rather than passing silently.
+    note = location_filter_note()
     return {"found": len(ads), "cached": cached, "new": new, "propose_for_pipeline": propose,
+            "location_filter": note or f"policy {current_policy().source}",
             "rules_version": version,
             "goals_stale": stale, "goals_last_reviewed": ctx["goals_last_reviewed"],
             "goals_age_days": ctx["goals_age_days"],
+            # 115.F3: whether the revealed-fit overlay ranked this scan, and the line to show
+            # when it did not (an unusable data/calibration/fit-spec.yaml).
+            "fit_overlay": ctx.get("fit_overlay"),
+            "fit_overlay_warning": fit_overlay_warning(ctx.get("fit_overlay")),
             "rechecked_unchanged": rechecked_unchanged, "skipped_repeats": repeats}
 
 
@@ -312,6 +328,12 @@ def main(argv=None) -> int:
     ap.add_argument("--repo-root", default=".")
     args = ap.parse_args(argv)
     root = Path(args.repo_root).resolve()
+    # The location policy of the repo being scanned, not of wherever this file lives.
+    os.environ.setdefault(LOCATION_CONFIG_ENV, str(root / "data" / "location.yaml"))
+    try:
+        current_policy()
+    except LocationConfigError as e:
+        out_error(f"data/location.yaml cannot be used: {e}", "bad_location_config")
     try:
         data = json.loads(sys.stdin.read())
     except json.JSONDecodeError as e:

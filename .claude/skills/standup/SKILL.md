@@ -126,6 +126,7 @@ Five rules, all mandatory:
   [companies]`. Every ATS parser returns `[]` on HTTP error, so without this a scan in
   which every board 404s reports a clean zero. A scan that examined nothing must never
   look like a scan that found nothing.
+- **`fit_overlay_warning` is rendered in the Drift step below**, every day (115.F3).
 - **Every role carries its literal `/apply <url>`.** The handoff is the point: surfaced
   → dossier → hiring manager → outreach brief → CV is one copy-paste, with no
   re-derivation of what the scan already knew.
@@ -160,6 +161,10 @@ reached nobody (its only other renderer, `/scan-companies`, ran in 0 of 192 sess
 🧭 **Drift:** goals.md last reviewed 2026-01-01 (21 days; limit 14) · Fact records missing (NEEDS-NICK N2)
 ```
 
+- **`results.role_queue.data.fit_overlay_warning`, when non-null, is one item, first**, as
+  `⚠️ <fit_overlay_warning>`. It means data/calibration/fit-spec.yaml could not be used, so
+  the scan ranked every role without the revealed-fit overlay (115.F3). Null (`fit_overlay`
+  loaded, absent, or a queue written before the key) adds nothing.
 - **Each `target_drift.problems` entry is one item**, as written.
 - **`fact_drift.error` containing "no fact records"** is its own item, `Fact records
   missing (NEEDS-NICK N2)`: no record is in a home yet, so no copy was checked. It is
@@ -246,7 +251,8 @@ career-scan defect in a new costume, and the whole reason findings carry a
 
 Empty queue with `new_count: 0` renders **nothing at all** for the roles — a daily
 "0 new roles" line trains the reader to skip the section, which is how the original defect
-stayed invisible. The Drift step above is exempt: it renders every day.
+stayed invisible. The Drift step above is exempt: it renders every day, the fit overlay warning
+included.
 
 **This metric drives Today's Top 3 (mandatory).** After computing it, ask: *what would produce a
 conversation this week?* If the **7d conversations count is 0 or 1**, Today's Top 3 must be shaped

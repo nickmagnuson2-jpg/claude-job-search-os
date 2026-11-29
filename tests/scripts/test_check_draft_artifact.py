@@ -27,6 +27,8 @@ def repo(tmp_path: Path) -> Path:
     (tmp_path / "tools").mkdir()
     (tmp_path / "output" / "acme").mkdir(parents=True)
     (tmp_path / "tools" / ".sent-artifact-bio.json").write_text(json.dumps({"bio_urls": BIO}))
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "profile.md").write_text("# Profile\n\n- **Name:** Casey Doe\n")
     return tmp_path
 
 
@@ -60,17 +62,17 @@ def test_the_bio_line_passes(repo):
 
 
 def test_a_rendered_cv_attachment_passes(repo):
-    (repo / "output" / "acme" / "102626-magnuson.pdf").write_bytes(b"%PDF")
-    (repo / "output" / "acme" / "102626-magnuson.yaml").write_text("cv: {}")
-    cv = repo / "output" / "acme" / "102626-magnuson.pdf"
+    (repo / "output" / "acme" / "102626-doe.pdf").write_bytes(b"%PDF")
+    (repo / "output" / "acme" / "102626-doe.yaml").write_text("cv: {}")
+    cv = repo / "output" / "acme" / "102626-doe.pdf"
     assert cda.decide(draft(attach=[str(cv)]), repo) is None
 
 
 def test_a_file_that_only_shares_the_cv_name_blocks(repo):
     """699.F1: the CV pass checks the attached file, not just its name."""
-    (repo / "output" / "acme" / "102626-magnuson.pdf").write_bytes(b"%PDF")
-    (repo / "output" / "acme" / "102626-magnuson.yaml").write_text("cv: {}")
-    assert cda.decide(draft(attach=["/tmp/other/102626-magnuson.pdf"]), repo)
+    (repo / "output" / "acme" / "102626-doe.pdf").write_bytes(b"%PDF")
+    (repo / "output" / "acme" / "102626-doe.yaml").write_text("cv: {}")
+    assert cda.decide(draft(attach=["/tmp/other/102626-doe.pdf"]), repo)
 
 
 # --- what needs a header ----------------------------------------------------------------
@@ -82,8 +84,8 @@ def test_an_attachment_with_no_header_blocks(repo):
 
 
 def test_a_cv_named_file_without_its_yaml_blocks(repo):
-    (repo / "output" / "acme" / "102626-magnuson.pdf").write_bytes(b"%PDF")
-    assert cda.decide(draft(attach=["/tmp/102626-magnuson.pdf"]), repo)
+    (repo / "output" / "acme" / "102626-doe.pdf").write_bytes(b"%PDF")
+    assert cda.decide(draft(attach=["/tmp/102626-doe.pdf"]), repo)
 
 
 def test_a_custom_domain_link_blocks(repo):
@@ -327,10 +329,10 @@ def test_none_does_not_clear_an_attached_file(repo):
 
 
 def test_none_still_clears_a_link_next_to_a_rendered_cv(repo):
-    (repo / "output" / "acme" / "102626-magnuson.pdf").write_bytes(b"%PDF")
-    (repo / "output" / "acme" / "102626-magnuson.yaml").write_text("cv: {}")
+    (repo / "output" / "acme" / "102626-doe.pdf").write_bytes(b"%PDF")
+    (repo / "output" / "acme" / "102626-doe.yaml").write_text("cv: {}")
     text = draft("Posting: https://jobs.acme.example/1\n",
-                 attach=[str(repo / "output" / "acme" / "102626-magnuson.pdf")],
+                 attach=[str(repo / "output" / "acme" / "102626-doe.pdf")],
                  artifact="none (job posting link)")
     assert cda.decide(text, repo) is None
 

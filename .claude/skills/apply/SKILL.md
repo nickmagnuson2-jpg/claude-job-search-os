@@ -36,7 +36,7 @@ never). Three things went wrong and all three trace to sequencing:
 1. **The CV was written from the job description**, because that was the only context available at Step 5. It
    claimed things the record did not support, and read as a paraphrase of the posting - which one review
    agent scored as a *strength*.
-2. **The cover letter was generated, audited, and never used.** What Nick actually sent was an email to the
+2. **The cover letter was generated, audited, and never used.** What the user actually sent was an email to the
    hiring manager with the CV attached. The bundle spent its effort on the one artifact nobody read. The
    cover letter is the thing to cut under time pressure - never the quality of either co-equal artifact.
 3. **The research ran afterwards, by hand, and immediately made everything better** - it found the hiring
@@ -85,10 +85,10 @@ input to Step 5 and the easiest to miss.
 **If a dossier already exists** at `output/<slug>/<slug>.md`: under 14 days old and `--skip-research` was
 passed, reuse it. Otherwise refresh. Never proceed on a dossier older than 30 days without saying so.
 
-**Carry forward:** opportunity rating, the two or three facts that would change whether Nick wants this, the
-company's own language for what it does, and any risk Nick should decide about before he spends more time.
+**Carry forward:** opportunity rating, the two or three facts that would change whether the user wants this, the
+company's own language for what it does, and any risk the user should decide about before he spends more time.
 
-**Surface the risks to Nick now, not in the final summary.** If the research turns up something that could
+**Surface the risks to the user now, not in the final summary.** If the research turns up something that could
 change his mind about applying at all - ownership structure, runway, political exposure, a founder story that
 does not hold up - say it here, plainly, before the outreach work begins. He decides whether to continue.
 
@@ -107,10 +107,10 @@ The dossier's people section is the starting point, not the answer. Determine sp
    unreviewed and have been wrong: on 2026-08-17 a scan stamped the company HQ onto two people who were
    actually eight time zones away, and both sat unquestioned until checked.
 5. **Find the contact route.** If email, establish the domain pattern from a public source rather than
-   guessing blind, and tell Nick the confidence and the fallback. If the person named a channel themselves
+   guessing blind, and tell the user the confidence and the fallback. If the person named a channel themselves
    ("message me"), that channel wins.
 
-**If no named person can be found**, say so plainly and ask Nick whether to submit cold or hold. Do not
+**If no named person can be found**, say so plainly and ask the user whether to submit cold or hold. Do not
 default to submitting into a portal because the research was inconclusive.
 
 ### Step 5: Cold outreach — DELEGATED to `/cold-outreach`
@@ -124,13 +124,13 @@ default to submitting into a portal because the research was inconclusive.
 Pass the dossier findings in the argument. The delegate will do its own research pass, but it should not have
 to rediscover what Step 3 already established.
 
-**The Brief, then Nick's spine, then the draft (changed 2026-10-01).** `/cold-outreach` produces an Outreach
+**The Brief, then the user's spine, then the draft (changed 2026-10-01).** `/cold-outreach` produces an Outreach
 Brief - the why-now, verified recipient facts, sourced proofs, positioning, the hook, hard don'ts - and
-**stops for Nick to propose the spine**. It drafts the message only after he has stated it. Urgency is not a
-spine, and a spine inferred here and passed in the argument is not his. Per Nick 2026-10-01; from 2026-08-26
-until then the skill stopped at the Brief and Nick wrote the sentences.
+**stops for the user to propose the spine**. It drafts the message only after he has stated it. Urgency is not a
+spine, and a spine inferred here and passed in the argument is not his. Per owner ruling, 2026-10-01; from 2026-08-26
+until then the skill stopped at the Brief and the user wrote the sentences.
 
-**Carry forward into Step 6:** the spine Nick proposed, the proofs it selected, and the hook. **These
+**Carry forward into Step 6:** the spine the user proposed, the proofs it selected, and the hook. **These
 are the seed for the CV.** A CV written after the positioning is settled says the same thing as the outreach;
 a CV written before it says whatever the job description said.
 
@@ -152,13 +152,13 @@ auto-applying that review's mechanical fixes.
 opener," "the Building entry lives in ADDITIONAL INFORMATION and NEVER in EXPERIENCE," "name the AI products
 by capability, never by listing internal primitives," a ban on JD-mirroring competency phrases in Skills, an
 always-on deep review, and a render-and-verify gate. On 2026-09-01 an `/apply` run reproduced every one and
-Nick corrected each by hand against rules that already existed six days earlier. **One source of truth.** If a
+The user corrected each by hand against rules that already existed six days earlier. **One source of truth.** If a
 CV rule needs to change, change it in `/generate-cv`.
 
 **Carry forward:** CV paths, cheat sheet path, selected projects and rationale, the deep review verdicts, and
 any finding the delegate deliberately left as a judgment call.
 
-**Then surface the judgment calls to Nick before anything ships.** Not a list of mechanical edits - the
+**Then surface the judgment calls to the user before anything ships.** Not a list of mechanical edits - the
 delegate already applied those - but the claim-level and voice-level decisions he has to stand behind.
 
 ### Step 7: Cover letter — ONLY if `--cover-letter` was passed
@@ -172,21 +172,21 @@ bridge to what you would do for them. 250-350 words, hard ceiling 400.
 
 **Then run the Substance-Provenance Audit.** Apply `framework/writing-discipline.md`, which is canonical for
 the `N` / `C` / `I` / `G` labels and the invariant that `G` is blocked in any slot carrying a claim about who
-Nick is, what he brings, what he wants, or what he has done.
+The user is, what he brings, what he wants, or what he has done.
 
 | Slot | `G` allowed? | If `G` found |
 |---|---|---|
-| Thesis / opening claim | **No** | STOP. Ask Nick to dictate it. |
+| Thesis / opening claim | **No** | STOP. Ask the user to dictate it. |
 | Their-problem statement | **No** | STOP. Either `I` with a citable source, or it is speculation. |
 | Proof-point framing | **No** | STOP. Facts come from `data/projects/*.md`; framing must be `N` or `C`. |
-| Self-positioning | **No** | STOP. Ask Nick to dictate that slot. |
+| Self-positioning | **No** | STOP. Ask the user to dictate that slot. |
 | Bridge | **No** | STOP. Ask for the link or extract from corpus. |
 | Closing CTA / logistics | Yes | Proceed. |
 | Salutation / sign-off | Yes | Proceed. |
 
 **Expect this to block, and do not treat that as a failure.** A cover letter is self-positioning nearly end
 to end. If most substantive sentences come back `G`, the finding is that the letter should not be drafted
-yet - ask Nick for the spine.
+yet - ask the user for the spine.
 
 Save to `output/<company-slug>/MMDDYY-cover-letter.md`. This is the only filename `/apply` owns; CV and cheat
 sheet names belong to the delegate.
@@ -208,7 +208,7 @@ hard-filter gate, no volunteered disqualifiers) and save everything, with a prov
 `output/<company-slug>/MMDDYY-application-answers.md`.
 
 **Create-your-own-role postings.** When the posting is an open-ended "create your own role" door, the "Why us?" answer IS the role definition: a named title plus 2-4 owned
-responsibilities Nick picks (offer options; he chooses). **Sequence:** application first, outreach second,
+responsibilities the user picks (offer options; he chooses). **Sequence:** application first, outreach second,
 and the outreach points to it (it says which role he wants and that the application defines it). The email then does not have to carry the definition itself.
 
 ### Step 8: Confirm submission status (mandatory — do NOT skip)
@@ -222,11 +222,11 @@ and the outreach points to it (it says which role he wants and that the applicat
 - **N** → `pipeline_stage = "To Apply"`, next action `Submit when ready - bundle generated [today]`.
 
 **Why:** auto-flipping to `Applied` on artifact generation creates ghost rows. Origin 2026-05-28: `/apply`
-produced artifacts on 2026-05-08 and the row read `Applied 5/8` for three weeks while Nick never submitted.
+produced artifacts on 2026-05-08 and the row read `Applied 5/8` for three weeks while the user never submitted.
 See `memory/feedback_pipeline_applied_status_must_be_user_confirmed`.
 
 **The same discipline applies to the outreach.** Do not log a drafted message into `data/networking.md` as
-though it were sent. Log it only once Nick confirms it went, and log **his** text, not the draft - he edits
+though it were sent. Log it only once the user confirms it went, and log **his** text, not the draft - he edits
 on send, and a log entry is indistinguishable from a record of what happened. Fired twice: 2026-08-19 and
 2026-09-01.
 
@@ -238,7 +238,7 @@ Capture verbatim as `fit_reason`, plus `fit_verdict` ∈ {fit, not-fit, neutral,
 Accept a skip; never block on it. Sanitize any `|` to `/` so the table row survives.
 
 Rationale: this is the source-coverage input the calibration loop needs. The blind machine re-run abstained
-on 9 of 52 of Nick's fit calls because his reasoning lived only in his head
+on 9 of 52 of the user's fit calls because his reasoning lived only in his head
 (`output/analysis/071526-machine-vs-human-agreement.md`).
 
 ### Step 10: Update the pipeline
@@ -252,7 +252,7 @@ Use `tools/pipe_write.py` (never Edit — rows exceed the Edit-safe length).
   fit-reason in a separate `update` call after setting notes, or compose both in one call.
 - **A move into `Applied` stamps `Applied <today>` in Notes** (pipe_write.py, 2026-11-18). That text is
   what `tools/day_check.py` counts as an application on the morning page and in `/check`. Run this step
-  the day Nick confirms the submission (Step 8); if he submitted on an earlier day, add
+  the day the user confirms the submission (Step 8); if he submitted on an earlier day, add
   `--notes-append "Applied <that date>"` so the stamp is skipped and the right day counts.
 
 ### Step 11: Display summary
@@ -272,8 +272,8 @@ Use `tools/pipe_write.py` (never Edit — rows exceed the Edit-safe length).
 **Dossier:** `output/<slug>/<slug>.md`
 
 ### CV
-- **PDF:** `output/<slug>/MMDDYY-magnuson.pdf`
-- **Deep review:** `output/<slug>/MMDDYY-magnuson-DEEP-REVIEW.md`
+- **PDF:** `output/<slug>/MMDDYY-<cv_stem>.pdf`
+- **Deep review:** `output/<slug>/MMDDYY-<cv_stem>-DEEP-REVIEW.md`
 - **Recruiter / Hiring Manager verdicts:** [from the delegate]
 - **Judgment calls left for you:** [claim and voice decisions only, not mechanical edits]
 
@@ -289,7 +289,7 @@ Use `tools/pipe_write.py` (never Edit — rows exceed the Edit-safe length).
 - **JD fetch fails:** ask for a paste. Never reconstruct from a URL slug.
 - **No dossier possible** (stealth company, no public footprint): say so, proceed, and mark every downstream
   claim about the company as unverified.
-- **Company name collides with a better-known company:** check this explicitly in Step 3 and warn Nick. A
+- **Company name collides with a better-known company:** check this explicitly in Step 3 and warn the user. A
   target company can be far less indexed than an unrelated firm with nearly the same name, and plain web
   search then returns mostly wrong-company results.
 - **Hiring manager unreachable:** offer the peer path or the portal, and say which you recommend.

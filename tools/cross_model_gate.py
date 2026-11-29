@@ -6,23 +6,23 @@ WHY THIS EXISTS
 On 2026-09-02 Codex found three real defects Claude had missed, then broke a framing
 Claude had already built a tool on, then found that a fix for a silent-loss defect had
 REBUILT the same defect class and was losing roles live. Three for three on finding
-something the author could not see. Nick's conclusion, the same day: "I want to make
+something the author could not see. The user's conclusion, the same day: "I want to make
 sure that for all of these important things we run codex as a verification."
 
 That was recorded as a decision, and by this repo's own enforcement rule a decision is
-not a tier. The proof arrived the next morning: the verification ran only because Nick
+not a tier. The proof arrived the next morning: the verification ran only because the user
 asked for it again, in a message. "Written down and followed" is not built.
 
 WHAT THIS IS
 ------------
 The third tier from CLAUDE.md's ladder -- a check a gate reads. It fires at PUSH, not
 at commit: pushing is the outward-facing act, it is already where the PII gate makes
-Nick stop, and commits are far too frequent to carry a judgement call without becoming
+The user stop, and commits are far too frequent to carry a judgement call without becoming
 noise.
 
 WHY THE WAIVER IS AN ENV VAR AND NOT A FIELD
 --------------------------------------------
-Nick, 2026-09-03, on what keeps this from becoming a checkbox: "As long as it's always
+owner ruling, 2026-09-03, on what keeps this from becoming a checkbox: "As long as it's always
 something I need to think about whether or not I want to have codex run a validation,
 then that's how it doesn't become theater." A waiver written into a file acquires a
 default value, and a default is the opposite of a decision. An env var on the push is
@@ -77,7 +77,7 @@ HOOK_RE = re.compile(r"^tools/(check_|prepush_)|_guard\.py$")
 # tools/cross_model_gate.py -- the file that DECIDES what needs review -- sat at tier 1,
 # and an ordinary 60-line edit to it did not qualify for the gate at all. The gate
 # exempted its own decision engine, and whether a file was protected depended on what it
-# happened to be called. Found by cross-model review (F1, P0) after Nick said a change
+# happened to be called. Found by cross-model review (F1, P0) after the user said a change
 # here had a high blast radius and the code disagreed with him. It was wrong.
 #
 # LISTED, not matched. These four share nothing in their names, and a regex contorted to
@@ -104,7 +104,7 @@ def is_enforcement_asset(path: str) -> bool:
 CODE_RE = re.compile(r"^(tools/|\.claude/skills/).*\.(py|sh)$")
 
 # --- BLAST RADIUS ------------------------------------------------------------
-# Nick, 2026-09-06, choosing the tiering axis: "the latter is blast radius."
+# owner ruling, 2026-09-06, choosing the tiering axis: "the latter is blast radius."
 #
 # Diff SIZE was the wrong measure and had been from the start. A three-line edit to a
 # Hard Rule outranks a four-hundred-line test refactor, and the old gate scored it the
@@ -142,7 +142,7 @@ BLAST_RULES: list[Rule] = [
     # qualifies() reads, so classification and qualification cannot disagree.
     Rule(3, is_enforcement_asset,
          "changes enforcement machinery (a wired hook, a guard, or the gate itself)"),
-    # T3 -- reaches a person outside the repo, or Nick's mouth in a live room, or
+    # T3 -- reaches a person outside the repo, or the user's mouth in a live room, or
     # silently governs every future session. Wrong here is expensive and invisible.
     Rule(3, re.compile(
         r"(^|/)CLAUDE\.md$"
@@ -223,7 +223,7 @@ TIER_MODELS = {0: 0, 1: 1, 2: 2, 3: 2}
 # activation step, deliberately one line.
 #
 # WHY THIS BOUND EXISTS. Requiring two models while one is wired would block every
-# tier-2 push permanently, and a gate that can only be waived is the theatre Nick named
+# tier-2 push permanently, and a gate that can only be waived is the theatre the user named
 # as the thing to avoid when he agreed to build this. So the requirement is
 # min(what the tier wants, what exists). The tier is still COMPUTED and RECORDED at full
 # strength, so the shortfall is visible rather than silently absent.
@@ -264,13 +264,13 @@ LABEL_ALIASES = {"gpt5": "openai"}
 # fill ONE of the slots a tier demands, but at least one family OUTSIDE the author's is
 # still required, so Fable alone never clears a push. Every push that relies on it says so
 # in the gate message. The date is the expiry: the day after it, the normal rule applies
-# again with nothing to revert. Each outage needs Nick's words to move the date:
-#   2026-10-30: monthly limit, resets 2026-11-12 (Nick chose not to buy more).
-#   2026-11-26: weekly limit hit 00:31, resets about 11-28; Nick chose "Fable for brief
+# again with nothing to revert. Each outage needs the user's words to move the date:
+#   2026-10-30: monthly limit, resets 2026-11-12 (the user chose not to buy more).
+#   2026-11-26: weekly limit hit 00:31, resets about 11-28; the user chose "Fable for brief
 #               AND branches" (orchestration.md RULING, 11-26). launch_swarm reads it too.
 #   2026-11-28: this time Codex (openai) is out, weekly limit until 2026-11-30 19:36, so
 #               the pair is Grok (xai) plus Fable, still one family outside the author's.
-#               Nick: "the Fable stand-in should be until 11:30" (orchestration.md
+#               Owner ruling: "the Fable stand-in should be until 11:30" (orchestration.md
 #               RULING, 11-28; Grok prompts are PII-scanned first, codex_verify pii_gate).
 FABLE_STANDIN_UNTIL = date(2026, 11, 30)
 
@@ -341,7 +341,7 @@ def qualifies(changes: list[tuple[str, int, int]]) -> Verdict:
 
     Deliberately NOT "everything qualifies". If the gate fires on every push the waiver
     becomes a reflex keystroke and the whole mechanism is theatre -- which is the
-    specific failure Nick named when he agreed to build it.
+    specific failure the user named when he agreed to build it.
     """
     paths = [p for p, _a, _r in changes]
     tier, tier_paths, tier_reason = classify(paths)
@@ -478,7 +478,7 @@ def row_is_usable(row: dict) -> bool:
     codex_verify.py recorded `rc` and `report_written` and check() read neither.
     Found by cross-model review 2026-09-03 (F5).
 
-    A waiver is usable by design: it is a decision Nick typed, not a run that failed.
+    A waiver is usable by design: it is a decision the user typed, not a run that failed.
 
     THE DISTINCTION THAT MATTERS: "provenance recorded, and it says the run failed" is
     not the same as "no provenance recorded at all". F5 is about the first. Treating the
@@ -613,7 +613,7 @@ def summary(repo_root: Path) -> str:
         # function did until 2026-09-07. Reasons are truncated because they are written
         # to be read at the ledger, not in a daily brief.
         # P0s awaiting acceptance come first and by name: they are blocking pushes now
-        # and accepting them is Nick's decision. Legacy acceptances are counted, not listed; the
+        # and accepting them is the user's decision. Legacy acceptances are counted, not listed; the
         # 2026-10-14 grandfathering would otherwise put ~100 rows in every brief.
         import finding_write
 
@@ -628,7 +628,7 @@ def summary(repo_root: Path) -> str:
         legacy = [f for f in parked
                   if f.get("accepted_by") == finding_write.LEGACY_ACCEPTOR]
         if waiting:
-            lines.append(f"\n{len(waiting)} parked P0(s) BLOCKING pushes until Nick "
+            lines.append(f"\n{len(waiting)} parked P0(s) BLOCKING pushes until the user "
                          f"accepts (`! ... finding_write.py accept <addr> --why ...`):")
             for f in waiting:
                 _render(f)
@@ -784,7 +784,7 @@ def check(repo_root: Path, changes: list[tuple[str, int, int]],
           since: float, tip: str | None = None) -> Verdict:
     """Block a qualifying push that no verification covers.
 
-    TWO KEYS, chosen per row (Nick, 2026-11-16: "Tree hash").
+    TWO KEYS, chosen per row (owner ruling, 2026-11-16: "Tree hash").
 
     A row carrying a `tree` field covers the push only when that tree equals the pushed
     tip's tree (`tip`, resolved here). Time is ignored for it: identical tree means the
@@ -949,14 +949,14 @@ def check(repo_root: Path, changes: list[tuple[str, int, int]],
         f"{f' (+{len(missing) - 6} more)' if len(missing) > 6 else ''}\n\n"
         f"  Run one:   PYTHONIOENCODING=utf-8 python3 tools/codex_verify.py \\\n"
         f"               --target '<what to check>' --paths {suggest}\n"
-        f"  Or Nick waives:  CODEX_VERIFY_WAIVE='<why>' git push\n\n"
+        f"  Or the user waives:  CODEX_VERIFY_WAIVE='<why>' git push\n\n"
         f"A waiver is recorded and counted; /standup surfaces the running total."
         + (f"\n\nAlso: {_p0_block_text(blocking)}" if blocking else ""))
     return v
 
 
 def check_chain(repo_root: Path, base: str, tip: str | None) -> Verdict | None:
-    """The gate for a push of merge commits (Nick, 2026-11-18: "No PRs").
+    """The gate for a push of merge commits (owner ruling, 2026-11-18: "No PRs").
 
     land_branch.py --merge-push builds M1 = merge(main, b1), M2 = merge(M1, b2), ...
     Nobody reviews a merge tree; each branch was reviewed at its own tip. So when
@@ -985,7 +985,7 @@ def check_chain(repo_root: Path, base: str, tip: str | None) -> Verdict | None:
     except merge_chain.ChainError:
         return None
     except merge_chain.GitError as e:
-        # Grok 10.F3 (Nick, 2026-11-21, option A): a git failure says nothing about
+        # Grok 10.F3 (owner ruling, 2026-11-21, option A): a git failure says nothing about
         # whether this is a chain. Falling back to check() gave the wrong verdict on a
         # chain whose net diff is empty, so it blocks.
         v = Verdict(qualified=True, reason="may be a chain of merge commits")
@@ -1073,7 +1073,7 @@ def check_chain(repo_root: Path, base: str, tip: str | None) -> Verdict | None:
                      + "\n".join(gaps)
                      + "\n\n  Review the branch at that tip: tools/codex_verify.py "
                      "--paths <paths>, run in the branch's worktree.\n"
-                     "  Or Nick waives:  CODEX_VERIFY_WAIVE='<why>' git push")
+                     "  Or the user waives:  CODEX_VERIFY_WAIVE='<why>' git push")
     if blocking:
         parts.append(_p0_block_text(blocking))
     v.message = "\n".join(parts)
@@ -1093,11 +1093,11 @@ def open_p0_against(repo_root: Path, required: set) -> list[dict]:
     unanswered finding. Only P0 blocks; P1s are carried, per the pre-lock rule.
     Addressing comes from finding_write.collect(), the one scheme `set` accepts.
 
-    A PARKED P0 BLOCKS until Nick accepts it (2026-10-14). Until then this asked for
+    A PARKED P0 BLOCKS until the user accepts it (2026-10-14). Until then this asked for
     `only_open`, which drops every finding with any disposition, so `parked` cleared a
     P0 exactly as `fixed` did while parked_findings() below calls it unpaid debt. The
     agent could park and push in one motion, and 102 P0s were parked that way. Now
-    parking records the deferral, and `finding_write.py accept`, which is Nick's to run,
+    parking records the deferral, and `finding_write.py accept`, which is the user's to run,
     records that the debt may ship. Nothing local enforces that; his Touch ID on every
     push does (2026-10-15).
     """
@@ -1193,13 +1193,13 @@ def _p0_block_text(blocking: list[dict]) -> str:
             f"--severity P0\n"
             f"  Resolve:   PYTHONIOENCODING=utf-8 python3 tools/finding_write.py set "
             f"<addr> --disposition fixed|rejected|parked --why '<reason>'\n"
-            f"             a park also needs --source-fix <branch> or --nick-deferred '<Nick's words>'\n"
-            f"  A parked P0 still blocks until Nick accepts it:\n"
+            f"             a park also needs --source-fix <branch> or --nick-deferred '<the user's words>'\n"
+            f"  A parked P0 still blocks until the user accepts it:\n"
             f"             ! PYTHONIOENCODING=utf-8 python3 tools/finding_write.py accept "
             f"<addr> --why '<reason>'\n"
             + (f"  Parked, awaiting acceptance: {', '.join(parked[:12])}\n" if parked
                else "")
-            + "  Or Nick waives:  CODEX_VERIFY_WAIVE='<why>' git push\n")
+            + "  Or the user waives:  CODEX_VERIFY_WAIVE='<why>' git push\n")
 
 
 def main(argv=None) -> int:

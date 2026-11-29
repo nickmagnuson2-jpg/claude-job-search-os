@@ -98,7 +98,7 @@ NOTIFICATION_SUBJECT_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Pipeline stages that mean Nick is already actively engaged — an intro or
+# Pipeline stages that mean the user is already actively engaged — an intro or
 # notification email about such a company duplicates the captured pipeline record.
 ENGAGED_PIPELINE_STAGES = {
     "applied", "phone screen", "screen", "interview", "interviewing",

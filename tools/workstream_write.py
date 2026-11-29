@@ -172,7 +172,7 @@ def add_section(path: Path, title: str, body: str) -> dict:
         with file_lock(target, timeout=LOCK_TIMEOUT_S):
             now = _now()
             check_not_exempt(target, now.date())
-            # STALE NEXT (Nick, 2026-11-23, codify #5): a dated section newer than the header's
+            # STALE NEXT (owner ruling, 2026-11-23, codify #5): a dated section newer than the header's
             # newest next item is the shape that failed S3's 07:59 suite. Refused here because
             # this heading never appears in a command the guard could read.
             today = now.date().isoformat()

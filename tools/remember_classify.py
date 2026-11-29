@@ -38,7 +38,7 @@ Output JSON (stdout):
   }
 
 direction_needed is true whenever a contact_note is routed. Each contact_note carries
-"direction": null, and the /remember skill must ask Nick once ("Did they reach you, or did
+"direction": null, and the /remember skill must ask the user once ("Did they reach you, or did
 you reach them?") and set it to in / out / both / none before calling remember_apply.py, which
 refuses a contact_note without one. `in` also marks the contact's outreach-log row Replied.
 

@@ -59,6 +59,25 @@ def test_standup_invokes_the_reader_by_name():
     )
 
 
+def test_standup_surfaces_the_fit_overlay_warning():
+    """115.F3: role_queue_read emits fit_overlay_warning when the scan ran without the
+    revealed-fit overlay. /standup renders only the fields its rules name, so a warning
+    the skill does not name reaches nobody, which is the defect restated."""
+    if not STANDUP_SKILL.is_file():
+        pytest.skip("standup SKILL.md not present")
+    text = STANDUP_SKILL.read_text(encoding="utf-8")
+    # Inside the Drift step, which renders whatever new_count is. The new-roles block
+    # renders only on a non-zero night, so naming the field there left a quiet night plus
+    # an unusable spec looking like a clean scan (Grok r1 1893.F2).
+    start = text.index("**Drift (from `results.role_queue.data.target_drift`)")
+    end = text.index("Empty queue with `new_count: 0`", start)
+    drift_step = text[start:end]
+    assert "`results.role_queue.data.fit_overlay_warning`, when non-null, is one item" in drift_step, (
+        "/standup's Drift step does not render fit_overlay_warning, so an unusable "
+        "fit-spec is silent on a quiet night")
+    assert "fit overlay warning\nincluded" in text[end:end + 400]
+
+
 def test_standup_no_longer_globs_the_directory_that_never_had_career_scan_files():
     """The dead branch must be gone, not merely supplemented.
 
@@ -954,3 +973,77 @@ def test_standup_renders_drift_outside_the_new_count_gate():
     # night use drift_view's own strings, so /standup cannot read either as silence.
     assert "Fact sweep not in this queue" in step
     assert "No drift." in step
+
+
+# ---------------------------------------------------------------------------
+# The location policy in the nightly scan (owner ruling G2, 2026-11-28; repo-anonymize.md)
+# ---------------------------------------------------------------------------
+
+def test_scan_with_no_location_policy_says_so(tmp_path, monkeypatch, capsys):
+    from tools.career_scanner import company_scorer as cs
+    monkeypatch.setenv(cs.LOCATION_CONFIG_ENV, str(tmp_path / "absent.yaml"))
+    cs._CACHE.clear()
+    summary = _run_scan(tmp_path, monkeypatch, [_r("https://b/9")])
+    assert "no location filter set" in summary["location_filter"]
+    assert "no location filter set" in capsys.readouterr().err
+
+
+def test_scan_with_a_policy_names_it(tmp_path, monkeypatch, capsys):
+    from tools.career_scanner import company_scorer as cs
+    p = tmp_path / "location.yaml"
+    p.write_text("home: {terms: [new york]}\n")
+    monkeypatch.setenv(cs.LOCATION_CONFIG_ENV, str(p))
+    cs._CACHE.clear()
+    summary = _run_scan(tmp_path, monkeypatch, [_r("https://b/10")])
+    assert summary["location_filter"] == f"policy {p}"
+    assert "NOTE:" not in capsys.readouterr().err   # the note is for a scan with no policy
+
+
+def test_scan_with_a_malformed_policy_records_a_failure_and_still_writes_the_queue(tmp_path, monkeypatch):
+    from tools.career_scanner import company_scorer as cs
+    from tools.career_scanner.scanner import role_queue_path
+    p = tmp_path / "location.yaml"
+    p.write_text("home: {}\n")
+    monkeypatch.setenv(cs.LOCATION_CONFIG_ENV, str(p))
+    cs._CACHE.clear()
+    summary = _run_scan(tmp_path, monkeypatch, [_r("https://b/11")])
+    assert summary["fetch_failures"] == 1 and summary["new_roles"] == 0
+    assert "location.yaml" in summary["fetch_failure_detail"][0]["reason"]
+    assert "location.yaml" in summary["location_filter"]
+    assert role_queue_path(tmp_path).is_file()
+
+
+def test_the_location_filter_reaches_the_queue(tmp_path, monkeypatch):
+    """1745.F1/F2, 1752.F1, 1747.F3 (P0-C): /standup reads the queue, not stderr."""
+    from tools.career_scanner import company_scorer as cs
+    from tools.career_scanner.scanner import read_queue_payload
+    monkeypatch.setenv(cs.LOCATION_CONFIG_ENV, str(tmp_path / "absent.yaml"))
+    cs._CACHE.clear()
+    _run_scan(tmp_path, monkeypatch, [_r("https://b/12")])
+    assert "no location filter set" in read_queue_payload(tmp_path)["location_filter"]
+
+
+# ---------------------------------------------------------------- review round 2 (S2, 2026-11-28; org 1e ruling 14:05)
+
+def test_read_queue_returns_the_location_filter(tmp_path, monkeypatch):
+    """r2 1353 (P0 R2-B): /standup calls read_queue, which dropped the key."""
+    from tools.career_scanner import company_scorer as cs
+    monkeypatch.setenv(cs.LOCATION_CONFIG_ENV, str(tmp_path / "absent.yaml"))
+    cs._CACHE.clear()
+    _run_scan(tmp_path, monkeypatch, [_r("https://b/13")])
+    assert "no location filter set" in (read_queue(tmp_path).get("location_filter") or "")
+
+
+def test_the_nightly_scan_reads_the_policy_of_the_scanned_repo(tmp_path, monkeypatch):
+    """r2 1353 G2 F2, G3 F6: a scan with --repo-root used this checkout's policy."""
+    from tools.career_scanner import company_scorer as cs
+    monkeypatch.delenv(cs.LOCATION_CONFIG_ENV, raising=False)
+    cs._CACHE.clear()
+    pol = tmp_path / "data" / "location.yaml"
+    pol.parent.mkdir(parents=True, exist_ok=True)
+    pol.write_text("home:\n  terms: [new york]\n")
+    try:
+        _run_scan(tmp_path, monkeypatch, [_r("https://b/14")])
+        assert read_queue(tmp_path)["location_filter"] == f"policy {pol}"
+    finally:
+        cs._CACHE.clear()

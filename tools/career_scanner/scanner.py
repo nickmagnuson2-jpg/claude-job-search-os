@@ -68,7 +68,7 @@ def scannable(c) -> bool:
 
 
 # A title whose ROLE PROPER (the text before the first comma) is an engineering
-# seat is never Nick's lane. "Forward Deployed Engineer" and "Deployment
+# seat is never the user's lane. "Forward Deployed Engineer" and "Deployment
 # Strategist" are different jobs; the Engineer variant is most of the volume on
 # every FDE board. Matching on the head noun rather than the whole string is
 # load-bearing: "Pre-Sales Program Lead, Forward Deployed Engineering" is a
@@ -124,7 +124,7 @@ _LEVEL_ONLY = re.compile(r"(senior |associate |assistant )?(manager|director|hea
 # family is a category from the 2026-11-17 hand review of the 454 titles the old include
 # list cut (the gitignored calibration file title-cut-review-2026-11-17.json, field `why`).
 # Patterns run on normalize_title(title_head(title)). Kept in code because scan-targets.yaml
-# changes need Nick's ruling; moving the list into the yaml is a decision for him. Second
+# changes need the user's ruling; moving the list into the yaml is a decision for him. Second
 # pass (2026-11-18, after a live dry run): patterns for labelled not-fit titles that reached
 # the scorer at score 4-5 (tech lead, revenue ops / deal desk, paid / SEO / events / comms,
 # compliance / security); none cuts a labelled in-lane or old-gate-passed title.
@@ -222,7 +222,7 @@ def geo_ok(location: str) -> bool:
     """Whether a role's location clears the goals.md SF hard filter.
 
     Drops anything outside the Bay, anything on the Peninsula / South Bay only, and
-    remote-only (goals.md hard filter; Nick, 2026-11-06). An SF office anywhere in a
+    remote-only (goals.md hard filter; owner ruling, 2026-11-06). An SF office anywhere in a
     multi-office string passes ("San Francisco or Remote" too). An empty location is
     NOT dropped: unknown is not the same as disqualifying.
     """
@@ -411,15 +411,43 @@ def scan_all_targets(repo_root: Path, dry_run: bool = False, today=None) -> dict
     # every role is still listed and none is ranked; the drift report rides the queue.
     scoring_ctx = load_scoring_context(repo_root, today=today)
     stale = scoring_ctx["goals_stale"]
+    # Whether the revealed-fit overlay is on (115.F3). An unusable spec used to switch it
+    # off in silence; it now rides the summary and the queue, and says so on stderr.
+    fit_overlay = scoring_ctx.get("fit_overlay")
+    from tools.career_scanner.scorer import fit_overlay_warning
+    if fit_overlay_warning(fit_overlay):
+        print(f"  WARNING: {fit_overlay_warning(fit_overlay)}", file=sys.stderr)
     drift = {**target_drift(repo_root, today), "goals_stale": stale}
     drift["fact_drift"] = _fact_drift(repo_root, today)
     if drift["fact_drift"].get("drift"):
         # A nested key does not set the flag the renderers read (KB synthesis S3).
         drift["drift"] = True
 
+    # The user's location policy (data/location.yaml; owner rulings G1, G2, 2026-11-28),
+    # read from the repo being scanned, not from wherever this file lives, as scan_jobs
+    # does (review r2 1353 G2/G3: --repo-root from another clone applied this checkout's
+    # policy). An explicit $JOBSEARCH_LOCATION_CONFIG still wins.
+    import os
+    from tools.career_scanner.company_scorer import LOCATION_CONFIG_ENV
+    os.environ.setdefault(LOCATION_CONFIG_ENV, str(Path(repo_root) / "data" / "location.yaml"))
+    # No file: every location passes and the scan says so. A malformed file is a failure
+    # recorded like an unreadable scan-targets.yaml, never a guess and never a crash.
+    from tools.career_scanner.company_scorer import (
+        LocationConfigError, current_policy, location_filter_note)
+    try:
+        pol = current_policy()
+        policy_error = None
+    except LocationConfigError as e:
+        pol, policy_error = None, f"data/location.yaml unusable: {e}"
+    location_filter = policy_error or (f"policy {pol.source}" if pol else location_filter_note())
+    if pol is None and not policy_error:
+        print(f"  NOTE: {location_filter}", file=sys.stderr)
+
     try:
         targets = load_targets(repo_root)
-        load_error = None
+        load_error = policy_error
+        if policy_error:
+            targets = []
     except (OSError, UnicodeError, yaml.YAMLError) as e:   # bad bytes too (Codex F2, r2)
         # Unreadable scan-targets.yaml: record it as a fetch failure and still write the
         # queue with the drift report, instead of dying with no queue (Grok F4, review r1).
@@ -436,10 +464,13 @@ def scan_all_targets(repo_root: Path, dry_run: bool = False, today=None) -> dict
                    "fetch_failure_detail": errors, "new_since_last_scan": 0,
                    "standing": 0, "previously_closed": 0, "cut_at_fetch": 0,
                    "skipped_repeats": 0, "skipped_repeat_roles": [], "roles": [],
-                   "goals_stale": stale, "target_drift": drift}
+                   "goals_stale": stale, "target_drift": drift,
+                   "location_filter": location_filter, "fit_overlay": fit_overlay}
         if not dry_run:
             with _queue_lock(repo_root):
-                _write_role_queue_locked(repo_root, [], [], errors, drift=drift)
+                _write_role_queue_locked(repo_root, [], [], errors, drift=drift,
+                                         location_filter=location_filter,
+                                         fit_overlay=fit_overlay)
         return summary
 
     all_roles = []
@@ -467,7 +498,7 @@ def scan_all_targets(repo_root: Path, dry_run: bool = False, today=None) -> dict
     for role in all_roles:
         role["score"] = None if stale else score_role(role, scoring_ctx)
 
-    # Pipeline history (Nick, 2026-11-06), the SAME check /scan-jobs runs: every role is
+    # Pipeline history (owner ruling, 2026-11-06), the SAME check /scan-jobs runs: every role is
     # labelled; the same role already active in the pipeline is a duplicate (counted in
     # skipped_dupes, as before); a held-back role (an exact repeat of a posting he passed
     # on, or any role at a company that declined him, R9 2026-11-18) moves to
@@ -500,7 +531,7 @@ def scan_all_targets(repo_root: Path, dry_run: bool = False, today=None) -> dict
         new_roles.sort(key=lambda r: r.get("score", 0), reverse=True)
 
     # Split on the ROLE-LEVEL seen-set. filter_duplicates above answered "is this in
-    # the pipeline"; this answers "have I shown Nick this before". Conflating the two
+    # the pipeline"; this answers "have I shown the user this before". Conflating the two
     # is what put the same ~30 roles into data/inbox.md every day for three weeks.
     seen = load_seen(repo_root)
     truly_new, standing = split_new_and_standing(new_roles, seen)
@@ -525,6 +556,8 @@ def scan_all_targets(repo_root: Path, dry_run: bool = False, today=None) -> dict
         "skipped_repeat_roles": repeats,
         "goals_stale": stale,
         "target_drift": drift,
+        "location_filter": location_filter,
+        "fit_overlay": fit_overlay,
         "roles": new_roles,
         "empty_boards_flagged": [],
         "empty_board_error": None,
@@ -542,7 +575,8 @@ def scan_all_targets(repo_root: Path, dry_run: bool = False, today=None) -> dict
     if not dry_run:
         with _queue_lock(repo_root):
             _write_role_queue_locked(repo_root, truly_new, standing, errors, cuts, repeats,
-                                     drift=drift)
+                                     drift=drift, location_filter=location_filter,
+                                     fit_overlay=fit_overlay)
             save_seen(repo_root, seen)
         if extra:  # a fetch that cannot report raw counts observed nothing to record
             _flag_empty_boards(repo_root, targets, raw_counts, today, summary, observed_at)
@@ -559,7 +593,7 @@ def scan_all_targets(repo_root: Path, dry_run: bool = False, today=None) -> dict
 def _flag_empty_boards(repo_root: Path, targets: list[dict], raw_counts: dict, today,
                        summary: dict, observed_at: str) -> None:
     """Hand the scan's raw posting counts to the company queue, which flags a board at 0
-    (Nick 2026-11-21, "4, sure"; company_queue.record_board_counts holds the rule).
+    (owner ruling, 2026-11-21, "4, sure"; company_queue.record_board_counts holds the rule).
 
     After the role queue is written, and a failure here never fails the scan: the roles
     are already safe, and the error is reported in the summary instead of swallowed."""
@@ -806,11 +840,13 @@ def _write_role_queue_locked(repo_root: Path, new_roles: list[dict],
                              standing: list[dict], errors: list[dict],
                              cuts: list[dict] | None = None,
                              repeats: list[dict] | None = None,
-                             drift: dict | None = None) -> Path:
+                             drift: dict | None = None,
+                             location_filter: str | None = None,
+                             fit_overlay: str | None = None) -> Path:
     """The merge itself. Caller MUST already hold _queue_lock."""
     from tools.career_scanner.dedup import role_key
 
-    # A pending role this scan holds back (R9: its company declined Nick; or an exact repeat
+    # A pending role this scan holds back (R9: its company declined the user; or an exact repeat
     # of a posting he passed on) leaves the pending log: it is on THIS payload's
     # skipped_repeats with its label, so it moves to a visible list, never silently
     # (Codex r2 F1).
@@ -836,7 +872,8 @@ def _write_role_queue_locked(repo_root: Path, new_roles: list[dict],
         have.add(key)
         pending.append(role)
     return write_queue_payload(repo_root, _queue_payload(
-        pending, new_roles, standing, errors, cuts, repeats, drift))
+        pending, new_roles, standing, errors, cuts, repeats, drift, location_filter,
+        fit_overlay))
 
 
 def cut_list_problem(payload: dict) -> str | None:
@@ -866,7 +903,9 @@ def _queue_payload(pending: list[dict], new_roles: list[dict],
                    standing: list[dict], errors: list[dict],
                    cuts: list[dict] | None = None,
                    repeats: list[dict] | None = None,
-                   drift: dict | None = None) -> dict:
+                   drift: dict | None = None,
+                   location_filter: str | None = None,
+                   fit_overlay: str | None = None) -> dict:
     from datetime import datetime, timezone
 
     return {
@@ -885,7 +924,7 @@ def _queue_payload(pending: list[dict], new_roles: list[dict],
         # exists so a cut is never silent, not as a backlog to work through.
         "cut_at_fetch_count": len(cuts or []),
         "cut_at_fetch": list(cuts or []),
-        # THIS scan's held-back roles (an exact repeat of a posting Nick passed on, or a
+        # THIS scan's held-back roles (an exact repeat of a posting the user passed on, or a
         # role at a company that declined him), with their history label
         # (pipeline_history.history's held_back), never silently.
         "skipped_repeats": list(repeats or []),
@@ -893,4 +932,10 @@ def _queue_payload(pending: list[dict], new_roles: list[dict],
         # On stale goals no role in this scan was ranked (target-drift-1106).
         "target_drift": drift,
         "goals_stale": (drift or {}).get("goals_stale"),
+        # The location policy this scan used, or the no-filter note (owner ruling G2): the
+        # queue is what /standup reads, so stderr alone is not enough (review 1745.F1).
+        "location_filter": location_filter,
+        # Whether the revealed-fit overlay ranked this scan: loaded | absent |
+        # unusable: <why> (115.F3); None when the scan could not tell.
+        "fit_overlay": fit_overlay,
     }

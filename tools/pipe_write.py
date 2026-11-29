@@ -96,9 +96,9 @@ def stamp_applied(notes: str, other_cells: list, today: str) -> tuple[str, bool]
 def compose_fit_note(existing_notes: str, fit_reason: str, fit_verdict, today: str) -> str:
     """Append a structured, greppable [fit-reason ...] tag to the Notes cell.
 
-    Captures Nick's one-line fit rationale at a stage change — the input the
+    Captures the user's one-line fit rationale at a stage change — the input the
     calibration scorer was starving for. The blind machine re-run abstained on 9
-    of 52 of Nick's fit calls purely because his reasoning lived in his head, not
+    of 52 of the user's fit calls purely because his reasoning lived in his head, not
     in a quotable source (output/analysis/071526-machine-vs-human-agreement.md).
     Storing it in Notes needs no schema change: the extract-verify manifest and
     scorer_eval already read the Notes cell, so a future run can quote it. Format:
@@ -375,7 +375,7 @@ def cmd_remove(args, pipeline_path: Path, dry_run: bool) -> None:
         cols[0],
         cols[1] if len(cols) > 1 else "—",
         stage,
-        today,  # closing a row is a pipeline move: Date Updated is the close date (Nick, 2026-11-25)
+        today,  # closing a row is a pipeline move: Date Updated is the close date (owner ruling, 2026-11-25)
         cols[4] if len(cols) > 4 else "—",
         cols[5] if len(cols) > 5 else "—",
         new_notes,
@@ -567,7 +567,7 @@ def parse_args():
         # Validated in cmd_restage, as in remove, so a bad stage returns the JSON contract.
         "--stage", required=True,
         help="The correct terminal stage: Rejected when the company passed, Withdrawn when "
-             "Nick passed, Accepted when an offer was taken.",
+             "the user passed, Accepted when an offer was taken.",
     )
 
     # --dry-run is also accepted after the subcommand. SUPPRESS leaves the top-level

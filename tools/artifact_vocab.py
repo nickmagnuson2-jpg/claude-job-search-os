@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-artifact_vocab.py — Single source of truth for the artifacts Nick sends people.
+artifact_vocab.py — Single source of truth for the artifacts the user sends people.
 
 Why this exists (the same reason stage_vocab.py exists). Until 2026-10-26
 `data/outreach-log.md` had no artifact column, and rows written before then still have an

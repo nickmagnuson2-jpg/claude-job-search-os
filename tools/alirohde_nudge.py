@@ -119,7 +119,7 @@ def main():
         f"# Ali Rohde Jobs — Edition {newest_ed} triage — {today.isoformat()}",
         "",
         f"**New Ali Rohde Jobs edition detected** (Edition {newest_ed}). "
-        "Weekly curated jobs newsletter, CoS / Strategic-Ops heavy — Nick's target shape.",
+        "Weekly curated jobs newsletter, CoS / Strategic-Ops heavy — the user's target shape.",
         "",
         f"- Local copy: `inbox/{newest_file.name}` (often truncated mid-list)",
         f"- Full edition: {edition_url}",

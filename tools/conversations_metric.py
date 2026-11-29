@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Count the OUTCOME metric Nick actually cares about: conversations and interviews HAD.
+"""Count the OUTCOME metric the user actually cares about: conversations and interviews HAD.
 
-Origin: 2026-09-01. Nick: "My metric that I first is outreach: number of outreach sent.
+Origin: 2026-09-01. Owner ruling: "My metric that I first is outreach: number of outreach sent.
 I need to start thinking about interviews and conversations had. I need to actually get
 those outcomes up and then determine how I schedule my day based off of how I can get
 those things."

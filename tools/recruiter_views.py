@@ -14,7 +14,7 @@ WHY THIS EXISTS
     The kind comes from the company dimension (tools/company_dim.py) when the company is in
     it, and from the LinkedIn industry line otherwise. The basis is recorded on the row.
 
-    Each new row also records which of Nick's files already mention the company, via
+    Each new row also records which of the user's files already mention the company, via
     tools/records_lookup.py, so a view from a company with history (a closed process, an open
     thread) is visible before anyone pitches it.
 
@@ -120,7 +120,7 @@ def classify(company: str, industry: str, dim) -> tuple[str, str]:
 
 
 def records_for(company: str, root: Path) -> str:
-    """Which of Nick's record files mention the company. 'none' is scoped to records_lookup's
+    """Which of the user's record files mention the company. 'none' is scoped to records_lookup's
     default sources, which is what the column header means."""
     try:
         report = records_lookup.search(root, [company])
