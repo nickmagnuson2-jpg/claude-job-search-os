@@ -3,7 +3,7 @@
 voice_extract.py - Pull labeled Gmail emails, clean to prose-only, save corpus.
 
 Reuses gmail_fetch.py auth (get_or_refresh_creds). Pulls all messages with a
-given Gmail label, filters to emails Nick SENT (not received), strips quoted
+given Gmail label, filters to emails the user SENT (not received), strips quoted
 replies and signatures, and saves cleaned prose to data/voice-corpus/.
 
 Usage:
@@ -34,13 +34,16 @@ from gmail_fetch import (
 
 
 SENDER_EMAIL = "you@example.com"  # set to your own sender address
+# The too-short floor for a corpus email, in characters after cleaning. The one constant:
+# setup_voice.py imports it, so a pasted email and a Gmail-pulled one meet the same bar (F7).
+MIN_CHARS = 90
 DEFAULT_LABEL = "job-search/voice-ref"
 
 
 # ── Cleaning helpers ──────────────────────────────────────────────────────────
 
 def strip_quoted_reply(text: str) -> str:
-    """Remove quoted reply blocks. Keeps only Nick's prose."""
+    """Remove quoted reply blocks. Keeps only the user's prose."""
     # "On Mon, Apr 28, 2026 at 2:00 PM, John <john@x.com> wrote:" and everything after
     text = re.split(
         r"\n\s*On\s+\w+,?\s+\w+\s+\d+,?\s+\d{4}.*?wrote:\s*",
@@ -198,7 +201,7 @@ def main():
         subject = headers.get("subject", "(no subject)")
         date = headers.get("date", "")
 
-        # Filter: only emails Nick sent
+        # Filter: only emails the user sent
         if args.sender.lower() not in sender.lower():
             skipped_not_sender += 1
             continue
@@ -214,7 +217,7 @@ def main():
         cleaned = clean_body(raw_body)
 
         # Filter: too short
-        if len(cleaned) < 90:
+        if len(cleaned) < MIN_CHARS:
             skipped_too_short += 1
             continue
 
@@ -252,7 +255,7 @@ def main():
         "label": args.label,
         "total_with_label": len(all_messages),
         "kept": kept,
-        "skipped_not_from_nick": skipped_not_sender,
+        "skipped_not_from_user": skipped_not_sender,
         "skipped_too_short": skipped_too_short,
         "skipped_reply_or_forward": skipped_reply_or_forward,
         "include_replies": bool(args.include_replies),
