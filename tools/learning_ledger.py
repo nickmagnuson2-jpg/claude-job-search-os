@@ -139,6 +139,7 @@ def read_swarm_lessons(repo_root: Path, memory_dir: Path) -> list[dict]:
     wrote by hand (read-only adapter; nothing is reformatted), and lessons.jsonl, written only
     by swarm_lessons_write.py. A lesson is never due itself: it is a fire of the rule it names,
     and due stays learning_state's verdict on that rule. `rule`/`match` carry exact_rule_match."""
+    import swarm_lessons_write as sw
     out = []
     for d in sorted((repo_root / "output").glob("lessons-*")):
         if not d.is_dir():
@@ -166,8 +167,9 @@ def read_swarm_lessons(repo_root: Path, memory_dir: Path) -> list[dict]:
                 continue
             try:
                 row = json.loads(line)
-                if not isinstance(row, dict) or not row.get("lesson"):
-                    raise ValueError("no lesson field")
+                bad = sw.validate(row)   # the writer's own schema check, not a second one
+                if bad:
+                    raise ValueError("; ".join(bad))
             except ValueError as exc:
                 out.append({"lane": "swarm-lessons", "ref": f"{rel}:{n}", "what": line[:200],
                             "when": "", "occurrences": 0, "disposition": DISPOSITION_OPEN,
