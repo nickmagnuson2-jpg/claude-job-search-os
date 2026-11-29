@@ -1,0 +1,223 @@
+"""Tests for tools/scan_commit_messages.py.
+
+Each test builds a throwaway repo with its own fixture denylist and points the scanner at
+it with --repo-root, so no test reads the real (gitignored) denylist and none can skip when
+it is absent. The tokens are invented (Zorpcorp, Harbor, Quillfen); none is a real entity.
+"""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = REPO_ROOT / "tools" / "scan_commit_messages.py"
+
+sys.path.insert(0, str(REPO_ROOT / "tools"))
+import scan_commit_messages as scm  # noqa: E402
+
+
+def _env():
+    e = {k: v for k, v in os.environ.items()
+         if not k.startswith("GIT_") and not k.startswith("PII_")}
+    e.update({"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+              "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+              "PYTHONIOENCODING": "utf-8"})
+    return e
+
+
+def _git(repo, *args):
+    r = subprocess.run(["git", *args], cwd=repo, env=_env(), capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+def _commit(repo, message):
+    p = repo / "note.md"
+    p.write_text(p.read_text() + "x\n" if p.exists() else "x\n")
+    _git(repo, "add", "--", "note.md")
+    _git(repo, "commit", "-q", "--no-verify", "-m", message)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _run(repo, *args):
+    r = subprocess.run([sys.executable, str(SCRIPT), "--repo-root", str(repo), *args],
+                       env=_env(), capture_output=True, text=True)
+    return r.returncode, r.stdout, r.stderr
+
+
+@pytest.fixture
+def repo(tmp_path):
+    root = tmp_path / "repo"
+    (root / "tools").mkdir(parents=True)
+    _git(root, "init", "-q", "-b", "main")
+    (root / ".gitignore").write_text("tools/.pii-denylist*.txt\n")
+    (root / "tools" / ".pii-denylist.txt").write_text("Zorpcorp\n")
+    (root / "tools" / ".pii-denylist-ambiguous.txt").write_text("Harbor\n")
+    (root / "tools" / ".pii-denylist-targetwords.txt").write_text("Quillfen\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "--no-verify", "-m", "seed")
+    # The seed is "pushed": it sits under the destination remote's refs.
+    _git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    return root
+
+
+def test_a_denylisted_token_in_an_unpushed_message_blocks_with_its_sha(repo):
+    bad = _commit(repo, "fix: the case Zorpcorp hit")
+    rc, out, err = _run(repo)
+    assert rc == 2
+    report = json.loads(out)
+    assert report["hits"] == [{"sha": bad, "tokens": ["Zorpcorp"]}]
+    assert bad[:8] in err and "Zorpcorp" in err
+    assert "commit messages scanned: 1" in err
+
+
+def test_a_token_in_the_body_after_a_blank_line_blocks(repo):
+    _commit(repo, "fix: a case\n\nThe replay matched\n\nZorpcorp twice.")
+    rc, out, _ = _run(repo)
+    assert rc == 2 and json.loads(out)["hits"][0]["tokens"] == ["Zorpcorp"]
+
+
+def test_only_the_offending_commit_is_named(repo):
+    clean = _commit(repo, "fix: describe by kind")
+    bad = _commit(repo, "fix: Zorpcorp case")
+    rc, out, _ = _run(repo)
+    report = json.loads(out)
+    assert rc == 2 and report["scanned"] == 2
+    assert [h["sha"] for h in report["hits"]] == [bad]
+    assert clean not in out.split('"hits"')[1]
+
+
+def test_a_clean_range_passes(repo):
+    _commit(repo, "fix: describe the case by kind")
+    _commit(repo, "test: a second clean message")
+    rc, out, err = _run(repo)
+    report = json.loads(out)
+    assert rc == 0, err
+    assert report["clean"] is True and report["hits"] == [] and report["scanned"] == 2
+    assert "commit messages scanned: 2" in err
+
+
+def test_a_pushed_commit_is_not_rescanned(repo):
+    _commit(repo, "fix: Zorpcorp case")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _commit(repo, "fix: clean")
+    rc, out, _ = _run(repo)
+    assert rc == 0 and json.loads(out)["scanned"] == 1
+
+
+def test_a_commit_only_on_another_remote_is_still_scanned(repo):
+    """A private mirror's ref does not mean the destination remote has the commit."""
+    bad = _commit(repo, "fix: Zorpcorp case")
+    _git(repo, "update-ref", "refs/remotes/mirror/main", "HEAD")
+    rc, out, _ = _run(repo)
+    assert rc == 2 and json.loads(out)["hits"][0]["sha"] == bad
+
+
+def test_all_remotes_subtracts_every_remote_only_when_asked(repo):
+    _commit(repo, "fix: Zorpcorp case")
+    _git(repo, "update-ref", "refs/remotes/mirror/main", "HEAD")
+    rc, out, _ = _run(repo, "--all-remotes")
+    assert rc == 0 and json.loads(out)["scanned"] == 0
+
+
+def test_the_remote_flag_names_the_destination(repo):
+    bad = _commit(repo, "fix: Zorpcorp case")
+    _git(repo, "update-ref", "refs/remotes/mirror/main", "HEAD")
+    rc, _, _ = _run(repo, "--remote", "mirror")
+    assert rc == 0
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    rc, out, _ = _run(repo, "--remote", "nowhere")
+    assert rc == 2 and bad in out
+
+
+def test_an_explicit_base_sets_the_range(repo):
+    first = _commit(repo, "fix: Zorpcorp case")
+    _commit(repo, "fix: clean")
+    rc, out, err = _run(repo, "--base", first)
+    assert rc == 0 and json.loads(out)["scanned"] == 1
+    assert f"{first}..HEAD" in err
+    rc, _, _ = _run(repo, "--base", "origin/main")
+    assert rc == 2
+
+
+def test_an_empty_range_passes_and_says_so(repo):
+    rc, out, err = _run(repo, "--base", "HEAD")
+    assert rc == 0
+    assert json.loads(out)["scanned"] == 0
+    assert "commit messages scanned: 0 (range HEAD..HEAD empty)" in err
+
+
+@pytest.mark.parametrize("flag", ["--base", "--tip"])
+def test_a_rev_that_does_not_resolve_fails(repo, flag):
+    rc, out, err = _run(repo, flag, "no-such-ref")
+    assert rc == 1
+    assert json.loads(out)["clean"] is False
+    assert "no-such-ref" in err
+
+
+def test_a_rev_that_looks_like_an_option_fails_not_reads_as_one(repo):
+    rc, _, err = _run(repo, "--base=--all")
+    assert rc == 1 and "--all" in err
+
+
+def test_a_missing_denylist_fails_closed(repo):
+    _commit(repo, "fix: clean")
+    (repo / "tools" / ".pii-denylist.txt").unlink()
+    rc, out, err = _run(repo)
+    assert rc == 1
+    assert json.loads(out)["clean"] is False
+    assert "gen_pii_denylist" in err
+
+
+def test_an_empty_denylist_fails_closed(repo):
+    _commit(repo, "fix: clean")
+    (repo / "tools" / ".pii-denylist.txt").write_text("# only a comment\n\n")
+    rc, _, err = _run(repo)
+    assert rc == 1 and "empty" in err
+
+
+def test_the_warn_tiers_warn_and_pass(repo):
+    sha = _commit(repo, "fix: Harbor and Quillfen cases")
+    rc, out, err = _run(repo)
+    report = json.loads(out)
+    assert rc == 0
+    assert report["warned"] == [{"sha": sha, "tokens": ["Harbor", "Quillfen"]}]
+    assert sha[:8] in err and "Harbor" in err
+
+
+def test_a_token_inside_a_longer_word_does_not_block(repo):
+    _commit(repo, "fix: the Zorpcorps plural is another word")
+    rc, _, _ = _run(repo)
+    assert rc == 0
+
+
+def test_messages_out_writes_every_message_for_the_semantic_pass(repo, tmp_path):
+    a = _commit(repo, "fix: first\n\nbody line")
+    b = _commit(repo, "fix: second")
+    out_file = tmp_path / "msgs.txt"
+    rc, out, _ = _run(repo, "--messages-out", str(out_file))
+    assert rc == 0
+    text = out_file.read_text()
+    assert f"--- {a}\nfix: first\n\nbody line" in text
+    assert f"--- {b}\nfix: second" in text
+    assert "messages" not in json.loads(out)
+
+
+def test_scan_range_is_importable_for_the_prepush_guard(repo):
+    bad = _commit(repo, "fix: Zorpcorp case")
+    result = scm.scan_range(repo)
+    assert result["hits"] == [{"sha": bad, "tokens": ["Zorpcorp"]}]
+    assert result["messages"][0]["sha"] == bad
+    with pytest.raises(scm.ScanError):
+        scm.scan_range(repo, tip="no-such-ref")
+
+
+def test_a_message_with_a_newline_pattern_like_a_cat_file_header_reads_whole(repo):
+    tricky = "fix: one\n\nabc123 commit 99\n--- deadbeef\nZorpcorp at the end"
+    bad = _commit(repo, tricky)
+    rc, out, _ = _run(repo)
+    assert rc == 2 and json.loads(out)["hits"][0]["sha"] == bad
+    assert scm.read_messages(repo, [bad])[0][1].rstrip("\n") == tricky

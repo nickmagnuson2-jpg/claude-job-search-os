@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""scan_commit_messages.py -- scan the messages of unpushed commits for denylisted names.
+
+WHY (2026-11-28). A commit message ships to the public remote with the push, exactly as a
+file does. commit_msg_pii_guard.py checks a message when it is written, but only in a clone
+with the commit-msg hook installed, and not for a commit made with --no-verify, a
+cherry-pick or rebase pick, or a message written before a token joined the denylist.
+/audit-pii read files only, and the standing workaround was a hand `git log` pass; the
+owner ruled 2026-11-28: "I don't want to do anything by hand."
+
+What it reads: every commit reachable from --tip (default HEAD) that is not reachable from
+--base, or, with no --base, not under refs/remotes/<remote>/ (default origin). Only the
+destination remote is subtracted: a commit that reached only some other remote ref (a
+private mirror) has not been published to this one, so it is still scanned. --all-remotes
+subtracts every remote ref, and only when asked.
+
+Policy: commit_msg_pii_guard.judge, imported, so a message is judged by the same rule at
+commit time and here. BLOCK tier -> exit 2, each hit with its commit sha. The ambiguous and
+target-word tiers only warn (exit 0), as at commit time; /audit-pii hands every message to
+its semantic pass anyway (--messages-out).
+
+Exit codes: 0 clean (an empty range is 0 when both refs resolve, and says so); 2 a denylist
+hit; 1 cannot scan: a missing or empty denylist, a rev that does not resolve, a git error.
+Unlike the commit-msg hook, a missing denylist FAILS here: a scan with nothing to match
+against is not a pass.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import check_public_pii as pii  # noqa: E402
+import commit_msg_pii_guard as msg_guard  # noqa: E402
+
+
+class ScanError(Exception):
+    """The range or the denylist could not be read; the scan did not happen."""
+
+
+def _git(root: Path, *args: str, stdin: bytes | None = None) -> bytes:
+    r = subprocess.run(["git", "-C", str(root), *args], input=stdin, capture_output=True)
+    if r.returncode != 0:
+        raise ScanError(f"git {' '.join(args)} failed: "
+                        f"{r.stderr.decode('utf-8', 'replace').strip()}")
+    return r.stdout
+
+
+def resolve_commit(root: Path, rev: str) -> str:
+    """The full sha of `rev` as a commit, or ScanError. `--end-of-options` keeps a rev that
+    starts with '-' from being read as an option."""
+    out = _git(root, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{rev}^{{commit}}")
+    sha = out.decode("ascii").strip()
+    if not sha:
+        raise ScanError(f"{rev!r} does not resolve to a commit")
+    return sha
+
+
+def range_shas(root: Path, tip: str, base: str | None = None,
+               remote: str = "origin", all_remotes: bool = False) -> list[str]:
+    """The commits the push would send, newest first."""
+    if base is not None:
+        exclusion = [resolve_commit(root, base)]
+    elif all_remotes:
+        exclusion = ["--remotes"]
+    else:
+        exclusion = [f"--remotes={remote}"]
+    out = _git(root, "rev-list", tip, "--not", *exclusion)
+    return out.decode("ascii").split()
+
+
+def read_messages(root: Path, shas: list[str]) -> list[tuple[str, str]]:
+    """(sha, message) per commit, read by object id in one `cat-file --batch` process. The
+    raw object is "headers, blank line, message", so no byte inside a message can cut it
+    short the way a separator in `git log --format` output could."""
+    if not shas:
+        return []
+    out = _git(root, "cat-file", "--batch", stdin=("\n".join(shas) + "\n").encode())
+    messages, pos = [], 0
+    for sha in shas:
+        nl = out.index(b"\n", pos)
+        header = out[pos:nl].split()
+        if len(header) != 3 or header[1] != b"commit":
+            raise ScanError(f"cat-file returned {out[pos:nl]!r} for {sha}")
+        size = int(header[2])
+        raw = out[nl + 1:nl + 1 + size]
+        pos = nl + 1 + size + 1
+        _headers, _sep, body = raw.partition(b"\n\n")
+        messages.append((sha, body.decode("utf-8", "replace")))
+    return messages
+
+
+def scan_range(root: Path, tip: str = "HEAD", base: str | None = None,
+               remote: str = "origin", all_remotes: bool = False) -> dict:
+    """Scan every message in the range. Raises ScanError when the scan cannot happen."""
+    if not pii.list_path(root, pii.DENYLIST_REL).is_file():
+        raise ScanError(f"no {pii.DENYLIST_REL} for this checkout; run "
+                        "PYTHONIOENCODING=utf-8 python3 tools/gen_pii_denylist.py --repo-root .")
+    tokens = pii.load_denylist(root)
+    if not tokens:
+        raise ScanError(f"{pii.DENYLIST_REL} is empty; a scan with no tokens is not a pass")
+    tip_sha = resolve_commit(root, tip)
+    if base is not None:
+        range_text = f"{base}..{tip}"
+    elif all_remotes:
+        range_text = f"{tip} --not --remotes"
+    else:
+        range_text = f"{tip} --not --remotes={remote}"
+    shas = range_shas(root, tip_sha, base, remote, all_remotes)
+    result = {"range": range_text, "tip": tip_sha, "scanned": 0, "hits": [],
+              "warned": [], "denylist_tokens": len(tokens), "messages": []}
+    for sha, message in read_messages(root, shas):
+        result["scanned"] += 1
+        judged = msg_guard.judge(root, message)
+        if judged["blocked"]:
+            result["hits"].append({"sha": sha, "tokens": judged["blocked"]})
+        if judged["warned"]:
+            result["warned"].append({"sha": sha, "tokens": judged["warned"]})
+        result["messages"].append({"sha": sha, "message": message})
+    result["clean"] = not result["hits"]
+    return result
+
+
+def summary_line(result: dict) -> str:
+    n = result["scanned"]
+    if n == 0:
+        return f"commit messages scanned: 0 (range {result['range']} empty)"
+    return f"commit messages scanned: {n} (range {result['range']})"
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
+    ap.add_argument("--repo-root", default=None)
+    ap.add_argument("--tip", default="HEAD")
+    ap.add_argument("--base", default=None,
+                    help="scan <base>..<tip>; default: commits not under refs/remotes/<remote>/")
+    ap.add_argument("--remote", default="origin")
+    ap.add_argument("--all-remotes", action="store_true",
+                    help="subtract every remote ref (only when asked; see the docstring)")
+    ap.add_argument("--messages-out", default=None,
+                    help="write each message, under a '--- <sha>' line, for the semantic pass")
+    args = ap.parse_args(argv)
+    root = Path(args.repo_root).resolve() if args.repo_root else pii.repo_root()
+
+    try:
+        result = scan_range(root, args.tip, args.base, args.remote, args.all_remotes)
+    except (ScanError, ValueError, OSError) as exc:
+        print(json.dumps({"error": str(exc), "clean": False}, indent=2))
+        print(f"BLOCKED: commit-message scan could not run: {exc}", file=sys.stderr)
+        return 1
+
+    if args.messages_out:
+        Path(args.messages_out).write_text(
+            "".join(f"--- {m['sha']}\n{m['message']}\n" for m in result["messages"]),
+            encoding="utf-8")
+    report = {k: v for k, v in result.items() if k != "messages"}
+    print(json.dumps(report, indent=2))
+    print(summary_line(result), file=sys.stderr)
+    for w in result["warned"]:
+        print(f"commit {w['sha'][:8]} message: ordinary words that are also a pipeline "
+              f"company name, check each: {', '.join(w['tokens'])}", file=sys.stderr)
+    if result["hits"]:
+        for h in result["hits"]:
+            print(f"BLOCKED: commit {h['sha'][:8]} message names {', '.join(h['tokens'])}",
+                  file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
