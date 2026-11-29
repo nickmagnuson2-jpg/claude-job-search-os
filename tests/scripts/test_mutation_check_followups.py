@@ -470,7 +470,6 @@ def _record_signals(monkeypatch, fake) -> list[str]:
     monkeypatch.setattr(mc.subprocess, "Popen", lambda *a, **k: fake)
     monkeypatch.setattr(mc.os, "killpg",
                         lambda pg, s: sent.append(f"{signal.Signals(s).name}:{pg}"))
-    monkeypatch.setattr(mc.os, "getpgid", lambda pid: pid)
     monkeypatch.setattr(mc, "STOP_GRACE", 7)
     return sent
 
@@ -611,3 +610,84 @@ def test_a_stopped_sweep_leaves_its_mutation_check_target_restored_and_no_pytest
             proc.kill()
         if tool.read_text(encoding="utf-8") != original:
             tool.write_text(original, encoding="utf-8")
+
+
+# --- Fable r1 on S4 (org 11 ruling 2026-11-29: fix F1 and F3) ----------------------------
+
+def test_a_timeout_kills_the_group_when_the_leader_is_already_a_zombie(tmp_path):
+    """F3. pytest has exited but a grandchild still holds stdout, so the leader is an
+    unreaped zombie when the timeout fires. os.getpgid raises ESRCH for it on macOS and
+    the old fallback (proc.kill) reaped it and sent nothing: the grandchild lived on."""
+    pidfile = tmp_path / "gc.pid"
+    leader = textwrap.dedent(f"""
+        import subprocess, sys
+        gc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+        open({str(pidfile)!r}, "w").write(str(gc.pid))
+    """)
+    gc_pid = None
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            mc._run_reaping_descendants([sys.executable, "-c", leader], dict(os.environ),
+                                        3, cwd=tmp_path)
+        gc_pid = int(pidfile.read_text(encoding="utf-8"))
+        assert _wait_for_death(gc_pid), f"grandchild {gc_pid} outlived the timeout kill"
+    finally:
+        if gc_pid and _pid_alive(gc_pid):
+            os.kill(gc_pid, signal.SIGKILL)
+
+
+def test_a_nested_runner_is_outwaited_so_its_own_kill_reaches_its_pytest(tmp_path):
+    """F1. sweep -> mutation_check -> pytest, each a runner, pytest in its own session.
+    The innermost ignores SIGTERM, so only the middle runner's late SIGKILL can end it.
+    If the outer runner kills the middle one first (equal or shorter grace), that kill
+    never reaches the innermost group and it is orphaned. The middle grace is set longer
+    than the outer STOP_GRACE here so the ordering is deterministic, not a race."""
+    pidfile = tmp_path / "inner.pid"
+    inner = tmp_path / "inner.py"
+    inner.write_text(textwrap.dedent(f"""
+        import os, signal, time
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        open({str(pidfile)!r}, "w").write(f"{{os.getpid()}} {{os.getpid()}}")
+        time.sleep(600)
+    """), encoding="utf-8")
+    middle = tmp_path / "middle.py"
+    middle.write_text(textwrap.dedent(f"""
+        import os, signal, sys
+        sys.path.insert(0, {str(REPO_ROOT / 'tools')!r})
+        import mutation_check as mc
+        mc.STOP_GRACE = 2
+        def stop(signum, _frame):           # mutation_check's _on_signal shape
+            raise SystemExit(128 + signum)
+        signal.signal(signal.SIGTERM, stop)
+        mc._run_reaping_descendants([sys.executable, {str(inner)!r}], dict(os.environ), 600)
+    """), encoding="utf-8")
+    outer = tmp_path / "outer.py"
+    outer.write_text(textwrap.dedent(f"""
+        import os, signal, sys
+        sys.path.insert(0, {str(REPO_ROOT / 'tools')!r})
+        import mutation_check as mc
+        mc.STOP_GRACE = 1
+        def stop(signum, _frame):           # mutation_sweep's _on_signal shape
+            raise SystemExit(128 + signum)
+        signal.signal(signal.SIGTERM, stop)
+        kw = ({{"stop_grace": mc.NESTED_STOP_GRACE}}
+              if hasattr(mc, "NESTED_STOP_GRACE") else {{}})
+        mc._run_reaping_descendants([sys.executable, {str(middle)!r}], dict(os.environ),
+                                    600, **kw)
+    """), encoding="utf-8")
+    proc = subprocess.Popen([sys.executable, str(outer)])
+    pid = None
+    try:
+        pid = _read_pids(pidfile)[0]
+        proc.send_signal(signal.SIGTERM)
+        proc.wait(timeout=60)
+        assert _wait_for_death(pid), f"innermost {pid} orphaned: outer killed middle first"
+    finally:
+        if pid and _pid_alive(pid):
+            os.kill(pid, signal.SIGKILL)
+        if proc.poll() is None:
+            proc.kill()
+
+
+def test_the_nested_grace_outwaits_a_childs_grace_and_drain():
+    assert mc.NESTED_STOP_GRACE > mc.STOP_GRACE + mc.STOP_DRAIN

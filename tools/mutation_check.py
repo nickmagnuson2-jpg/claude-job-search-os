@@ -681,9 +681,15 @@ def acquire_run_lock(wait: float = 0.0) -> tuple[bool, str]:
 
 
 def _kill_process_group(proc: subprocess.Popen) -> None:
-    """SIGKILL the child's entire process group, falling back to the child alone."""
+    """SIGKILL the child's entire process group, falling back to the child alone.
+
+    The group id is proc.pid (every caller starts the child with start_new_session), NOT
+    os.getpgid(proc.pid): when pytest has exited but a grandchild still holds the pipe,
+    the leader is an unreaped zombie, getpgid raises ESRCH on macOS, and the fallback
+    below reaps it and sends nothing, orphaning the grandchild (Fable F3 on S4, verified
+    2026-11-29 with a probe on this machine)."""
     try:
-        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        os.killpg(proc.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError, OSError):
         try:
             proc.kill()
@@ -750,7 +756,8 @@ def dropped_env_names(environ=None, root: Path | None = None) -> list[str]:
 
 
 def _run_reaping_descendants(cmd: list[str], env: dict[str, str], timeout: int,
-                             cwd: str | Path | None = None) -> subprocess.CompletedProcess:
+                             cwd: str | Path | None = None,
+                             stop_grace: float | None = None) -> subprocess.CompletedProcess:
     """subprocess.run, except a timeout kills the whole PROCESS GROUP, and a stop asks it
     to stop (SIGTERM, then SIGKILL after STOP_GRACE) so a mutation_check child restores.
 
@@ -799,7 +806,7 @@ def _run_reaping_descendants(cmd: list[str], env: dict[str, str], timeout: int,
             # child may be a mutation_check (mutation_sweep.py calls this runner) with a
             # mutant on a live tool: SIGKILL would strand it. SIGTERM lets its handler
             # restore the target; SIGKILL follows only after STOP_GRACE.
-            _stop_process_group(proc)
+            _stop_process_group(proc, STOP_GRACE if stop_grace is None else stop_grace)
             raise
     finally:
         _release_stop_handlers(held)
@@ -807,8 +814,13 @@ def _run_reaping_descendants(cmd: list[str], env: dict[str, str], timeout: int,
 
 
 # How long a stopped child gets to restore its target before SIGKILL. A mutation_check
-# restore is one file write and a read-back; 30 s covers a loaded machine.
+# restore is one file write and a read-back; 30 s covers a loaded machine. A caller whose
+# child is itself a runner (mutation_sweep -> mutation_check -> pytest) must wait longer
+# than the child's own grace plus its drain, or it kills the child before the child kills
+# its pytest group, which is in another session (Fable F1 on S4): see NESTED_STOP_GRACE.
 STOP_GRACE = 30
+STOP_DRAIN = 10
+NESTED_STOP_GRACE = STOP_GRACE + STOP_DRAIN + 5
 
 
 def _raise_stop(signum, _frame):
@@ -841,7 +853,7 @@ def _release_stop_handlers(held: dict) -> None:
             pass
 
 
-def _stop_process_group(proc: subprocess.Popen) -> None:
+def _stop_process_group(proc: subprocess.Popen, grace: float) -> None:
     """SIGTERM the child's group, wait up to STOP_GRACE, then SIGKILL whatever is left.
     The group id is the child's pid (start_new_session), so the final kill reaches
     grandchildren even after the child itself has exited. The SIGKILL sits in `finally`,
@@ -851,7 +863,7 @@ def _stop_process_group(proc: subprocess.Popen) -> None:
     except (ProcessLookupError, PermissionError, OSError):
         pass
     try:
-        proc.communicate(timeout=STOP_GRACE)
+        proc.communicate(timeout=grace)
     except BaseException:
         pass
     finally:
@@ -860,7 +872,7 @@ def _stop_process_group(proc: subprocess.Popen) -> None:
         except (ProcessLookupError, PermissionError, OSError):
             pass
         try:
-            proc.communicate(timeout=10)
+            proc.communicate(timeout=STOP_DRAIN)
         except BaseException:
             pass
 
