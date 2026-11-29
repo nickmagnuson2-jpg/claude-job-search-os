@@ -741,3 +741,11 @@ def test_cold_outreach_step3_reads_starters_and_prints_what_it_skipped():
     assert "examples/framework/outreach-guide.md" in step3
     assert "Skipped (not installed):" in step3
     assert "skip any that don't exist" not in step3
+
+
+def test_style_guidelines_carry_no_one_persons_corpus_measurement():
+    """O13: the tracked style guide holds rules for anyone; each user's measured voice
+    lives in their own gitignored voice-reference.md."""
+    text = (ROOT / "framework" / "style-guidelines.md").read_text(encoding="utf-8")
+    assert not re.search(r"per 100 words in corpus|labeled emails|canonical exemplar", text)
+    assert "Exemplar 5" not in text
