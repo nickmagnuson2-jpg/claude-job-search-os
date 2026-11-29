@@ -10,6 +10,10 @@ scans what is actually being pushed — every blob in every pushed commit that t
 remote does not already have, not the on-disk working tree and not only each ref's
 tip — so a commit that carries PII in history is caught even when a later commit
 removed it.
+The hook passes the destination remote's NAME as the one argument; only what that
+remote already has is excluded (review 322.F1/F3). Binary is judged by content, a NUL
+byte anywhere in the blob, and every blob skipped that way is named in the output
+(review 322.F2).
 When invoked manually (no pre-push stdin) it falls back to a working-tree scan. It exists because the public repo silently diverged and
 shipped real names for weeks (see memory project_phase6_history_clean_done /
 the 2026-06-15 reconcile); a tip-clean working tree is not enough — every push
@@ -59,29 +63,45 @@ def _git_bytes(root: Path, *args, stdin: bytes | None = None) -> bytes:
     return r.stdout
 
 
-def _decode_path(raw: bytes) -> str:
-    # Display and the binary-extension check only. Content is read by object id,
-    # never by this name, so a name that does not decode cleanly cannot hide a blob.
+def _display(raw: bytes) -> str:
+    # For the report only. Content is read by object id (push) or by the raw name
+    # (manual), never through this lossy form (review 322.F4).
     return raw.decode("utf-8", "replace")
 
 
-def tracked_public_files(root: Path) -> list[str]:
-    """Every tracked, non-binary path. Every tracked file ships, so tracked IS the scope
-    (review 311/313). Names come NUL-separated and unstripped (review 316.F3): a newline
-    or a leading space in a legal name used to drop the file from the scan."""
-    out = _git_bytes(root, "ls-files", "-z")
-    return [rel for rel in (_decode_path(raw) for raw in out.split(b"\0") if raw)
-            if not cp.is_binary(rel)]
+def _text(data: bytes) -> str | None:
+    """None for a binary blob, judged by CONTENT, never by a name (review 322.F2): a blob
+    is listed under ONE of its names, so a text blob that also ships as `x.png`, or was
+    renamed to it, used to be skipped by its extension. Binary means a NUL byte ANYWHERE.
+    git's own test reads the first 8000 bytes only; the shipped sample PDF has its first
+    NUL later than that and a target-word run in its stream bytes, so that test would
+    block every manual run (measured 2026-11-28, S22). Limit: a text file with a NUL put
+    in on purpose is skipped, and is named in the output (_skip_line); deliberate evasion
+    is out of scope, because PUSH_PII_OVERRIDE already lets the author skip the scan."""
+    if b"\0" in data:
+        return None
+    return data.decode("utf-8", "replace")
 
 
-def read_working_copy(root: Path, rel: str) -> str:
+def _skip_line(name: str, size: int) -> str:
+    return f"prepush_pii_guard: skipped as binary (NUL byte): {name} ({size} bytes)"
+
+
+def tracked_paths(root: Path) -> list[bytes]:
+    """Every tracked path, as raw bytes. Every tracked file ships, so tracked IS the scope
+    (review 311/313). NUL-separated and unstripped (review 316.F3), and kept as bytes so a
+    name that is not valid UTF-8 still opens (review 322.F4)."""
+    return [raw for raw in _git_bytes(root, "ls-files", "-z").split(b"\0") if raw]
+
+
+def read_working_copy(root: Path, raw: bytes) -> bytes:
     """What a manual scan reads for one tracked path. A symlink is committed as its
     link text, so that is what is scanned, not the file it points to (review 316.F3).
     A tracked path missing from disk, or a directory (a submodule), raises OSError."""
-    path = root / rel
+    path = root / os.fsdecode(raw)  # surrogateescape: undecodable bytes round-trip
     if path.is_symlink():
-        return os.readlink(path)
-    return path.read_bytes().decode("utf-8", "replace")
+        return os.fsencode(os.readlink(path))
+    return path.read_bytes()
 
 
 def read_prepush_stdin():
@@ -108,38 +128,83 @@ def read_prepush_stdin():
     return True, pairs
 
 
-def _exclusion(root: Path, remote: str) -> list[str]:
-    """What the remote already has. Its own tip when this clone knows that commit;
-    otherwise every remote-tracking ref (a new branch, or a remote that moved since
-    the last fetch; the all-zero id of a new branch is never a known commit).
-    Over-scanning is safe; under-scanning is the defect."""
+def _lines(root: Path, *args) -> list[str]:
+    return [ln for ln in _git_bytes(root, *args).decode("utf-8", "replace").splitlines() if ln]
+
+
+def destination_refs(root: Path, dest: str | None) -> list[str]:
+    """Object ids of every ref under refs/remotes/<dest>/: what the DESTINATION remote had
+    at the last fetch. Nothing from any other remote (review 322.F1: subtracting every
+    remote-tracking ref let an object known only to a private remote reach the public one
+    unscanned). [] whenever that namespace does not prove what the destination has, and
+    [] means "exclude nothing", the safe direction:
+      - no name (an installed hook older than this guard), or a push by URL, or a name
+        that is not a configured remote;
+      - another remote whose name starts with "<dest>/", whose refs land inside it;
+      - another remote whose fetch refspec writes into it, or over it.
+    Limit: a ref the destination has since deleted still counts; its objects were public."""
+    if not dest:
+        return []
+    names = _lines(root, "remote")
+    if dest not in names:
+        return []
+    ns = f"refs/remotes/{dest}/"
+    for other in names:
+        if other == dest:
+            continue
+        if other.startswith(dest + "/"):
+            return []
+        r = subprocess.run(["git", "-C", str(root), "config", "--get-all",
+                            f"remote.{other}.fetch"], capture_output=True)
+        if r.returncode not in (0, 1):  # 1 = key not set
+            raise GitReadError(f"git config remote.{other}.fetch exited {r.returncode}")
+        for spec in r.stdout.decode("utf-8", "replace").splitlines():
+            if spec.startswith("^") or ":" not in spec:
+                continue
+            dst = spec.split(":", 1)[1].split("*", 1)[0]
+            if dst and (dst.startswith(ns) or ns.startswith(dst)):
+                return []
+    refs = []
+    for ln in _lines(root, "for-each-ref", "--format=%(objectname) %(refname)",
+                     "refs/remotes/"):
+        oid, _, name = ln.partition(" ")
+        if name.startswith(ns):
+            refs.append(oid)
+    return refs
+
+
+def _exclusion(root: Path, remote: str, dest_refs: list[str]) -> list[str]:
+    """rev-list arguments for what the destination already has: the pushed ref's old tip
+    when this clone knows that commit (the all-zero id of a new branch never is), plus
+    destination_refs. Over-scanning is safe; under-scanning is the defect."""
     r = subprocess.run(["git", "-C", str(root), "cat-file", "-e", f"{remote}^{{commit}}"],
                        capture_output=True)
-    return [remote] if r.returncode == 0 else ["--remotes"]
+    have = ([remote] if r.returncode == 0 else []) + list(dest_refs)
+    return ["--not", *have] if have else []
 
 
-def new_blobs(root: Path, pairs):
-    """Yield (rel, content) for every non-binary blob the push sends that the remote
-    does not already have, across EVERY pushed commit, not only each ref's tip.
+def new_blobs(root: Path, pairs, dest: str | None = None):
+    """Yield (name, data) for every blob the push sends that the destination does not
+    already have, across EVERY pushed commit, not only each ref's tip. The caller judges
+    binary by content (_text); nothing is skipped here.
 
     Review 316.F1 (P0): scanning only the tip tree let a commit that adds a real name,
     followed by one that removes it, publish the name while the scan reported clean.
     The pushed tree is still the scope in the sense of review 313: no path or
-    gitignore filter, only the binary-extension skip. Content is read by object id
+    gitignore filter. Content is read by object id
     (review 316.F2): reading `sha:path` with a lossily decoded, stripped name returned
     empty content for some legal names, and that passed as clean."""
+    dest_refs = destination_refs(root, dest)
     for local, remote in pairs:
         # Blobs only. Commits still appear, as bare ids with no `path=` token after
         # them; every blob is followed by its path.
         tokens = _git_bytes(root, "rev-list", "--objects", "-z", "--filter=object:type=blob",
-                            local, "--not", *_exclusion(root, remote)).split(b"\0")
+                            local, *_exclusion(root, remote, dest_refs)).split(b"\0")
         for tok, nxt in zip(tokens, tokens[1:]):
             if not nxt.startswith(b"path="):
                 continue
-            oid, rel = tok.decode("ascii"), _decode_path(nxt[len(b"path="):])
-            if cp.is_binary(rel):
-                continue
-            yield rel, _git_bytes(root, "cat-file", "blob", oid).decode("utf-8", "replace")
+            yield (_display(nxt[len(b"path="):]),
+                   _git_bytes(root, "cat-file", "blob", tok.decode("ascii")))
 
 
 def _tree_or_blank(root: Path, sha: str) -> str:
@@ -225,7 +290,9 @@ def report_head_record(root: Path) -> None:
               "will be blocked until /audit-pii records one.", file=sys.stderr)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    # The hook passes the destination remote's name ($1). None: exclude nothing.
+    dest = (argv or [None])[0]
     root = Path(
         subprocess.run(["git", "rev-parse", "--show-toplevel"],
                        capture_output=True, text=True).stdout.strip()
@@ -233,7 +300,7 @@ def main() -> int:
     )
     stdin_present, pairs = read_prepush_stdin()
     try:
-        if deterministic_scan(root, stdin_present, pairs):
+        if deterministic_scan(root, stdin_present, pairs, dest):
             return 1
     except Exception as e:
         # Fail CLOSED (Nick, 2026-10-13: "Block the push until it gets worked"). The
@@ -249,7 +316,7 @@ def main() -> int:
     return record_gate(root, pairs) if pairs else _manual_report(root, stdin_present)
 
 
-def deterministic_scan(root: Path, stdin_present: bool, pairs) -> int:
+def deterministic_scan(root: Path, stdin_present: bool, pairs, dest: str | None = None) -> int:
     """Check 1. 1 = block (a denylist hit not overridden), 0 = continue to check 2."""
     tokens = cp.load_denylist(root)
     if not tokens:
@@ -264,7 +331,11 @@ def deterministic_scan(root: Path, stdin_present: bool, pairs) -> int:
         pass
     elif pairs:
         # Scan what is actually being pushed: every new blob in every pushed commit.
-        for rel, content in new_blobs(root, pairs):
+        for rel, data in new_blobs(root, pairs, dest):
+            content = _text(data)
+            if content is None:
+                print(_skip_line(rel, len(data)), file=sys.stderr)
+                continue
             found = cp.find_pii(content, tokens) + cp.find_target_words(content, target_words)
             if found:
                 hits[rel] = sorted(set(hits.get(rel, []) + found))
@@ -273,10 +344,19 @@ def deterministic_scan(root: Path, stdin_present: bool, pairs) -> int:
         pass
     else:
         # Manual invocation (no pre-push stdin): fall back to the working-tree scan.
-        for rel in tracked_public_files(root):
+        for raw in tracked_paths(root):
+            rel = _display(raw)
             try:
-                content = read_working_copy(root, rel)
-            except OSError:
+                data = read_working_copy(root, raw)
+            except OSError as e:
+                # Tracked but not on disk, or a submodule directory. Named, never silent
+                # (review 322.F4): a skipped file used to leave the run reporting clean.
+                print(f"prepush_pii_guard: could not read {rel}: {e.strerror or e}",
+                      file=sys.stderr)
+                continue
+            content = _text(data)
+            if content is None:
+                print(_skip_line(rel, len(data)), file=sys.stderr)
                 continue
             found = cp.find_pii(content, tokens) + cp.find_target_words(content, target_words)
             if found:
@@ -318,7 +398,7 @@ def _manual_report(root: Path, stdin_present: bool) -> int:
 
 if __name__ == "__main__":
     try:
-        sys.exit(main())
+        sys.exit(main(sys.argv[1:]))
     except SystemExit:
         raise
     except Exception as e:

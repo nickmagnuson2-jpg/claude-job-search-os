@@ -703,7 +703,7 @@ def test_every_blob_skipped_as_binary_is_named_in_the_output(repo):
     r = run(repo, push_line(sha))
     assert r.returncode == 0
     assert "skipped as binary" in r.stderr and "framework/odd.md" in r.stderr, r.stderr
-    assert "20 bytes" in r.stderr, r.stderr
+    assert "(19 bytes)" in r.stderr, r.stderr
 
 
 def test_a_manual_run_names_a_skipped_binary_file(repo):
