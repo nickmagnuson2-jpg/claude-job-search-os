@@ -23,13 +23,15 @@ Subcommands:
       (a staged hook is installed by you, never by this tool).
   replay --hook PATH [--old PATH] [--staged-dir DIR] --transcripts DIR [--days N]
          --tools Write,Edit,MultiEdit|Bash --control JSON --out REPORT.json [--limit N]
+         [--workers N]
       Restraint check: feed every matching tool call from your past session transcripts
       (Claude Code's *.jsonl files) to the hook and count blocks. --old runs a second hook
       on the same calls and reports where verdicts differ. --control is a payload that MUST
       block; it runs first and the replay stops if it does not (no count is reported from
       wiring that cannot block). --staged-dir copies the hook's tools/ into a temp tree and
       overlays every check_*.py in DIR, so a staged change runs beside the files it will
-      run beside once installed. --limit caps the calls run and the report says so.
+      run beside once installed. --limit caps the calls run and the report says so. --workers
+      sets how many hook runs go at once (default 4; keep it low on a busy machine).
 
 Exit 0 done, 1 refused or a red/green/control expectation failed (the JSON says which),
 2 usage error. Output: one JSON object on stdout.
@@ -388,7 +390,7 @@ def _verdict(hook: Path, payload: dict, cwd: Path) -> int:
 
 def replay(hook: Path, transcripts: Path, tools: set[str], control: dict, out: Path,
            old: Path | None = None, staged_dir: Path | None = None, days: int | None = 30,
-           limit: int | None = None, now: dt.datetime | None = None) -> dict:
+           limit: int | None = None, now: dt.datetime | None = None, workers: int = 4) -> dict:
     now = now or dt.datetime.now(dt.timezone.utc)
     if staged_dir is not None:
         hook = _staged_tree(hook, staged_dir)
@@ -409,7 +411,7 @@ def replay(hook: Path, transcripts: Path, tools: set[str], control: dict, out: P
         o = _verdict(old, payload, cwd) if old is not None else None
         return payload, n, o
 
-    with cf.ThreadPoolExecutor(max_workers=8) as pool:
+    with cf.ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         results = list(pool.map(judge, calls))
 
     def sample(rows):
@@ -422,7 +424,7 @@ def replay(hook: Path, transcripts: Path, tools: set[str], control: dict, out: P
     errors = [r for r in results if r[1] not in (0, 2)]
     report = {
         "status": "replayed", "hook": str(hook), "old": str(old) if old else None,
-        "staged_dir": str(staged_dir) if staged_dir else None,
+        "staged_dir": str(staged_dir) if staged_dir else None, "workers": workers,
         "transcripts": str(transcripts), "days": days, "tools": sorted(tools),
         "control": {"new": control_new, "old": control_old},
         "eligible": eligible, "processed": len(results),
@@ -468,6 +470,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--control", required=True)
     r.add_argument("--out", required=True, type=Path)
     r.add_argument("--limit", type=int)
+    r.add_argument("--workers", type=int, default=4)
     args = parser.parse_args(argv)
 
     try:
@@ -486,7 +489,8 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             result = replay(args.hook, args.transcripts,
                             {t.strip() for t in args.tools.split(",") if t.strip()}, control,
-                            args.out, args.old, args.staged_dir, args.days, args.limit)
+                            args.out, args.old, args.staged_dir, args.days, args.limit,
+                            workers=args.workers)
     except Refused as exc:
         print(json.dumps({"status": "refused", "reasons": exc.reasons, **exc.extra}))
         return 1
