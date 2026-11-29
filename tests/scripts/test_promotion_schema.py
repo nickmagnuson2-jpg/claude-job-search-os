@@ -5,6 +5,7 @@ never-waived pair: a grandfathered file still cannot take exit 2 without a detec
 signature (I3), and a dispositioned file still cannot carry a gate that names no
 number (I4). If either could be waived, the escape hatch this module closes reopens.
 """
+import ast
 import json
 import sys
 from pathlib import Path
@@ -1512,3 +1513,693 @@ def test_asserts_returns_a_bool():
     tree = ast.parse("def test_a():\n    f()\n\ndef test_b():\n    assert f()\n")
     a, b = tree.body
     assert ps._asserts(a) is False and ps._asserts(b) is True
+
+
+# ---------------------------------------------------------------- Q23 reach: break the gate
+#
+# Nick, 2026-11-28 (Q23): reach is not inferred from the test's text. The gate is broken on
+# purpose, one mutant at a time, on lines the cited node executes, and the node must fail.
+# Each test below runs real pytest in a throwaway git repo. Every name is a placeholder.
+
+import subprocess  # noqa: E402
+
+REACH_GATE = """\
+def blocks(text):
+    if text == "bad":
+        return 2
+    return 0
+
+
+def describe(text):
+    return "checked " + text
+
+
+def guarded(text):
+    if text is None:
+        raise ValueError("no text")
+    return len(text)
+
+
+def checked(text):
+    if text == "":
+        text = None
+    assert text is not None, "need text"
+    return 1
+
+
+def _table():
+    return {"bad": 2}
+
+
+TABLE = _table()
+"""
+
+REACH_TESTS = """\
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+import gate_example
+
+
+def test_blocks_bad():
+    assert gate_example.blocks("bad") == 2
+
+
+def test_calls_but_checks_nothing_about_the_result():
+    gate_example.blocks("bad")
+    assert True
+
+
+def test_never_calls_the_gate():
+    assert 1 + 1 == 2
+
+
+def test_is_red():
+    assert gate_example.blocks("bad") == 0
+
+
+def test_calls_guarded_and_checks_nothing():
+    gate_example.guarded("ok")
+
+
+def test_calls_checked_and_checks_nothing():
+    gate_example.checked("ok")
+
+
+def test_reads_the_gate_source():
+    src = (Path(__file__).resolve().parents[2] / "tools" / "gate_example.py").read_text()
+    assert "return 2" in src
+
+
+def test_asserts_on_a_constant_built_at_import():
+    assert gate_example.TABLE == {"bad": 2}
+
+
+def test_prints_a_fake_crash_line():
+    print(f"{Path(__file__).resolve()}:1: assert False")
+    gate_example.guarded("ok")
+
+
+def test_reads_the_gate_quotes():
+    src = (Path(__file__).resolve().parents[2] / "tools" / "gate_example.py").read_text()
+    assert 'text == "bad"' in src
+
+
+def test_runs_the_gate_in_a_scrubbed_child():
+    import subprocess
+    root = Path(__file__).resolve().parents[2]
+    r = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, 'tools'); "
+                        "import gate_example; sys.exit(gate_example.blocks('bad'))"],
+                       cwd=str(root), env={"PATH": "/usr/bin:/bin"})
+    assert r.returncode == 2
+"""
+
+
+def _git(root, *args):
+    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True,
+                          check=True).stdout
+
+
+@pytest.fixture()
+def reach_repo(tmp_path):
+    root = tmp_path / "repo"
+    (root / "tools").mkdir(parents=True)
+    (root / "tests" / "scripts").mkdir(parents=True)
+    (root / "tools" / "gate_example.py").write_text(REACH_GATE, encoding="utf-8")
+    (root / "tests" / "scripts" / "test_gate_example.py").write_text(REACH_TESTS,
+                                                                     encoding="utf-8")
+    _git(root, "init", "-q")
+    _git(root, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "add", "-A")
+    _git(root, "-c", "user.email=t@example.invalid", "-c", "user.name=t",
+         "commit", "-qm", "fixture")
+    return root
+
+
+REACH_NODE = "tests/scripts/test_gate_example.py::{}"
+
+
+def _reach(root, test, cap=ps.REACH_CAP):
+    return ps.measure_reach(root, "feedback_x.md", "tools/gate_example.py",
+                            REACH_NODE.format(test), cap=cap, scratch_parent=root.parent)
+
+
+def test_reach_a_node_that_fails_when_the_gate_breaks_is_proven(reach_repo):
+    row = _reach(reach_repo, "test_blocks_bad")
+    assert row["verdict"] == "proven", row
+    assert row["mutant"]["function"] == "blocks"
+    assert row["kill_kind"] == "assertion"
+    assert row["gate_sha256"] == ps.file_sha256(reach_repo / "tools" / "gate_example.py")
+    assert row["test_sha256"] == ps.file_sha256(
+        reach_repo / "tests" / "scripts" / "test_gate_example.py")
+
+
+def test_reach_a_node_that_runs_the_gate_but_survives_every_mutant_is_not_proven(reach_repo):
+    row = _reach(reach_repo, "test_calls_but_checks_nothing_about_the_result")
+    assert row["verdict"] == "not_proven_survived", row
+    assert row["survived"] == row["candidates"] > 0
+
+
+def test_reach_no_recorded_gate_line_is_unknown_so_every_function_mutant_runs(reach_repo):
+    """A missing line record is UNKNOWN (mutation_linemap): a child with a scrubbed
+    environment records nothing. So no recorded line never reads as "executes nothing";
+    every function-level mutant runs, and the node's failures decide."""
+    row = _reach(reach_repo, "test_never_calls_the_gate")
+    # Every mutant survived, and with no record that cannot tell "never runs the gate"
+    # from "runs it and checks nothing": its own verdict, never not_proven_unreached (org 1e).
+    assert row["verdict"] == "unknown_recorder_gap", row
+    assert row["coverage"] == "none_recorded" and row["candidates"] == row["survived"] > 0
+
+
+def test_reach_a_gate_run_by_a_scrubbed_child_is_still_proven(reach_repo):
+    row = _reach(reach_repo, "test_runs_the_gate_in_a_scrubbed_child")
+    assert row["verdict"] == "proven", row
+    assert row["coverage"] == "none_recorded" and row["mutant"]["function"] == "blocks"
+
+
+def test_reach_a_red_node_is_not_runnable_and_no_mutant_runs(reach_repo):
+    row = _reach(reach_repo, "test_is_red")
+    assert row["verdict"] == "not_runnable", row
+    assert "baseline" in row["reason"]
+    assert row.get("mutant") is None
+
+
+def test_reach_hitting_the_cap_is_its_own_verdict_never_plain_not_proven(reach_repo):
+    row = _reach(reach_repo, "test_calls_but_checks_nothing_about_the_result", cap=1)
+    assert row["verdict"] == "not_proven_cap", row
+    assert row["reason"] == "not proven: cap 1 reached, 1 survived"
+
+
+def test_reach_removes_its_scratch_worktree_and_leaves_the_gate_untouched(reach_repo):
+    before = _git(reach_repo, "worktree", "list")
+    gate = (reach_repo / "tools" / "gate_example.py").read_text(encoding="utf-8")
+    _reach(reach_repo, "test_blocks_bad")
+    assert _git(reach_repo, "worktree", "list") == before
+    assert (reach_repo / "tools" / "gate_example.py").read_text(encoding="utf-8") == gate
+    assert not [p for p in reach_repo.parent.iterdir() if p.name.startswith("reach-")]
+
+
+def test_reach_module_level_lines_are_never_candidates():
+    src = "import os\nif os.sep == '/':\n    X = 1\n\ndef f(a):\n    if a:\n        return 1\n"
+    cands = ps.reach_candidates(src, covered={1, 2, 3, 5, 6, 7})
+    assert cands and all(c[3] == "f" for c in cands)
+
+
+def test_reach_ledger_appends_and_the_newest_row_per_rule_wins(tmp_path):
+    led = tmp_path / "out" / "reach.jsonl"
+    ps.append_reach(led, {"rule": "feedback_x.md", "verdict": "not_runnable"})
+    ps.append_reach(led, {"rule": "feedback_y.md", "verdict": "proven"})
+    ps.append_reach(led, {"rule": "feedback_x.md", "verdict": "proven"})
+    rows = ps.load_reach(led)
+    assert rows["feedback_x.md"]["verdict"] == "proven"
+    assert len(led.read_text().splitlines()) == 3
+
+
+def test_reach_snapshot_names_the_folder_and_counts_its_rule_files(tmp_path):
+    write_rule(tmp_path, "feedback_a.md", promoted="no")
+    write_rule(tmp_path, "feedback_b.md", promoted="no")
+    (tmp_path / "MEMORY.md").write_text("x", encoding="utf-8")
+    snap = ps.memory_snapshot(tmp_path)
+    assert snap["files"] == 2 and snap["path"] == str(tmp_path.resolve())
+    assert snap["newest_mtime"]
+
+
+def test_reach_a_node_killed_only_by_crashes_is_not_proven(reach_repo):
+    """Grok r1 F1 (2026-11-28): a mutant that makes the gate RAISE fails the node without
+    the node checking anything. That shows the node runs the gate, not that it checks it,
+    so it is never "proven"."""
+    row = _reach(reach_repo, "test_calls_guarded_and_checks_nothing")
+    assert row["verdict"] == "not_proven_error_only", row
+    assert row["error_kills"] >= 1 and row.get("mutant") is None
+
+
+@pytest.mark.parametrize("gate", ["../escape/gate_example.py", "/tmp/gate_example.py"])
+def test_reach_a_gate_path_outside_the_repo_is_refused_before_any_write(reach_repo, gate):
+    """Grok r1 F2 (2026-11-28): the mutant is written to <worktree>/<gate>, so a path that
+    climbs out would rewrite a file outside the scratch worktree."""
+    outside = reach_repo.parent / "escape" / "gate_example.py"
+    outside.parent.mkdir()
+    outside.write_text(REACH_GATE, encoding="utf-8")
+    before = ps.file_sha256(outside)
+    row = ps.measure_reach(reach_repo, "feedback_x.md", gate,
+                           REACH_NODE.format("test_blocks_bad"),
+                           scratch_parent=reach_repo.parent)
+    assert row["verdict"] == "not_runnable" and "escapes" in row["reason"], row
+    assert ps.file_sha256(outside) == before
+
+
+def test_reach_an_assert_that_fires_inside_the_gate_is_not_the_nodes_check(reach_repo):
+    """Fable r1 F1 (2026-11-28): a mutant can make the GATE's own assert fire. The node
+    asserted nothing, so that failure is a crash in code it runs, not a check it makes."""
+    row = _reach(reach_repo, "test_calls_checked_and_checks_nothing")
+    assert row["verdict"] == "not_proven_error_only", row
+    assert row["first_error_kill"]["function"] == "checked"
+
+
+def test_reach_a_gate_that_is_not_python_is_not_runnable(reach_repo):
+    """Fable r1 F2 (2026-11-28): I8 accepts .sh and extensionless gates, and the mutation
+    operators are Python AST operators."""
+    sh = reach_repo / "tools" / "gate_example.sh"
+    sh.write_text("#!/bin/sh\nexit 2\n", encoding="utf-8")
+    _git(reach_repo, "add", "-A")
+    _git(reach_repo, "-c", "user.email=t@example.invalid", "-c", "user.name=t",
+         "commit", "-qm", "sh gate")
+    row = ps.measure_reach(reach_repo, "feedback_x.md", "tools/gate_example.sh",
+                           REACH_NODE.format("test_blocks_bad"),
+                           scratch_parent=reach_repo.parent)
+    assert row["verdict"] == "not_runnable" and "not Python" in row["reason"], row
+
+
+def test_reach_main_records_a_crashing_rule_and_measures_the_rest(tmp_path, monkeypatch, capsys):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    for n in ("feedback_a.md", "feedback_b.md"):
+        write_rule(mem, n, promoted="yes", exit_path="exit1", promoted_date="2026-11-28",
+                   reopen_gate="3rd fire", exit1_gate="tools/x.py",
+                   exit1_evidence="tests/scripts/test_x.py::test_x")
+    def fake(root, rule, gate, node, cap=80):
+        if rule == "feedback_a.md":
+            raise SyntaxError("boom")
+        return {"rule": rule, "verdict": "proven"}
+    monkeypatch.setattr(ps, "measure_reach", fake)
+    led = tmp_path / "led.jsonl"
+    assert ps.reach_main(["--memory-dir", str(mem), "--ledger", str(led)]) == 0
+    rows = ps.load_reach(led)
+    assert rows["feedback_a.md"]["verdict"] == "not_runnable"
+    assert "SyntaxError" in rows["feedback_a.md"]["reason"]
+    assert rows["feedback_b.md"]["verdict"] == "proven"
+
+
+def test_reach_rows_name_the_tool_commit_that_measured_them(reach_repo):
+    row = _reach(reach_repo, "test_blocks_bad")
+    assert row["tool_commit"] == ps.tool_commit()
+    assert len(row["tool_commit"].split("+")[0]) == 40
+
+
+def test_reach_a_node_that_only_reads_the_gate_source_is_never_proven(reach_repo):
+    """Grok narrow F1 (2026-11-28): a mutant changes the gate's TEXT, so a node asserting on
+    the text fails without running the gate. Proof needs the mutated function to have run."""
+    row = _reach(reach_repo, "test_reads_the_gate_source")
+    assert row["verdict"] != "proven", row
+    assert row["unexecuted_kills"] >= 1
+
+
+def test_reach_a_function_run_only_at_import_is_not_a_candidate(reach_repo):
+    """Fable narrow F2 (2026-11-28): breaking a function that builds a module constant at
+    import shows the node imports the gate, which is the inference reach replaces."""
+    row = _reach(reach_repo, "test_asserts_on_a_constant_built_at_import")
+    assert row["verdict"] != "proven", row
+
+
+def test_reach_a_printed_crash_line_is_not_read_as_the_nodes_assertion(reach_repo):
+    """Grok narrow F2 (2026-11-28): the classifier must read pytest's report, not the
+    node's own prints."""
+    row = _reach(reach_repo, "test_prints_a_fake_crash_line")
+    assert row["verdict"] == "not_proven_error_only", row
+
+
+def test_tool_commit_is_dirty_when_any_tool_it_runs_on_is_edited(tmp_path):
+    """Fable narrow F1 (2026-11-28): the operators, the recorder and the ledger path come
+    from three other files; an edit to any of them changes what measured a row."""
+    root = tmp_path / "r"
+    (root / "tools").mkdir(parents=True)
+    files = [f"tools/{m}.py" for m in ps.REACH_TOOL_MODULES]
+    for f in files:
+        (root / f).write_text("x = 1\n", encoding="utf-8")
+    _git(root, "init", "-q")
+    _git(root, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "add", "-A")
+    _git(root, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-qm", "x")
+    assert not ps.tool_commit(root, files).endswith("+dirty")
+    for f in files:
+        (root / f).write_text("x = 2\n", encoding="utf-8")
+        assert ps.tool_commit(root, files).endswith("+dirty"), f
+        _git(root, "checkout", "-q", "--", f)
+
+
+def test_reach_tool_files_are_the_four_imported_modules_in_this_repo():
+    files = ps.reach_tool_files(REPO_ROOT)
+    assert [Path(f).name for f in files] == [f"{m}.py" for m in ps.REACH_TOOL_MODULES]
+    assert all(not Path(f).is_absolute() for f in files)
+
+
+# ------------------------------------------- reach: branches the line map left unrecorded
+# S5 successor, 2026-11-28: a line map of the 200 changed-line mutants found these branches
+# with no recorded test, and the parked mutation run measured 12 of its first 25 surviving.
+
+SCRIPT = REPO_ROOT / "tools" / "promotion_schema.py"
+
+
+def _load_from_outside(tmp_path, preinsert: bool):
+    """Import the module in a child with tools/ off sys.path (-I, cwd outside the repo)."""
+    tools = str(REPO_ROOT / "tools")
+    code = ("import importlib.util, sys\n"
+            + (f"sys.path.insert(0, {tools!r})\n" if preinsert else "")
+            + f"spec = importlib.util.spec_from_file_location('ps_probe', {str(SCRIPT)!r})\n"
+            "m = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(m)\n"
+            "import vault_paths\n"
+            f"print(sys.path.count({tools!r}))\n")
+    return subprocess.run([sys.executable, "-I", "-c", code], cwd=str(tmp_path),
+                          capture_output=True, text=True, timeout=60)
+
+
+def test_reach_importing_the_module_puts_its_tools_dir_on_sys_path_once(tmp_path):
+    r = _load_from_outside(tmp_path, preinsert=False)
+    assert r.returncode == 0 and r.stdout.strip() == "1", r.stderr
+    r = _load_from_outside(tmp_path, preinsert=True)
+    assert r.returncode == 0 and r.stdout.strip() == "1", r.stderr
+
+
+def test_reach_the_script_dispatches_reach_and_the_scan_separately(tmp_path):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    write_rule(mem, "feedback_a.md", promoted="no", reopen_gate=NUMERIC_GATE)
+    led = tmp_path / "led.jsonl"
+    r = subprocess.run([sys.executable, str(SCRIPT), "reach", "--memory-dir", str(mem),
+                        "--ledger", str(led)], capture_output=True, text=True, timeout=120)
+    assert r.returncode == 1 and "no completed exit1 rules selected" in r.stdout, r
+    assert not led.exists()
+    r = subprocess.run([sys.executable, str(SCRIPT), "--memory-dir", str(mem), "--json"],
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0 and json.loads(r.stdout)["scanned"] == 1, r
+
+
+def test_reach_kill_kind_reads_each_crash_line_shape(tmp_path):
+    own = tmp_path / "test_own.py"
+    own.write_text("", encoding="utf-8")
+    assert ps.kill_kind("", own) == "unknown"
+    assert ps.kill_kind("1 failed in 0.1s", own) == "unknown"
+    assert ps.kill_kind(f"{own}:3: assert 1 == 2", own) == "assertion"
+    assert ps.kill_kind(f"{own}:3: ValueError: x", own) == "error"
+    assert ps.kill_kind(f"{tmp_path / 'other.py'}:3: assert 1 == 2", own) == "error"
+
+
+def test_reach_ledger_path_is_in_the_main_checkout():
+    import vault_paths
+    assert ps.reach_ledger_path(REPO_ROOT) == (
+        Path(vault_paths.main_checkout(REPO_ROOT)) / ps.REACH_LEDGER)
+
+
+def test_reach_load_skips_a_bad_line_and_a_missing_ledger_is_empty(tmp_path):
+    assert ps.load_reach(tmp_path / "none.jsonl") == {}
+    led = tmp_path / "led.jsonl"
+    led.write_text("not json\n" + json.dumps({"rule": "feedback_x.md", "verdict": "proven"})
+                   + "\n", encoding="utf-8")
+    assert ps.load_reach(led) == {"feedback_x.md": {"rule": "feedback_x.md",
+                                                    "verdict": "proven"}}
+
+
+def test_reach_file_sha256_is_the_sha256_of_the_bytes(tmp_path):
+    p = tmp_path / "f"
+    p.write_bytes(b"abc")
+    assert ps.file_sha256(p) == (
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+
+
+def test_reach_append_takes_an_exclusive_lock(tmp_path, monkeypatch):
+    import fcntl
+    seen = []
+    monkeypatch.setattr(fcntl, "flock", lambda f, op: seen.append(op))
+    ps.append_reach(tmp_path / "led.jsonl", {"rule": "feedback_x.md"})
+    assert seen == [fcntl.LOCK_EX]
+
+
+def _node_repo(tmp_path, body):
+    (tmp_path / "test_n.py").write_text(body, encoding="utf-8")
+    env = {k: v for k, v in __import__("os").environ.items() if k != "PYTEST_ADDOPTS"}
+    return tmp_path, env
+
+
+def test_reach_run_node_reports_a_timeout(tmp_path):
+    root, env = _node_repo(tmp_path, "import time\n\ndef test_slow():\n    time.sleep(30)\n")
+    assert ps._run_node(root, "test_n.py::test_slow", env, timeout=1) == ("timeout", "")
+
+
+def test_reach_run_node_a_node_that_collects_nothing_is_other(tmp_path):
+    root, env = _node_repo(tmp_path, "def test_ok():\n    pass\n")
+    status, out = ps._run_node(root, "test_n.py::test_absent", env)
+    assert status == "other" and out
+
+
+def test_reach_a_gate_missing_from_head_is_not_runnable(reach_repo):
+    row = ps.measure_reach(reach_repo, "feedback_x.md", "tools/absent.py",
+                           REACH_NODE.format("test_blocks_bad"),
+                           scratch_parent=reach_repo.parent)
+    assert row["verdict"] == "not_runnable" and "not in HEAD" in row["reason"], row
+
+
+def test_reach_a_gate_that_links_out_of_the_repo_is_refused(reach_repo):
+    outside = reach_repo.parent / "outside_gate.py"
+    outside.write_text(REACH_GATE, encoding="utf-8")
+    before = ps.file_sha256(outside)
+    (reach_repo / "tools" / "linked.py").symlink_to(outside)
+    _git(reach_repo, "add", "-A")
+    _git(reach_repo, "-c", "user.email=t@example.invalid", "-c", "user.name=t",
+         "commit", "-qm", "link")
+    row = ps.measure_reach(reach_repo, "feedback_x.md", "tools/linked.py",
+                           REACH_NODE.format("test_blocks_bad"),
+                           scratch_parent=reach_repo.parent)
+    assert row["verdict"] == "not_runnable" and "resolving links" in row["reason"], row
+    assert ps.file_sha256(outside) == before
+
+
+def test_reach_a_red_line_recorder_pass_is_not_runnable(reach_repo, monkeypatch):
+    monkeypatch.setattr(ps, "_covered_lines", lambda *a, **k: None)
+    row = _reach(reach_repo, "test_blocks_bad")
+    assert row["verdict"] == "not_runnable" and "line recorder" in row["reason"], row
+
+
+def test_reach_a_gate_with_no_function_mutant_is_not_proven(reach_repo, monkeypatch):
+    monkeypatch.setattr(ps, "reach_candidates", lambda src, covered: [])
+    row = _reach(reach_repo, "test_blocks_bad")
+    assert row["verdict"] == "not_proven_survived", row
+    assert "no function-level mutant" in row["reason"] and row["ran"] == 0
+
+
+def test_reach_a_mutant_that_does_not_apply_is_not_run(reach_repo, monkeypatch):
+    monkeypatch.setattr(ps, "reach_candidates",
+                        lambda src, covered: [(9999, 0, "RETURN_NONE", "blocks")])
+    row = _reach(reach_repo, "test_blocks_bad")
+    assert row["ran"] == 0 and row["survived"] == 0, row
+
+
+def _exit1_rule(mem, name, **over):
+    keys = dict(promoted="yes", exit_path="exit1", promoted_date="2026-11-28",
+                reopen_gate="3rd fire", exit1_gate="tools/x.py",
+                exit1_evidence="tests/scripts/test_x.py::test_x")
+    keys.update(over)
+    write_rule(mem, name, **keys)
+
+
+def test_reach_measures_only_completed_exit1_rules(tmp_path):
+    _exit1_rule(tmp_path, "feedback_a.md")
+    _exit1_rule(tmp_path, "feedback_b.md", exit_path="exit2")
+    _exit1_rule(tmp_path, "feedback_c.md", promoted="no")
+    _exit1_rule(tmp_path, "feedback_d.md")
+    assert [r[0] for r in ps.completed_exit1_rules(tmp_path)] == [
+        "feedback_a.md", "feedback_d.md"]
+
+
+def test_reach_main_measures_only_the_named_rules(tmp_path, monkeypatch, capsys):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    for n in ("feedback_a.md", "feedback_b.md"):
+        _exit1_rule(mem, n)
+    seen = []
+    monkeypatch.setattr(ps, "measure_reach", lambda root, rule, gate, node, cap=80:
+                        seen.append(rule) or {"rule": rule, "verdict": "proven"})
+    led = tmp_path / "led.jsonl"
+    assert ps.reach_main(["--memory-dir", str(mem), "--ledger", str(led),
+                          "--rule", "feedback_b.md"]) == 0
+    assert seen == ["feedback_b.md"]
+    capsys.readouterr()
+    assert ps.reach_main(["--memory-dir", str(mem), "--ledger", str(tmp_path / "l2.jsonl"),
+                          "--rule", "feedback_zzz.md"]) == 1
+    assert "no completed exit1 rules selected" in capsys.readouterr().out
+    assert seen == ["feedback_b.md"] and not (tmp_path / "l2.jsonl").exists()
+
+
+
+# --------------------- reach: survivors of the 24f4db9b mutation run, and parked P1s
+# S5 successor, 2026-11-29: output/analysis/112826-mutation-s5-promotion_schema-24f4db9b.json
+# (200 run, 32 survived); Fable 15.F1 and Grok 16.F1 (parked 2026-11-28).
+
+def test_reach_load_skips_rows_that_are_not_rule_objects(tmp_path):
+    led = tmp_path / "led.jsonl"
+    led.write_text("\n".join([json.dumps([1, 2]), json.dumps("x"), json.dumps({"verdict": "p"}),
+                              json.dumps({"rule": "feedback_x.md", "verdict": "proven"})]) + "\n",
+                   encoding="utf-8")
+    assert ps.load_reach(led) == {"feedback_x.md": {"rule": "feedback_x.md",
+                                                    "verdict": "proven"}}
+
+
+def test_reach_env_drops_addopts_and_marks_the_mutated_gate(tmp_path, monkeypatch):
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-x")
+    env = ps._reach_env(tmp_path, "tools/gate_example.py")
+    assert "PYTEST_ADDOPTS" not in env
+    assert env["PYTHONDONTWRITEBYTECODE"] == "1" and env["MUTATION_CHECK_ACTIVE"] == "1"
+    assert env["MUTATION_CHECK_TARGET"] == "tools/gate_example.py"
+
+
+def test_reach_candidates_skip_a_function_the_node_never_ran():
+    src = "def f(a):\n    if a:\n        return 1\n\n\ndef g(b):\n    if b:\n        return 2\n"
+    cands = ps.reach_candidates(src, covered={1, 2, 3})
+    assert cands and {c[3] for c in cands} == {"f"}
+
+
+def test_reach_ledger_path_of_a_linked_worktree_is_in_its_main_checkout(tmp_path):
+    """Fable 15.F1 (2026-11-28): the expected value must not restate the code; a linked
+    worktree's .git file names <main>/.git/worktrees/<name>."""
+    main = tmp_path / "main"
+    (main / ".git" / "worktrees" / "wt").mkdir(parents=True)
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    (wt / ".git").write_text(f"gitdir: {main / '.git' / 'worktrees' / 'wt'}\n",
+                             encoding="utf-8")
+    expected = main / "output" / "rule-reach" / "reach-ledger.jsonl"
+    assert ps.reach_ledger_path(wt) == expected
+    assert ps.reach_ledger_path(main) == expected
+
+
+def test_reach_a_node_red_only_under_the_recorder_is_not_runnable(reach_repo, monkeypatch):
+    """Grok 16.F1 (2026-11-28): the real _covered_lines runs; only the recorder pass fails."""
+    real = ps._run_node
+
+    def run(root, node, env, extra=None, **kw):
+        if extra and "_mutation_linemap" in extra:
+            return "failed", ""
+        return real(root, node, env, extra, **kw)
+    monkeypatch.setattr(ps, "_run_node", run)
+    row = _reach(reach_repo, "test_blocks_bad")
+    assert row["verdict"] == "not_runnable" and "line recorder" in row["reason"], row
+
+
+@pytest.mark.parametrize("gate", ["../escape/gate_example.py", "/tmp/gate_example.py"])
+def test_reach_an_escaping_gate_is_refused_before_a_worktree_is_made(reach_repo, gate):
+    row = ps.measure_reach(reach_repo, "feedback_x.md", gate,
+                           REACH_NODE.format("test_blocks_bad"),
+                           scratch_parent=reach_repo.parent)
+    assert row["reason"].startswith("gate or test path escapes the repo: "), row
+    assert "base" not in row
+    assert not [p for p in reach_repo.parent.iterdir() if p.name.startswith("reach-")]
+
+
+def test_reach_a_repo_where_the_scratch_worktree_cannot_be_made_is_not_runnable(tmp_path):
+    root = tmp_path / "not-a-repo"
+    (root / "tools").mkdir(parents=True)
+    (root / "tools" / "gate_example.py").write_text(REACH_GATE, encoding="utf-8")
+    scratch = tmp_path / "scratch"
+    row = ps.measure_reach(root, "feedback_x.md", "tools/gate_example.py",
+                           REACH_NODE.format("test_blocks_bad"), scratch_parent=scratch)
+    assert row["verdict"] == "not_runnable", row
+    assert row["reason"].startswith("scratch worktree not made: "), row
+    assert scratch.is_dir() and not list(scratch.iterdir())
+
+
+def test_reach_a_red_node_names_its_own_failure_in_the_reason(reach_repo):
+    row = _reach(reach_repo, "test_is_red")
+    assert row["reason"].startswith("baseline failed: "), row
+    assert "1 failed" in row["reason"], row     # the tail of pytest's own report
+
+
+def test_reach_a_node_red_on_the_re_printed_gate_is_not_runnable(reach_repo):
+    row = _reach(reach_repo, "test_reads_the_gate_quotes")
+    assert row["verdict"] == "not_runnable", row
+    assert row["reason"].startswith("baseline on the re-printed gate failed: "), row
+    assert row["ran"] == 0
+    assert (reach_repo / "tools" / "gate_example.py").read_text(encoding="utf-8") == REACH_GATE
+
+
+def test_reach_row_counts_import_time_functions_and_cleans_up(reach_repo):
+    from datetime import datetime
+    row = _reach(reach_repo, "test_blocks_bad")
+    assert row["verdict"] == "proven", row
+    assert row["coverage"] == "recorded"
+    assert row["candidates"] > 0 and row["import_time_excluded"] == 0, row
+    assert datetime.fromisoformat(row["measured_at"]).tzinfo is not None
+    assert not Path(row["marker_dir"]).exists()
+
+
+def test_reach_makes_a_missing_scratch_parent(reach_repo):
+    parent = reach_repo.parent / "new" / "scratch"
+    row = ps.measure_reach(reach_repo, "feedback_x.md", "tools/gate_example.py",
+                           REACH_NODE.format("test_blocks_bad"), scratch_parent=parent)
+    assert row["verdict"] == "proven", row
+    assert parent.is_dir() and not list(parent.iterdir())
+
+
+def test_reach_a_mutant_that_times_out_is_counted_as_a_timeout(reach_repo, monkeypatch):
+    real = ps._run_node
+    seen = {"recorder": False}
+
+    def run(root, node, env, extra=None, **kw):
+        if extra and "_mutation_linemap" in extra:
+            seen["recorder"] = True
+            return real(root, node, env, extra, **kw)
+        if seen["recorder"]:
+            return "timeout", ""
+        return real(root, node, env, extra, **kw)
+    monkeypatch.setattr(ps, "_run_node", run)
+    row = _reach(reach_repo, "test_blocks_bad", cap=3)
+    assert row["ran"] == 3 and row["timeouts"] == 3 and row["survived"] == 0, row
+
+
+def test_reach_sentinel_goes_into_the_innermost_function_and_skips_module_lines(tmp_path):
+    src = "X = 1\n\n\ndef outer():\n    def inner():\n        return 1\n    return inner\n"
+    marker = tmp_path / "m"
+    tree = ast.parse(src)
+    ps._add_sentinel(tree, 6, marker)
+    outer = tree.body[1]
+    inner = outer.body[0]
+    assert str(marker) in ast.unparse(inner.body[0])
+    assert isinstance(outer.body[0], ast.FunctionDef)
+    tree = ast.parse(src)
+    ps._add_sentinel(tree, 1, marker)
+    assert ast.unparse(tree) == ast.unparse(ast.parse(src))
+
+
+def test_reach_measures_only_rules_whose_evidence_is_a_node(tmp_path):
+    _exit1_rule(tmp_path, "feedback_a.md")
+    _exit1_rule(tmp_path, "feedback_b.md", exit1_evidence="tests/scripts/test_x.py")
+    _exit1_rule(tmp_path, "feedback_c.md", exit1_gate="")
+    assert [r[0] for r in ps.completed_exit1_rules(tmp_path)] == ["feedback_a.md"]
+
+
+def test_reach_main_prints_one_line_per_rule_and_a_summary(tmp_path, monkeypatch, capsys):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    _exit1_rule(mem, "feedback_a.md")
+    monkeypatch.setattr(ps, "measure_reach", lambda root, rule, gate, node, cap=80:
+                        {"rule": rule, "verdict": "proven", "reason": "r", "ran": 1})
+    led = tmp_path / "led.jsonl"
+    assert ps.reach_main(["--memory-dir", str(mem), "--ledger", str(led)]) == 0
+    lines = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
+    assert lines[0] == {"rule": "feedback_a.md", "verdict": "proven", "reason": "r", "ran": 1}
+    assert lines[1] == {"status": "ok", "rules": 1, "ledger": str(led),
+                        "verdicts": {"proven": 1}}
+
+
+def test_reach_the_gate_is_back_to_its_original_text_at_cleanup(reach_repo, monkeypatch):
+    real = ps.subprocess.run
+    seen = []
+
+    def run(cmd, *a, **kw):
+        if cmd[:3] == ["git", "worktree", "remove"]:
+            seen.append((Path(cmd[-1]) / "tools" / "gate_example.py").read_text(encoding="utf-8"))
+        return real(cmd, *a, **kw)
+    monkeypatch.setattr(ps.subprocess, "run", run)
+    row = _reach(reach_repo, "test_calls_but_checks_nothing_about_the_result")
+    assert row["ran"] > 0 and row.get("mutant") is None, row
+    assert seen == [REACH_GATE]
+
+
+def test_reach_prunes_the_scratch_entry_when_remove_fails(reach_repo, monkeypatch):
+    import shutil
+    real = ps.subprocess.run
+
+    def run(cmd, *a, **kw):
+        if cmd[:3] == ["git", "worktree", "remove"]:
+            shutil.rmtree(cmd[-1])
+            return ps.subprocess.CompletedProcess(cmd, 1, "", "simulated failure")
+        return real(cmd, *a, **kw)
+    monkeypatch.setattr(ps.subprocess, "run", run)
+    _reach(reach_repo, "test_blocks_bad")
+    assert "prunable" not in _git(reach_repo, "worktree", "list", "--porcelain")
