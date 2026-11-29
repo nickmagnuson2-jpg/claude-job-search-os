@@ -59,6 +59,32 @@ Usage:
       [--topic <slug> --pattern <regex> ...]
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py takeover --org <session>
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py check
+  PYTHONIOENCODING=utf-8 python3 tools/decision_write.py show Q12
+  PYTHONIOENCODING=utf-8 python3 tools/decision_write.py pick Q12 <label|none> --window <session>
+  PYTHONIOENCODING=utf-8 python3 tools/decision_write.py resolve Q12 --why "<one line>"   (correction)
+  PYTHONIOENCODING=utf-8 python3 tools/decision_write.py close-candidate Q12 --to <where the rule went>
+
+Rulings become work and rules (S6, overnight 2026-11-29). Before it, 3 of the 11-28 rulings read
+"Nick chose the queue's recorded lean, shown to him", a ruling that rejected every option could
+not be recorded (Q23, Q24, Q36), and resolve wrote no work for anyone, routed or not.
+  - TWO-STEP: `show` prints a question with no lean; `pick` records Nick's first pick as a sealed
+    "picked" event and only then prints the lean. resolve copies the pick and its outcome against
+    the hidden prediction onto the resolved event. FIRST PICKS ARE DISPLAY-ONLY: list, takeover
+    and the morning page still print every lean, so a pick cannot be proven blind (Fable + Grok
+    r1 F1, P0). The ladder counts them (first_picks, first_pick_corrections) and never lets them
+    move a rung until Nick makes the two-step the default (Q54).
+  - NEXT ITEM: resolve appends a next item to the question's OWN workstream (owner_file), never to
+    a route, so an UNROUTED question still produces work. If that file refuses, the item goes to
+    the organizer's file naming the intended file and the refusal; if that refuses too, as a dated
+    section there; if everything refuses, the resolve still lands, the item is printed, and
+    `check` lists it under unwritten_next. Written BEFORE the resolved event, so a crash between
+    them leaves a duplicate item on retry, never a ruling without one.
+  - WHY: a correction (or new direction) refuses without `--why "<one line>"` and stores it, with
+    the prediction it overturned, on the resolved event. That event IS the rule candidate (one
+    append, so no second event can fail to land: Grok r1 F3); `close-candidate` records where the
+    rule went. learning_ledger.py reads these as its rulings lane.
+  - NONE: `RULING Q12 | option: none | ...` records a ruling that rejects every option (outcome
+    new-direction, a correction on the ladder). `none` is reserved: add refuses it as a label.
 """
 import argparse
 import hashlib
@@ -100,6 +126,11 @@ BLIND_CLASSES = {"workstream-status"}
 # D1(4) "A rung lapses after 30 days without a fresh audited sample".
 CLIMB_AT = 20
 LAPSE_DAYS = 30
+# Whether a correction made AFTER a shown lean demotes the class (S16 P2, D-1 for the owner). Off is
+# the 03-plan rule as built: shown rulings are counted apart and never move the rung. The owner,
+# 2026-11-28: "when I have those recommended ones and then I do correct, those corrections should
+# be weighted maybe even more". This switch is the ONLY place that rule lives; tests run both.
+SHOWN_CORRECTION_DEMOTES = False
 SPEND_THRESHOLD_USD = 5.0          # Nick, 2026-11-07: the total a decision commits
 ORG = "org"
 ORG_FILE = "orchestration"         # the organizer's rulings live in its own workstream
@@ -110,6 +141,7 @@ SIGNING_NAMESPACE = "decision-approval"   # v2: approval_signing namespace for b
 QUESTIONS_REL = Path("data/run-manifest/questions.jsonl")
 PREDICTIONS_REL = Path("data/run-manifest/predictions.jsonl")
 TOPICS_REL = Path("data/run-manifest/ruling-topics.jsonl")
+ASKS_REL = Path("data/run-manifest/asks.jsonl")   # tools/ask_capture.py: what the owner saw, per question
 GOALS_REL = Path("data/goals.md")
 PIPELINE_REL = Path("data/job-pipeline.md")
 COMPANIES_REL = Path("data/companies.yaml")
@@ -128,6 +160,13 @@ GROUPS = ("time-bound", "role", "policy")  # how the morning page orders what is
 # blind measure reads only questions with lean_shown false (rows asked before the lean existed).
 LEAN_FIELDS = ("lean", "lean_label", "lean_shown", "rests_on", "if_nothing", "group", "by_date")
 RULING_RE = re.compile(r"^RULING (Q\d+) \| option: *(\S+) *\| reason: *(.*?) *\| window: *(.*?) *$")
+NONE_OPTION = "none"          # a ruling that rejects every option (S6); reserved as a label
+CORRECTING = ("correction", "new-direction")   # outcomes that need a why and file a candidate
+TRANSIENT_WRITE = ("lock_timeout", "concurrent_modification")   # retried once, not refusals
+FIRST_PICKS_NOTE = ("first picks are display-only: they never move a rung until the two-step "
+                    "(show, pick, then lean) is the default (Q54); list and the morning page "
+                    "still print every lean")
+SHOW_HIDDEN = ("lean", "lean_label", "rests_on")   # what `show` withholds until the first pick
 
 
 class Refusal(Exception):
@@ -163,7 +202,7 @@ def paths(main: Path) -> dict:
     return {"main": main, "questions": main / QUESTIONS_REL, "predictions": main / PREDICTIONS_REL,
             "workstreams": main / WORKSTREAMS_REL, "board": main / BOARD_REL,
             "topics": main / TOPICS_REL, "pipeline": main / PIPELINE_REL,
-            "companies": main / COMPANIES_REL}
+            "companies": main / COMPANIES_REL, "asks": main / ASKS_REL}
 
 
 def org_file(p: dict) -> Path:
@@ -509,6 +548,9 @@ def cmd_add(p: dict, a) -> dict:
         m = OPTION_RE.match(opt.strip())
         if not m:
             raise Refusal("bad_option", f"an option is '<label>: <text>', got {opt!r}")
+        if m.group(1).lower() == NONE_OPTION:
+            raise Refusal("reserved_option", f"{m.group(1)!r} is reserved for a ruling that "
+                                             "rejects every option; use another label")
         labels.append(m.group(1))
     if len(labels) < 2:
         raise Refusal("too_few_options", "a question needs at least two options (Claim 143)")
@@ -666,9 +708,9 @@ def find_ruling(p: dict, q: dict) -> dict:
     n, line = hits[0]
     m = RULING_RE.match(line)
     labels = [OPTION_RE.match(o).group(1) for o in q["options"]]
-    if not m or m.group(2) not in labels or not m.group(3) or not m.group(4):
-        raise Refusal("bad_ruling", f"{f}:{n} needs 'RULING {q['id']} | option: <one of {labels}> "
-                                    "| reason: <why> | window: <session>'")
+    if not m or m.group(2) not in [*labels, NONE_OPTION] or not m.group(3) or not m.group(4):
+        raise Refusal("bad_ruling", f"{f}:{n} needs 'RULING {q['id']} | option: <one of {labels}, "
+                                    f"or {NONE_OPTION}> | reason: <why> | window: <session>'")
     # Stored relative to the main checkout, so `check` reads the same file from any checkout.
     return {"file": f.relative_to(p["main"]).as_posix(), "line": n, "line_hash": sha(line), "option": m.group(2),
             "reason": m.group(3), "window": m.group(4)}
@@ -685,29 +727,181 @@ def find_prediction(p: dict, q: dict) -> dict:
     return mine[0]
 
 
+def open_question(events: list, qid: str) -> dict:
+    """The open asked event for `qid`, checked unedited, or a refusal naming why not."""
+    asked = {e["id"]: e for e in events if e.get("type") == "asked"}
+    if qid not in asked:
+        raise Refusal("unknown_question", f"no question {qid}")
+    q = open_questions(events).get(qid)
+    if q is None:
+        raise Refusal("already_resolved", f"{qid} is already resolved")
+    if question_hash(q) != q["question_hash"]:
+        raise Refusal("question_changed", f"{qid} was edited after it was asked")
+    if record_hash(q) != q.get("record_hash"):
+        # The lean_shown stamp is copied onto the resolved event; copying a hand-edited one
+        # would seal a false blind stamp for R1 (Codex r1 F1, Build M).
+        raise Refusal("question_record_edited", f"{qid}'s asked event was edited outside the tool")
+    return q
+
+
+def labels_of(q: dict) -> list:
+    return [OPTION_RE.match(o).group(1) for o in q["options"]]
+
+
+def show_view(q: dict) -> dict:
+    """The question as Nick sees it BEFORE his first pick: no lean, no data it rests on."""
+    return {k: v for k, v in public_view(q).items() if k not in SHOW_HIDDEN}
+
+
+def cmd_show(p: dict, a) -> dict:
+    q = open_question(load_events(p["questions"]), a.id)
+    return {"status": "ok", "question": show_view(q), "route": routing(p)[0](q["owner"]),
+            "next": f"record Nick's first pick with `pick {a.id} <label|{NONE_OPTION}> --window "
+                    "<session>`; the lean prints after it"}
+
+
+def find_pick(events: list, qid: str):
+    picks = [e for e in events if e.get("type") == "picked" and e.get("id") == qid]
+    if not picks:
+        return None
+    if record_hash(picks[0]) != picks[0].get("record_hash"):
+        raise Refusal("pick_record_edited", f"{qid}'s picked event was edited outside the tool")
+    return picks[0]
+
+
+def cmd_pick(p: dict, a) -> dict:
+    if not (a.window or "").strip():
+        raise Refusal("blank_field", "--window is blank")
+    with inbox_lock.file_lock(p["questions"]):
+        events = load_events(p["questions"])
+        q = open_question(events, a.id)
+        if find_pick(events, a.id) is not None:
+            raise Refusal("already_picked", f"{a.id} already has a first pick; only the first counts")
+        if a.label not in [*labels_of(q), NONE_OPTION]:
+            raise Refusal("bad_pick", f"a pick is one of {labels_of(q)} or {NONE_OPTION}, got {a.label!r}")
+        append(p["questions"], sealed({"type": "picked", "id": a.id, "at": now(),
+                                       "option": a.label, "window": a.window.strip()}))
+    lean_label = q.get("lean_label")
+    return {"status": "ok", "id": a.id, "pick": a.label, "lean": q.get("lean"),
+            "lean_label": lean_label, "rests_on": q.get("rests_on"),
+            "matches_lean": None if lean_label is None else a.label == lean_label}
+
+
+def next_item_text(q: dict, ruling: dict, intended: str) -> tuple[str, str]:
+    """(action, done_when) for the next item a ruling creates, from the question's own record."""
+    qid = q["id"]
+    if ruling["option"] == NONE_OPTION:
+        action = (f"{qid} ruled none of the options ({ruling['reason']}); redesign from the ruling "
+                  f"before acting. The question's acts were: {q['acts']}")
+    else:
+        chosen = next(o for o in q["options"] if OPTION_RE.match(o).group(1) == ruling["option"])
+        action = f"{qid} ruled {chosen} ({ruling['reason']}). Act: {q['acts']}"
+    done_when = (f"a dated section in {intended} reports {qid}'s ruling carried out, "
+                 f"or a new question supersedes {qid}")
+    return action, done_when
+
+
+def write_next_item(p: dict, q: dict, ruling: dict) -> dict:
+    """Append the ruling's next item to the question's OWN workstream file, whatever the route
+    (22 of 46 resolutions were UNROUTED on 2026-11-28). Org 9f condition: a refusal must not
+    lose the work, so it falls back to the organizer's file naming the intended file and the
+    refusal, then to a dated section there, then to the printed item (status unwritten)."""
+    import workstream_write as ww                          # lazy: only resolve writes items
+    main = p["main"].resolve()
+    target = owner_file(p, q["owner"])
+    intended = target.resolve().relative_to(main).as_posix() if target.exists() else \
+        (p["workstreams"] / f"{q['owner']}.md").relative_to(p["main"]).as_posix()
+    action, done_when = next_item_text(q, ruling, intended)
+    rec = {"intended": intended, "action": action, "done_when": done_when, "refusal": None}
+    # A lock held by another writer is not a refusal of the file: retry once before falling
+    # back, or a 30 s contention misfiles the item into the org file for good (Fable r2 3.F7).
+    for attempt in (1, 2):
+        try:
+            ww.add_next(target, action, done_when)
+            # A cleared transient error is not a refusal of the file (Fable r3 F2).
+            return dict(rec, status="written", file=intended, refusal=None)
+        except ww.WriteError as e:
+            rec["refusal"] = e.code
+            if e.code not in TRANSIENT_WRITE or attempt == 2:
+                break
+    refusals = [rec["refusal"]]
+    try:
+        org = org_file(p)
+    except Refusal as r:                    # both org files exist: no single fallback file
+        return dict(rec, status="unwritten", file=None, refusals=refusals + [r.code])
+    org_rel = org.resolve().relative_to(main).as_posix() if org.exists() else None
+    fb_action = f"[for {intended}: add_next refused {rec['refusal']}] {action}"
+    if org.resolve() != target.resolve():       # the org file's add_next already refused above
+        try:
+            ww.add_next(org, fb_action, done_when)
+            return dict(rec, status="fallback", file=org_rel, action=fb_action)
+        except ww.WriteError as e:
+            refusals.append(e.code)
+    # A dated section in the org file, for every owner, the org included (Grok r1 F2).
+    body = (f"- next item for {intended} (refused: {', '.join(refusals)})\n"
+            f"- action: {action}\n- done when: {done_when}")
+    try:
+        ww.add_section(org, f"{q['id']} ruling: next item for {intended}", body)
+        return dict(rec, status="fallback-section", file=org_rel)
+    except ww.WriteError as e:
+        refusals.append(e.code)
+    return dict(rec, status="unwritten", file=None, refusals=refusals)
+
+
+def rule_candidates(events: list) -> list:
+    """Every rule candidate, in file order: a resolved event carrying a why (a correction or new
+    direction since S6), with its question's owner and class, whether a candidate-closed event
+    names it, and where the rule went."""
+    asked = {e["id"]: e for e in events if e.get("type") == "asked"}
+    closed = {e["id"]: e.get("to") for e in events if e.get("type") == "candidate-closed"}
+    return [{"id": e["id"], "at": e.get("at"), "why": e["why"], "option": e.get("option"),
+             "predicted": e.get("predicted"), "outcome": e.get("outcome"),
+             "owner": asked.get(e["id"], {}).get("owner"), "class": asked.get(e["id"], {}).get("class"),
+             "closed": e["id"] in closed, "to": closed.get(e["id"])}
+            for e in events if e.get("type") == "resolved" and e.get("why")]
+
+
+def cmd_close_candidate(p: dict, a) -> dict:
+    if not (a.to or "").strip():
+        raise Refusal("blank_field", "--to is blank")
+    with inbox_lock.file_lock(p["questions"]):
+        cands = [c for c in rule_candidates(load_events(p["questions"])) if c["id"] == a.id]
+        if not cands:
+            raise Refusal("no_candidate", f"no rule candidate for {a.id}")
+        if cands[0]["closed"]:
+            raise Refusal("candidate_already_closed", f"{a.id}'s candidate went to {cands[0]['to']}")
+        ev = sealed({"type": "candidate-closed", "id": a.id, "at": now(), "to": a.to.strip()})
+        append(p["questions"], ev)
+    return {"status": "ok", "id": a.id, "to": ev["to"]}
+
+
+def check_why(why, outcome: str):
+    if why is not None and ("\n" in why or "\r" in why):
+        raise Refusal("bad_why", "--why is one line")
+    if outcome in CORRECTING:
+        if why is None or not why.strip():
+            raise Refusal("why_required", f"a {outcome} needs --why \"<one line>\": the why becomes "
+                                          "a rule candidate")
+        return why.strip()
+    if why is not None:
+        raise Refusal("why_on_agreement", f"--why files a rule candidate only on a correction; "
+                                          f"this ruling is {outcome}")
+    return None
+
+
 def cmd_resolve(p: dict, a) -> dict:
     if a.pattern and not a.topic:
         raise Refusal("pattern_without_topic", "--pattern on resolve needs --topic")
     with inbox_lock.file_lock(p["questions"]):
         events = load_events(p["questions"])
-        asked = {e["id"]: e for e in events if e.get("type") == "asked"}
-        if a.id not in asked:
-            raise Refusal("unknown_question", f"no question {a.id}")
-        q = open_questions(events).get(a.id)
-        if q is None:
-            raise Refusal("already_resolved", f"{a.id} is already resolved")
-        if question_hash(q) != q["question_hash"]:
-            raise Refusal("question_changed", f"{a.id} was edited after it was asked")
-        if record_hash(q) != q.get("record_hash"):
-            # The lean_shown stamp is copied onto the resolved event below; copying a hand-edited
-            # one would seal a false blind stamp for R1 (Codex r1 F1, Build M).
-            raise Refusal("question_record_edited", f"{a.id}'s asked event was edited outside the tool")
+        q = open_question(events, a.id)
         ruling = find_ruling(p, q)
         pred = find_prediction(p, q)
-        if ruling["option"] != pred["option"]:
+        pick = find_pick(events, a.id)
+        if ruling["option"] == NONE_OPTION or ruling["option"] != pred["option"]:
             if a.same_reason or a.new_reason:
                 raise Refusal("reason_flag_on_correction", "a different option is a correction")
-            outcome = "correction"
+            outcome = "new-direction" if ruling["option"] == NONE_OPTION else "correction"
         elif a.same_reason:
             outcome = "agree"
         elif a.new_reason:
@@ -715,6 +909,7 @@ def cmd_resolve(p: dict, a) -> dict:
         else:
             raise Refusal("reason_comparison_required",
                           "same option as predicted: pass --same-reason or --new-reason (D6)")
+        why = check_why(a.why, outcome)
         topic = None
         if a.topic:                              # validated in full before the resolved event,
                                                  # so a bad topic refuses with nothing written
@@ -723,6 +918,8 @@ def cmd_resolve(p: dict, a) -> dict:
                 topic = topic_event(p, a.topic, a.pattern, ruling["file"], anchor, "resolve",
                                     False, curated_topics(p))
         payload = approval_payload(q, ruling)
+        first_pick = pick["option"] if pick else None
+        nxt = write_next_item(p, q, ruling)        # before the resolved event: see the docstring
         # The window is what the ruling line says; it is recorded beside the route the board gave
         # at that moment, never checked against it: a typed session name is not evidence.
         append(p["questions"], sealed({
@@ -731,6 +928,11 @@ def cmd_resolve(p: dict, a) -> dict:
             "file": ruling["file"], "line": ruling["line"], "line_hash": ruling["line_hash"],
             "outcome": outcome, "lean_shown": q.get("lean_shown") is True,
             "lean_label": q.get("lean_label"),
+            "first_pick": first_pick,
+            "first_pick_outcome": (None if pick is None
+                                   else "agree" if first_pick == pred["option"] else "correction"),
+            "why": why, "predicted": pred["option"] if why is not None else None,
+            "next_item": nxt,
             "approval": "none", "payload_hash": sha(payload), "signature": None}))
         if topic:
             with inbox_lock.file_lock(p["topics"]):
@@ -739,7 +941,10 @@ def cmd_resolve(p: dict, a) -> dict:
             if q["kind"] == "big" else "design call recorded")
     out = {"status": "ok", "summary": f"{a.id} resolved: {note}", "question": public_view(q),
            "ruling": ruling, "prediction": {"option": pred["option"], "reason": pred["reason"]},
-           "outcome": outcome, "lean_shown": q.get("lean_shown") is True, "approval": "none"}
+           "outcome": outcome, "lean_shown": q.get("lean_shown") is True, "approval": "none",
+           "first_pick": first_pick, "next_item": nxt}
+    if why is not None:
+        out["rule_candidate"] = {"id": a.id, "why": why}
     if topic:
         out["topic"] = {"key": topic["key"], "file": topic["file"], "line": topic["line_at_add"],
                         "patterns": topic["patterns"]}
@@ -781,7 +986,80 @@ def cmd_takeover(p: dict, a) -> dict:
             "unrouted": [q for q in qs if q["route"].startswith("UNROUTED")]}
 
 
-def ladder(events: list, now: datetime | None = None) -> dict:
+QID_RE = re.compile(r"\bQ(\d+)\b")
+LEADING_QID_RE = re.compile(r"^\s*(Q\d+)\s*:")
+
+
+def primary_qid(c: dict):
+    """The one question a capture is about: the only Q id in its header, else a leading "Qn:" in
+    its text, else its only Q id. A capture citing another question ("Q51: ... (see Q23)") is
+    still Q51's (Grok r1 F2); anything else ambiguous is None."""
+    head = sorted(set(QID_RE.findall(c.get("header") or "")))
+    if len(head) == 1:
+        return f"Q{head[0]}"
+    m = LEADING_QID_RE.match(c.get("question") or "")
+    if m:
+        return m.group(1)
+    qids = c.get("qids") or []
+    return qids[0] if len(qids) == 1 else None
+
+
+def _instant(at):
+    """An ISO time as an aware datetime, or None. Queue events say "+00:00", transcripts ".000Z";
+    compared as strings the same second sorts wrong (Grok r1 F3)."""
+    try:
+        d = datetime.fromisoformat(str(at).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
+def seen_stamps(events: list, captures: list | None) -> dict:
+    """{question id: "shown" | "bare"} from chat-box captures (S16 P2, tools/ask_capture.py).
+    "shown": some capture of that question SHOWED a lean, at any time up to its resolve (asking
+    before filing is common: Fable r1 F2); it upgrades the ruling to shown. "bare": the only
+    usable captures, between filing and resolve, showed none. Bare is NOT proof the owner was blind,
+    since list, takeover, NEEDS-NICK and the morning page still print leans (Fable r1 F1, P0), so
+    ladder() counts it and never lets it move a rung. A capture is used only when it is a sealed,
+    unedited ask row with an answer, about one resolved question (primary_qid)."""
+    filed = {e["id"]: _instant(e.get("at")) for e in events if e.get("type") == "asked"}
+    done = {e["id"]: _instant(e.get("at")) for e in events if e.get("type") == "resolved"}
+    out = {}
+    for c in captures or []:
+        if not isinstance(c, dict) or c.get("type") != "ask" or c.get("answer") is None:
+            continue
+        if record_hash(c) != c.get("record_hash"):
+            continue
+        qid, at = primary_qid(c), _instant(c.get("at"))
+        if qid not in done or at is None or done[qid] is None or at > done[qid]:
+            continue
+        if c.get("shown_lean"):
+            out[qid] = "shown"
+        elif filed.get(qid) is not None and at >= filed[qid]:
+            out.setdefault(qid, "bare")
+    return out
+
+
+def queue_ladder(p: dict, events: list, now: datetime | None = None) -> dict:
+    """ladder() over the queue with the main checkout's capture ledger: the one call `check` and
+    the morning page make, so the two never disagree. A missing ledger is the old ladder; an
+    unreadable line in it is skipped (the capture is evidence for a stamp, never a gate)."""
+    captures, _problems = read_lines(p["asks"]) if "asks" in p else ([], [])
+    return ladder(events, now, captures=captures)
+
+
+def asks_problems(p: dict) -> list:
+    """Unreadable or edited capture rows, for `check` to list apart (Fable r1 F6): a skipped row
+    silently changes a stamp, but it is evidence, not the queue, so it never fails `check`."""
+    if "asks" not in p:
+        return []
+    rows, problems = read_lines(p["asks"])
+    return problems + [f"asks row {r.get('key', '?')[:12]}: edited outside the tool"
+                       for r in rows if record_hash(r) != r.get("record_hash")]
+
+
+def ladder(events: list, now: datetime | None = None, captures: list | None = None,
+           shown_correction_demotes: bool | None = None) -> dict:
     """THE trust-ladder count, per class: the one function `check` and the morning page read.
     Rules from the rulings only (output/codify-ui-102726/03-plan.md, closed 2026-10-28):
       D2: a class climbs R1 -> R2 on 20 held-out items with zero corrections; under 20 stays R1.
@@ -794,8 +1072,21 @@ def ladder(events: list, now: datetime | None = None) -> dict:
     A SAMPLE is D2's 20 held-out items: last_sample_at is when the latest block of 20 blind
     non-corrections since the last correction completed (20th, 40th, ...), never the date of a
     single ruling, so fewer than 20 new rulings cannot postpone a lapse (Codex r1 1331.F1). A
-    correction voids it until 20 more. last_ruling_at is the latest blind ruling, for display.
-    Shown-lean rulings are counted apart and never feed the rung. Order is the resolve time."""
+    correction voids it until 20 more. last_ruling_at is the latest blind ruling, for display;
+    last_shown_ruling_at is the latest shown-lean one (org 9f, 11-28: the 21 shown-lean rulings
+    of that day were invisible in last_ruling_at).
+    Shown-lean rulings are counted apart and never feed the rung. A first pick (S6 `pick`) is
+    COUNTED only, never fed to the rung (FIRST_PICKS_NOTE; Fable + Grok r1 F1): the rung and
+    every other counter read exactly as they would with no pick events. A new-direction ruling
+    (option none) is a correction. Order is the resolve time.
+    S16 P2: a capture that SHOWED the owner a lean makes the ruling shown, whatever was filed
+    (shown_from_capture). A bare capture is counted (bare_first_asks, bare_first_ask_corrections)
+    and changes nothing else until P3 hides the lean on every surface. stamped_from_capture counts
+    rulings with any usable capture.
+    Shown corrections are always counted (shown_corrections); whether they also demote is
+    SHOWN_CORRECTION_DEMOTES. Shown agreements never climb under either setting."""
+    demotes = SHOWN_CORRECTION_DEMOTES if shown_correction_demotes is None else shown_correction_demotes
+    seen = seen_stamps(events, captures)
     now = now or datetime.now(timezone.utc)
     cls_of = {e["id"]: e.get("class") for e in events if e.get("type") == "asked"}
     res = sorted((e for e in events if e.get("type") == "resolved" and e.get("id") in cls_of),
@@ -806,19 +1097,47 @@ def ladder(events: list, now: datetime | None = None) -> dict:
             "rung": "R1", "climb_at": CLIMB_AT, "blind_rulings": 0, "shown_rulings": 0, "corrections": 0,
             "amendments": 0, "agreements_since_correction": 0, "last_sample_at": None,
             "days_since_sample": None, "lapsed": False, "last_ruling_at": None,
-            "days_since_ruling": None})
-        if e.get("lean_shown") is True:
+            "days_since_ruling": None, "first_picks": 0, "first_pick_corrections": 0,
+            "new_directions": 0, "last_shown_ruling_at": None, "days_since_shown_ruling": None,
+            "shown_corrections": 0, "stamped_from_capture": 0, "shown_from_capture": 0,
+            "bare_first_asks": 0, "bare_first_ask_corrections": 0})
+        outcome = e.get("outcome")
+        if e.get("first_pick") is not None:
+            c["first_picks"] += 1
+            if e.get("first_pick_outcome") == "correction":
+                c["first_pick_corrections"] += 1
+        if outcome == "new-direction":          # counted shown or blind (Fable r2 3.F6)
+            c["new_directions"] += 1
+        stamp = seen.get(e["id"])
+        if stamp is not None:
+            c["stamped_from_capture"] += 1
+        if stamp == "bare":
+            c["bare_first_asks"] += 1
+            if outcome in CORRECTING:
+                c["bare_first_ask_corrections"] += 1
+        if stamp == "shown" and e.get("lean_shown") is not True:
+            c["shown_from_capture"] += 1
+        shown = stamp == "shown" or e.get("lean_shown") is True
+        if shown:
             c["shown_rulings"] += 1
+            c["last_shown_ruling_at"] = e.get("at")
+            if outcome in CORRECTING:
+                c["shown_corrections"] += 1
+                if demotes:
+                    c["corrections"] += 1
+                    c["agreements_since_correction"] = 0
+                    c["last_sample_at"] = None
+                    c["rung"] = "R1"
             continue
         c["blind_rulings"] += 1
         c["last_ruling_at"] = e.get("at")
-        if e.get("outcome") == "correction":
+        if outcome in CORRECTING:
             c["corrections"] += 1
             c["agreements_since_correction"] = 0
             c["last_sample_at"] = None
             c["rung"] = "R1"
             continue
-        if e.get("outcome") == "amendment":
+        if outcome == "amendment":
             c["amendments"] += 1
         c["agreements_since_correction"] += 1
         if c["agreements_since_correction"] % CLIMB_AT == 0:
@@ -828,6 +1147,8 @@ def ladder(events: list, now: datetime | None = None) -> dict:
     for c in out.values():
         if c["last_ruling_at"]:
             c["days_since_ruling"] = (now - datetime.fromisoformat(c["last_ruling_at"])).days
+        if c["last_shown_ruling_at"]:
+            c["days_since_shown_ruling"] = (now - datetime.fromisoformat(c["last_shown_ruling_at"])).days
         if c["last_sample_at"]:
             days = (now - datetime.fromisoformat(c["last_sample_at"])).days
             c["days_since_sample"] = days
@@ -893,9 +1214,18 @@ def cmd_check(p: dict) -> tuple[dict, int]:
     for e in events:
         for k in (e.get("not_answered") or {}).get("topics", []):
             overrides[k] = overrides.get(k, 0) + 1
+    # A ruling whose next item no file accepted: not a defect of the queue (the ruling is sound),
+    # so it is listed apart for a session to carry, never counted as a problem.
+    unwritten = [{"id": e["id"], "action": e["next_item"].get("action"),
+                  "intended": e["next_item"].get("intended"),
+                  "refusals": e["next_item"].get("refusals")}
+                 for e in events if e.get("type") == "resolved"
+                 and isinstance(e.get("next_item"), dict) and e["next_item"].get("status") == "unwritten"]
     return ({"status": "ok" if not problems else "problems", "problems": problems,
              "promote": promote, "overrides": overrides, "citations": cited,
-             "ladder": ladder(events)},
+             "unwritten_next": unwritten, "first_picks": FIRST_PICKS_NOTE,
+             "rule_candidates_open": [c["id"] for c in rule_candidates(events) if not c["closed"]],
+             "ladder": queue_ladder(p, events), "asks_problems": asks_problems(p)},
             (1 if problems else 0))
 
 
@@ -942,6 +1272,17 @@ def parser() -> argparse.ArgumentParser:
     how.add_argument("--new-reason", action="store_true")
     res.add_argument("--topic", default=None, help="record a topic so the next asking is caught")
     res.add_argument("--pattern", action="append", default=[])
+    res.add_argument("--why", default=None,
+                     help="required on a correction or new direction: one line, filed as a rule candidate")
+    sh = sub.add_parser("show")
+    sh.add_argument("id")
+    pk = sub.add_parser("pick")
+    pk.add_argument("id")
+    pk.add_argument("label", help=f"an option label, or {NONE_OPTION}")
+    pk.add_argument("--window", required=True, help="the session Nick picked in")
+    cc = sub.add_parser("close-candidate")
+    cc.add_argument("id")
+    cc.add_argument("--to", required=True, help="where the rule went (a memory file, a gate, a ruling)")
     tk = sub.add_parser("takeover")
     tk.add_argument("--org", required=True)
     sub.add_parser("check")
@@ -962,6 +1303,12 @@ def main(argv=None) -> int:
             emit(cmd_topic_add(p, a))
         elif a.cmd == "takeover":
             emit(cmd_takeover(p, a))
+        elif a.cmd == "show":
+            emit(cmd_show(p, a))
+        elif a.cmd == "pick":
+            emit(cmd_pick(p, a))
+        elif a.cmd == "close-candidate":
+            emit(cmd_close_candidate(p, a))
         else:
             result, code = cmd_check(p)
             emit(result)

@@ -366,7 +366,7 @@ def test_a_ladder_failure_keeps_the_open_questions(monkeypatch, tmp_path, exc):
     monkeypatch.setattr(mp.decision_write, "resolve_main", lambda root: tmp_path)
     monkeypatch.setattr(mp.decision_write, "listing", lambda p: ([_q(1)], "ok"))
 
-    def boom(events):
+    def boom(events, *args, **kwargs):     # queue_ladder passes now and captures (S16)
         raise exc("bad timestamp")
 
     monkeypatch.setattr(mp.decision_write, "ladder", boom)
@@ -397,7 +397,7 @@ def test_the_line_reads_decision_writes_ladder_function(monkeypatch, tmp_path):
     monkeypatch.setattr(mp.decision_write, "resolve_main", lambda root: tmp_path)
     monkeypatch.setattr(mp.decision_write, "listing", lambda p: ([], "ok"))
     monkeypatch.setattr(mp.decision_write, "ladder",
-                        lambda events: {"sentinel-class": _rung(agreements_since_correction=17,
+                        lambda events, *a, **k: {"sentinel-class": _rung(agreements_since_correction=17,
                                                                 climb_at=31, corrections=4)})
     src = {**mp.gather_demo(), "decisions": mp.decisions_waiting(tmp_path)}
     page = mp.render(mp.build_view(src, NOW), NOW, demo=True)

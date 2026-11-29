@@ -373,6 +373,20 @@ def fetch_company_roles(target: dict, errors: list | None = None,
     return kept
 
 
+def _fact_drift(repo_root: Path, today) -> dict:
+    """Stale or banned forms of keyed facts about the owner in copies and artifacts
+    (tools/facts.py sweep, KB pilot build 2; wired by kb-drift-1128 from L6's staged diff).
+    Rides the queue beside target drift. facts.nightly never raises by contract; this
+    wrapper holds the scan to it anyway, because career-scan must always write its queue:
+    any failure, including an import error, is recorded as drift, never as clean."""
+    try:
+        from tools.facts import nightly as fact_sweep
+        return fact_sweep(repo_root, today, short=True)
+    except Exception as e:  # noqa: BLE001 -- the nightly scan must still write its queue
+        return {"drift": True, "problems": [f"fact sweep failed: {type(e).__name__}: {e}"],
+                "today": today.isoformat(), "error": f"{type(e).__name__}: {e}"}
+
+
 def scan_all_targets(repo_root: Path, dry_run: bool = False, today=None) -> dict:
     """Full pipeline: load targets -> fetch -> score -> dedup -> write the role queue.
 
@@ -398,6 +412,10 @@ def scan_all_targets(repo_root: Path, dry_run: bool = False, today=None) -> dict
     scoring_ctx = load_scoring_context(repo_root, today=today)
     stale = scoring_ctx["goals_stale"]
     drift = {**target_drift(repo_root, today), "goals_stale": stale}
+    drift["fact_drift"] = _fact_drift(repo_root, today)
+    if drift["fact_drift"].get("drift"):
+        # A nested key does not set the flag the renderers read (KB synthesis S3).
+        drift["drift"] = True
 
     try:
         targets = load_targets(repo_root)

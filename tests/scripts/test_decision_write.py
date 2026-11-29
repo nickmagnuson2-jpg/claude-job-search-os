@@ -239,7 +239,7 @@ def test_T15_listing_never_opens_the_predictions_file(main, capsys, monkeypatch)
 def test_resolve_reveals_the_prediction_and_the_outcome(main, capsys):
     add(main, capsys)
     rule(main, "alpha-work", "RULING Q1 | option: b | reason: part two is close | window: aa")
-    code, data, out, _ = run(main, "resolve", "Q1", capsys=capsys)
+    code, data, out, _ = run(main, "resolve", "Q1", "--why", "a test correction", capsys=capsys)
     assert code == 0 and data["outcome"] == "correction"
     assert data["prediction"] == {"option": "a", "reason": SENTINEL}
     assert data["ruling"]["option"] == "b" and data["ruling"]["reason"] == "part two is close"
@@ -250,7 +250,7 @@ def test_resolve_reveals_the_prediction_and_the_outcome(main, capsys):
 def test_same_option_needs_a_declared_reason_comparison(main, capsys):
     add(main, capsys)
     rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: aa")
-    code, data, _, _ = run(main, "resolve", "Q1", capsys=capsys)
+    code, data, _, _ = run(main, "resolve", "Q1", "--why", "a test correction", capsys=capsys)
     assert code == 1 and data["code"] == "reason_comparison_required"
     assert dw.open_questions(dw.load_events(dw.paths(main)["questions"]))   # still open
     code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
@@ -296,7 +296,7 @@ def test_T5_two_ruling_lines_are_refused(main, capsys):
     add(main, capsys)
     rule(main, "alpha-work", "RULING Q1 | option: a | reason: x | window: aa")
     rule(main, "alpha-work", "RULING Q1 | option: b | reason: y | window: aa")
-    code, data, _, _ = run(main, "resolve", "Q1", capsys=capsys)
+    code, data, _, _ = run(main, "resolve", "Q1", "--why", "a test correction", capsys=capsys)
     assert code == 1 and data["code"] == "ambiguous_ruling"
 
 
@@ -304,14 +304,14 @@ def test_T6_only_the_owners_file_is_read(main, capsys):
     add(main, capsys)
     rule(main, "beta-work", "RULING Q1 | option: b | reason: x | window: bb")
     rule(main, "overnight-swarm", "RULING Q1 | option: b | reason: x | window: org")
-    code, data, _, _ = run(main, "resolve", "Q1", capsys=capsys)
+    code, data, _, _ = run(main, "resolve", "Q1", "--why", "a test correction", capsys=capsys)
     assert code == 1 and data["code"] == "no_ruling"
 
 
 def test_org_rulings_live_in_overnight_swarm(main, capsys):
     add(main, capsys, owner="org", cls="order")
     rule(main, "overnight-swarm", "RULING Q1 | option: b | reason: x | window: org")
-    code, data, _, _ = run(main, "resolve", "Q1", capsys=capsys)
+    code, data, _, _ = run(main, "resolve", "Q1", "--why", "a test correction", capsys=capsys)
     assert code == 0 and data["ruling"]["file"].endswith("data/workstreams/overnight-swarm.md")
 
 
@@ -329,7 +329,7 @@ def test_org_rulings_live_in_orchestration_after_the_move(main, capsys):
     move_org_file(main)
     add(main, capsys, owner="org", cls="order")
     rule(main, "orchestration", "RULING Q1 | option: b | reason: x | window: org")
-    code, data, _, _ = run(main, "resolve", "Q1", capsys=capsys)
+    code, data, _, _ = run(main, "resolve", "Q1", "--why", "a test correction", capsys=capsys)
     assert code == 0 and data["ruling"]["file"].endswith("data/workstreams/orchestration.md")
 
 
@@ -337,7 +337,7 @@ def test_question_asked_before_the_move_resolves_after_it(main, capsys):
     add(main, capsys, owner="org", cls="order")
     move_org_file(main)
     rule(main, "orchestration", "RULING Q1 | option: b | reason: x | window: org")
-    code, data, _, _ = run(main, "resolve", "Q1", capsys=capsys)
+    code, data, _, _ = run(main, "resolve", "Q1", "--why", "a test correction", capsys=capsys)
     assert code == 0 and data["ruling"]["file"].endswith("data/workstreams/orchestration.md")
 
 
@@ -350,7 +350,7 @@ def test_either_name_as_owner_reads_the_one_org_file(main, capsys, alias, moved)
     assert code == 0
     live = "orchestration" if moved else "overnight-swarm"
     rule(main, live, "RULING Q1 | option: b | reason: x | window: org")
-    code, data, _, _ = run(main, "resolve", "Q1", capsys=capsys)
+    code, data, _, _ = run(main, "resolve", "Q1", "--why", "a test correction", capsys=capsys)
     assert code == 0 and data["ruling"]["file"].endswith(f"data/workstreams/{live}.md")
 
 
@@ -379,7 +379,7 @@ def test_both_org_files_refuse_resolve(main, capsys):
     ws = main / "data" / "workstreams"
     (ws / "orchestration.md").write_text("# Workstream: orchestration\n", encoding="utf-8")
     rule(main, "overnight-swarm", "RULING Q1 | option: b | reason: x | window: org")
-    code, data, _, _ = run(main, "resolve", "Q1", capsys=capsys)
+    code, data, _, _ = run(main, "resolve", "Q1", "--why", "a test correction", capsys=capsys)
     assert code == 1 and data["code"] == "org_file_split"
     assert [e["type"] for e in events(main)] == ["asked"]
 
@@ -398,13 +398,13 @@ def test_other_owners_are_unaffected_by_the_split(main, capsys):
     (ws / "orchestration.md").write_text("# Workstream: orchestration\n", encoding="utf-8")
     add(main, capsys)
     rule(main, "alpha-work", "RULING Q1 | option: b | reason: x | window: aa")
-    assert run(main, "resolve", "Q1", capsys=capsys)[0] == 0
+    assert run(main, "resolve", "Q1", "--why", "a test correction", capsys=capsys)[0] == 0
 
 
 def resolve_org_before_the_move(main, capsys):
     add(main, capsys, owner="org", cls="order")
     rule(main, "overnight-swarm", "RULING Q1 | option: b | reason: x | window: org")
-    code, data, _, _ = run(main, "resolve", "Q1", capsys=capsys)
+    code, data, _, _ = run(main, "resolve", "Q1", "--why", "a test correction", capsys=capsys)
     assert code == 0 and data["ruling"]["file"].endswith("overnight-swarm.md")
 
 
@@ -440,7 +440,7 @@ def test_check_refuses_both_org_files_whatever_the_queue_holds(main, capsys, que
     elif queue == "non_org_resolution":
         add(main, capsys)
         rule(main, "alpha-work", "RULING Q1 | option: b | reason: x | window: aa")
-        assert run(main, "resolve", "Q1", capsys=capsys)[0] == 0
+        assert run(main, "resolve", "Q1", "--why", "a test correction", capsys=capsys)[0] == 0
     (main / "data" / "workstreams" / "orchestration.md").write_text("# o\n", encoding="utf-8")
     code, data, _, _ = run(main, "check", capsys=capsys)
     assert code == 1 and data["code"] == "org_file_split"
@@ -451,8 +451,8 @@ def test_resolve_refuses_unknown_and_already_resolved(main, capsys):
     assert code == 1 and data["code"] == "unknown_question"
     add(main, capsys)
     rule(main, "alpha-work", "RULING Q1 | option: b | reason: x | window: aa")
-    assert run(main, "resolve", "Q1", capsys=capsys)[0] == 0
-    code, data, _, _ = run(main, "resolve", "Q1", capsys=capsys)
+    assert run(main, "resolve", "Q1", "--why", "a test correction", capsys=capsys)[0] == 0
+    code, data, _, _ = run(main, "resolve", "Q1", "--why", "a test correction", capsys=capsys)
     assert code == 1 and data["code"] == "already_resolved"
 
 
@@ -460,7 +460,7 @@ def test_resolved_questions_leave_the_open_list(main, capsys):
     add(main, capsys)
     add(main, capsys, question="Second?")
     rule(main, "alpha-work", "RULING Q1 | option: b | reason: x | window: aa")
-    run(main, "resolve", "Q1", capsys=capsys)
+    run(main, "resolve", "Q1", "--why", "a test correction", capsys=capsys)
     code, data, _, _ = run(main, "list", "--json", capsys=capsys)
     assert [q["id"] for q in data["open"]] == ["Q2"]
     code, _, _, _ = add(main, capsys)                     # the same text may be asked again
@@ -481,8 +481,8 @@ def test_T17_a_big_item_is_routed_and_never_recorded_as_an_approval(main, capsys
 def test_design_items_carry_no_approval_field_either(main, capsys):
     add(main, capsys)
     rule(main, "alpha-work", "RULING Q1 | option: b | reason: x | window: aa")
-    run(main, "resolve", "Q1", capsys=capsys)
-    assert events(main)[-1]["approval"] == "none"
+    run(main, "resolve", "Q1", "--why", "a test correction", capsys=capsys)
+    assert [e for e in events(main) if e["type"] == "resolved"][-1]["approval"] == "none"
 
 
 def test_approval_payload_is_the_v2_signing_seam(main, capsys):
@@ -589,7 +589,7 @@ def test_T24_a_symlinked_owner_file_is_refused(main, tmp_path, capsys):
     add(main, capsys)
     target.unlink()
     target.symlink_to(outside)
-    code, data, _, _ = run(main, "resolve", "Q1", capsys=capsys)
+    code, data, _, _ = run(main, "resolve", "Q1", "--why", "a test correction", capsys=capsys)
     assert code == 1 and data["code"] == "owner_file_outside"
 
 
@@ -634,7 +634,7 @@ def test_T8_an_unreadable_line_makes_every_command_refuse(main, capsys):
 def test_check_is_clean_on_a_healthy_queue(main, capsys):
     add(main, capsys)
     rule(main, "alpha-work", "RULING Q1 | option: b | reason: x | window: aa")
-    run(main, "resolve", "Q1", capsys=capsys)
+    run(main, "resolve", "Q1", "--why", "a test correction", capsys=capsys)
     add(main, capsys, question="still open?")
     code, data, _, _ = run(main, "check", capsys=capsys)
     assert code == 0 and data["problems"] == []
@@ -645,7 +645,7 @@ def test_T22_an_edited_question_is_refused_at_resolve_and_reported(main, capsys)
     p = main / "data" / "run-manifest" / "questions.jsonl"
     p.write_text(p.read_text().replace("Ship part one first?", "Ship everything?"))
     rule(main, "alpha-work", "RULING Q1 | option: b | reason: x | window: aa")
-    code, data, _, _ = run(main, "resolve", "Q1", capsys=capsys)
+    code, data, _, _ = run(main, "resolve", "Q1", "--why", "a test correction", capsys=capsys)
     assert code == 1 and data["code"] == "question_changed"
     code, data, _, _ = run(main, "check", capsys=capsys)
     assert code == 1 and any("Q1" in x and "changed" in x for x in data["problems"])
@@ -654,7 +654,7 @@ def test_T22_an_edited_question_is_refused_at_resolve_and_reported(main, capsys)
 def test_T23_a_ruling_line_edited_after_resolve_is_reported(main, capsys):
     add(main, capsys)
     f = rule(main, "alpha-work", "RULING Q1 | option: b | reason: x | window: aa")
-    run(main, "resolve", "Q1", capsys=capsys)
+    run(main, "resolve", "Q1", "--why", "a test correction", capsys=capsys)
     f.write_text(f.read_text().replace("option: b", "option: a"))
     code, data, _, _ = run(main, "check", capsys=capsys)
     assert code == 1 and any("Q1" in x and "ruling" in x for x in data["problems"])
@@ -692,7 +692,7 @@ def test_resolve_refuses_when_the_prediction_is_missing(main, capsys):
     add(main, capsys)
     (main / "data" / "run-manifest" / "predictions.jsonl").write_text("")
     rule(main, "alpha-work", "RULING Q1 | option: b | reason: x | window: aa")
-    code, data, _, _ = run(main, "resolve", "Q1", capsys=capsys)
+    code, data, _, _ = run(main, "resolve", "Q1", "--why", "a test correction", capsys=capsys)
     assert code == 1 and data["code"] == "prediction_missing"
 
 
@@ -918,7 +918,7 @@ def edit_event(root, n, **changes):
 def test_check_sees_any_edit_to_any_event_field(main, capsys, n, change):
     add(main, capsys, cls="push")
     rule(main, "alpha-work", "RULING Q1 | option: b | reason: x | window: aa")
-    run(main, "resolve", "Q1", capsys=capsys)
+    run(main, "resolve", "Q1", "--why", "a test correction", capsys=capsys)
     assert run(main, "check", capsys=capsys)[0] == 0
     edit_event(main, n, **change)
     code, data, _, _ = run(main, "check", capsys=capsys)
@@ -952,7 +952,7 @@ def test_a_duplicate_prediction_is_refused_and_reported(main, capsys):
     p = main / "data" / "run-manifest" / "predictions.jsonl"
     p.write_text(p.read_text() * 2)
     rule(main, "alpha-work", "RULING Q1 | option: b | reason: x | window: aa")
-    code, data, _, _ = run(main, "resolve", "Q1", capsys=capsys)
+    code, data, _, _ = run(main, "resolve", "Q1", "--why", "a test correction", capsys=capsys)
     assert code == 1 and data["code"] == "prediction_duplicate"
     code, data, _, _ = run(main, "check", capsys=capsys)
     assert code == 1 and data["problems"] == ["Q1: duplicate prediction"]
@@ -962,9 +962,9 @@ def test_the_window_is_recorded_beside_the_route_and_never_enforced(main, capsys
     """Codex code r1 F1 rejected: requiring window == route would make a typed name evidence again."""
     add(main, capsys)
     rule(main, "alpha-work", "RULING Q1 | option: b | reason: relayed | window: org")
-    code, data, _, _ = run(main, "resolve", "Q1", capsys=capsys)
+    code, data, _, _ = run(main, "resolve", "Q1", "--why", "a test correction", capsys=capsys)
     assert code == 0
-    ev = events(main)[-1]
+    ev = [e for e in events(main) if e["type"] == "resolved"][-1]
     assert ev["window"] == "org" and ev["route_at_resolve"] == "aa" and ev["approval"] == "none"
 
 
@@ -1003,9 +1003,620 @@ def test_a_ruling_resolved_with_a_relative_root_checks_clean_from_a_worktree(mai
     add(main, capsys)
     rule(main, "alpha-work", "RULING Q1 | option: b | reason: x | window: aa")
     monkeypatch.chdir(main)
-    assert dw.main(["resolve", "Q1"]) == 0                      # default --repo-root "."
+    assert dw.main(["resolve", "Q1", "--why", "a test correction"]) == 0   # default --repo-root "."
     capsys.readouterr()
-    assert events(main)[-1]["file"] == "data/workstreams/alpha-work.md"
+    assert [e for e in events(main) if e["type"] == "resolved"][-1]["file"] == "data/workstreams/alpha-work.md"
     monkeypatch.chdir(worktree)
     code, data, _, _ = run(Path("."), "check", capsys=capsys)
     assert code == 0 and data["problems"] == []
+
+
+# ================================================================== S6 (overnight-112926): rulings
+# turn into work and rules without a session remembering. Five behaviors, each red first:
+#   1 show/pick: the first pick is recorded before the lean is shown
+#   2 resolve writes a next item into the question's own workstream, whatever the route,
+#     falling back to the organizer's file when that file refuses (org 9f condition)
+#   3 a correction needs a one-line why and files a rule-candidate event
+#   4 a ruling that rejects every option (option: none) is recordable
+#   5 (tests/scripts/test_learning_ledger.py) the ledger reads rulings as a lane
+
+WS_HEADER = """# Workstream: {name}
+
+| Field | Value |
+|---|---|
+| **Status** | ACTIVE |
+| **Owner** | aa |
+| **Value** | V2 |
+| **Size** | S |
+| **Blocker** | none |
+| **Files** | `new:tools/x.py` |
+
+```json next
+[
+  {{
+    "date": "2026-11-20",
+    "action": "An existing next item already in the block",
+    "done_when": "a dated section says it is done"
+  }}
+]
+```
+"""
+
+
+def with_header(root, name):
+    p = root / "data" / "workstreams" / f"{name}.md"
+    p.write_text(WS_HEADER.format(name=name), encoding="utf-8")
+    return p
+
+
+def next_items(path):
+    import workstream_state as wss
+    text = path.read_text(encoding="utf-8")
+    from datetime import date
+    items, reasons = wss._read_next(wss._visible_lines(text), wss.read_header(text)["end"],
+                                    date.today())
+    assert reasons == []
+    return items
+
+
+# ---------------------------------------------------------------- 1 show / pick
+
+def test_show_prints_the_question_without_the_lean(main, capsys):
+    add(main, capsys)
+    code, data, out, _ = run(main, "show", "Q1", capsys=capsys)
+    assert code == 0 and data["question"]["id"] == "Q1"
+    assert "the default" not in out                          # the lean's why
+    for k in ("lean", "lean_label", "rests_on"):
+        assert k not in data["question"]
+    assert data["question"]["options"] == ["a: ship it now", "b: wait for part two"]
+    assert SENTINEL not in out
+
+
+def test_pick_records_the_first_pick_then_reveals_the_lean(main, capsys):
+    add(main, capsys)
+    code, data, _, _ = run(main, "pick", "Q1", "b", "--window", "aa", capsys=capsys)
+    assert code == 0 and data["pick"] == "b" and data["lean"] == "a: the default"
+    assert data["matches_lean"] is False
+    ev = events(main)[-1]
+    assert ev["type"] == "picked" and ev["id"] == "Q1" and ev["option"] == "b"
+    assert ev["record_hash"] == dw.record_hash(ev)
+    assert SENTINEL not in json.dumps(data)                   # the prediction stays hidden
+
+
+def test_a_second_pick_is_refused(main, capsys):
+    add(main, capsys)
+    run(main, "pick", "Q1", "a", "--window", "aa", capsys=capsys)
+    code, data, _, _ = run(main, "pick", "Q1", "b", "--window", "aa", capsys=capsys)
+    assert code == 1 and data["code"] == "already_picked"
+    assert [e["type"] for e in events(main)] == ["asked", "picked"]
+
+
+@pytest.mark.parametrize("label,code_", [("c", "bad_pick"), ("", "bad_pick")])
+def test_a_pick_must_be_an_option_or_none(main, capsys, label, code_):
+    add(main, capsys)
+    code, data, _, _ = run(main, "pick", "Q1", label, "--window", "aa", capsys=capsys)
+    assert code == 1 and data["code"] == code_
+
+
+def test_pick_none_is_allowed(main, capsys):
+    add(main, capsys)
+    code, data, _, _ = run(main, "pick", "Q1", "none", "--window", "aa", capsys=capsys)
+    assert code == 0 and data["pick"] == "none"
+
+
+def test_pick_on_a_resolved_or_unknown_question_is_refused(main, capsys):
+    code, data, _, _ = run(main, "pick", "Q9", "a", "--window", "aa", capsys=capsys)
+    assert code == 1 and data["code"] == "unknown_question"
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: aa")
+    run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    code, data, _, _ = run(main, "pick", "Q1", "a", "--window", "aa", capsys=capsys)
+    assert code == 1 and data["code"] == "already_resolved"
+
+
+def test_resolve_carries_the_first_pick_and_its_outcome(main, capsys):
+    add(main, capsys)                                         # predicts a
+    run(main, "pick", "Q1", "b", "--window", "aa", capsys=capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: aa")
+    code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    assert code == 0
+    ev = [e for e in events(main) if e["type"] == "resolved"][0]
+    assert ev["first_pick"] == "b" and "picked_before_lean" not in ev   # derived, never stored
+    assert ev["first_pick_outcome"] == "correction"           # b against the hidden prediction a
+    assert data["first_pick"] == "b"
+
+
+def test_resolve_without_a_pick_records_none(main, capsys):
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: aa")
+    run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    ev = [e for e in events(main) if e["type"] == "resolved"][0]
+    assert ev["first_pick"] is None and ev["first_pick_outcome"] is None
+
+
+def test_a_picked_event_edited_by_hand_refuses_resolve(main, capsys):
+    add(main, capsys)
+    run(main, "pick", "Q1", "b", "--window", "aa", capsys=capsys)
+    qf = main / "data" / "run-manifest" / "questions.jsonl"
+    qf.write_text(qf.read_text(encoding="utf-8").replace('"option": "b"', '"option": "a"'),
+                  encoding="utf-8")
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: aa")
+    code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    assert code == 1 and data["code"] == "pick_record_edited"
+
+
+# ---------------------------------------------------------------- 2 next item on resolve
+
+def test_resolve_writes_a_next_item_into_the_owner_workstream(main, capsys):
+    ws = with_header(main, "alpha-work")
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: aa")
+    code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    assert code == 0
+    items = next_items(ws)
+    assert len(items) == 2
+    new = items[-1]
+    assert "Q1" in new["action"] and "the owner cuts the branch" in new["action"]
+    assert "a: ship it now" in new["action"]
+    assert "Q1" in new["done_when"]
+    ev = [e for e in events(main) if e["type"] == "resolved"][0]
+    assert ev["next_item"]["file"] == "data/workstreams/alpha-work.md"
+    assert ev["next_item"]["status"] == "written"
+    assert data["next_item"]["status"] == "written"
+
+
+def test_an_unrouted_question_still_gets_its_next_item(main, capsys):
+    """Org 9f, 12:3x: 22 of 46 resolutions were UNROUTED; routing must not gate the work."""
+    ws = with_header(main, "delta-work")                      # on no board row
+    add(main, capsys, owner="delta-work")
+    rule(main, "delta-work", "RULING Q1 | option: a | reason: fine | window: aa")
+    code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    assert code == 0
+    ev = [e for e in events(main) if e["type"] == "resolved"][0]
+    assert ev["route_at_resolve"].startswith("UNROUTED")
+    assert len(next_items(ws)) == 2 and ev["next_item"]["status"] == "written"
+
+
+def test_a_refused_owner_file_falls_back_to_the_org_file_naming_both(main, capsys):
+    """Org 9f condition: a file with no next block (as every backlog-exempt file has) refuses
+    add_next; the ruling's work must not vanish."""
+    org = with_header(main, "overnight-swarm")
+    add(main, capsys)                                         # alpha-work: no header, no block
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: aa")
+    code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    assert code == 0
+    new = next_items(org)[-1]
+    assert "data/workstreams/alpha-work.md" in new["action"]
+    assert "no_header_table" in new["action"] and "Q1" in new["action"]
+    ev = [e for e in events(main) if e["type"] == "resolved"][0]
+    assert ev["next_item"]["status"] == "fallback"
+    assert ev["next_item"]["file"] == "data/workstreams/overnight-swarm.md"
+    assert ev["next_item"]["intended"] == "data/workstreams/alpha-work.md"
+    assert ev["next_item"]["refusal"] == "no_header_table"
+    assert data["next_item"]["status"] == "fallback"
+
+
+def test_when_the_org_file_also_refuses_a_dated_section_carries_it(main, capsys):
+    org = main / "data" / "workstreams" / "overnight-swarm.md"     # no header either
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: aa")
+    code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    assert code == 0
+    text = org.read_text(encoding="utf-8")
+    assert "Q1" in text and "data/workstreams/alpha-work.md" in text and "no_header_table" in text
+    ev = [e for e in events(main) if e["type"] == "resolved"][0]
+    assert ev["next_item"]["status"] == "fallback-section"
+
+
+def test_when_every_write_refuses_the_resolve_still_lands_and_check_lists_it(main, capsys):
+    ws = main / "data" / "workstreams"
+    (ws / "backlog-exempt.json").write_text(
+        json.dumps({"cutover": "2026-01-01", "exempt": ["overnight-swarm"]}), encoding="utf-8")
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: aa")
+    code, data, out, _ = run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    assert code == 0
+    assert data["next_item"]["status"] == "unwritten"
+    assert "Q1" in data["next_item"]["action"]                # printed for a session to carry
+    ev = [e for e in events(main) if e["type"] == "resolved"][0]
+    assert ev["next_item"]["status"] == "unwritten"
+    code, data, _, _ = run(main, "check", capsys=capsys)
+    assert code == 0 and data["problems"] == []
+    assert [u["id"] for u in data["unwritten_next"]] == ["Q1"]
+
+
+def test_resolve_before_this_change_has_no_next_item_and_check_stays_clean(main, capsys):
+    """The live queue's 46 resolved events predate next_item; check must not call them problems."""
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: aa")
+    run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    qf = main / "data" / "run-manifest" / "questions.jsonl"
+    evs = events(main)
+    old = {k: v for k, v in evs[-1].items() if k not in ("next_item", "record_hash")}
+    evs[-1] = dw.sealed(old)
+    qf.write_text("".join(json.dumps(e) + "\n" for e in evs), encoding="utf-8")
+    code, data, _, _ = run(main, "check", capsys=capsys)
+    assert code == 0 and data["unwritten_next"] == []
+
+
+# ---------------------------------------------------------------- 3 a correction needs a why
+
+def test_a_correction_without_why_is_refused_and_nothing_is_written(main, capsys):
+    add(main, capsys)                                         # predicts a
+    rule(main, "alpha-work", "RULING Q1 | option: b | reason: part two is close | window: aa")
+    code, data, _, _ = run(main, "resolve", "Q1", capsys=capsys)
+    assert code == 1 and data["code"] == "why_required"
+    assert [e["type"] for e in events(main)] == ["asked"]
+
+
+@pytest.mark.parametrize("why", ["", "   ", "two\nlines"])
+def test_a_why_must_be_one_nonblank_line(main, capsys, why):
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: b | reason: x | window: aa")
+    code, data, _, _ = run(main, "resolve", "Q1", "--why", why, capsys=capsys)
+    assert code == 1 and data["code"] in ("why_required", "bad_why")
+
+
+def test_a_correction_files_a_rule_candidate(main, capsys):
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: b | reason: part two is close | window: aa")
+    code, data, _, _ = run(main, "resolve", "Q1", "--why", "the lean ignored part two's date",
+                           capsys=capsys)
+    assert code == 0 and data["outcome"] == "correction"
+    # Grok r1 F3 / Fable r1 F6: no second event to fail between appends; the candidate IS the
+    # resolved event's why.
+    assert [e["type"] for e in events(main)] == ["asked", "resolved"]
+    res = events(main)[-1]
+    assert res["why"] == "the lean ignored part two's date" and res["predicted"] == "a"
+    c = dw.rule_candidates(events(main))
+    assert len(c) == 1
+    c = c[0]
+    assert c["id"] == "Q1" and c["why"] == "the lean ignored part two's date"
+    assert c["option"] == "b" and c["predicted"] == "a" and c["owner"] == "alpha-work"
+    assert c["class"] == "scope" and c["closed"] is False
+    assert data["rule_candidate"]["why"] == "the lean ignored part two's date"
+
+
+def test_why_on_an_agreement_is_refused(main, capsys):
+    """A why with no correction would file nothing; a silent no-op flag is refused."""
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: aa")
+    code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", "--why", "x y z",
+                           capsys=capsys)
+    assert code == 1 and data["code"] == "why_on_agreement"
+
+
+# ---------------------------------------------------------------- 4 a ruling that rejects every option
+
+def test_option_none_resolves_as_new_direction(main, capsys):
+    ws = with_header(main, "alpha-work")
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: none | reason: back to the drawing board | window: aa")
+    code, data, _, _ = run(main, "resolve", "Q1", "--why", "both options inherit the source fault",
+                           capsys=capsys)
+    assert code == 0 and data["outcome"] == "new-direction"
+    res = [e for e in events(main) if e["type"] == "resolved"][0]
+    assert res["option"] == "none" and res["outcome"] == "new-direction"
+    assert len(dw.rule_candidates(events(main))) == 1
+    new = next_items(ws)[-1]
+    assert "Q1" in new["action"] and "none of the options" in new["action"]
+    assert "back to the drawing board" in new["action"]
+
+
+def test_option_none_needs_a_why_too(main, capsys):
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: none | reason: no | window: aa")
+    code, data, _, _ = run(main, "resolve", "Q1", capsys=capsys)
+    assert code == 1 and data["code"] == "why_required"
+
+
+@pytest.mark.parametrize("label", ["none", "None", "NONE"])
+def test_add_refuses_an_option_labelled_none(main, capsys, label):
+    code, data, _, _ = run(main, "add", "--owner", "alpha-work", "--class", "scope",
+                           "--question", "q?", "--option", f"{label}: nothing",
+                           "--option", "b: y", "--acts", "z", "--predict", "b",
+                           "--predict-reason", "r", "--lean", "b: why",
+                           *LEAN[2:], capsys=capsys)
+    assert code == 1 and data["code"] == "reserved_option"
+
+
+def test_check_accepts_a_new_direction_ruling(main, capsys):
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: none | reason: redo | window: aa")
+    run(main, "resolve", "Q1", "--why", "both shapes miss the fault", capsys=capsys)
+    code, data, _, _ = run(main, "check", capsys=capsys)
+    assert code == 0 and data["problems"] == []
+
+
+# ---------------------------------------------------------------- rule-candidate closure
+
+def test_close_candidate_records_where_the_rule_went(main, capsys):
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: b | reason: x | window: aa")
+    run(main, "resolve", "Q1", "--why", "a one line why", capsys=capsys)
+    code, data, _, _ = run(main, "close-candidate", "Q1", "--to", "memory/feedback_x.md",
+                           capsys=capsys)
+    assert code == 0
+    ev = events(main)[-1]
+    assert ev["type"] == "candidate-closed" and ev["id"] == "Q1" and ev["to"] == "memory/feedback_x.md"
+    code, data, _, _ = run(main, "close-candidate", "Q1", "--to", "memory/feedback_y.md",
+                           capsys=capsys)
+    assert code == 1 and data["code"] == "candidate_already_closed"
+
+
+def test_close_candidate_needs_an_open_candidate(main, capsys):
+    code, data, _, _ = run(main, "close-candidate", "Q4", "--to", "memory/x.md", capsys=capsys)
+    assert code == 1 and data["code"] == "no_candidate"
+
+
+def test_rule_candidates_lists_open_ones_only(main, capsys):
+    add(main, capsys)
+    add(main, capsys, question="Another question?")
+    rule(main, "alpha-work", "RULING Q1 | option: b | reason: x | window: aa")
+    rule(main, "alpha-work", "RULING Q2 | option: b | reason: y | window: aa")
+    run(main, "resolve", "Q1", "--why", "first why here", capsys=capsys)
+    run(main, "resolve", "Q2", "--why", "second why here", capsys=capsys)
+    run(main, "close-candidate", "Q1", "--to", "memory/x.md", capsys=capsys)
+    p = dw.paths(main)
+    cands = dw.rule_candidates(dw.load_events(p["questions"]))
+    assert [(c["id"], c["closed"]) for c in cands] == [("Q1", True), ("Q2", False)]
+
+
+# ---------------------------------------------------------------- r1 fixes (Grok + Fable, 2026-11-28)
+
+def test_an_org_question_whose_org_file_refuses_add_next_gets_a_dated_section(main, capsys):
+    """Grok r1 F2 / Fable r1 F3: the owner file IS the org file, and add_section must still run."""
+    org = main / "data" / "workstreams" / "overnight-swarm.md"   # heading only: no next block
+    add(main, capsys, owner="org", cls="order")
+    rule(main, "overnight-swarm", "RULING Q1 | option: a | reason: fine | window: org")
+    code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    assert code == 0 and data["next_item"]["status"] == "fallback-section"
+    assert "Q1 ruling: next item" in org.read_text(encoding="utf-8")
+
+
+def test_a_why_on_a_resolved_event_is_an_open_candidate_until_closed(main, capsys):
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: b | reason: x | window: aa")
+    run(main, "resolve", "Q1", "--why", "a one line why", capsys=capsys)
+    code, data, _, _ = run(main, "check", capsys=capsys)
+    assert data["rule_candidates_open"] == ["Q1"]
+    run(main, "close-candidate", "Q1", "--to", "memory/feedback_x.md", capsys=capsys)
+    code, data, _, _ = run(main, "check", capsys=capsys)
+    assert data["rule_candidates_open"] == []
+
+
+def test_check_says_first_picks_are_display_only(main, capsys):
+    code, data, _, _ = run(main, "check", capsys=capsys)
+    assert "display-only" in data["first_picks"] and "Q54" in data["first_picks"]
+
+
+# ---------------------------------------------------------------- follow-on (org 1e, Fable r2)
+# 3.F1: unwritten_next existed only in `check` output, and nothing ran `check` (grep over
+# tools/launchd, .claude/skills, standup_collect.py, framework/templates, morning_page.py: 0).
+# A ruling whose next item went unwritten produced no visible work. /standup now reads it.
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def test_standup_collect_runs_decision_check_read_only(tmp_path):
+    import standup_collect as sc
+    for ro in (False, True):
+        argv = sc.commands("2026-01-02", read_only=ro, root=tmp_path)["decision_check"]
+        assert argv == ["tools/decision_write.py", "--repo-root", ".", "check"]
+
+
+def test_the_standup_skill_renders_unwritten_next_in_step_1_and_the_template():
+    skill = (REPO / ".claude" / "skills" / "standup" / "SKILL.md").read_text(encoding="utf-8")
+    anchor = "Learning lanes: [due_total] due across [N] lanes"
+    step1, template = skill[:skill.index(anchor)], skill[skill.index(anchor):]
+    assert "results.decision_check.data" in step1 and "unwritten_next" in step1
+    block = "\n".join(template.splitlines()[:5])
+    assert "unwritten_next" in block and "rule_candidates_open" in block
+
+
+def test_check_on_a_live_shaped_queue_lists_the_unwritten_item_for_standup(main, capsys):
+    """The exact JSON standup reads: id, intended file, refusals and the action to carry."""
+    ws = main / "data" / "workstreams"
+    (ws / "backlog-exempt.json").write_text(
+        json.dumps({"cutover": "2026-01-01", "exempt": ["overnight-swarm"]}), encoding="utf-8")
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: aa")
+    run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    code, data, _, _ = run(main, "check", capsys=capsys)
+    u = data["unwritten_next"][0]
+    assert u["id"] == "Q1" and u["intended"] == "data/workstreams/alpha-work.md"
+    assert u["refusals"] and "Q1" in u["action"]
+
+
+# 3.F6: new_directions was counted after the lean_shown skip, so every shown-lean option-none
+# ruling (all live rulings carry a shown lean) read 0.
+
+def test_a_shown_lean_new_direction_is_counted_but_never_moves_the_rung():
+    evs = [{"type": "asked", "id": "Q1", "class": "scope", "lean_shown": True},
+           {"type": "resolved", "id": "Q1", "outcome": "new-direction", "lean_shown": True,
+            "at": "2026-01-01T00:00:00+00:00"}]
+    c = dw.ladder(evs)["scope"]
+    assert c["new_directions"] == 1 and c["corrections"] == 0 and c["shown_rulings"] == 1
+
+
+# 3.F7: a transient lock on the owner file misfiled the item into the org file for good.
+
+@pytest.mark.parametrize("code_", ["lock_timeout", "concurrent_modification"])
+def test_a_transient_add_next_failure_is_retried_once_before_falling_back(main, capsys,
+                                                                          monkeypatch, code_):
+    import workstream_write as ww
+    ws = with_header(main, "alpha-work")
+    real, calls = ww.add_next, []
+
+    def flaky(path, action, done_when):
+        calls.append(path)
+        if len(calls) == 1:
+            raise ww.WriteError(code_, "busy")
+        return real(path, action, done_when)
+
+    monkeypatch.setattr(ww, "add_next", flaky)
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: aa")
+    code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    assert code == 0 and data["next_item"]["status"] == "written"
+    assert len(next_items(ws)) == 2 and [Path(c).name for c in calls] == ["alpha-work.md"] * 2
+
+
+def test_a_real_refusal_is_not_retried(main, capsys, monkeypatch):
+    import workstream_write as ww
+    real, calls = ww.add_next, []
+
+    def counting(path, action, done_when):
+        calls.append(Path(path).name)
+        return real(path, action, done_when)
+
+    monkeypatch.setattr(ww, "add_next", counting)
+    with_header(main, "overnight-swarm")
+    add(main, capsys)                                   # alpha-work has no header: a refusal
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: aa")
+    run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    assert calls == ["alpha-work.md", "overnight-swarm.md"]
+
+
+# 3.F8: the ledger docstring named five lanes above a six-lane table.
+
+def test_the_ledger_docstring_counts_six_lanes():
+    import learning_ledger as ll
+    doc = ll.__doc__
+    assert "reads all five" not in doc and "five places" not in doc
+
+
+# ---------------------------------------------------------------- r3 (Fable F1 P0 = Grok F1)
+# The rendering instruction printed "check failed" and dropped unwritten_next whenever check's
+# status was "problems", which any of ten unrelated problem sources sets, while the list sat in
+# the same JSON. Only a source with no data is "unavailable"; the list prints whatever status.
+
+def _decision_paragraph():
+    skill = (REPO / ".claude" / "skills" / "standup" / "SKILL.md").read_text(encoding="utf-8")
+    start = skill.index("**Decision queue (from `results.decision_check.data`")
+    return skill[start:skill.index("\n\n", start)]
+
+
+def test_the_standup_paragraph_prints_unwritten_next_whatever_the_status():
+    p = _decision_paragraph()
+    assert "whatever `status` says" in p
+    assert "when `results.decision_check.data` is null" in p    # null data: unavailable
+    assert "or `status` is `problems`" not in p
+
+
+def test_the_standup_paragraph_does_not_promise_a_top_3_slot():
+    """Fable r3 F3: the Top 3 algorithm admits no decision-queue entry."""
+    assert "Top 3" not in _decision_paragraph()
+
+
+def test_a_retry_that_succeeds_seals_no_refusal(main, capsys, monkeypatch):
+    """Fable r3 F2: a cleared lock_timeout was sealed as next_item.refusal beside 'written'."""
+    import workstream_write as ww
+    with_header(main, "alpha-work")
+    real, calls = ww.add_next, []
+
+    def flaky(path, action, done_when):
+        calls.append(1)
+        if len(calls) == 1:
+            raise ww.WriteError("lock_timeout", "busy")
+        return real(path, action, done_when)
+
+    monkeypatch.setattr(ww, "add_next", flaky)
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: aa")
+    run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    ev = [e for e in events(main) if e["type"] == "resolved"][0]
+    assert ev["next_item"]["status"] == "written" and ev["next_item"]["refusal"] is None
+
+
+def test_the_standup_paragraph_shows_a_check_refusal_as_unavailable():
+    """Fable r4 F1 (org 1e: a silent pass): check's own refusal emits {"status": "error"} with no
+    lists, which the collector marks partial; it must print as unavailable, never as nothing."""
+    p = _decision_paragraph()
+    assert "any other `status`" in p and "Decision queue unavailable" in p
+    assert "only when `results.decision_check.data` is null" not in p
+
+
+def test_a_check_refusal_is_the_error_shape_the_paragraph_names(main, capsys):
+    (main / "data" / "workstreams" / "orchestration.md").write_text("# org\n", encoding="utf-8")
+    code, data, _, _ = run(main, "check", capsys=capsys)      # both org files: org_file_split
+    assert code == 1 and data["status"] == "error" and "unwritten_next" not in data
+
+
+# ---------------------------------------------------------------- mutation survivors (S6, b60dbf45)
+# output/analysis/112826-s6-mutation-decision_write-b60dbf45.json: 8 survivors, each a test gap.
+
+@pytest.mark.parametrize("window", ["", "   "])
+def test_pick_refuses_a_blank_window(main, capsys, window):           # survivor line 767
+    add(main, capsys)
+    code, data, _, _ = run(main, "pick", "Q1", "a", "--window", window, capsys=capsys)
+    assert code == 1 and data["code"] == "blank_field"
+    assert [e["type"] for e in events(main)] == ["asked"]
+
+
+@pytest.mark.parametrize("to", ["", "   "])
+def test_close_candidate_refuses_a_blank_target(main, capsys, to):    # survivor line 859
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: b | reason: x | window: aa")
+    run(main, "resolve", "Q1", "--why", "a one line why", capsys=capsys)
+    code, data, _, _ = run(main, "close-candidate", "Q1", "--to", to, capsys=capsys)
+    assert code == 1 and data["code"] == "blank_field"
+    assert dw.rule_candidates(events(main))[0]["closed"] is False
+
+
+def test_close_candidate_prints_where_the_rule_went(main, capsys):    # survivor line 869
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: b | reason: x | window: aa")
+    run(main, "resolve", "Q1", "--why", "a one line why", capsys=capsys)
+    code, data, _, _ = run(main, "close-candidate", "Q1", "--to", "memory/feedback_x.md",
+                           capsys=capsys)
+    assert data == {"status": "ok", "id": "Q1", "to": "memory/feedback_x.md"}
+
+
+def test_both_org_files_leave_the_item_unwritten_naming_the_split(main, capsys):   # 825
+    (main / "data" / "workstreams" / "orchestration.md").write_text("# org\n", encoding="utf-8")
+    add(main, capsys)                                   # alpha-work: no header, add_next refuses
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: aa")
+    code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    assert code == 0
+    n = data["next_item"]
+    assert n["status"] == "unwritten" and n["refusals"] == ["no_header_table", "org_file_split"]
+
+
+def test_an_org_question_tries_add_next_on_the_org_file_once(main, capsys, monkeypatch):  # 828
+    import workstream_write as ww
+    real, calls = ww.add_next, []
+
+    def counting(path, action, done_when):
+        calls.append(Path(path).name)
+        return real(path, action, done_when)
+
+    monkeypatch.setattr(ww, "add_next", counting)
+    add(main, capsys, owner="org", cls="order")         # org file has no header: refuses
+    rule(main, "overnight-swarm", "RULING Q1 | option: a | reason: fine | window: org")
+    code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    assert calls == ["overnight-swarm.md"]
+    assert data["next_item"]["status"] == "fallback-section"
+
+
+def test_an_unwritten_item_records_every_refusal_in_order(main, capsys):  # 833, 841
+    ws = main / "data" / "workstreams"
+    with_header(main, "overnight-swarm")
+    org = ws / "overnight-swarm.md"
+    org.write_text(org.read_text(encoding="utf-8").replace("```json next", "```json"),
+                   encoding="utf-8")                    # org: no next block, add_next refuses
+    (ws / "backlog-exempt.json").write_text(
+        json.dumps({"cutover": "2026-01-01", "exempt": ["overnight-swarm"]}), encoding="utf-8")
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: aa")
+    code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    n = data["next_item"]
+    assert n["status"] == "unwritten"
+    assert n["refusals"] == ["no_header_table", "next_block_invalid", "exempt_workstream"]
+
+
+def test_an_agreement_carries_no_rule_candidate(main, capsys):          # survivor line 940
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: aa")
+    code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    assert code == 0 and "rule_candidate" not in data

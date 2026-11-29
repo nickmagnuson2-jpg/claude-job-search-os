@@ -67,7 +67,7 @@ def rule_and_resolve(root, capsys, qid, option, flag="--same-reason"):
     f.write_text(f.read_text(encoding="utf-8")
                  + f"\nRULING {qid} | option: {option} | reason: because | window: aa\n",
                  encoding="utf-8")
-    args = ["resolve", qid] + ([flag] if flag else [])
+    args = ["resolve", qid] + ([flag] if flag else ["--why", "a test correction"])
     return run(root, capsys, *args)
 
 
@@ -315,3 +315,70 @@ def test_routing_still_reads_the_workstreams_table(main, capsys):
 def test_newest_org_row_helper():
     assert dw.newest_org_row(NEW_TABLE.splitlines()) == ["**org** (job-search-new) [abc123]"]
     assert dw.newest_org_row(["no table here"]) == []
+
+
+# --- S6 (overnight-112926): first picks counted for display; the shown-ruling clock ----------
+# Org 9f 12:3x: last_ruling_at is the latest BLIND ruling, so the 21 shown-lean rulings of 11-28
+# were invisible in it. Fable r1 F1 / Grok r1 F1 (P0): the morning page prints every lean, so a
+# pick cannot be proven blind; first picks are COUNTED and never move the rung until Nick makes
+# the two-step the default (Q54). Fable r1 F2: the ruling's own outcome still reaches the counters.
+
+def with_pick(evs, first="b", first_outcome="correction"):
+    out = []
+    for e in evs:
+        if e["type"] == "resolved":
+            # picked_before_lean is what 3bda1ea8 wrote; the ladder must ignore it now.
+            e = dict(e, first_pick=first, first_pick_outcome=first_outcome, picked_before_lean=True)
+        out.append(e)
+    return out
+
+
+def test_last_shown_ruling_at_is_reported_beside_the_blind_one():
+    evs = history(["agree"], cls="scope") + history(["agree"], cls="scope", shown=True, start=2)
+    evs[-1]["at"] = (T0 + timedelta(days=3)).isoformat()
+    c = dw.ladder(evs, now=at(10))["scope"]
+    assert c["last_ruling_at"] == (T0).isoformat()
+    assert c["last_shown_ruling_at"] == (T0 + timedelta(days=3)).isoformat()
+    assert c["days_since_shown_ruling"] == 7
+
+
+def test_no_shown_ruling_leaves_the_shown_clock_empty():
+    c = dw.ladder(history(["agree"]), now=at(5))["workstream-status"]
+    assert c["last_shown_ruling_at"] is None and c["days_since_shown_ruling"] is None
+
+
+PICK_COUNTERS = ("first_picks", "first_pick_corrections")
+
+
+@pytest.mark.parametrize("shown", [True, False])
+@pytest.mark.parametrize("outcomes", [["agree"] * 20, ["agree"] * 19 + ["correction"],
+                                      ["agree"] * 20 + ["new-direction"], ["amendment", "agree"]])
+def test_picks_leave_the_rung_and_every_other_counter_identical(shown, outcomes):
+    """Org 1e condition 1: the same queue with and without pick events reads the same."""
+    base = history(outcomes, shown=shown)
+    plain = dw.ladder(base, now=at(40))["workstream-status"]
+    picked = dw.ladder(with_pick(base), now=at(40))["workstream-status"]
+    assert {k: v for k, v in picked.items() if k not in PICK_COUNTERS} == \
+           {k: v for k, v in plain.items() if k not in PICK_COUNTERS}
+    assert picked["first_picks"] == len(outcomes) and plain["first_picks"] == 0
+    assert picked["first_pick_corrections"] == len(outcomes)
+
+
+def test_twenty_shown_lean_picks_never_climb():
+    c = dw.ladder(with_pick(history(["agree"] * 20, cls="scope", shown=True), "a", "agree"),
+                  now=at(21))["scope"]
+    assert c["rung"] == "R1" and c["first_picks"] == 20 and c["shown_rulings"] == 20
+
+
+def test_the_ruling_outcome_reaches_the_counters_when_a_pick_exists():
+    """Fable r1 F2: a matching pick must not hide a new-direction ruling from the counters."""
+    evs = with_pick(history(["agree"] * 20 + ["new-direction"]), "a", "agree")
+    c = dw.ladder(evs, now=at(30))["workstream-status"]
+    assert c["rung"] == "R1" and c["corrections"] == 1 and c["new_directions"] == 1
+    assert c["first_pick_corrections"] == 0
+
+
+def test_a_new_direction_outcome_counts_as_a_correction():
+    evs = history(["agree"] * 20 + ["new-direction"])
+    c = dw.ladder(evs, now=at(30))["workstream-status"]
+    assert c["rung"] == "R1" and c["corrections"] == 1 and c["new_directions"] == 1

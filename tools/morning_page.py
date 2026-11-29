@@ -207,7 +207,7 @@ def decisions_waiting(root: Path) -> dict:
         err = f"{type(e).__name__}: {e}"
         return {"error": err, "board": None, "open": None, "ladder": None, "ladder_error": err}
     try:
-        ladder, ladder_error = decision_write.ladder(decision_write.load_events(p["questions"])), None
+        ladder, ladder_error = decision_write.queue_ladder(p, decision_write.load_events(p["questions"])), None
     # Any ordinary exception, not only READ_ERRORS: the questions are already read and must reach
     # the page whatever the ladder does (Codex 1344.F2). KeyboardInterrupt/SystemExit still stop.
     except Exception as e:  # noqa: BLE001
@@ -255,7 +255,8 @@ QUESTION_CHARS = 200  # real questions run past 400 characters; the full text is
 
 
 LADDER_INTS = ("climb_at", "agreements_since_correction", "corrections")
-LADDER_OPTIONAL_INTS = ("shown_rulings", "days_since_sample", "days_since_ruling")
+LADDER_OPTIONAL_INTS = ("shown_rulings", "days_since_sample", "days_since_ruling",
+                        "shown_corrections")
 
 
 def _is_int(v) -> bool:
@@ -381,6 +382,49 @@ def funnel_view(f: dict, day: dict) -> dict:
     }
 
 
+# facts.nightly's message when no record is in any home yet (facts.sweep raises it). Pinned
+# by test_records_missing_is_its_own_line_not_a_stale_fact against the real nightly.
+NO_RECORDS = "no fact records"
+FIRST_FACT_LINES = 3
+
+
+def drift_view(rq) -> dict:
+    """The drift block (kb-drift-1128): the target-drift report and the fact sweep that
+    ride the role queue, shown whatever new_count is. Lines only, every number read from
+    the queue. No queue, or a queue written before target-drift-1106, is 'unknown', never
+    'no drift' (the false-zero defect)."""
+    if not isinstance(rq, dict) or not rq.get("exists"):
+        return {"known": False, "lines": [], "note": "Drift unknown: no role queue to read."}
+    td = rq.get("target_drift")
+    if not isinstance(td, dict):
+        return {"known": False, "lines": [],
+                "note": "Drift unknown: this queue carries no drift report."}
+    lines = [str(p) for p in (td.get("problems") or [])]
+    fd = td.get("fact_drift")
+    if isinstance(fd, dict) and fd.get("drift"):
+        err = fd.get("error")
+        if err and NO_RECORDS in str(err):
+            lines.append("Fact records missing: no fact record is in any home yet, so no "
+                         "copy is checked (NEEDS-NICK N2).")
+        elif err:
+            lines.append(f"Fact sweep could not run: {err}")
+        else:
+            scopes = fd.get("scopes") or {}
+            n = {k: (scopes.get(k) or {}).get("hits") or 0 for k in ("copies", "artifacts")}
+            total = n["copies"] + n["artifacts"]
+            lines.append(f"Stale facts: {total} line{'' if total == 1 else 's'} "
+                         f"(copies {n['copies']}, artifacts {n['artifacts']})")
+            firsts = [h for k in ("copies", "artifacts")
+                      for h in (scopes.get(k) or {}).get("first_hits") or []]
+            lines += [f"{h.get('path')}:{h.get('line')} {h.get('key')}"
+                      for h in firsts[:FIRST_FACT_LINES]]
+    elif fd is None:
+        lines.append("Fact sweep not in this queue (written before kb-drift-1128).")
+    if td.get("drift") and not lines:
+        lines.append("Drift reported with no detail; run tools/target_drift.py.")
+    return {"known": True, "lines": lines, "note": None if lines else "No drift."}
+
+
 def build_view(src: dict, now: datetime) -> dict:
     today = now.date()
     col = src.get("collector") or {}
@@ -438,6 +482,7 @@ def build_view(src: dict, now: datetime) -> dict:
         "claude_read": read,
         "waiting_on_them": src.get("waiting_on_them") or {"error": "not read", "rows": None},
         "decisions": decisions_view(src.get("decisions") or {}),
+        "drift": drift_view(_data(col, "role_queue")),
     }
 
 
@@ -584,6 +629,9 @@ def _ladder_line(cls: str, c: dict) -> str:
         parts.append(f"last blind ruling {c['days_since_ruling']} days ago")
     if c.get("shown_rulings"):
         parts.append(f"{c['shown_rulings']} shown-lean rulings not counted")
+    if c.get("shown_corrections"):
+        n_sc = c["shown_corrections"]
+        parts.append(f"{n_sc} shown-lean correction" + ("" if n_sc == 1 else "s"))
     return ", ".join(_e(x) for x in parts)
 
 
@@ -739,6 +787,11 @@ def render(view: dict, now: datetime, demo: bool) -> str:
                 'confirmations, debrief scores, P0 sign-offs, coaching decisions.</p>')
 
     funnel = render_funnel(view["funnel"])
+    dr = view["drift"]
+    # Every drift line, never capped at MAX_ITEMS: _list drops the tail silently, and the
+    # tail is where the stale-facts count sits (Fable r1 F1, P0).
+    drift = ("<ul>" + "".join(f"<li>{_e(x)}</li>" for x in dr["lines"]) + "</ul>"
+             if dr["lines"] else f'<p class="muted">{_e(dr["note"])}</p>')
     dv = view["decisions"]
     decisions = render_decisions(dv)
     total = f" ({dv['total']})" if dv.get("total") is not None else ""
@@ -796,6 +849,7 @@ def render(view: dict, now: datetime, demo: bool) -> str:
 <div class="read" id="claude-read"><strong>Claude's read:</strong> {read_html}</div>
 <main>
 <section id="b3" class="funnel"><h2>Funnel</h2>{funnel}</section>
+<section id="drift"><h2>Drift</h2>{drift}</section>
 <section id="b1"><h2>Today's must-dos</h2>{must}</section>
 <section id="b2"><h2>Waiting on me</h2>{waiting}</section>
 <section id="decisions"><h2>Decisions waiting{total}</h2>{decisions}</section>
