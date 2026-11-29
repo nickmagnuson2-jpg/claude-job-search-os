@@ -60,6 +60,10 @@ class Token:
     # double-quoted with one, "sub" the BODY of a `$( )` or backtick. Per segment,
     # not per word: `--include="*.md"` mixes quoting (strip_literals, Q11).
     spans: list[tuple[str, int, int]] = field(default_factory=list)
+    # A `<` redirection token that opens a process substitution `<(X)`: X's text.
+    # The token stream is unchanged (the `(` still follows as an op), so nothing that
+    # reads tokens sees a difference; only readers of this field do (S25, G7).
+    procsub: str | None = None
 
 
 @dataclass
@@ -67,6 +71,9 @@ class Redirection:
     op: str            # includes any descriptor number, e.g. "2>&"
     target: str        # the word after the operator ("" if the line ended)
     body: str | None = None      # a heredoc's body, for `<<` and `<<-`
+    # `<(X)`: the command text X, whose output this command reads as a file. The
+    # `( X )` group still parses as its own commands; this keeps the link (S25, G7).
+    procsub: str | None = None
 
 
 @dataclass
@@ -418,7 +425,10 @@ def tokenize(s: str) -> list[Token]:
                 word, in_word = [], False
             end_word(i)
             op = next(o for o in _REDIR if s.startswith(o, i))
-            toks.append(Token("redir", fd + op, start=rstart, end=i + len(op)))
+            psub = (_paren_sub(s, i)[0] if op == "<" and s.startswith("<(", i)
+                    else None)
+            toks.append(Token("redir", fd + op, start=rstart, end=i + len(op),
+                              procsub=psub))
             if op in _HEREDOC_OPS:
                 heredoc_op = op
             i += len(op)
@@ -453,6 +463,13 @@ def simple_commands(s: str) -> list[SimpleCommand]:
     cur = SimpleCommand()
     awaiting_body: list[tuple[SimpleCommand, Redirection]] = []
     toks = tokenize(s)
+    # `cat <(X) | sh`: the `( X )` group ends the owner's command before the pipe, so
+    # the pipe's left side would be empty. Remember the owner of each open process
+    # substitution by paren depth, and when its `)` closes, the pipe that follows is
+    # fed by the owner (S25, G7). Nothing else about the command list changes.
+    depth = 0
+    psub_owners: dict[int, SimpleCommand] = {}
+    resume: SimpleCommand | None = None
     k = 0
     while k < len(toks):
         t = toks[k]
@@ -460,7 +477,14 @@ def simple_commands(s: str) -> list[SimpleCommand]:
             prev = cur if (cur.words or cur.redirections) else None
             if prev:
                 cmds.append(prev)
-            cur = SimpleCommand(fed_by=prev if t.text in ("|", "|&") else None)
+            feeder = prev if prev is not None else resume
+            resume = None
+            if t.text == "(":
+                depth += 1
+            elif t.text == ")":
+                resume = psub_owners.pop(depth, None)
+                depth = max(depth - 1, 0)
+            cur = SimpleCommand(fed_by=feeder if t.text in ("|", "|&") else None)
             k += 1
             continue
         if t.kind == "heredoc":
@@ -476,8 +500,10 @@ def simple_commands(s: str) -> list[SimpleCommand]:
                 target = toks[k + 1].text
                 cur.subs.extend(toks[k + 1].subs)
                 k += 1
-            redir = Redirection(t.text, target)
+            redir = Redirection(t.text, target, procsub=t.procsub)
             cur.redirections.append(redir)
+            if t.procsub is not None:
+                psub_owners[depth + 1] = cur
             if t.text.lstrip("0123456789") in _HEREDOC_OPS:
                 awaiting_body.append((cur, redir))
             k += 1
