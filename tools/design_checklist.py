@@ -2,7 +2,7 @@
 """The design checklist every swarm build must meet, and its shadow-row writer.
 
 ONE DEFINITION. The 13 items live here and nowhere else; launch_swarm.brief_check and
-land_branch read them from this module (Nick's ruling on the checklist shape,
+land_branch read them from this module (the owner's ruling on the checklist shape,
 data/workstreams/orchestration.md, 2026-11-28).
 
 SHADOW ROWS. `record` is the only writer of a run's shadow-rows.jsonl: one validated row per
@@ -66,7 +66,7 @@ ITEMS = (
          ("launch",), field="Writer"),
     Item(5, "no_hand_writes", "the writer is the only writer: a guard or test names it",
          ("launch", "landing"), field="Writer guard"),
-    Item(6, "wired_reader", "every output has a reader that references it, and when Nick last ran it",
+    Item(6, "wired_reader", "every output has a reader that references it, and when the owner last ran it",
          ("launch", "landing"), field="Reader"),
     Item(7, "proven_by_breaking", "a mutation record for the branch with 0 unexplained survivors",
          ("launch", "landing"), field="Breaking it"),
@@ -101,7 +101,7 @@ BUILDS_STATE_RE = re.compile(r"\b(?:commit|branch|mutation|READY)\b|\btools/", r
 PLACEHOLDER_RE = re.compile(r"<[^<>\n]+>")
 
 
-# Item 12 (Target (c), Nick 2026-11-29 14:28 RULING): a stated base is checked against main
+# Item 12 (Target (c), owner RULING 2026-11-29 14:28): a stated base is checked against main
 # with git, not only for the presence of a 'Clean base:' line. A base is a sha written as
 # "from main <sha>", "from <branch> at <sha>" or "from <sha>".
 REPO = Path(__file__).resolve().parents[1]

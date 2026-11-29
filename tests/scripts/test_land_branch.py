@@ -2700,7 +2700,7 @@ def test_run_passes_extra_env_to_the_child():
 
 
 
-# --- Target (a) (Nick 2026-11-29 14:28 RULING, swarm 112926b S8) --------------------------
+# --- Target (a) (owner RULING 2026-11-29 14:28, swarm 112926b S8) --------------------------
 # Main went red on 2026-11-29 after a chain was pushed from a dry run made without --suite:
 # the dry run printed push commands for a merged tree no suite had run on.
 

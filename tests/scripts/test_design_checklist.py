@@ -1195,7 +1195,7 @@ def test_test_inputs_names_config_and_helpers(repo):
     assert "tests/other_helper.py" not in got
 
 
-# --- Target (c) (Nick 2026-11-29 14:28 RULING, swarm 112926b S8): item 12 checks ancestry ---
+# --- Target (c) (owner RULING 2026-11-29 14:28, swarm 112926b S8): item 12 checks ancestry ---
 # Item 12 (clean_base) passed on the presence of a 'Clean base:' line. It now runs
 # `git merge-base --is-ancestor <base> main` for every base a section or the Clean base line
 # states ("from main <sha>", "from <branch> at <sha>", "from <sha>").

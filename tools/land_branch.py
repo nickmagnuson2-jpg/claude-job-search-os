@@ -1330,7 +1330,7 @@ def merge_push(root: Path, branches: list[str], *, dry_run: bool, gh=None,
                                    "failing output is in suite.tail")
             return rep
     else:
-        # Target (a), Nick 2026-11-29 14:28 RULING: main went red that day after a chain was
+        # Target (a), owner RULING 2026-11-29 14:28: main went red that day after a chain was
         # pushed from a dry run made without --suite. Push commands are printed only when the
         # suite passed on THIS chain's merged tree in this same run.
         rep["refusals"].append("no suite ran on the chain's merged tree in this run, so no "
