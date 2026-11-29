@@ -498,8 +498,12 @@ def scan_all_targets(repo_root: Path, dry_run: bool = False, today=None) -> dict
             time.sleep(0.5)
 
     # Score all roles
+    demo = bool(scoring_ctx.get("goals_demo"))
     for role in all_roles:
         role["score"] = None if stale else score_role(role, scoring_ctx)
+        if demo:   # ranked on the demo goals file: every role says so (O7)
+            from tools.career_scanner.scorer import DEMO_NOTE
+            role["goals_note"] = DEMO_NOTE
 
     # Pipeline history (owner ruling, 2026-11-06), the SAME check /scan-jobs runs: every role is
     # labelled; the same role already active in the pipeline is a duplicate (counted in
@@ -558,6 +562,7 @@ def scan_all_targets(repo_root: Path, dry_run: bool = False, today=None) -> dict
         # them (Grok F1, review r1): a count alone hides which roles they were.
         "skipped_repeat_roles": repeats,
         "goals_stale": stale,
+        "goals_demo": demo,
         "target_drift": drift,
         "location_filter": location_filter,
         "fit_overlay": fit_overlay,
