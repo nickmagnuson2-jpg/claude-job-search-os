@@ -1,0 +1,204 @@
+"""tools/user_phrases_write.py: the one writer of a user's own phrase list (E4).
+
+The real entry point runs in a subprocess inside a fixture clone (a temp copy of tools/),
+against that clone's data/user-phrases.txt (USER_PHRASES_PATH). The last test is the
+section's target: in a fixture clone, a correction logged twice in lessons.md becomes a
+row, and the next draft holding the phrase is blocked by BOTH hooks.
+
+With STAGED_HOOKS_DIR set, the staged check_*.py files replace their copies in the clone
+(the hooks are guard code, installed by the owner; brief rule 5).
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+REPO_TOOLS = REPO / "tools"
+
+
+@pytest.fixture
+def clone(tmp_path):
+    root = tmp_path / "clone"
+    tools = root / "tools"
+    shutil.copytree(REPO_TOOLS, tools, ignore=shutil.ignore_patterns("__pycache__", "launchd"))
+    staged = os.environ.get("STAGED_HOOKS_DIR")
+    if staged:
+        for candidate in Path(staged).glob("check_*.py"):
+            shutil.copyfile(candidate, tools / candidate.name)
+    for leftover in (".pending-draft.txt", ".pending-draft.source", ".personal-recipients.txt"):
+        (tools / leftover).unlink(missing_ok=True)
+    (root / "data").mkdir()
+    return root
+
+
+def _writer(root, *args):
+    env = {**os.environ, "USER_PHRASES_PATH": str(root / "data" / "user-phrases.txt"),
+           "PYTHONIOENCODING": "utf-8"}
+    r = subprocess.run([sys.executable, str(root / "tools" / "user_phrases_write.py"), *args],
+                       capture_output=True, text=True, env=env, cwd=root)
+    out = json.loads(r.stdout) if r.stdout.strip().startswith("{") else {"raw": r.stdout}
+    return r.returncode, out, r.stderr
+
+
+def _list_text(root):
+    return (root / "data" / "user-phrases.txt").read_text(encoding="utf-8")
+
+
+# --- add ---------------------------------------------------------------------------------
+
+def test_add_writes_a_valid_row_the_hooks_load(clone):
+    code, out, err = _writer(clone, "add", "--phrase", "I read how",
+                             "--replacement", "say what you read and why it matters",
+                             "--lesson", "lessons.md row 'I read how'")
+    assert code == 0, (out, err)
+    assert out["status"] == "written" and out["pattern"] == r"\bI\s+read\s+how\b"
+    text = _list_text(clone)
+    assert text.startswith("# Your own phrase list")
+    assert "# added " in text and "from lessons.md row 'I read how': I read how" in text
+    assert "\\bI\\s+read\\s+how\\b\tauthored\tsay what you read and why it matters\n" in text
+    code, out, _ = _writer(clone, "check")
+    assert (code, out["rows"]) == (0, 1)
+
+
+@pytest.mark.parametrize("phrase,matches,misses", [
+    ("I read how", ["I read  how you", "i READ how"], ["I readhow", "xI read how"]),
+    ("—", ["one — two", "one—two"], ["one - two"]),
+    ("per my last;", ["as per my last; ok"], ["as per my last, ok", "super my last;"]),
+])
+def test_the_row_matches_the_literal_phrase_and_only_it(clone, phrase, matches, misses):
+    assert _writer(clone, "add", "--phrase", phrase, "--replacement", "x")[0] == 0
+    sys.path.insert(0, str(clone / "tools"))
+    try:
+        import importlib
+        cbp = importlib.import_module("check_banned_phrase")
+        [(pattern, _scope, _rep)] = cbp.load_user_table(clone / "data" / "user-phrases.txt")
+    finally:
+        sys.path.remove(str(clone / "tools"))
+        sys.modules.pop("check_banned_phrase", None)
+    for text in matches:
+        assert pattern.search(text), text
+    for text in misses:
+        assert not pattern.search(text), text
+
+
+@pytest.mark.parametrize("args,reason", [
+    (["--phrase", "  ", "--replacement", "x"], "the phrase is empty"),
+    (["--phrase", "a", "--replacement", " "], "the replacement is empty"),
+    (["--phrase", "a\tb", "--replacement", "x"], "phrase holds a tab or a newline"),
+    (["--phrase", "a", "--replacement", "x\ny"], "replacement holds a tab or a newline"),
+    (["--phrase", "a", "--replacement", "x", "--scope", "sideways"], "scope must be one of"),
+    (["--phrase", "a", "--replacement", "x", "--lesson", "row\n2"], "lesson reference holds a newline"),
+])
+def test_add_refuses_a_malformed_entry_and_writes_nothing(clone, args, reason):
+    code, out, _ = _writer(clone, "add", *args)
+    assert code == 1 and out["status"] == "refused", out
+    assert any(reason in r for r in out["reasons"]), out
+    assert not (clone / "data" / "user-phrases.txt").exists()
+
+
+def test_add_refuses_a_duplicate(clone):
+    assert _writer(clone, "add", "--phrase", "circle back", "--replacement", "x")[0] == 0
+    before = _list_text(clone)
+    code, out, _ = _writer(clone, "add", "--phrase", "Circle   back", "--replacement", "y")
+    assert code == 1 and "already listed" in out["reasons"][0]
+    assert _list_text(clone) == before
+
+
+def test_add_refuses_when_the_existing_list_is_malformed(clone):
+    """The loader runs on the result, so a broken list is never extended."""
+    (clone / "data" / "user-phrases.txt").write_text("broken row\n")
+    code, out, _ = _writer(clone, "add", "--phrase", "a b", "--replacement", "x")
+    assert code == 1 and "the hooks would reject the result" in out["reasons"][0], out
+    assert _list_text(clone) == "broken row\n"
+    assert list((clone / "data").glob(".user-phrases-*.tmp")) == []
+
+
+def test_add_keeps_existing_rows_and_appends(clone):
+    _writer(clone, "add", "--phrase", "first one", "--replacement", "x")
+    _writer(clone, "add", "--phrase", "second one", "--replacement", "y", "--scope", "all")
+    code, out, _ = _writer(clone, "list")
+    assert code == 0
+    assert [(r["pattern"], r["scope"], r["replacement"]) for r in out["rows"]] == [
+        (r"\bfirst\s+one\b", "authored", "x"), (r"\bsecond\s+one\b", "all", "y")]
+
+
+# --- remove, check -----------------------------------------------------------------------
+
+def test_remove_drops_the_row_and_its_comment(clone):
+    _writer(clone, "add", "--phrase", "first one", "--replacement", "x")
+    _writer(clone, "add", "--phrase", "second one", "--replacement", "y")
+    code, out, _ = _writer(clone, "remove", "--phrase", "first one")
+    assert (code, out["status"]) == (0, "removed")
+    text = _list_text(clone)
+    assert "first" not in text and "second one" in text and text.startswith("# Your own")
+
+
+def test_remove_refuses_an_unlisted_or_empty_phrase(clone):
+    _writer(clone, "add", "--phrase", "first one", "--replacement", "x")
+    assert "not listed" in _writer(clone, "remove", "--phrase", "other")[1]["reasons"][0]
+    assert "empty" in _writer(clone, "remove", "--phrase", " ")[1]["reasons"][0]
+
+
+def test_check_reports_the_bad_line(clone):
+    (clone / "data" / "user-phrases.txt").write_text("# ok\nfoo\tsideways\tbar\n")
+    code, out, _ = _writer(clone, "check")
+    assert code == 1 and "line 2" in out["reasons"][0], out
+
+
+def test_check_and_list_on_a_missing_list(clone):
+    assert _writer(clone, "check")[1]["rows"] == 0
+    assert _writer(clone, "list")[1]["rows"] == []
+
+
+# --- the section's target: a correction logged twice blocks in both hooks ----------------
+
+def test_a_correction_logged_twice_blocks_the_phrase_in_both_hooks(clone):
+    lessons = clone / "memory" / "lessons.md"
+    lessons.parent.mkdir()
+    shutil.copyfile(REPO / "examples" / "memory" / "lessons.md", lessons)
+    env = {**os.environ, "LESSONS_PATH": str(lessons), "PYTHONIOENCODING": "utf-8",
+           "CLAUDECODE": "1"}
+    lw = [sys.executable, str(clone / "tools" / "lessons_write.py")]
+
+    r = subprocess.run(lw + ["append-row", "--pattern", "Draft opened with 'I read how'",
+                             "--rule", "Say what you read and why it matters",
+                             "--occurrences", "1", "--promoted", "No", "--date", "2026-11-29"],
+                       capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    r = subprocess.run(lw + ["bump", "Draft opened with 'I read how'",
+                             "--evidence", "same opener in the next draft, 2026-11-30"],
+                       capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "| 2 |" in lessons.read_text()
+
+    code, out, err = _writer(clone, "add", "--phrase", "I read how",
+                             "--replacement", "say what you read and why it matters",
+                             "--lesson", "lessons.md 'Draft opened with I read how'")
+    assert code == 0, (out, err)
+
+    draft_body = "Hi Sam,\n\nI read how your team rebuilt onboarding.\n"
+    # Hook 1: the prose hook, on a draft file the assistant writes.
+    payload = json.dumps({"tool_name": "Write", "tool_input": {
+        "file_path": str(clone / "output" / "acme" / "draft.md"), "content": draft_body}})
+    r = subprocess.run([sys.executable, str(clone / "tools" / "check_banned_phrase.py")],
+                       input=payload, capture_output=True, text=True, cwd=clone)
+    assert r.returncode == 2 and "say what you read" in r.stderr, r.stderr
+
+    # Hook 2: the draft hook, before open_draft.py opens the email.
+    (clone / "tools" / ".pending-draft.txt").write_text(
+        "TO: sam@example.com\nSUBJECT: Onboarding\nBODY:\n" + draft_body)
+    source = clone / "tools" / ".pending-draft.source"
+    source.write_text("cold-outreach\n")
+    os.utime(source, (time.time(), time.time()))
+    payload = json.dumps({"tool_name": "Bash", "tool_input": {
+        "command": "PYTHONIOENCODING=utf-8 python3 tools/open_draft.py"}})
+    env = {k: v for k, v in os.environ.items() if k != "DRAFT_OVERRIDE"}
+    r = subprocess.run([sys.executable, str(clone / "tools" / "check_draft_voice.py")],
+                       input=payload, capture_output=True, text=True, cwd=clone, env=env)
+    assert r.returncode == 2 and "say what you read" in r.stderr, r.stderr
