@@ -1,9 +1,9 @@
 ---
 name: setup-voice
 description: Build your voice reference (framework/voice-reference.md) from 20-40 of your own sent emails, adding 5 dictated answers when you have fewer, and check it against up to 3 of your sent emails held out. The drafting skills write from this file, so run it once before your first outreach draft.
-argument-hint: "[pasted-emails-file | gmail]"
+argument-hint: "[pasted-emails-file | gmail | connector]"
 user-invocable: true
-allowed-tools: Read(*), Glob(*), Bash(PYTHONIOENCODING=utf-8 python3 tools/setup_voice.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/voice_extract.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/voice_features.py:*), Write(framework/voice-reference.md), Write(data/voice-corpus/**), Write(memory/lessons.md), Bash(PYTHONIOENCODING=utf-8 python3 tools/lessons_write.py:*)
+allowed-tools: Read(*), Glob(*), Bash(PYTHONIOENCODING=utf-8 python3 tools/setup_voice.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/voice_extract.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/voice_features.py:*), Write(framework/voice-reference.md), Write(memory/lessons.md), Bash(PYTHONIOENCODING=utf-8 python3 tools/lessons_write.py:*)
 ---
 
 # Setup Voice: your voice reference, built from what you actually sent
@@ -20,13 +20,14 @@ You stay the author. Every exemplar in the file is a message you wrote; every ru
 
 ## Step 1: Collect 20-40 of your sent emails
 
-Ask which source the user has. Two are supported:
+Ask which source the user has. Three are supported. Lay out each one's setup and what it can read, and let the user choose:
 
 - **Pasted emails (works with any mail account).** Ask the user to copy 20-40 of their own sent emails into one text file (for example `files/my-emails.txt`): each email starts with a `Subject: ...` line, emails are separated by a line of `=====`. Their own writing only: cut quoted replies they did not write out of the pasted text, if the cleaner misses them. Then run:
   `PYTHONIOENCODING=utf-8 python3 tools/setup_voice.py ingest --input files/my-emails.txt --corpus data/voice-corpus`
-- **Gmail label (only if Gmail access is already set up).** This needs `tools/gmail_credentials.json` (see `tools/gmail_fetch.py` header). The Gmail connector in Claude cannot be used here: `check_gmail_read_mcp.py` blocks it. The user labels 20-40 sent emails `job-search/voice-ref`, then:
+- **Gmail label, through the script (OAuth).** Setup: a Google Cloud project and `tools/gmail_credentials.json` once, then a browser sign-in (see the `tools/gmail_fetch.py` header). Reads: read-only, only what the script asks for, and the script is in this repo for the user to read. The user labels 20-40 sent emails `job-search/voice-ref`, then:
   `PYTHONIOENCODING=utf-8 python3 tools/voice_extract.py --sender <their address> --include-replies`
   Ask for their address; never guess it.
+- **The Gmail connector in Claude (only if the user turned it on).** Setup: none beyond the connector they already connected, plus one line, `gmail_connector_sent_search: true`, in `data/email-sources.yaml` (copy `examples/data/email-sources.yaml`; it is off by default). Reads: `tools/check_gmail_read_mcp.py` then allows one kind of connector read, a `search_threads` call whose query is restricted to sent mail (for example `in:sent newer_than:1y`); every other connector read stays blocked. The search returns subjects and snippets, not whole emails, so use it to list candidate emails for the user to pick from; the user then pastes the ones they picked (the first source above). The hook cannot tell which skill is asking, so once on, any skill in this repo can run that sent-mail search. Never set the line for the user.
 
 Pick emails that are real outreach: first notes to strangers, thank-yous, follow-ups, scheduling replies. Short one-liners teach little; the cleaner drops anything under 90 characters.
 
@@ -34,9 +35,9 @@ Report the `count` line from the JSON output as printed (it states how many bloc
 
 ## Step 2: Fewer than 20 emails? Add 5 dictated answers
 
-If `kept` is under 20, give the user `examples/data/voice-prompts.md`. They answer the 5 prompts by dictation or fast typing into one file in the same pasted format (for example `files/my-answers.txt`), and you ingest it with `--source dictated`:
+If `kept` is under 20, give the user `examples/data/voice-prompts.md`. They answer the 5 prompts by dictation or fast typing into a separate file of their own, never the emails file, in the same pasted format (for example `files/my-answers.txt`), and you ingest it with `--source dictated`:
   `PYTHONIOENCODING=utf-8 python3 tools/setup_voice.py ingest --input files/my-answers.txt --corpus data/voice-corpus --source dictated`
-Dictated answers are measured but never held out: the check is whether the reference fits what the user actually sent. Say plainly that dictated answers measure speech more than writing, so the reference will be weaker until real sent emails replace them.
+Check that the ingest's `kept` count is 5. If it is lower, an answer was dropped as too short or two answers ran together without a `=====` line: tell the user which, have them fix the answers file, and ingest it again before Step 3. Dictated answers are measured but never held out: the check is whether the reference fits what the user actually sent. Say plainly that dictated answers measure speech more than writing, so the reference will be weaker until real sent emails replace them.
 
 How many sent emails the check needs: `split` holds out up to 3 sent emails and needs 5 emails or answers left to measure. 5 dictated answers plus 3 sent emails is the smallest corpus with a full check. With 1 or 2 sent emails, the check runs on those (`holdout_short: true` in the output; say the check is partial). With no sent emails, `split` refuses. Then write only the measured Voice Rules (Step 4) from the dictated answers' numbers, leave every exemplar slot as `TODO`, take no greeting or sign-off counts, and tell the user the reference is unchecked until they add sent emails. Dictated text never becomes an exemplar or a greeting or sign-off count, on any path.
 
@@ -68,7 +69,7 @@ PYTHONIOENCODING=utf-8 python3 tools/setup_voice.py check --corpus data/voice-co
 Report both numbers from the JSON, with their denominators:
 
 - `inconsistent` of `holdout_count`: a held-out email with fewer than 60% of its measured features inside the training range. 0 is the pass. If one fails, read its `out_of_range` list: usually the corpus mixes two kinds of email (long formal notes and short replies). Run `unsplit` (Step 0), add more emails of the kind that failed with `ingest`, and rerun from Step 3.
-- `gate_blocked` of `holdout_count`: held-out emails that the mechanical voice check (`tools/check_draft_voice.py`) would flag. These are the user's own words, so a hit means that check's rule does not fit this user. List the `gate_hits` text to the user and add each one to the Voice Rules section as "Known conflict: the draft check flags <pattern>, which you use." Do not edit the check.
+- `gate_blocked` of `holdout_count`: held-out emails that the mechanical voice check (`tools/check_draft_voice.py`) would flag. These are the user's own words, so a hit means that check's rule does not fit this user. List the `gate_hits` text to the user and add each one to the Voice Rules section as "Known conflict: the draft check's banned list includes <pattern>, which you use." Do not edit the check.
 
 Exit 0 means both are 0; exit 1 means at least one is not.
 

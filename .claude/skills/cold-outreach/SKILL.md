@@ -59,15 +59,15 @@ Before drafting, surface any accumulated voice patterns ready to be canonized:
 3. If none found, skip silently and proceed to Step 1.
 4. If any found, surface them before proceeding:
    ```
-   [N] outreach rule(s) ready to add to the user's Voice guidelines:
+   [N] outreach rule(s) ready to add to your voice reference:
 
    1. Pattern: [pattern text]
       Rule: [rule text]
       Occurrences: [N]
 
-   Promote to style-guidelines.md now? (Y / N)
+   Promote now? Each goes to the file its layer names in item 5. (Y / N)
    ```
-5. **If approved (Y):** For each rule, promote by LAYER per the `memory/lessons.md` Section 2 loop (indexed in `framework/style-guidelines.md`): **voice mechanics** → `framework/voice-reference.md` §3; **drafting judgment** (what to say/cut/position per audience) → `framework/content-rules.yaml` + its `content-rules.md` index, applying the C1 generalizability gate; **CV/format** → `framework/style-guidelines.md`. Then update the lessons.md row: set Promoted = Yes.
+5. **If approved (Y):** For each rule, promote by LAYER per the `memory/lessons.md` Section 2 loop (indexed in `framework/style-guidelines.md`): **voice mechanics** → the Voice Rules section of `framework/voice-reference.md` (the section `/setup-voice` writes); **drafting judgment** (what to say/cut/position per audience) → `framework/content-rules.yaml` + its `content-rules.md` index, applying the C1 generalizability gate; **CV/format** → `framework/style-guidelines.md`. Then mark the lessons.md row promoted with `PYTHONIOENCODING=utf-8 python3 tools/lessons_write.py set-promoted <row-match> Yes` (a hook blocks other writers).
 6. **If declined (N):** skip and proceed. Rules remain in lessons.md for next time.
 
 ---
@@ -99,7 +99,7 @@ Search `data/networking.md` for the contact name (case-insensitive substring mat
 
 ### Step 3: Load Context
 
-Read the following files in parallel (skip any that don't exist):
+Read the following files in parallel. A file that does not exist is skipped, never silently: when `framework/outreach-guide.md` is absent (a fresh clone has none; it is gitignored), read the starter `examples/framework/outreach-guide.md` in its place and say so. For every file still missing after that, print one line before drafting, `Skipped (not installed): <path>`, and name what Step 7 loses without it (`framework/content-rules.md` and `content-rules.yaml`: the Content-Rules Pass; `framework/voice-reference.md`: the exemplar spine, so run `/setup-voice` first).
 
 1. `data/profile.md` — sender background, location, interests
 2. `data/professional-identity.md` — strengths, values, narrative patterns

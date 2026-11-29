@@ -680,3 +680,64 @@ def test_ingest_bound_counts_entries_whatever_their_case(tmp_path):
     assert report["kept"] == 1
     if (tmp_path / "000-SAME.md").exists():   # case-insensitive volume
         assert report["files"] == ["010-same.md"]
+
+
+# ── swarm-112926b S2: O10, N18, N21 (setup-voice) and O12, O17 (cold-outreach) ──
+SETUP_SKILL = ROOT / ".claude" / "skills" / "setup-voice" / "SKILL.md"
+COLD_SKILL = ROOT / ".claude" / "skills" / "cold-outreach" / "SKILL.md"
+
+
+def _known_conflict_template() -> str:
+    skill = SETUP_SKILL.read_text(encoding="utf-8")
+    m = re.search(r'"(Known conflict:[^"]*<pattern>[^"]*)"', skill)
+    assert m, "Step 5 must quote the Known conflict line with a <pattern> slot"
+    return m.group(1)
+
+
+def test_known_conflict_line_passes_the_banned_phrase_hook():
+    """O10: Step 5 writes this line into Voice Rules. Filled with a banned phrase, it
+    must pass check_banned_phrase.py, or the hook blocks the reference Write."""
+    import check_banned_phrase as cbp
+    table = cbp.load_table(cbp.TABLE_PATH)
+    line = _known_conflict_template().replace("<pattern>", "load-bearing")
+    body = "# Voice Reference\n\n## Voice Rules\n\n- " + line + "\n"
+    assert cbp.violations("framework/voice-reference.md", body, table) == []
+    # Planted control through the same call: the line without its ban wording blocks.
+    control = body.replace(line, "The draft check flags load-bearing, which you use.")
+    assert cbp.violations("framework/voice-reference.md", control, table) != []
+
+
+def test_setup_voice_does_not_preapprove_writes_into_the_corpus():
+    """N21: tools/setup_voice.py writes the corpus; the model never needs Write there."""
+    front = SETUP_SKILL.read_text(encoding="utf-8").split("---")[1]
+    assert "data/voice-corpus" not in front
+
+
+def test_setup_voice_dictated_answers_need_their_own_file_and_five_kept():
+    """N18: the answers go in a file of their own, and the ingest must report 5 kept."""
+    skill = SETUP_SKILL.read_text(encoding="utf-8")
+    step2 = skill.split("## Step 2")[1].split("## Step 3")[0]
+    assert "separate file" in step2
+    assert re.search(r"`kept`[^.]*\b5\b", step2), "Step 2 must check the ingest kept 5"
+
+
+def _cold_step(n: str, nxt: str) -> str:
+    skill = COLD_SKILL.read_text(encoding="utf-8")
+    return skill.split(f"### Step {n}:")[1].split(f"### Step {nxt}")[0]
+
+
+def test_cold_outreach_step0_names_the_voice_rules_section():
+    """O17: the reference /setup-voice writes has Voice Rules and Exemplars, no §3."""
+    step0 = _cold_step("0", "1")
+    assert "§3" not in step0
+    assert "Voice Rules section of `framework/voice-reference.md`" in step0
+    assert "style-guidelines.md now?" not in step0
+
+
+def test_cold_outreach_step3_reads_starters_and_prints_what_it_skipped():
+    """O12: a fresh clone has no framework/outreach-guide.md or content-rules; Step 3
+    falls back to the examples/ starter and prints each file it skipped."""
+    step3 = _cold_step("3", "4")
+    assert "examples/framework/outreach-guide.md" in step3
+    assert "Skipped (not installed):" in step3
+    assert "skip any that don't exist" not in step3
