@@ -109,6 +109,7 @@ TOOLS = (
     "run_metrics",
     "scan_jobs",
     "scan_transcript_failures",
+    "setup_voice",
     "source_check",
     "standup_collect",
     "todo_daily_metrics",

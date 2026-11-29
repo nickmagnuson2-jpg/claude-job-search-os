@@ -34,10 +34,13 @@ case "$remote_url" in
   *claude-job-search-os*)
     # /dev/null for a manual invocation: the guard treats an empty pipe as "not a hook
     # run" and falls back to a working-tree scan, which is the intended manual mode.
+    # "$1" is the remote's name, "$2" the URL being pushed to. Besides each ref's old tip,
+    # the guard excludes only what that URL advertises (review 322.F1); a guard older
+    # than this ignores the arguments.
     if [ -n "$refs" ]; then
-      printf '%s\n' "$refs" | PYTHONIOENCODING=utf-8 python3 "$root/tools/prepush_pii_guard.py" || exit 1
+      printf '%s\n' "$refs" | PYTHONIOENCODING=utf-8 python3 "$root/tools/prepush_pii_guard.py" "$1" "$2" || exit 1
     else
-      PYTHONIOENCODING=utf-8 python3 "$root/tools/prepush_pii_guard.py" < /dev/null || exit 1
+      PYTHONIOENCODING=utf-8 python3 "$root/tools/prepush_pii_guard.py" "$1" "$2" < /dev/null || exit 1
     fi
     ;;
 esac

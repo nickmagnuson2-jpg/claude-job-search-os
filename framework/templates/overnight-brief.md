@@ -10,13 +10,17 @@ output/overnight-<MMDDYY>/NEEDS-NICK.md, then launch with:
 
 tools/launch_swarm.py refuses to open any window unless this brief passes its checks (the
 headings below, the org line matching --org, the backlog before the sections, each
-section's Owns / Log file / Done when lines, and NEEDS-NICK.md existing). It also writes
+section's Owns / Log file / Done when lines and its Outcome / Baseline / Target / Needs Nick /
+Governing workstream / Requires lines, a Premise when present, and NEEDS-NICK.md existing). It also writes
 each session's launch prompt, including the logging block, so that text lives only there.
 
 REVIEW BEFORE LAUNCH. The launcher also refuses unless the cross-model ledger holds a Codex
 AND a Grok review of the brief's exact current text, with every finding dispositioned
-(tools/finding_write.py set <run>.<id>). Run both commands from the repo root after the
-last edit; any later edit voids them. They inline the brief between ===BRIEF START=== and
+(tools/finding_write.py set <run>.<id>). While cross_model_gate.FABLE_STANDIN_UNTIL is
+active, a Fable review fills either one missing slot, never both. Run both commands from the
+repo root after the last edit; any later edit voids them, except the org's session name on the
+Organizer line and its session tokens on an Org address line; any other change to those lines,
+and any Standby change, still voids them. They inline the brief between ===BRIEF START=== and
 ===BRIEF END===, which is how the launcher matches a review to the brief:
 
   PYTHONIOENCODING=utf-8 python3 tools/codex_verify.py --model codex --target "Plan review of this overnight swarm brief (shape: framework/templates/overnight-brief.md). A finding must show a section that cannot reach its Done-when, a claim false against the named code, a violated constraint, two sections editing one tracked file, or a misstated number. Severity P0/P1/P2. ===BRIEF START===$(cat 'output/overnight-<MMDDYY>/brief.md')===BRIEF END==="
@@ -32,6 +36,9 @@ Keep the headings exactly as written; the checker reads them.
 Organizer: **<org-session-name>**
 Standby org: **<standby-session-name>** (takes over if the organizer runs out of context; named before launch)
 Needs Nick: `output/overnight-<MMDDYY>/NEEDS-NICK.md` (exists before the first dispatch; every question for Nick is listed there as it arises)
+Review bar: <every review's bar for this run: threat model, what counts as a finding, when review stops>
+Clean base: <the commit every section branches from; no branch cut from an unlanded branch>
+Provider fallback: <which sections keep landing, in what order, if a review provider runs out; the rest stop at their last reviewed commit>
 
 **Governing test (Nick, 2026-11-18):** "Will this help me get a job?" Each section names which of conversations, applications or speed of a repeatable workflow it moves.
 
@@ -76,6 +83,23 @@ Ranked by value to the search before any section is written: live processes firs
 
 ### S1: <title> | moves: <conversations / applications / speed>
 
+<!-- Outcome-first (Nick, 2026-11-27; launch_swarm.brief_check refuses a section without these):
+Baseline holds a backticked command, the value it printed, and the date it ran. Governing
+workstream names an existing data/workstreams/*.md. Requires names branches that must already
+be on main (each is checked with git merge-base --is-ancestor), or none; an in-run dependency
+(another section's branch READY) goes after a ';' and is not checked. A Done when that names
+data/, memory/ or an install needs a Needs Nick row. Optional: '- **Premise:** `<command>` =
+<value>' for a claim the section rests on, one per section; the check refuses any command
+that names the sealed sibling, an env file, or a path outside the repo, runs the rest in the
+repo root under sandbox-exec (file data readable only in the repo, its git dir and system
+program trees; no env file; no writes; no Premise runs without sandbox-exec), and refuses a
+mismatch. A Baseline value may not start with "(". -->
+- **Outcome:** <the measured result this section moves>
+- **Baseline:** `<command>` = <value> (run <YYYY-MM-DD HH:MM> on <branch or sha>)
+- **Target:** <the value the Baseline command must print after>
+- **Needs Nick:** <NEEDS-NICK rows this section depends on, or none>
+- **Governing workstream:** `data/workstreams/<file>.md`
+- **Requires:** <branches that must already be on main, or none; in-run dependencies after a ';'>
 - **Input:** <files, rulings, with paths>
 - **Do:** <steps>
 - **Owns:** <every file or path this section writes; no other section writes them>
@@ -83,6 +107,18 @@ Ranked by value to the search before any section is written: live processes firs
 - **Log file:** `data/workstreams/<file>.md`
 - **Done when:** <the named files that exist, with every listed field filled>
 - **Workarounds:** a workaround needs a filed source fix in the same report: the branch that fixes the source, or a NEEDS-NICK item when the fix is Nick's call.
+<!-- Design checklist (tools/design_checklist.py ITEMS; launch_swarm.brief_check refuses a
+section without these lines). Writer, Writer guard, Reader and Breaking it may read
+"n/a: no state written" only when Done when names no commit, branch, mutation, READY or tools/
+path. Audience starts with product, factory or owner-only. land_branch checks Breaking it at
+landing: a design_checklist.py mutation-record row for the branch, 0 unexplained survivors. -->
+- **One definition:** <the rule or constant this section defines, where its one definition lives, and the single-source test; or none>
+- **Writer:** <the script that writes the state this section changes>
+- **Writer guard:** <the guard or test that refuses any other writer>
+- **Reader:** <what reads this output (hook, launchd job, skill step, /standup) and when Nick last ran it>
+- **Breaking it:** <the mutation run or hand mutation that proves the tests, recorded with design_checklist.py mutation-record>
+- **Audience:** <product / factory / owner-only>
+- **Shared files:** <which copy of a shared ledger or file this section writes, or none>
 
 ## Org work
 
