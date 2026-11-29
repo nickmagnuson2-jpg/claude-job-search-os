@@ -108,6 +108,10 @@ def test_add_refuses_a_malformed_entry_and_writes_nothing(clone, args, reason):
     code, out, _ = _writer(clone, "add", *args)
     assert code == 1 and out["status"] == "refused", out
     assert any(reason in r for r in out["reasons"]), out
+    # The writer's own check must refuse first: the loader's later refusal carries some of
+    # the same words ("scope must be one of"), and passing on it hid a dead check (mutation
+    # job 1, survivors at _validate lines 92-93).
+    assert not any("the hooks would reject" in r for r in out["reasons"]), out
     assert not (clone / "data" / "user-phrases.txt").exists()
 
 
@@ -250,3 +254,85 @@ def test_the_template_files_exist_and_name_the_real_paths():
         assert path in readme, path
     for path in ("tools/user_phrases_write.py", "tools/lessons_write.py"):
         assert (REPO / path).exists(), path
+
+
+# --- mutation job 1 survivors (output/analysis/112926-mutation-s7-user_phrases_write-ad5861f6) ---
+
+def _upw():
+    """The writer imported in-process (tests/conftest.py puts tools/ on sys.path)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("upw_t", REPO_TOOLS / "user_phrases_write.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_refused_joins_its_reasons_as_its_message():
+    assert str(_upw().Refused(["first", "second"])) == "first; second"
+
+
+def test_add_creates_a_missing_data_folder(tmp_path):
+    target = tmp_path / "fresh" / "data" / "user-phrases.txt"
+    r = subprocess.run([sys.executable, str(REPO_TOOLS / "user_phrases_write.py"), "add",
+                        "--phrase", "per my last", "--replacement", "ask again"],
+                       capture_output=True, text=True,
+                       env={**os.environ, "USER_PHRASES_PATH": str(target)})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert target.is_file()
+
+
+def test_add_keeps_the_lists_file_mode(clone):
+    _writer(clone, "add", "--phrase", "first one", "--replacement", "x")
+    path = clone / "data" / "user-phrases.txt"
+    path.chmod(0o644)
+    _writer(clone, "add", "--phrase", "second one", "--replacement", "y")
+    assert (path.stat().st_mode & 0o777) == 0o644
+
+
+def test_add_to_a_list_without_a_final_newline_keeps_every_row_intact(clone):
+    path = clone / "data" / "user-phrases.txt"
+    path.write_text("# mine\n\\bfoo\\b\tall\tbar")
+    code, _out, _err = _writer(clone, "add", "--phrase", "baz qux", "--replacement", "zap",
+                               "--lesson", "row 3")
+    assert code == 0
+    text = path.read_text()
+    assert text.startswith("# mine\n\\bfoo\\b\tall\tbar\n# added "), repr(text)
+    assert text.endswith(" from row 3: baz qux\n\\bbaz\\s+qux\\b\tauthored\tzap\n"), repr(text)
+    rows = _writer(clone, "list")[1]["rows"]
+    assert [r["replacement"] for r in rows] == ["bar", "zap"]
+    # A list that already ends in a newline gains no blank line (add::IF_TRUE survivor).
+    _writer(clone, "add", "--phrase", "next one", "--replacement", "z")
+    assert "\n\n" not in path.read_text()
+
+
+def test_a_held_lock_is_a_refusal_with_its_reason(clone, monkeypatch, capsys):
+    path = clone / "data" / "user-phrases.txt"
+    ready = clone / "lock-ready"
+    holder = subprocess.Popen(
+        [sys.executable, "-c",
+         "import sys,time,pathlib\nsys.path.insert(0, sys.argv[1])\nimport inbox_lock\n"
+         "with inbox_lock.file_lock(sys.argv[2]):\n"
+         "    pathlib.Path(sys.argv[3]).write_text('x')\n    time.sleep(8)\n",
+         str(REPO_TOOLS), str(path), str(ready)])
+    try:
+        for _ in range(100):
+            if ready.exists():
+                break
+            time.sleep(0.05)
+        assert ready.exists(), "the lock holder never started"
+        upw = _upw()
+        monkeypatch.setattr(upw, "LOCK_TIMEOUT", 0.2)
+        monkeypatch.setenv("USER_PHRASES_PATH", str(path))
+        code = upw.main(["add", "--phrase", "a b", "--replacement", "x"])
+        out = json.loads(capsys.readouterr().out)
+    finally:
+        holder.kill()
+        holder.wait()
+    assert code == 1
+    assert out["status"] == "refused" and "locked by another writer" in out["reasons"][0], out
+
+
+def test_main_returns_zero_on_success(clone, monkeypatch, capsys):
+    monkeypatch.setenv("USER_PHRASES_PATH", str(clone / "data" / "user-phrases.txt"))
+    assert _upw().main(["list"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "ok"

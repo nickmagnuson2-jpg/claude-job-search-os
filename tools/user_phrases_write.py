@@ -36,6 +36,7 @@ written; `reasons` says why), 2 usage error.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import json
 import os
@@ -116,7 +117,9 @@ def _write(path: Path, text: str) -> None:
             os.chmod(tmp, stat.S_IMODE(path.stat().st_mode))
         os.replace(tmp, path)
     except BaseException:
-        if os.path.exists(tmp):
+        # Every raise above happens before os.replace, so tmp still exists; suppress only
+        # guards the impossible case instead of a condition no input can make false.
+        with contextlib.suppress(FileNotFoundError):
             os.unlink(tmp)
         raise
 

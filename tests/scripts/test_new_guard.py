@@ -422,3 +422,150 @@ def test_outside_git_only_visible_py_and_txt_files_are_copied(tmp_path):
     copied = ng.copy_tracked_tools(src, tmp_path / "dest")
     assert copied == ["a.py", "t.txt"]
     assert sorted(p.name for p in (tmp_path / "dest").iterdir()) == ["a.py", "t.txt"]
+
+
+# --- mutation job 2 survivors (output/analysis/112926-mutation-s7-new_guard-ad5861f6) -----
+
+def test_refused_joins_its_reasons_as_its_message():
+    assert str(_import_tool().Refused(["first", "second"])) == "first; second"
+
+
+def test_a_bad_path_scope_with_a_sample_path_is_one_clean_refusal(tmp_path):
+    code, res, err = _tool("scaffold", *CONTENT_ARGS, "--path-scope", "(",
+                           "--sample-path", "output/x.md", "--out", tmp_path / "s")
+    assert code == 1 and res.get("status") == "refused", (res, err)
+    assert len(res["reasons"]) == 1 and "--path-scope does not compile" in res["reasons"][0]
+
+
+def test_a_command_hook_ignores_path_scope_and_needs_no_sample_path(tmp_path):
+    code, res, err = _tool("scaffold", "--name", "no_force_push", "--kind", "command",
+                           "--pattern", r"git\s+push\s+--force\b", "--message", "No.",
+                           "--block", "git push --force", "--allow", "git push",
+                           "--path-scope", r"(?:^|/)output/", "--out", tmp_path / "s")
+    assert code == 0, (res, err)
+
+
+def test_a_sample_path_the_scope_does_not_match_is_refused(tmp_path):
+    out = tmp_path / "s"
+    code, res, _ = _tool("scaffold", *CONTENT_ARGS, "--path-scope", r"(?:^|/)data/people/",
+                         "--sample-path", "output/x.md", "--out", out)
+    assert code == 1
+    assert res["reasons"] == ["--sample-path 'output/x.md' is outside --path-scope"], res
+    assert not out.exists()
+
+
+def test_scaffold_refuses_when_the_tests_pass_before_the_check_exists(tmp_path, monkeypatch):
+    ng = _import_tool()
+    monkeypatch.setattr(ng, "_run_tests", lambda f: {"exit": 0, "passed": 5, "failed": 0,
+                                                     "summary": "5 passed"})
+    with pytest.raises(ng.Refused) as exc:
+        ng.scaffold("no_x", "content", r"\bxyz\b", "m", ["xyz"], ["abc"], tmp_path / "s")
+    assert "red step" in exc.value.reasons[0]
+    assert not (tmp_path / "s" / "check_no_x.py").exists()
+
+
+def test_scaffold_refuses_when_the_tests_fail_with_the_check(tmp_path, monkeypatch):
+    ng = _import_tool()
+    runs = iter([{"exit": 1, "passed": 0, "failed": 4, "summary": "4 failed"},
+                 {"exit": 1, "passed": 3, "failed": 1, "summary": "1 failed, 3 passed"}])
+    monkeypatch.setattr(ng, "_run_tests", lambda f: next(runs))
+    with pytest.raises(ng.Refused) as exc:
+        ng.scaffold("no_x", "content", r"\bxyz\b", "m", ["xyz"], ["abc"], tmp_path / "s")
+    assert "green step" in exc.value.reasons[0]
+    assert not (tmp_path / "s" / "settings-fragment.json").exists()
+
+
+def test_install_replay_step_names_the_hooks_own_tools(tmp_path):
+    assert _tool("scaffold", *CONTENT_ARGS, "--out", tmp_path / "c")[0] == 0
+    assert "--tools Write,Edit,MultiEdit" in (tmp_path / "c" / "INSTALL.md").read_text()
+    assert _tool("scaffold", "--name", "no_force_push", "--kind", "command",
+                 "--pattern", r"git\s+push\s+--force\b", "--message", "No.",
+                 "--block", "git push --force", "--allow", "git push",
+                 "--out", tmp_path / "b")[0] == 0
+    text = (tmp_path / "b" / "INSTALL.md").read_text()
+    assert "--tools Bash" in text and "--tools Write" not in text
+
+
+def test_calls_skip_unparseable_lines_and_non_tool_use_blocks(tmp_path):
+    folder = tmp_path / "tx"
+    folder.mkdir()
+    good = {"type": "tool_use", "name": "Write", "input": {"file_path": "a.md", "content": "x"}}
+    lines = [
+        '{"broken json with "tool_use" inside',
+        json.dumps({"message": {"content": [
+            "a plain string block",
+            {"type": "tool_result", "name": "Write", "input": {"file_path": "r.md", "content": "y"}},
+            good]}}),
+    ]
+    (folder / "s.jsonl").write_text("\n".join(lines) + "\n")
+    ng = _import_tool()
+    import datetime as _dt
+    calls = ng._calls(folder, None, {"Write"}, _dt.datetime.now(_dt.timezone.utc))
+    assert calls == [{"tool_name": "Write", "tool_input": good["input"]}]
+
+
+def test_tracked_copy_keeps_tracked_json_nested_files_and_skips_deleted_ones(tmp_path):
+    src = tmp_path / "repo"
+    (src / "tools" / "sub").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(src)], check=True)
+    (src / "tools" / "allow.json").write_text("{}")
+    (src / "tools" / "sub" / "x.py").write_text("y = 1\n")
+    (src / "tools" / "gone.py").write_text("z = 1\n")
+    subprocess.run(["git", "-C", str(src), "add", "tools"], check=True)
+    (src / "tools" / "gone.py").unlink()
+    ng = _import_tool()
+    dest = tmp_path / "dest"
+    ng.copy_tracked_tools(src / "tools", dest)
+    got = sorted(str(p.relative_to(dest)) for p in dest.rglob("*") if p.is_file())
+    assert got == ["allow.json", "sub/x.py"], got
+
+
+def test_an_empty_source_still_makes_the_destination(tmp_path):
+    (tmp_path / "empty").mkdir()
+    _import_tool().copy_tracked_tools(tmp_path / "empty", tmp_path / "dest")
+    assert (tmp_path / "dest").is_dir()
+
+
+def test_remove_staged_tree_leaves_any_other_folder_alone(tmp_path):
+    keep = tmp_path / "mine" / "tools" / "check_x.py"
+    keep.parent.mkdir(parents=True)
+    keep.write_text("x")
+    _import_tool()._remove_staged_tree(keep)
+    assert keep.exists()
+
+
+def test_replay_without_old_reports_no_comparison(tmp_path, scaffolded):
+    _transcript(tmp_path / "tx", [("2026-11-28T10:00:00Z", "Write",
+                                   {"file_path": "output/a.md", "content": "I read how"})])
+    code, res, _ = _replay(tmp_path, scaffolded, "--days", "100000")
+    assert code == 0
+    assert "newly_blocked" not in res and "blocked_old" not in res, res
+
+
+def test_replay_counts_only_calls_the_new_hook_newly_blocks(tmp_path, scaffolded):
+    never = tmp_path / "never.py"
+    never.write_text("import sys\nsys.stdin.read()\nsys.exit(0)\n")
+    _transcript(tmp_path / "tx", [
+        ("2026-11-28T10:00:00Z", "Write", {"file_path": "output/a.md", "content": "I read how"}),
+        ("2026-11-28T10:02:00Z", "Write", {"file_path": "output/b.md", "content": "fine"}),
+    ])
+    out = tmp_path / "deep" / "er" / "r.json"
+    code, res, err = _tool("replay", "--hook", scaffolded, "--old", never, "--transcripts",
+                           tmp_path / "tx", "--tools", "Write", "--control", CONTROL,
+                           "--out", out, "--days", "100000")
+    assert code == 0, (res, err)
+    assert res["control"] == {"new": 2, "old": 0}
+    assert (res["newly_blocked"], res["newly_allowed"]) == (1, 0), res
+    # Which call, not only how many: a.md is blocked by the new hook only; b.md by neither.
+    assert [s["file_path"] for s in res["newly_blocked_sample"]] == ["output/a.md"], res
+    assert out.is_file()
+
+
+def test_main_returns_zero_on_success(tmp_path, scaffolded, capsys):
+    _transcript(tmp_path / "tx", [("2026-11-28T10:00:00Z", "Write",
+                                   {"file_path": "output/a.md", "content": "fine"})])
+    ng = _import_tool()
+    code = ng.main(["replay", "--hook", str(scaffolded), "--transcripts", str(tmp_path / "tx"),
+                    "--tools", "Write", "--control", CONTROL, "--out", str(tmp_path / "r.json"),
+                    "--days", "100000", "--workers", "1"])
+    assert code == 0 and json.loads(capsys.readouterr().out)["status"] == "replayed"
