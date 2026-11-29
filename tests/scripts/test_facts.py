@@ -1322,3 +1322,40 @@ def test_a_cv_stem_is_matched_as_a_whole_part_of_the_file_name(tmp_path):   # r2
     cv.write_text("x: 1\n")
     scope = facts.artifact_scope(root, "Pat Ram")
     assert cv in scope and frame not in scope
+
+
+# ---------------------------------------------------------------- Q56 b: written supersession reaches spoken
+
+SPOKEN_REC = ('<!-- fact: role_title.acme | as_of: 2026-11-28 | source: owner "B" '
+              '| forms: cv=Chief of Widgets; spoken=the widget chief '
+              '| supersedes: "Widget Boss" until prose 2026-11-01, source owner -->')
+
+
+def _spoken_cur():
+    [r], _ = facts.scan_text(SPOKEN_REC, "data/projects/acme.md")
+    return {r.key: r}
+
+
+def test_a_written_supersession_applies_to_spoken_answers():
+    # Q56 b (Nick 2026-11-28): a record with its own spoken form still carries a date
+    # given only for writing over to spoken answers.
+    hits = facts.judge_text("I was Widget Boss there.", _spoken_cur(),
+                            path="coaching/coached-answers/pitch.md", audience="spoken",
+                            as_at=date(2026, 12, 1))
+    assert [(h["form"], h["kind"]) for h in hits] == [("Widget Boss", "superseded")]
+
+
+def test_a_written_supersession_is_not_stale_in_speech_before_its_date():
+    hits = facts.judge_text("I was Widget Boss there.", _spoken_cur(),
+                            path="coaching/coached-answers/pitch.md", audience="spoken",
+                            as_at=date(2026, 10, 1))
+    assert hits == []
+
+
+def test_a_spoken_date_on_the_record_wins_over_the_written_one():
+    rec = SPOKEN_REC.replace("until prose 2026-11-01", "until prose 2026-11-01, spoken 2027-01-01")
+    [r], _ = facts.scan_text(rec, "data/projects/acme.md")
+    hits = facts.judge_text("I was Widget Boss there.", {r.key: r},
+                            path="coaching/coached-answers/pitch.md", audience="spoken",
+                            as_at=date(2026, 12, 1))
+    assert hits == []

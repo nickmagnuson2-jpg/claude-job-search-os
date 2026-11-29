@@ -393,12 +393,19 @@ def anchored(line: str, path: str, owner: str) -> bool:
     return bool(FIRST_PERSON.search(line) and VOICE_SURFACE.search(path or ""))
 
 
-def _until(s: Superseded, audience: str) -> date | None:
+def _until(s: Superseded, audience: str, spoken_form: str = "") -> date | None:
     """The date a superseded form stopped being correct for this audience, or None when the
     record gives none for it: then the form is not stale for this audience. A date is never
-    borrowed from another audience (Codex r1 F4)."""
+    borrowed from another audience (Codex r1 F4), with one ruled exception: spoken answers
+    take the written (prose) date when the record gives no spoken one (Q56 b, Nick
+    2026-11-28), unless the record says otherwise by naming that form as its current
+    spoken form."""
     if audience in s.until:
         return s.until[audience]
+    if audience == "spoken":
+        if spoken_form and s.text.lower() == spoken_form.lower():
+            return None
+        return _until(s, "prose")
     return s.until.get("*")
 
 
@@ -421,7 +428,8 @@ def judge_text(text: str, records: dict, *, path: str, audience: str, as_at: dat
             aud = audience if audience != "spoken" or "spoken" in rec.forms else "prose"
             checks = [(t, "banned", g) for t, g in rec.banned]
             checks += [(s.text, "superseded", False) for s in rec.supersedes
-                       if _until(s, aud) is not None and as_at > _until(s, aud)]
+                       if (u := _until(s, aud, rec.forms.get("spoken", ""))) is not None
+                       and as_at > u]
             # A stale form that sits inside one of the record's own current forms is the
             # current form, not a copy of the stale one: "Title, Dept" superseded while
             # "Title, Dept, and Head of Ops" is current (owner ruling 2026-11-28, the short
