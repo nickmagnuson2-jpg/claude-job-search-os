@@ -388,10 +388,18 @@ def test_s12_a_command_stored_in_a_variable_is_blocked(command, needle):
     "$EDITOR notes.md",
     "cat <<'EOF'\npytest $T\ngit show $c:tools/x\nEOF",
     "echo =====",
+    # replay 2026-11-29: a process substitution's first word is its command, not a
+    # redirect target, so `$retire` here is echo's argument
+    "retire=\"a.py b.py\"; grep -v -x -F -f <(echo $retire | tr ' ' '\\n') files.txt",
 ])
 def test_s12_near_misses_stay_clean(command):
     code, err = _run(command)
     assert code == 0, err
+
+
+def test_s12_arguments_inside_a_process_substitution_are_still_judged():
+    code, err = _run('P="a.txt b.txt"; diff <(cat $P) out.txt')
+    assert code == 2 and "$P" in err, err
 
 
 def test_s12_the_message_never_recommends_the_f_flag_form():
