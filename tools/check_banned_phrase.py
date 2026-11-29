@@ -102,6 +102,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hook_runtime import read_payload  # noqa: E402
+import vault_paths  # noqa: E402
 
 class TableError(Exception):
     """The denylist could not be loaded. Always a BLOCK, never a pass."""
@@ -124,7 +125,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # boundaries only where the phrase starts or ends with a word character, so a row
 # for punctuation (a dash, a semicolon) still matches. No file means no user rows,
 # so a clone without a list behaves exactly as before.
-USER_TABLE_PATH = REPO_ROOT / "data" / "user-phrases.txt"
+#
+# data/ and framework/voice-reference.md are gitignored, so they exist only in the MAIN
+# checkout; a linked worktree has neither. The writer writes the main checkout's copy, so
+# the hook reads it there too, or in a worktree session every row would pass silently
+# (Fable 1.F3, run 1 on user-loop-1129; the same shape as check_sealed_read._root).
+DATA_ROOT = vault_paths.main_checkout(REPO_ROOT)
+USER_TABLE_PATH = DATA_ROOT / "data" / "user-phrases.txt"
 USER_TABLE_TARGET = re.compile(r"(?:^|/)data/user-phrases\.txt$", re.IGNORECASE)
 USER_TABLE_WRITER = "tools/user_phrases_write.py"
 
@@ -331,17 +338,37 @@ EXEMPLARS_HEADING = re.compile(r"^ {0,3}##[ \t]+Exemplars\b", re.IGNORECASE)
 # block in which nothing is a heading.
 SECTION_CLOSER = re.compile(r"^ {0,3}#{1,2}(?:[ \t]|$)")
 ANY_HEADING = re.compile(r"^ {0,3}#{1,6}(?:[ \t]|$)")
-SETEXT_UNDERLINE = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
+# A setext underline that may close the section: 3 or more '=' or '-'. A two-dash '-- '
+# is the plain-text signature delimiter in pasted mail, never a heading here (Fable 1.F5).
+SETEXT_UNDERLINE = re.compile(r"^ {0,3}(?:={3,}|-{3,})[ \t]*$")
+QUOTE_LINE = re.compile(r"^ {0,3}>")
 FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 
 
 def is_repo_voice_reference(path: str) -> bool:
-    """True only for the voice reference at this repository's root."""
+    """True only for the voice reference at this repository's root (or, from a linked
+    worktree, at the main checkout's root, where the gitignored file actually lives)."""
     p = Path(path)
     if p.is_absolute():
-        target = REPO_ROOT / VOICE_REFERENCE_REL
-        return str(p.resolve()).lower() == str(target.resolve()).lower()
+        resolved = str(p.resolve()).lower()
+        return any(resolved == str((root / VOICE_REFERENCE_REL).resolve()).lower()
+                   for root in (REPO_ROOT, DATA_ROOT))
     return os.path.normpath(path).replace(os.sep, "/").lower() == VOICE_REFERENCE_REL
+
+
+def _is_setext_heading_text(lines: list[str], i: int) -> bool:
+    """Is 1-based line i-1 the text of a setext heading underlined by line i?
+
+    Only a one-line paragraph that is not a quote line: the line above it is blank, a
+    heading, or the start of the file. A rule under the last line of a pasted email (a
+    multi-line paragraph, or a '> ' quote) is the email's own separator, not a heading,
+    and must not end the exemption for every exemplar after it (Fable 1.F5).
+    """
+    text = lines[i - 2]
+    if not text.strip() or QUOTE_LINE.match(text):
+        return False
+    above = lines[i - 3] if i >= 3 else ""
+    return not above.strip() or bool(ANY_HEADING.match(above))
 
 
 def _closes_fence(line: str, fence: str) -> bool:
@@ -370,7 +397,8 @@ def verbatim_exemplar_lines(content: str) -> set[int]:
             verbatim = False
         elif ANY_HEADING.match(line):
             verbatim = False
-        elif inside and SETEXT_UNDERLINE.match(line) and (i - 1) in exempt and lines[i - 2].strip():
+        elif (inside and SETEXT_UNDERLINE.match(line) and (i - 1) in exempt
+              and _is_setext_heading_text(lines, i)):
             # The line above is a setext heading's text: it closes the section and is judged.
             inside = False
             exempt.discard(i - 1)

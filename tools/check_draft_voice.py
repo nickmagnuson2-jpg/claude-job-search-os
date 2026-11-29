@@ -65,6 +65,7 @@ from hook_runtime import read_payload  # noqa: E402
 # The user's phrase list and the table grammar have ONE definition, in the banned-
 # phrase hook. Imported, never copied (CLAUDE.md enforcement tier: a dependency).
 from check_banned_phrase import TableError, load_user_table, parse_rows  # noqa: E402
+from check_banned_phrase import DATA_ROOT  # noqa: E402
 
 # WHOSE RULES JUDGE THE DRAFT (D8, owner ruling 2026-11-29). PATTERNS below are the
 # owner's measured voice. A second user's drafts are judged against HER voice
@@ -73,8 +74,12 @@ from check_banned_phrase import TableError, load_user_table, parse_rows  # noqa:
 # each pattern a complete regex) replace PATTERNS and the stacked-"really" count.
 # Without that section the owner's rules run, exactly as before. The user's phrase
 # list (data/user-phrases.txt) applies in both cases.
-VOICE_REFERENCE = Path(__file__).resolve().parent.parent / "framework" / "voice-reference.md"
-VOICE_GATE_HEADING = re.compile(r"^ {0,3}##[ \t]+Voice Gate[ \t]*$", re.IGNORECASE)
+# The voice reference is gitignored, so it lives in the main checkout; DATA_ROOT is the
+# banned-phrase hook's resolution of that (a linked worktree has no copy; Fable 1.F3).
+VOICE_REFERENCE = DATA_ROOT / "framework" / "voice-reference.md"
+# A suffix after the words is allowed ("## Voice Gate (my rows)"), as for the Exemplars
+# heading; "## Voice Gateway" is a different heading (Fable 1.F6).
+VOICE_GATE_HEADING = re.compile(r"^ {0,3}##[ \t]+Voice Gate\b", re.IGNORECASE)
 _SECTION_CLOSER = re.compile(r"^ {0,3}#{1,2}(?:[ \t]|$)")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 
