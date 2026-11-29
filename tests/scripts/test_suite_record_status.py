@@ -275,3 +275,16 @@ def test_a_stale_branch_record_is_not_listed(sr, repo, lockdir, capsys):
 def test_a_free_status_lists_nothing(sr, repo, capsys):
     code, out = _status(sr, repo, capsys)
     assert code == 0 and out.get("held", []) == []
+
+
+def test_status_for_another_spelling_of_a_running_branch_reads_held(sr, repo, lockdir, capsys):
+    """Fable r1 F4: status --branch canonicalizes as run does."""
+    subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@example.com", "-c", "user.name=T",
+                    "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+    subprocess.run(["git", "-C", str(repo), "branch", "a"], check=True)
+    a = _hold(repo, lockdir, branch="a")
+    try:
+        code, out = _status_branch(sr, repo, capsys, "refs/heads/a")
+    finally:
+        _stop(a)
+    assert code == 1 and out["status"] == "held" and out["pid"] == a.pid

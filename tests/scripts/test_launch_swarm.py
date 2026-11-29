@@ -1397,7 +1397,9 @@ def test_a_job_search_output_line_below_the_first_heading_does_not_count(run_dir
 
 
 # ---- the owner-label rename (ORG 11, 2026-11-29): the new label, and the old one until a
-# later run removes the alias. This run's brief (old label) must still pass main's checks.
+# later run removes the alias. A brief written with the old label still passes when it
+# carries a Job-search output line; the 11-29b brief has none and launched under main's
+# tools, so S11 lands only after that run's last window (Fable r1 F1).
 
 def test_the_template_uses_the_new_owner_label_and_file():
     t = TEMPLATE.read_text()

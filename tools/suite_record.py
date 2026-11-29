@@ -315,10 +315,40 @@ def _alive(pid) -> bool:
 # Paths: one directory per ledger beside the ledger's lock sidecar; in it, per branch, the
 # lock target and the holder record. One definition: branch_key.
 
+_FULL_SHA_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+def canonical_name(key: str) -> str:
+    """A lock key as one spelling: a ref or full sha as given, a bare name as refs/heads/<name>
+    (Fable r1 F4: 'feat' and 'refs/heads/feat' took two locks)."""
+    if key.startswith("refs/") or _FULL_SHA_RE.fullmatch(key):
+        return key
+    return f"refs/heads/{key}"
+
+
 def branch_key(branch: str) -> str:
-    """File-name-safe and collision-free: a readable prefix plus a hash of the full name."""
-    safe = re.sub(r"[^A-Za-z0-9._-]", "_", branch)[:60]
-    return f"{safe}-{hashlib.sha256(branch.encode('utf-8')).hexdigest()[:12]}"
+    """File-name-safe and collision-free: a readable prefix plus a hash of the canonical name."""
+    name = canonical_name(branch)
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", name.removeprefix("refs/heads/"))[:60]
+    return f"{safe}-{hashlib.sha256(name.encode('utf-8')).hexdigest()[:12]}"
+
+
+def lock_keys(root: Path, branch: str) -> list[str]:
+    """The locks a run of `branch` takes, sorted (one order, so two runs cannot deadlock).
+    A name git resolves to a local branch: refs/heads/X, however it was spelled. Anything else
+    git resolves to a commit (a sha, short or full, a tag): every branch whose tip it is, or the
+    full sha when none is (Fable r1 F4, ORG 11 ruling). A name git cannot resolve: keyed as a
+    branch name; the run then fails on the missing ref."""
+    full = _git(root, "rev-parse", "--symbolic-full-name", branch)
+    name = full.stdout.strip() if full.returncode == 0 else ""
+    if name.startswith("refs/heads/"):
+        return [name]
+    sha = resolve_commit(root, branch)
+    if sha is None:
+        return [canonical_name(branch)]
+    heads = _git(root, "for-each-ref", "--points-at", sha, "--format=%(refname)", "refs/heads/")
+    found = sorted(x for x in heads.stdout.split() if x) if heads.returncode == 0 else []
+    return found or [sha]
 
 
 def branches_dir(ledger: Path) -> Path:
@@ -383,9 +413,12 @@ def running_holders(ledger: Path) -> list[dict]:
         paths = sorted(d.glob("*.holder.json"))
     except OSError:
         paths = []
+    seen = set()
     for path in paths:
         h = _read_json(path)
-        if h and not _stale(h):
+        mark = (h.get("pid"), h.get("started_at"), h.get("branch"))
+        if h and not _stale(h) and mark not in seen:
+            seen.add(mark)
             found.append(h)
     legacy = current_holder(ledger)
     if legacy:
@@ -440,9 +473,10 @@ def _shared_ledger_lock(ledger: Path, deadline: float):
 
 
 @contextmanager
-def suite_lock(ledger: Path, branch: str, wait: float):
-    """Hold this branch's suite lock (and the ledger lock shared) for the block. Raises
-    SuiteLocked, naming the holder, if either is still held after `wait`."""
+def suite_lock(ledger: Path, branch: str, wait: float, keys: list[str] | None = None):
+    """Hold the ledger lock shared and every key's branch lock (default: the branch's own)
+    for the block. Raises SuiteLocked, naming the holder, if any is still held after `wait`."""
+    keys = sorted({canonical_name(k) for k in (keys or [branch])})
     deadline = time.monotonic() + wait
     stack = ExitStack()
     try:
@@ -450,30 +484,34 @@ def suite_lock(ledger: Path, branch: str, wait: float):
             stack.enter_context(_shared_ledger_lock(ledger, deadline))
         except LockTimeout:
             raise SuiteLocked(current_holder(ledger)) from None
-        target = branch_target(ledger, branch)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            stack.enter_context(file_lock(target,
-                                          timeout=max(0.0, deadline - time.monotonic())))
-        except LockTimeout:
-            raise SuiteLocked(current_holder(ledger, branch)) from None
+        for key in keys:
+            target = branch_target(ledger, key)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                stack.enter_context(file_lock(target,
+                                              timeout=max(0.0, deadline - time.monotonic())))
+            except LockTimeout:
+                raise SuiteLocked(current_holder(ledger, key)) from None
     except BaseException:
         stack.close()
         raise
     with stack:
-        hp = holder_path(ledger, branch)
-        hp.write_text(json.dumps({
+        record = json.dumps({
             "pid": os.getpid(), "branch": branch,
             "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "session": os.environ.get("CLAUDE_SESSION_ID", ""),
             "pytest_pid": None,     # set once pytest runs (_note_pytest_pid)
-        }), encoding="utf-8")
+        })
+        paths = [holder_path(ledger, k) for k in keys]
+        for hp in paths:
+            hp.write_text(record, encoding="utf-8")
         try:
-            yield
+            yield keys
         finally:
-            # Removed before the lock is released, so a reader never sees this run named
+            # Removed before the locks are released, so a reader never sees this run named
             # after the next run on this branch has taken the lock.
-            hp.unlink(missing_ok=True)
+            for hp in paths:
+                hp.unlink(missing_ok=True)
 
 
 def _out(payload: dict, code: int) -> int:
@@ -493,8 +531,8 @@ def cmd_run(root: Path, branch: str, base: str, timeout: int, wait: float = 0) -
         return _fail("git_error", str(e))
     ledger = common_git.parent / LEDGER
     try:
-        with suite_lock(ledger, branch, wait):
-            return _run_locked(root, common_git, ledger, branch, base, timeout)
+        with suite_lock(ledger, branch, wait, lock_keys(root, branch)) as keys:
+            return _run_locked(root, common_git, ledger, branch, base, timeout, keys)
     except SuiteLocked as e:
         h = e.holder
         who = (f"pid {h.get('pid', '?')} on branch {h.get('branch', '?')}, "
@@ -541,7 +579,9 @@ def cmd_status(root: Path, branch: str | None = None) -> int:
     that has not named itself) the list is empty and the top-level fields are null. The
     top-level branch / started_at / pid / pid_alive name the oldest holder, as before.
     pid_alive false means the run that took the lock has exited while its pytest still holds
-    it. With --branch B it asks only B's lock: exit 0 when B could start now.
+    it. With --branch B it asks only B's own lock (every spelling of B takes one lock): exit 0
+    means B's lock is free. B may still not start: a run from a copy made before S11 holds
+    the ledger exclusively and refuses every new run (Fable r1 F3).
     LIMIT: the probe holds the lock for an instant, so a `run` started at that same instant
     (with the default --wait 0) refuses with suite_locked. The slot flow (status, then a
     grant, then run) never starts a run during the probe.
@@ -553,9 +593,10 @@ def cmd_status(root: Path, branch: str | None = None) -> int:
         return _out({"status": "error", "code": "git_error", "message": str(e)}, 2)
     try:
         if branch is not None:
-            if _probe(branch_target(ledger, branch)):
-                h = current_holder(ledger, branch)
-                return _out({"status": "held", **_holder_view(h), "branch": branch}, 1)
+            for key in lock_keys(root, branch):
+                if _probe(branch_target(ledger, key)):
+                    h = current_holder(ledger, key)
+                    return _out({"status": "held", **_holder_view(h), "branch": branch}, 1)
             return _out({"status": "free", "branch": branch}, 0)
         held = _probe(ledger)
     except OSError as e:
@@ -639,7 +680,8 @@ def _gate_verdict(cross_model_gate, merge_chain, main: Path, base_sha: str, tip_
 
 
 def _run_locked(root: Path, common_git: Path, ledger: Path, branch: str, base: str,
-                timeout: int) -> int:
+                timeout: int, keys: list[str] | None = None) -> int:
+    keys = keys or [branch]
     base_sha = resolve_commit(root, base)
     tip_sha = resolve_commit(root, branch)
     if base_sha is None or tip_sha is None:
@@ -682,10 +724,13 @@ def _run_locked(root: Path, common_git: Path, ledger: Path, branch: str, base: s
         admin = admin_dir(wt, common_git)
         junit, log = tmp / "junit.xml", tmp / "pytest.log"
         start = time.monotonic()
-        fds = tuple(fd for fd in (held_fd(branch_target(ledger, branch)), shared_fd(ledger))
-                    if fd is not None)
-        rc = _run_pytest(wt, junit, log, timeout, keep_fds=fds,
-                         on_start=lambda pid: _note_pytest_pid(ledger, pid, branch))
+        fds = tuple(fd for fd in [held_fd(branch_target(ledger, k)) for k in keys]
+                    + [shared_fd(ledger)] if fd is not None)
+
+        def noted(pid: int) -> None:
+            for k in keys:
+                _note_pytest_pid(ledger, pid, k)
+        rc = _run_pytest(wt, junit, log, timeout, keep_fds=fds, on_start=noted)
         duration = round(time.monotonic() - start, 1)
         if rc is None:
             return _fail("timeout", f"timeout after {timeout} s", duration_s=duration, **ids)

@@ -651,3 +651,64 @@ def test_the_ledger_append_takes_its_own_short_lock(sr, repo, lockdir, tmp_paren
     code, out = _run(sr, repo, capsys, "--branch", "feat", "--base", "main")
     assert code == 0, out
     assert sr.append_target(repo / LEDGER) in taken
+
+
+# ---- Fable r1 F4 (ORG 11 ruled fix): one branch under three spellings took three locks.
+# The lock is keyed on the canonical ref (refs/heads/X); a sha takes the lock of every branch
+# whose tip it is, or the sha itself when no branch points there.
+
+@pytest.mark.parametrize("spelling", ["feat", "refs/heads/feat", "SHA"])
+def test_every_spelling_of_a_running_branch_is_refused(sr, repo, lockdir, tmp_parent, capsys,
+                                                      spelling):
+    sha = _branch(repo, "feat", {"tests/test_feat.py": PASSING})
+    holder = _hold(repo, lockdir, 30, branch="feat")
+    try:
+        code, out = _run(sr, repo, capsys, "--branch", sha if spelling == "SHA" else spelling,
+                         "--base", "main")
+    finally:
+        holder.kill()
+        holder.wait()
+    assert code == 1 and out["code"] == "suite_locked", out
+    assert out["holder"]["pid"] == holder.pid
+    assert _rows(repo) == []
+
+
+def test_lock_keys_name_the_canonical_ref(sr, repo):
+    sha = _branch(repo, "feat", {"tests/test_feat.py": PASSING})
+    for spelling in ("feat", "refs/heads/feat", sha):
+        assert sr.lock_keys(repo, spelling) == ["refs/heads/feat"], spelling
+
+
+def test_a_sha_at_two_branch_tips_takes_both_locks(sr, repo, lockdir, tmp_parent, capsys):
+    sha = _branch(repo, "feat", {"tests/test_feat.py": PASSING})
+    _git(repo, "branch", "twin", sha)
+    assert sr.lock_keys(repo, sha) == ["refs/heads/feat", "refs/heads/twin"]
+    holder = _hold(repo, lockdir, 30, branch="twin")
+    try:
+        code, out = _run(sr, repo, capsys, "--branch", sha, "--base", "main")
+    finally:
+        holder.kill()
+        holder.wait()
+    assert code == 1 and out["code"] == "suite_locked"
+
+
+def test_a_sha_no_branch_points_at_is_keyed_on_the_sha(sr, repo, lockdir, tmp_parent, capsys):
+    sha = _branch(repo, "feat", {"tests/test_feat.py": PASSING})
+    _git(repo, "branch", "-D", "feat")
+    assert sr.lock_keys(repo, sha) == [sha]
+    holder = _hold(repo, lockdir, 30, branch="feat")   # an unrelated branch's lock
+    try:
+        code, out = _run(sr, repo, capsys, "--branch", sha, "--base", "main")
+    finally:
+        holder.kill()
+        holder.wait()
+    assert code == 0, out
+
+
+def test_a_short_sha_is_resolved_not_keyed_as_a_branch_name(sr, repo):
+    sha = _branch(repo, "feat", {"tests/test_feat.py": PASSING})
+    assert sr.lock_keys(repo, sha[:10]) == ["refs/heads/feat"]
+
+
+def test_a_name_git_cannot_resolve_keys_as_a_branch_name(sr, repo):
+    assert sr.lock_keys(repo, "no-such-branch") == ["refs/heads/no-such-branch"]
