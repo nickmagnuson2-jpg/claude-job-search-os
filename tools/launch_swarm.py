@@ -27,7 +27,9 @@ WHAT brief_check REQUIRES (framework/templates/overnight-brief.md is the shape):
     tools/.cross-model-ledger.jsonl, with every finding on those rows dispositioned
     (review_check, below). While the gate's Grok-outage stand-in is active
     (cross_model_gate.FABLE_STANDIN_UNTIL), a Fable row fills the one missing slot, Grok's or
-    Codex's, never both (with_standin).
+    Codex's (with_standin). While the sole-reviewer window is active
+    (cross_model_gate.FABLE_SOLE_UNTIL, Nick 2026-11-29, until 2026-12-05), a Fable row
+    fills both slots.
 
 THE REVIEW CHECK. On 2026-11-24 a brief passed every check above while Codex and Grok had
 both found the same P0 in it (ledger 1323/1324 F1); the checks read form, not substance.
@@ -274,20 +276,29 @@ def with_standin(have: set) -> set:
     One rule for briefs and pushes (cross_model_gate.families_cover): while
     cmg.fable_standin_active() (Nick's dated ruling), a Fable (author-family) row fills ONE
     missing review slot, Grok's (11-26) or Codex's (11-28, "let fable fill in for codex as
-    well"), and only when the other review family is present, so Fable never clears a brief
-    alone and never fills both slots."""
-    if cmg.AUTHOR_FAMILY not in have or not cmg.fable_standin_active():
+    well"), and only when the other review family is present. While cmg.fable_sole_active()
+    (Nick 2026-11-29, L1 c: Codex and Grok both out, until 2026-12-05), a Fable row fills
+    every missing slot, so Fable alone clears a brief; on 2026-12-06 the one-slot rule
+    returns."""
+    if cmg.AUTHOR_FAMILY not in have:
         return have
     missing = set(REVIEW_FAMILIES) - have
+    # Sole-reviewer window (cmg.FABLE_SOLE_UNTIL, Nick 2026-11-29: Codex and Grok both out):
+    # Fable fills every missing slot. Off on 2026-12-06, when the one-slot rule below holds.
+    if cmg.fable_sole_active():
+        return have | missing
+    if not cmg.fable_standin_active():
+        return have
     if len(missing) == 1:
         return have | missing
     return have
 
 
 def standin_slot(have: set) -> str | None:
-    """The model whose slot Fable filled for this set of families, or None."""
+    """The model(s) whose slot Fable filled for this set of families, or None. Two filled
+    slots (sole window) name both, in a fixed order (Fable standin-1205 F5)."""
     filled = with_standin(have) - have
-    return REVIEW_FAMILIES[next(iter(filled))] if filled else None
+    return " and ".join(REVIEW_FAMILIES[f] for f in sorted(filled)) if filled else None
 
 
 def review_check(text: str, ledger_root: Path, brief_path: Path | None = None) -> list:
@@ -329,7 +340,10 @@ def review_warnings(text: str, ledger_root: Path) -> list:
     have = {cmg.row_model(r) for _, r in _ledger_rows(ledger_root)[0]
             if body and body in framed_briefs(r) and not r.get("waived") and cmg.row_is_usable(r)}
     slot = standin_slot(have)
-    if slot:
+    if slot and " and " in slot:
+        out.append(f"Fable filled both review slots on this brief (Codex and Grok out; sole-reviewer "
+                   f"ruling, cross_model_gate.FABLE_SOLE_UNTIL = {cmg.FABLE_SOLE_UNTIL})")
+    elif slot:
         out.append(f"Fable stood in for {slot.capitalize()} on this brief ({slot.capitalize()}-outage ruling, "
                    f"cross_model_gate.FABLE_STANDIN_UNTIL = {cmg.FABLE_STANDIN_UNTIL})")
     return out

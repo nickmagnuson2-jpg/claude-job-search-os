@@ -17,7 +17,8 @@ each session's launch prompt, including the logging block, so that text lives on
 REVIEW BEFORE LAUNCH. The launcher also refuses unless the cross-model ledger holds a Codex
 AND a Grok review of the brief's exact current text, with every finding dispositioned
 (tools/finding_write.py set <run>.<id>). While cross_model_gate.FABLE_STANDIN_UNTIL is
-active, a Fable review fills either one missing slot, never both. Run both commands from the
+active, a Fable review fills either one missing slot; while cross_model_gate.FABLE_SOLE_UNTIL
+is active (until 2026-12-05), it fills both. Run both commands from the
 repo root after the last edit; any later edit voids them, except the org's session name on the
 Organizer line and its session tokens on an Org address line; any other change to those lines,
 and any Standby change, still voids them. They inline the brief between ===BRIEF START=== and
