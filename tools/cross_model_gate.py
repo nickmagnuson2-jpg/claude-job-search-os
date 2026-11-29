@@ -677,6 +677,81 @@ def tip_tree(repo_root: Path, tip: str | None) -> str | None:
     return tree if out.returncode == 0 and _SHA_RE.match(tree) else None
 
 
+def blob_ids(repo_root: Path, specs) -> dict:
+    """`<rev>:<path>` -> blob id, or None when git cannot place a blob there.
+
+    One `git cat-file --batch-check` for every spec. None covers nothing: a path missing
+    at that rev, a rev that does not resolve, a non-blob entry, a spec with a newline
+    (the batch protocol is line-based), or any git failure. S12, 11-29 swarm.
+    """
+    specs = list(dict.fromkeys(specs))
+    out = {s: None for s in specs}
+    ask = [s for s in specs if "\n" not in s and "\r" not in s]
+    if not ask:
+        return out
+    import subprocess
+    try:
+        r = subprocess.run(["git", "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+                           cwd=str(repo_root), input="\n".join(ask) + "\n",
+                           capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return out
+    lines = r.stdout.splitlines()
+    if r.returncode != 0 or len(lines) != len(ask):
+        return out
+    for spec, line in zip(ask, lines):
+        parts = line.split()
+        if len(parts) == 2 and parts[1] == "blob" and _SHA_RE.match(parts[0]):
+            out[spec] = parts[0]
+    return out
+
+
+def blob_coverage(repo_root: Path, rows, target: str | None, target_tree: str | None,
+                  paths) -> tuple[dict, dict]:
+    """Coverage of `paths` at commit `target` from tree rows of OTHER trees, by content.
+
+    A usable row whose `tree` differs from `target_tree` covers path p when the blob at
+    `<row tree>:p` equals the blob at `<target>:p`, both present (S12, 11-29 swarm). Tree
+    keying alone voided reviews of byte-identical files whenever any later commit landed;
+    four tonight, a Grok + Fable pair each. Fails closed: a changed blob, a path missing
+    at the target (a deletion still needs the exact tree), and a row tree git cannot
+    resolve all cover nothing. Prior art: S1's mutation-record freshness by blob,
+    df18d962 (tools/design_checklist.py changed_paths).
+
+    Returns ({path: {model}}, {index into rows: the paths that row covered}).
+
+    The row's tree object must still exist. codex_verify records a `git stash create`
+    tree for a dirty checkout, which nothing references, so `git gc` can prune it
+    (default prune window two weeks); after that the row matches only by exact tree.
+    That fails closed (an over-block, never a pass). Source fix, parked: codex_verify
+    records a ref for the stash tree (Fable r1 F3 on eaf4da0d).
+    """
+    if not target or not target_tree:
+        return {}, {}
+    want = set(paths)
+    pairs = []
+    for i, row in enumerate(rows):
+        tree = row.get("tree")
+        if not (row_is_usable(row) and isinstance(tree, str) and _SHA_RE.match(tree)
+                and tree != target_tree):
+            continue
+        for pth in row.get("paths") or []:
+            if isinstance(pth, str) and pth in want:
+                pairs.append((i, tree, pth))
+    if not pairs:
+        return {}, {}
+    ids = blob_ids(repo_root, [f"{t}:{p}" for _i, t, p in pairs]
+                   + [f"{target}:{p}" for p in {p for _i, _t, p in pairs}])
+    cov: dict[str, set[str]] = {}
+    used: dict[int, set[str]] = {}
+    for i, tree, pth in pairs:
+        have = ids.get(f"{target}:{pth}")
+        if have is not None and ids.get(f"{tree}:{pth}") == have:
+            cov.setdefault(pth, set()).add(row_model(rows[i]))
+            used.setdefault(i, set()).add(pth)
+    return cov, used
+
+
 def families_cover(fams: set, need: int, standin_used: list, pth: str) -> bool:
     """Enough distinct families, AND at least one from outside the author's.
 
@@ -714,9 +789,11 @@ def check(repo_root: Path, changes: list[tuple[str, int, int]],
     A row carrying a `tree` field covers the push only when that tree equals the pushed
     tip's tree (`tip`, resolved here). Time is ignored for it: identical tree means the
     reviewer saw exactly the content being pushed, so a re-commit or a message amend
-    after the review no longer voids it. A tree that differs, is null, or cannot be
-    compared (no `tip`, or a tip that does not resolve) covers NOTHING, however recent
-    the row. Fails closed.
+    after the review no longer voids it. A row of a DIFFERENT tree still covers each path
+    whose blob there equals the tip's blob (blob_coverage, S12 11-29 swarm), so a later
+    commit voids only the reviews of the files it changed. A null tree, no `tip`, a tip
+    or row tree that does not resolve, a changed blob, or a path missing at the tip
+    covers NOTHING, however recent the row. Fails closed.
 
     A row WITHOUT `tree` is legacy and keeps the committer-time rule: `since` is the
     epoch time of the NEWEST commit being pushed, and a verification that predates the
@@ -783,15 +860,23 @@ def check(repo_root: Path, changes: list[tuple[str, int, int]],
         """
         return bool(required & set(row.get("paths") or []))
 
-    for row in rows:
+    by_blob, blob_paths = blob_coverage(repo_root, rows, tip, pushed_tree, required)
+    for pth, models in by_blob.items():
+        covered.setdefault(pth, set()).update(models)
+    for i, row in enumerate(rows):
         if not row_is_usable(row):
             failed += _relevant(row)
             continue
         if "tree" in row:
-            # Tree-keyed: same final tree or nothing. Time is not consulted.
+            # Tree-keyed: same final tree covers every path it names; another tree covers
+            # only the paths whose blob is unchanged (blob_coverage, S12). Time is not
+            # consulted.
             reviewed = row["tree"]
             if not (pushed_tree and isinstance(reviewed, str) and reviewed == pushed_tree):
-                other_tree += _relevant(row)
+                # Noted unless the blob match covered every required path it names, so
+                # a partly covered row still explains the path it left (Fable r1 F4).
+                if not (required & set(row.get("paths") or [])) <= blob_paths.get(i, set()):
+                    other_tree += _relevant(row)
                 continue
             for pth in row.get("paths") or []:
                 covered.setdefault(pth, set()).add(row_model(row))
@@ -957,7 +1042,12 @@ def check_chain(repo_root: Path, base: str, tip: str | None) -> Verdict | None:
                    whole.need_models if shared else 0)
         tier = max(mv.tier if mv.qualified else 0, whole.tier if shared else 0)
         branch_tree = tip_tree(repo_root, m.p2)
-        cov = by_tree.get(branch_tree, {}) if branch_tree else {}
+        cov = {p: set(ms) for p, ms in (by_tree.get(branch_tree, {}) if branch_tree
+                                        else {}).items()}
+        # Same branch-tip content, reviewed on another tree (S12): a tests-only commit
+        # after the review no longer voids the rows of the files it did not touch.
+        for p, ms in blob_coverage(repo_root, rows, m.p2, branch_tree, required)[0].items():
+            cov.setdefault(p, set()).update(ms)
         missing = sorted(p for p in required
                          if not families_cover(cov.get(p, set()), need, standin_used, p))
         if missing:
@@ -1038,7 +1128,52 @@ def open_p0_against(repo_root: Path, required: set) -> list[dict]:
         runs = cv.worktree_runs(repo_root)
         found += [f for f in finding_write.collect(main, severity="P0")
                   if not cv.is_mirror_of(main_rows.get(f["run"], {}), repo_root, runs)]
-    return [f for f in found if required & set(f["paths"]) and blocks_push(f)]
+    return [f for f in found if required & finding_files(f) and blocks_push(f)]
+
+
+_FILE_EXT = re.compile(r"\.[A-Za-z0-9]{1,8}$")
+_LOC_SPLIT = re.compile(r"[\s,;`'\"()\[\]]+")
+
+
+def finding_files(f: dict) -> set:
+    """The files a finding is charged to: the run paths its `location` names.
+
+    S12, 11-29 swarm. A P0 was charged to every path its review run named, so a branch
+    that shared one unrelated path with the run was refused for a defect in a file it
+    never touched (S1's 1818.F1 on tools/design_checklist.py blocked S3 through
+    tools/mutation-allow.json; S3's 1754.F1 on docs/tools-reference.md blocked S10).
+    Each location token's text before its first ':' is compared EXACTLY with the run's
+    paths. Fails closed: a location that names none of them (empty, a label like a slide
+    name, a file outside the run) charges every run path, as before. So does a location
+    with ANY path-looking token (one holding '/' or a file extension) that is not a run
+    path, even when another token matched: "tools/a.py:3 (entry in b.json:2)" may mean
+    run file tools/b.json, and dropping it would clear a push of that file past the P0
+    (Fable r1 F1 on eaf4da0d, ruled a P0 by effect by org 67).
+    """
+    run = {p for p in f.get("paths") or [] if isinstance(p, str)}
+    loc = f.get("location")
+    named = set()
+    if isinstance(loc, str):
+        for tok in _LOC_SPLIT.split(loc):
+            name = tok.split(":", 1)[0].strip()
+            if name in run:
+                named.add(name)
+            elif "/" in name or _FILE_EXT.search(name):
+                return run
+        # Any OTHER run file mentioned anywhere, in any shape (an extensionless basename,
+        # basename#L2, after a joiner the splitter does not split on, any case), also
+        # falls back. The exactly named paths are removed first, so a same-named file in
+        # another directory is not a mention of itself. Fable r2 F1/F2 and Grok r2 F1 on
+        # ac538261: three variants of r1 F1 in one round said the token shape was the
+        # wrong thing to check; the question is whether another run file was meant.
+        if named:
+            rest = loc.lower()
+            for n in named:
+                rest = rest.replace(n.lower(), " ")
+            for other in run - named:
+                if other.rsplit("/", 1)[-1].lower() in rest:
+                    return run
+    return named or run
 
 
 def blocks_push(f: dict) -> bool:
