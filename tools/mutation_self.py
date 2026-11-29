@@ -119,6 +119,15 @@ def _tip(repo: Path, branch: str) -> str:
     return tip
 
 
+def _toplevel(repo) -> Path:
+    """The root of the checkout holding `repo`. vault_paths.main_checkout does not walk
+    upward, so a --repo below the root (the default '.' started from a subdirectory) would
+    place the run dir at <subdir>/output/, which .gitignore's /output/ does not cover
+    (last-round 9.F1 / 10.F1, 2026-11-29)."""
+    top = _git(["rev-parse", "--show-toplevel"], repo)
+    return Path(top).resolve()
+
+
 def _inside(a: Path, b: Path) -> bool:
     """True when a is b or lies under it."""
     a, b = a.resolve(), b.resolve()
@@ -245,7 +254,7 @@ def _record(repo: Path, run_dir: Path, writer: Path, worktree: Path | None) -> d
 
 
 def cmd_run(a) -> dict:
-    repo = Path(a.repo).resolve()
+    repo = _toplevel(a.repo)
     writer = Path(a.writer)
     tip = _tip(repo, a.branch)
     target_blob = _blob(repo, tip, TARGET_REL)
@@ -352,7 +361,7 @@ def cmd_run(a) -> dict:
 
 
 def cmd_record(a) -> dict:
-    rec = _record(Path(a.repo).resolve(), Path(a.run_dir).resolve(), Path(a.writer), None)
+    rec = _record(_toplevel(a.repo), Path(a.run_dir).resolve(), Path(a.writer), None)
     return {"status": "ok", "run_dir": str(Path(a.run_dir).resolve()), "record": rec}
 
 

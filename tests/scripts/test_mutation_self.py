@@ -636,7 +636,10 @@ def test_the_default_runs_dir_is_the_main_checkouts_from_a_linked_worktree(fx):
     # (test_main_checkout_single_source.py). From the main checkout and from a linked
     # worktree it is the same path: <main checkout>/output/analysis/mutation-self.
     want = (fx["repo"] / "output" / "analysis" / "mutation-self").resolve()
-    for repo in (fx["repo"], fx["frozen_wt"]):
+    # A subdirectory too (the default --repo '.' started below the root): main_checkout does
+    # not walk upward, so the driver resolves --show-toplevel first (last-round 9.F1 / 10.F1:
+    # a nested output/ is not covered by .gitignore's /output/).
+    for repo in (fx["repo"], fx["repo"] / "tools", fx["frozen_wt"], fx["frozen_wt"] / "tools"):
         args = _run_args(fx)
         i = args.index("--runs-dir")
         del args[i:i + 2]
