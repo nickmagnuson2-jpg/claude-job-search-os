@@ -1833,3 +1833,179 @@ def test_reach_tool_files_are_the_four_imported_modules_in_this_repo():
     files = ps.reach_tool_files(REPO_ROOT)
     assert [Path(f).name for f in files] == [f"{m}.py" for m in ps.REACH_TOOL_MODULES]
     assert all(not Path(f).is_absolute() for f in files)
+
+
+# ------------------------------------------- reach: branches the line map left unrecorded
+# S5 successor, 2026-11-28: a line map of the 200 changed-line mutants found these branches
+# with no recorded test, and the parked mutation run measured 12 of its first 25 surviving.
+
+SCRIPT = REPO_ROOT / "tools" / "promotion_schema.py"
+
+
+def _load_from_outside(tmp_path, preinsert: bool):
+    """Import the module in a child with tools/ off sys.path (-I, cwd outside the repo)."""
+    tools = str(REPO_ROOT / "tools")
+    code = ("import importlib.util, sys\n"
+            + (f"sys.path.insert(0, {tools!r})\n" if preinsert else "")
+            + f"spec = importlib.util.spec_from_file_location('ps_probe', {str(SCRIPT)!r})\n"
+            "m = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(m)\n"
+            "import vault_paths\n"
+            f"print(sys.path.count({tools!r}))\n")
+    return subprocess.run([sys.executable, "-I", "-c", code], cwd=str(tmp_path),
+                          capture_output=True, text=True, timeout=60)
+
+
+def test_reach_importing_the_module_puts_its_tools_dir_on_sys_path_once(tmp_path):
+    r = _load_from_outside(tmp_path, preinsert=False)
+    assert r.returncode == 0 and r.stdout.strip() == "1", r.stderr
+    r = _load_from_outside(tmp_path, preinsert=True)
+    assert r.returncode == 0 and r.stdout.strip() == "1", r.stderr
+
+
+def test_reach_the_script_dispatches_reach_and_the_scan_separately(tmp_path):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    write_rule(mem, "feedback_a.md", promoted="no", reopen_gate=NUMERIC_GATE)
+    led = tmp_path / "led.jsonl"
+    r = subprocess.run([sys.executable, str(SCRIPT), "reach", "--memory-dir", str(mem),
+                        "--ledger", str(led)], capture_output=True, text=True, timeout=120)
+    assert r.returncode == 1 and "no completed exit1 rules selected" in r.stdout, r
+    assert not led.exists()
+    r = subprocess.run([sys.executable, str(SCRIPT), "--memory-dir", str(mem), "--json"],
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0 and json.loads(r.stdout)["scanned"] == 1, r
+
+
+def test_reach_kill_kind_reads_each_crash_line_shape(tmp_path):
+    own = tmp_path / "test_own.py"
+    own.write_text("", encoding="utf-8")
+    assert ps.kill_kind("", own) == "unknown"
+    assert ps.kill_kind("1 failed in 0.1s", own) == "unknown"
+    assert ps.kill_kind(f"{own}:3: assert 1 == 2", own) == "assertion"
+    assert ps.kill_kind(f"{own}:3: ValueError: x", own) == "error"
+    assert ps.kill_kind(f"{tmp_path / 'other.py'}:3: assert 1 == 2", own) == "error"
+
+
+def test_reach_ledger_path_is_in_the_main_checkout():
+    import vault_paths
+    assert ps.reach_ledger_path(REPO_ROOT) == (
+        Path(vault_paths.main_checkout(REPO_ROOT)) / ps.REACH_LEDGER)
+
+
+def test_reach_load_skips_a_bad_line_and_a_missing_ledger_is_empty(tmp_path):
+    assert ps.load_reach(tmp_path / "none.jsonl") == {}
+    led = tmp_path / "led.jsonl"
+    led.write_text("not json\n" + json.dumps({"rule": "feedback_x.md", "verdict": "proven"})
+                   + "\n", encoding="utf-8")
+    assert ps.load_reach(led) == {"feedback_x.md": {"rule": "feedback_x.md",
+                                                    "verdict": "proven"}}
+
+
+def test_reach_file_sha256_is_the_sha256_of_the_bytes(tmp_path):
+    p = tmp_path / "f"
+    p.write_bytes(b"abc")
+    assert ps.file_sha256(p) == (
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+
+
+def test_reach_append_takes_an_exclusive_lock(tmp_path, monkeypatch):
+    import fcntl
+    seen = []
+    monkeypatch.setattr(fcntl, "flock", lambda f, op: seen.append(op))
+    ps.append_reach(tmp_path / "led.jsonl", {"rule": "feedback_x.md"})
+    assert seen == [fcntl.LOCK_EX]
+
+
+def _node_repo(tmp_path, body):
+    (tmp_path / "test_n.py").write_text(body, encoding="utf-8")
+    env = {k: v for k, v in __import__("os").environ.items() if k != "PYTEST_ADDOPTS"}
+    return tmp_path, env
+
+
+def test_reach_run_node_reports_a_timeout(tmp_path):
+    root, env = _node_repo(tmp_path, "import time\n\ndef test_slow():\n    time.sleep(30)\n")
+    assert ps._run_node(root, "test_n.py::test_slow", env, timeout=1) == ("timeout", "")
+
+
+def test_reach_run_node_a_node_that_collects_nothing_is_other(tmp_path):
+    root, env = _node_repo(tmp_path, "def test_ok():\n    pass\n")
+    status, out = ps._run_node(root, "test_n.py::test_absent", env)
+    assert status == "other" and out
+
+
+def test_reach_a_gate_missing_from_head_is_not_runnable(reach_repo):
+    row = ps.measure_reach(reach_repo, "feedback_x.md", "tools/absent.py",
+                           REACH_NODE.format("test_blocks_bad"),
+                           scratch_parent=reach_repo.parent)
+    assert row["verdict"] == "not_runnable" and "not in HEAD" in row["reason"], row
+
+
+def test_reach_a_gate_that_links_out_of_the_repo_is_refused(reach_repo):
+    outside = reach_repo.parent / "outside_gate.py"
+    outside.write_text(REACH_GATE, encoding="utf-8")
+    before = ps.file_sha256(outside)
+    (reach_repo / "tools" / "linked.py").symlink_to(outside)
+    _git(reach_repo, "add", "-A")
+    _git(reach_repo, "-c", "user.email=t@example.invalid", "-c", "user.name=t",
+         "commit", "-qm", "link")
+    row = ps.measure_reach(reach_repo, "feedback_x.md", "tools/linked.py",
+                           REACH_NODE.format("test_blocks_bad"),
+                           scratch_parent=reach_repo.parent)
+    assert row["verdict"] == "not_runnable" and "resolving links" in row["reason"], row
+    assert ps.file_sha256(outside) == before
+
+
+def test_reach_a_red_line_recorder_pass_is_not_runnable(reach_repo, monkeypatch):
+    monkeypatch.setattr(ps, "_covered_lines", lambda *a, **k: None)
+    row = _reach(reach_repo, "test_blocks_bad")
+    assert row["verdict"] == "not_runnable" and "line recorder" in row["reason"], row
+
+
+def test_reach_a_gate_with_no_function_mutant_is_not_proven(reach_repo, monkeypatch):
+    monkeypatch.setattr(ps, "reach_candidates", lambda src, covered: [])
+    row = _reach(reach_repo, "test_blocks_bad")
+    assert row["verdict"] == "not_proven_survived", row
+    assert "no function-level mutant" in row["reason"] and row["ran"] == 0
+
+
+def test_reach_a_mutant_that_does_not_apply_is_not_run(reach_repo, monkeypatch):
+    monkeypatch.setattr(ps, "reach_candidates",
+                        lambda src, covered: [(9999, 0, "RETURN_NONE", "blocks")])
+    row = _reach(reach_repo, "test_blocks_bad")
+    assert row["ran"] == 0 and row["survived"] == 0, row
+
+
+def _exit1_rule(mem, name, **over):
+    keys = dict(promoted="yes", exit_path="exit1", promoted_date="2026-11-28",
+                reopen_gate="3rd fire", exit1_gate="tools/x.py",
+                exit1_evidence="tests/scripts/test_x.py::test_x")
+    keys.update(over)
+    write_rule(mem, name, **keys)
+
+
+def test_reach_measures_only_completed_exit1_rules(tmp_path):
+    _exit1_rule(tmp_path, "feedback_a.md")
+    _exit1_rule(tmp_path, "feedback_b.md", exit_path="exit2")
+    _exit1_rule(tmp_path, "feedback_c.md", promoted="no")
+    _exit1_rule(tmp_path, "feedback_d.md")
+    assert [r[0] for r in ps.completed_exit1_rules(tmp_path)] == [
+        "feedback_a.md", "feedback_d.md"]
+
+
+def test_reach_main_measures_only_the_named_rules(tmp_path, monkeypatch, capsys):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    for n in ("feedback_a.md", "feedback_b.md"):
+        _exit1_rule(mem, n)
+    seen = []
+    monkeypatch.setattr(ps, "measure_reach", lambda root, rule, gate, node, cap=80:
+                        seen.append(rule) or {"rule": rule, "verdict": "proven"})
+    led = tmp_path / "led.jsonl"
+    assert ps.reach_main(["--memory-dir", str(mem), "--ledger", str(led),
+                          "--rule", "feedback_b.md"]) == 0
+    assert seen == ["feedback_b.md"]
+    capsys.readouterr()
+    assert ps.reach_main(["--memory-dir", str(mem), "--ledger", str(tmp_path / "l2.jsonl"),
+                          "--rule", "feedback_zzz.md"]) == 1
+    assert "no completed exit1 rules selected" in capsys.readouterr().out
+    assert seen == ["feedback_b.md"] and not (tmp_path / "l2.jsonl").exists()
