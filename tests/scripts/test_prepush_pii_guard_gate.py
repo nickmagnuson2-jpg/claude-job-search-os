@@ -77,10 +77,10 @@ def _record_pushed(repo, stdin):
                                     "tip": parts[1]}) + "\n")
 
 
-def run(repo, stdin="", env=None):
+def run(repo, stdin="", env=None, args=()):
     _record_pushed(repo, stdin)
     return subprocess.run(
-        [sys.executable, str(GUARD)], input=stdin, capture_output=True, text=True,
+        [sys.executable, str(GUARD), *args], input=stdin, capture_output=True, text=True,
         cwd=str(repo), env={**os.environ, **(env or {})})
 
 
@@ -259,10 +259,10 @@ def test_a_force_added_ignored_file_IS_scanned(repo):
 
 def test_binary_files_are_skipped(repo):
     """A png whose bytes happen to decode into a token is a false positive that costs
-    real trust in the gate."""
-    sha = commit(repo, "docs/img.png", "Zorptech\n")
+    real trust in the gate. Binary means a NUL byte in the blob (review 322.F2)."""
+    sha = commit(repo, "docs/img.png", "\x00Zorptech\n")
     r = run(repo, push_line(sha))
-    assert r.returncode == 0, "binary extensions are not scanned as text"
+    assert r.returncode == 0, "binary content (a NUL byte) is not scanned as text"
 
 
 # --- 5. the pre-push stdin protocol -----------------------------------------
@@ -312,9 +312,9 @@ def test_the_fallback_skips_binary_paths(repo):
     """Binary extensions only. A committed data/ file ships and IS scanned (review 313;
     see test_a_force_added_file_under_data_is_scanned_in_a_manual_run)."""
     commit(repo, "framework/ok.md", "Vendor: Acme\n")
-    commit(repo, "docs/img.png", "Pat Zorp\n")
+    commit(repo, "docs/img.png", "\x00Pat Zorp\n")
     r = run(repo, "")
-    assert r.returncode == 0, "binary extensions are not scanned"
+    assert r.returncode == 0, "binary content (a NUL byte) is not scanned"
 
 
 def test_the_fallback_still_blocks_a_real_public_hit(repo):
@@ -554,3 +554,223 @@ def test_a_manual_run_scans_a_symlink_as_its_link_text(repo, tmp_path_factory):
     (repo / "framework" / "Zorptech.md").symlink_to("Zorptech/target")
     r = run(repo, "")
     assert r.returncode == 1 and "Zorptech" in r.stderr, r.stderr
+
+
+# --- review 322 (F1-F4): what the destination already has, and binary by content ----
+#
+# The hook passes the destination remote's NAME ($1) as the guard's argument. The guard
+# then excludes only what that remote already has: the pushed ref's old tip, plus every
+# ref under refs/remotes/<name>/. Objects that only ANOTHER remote has are scanned.
+
+PUBLIC = "https://example.invalid/claude-job-search-os.git"
+PRIVATE = "https://example.invalid/private-backup.git"
+
+
+def _remote(repo, name, url, fetch=None):
+    _git(repo, "remote", "add", name, url)
+    if fetch:
+        _git(repo, "config", "--replace-all", f"remote.{name}.fetch", fetch)
+
+
+def test_F1_a_new_branch_scans_an_object_only_a_different_remote_has(repo):
+    """322.F1 (P0). A new branch used to subtract EVERY remote-tracking ref, so a commit
+    known only to a private remote reached the public one unscanned."""
+    _remote(repo, "origin", PUBLIC)
+    _remote(repo, "private", PRIVATE)
+    sha = commit(repo, "framework/leak.md", "Contact: Pat Zorp\n")
+    _git(repo, "update-ref", "refs/remotes/private/main", sha)
+    r = run(repo, push_line(sha), args=("origin",))
+    assert r.returncode == 1 and "framework/leak.md" in r.stderr, r.stderr
+
+
+def test_F1_refs_of_an_unconfigured_remote_are_not_excluded(repo):
+    """A leftover refs/remotes/<gone>/ namespace (no remote configured) is not the
+    destination either. This clone carried two such namespaces on 2026-11-28."""
+    _remote(repo, "origin", PUBLIC)
+    sha = commit(repo, "framework/leak.md", "Contact: Pat Zorp\n")
+    _git(repo, "update-ref", "refs/remotes/oldmirror/main", sha)
+    r = run(repo, push_line(sha), args=("origin",))
+    assert r.returncode == 1 and "framework/leak.md" in r.stderr, r.stderr
+
+
+def test_F1_what_the_destination_already_has_is_not_rescanned(repo):
+    """Control for the exclusion: content already on the destination is public, and a
+    new branch built on it must not be blocked by it."""
+    _remote(repo, "origin", PUBLIC)
+    old = commit(repo, "framework/leak.md", "Contact: Pat Zorp\n")
+    _git(repo, "update-ref", "refs/remotes/origin/main", old)
+    sha = commit(repo, "framework/ok.md", "Vendor: Acme\n")
+    r = run(repo, push_line(sha), args=("origin",))
+    assert r.returncode == 0, r.stderr
+
+
+def test_F3_content_on_another_destination_ref_is_not_rescanned(repo):
+    """322.F3 (P1). An update to an existing ref excluded only that ref's old tip, so
+    content already public through ANOTHER branch of the destination blocked the push."""
+    _remote(repo, "origin", PUBLIC)
+    base = commit(repo, "framework/ok.md", "Vendor: Acme\n")
+    _git(repo, "update-ref", "refs/remotes/origin/main", base)
+    other = commit(repo, "framework/leak.md", "Contact: Pat Zorp\n")
+    _git(repo, "update-ref", "refs/remotes/origin/other", other)
+    sha = commit(repo, "framework/more.md", "Vendor: Acme too\n")
+    line = f"refs/heads/main {sha} refs/heads/main {base}\n"
+    r = run(repo, line, args=("origin",))
+    assert r.returncode == 0, r.stderr
+
+
+def test_F1_the_old_tip_alone_is_still_excluded_without_tracking_refs(repo):
+    """The remote tip the hook reports is the destination's own commit; it stays
+    excluded even when no refs/remotes/<name>/ ref exists."""
+    _remote(repo, "origin", PUBLIC)
+    old = commit(repo, "framework/leak.md", "Contact: Pat Zorp\n")
+    sha = commit(repo, "framework/ok.md", "Vendor: Acme\n")
+    r = run(repo, f"refs/heads/main {sha} refs/heads/main {old}\n", args=("origin",))
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize("args", [(), (PUBLIC,), ("nosuchremote",)],
+                         ids=["no-name-old-hook", "push-by-url", "unknown-name"])
+def test_F1_without_a_known_destination_the_whole_history_is_scanned(repo, args):
+    """No remote name (an installed hook older than this guard), a push by URL, or a
+    name that is not a configured remote: nothing is known to be on the destination,
+    so nothing is excluded. Over-scanning is the safe direction."""
+    _remote(repo, "origin", PUBLIC)
+    sha = commit(repo, "framework/leak.md", "Contact: Pat Zorp\n")
+    _git(repo, "update-ref", "refs/remotes/origin/main", sha)
+    tip = commit(repo, "framework/ok.md", "Vendor: Acme\n")
+    r = run(repo, push_line(tip), args=args)
+    assert r.returncode == 1 and "framework/leak.md" in r.stderr, r.stderr
+
+
+def test_F1_a_remote_whose_refspec_writes_into_the_destination_namespace(repo):
+    """If another remote's fetch refspec writes under refs/remotes/<dest>/, that
+    namespace no longer proves what the destination has: scan everything."""
+    _remote(repo, "origin", PUBLIC)
+    _remote(repo, "private", PRIVATE, fetch="+refs/heads/*:refs/remotes/origin/private/*")
+    sha = commit(repo, "framework/leak.md", "Contact: Pat Zorp\n")
+    _git(repo, "update-ref", "refs/remotes/origin/private/main", sha)
+    r = run(repo, push_line(sha), args=("origin",))
+    assert r.returncode == 1 and "framework/leak.md" in r.stderr, r.stderr
+
+
+def test_F1_a_remote_named_under_the_destination_name(repo):
+    """A remote called `origin/x` stores its refs under refs/remotes/origin/x/, inside
+    the destination's namespace. `git remote add` refuses the name while `origin`
+    exists, but a config file can carry it (written by hand, or added in the other
+    order), so it is configured directly here."""
+    _remote(repo, "origin", PUBLIC)
+    _git(repo, "config", "remote.origin/x.url", PRIVATE)
+    _git(repo, "config", "remote.origin/x.fetch", "+refs/heads/*:refs/remotes/origin/x/*")
+    sha = commit(repo, "framework/leak.md", "Contact: Pat Zorp\n")
+    _git(repo, "update-ref", "refs/remotes/origin/x/main", sha)
+    r = run(repo, push_line(sha), args=("origin",))
+    assert r.returncode == 1 and "framework/leak.md" in r.stderr, r.stderr
+
+
+def test_F2_a_text_blob_that_also_has_a_binary_name_is_scanned(repo):
+    """322.F2 (P0). rev-list names each blob ONCE. When that one name is img.png, the
+    extension check skipped the same bytes that ship as framework/notes.md."""
+    for rel in ("docs/img.png", "framework/notes.md"):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text("Contact: Pat Zorp\n", encoding="utf-8")
+    _git(repo, "add", "-f", "docs/img.png", "framework/notes.md")
+    _git(repo, "commit", "-q", "-m", "alias")
+    sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    r = run(repo, push_line(sha))
+    assert r.returncode == 1 and "Pat Zorp" in r.stderr, r.stderr
+
+
+def test_F2_a_binary_extension_with_text_content_is_scanned(repo):
+    """The renamed-to-.png case: a text history under a binary name."""
+    sha = commit(repo, "docs/img.png", "Contact: Pat Zorp\n")
+    r = run(repo, push_line(sha))
+    assert r.returncode == 1 and "docs/img.png" in r.stderr, r.stderr
+
+
+def test_F2_a_nul_past_the_first_8000_bytes_is_still_binary(repo):
+    """git's own test reads only the first 8000 bytes. A shipped PDF here has its first
+    NUL later than that and a token-like run in its stream bytes; the guard reads the
+    whole blob, so it judges the whole blob."""
+    sha = commit(repo, "examples/sample.pdf", "%PDF-1.4\n" + "x" * 9000 + "\x00Zorptech\n")
+    r = run(repo, push_line(sha))
+    assert r.returncode == 0, r.stderr
+
+
+def test_every_blob_skipped_as_binary_is_named_in_the_output(repo):
+    """Org c9 condition (1): a skip is never silent. A text file skipped because it
+    carries a NUL must be visible to whoever reads the push output."""
+    sha = commit(repo, "framework/odd.md", "Contact:\x00 Pat Zorp\n")
+    r = run(repo, push_line(sha))
+    assert r.returncode == 0
+    assert "skipped as binary" in r.stderr and "framework/odd.md" in r.stderr, r.stderr
+    assert "20 bytes" in r.stderr, r.stderr
+
+
+def test_a_manual_run_names_a_skipped_binary_file(repo):
+    commit(repo, "framework/odd.md", "Contact:\x00 Pat Zorp\n")
+    r = run(repo, "")
+    assert r.returncode == 0
+    assert "skipped as binary" in r.stderr and "framework/odd.md" in r.stderr, r.stderr
+
+
+def _add_index_only(repo, raw_name: bytes, data: bytes):
+    oid = subprocess.run(["git", "-C", str(repo), "hash-object", "-w", "--stdin"],
+                         input=data, capture_output=True, check=True).stdout.decode().strip()
+    subprocess.run([b"git", b"-C", str(repo).encode(), b"update-index", b"--add",
+                    b"--cacheinfo", b"100644," + oid.encode() + b"," + raw_name], check=True)
+
+
+def test_F4_a_manual_run_names_a_tracked_file_it_could_not_read(repo):
+    """322.F4 (P1). A tracked path the manual scan cannot open (here: not on disk) was
+    skipped with no output, so the run reported clean."""
+    commit(repo, "framework/ok.md", "Vendor: Acme\n")
+    _add_index_only(repo, b"framework/gone.md", b"Contact: Pat Zorp\n")
+    r = run(repo, "")
+    assert "could not read" in r.stderr and "framework/gone.md" in r.stderr, r.stderr
+
+
+def test_F4_a_manual_run_opens_a_name_that_is_not_utf8(repo):
+    """The name is opened by its raw bytes, not a lossy decode. Some filesystems (APFS)
+    refuse such names outright; there the case cannot arise and the test skips."""
+    raw = b"framework/caf\xe9.md"
+    (repo / "framework").mkdir()
+    try:
+        fd = os.open(os.fsencode(str(repo)) + b"/" + raw, os.O_WRONLY | os.O_CREAT, 0o644)
+    except OSError as e:
+        pytest.skip(f"filesystem refuses a non-UTF-8 name: {e}")
+    os.write(fd, b"Contact: Pat Zorp\n")
+    os.close(fd)
+    subprocess.run([b"git", b"-C", str(repo).encode(), b"add", b"-f", b"--", raw], check=True)
+    r = run(repo, "")
+    assert r.returncode == 1 and "Pat Zorp" in r.stderr, r.stderr
+
+
+def test_a_name_that_is_not_utf8_is_scanned_at_push(repo):
+    _add_index_only(repo, b"framework/caf\xe9.md", b"Contact: Pat Zorp\n")
+    _git(repo, "commit", "-q", "-m", "latin-1 name")
+    sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    r = run(repo, push_line(sha))
+    assert r.returncode == 1 and "Pat Zorp" in r.stderr, r.stderr
+
+
+# --- the hook hands the destination name to the guard -------------------------
+
+HOOK = Path(__file__).resolve().parents[2] / "tools" / "hooks" / "pre-push"
+
+
+def test_the_hook_passes_the_remote_name_to_the_guard(tmp_path):
+    """The exclusion is only as good as the name it is given. A stub guard records its
+    argv and blocks, so the hook stops before the cross-model gate."""
+    _git(tmp_path, "init", "-q")
+    stub = tmp_path / "tools" / "prepush_pii_guard.py"
+    stub.parent.mkdir(parents=True)
+    out = tmp_path / "argv.json"
+    stub.write_text("import json, sys\n"
+                    f"json.dump(sys.argv[1:], open({str(out)!r}, 'w'))\n"
+                    "sys.exit(1)\n", encoding="utf-8")
+    r = subprocess.run(["bash", str(HOOK), "origin", PUBLIC],
+                       input=f"refs/heads/x {'1' * 40} refs/heads/x {ZERO_SHA}\n",
+                       capture_output=True, text=True, cwd=str(tmp_path))
+    assert r.returncode == 1
+    import json
+    assert json.loads(out.read_text()) == ["origin"]
