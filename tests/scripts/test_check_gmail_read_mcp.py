@@ -29,8 +29,18 @@ ALLOWED_TOOLS = [
 ]
 
 
+# F7 (Fable r1): the hook reads <repo>/data/email-sources.yaml by default, so a test
+# that does not name a config would judge the user's real opt-in level. Every hook
+# subprocess here gets an absent config unless the test names one.
+NO_CONFIG = os.path.join(os.path.dirname(__file__), "no-such-email-sources.yaml")
+
+
+def _base_env() -> dict:
+    return {**os.environ, h.CONFIG_ENV: NO_CONFIG}
+
+
 def _run(payload: object, env_extra=None) -> int:
-    env = dict(os.environ)
+    env = _base_env()
     if env_extra:
         env.update(env_extra)
     p = subprocess.run(
@@ -76,7 +86,7 @@ def test_override_bypasses_block():
 
 
 def test_list_labels_block_names_the_matching_script_command():
-    p = subprocess.run([sys.executable, HOOK], capture_output=True, text=True,
+    p = subprocess.run([sys.executable, HOOK], capture_output=True, text=True, env=_base_env(),
                        input=json.dumps({"tool_name": "mcp__claude_ai_Gmail__list_labels",
                                          "tool_input": {}}))
     assert p.returncode == 2 and "gmail_fetch.py --list-labels" in p.stderr
@@ -106,7 +116,7 @@ def test_a_calendar_call_routed_here_by_a_stale_session_is_blocked():
 
 
 def test_the_stale_session_block_says_why_and_how_to_fix_it():
-    p = subprocess.run([sys.executable, HOOK], capture_output=True, text=True,
+    p = subprocess.run([sys.executable, HOOK], capture_output=True, text=True, env=_base_env(),
                        input=json.dumps({"tool_name": "mcp__claude_ai_Google_Calendar__create_event",
                                          "tool_input": {}}))
     assert p.returncode == 2
@@ -130,6 +140,8 @@ NOT_SENT_ONLY = [
     "", "from:me", "in:inbox", "-in:sent", "in:sent OR in:inbox", "in:sent or in:inbox",
     "{in:sent in:inbox}", "in:sent in:inbox", "in:sent in:anywhere", "(in:sent) OR x",
     '"in:sent"', '"note in:sent here"', "label:sent", "in:sentx", "xin:sent",
+    # F5 (Fable r1): caught by the OR branch alone; no other widening token present.
+    "in:sent OR from:x@example.com", "in:sent OR newer_than:1y", "in:sent or to:x@example.com",
 ]
 OFF, L1, L2 = "off", "sent-search", "read-threads"
 
@@ -229,7 +241,7 @@ def test_live_level_two(tmp_path):
 
 def test_block_messages_name_the_level_that_would_allow_the_call():
     for t, want in ((SEARCH, "sent-search"), (THREAD, "read-threads")):
-        p = subprocess.run([sys.executable, HOOK], capture_output=True, text=True,
+        p = subprocess.run([sys.executable, HOOK], capture_output=True, text=True, env=_base_env(),
                            input=json.dumps({"tool_name": t, "tool_input": {"query": "x"}}))
         assert p.returncode == 2 and "gmail_connector_access" in p.stderr and want in p.stderr, t
 
@@ -238,3 +250,11 @@ def test_default_config_path_is_the_repos_data_file(monkeypatch):
     monkeypatch.delenv(h.CONFIG_ENV, raising=False)
     root = os.path.abspath(os.path.join(os.path.dirname(HOOK), ".."))
     assert h.config_path() == os.path.join(root, "data", "email-sources.yaml")
+
+
+def test_no_hook_subprocess_reads_the_users_real_config(tmp_path, monkeypatch):
+    """F7: with a real-looking repo config at read-threads, the default test env still
+    blocks get_thread, because _run names an absent config."""
+    assert not os.path.exists(NO_CONFIG)
+    assert _run({"tool_name": THREAD, "tool_input": {}}) == 2
+    assert _base_env()[h.CONFIG_ENV] == NO_CONFIG
