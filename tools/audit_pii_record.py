@@ -2,7 +2,10 @@
 """audit_pii_record.py -- the record /audit-pii writes on a CLEAN verdict, and the check
 the pre-push guard runs against it.
 
-    record --tip SHA [--files N] [--accept FILE:TOKEN ...]   append a clean record
+    record --tip SHA [--files N] [--accept FILE:TOKEN ...] [--keep-public FILE:TOKEN ...]
+                                                            append a clean record (refused
+                                                            while a kept token is removed
+                                                            by another open branch, L78)
     check  --tip SHA                                        exit 0 if the tip's tree has one
 
 A record is keyed to the TREE of the pushed commit (`git rev-parse SHA^{tree}`), not the
@@ -123,6 +126,106 @@ def has_clean_record(root: Path, tree: str) -> bool:
                for r in rows)
 
 
+# ---------------------------------------------------------------- L78: KEEP under removal
+# Owner-approved 2026-11-29 (swarm 112926b S8): a KEEP verdict cannot rest on "the token is
+# already public" while another open branch is removing that token. On 2026-11-28 a section
+# added instances of a token with a clean record, while a sibling branch removed it (S5 L14,
+# ORG-67 Org mistakes 8). `record` checks every token it is told was kept (--keep-public, and
+# --accept) against the local branches not merged into main: a branch whose diff against main
+# removes more instances of the token than it adds is removing it. If this tip also ADDS
+# instances against main, the pass is refused and the added lines are listed apart from the
+# carried ones. LIMIT: only declared tokens are checked, and only local branches are seen.
+MAIN_REF = "main"
+
+
+def _token_re(token: str):
+    import re
+    return re.compile(rf"(?<!\w){re.escape(token)}(?!\w)", re.IGNORECASE)
+
+
+def _run_git(root: Path, *args: str) -> tuple[int, str]:
+    r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
+                       errors="replace")
+    return r.returncode, r.stdout
+
+
+def parse_entries(items: list[str]) -> list[tuple[str, str]]:
+    """FILE:TOKEN pairs; ValueError names the first malformed one."""
+    out = []
+    for x in items:
+        f, sep, tok = x.rpartition(":")
+        if not sep or not f.strip() or not tok.strip():
+            raise ValueError(f"{x!r} is not FILE:TOKEN")
+        out.append((f.strip(), tok.strip()))
+    return out
+
+
+def _diff_lines(root: Path, rng: str) -> list[tuple[str, str, int, str]]:
+    """(sign, path, new-side line number, text) for each added/removed line in `rng`."""
+    rc, out = _run_git(root, "diff", "-U0", "--no-color", "--no-ext-diff", rng)
+    if rc != 0:
+        raise LedgerError(f"git diff {rng} failed")
+    rows, path, n = [], None, 0
+    for ln in out.splitlines():
+        if ln.startswith("+++ "):
+            path = ln[6:] if ln.startswith("+++ b/") else None
+        elif ln.startswith("--- "):
+            continue
+        elif ln.startswith("@@"):
+            # @@ -a,b +c,d @@: new-side line numbers start at c
+            n = int(ln.split("+", 1)[1].split(" ", 1)[0].split(",")[0])
+        elif ln.startswith("+"):
+            rows.append(("+", path or "", n, ln[1:]))
+            n += 1
+        elif ln.startswith("-"):
+            rows.append(("-", path or "", 0, ln[1:]))
+    return rows
+
+
+def _open_branches(root: Path, tip: str) -> list[str]:
+    """Local branches not merged into main and not containing `tip` (those are this change)."""
+    rc, out = _run_git(root, "for-each-ref", "--format=%(refname:short)",
+                       f"--no-merged={MAIN_REF}", "refs/heads/")
+    if rc != 0:
+        raise LedgerError(f"could not list branches not merged into {MAIN_REF}")
+    names = []
+    for b in out.splitlines():
+        if b and _run_git(root, "merge-base", "--is-ancestor", tip, b)[0] != 0:
+            names.append(b)
+    return names
+
+
+def keep_conflicts(root: Path, tip: str, tokens: list[str]) -> list[dict]:
+    """One dict per kept token that another open branch removes while this tip adds it."""
+    tokens = list(dict.fromkeys(tokens))
+    if not tokens:
+        return []
+    mine = _diff_lines(root, f"{MAIN_REF}...{tip}")
+    pats = {t: _token_re(t) for t in tokens}
+    added = {t: [f"{p}:{n}: {x}" for s, p, n, x in mine if s == "+" and pats[t].search(x)]
+             for t in tokens}
+    todo = [t for t in tokens if added[t]]
+    if not todo:
+        return []
+    removers = {t: [] for t in todo}
+    for b in _open_branches(root, tip):          # bounded: the local branch list
+        rows = _diff_lines(root, f"{MAIN_REF}...{b}")
+        for t in todo:
+            plus = sum(len(pats[t].findall(x)) for s, _, _, x in rows if s == "+")
+            minus = sum(len(pats[t].findall(x)) for s, _, _, x in rows if s == "-")
+            if minus > plus:
+                removers[t].append(b)
+    out = []
+    for t in todo:
+        if not removers[t]:
+            continue
+        rc, grep = _run_git(root, "grep", "-c", "-i", "-w", "-F", "-e", t, tip, "--")
+        total = sum(int(ln.rsplit(":", 1)[1]) for ln in grep.splitlines() if ln) if rc == 0 else 0
+        out.append({"token": t, "removed_by": removers[t], "added": added[t],
+                    "carried": max(0, total - len(added[t]))})
+    return out
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -153,6 +256,9 @@ def main(argv: list[str] | None = None) -> int:
     rec.add_argument("--files", type=int, default=None, help="files the pass scanned")
     rec.add_argument("--accept", action="append", default=[],
                      help="an accepted ambiguous entry, FILE:TOKEN (repeatable)")
+    rec.add_argument("--keep-public", action="append", default=[],
+                     help="a KEEP verdict resting on prior exposure, FILE:TOKEN (repeatable); "
+                          "refused while another open branch removes the token (L78)")
     chk = sub.add_parser("check")
     chk.add_argument("--tip", required=True)
     args = ap.parse_args(argv)
@@ -171,8 +277,32 @@ def main(argv: list[str] | None = None) -> int:
     in_worktree = main.resolve() != root.resolve()
     ledger = str(main / LEDGER)
     if args.command == "record":
+        try:
+            kept = parse_entries(args.keep_public) + parse_entries(args.accept)
+        except ValueError as e:
+            return _out({"status": "error", "code": "bad_entry", "message": str(e)}, 2)
+        # No main ref (a scratch repo): there is no "not merged into main" to check against,
+        # so the check is skipped and the row says so (the real repo always has main).
+        has_main = _run_git(root, "rev-parse", "--verify", "--quiet",
+                            f"refs/heads/{MAIN_REF}")[0] == 0
+        try:
+            conflicts = keep_conflicts(root, commit_of(root, args.tip),
+                                       [t for _, t in kept]) if has_main else []
+        except LedgerError as e:
+            return _out({"status": "error", "code": "removal_check_failed",
+                         "message": f"{e}; nothing recorded"}, 2)
+        if conflicts:
+            return _out({"status": "error", "code": "keep_under_removal", "conflicts": conflicts,
+                         "message": "a KEEP verdict cannot rest on prior exposure while another "
+                                    "open branch removes the token: this change ADDS the lines "
+                                    "listed under 'added' (the 'carried' instances were already "
+                                    "on main). Treat the added lines as REMOVE; nothing "
+                                    "recorded"}, 1)
         row = {"kind": "audit", "verdict": "clean", "tree": tree, "tip": args.tip,
-               "recorded": _now(), "files_scanned": args.files, "accepted": args.accept}
+               "recorded": _now(), "files_scanned": args.files, "accepted": args.accept,
+               "keep_public": args.keep_public,
+               "removal_check": ("ran" if has_main else f"not run: no {MAIN_REF} ref")
+               if kept else "no kept tokens"}
         append_row(main, row)
         if in_worktree:
             # The worktree's copy too: a push run from the worktree, and land_branch

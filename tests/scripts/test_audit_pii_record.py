@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""L78 (owner-approved 2026-11-29, swarm 112926b S8): a clean /audit-pii record cannot rest on
+"the token is already public" while another open branch is removing that token.
+
+Origin: on 2026-11-28 a section added new instances of a token and recorded a clean pass with
+a KEEP verdict because the token was already on main, while a sibling branch was removing it
+from the repo (S5-8bb98d.md L14; ORG-67-f68688.md Org mistakes 8). The rule lived in the
+skill as prose; here it is a check in the recorder: `record` refuses when a token it is told
+was kept (--keep-public, or --accept) is net-removed by another branch not merged into main
+AND this tip adds instances against main. The refusal lists the lines this change ADDS apart
+from the instances it only CARRIES.
+
+Token fixtures are invented and never real: this file is a public artifact.
+"""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+RECORD = ROOT / "tools" / "audit_pii_record.py"
+sys.path.insert(0, str(ROOT / "tools"))
+import audit_pii_record as apr  # noqa: E402
+
+TOKEN = "Quorblex"
+
+
+def _git(repo, *args):
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+def _commit(repo, rel, text, msg="c"):
+    p = repo / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", msg)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def repo(tmp_path):
+    """main carries the token in docs/a.md; `remover` deletes it; `feat` is this change."""
+    r = tmp_path / "r"
+    r.mkdir()
+    _git(r, "init", "-q", "-b", "main")
+    _git(r, "config", "user.email", "t@example.com")
+    _git(r, "config", "user.name", "t")
+    (r / ".gitignore").write_text("tools/.*\n")
+    _commit(r, "docs/a.md", f"intro\nsee {TOKEN} here\n")
+    _git(r, "checkout", "-qb", "remover")
+    _commit(r, "docs/a.md", "intro\nsee the example here\n", "remove the token")
+    _git(r, "checkout", "-q", "main")
+    _git(r, "checkout", "-qb", "feat")
+    return r
+
+
+def _record(repo, *extra):
+    tip = _git(repo, "rev-parse", "HEAD")
+    p = subprocess.run([sys.executable, str(RECORD), "--repo-root", str(repo), "record",
+                        "--tip", tip, *extra], capture_output=True, text=True)
+    return p.returncode, json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def _ledger(repo):
+    f = repo / apr.LEDGER
+    return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+
+
+def test_refuses_keep_on_a_token_another_branch_removes_when_this_tip_adds_it(repo):
+    _commit(repo, "docs/b.md", f"new line about {TOKEN}\n")
+    code, out = _record(repo, "--keep-public", f"docs/b.md:{TOKEN}")
+    assert code == 1 and out["code"] == "keep_under_removal", out
+    (c,) = out["conflicts"]
+    assert c["token"] == TOKEN and c["removed_by"] == ["remover"]
+    assert c["added"] == [f"docs/b.md:1: new line about {TOKEN}"]
+    assert c["carried"] == 1                   # docs/a.md's instance, only carried
+    assert _ledger(repo) == [], "a refused pass must write no record"
+
+
+def test_accept_entries_are_checked_too(repo):
+    _commit(repo, "docs/b.md", f"new line about {TOKEN}\n")
+    code, out = _record(repo, "--accept", f"docs/b.md:{TOKEN}")
+    assert code == 1 and out["code"] == "keep_under_removal", out
+
+
+def test_match_is_word_bounded_and_case_insensitive(repo):
+    _commit(repo, "docs/b.md", f"the {TOKEN.lower()} again\nand {TOKEN}ish is another word\n")
+    code, out = _record(repo, "--keep-public", f"docs/b.md:{TOKEN}")
+    assert code == 1, out
+    assert out["conflicts"][0]["added"] == [f"docs/b.md:1: the {TOKEN.lower()} again"]
+
+
+def test_records_when_this_tip_only_carries_the_token(repo):
+    _commit(repo, "docs/c.md", "unrelated\n")
+    code, out = _record(repo, "--keep-public", f"docs/a.md:{TOKEN}")
+    assert code == 0, out
+    (row,) = _ledger(repo)
+    assert row["keep_public"] == [f"docs/a.md:{TOKEN}"]
+
+
+def test_records_when_no_open_branch_removes_the_token(repo):
+    _git(repo, "branch", "-D", "remover")
+    _commit(repo, "docs/b.md", f"new line about {TOKEN}\n")
+    assert _record(repo, "--keep-public", f"docs/b.md:{TOKEN}")[0] == 0
+
+
+def test_a_remover_already_merged_into_main_does_not_count(repo):
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "land remover", "remover")
+    _git(repo, "checkout", "-q", "feat")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "sync", "main")
+    _commit(repo, "docs/b.md", f"new line about {TOKEN}\n")
+    assert _record(repo, "--keep-public", f"docs/b.md:{TOKEN}")[0] == 0
+
+
+def test_a_branch_that_contains_this_tip_is_not_another_branch(repo):
+    _git(repo, "branch", "-D", "remover")
+    _commit(repo, "docs/b.md", f"new line about {TOKEN}\n")
+    _git(repo, "checkout", "-qb", "stacked")          # stacked on feat, removes nothing
+    assert _record(repo, "--keep-public", f"docs/b.md:{TOKEN}")[0] == 0
+
+
+def test_a_branch_that_moves_the_token_is_not_removing_it(repo):
+    _git(repo, "branch", "-D", "remover")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "checkout", "-qb", "mover")
+    (repo / "docs" / "a.md").write_text("intro\n")
+    _commit(repo, "docs/z.md", f"moved: {TOKEN}\n", "move")
+    _git(repo, "checkout", "-q", "feat")
+    _commit(repo, "docs/b.md", f"new line about {TOKEN}\n")
+    assert _record(repo, "--keep-public", f"docs/b.md:{TOKEN}")[0] == 0
+
+
+def test_malformed_keep_entry_is_refused(repo):
+    code, out = _record(repo, "--keep-public", "no-colon-here")
+    assert code == 2 and out["code"] == "bad_entry", out
+
+
+def test_the_row_says_whether_the_removal_check_ran(repo):
+    _commit(repo, "docs/c.md", "unrelated\n")
+    assert _record(repo, "--keep-public", f"docs/a.md:{TOKEN}")[0] == 0
+    assert _record(repo)[0] == 0
+    assert [r["removal_check"] for r in _ledger(repo)] == ["ran", "no kept tokens"]
+
+
+def test_no_main_ref_records_and_says_the_check_did_not_run(repo):
+    _git(repo, "branch", "-m", "main", "trunk")
+    _commit(repo, "docs/b.md", f"new line about {TOKEN}\n")
+    assert _record(repo, "--keep-public", f"docs/b.md:{TOKEN}")[0] == 0
+    assert _ledger(repo)[-1]["removal_check"] == "not run: no main ref"

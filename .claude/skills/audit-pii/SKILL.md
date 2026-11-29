@@ -39,6 +39,11 @@ Per `memory/feedback_nick_pii_redaction_boundary`:
 - **SCRUB (leak):** pipeline/target companies, recruiter and contact names, real
   emails/phones, side-venture names, donor/WPI work, anything sealed.
 - **Ambiguous → flag, don't auto-edit.** Surface it and let the user decide.
+- **KEEP because "already public" is not final while another branch removes the token (L78,
+  2026-11-29).** Pass every such token to Step 3b as `--keep-public FILE:TOKEN`. The recorder
+  refuses (`keep_under_removal`) when an unmerged branch removes the token and this change ADDS
+  instances. It lists the added lines apart from the carried ones. Treat the added lines as
+  REMOVE. A KEEP you do not declare is not checked.
 
 ## Steps
 
@@ -353,7 +358,7 @@ then, record it for the commit that will be pushed:
 
 ```bash
 PYTHONIOENCODING=utf-8 python3 tools/audit_pii_record.py record --tip "$(git rev-parse HEAD)" \
-  --files <N scanned> [--accept FILE:TOKEN ...]
+  --files <N scanned> [--accept FILE:TOKEN ...] [--keep-public FILE:TOKEN ...]
 ```
 
 - `--tip` is the commit being pushed. The record is keyed to its TREE, so rewording a commit
@@ -362,6 +367,9 @@ PYTHONIOENCODING=utf-8 python3 tools/audit_pii_record.py record --tip "$(git rev
   messages before pushing. Audit after the
   last commit, not before it.
 - `--accept` repeats each ambiguous entry you passed to `--accept-ambiguous` in Step 1.
+- `--keep-public` names each KEEP whose reason is that the token is already public. Both
+  lists are checked against unmerged branches that remove the token. A `keep_under_removal`
+  refusal writes no record: change the added lines, then audit again.
 - Never write a record for a pass with any SCRUB or unresolved AMBIGUOUS finding, for a pass
   whose semantic subagent did not run, or for a tree you did not scan.
 - Check with `python3 tools/audit_pii_record.py check --tip <sha>` (exit 0 = recorded).
