@@ -751,3 +751,45 @@ def test_F9_with_no_last_updated_line_the_fire_date_is_the_folder_date(tmp_path)
 def test_F9_a_folder_with_no_date_falls_back_to_empty(tmp_path):
     repo = _swarm_repo(tmp_path, folder="lessons-misc", text="# Lessons\n\n1. **A lesson.** x\n")
     assert ll.read_swarm_lessons(repo, _mem_with(tmp_path))[0]["when"] == ""
+
+
+# ---- S6 mutation survivors (11-29)
+def test_a_folder_date_that_is_not_a_calendar_day_is_empty(tmp_path):
+    """Kills learning_ledger.py:146 RETURN_NONE .2 (None instead of "")."""
+    repo = _swarm_repo(tmp_path, folder="lessons-1340", text="# Lessons\n\n1. **A lesson.** x\n")
+    assert ll.read_swarm_lessons(repo, _mem_with(tmp_path))[0]["when"] == ""
+
+
+def test_a_blank_jsonl_line_is_not_a_defect(tmp_path):
+    """Kills learning_ledger.py:178 IF_FALSE and :179 DROP_CONTINUE (blank line read as JSON)."""
+    repo = tmp_path / "repo"
+    d = repo / "output" / "lessons-1129b"
+    d.mkdir(parents=True)
+    row = {"at": "2026-11-29T16:00:00+00:00", "swarm": "1129b", "session": "S6", "kind": "mistake",
+           "lesson": "Guessed a time again."}
+    (d / "lessons.jsonl").write_text(json.dumps(row) + "\n\n", encoding="utf-8")
+    recs = ll.read_swarm_lessons(repo, _mem_with(tmp_path))
+    assert len(recs) == 1 and "defect" not in recs[0]["evidence"]
+
+
+def test_a_jsonl_row_that_breaks_the_schema_is_a_defect_record(tmp_path):
+    """Kills learning_ledger.py:183 IF_FALSE (a schema failure read as a lesson)."""
+    repo = tmp_path / "repo"
+    d = repo / "output" / "lessons-1129b"
+    d.mkdir(parents=True)
+    (d / "lessons.jsonl").write_text(json.dumps({"lesson": "no kind or session here"}) + "\n",
+                                     encoding="utf-8")
+    recs = ll.read_swarm_lessons(repo, _mem_with(tmp_path))
+    assert len(recs) == 1 and "row defect" in recs[0]["evidence"]
+
+
+def test_a_present_lessons_file_and_tracker_are_not_absent(tmp_path):
+    """Kills learning_ledger.py:390 IF_TRUE and :394 IF_TRUE (always reported absent)."""
+    mem = tmp_path / "mem"; mem.mkdir()
+    repo = tmp_path / "repo"
+    (repo / "memory").mkdir(parents=True)
+    (repo / "coaching").mkdir()
+    (repo / "memory" / "lessons.md").write_text("# empty\n", encoding="utf-8")
+    (repo / "coaching" / "anti-pattern-tracker.md").write_text("# empty\n", encoding="utf-8")
+    absent = ll.absent_lanes(repo, mem)
+    assert "lessons-1" not in absent and "lessons-2" not in absent and "anti-pattern" not in absent

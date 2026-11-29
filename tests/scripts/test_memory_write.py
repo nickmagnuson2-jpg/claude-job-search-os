@@ -363,3 +363,47 @@ def test_F10_a_lesson_that_proposes_or_creates_the_rule_goes_to_nick(tmp_path, m
     repo = _swarm_with(tmp_path, mem, {"lessons-1128/a.md": f"Last updated: 2026-11-28\n\n1. {text}\n"})
     code, out, _ = run(["bump-from-lessons", "--repo-root", str(repo), "--dry-run"], mem)
     assert out["bump"] == [] and len(out["to_nick"]) == 1
+
+
+# ---- S6 mutation survivors (11-29)
+OTHER_RULE = RULE.replace("feedback_example_rule", "feedback_other_rule")
+
+
+def test_a_lesson_naming_two_rules_goes_to_nick_and_is_never_bumped(tmp_path, mem):
+    """Kills memory_write.py:164 IF_FALSE, :165 DROP_CALL, :166 DROP_CONTINUE."""
+    (mem / "feedback_other_rule.md").write_text(OTHER_RULE, encoding="utf-8")
+    repo = _swarm_with(tmp_path, mem, {"lessons-1128/a.md": "Last updated: 2026-11-28\n\n"
+                                       "1. **Two.** feedback_example_rule.md or feedback_other_rule.md fired.\n"})
+    code, out, p = run(["bump-from-lessons", "--repo-root", str(repo), "--dry-run"], mem)
+    assert code == 0, p.stderr
+    assert out["bump"] == []
+    assert [x["why"] for x in out["to_nick"]] == ["names more than one rule"]
+
+
+def test_a_lesson_with_no_date_goes_to_nick_and_is_never_bumped(tmp_path, mem):
+    """Kills memory_write.py:171 IF_FALSE, :172 DROP_CALL, :173 DROP_CONTINUE."""
+    repo = _swarm_with(tmp_path, mem, {"lessons-misc/a.md": "# Lessons\n\n"
+                                       "1. **One.** feedback_example_rule.md fired.\n"})
+    code, out, p = run(["bump-from-lessons", "--repo-root", str(repo), "--dry-run"], mem)
+    assert code == 0, p.stderr
+    assert out["bump"] == []
+    assert [x["why"] for x in out["to_nick"]] == ["no YYYY-MM-DD date for the fire"]
+
+
+def test_an_enabled_bump_the_rule_refuses_is_listed_as_refused(tmp_path, mem, monkeypatch, capsys):
+    """Kills memory_write.py:204 DROP_CALL and :205 DROP_CONTINUE (refusal lost or crash)."""
+    sys.path.insert(0, str(REPO / "tools"))
+    import memory_write as mw
+    repo = tmp_path / "repo"
+    d = repo / "output" / "lessons-1128"
+    d.mkdir(parents=True)
+    (d / "a.md").write_text("Last updated: 2026-11-28\n\n1. **One.** feedback_example_rule.md fired.\n",
+                            encoding="utf-8")
+    monkeypatch.setattr(mw, "AUTO_BUMP_ENABLED", True)
+    monkeypatch.setenv("CLAUDECODE", "1")
+    assert mw.main(["--memory-dir", str(mem), "bump-from-lessons", "--repo-root", str(repo)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["bumped"] == []
+    assert [r["rule"] for r in out["refused"]] == ["feedback_example_rule.md"]
+    assert out["refused"][0]["reasons"]
+    assert text(mem) == RULE

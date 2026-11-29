@@ -107,3 +107,56 @@ def test_one_validator_is_shared_with_check():
     import swarm_lessons_write as sw
     assert sw.validate({"swarm": "1129b", "session": "S6", "kind": "mistake",
                         "lesson": "long enough lesson text", "at": "2026-11-29T00:00:00+00:00"}) == []
+
+
+# ---- S6 mutation survivors (11-29)
+GOOD_ROW = {"swarm": "1129b", "session": "S6", "kind": "mistake",
+            "lesson": "long enough lesson text", "at": "2026-11-29T00:00:00+00:00"}
+
+
+def test_imports_as_a_package_from_the_repo_root_with_no_path_help():
+    """Kills swarm_lessons_write.py:36 DROP_CALL (tools.<name> import cannot find inbox_lock)."""
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    r = subprocess.run([sys.executable, "-c", "import tools.swarm_lessons_write as m; print(m.KINDS[0])"],
+                       cwd=str(REPO), env=env, text=True, capture_output=True, timeout=20)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "mistake"
+
+
+def test_a_row_that_is_not_an_object_is_refused_by_name():
+    """Kills swarm_lessons_write.py:50 IF_FALSE and :51 RETURN_NONE."""
+    import swarm_lessons_write as sw
+    assert sw.validate(["a", "list"]) == ["row: not a JSON object"]
+
+
+def test_an_at_that_is_not_iso_is_refused():
+    """Kills swarm_lessons_write.py:62 IF_FALSE and :63 DROP_CALL."""
+    import swarm_lessons_write as sw
+    assert sw.validate(dict(GOOD_ROW, at="yesterday")) == ["at: not an ISO timestamp"]
+
+
+def test_add_refuses_with_exit_1_when_the_lock_is_held(tmp_path, monkeypatch, capsys):
+    """Kills swarm_lessons_write.py:97 RETURN_NONE (lock timeout returned None, exit 0)."""
+    import swarm_lessons_write as sw
+
+    def held(*a, **k):
+        raise sw.inbox_lock.LockTimeout("held")
+    monkeypatch.setattr(sw.inbox_lock, "file_lock", held)
+    assert sw.main(["--root", str(tmp_path), *GOOD]) == 1
+    assert "locked by another writer" in json.loads(capsys.readouterr().out)["reasons"][0]
+
+
+def test_check_of_a_swarm_with_no_file_is_clean(tmp_path):
+    """Kills swarm_lessons_write.py:106 IF_FALSE and :107 DROP_CONTINUE (reads a missing file)."""
+    code, out, p = run(["check", "--swarm", "1130"], tmp_path)
+    assert code == 0, p.stderr
+    assert out["rows"] == 0 and out["defects"] == []
+
+
+def test_check_skips_a_blank_line(tmp_path):
+    """Kills swarm_lessons_write.py:109 IF_FALSE and :110 DROP_CONTINUE (blank line as a defect)."""
+    run(GOOD, tmp_path)
+    f = tmp_path / "output" / "lessons-1129b" / "lessons.jsonl"
+    f.write_text(f.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    code, out, _ = run(["check"], tmp_path)
+    assert code == 0 and out["defects"] == [] and out["rows"] == 1

@@ -539,3 +539,61 @@ def test_backfill_cli_runs_without_transcripts(tmp_path, monkeypatch):
                        capture_output=True, text=True, env=env, timeout=60)
     assert p.returncode == 0, p.stderr
     assert json.loads(p.stdout)["asks"] == 0
+
+
+# ---------------------------------------------------------------- S6 mutation survivors (11-29)
+def _fake_repo(base):
+    root = base / "repo"
+    (root / ".git").mkdir(parents=True)
+    return root
+
+
+def test_folder_cwds_skips_a_line_that_is_not_json(tmp_path):
+    """Kills ask_capture.py:177 DROP_CONTINUE (a bad first line left `o` unbound)."""
+    d = tmp_path / "f"
+    d.mkdir()
+    (d / "t.jsonl").write_text("not json\n" + json.dumps({"cwd": "/x/y"}) + "\n", encoding="utf-8")
+    assert ac._folder_cwds(d) == {"/x/y"}
+
+
+def test_branches_is_an_empty_set_when_git_cannot_run(monkeypatch, tmp_path):
+    """Kills ask_capture.py:192 RETURN_NONE (None instead of an empty set)."""
+    def boom(*a, **k):
+        raise OSError("no git")
+    monkeypatch.setattr(subprocess, "run", boom)
+    assert ac._branches(tmp_path) == set()
+
+
+def test_the_main_folder_is_listed_once_when_its_name_matches_the_worktree_glob(tmp_path, monkeypatch):
+    """Kills ask_capture.py:210 IF_FALSE and :211 DROP_CONTINUE (main folder added twice)."""
+    cfg = tmp_path / "cfg"
+    root = _fake_repo(tmp_path / "x-claude-worktrees-y")
+    main_dir = _session_folder(cfg, str(root).replace("/", "-"), root)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cfg))
+    assert ac.default_transcript_dirs(root) == [main_dir]
+
+
+def test_a_live_worktree_not_named_for_a_branch_belongs(tmp_path, monkeypatch):
+    """Kills ask_capture.py:214 IF_FALSE (a live worktree judged only by its folder name)."""
+    cfg = tmp_path / "cfg"
+    root = _fake_repo(tmp_path)
+    (root / ".git" / "worktrees" / "wt1").mkdir(parents=True)
+    wt = tmp_path / "wts" / "not-a-branch-name"
+    wt.mkdir(parents=True)
+    (wt / ".git").write_text(f"gitdir: {root}/.git/worktrees/wt1\n", encoding="utf-8")
+    ours = _session_folder(cfg, "-x-claude-worktrees-not-a-branch-name", wt)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cfg))
+    assert ours in ac.default_transcript_dirs(root)
+
+
+def test_local_branches_are_read_once_per_resolve(tmp_path, monkeypatch):
+    """Kills ask_capture.py:218 IF_TRUE (one git call per gone worktree instead of one in all)."""
+    cfg = tmp_path / "cfg"
+    root = _fake_repo(tmp_path)
+    _session_folder(cfg, "-x-claude-worktrees-gone-1", tmp_path / "wts" / "gone-1")
+    _session_folder(cfg, "-x-claude-worktrees-gone-2", tmp_path / "wts" / "gone-2")
+    calls = []
+    monkeypatch.setattr(ac, "_branches", lambda main: calls.append(main) or {"gone-1", "gone-2"})
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cfg))
+    assert len(ac.default_transcript_dirs(root)) == 2
+    assert len(calls) == 1

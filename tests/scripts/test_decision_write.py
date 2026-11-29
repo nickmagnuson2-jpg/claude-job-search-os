@@ -1853,3 +1853,12 @@ def test_F1_an_untied_capture_after_the_pick_leaves_the_pick_blind():
                            "owner row (Recommended)", at(2.5))
     c = dw.ladder(evs, now=t0 + timedelta(days=2), captures=caps)["scope"]
     assert c["first_picks_fed"] == 1
+
+
+# ---- S6 mutation survivors (11-29)
+def test_an_owner_that_resolves_outside_workstreams_is_unrouted(tmp_path):
+    """Kills decision_write.py:359 RETURN_NONE (the Refusal route came back None)."""
+    p = dw.paths(tmp_path)
+    p["workstreams"].mkdir(parents=True)
+    route = dw.owner_row_route(p, "../../escape")
+    assert route.startswith("UNROUTED: ") and "outside" in route
