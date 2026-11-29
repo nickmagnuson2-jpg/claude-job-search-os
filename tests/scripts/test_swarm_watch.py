@@ -1,0 +1,421 @@
+"""tools/swarm_watch.py: the org's watch of every live section's newest log heading.
+
+Before this tool the org copied a watch script into each run's folder with typed DAYS and
+LABELS (watch1127, watch1128, watch1129). The properties under test:
+  * a heading from an earlier run for the same label does not count after --since
+    (the planted positive control the S10 brief names);
+  * the heading pattern comes from workstream_write.py's own format, so a change there
+    reaches the watch without a second copy;
+  * labels come from the brief's `### S<n>:` headings, and S1 never claims an S10 heading;
+  * a live label past its threshold is STALE and exits 1; an idle one is not.
+"""
+import json
+import re
+import pytest
+import os
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+TOOLS = REPO_ROOT / "tools"
+sys.path.insert(0, str(TOOLS))
+
+import swarm_watch as sw  # noqa: E402
+import workstream_write as ww  # noqa: E402
+
+BRIEF = """# Run
+
+## Sections
+### S1: first | moves: speed
+### S2: second | moves: speed
+### S10: tenth | moves: speed
+"""
+
+
+def _heading(stamp: str, title: str) -> str:
+    # Built with the writer's own format, so the fixture is what the writer would append.
+    return ww.HEADING_FMT.format(stamp=stamp, title=title)
+
+
+def _ws(tmp_path: Path, lines: list[str], name: str = "orchestration.md") -> Path:
+    d = tmp_path / "workstreams"
+    d.mkdir(exist_ok=True)
+    (d / name).write_text("# Orchestration\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
+    return d
+
+
+def test_labels_come_from_brief_section_headings():
+    assert sw.section_labels(BRIEF) == ["S1", "S2", "S10"]
+
+
+def test_earlier_run_heading_does_not_count_after_since(tmp_path):
+    """Positive control: S2's only heading is from the earlier run, so it reads as NONE."""
+    d = _ws(tmp_path, [
+        _heading("2026-11-27 23:10", "S2: earlier run, same label"),
+        _heading("2026-11-28 12:30", "S1: this run"),
+    ])
+    since = datetime(2026, 11, 28, 12, 0)
+    latest = sw.latest_headings(sorted(d.glob("*.md")), ["S1", "S2", "S10"], since)
+    assert "S2" not in latest
+    assert latest["S1"].ts == datetime(2026, 11, 28, 12, 30)
+    # Same file with an earlier --since: the earlier-run heading does count.
+    latest_all = sw.latest_headings(sorted(d.glob("*.md")), ["S1", "S2"], datetime(2026, 11, 27))
+    assert latest_all["S2"].ts == datetime(2026, 11, 27, 23, 10)
+
+
+def test_s1_does_not_claim_an_s10_heading(tmp_path):
+    d = _ws(tmp_path, [_heading("2026-11-28 12:30", "S10: tenth lane")])
+    latest = sw.latest_headings(sorted(d.glob("*.md")), ["S1", "S10"], datetime(2026, 11, 28))
+    assert "S1" not in latest
+    assert latest["S10"].title.startswith("S10:")
+
+
+def test_newest_heading_wins_across_files(tmp_path):
+    d = _ws(tmp_path, [_heading("2026-11-28 12:10", "S1: older")], "a.md")
+    _ws(tmp_path, [_heading("2026-11-28 12:40", "S1: newer")], "b.md")
+    latest = sw.latest_headings(sorted(d.glob("*.md")), ["S1"], datetime(2026, 11, 28))
+    assert latest["S1"].file == "b.md"
+    assert latest["S1"].ts == datetime(2026, 11, 28, 12, 40)
+
+
+def test_heading_pattern_follows_the_writer_format(monkeypatch, tmp_path):
+    """A change to the writer's format changes what the watch reads: no second copy to drift."""
+    monkeypatch.setattr(ww, "HEADING_FMT", "## {stamp} via writer | {title}")
+    d = _ws(tmp_path, ["## 2026-11-28 12:30 via writer | S1: new format",
+                       "## 2026-11-28 12:40 by `date` | S1: old format"])
+    latest = sw.latest_headings(sorted(d.glob("*.md")), ["S1"], datetime(2026, 11, 28))
+    assert latest["S1"].ts == datetime(2026, 11, 28, 12, 30)
+
+
+def test_body_text_naming_a_label_is_not_a_heading(tmp_path):
+    d = _ws(tmp_path, ["- note: | S1: mentioned in a body line 2026-11-28 12:50"])
+    assert sw.latest_headings(sorted(d.glob("*.md")), ["S1"], datetime(2026, 11, 28)) == {}
+
+
+def test_classify_stale_live_and_idle():
+    now = datetime(2026, 11, 28, 13, 0)
+    latest = {
+        "S1": sw.Heading(datetime(2026, 11, 28, 12, 45), "o.md", "S1: fresh"),
+        "S2": sw.Heading(datetime(2026, 11, 28, 12, 20), "o.md", "S2: old"),
+        "ORG 9f": sw.Heading(datetime(2026, 11, 28, 12, 20), "o.md", "ORG 9f: old"),
+    }
+    rows = sw.classify(latest, ["S1", "S2", "S10"], live={"S1", "S2"}, org_labels=["ORG 9f"],
+                       now=now, stale_min=30, org_stale_min=45)
+    flags = {r["label"]: r["flag"] for r in rows}
+    assert flags == {"S1": "ok", "S2": "STALE", "S10": "idle-none", "ORG 9f": "ok"}
+    # At exactly the threshold the label is stale (watch1129 used >=).
+    rows = sw.classify(latest, ["S1"], live={"S1"}, org_labels=[], now=datetime(2026, 11, 28, 13, 15),
+                       stale_min=30, org_stale_min=45)
+    assert rows[0]["flag"] == "STALE"
+
+
+def test_live_label_with_no_heading_is_stale():
+    rows = sw.classify({}, ["S1"], live={"S1"}, org_labels=[], now=datetime(2026, 11, 28, 13, 0),
+                       stale_min=30, org_stale_min=45)
+    assert rows[0]["flag"] == "STALE" and rows[0]["ts"] is None
+
+
+def test_capacity_last_row(tmp_path):
+    p = tmp_path / "cap.tsv"
+    p.write_text("time\tmem\n2026-11-28 12:00:00\t41\n2026-11-28 12:02:00\t38\n", encoding="utf-8")
+    assert sw.capacity_last_row(p) == {"time": "2026-11-28 12:02:00", "mem": "38"}
+    assert sw.capacity_last_row(tmp_path / "missing.tsv") is None
+    (tmp_path / "hdr.tsv").write_text("time\tmem\n", encoding="utf-8")
+    assert sw.capacity_last_row(tmp_path / "hdr.tsv") is None
+
+
+def _run(*args):
+    return subprocess.run([sys.executable, str(TOOLS / "swarm_watch.py"), *args],
+                          capture_output=True, text=True, env={"PYTHONIOENCODING": "utf-8", "PATH": "/usr/bin:/bin"})
+
+
+def test_cli_json_exit_1_on_stale_and_since_required(tmp_path):
+    brief = tmp_path / "brief.md"
+    brief.write_text(BRIEF, encoding="utf-8")
+    d = _ws(tmp_path, [_heading("2026-11-28 12:30", "S1: this run")])
+    r = _run("--brief", str(brief), "--workstreams", str(d), "--no-suite", "--json")
+    assert r.returncode == 2  # --since is required: no default that admits an earlier run
+    r = _run("--brief", str(brief), "--workstreams", str(d), "--no-suite", "--json",
+             "--since", "2026-11-28 12:00", "--now", "2026-11-28 12:40", "--live", "S1", "S2")
+    out = json.loads(r.stdout)
+    assert r.returncode == 1, r.stderr
+    flags = {row["label"]: row["flag"] for row in out["labels"]}
+    assert flags["S1"] == "ok" and flags["S2"] == "STALE" and flags["S10"] == "idle-none"
+    r = _run("--brief", str(brief), "--workstreams", str(d), "--no-suite", "--json",
+             "--since", "2026-11-28 12:00", "--now", "2026-11-28 12:40", "--live", "S1")
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_cli_unknown_live_label_is_a_usage_error(tmp_path):
+    brief = tmp_path / "brief.md"
+    brief.write_text(BRIEF, encoding="utf-8")
+    d = _ws(tmp_path, [])
+    r = _run("--brief", str(brief), "--workstreams", str(d), "--no-suite",
+             "--since", "2026-11-28 12:00", "--live", "S7")
+    assert r.returncode == 2
+    assert "S7" in r.stdout + r.stderr
+
+
+# --- mutation r1 survivors (2026-11-28): branch spots, wrappers and main() -------------------
+
+def test_duplicate_section_headings_give_one_label():
+    assert sw.section_labels("## Sections\n### S1: a\n### S2: b\n### S1: again\n") == ["S1", "S2"]
+
+
+def test_labels_follow_the_launcher_parser():
+    """Grok r1 F2: commented-out sections do not count; L lanes do; only the Sections block."""
+    text = ("# Run\n### S98: outside the Sections block\n<!--\n### S99: parked | moves: speed\n-->\n"
+            "## Sections\n### L1: load | moves: speed\n### S1: first | moves: speed\n## Org work\n")
+    assert sw.section_labels(text) == ["L1", "S1"]
+
+
+def test_stamp_pattern_follows_the_writer_format(monkeypatch, tmp_path):
+    """Grok r1 F4: the stamp regex comes from STAMP_FMT, not a second copy."""
+    monkeypatch.setattr(ww, "STAMP_FMT", "%Y-%m-%d %H:%M:%S")
+    d = _ws(tmp_path, ["## 2026-11-28 12:30:05 by `date` | S1: with seconds"])
+    latest = sw.latest_headings(sorted(d.glob("*.md")), ["S1"], datetime(2026, 11, 28))
+    assert latest["S1"].ts == datetime(2026, 11, 28, 12, 30, 5)
+
+
+def test_an_impossible_stamp_is_reported_not_fatal(tmp_path):
+    """Grok r1 F3: one bad heading must not kill the watch."""
+    d = _ws(tmp_path, [_heading("2026-13-40 99:99", "S1: bad stamp"), _heading("2026-11-28 12:30", "S1: good")])
+    bad = []
+    latest = sw.latest_headings(sorted(d.glob("*.md")), ["S1"], datetime(2026, 11, 28), bad=bad)
+    assert latest["S1"].title == "S1: good"
+    assert bad == ["orchestration.md:3"]
+
+
+def test_cli_live_with_no_ids_is_a_usage_error(tmp_path):
+    """Grok r1 F1: `--live` with nothing after it used to make every lane idle, exit 0."""
+    d = _ws(tmp_path, [])
+    r = _run("--brief", str(_brief(tmp_path)), "--workstreams", str(d), "--no-suite", "--json",
+             "--since", "2026-11-28 12:00", "--live")
+    assert r.returncode == 2
+
+
+def test_cli_since_filters_an_earlier_run_heading(tmp_path):
+    """Grok r1 F5: the CLI itself passes --since through (planted earlier-run heading for S2)."""
+    d = _ws(tmp_path, [_heading("2026-11-27 23:50", "S2: earlier run"), _heading("2026-11-28 12:30", "S1: this run")])
+    args = ["--brief", str(_brief(tmp_path)), "--workstreams", str(d), "--no-suite", "--json",
+            "--now", "2026-11-28 12:40", "--live", "S1", "S2"]
+    r = _run(*args, "--since", "2026-11-28 12:00")
+    rows = {x["label"]: x for x in json.loads(r.stdout)["labels"]}
+    assert r.returncode == 1 and rows["S2"]["flag"] == "STALE" and rows["S2"]["ts"] is None
+    r = _run(*args, "--since", "2026-11-27 23:00")
+    rows = {x["label"]: x for x in json.loads(r.stdout)["labels"]}
+    assert rows["S2"]["ts"] == "2026-11-27 23:50"
+
+
+def test_no_labels_reads_nothing(tmp_path):
+    d = _ws(tmp_path, [_heading("2026-11-28 12:30", ": empty label")])
+    assert sw.latest_headings(sorted(d.glob("*.md")), [], datetime(2026, 11, 28)) == {}
+
+
+def test_unreadable_file_is_skipped(tmp_path):
+    d = _ws(tmp_path, [_heading("2026-11-28 12:30", "S1: good")], "b.md")
+    (d / "a.md").mkdir()  # a directory named *.md: read_text raises, the file is skipped
+    latest = sw.latest_headings(sorted(d.glob("*.md")), ["S1"], datetime(2026, 11, 28))
+    assert latest["S1"].file == "b.md"
+
+
+def test_an_older_heading_later_in_the_file_does_not_replace_a_newer_one(tmp_path):
+    d = _ws(tmp_path, [_heading("2026-11-28 12:40", "S1: newer"), _heading("2026-11-28 12:10", "S1: older")])
+    latest = sw.latest_headings(sorted(d.glob("*.md")), ["S1"], datetime(2026, 11, 28))
+    assert latest["S1"].title == "S1: newer"
+
+
+def test_suite_status_asks_suite_record():
+    s = sw.suite_status(REPO_ROOT)
+    assert s["rc"] in (0, 1, 2)
+    assert s["state"] == {0: "free", 1: "held", 2: "lock not found"}[s["rc"]]
+    assert isinstance(s["detail"], dict)
+
+
+def test_main_checkout_is_vault_paths_answer():
+    """One definition: swarm_watch asks vault_paths.main_checkout (test_main_checkout_single_source)."""
+    import vault_paths
+    want = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                          capture_output=True, text=True, cwd=TOOLS).stdout.strip()
+    assert sw.main_checkout() == vault_paths.main_checkout(TOOLS.parent) == Path(want).parent
+
+def _brief(tmp_path):
+    p = tmp_path / "brief.md"
+    p.write_text(BRIEF, encoding="utf-8")
+    return p
+
+
+def test_main_text_output(monkeypatch, tmp_path, capsys):
+    d = _ws(tmp_path, [_heading("2026-11-28 12:30", "S1: this run")])
+    cap = tmp_path / "cap.tsv"
+    cap.write_text("time\tmem\n2026-11-28 12:38:00\t44\n", encoding="utf-8")
+    monkeypatch.setattr(sw, "suite_status", lambda root: {"rc": 1, "state": "held", "detail": {"status": "held"}})
+    rc = sw.main(["--brief", str(_brief(tmp_path)), "--workstreams", str(d), "--since", "2026-11-28 12:00",
+                  "--now", "2026-11-28 12:40", "--live", "S1", "--capacity", str(cap)])
+    out = capsys.readouterr().out.splitlines()
+    assert rc == 0
+    assert out[0].split()[:5] == ["S1", "12:30", "10", "min", "ok"] and "S1: this run" in out[0]
+    assert out[1].split() == ["S2", "NONE", "idle-none"]
+    assert out[3] == 'suite: rc 1 (held) {"status": "held"}'
+    assert out[4] == f"capacity: 2026-11-28 12:38:00\t44 ({sw.capacity_note(cap)})"
+    assert out[5].startswith("since 2026-11-28 12:00  now 2026-11-28 12:40")
+
+
+def test_main_text_without_suite_or_capacity(monkeypatch, tmp_path, capsys):
+    d = _ws(tmp_path, [])
+    monkeypatch.setattr(sw, "suite_status", lambda root: (_ for _ in ()).throw(AssertionError("called")))
+    sw.main(["--brief", str(_brief(tmp_path)), "--workstreams", str(d), "--since", "2026-11-28 12:00",
+             "--now", "2026-11-28 12:40", "--no-suite"])
+    out = capsys.readouterr().out
+    assert "suite:" not in out and "capacity:" not in out
+
+
+def test_main_missing_capacity_file_says_so(tmp_path, capsys):
+    d = _ws(tmp_path, [])
+    sw.main(["--brief", str(_brief(tmp_path)), "--workstreams", str(d), "--since", "2026-11-28 12:00",
+             "--no-suite", "--capacity", str(tmp_path / "none.tsv")])
+    assert f"capacity: no data row in {tmp_path / 'none.tsv'}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("brief_text", [None, "# no sections here\n"])
+def test_main_bad_brief_is_a_usage_error(tmp_path, brief_text):
+    p = tmp_path / "brief.md"
+    if brief_text is not None:
+        p.write_text(brief_text, encoding="utf-8")
+    with pytest.raises(SystemExit) as e:
+        sw.main(["--brief", str(p), "--workstreams", str(tmp_path), "--since", "2026-11-28 12:00", "--no-suite"])
+    assert e.value.code == 2
+
+
+def test_age_is_not_rounded_twice():
+    """2.53 min printed with no decimals is 3, as the org's watch prints it; round(2.53, 1) = 2.5 printed is 2."""
+    h = {"S1": sw.Heading(datetime(2026, 11, 28, 12, 0, 0), "o.md", "S1: x")}
+    rows = sw.classify(h, ["S1"], live={"S1"}, org_labels=[], now=datetime(2026, 11, 28, 12, 2, 31, 800000),
+                       stale_min=30, org_stale_min=45)
+    assert f"{rows[0]['age_min']:5.0f}".strip() == "3"
+
+
+# --- Fable r2 F2/F3 (2026-11-28): the lock the watch asks is the lock run holds ---------------
+
+def test_suite_status_passes_the_callers_environment(monkeypatch, tmp_path):
+    """F2: a JOBSEARCH_LOCK_DIR override must reach suite_record.py status, or the watch
+    probes another lock and prints free while a suite runs. GIT_* is not passed on."""
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen.update(kw.get("env") or {})
+        return subprocess.CompletedProcess(cmd, 0, '{"status": "free"}', "")
+    monkeypatch.setenv("JOBSEARCH_LOCK_DIR", str(tmp_path))
+    monkeypatch.setenv("GIT_DIR", "/nowhere")
+    monkeypatch.setattr(sw.subprocess, "run", fake_run)
+    sw.suite_status(REPO_ROOT)
+    assert seen.get("JOBSEARCH_LOCK_DIR") == str(tmp_path)
+    assert seen.get("PYTHONIOENCODING") == "utf-8"
+    assert "GIT_DIR" not in seen
+
+
+def test_suite_status_real_lock_answers_free_or_held():
+    """F3: rc 2 (lock not found) is not an acceptable answer from this repo."""
+    s = sw.suite_status(REPO_ROOT)
+    assert s["rc"] in (0, 1), s
+    assert s["detail"]["status"] == s["state"]
+
+
+def test_a_crashed_status_call_is_an_error_not_held(monkeypatch):
+    """F3: a traceback exits 1 too; only a JSON 'held' answer reads as held."""
+    monkeypatch.setattr(sw.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(
+        cmd, 1, "", "Traceback (most recent call last):\n  ImportError: x"))
+    s = sw.suite_status(REPO_ROOT)
+    assert s["state"] == "error"
+    monkeypatch.setattr(sw.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(
+        cmd, 1, '{"status": "held", "branch": "b"}', ""))
+    assert sw.suite_status(REPO_ROOT)["state"] == "held"
+
+
+# --- mutation r2 survivors on ffea7c5d (2026-11-28) ------------------------------------------
+
+def _fake_status(monkeypatch, rc, out):
+    monkeypatch.setattr(sw.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, rc, out, ""))
+    return sw.suite_status(REPO_ROOT)
+
+
+def test_suite_status_states(monkeypatch):
+    assert _fake_status(monkeypatch, 0, '{"status": "free"}')["state"] == "free"
+    assert _fake_status(monkeypatch, 0, "not json")["state"] == "error"
+    assert _fake_status(monkeypatch, 0, '{"status": "held"}')["state"] == "error"
+    assert _fake_status(monkeypatch, 1, '{"status": "free"}')["state"] == "error"
+    assert _fake_status(monkeypatch, 2, '{"status": "error", "code": "git_error"}')["state"] == "lock not found"
+    assert _fake_status(monkeypatch, 3, "")["state"] == "error"
+
+
+def test_stamp_regex_refuses_a_directive_it_has_no_pattern_for():
+    with pytest.raises(ValueError):
+        sw.stamp_regex("%Y-%m-%d %I:%M %p")
+    assert re.fullmatch(sw.stamp_regex("%Y-%m-%d %H:%M"), "2026-11-28 12:30")
+
+
+def test_bad_stamps_without_a_bad_list_are_still_skipped(tmp_path):
+    d = _ws(tmp_path, [_heading("2026-13-40 99:99", "S1: bad"), _heading("2026-11-28 12:30", "S1: good")])
+    latest = sw.latest_headings(sorted(d.glob("*.md")), ["S1"], datetime(2026, 11, 28))
+    assert latest["S1"].title == "S1: good"
+
+
+def test_main_text_names_bad_stamps_and_json_lists_them(tmp_path, capsys):
+    d = _ws(tmp_path, [_heading("2026-13-40 99:99", "S1: bad"), _heading("2026-11-28 12:30", "S1: good")])
+    args = ["--brief", str(_brief(tmp_path)), "--workstreams", str(d), "--since", "2026-11-28 12:00",
+            "--now", "2026-11-28 12:40", "--no-suite", "--live", "S1"]
+    sw.main(args)
+    assert "bad heading stamps (skipped): orchestration.md:3" in capsys.readouterr().out
+    sw.main(args + ["--json"])
+    assert json.loads(capsys.readouterr().out)["bad_headings"] == ["orchestration.md:3"]
+    (tmp_path / "clean").mkdir()
+    d2 = _ws(tmp_path / "clean", [_heading("2026-11-28 12:30", "S1: good")])
+    sw.main(["--brief", str(_brief(tmp_path)), "--workstreams", str(d2), "--since", "2026-11-28 12:00",
+             "--now", "2026-11-28 12:40", "--no-suite", "--live", "S1"])
+    assert "bad heading stamps" not in capsys.readouterr().out
+
+
+# --- coverage review 6759ed85, Grok 9.F2 (org 1e ruling): reprinted counts name their scope ----
+
+def test_reprinted_capacity_counts_say_where_their_population_is(tmp_path, capsys):
+    d = _ws(tmp_path, [])
+    cap = tmp_path / "cap.tsv"
+    cap.write_text("time\tmem_free_min_pct\tload1\tload5\tclaude_sessions\tpytest_procs\tmutation_procs\n"
+                   "2026-11-28 12:38:00\t44\t1.00\t1.00\t7\t2\t1\n", encoding="utf-8")
+    args = ["--brief", str(_brief(tmp_path)), "--workstreams", str(d), "--since", "2026-11-28 12:00",
+            "--now", "2026-11-28 12:40", "--no-suite", "--capacity", str(cap)]
+    sw.main(args)
+    out = capsys.readouterr().out
+    line = [l for l in out.splitlines() if l.startswith("capacity:")][0]
+    assert f"from {cap}" in line and "population is in the probe's scope line, not shown" in line
+    sw.main(args + ["--json"])
+    note = json.loads(capsys.readouterr().out)["capacity_note"]
+    assert str(cap) in note and "population is in the probe's scope line, not shown" in note
+
+
+def test_a_short_last_capacity_row_is_flagged_not_truncated(tmp_path, capsys):
+    """Fable coverage F4: zip() dropped the trailing columns of a short row silently."""
+    p = tmp_path / "cap.tsv"
+    p.write_text("time\tmem\tclaude_sessions\n2026-11-28 12:38:00\t44\n", encoding="utf-8")
+    row = sw.capacity_last_row(p)
+    assert row["_error"] == "last row has 2 fields, header has 3"
+    d = _ws(tmp_path, [])
+    sw.main(["--brief", str(_brief(tmp_path)), "--workstreams", str(d), "--since", "2026-11-28 12:00",
+             "--no-suite", "--capacity", str(p)])
+    line = [l for l in capsys.readouterr().out.splitlines() if l.startswith("capacity:")][0]
+    # The exact flag line: the fallback branch would print the same words plus the population note.
+    assert line == f"capacity: last row has 2 fields, header has 3 ({p})"
+
+
+def test_imports_as_part_of_the_tools_package():
+    """Grok last round 14.F1 (P0): the module-level sys.path.insert is needed when a caller
+    imports the tool as a package (python3 -c "import tools.swarm_watch" from the repo root), which
+    test_shared_module_package_import.py does but mutation_check never maps here. Dropping the
+    line must fail this file too, so the mutant is killed, not allowlisted as equivalent."""
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    env["PYTHONIOENCODING"] = "utf-8"
+    r = subprocess.run([sys.executable, "-c", "import tools.swarm_watch"], cwd=REPO_ROOT,
+                       capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stderr[-600:]

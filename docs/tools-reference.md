@@ -245,6 +245,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `booking_tracker.py` | snapshot public booking-page data for venues on a public booking site; watch for changes. |
 | `build_check.py` | run the SCRIPT checks over every BUILD-LOG.md and report the drain flags. |
 | `call_analyzer.py` | Transcript analysis engine for interview call debriefs. |
+| `capacity_probe.py` | Sample memory and load against live sessions into a tsv: the minimum of N `memory_pressure` readings, load, `claude` session count, and pytest / mutation_check runs matched on parsed argv (a prompt that mentions a tool is not a run), with a `count_report` scope line and the slot count the brief's heavy-job floor allows. Reports; never grants. |
 | `check_dark_inputs.py` | find extraction that is POPULATED BUT NOT USABLE. |
 | `check_deck_craft.py` | Run the mechanizable subset of Sections A-C of framework/deck-rubric.md against a rendered deck. |
 | `check_deck_geometry.py` | the deck rules that can only be checked against the RENDER. |
@@ -335,6 +336,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `stage_vocab.py` | Single source of truth for classifying freeform pipeline stages. |
 | `stream_pipeline.py` | acquire, transcribe, validate, and chunk a long recorded stream. |
 | `stream_validate.py` | deterministic evidence checks for /analyze-stream. |
+| `swarm_watch.py` | The org's watch for an overnight swarm: the newest log heading per section label (labels from the brief via `launch_swarm.parse_brief`, only headings after `--since`), its age and ok/STALE flag, the suite lock (`suite_record.py status`) and the last capacity row. Exit 1 when a live label is stale. |
 | `target_drift.py` | Check that the scanners accept every title Nick advertises, and that goals.md is fresh. |
 | `title_cut_ruling.py` | Nick's rulings on roles the career scan cut at fetch (the R1 log). |
 | `todo_read.py` | the one reader for data/job-todos.md, and the one definition of overdue. |
