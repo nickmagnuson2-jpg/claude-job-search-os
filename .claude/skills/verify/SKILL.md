@@ -39,8 +39,8 @@ PYTHONIOENCODING=utf-8 python3 tools/codex_verify.py \
 independent form.
 
 **A reviewer that is not installed is skipped, said so, and the step continues.** When the
-model's CLI is missing (a user with no Codex or Grok), `codex_verify.py` prints `skipped: no
-key for <provider> (<model>)` and exits 6, writing no ledger row. Tell the user that line,
+model's CLI is missing (a user with no Codex or Grok), `codex_verify.py` prints
+`skipped: no key for <provider> (<model>)` and exits 6, writing no ledger row. Tell the user that line,
 run the next model in the step, and never report the skipped one as a clean review. A
 push the gate qualifies still needs its required families; a skip does not count as one.
 
