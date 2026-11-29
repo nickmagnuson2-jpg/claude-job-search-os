@@ -691,3 +691,20 @@ def test_a_nested_runner_is_outwaited_so_its_own_kill_reaches_its_pytest(tmp_pat
 
 def test_the_nested_grace_outwaits_a_childs_grace_and_drain():
     assert mc.NESTED_STOP_GRACE > mc.STOP_GRACE + mc.STOP_DRAIN
+
+
+def test_a_test_file_outside_the_repo_is_keyed_by_its_absolute_path(tmp_path):
+    """run_identity keys a file outside the repo by its absolute path, never by None
+    (the one survivor of S4's mutation_self run on 9d94984e: RETURN_NONE in key())."""
+    root = tmp_path / "repo"
+    (root / "tools").mkdir(parents=True)
+    target = root / "tools" / "sample_tool.py"
+    target.write_text(ONE_MUTANT, encoding="utf-8")
+    outside = tmp_path / "elsewhere" / "test_sample_tool.py"
+    outside.parent.mkdir()
+    outside.write_text("def test_f():\n    pass\n", encoding="utf-8")
+    _, blobs = mc.run_identity(target, ONE_MUTANT, [outside], root=root)
+    assert blobs == {
+        "tools/sample_tool.py": mc.git_blob_id(target.read_bytes()),
+        str(outside.resolve()): mc.git_blob_id(outside.read_bytes()),
+    }
