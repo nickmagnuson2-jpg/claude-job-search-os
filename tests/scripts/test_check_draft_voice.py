@@ -1,0 +1,167 @@
+"""check_draft_voice.py: whose rules judge a draft (D8) and the user's own phrase list (E4).
+
+D8 (owner ruling 2026-11-29): a second user's drafts are judged against her own voice
+reference, not the owner's rules. The switch is a `## Voice Gate` section in
+<repo root>/framework/voice-reference.md. Without one, the owner's rules run as before.
+E4: rows of data/user-phrases.txt block in drafts too, read through the one loader in
+check_banned_phrase.py.
+
+Every case runs the hook as a subprocess inside a fixture clone (a temp tree holding a
+copy of tools/), so the clone's own framework/ and data/ are the ones read and the real
+repo's files are never touched. With STAGED_HOOKS_DIR set, the staged check_*.py files
+replace their copies in the clone (brief rule 5: a guard change is tested before install).
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+REPO_TOOLS = Path(__file__).resolve().parents[2] / "tools"
+INVOKE = "PYTHONIOENCODING=utf-8 python3 tools/open_draft.py"
+
+OWNER_ONLY_BODY = "Thanks for the time today — it helped; I will send the deck Friday.\n"
+GATE = (
+    "## Voice Gate\n\n"
+    "Rows my drafts must not contain. One per line: pattern, scope, replacement.\n\n"
+    "```\n"
+    "\\bawesome\\b\tall\tsay what was good about it\n"
+    "\\bper my last\\b\tall\task the question again plainly\n"
+    "```\n"
+)
+
+
+def _clone(tmp_path, *, voice_reference=None, user_list=None):
+    root = tmp_path / "clone"
+    tools = root / "tools"
+    shutil.copytree(REPO_TOOLS, tools, ignore=shutil.ignore_patterns("__pycache__", "launchd"))
+    staged = os.environ.get("STAGED_HOOKS_DIR")
+    if staged:
+        for candidate in Path(staged).glob("check_*.py"):
+            shutil.copyfile(candidate, tools / candidate.name)
+    for leftover in (".pending-draft.txt", ".pending-draft.source", ".personal-recipients.txt"):
+        (tools / leftover).unlink(missing_ok=True)
+    if voice_reference is not None:
+        (root / "framework").mkdir()
+        (root / "framework" / "voice-reference.md").write_text(voice_reference, encoding="utf-8")
+    if user_list is not None:
+        (root / "data").mkdir()
+        (root / "data" / "user-phrases.txt").write_text(user_list, encoding="utf-8")
+    return root
+
+
+def _draft(root, body):
+    (root / "tools" / ".pending-draft.txt").write_text(
+        "TO: someone@example.com\nSUBJECT: Hello\nBODY:\n" + body, encoding="utf-8")
+    source = root / "tools" / ".pending-draft.source"
+    source.write_text("cold-outreach\n", encoding="utf-8")
+    os.utime(source, (time.time(), time.time()))
+    payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": INVOKE}})
+    env = {k: v for k, v in os.environ.items() if k != "DRAFT_OVERRIDE"}
+    r = subprocess.run([sys.executable, str(root / "tools" / "check_draft_voice.py")],
+                       input=payload, capture_output=True, text=True, cwd=root, env=env)
+    return r.returncode, r.stderr
+
+
+def _voice_ref(gate=""):
+    return ("# Voice Reference\n\n## Voice Rules\n\n- Short sentences.\n\n" + gate
+            + "\n## Exemplars\n\n### Cold outreach\n> Hi there.\n")
+
+
+# --- owner's rules: unchanged without a Voice Gate ------------------------------------
+
+def test_without_a_voice_gate_the_owners_rules_run(tmp_path):
+    root = _clone(tmp_path, voice_reference=_voice_ref())
+    code, err = _draft(root, OWNER_ONLY_BODY)
+    assert code == 2, err
+    assert "em-dash" in err and "semicolon" in err, err
+
+
+def test_without_a_voice_reference_file_the_owners_rules_run(tmp_path):
+    root = _clone(tmp_path)
+    assert _draft(root, OWNER_ONLY_BODY)[0] == 2
+    assert _draft(root, "Thanks for the time today. I will send the deck Friday.\n")[0] == 0
+
+
+# --- D8: her own Voice Gate replaces the owner's rules --------------------------------
+
+def test_her_voice_gate_replaces_the_owners_rules(tmp_path):
+    """Her real sent mail uses dashes and semicolons; the owner's rules blocked it."""
+    root = _clone(tmp_path, voice_reference=_voice_ref(GATE))
+    code, err = _draft(root, OWNER_ONLY_BODY)
+    assert code == 0, f"her own punctuation was judged by the owner's rules: {err!r}"
+
+
+def test_her_voice_gate_rows_block_with_her_replacement(tmp_path):
+    root = _clone(tmp_path, voice_reference=_voice_ref(GATE))
+    code, err = _draft(root, "That launch was awesome.\n")
+    assert code == 2, err
+    assert "say what was good about it" in err and "your Voice Gate" in err, err
+
+
+def test_the_stacked_really_count_is_the_owners_rule_only(tmp_path):
+    body = "I really liked it and really want to help.\n"
+    assert _draft(_clone(tmp_path / "a", voice_reference=_voice_ref()), body)[0] == 2
+    assert _draft(_clone(tmp_path / "b", voice_reference=_voice_ref(GATE)), body)[0] == 0
+
+
+def test_an_empty_voice_gate_means_only_her_phrase_list(tmp_path):
+    root = _clone(tmp_path, voice_reference=_voice_ref("## Voice Gate\n\nNothing yet.\n"))
+    assert _draft(root, OWNER_ONLY_BODY)[0] == 0
+
+
+def test_a_malformed_voice_gate_row_blocks_and_says_where(tmp_path):
+    bad = "## Voice Gate\n\n```\nawesome\tsay what was good\n```\n"
+    root = _clone(tmp_path, voice_reference=_voice_ref(bad))
+    code, err = _draft(root, "Hello.\n")
+    assert code == 2, err
+    assert "cannot read your rules" in err and "Voice Gate" in err, err
+
+
+def test_rows_outside_a_fence_and_other_sections_are_not_rules(tmp_path):
+    text = ("## Voice Rules\n\n```\n\\bhello\\b\tall\tnope\n```\n\n"
+            "## Voice Gate\n\nawesome\tall\tthis line is prose, not a row\n\n"
+            "```\n\\bawesome\\b\tall\tsay what was good\n```\n\n"
+            "## Exemplars\n\n```\n\\bthanks\\b\tall\tnope\n```\n")
+    root = _clone(tmp_path, voice_reference=text)
+    assert _draft(root, "Hello, and thanks.\n")[0] == 0
+    assert _draft(root, "That was awesome.\n")[0] == 2
+
+
+def test_a_fenced_voice_gate_heading_does_not_switch_the_rules(tmp_path):
+    text = "## Voice Rules\n\n```\n## Voice Gate\n```\n"
+    root = _clone(tmp_path, voice_reference=text)
+    assert _draft(root, OWNER_ONLY_BODY)[0] == 2
+
+
+# --- E4: her phrase list blocks under either rule set ----------------------------------
+
+USER_LIST = "# my corrections\n\\bI\\ read\\ how\\b\tauthored\tstate what you read and why\n"
+
+
+@pytest.mark.parametrize("gate", ["", GATE])
+def test_her_phrase_list_blocks_in_drafts(tmp_path, gate):
+    root = _clone(tmp_path, voice_reference=_voice_ref(gate), user_list=USER_LIST)
+    code, err = _draft(root, "I read how you scaled support.\n")
+    assert code == 2, err
+    assert "state what you read and why" in err and "corrected twice" in err, err
+
+
+def test_a_malformed_phrase_list_blocks_and_names_the_writer(tmp_path):
+    root = _clone(tmp_path, user_list="only one field\n")
+    code, err = _draft(root, "Hello.\n")
+    assert code == 2, err
+    assert "user_phrases_write.py" in err, err
+
+
+def test_both_hooks_share_one_loader():
+    """One definition: the draft hook imports the banned-phrase hook's loader."""
+    root = REPO_TOOLS
+    staged = os.environ.get("STAGED_HOOKS_DIR")
+    text = (Path(staged) if staged else root).joinpath("check_draft_voice.py").read_text()
+    assert "from check_banned_phrase import TableError, load_user_table, parse_rows" in text
+    assert "def load_user_table" not in text and "def parse_rows" not in text

@@ -12,13 +12,37 @@ reading on 2026-05-25 when he banned the phrase.
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[2] / "tools" / "check_banned_phrase.py"
+REPO_TOOLS = Path(__file__).resolve().parents[2] / "tools"
+
+
+def _script_under_test() -> Path:
+    """The hook these tests judge: the repo's own, or a staged candidate.
+
+    A guard change is staged outside tools/ until its owner installs it (brief rule 5).
+    With STAGED_HOOKS_DIR set, the repo's tools/ is copied into a throwaway temp tree
+    and every check_*.py in that directory replaces its copy there, so the staged hook
+    runs beside the same table and shared modules it will run beside once installed.
+    The repo's tools/ is never written.
+    """
+    staged = os.environ.get("STAGED_HOOKS_DIR")
+    if not staged:
+        return REPO_TOOLS / "check_banned_phrase.py"
+    tree = Path(tempfile.mkdtemp(prefix="staged-hooks-")) / "tools"
+    shutil.copytree(REPO_TOOLS, tree, ignore=shutil.ignore_patterns("__pycache__", "launchd"))
+    for candidate in Path(staged).glob("check_*.py"):
+        shutil.copyfile(candidate, tree / candidate.name)
+    return tree / "check_banned_phrase.py"
+
+
+SCRIPT = _script_under_test()
 
 # Import the hook as a module so the two pure functions can be asserted directly.
 # Importing it must NOT execute main(): main() reads stdin, so an import-time run
@@ -216,17 +240,15 @@ def test_fails_open(payload):
 # --- which tools contribute content -----------------------------------------
 
 def test_unhandled_tool_contributes_no_content():
-    """A tool the hook does not handle yields the empty string, never None."""
-    # kills RETURN_NONE on `return ""` (new_content L117): None would not equal "".
-    assert hook.new_content("Bash", {"command": 'echo "load-bearing"'}) == ""
+    """A tool the hook does not handle yields an empty list, never None."""
+    assert hook.new_contents("Bash", {"command": 'echo "load-bearing"'}) == []
 
 
 def test_edits_payload_from_a_non_multiedit_tool_is_ignored():
     """Only MultiEdit's edits list is read; another tool carrying `edits` is not."""
-    # kills IF_TRUE on `if tool_name == "MultiEdit":` (new_content L114).
     payload = {"file_path": "notes.md",
                "edits": [{"old_string": "a", "new_string": "the load-bearing cell"}]}
-    assert hook.new_content("NotebookEdit", payload) == ""
+    assert hook.new_contents("NotebookEdit", payload) == []
     code, err = _run("NotebookEdit", payload)
     assert code == 0, err
 
@@ -619,3 +641,184 @@ def test_exemplar_headings_and_other_paths_named_voice_reference_are_judged():
     assert hook.violations(VOICE_REF, heading, TABLE)
     elsewhere = _voice_ref("That point was the load-bearing part of my pitch.")
     assert hook.violations("output/drafts/voice-reference-notes.md", elsewhere, TABLE)
+
+
+# --- N26 review fixes (Fable run 1 on n26-voice-exempt-1129 e0caeb9a, 1.F1-1.F5) ---
+EXEMPLAR_PHRASE = "That point was the load-bearing part of my pitch."
+
+
+def test_public_template_named_voice_reference_is_judged():
+    """1.F1: only <repo root>/framework/voice-reference.md is the user's own file.
+
+    The public template examples/framework/voice-reference.md is model prose; a
+    suffix match exempted its Exemplars section.
+    """
+    content = _voice_ref(EXEMPLAR_PHRASE)
+    assert hook.violations("examples/framework/voice-reference.md", content, TABLE)
+    absolute = str(hook.REPO_ROOT / "examples" / "framework" / "voice-reference.md")
+    assert hook.violations(absolute, content, TABLE)
+    code, err = _write("examples/framework/voice-reference.md", content)
+    assert code == 2, f"template exemplar passed the hook; stderr={err!r}"
+
+
+@pytest.mark.parametrize("path", [
+    "output/drafts/framework/voice-reference.md",
+    "../framework/voice-reference.md",
+    "data/framework/voice-reference.md",
+])
+def test_prefixed_paths_ending_in_the_voice_reference_are_judged(path):
+    """1.F5: a prefix before framework/ is a different file."""
+    assert hook.violations(path, _voice_ref(EXEMPLAR_PHRASE), TABLE), path
+
+
+def test_repo_root_voice_reference_is_exempt_by_absolute_and_relative_path():
+    content = _voice_ref(EXEMPLAR_PHRASE)
+    for path in (str(hook.REPO_ROOT / "framework" / "voice-reference.md"),
+                 "framework/voice-reference.md", "./framework/voice-reference.md"):
+        assert hook.violations(path, content, TABLE) == [], path
+
+
+@pytest.mark.parametrize("closer", [
+    "# Appendix",          # level-1 ATX heading
+    "##\tNotes",           # tab-separated level-2 heading
+    "##",                  # bare level-2 heading
+    "   ## Notes",         # indented up to three spaces
+    "Notes\n-----",        # setext level 2
+    "Notes\n=====",        # setext level 1
+])
+def test_any_level_one_or_two_heading_closes_the_exemplars_section(closer):
+    """1.F2: only '## ' closed the section; anything else left the rest exempt."""
+    content = ("## Exemplars\n\n> Thanks for the call.\n\n" + closer + "\n\n"
+               + EXEMPLAR_PHRASE + "\n")
+    last = len(content.splitlines())
+    assert [h[0] for h in hook.violations(VOICE_REF, content, TABLE)] == [last], closer
+
+
+def test_setext_heading_text_is_judged_and_closes_the_section():
+    content = "## Exemplars\n\n> hi\n\nThe load-bearing notes\n---\n\n" + EXEMPLAR_PHRASE + "\n"
+    assert [h[0] for h in hook.violations(VOICE_REF, content, TABLE)] == [5, 8]
+
+
+def test_a_fenced_exemplars_heading_does_not_open_the_section():
+    """1.F4: a fence holds text, not structure."""
+    content = "## Voice Rules\n\n```\n## Exemplars\n```\n\n" + EXEMPLAR_PHRASE + "\n"
+    assert [h[0] for h in hook.violations(VOICE_REF, content, TABLE)] == [7]
+
+
+def test_a_fenced_heading_inside_the_section_does_not_close_it():
+    content = ("## Exemplars\n\n~~~\n## Notes\n" + EXEMPLAR_PHRASE + "\n~~~\n\n"
+               + EXEMPLAR_PHRASE + "\n")
+    assert hook.violations(VOICE_REF, content, TABLE) == []
+
+
+def test_level_three_heading_inside_the_section_is_judged_but_does_not_close_it():
+    content = "## Exemplars\n\n###\tThe load-bearing one\n\n" + EXEMPLAR_PHRASE + "\n"
+    assert [h[0] for h in hook.violations(VOICE_REF, content, TABLE)] == [3]
+
+
+def test_each_multiedit_new_string_is_judged_on_its_own():
+    """1.F3: joined, an edit opening an Exemplars section exempted the later edits."""
+    payload = {"file_path": VOICE_REF, "edits": [
+        {"old_string": "a", "new_string": "## Exemplars\n\n> Thanks for the call."},
+        {"old_string": "b", "new_string": EXEMPLAR_PHRASE},
+    ]}
+    assert hook.new_contents("MultiEdit", payload) == [
+        "## Exemplars\n\n> Thanks for the call.", EXEMPLAR_PHRASE]
+    code, err = _run("MultiEdit", payload)
+    assert code == 2, f"second edit passed under the first edit's heading; stderr={err!r}"
+
+
+# --- E4: the user's own phrase list (data/user-phrases.txt) -------------------------
+
+USER_ROW = "\\bI\\ read\\ how\\b\tauthored\tstate what you read and why it matters\n"
+
+
+def _fixture_clone(tmp_path, user_list: "bytes | None"):
+    """A clone tree: tools/ copied from the hook under test, data/ holding the list."""
+    tools = tmp_path / "clone" / "tools"
+    shutil.copytree(SCRIPT.parent, tools, ignore=shutil.ignore_patterns("__pycache__", "launchd"))
+    (tools.parent / "data").mkdir()
+    if user_list is not None:
+        (tools.parent / "data" / "user-phrases.txt").write_bytes(user_list)
+    return tools / "check_banned_phrase.py"
+
+
+def _run_clone(script, tool_name, tool_input):
+    payload = json.dumps({"tool_name": tool_name, "tool_input": tool_input})
+    r = subprocess.run([sys.executable, str(script)], input=payload,
+                       capture_output=True, text=True, cwd=script.parent.parent)
+    return r.returncode, r.stderr
+
+
+def test_a_users_listed_phrase_blocks_with_her_replacement(tmp_path):
+    script = _fixture_clone(tmp_path, b"# my corrections\n" + USER_ROW.encode())
+    code, err = _run_clone(script, "Write", {"file_path": "output/acme/draft.md",
+                                             "content": "I read how you scaled support.\n"})
+    assert code == 2, err
+    assert "state what you read and why it matters" in err
+
+
+def test_no_user_list_behaves_as_before(tmp_path):
+    script = _fixture_clone(tmp_path, None)
+    write = {"file_path": "output/acme/draft.md", "content": "I read how you scaled support.\n"}
+    assert _run_clone(script, "Write", write)[0] == 0
+    banned = {"file_path": "output/acme/draft.md", "content": "the load-bearing part\n"}
+    assert _run_clone(script, "Write", banned)[0] == 2
+
+
+@pytest.mark.parametrize("label,body", [
+    ("two fields", b"foo\tbar\n"),
+    ("unknown scope", b"foo\tsideways\tbar\n"),
+    ("invalid regex", b"foo(\tall\tbar\n"),
+    ("matches empty text", b"x?\tall\tbar\n"),
+])
+def test_a_malformed_user_list_blocks_and_names_the_writer(tmp_path, label, body):
+    script = _fixture_clone(tmp_path, body)
+    code, err = _run_clone(script, "Write", {"file_path": "output/a.md", "content": "hello\n"})
+    assert code == 2, f"{label}: {err!r}"
+    assert "your phrase list is unreadable" in err and "user_phrases_write.py" in err, err
+    assert "user-phrases.txt" in err, err
+
+
+def test_load_user_table_missing_or_header_only_is_empty(tmp_path):
+    assert hook.load_user_table(tmp_path / "absent.txt") == []
+    header = tmp_path / "header.txt"
+    header.write_text("# nothing corrected yet\n\n")
+    assert hook.load_user_table(header) == []
+
+
+def test_user_rows_are_compiled_as_written_so_punctuation_rows_match(tmp_path):
+    f = tmp_path / "u.txt"
+    f.write_text("—\tauthored\ta comma or a period\n")
+    [(pattern, scope, replacement)] = hook.load_user_table(f)
+    assert pattern.search("one — two") and scope == "authored"
+    assert replacement == "a comma or a period"
+
+
+def test_shipped_table_row_matching_empty_text_is_refused(tmp_path):
+    f = tmp_path / "t.txt"
+    f.write_text("(?:x)?\tall\tbar\n")
+    with pytest.raises(hook.TableError, match="matches empty text"):
+        hook.load_table(f, word_bound=False)
+
+
+@pytest.mark.parametrize("tool_name,tool_input", [
+    ("Write", {"file_path": "data/user-phrases.txt", "content": "x\tall\ty\n"}),
+    ("Edit", {"file_path": "/home/u/repo/data/user-phrases.txt",
+              "old_string": "x\tall\ty", "new_string": ""}),
+    ("MultiEdit", {"file_path": "data/user-phrases.txt",
+                   "edits": [{"old_string": "a", "new_string": "b"}]}),
+])
+def test_a_hand_edit_of_the_user_list_is_refused(tool_name, tool_input):
+    code, err = _run(tool_name, tool_input)
+    assert code == 2, err
+    assert "one writer" in err and "user_phrases_write.py add" in err, err
+
+
+@pytest.mark.parametrize("tool_name,tool_input", [
+    ("Write", {"file_path": "tests/fixtures/clone/data/user-phrases.txt", "content": "x\tall\ty\n"}),
+    ("Write", {"file_path": "data/user-phrases.txt.md", "content": "notes\n"}),
+    ("Bash", {"command": "cat data/user-phrases.txt"}),
+])
+def test_fixtures_other_names_and_other_tools_are_not_the_user_list(tool_name, tool_input):
+    assert _run(tool_name, tool_input)[0] == 0
