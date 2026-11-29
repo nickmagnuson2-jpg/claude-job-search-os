@@ -25,16 +25,19 @@ The worry with AI help on job-search writing is that the result sounds like a mo
 
 1. `/research-company "Acme Corp"` (fictional company) writes a sourced dossier to `output/acme-corp/acme-corp.md`.
 2. `/cold-outreach "Jamie Torres" "Acme Corp"` (fictional contact) reads that dossier, your profile and any notes on the contact, and writes an Outreach Brief: why now, facts about the recipient with a source for each, which of your experiences are relevant, and what not to say.
-3. **The command stops.** You state the main point of the message in your own words. Nothing is drafted until you do.
-4. Claude drafts from your point, in the voice of email you actually sent (a corpus you build from your own Sent folder, kept in a gitignored file, so it is never committed to this repo). Every substantive sentence is labelled by where it came from:
+3. **The command stops** (`.claude/skills/cold-outreach/SKILL.md`, Step 5b). You state the main point of the message in your own words. Nothing is drafted until you do.
+4. Claude drafts from your point by adapting an email you actually sent. `/setup-voice` builds that reference once, from 20-40 of your sent emails, into `framework/voice-reference.md`, a gitignored file that is never committed to this repo. Every substantive sentence is labelled by where it came from (`framework/writing-discipline.md`):
    - **N**: your words from this session (typed or dictated)
    - **C**: your earlier writing (sent email)
    - **I**: inferred from cited research
    - **G**: generated with no source
 
    A **G** sentence about who you are or what you have done stops the draft until you supply your own words.
-5. Checks run on the draft before you see it: known filler phrases, em dashes, a weekday that does not match its date. A Gmail compose window opens with the draft. **Nothing is sent automatically**; you press Send.
-6. After you send, the message is logged to your private notes (`data/networking.md`) and a follow-up to-do is created.
+5. Checks run before the draft reaches your mail: `tools/check_draft_voice.py` blocks known filler phrases and em dashes, and `tools/check_draft_weekday.py` blocks a weekday that does not match its date. Then `tools/open_draft.py` opens a Gmail compose window with the draft. **Nothing is sent automatically**; you press Send.
+6. After you send, `tools/networking_write.py` logs the message to your private notes (`data/networking.md`) and a follow-up to-do is created.
+7. When you correct a draft ("too formal", "I would never say that"), the correction is recorded in `memory/lessons.md` through `tools/lessons_write.py`; one that comes back twice is offered as a rule in your voice reference.
+
+The same flow on the fictional demo persona, with each sentence of the draft traced to its source: [`examples/framework/worked-example-cold-outreach.md`](examples/framework/worked-example-cold-outreach.md).
 
 The CV commands work the same way: experience bullets start from your own project files, every number must trace back to them, and the deep review (`/review-cv-deep`) checks each claim against those files before you send.
 
@@ -105,9 +108,10 @@ If you tried the demo, delete the demo files from `data/` and `output/` first, o
 /import-cv path/to/your-cv.pdf
 /extract-identity
 /setup-goals
+/setup-voice
 ```
 
-`/import-cv` extracts your history into `data/` and can be run again with other CVs to add more. `/extract-identity` is a guided conversation that writes `data/professional-identity.md`. `/setup-goals` writes `data/goals.md`. The generative skills check that `data/profile.md` and `data/goals.md` exist and stop with instructions if either is missing.
+`/import-cv` extracts your history into `data/` and can be run again with other CVs to add more. `/extract-identity` is a guided conversation of 6-8 themes, 2-3 exchanges each (about 20-30 minutes), that writes `data/professional-identity.md`. `/setup-goals` writes `data/goals.md`. `/setup-voice` builds your voice reference from your own sent emails. You choose where they come from: pasted into a text file (no setup), Gmail through `tools/gmail_fetch.py` (a one-time Google Cloud OAuth setup), or the Gmail connector in Claude if you turn on its sent-mail search in `data/email-sources.yaml` (off by default; the template [`examples/data/email-sources.yaml`](examples/data/email-sources.yaml) says what each option can read). The generative skills check that `data/profile.md` and `data/goals.md` exist and stop with instructions if either is missing.
 
 Your CV header (name, location, e-mail, LinkedIn) and CV file names come from `data/profile.md`; check them with `python3 tools/facts.py owner`.
 
@@ -135,7 +139,7 @@ Argument syntax and worked examples for each: [docs/usage.md](docs/usage.md).
 | Applications | `/generate-cv` `/apply` `/cover-letter` `/review-cv` `/review-cv-deep` |
 | Outreach and networking | `/cold-outreach` `/outreach-batch` `/follow-up` `/draft-email` `/networking` `/scan-contacts` |
 | Interviews | `/prep-interview` `/voice-export` `/debrief` |
-| Setup (one time) | `/import-cv` `/extract-identity` `/setup-goals` |
+| Setup (one time) | `/import-cv` `/extract-identity` `/setup-goals` `/setup-voice` |
 | Maintenance | `/audit-pii` `/verify` `/critique-plan` `/trim-context-file` |
 
 ---

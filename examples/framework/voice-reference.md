@@ -2,7 +2,7 @@
 
 <!-- PUBLIC STARTER STUB. Copy this to framework/voice-reference.md (which is gitignored) and populate it from YOUR OWN sent-email corpus. The email-drafting skills (/draft-email, /cold-outreach, /follow-up, /cover-letter) read this file for two things: (1) validated voice RULES, and (2) verbatim EXEMPLARS matched by email type. Research finding baked into the skills: rules alone underperform; rules + 2-3 real exemplars beats both. So the exemplars section is the load-bearing part — fill it with your actual sent messages. -->
 
-> **How to build this file:** Label ~30-50 of your own real sent emails (a Gmail label works well), read them for recurring patterns, and distill the patterns into the Rules section below. Then paste 2-3 of your best real messages into each Exemplar category. The drafting skills generate by *adapting a matched exemplar* to the new recipient, not by filling a template with fresh prose — so the closer these are to your real voice, the better every draft sounds.
+> **How to build this file:** run `/setup-voice`. It takes 20-40 of your own sent emails, measures the patterns into the Rules section below, pastes 2-3 of your real messages into each Exemplar category, and checks the rules against 3 emails it held out. You can also fill it by hand from the same emails. The drafting skills generate by *adapting a matched exemplar* to the new recipient, not by filling a template with fresh prose — so the closer these are to your real voice, the better every draft sounds.
 
 ## Voice Rules
 
