@@ -16,7 +16,7 @@ Install and the demo tour are in [getting-started.md](getting-started.md) Steps 
 | Step | Run | You get | You decide |
 |---|---|---|---|
 | 1 | `/import-cv path/to/cv.pdf` | `data/profile.md`, `data/projects/` | fill the TODO lines the import could not extract |
-| 2 | `/extract-identity` | `data/professional-identity.md` (strengths, work style, values), which `/setup-goals` reads | your answers: 6-8 themes, 2-3 exchanges each, about 20-30 minutes (`.claude/skills/extract-identity/SKILL.md`); you can stop and resume |
+| 2 | `/extract-identity` | `data/professional-identity.md` (strengths, work style, values), which `/setup-goals` reads | your answers: 6-8 themes, 2-3 exchanges each (`.claude/skills/extract-identity/SKILL.md`), about 20-30 minutes (an estimate from that count, not a timed run); you can stop and resume |
 | 3 | `/setup-goals` | `data/goals.md` (roles, stage, comp, geography) | every field it asks |
 | 4 | `cp examples/data/location.yaml data/location.yaml`, then edit it | `data/location.yaml`: your home area, the towns you would commute to, the wider region | which places count; without the file the job scans keep every location and print "no location filter set" (`tools/career_scanner/company_scorer.py`) |
 | 5 | `/setup-voice` | `framework/voice-reference.md`, checked against up to 3 of your sent emails held out (`tools/setup_voice.py check`) | where your emails come from (below); which emails go in; the rules and exemplars before they are written |
@@ -31,7 +31,7 @@ You pick one. `/setup-voice` lays out the same choices, with the cost of each co
 |---|---|---|
 | Paste them into a text file | none | only what you paste |
 | Gmail through `tools/gmail_fetch.py` | once: a Google Cloud project, `tools/gmail_credentials.json`, a browser sign-in (header of `tools/gmail_fetch.py`) | read-only; the emails you label `job-search/voice-ref` |
-| The Gmail connector in Claude, level `sent-search` | one line in `data/email-sources.yaml`: `gmail_connector_access: sent-search` (copy [`examples/data/email-sources.yaml`](../examples/data/email-sources.yaml); off by default) | one kind of search: your sent mail only (`in:sent`), subjects and snippets. You still paste the emails you pick |
+| The Gmail connector in Claude, level `sent-search` | one line in `data/email-sources.yaml`: `gmail_connector_access: sent-search` (copy [`examples/data/email-sources.yaml`](../examples/data/email-sources.yaml); off by default) | one kind of search, restricted to your sent mail (`in:sent`). It returns each thread that holds a message you sent, with the subject, a snippet, sender and recipients of up to 5 messages, so snippets of replies you received in those threads show too. No full bodies: you still paste the emails you pick |
 | The Gmail connector in Claude, level `read-threads` | the same line set to `read-threads` | that search plus whole threads, so you paste nothing. The cost: any thread in your mailbox becomes readable, not only sent mail |
 
 At both connector levels, single messages and your label list stay blocked by `tools/check_gmail_read_mcp.py`, and the level applies to every skill in this repo, since the check cannot tell which skill is asking.

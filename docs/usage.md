@@ -60,7 +60,7 @@ Extracts structured data into `data/` files (projects, skills, certifications, e
 /extract-identity
 ```
 
-A guided coaching conversation (6-8 themes, 2-3 exchanges each, about 20-30 minutes; you can stop and resume) that produces `data/professional-identity.md`: your strengths, growth edges, values, and narrative patterns. This informs how CVs get written, how coaching sessions evaluate your answers, and how `/setup-goals` derives your search criteria. Do this before generating any CV.
+A guided coaching conversation (6-8 themes, 2-3 exchanges each, roughly 20-30 minutes estimated from that count; you can stop and resume) that produces `data/professional-identity.md`: your strengths, growth edges, values, and narrative patterns. This informs how CVs get written, how coaching sessions evaluate your answers, and how `/setup-goals` derives your search criteria. Do this before generating any CV.
 
 ### Step 3: Set up your search goals
 
@@ -88,7 +88,7 @@ Edit the copy: `home.terms` are the places that count as home (a job listing nam
 
 Builds `framework/voice-reference.md` (gitignored) from 20-40 of your own sent emails: measured rules (sentence length, punctuation, greetings and sign-offs you actually use) and verbatim exemplars by email type. The drafting skills adapt the closest exemplar to each new recipient. It holds 3 of your emails out and checks that the measured rules fit them (`tools/setup_voice.py check`). With fewer than 20 emails it adds 5 dictated answers (`examples/data/voice-prompts.md`).
 
-You choose where the emails come from: pasted into a text file (no setup); Gmail through `tools/gmail_fetch.py` (one-time OAuth setup); or the Gmail connector in Claude, at a level you set in `data/email-sources.yaml` (`gmail_connector_access`, off by default; template `examples/data/email-sources.yaml`). `sent-search` allows only a sent-mail search (subjects and snippets; you paste the emails you pick). `read-threads` also allows reading whole threads, so you paste nothing, but any thread in your mailbox becomes readable. At both levels `tools/check_gmail_read_mcp.py` keeps single messages, the label list and every other search blocked. Full steps: [onboarding.md](onboarding.md).
+You choose where the emails come from: pasted into a text file (no setup); Gmail through `tools/gmail_fetch.py` (one-time OAuth setup); or the Gmail connector in Claude, at a level you set in `data/email-sources.yaml` (`gmail_connector_access`, off by default; template `examples/data/email-sources.yaml`). `sent-search` allows only a search restricted to sent mail; it returns the threads holding a message you sent, with subject, snippet, sender and recipients for up to 5 messages each (received replies in those threads included), and no full bodies, so you paste the emails you pick. `read-threads` also allows reading whole threads, so you paste nothing, but any thread in your mailbox becomes readable. At both levels `tools/check_gmail_read_mcp.py` keeps single messages, the label list and every other search blocked. Full steps: [onboarding.md](onboarding.md).
 
 ### Step 6: Review and fill in your project files
 
