@@ -122,3 +122,70 @@ def test_cli_grant_then_check(repo):
     assert code == 0 and len(out["in_force"]) == 1
     assert run("grant", "--kind", "suite", "--worktree", str(wt), "--mem-free", "48",
                "--load1", "4.5", "--by", "org-x", "--minutes", "0")[0] == 2
+
+
+# --- Fable r2 F1 (P1, 2026-11-29): the gate is on only while the organizer says so ---------
+# The heavy-job hook must not block the owner's own sessions outside a swarm (/standup runs
+# mutation_sweep.py --targets). The organizer turns the gate on for a run, until a time.
+
+def test_no_gate_file_means_the_gate_is_off(repo):
+    _, wt = repo
+    assert hg.gate_active(wt, now=T0) is False
+
+
+def test_gate_on_until_a_time_then_off_after_it(repo):
+    _, wt = repo
+    hg.gate_on(wt, until=T0 + timedelta(hours=3), by="org-x", now=T0)
+    assert hg.gate_active(wt, now=T0 + timedelta(hours=2, minutes=59)) is True
+    assert hg.gate_active(wt, now=T0 + timedelta(hours=3)) is False
+
+
+def test_gate_off_turns_it_off(repo):
+    _, wt = repo
+    hg.gate_on(wt, until=T0 + timedelta(hours=3), by="org-x", now=T0)
+    hg.gate_off(wt, by="org-x", now=T0 + timedelta(minutes=5))
+    assert hg.gate_active(wt, now=T0 + timedelta(minutes=6)) is False
+
+
+def test_the_gate_lives_in_the_main_checkout(repo):
+    main, wt = repo
+    hg.gate_on(wt, until=T0 + timedelta(hours=1), by="org-x", now=T0)
+    assert (main / hg.GATE).is_file() and hg.gate_active(main, now=T0) is True
+
+
+def test_a_malformed_gate_file_is_on(repo):
+    """Only heavy_grant writes the file, so a broken one means a run is in progress and
+    something went wrong: refuse heavy jobs rather than wave them through."""
+    main, wt = repo
+    f = main / hg.GATE
+    f.parent.mkdir(parents=True)
+    f.write_text("not json")
+    assert hg.gate_active(wt, now=T0) is True
+
+
+@pytest.mark.parametrize("kw,code", [
+    ({"until": T0 - timedelta(minutes=1)}, "bad_until"),
+    ({"until": T0 + timedelta(hours=hg.MAX_GATE_HOURS, minutes=1)}, "bad_until"),
+    ({"by": " "}, "no_grantor"),
+])
+def test_gate_on_refuses_bad_input(repo, kw, code):
+    _, wt = repo
+    args = {"until": T0 + timedelta(hours=1), "by": "org"}
+    args.update(kw)
+    with pytest.raises(hg.GrantError) as e:
+        hg.gate_on(wt, now=T0, **args)
+    assert e.value.code == code
+
+
+def test_cli_gate_on_status_off(repo):
+    _, wt = repo
+    def run(*a):
+        p = subprocess.run([sys.executable, str(TOOL), *a], capture_output=True, text=True,
+                           cwd=str(wt))
+        return p.returncode, json.loads(p.stdout)
+    assert run("gate", "status")[1]["active"] is False
+    code, out = run("gate", "on", "--hours", "2", "--by", "org-x")
+    assert code == 0 and out["gate"]["by"] == "org-x"
+    assert run("gate", "status")[1]["active"] is True
+    assert run("gate", "off", "--by", "org-x")[0] == 0
+    assert run("gate", "status")[1]["active"] is False

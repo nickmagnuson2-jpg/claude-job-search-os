@@ -6,6 +6,9 @@ one worktree, written before the job starts and read by the staged hook check_he
           [--minutes M] [--note TEXT]            append a grant (the ONLY writer)
     check --kind suite|mutation --worktree PATH  exit 0 when a fresh grant covers it
     list                                         the grants still in force, as JSON
+    gate on --hours H --by ORG | gate off --by ORG | gate status
+                                                 the organizer's gate: the hook enforces
+                                                 grants only while it is on (max 16 h)
 
 WHY (owner-approved 2026-11-29, swarm 112926b S8; two recurring swarm lessons with no rule):
 a heavy job started without the organizer's GO. On 2026-11-28 "may cut in" was read as a
@@ -47,6 +50,11 @@ from inbox_lock import file_lock  # noqa: E402
 
 KINDS = ("suite", "mutation")
 GRANTS = Path("output") / "heavy-grants" / "grants.jsonl"
+# THE GATE (Fable r2 F1, 2026-11-29): the hook enforces grants only while the organizer has
+# the gate on, so the owner's own sessions outside a swarm (the /standup step that runs
+# mutation_sweep.py --targets) are never blocked. One JSON object, written only here.
+GATE = Path("output") / "heavy-grants" / "gate.json"
+MAX_GATE_HOURS = 16
 DEFAULT_MINUTES = 20
 MAX_MINUTES = 120
 
@@ -155,6 +163,63 @@ def grant(kind: str, worktree, *, mem_free_pct: int, load1: float, by: str,
     return row
 
 
+def read_gate(path) -> dict | None:
+    """The gate row, None when there is no gate file. A file that is not a JSON object is
+    returned as {"malformed": True}: only this module writes it, so a broken one means a
+    run is in progress and something went wrong."""
+    f = main_checkout(path) / GATE
+    if not f.is_file():
+        return None
+    try:
+        row = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {"malformed": True}
+    return row if isinstance(row, dict) else {"malformed": True}
+
+
+def gate_active(path, now: datetime | None = None) -> bool:
+    """True while the organizer's gate is on: set, not turned off, and before its until.
+    No gate file: off. A malformed file: on (fail closed while a run is in progress)."""
+    row = read_gate(path)
+    if row is None:
+        return False
+    if row.get("malformed"):
+        return True
+    if not row.get("on"):
+        return False
+    until = _parse_ts(row.get("until"))
+    return True if until is None else (now or _now()) < until   # on with no end: on
+
+
+def _write_gate(path, row: dict) -> dict:
+    f = main_checkout(path) / GATE
+    f.parent.mkdir(parents=True, exist_ok=True)
+    with file_lock(f):
+        tmp = f.with_suffix(".tmp")
+        tmp.write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
+        tmp.replace(f)
+    return row
+
+
+def gate_on(path, *, until: datetime, by: str, now: datetime | None = None) -> dict:
+    now = now or _now()
+    if not by.strip():
+        raise GrantError("no_grantor", "--by names the organizer setting the gate")
+    if not now < until <= now + timedelta(hours=MAX_GATE_HOURS):
+        raise GrantError("bad_until", f"the gate must end after now and within "
+                                      f"{MAX_GATE_HOURS} hours")
+    return _write_gate(path, {"on": True, "until": until.isoformat(timespec="seconds"),
+                              "by": by.strip(), "set_at": now.isoformat(timespec="seconds")})
+
+
+def gate_off(path, *, by: str, now: datetime | None = None) -> dict:
+    now = now or _now()
+    if not by.strip():
+        raise GrantError("no_grantor", "--by names the organizer turning the gate off")
+    return _write_gate(path, {"on": False, "until": None, "by": by.strip(),
+                              "set_at": now.isoformat(timespec="seconds")})
+
+
 def _out(payload: dict, code: int) -> int:
     print(json.dumps(payload, ensure_ascii=False))
     return code
@@ -175,12 +240,28 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--kind", required=True, choices=KINDS)
     c.add_argument("--worktree", default=".")
     sub.add_parser("list")
+    gp = sub.add_parser("gate", help="turn the organizer's gate on or off, or show it")
+    gsub = gp.add_subparsers(dest="gate_cmd", required=True)
+    gon = gsub.add_parser("on")
+    gon.add_argument("--hours", type=float, required=True)
+    gon.add_argument("--by", required=True)
+    goff = gsub.add_parser("off")
+    goff.add_argument("--by", required=True)
+    gsub.add_parser("status")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "grant":
             row = grant(a.kind, a.worktree, mem_free_pct=a.mem_free, load1=a.load1, by=a.by,
                         minutes=a.minutes, note=a.note)
             return _out({"status": "ok", "grant": row}, 0)
+        if a.cmd == "gate":
+            if a.gate_cmd == "on":
+                now = _now()
+                row = gate_on(".", until=now + timedelta(hours=a.hours), by=a.by, now=now)
+                return _out({"status": "ok", "gate": row}, 0)
+            if a.gate_cmd == "off":
+                return _out({"status": "ok", "gate": gate_off(".", by=a.by)}, 0)
+            return _out({"status": "ok", "active": gate_active("."), "gate": read_gate(".")}, 0)
         if a.cmd == "check":
             row = fresh_grant(a.kind, a.worktree)
             return _out({"status": "ok", "granted": row is not None, "grant": row},
