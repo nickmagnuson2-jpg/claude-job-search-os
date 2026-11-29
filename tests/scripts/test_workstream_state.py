@@ -505,3 +505,44 @@ def test_render_keeps_the_files_mode(tmp_path):
     ws.render(p, repo_root=tmp_path)
     assert ws.BEGIN in p.read_text(encoding="utf-8")
     assert p.stat().st_mode & 0o777 == 0o644
+
+
+# --- L45 midnight grace (owner-approved 2026-11-29, swarm 112926b S8) ----------------------
+
+def test_grace_date_counts_a_section_before_0030_as_the_day_before():
+    d = ws._dt.date(2026, 11, 21)
+    assert ws.next_due_date(d, "00:00") == ws._dt.date(2026, 11, 20)
+    assert ws.next_due_date(d, "00:29") == ws._dt.date(2026, 11, 20)
+    assert ws.next_due_date(d, "00:30") == d
+    assert ws.next_due_date(d, "23:59") == d
+    assert ws.next_due_date(d, None) == d          # a heading with no time gets no grace
+
+
+_GRACE_WS = """# Workstream: demo
+
+| Field | Value |
+|---|---|
+| **Status** | ACTIVE |
+| **Owner** | s8 |
+| **Value** | V2 |
+| **Size** | S |
+| **Blocker** | none |
+| **Files** | `new:tools/x.py` |
+
+```json next
+[{"date": "2026-11-20", "action": "do the next thing in this workstream", "done_when": "a test named in the plan passes on the branch"}]
+```
+
+## 2026-11-20 22:00 by `date` | S8: evening entry
+x
+"""
+
+
+@pytest.mark.parametrize("stamp,stale", [("00:10", False), ("00:29", False), ("00:30", True),
+                                         ("09:00", True)])
+def test_suite_check_applies_the_same_grace(tmp_path, stamp, stale):
+    text = _GRACE_WS + f"\n## 2026-11-21 {stamp} by `date` | S8: after midnight\ny\n"
+    r = ws.check_workstream("demo", text, today=ws._dt.date(2026, 11, 21), root=tmp_path,
+                            question_state=lambda q: None, branch_state=lambda b: None)
+    hit = [x for x in r["reasons"] if "older than the newest dated section" in x]
+    assert bool(hit) == stale, r["reasons"]
