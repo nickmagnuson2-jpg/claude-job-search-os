@@ -1379,3 +1379,66 @@ def test_f2_reads_of_user_level_claude_settings_pass(tmp_path):
     r = subprocess.run([sys.executable, str(SCRIPT)], input=payload, capture_output=True,
                        text=True, env={**__import__("os").environ, "HOME": str(home)})
     assert r.returncode == 0, r.stderr
+
+
+# --- Fable r2 F3 and F8 (2026-11-29): two writes main blocked and the package let through ---
+
+def _swap_case_prefix(p):
+    """The same path with its first component's case swapped (/Users -> /uSERS)."""
+    p = str(p)
+    head, rest = p[1:].split("/", 1)
+    return "/" + head.swapcase() + "/" + rest
+
+
+def _case_insensitive_disk(p):
+    import os
+    return os.path.exists(_swap_case_prefix(p))
+
+
+def test_f3_a_case_variant_spelling_of_a_guard_still_blocks():
+    """On a case-insensitive disk (macOS APFS default) a different-case spelling names the
+    same guard file; main's tail match blocked it, D6's checkout lookup must not release it."""
+    guard = _ROOT / "tools" / "check_public_pii.py"
+    if not _case_insensitive_disk(guard):
+        pytest.skip("case-sensitive filesystem: the spelling names another file")
+    assert _run_in(_swap_case_prefix(guard), _ROOT) == 2
+
+
+def test_f3_a_case_variant_of_the_user_settings_still_blocks(tmp_path):
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    target = home / ".claude" / "settings.json"
+    target.write_text("{}", encoding="utf-8")
+    if not _case_insensitive_disk(target):
+        pytest.skip("case-sensitive filesystem")
+    payload = json.dumps({"tool_name": "Write", "cwd": str(tmp_path),
+                          "tool_input": {"file_path": _swap_case_prefix(target)}})
+    r = subprocess.run([sys.executable, str(SCRIPT)], input=payload, capture_output=True,
+                       text=True, env={**__import__("os").environ, "HOME": str(home)})
+    assert r.returncode == 2, r.stderr
+
+
+def test_f8_a_private_module_attribute_makes_a_script_unanalysable():
+    """tempfile._io is io: its open() writes, and the analysis does not know the alias."""
+    cmd = ("python3 - <<'PY'\nimport tempfile\n"
+           "tempfile._io.open('tools/check_public_pii.py', 'w').write('x')\nPY")
+    assert _bash_in(_ROOT, cmd) == 2
+
+
+@pytest.mark.parametrize("cmd", [
+    'grep -n "tee" tools/check_public_pii.py',
+    "grep -n 'tee' tools/check_public_pii.py | head -5",
+    'rg "sed" -n tools/shell_writes.py',
+])
+def test_f4_a_quoted_word_that_names_a_writer_is_not_a_command(cmd):
+    """Fable r2 F4: re-joining a command's words with shlex.quote dropped their quotes, so a
+    quoted search term ("tee") became a tee command writing the guard. Reads pass."""
+    assert _bash_in(_ROOT, cmd) == 0, cmd
+
+
+def test_f8_a_private_name_imported_from_a_module_makes_a_script_unanalysable():
+    """`from tempfile import _os` reaches os under an alias; `_os.replace(a, b)` would read as
+    str.replace and record no target."""
+    cmd = ("python3 - <<'PY'\nfrom tempfile import _os\n"
+           "_os.replace('/tmp/x', 'tools/check_public_pii.py')\nPY")
+    assert _bash_in(_ROOT, cmd) == 2
