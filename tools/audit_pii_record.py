@@ -182,6 +182,23 @@ def _diff_lines(root: Path, rng: str) -> list[tuple[str, str, int, str]]:
     return rows
 
 
+def _net_added(rows, pat) -> list[str]:
+    """The `+` lines carrying the token that are NEW, not edits of a removed line that
+    carried it (Fable r1 F2: a reflowed line was reported as an addition). Each removed
+    line with the token is paired with the most similar added line with it, and the pair
+    cancels; what remains is listed. Bounded: one pass per removed line."""
+    import difflib
+    plus = [(p, n, x) for s, p, n, x in rows if s == "+" and pat.search(x)]
+    minus = [(p, x) for s, p, _, x in rows if s == "-" and pat.search(x)]
+    for mp, mx in minus:
+        if not plus:
+            break
+        best = max(range(len(plus)), key=lambda i: (plus[i][0] == mp,
+                   difflib.SequenceMatcher(None, mx, plus[i][2]).ratio()))
+        plus.pop(best)
+    return [f"{p}:{n}: {x}" for p, n, x in plus]
+
+
 def _open_branches(root: Path, tip: str) -> list[str]:
     """Local branches not merged into main and not containing `tip` (those are this change)."""
     rc, out = _run_git(root, "for-each-ref", "--format=%(refname:short)",
@@ -202,8 +219,7 @@ def keep_conflicts(root: Path, tip: str, tokens: list[str]) -> list[dict]:
         return []
     mine = _diff_lines(root, f"{MAIN_REF}...{tip}")
     pats = {t: _token_re(t) for t in tokens}
-    added = {t: [f"{p}:{n}: {x}" for s, p, n, x in mine if s == "+" and pats[t].search(x)]
-             for t in tokens}
+    added = {t: _net_added(mine, pats[t]) for t in tokens}
     todo = [t for t in tokens if added[t]]
     if not todo:
         return []

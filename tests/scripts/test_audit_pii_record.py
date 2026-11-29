@@ -153,3 +153,21 @@ def test_no_main_ref_records_and_says_the_check_did_not_run(repo):
     _commit(repo, "docs/b.md", f"new line about {TOKEN}\n")
     assert _record(repo, "--keep-public", f"docs/b.md:{TOKEN}")[0] == 0
     assert _ledger(repo)[-1]["removal_check"] == "not run: no main ref"
+
+
+# --- Fable r1 F2 (P1, 2026-11-29): an edited line that already carried the token is carried --
+
+def test_editing_a_line_that_already_carries_the_token_is_not_an_addition(repo):
+    _commit(repo, "docs/a.md", f"intro, edited\nsee {TOKEN} here, reflowed\n")
+    code, out = _record(repo, "--keep-public", f"docs/a.md:{TOKEN}")
+    assert code == 0, out
+
+
+def test_an_edit_plus_a_new_line_lists_only_the_new_line(repo):
+    _commit(repo, "docs/a.md", f"intro\nsee {TOKEN} here, reflowed\n")
+    _commit(repo, "docs/b.md", f"brand new line about {TOKEN}\n")
+    code, out = _record(repo, "--keep-public", f"docs/b.md:{TOKEN}")
+    assert code == 1 and out["code"] == "keep_under_removal", out
+    (c,) = out["conflicts"]
+    assert c["added"] == [f"docs/b.md:1: brand new line about {TOKEN}"]
+    assert c["carried"] == 1
