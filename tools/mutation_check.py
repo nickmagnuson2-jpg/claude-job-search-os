@@ -751,7 +751,8 @@ def dropped_env_names(environ=None, root: Path | None = None) -> list[str]:
 
 def _run_reaping_descendants(cmd: list[str], env: dict[str, str], timeout: int,
                              cwd: str | Path | None = None) -> subprocess.CompletedProcess:
-    """subprocess.run, except a timeout kills the whole PROCESS GROUP.
+    """subprocess.run, except a timeout kills the whole PROCESS GROUP, and a stop asks it
+    to stop (SIGTERM, then SIGKILL after STOP_GRACE) so a mutation_check child restores.
 
     WHY THIS EXISTS (2026-09-06). `subprocess.run(timeout=...)` SIGKILLs only the DIRECT
     child. Here that child is pytest, and the tools pytest exercises spawn subprocesses of
@@ -776,21 +777,92 @@ def _run_reaping_descendants(cmd: list[str], env: dict[str, str], timeout: int,
     # own root, and its tests drive it against a throwaway fixture repo. Defaulting to
     # REPO_ROOT here silently ran the sweep's engine in the REAL tree during those tests,
     # so the stub engine recorded nothing and 18 tests failed on an empty call list.
-    proc = subprocess.Popen(cmd, cwd=str(cwd or REPO_ROOT), stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True, env=env,
-                            start_new_session=True)
+    held = _hold_stop_handlers()
     try:
-        out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        _kill_process_group(proc)
-        # Drain after the kill so the pipes close and no zombie is left behind. The
-        # group is already dead, so this returns immediately; the bound is paranoia.
+        proc = subprocess.Popen(cmd, cwd=str(cwd or REPO_ROOT), stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, env=env,
+                                start_new_session=True)
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_process_group(proc)
+            # Drain after the kill so the pipes close and no zombie is left behind. The
+            # group is already dead, so this returns immediately; the bound is paranoia.
+            try:
+                proc.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+            raise
+        except BaseException:
+            # A STOP, not a timeout (S4 hybrid, 11-29; mutation.md 09:48 RULING). This
+            # process was told to stop (a handler raised SystemExit, or Ctrl-C). The
+            # child may be a mutation_check (mutation_sweep.py calls this runner) with a
+            # mutant on a live tool: SIGKILL would strand it. SIGTERM lets its handler
+            # restore the target; SIGKILL follows only after STOP_GRACE.
+            _stop_process_group(proc)
+            raise
+    finally:
+        _release_stop_handlers(held)
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
+# How long a stopped child gets to restore its target before SIGKILL. A mutation_check
+# restore is one file write and a read-back; 30 s covers a loaded machine.
+STOP_GRACE = 30
+
+
+def _raise_stop(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
+def _hold_stop_handlers() -> dict:
+    """While the test run is alive, a stop signal that would kill this interpreter
+    outright (the default action) raises SystemExit instead, so the stop path above runs
+    and the test group is not orphaned (S10, 11-28: a pytest ran on at ppid 1 for 16
+    minutes). A handler someone installed is left alone. Off the main thread: nothing."""
+    held = {}
+    for sig in _HELD_SIGNALS:
+        try:
+            if signal.getsignal(sig) == signal.SIG_DFL:
+                signal.signal(sig, _raise_stop)
+                held[sig] = signal.SIG_DFL
+        except (ValueError, OSError):
+            pass
+    return held
+
+
+def _release_stop_handlers(held: dict) -> None:
+    """Put SIG_DFL back only where our handler is still the one installed."""
+    for sig, prev in held.items():
+        try:
+            if signal.getsignal(sig) is _raise_stop:
+                signal.signal(sig, prev)
+        except (ValueError, OSError):
+            pass
+
+
+def _stop_process_group(proc: subprocess.Popen) -> None:
+    """SIGTERM the child's group, wait up to STOP_GRACE, then SIGKILL whatever is left.
+    The group id is the child's pid (start_new_session), so the final kill reaches
+    grandchildren even after the child itself has exited. The SIGKILL sits in `finally`,
+    so a second stop during the grace ends the wait early but never skips the kill."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+    try:
+        proc.communicate(timeout=STOP_GRACE)
+    except BaseException:
+        pass
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
         try:
             proc.communicate(timeout=10)
-        except subprocess.TimeoutExpired:
+        except BaseException:
             pass
-        raise
-    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
 def run_tests(test_files: list, timeout: int,
@@ -2238,9 +2310,9 @@ def run_identity(target: Path, original: str, test_files: list,
 
     WHY (S1/S7 follow-up, 11-28): the JSON named no commit, so design_checklist's
     mutation-record took the run's commit as a typed --run-commit, a number a session
-    could get wrong. The target's blob is of `original`, the content the run measured
-    and restores, which differs from HEAD's when the file has uncommitted edits; each
-    test file's blob is of its content when the run started. Paths are repo-relative
+    could get wrong. The target's blob is of its bytes when the run started (the
+    content it measures, which differs from HEAD's when the file has uncommitted
+    edits); each test file's blob likewise. Paths are repo-relative
     where the file is inside the repo, absolute otherwise. The commit is None when git
     cannot answer (not a repo, no git), never a guess.
     """
@@ -2262,7 +2334,13 @@ def run_identity(target: Path, original: str, test_files: list,
         except ValueError:
             return str(q)
 
-    blobs = {key(target): git_blob_id(original.encode("utf-8"))}
+    # Bytes, not `original`: read_text translates newlines, so a CRLF target hashed from
+    # it was not git's id (Fable r1 F4 on S13o, ported from 1afa798a). Called before any
+    # mutant is written, so the file on disk holds the content the run measures.
+    try:
+        blobs = {key(target): git_blob_id(Path(target).read_bytes())}
+    except OSError:
+        blobs = {key(target): git_blob_id(original.encode("utf-8"))}
     for t in test_files:
         try:
             blobs[key(t)] = git_blob_id(Path(t).read_bytes())

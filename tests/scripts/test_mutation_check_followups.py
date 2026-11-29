@@ -311,3 +311,303 @@ def test_outside_git_the_commit_is_null_not_a_guess(tmp_path, monkeypatch, capsy
     _, d = _run_where_mutants_stall(tool, tmp_path, monkeypatch, capsys)
     assert d["run_commit"] is None
     assert set(d["blobs"]) == {"tools/sample_tool.py", "tests/scripts/test_sample_tool.py"}
+
+
+def test_a_crlf_target_blob_is_what_git_hash_object_gives(tmp_path, monkeypatch, capsys):
+    """Fable r1 F4 on S13o (ported from 1afa798a): the blob was hashed from
+    newline-translated text, so a CRLF target's id was not git's."""
+    tool = _tiny_repo(tmp_path, "def f(x):\r\n    return not x\r\n")
+    expected = subprocess.run(["git", "hash-object", "--no-filters", str(tool)],
+                              capture_output=True, text=True, check=True).stdout.strip()
+    _, d = _run_where_mutants_stall(tool, tmp_path, monkeypatch, capsys)
+    assert d["blobs"]["tools/sample_tool.py"] == expected
+
+
+def test_a_blank_reason_is_not_named_as_an_ignored_entry(tmp_path, monkeypatch, capsys):
+    """A blank reason is no entry at all (ported from S13o 0329b8fe)."""
+    tool = _tiny_repo(tmp_path, ONE_MUTANT)
+    keys = _keys(tool, tmp_path, monkeypatch, capsys)
+    rc, d = _run_where_mutants_stall(tool, tmp_path, monkeypatch, capsys,
+                                     allow={k: "   " for k in keys})
+    assert d["allowlist_ignored_timeouts"] == []
+    assert [m["key"] for m in d["timed_out_mutants"]] == keys and rc == 2
+
+
+# --- 1b. a stop asks the child to stop; only a timeout SIGKILLs at once (S4 hybrid) -------
+# mutation_sweep.py runs mutation_check through this same runner, and its handler
+# (mutation_sweep.py, _on_signal) raises SystemExit in the sweep while it waits. S13's
+# item 1 (ec6d2f31) SIGKILLed the group on that path: the mutation_check child died
+# mid-mutant with no restore, a live tool stayed mutated and its pytest was orphaned
+# (twins-value-analysis.md; mutation.md 09:48 RULING). The tests below reproduce it.
+
+def test_the_test_run_starts_with_no_signal_blocked(tmp_path):
+    """The child must not inherit a blocked mask (it survives exec): the pytest it starts
+    and the tools pytest runs must see SIGTERM and SIGINT. Ported from S13o."""
+    probe = ("import signal; print(sorted(int(s) for s in "
+             "signal.pthread_sigmask(signal.SIG_BLOCK, [])))")
+    r = mc._run_reaping_descendants([sys.executable, "-c", probe], dict(os.environ), 30,
+                                    cwd=tmp_path)
+    blocked = set(json.loads(r.stdout))
+    assert not blocked & {int(signal.SIGTERM), int(signal.SIGINT), int(signal.SIGHUP)}
+
+
+def _sweep_shaped_runner(tmp_path: Path, child_body: str, grace: float | None = None):
+    """A parent shaped like mutation_sweep (a SIGTERM handler that raises SystemExit)
+    running `child_body` through the runner. Ported from S13o 1afa798a."""
+    pidfile = tmp_path / "pids"
+    child = tmp_path / "child.py"
+    child.write_text(textwrap.dedent(f"""
+        import os, signal, sys, time
+        {child_body}
+        open({str(pidfile)!r}, "w").write(f"{{os.getpid()}} {{os.getpid()}}")
+        time.sleep(600)
+    """), encoding="utf-8")
+    runner = tmp_path / "runner.py"
+    runner.write_text(textwrap.dedent(f"""
+        import os, signal, sys
+        sys.path.insert(0, {str(REPO_ROOT / 'tools')!r})
+        import mutation_check as mc
+        if {grace!r} is not None:
+            mc.STOP_GRACE = {grace!r}
+        def stop(signum, _frame):
+            raise SystemExit(128 + signum)
+        signal.signal(signal.SIGTERM, stop)
+        mc._run_reaping_descendants([sys.executable, {str(child)!r}], dict(os.environ), 600)
+    """), encoding="utf-8")
+    return runner, pidfile
+
+
+def _stop_and_collect(runner: Path, pidfile: Path, wait: float = 60):
+    proc = subprocess.Popen([sys.executable, str(runner)])
+    pid = None
+    try:
+        pid = _read_pids(pidfile)[0]
+        t0 = time.monotonic()
+        proc.send_signal(signal.SIGTERM)
+        proc.wait(timeout=wait)
+        return pid, proc.returncode, time.monotonic() - t0
+    finally:
+        if pid and _pid_alive(pid):
+            os.kill(pid, signal.SIGKILL)
+        if proc.poll() is None:
+            proc.kill()
+
+
+def test_a_stop_lets_a_mutation_check_child_restore_before_it_dies(tmp_path):
+    """The child stands in for mutation_check: on SIGTERM it 'restores' (writes a marker)
+    and exits. Under SIGKILL it can do neither."""
+    marker = tmp_path / "restored"
+    body = ("def restore(s, f):\n"
+            "            open(%r, 'w').write('restored'); sys.exit(128 + s)\n"
+            "        signal.signal(signal.SIGTERM, restore)" % str(marker))
+    runner, pidfile = _sweep_shaped_runner(tmp_path, body)
+    pid, rc, _ = _stop_and_collect(runner, pidfile)
+    assert marker.exists(), "the child was killed without a chance to restore"
+    assert _wait_for_death(pid)
+    assert rc == 128 + signal.SIGTERM
+
+
+def test_a_child_that_ignores_the_stop_is_killed_after_the_grace(tmp_path):
+    runner, pidfile = _sweep_shaped_runner(
+        tmp_path, "signal.signal(signal.SIGTERM, signal.SIG_IGN)", grace=1)
+    pid, rc, took = _stop_and_collect(runner, pidfile)
+    assert _wait_for_death(pid), "a child that ignores SIGTERM outlived the grace"
+    assert 0.5 < took < 20, took
+    assert rc == 128 + signal.SIGTERM
+
+
+def test_a_stop_reaches_the_whole_group_not_only_the_child(tmp_path):
+    """The stand-in's grandchild holds the output pipe. SIGTERM to the child alone leaves
+    it running and the wait sits out the whole grace. Ported from S13o 0329b8fe."""
+    pidfile = tmp_path / "pids"
+    script = _runner_script(tmp_path, pidfile, "raising")
+    script.write_text(script.read_text(encoding="utf-8").replace(
+        "import mutation_check as mc\n", "import mutation_check as mc\nmc.STOP_GRACE = 25\n"),
+        encoding="utf-8")
+    proc = subprocess.Popen([sys.executable, str(script)])
+    pids: list[int] = []
+    try:
+        pids = _read_pids(pidfile)
+        t0 = time.monotonic()
+        proc.send_signal(signal.SIGTERM)
+        proc.wait(timeout=60)
+        assert time.monotonic() - t0 < 10, "the stop waited out the grace"
+        assert all(_wait_for_death(p) for p in pids)
+    finally:
+        for p in pids:
+            try:
+                os.kill(p, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        if proc.poll() is None:
+            proc.kill()
+
+
+class _FakeProc:
+    """communicate() raises the queued exceptions in order, then returns."""
+    pid = 999999
+    returncode = -9
+
+    def __init__(self, raises):
+        self.raises = list(raises)
+        self.waits: list = []
+
+    def communicate(self, timeout=None):
+        self.waits.append(timeout)
+        if self.raises:
+            raise self.raises.pop(0)
+        return "", ""
+
+    def poll(self):
+        return self.returncode
+
+    def kill(self):
+        pass
+
+
+def _record_signals(monkeypatch, fake) -> list[str]:
+    sent: list[str] = []
+    monkeypatch.setattr(mc.subprocess, "Popen", lambda *a, **k: fake)
+    monkeypatch.setattr(mc.os, "killpg",
+                        lambda pg, s: sent.append(f"{signal.Signals(s).name}:{pg}"))
+    monkeypatch.setattr(mc.os, "getpgid", lambda pid: pid)
+    monkeypatch.setattr(mc, "STOP_GRACE", 7)
+    return sent
+
+
+def test_a_timeout_is_sigkilled_at_once_never_asked(monkeypatch, tmp_path):
+    fake = _FakeProc([subprocess.TimeoutExpired("x", 1)])
+    sent = _record_signals(monkeypatch, fake)
+    with pytest.raises(subprocess.TimeoutExpired):
+        mc._run_reaping_descendants(["x"], {}, 1, cwd=tmp_path)
+    assert sent == ["SIGKILL:999999"], sent
+
+
+def test_a_stop_is_asked_first_then_killed_exactly_once(monkeypatch, tmp_path):
+    """TERM to the group, a wait of STOP_GRACE, then one KILL to the group and a bounded
+    drain; the caller gets its own SystemExit back."""
+    fake = _FakeProc([SystemExit(143), subprocess.TimeoutExpired("x", 7)])
+    sent = _record_signals(monkeypatch, fake)
+    with pytest.raises(SystemExit) as e:
+        mc._run_reaping_descendants(["x"], {}, 600, cwd=tmp_path)
+    assert e.value.code == 143
+    assert sent == ["SIGTERM:999999", "SIGKILL:999999"], sent
+    assert fake.waits == [600, 7, 10], fake.waits
+
+
+def test_a_second_stop_in_the_grace_still_kills_and_keeps_the_first(monkeypatch, tmp_path):
+    class _Later(BaseException):     # not KeyboardInterrupt: that would end pytest itself
+        pass
+
+    fake = _FakeProc([SystemExit(143), _Later()])
+    sent = _record_signals(monkeypatch, fake)
+    with pytest.raises(SystemExit) as e:
+        mc._run_reaping_descendants(["x"], {}, 600, cwd=tmp_path)
+    assert e.value.code == 143
+    assert sent == ["SIGTERM:999999", "SIGKILL:999999"], sent
+
+
+def test_a_stop_during_the_drain_after_a_timeout_is_not_swallowed(monkeypatch, tmp_path):
+    """Grok r1 F3 on S13o: a stop that lands while a timeout drains must reach the
+    caller as the stop, or main() writes the next mutant with no handler armed."""
+    fake = _FakeProc([subprocess.TimeoutExpired("x", 1), SystemExit(143)])
+    _record_signals(monkeypatch, fake)
+    with pytest.raises(SystemExit) as e:
+        mc._run_reaping_descendants(["x"], {}, 1, cwd=tmp_path)
+    assert e.value.code == 143
+
+
+def test_a_handler_python_did_not_install_is_left_alone(monkeypatch):
+    """getsignal() is None for a handler installed outside Python; it must be neither
+    replaced nor 'restored' as SIG_DFL (Fable r1 F2 on S13o)."""
+    calls = []
+    monkeypatch.setattr(mc.signal, "getsignal", lambda _s: None)
+    monkeypatch.setattr(mc.signal, "signal", lambda s, h: calls.append((s, h)))
+    assert mc._hold_stop_handlers() == {}
+    assert calls == []
+
+
+def test_release_leaves_a_handler_installed_meanwhile_alone():
+    """arm_restore may install its own handler while the test run is alive; putting
+    SIG_DFL back over it would disarm the restore."""
+    prev = {s: signal.getsignal(s) for s in mc._HELD_SIGNALS}
+    if any(h is None for h in prev.values()):
+        pytest.skip("a stop signal has a non-Python handler; not ours to replace")
+
+    def mine(_s, _f):
+        pass
+
+    try:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        held = mc._hold_stop_handlers()
+        assert signal.getsignal(signal.SIGTERM) is mc._raise_stop
+        assert held.get(signal.SIGTERM) == signal.SIG_DFL
+        signal.signal(signal.SIGTERM, mine)
+        mc._release_stop_handlers(held)
+        assert signal.getsignal(signal.SIGTERM) is mine
+    finally:
+        for s, h in prev.items():
+            signal.signal(s, h)
+
+
+def test_a_stopped_sweep_leaves_its_mutation_check_target_restored_and_no_pytest(tmp_path):
+    """THE REGRESSION TEST (mutation.md 09:48 RULING). A sweep-shaped parent runs a REAL
+    mutation_check through the runner. The mapped test records its pytest pid and hangs
+    only once the source is a mutant, so the stop lands mid-mutant. On ec6d2f31 (S13's
+    item 1, SIGKILL on any exception) the mutant stays on disk and pytest runs on at
+    ppid 1. Reproduction designed by org 67 for S13o (1afa798a), ported here."""
+    original = "def f(x):\n    return x > 1\n"
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tests" / "scripts").mkdir(parents=True)
+    tool = tmp_path / "tools" / "sample_tool.py"
+    tool.write_text(original, encoding="utf-8")
+    pidfile = tmp_path / "pytest.pid"
+    (tmp_path / "tests" / "scripts" / "test_sample_tool.py").write_text(textwrap.dedent(f"""
+        import os, time
+        from pathlib import Path
+        import sample_tool
+
+        def test_f():
+            if Path({str(tool)!r}).read_text(encoding="utf-8") != {original!r}:
+                open({str(pidfile)!r}, "w").write(f"{{os.getpid()}} {{os.getpid()}}")
+                time.sleep(600)
+            assert sample_tool.f(2) is True
+    """), encoding="utf-8")
+    (tmp_path / "tests" / "conftest.py").write_bytes(
+        (REPO_ROOT / "tests" / "conftest.py").read_bytes())
+    (tmp_path / "tools" / "conftest_guard.py").write_bytes(
+        (REPO_ROOT / "tools" / "conftest_guard.py").read_bytes())
+    runner = tmp_path / "sweep.py"
+    runner.write_text(textwrap.dedent(f"""
+        import os, signal, sys
+        sys.path.insert(0, {str(REPO_ROOT / 'tools')!r})
+        import mutation_check as mc
+        def stop(signum, _frame):
+            raise SystemExit(128 + signum)
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGINT, stop)
+        env = {{k: v for k, v in os.environ.items()
+               if not k.startswith(("MUTATION_", "GIT_")) and k != "CLAUDECODE"}}
+        env.update(PYTHONIOENCODING="utf-8", MUTATION_REPO_ROOT={str(tmp_path)!r},
+                   MUTATION_BACKUP_DIR={str(tmp_path / 'store')!r})
+        mc._run_reaping_descendants(
+            [sys.executable, {str(TOOL)!r}, {str(tool)!r}, "--tests",
+             {str(tmp_path / 'tests' / 'scripts' / 'test_sample_tool.py')!r},
+             "--json", "--timeout", "600"], env, 900, cwd={str(tmp_path)!r})
+    """), encoding="utf-8")
+    proc = subprocess.Popen([sys.executable, str(runner)], cwd=str(tmp_path))
+    pid = None
+    try:
+        pid = _read_pids(pidfile, seconds=120)[0]
+        assert tool.read_text(encoding="utf-8") != original, "the stop is not mid-mutant"
+        proc.send_signal(signal.SIGTERM)
+        proc.wait(timeout=60)
+        assert _wait_for_death(pid), f"pytest {pid} outlived the stopped sweep"
+        assert tool.read_text(encoding="utf-8") == original, "the mutant was left on disk"
+    finally:
+        if pid and _pid_alive(pid):
+            os.kill(pid, signal.SIGKILL)
+        if proc.poll() is None:
+            proc.kill()
+        if tool.read_text(encoding="utf-8") != original:
+            tool.write_text(original, encoding="utf-8")
