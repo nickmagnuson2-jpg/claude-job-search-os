@@ -44,8 +44,9 @@ tools/.cross-model-ledger.jsonl
 # above and left a file holding real target-company names untracked but NOT ignored,
 # one `git add -A` from a public push. Same shape as the 2026-08-18 settings.json.bak.
 tools/.cross-model-ledger.jsonl*
-# A sync-conflict copy ("tools/.cross-model-ledger 2.jsonl", 2026-11-29 N29) escaped the line above.
-tools/.cross-model-ledger*.jsonl
+# A sync-conflict copy ("tools/.cross-model-ledger 2.jsonl", 2026-11-29 N29) escaped the line above;
+# one prefix glob covers it and every compound variant (same fix as tools/.hook-trace* below).
+tools/.cross-model-ledger*
 tools/.role-queue.json
 tools/.company-queue.json
 # sent_artifact_check.py state (last run date) and its bio-URL config (Nick's own

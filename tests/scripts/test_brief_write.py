@@ -64,8 +64,6 @@ def structural(path: Path, tmp_path: Path) -> list:
     """brief_check's problems other than the review lines (an empty ledger root)."""
     empty = tmp_path / "empty-ledger"
     empty.mkdir(exist_ok=True)
-    (empty / "data" / "workstreams").mkdir(parents=True, exist_ok=True)   # brief_check resolves
-    (empty / "data" / "workstreams" / "filled.md").write_text("# filled\n")  # the workstream here
     org = ls.parse_brief(path.read_text()).org or ""
     return ls.brief_check(path, org, ledger_root=empty)
 
