@@ -321,6 +321,7 @@ def test_an_unwritable_messages_out_exits_1_with_the_report(repo, tmp_path):
     assert rc == 1
     assert report["scanned"] == 1 and report["clean"] is False
     assert "could not write" in report["error"] and "Traceback" not in err
+    assert "BLOCKED: could not write --messages-out" in err
 
 
 def test_an_unwritable_messages_out_still_reports_a_hit_as_2(repo, tmp_path):
