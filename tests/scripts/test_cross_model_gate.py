@@ -2642,3 +2642,16 @@ def test_a_row_that_blob_covered_all_its_paths_adds_no_different_tree_note(tmp_p
     v = g.check(tmp_path, _PUSH + [("tools/other_tool.py", 200, 0)], since=0, tip=tip)
     assert v.blocked is True and "Uncovered: tools/other_tool.py" in v.message
     assert "different tree" not in v.message, v.message
+
+
+def test_an_empty_tip_covers_nothing_even_when_the_index_holds_a_reviewed_blob(tmp_path):
+    """Kills IF_FALSE on blob_coverage's `if not target or not target_tree:` guard (survived
+    step 3 of the S12 mutation runs over every gate test file). With tip == "" the spec
+    would be ":<path>", which git resolves to the INDEX; here the index copy equals the
+    reviewed blob, so only the guard stops an empty tip from being covered."""
+    git = _tree_repo(tmp_path)
+    _row(tmp_path, tree=git("rev-parse", "HEAD^{tree}"))
+    _commit(git, tmp_path, {"tests/scripts/test_extra.py": "pass\n"}, "tests")
+    assert g.blob_ids(tmp_path, [":tools/career_scanner/scanner.py"])[
+        ":tools/career_scanner/scanner.py"] is not None      # the index does resolve
+    assert g.check(tmp_path, _PUSH, since=0, tip="").blocked is True
