@@ -122,8 +122,6 @@ def rows_from(payload: dict, source: str, at: str | None = None) -> list:
 
 def capture(ledger: Path, rows: list) -> int:
     """Append each row whose key is not already in the ledger. Returns how many were added."""
-    if not rows:
-        return 0
     added = 0
     with inbox_lock.file_lock(ledger):
         seen = {r.get("key") for r in dw.read_lines(ledger)[0]}
@@ -194,7 +192,8 @@ def hook() -> int:
         p = read_payload()
         if not p.ok:
             return 0                       # fail open: an unreadable payload records nothing
-        rows = rows_from(p.data, source="hook")
+        # p.tool_name, not p.data: it raises on an unread payload, so the check above is observable
+        rows = rows_from({**p.data, "tool_name": p.tool_name}, source="hook")
         if rows:
             capture(ledger_path(Path(p.cwd or ".")), rows)
     except Exception as e:                 # never block the owner's answer on a capture failure

@@ -432,3 +432,58 @@ def test_with_a_tool_use_id_the_key_ignores_answer_text():
     b = ac.rows_from(payload([q("P?", ["a", "b"])], {"P?": "b"}, tool_use_id="t1"), source="hook")[0]
     c = ac.rows_from(payload([q("P?", ["a", "b"])], {"P?": "a"}, tool_use_id="t2"), source="hook")[0]
     assert a["key"] == b["key"] and a["key"] != c["key"]
+
+
+# ---------------------------------------------------------------- survivors of the 37596a07 mutation run
+def test_imports_as_a_package_from_the_repo_root_with_no_path_help():
+    """L41 sys.path.insert survived: run as a script Python adds tools/ itself; a package import
+    (tools.ask_capture from the repo root) needs the line to find decision_write."""
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    r = subprocess.run([sys.executable, "-c", "import tools.ask_capture as m; print(m.TOOL)"],
+                       cwd=str(ROOT), env=env, text=True, capture_output=True, timeout=20)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "AskUserQuestion"
+
+
+def test_backfill_skips_lines_whose_content_is_missing_or_not_a_list(tmp_path):
+    tdir = tmp_path / "proj"
+    tdir.mkdir()
+    good = transcript_lines([q("P?", ["a", "b"])], {"P?": "a"})
+    noise = [json.dumps({"message": {}}), json.dumps({"message": {"content": 5}}),
+             json.dumps({"type": "user"})]
+    (tdir / "s.jsonl").write_text("\n".join([*noise, *good]) + "\n")
+    assert ac.backfill(tdir, tmp_path / "asks.jsonl") == {"files": 1, "asks": 1, "added": 1}
+
+
+def _fake_payload(monkeypatch, **kw):
+    import hook_runtime
+    monkeypatch.setattr(hook_runtime, "read_payload", lambda: hook_runtime.Payload(**kw))
+
+
+def test_hook_returns_zero_and_stays_silent_on_an_unread_payload(monkeypatch, capsys):
+    _fake_payload(monkeypatch, ok=False, error="empty stdin")
+    assert ac.hook() == 0
+    assert capsys.readouterr().err == ""
+
+
+def test_hook_returns_zero_on_another_tool(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("ASK_CAPTURE_LEDGER", str(tmp_path / "asks.jsonl"))
+    _fake_payload(monkeypatch, ok=True, data={"tool_name": "Bash", "tool_input": {}})
+    assert ac.hook() == 0
+    assert capsys.readouterr().err == "" and not (tmp_path / "asks.jsonl").exists()
+
+
+def test_hook_records_in_process(monkeypatch, tmp_path):
+    led = tmp_path / "asks.jsonl"
+    monkeypatch.setenv("ASK_CAPTURE_LEDGER", str(led))
+    _fake_payload(monkeypatch, ok=True, data=payload([q("P?", ["a (Recommended)", "b"])], {"P?": "b"}))
+    assert ac.hook() == 0
+    assert json.loads(led.read_text())["outcome"] == "overturn"
+
+
+def test_main_returns_zero_for_report_and_hook(tmp_path, monkeypatch, capsys):
+    led = tmp_path / "asks.jsonl"
+    assert ac.main(["report", "--ledger", str(led)]) == 0
+    assert json.loads(capsys.readouterr().out)["rows"] == 0
+    _fake_payload(monkeypatch, ok=False, error="empty stdin")
+    assert ac.main(["hook"]) == 0
