@@ -409,3 +409,33 @@ def test_s12_the_message_never_recommends_the_f_flag_form():
     assert err and "(f)" not in err
     _, err = _run('for x in $P; do echo $x; done; P="a b"; for y in $P; do echo $y; done')
     assert "(f)" not in err
+
+
+# --- Fable r1 (2026-11-29) on the installed hook: F4, F5, F10 ----------------------------
+
+@pytest.mark.parametrize("command", [
+    # F4: a backtick substitution reduced to one value
+    "N=`git ls-files | wc -l`; python3 x.py --n $N",
+    # F4: text after the closing paren does not hide the reducer
+    "F=$(git diff --name-only | head -1).bak; cat $F",
+    # F5: a comma delimiter joins the list into ONE word
+    "T=$(find . -name '*.py' | paste -sd, -); tool --files $T",
+    # F10: a reducer under a command the hook judges (not echo)
+    "T=$(git ls-files tests | wc -l); python3 x.py --count $T",
+    "C=$(git diff --name-only | grep -c py); python3 x.py --count $C",
+])
+def test_r1_one_value_substitutions_stay_clean(command):
+    code, err = _run(command)
+    assert code == 0, err
+
+
+@pytest.mark.parametrize("command,needle", [
+    ("T=`git ls-files tests`; pytest $T", "$T"),
+    ("T=$(find . -name '*.py' | paste -s -); pytest $T", "$T"),
+    ("T=$(find . -name '*.py' | paste -sd ' ' -); pytest $T", "$T"),
+    # one reduced body does not excuse a list body beside it
+    ("T=$(git ls-files tests | wc -l)$(git ls-files tests); pytest $T", "$T"),
+])
+def test_r1_list_substitutions_are_still_blocked(command, needle):
+    code, err = _run(command)
+    assert code == 2 and needle in err, err

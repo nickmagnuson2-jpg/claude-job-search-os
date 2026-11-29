@@ -335,6 +335,20 @@ def test_scan_counts_only_files_it_actually_read(tmp_path):
     assert "1 guarded file(s): " + GUARDED_FILES[1] in r.stdout
 
 
+def test_scan_does_not_list_a_guarded_file_it_could_not_read(tmp_path):
+    """Fable r1 F3: the OK line used to be built from is_file(), so a guarded file that
+    existed but could not be read was listed as checked. A directory at the path is
+    unreadable the same way a permission error is, and works for any user."""
+    good = tmp_path / GUARDED_FILES[1]
+    good.parent.mkdir(parents=True, exist_ok=True)
+    good.write_text(table(HEADER, SEP, GOOD), encoding="utf-8")
+    (tmp_path / GUARDED_FILES[0]).mkdir(parents=True)
+    r = _run(["--scan", "--repo-root", str(tmp_path)])
+    assert r.returncode == 1, r.stdout
+    assert "OK" not in r.stdout
+    assert "could not be read" in r.stdout and GUARDED_FILES[0] in r.stdout
+
+
 def test_report_names_the_sanitize_helper_so_the_fix_is_actionable(tmp_path):
     target = tmp_path / GUARDED_FILES[0]
     target.parent.mkdir(parents=True, exist_ok=True)
