@@ -174,7 +174,7 @@ def test_a_missing_report_yields_no_findings(tmp_path):
 # --- landing in the ledger ----------------------------------------------------
 
 def test_a_run_appends_a_ledger_row_the_gate_can_read(tmp_path, monkeypatch):
-    """THE CONSUMER. Nick, 2026-09-03: 'make sure the output actually feeds into
+    """THE CONSUMER. The owner, 2026-09-03: 'make sure the output actually feeds into
     something else.' A report with no ledger row is the career-scan drain again."""
     report = tmp_path / "out" / "r.md"
 
@@ -234,7 +234,7 @@ def test_print_only_calls_nothing(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# HOW MUCH TO FEED IT. Nick, 2026-09-03: "I want to make sure that codex is fed the
+# HOW MUCH TO FEED IT. The owner, 2026-09-03: "I want to make sure that codex is fed the
 # right amount of information to validate."
 #
 # The evidence across four real runs says the payload that earns its keep is: the
@@ -1015,7 +1015,7 @@ def test_a_missing_binary_raises_instead_of_being_dispatched(monkeypatch):
 
     Before 2026-09-16 the argv carried the bare name, so an absent binary produced a
     generic non-zero rc from the jail wrapper. grok lives in ~/.local/bin, which is on
-    Nick's interactive PATH and NOT on the PATH this harness runs with, so every grok
+    the user's interactive PATH and NOT on the PATH this harness runs with, so every grok
     dispatch from a Claude Code session failed this way and the failure was
     indistinguishable from an ordinary bad run.
     """
@@ -2682,7 +2682,7 @@ def test_run_holds_the_worktree_lock_through_the_first_mirror(main_and_worktree,
     assert at_mirror and gate.ledger_path(wt).resolve() in at_mirror[0]
 
 
-# --- TREE KEY (Nick, 2026-11-16: "Tree hash") ----------------------------------
+# --- TREE KEY (owner, 2026-11-16: "Tree hash") ---------------------------------
 # Each row records the tree the reviewer saw, so the gate can accept a review for a
 # push with the same final tree even when newer commits exist.
 

@@ -436,3 +436,20 @@ def test_climb_and_demotion_show_on_a_real_queue(tmp_path, monkeypatch, outcomes
     src = {**mp.gather_demo(), "decisions": mp.decisions_waiting(root)}
     page = mp.render(mp.build_view(src, NOW), NOW, demo=True)
     assert line in _section(page, "decisions")
+
+
+def test_a_withheld_lean_shows_as_withheld_not_as_missing():
+    """Q54 (2026-11-28): decision_write.listing() drops lean, lean_label and rests_on from an
+    open question until its first pick and sets lean_withheld True. The page must say so,
+    not "no lean recorded" or "no data line recorded"."""
+    html = mp._decision_li(_q(1, lean_shown=True, lean_withheld=True, if_nothing="wait",
+                              group="policy", by_date=None))
+    assert "lean withheld until your first pick" in html
+    assert "data lines withheld until your first pick" in html
+    assert "no lean recorded" not in html and "no data line recorded" not in html
+    assert "Lean:" not in html
+    blind = mp._decision_li(_q(2, lean_shown=False, lean_withheld=True))
+    assert "blind: no lean shown" in blind and "withheld" not in blind.split("&middot;")[0]
+    picked = mp._decision_li(_q(3, lean="a: x because", lean_label="a", lean_shown=True,
+                                lean_withheld=False, rests_on=["data/x.md:1"]))
+    assert "Lean: a: x because" in picked and "<code>data/x.md:1</code>" in picked

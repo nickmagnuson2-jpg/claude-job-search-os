@@ -298,8 +298,8 @@
     },
     {
       "path": "tools/morning_page.py",
-      "reason": "owned by S8 tonight; swept after it lands",
-      "owner": "S8"
+      "reason": "line 43 names the launchd plist, whose file name the owner install path renames; lines 600-601 read the stored ruling label that title_cut_ruling.py writes (Q51)",
+      "owner": "Q51"
     },
     {
       "path": "tools/mutation-allow.json",
