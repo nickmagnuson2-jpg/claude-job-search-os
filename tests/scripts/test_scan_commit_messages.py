@@ -327,3 +327,24 @@ def test_an_unwritable_messages_out_still_reports_a_hit_as_2(repo, tmp_path):
     bad = _commit(repo, "fix: Zorpcorp case")
     rc, out, _ = _run(repo, "--messages-out", str(tmp_path / "no-such-dir" / "m.txt"))
     assert rc == 2 and json.loads(out)["hits"][0]["sha"] == bad
+
+
+def test_messages_out_inside_the_git_dir_is_allowed(repo):
+    """git reports .git/ as not inside the work tree (rc 0, "false"); nothing there is
+    committed, so the refusal must read the answer, not only the exit code."""
+    _commit(repo, "fix: clean")
+    target = repo / ".git" / "audit-msgs.txt"
+    rc, _, err = _run(repo, "--messages-out", str(target))
+    assert rc == 0, err
+    assert target.exists()
+
+
+def test_messages_out_expands_a_tilde(repo, tmp_path):
+    sha = _commit(repo, "fix: clean")
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {**_env(), "HOME": str(home)}
+    r = subprocess.run([sys.executable, str(SCRIPT), "--repo-root", str(repo),
+                        "--messages-out", "~/m.txt"], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert (home / "m.txt").read_text().startswith(f"--- {sha}\n")

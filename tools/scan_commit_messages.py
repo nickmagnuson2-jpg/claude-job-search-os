@@ -134,6 +134,13 @@ def scan_range(root: Path, tip: str = "HEAD", base: str | None = None,
     return result
 
 
+def messages_out_target(path: str) -> Path:
+    """The one path both the refusal and the write use, so the file checked is the file
+    written (a `~` the shell left unexpanded used to be checked expanded and written as a
+    literal `./~/` directory)."""
+    return Path(path).expanduser().absolute()
+
+
 def messages_out_refusal(path: str) -> str | None:
     """Why `path` must not receive the messages, or None.
 
@@ -141,7 +148,7 @@ def messages_out_refusal(path: str) -> str | None:
     to keep off the public remote. A path inside a git checkout that git does not ignore
     is one `git add -A` from being committed, so it is refused. A path outside any
     checkout (a temp dir) or an ignored one is allowed."""
-    target = Path(path).expanduser().absolute()
+    target = messages_out_target(path)
     parent = target.parent
     if not parent.is_dir():
         return None              # the write itself fails and is reported as unwritable
@@ -203,7 +210,7 @@ def main(argv=None) -> int:
     write_error = None
     if args.messages_out:
         try:
-            Path(args.messages_out).write_text(
+            messages_out_target(args.messages_out).write_text(
                 "".join(f"--- {m['sha']}\n{m['message']}\n" for m in result["messages"]),
                 encoding="utf-8")
         except OSError as exc:
