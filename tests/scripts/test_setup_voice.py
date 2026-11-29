@@ -760,10 +760,12 @@ def test_cold_outreach_step0_enforces_a_promoted_phrase_through_the_writer():
     assert "--lesson" in item5 and "reported to the user as printed" in item5
 
 
-def test_setup_voice_step4_writes_a_voice_gate():
-    # S7's 2b sentence for Step 5 is held: its "remove it from the block" trips the
-    # never-tell-the-user-to-delete tripwire above; a reworded 2b goes back to S7.
+def test_setup_voice_step4_writes_a_voice_gate_and_step5_reads_it():
+    # S7's revised 2b: the first wording ("remove it from the block") tripped the
+    # never-tell-the-user-to-delete tripwire above; the revision asks before a rewrite.
     skill = SETUP_SKILL.read_text(encoding="utf-8")
     step4 = skill.split("## Step 4")[1].split("## Step 5")[0]
+    step5 = skill.split("## Step 5")[1].split("## Step 6")[0]
     assert "- **Voice Gate:** add a `## Voice Gate` section after Voice Rules." in step4
     assert step4.index("- **Exemplars:**") < step4.index("- **Voice Gate:**") < step4.index("- Show the user")
+    assert "on their yes rewrite the Voice Gate block without that row." in step5
