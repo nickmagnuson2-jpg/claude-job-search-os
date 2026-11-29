@@ -9,6 +9,7 @@ Every fixture is synthetic (session names proj-org, proj-standby).
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -1175,3 +1176,56 @@ def test_an_empty_field_does_not_borrow_the_next_line(run_dir, field):
     t = re.sub(rf"^(- \*\*{field}:\*\*).*$", r"\1", filled_template(), count=1, flags=re.M)
     p = write_brief(run_dir, t)
     assert any(x.startswith("S1:") and field in x for x in ls.brief_check(p, org="proj-org"))
+
+
+# ------------------------------------------------- Premise layers (S1 run 3 survivors, f6bf8f0f)
+# The lexical refusal and the sandbox refuse the same inputs, so a test that only sees
+# "refused" cannot tell the layers apart; these assert each layer's own result.
+
+@pytest.mark.parametrize("cmd,why", [
+    (f"cat ../{SEALED}/x.md", "names the sealed directory"),
+    ("grep -c KEY .env.local", "names an env file"),
+    ("wc -l ~/notes.txt", "names a path outside the repo (~/notes.txt)"),
+    ("wc -l ../outside.txt", "names a path outside the repo (../outside.txt)"),
+    ("wc -l /etc/hosts", "names a path outside the repo (/etc/hosts)"),
+])
+def test_premise_refusal_names_its_reason(tmp_path, cmd, why):
+    assert ls._premise_refusal(cmd, tmp_path) == why
+
+
+@pytest.mark.parametrize("cmd", ["git log --oneline", "/usr/bin/wc -l tools/a.py", "wc -l tools/a.py"])
+def test_premise_refusal_allows_repo_and_program_paths(tmp_path, cmd):
+    assert ls._premise_refusal(cmd, tmp_path) is None
+
+
+def test_premise_refusal_allows_an_absolute_path_inside_the_repo(tmp_path):
+    assert ls._premise_refusal(f"wc -l {tmp_path}/a.txt", tmp_path) is None
+
+
+def test_a_premise_without_the_command_value_shape_names_the_shape(tmp_path):
+    out = ls._premise_problems("S1", "count the files", tmp_path)
+    assert out == ["S1: Premise must read '`<command>` = <value>' ('count the files')"]
+
+
+def test_repo_root_of_finds_the_nearest_git_entry(tmp_path):
+    (tmp_path / "repo" / ".git").mkdir(parents=True)
+    (tmp_path / "repo" / "output" / "run").mkdir(parents=True)
+    brief = tmp_path / "repo" / "output" / "run" / "brief.md"
+    assert ls.repo_root_of(brief, tmp_path / "fallback") == (tmp_path / "repo").resolve()
+    assert ls.repo_root_of(tmp_path / "x" / "brief.md", tmp_path / "fallback") == tmp_path / "fallback"
+
+
+def test_sandbox_profile_grants_a_linked_worktrees_common_git_dir(tmp_path):
+    main = tmp_path / "main"
+    main.mkdir()
+    for args in (["init", "-q", "-b", "main"], ["config", "user.email", "t@example.com"],
+                 ["config", "user.name", "t"], ["commit", "-q", "--allow-empty", "-m", "x"],
+                 ["worktree", "add", "-q", str(tmp_path / "wt"), "-b", "w"]):
+        subprocess.run(["git", "-C", str(main), *args], check=True, capture_output=True)
+    prof = ls._sandbox_profile(tmp_path / "wt")
+    assert f'(subpath "{(main / ".git").resolve()}")' in prof
+
+
+def test_sandbox_profile_grants_no_git_dir_that_does_not_exist(tmp_path):
+    prof = ls._sandbox_profile(tmp_path)
+    assert str(tmp_path.resolve() / ".git") not in prof
