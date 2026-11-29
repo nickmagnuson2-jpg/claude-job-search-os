@@ -977,7 +977,9 @@ def test_backlog_reads_questions_and_board_through_decision_write(root, cli, cap
     item = data["ranked"][0]
     assert (item["group"], item["blockers"], item["stale_blockers"]) == (
         "blocked", ["question:Q1"], ["question:Q2"])
-    assert (item["board_owner"], item["owner_drift"]) == ("s9", True)
+    # Q53: the CLI no longer compares the Owner row with routing (the same row), so the fake
+    # board's s9 is never read and no drift is reported.
+    assert (item["board_owner"], item["owner_drift"]) == (None, False)
 
 
 def test_backlog_does_not_run_probes(root, cli, capsys, monkeypatch):
@@ -1269,3 +1271,25 @@ def test_print_backlog_shows_done_when_under_its_item(capsys):
     assert (f"      next 2026-11-18: {GOOD_ACTION}\n"
             f"        done when: {GOOD_DONE}\n"
             f"      next 2026-11-08: {GOOD_ACTION}\n\noverlaps (0):") in out
+
+
+def test_live_backlog_reports_no_owner_drift_since_routing_is_the_owner_row(root, tmp_path):
+    """Q53 (2026-11-28): decision_write.routing() now reads each workstream's own Owner row, so
+    comparing that row with routing() compared the row with itself. The board it used to compare
+    against is no longer a routing source, so backlog_sources supplies no second source
+    (board_owner None) and the report states no drift instead of a self-comparison."""
+    write(root, "a", ws_text(rows={"Owner": "s1"}))
+    calls = []
+
+    def routing(p):
+        calls.append(p)
+        return (lambda o: "s9"), "ok"
+    dw = fake_dw(root)
+    dw.routing = routing
+    src = ws.backlog_sources(tmp_path / "wt", dw)
+    assert src["board_owner"] is None and calls == []
+    rep = ws.backlog(src["registry"], today=TODAY, root=root, board_owner=src["board_owner"],
+                     exempt_ceiling=len(ws.load_exemptions(src["registry"])[1]),
+                     question_state=src["question_state"], branch_state=src["branch_state"])
+    (item,) = rep["ranked"]
+    assert item["board_owner"] is None and item["owner_drift"] is False

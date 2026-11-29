@@ -684,9 +684,11 @@ def backlog(registry: Path, *, today: _dt.date, root: Path, question_state, bran
             continue
         if exempt:
             problems.append(f"{slug}: header is valid; remove it from {EXEMPT_FILE}")
-        board = board_owner(slug)
-        drift = not (r["owner"] == board
-                     or (r["owner"] == "unheld" and board.startswith("UNROUTED")))
+        # board_owner None: no second record of who holds a workstream (Q53 made the Owner row
+        # the one routing source), so there is nothing to drift from.
+        board = board_owner(slug) if board_owner is not None else None
+        drift = board is not None and not (
+            r["owner"] == board or (r["owner"] == "unheld" and board.startswith("UNROUTED")))
         ranked.append({
             "slug": slug, "group": "blocked" if r["blockers"] else "free",
             "value": r["value"], "evidence": r["evidence"], "size": r["size"],
@@ -736,12 +738,13 @@ def backlog_sources(repo_root: Path, dw=None) -> dict:
     events = dw.load_events(p["questions"])
     open_ids = set(dw.open_questions(events))
     asked = {e.get("id") for e in events if e.get("type") == "asked"}
-    route, _status = dw.routing(p)
+    # No board_owner: decision_write.routing() reads this same Owner row since Q53 (2026-11-28),
+    # so comparing the two compared the row with itself.
     return {"main": main, "registry": p["workstreams"],
             "question_state": lambda q: ("open" if q in open_ids
                                          else "resolved" if q in asked else None),
             "branch_state": lambda b: _git_branch_state(main, b),
-            "board_owner": route}
+            "board_owner": None}
 
 
 def _backlog_error(as_json: bool, code: str, message: str) -> int:
