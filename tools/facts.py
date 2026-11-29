@@ -502,9 +502,11 @@ def read_profile(root: Path) -> str:
 
 # ---------------------------------------------------------------- owner literals
 
-# Public trees the guard covers. A literal of the owner's identity in a tracked file here
-# reaches every other user of the repo (repo-anonymize.md, plan step 1).
-OWNER_TREES = ("tools/", ".claude/skills/")
+# Public trees the guard covers: () is every tracked file. A literal of the owner's identity
+# in any tracked file reaches every other user of the repo (repo-anonymize.md, plan step 1).
+# It covered tools/ and .claude/skills/ only until S1 2026-11-29 (Fable brief r1 F9): a
+# token in docs/, framework/ or tests/ passed unseen.
+OWNER_TREES: tuple = ()
 OWNER_ALLOW = "tools/owner-literals-allow.json"
 
 
@@ -714,11 +716,21 @@ def owner_literals(root: Path, trees=OWNER_TREES, profile_text: str | None = Non
                     {"path": rel, "line": i, "kind": _kind(m.group(0), tokens),
                      **({"entry": entry} if entry else {})})
     stale = sorted(p for p in allow if not any(h.get("entry") == p for h in allowed))
-    by_tree = {t: sum(1 for h in hits + allowed if h["path"].startswith(t)) for t in trees}
+    by_tree = ({t: sum(1 for h in hits + allowed if h["path"].startswith(t)) for t in trees}
+               if trees else _by_top(hits + allowed))
     return {"trees": list(trees), "files": len(files), "tokens": len(tokens),
             "counted": len(hits), "allowed": len(allowed), "by_tree": by_tree,
             "stale_allow": stale, "hits": hits,
             "allowed_files": sorted({h["path"] for h in allowed})}
+
+
+def _by_top(found: list[dict]) -> dict:
+    """Hits per top folder ('docs/') or top-level file ('README.md'), for a whole-repo run."""
+    out: dict = {}
+    for h in found:
+        top = h["path"].split("/", 1)[0] + "/" if "/" in h["path"] else h["path"]
+        out[top] = out.get(top, 0) + 1
+    return out
 
 
 def _allow_entry(rel: str, allow: dict) -> str | None:
