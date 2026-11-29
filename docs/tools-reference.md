@@ -238,6 +238,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `allowlist_write.py` | add or remove a mutation-allowlist entry, under a lock. |
 | `apply_memory_verdicts.py` | apply VERIFIED mining verdicts to memory frontmatter. |
 | `approval_signing.py` | an approval is a signature made with Nick's Touch ID key. |
+| `ask_capture.py` | every chat-box (AskUserQuestion) question and the owner's answer as one sealed row in `data/run-manifest/asks.jsonl`: options as displayed, the lean shown, picks, outcome. `hook` (PostToolUse, staged, never blocks), `backfill --transcripts DIR [DIR ...]`, `report`. `decision_write.queue_ladder` reads it. |
 | `audit_pii_record.py` | the record /audit-pii writes on a CLEAN verdict, and the check the pre-push guard runs against it. |
 | `backfill_transcript_failures.py` | one-shot recovery of friction events missed by the broken-PostToolUse-on-error hook design (2026-05-21 → 2026-05-27). |
 | `blind_view.py` | extract a REDACTED view of a frame for a blind agent. |
