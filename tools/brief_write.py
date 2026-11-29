@@ -102,7 +102,7 @@ def _h2_span(masked: list[str], heading: str) -> tuple[int, int]:
     if not starts:
         raise WriteError("no_match", f"the brief has no '{want}' heading")
     if len(starts) > 1:
-        raise WriteError("duplicate", f"the brief has {len(starts)} '{want}' headings")
+        raise WriteError("duplicate", f"the brief has more than one '{want}' heading")
     s = starts[0]
     end = next((i for i in range(s + 1, len(masked)) if masked[i].startswith("## ")), len(masked))
     return s, end
@@ -130,7 +130,7 @@ def _cell(value: str, what: str) -> str:
 
 def set_field(text: str, name: str, value: str) -> str:
     if name not in FIELDS:
-        raise WriteError("bad_field", f"field {name!r} is not one of {', '.join(FIELDS)}")
+        raise WriteError("bad_field", f"field {name!r} must be {' or '.join(repr(f) for f in FIELDS)}")
     value = _line_value(value, f"the {name} value")
     bad = FORBIDDEN.get(name)
     if bad and bad in value:
@@ -141,7 +141,7 @@ def set_field(text: str, name: str, value: str) -> str:
     if not hits:
         raise WriteError("no_match", f"the brief has no {name!r} line to set")
     if len(hits) > 1:
-        raise WriteError("duplicate", f"the brief has {len(hits)} {name!r} lines; fix them by hand first")
+        raise WriteError("duplicate", f"the brief has more than one {name!r} line; fix them by hand first")
     i = hits[0]
     m = pat.match(lines[i])
     lines[i] = lines[i][: m.start(1)] + value + lines[i][m.end(1):]
@@ -172,7 +172,8 @@ def edit_row(text: str, a, replace: bool) -> str:
     if replace:
         if len(same) != 1:
             raise WriteError("no_match" if not same else "duplicate",
-                             f"replace-row needs exactly one row with rank {rank}; found {len(same)}")
+                             f"replace-row needs exactly one row with rank {rank}; "
+                             + ("there is none" if not same else "there is more than one"))
         lines[same[0]] = row
     else:
         if same:
@@ -206,7 +207,8 @@ def edit_section(text: str, a, replace: bool) -> str:
     if replace:
         if len(mine) != 1:
             raise WriteError("no_match" if not mine else "duplicate",
-                             f"replace-section needs exactly one section {sid}; found {len(mine)}")
+                             f"replace-section needs exactly one section {sid}; "
+                             + ("there is none" if not mine else "there is more than one"))
         start = mine[0]
         # The next section heading, parse_brief's own boundary: an inner '### Notes' stays part of
         # the section and is replaced with it (Grok r1 F2, Fable r1 F4).
@@ -272,7 +274,7 @@ def checked(path: Path, old: str, new: str, void_reviews: bool) -> dict:
         cand.unlink(missing_ok=True)
     fresh = [p for p in after if p not in set(before)]
     if fresh:
-        raise WriteError("new_problems", f"the edit adds {len(fresh)} brief_check problem(s); nothing written",
+        raise WriteError("new_problems", "the edit adds the brief_check problem(s) in new_problems; nothing written",
                          new_problems=fresh)
     old_missing, old_unknown = _review_state(old, path)
     new_missing, new_unknown = _review_state(new, path)
@@ -285,7 +287,7 @@ def checked(path: Path, old: str, new: str, void_reviews: bool) -> dict:
                          review_lines=unknown)
     voided = sorted(new_missing - old_missing)
     if voided and not void_reviews:
-        raise WriteError("voids_reviews", f"the edit voids the review rows of famil(ies) {', '.join(voided)} "
+        raise WriteError("voids_reviews", f"the edit voids the {', '.join(voided)} review(s) "
                          "that cover the current text; pass --void-reviews to do it on purpose",
                          voided_reviews=voided)
     return {"old_problems": before, "voided_reviews": voided, "review_coverage_unknown": unknown}

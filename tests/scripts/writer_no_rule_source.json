@@ -1,5 +1,6 @@
 {
   "allowlist_write.py": "no guard route and no CLAUDE.md Write-Only line names an operation of it (2026-11-25); gap listed for Nick",
+  "brief_write.py": "no guard route and no CLAUDE.md Write-Only line names an operation of it (2026-11-28); the adoption gate is the hooks.md next item (PreToolUse block on hand brief edits)",
   "calendar_write.py": "no guard route and no CLAUDE.md Write-Only line names an operation of it (2026-11-25); its Touch ID gate covers the tool, not a data file",
   "decision_write.py": "no guard route and no CLAUDE.md Write-Only line names an operation of it (2026-11-25); gap listed for Nick",
   "finding_write.py": "no guard route and no CLAUDE.md Write-Only line names an operation of it (2026-11-25); gap listed for Nick",

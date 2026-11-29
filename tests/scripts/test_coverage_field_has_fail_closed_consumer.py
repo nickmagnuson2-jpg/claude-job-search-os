@@ -458,6 +458,10 @@ REGISTRY: dict[tuple[str, str, str | None], object] = {
         "a business metric (pipeline companies with outreach), not scan coverage"),
     ("transcript_exclusions.py", "coverage", None): NotCoverage(
         "a constant caveat string describing the phrase list, not a per-run measurement"),
+    # brief_write (S20, 2026-11-28): review_check lines the writer cannot place mean review
+    # coverage is unknown; checked() refuses the write unless --void-reviews is passed.
+    ("brief_write.py", "review_coverage_unknown", None): [
+        Branch("brief_write.py", "checked", reads="unknown", closes="exit")],
 }
 
 # Lower this when a gap is closed. Raising it is a decision to ship a field nothing

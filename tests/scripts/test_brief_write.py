@@ -416,7 +416,7 @@ def test_no_backlog_heading_is_named(bw, brief, capsys):
 def test_a_doubled_sections_heading_is_refused(bw, brief, capsys):
     brief.write_text(brief.read_text() + "\n## Sections\n")
     out = _refused(bw, capsys, brief, "add-section", brief, *SEC)
-    assert out["code"] == "duplicate" and "2 '## Sections'" in out["message"]
+    assert out["code"] == "duplicate" and "more than one '## Sections'" in out["message"]
 
 
 def test_a_heading_inside_a_comment_is_not_found(bw, brief, capsys):
@@ -440,7 +440,7 @@ def test_replace_row_with_two_rows_of_that_rank_is_refused(bw, brief, capsys):
         "| 1 |", "| 1 | dup | speed | e | S1 |\n| 1 |", 1))
     out = _refused(bw, capsys, brief, "replace-row", brief, "--rank", "1", "--item", "x",
                    "--moves", "speed", "--evidence", "e", "--section", "S1")
-    assert out["code"] == "duplicate" and "found 2" in out["message"]
+    assert out["code"] == "duplicate" and "more than one" in out["message"]
 
 
 def test_replace_section_with_two_sections_of_that_id_is_refused(bw, brief, capsys):
@@ -448,7 +448,7 @@ def test_replace_section_with_two_sections_of_that_id_is_refused(bw, brief, caps
     text = brief.read_text()
     brief.write_text(text.replace("## Org work", "### S2: again | moves: speed\n\n## Org work", 1))
     out = _refused(bw, capsys, brief, "replace-section", brief, *SEC)
-    assert out["code"] == "duplicate" and "found 2" in out["message"]
+    assert out["code"] == "duplicate" and "more than one" in out["message"]
 
 
 def test_a_non_numeric_rank_is_refused(bw, brief, capsys):
@@ -719,3 +719,11 @@ def test_a_refusal_message_is_the_plain_sentence(bw, brief, capsys):
     out = _refused(bw, capsys, brief, "add-row", brief, "--rank", "1", "--item", "x", "--moves",
                    "speed", "--evidence", "e", "--section", "S1")
     assert out["message"] == "rank 1 is already in the backlog; use replace-row"
+
+
+def test_a_missing_row_or_section_says_there_is_none(bw, brief, capsys):
+    out = _refused(bw, capsys, brief, "replace-row", brief, "--rank", "9", "--item", "x", "--moves",
+                   "speed", "--evidence", "e", "--section", "S1")
+    assert out["message"] == "replace-row needs exactly one row with rank 9; there is none"
+    out = _refused(bw, capsys, brief, "replace-section", brief, *(["--id", "S7"] + SEC[2:]))
+    assert out["message"] == "replace-section needs exactly one section S7; there is none"
