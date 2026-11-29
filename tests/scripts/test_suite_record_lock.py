@@ -103,7 +103,7 @@ def _rows(repo):
     return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines() if x.strip()]
 
 
-def _hold(repo, lockdir, seconds, branch="other-branch"):
+def _hold(repo, lockdir, seconds, branch="feat"):
     """Start a separate process that holds the suite lock for `seconds`, as a real run would."""
     code = (
         "import sys, time; from pathlib import Path\n"
@@ -132,9 +132,9 @@ def test_a_second_run_refuses_and_names_the_holder(sr, repo, lockdir, tmp_parent
     assert out["code"] == "suite_locked"
     assert out["recorded"] is False
     assert out["holder"]["pid"] == holder.pid
-    assert out["holder"]["branch"] == "other-branch"
+    assert out["holder"]["branch"] == "feat"
     assert out["holder"]["started_at"]
-    assert "other-branch" in out["message"] and str(holder.pid) in out["message"]
+    assert "feat" in out["message"] and str(holder.pid) in out["message"]
     assert _rows(repo) == []
     # Refused before any work: no temp worktree was created.
     assert list(tmp_parent.iterdir()) == []
@@ -182,7 +182,7 @@ def test_the_holder_record_names_this_run_while_it_runs(sr, repo, lockdir, tmp_p
     real = sr._run_pytest
 
     def spy(wt, junit, log, timeout, keep_fds=(), **kw):
-        seen["holder"] = sr.read_holder(repo / LEDGER)
+        seen["holder"] = sr.read_holder(repo / LEDGER, "feat")
         return real(wt, junit, log, timeout, keep_fds, **kw)
 
     monkeypatch.setattr(sr, "_run_pytest", spy)
@@ -198,7 +198,7 @@ def test_the_lock_is_released_after_a_failing_run(sr, repo, lockdir, tmp_parent,
     code, out = _run(sr, repo, capsys, "--branch", "bad", "--base", "main")
     assert code == 1 and out["code"] == "tests_failed"
     # Another process can take the lock at once, so the failing run did not keep it.
-    holder = _hold(repo, lockdir, 0)
+    holder = _hold(repo, lockdir, 0, branch="bad")
     holder.wait()
     code, out = _run(sr, repo, capsys, "--branch", "good", "--base", "main")
     assert code == 0, out
@@ -228,7 +228,7 @@ def test_the_holder_record_is_removed_when_the_run_ends(sr, repo, lockdir, tmp_p
     _branch(repo, "feat", {"tests/test_feat.py": PASSING})
     code, out = _run(sr, repo, capsys, "--branch", "feat", "--base", "main")
     assert code == 0, out
-    assert not sr.holder_path(repo / LEDGER).exists()
+    assert not sr.holder_path(repo / LEDGER, "feat").exists()
 
 
 @pytest.mark.parametrize("content", [None, "not json", "[1, 2]", '"a string"'])
@@ -253,7 +253,6 @@ def test_killing_the_holder_keeps_the_lock_until_its_pytest_exits(sr, repo, lock
             "    time.sleep(4)\n"
             f"    pathlib.Path({str(done)!r}).write_text('x')\n")
     _branch(repo, "slow", {"tests/test_slow.py": slow})
-    _branch(repo, "feat", {"tests/test_feat.py": PASSING})
     env = {**os.environ, "JOBSEARCH_LOCK_DIR": str(lockdir), "PYTHONIOENCODING": "utf-8"}
     parent = subprocess.Popen([sys.executable, str(TOOLS / "suite_record.py"), "--repo-root",
                                str(repo), "run", "--branch", "slow", "--base", "main"],
@@ -265,7 +264,7 @@ def test_killing_the_holder_keeps_the_lock_until_its_pytest_exits(sr, repo, lock
             time.sleep(0.05)
         parent.kill()
         parent.wait()
-        code, out = _run(sr, repo, capsys, "--branch", "feat", "--base", "main")
+        code, out = _run(sr, repo, capsys, "--branch", "slow", "--base", "main")
         assert code == 1 and out["code"] == "suite_locked"
         assert out["holder"]["pid"] == parent.pid
         assert "has exited; its pytest is still running" in out["message"]
@@ -274,7 +273,8 @@ def test_killing_the_holder_keeps_the_lock_until_its_pytest_exits(sr, repo, lock
             assert time.monotonic() < deadline, "slow test never finished"
             time.sleep(0.05)
         time.sleep(0.5)  # let the orphaned pytest exit and drop its copy of the fd
-        code, out = _run(sr, repo, capsys, "--branch", "feat", "--base", "main", "--wait", "30")
+        started.unlink()
+        code, out = _run(sr, repo, capsys, "--branch", "slow", "--base", "main", "--wait", "30")
         assert code == 0, out
     finally:
         if parent.poll() is None:
@@ -312,13 +312,15 @@ def test_pytest_receives_the_held_lock_fd(sr, repo, lockdir, tmp_parent, capsys,
 
     def spy(wt, junit, log, timeout, keep_fds=(), **kw):
         seen["fds"] = keep_fds
-        seen["held"] = sr.held_fd(repo / LEDGER)
+        seen["held"] = sr.held_fd(sr.branch_target(repo / LEDGER, "feat"))
+        seen["shared"] = sr.shared_fd(repo / LEDGER)
         return real(wt, junit, log, timeout, keep_fds, **kw)
 
     monkeypatch.setattr(sr, "_run_pytest", spy)
     code, out = _run(sr, repo, capsys, "--branch", "feat", "--base", "main")
     assert code == 0, out
-    assert isinstance(seen["held"], int) and seen["fds"] == (seen["held"],)
+    assert isinstance(seen["held"], int) and isinstance(seen["shared"], int)
+    assert seen["fds"] == (seen["held"], seen["shared"])
 
 
 # ---- parked 1306.F2 / 1322.F3: --wait accepted NaN and infinity
@@ -347,7 +349,7 @@ def test_a_stale_holder_record_is_not_named_as_the_holder(sr, repo, lockdir, tmp
     dead = _dead_pid()
     holder = _hold(repo, lockdir, 30)        # the new holder, which has written its record
     try:
-        sr.holder_path(repo / LEDGER).write_text(json.dumps(   # ...as seen inside the window
+        sr.holder_path(repo / LEDGER, "feat").write_text(json.dumps(   # ...as seen inside the window
             {"pid": dead, "pytest_pid": _dead_pid(), "branch": "gone-branch",
              "started_at": "2026-11-25T00:00:00+00:00"}), encoding="utf-8")
         code, out = _run(sr, repo, capsys, "--branch", "feat", "--base", "main")
@@ -368,7 +370,7 @@ def test_a_killed_run_whose_pytest_still_runs_is_still_named(sr, repo, lockdir, 
     _branch(repo, "feat", {"tests/test_feat.py": PASSING})
     holder = _hold(repo, lockdir, 30)
     try:
-        sr.holder_path(repo / LEDGER).write_text(json.dumps(
+        sr.holder_path(repo / LEDGER, "feat").write_text(json.dumps(
             {"pid": _dead_pid(), "pytest_pid": holder.pid, "branch": "orphan-branch",
              "started_at": "2026-11-25T00:00:00+00:00"}), encoding="utf-8")
         code, out = _run(sr, repo, capsys, "--branch", "feat", "--base", "main")
@@ -388,7 +390,7 @@ def test_the_holder_record_carries_pytest_pid_while_pytest_runs(sr, repo, lockdi
     def spy(self, timeout=None):
         # pytest's wait, picked by its argv: the gate's git calls also wait with a timeout
         if timeout is not None and "pytest" in " ".join(map(str, self.args)):
-            seen.setdefault("holder", sr.read_holder(repo / LEDGER))
+            seen.setdefault("holder", sr.read_holder(repo / LEDGER, "feat"))
             seen.setdefault("child", self.pid)
         return real_wait(self, timeout=timeout)
 
@@ -476,17 +478,17 @@ def test_note_pytest_pid_leaves_another_runs_holder_record_alone(sr, tmp_path):
     a record naming another process stays exactly as it was (control: our own record
     does get the pid)."""
     ledger = tmp_path / LEDGER
-    hp = sr.holder_path(ledger)
+    hp = sr.holder_path(ledger, "mine")
     hp.parent.mkdir(parents=True, exist_ok=True)
     other = {"pid": os.getpid() + 1, "branch": "someone-else", "pytest_pid": None}
     hp.write_text(json.dumps(other), encoding="utf-8")
-    sr._note_pytest_pid(ledger, 777)
-    assert sr.read_holder(ledger) == other
+    sr._note_pytest_pid(ledger, 777, "mine")
+    assert sr.read_holder(ledger, "mine") == other
 
     own = {"pid": os.getpid(), "branch": "mine", "pytest_pid": None}
     hp.write_text(json.dumps(own), encoding="utf-8")
-    sr._note_pytest_pid(ledger, 777)
-    assert sr.read_holder(ledger) == {**own, "pytest_pid": 777}
+    sr._note_pytest_pid(ledger, 777, "mine")
+    assert sr.read_holder(ledger, "mine") == {**own, "pytest_pid": 777}
 
 
 def test_no_git_env_puts_the_git_variables_back(sr, monkeypatch):
@@ -497,3 +499,155 @@ def test_no_git_env_puts_the_git_variables_back(sr, monkeypatch):
         assert not [k for k in os.environ if k.startswith("GIT_")]
     assert os.environ["GIT_DIR"] == "/elsewhere/.git"
     assert os.environ["GIT_INDEX_FILE"] == "/elsewhere/index"
+
+
+# ---------------------------------------------------------------- per-branch lock (S11, 2026-11-29)
+# 13:28: the org's second suite, on another branch, refused suite_locked behind the first. The
+# lock is now per branch: different branches run at once, the same branch still refuses. How
+# many run at once stays the org's call (its memory gate), not this lock's.
+
+def _old_copy_hold(repo, lockdir, seconds=30):
+    """A run from a copy of suite_record.py made before the per-branch lock: an exclusive
+    lock on the ledger itself, held for the whole run."""
+    code = ("import sys, time; from pathlib import Path\n"
+            f"sys.path.insert(0, {str(TOOLS)!r})\n"
+            "import inbox_lock as il\n"
+            f"with il.file_lock(Path({str(repo / LEDGER)!r}), timeout=0):\n"
+            "    print('held', flush=True)\n"
+            f"    time.sleep({seconds})\n")
+    env = {**os.environ, "JOBSEARCH_LOCK_DIR": str(lockdir), "PYTHONIOENCODING": "utf-8"}
+    p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True,
+                         env=env)
+    assert p.stdout.readline().strip() == "held"
+    return p
+
+
+def test_a_run_on_another_branch_runs_and_records_while_one_is_held(sr, repo, lockdir,
+                                                                    tmp_parent, capsys):
+    _branch(repo, "feat", {"tests/test_feat.py": PASSING})
+    holder = _hold(repo, lockdir, 30, branch="other-branch")
+    try:
+        code, out = _run(sr, repo, capsys, "--branch", "feat", "--base", "main")
+    finally:
+        holder.kill()
+        holder.wait()
+    assert code == 0, out
+    assert out["recorded"] is True and len(_rows(repo)) == 1
+
+
+def test_two_real_runs_on_different_branches_overlap(sr, repo, lockdir, tmp_path, tmp_parent,
+                                                     capsys):
+    """Both runs are inside pytest at the same moment: each test waits for the other's flag."""
+    a_in, b_in = tmp_path / "a-in", tmp_path / "b-in"
+
+    def waiter(mine, theirs):
+        return ("import time, pathlib\n"
+                "def test_meet():\n"
+                f"    pathlib.Path({str(mine)!r}).write_text('x')\n"
+                "    deadline = time.monotonic() + 60\n"
+                f"    while not pathlib.Path({str(theirs)!r}).exists():\n"
+                "        assert time.monotonic() < deadline, 'the other run never started'\n"
+                "        time.sleep(0.05)\n")
+    _branch(repo, "a", {"tests/test_a.py": waiter(a_in, b_in)})
+    _branch(repo, "b", {"tests/test_b.py": waiter(b_in, a_in)})
+    env = {**os.environ, "JOBSEARCH_LOCK_DIR": str(lockdir), "PYTHONIOENCODING": "utf-8"}
+    first = subprocess.Popen([sys.executable, str(TOOLS / "suite_record.py"), "--repo-root",
+                              str(repo), "run", "--branch", "a", "--base", "main"],
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env)
+    try:
+        code, out = _run(sr, repo, capsys, "--branch", "b", "--base", "main")
+        first_out, _ = first.communicate(timeout=120)
+    finally:
+        if first.poll() is None:
+            first.kill()
+    assert code == 0, out
+    assert first.returncode == 0, first_out
+    assert sorted(r["branch"] for r in _rows(repo)) == ["a", "b"]
+
+
+def test_a_second_run_on_the_same_branch_refuses_while_another_branch_also_runs(
+        sr, repo, lockdir, tmp_parent, capsys):
+    _branch(repo, "feat", {"tests/test_feat.py": PASSING})
+    other = _hold(repo, lockdir, 30, branch="other-branch")
+    same = _hold(repo, lockdir, 30, branch="feat")
+    try:
+        code, out = _run(sr, repo, capsys, "--branch", "feat", "--base", "main")
+    finally:
+        for h in (other, same):
+            h.kill()
+            h.wait()
+    assert code == 1 and out["code"] == "suite_locked"
+    assert out["holder"]["pid"] == same.pid and out["holder"]["branch"] == "feat"
+
+
+def test_an_old_copy_run_still_excludes_a_new_run(sr, repo, lockdir, tmp_parent, capsys):
+    """A worktree branched before this lock runs with the old exclusive ledger lock. A new run
+    must not start beside it: the old copy assumes it is alone."""
+    _branch(repo, "feat", {"tests/test_feat.py": PASSING})
+    old = _old_copy_hold(repo, lockdir)
+    try:
+        code, out = _run(sr, repo, capsys, "--branch", "feat", "--base", "main")
+    finally:
+        old.kill()
+        old.wait()
+    assert code == 1 and out["code"] == "suite_locked"
+    assert _rows(repo) == []
+
+
+def test_a_new_run_holds_the_old_lock_shared_so_an_old_copy_sees_it_held(sr, repo, lockdir):
+    holder = _hold(repo, lockdir, 30, branch="feat")
+    il = importlib.import_module("inbox_lock")
+    try:
+        with pytest.raises(il.LockTimeout):
+            with il.file_lock(repo / LEDGER, timeout=0):
+                pass
+    finally:
+        holder.kill()
+        holder.wait()
+
+
+def test_the_shared_lock_is_released_when_the_run_ends(sr, repo, lockdir):
+    il = importlib.import_module("inbox_lock")
+    with sr.suite_lock(repo / LEDGER, "feat", 0):
+        assert sr.shared_fd(repo / LEDGER) is not None
+    assert sr.shared_fd(repo / LEDGER) is None
+    with il.file_lock(repo / LEDGER, timeout=0):   # an old copy can take it again
+        pass
+
+
+def test_a_refused_branch_lock_releases_the_shared_lock(sr, repo, lockdir):
+    holder = _hold(repo, lockdir, 30, branch="feat")
+    try:
+        with pytest.raises(sr.SuiteLocked):
+            with sr.suite_lock(repo / LEDGER, "feat", 0):
+                pass
+        assert sr.shared_fd(repo / LEDGER) is None
+    finally:
+        holder.kill()
+        holder.wait()
+
+
+@pytest.mark.parametrize("a, b", [("feat", "feat/x"), ("a/b", "a_b"), ("x" * 200, "x" * 199)])
+def test_distinct_branch_names_get_distinct_locks(sr, repo, a, b):
+    ledger = repo / LEDGER
+    assert sr.branch_target(ledger, a) != sr.branch_target(ledger, b)
+    assert sr.holder_path(ledger, a) != sr.holder_path(ledger, b)
+    assert sr.branch_target(ledger, a) == sr.branch_target(ledger, a)
+    assert len(sr.holder_path(ledger, a).name) < 120
+
+
+def test_the_ledger_append_takes_its_own_short_lock(sr, repo, lockdir, tmp_parent, capsys,
+                                                     monkeypatch):
+    """Runs on two branches can finish together, so the one-line append is serialized."""
+    _branch(repo, "feat", {"tests/test_feat.py": PASSING})
+    taken = []
+    real = sr.file_lock
+
+    def spy(path, timeout=10.0):
+        taken.append(Path(path))
+        return real(path, timeout=timeout)
+
+    monkeypatch.setattr(sr, "file_lock", spy)
+    code, out = _run(sr, repo, capsys, "--branch", "feat", "--base", "main")
+    assert code == 0, out
+    assert sr.append_target(repo / LEDGER) in taken
