@@ -218,7 +218,8 @@ def test_with_no_captures_the_ladder_is_the_pre_change_ladder():
            "last_shown_ruling_at": "2026-01-08T02:00:00+00:00", "new_directions": 1, "rung": "R1",
            "shown_rulings": 2}
     new = {"shown_corrections": 1, "stamped_from_capture": 0, "shown_from_capture": 0,
-           "bare_first_asks": 0, "bare_first_ask_corrections": 0}
+           "bare_first_asks": 0, "bare_first_ask_corrections": 0,
+           "first_picks_fed": 0}          # Q54 counter: no pick in this history, so zero
     for caps in (None, []):
         assert lad(evs, caps) == {"design-shape": {**old, **new}}
 

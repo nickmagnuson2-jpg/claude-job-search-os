@@ -91,7 +91,9 @@ def test_a_blind_class_is_asked_with_no_lean_and_lists_with_none(main, capsys):
     assert asked["rests_on"] == ["data/facts.md:1"] and asked["group"] == "policy"
     code, listed = run(main, capsys, "list", "--json")
     q = listed["open"][0]
-    assert q["lean"] is None and q["lean_shown"] is False and q["lean_label"] is None
+    # Q54: unpicked, so the lean fields are withheld (absent); the stamp still says blind.
+    assert all(k not in q for k in ("lean", "lean_label", "rests_on"))
+    assert q["lean_shown"] is False and q["lean_withheld"] is True
 
 
 def test_a_blind_class_refuses_a_lean(main, capsys):
@@ -305,11 +307,16 @@ def test_takeover_refuses_two_org_rows_in_the_newest_table(main, capsys):
     assert code == 1 and data["code"] == "board_disagrees"
 
 
-def test_routing_still_reads_the_workstreams_table(main, capsys):
+def test_routing_reads_the_owner_row_not_the_board(main, capsys):
+    """Q53 (2026-11-28): was test_routing_still_reads_the_workstreams_table. The board's older
+    table gives alpha-work to aa; the workstream's Owner row says s1, and the Owner row wins."""
     (main / "output" / "overnight-merge-back" / "SESSIONS.md").write_text(NEW_TABLE, encoding="utf-8")
+    (main / "data" / "workstreams" / "alpha-work.md").write_text(
+        "# Workstream: alpha-work\n\n| Field | Value |\n|---|---|\n| **Owner** | s1 |\n",
+        encoding="utf-8")
     add(main, capsys, "scope", "Ship it?", LEAN)
     code, listed = run(main, capsys, "list", "--json")
-    assert listed["open"][0]["route"] == "aa"
+    assert listed["open"][0]["route"] == "s1"
 
 
 def test_newest_org_row_helper():
@@ -317,11 +324,12 @@ def test_newest_org_row_helper():
     assert dw.newest_org_row(["no table here"]) == []
 
 
-# --- S6 (overnight-112926): first picks counted for display; the shown-ruling clock ----------
+# --- S6 (overnight-112926): first picks and the shown-ruling clock ---------------------------
 # Org 9f 12:3x: last_ruling_at is the latest BLIND ruling, so the 21 shown-lean rulings of 11-28
-# were invisible in it. Fable r1 F1 / Grok r1 F1 (P0): the morning page prints every lean, so a
-# pick cannot be proven blind; first picks are COUNTED and never move the rung until Nick makes
-# the two-step the default (Q54). Fable r1 F2: the ruling's own outcome still reaches the counters.
+# were invisible in it. Q54 (Nick, 2026-11-28): every surface withholds the lean until the first
+# pick, so a first pick feeds the rung as a BLIND item scored by first_pick_outcome, whatever the
+# resolve's lean_shown stamp says. Fable r1 F2: the ruling's own new-direction still reaches the
+# new_directions counter.
 
 def with_pick(evs, first="b", first_outcome="correction"):
     out = []
@@ -347,35 +355,51 @@ def test_no_shown_ruling_leaves_the_shown_clock_empty():
     assert c["last_shown_ruling_at"] is None and c["days_since_shown_ruling"] is None
 
 
-PICK_COUNTERS = ("first_picks", "first_pick_corrections")
-
-
+@pytest.mark.parametrize("first_outcome", ["agree", "correction"])
 @pytest.mark.parametrize("shown", [True, False])
 @pytest.mark.parametrize("outcomes", [["agree"] * 20, ["agree"] * 19 + ["correction"],
                                       ["agree"] * 20 + ["new-direction"], ["amendment", "agree"]])
-def test_picks_leave_the_rung_and_every_other_counter_identical(shown, outcomes):
-    """Org 1e condition 1: the same queue with and without pick events reads the same."""
-    base = history(outcomes, shown=shown)
-    plain = dw.ladder(base, now=at(40))["workstream-status"]
-    picked = dw.ladder(with_pick(base), now=at(40))["workstream-status"]
-    assert {k: v for k, v in picked.items() if k not in PICK_COUNTERS} == \
-           {k: v for k, v in plain.items() if k not in PICK_COUNTERS}
-    assert picked["first_picks"] == len(outcomes) and plain["first_picks"] == 0
-    assert picked["first_pick_corrections"] == len(outcomes)
+def test_picks_feed_the_rung_as_blind_items_scored_by_the_pick(shown, outcomes, first_outcome):
+    """Q54: was test_picks_leave_the_rung_and_every_other_counter_identical (picks moved nothing).
+    Now every picked ruling is a blind item scored by its first pick, not by the ruling's own
+    outcome and whatever its lean_shown stamp; new_directions still reads the ruling."""
+    n = len(outcomes)
+    first = "a" if first_outcome == "agree" else "b"
+    c = dw.ladder(with_pick(history(outcomes, shown=shown), first, first_outcome),
+                  now=at(40))["workstream-status"]
+    assert c["blind_rulings"] == n and c["shown_rulings"] == 0 and c["first_picks_fed"] == n
+    assert c["first_picks"] == n and c["new_directions"] == outcomes.count("new-direction")
+    if first_outcome == "agree":
+        assert c["corrections"] == 0 and c["agreements_since_correction"] == n
+        assert c["first_pick_corrections"] == 0 and c["rung"] == ("R2" if n >= 20 else "R1")
+    else:
+        assert c["corrections"] == n and c["agreements_since_correction"] == 0
+        assert c["first_pick_corrections"] == n and c["rung"] == "R1"
 
 
-def test_twenty_shown_lean_picks_never_climb():
+def test_twenty_agreeing_picks_climb_though_the_lean_was_shown_at_resolve():
+    """Q54: was test_twenty_shown_lean_picks_never_climb. The resolve's lean_shown True comes
+    after the pick, so the 20 agreeing picks are 20 blind items and the class climbs."""
     c = dw.ladder(with_pick(history(["agree"] * 20, cls="scope", shown=True), "a", "agree"),
                   now=at(21))["scope"]
-    assert c["rung"] == "R1" and c["first_picks"] == 20 and c["shown_rulings"] == 20
+    assert c["rung"] == "R2" and c["first_picks"] == 20 and c["shown_rulings"] == 0
+    assert c["blind_rulings"] == 20 and c["first_picks_fed"] == 20
 
 
 def test_the_ruling_outcome_reaches_the_counters_when_a_pick_exists():
-    """Fable r1 F2: a matching pick must not hide a new-direction ruling from the counters."""
+    """Fable r1 F2: a matching pick must not hide a new-direction ruling from the counters. Q54:
+    the agreeing pick is the blind score, so the rung climbs; new_directions still counts the
+    ruling, and a pick that disagreed would reset the rung."""
     evs = with_pick(history(["agree"] * 20 + ["new-direction"]), "a", "agree")
     c = dw.ladder(evs, now=at(30))["workstream-status"]
-    assert c["rung"] == "R1" and c["corrections"] == 1 and c["new_directions"] == 1
+    assert c["rung"] == "R2" and c["corrections"] == 0 and c["new_directions"] == 1
     assert c["first_pick_corrections"] == 0
+    last = with_pick(history(["new-direction"], start=21), "b", "correction")
+    last[-1]["at"] = at(20).isoformat()                       # resolved after the 20 agreements
+    evs = with_pick(history(["agree"] * 20), "a", "agree") + last
+    c = dw.ladder(evs, now=at(30))["workstream-status"]
+    assert c["rung"] == "R1" and c["corrections"] == 1 and c["new_directions"] == 1
+    assert c["agreements_since_correction"] == 0
 
 
 def test_a_new_direction_outcome_counts_as_a_correction():
