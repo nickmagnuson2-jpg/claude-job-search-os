@@ -83,7 +83,8 @@ def test_the_scaffolded_content_hook_blocks_and_allows(tmp_path):
 
 def test_path_scope_limits_a_content_hook(tmp_path):
     out = tmp_path / "stage"
-    assert _tool("scaffold", *CONTENT_ARGS, "--path-scope", r"(?:^|/)output/", "--out", out)[0] == 0
+    assert _tool("scaffold", *CONTENT_ARGS, "--path-scope", r"(?:^|/)output/",
+                 "--sample-path", "output/sample.md", "--out", out)[0] == 0
     hook = out / "check_no_i_read_how.py"
     payload = {"file_path": "notes/a.md", "content": "I read how"}
     assert _hook(hook, {"tool_name": "Write", "tool_input": payload})[0] == 0
@@ -309,3 +310,115 @@ def test_the_skill_names_only_flags_the_tool_accepts():
         used = set(__import__("re").findall(r"--[a-z-]+", block))
         assert used <= accepted, used - accepted
     assert "user_phrases_write.py add" in skill and "settings-fragment.json" in skill
+
+
+# --- round-1 review fixes (Fable 1.F4, 1.F8, 1.F12, 1.F13) ----------------------------
+
+def test_path_scope_with_a_matching_sample_path_scaffolds(tmp_path):
+    """1.F4: the sample path was fixed at output/sample.md, so any other scope failed green."""
+    out = tmp_path / "stage"
+    code, res, err = _tool("scaffold", *CONTENT_ARGS, "--path-scope", r"(?:^|/)data/people/",
+                           "--sample-path", "data/people/sam.md", "--out", out)
+    assert code == 0, (res, err)
+    assert res["green"]["failed"] == 0
+    assert "data/people/sam.md" in (out / "INSTALL.md").read_text()
+    assert "data/people/sam.md" in (out / "test_check_no_i_read_how.py").read_text()
+
+
+def test_a_sample_path_outside_the_path_scope_is_refused(tmp_path):
+    out = tmp_path / "stage"
+    code, res, _ = _tool("scaffold", *CONTENT_ARGS, "--path-scope", r"(?:^|/)data/people/",
+                         "--out", out)
+    assert code == 1 and any("--sample-path" in r for r in res["reasons"]), res
+    assert not out.exists()
+
+
+def test_install_step_names_what_a_command_hook_blocks(tmp_path):
+    """1.F12: a command hook blocks a command, not a write."""
+    out = tmp_path / "cmd"
+    assert _tool("scaffold", "--name", "no_force_push", "--kind", "command",
+                 "--pattern", r"git\s+push\s+--force\b", "--message", "No.",
+                 "--block", "git push --force", "--allow", "git push", "--out", out)[0] == 0
+    text = (out / "INSTALL.md").read_text()
+    assert "The command should be blocked" in text and "The write should be blocked" not in text
+    out2 = tmp_path / "content"
+    assert _tool("scaffold", *CONTENT_ARGS, "--out", out2)[0] == 0
+    assert "The write should be blocked" in (out2 / "INSTALL.md").read_text()
+
+
+def _import_tool():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("new_guard_t", TOOL)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_staged_tree_copies_only_tracked_files(tmp_path):
+    """1.F8: gitignored tokens, credentials and ledgers must never be copied."""
+    src = tmp_path / "repo"
+    (src / "tools").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(src)], check=True)
+    (src / "tools" / "check_x.py").write_text("print(1)\n")
+    (src / "tools" / "table.txt").write_text("a\tall\tb\n")
+    subprocess.run(["git", "-C", str(src), "add", "tools"], check=True)
+    (src / "tools" / "gmail_token.json").write_text("{}")
+    (src / "tools" / ".pii-denylist.txt").write_text("secret")
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    (staged / "check_x.py").write_text("print(2)\n")
+    ng = _import_tool()
+    hook = ng._staged_tree(src / "tools" / "check_x.py", staged)
+    try:
+        names = sorted(p.name for p in hook.parent.iterdir())
+        assert names == ["check_x.py", "table.txt"], names
+        assert hook.read_text() == "print(2)\n"
+    finally:
+        ng._remove_staged_tree(hook)
+    assert not hook.parent.parent.exists()
+
+
+def test_replay_removes_its_staged_tree(tmp_path, scaffolded, monkeypatch):
+    ng = _import_tool()
+    made = []
+    real = ng._staged_tree
+    monkeypatch.setattr(ng, "_staged_tree", lambda h, d: made.append(real(h, d)) or made[-1])
+    _transcript(tmp_path / "tx", [("2026-11-28T10:00:00Z", "Write",
+                                   {"file_path": "output/a.md", "content": "I read how"})])
+    with pytest.raises(ng.Refused):  # hook_runtime.py cannot block: the control refuses
+        ng.replay(ng.TOOLS / "hook_runtime.py", tmp_path / "tx", {"Write"},
+                  json.loads(CONTROL), tmp_path / "r.json", staged_dir=None, days=None)
+    assert made == []
+    hook_tools = tmp_path / "repo2" / "tools"
+    hook_tools.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(hook_tools.parent)], check=True)
+    (hook_tools / "check_no_i_read_how.py").write_text("import sys\nsys.exit(0)\n")
+    subprocess.run(["git", "-C", str(hook_tools.parent), "add", "tools"], check=True)
+    ng.replay(hook_tools / "check_no_i_read_how.py", tmp_path / "tx", {"Write"},
+              json.loads(CONTROL), tmp_path / "r2.json", staged_dir=scaffolded.parent, days=None)
+    assert len(made) == 1 and not made[0].parent.parent.exists()
+
+
+def test_a_hook_that_hangs_is_an_error_row_not_a_traceback(tmp_path, scaffolded, monkeypatch):
+    """1.F13: a timeout is reported in the JSON as an error, never raised."""
+    ng = _import_tool()
+    monkeypatch.setattr(ng, "HOOK_TIMEOUT", 1)
+    hang = tmp_path / "hang.py"
+    hang.write_text("import json,sys,time\nd=json.load(sys.stdin)\n"
+                    "sys.exit(2) if 'I read how' in json.dumps(d) else time.sleep(5)\n")
+    _transcript(tmp_path / "tx", [("2026-11-28T10:00:00Z", "Write",
+                                   {"file_path": "output/a.md", "content": "fine"})])
+    report = ng.replay(hang, tmp_path / "tx", {"Write"}, json.loads(CONTROL), tmp_path / "r.json",
+                       days=None)
+    assert report["errors"] == 1 and report["timeouts"] == 1, report
+
+
+def test_outside_git_only_visible_py_and_txt_files_are_copied(tmp_path):
+    src = tmp_path / "loose"
+    src.mkdir()
+    for name in ("a.py", "t.txt", "gmail_token.json", ".pii-denylist.txt", ".ledger.jsonl"):
+        (src / name).write_text("x")
+    ng = _import_tool()
+    copied = ng.copy_tracked_tools(src, tmp_path / "dest")
+    assert copied == ["a.py", "t.txt"]
+    assert sorted(p.name for p in (tmp_path / "dest").iterdir()) == ["a.py", "t.txt"]

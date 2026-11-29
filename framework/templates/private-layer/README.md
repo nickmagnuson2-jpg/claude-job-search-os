@@ -9,7 +9,7 @@ The layer has four parts, from least to most enforced.
 | Your instructions | `CLAUDE.local.md` (repo root) | you | Loaded with `CLAUDE.md` every session: facts about you and rules only you need. Template: `CLAUDE.local.md` in this folder. |
 | Your memory | `~/.claude/projects/<your-project-slug>/memory/` | the assistant, when you correct it | One file per rule, recalled when relevant. Example: `examples/memory/feedback_example_say_what_you_read.md`. |
 | Your corrections log | `memory/lessons.md` | `tools/lessons_write.py` | One row per correction to a draft; `bump` counts each time it comes back. `/setup-voice` installs it from `examples/memory/lessons.md`. |
-| Your gates | `data/user-phrases.txt`, the `## Voice Gate` section of `framework/voice-reference.md`, and any `tools/check_*.py` you add | `tools/user_phrases_write.py`, `/setup-voice`, `/new-guard` | Checks that block a write before it happens. These are the only part that holds without the assistant remembering. |
+| Your gates | `data/user-phrases.txt`, the `## Voice Gate` section of `framework/voice-reference.md`, and any `tools/check_*.py` you add | `tools/user_phrases_write.py`, `/setup-voice` (its Voice Gate step, or paste `voice-gate-section.md` yourself), `/new-guard` | Checks that block a write before it happens. These are the only part that holds without the assistant remembering. |
 
 ## How a correction moves up
 
@@ -19,14 +19,14 @@ The layer has four parts, from least to most enforced.
    ```
    PYTHONIOENCODING=utf-8 python3 tools/user_phrases_write.py add --phrase "I read how" --replacement "say what you read and why it matters"
    ```
-   From then on, two hooks block that phrase: `check_banned_phrase.py` (any document the assistant writes) and `check_draft_voice.py` (any email draft before it opens).
+   From then on, two hooks block that phrase: `check_banned_phrase.py` (any `.md`, `.markdown`, `.mdx` or `.txt` file the assistant writes with Write or Edit; text written through a shell command is not checked) and `check_draft_voice.py` (any email draft before it opens).
 4. **A rule a phrase list cannot express** (a check on a file's structure, a command you never want run) becomes its own hook. Run `/new-guard`: it scaffolds the check, its tests and a replay over your own past sessions, and stages the settings change for you to install.
 
 Why the ladder: a rule written in a file depends on the assistant reading and applying it at the right moment, and that fails more often than it seems. A gate runs on every write whether anyone remembers it or not. So rules start as cheap notes and move into gates once they have proved they recur.
 
 ## Whose rules judge your drafts
 
-`check_draft_voice.py` carries the repo owner's measured habits (no em dashes, no semicolons, and others). Those are one person's voice. When your `framework/voice-reference.md` has a `## Voice Gate` section, the check uses your rows instead, and your phrase list either way. `/setup-voice` writes the section from counts in your own sent email; the format is in `voice-gate-section.md` here.
+`check_draft_voice.py` carries the repo owner's measured habits (no em dashes, no semicolons, and others). Those are one person's voice. When your `framework/voice-reference.md` has a `## Voice Gate` section, the check uses your rows instead, and your phrase list either way. `/setup-voice` writes the section from counts in your own sent email when your copy of the skill has its Voice Gate step (Step 4); without that step, paste the sample from `voice-gate-section.md` here and edit the rows.
 
 ## Files in this folder
 

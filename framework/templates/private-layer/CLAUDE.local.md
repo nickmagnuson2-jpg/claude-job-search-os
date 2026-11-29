@@ -17,7 +17,7 @@ what is true for every user. Delete any section you do not need. -->
 ## My paths
 
 - My memory folder: `~/.claude/projects/<your-project-slug>/memory/` (the slug is this repo's path with `/` replaced by `-`).
-- Any private sibling folder the assistant must never read: name it here, and add it to the guard's sealed list with `tools/vault_paths.py`'s config.
+- Any private folder the assistant must never read: name it here. A line here is a note, not a block. To have it enforced, run `/new-guard` for a check that refuses reads of that path.
 
 ## How I want corrections handled
 

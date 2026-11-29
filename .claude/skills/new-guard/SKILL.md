@@ -32,7 +32,7 @@ Agree with the user, before running anything:
 - **message**: what to do instead, shown when it blocks.
 - **2+ block examples**: real text or commands from the times they corrected it.
 - **2+ allow examples**: close calls that must stay allowed (the same words in a different sense, a quoted mention).
-- **path scope** (content only, optional): a regex of the paths it judges, when it should not judge every file.
+- **path scope** (content only, optional): a regex of the paths it judges, when it should not judge every file. With a scope, also give a **sample path** the scope matches (`--sample-path`); the tests write the examples there.
 - **why**: one sentence, with the date and what happened.
 
 ## Step 3: Scaffold
@@ -58,7 +58,7 @@ The project slug is this repo's absolute path with every `/` replaced by `-`. Re
 
 ## Step 5: Hand over the install
 
-Show the user `output/new-guard/<name>/INSTALL.md`. Installing means copying the check into `tools/`, the test into `tests/scripts/`, and merging `settings-fragment.json` into `.claude/settings.json`. That last step turns the check on, so the user does it, or tells you to in their own words. Do not edit `.claude/settings.json` or write into `tools/` from this skill; the repo's own guard blocks it, and that block is correct.
+Show the user `output/new-guard/<name>/INSTALL.md`. Installing means copying the check into `tools/`, the test into `tests/scripts/`, and merging `settings-fragment.json` into `.claude/settings.json`. That last step turns the check on, so the user does it, or tells you to in their own words. Do not edit `.claude/settings.json` or copy the check into `tools/` from this skill. The repo's own guard blocks writes to `tools/check_*.py` and to `.claude/settings.json`, and that block is correct.
 
 ## Output
 

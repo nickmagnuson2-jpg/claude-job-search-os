@@ -22,6 +22,15 @@ from pathlib import Path
 import pytest
 
 REPO_TOOLS = Path(__file__).resolve().parents[2] / "tools"
+
+
+def _copy_tools(src, dest):
+    """Tracked files only (tools/new_guard.copy_tracked_tools): never gitignored tokens."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("new_guard_copy", REPO_TOOLS / "new_guard.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.copy_tracked_tools(Path(src), Path(dest))
 INVOKE = "PYTHONIOENCODING=utf-8 python3 tools/open_draft.py"
 
 OWNER_ONLY_BODY = "Thanks for the time today — it helped; I will send the deck Friday.\n"
@@ -38,7 +47,7 @@ GATE = (
 def _clone(tmp_path, *, voice_reference=None, user_list=None):
     root = tmp_path / "clone"
     tools = root / "tools"
-    shutil.copytree(REPO_TOOLS, tools, ignore=shutil.ignore_patterns("__pycache__", "launchd"))
+    _copy_tools(REPO_TOOLS, tools)
     staged = os.environ.get("STAGED_HOOKS_DIR")
     if staged:
         for candidate in Path(staged).glob("check_*.py"):

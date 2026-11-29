@@ -9,6 +9,7 @@ The ORIGIN case is pinned below: the verbatim heading from
 output/acme/050526-partner-call-prep.md, one of the Sunday-Monday prep docs Nick was
 reading on 2026-05-25 when he banned the phrase.
 """
+import atexit
 import importlib.util
 import json
 import os
@@ -23,6 +24,15 @@ import pytest
 REPO_TOOLS = Path(__file__).resolve().parents[2] / "tools"
 
 
+def _copy_tools(src, dest):
+    """Tracked files only (tools/new_guard.copy_tracked_tools): never gitignored tokens."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("new_guard_copy", REPO_TOOLS / "new_guard.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.copy_tracked_tools(Path(src), Path(dest))
+
+
 def _script_under_test() -> Path:
     """The hook these tests judge: the repo's own, or a staged candidate.
 
@@ -35,8 +45,10 @@ def _script_under_test() -> Path:
     staged = os.environ.get("STAGED_HOOKS_DIR")
     if not staged:
         return REPO_TOOLS / "check_banned_phrase.py"
-    tree = Path(tempfile.mkdtemp(prefix="staged-hooks-")) / "tools"
-    shutil.copytree(REPO_TOOLS, tree, ignore=shutil.ignore_patterns("__pycache__", "launchd"))
+    root = Path(tempfile.mkdtemp(prefix="staged-hooks-"))
+    atexit.register(shutil.rmtree, root, ignore_errors=True)
+    tree = root / "tools"
+    _copy_tools(REPO_TOOLS, tree)
     for candidate in Path(staged).glob("check_*.py"):
         shutil.copyfile(candidate, tree / candidate.name)
     return tree / "check_banned_phrase.py"
@@ -736,7 +748,7 @@ USER_ROW = "\\bI\\ read\\ how\\b\tauthored\tstate what you read and why it matte
 def _fixture_clone(tmp_path, user_list: "bytes | None"):
     """A clone tree: tools/ copied from the hook under test, data/ holding the list."""
     tools = tmp_path / "clone" / "tools"
-    shutil.copytree(SCRIPT.parent, tools, ignore=shutil.ignore_patterns("__pycache__", "launchd"))
+    _copy_tools(SCRIPT.parent, tools)
     (tools.parent / "data").mkdir()
     if user_list is not None:
         (tools.parent / "data" / "user-phrases.txt").write_bytes(user_list)

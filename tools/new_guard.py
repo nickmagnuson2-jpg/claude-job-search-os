@@ -10,12 +10,13 @@ folder you name. Installing is yours: copy two files and merge one settings frag
 Subcommands:
   scaffold --name NAME --kind content|command --pattern REGEX --message TEXT
            --block TEXT [--block TEXT ...] --allow TEXT [--allow TEXT ...]
-           --out DIR [--path-scope REGEX] [--why TEXT]
+           --out DIR [--path-scope REGEX --sample-path PATH] [--why TEXT]
       Writes DIR/test_check_NAME.py FIRST and runs it: every case must fail, because the
       check does not exist yet (red). Then writes DIR/check_NAME.py and runs the tests
       again: every case must pass (green). Then DIR/settings-fragment.json and
       DIR/INSTALL.md. A content hook judges text written with Write/Edit/MultiEdit (each
-      --block / --allow is file content; --path-scope limits which paths it judges). A
+      --block / --allow is file content; --path-scope limits which paths it judges, and
+      then --sample-path names a path inside it where the tests write the examples). A
       command hook judges Bash commands, with quoted text and heredoc bodies removed first
       (each --block / --allow is a command). Refused: a NAME that is not lower_snake_case, a
       pattern that does not compile or matches empty text, a --block the pattern misses or
@@ -222,7 +223,7 @@ Scaffolded {date} by `tools/new_guard.py`. Nothing here is active until you do t
        --control '{control}' --out output/check_{name}-replay.json
    ```
 4. Wire it: merge `settings-fragment.json` into `.claude/settings.json` under `hooks.PreToolUse` (add the hook to an existing entry with the same `matcher`, or add the entry). This is the step that turns it on; do it yourself.
-5. Try it: ask Claude to {try_it}. The write should be blocked with your message.
+5. Try it: ask Claude to {try_it}. The {blocked} should be blocked with your message.
 """
 
 
@@ -251,7 +252,8 @@ def _run_tests(test_file: Path) -> dict:
 
 def scaffold(name: str, kind: str, pattern: str, message: str, block: list[str],
              allow: list[str], out: Path, path_scope: str | None = None,
-             why: str | None = None, today: str | None = None) -> dict:
+             why: str | None = None, today: str | None = None,
+             sample_path: str | None = None) -> dict:
     reasons = []
     if not NAME.match(name):
         reasons.append(f"--name must be lower_snake_case, 2-41 characters: {name!r}")
@@ -266,9 +268,19 @@ def scaffold(name: str, kind: str, pattern: str, message: str, block: list[str],
         reasons.append("--pattern matches empty text, so it would block everything")
     if path_scope is not None:
         try:
-            re.compile(path_scope)
+            scope_rx = re.compile(path_scope)
         except re.error as exc:
             reasons.append(f"--path-scope does not compile: {exc}")
+            scope_rx = None
+        # The tests and the INSTALL control write the block examples to one sample path;
+        # a scope that does not cover it makes every block case pass for the wrong reason
+        # (Fable 1.F4). So a scoped content hook names a sample path inside its scope.
+        if kind == "content" and scope_rx is not None:
+            if sample_path is None:
+                reasons.append("--path-scope needs --sample-path: a file path the scope "
+                               "matches, where the tests write the examples")
+            elif not scope_rx.search(sample_path):
+                reasons.append(f"--sample-path {sample_path!r} is outside --path-scope")
     if not message.strip():
         reasons.append("--message is empty: say what to do instead")
     if not block or not allow:
@@ -285,19 +297,19 @@ def scaffold(name: str, kind: str, pattern: str, message: str, block: list[str],
 
     date = today or dt.date.today().isoformat()
     why = (why or "no reason given; add one").replace('"""', "'''")
-    sample_path = "output/sample.md"
+    sample_path = sample_path or "output/sample.md"
     if kind == "content":
         payload = (f"return ('Write', {{'file_path': {sample_path!r}, 'content': text}})")
         tools_matcher, what = "Write|Edit|MultiEdit", "text written to a file"
         limits = "text written through Bash (heredocs, redirects) is not judged."
-        try_it = f"write {block[0]!r} into {sample_path}"
+        try_it, blocked = f"write {block[0]!r} into {sample_path}", "write"
         control = json.dumps({"tool_name": "Write", "tool_input": {"file_path": sample_path,
                                                                    "content": block[0]}})
     else:
         payload = "return ('Bash', {'command': text})"
         tools_matcher, what = "Bash", "a Bash command (quoted text removed)"
         limits = "a command assembled at run time (eval, a script file) is not judged."
-        try_it = f"run {block[0]!r}"
+        try_it, blocked = f"run {block[0]!r}", "command"
         control = json.dumps({"tool_name": "Bash", "tool_input": {"command": block[0]}})
 
     out.mkdir(parents=True, exist_ok=True)
@@ -328,7 +340,8 @@ def scaffold(name: str, kind: str, pattern: str, message: str, block: list[str],
     files["install"].write_text(INSTALL_TEMPLATE.format(
         name=name, date=date, why=why, what=what, pattern=pattern, out=out,
         tools=",".join(CONTENT_TOOLS) if kind == "content" else "Bash",
-        control=control.replace("'", "'\\''"), try_it=try_it), encoding="utf-8")
+        control=control.replace("'", "'\\''"), try_it=try_it, blocked=blocked),
+        encoding="utf-8")
     return {"status": "scaffolded", "out": str(out), "files": {k: str(v) for k, v in files.items()},
             "red": red, "green": green}
 
@@ -370,12 +383,49 @@ def _calls(transcripts: Path, days: int | None, tools: set[str], now: dt.datetim
     return calls
 
 
+STAGED_PREFIX = "new-guard-staged-"
+HOOK_TIMEOUT = 30
+
+
+def copy_tracked_tools(src: Path, dest: Path) -> list[str]:
+    """Copy the files git TRACKS under src into dest, and nothing else.
+
+    tools/ also holds gitignored files: OAuth tokens and credentials, the PII denylist,
+    review ledgers (Fable 1.F8). Tracked files are public by definition, so this is an
+    allow-list that cannot copy a secret. Outside a git checkout (a temp copy made by this
+    function), only top-level files named *.py or *.txt that do not start with "." are
+    copied: no .json, so no token file.
+    Returns the relative paths copied.
+    """
+    r = subprocess.run(["git", "-C", str(src), "ls-files", "-z", "--", "."],
+                       capture_output=True, text=True)
+    if r.returncode == 0:
+        rels = [x for x in r.stdout.split("\0") if x]
+    else:
+        rels = sorted(p.name for p in src.iterdir() if p.is_file()
+                      and p.suffix in (".py", ".txt") and not p.name.startswith("."))
+    dest.mkdir(parents=True, exist_ok=True)
+    for rel in rels:
+        target = dest / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if (src / rel).is_file():
+            shutil.copyfile(src / rel, target)
+    return rels
+
+
 def _staged_tree(hook: Path, staged_dir: Path) -> Path:
-    tree = Path(tempfile.mkdtemp(prefix="new-guard-staged-")) / "tools"
-    shutil.copytree(hook.parent, tree, ignore=shutil.ignore_patterns("__pycache__", "launchd"))
+    """A temp copy of the hook's tools/ (tracked files only) with staged check_*.py on top."""
+    tree = Path(tempfile.mkdtemp(prefix=STAGED_PREFIX)) / "tools"
+    copy_tracked_tools(hook.parent, tree)
     for candidate in staged_dir.glob("check_*.py"):
         shutil.copyfile(candidate, tree / candidate.name)
     return tree / hook.name
+
+
+def _remove_staged_tree(hook: Path) -> None:
+    root = hook.parent.parent
+    if root.name.startswith(STAGED_PREFIX):
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def _verdict(hook: Path, payload: dict, cwd: Path) -> int:
@@ -383,17 +433,32 @@ def _verdict(hook: Path, payload: dict, cwd: Path) -> int:
     # so a hook staged outside tools/ still finds hook_runtime and its other imports.
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(hook.parent), str(TOOLS)]),
            "PYTHONIOENCODING": "utf-8"}
-    r = subprocess.run([sys.executable, str(hook)], input=json.dumps(payload),
-                       capture_output=True, text=True, env=env, cwd=cwd, timeout=30)
+    try:
+        r = subprocess.run([sys.executable, str(hook)], input=json.dumps(payload),
+                           capture_output=True, text=True, env=env, cwd=cwd,
+                           timeout=HOOK_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return TIMEOUT          # an error row in the report, never a traceback (Fable 1.F13)
     return r.returncode
+
+
+TIMEOUT = -1
 
 
 def replay(hook: Path, transcripts: Path, tools: set[str], control: dict, out: Path,
            old: Path | None = None, staged_dir: Path | None = None, days: int | None = 30,
            limit: int | None = None, now: dt.datetime | None = None, workers: int = 4) -> dict:
     now = now or dt.datetime.now(dt.timezone.utc)
-    if staged_dir is not None:
-        hook = _staged_tree(hook, staged_dir)
+    staged_hook = _staged_tree(hook, staged_dir) if staged_dir is not None else None
+    try:
+        return _replay(staged_hook or hook, transcripts, tools, control, out, old, staged_dir,
+                       days, limit, now, workers)
+    finally:
+        if staged_hook is not None:
+            _remove_staged_tree(staged_hook)
+
+
+def _replay(hook, transcripts, tools, control, out, old, staged_dir, days, limit, now, workers):
     cwd = REPO_ROOT
     control_new = _verdict(hook, control, cwd)
     control_old = _verdict(old, control, cwd) if old is not None else None
@@ -429,7 +494,9 @@ def replay(hook: Path, transcripts: Path, tools: set[str], control: dict, out: P
         "control": {"new": control_new, "old": control_old},
         "eligible": eligible, "processed": len(results),
         "capped": limit is not None and eligible > len(results),
-        "blocked": len(blocked), "errors": len(errors), "blocked_sample": sample(blocked),
+        "blocked": len(blocked), "errors": len(errors),
+        "timeouts": sum(1 for r in results if r[1] == TIMEOUT),
+        "blocked_sample": sample(blocked),
         "error_sample": sample(errors),
     }
     if old is not None:
@@ -459,6 +526,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--allow", action="append", default=[])
     s.add_argument("--out", required=True, type=Path)
     s.add_argument("--path-scope")
+    s.add_argument("--sample-path")
     s.add_argument("--why")
     r = sub.add_parser("replay")
     r.add_argument("--hook", required=True, type=Path)
@@ -476,7 +544,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.cmd == "scaffold":
             result = scaffold(args.name, args.kind, args.pattern, args.message, args.block,
-                              args.allow, args.out, args.path_scope, args.why)
+                              args.allow, args.out, args.path_scope, args.why,
+                              sample_path=args.sample_path)
         else:
             try:
                 control = json.loads(args.control)
