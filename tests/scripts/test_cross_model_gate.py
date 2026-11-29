@@ -719,6 +719,7 @@ def test_a_same_family_row_ALONE_does_not_cover_a_path(tmp_path, monkeypatch):
     from the family that WROTE the code is additive, never sufficient, so one Fable row
     must not clear even a tier-1 path."""
     monkeypatch.setattr(g, "WIRED_MODELS", ("codex", "grok", "fable"))
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: False)  # the normal rule (2026-12-06 on)
     _row(tmp_path, paths=["tools/thing.py"], model="fable")
     v = g.check(tmp_path, [("tools/thing.py", 400, 10)], since=0)
     assert v.blocked is True, "a same-family verifier cleared a push on its own"
@@ -735,6 +736,7 @@ def test_a_same_family_row_CANNOT_fill_a_slot_a_tier_demands(tmp_path, monkeypat
     earns its keep through the findings it produces, not by clearing a push."""
     monkeypatch.setattr(g, "WIRED_MODELS", ("codex", "grok", "fable"))
     monkeypatch.setattr(g, "fable_standin_active", lambda today=None: False)  # the normal rule
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: False)
     _row(tmp_path, paths=["CLAUDE.md"], model="codex")
     _row(tmp_path, paths=["CLAUDE.md"], model="fable")
     assert g.check(tmp_path, [("CLAUDE.md", 3, 1)], since=0).blocked is True
@@ -758,6 +760,7 @@ def test_a_label_only_fable_row_resolves_to_the_author_family(tmp_path, monkeypa
     by codex_verify carry `family`; a hand-written or third-party row may not."""
     assert g.row_model({"model": "fable"}) == "anthropic"
     monkeypatch.setattr(g, "WIRED_MODELS", ("codex", "grok", "fable"))
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: False)  # the normal rule (2026-12-06 on)
     _row(tmp_path, paths=["tools/thing.py"], model="fable")   # no family field
     assert g.check(tmp_path, [("tools/thing.py", 400, 10)], since=0).blocked is True
 
@@ -1538,16 +1541,122 @@ def test_cli_RECORDS_a_waiver_that_bypasses_an_open_P0_on_a_small_push(tmp_path)
 
 # --- Grok-outage exception (Nick, 2026-10-30; again 2026-11-26): Fable stands in for one slot ---
 
-def test_the_fable_standin_expires_after_2026_11_30():
+def test_the_fable_standin_and_sole_windows_end_2026_12_05():
+    """Nick 2026-11-29 (L1 c): both windows end 2026-12-05; the normal rule returns 12-06."""
     from datetime import date
-    for day in (28, 29, 30):     # every day of the window, so `==` cannot pass (Grok r1 F3)
-        assert g.fable_standin_active(date(2026, 11, day)) is True
-    assert g.fable_standin_active(date(2026, 12, 1)) is False
+    days = [date(2026, 11, d) for d in (28, 29, 30)] + [date(2026, 12, d) for d in range(1, 6)]
+    for day in days:             # every day of the window, so `==` cannot pass (Grok r1 F3)
+        assert g.fable_standin_active(day) is True
+        assert g.fable_sole_active(day) is True
+    assert g.fable_standin_active(date(2026, 12, 6)) is False
+    assert g.fable_sole_active(date(2026, 12, 6)) is False
+
+
+def test_during_the_sole_window_fable_alone_clears_and_is_recorded(tmp_path, monkeypatch):
+    monkeypatch.setattr(g, "WIRED_MODELS", ("codex", "grok", "fable"))
+    monkeypatch.setattr(g, "fable_standin_active", lambda today=None: True)
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: True)
+    _row(tmp_path, paths=["CLAUDE.md"], model="fable")
+    v = g.check(tmp_path, [("CLAUDE.md", 3, 1)], since=0, tip=None, record=True)
+    assert v.blocked is False and "Fable as sole reviewer" in v.message
+    rows = [json.loads(x) for x in (tmp_path / g.SOLE_LEDGER).read_text().splitlines()]
+    assert len(rows) == 1 and rows[0]["paths"] == ["CLAUDE.md"] and rows[0]["kind"] == "check"
+    assert rows[0]["until"] == "2026-12-05"
+
+
+def test_after_the_sole_window_fable_alone_blocks_and_records_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(g, "WIRED_MODELS", ("codex", "grok", "fable"))
+    monkeypatch.setattr(g, "fable_standin_active", lambda today=None: False)
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: False)
+    _row(tmp_path, paths=["CLAUDE.md"], model="fable")
+    assert g.check(tmp_path, [("CLAUDE.md", 3, 1)], since=0).blocked is True
+    assert not (tmp_path / g.SOLE_LEDGER).exists()
+
+
+def test_two_outside_families_never_count_as_sole(tmp_path, monkeypatch):
+    monkeypatch.setattr(g, "WIRED_MODELS", ("codex", "grok", "fable"))
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: True)
+    _row(tmp_path, paths=["CLAUDE.md"], model="codex")
+    _row(tmp_path, paths=["CLAUDE.md"], model="grok")
+    _row(tmp_path, paths=["CLAUDE.md"], model="fable")
+    v = g.check(tmp_path, [("CLAUDE.md", 3, 1)], since=0)
+    assert v.blocked is False and "sole reviewer" not in v.message
+    assert not (tmp_path / g.SOLE_LEDGER).exists()
+
+
+def test_a_sole_clearing_preview_records_nothing(tmp_path, monkeypatch):
+    """standin-1205 F2: suite_record's pre-check calls the gate too; only the push records."""
+    monkeypatch.setattr(g, "WIRED_MODELS", ("codex", "grok", "fable"))
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: True)
+    _row(tmp_path, paths=["CLAUDE.md"], model="fable")
+    v = g.check(tmp_path, [("CLAUDE.md", 3, 1)], since=0)
+    assert v.blocked is False and "Fable as sole reviewer" in v.message
+    assert not (tmp_path / g.SOLE_LEDGER).exists()
+
+
+def test_main_records_a_sole_clearing_push(tmp_path, monkeypatch):
+    """The pre-push hook's entry point is the one caller that records (F2)."""
+    monkeypatch.setattr(g, "WIRED_MODELS", ("codex", "grok", "fable"))
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: True)
+    monkeypatch.delenv("CODEX_VERIFY_WAIVE", raising=False)
+    monkeypatch.delenv(g.PREVIEW_ENV, raising=False)
+    _row(tmp_path, paths=["CLAUDE.md"], model="fable")
+    numstat = tmp_path / "numstat.txt"
+    numstat.write_text("3\t1\tCLAUDE.md\n")
+    assert g.main(["--repo-root", str(tmp_path), "--numstat", str(numstat)]) == 0
+    rows = (tmp_path / g.SOLE_LEDGER).read_text().splitlines()
+    assert len(rows) == 1 and json.loads(rows[0])["kind"] == "check"
+
+
+def test_a_preview_run_of_the_hook_records_nothing(tmp_path, monkeypatch):
+    """standin-1205 r2 F1: land_branch.preview_gate runs the real hook for a push that has
+    not happened; PREVIEW_ENV suppresses the record and leaves the verdict alone."""
+    monkeypatch.setattr(g, "WIRED_MODELS", ("codex", "grok", "fable"))
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: True)
+    monkeypatch.delenv("CODEX_VERIFY_WAIVE", raising=False)
+    monkeypatch.setenv(g.PREVIEW_ENV, "1")
+    _row(tmp_path, paths=["CLAUDE.md"], model="fable")
+    numstat = tmp_path / "numstat.txt"
+    numstat.write_text("3\t1\tCLAUDE.md\n")
+    assert g.main(["--repo-root", str(tmp_path), "--numstat", str(numstat)]) == 0
+    assert not (tmp_path / g.SOLE_LEDGER).exists()
+
+
+def test_the_sole_record_lands_in_the_main_checkout_from_a_worktree(tmp_path):
+    """standin-1205 F1: land_branch pushes from a throwaway worktree that is deleted after
+    the push, so a record written there is lost. It goes to the main checkout."""
+    main = tmp_path / "main"
+    (main / ".git" / "worktrees" / "wt").mkdir(parents=True)
+    (main / "tools").mkdir()
+    wt = tmp_path / "wt"
+    (wt / "tools").mkdir(parents=True)
+    (wt / ".git").write_text(f"gitdir: {main / '.git' / 'worktrees' / 'wt'}\n")
+    g.record_sole(wt, "abc", ["x"], "chain")
+    assert not (wt / g.SOLE_LEDGER).exists()
+    rows = (main / g.SOLE_LEDGER).read_text().splitlines()
+    assert len(rows) == 1 and json.loads(rows[0])["tip"] == "abc"
+
+
+def test_during_the_sole_window_no_fable_row_blocks(tmp_path, monkeypatch):
+    """standin-1205 F4: the sole window needs the author family's row; none, or only an
+    outside family short of the tier's need, still blocks."""
+    monkeypatch.setattr(g, "WIRED_MODELS", ("codex", "grok", "fable"))
+    monkeypatch.setattr(g, "fable_standin_active", lambda today=None: False)
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: True)
+    assert g.check(tmp_path, [("CLAUDE.md", 3, 1)], since=0, record=True).blocked is True
+    _row(tmp_path, paths=["CLAUDE.md"], model="codex")
+    assert g.check(tmp_path, [("CLAUDE.md", 3, 1)], since=0, record=True).blocked is True
+    assert not (tmp_path / g.SOLE_LEDGER).exists()
+
+
+def test_the_sole_record_never_raises(tmp_path):
+    g.record_sole(tmp_path / "no-such-dir", "abc", ["x"], "check")   # OSError swallowed
 
 
 def test_during_the_exception_codex_plus_fable_clears_and_says_so(tmp_path, monkeypatch):
     monkeypatch.setattr(g, "WIRED_MODELS", ("codex", "grok", "fable"))
     monkeypatch.setattr(g, "fable_standin_active", lambda today=None: True)
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: False)
     _row(tmp_path, paths=["CLAUDE.md"], model="codex")
     _row(tmp_path, paths=["CLAUDE.md"], model="fable")
     v = g.check(tmp_path, [("CLAUDE.md", 3, 1)], since=0)
@@ -1557,6 +1666,7 @@ def test_during_the_exception_codex_plus_fable_clears_and_says_so(tmp_path, monk
 def test_during_the_exception_fable_alone_never_clears(tmp_path, monkeypatch):
     monkeypatch.setattr(g, "WIRED_MODELS", ("codex", "grok", "fable"))
     monkeypatch.setattr(g, "fable_standin_active", lambda today=None: True)
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: False)
     _row(tmp_path, paths=["CLAUDE.md"], model="fable")
     assert g.check(tmp_path, [("CLAUDE.md", 3, 1)], since=0).blocked is True
 
@@ -1564,6 +1674,7 @@ def test_during_the_exception_fable_alone_never_clears(tmp_path, monkeypatch):
 def test_codex_plus_grok_does_not_mention_the_exception(tmp_path, monkeypatch):
     monkeypatch.setattr(g, "WIRED_MODELS", ("codex", "grok", "fable"))
     monkeypatch.setattr(g, "fable_standin_active", lambda today=None: True)
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: False)
     _row(tmp_path, paths=["CLAUDE.md"], model="codex")
     _row(tmp_path, paths=["CLAUDE.md"], model="grok")
     v = g.check(tmp_path, [("CLAUDE.md", 3, 1)], since=0)
@@ -2156,6 +2267,7 @@ def test_merge_chain_whose_diff_git_cannot_read_blocks(tmp_path, monkeypatch):
 def test_merge_chain_reports_the_fable_standin(tmp_path, monkeypatch):
     """Same family rule as check(), including the (expired) Grok-outage exception."""
     monkeypatch.setattr(g, "fable_standin_active", lambda today=None: True)
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: False)
     git = _chain_repo(tmp_path)
     base = git("rev-parse", "HEAD")
     t1 = _branch(git, tmp_path, base, "one", {"CLAUDE.md": "rule\n"})
@@ -2678,3 +2790,56 @@ def test_blob_coverage_reports_only_the_paths_it_was_asked_about(tmp_path):
                                 {"tools/career_scanner/scanner.py"})
     assert set(cov) == {"tools/career_scanner/scanner.py"}, cov
     assert used == {0: {"tools/career_scanner/scanner.py"}}, used
+
+
+# --- standin-1205 mutation survivors (2026-11-29): the chain path, the fallback, a bare call ---
+
+def _sole_chain(tmp_path, monkeypatch):
+    monkeypatch.setattr(g, "WIRED_MODELS", ("codex", "grok", "fable"))
+    monkeypatch.setattr(g, "fable_standin_active", lambda today=None: False)
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: True)
+    git, base, t1, t2, m1, m2, tr = _two_branch_chain(tmp_path)
+    _row(tmp_path, tree=tr[t1], paths=["tools/career_scanner/scanner.py"], model="fable")
+    _row(tmp_path, tree=tr[t2], paths=["tools/report_extra.py"], model="fable")
+    return base, m2
+
+
+def test_a_sole_cleared_chain_push_is_recorded_once(tmp_path, monkeypatch):
+    base, m2 = _sole_chain(tmp_path, monkeypatch)
+    v = g.check_chain(tmp_path, base, m2, record=True)
+    assert v is not None and v.blocked is False, v and v.message
+    assert "Fable as sole reviewer" in v.message
+    rows = [json.loads(x) for x in (tmp_path / g.SOLE_LEDGER).read_text().splitlines()]
+    assert len(rows) == 1 and rows[0]["kind"] == "chain" and rows[0]["tip"] == m2
+    assert rows[0]["paths"] == ["tools/career_scanner/scanner.py", "tools/report_extra.py"]
+
+
+def test_a_sole_cleared_chain_preview_records_nothing(tmp_path, monkeypatch):
+    base, m2 = _sole_chain(tmp_path, monkeypatch)
+    v = g.check_chain(tmp_path, base, m2)
+    assert v is not None and v.blocked is False and "Fable as sole reviewer" in v.message
+    assert not (tmp_path / g.SOLE_LEDGER).exists()
+
+
+def test_a_chain_with_outside_reviews_records_nothing_even_at_push(tmp_path, monkeypatch):
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: True)
+    git, base, t1, t2, m1, m2, tr = _two_branch_chain(tmp_path)
+    _row(tmp_path, tree=tr[t1], paths=["tools/career_scanner/scanner.py"])
+    _row(tmp_path, tree=tr[t2], paths=["tools/report_extra.py"])
+    v = g.check_chain(tmp_path, base, m2, record=True)
+    assert v is not None and v.blocked is False and "sole reviewer" not in v.message
+    assert not (tmp_path / g.SOLE_LEDGER).exists()
+
+
+def test_the_sole_ledger_root_falls_back_when_main_cannot_be_placed(tmp_path, monkeypatch):
+    def boom(_root):
+        raise RuntimeError("cannot place")
+    monkeypatch.setattr(g, "main_checkout_of", boom)
+    assert g.sole_ledger_root(tmp_path) == Path(tmp_path)
+
+
+def test_families_cover_in_the_sole_window_without_a_record_list(monkeypatch):
+    """A caller that passes no sole_used list still gets the verdict, and nothing raises."""
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: True)
+    assert g.families_cover({g.AUTHOR_FAMILY}, 2, [], "x") is True
+

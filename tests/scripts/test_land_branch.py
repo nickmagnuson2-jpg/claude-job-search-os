@@ -1585,6 +1585,23 @@ def test_preview_gate_reads_main_ledgers_without_copying_them_and_cleans_up(mp, 
     assert "merge-push-preview" not in sh(mp["root"], "worktree", "list")
 
 
+def test_preview_gate_marks_the_hook_run_as_a_preview(mp, monkeypatch):
+    """standin-1205 r2 F1: the preview runs the real pre-push hook for a push that has not
+    happened, so it sets cross_model_gate.PREVIEW_ENV and the gate records no sole push."""
+    import cross_model_gate as gate
+    ready_branch(mp, "one", {"one.py": "x = 1\n"})
+    hook_envs = []
+    real_run = lb.run
+
+    def spy(cmd, cwd=None, stdin=None, timeout=600, extra_env=None):
+        if cmd[:1] == ["bash"] and str(cmd[1]).endswith("hooks/pre-push"):
+            hook_envs.append(dict(extra_env or {}))
+        return real_run(cmd, cwd=cwd, stdin=stdin, timeout=timeout, extra_env=extra_env)
+    monkeypatch.setattr(lb, "run", spy)
+    run_mp(mp, ["one"])
+    assert hook_envs and all(e.get(gate.PREVIEW_ENV) == "1" for e in hook_envs)
+
+
 def test_preview_gate_reports_a_bad_base_and_a_missing_hook(mp, tmp_path):
     root = mp["root"]
     bad = lb.preview_gate(root, root, root / "tools", FAKE_SHA, mp["base"], "u", [], [])
@@ -2662,3 +2679,11 @@ def test_step_9_refuses_when_mains_checklist_fails_to_run(repo):
     r = by_name(lb.check(repo["root"], ["feat"], gh=gh_local_main(repo)))["feat"]
     assert not r["ready"]
     assert any("item 7 not checked" in x and "rc 5" in x for x in r["refusals"]), r["refusals"]
+
+
+def test_run_passes_extra_env_to_the_child():
+    """standin-1205 mutation survivor: extra_env reaches the process run() starts."""
+    rc, out, _ = lb.run([sys.executable, "-c", "import os;print(os.environ.get('CMG_X',''))"],
+                        extra_env={"CMG_X": "1"})
+    assert rc == 0 and out.strip() == "1"
+

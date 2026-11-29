@@ -621,6 +621,7 @@ def test_one_family_alone_is_refused(run_dir, tmp_ledger, model, family, missing
 # for a brief, as it does for a push. Codex is still required.
 def test_during_the_standin_codex_plus_fable_launches_and_says_so(run_dir, tmp_ledger, monkeypatch):
     monkeypatch.setattr(ls.cmg, "fable_standin_active", lambda today=None: True)
+    monkeypatch.setattr(ls.cmg, "fable_sole_active", lambda today=None: False)
     t = filled_template()
     p = write_brief(run_dir, t, reviewed=False)
     add_row(tmp_ledger, t, "codex", "openai")
@@ -631,6 +632,7 @@ def test_during_the_standin_codex_plus_fable_launches_and_says_so(run_dir, tmp_l
 
 def test_during_the_standin_fable_alone_is_refused(run_dir, tmp_ledger, monkeypatch):
     monkeypatch.setattr(ls.cmg, "fable_standin_active", lambda today=None: True)
+    monkeypatch.setattr(ls.cmg, "fable_sole_active", lambda today=None: False)
     t = filled_template()
     p = write_brief(run_dir, t, reviewed=False)
     add_row(tmp_ledger, t, "fable", "anthropic")
@@ -640,6 +642,7 @@ def test_during_the_standin_fable_alone_is_refused(run_dir, tmp_ledger, monkeypa
 
 def test_after_the_standin_expires_fable_does_not_fill_the_grok_slot(run_dir, tmp_ledger, monkeypatch):
     monkeypatch.setattr(ls.cmg, "fable_standin_active", lambda today=None: False)
+    monkeypatch.setattr(ls.cmg, "fable_sole_active", lambda today=None: False)
     t = filled_template()
     p = write_brief(run_dir, t, reviewed=False)
     add_row(tmp_ledger, t, "codex", "openai")
@@ -650,6 +653,7 @@ def test_after_the_standin_expires_fable_does_not_fill_the_grok_slot(run_dir, tm
 
 def test_codex_plus_grok_does_not_mention_the_standin(run_dir, tmp_ledger, monkeypatch):
     monkeypatch.setattr(ls.cmg, "fable_standin_active", lambda today=None: True)
+    monkeypatch.setattr(ls.cmg, "fable_sole_active", lambda today=None: False)
     t = filled_template()
     p = write_brief(run_dir, t, reviewed=False)
     add_row(tmp_ledger, t, "codex", "openai")
@@ -664,6 +668,7 @@ def test_codex_plus_grok_does_not_mention_the_standin(run_dir, tmp_ledger, monke
 # must be present, so Fable never clears a brief alone (cross_model_gate.families_cover).
 def test_during_the_standin_grok_plus_fable_launches_and_says_so(run_dir, tmp_ledger, monkeypatch):
     monkeypatch.setattr(ls.cmg, "fable_standin_active", lambda today=None: True)
+    monkeypatch.setattr(ls.cmg, "fable_sole_active", lambda today=None: False)
     t = filled_template()
     p = write_brief(run_dir, t, reviewed=False)
     add_row(tmp_ledger, t, "grok", "xai")
@@ -676,6 +681,7 @@ def test_during_the_standin_grok_plus_fable_launches_and_says_so(run_dir, tmp_le
 
 def test_after_the_standin_expires_fable_does_not_fill_the_codex_slot(run_dir, tmp_ledger, monkeypatch):
     monkeypatch.setattr(ls.cmg, "fable_standin_active", lambda today=None: False)
+    monkeypatch.setattr(ls.cmg, "fable_sole_active", lambda today=None: False)
     t = filled_template()
     p = write_brief(run_dir, t, reviewed=False)
     add_row(tmp_ledger, t, "grok", "xai")
@@ -686,6 +692,7 @@ def test_after_the_standin_expires_fable_does_not_fill_the_codex_slot(run_dir, t
 
 def test_during_the_standin_fable_fills_one_slot_never_both(monkeypatch):
     monkeypatch.setattr(ls.cmg, "fable_standin_active", lambda today=None: True)
+    monkeypatch.setattr(ls.cmg, "fable_sole_active", lambda today=None: False)
     assert ls.with_standin({"anthropic"}) == {"anthropic"}
     assert ls.with_standin({"openai"}) == {"openai"}
     assert ls.with_standin({"openai", "anthropic"}) == {"openai", "anthropic", "xai"}
@@ -1284,3 +1291,49 @@ def test_sandbox_profile_grants_a_linked_worktrees_common_git_dir(tmp_path, monk
 def test_sandbox_profile_grants_no_git_dir_that_does_not_exist(tmp_path):
     prof = ls._sandbox_profile(tmp_path)
     assert str(tmp_path.resolve() / ".git") not in prof
+
+
+# 2026-11-29 (Nick, L1 c): Codex and Grok both out; Fable fills both brief review slots until
+# 2026-12-05 (cmg.FABLE_SOLE_UNTIL). On 12-06 the one-slot rule returns.
+def test_during_the_sole_window_fable_alone_launches(run_dir, tmp_ledger, monkeypatch):
+    monkeypatch.setattr(ls.cmg, "fable_sole_active", lambda today=None: True)
+    t = filled_template()
+    p = write_brief(run_dir, t, reviewed=False)
+    add_row(tmp_ledger, t, "fable", "anthropic")
+    assert ls.brief_check(p, org="proj-org") == []
+    assert ls.with_standin({"anthropic"}) == {"anthropic", "openai", "xai"}
+
+
+def test_after_the_sole_window_fable_alone_is_refused(run_dir, tmp_ledger, monkeypatch):
+    monkeypatch.setattr(ls.cmg, "fable_sole_active", lambda today=None: False)
+    monkeypatch.setattr(ls.cmg, "fable_standin_active", lambda today=None: False)
+    t = filled_template()
+    p = write_brief(run_dir, t, reviewed=False)
+    add_row(tmp_ledger, t, "fable", "anthropic")
+    probs = ls.brief_check(p, org="proj-org")
+    assert any("no codex review" in x for x in probs) and any("no grok review" in x for x in probs)
+
+
+def test_the_sole_window_needs_a_fable_row(monkeypatch):
+    monkeypatch.setattr(ls.cmg, "fable_sole_active", lambda today=None: True)
+    assert ls.with_standin(set()) == set()
+    assert ls.with_standin({"openai"}) == {"openai"}
+
+
+def test_the_sole_window_names_both_slots(monkeypatch):
+    """standin-1205 F5: with Fable alone in the sole window, both slots are named, in order."""
+    monkeypatch.setattr(ls.cmg, "fable_sole_active", lambda today=None: True)
+    assert ls.standin_slot({"anthropic"}) == "codex and grok"
+    assert ls.standin_slot({"anthropic", "xai"}) == "codex"
+
+
+def test_review_warnings_says_fable_filled_both_slots(run_dir, tmp_ledger, monkeypatch):
+    """standin-1205 mutation survivor: the sole-window warning names both slots."""
+    monkeypatch.setattr(ls.cmg, "fable_sole_active", lambda today=None: True)
+    t = filled_template()
+    write_brief(run_dir, t, reviewed=False)
+    add_row(tmp_ledger, t, "fable", "anthropic")
+    w = ls.review_warnings(t, tmp_ledger)
+    assert any("Fable filled both review slots" in x for x in w), w
+    assert not any("stood in for" in x for x in w)
+
