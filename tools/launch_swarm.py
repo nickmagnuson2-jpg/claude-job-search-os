@@ -13,7 +13,10 @@ requirements are checked here, before any window opens.
 
 WHAT brief_check REQUIRES (framework/templates/overnight-brief.md is the shape):
   * an `Organizer: **<name>**` line equal to --org, a `Standby org: **<name>**` line and a
-    `Needs Nick:` line, and output/<run>/NEEDS-NICK.md existing next to the brief;
+    `Needs owner:` line (or the legacy `Needs Nick:`), and output/<run>/NEEDS-OWNER.md (or
+    the legacy NEEDS-NICK.md) existing next to the brief;
+  * a `Job-search output: <what the run produces that the search uses>` line above the first
+    heading, not none and not a placeholder (the owner, 2026-11-29 15:12 RULING);
   * the headings Ranked backlog, Rules for every session, Sections and Close-out: run
     metrics, with the backlog before the sections;
   * rules numbered 1 to 18 under Rules for every session;
@@ -84,7 +87,21 @@ MOVES = {"conversations", "applications", "speed"}
 # Outcome-first (Nick, 2026-11-27, knowledge-base.md next item; S5 2026-11-28). A section must
 # say what it moves, how that was measured before, and what it must reach. These are fields a
 # schema demands: brief_check refuses the launch without them.
-SECTION_FIELDS = ("Outcome", "Baseline", "Target", "Needs Nick", "Governing workstream", "Requires")
+# The owner label (ORG 11, 2026-11-29: owner tokens leave the public template). NEEDS_FIELD and
+# NEEDS_FILE are the one definition; the LEGACY names are still read so a brief written before
+# the rename (and brief_write.py, which still writes the old label) keeps passing. A later run
+# removes the LEGACY tuples (next item in data/workstreams/orchestration.md).
+NEEDS_FIELD = "Needs owner"
+NEEDS_FIELD_LEGACY = ("Needs Nick",)
+NEEDS_FILE = "NEEDS-OWNER.md"
+NEEDS_FILE_LEGACY = ("NEEDS-NICK.md",)
+NEEDS_LABELS = "|".join(re.escape(x) for x in (NEEDS_FIELD,) + NEEDS_FIELD_LEGACY)
+SECTION_FIELDS = ("Outcome", "Baseline", "Target", NEEDS_FIELD, "Governing workstream", "Requires")
+# Every brief names the job-search output its run produces (the owner, 2026-11-29 15:12
+# RULING: "This is the last day that that is okay."). One run-level line above the first
+# heading; brief_check refuses it missing, empty, a placeholder, or none.
+JOB_OUTPUT_FIELD = "Job-search output"
+JOB_OUTPUT_NONE_RE = re.compile(r"^\s*(?:none|n/?a|nothing|-+)(?![\w/])", re.I)
 # The value may not start with "(": "`cmd` = (run 2026-01-01)" has a date and no value (Codex S5 r1 1.F2).
 # Any command whose value starts with "(" is refused, so a later well-formed fragment cannot
 # carry a malformed one (Codex S5 r2 F2). Not anchored to the first command: a real Baseline
@@ -152,10 +169,17 @@ class Section:
 class Brief:
     org: str | None
     standby: str | None
-    needs_nick: str | None
+    needs_owner: str | None
+    job_output: str | None
     headings: list
     sections: list
     text: str
+    needs_label: str = NEEDS_FIELD   # the label this brief used (new, or a LEGACY one)
+
+    @property
+    def needs_nick(self) -> str | None:
+        """LEGACY name of needs_owner; brief_write and its tests still read it (next item)."""
+        return self.needs_owner
 
 
 def _strip_comments(text: str) -> str:
@@ -181,7 +205,9 @@ def parse_brief(text: str) -> Brief:
     text = _strip_comments(text)
     org = re.search(r"^Organizer: \*\*([^*]+)\*\*", text, re.M)
     standby = re.search(r"^Standby org: \*\*([^*]+)\*\*", text, re.M)
-    needs = re.search(r"^Needs Nick: `([^`]+)`", text, re.M)
+    needs = re.search(rf"^({NEEDS_LABELS}): `([^`]+)`", text, re.M)
+    head = text.split("\n## ", 1)[0]   # run-level lines sit above the first heading
+    job = re.search(rf"^{re.escape(JOB_OUTPUT_FIELD)}:[ \t]*(.*)$", head, re.M)
     headings = re.findall(r"^## (.+?)\s*$", text, re.M)
     sections_block = _h2_block(text, "Sections")
     sections = []
@@ -199,7 +225,9 @@ def parse_brief(text: str) -> Brief:
             workarounds=_field(body, "Workarounds")))
     return Brief(org=org.group(1).strip() if org else None,
                  standby=standby.group(1).strip() if standby else None,
-                 needs_nick=needs.group(1) if needs else None,
+                 needs_owner=needs.group(2) if needs else None,
+                 needs_label=needs.group(1) if needs else NEEDS_FIELD,
+                 job_output=job.group(1).strip() if job else None,
                  headings=headings, sections=sections, text=text)
 
 
@@ -463,6 +491,8 @@ def section_field_problems(s: "Section", root: Path) -> list:
     """The Outcome-first fields of one section (S5, 2026-11-28)."""
     out = []
     values = {name: _field(s.body, name) for name in SECTION_FIELDS}
+    for old in NEEDS_FIELD_LEGACY:
+        values[NEEDS_FIELD] = values[NEEDS_FIELD] or _field(s.body, old)
     for name, v in values.items():
         if not v:
             out.append(f"{s.id}: no '- **{name}:**' line")
@@ -481,11 +511,11 @@ def section_field_problems(s: "Section", root: Path) -> list:
                 out.append(f"{s.id}: Governing workstream {rel} does not exist")
     if values["Requires"]:
         out += _requires_problems(s.id, values["Requires"], root)
-    nick = values["Needs Nick"]
-    if s.done_when and nick and re.fullmatch(r"\s*none\.?\s*", nick, re.I) \
+    owner = values[NEEDS_FIELD]
+    if s.done_when and owner and re.fullmatch(r"\s*none\.?\s*", owner, re.I) \
             and NICK_ONLY_RE.search(s.done_when):
-        out.append(f"{s.id}: Done when names data/, memory/ or an install, which needs Nick, "
-                   f"but Needs Nick is none")
+        out.append(f"{s.id}: Done when names data/, memory/ or an install, which needs the "
+                   f"owner, but {NEEDS_FIELD} is none")
     premise = _field(s.body, "Premise")
     if len(re.findall(r"^- \*\*Premise:\*\*", s.body, re.M)) > 1:
         # _field reads the first line only, so a second claim would go unchecked (Fable S5 r1 F2).
@@ -509,10 +539,20 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
         problems.append(f"Organizer line names {b.org!r} but the launch names --org {org!r}")
     if b.standby is None:
         problems.append("no 'Standby org: **<name>**' line")
-    if b.needs_nick is None:
-        problems.append("no 'Needs Nick: `<path>`' line")
-    if not (path.parent / "NEEDS-NICK.md").is_file():
-        problems.append(f"{path.parent / 'NEEDS-NICK.md'} does not exist; create it before any window opens")
+    if b.needs_owner is None:
+        problems.append(f"no '{NEEDS_FIELD}: `<path>`' line")
+    if not any((path.parent / f).is_file() for f in (NEEDS_FILE,) + NEEDS_FILE_LEGACY):
+        # Named in the brief's own vocabulary: a legacy-label brief is told its legacy file.
+        legacy = b.needs_label in NEEDS_FIELD_LEGACY
+        want = NEEDS_FILE_LEGACY[NEEDS_FIELD_LEGACY.index(b.needs_label)] if legacy else NEEDS_FILE
+        problems.append(f"{path.parent / want} does not exist; create it before any window opens")
+    if b.job_output is None:
+        problems.append(f"no '{JOB_OUTPUT_FIELD}: <what this run produces that the search "
+                        f"uses>' line above the first heading")
+    elif not b.job_output or JOB_OUTPUT_NONE_RE.match(b.job_output) \
+            or PLACEHOLDER_RE.search(b.job_output):
+        problems.append(f"{JOB_OUTPUT_FIELD} is {b.job_output!r}: name what this run produces "
+                        f"that the job search uses (none is refused, the owner 2026-11-29)")
 
     for h in REQUIRED_HEADINGS:
         if h not in b.headings:
@@ -584,7 +624,7 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
     problems += design_checklist.run_problems(head)
 
     checked = "\n".join(
-        [ln for ln in b.text.splitlines() if re.match(r"^(# |Organizer:|Standby org:|Needs Nick:)", ln)]
+        [ln for ln in b.text.splitlines() if re.match(rf"^(# |Organizer:|Standby org:|Handover:|{NEEDS_LABELS}:|{re.escape(JOB_OUTPUT_FIELD)}:)", ln)]
         + [_h2_block(b.text, h) for h in ("Ranked backlog", "Rules checked against this plan", "Sections")])
     found = sorted(set(PLACEHOLDER_RE.findall(checked)))
     if found:

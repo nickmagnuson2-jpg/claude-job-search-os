@@ -3,7 +3,7 @@ brief_check, and each session's prompt is written by the launcher.
 
 Spec: output/overnight-112126/DECISIONS.md row C1; org rulings 2026-11-23 (three checks from
 that morning's fires: brief org vs launch org, a log file per section plus the logging block
-in the prompt, NEEDS-NICK.md before any window). Template: framework/templates/overnight-brief.md.
+in the prompt, NEEDS-OWNER.md before any window). Template: framework/templates/overnight-brief.md.
 Every fixture is synthetic (session names proj-org, proj-standby).
 """
 from __future__ import annotations
@@ -33,7 +33,7 @@ def filled_template() -> str:
     # S5 (2026-11-28): the section fields an org fills with real values, not "filled".
     t = t.replace("<YYYY-MM-DD HH:MM>", "2026-01-01 00:00")
     t = t.replace("<branches that must already be on main, or none; in-run dependencies after a ';'>", "none")
-    t = t.replace("<NEEDS-NICK rows this section depends on, or none>", "none")
+    t = t.replace("<NEEDS-OWNER rows this section depends on, or none>", "none")
     t = t.replace("<product / factory / owner-only>", "factory")  # design checklist item 9
     t = re.sub(r"<[^<>\n]*>", "filled", t)
     return t
@@ -43,7 +43,7 @@ def filled_template() -> str:
 def run_dir(tmp_path):
     d = tmp_path / "output" / "overnight-010126"
     d.mkdir(parents=True)
-    (d / "NEEDS-NICK.md").write_text("# Needs Nick\n")
+    (d / "NEEDS-OWNER.md").write_text("# Needs owner\n")
     ws = tmp_path / "data" / "workstreams"
     ws.mkdir(parents=True, exist_ok=True)
     (ws / "filled.md").write_text("# filled\n")   # the filled template's Governing workstream
@@ -149,10 +149,10 @@ def test_a_log_file_must_be_a_backticked_path(run_dir):
     assert any("Log file" in x for x in ls.brief_check(p, org="proj-org"))
 
 
-def test_missing_needs_nick_file_fails(run_dir):
-    (run_dir / "NEEDS-NICK.md").unlink()
+def test_missing_needs_owner_file_fails(run_dir):
+    (run_dir / "NEEDS-OWNER.md").unlink()
     p = write_brief(run_dir, filled_template())
-    assert any("NEEDS-NICK.md" in x for x in ls.brief_check(p, org="proj-org"))
+    assert any("NEEDS-OWNER.md" in x for x in ls.brief_check(p, org="proj-org"))
 
 
 def test_the_prompt_carries_the_logging_block_with_the_sections_log_file(run_dir):
@@ -403,10 +403,10 @@ def test_missing_organizer_line_names_the_missing_line(run_dir):
     assert not any("names None" in x for x in problems)
 
 
-def test_missing_needs_nick_line_is_refused(run_dir):
-    t = re.sub(r"^Needs Nick:.*\n", "", filled_template(), flags=re.M)
+def test_missing_needs_owner_line_is_refused(run_dir):
+    t = re.sub(r"^Needs owner:.*\n", "", filled_template(), flags=re.M)
     p = write_brief(run_dir, t)
-    assert "no 'Needs Nick: `<path>`' line" in ls.brief_check(p, org="proj-org")
+    assert "no 'Needs owner: `<path>`' line" in ls.brief_check(p, org="proj-org")
 
 
 def test_a_missing_rule_is_reported_as_missing(run_dir):
@@ -490,7 +490,10 @@ def test_the_backlog_header_and_separator_rows_are_not_checked_as_items(run_dir)
 
 @pytest.mark.parametrize("n, sentence", [
     (4, "each agent gets an explicit private scratch path"),
-    (17, "Only a P0 gets a fix; a P1 is parked with a reason unless org or Nick rules otherwise."),
+    (17, "Only a P0 gets a fix; a P1 is parked with a reason unless the org or the owner rules otherwise."),
+    (17, "Two reviews of one committed tip that nobody edits while they read (an untouched committed tip) may run in parallel"),
+    (4, "The first mutation run narrows `--tests` to the target's own test file"),
+    (4, "Run the review rounds before the long mutation run"),
 ])
 def test_a_brief_missing_a_rule_addition_is_refused(run_dir, n, sentence):
     t = filled_template()
@@ -880,11 +883,11 @@ def _section_brief(run_dir, **override) -> Path:
 
 def test_the_filled_template_carries_every_new_section_field():
     t = filled_template()
-    for name in ("Outcome", "Baseline", "Target", "Needs Nick", "Governing workstream", "Requires"):
+    for name in ("Outcome", "Baseline", "Target", "Needs owner", "Governing workstream", "Requires"):
         assert f"- **{name}:**" in t, name
 
 
-@pytest.mark.parametrize("field", ["Outcome", "Baseline", "Target", "Needs Nick",
+@pytest.mark.parametrize("field", ["Outcome", "Baseline", "Target", "Needs owner",
                                    "Governing workstream", "Requires"])
 def test_a_section_missing_a_required_field_is_refused(run_dir, field):
     p = _section_brief(run_dir, **{field.replace(" ", "_"): None})
@@ -959,13 +962,13 @@ def test_requires_naming_no_branch_and_not_none_is_refused(run_dir, tmp_path):
     assert any("S1:" in x and "Requires" in x for x in ls.brief_check(p, org="proj-org"))
 
 
-def test_a_done_when_naming_data_is_refused_when_needs_nick_is_none(run_dir):
+def test_a_done_when_naming_data_is_refused_when_needs_owner_is_none(run_dir):
     p = _section_brief(run_dir, Done_when="`data/job-todos.md` has the row")
     assert any("S1:" in x and "Done when" in x for x in ls.brief_check(p, org="proj-org"))
 
 
-def test_a_done_when_naming_an_install_passes_when_needs_nick_names_a_row(run_dir):
-    p = _section_brief(run_dir, Done_when="the hook install is staged", Needs_Nick="N3 (install)")
+def test_a_done_when_naming_an_install_passes_when_needs_owner_names_a_row(run_dir):
+    p = _section_brief(run_dir, Done_when="the hook install is staged", Needs_owner="N3 (install)")
     assert ls.brief_check(p, org="proj-org") == []
 
 
@@ -1112,7 +1115,7 @@ def test_a_section_with_two_premise_lines_is_refused(run_dir, tmp_path):
 
 # Fable S5 r1 F8: the memory/ and install arms of the Done-when check had no refusing test.
 @pytest.mark.parametrize("done", ["`memory/lessons.md` has the row", "the guard install is live"])
-def test_a_done_when_naming_memory_or_an_install_is_refused_when_needs_nick_is_none(run_dir, done):
+def test_a_done_when_naming_memory_or_an_install_is_refused_when_needs_owner_is_none(run_dir, done):
     p = _section_brief(run_dir, Done_when=done)
     assert any("S1:" in x and "Done when" in x for x in ls.brief_check(p, org="proj-org"))
 
@@ -1337,3 +1340,144 @@ def test_review_warnings_says_fable_filled_both_slots(run_dir, tmp_ledger, monke
     assert any("Fable filled both review slots" in x for x in w), w
     assert not any("stood in for" in x for x in w)
 
+
+
+# ---------------------------------------------------------------- S11, 2026-11-29
+# The owner, 2026-11-29 (15:12 RULING): "I am okay with 3: that the swarm produces no job
+# search output. This is the last day that that is okay." From the next swarm on, a brief
+# names its job-search output, and brief_check refuses one that does not.
+
+def _without_line(text: str, label: str) -> str:
+    return re.sub(rf"^{re.escape(label)}:.*\n", "", text, flags=re.M)
+
+
+def _with_job_output(text: str, value: str) -> str:
+    return re.sub(rf"^{re.escape(ls.JOB_OUTPUT_FIELD)}:.*$",
+                  lambda _m: f"{ls.JOB_OUTPUT_FIELD}: {value}", text, count=1, flags=re.M)
+
+
+def test_the_template_carries_the_job_search_output_field():
+    assert re.search(rf"^{re.escape(ls.JOB_OUTPUT_FIELD)}: <", TEMPLATE.read_text(), re.M)
+
+
+def test_a_brief_with_no_job_search_output_line_is_refused(run_dir):
+    p = write_brief(run_dir, _without_line(filled_template(), ls.JOB_OUTPUT_FIELD))
+    problems = ls.brief_check(p, org="proj-org")
+    assert any(ls.JOB_OUTPUT_FIELD in x for x in problems), problems
+
+
+@pytest.mark.parametrize("value", ["", "none", "None.", "NONE: tooling only", "n/a", "N/A",
+                                   "na", "nothing this run", "-", "<what this run produces>"])
+def test_a_job_search_output_of_none_or_a_placeholder_is_refused(run_dir, value):
+    p = write_brief(run_dir, _with_job_output(filled_template(), value))
+    problems = ls.brief_check(p, org="proj-org")
+    assert any(ls.JOB_OUTPUT_FIELD in x for x in problems), problems
+
+
+def test_a_named_job_search_output_passes(run_dir):
+    t = _with_job_output(filled_template(), "3 cold-outreach drafts for ranked targets, unsent")
+    p = write_brief(run_dir, t)
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_a_job_search_output_line_inside_a_comment_does_not_count(run_dir):
+    t = _without_line(filled_template(), ls.JOB_OUTPUT_FIELD)
+    t = t.replace("## Ranked backlog", f"<!--\n{ls.JOB_OUTPUT_FIELD}: drafts\n-->\n\n## Ranked backlog", 1)
+    p = write_brief(run_dir, t)
+    assert any(ls.JOB_OUTPUT_FIELD in x for x in ls.brief_check(p, org="proj-org"))
+
+
+def test_a_job_search_output_line_below_the_first_heading_does_not_count(run_dir):
+    """The run-level lines sit above the first '## ' heading; a line in a section body is
+    that section's text, not the run's output."""
+    t = _without_line(filled_template(), ls.JOB_OUTPUT_FIELD)
+    t = t.replace("## Org work", f"{ls.JOB_OUTPUT_FIELD}: drafts\n\n## Org work", 1)
+    p = write_brief(run_dir, t)
+    assert any(ls.JOB_OUTPUT_FIELD in x for x in ls.brief_check(p, org="proj-org"))
+
+
+# ---- the owner-label rename (ORG 11, 2026-11-29): the new label, and the old one until a
+# later run removes the alias. This run's brief (old label) must still pass main's checks.
+
+def test_the_template_uses_the_new_owner_label_and_file():
+    t = TEMPLATE.read_text()
+    assert re.search(rf"^{re.escape(ls.NEEDS_FIELD)}: `output/overnight-<MMDDYY>/{ls.NEEDS_FILE}`", t, re.M)
+    assert f"- **{ls.NEEDS_FIELD}:**" in t
+    for old in ls.NEEDS_FIELD_LEGACY + ls.NEEDS_FILE_LEGACY:
+        assert old not in t, old
+
+
+def test_the_template_names_no_owner():
+    # Public template: the owner is "the owner" (S1 census, 2026-11-29).
+    assert not re.search(r"\bNick\b|NICK", TEMPLATE.read_text())
+
+
+def _legacy(text: str) -> str:
+    old, = ls.NEEDS_FIELD_LEGACY
+    old_file, = ls.NEEDS_FILE_LEGACY
+    return text.replace(ls.NEEDS_FIELD, old).replace(ls.NEEDS_FILE, old_file)
+
+
+def test_a_brief_with_the_legacy_label_and_file_passes(run_dir):
+    old_file, = ls.NEEDS_FILE_LEGACY
+    (run_dir / ls.NEEDS_FILE).unlink(missing_ok=True)
+    (run_dir / old_file).write_text("# legacy\n")
+    p = write_brief(run_dir, _legacy(filled_template()))
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_a_brief_with_the_new_label_and_file_passes(run_dir):
+    for f in ls.NEEDS_FILE_LEGACY:
+        (run_dir / f).unlink(missing_ok=True)
+    (run_dir / ls.NEEDS_FILE).write_text("# new\n")
+    p = write_brief(run_dir, filled_template())
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_neither_needs_file_is_refused(run_dir):
+    for f in (ls.NEEDS_FILE,) + ls.NEEDS_FILE_LEGACY:
+        (run_dir / f).unlink(missing_ok=True)
+    p = write_brief(run_dir, filled_template())
+    assert any(ls.NEEDS_FILE in x for x in ls.brief_check(p, org="proj-org"))
+
+
+@pytest.mark.parametrize("label", ["new", "legacy"])
+def test_no_needs_header_line_under_either_label_is_refused(run_dir, label):
+    t = filled_template() if label == "new" else _legacy(filled_template())
+    t = re.sub(r"^Needs \w+: `.*\n", "", t, flags=re.M)
+    p = write_brief(run_dir, t)
+    assert any(f"no '{ls.NEEDS_FIELD}:" in x for x in ls.brief_check(p, org="proj-org"))
+
+
+def test_a_section_needs_field_under_the_legacy_label_counts(run_dir):
+    old, = ls.NEEDS_FIELD_LEGACY
+    t = filled_template().replace(f"- **{ls.NEEDS_FIELD}:**", f"- **{old}:**")
+    p = write_brief(run_dir, t)
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_a_legacy_section_needs_none_still_trips_the_done_when_rule(run_dir):
+    old, = ls.NEEDS_FIELD_LEGACY
+    p = _section_brief(run_dir, Needs_owner=None)
+    t = p.read_text().replace("- **Input:**", f"- **{old}:** none\n- **Input:**", 1)
+    t = re.sub(r"^- \*\*Done when:\*\*.*$", "- **Done when:** data/x.md written", t,
+               count=1, flags=re.M)
+    p = write_brief(run_dir, t)
+    assert any("Done when names data/" in x for x in ls.brief_check(p, org="proj-org"))
+
+
+# ---- the 2026-11-29 rulings carried into the template (S11 Target (1)-(3))
+
+@pytest.mark.parametrize("phrase", [
+    "untouched committed tip",                      # L43, rule 17
+    "--tests",                                      # L49, rule 4
+    "before the long mutation run",                 # L26, rule 4
+    "SIGTERM",                                      # L51, Org work
+    "pbcopy",                                       # clipboard rule
+    "pbpaste",
+    "merge main into that branch",                  # held-branch rule
+    "Nothing lives only in an organizer's session",  # merged handoff (L50 + L79)
+    "org-heartbeat.txt",
+])
+def test_the_template_carries_the_11_29_rulings(phrase):
+    assert phrase in TEMPLATE.read_text(), phrase
