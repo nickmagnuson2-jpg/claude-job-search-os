@@ -70,6 +70,7 @@ def test_a_denylisted_token_in_an_unpushed_message_blocks_with_its_sha(repo):
     assert rc == 2
     report = json.loads(out)
     assert report["hits"] == [{"sha": bad, "tokens": ["Zorpcorp"]}]
+    assert report["clean"] is False
     assert bad[:8] in err and "Zorpcorp" in err
     assert "commit messages scanned: 1" in err
 
@@ -119,8 +120,9 @@ def test_a_commit_only_on_another_remote_is_still_scanned(repo):
 def test_all_remotes_subtracts_every_remote_only_when_asked(repo):
     _commit(repo, "fix: Zorpcorp case")
     _git(repo, "update-ref", "refs/remotes/mirror/main", "HEAD")
-    rc, out, _ = _run(repo, "--all-remotes")
+    rc, out, err = _run(repo, "--all-remotes")
     assert rc == 0 and json.loads(out)["scanned"] == 0
+    assert "--not --remotes " in err and "--remotes=" not in err
 
 
 def test_the_remote_flag_names_the_destination(repo):
@@ -134,13 +136,17 @@ def test_the_remote_flag_names_the_destination(repo):
 
 
 def test_an_explicit_base_sets_the_range(repo):
+    seed = _git(repo, "rev-parse", "HEAD")
     first = _commit(repo, "fix: Zorpcorp case")
     _commit(repo, "fix: clean")
     rc, out, err = _run(repo, "--base", first)
     assert rc == 0 and json.loads(out)["scanned"] == 1
     assert f"{first}..HEAD" in err
-    rc, _, _ = _run(repo, "--base", "origin/main")
-    assert rc == 2
+    # origin now has everything, so the default range is empty; --base must override it.
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert _run(repo)[0] == 0
+    rc, out, _ = _run(repo, "--base", seed)
+    assert rc == 2 and json.loads(out)["scanned"] == 2
 
 
 def test_an_empty_range_passes_and_says_so(repo):
@@ -159,6 +165,8 @@ def test_a_rev_that_does_not_resolve_fails(repo, flag):
 
 
 def test_a_rev_that_looks_like_an_option_fails_not_reads_as_one(repo):
+    """`--all` as a bare rev-list argument would select every ref; the ^{commit} suffix
+    in resolve_commit makes it a bad rev instead."""
     rc, _, err = _run(repo, "--base=--all")
     assert rc == 1 and "--all" in err
 
@@ -194,6 +202,25 @@ def test_a_token_inside_a_longer_word_does_not_block(repo):
     assert rc == 0
 
 
+def test_messages_out_is_written_on_a_hit_too(repo, tmp_path):
+    bad = _commit(repo, "fix: Zorpcorp case")
+    out_file = tmp_path / "msgs.txt"
+    rc, _, _ = _run(repo, "--messages-out", str(out_file))
+    assert rc == 2
+    assert out_file.read_text() == f"--- {bad}\nfix: Zorpcorp case\n\n"
+
+
+def test_a_usage_error_exits_1_not_the_hit_code(repo):
+    rc, out, _ = _run(repo, "--no-such-flag")
+    assert rc == 1 and json.loads(out)["clean"] is False
+
+
+def test_a_non_commit_object_is_refused_by_the_reader(repo):
+    tree = _git(repo, "rev-parse", "HEAD^{tree}")
+    with pytest.raises(scm.ScanError):
+        scm.read_messages(repo, [tree])
+
+
 def test_messages_out_writes_every_message_for_the_semantic_pass(repo, tmp_path):
     a = _commit(repo, "fix: first\n\nbody line")
     b = _commit(repo, "fix: second")
@@ -206,7 +233,9 @@ def test_messages_out_writes_every_message_for_the_semantic_pass(repo, tmp_path)
     assert "messages" not in json.loads(out)
 
 
-def test_scan_range_is_importable_for_the_prepush_guard(repo):
+def test_scan_range_works_as_a_library_call(repo):
+    """The importable contract another tool relies on (the pre-push wiring is a separate
+    branch; this test does not claim any push runs it)."""
     bad = _commit(repo, "fix: Zorpcorp case")
     result = scm.scan_range(repo)
     assert result["hits"] == [{"sha": bad, "tokens": ["Zorpcorp"]}]

@@ -319,6 +319,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `replay_coverage.py` | say which command shapes a hook replay actually measured. |
 | `role_queue_read.py` | read the career-scan role queue for /standup. |
 | `run_metrics.py` | rebuild one run's metrics from Claude Code session transcripts. |
+| `scan_commit_messages.py` | scan the messages of unpushed commits for denylisted names (`commit_msg_pii_guard.judge`); `/audit-pii` Step 1c runs it and feeds `--messages-out` to the semantic pass. Exit 2 names the commit sha; 1 when it cannot scan. |
 | `schema_guard.py` | Shared column-schema guard for positional markdown-table parsers. |
 | `scorer_eval.py` | read-only evaluation harness for the job-search scoring systems. |
 | `scoring_probe.py` | measure whether the fit scorers still discriminate, on REAL data. |

@@ -25,6 +25,9 @@ Two layers, by design (per `feedback_generalize_examples_in_public_artifacts`):
 Run this **before every commit or push that touches public files.** It is the
 commit-flow step — there is no separate git pre-commit hook.
 
+Step 1c reads commit messages, which exist only once committed: run the audit again after
+the last commit and before the push (Step 3b requires that moment too).
+
 ## Boundary (KEEP vs SCRUB)
 
 Per `memory/feedback_nick_pii_redaction_boundary`:
@@ -111,8 +114,12 @@ that was untracked, NOT gitignored, and one `git add -A` from shipping). Both ti
 had been to append another prefix, which treats the symptom.
 
 Skip everything else (private `data/**`, gitignored caches, `output/**`, the denylist).
-If the public-file set is empty, report "No public files changed" and go to Step 1c: the
-branch's commit messages still ship with the next push, so the audit is not over.
+After the last commit the working tree is clean, so also take the branch's committed
+changes: `git diff --name-only origin/main...HEAD`, filtered the same way.
+
+If the public-file set is still empty, report "No public files changed", skip the `--scan`
+command below (on an empty list it exits 1 by design), and go to Step 1c: the branch's
+commit messages still ship with the next push, so the audit is not over.
 
 Sweep them in ONE command with `--scan`, which runs the hook's own word-boundary
 matcher over a path list and applies the same public/gitignored/binary filters:
@@ -161,7 +168,12 @@ PYTHONIOENCODING=utf-8 python3 tools/scan_commit_messages.py \
 The default range is every commit reachable from `HEAD` that is not under
 `refs/remotes/origin/` (the destination remote only: a commit that reached only a mirror
 ref is still scanned). Pass `--base <ref>` for an explicit `<base>..HEAD`, `--remote <name>`
-for another destination.
+for another destination, `--tip <ref>` once per ref when the push sends a ref other than
+`HEAD`.
+
+What this range does not hold: a merge commit `land_branch.py` builds after the audit, and
+its `Merge-push:` trailer. Nothing reads those messages before the push until the pre-push
+guard scans pushed messages (branch `prepush-guard-1129`, which imports this scanner).
 
 - Exit 2 = a denylist token in a message; `hits[]` names each commit sha. Add each to the
   findings as `<commit SHA8 message>`. A message is fixed only by rewording that unpushed
@@ -171,8 +183,8 @@ for another destination.
 - Exit 0 = no denylist hit. `warned[]` lists ordinary words that are also a pipeline
   company name; the Step 2 subagent reads those messages anyway.
 
-Keep the stderr line `commit messages scanned: N (range ...)`: it goes into the Step 3b
-output verbatim, including when N is 0 and the line says the range is empty.
+Keep the stderr line `commit messages scanned: N (range ...)`: it goes into the report
+under "3b — Merge and present" in Step 3, verbatim, including when N is 0 and the line says the range is empty.
 
 A denylist match cannot see a count, a private directory name, or a name not yet on the
 list. Those are why the messages file goes to the Step 2 subagent.
@@ -339,7 +351,9 @@ PYTHONIOENCODING=utf-8 python3 tools/audit_pii_record.py record --tip "$(git rev
 ```
 
 - `--tip` is the commit being pushed. The record is keyed to its TREE, so rewording a commit
-  message keeps it, and any content change after the audit needs a new pass. Audit after the
+  message keeps it, and any content change after the audit needs a new pass. The record
+  does not cover messages: after any reword, rerun Step 1c and the Step 2 pass on the
+  messages before pushing. Audit after the
   last commit, not before it.
 - `--accept` repeats each ambiguous entry you passed to `--accept-ambiguous` in Step 1.
 - Never write a record for a pass with any SCRUB or unresolved AMBIGUOUS finding, for a pass

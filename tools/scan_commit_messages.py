@@ -51,18 +51,26 @@ def _git(root: Path, *args: str, stdin: bytes | None = None) -> bytes:
 
 
 def resolve_commit(root: Path, rev: str) -> str:
-    """The full sha of `rev` as a commit, or ScanError. `--end-of-options` keeps a rev that
-    starts with '-' from being read as an option."""
-    out = _git(root, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{rev}^{{commit}}")
-    sha = out.decode("ascii").strip()
-    if not sha:
-        raise ScanError(f"{rev!r} does not resolve to a commit")
-    return sha
+    """The full sha of `rev` as a commit, or ScanError (git exits 1 under --verify).
+
+    The `^{commit}` suffix is also what keeps a rev that starts with '-' from being read
+    as an option: "--all^{commit}" is no option git knows, so it fails as a bad rev.
+    Executed 2026-11-28 on git 2.53 for --all, --git-dir=..., --show-toplevel,
+    --symbolic-full-name and -h: rc 1 each, the same with --end-of-options added."""
+    try:
+        out = _git(root, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}")
+    except ScanError:
+        raise ScanError(f"{rev!r} does not resolve to a commit") from None
+    return out.decode("ascii").strip()
 
 
 def range_shas(root: Path, tip: str, base: str | None = None,
                remote: str = "origin", all_remotes: bool = False) -> list[str]:
-    """The commits the push would send, newest first."""
+    """The commits reachable from `tip` that the destination does not have, newest first.
+
+    This is what a push of `tip` would send. A push of another ref, of --all, or of a tag
+    sends other commits: run the scan once per pushed ref (--tip). The pre-push hook gets
+    the exact refs from git and is the layer that covers every push shape."""
     if base is not None:
         exclusion = [resolve_commit(root, base)]
     elif all_remotes:
@@ -143,7 +151,14 @@ def main(argv=None) -> int:
                     help="subtract every remote ref (only when asked; see the docstring)")
     ap.add_argument("--messages-out", default=None,
                     help="write each message, under a '--- <sha>' line, for the semantic pass")
-    args = ap.parse_args(argv)
+    try:
+        args = ap.parse_args(argv)
+    except SystemExit as exc:
+        if exc.code in (0, None):        # --help
+            raise
+        # argparse exits 2, which this tool reserves for a denylist hit.
+        print(json.dumps({"error": "usage error; see the message above", "clean": False}))
+        return 1
     root = Path(args.repo_root).resolve() if args.repo_root else pii.repo_root()
 
     try:
