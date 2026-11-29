@@ -425,6 +425,14 @@ def drift_view(rq) -> dict:
     return {"known": True, "lines": lines, "note": None if lines else "No drift."}
 
 
+def fit_overlay_warning(rq) -> str | None:
+    """role_queue_read's fit_overlay_warning (115.F3): the scan ranked every role without the
+    revealed-fit overlay because data/calibration/fit-spec.yaml could not be used. Shown in
+    the drift block, whatever new_count is. Anything but a non-empty string is no warning."""
+    w = rq.get("fit_overlay_warning") if isinstance(rq, dict) else None
+    return w if isinstance(w, str) and w else None
+
+
 def build_view(src: dict, now: datetime) -> dict:
     today = now.date()
     col = src.get("collector") or {}
@@ -483,6 +491,7 @@ def build_view(src: dict, now: datetime) -> dict:
         "waiting_on_them": src.get("waiting_on_them") or {"error": "not read", "rows": None},
         "decisions": decisions_view(src.get("decisions") or {}),
         "drift": drift_view(_data(col, "role_queue")),
+        "fit_overlay_warning": fit_overlay_warning(_data(col, "role_queue")),
     }
 
 
@@ -792,6 +801,8 @@ def render(view: dict, now: datetime, demo: bool) -> str:
     # tail is where the stale-facts count sits (Fable r1 F1, P0).
     drift = ("<ul>" + "".join(f"<li>{_e(x)}</li>" for x in dr["lines"]) + "</ul>"
              if dr["lines"] else f'<p class="muted">{_e(dr["note"])}</p>')
+    if view.get("fit_overlay_warning"):
+        drift = f'<p class="warn" id="fit-overlay">{_e(view["fit_overlay_warning"])}</p>' + drift
     dv = view["decisions"]
     decisions = render_decisions(dv)
     total = f" ({dv['total']})" if dv.get("total") is not None else ""

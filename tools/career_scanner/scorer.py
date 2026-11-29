@@ -95,7 +95,8 @@ def load_scoring_context(repo_root: Path, today: date | None = None) -> dict:
         result["skills"] = _extract_skills(profile_text)
 
     # Revealed-fit overlay (deterministic; distilled from the user's 52 hand-labels).
-    result["fit_spec"] = load_fit_spec(repo_root)
+    # `fit_overlay` says whether it is on: loaded | absent | unusable: <why> (115.F3).
+    result["fit_spec"], result["fit_overlay"] = load_fit_spec_with_status(repo_root)
 
     return result
 
@@ -114,25 +115,50 @@ def _read_text(path: Path):
 
 
 def load_fit_spec(repo_root: Path) -> dict:
-    """Load the revealed-fit overlay (data/calibration/fit-spec.yaml), or {}.
+    """The revealed-fit overlay spec, or {} when absent or unusable (see the status form)."""
+    return load_fit_spec_with_status(repo_root)[0]
+
+
+def load_fit_spec_with_status(repo_root: Path) -> tuple[dict, str]:
+    """Load the revealed-fit overlay (data/calibration/fit-spec.yaml) and say whether it is on.
 
     The overlay encodes the title-shape screen + reasoned not-fit taxonomy from
     the user's 52 hand-labels (output/analysis/071526-fit-function.md), letting the
     scorer rank against his REVEALED fit function, not just the STATED thesis in
-    goals.md. Graceful by design: a missing file, missing PyYAML, or a parse error
-    all return {} so score_role behaves exactly as before (overlay = 0).
+    goals.md. With no usable spec, score_role behaves exactly as before (overlay = 0).
+
+    Status: "loaded"; "absent" (no file, a valid state on a fresh clone); or
+    "unusable: <why>" for a missing PyYAML, an unreadable file, a parse error or a top
+    level that is not a mapping. Every unusable case used to return {} with no signal, so
+    the nightly scan ran without the overlay and said nothing (115.F3); the scan now
+    carries the status to its summary, the role queue and /standup.
     """
     path = repo_root / "data" / "calibration" / "fit-spec.yaml"
-    if not path.exists():
-        return {}
+    try:
+        path.lstat()      # the path itself: a dangling symlink is unusable, not absent
+    except FileNotFoundError:
+        return {}, "absent"
+    except OSError as exc:  # e.g. a parent that cannot be searched
+        return {}, f"unusable: {type(exc).__name__}"
     try:
         import yaml  # PyYAML — already a repo dep (cv themes, discover presets)
         spec = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
+    except Exception as exc:  # noqa: BLE001 -- every failure is reported, none raised
+        first = (str(exc).splitlines() or [""])[0]
+        return {}, f"unusable: {type(exc).__name__}" + (f": {first}" if first else "")
     # A valid YAML file whose top level is not a mapping is no overlay: score_role calls
     # .get on it, and a list crashed the nightly scan (Codex F1 / Grok F1, review r3).
-    return spec if isinstance(spec, dict) else {}
+    if not isinstance(spec, dict):
+        return {}, f"unusable: top level is {type(spec).__name__}, not a mapping"
+    return spec, "loaded"
+
+
+def fit_overlay_warning(status) -> str | None:
+    """The one line every reader shows when a scan ranked without the overlay, else None.
+    Only an `unusable` status warns: `loaded` is on, and `absent` is a valid state."""
+    if isinstance(status, str) and status.startswith("unusable"):
+        return f"fit overlay OFF for this scan (data/calibration/fit-spec.yaml {status})"
+    return None
 
 
 # The colon may sit inside or just outside the bold (Grok F7, review r1).

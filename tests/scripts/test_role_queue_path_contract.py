@@ -59,6 +59,25 @@ def test_standup_invokes_the_reader_by_name():
     )
 
 
+def test_standup_surfaces_the_fit_overlay_warning():
+    """115.F3: role_queue_read emits fit_overlay_warning when the scan ran without the
+    revealed-fit overlay. /standup renders only the fields its rules name, so a warning
+    the skill does not name reaches nobody, which is the defect restated."""
+    if not STANDUP_SKILL.is_file():
+        pytest.skip("standup SKILL.md not present")
+    text = STANDUP_SKILL.read_text(encoding="utf-8")
+    # Inside the Drift step, which renders whatever new_count is. The new-roles block
+    # renders only on a non-zero night, so naming the field there left a quiet night plus
+    # an unusable spec looking like a clean scan (Grok r1 1893.F2).
+    start = text.index("**Drift (from `results.role_queue.data.target_drift`)")
+    end = text.index("Empty queue with `new_count: 0`", start)
+    drift_step = text[start:end]
+    assert "`results.role_queue.data.fit_overlay_warning`, when non-null, is one item" in drift_step, (
+        "/standup's Drift step does not render fit_overlay_warning, so an unusable "
+        "fit-spec is silent on a quiet night")
+    assert "fit overlay warning\nincluded" in text[end:end + 400]
+
+
 def test_standup_no_longer_globs_the_directory_that_never_had_career_scan_files():
     """The dead branch must be gone, not merely supplemented.
 

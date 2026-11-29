@@ -343,3 +343,26 @@ def test_an_sf_seat_reason_does_not_say_remote(root, monkeypatch):
     out = sj.assess([{"title": "Deployment Strategist", "company": "Beacon AI",
                       "location": "San Francisco or Remote", "description": "Lead deployments."}], root)
     assert out["new"][0]["reason"] == "score 10/10"
+
+
+# --- 115.F3 on the /scan-jobs path (round-1 P1) ----------------------------------------
+
+def _with_spec(root, text):
+    p = root / "data" / "calibration" / "fit-spec.yaml"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8")
+
+
+def test_assess_reports_an_unusable_fit_spec(root):
+    _with_spec(root, "- a\n")
+    out = sj.assess([{"title": "Strategist", "company": "Beacon AI",
+                      "location": "San Francisco"}], root)
+    assert out["fit_overlay"] == "unusable: top level is list, not a mapping"
+    assert out["fit_overlay_warning"].startswith("fit overlay OFF for this scan")
+
+
+def test_assess_with_a_usable_spec_warns_nothing(root):
+    _with_spec(root, "positive_title_patterns: [strateg]\n")
+    out = sj.assess([{"title": "Strategist", "company": "Beacon AI",
+                      "location": "San Francisco"}], root)
+    assert out["fit_overlay"] == "loaded" and out["fit_overlay_warning"] is None

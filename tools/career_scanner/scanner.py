@@ -411,6 +411,12 @@ def scan_all_targets(repo_root: Path, dry_run: bool = False, today=None) -> dict
     # every role is still listed and none is ranked; the drift report rides the queue.
     scoring_ctx = load_scoring_context(repo_root, today=today)
     stale = scoring_ctx["goals_stale"]
+    # Whether the revealed-fit overlay is on (115.F3). An unusable spec used to switch it
+    # off in silence; it now rides the summary and the queue, and says so on stderr.
+    fit_overlay = scoring_ctx.get("fit_overlay")
+    from tools.career_scanner.scorer import fit_overlay_warning
+    if fit_overlay_warning(fit_overlay):
+        print(f"  WARNING: {fit_overlay_warning(fit_overlay)}", file=sys.stderr)
     drift = {**target_drift(repo_root, today), "goals_stale": stale}
     drift["fact_drift"] = _fact_drift(repo_root, today)
     if drift["fact_drift"].get("drift"):
@@ -459,11 +465,12 @@ def scan_all_targets(repo_root: Path, dry_run: bool = False, today=None) -> dict
                    "standing": 0, "previously_closed": 0, "cut_at_fetch": 0,
                    "skipped_repeats": 0, "skipped_repeat_roles": [], "roles": [],
                    "goals_stale": stale, "target_drift": drift,
-                   "location_filter": location_filter}
+                   "location_filter": location_filter, "fit_overlay": fit_overlay}
         if not dry_run:
             with _queue_lock(repo_root):
                 _write_role_queue_locked(repo_root, [], [], errors, drift=drift,
-                                         location_filter=location_filter)
+                                         location_filter=location_filter,
+                                         fit_overlay=fit_overlay)
         return summary
 
     all_roles = []
@@ -550,6 +557,7 @@ def scan_all_targets(repo_root: Path, dry_run: bool = False, today=None) -> dict
         "goals_stale": stale,
         "target_drift": drift,
         "location_filter": location_filter,
+        "fit_overlay": fit_overlay,
         "roles": new_roles,
         "empty_boards_flagged": [],
         "empty_board_error": None,
@@ -567,7 +575,8 @@ def scan_all_targets(repo_root: Path, dry_run: bool = False, today=None) -> dict
     if not dry_run:
         with _queue_lock(repo_root):
             _write_role_queue_locked(repo_root, truly_new, standing, errors, cuts, repeats,
-                                     drift=drift, location_filter=location_filter)
+                                     drift=drift, location_filter=location_filter,
+                                     fit_overlay=fit_overlay)
             save_seen(repo_root, seen)
         if extra:  # a fetch that cannot report raw counts observed nothing to record
             _flag_empty_boards(repo_root, targets, raw_counts, today, summary, observed_at)
@@ -832,7 +841,8 @@ def _write_role_queue_locked(repo_root: Path, new_roles: list[dict],
                              cuts: list[dict] | None = None,
                              repeats: list[dict] | None = None,
                              drift: dict | None = None,
-                             location_filter: str | None = None) -> Path:
+                             location_filter: str | None = None,
+                             fit_overlay: str | None = None) -> Path:
     """The merge itself. Caller MUST already hold _queue_lock."""
     from tools.career_scanner.dedup import role_key
 
@@ -862,7 +872,8 @@ def _write_role_queue_locked(repo_root: Path, new_roles: list[dict],
         have.add(key)
         pending.append(role)
     return write_queue_payload(repo_root, _queue_payload(
-        pending, new_roles, standing, errors, cuts, repeats, drift, location_filter))
+        pending, new_roles, standing, errors, cuts, repeats, drift, location_filter,
+        fit_overlay))
 
 
 def cut_list_problem(payload: dict) -> str | None:
@@ -893,7 +904,8 @@ def _queue_payload(pending: list[dict], new_roles: list[dict],
                    cuts: list[dict] | None = None,
                    repeats: list[dict] | None = None,
                    drift: dict | None = None,
-                   location_filter: str | None = None) -> dict:
+                   location_filter: str | None = None,
+                   fit_overlay: str | None = None) -> dict:
     from datetime import datetime, timezone
 
     return {
@@ -923,4 +935,7 @@ def _queue_payload(pending: list[dict], new_roles: list[dict],
         # The location policy this scan used, or the no-filter note (owner ruling G2): the
         # queue is what /standup reads, so stderr alone is not enough (review 1745.F1).
         "location_filter": location_filter,
+        # Whether the revealed-fit overlay ranked this scan: loaded | absent |
+        # unusable: <why> (115.F3); None when the scan could not tell.
+        "fit_overlay": fit_overlay,
     }

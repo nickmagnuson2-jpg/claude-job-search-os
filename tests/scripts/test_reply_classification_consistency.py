@@ -33,7 +33,10 @@ CONSUMERS = {"networking_write.py": "from reply_classify import",
              # Since round 7 (2026-11-04) remember_apply does not decide replies at all: its
              # pre-flight runs the writer's own checks, which use reply_classify. Requiring the
              # delegation keeps one rule; an unused reply_classify import would prove nothing.
-             "remember_apply.py": "from networking_write import check_log_sequence"}
+             "remember_apply.py": "from networking_write import check_log_sequence",
+             # 289.F2 (2026-11-28): the outreach reply cross-reference counted any later entry,
+             # the owner's own drafts and follow-ups included. outreach_metrics imports it.
+             "outreach_pending.py": "from reply_classify import"}
 
 # Local definitions that were the two drifting copies. None may reappear outside
 # reply_classify.py, in any tool.
