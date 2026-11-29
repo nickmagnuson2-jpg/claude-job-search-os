@@ -39,6 +39,13 @@ def brief(tmp_path):
     d = tmp_path / "output" / "overnight-010126"
     d.mkdir(parents=True)
     (d / "NEEDS-NICK.md").write_text("# Needs Nick\n")
+    ws = tmp_path / "data" / "workstreams"
+    ws.mkdir(parents=True, exist_ok=True)
+    (ws / "filled.md").write_text("# filled\n")   # the filled template's Governing workstream (brief_check, S1)
+    # brief_check resolves data/workstreams/ against the checkout holding the brief (launch_swarm.repo_root_of:
+    # the nearest ancestor with a .git entry), and brief_write passes it an empty temp ledger root, so
+    # without this marker the fixture's workstream is looked up in that temp dir and never found.
+    (tmp_path / ".git").mkdir()
     p = d / "brief.md"
     p.write_text(filled_template())
     return p
@@ -57,6 +64,8 @@ def structural(path: Path, tmp_path: Path) -> list:
     """brief_check's problems other than the review lines (an empty ledger root)."""
     empty = tmp_path / "empty-ledger"
     empty.mkdir(exist_ok=True)
+    (empty / "data" / "workstreams").mkdir(parents=True, exist_ok=True)   # brief_check resolves
+    (empty / "data" / "workstreams" / "filled.md").write_text("# filled\n")  # the workstream here
     org = ls.parse_brief(path.read_text()).org or ""
     return ls.brief_check(path, org, ledger_root=empty)
 
@@ -259,6 +268,23 @@ SEC = ["--id", "S2", "--title", "A second section", "--moves", "speed",
        "--field", "Owns", "`tools/x.py`",
        "--field", "Log file", "`data/workstreams/orchestration.md`",
        "--field", "Done when", "tests pass",
+       # The Outcome-first and design-checklist fields brief_check requires since S1/S5
+       # (brief-fields-1128, landed with this file on 2026-11-29); values as test_launch_swarm fills them.
+       "--field", "Outcome", "filled",
+       "--field", "Baseline", "`filled` = filled (run 2026-01-01 00:00 on filled)",
+       "--field", "Target", "filled",
+       "--field", "Needs Nick", "none",
+       "--field", "Governing workstream", "`data/workstreams/filled.md`",
+       "--field", "Requires", "none",
+       "--field", "Input", "filled",
+       "--field", "Scratch isolation", "filled",
+       "--field", "One definition", "filled",
+       "--field", "Writer", "filled",
+       "--field", "Writer guard", "filled",
+       "--field", "Reader", "filled",
+       "--field", "Breaking it", "filled",
+       "--field", "Audience", "factory",
+       "--field", "Shared files", "filled",
        "--field", "Workarounds", "none"]
 
 
