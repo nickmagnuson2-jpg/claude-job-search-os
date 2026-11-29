@@ -6,7 +6,7 @@ The layer has four parts, from least to most enforced.
 
 | Part | Lives at | Who writes it | What it does |
 |---|---|---|---|
-| Your instructions | `CLAUDE.local.md` (repo root) | you | Loaded with `CLAUDE.md` every session: facts about you and rules only you need. Template: `CLAUDE.local.md` in this folder. |
+| Your instructions | `CLAUDE.local.md` (repo root) | you | Loaded with `CLAUDE.md` every session: facts about you and rules only you need. Template: `claude-local.template.md` in this folder (copy it to the repo root as `CLAUDE.local.md`). |
 | Your memory | `~/.claude/projects/<your-project-slug>/memory/` | the assistant, when you correct it | One file per rule, recalled when relevant. Example: `examples/memory/feedback_example_say_what_you_read.md`. |
 | Your corrections log | `memory/lessons.md` | `tools/lessons_write.py` | One row per correction to a draft; `bump` counts each time it comes back. `/setup-voice` installs it from `examples/memory/lessons.md`. |
 | Your gates | `data/user-phrases.txt`, the `## Voice Gate` section of `framework/voice-reference.md`, and any `tools/check_*.py` you add | `tools/user_phrases_write.py`, `/setup-voice` (its Voice Gate step, or paste `voice-gate-section.md` yourself), `/new-guard` | Checks that block a write before it happens. These are the only part that holds without the assistant remembering. |
@@ -30,7 +30,7 @@ Why the ladder: a rule written in a file depends on the assistant reading and ap
 
 ## Files in this folder
 
-- `CLAUDE.local.md`: your instructions, with the sections most users fill.
+- `claude-local.template.md`: your instructions, with the sections most users fill. Copy it to the repo root as `CLAUDE.local.md`; it is not named that here because Claude Code would load it as live instructions from this folder.
 - `memory-rule.md`: the shape of one memory rule file.
 - `user-phrases.txt`: what your phrase list looks like (the writer creates the real one; do not copy this over it).
 - `voice-gate-section.md`: a sample `## Voice Gate` section for your voice reference.

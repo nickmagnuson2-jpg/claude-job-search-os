@@ -10,6 +10,7 @@ With STAGED_HOOKS_DIR set, the staged check_*.py files replace their copies in t
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -246,7 +247,7 @@ def test_the_template_rows_are_what_the_writer_produces(clone):
 
 def test_the_template_files_exist_and_name_the_real_paths():
     names = {p.name for p in TEMPLATE.iterdir()}
-    assert {"README.md", "CLAUDE.local.md", "memory-rule.md", "user-phrases.txt",
+    assert {"README.md", "claude-local.template.md", "memory-rule.md", "user-phrases.txt",
             "voice-gate-section.md"} <= names
     readme = (TEMPLATE / "README.md").read_text()
     for path in ("tools/user_phrases_write.py", "tools/lessons_write.py",
@@ -336,3 +337,22 @@ def test_main_returns_zero_on_success(clone, monkeypatch, capsys):
     monkeypatch.setenv("USER_PHRASES_PATH", str(clone / "data" / "user-phrases.txt"))
     assert _upw().main(["list"]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "ok"
+
+
+def test_no_template_file_has_a_name_claude_code_loads_as_instructions():
+    """Fable 2.F1 (P0): Claude Code loads CLAUDE.md / CLAUDE.local.md from any folder it
+    reads in, so a template under that name became live instructions (its example rule
+    included) as soon as /new-guard read a sibling file. No file under the template folder,
+    or under examples/memory/, may carry a loadable name, in any case."""
+    loadable = {"claude.md", "claude.local.md"}
+    for folder in (TEMPLATE, REPO / "examples" / "memory"):
+        bad = [p.name for p in folder.rglob("*") if p.name.lower() in loadable]
+        assert bad == [], f"{folder}: {bad}"
+
+
+def test_the_instructions_template_carries_no_live_rule():
+    """The example rule must read as a placeholder even when comments are stripped."""
+    text = (TEMPLATE / "claude-local.template.md").read_text()
+    stripped = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    assert "No exclamation points" not in stripped
+    assert "<your rule>" in stripped

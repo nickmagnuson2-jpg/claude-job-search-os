@@ -1,8 +1,11 @@
-# CLAUDE.local.md (private: git ignores this file)
+# CLAUDE.local.md (private: git ignores this file at the repo root)
 
-<!-- Copy this file to the repo root as CLAUDE.local.md and fill it. Claude Code loads it with
-CLAUDE.md every session. Put here what is true only for you; the public CLAUDE.md holds
-what is true for every user. Delete any section you do not need. -->
+<!-- TEMPLATE. Copy this file to the REPO ROOT as CLAUDE.local.md and fill it. Claude Code
+loads that file with CLAUDE.md every session. This copy is deliberately NOT named
+CLAUDE.local.md: Claude Code also loads a CLAUDE.local.md from any folder it reads files
+in, so a template under that name would become live instructions for whoever opened this
+folder. Put here what is true only for you; the public CLAUDE.md holds what is true for
+every user. Delete any section you do not need. -->
 
 ## Who I am
 
@@ -11,8 +14,10 @@ what is true for every user. Delete any section you do not need. -->
 
 ## My rules
 
-<!-- One bullet per rule, each with the date you made it and why. Example: -->
-- **No exclamation points in outreach** (2026-01-15): they read as forced in my emails. Enforced by my Voice Gate section, not only by this line.
+<!-- One bullet per rule, each with the date you made it and why. For example:
+     **No exclamation points in outreach** (2026-01-15): they read as forced in my emails.
+     Enforced by my Voice Gate section, not only by this line. -->
+- **<your rule>** (YYYY-MM-DD): <why>.
 
 ## My paths
 
