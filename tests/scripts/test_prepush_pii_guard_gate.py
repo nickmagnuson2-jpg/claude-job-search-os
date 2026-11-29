@@ -893,3 +893,52 @@ def test_the_hook_passes_the_remote_name_to_the_guard(tmp_path):
     assert r.returncode == 1
     import json
     assert json.loads(out.read_text()) == ["origin", PUBLIC]
+
+
+# --- the object-stream parsers, directly ------------------------------------
+# Real git output never takes these branches, so only a direct test can see them.
+
+def test_records_ignores_empty_tokens_and_attaches_each_path_to_its_oid():
+    g = _guard_module()
+    assert g._records(b"aaa\0\0bbb\0path=x/y.md\0\0") == [("aaa", None), ("bbb", b"x/y.md")]
+
+
+def test_records_drops_a_path_with_no_oid_before_it():
+    g = _guard_module()
+    assert g._records(b"path=orphan\0ccc\0") == [("ccc", None)]
+
+
+def test_batch_check_makes_no_git_call_for_no_oids(repo, monkeypatch):
+    g = _guard_module()
+
+    def boom(*_a, **_k):
+        raise AssertionError("git called for an empty list")
+    monkeypatch.setattr(g, "_git_bytes", boom)
+    assert g._batch_check(repo, []) == {}
+    assert list(g._read_blobs(repo, [])) == []
+
+
+def test_batch_check_skips_a_line_with_fewer_than_two_fields(repo, monkeypatch):
+    g = _guard_module()
+    monkeypatch.setattr(g, "_git_bytes", lambda *_a, **_k: b"abc blob 3\nweird\n")
+    assert g._batch_check(repo, ["abc"]) == {"abc": "blob"}
+
+
+@pytest.mark.parametrize("kind", ["commit", "missing"])
+def test_read_blobs_refuses_anything_but_a_blob(repo, kind):
+    """Fail closed: a commit, or an object this clone lacks, is never read as text."""
+    sha = commit(repo, "framework/ok.md", "Vendor: Acme\n")
+    oid = sha if kind == "commit" else "f" * 40
+    g = _guard_module()
+    with pytest.raises(g.GitReadError):
+        list(g._read_blobs(repo, [oid]))
+
+
+def test_read_blobs_returns_each_blob_exactly_in_order(repo):
+    """Contents holding newlines and a fake batch header must not shift the parse."""
+    datas = [b"one\n", b"a b 3\nblob\n\n", b"", b"\x00\x01tail"]
+    oids = [subprocess.run(["git", "-C", str(repo), "hash-object", "-w", "--stdin"], input=d,
+                           capture_output=True, check=True).stdout.decode().strip()
+            for d in datas]
+    g = _guard_module()
+    assert list(g._read_blobs(repo, oids)) == list(zip(oids, datas))
