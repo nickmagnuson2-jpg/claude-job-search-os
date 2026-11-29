@@ -93,8 +93,10 @@ that class's R1 measure. `add --blind` stores no lean (lean and lean_label None,
 on any class and keeps the class as given; every reader already reads lean_shown False as blind,
 so the ruling counts as a blind ruling of its own class. --blind with --lean is refused. A question
 whose lean was already shown is never re-asked blind: --blind refuses (lean_already_shown) when the
-queue holds an asked event, open or resolved, for the same owner and the same question text under
-norm() (lowercased, whitespace runs collapsed, ends stripped) with lean_shown True. A reworded
+queue holds an asked event, open or resolved, under ANY owner (the owner saw the lean whoever asked),
+with the same question text under norm() (lowercased, whitespace runs collapsed, ends stripped) and
+a lean that was shown: stamped lean_shown True, shown by a chat-box capture, or not provably hidden
+(a lean or lean_label stored, or a record hash that no longer matches: fail closed). A reworded
 re-ask passes that check; a chat-box capture that showed a lean still makes the ruling count shown
 (seen_stamps), and the sealed record hash catches a hand-edited stamp.
 """
@@ -601,7 +603,8 @@ def cmd_add(p: dict, a) -> dict:
             if q["owner"] == owner and norm(q["question"]) == norm(a.question):
                 raise Refusal("duplicate_question", f"{q['id']} already asks this", existing=q["id"])
         if lean["lean_shown"] is False:
-            shown = shown_before(events, owner, a.question)
+            captures, _problems = read_lines(p["asks"]) if "asks" in p else ([], [])
+            shown = shown_before(events, a.question, captures)
             if shown is not None:
                 raise Refusal("lean_already_shown", f"{shown} asked this with a shown lean; a question "
                                                     "whose lean was shown is never re-asked blind",
@@ -635,12 +638,36 @@ def cmd_add(p: dict, a) -> dict:
     return {"status": "ok", "question": public_view(q), **extra}
 
 
-def shown_before(events: list, owner: str, question: str):
-    """The id of an asked event, open or resolved, for `owner` with the same question under norm()
-    whose lean was shown (lean_shown True), else None. The first such event wins."""
+def capture_shown_ids(captures: list | None) -> set:
+    """Question ids a chat-box capture SHOWED a lean for, at any time: a sealed, unedited ask row
+    with an answer and a shown lean, about one question (primary_qid), as seen_stamps reads it."""
+    out = set()
+    for c in captures or []:
+        if (isinstance(c, dict) and c.get("type") == "ask" and c.get("answer") is not None
+                and c.get("shown_lean") and record_hash(c) == c.get("record_hash")):
+            qid = primary_qid(c)
+            if qid is not None:
+                out.add(qid)
+    return out
+
+
+def lean_was_shown(e: dict, via_box: set) -> bool:
+    """Whether an asked event's lean may have reached the owner. Fails closed (Grok r1 F2): a lean
+    or lean_label stored, or an edited record, counts as shown, so a hand-flipped stamp never opens
+    a blind re-ask."""
+    return (e.get("lean_shown") is True or e.get("id") in via_box
+            or e.get("lean") is not None or e.get("lean_label") is not None
+            or record_hash(e) != e.get("record_hash"))
+
+
+def shown_before(events: list, question: str, captures: list | None = None):
+    """The id of an asked event, open or resolved, under any owner (Fable r1 F1), with the same
+    question under norm() whose lean was shown (lean_was_shown), else None; the first such event
+    wins. Captures are the chat-box rows (capture_shown_ids)."""
+    via_box = capture_shown_ids(captures)
     for e in events:
-        if (e.get("type") == "asked" and e.get("owner") == owner and e.get("lean_shown") is True
-                and norm(e.get("question") or "") == norm(question)):
+        if (e.get("type") == "asked" and norm(e.get("question") or "") == norm(question)
+                and lean_was_shown(e, via_box)):
             return e.get("id")
     return None
 

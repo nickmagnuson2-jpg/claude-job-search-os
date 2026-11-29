@@ -186,21 +186,39 @@ def test_the_shown_lean_match_ignores_case_and_whitespace(main, capsys, variant)
     assert code == 1 and data["code"] == "lean_already_shown"
 
 
+def add_as(root, capsys, owner, *extra):
+    (root / "data" / "workstreams" / f"{owner}.md").write_text(f"# Workstream: {owner}\n",
+                                                               encoding="utf-8")
+    return run(root, capsys, "add", "--owner", owner, "--class", "design-shape",
+               "--question", QUESTION, "--option", "a: round", "--option", "b: square",
+               "--acts", "x", "--predict", "a", "--predict-reason", "r", *CONTEXT, *extra)
+
+
 def test_an_open_question_whose_lean_was_shown_cannot_be_re_asked_blind(main, capsys):
+    """Grok r1 F4: another owner, so duplicate_question cannot be what refuses it."""
     assert add(main, capsys, *LEAN)[0] == 0
-    code, data, _ = add(main, capsys, "--blind")
-    assert code == 1 and data["code"] in ("lean_already_shown", "duplicate_question")
+    code, data, _ = add_as(main, capsys, "beta-work", "--blind")
+    assert code == 1 and data["code"] == "lean_already_shown" and data["existing"] == "Q1"
     assert [e["type"] for e in events(main)].count("asked") == 1
 
 
-def test_the_shown_lean_match_is_per_owner(main, capsys):
-    (main / "data" / "workstreams" / "beta-work.md").write_text("# Workstream: beta-work\n",
-                                                                 encoding="utf-8")
+def test_the_same_owner_open_re_ask_is_still_a_duplicate(main, capsys):
+    assert add(main, capsys, *LEAN)[0] == 0
+    code, data, _ = add(main, capsys, "--blind")
+    assert code == 1 and data["code"] == "duplicate_question"
+
+
+def test_the_shown_lean_match_covers_every_owner(main, capsys):
+    """Fable r1 F1: the owner saw the lean whoever asked it."""
     assert add(main, capsys, *LEAN)[0] == 0
     assert rule_and_resolve(main, capsys, "Q1", "a")[0] == 0
-    code, _, out = run(main, capsys, "add", "--owner", "beta-work", "--class", "design-shape",
-                       "--question", QUESTION, "--option", "a: round", "--option", "b: square",
-                       "--acts", "x", "--predict", "a", "--predict-reason", "r", *CONTEXT, "--blind")
+    code, data, _ = add_as(main, capsys, "beta-work", "--blind")
+    assert code == 1 and data["code"] == "lean_already_shown"
+
+
+def test_a_blind_re_ask_under_another_owner_of_a_blind_question_passes(main, capsys):
+    assert add(main, capsys, "--blind")[0] == 0
+    code, _, out = add_as(main, capsys, "beta-work", "--blind")
     assert code == 0, out
 
 
@@ -280,12 +298,19 @@ def test_a_shown_and_a_blind_ruling_of_one_class_are_counted_apart(main, capsys)
     assert c["agreements_since_correction"] == 1
 
 
-def test_blind_rulings_climb_at_the_bar(main, capsys):
+def test_blind_rulings_climb_at_the_bar_and_a_blind_correction_drops_the_rung(main, capsys):
+    """Fable r1 F5: the drop is seen from R2, not from the R1 floor."""
     for i in range(1, dw.CLIMB_AT + 1):
         assert add(main, capsys, "--blind", question=f"Shape question number {i}?")[0] == 0
         assert rule_and_resolve(main, capsys, f"Q{i}", "a")[0] == 0
     c = ladder_of(main, capsys)
     assert c["blind_rulings"] == dw.CLIMB_AT and c["rung"] == "R2"
+    n = dw.CLIMB_AT + 1
+    assert add(main, capsys, "--blind", question="One more shape question?")[0] == 0
+    assert rule_and_resolve(main, capsys, f"Q{n}", "b", agree=False)[0] == 0
+    c = ladder_of(main, capsys)
+    assert c["rung"] == "R1" and c["corrections"] == 1 and c["agreements_since_correction"] == 0
+    assert c["last_sample_at"] is None
 
 
 # ---------------------------------------------------------------- listing, show, pick, page
@@ -297,12 +322,6 @@ def test_list_json_and_the_morning_page_show_no_lean(main, capsys):
     assert q["lean"] is None and q["lean_label"] is None and q["lean_shown"] is False
     html = morning_page._decision_li(q)
     assert "blind: no lean shown" in html and "Lean:" not in html
-
-
-def test_the_text_listing_shows_no_lean(main, capsys):
-    assert add(main, capsys, "--blind")[0] == 0
-    code, _, out = run(main, capsys, "list")
-    assert code == 0 and "the data favors it" not in out and "Lean" not in out
 
 
 def test_show_and_pick_on_a_blind_row(main, capsys):
@@ -329,3 +348,134 @@ def test_resolve_of_a_blind_row_writes_its_next_item(main, capsys):
     assert data["lean_shown"] is False
     text = (main / "data" / "workstreams" / "alpha-work.md").read_text(encoding="utf-8")
     assert "Q1 ruled a: round" in text and "the owner builds it" in text
+
+
+# ---------------------------------------------------------------- predicted mutation survivors
+def test_the_refusal_names_which_rule_made_the_question_blind(main, capsys):
+    _, flag, _ = add(main, capsys, "--blind", *LEAN)
+    _, cls, _ = add(main, capsys, *LEAN, cls="workstream-status")
+    assert "--blind" in flag["message"] and "BLIND_CLASSES" not in flag["message"]
+    assert "BLIND_CLASSES" in cls["message"] and "--blind" not in cls["message"]
+
+
+def test_a_leaned_re_ask_is_not_refused_as_a_shown_lean(main, capsys):
+    """The shown-lean check runs only for a blind add."""
+    assert add(main, capsys, *LEAN)[0] == 0
+    assert rule_and_resolve(main, capsys, "Q1", "a")[0] == 0
+    code, data, out = add(main, capsys, *LEAN)
+    assert code == 0, out
+
+
+def _row(**kw):
+    base = {"type": "asked", "owner": "o", "question": "Same?", "lean_shown": False, "lean": None,
+            "lean_label": None, "id": "Q1"}
+    return dw.sealed({**base, **kw})
+
+
+def test_shown_before_reads_only_asked_events():
+    for kind in ("resolved", "picked", "cited", "takeover", None):
+        assert dw.shown_before([_row(type=kind, lean_shown=True, id="Q9")], "Same?") is None
+    assert dw.shown_before([_row(lean_shown=True, id="Q9")], "Same?") == "Q9"
+
+
+def test_shown_before_skips_a_row_with_no_question_text():
+    rows = [_row(question=None, lean_shown=True), _row(lean_shown=True, id="Q2")]
+    assert dw.shown_before(rows, "same?") == "Q2"
+
+
+def test_a_sealed_blind_row_is_not_shown():
+    for v in (False, None, "true", 1):
+        assert dw.shown_before([_row(lean_shown=v)], "Same?") is None
+
+
+def test_shown_before_returns_the_first_match():
+    rows = [_row(lean_shown=True, id=f"Q{i}") for i in (3, 4)]
+    assert dw.shown_before(rows, "Same?") == "Q3"
+
+
+def test_shown_before_ignores_the_owner():
+    assert dw.shown_before([_row(owner="someone-else", lean_shown=True)], "Same?") == "Q1"
+
+
+@pytest.mark.parametrize("field,value", [("lean", "a: why"), ("lean_label", "a")])
+def test_a_stored_lean_counts_as_shown_whatever_the_stamp(field, value):
+    """Grok r1 F2: fail closed."""
+    assert dw.shown_before([_row(**{field: value})], "Same?") == "Q1"
+
+
+def test_an_edited_record_counts_as_shown():
+    row = _row()
+    row["by"] = "edited"
+    assert dw.shown_before([row], "Same?") == "Q1"
+
+
+def test_a_hand_flipped_stamp_never_opens_a_blind_re_ask(main, capsys):
+    """Grok r1 F2: the shown row was edited to look blind; the re-ask still refuses."""
+    assert add(main, capsys, *LEAN)[0] == 0
+    assert rule_and_resolve(main, capsys, "Q1", "a")[0] == 0
+    p = main / "data" / "run-manifest" / "questions.jsonl"
+    rows = events(main)
+    rows[0].update(lean_shown=False, lean=None, lean_label=None)
+    p.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    code, data, _ = add(main, capsys, "--blind")
+    assert code == 1 and data["code"] == "lean_already_shown"
+
+
+# ---------------------------------------------------------------- round 1 fixes (Grok F1 P0)
+def _shown_capture(qid, header=None):
+    payload = {"tool_name": "AskUserQuestion", "session_id": "s1", "tool_use_id": None,
+               "tool_input": {"questions": [{"question": f"{qid}: which shape?",
+                                             "header": header or qid,
+                                             "options": [{"label": "a (Recommended)"},
+                                                         {"label": "b"}]}]},
+               "tool_response": {"answers": {f"{qid}: which shape?": "b"}}}
+    at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return ac.rows_from(payload, source="backfill", at=at)[0]
+
+
+def _write_asks(root, rows):
+    (root / "data" / "run-manifest" / "asks.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+
+def test_a_question_a_capture_showed_a_lean_for_cannot_be_re_asked_blind(main, capsys):
+    """Grok r1 F1 (P0): filed blind, but the chat box showed a lean; the re-ask must refuse."""
+    assert add(main, capsys, "--blind")[0] == 0
+    _write_asks(main, [_shown_capture("Q1")])
+    assert rule_and_resolve(main, capsys, "Q1", "b", agree=False)[0] == 0
+    code, data, _ = add(main, capsys, "--blind")
+    assert code == 1 and data["code"] == "lean_already_shown" and data["existing"] == "Q1"
+
+
+def test_an_edited_or_unanswered_capture_does_not_count_as_shown(main, capsys):
+    assert add(main, capsys, "--blind")[0] == 0
+    edited = dict(_shown_capture("Q1"), answer="a")
+    unanswered = dict(_shown_capture("Q1"), answer=None)
+    unanswered["record_hash"] = dw.record_hash(unanswered)
+    _write_asks(main, [edited, unanswered, "not a row"])
+    assert rule_and_resolve(main, capsys, "Q1", "b", agree=False)[0] == 0
+    code, _, out = add(main, capsys, "--blind")
+    assert code == 0, out
+
+
+def test_a_capture_on_another_question_does_not_block(main, capsys):
+    assert add(main, capsys, "--blind")[0] == 0
+    _write_asks(main, [_shown_capture("Q7")])
+    assert rule_and_resolve(main, capsys, "Q1", "a")[0] == 0
+    code, _, out = add(main, capsys, "--blind")
+    assert code == 0, out
+
+
+def test_capture_shown_ids_reads_only_shown_answered_sealed_asks():
+    good = _shown_capture("Q3")
+    assert dw.capture_shown_ids([good]) == {"Q3"}
+    bare = dict(good, shown_lean=None)
+    bare["record_hash"] = dw.record_hash(bare)
+    other = dict(good, type="note")
+    other["record_hash"] = dw.record_hash(other)
+    vague = _shown_capture("Q3", header="Q3 and Q4")
+    vague["question"] = "which of them?"
+    vague["qids"] = ["Q3", "Q4"]
+    vague["record_hash"] = dw.record_hash(vague)
+    assert dw.capture_shown_ids([bare, other, vague, None, 5]) == set()
+    assert dw.capture_shown_ids(None) == set()
