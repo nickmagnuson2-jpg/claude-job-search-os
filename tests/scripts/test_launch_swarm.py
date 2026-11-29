@@ -1363,7 +1363,9 @@ def test_the_template_carries_the_job_search_output_field():
 def test_a_brief_with_no_job_search_output_line_is_refused(run_dir):
     p = write_brief(run_dir, _without_line(filled_template(), ls.JOB_OUTPUT_FIELD))
     problems = ls.brief_check(p, org="proj-org")
-    assert any(ls.JOB_OUTPUT_FIELD in x for x in problems), problems
+    # The missing-line message, not the empty-value one: a missing line says where it goes.
+    assert any(x.startswith(f"no '{ls.JOB_OUTPUT_FIELD}:") and "above the first heading" in x
+               for x in problems), problems
 
 
 @pytest.mark.parametrize("value", ["", "none", "None.", "NONE: tooling only", "n/a", "N/A",
@@ -1483,3 +1485,10 @@ def test_a_legacy_section_needs_none_still_trips_the_done_when_rule(run_dir):
 ])
 def test_the_template_carries_the_11_29_rulings(phrase):
     assert phrase in TEMPLATE.read_text(), phrase
+
+
+def test_the_legacy_needs_nick_attribute_reads_the_owner_path(run_dir):
+    """brief_write (S1) still reads Brief.needs_nick until its next item lands."""
+    b = ls.parse_brief(filled_template())
+    assert b.needs_owner == "output/overnight-010126/NEEDS-OWNER.md"
+    assert b.needs_nick == b.needs_owner

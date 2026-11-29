@@ -288,3 +288,39 @@ def test_status_for_another_spelling_of_a_running_branch_reads_held(sr, repo, lo
     finally:
         _stop(a)
     assert code == 1 and out["status"] == "held" and out["pid"] == a.pid
+
+
+# ---------------------------------------------------------------- mutation survivors, 80c4146c
+
+def test_a_run_holding_two_branch_locks_is_listed_once(sr, repo, lockdir, capsys):
+    """suite_record.py:421. A sha at two branch tips takes both locks and writes both records;
+    status names that run once."""
+    code = ("import sys, time; from pathlib import Path\n"
+            f"sys.path.insert(0, {str(TOOLS)!r})\n"
+            "import suite_record as s\n"
+            f"with s.suite_lock(Path({str(repo / LEDGER)!r}), 'abc', 0,"
+            " ['refs/heads/feat', 'refs/heads/twin']):\n"
+            "    print('held', flush=True)\n    time.sleep(60)\n")
+    env = {**os.environ, "JOBSEARCH_LOCK_DIR": str(lockdir), "PYTHONIOENCODING": "utf-8"}
+    p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, env=env)
+    assert p.stdout.readline().strip() == "held"
+    try:
+        rc, out = _status(sr, repo, capsys)
+    finally:
+        _stop(p)
+    assert rc == 1 and [h["pid"] for h in out["held"]] == [p.pid]
+
+
+def test_status_for_a_branch_this_process_holds_reads_held(sr, repo, capsys):
+    """suite_record.py:560-561. file_lock is re-entrant within a thread, so without asking
+    held_fd first the per-branch probe would enter its own hold and read free."""
+    with sr.suite_lock(repo / LEDGER, "this-branch", 0):
+        code, out = _status_branch(sr, repo, capsys, "this-branch")
+    assert code == 1 and out["status"] == "held" and out["pid"] == os.getpid()
+
+
+def test_probe_returns_a_bool(sr, repo, lockdir):
+    """suite_record.py:567. _probe is typed bool; a free lock is False, not merely falsy."""
+    target = sr.branch_target(repo / LEDGER, "free-branch")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    assert sr._probe(target) is False

@@ -712,3 +712,121 @@ def test_a_short_sha_is_resolved_not_keyed_as_a_branch_name(sr, repo):
 
 def test_a_name_git_cannot_resolve_keys_as_a_branch_name(sr, repo):
     assert sr.lock_keys(repo, "no-such-branch") == ["refs/heads/no-such-branch"]
+
+
+# ---------------------------------------------------------------- mutation survivors, 80c4146c
+# mutation_check over the S11 changed lines of suite_record.py (68/80 killed, 2026-11-29 18:34).
+# Each test below kills one or more named survivors.
+
+def _fd_count():
+    return len(os.listdir("/dev/fd"))
+
+
+def test_a_branch_name_keys_only_its_own_ref_even_with_a_twin_at_its_tip(sr, repo):
+    """suite_record.py:343-344. A name git resolves to a local branch keys on that branch
+    alone; only a bare sha takes every branch at its tip."""
+    sha = _branch(repo, "feat", {"tests/test_feat.py": PASSING})
+    _git(repo, "branch", "twin", sha)
+    assert sr.lock_keys(repo, "feat") == ["refs/heads/feat"]
+    assert sr.lock_keys(repo, "refs/heads/twin") == ["refs/heads/twin"]
+
+
+def test_the_shared_lock_creates_a_missing_lock_directory(sr, repo, lockdir, monkeypatch):
+    """suite_record.py:451. The first run on a machine has no lock directory yet."""
+    fresh = lockdir / "fresh" / "deeper"
+    monkeypatch.setenv("JOBSEARCH_LOCK_DIR", str(fresh))
+    with sr.suite_lock(repo / LEDGER, "feat", 0):
+        assert sr.shared_fd(repo / LEDGER) is not None
+    assert fresh.is_dir()
+
+
+def test_a_flock_error_that_is_not_contention_propagates_and_closes_its_fd(sr, repo, lockdir,
+                                                                          monkeypatch):
+    """suite_record.py:459 and :465. EBADF is not "someone holds it": it is raised at once, not
+    retried until the deadline and reported as suite_locked, and the fd opened for it is closed."""
+    import errno as _errno
+    import fcntl as _fcntl
+    real = _fcntl.flock
+
+    def flock(fd, op):
+        if op & _fcntl.LOCK_SH:
+            raise OSError(_errno.EBADF, "bad file descriptor")
+        return real(fd, op)
+
+    monkeypatch.setattr(sr.fcntl, "flock", flock)
+    before = _fd_count()
+    start = time.monotonic()
+    with pytest.raises(OSError) as e:
+        with sr.suite_lock(repo / LEDGER, "feat", 5):
+            pass
+    assert not isinstance(e.value, sr.SuiteLocked)
+    assert e.value.errno == _errno.EBADF
+    assert time.monotonic() - start < 2, "a non-contention error was retried"
+    assert _fd_count() == before
+
+
+def test_a_refusal_behind_an_old_copy_closes_its_fd(sr, repo, lockdir):
+    """suite_record.py:465, the contention path."""
+    old = _old_copy_hold(repo, lockdir)
+    try:
+        before = _fd_count()
+        with pytest.raises(sr.SuiteLocked):
+            with sr.suite_lock(repo / LEDGER, "feat", 0):
+                pass
+        assert _fd_count() == before
+    finally:
+        old.kill()
+        old.wait()
+
+
+def test_wait_queues_behind_an_old_copy_and_sleeps_while_it_waits(sr, repo, lockdir,
+                                                                  monkeypatch):
+    """suite_record.py:461 and :463. --wait queues behind an old copy's exclusive hold (it
+    does not refuse at the first attempt), and the poll loop sleeps instead of spinning."""
+    old = _old_copy_hold(repo, lockdir, seconds=1.5)
+    slept = []
+    real_sleep = time.sleep
+
+    def sleep(s):
+        slept.append(s)
+        real_sleep(s)
+
+    monkeypatch.setattr(sr.time, "sleep", sleep)
+    try:
+        with sr.suite_lock(repo / LEDGER, "feat", 30):
+            assert sr.shared_fd(repo / LEDGER) is not None
+    finally:
+        monkeypatch.undo()
+        old.kill()
+        old.wait()
+    assert slept, "the wait loop never slept"
+    assert all(0 <= s <= 0.1 for s in slept)
+
+
+def test_a_refused_branch_lock_frees_the_shared_lock_while_the_error_is_still_held(sr, repo,
+                                                                                  lockdir):
+    """suite_record.py:496. The refusal closes the stack itself: an old copy can take the
+    ledger lock while the caller still holds the exception (and so its frames)."""
+    holder = _hold(repo, lockdir, 30, branch="feat")
+    try:
+        with pytest.raises(sr.SuiteLocked) as excinfo:
+            with sr.suite_lock(repo / LEDGER, "feat", 0):
+                pass
+        assert excinfo.value.__traceback__ is not None   # the frames are still alive
+        assert sr.shared_fd(repo / LEDGER) is None
+        probe = ("import sys; from pathlib import Path\n"
+                 f"sys.path.insert(0, {str(TOOLS)!r})\n"
+                 "import inbox_lock as il\n"
+                 f"with il.file_lock(Path({str(repo / LEDGER)!r}), timeout=0):\n"
+                 "    pass\n")
+        env = {**os.environ, "JOBSEARCH_LOCK_DIR": str(lockdir), "PYTHONIOENCODING": "utf-8"}
+        holder.kill()
+        holder.wait()
+        # The branch holder also shares the ledger lock; with it gone, only a leak remains.
+        r = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, env=env)
+        assert r.returncode == 0, r.stderr
+        del excinfo
+    finally:
+        if holder.poll() is None:
+            holder.kill()
+            holder.wait()
