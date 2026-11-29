@@ -142,6 +142,9 @@ NOT_SENT_ONLY = [
     '"in:sent"', '"note in:sent here"', "label:sent", "in:sentx", "xin:sent",
     # F5 (Fable r1): caught by the OR branch alone; no other widening token present.
     "in:sent OR from:x@example.com", "in:sent OR newer_than:1y", "in:sent or to:x@example.com",
+    # Fable r2 note: caught by the brace / parenthesis branch alone (spaces keep the
+    # in:sent token bare, no OR, no other in: term). "-( in:sent )" negates sent mail.
+    "-( in:sent )", "( in:sent ) from:x@example.com", "{ in:sent from:x@example.com }",
 ]
 OFF, L1, L2 = "off", "sent-search", "read-threads"
 
