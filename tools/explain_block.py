@@ -43,9 +43,11 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+# Needed when this file is imported as tools.explain_block (not as a script): then tools/ is
+# not on sys.path and `from hook_runtime import` fails. Kept by
+# tests/scripts/test_shared_module_package_import.py.
+sys.path.insert(0, str(REPO_ROOT / "tools"))
 
-# Run as a script, tools/ is already on sys.path (the script's own folder), and the tests
-# put it there before importing, so no sys.path change is needed here.
 from hook_runtime import claude_project_dir  # noqa: E402  shared transcript-folder rule
 
 

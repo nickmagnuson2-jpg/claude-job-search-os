@@ -277,6 +277,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `duet_snapshot.py` | Daily Markdown snapshot of job-search state for a proactive agent. |
 | `engagement_runs.py` | How many times has the analysis method actually been run, and how far did each run get? |
 | `exa_search.py` | Exa neural-search wrapper. Its docstring names /research-company Agent 6, but that skill now makes Agent 6 web-only (no Exa); Agents 1-5 use the Exa MCP tools. |
+| `explain_block.py` | Find the newest hook block in a Claude Code session transcript and name its `docs/guardrails/` page (read-only; used by `/explain`). |
 | `extract_decisions.py` | Extract an operator's verbatim decisions from a frame, a process log and session transcripts, with the query that surfaced each one. |
 | `fetch_source_email.py` | pull ONE labeled email full-body for the source-email curation workflow. |
 | `fetch_x_source.py` | pull an X (Twitter) post or X Article into the job-search OS. |
