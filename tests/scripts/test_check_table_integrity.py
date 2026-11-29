@@ -296,6 +296,45 @@ def test_hook_fails_open_on_garbage_payload(payload):
     assert _run([], stdin=payload).returncode == 0
 
 
+@pytest.mark.parametrize("argv", [
+    ["--definitely-not-a-flag"],
+    ["--scna"],
+    ["--scan", "--repo-root"],
+    ["--scan", "data/job-pipeline.md"],
+])
+def test_unknown_argument_exits_2_and_says_why(argv):
+    """
+    exit1 evidence for feedback_guard_must_hard_abort_on_empty_input. Before 96cd14d a
+    mistyped flag fell through into hook mode, read an empty stdin and exited 0: a clean
+    result over nothing. The argv guard must refuse loudly, on stderr, with a nonzero code.
+    """
+    r = _run(argv, stdin="")
+    assert r.returncode == 2, f"{argv!r} exited {r.returncode}: {r.stdout}{r.stderr}"
+    assert "unknown arguments" in r.stderr
+
+
+def test_scan_with_no_guarded_file_present_is_not_a_pass(tmp_path):
+    """
+    An empty sweep is not a pass (feedback_guard_must_hard_abort_on_empty_input). Before
+    S12, --scan over a root holding none of the guarded files printed "OK ... 0 guarded
+    file(s)" and exited 0, so a wrong --repo-root read as a clean check.
+    """
+    r = _run(["--scan", "--repo-root", str(tmp_path)])
+    assert r.returncode == 1, f"0 files scanned must not exit 0: {r.stdout}{r.stderr}"
+    assert "OK" not in r.stdout
+    assert "0 guarded files" in r.stdout
+
+
+def test_scan_counts_only_files_it_actually_read(tmp_path):
+    """One guarded file present: the OK line names exactly that one."""
+    target = tmp_path / GUARDED_FILES[1]
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(table(HEADER, SEP, GOOD), encoding="utf-8")
+    r = _run(["--scan", "--repo-root", str(tmp_path)])
+    assert r.returncode == 0
+    assert "1 guarded file(s): " + GUARDED_FILES[1] in r.stdout
+
+
 def test_report_names_the_sanitize_helper_so_the_fix_is_actionable(tmp_path):
     target = tmp_path / GUARDED_FILES[0]
     target.parent.mkdir(parents=True, exist_ok=True)
