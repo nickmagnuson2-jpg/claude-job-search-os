@@ -72,7 +72,7 @@ def test_every_cut_is_recorded_with_rule_and_reason(fake_ashby):
         {"company": "Placeholder Co", "title": "Founding Recruiter", "location": "San Francisco, CA",
          "url": "u2", "rule": "title_filter", "reason": "title in out-of-lane family 'recruiting'"},
         {"company": "Placeholder Co", "title": "Deployment Strategist", "location": "San Mateo, CA",
-         "url": "u3", "rule": "location", "reason": "location: peninsula"},
+         "url": "u3", "rule": "location", "reason": "location: nearby"},
         {"company": "Placeholder Co", "title": "Forward Deployed Engineer", "location": "New York, NY",
          "url": "u4", "rule": "title_filter", "reason": "engineer title"},
     ]
