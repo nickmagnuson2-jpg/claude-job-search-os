@@ -309,6 +309,12 @@ def main(argv: list[str] | None = None) -> int:
     if sum(result["files_scanned"].values()) == 0:
         print("doc_probe: scanned 0 files; an empty sweep is not a pass", file=sys.stderr)
         return 2
+    if result["ok_count"] + result["drift_count"] + result["error_count"] == 0:
+        # Files were read but no claim or staged hash was found in them: nothing was
+        # re-measured, which is not "no drift" (Fable r1 F2, 2026-11-29).
+        print(f"doc_probe: scanned {sum(result['files_scanned'].values())} file(s) but "
+              "re-measured 0 claims; nothing was checked", file=sys.stderr)
+        return 2
     return 1 if (result["drift_count"] or result["error_count"]) else 0
 
 

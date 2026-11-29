@@ -241,6 +241,15 @@ def test_cli_scanning_zero_files_exits_2(tmp_path):
     assert "empty sweep is not a pass" in r.stderr
 
 
+def test_cli_files_with_no_claim_are_not_no_drift(tmp_path):
+    """Fable r1 F2: files read but 0 claims re-measured used to exit 0 with "no drift: 0
+    claim(s) re-measured and matched"; the standup collector then filed it as ok."""
+    write(tmp_path, "d.md", "Plain prose, no pinned probe.\n")
+    r = cli("check", "d.md", "--repo-root", str(tmp_path), cwd=tmp_path)
+    assert r.returncode == 2, r.stdout
+    assert "re-measured 0 claims" in r.stderr
+
+
 def test_cli_all_refuses_explicit_paths(tmp_path):
     r = cli("all", "x.md", "--repo-root", str(tmp_path), cwd=tmp_path)
     assert r.returncode == 2
