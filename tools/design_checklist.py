@@ -102,11 +102,15 @@ PLACEHOLDER_RE = re.compile(r"<[^<>\n]+>")
 
 
 # Item 12 (Target (c), owner RULING 2026-11-29 14:28): a stated base is checked against main
-# with git, not only for the presence of a 'Clean base:' line. A base is a sha written as
-# "from main <sha>", "from <branch> at <sha>" or "from <sha>".
+# with git, not only for the presence of a 'Clean base:' line. A base is a sha, bare or in
+# backticks, written as "from main <sha>", "from <branch> at <sha>", or "branch ... from
+# <sha>" within one clause. A bare "from <hex word>" elsewhere in prose is not a base
+# (Fable r1 F1: "lessons from 112926b" and "from 1700000 rows" were read as bases).
 REPO = Path(__file__).resolve().parents[1]
 MAIN_REF = "main"
-BASE_RE = re.compile(r"\bfrom\s+(?:main\s+|[\w./-]+\s+at\s+)?([0-9a-f]{7,40})\b")
+BASE_RE = re.compile(
+    r"(?:\bfrom\s+main\s+|\bfrom\s+[\w./-]+\s+at\s+|\bbranch(?:es)?\b[^.;\n]{0,60}?\bfrom\s+)"
+    r"`?([0-9a-f]{7,40})`?(?![\w])")
 
 
 def base_problems(text: str, tag: str, repo: Path | None = None) -> list:

@@ -1325,3 +1325,33 @@ def test_record_accepts_a_matching_measured_blob(repo):
     blob = _g(repo, "rev-parse", f"{run_at}:tools/t.py")
     row = _rec(repo, _mc_json(repo, run_commit=run_at, blobs={"tools/t.py": blob}))
     assert row["run_commit"] == run_at
+
+
+# --- Fable r1 F1 (P1, 2026-11-29): item 12 reads only phrases that state a branch base -----
+
+@pytest.mark.parametrize("prose", [
+    "carry the lessons from 112926b into the template",
+    "rebuilt the counts from 1700000 rows",
+    "read the rulings from 2026112 and earlier",
+    "copied from abcdef1234 in the old notes",
+])
+def test_item12_ignores_hex_or_decimal_words_after_from_in_prose(based, prose):
+    r, _, _ = based
+    assert dc.base_problems(f"- **Do:** {prose}.\n", "S1", repo=r) == []
+
+
+@pytest.mark.parametrize("phrase", ["from main `{s}`", "branch `x` from `{s}`",
+                                    "from land-x-1129 at `{s}`"])
+def test_item12_checks_a_backticked_base(based, phrase):
+    r, _, off = based
+    probs = dc.base_problems("- **Do:** " + phrase.format(s=off[:8]) + ".\n", "S1", repo=r)
+    assert len(probs) == 1 and "is not on main" in probs[0], probs
+
+
+def test_item12_still_reads_the_real_brief_phrasings(based):
+    r, on, _ = based
+    s = on[:8]
+    text = (f"S1 and S2 branch from land-s17-1129 at {s}; S4, S6 and S8 branch from main {s}; "
+            f"S5's harness branches from main {s}. Branch `m` from main {s}.")
+    assert dc.BASE_RE.findall(text) == [s] * 4
+    assert dc.base_problems(text, "run", repo=r) == []
