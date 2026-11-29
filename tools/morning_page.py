@@ -207,7 +207,7 @@ def decisions_waiting(root: Path) -> dict:
         err = f"{type(e).__name__}: {e}"
         return {"error": err, "board": None, "open": None, "ladder": None, "ladder_error": err}
     try:
-        ladder, ladder_error = decision_write.ladder(decision_write.load_events(p["questions"])), None
+        ladder, ladder_error = decision_write.queue_ladder(p, decision_write.load_events(p["questions"])), None
     # Any ordinary exception, not only READ_ERRORS: the questions are already read and must reach
     # the page whatever the ladder does (Codex 1344.F2). KeyboardInterrupt/SystemExit still stop.
     except Exception as e:  # noqa: BLE001
@@ -255,7 +255,8 @@ QUESTION_CHARS = 200  # real questions run past 400 characters; the full text is
 
 
 LADDER_INTS = ("climb_at", "agreements_since_correction", "corrections")
-LADDER_OPTIONAL_INTS = ("shown_rulings", "days_since_sample", "days_since_ruling")
+LADDER_OPTIONAL_INTS = ("shown_rulings", "days_since_sample", "days_since_ruling",
+                        "shown_corrections")
 
 
 def _is_int(v) -> bool:
@@ -637,6 +638,9 @@ def _ladder_line(cls: str, c: dict) -> str:
         parts.append(f"last blind ruling {c['days_since_ruling']} days ago")
     if c.get("shown_rulings"):
         parts.append(f"{c['shown_rulings']} shown-lean rulings not counted")
+    if c.get("shown_corrections"):
+        n_sc = c["shown_corrections"]
+        parts.append(f"{n_sc} shown-lean correction" + ("" if n_sc == 1 else "s"))
     return ", ".join(_e(x) for x in parts)
 
 

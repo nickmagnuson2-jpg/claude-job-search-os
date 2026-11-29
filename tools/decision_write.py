@@ -49,7 +49,7 @@ Usage:
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py add --owner <workstream|org> \
       --class <class> --question "..." --option "a: ..." --option "b: ..." --acts "..." \
       --predict a --predict-reason "..." [--usd N|unknown] [--commitment] [--by <session>] \
-      --lean "a: <why>" --rests-on <path>:<line> [--rests-on ...] --if-nothing "..." \
+      (--lean "a: <why>" | --blind) --rests-on <path>:<line> [--rests-on ...] --if-nothing "..." \
       --group time-bound|role|policy [--by-date YYYY-MM-DD (time-bound only)]
       [--why-not-answered "<why the cited ruling does not cover this>"]
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py topic-add --key <slug> --pattern <regex> \
@@ -85,6 +85,20 @@ not be recorded (Q23, Q24, Q36), and resolve wrote no work for anyone, routed or
     rule went. learning_ledger.py reads these as its rulings lane.
   - NONE: `RULING Q12 | option: none | ...` records a ruling that rejects every option (outcome
     new-direction, a correction on the ladder). `none` is reserved: add refuses it as a label.
+
+Blind questions of any class (S26, overnight 2026-11-29). The owner's rule that night: questions
+for him are asked "blind, options only". Before, only a BLIND_CLASSES class could be asked with no
+lean, so a design question asked blind had to be filed under the wrong class, where it counted in
+that class's R1 measure. `add --blind` stores no lean (lean and lean_label None, lean_shown False)
+on any class and keeps the class as given; every reader already reads lean_shown False as blind,
+so the ruling counts as a blind ruling of its own class. --blind with --lean is refused. A question
+whose lean was already shown is never re-asked blind: --blind refuses (lean_already_shown) when the
+queue holds an asked event, open or resolved, under ANY owner (the owner saw the lean whoever asked),
+with the same question text under norm() (lowercased, whitespace runs collapsed, ends stripped) and
+a lean that was shown: stamped lean_shown True, shown by a chat-box capture, or not provably hidden
+(a lean or lean_label stored, or a record hash that no longer matches: fail closed). A reworded
+re-ask passes that check; a chat-box capture that showed a lean still makes the ruling count shown
+(seen_stamps), and the sealed record hash catches a hand-edited stamp.
 """
 import argparse
 import hashlib
@@ -126,6 +140,11 @@ BLIND_CLASSES = {"workstream-status"}
 # D1(4) "A rung lapses after 30 days without a fresh audited sample".
 CLIMB_AT = 20
 LAPSE_DAYS = 30
+# Whether a correction made AFTER a shown lean demotes the class (S16 P2, D-1 for the owner). Off is
+# the 03-plan rule as built: shown rulings are counted apart and never move the rung. The owner,
+# 2026-11-28: "when I have those recommended ones and then I do correct, those corrections should
+# be weighted maybe even more". This switch is the ONLY place that rule lives; tests run both.
+SHOWN_CORRECTION_DEMOTES = False
 SPEND_THRESHOLD_USD = 5.0          # Nick, 2026-11-07: the total a decision commits
 ORG = "org"
 ORG_FILE = "orchestration"         # the organizer's rulings live in its own workstream
@@ -136,6 +155,7 @@ SIGNING_NAMESPACE = "decision-approval"   # v2: approval_signing namespace for b
 QUESTIONS_REL = Path("data/run-manifest/questions.jsonl")
 PREDICTIONS_REL = Path("data/run-manifest/predictions.jsonl")
 TOPICS_REL = Path("data/run-manifest/ruling-topics.jsonl")
+ASKS_REL = Path("data/run-manifest/asks.jsonl")   # tools/ask_capture.py: what the owner saw, per question
 GOALS_REL = Path("data/goals.md")
 PIPELINE_REL = Path("data/job-pipeline.md")
 COMPANIES_REL = Path("data/companies.yaml")
@@ -196,7 +216,7 @@ def paths(main: Path) -> dict:
     return {"main": main, "questions": main / QUESTIONS_REL, "predictions": main / PREDICTIONS_REL,
             "workstreams": main / WORKSTREAMS_REL, "board": main / BOARD_REL,
             "topics": main / TOPICS_REL, "pipeline": main / PIPELINE_REL,
-            "companies": main / COMPANIES_REL}
+            "companies": main / COMPANIES_REL, "asks": main / ASKS_REL}
 
 
 def org_file(p: dict) -> Path:
@@ -582,6 +602,13 @@ def cmd_add(p: dict, a) -> dict:
         for q in open_questions(events).values():
             if q["owner"] == owner and norm(q["question"]) == norm(a.question):
                 raise Refusal("duplicate_question", f"{q['id']} already asks this", existing=q["id"])
+        if lean["lean_shown"] is False:
+            captures, _problems = read_lines(p["asks"]) if "asks" in p else ([], [])
+            shown = shown_before(events, a.question, captures)
+            if shown is not None:
+                raise Refusal("lean_already_shown", f"{shown} asked this with a shown lean; a question "
+                                                    "whose lean was shown is never re-asked blind",
+                              existing=shown)
         # Ids come from BOTH files: an add interrupted between its two appends leaves a prediction
         # with no question, and its id must never be handed out again.
         used = [e["id"] for e in events if e.get("type") == "asked"] + [x.get("id") for x in preds]
@@ -611,15 +638,51 @@ def cmd_add(p: dict, a) -> dict:
     return {"status": "ok", "question": public_view(q), **extra}
 
 
+def capture_shown_ids(captures: list | None) -> set:
+    """Question ids a chat-box capture SHOWED a lean for, at any time: a sealed, unedited ask row
+    with an answer and a shown lean, about one question (primary_qid), as seen_stamps reads it."""
+    out = set()
+    for c in captures or []:
+        if (isinstance(c, dict) and c.get("type") == "ask" and c.get("answer") is not None
+                and c.get("shown_lean") and record_hash(c) == c.get("record_hash")):
+            qid = primary_qid(c)
+            if qid is not None:
+                out.add(qid)
+    return out
+
+
+def lean_was_shown(e: dict, via_box: set) -> bool:
+    """Whether an asked event's lean may have reached the owner. Fails closed (Grok r1 F2): a lean
+    or lean_label stored, or an edited record, counts as shown, so a hand-flipped stamp never opens
+    a blind re-ask."""
+    return (e.get("lean_shown") is True or e.get("id") in via_box
+            or e.get("lean") is not None or e.get("lean_label") is not None
+            or record_hash(e) != e.get("record_hash"))
+
+
+def shown_before(events: list, question: str, captures: list | None = None):
+    """The id of an asked event, open or resolved, under any owner (Fable r1 F1), with the same
+    question under norm() whose lean was shown (lean_was_shown), else None; the first such event
+    wins. Captures are the chat-box rows (capture_shown_ids)."""
+    via_box = capture_shown_ids(captures)
+    for e in events:
+        if (e.get("type") == "asked" and norm(e.get("question") or "") == norm(question)
+                and lean_was_shown(e, via_box)):
+            return e.get("id")
+    return None
+
+
 def lean_fields(p: dict, a, labels: list) -> dict:
     """The fields rule 8 requires on every new question: the lean (an option label and why), the
     data lines it rests on (each must exist in the main checkout), what happens if Nick does
     nothing, and the group (time-bound needs a date; no other group takes one).
-    A class in BLIND_CLASSES takes NO lean: one given is refused, so a shown lean can never be
-    stored on a question the ladder counts as blind. Its other fields are context and stay."""
-    blind = a.cls in BLIND_CLASSES
+    A class in BLIND_CLASSES, or any class with --blind, takes NO lean: one given is refused, so a
+    shown lean can never be stored on a question the ladder counts as blind. Its other fields are
+    context and stay."""
+    blind = a.cls in BLIND_CLASSES or bool(getattr(a, "blind", False))
     if blind and a.lean is not None:
-        raise Refusal("lean_on_blind_class", f"{a.cls} is asked blind (BLIND_CLASSES): drop --lean")
+        why = "BLIND_CLASSES" if a.cls in BLIND_CLASSES else "--blind"
+        raise Refusal("lean_on_blind_class", f"{a.cls} is asked blind here ({why}): drop --lean")
     if not blind and a.lean is None:
         raise Refusal("lean_required", f"--lean is required for class {a.cls} (rule 8)")
     for name, val in (("lean", a.lean), ("if-nothing", a.if_nothing)):
@@ -980,7 +1043,80 @@ def cmd_takeover(p: dict, a) -> dict:
             "unrouted": [q for q in qs if q["route"].startswith("UNROUTED")]}
 
 
-def ladder(events: list, now: datetime | None = None) -> dict:
+QID_RE = re.compile(r"\bQ(\d+)\b")
+LEADING_QID_RE = re.compile(r"^\s*(Q\d+)\s*:")
+
+
+def primary_qid(c: dict):
+    """The one question a capture is about: the only Q id in its header, else a leading "Qn:" in
+    its text, else its only Q id. A capture citing another question ("Q51: ... (see Q23)") is
+    still Q51's (Grok r1 F2); anything else ambiguous is None."""
+    head = sorted(set(QID_RE.findall(c.get("header") or "")))
+    if len(head) == 1:
+        return f"Q{head[0]}"
+    m = LEADING_QID_RE.match(c.get("question") or "")
+    if m:
+        return m.group(1)
+    qids = c.get("qids") or []
+    return qids[0] if len(qids) == 1 else None
+
+
+def _instant(at):
+    """An ISO time as an aware datetime, or None. Queue events say "+00:00", transcripts ".000Z";
+    compared as strings the same second sorts wrong (Grok r1 F3)."""
+    try:
+        d = datetime.fromisoformat(str(at).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
+def seen_stamps(events: list, captures: list | None) -> dict:
+    """{question id: "shown" | "bare"} from chat-box captures (S16 P2, tools/ask_capture.py).
+    "shown": some capture of that question SHOWED a lean, at any time up to its resolve (asking
+    before filing is common: Fable r1 F2); it upgrades the ruling to shown. "bare": the only
+    usable captures, between filing and resolve, showed none. Bare is NOT proof the owner was blind,
+    since list, takeover, NEEDS-NICK and the morning page still print leans (Fable r1 F1, P0), so
+    ladder() counts it and never lets it move a rung. A capture is used only when it is a sealed,
+    unedited ask row with an answer, about one resolved question (primary_qid)."""
+    filed = {e["id"]: _instant(e.get("at")) for e in events if e.get("type") == "asked"}
+    done = {e["id"]: _instant(e.get("at")) for e in events if e.get("type") == "resolved"}
+    out = {}
+    for c in captures or []:
+        if not isinstance(c, dict) or c.get("type") != "ask" or c.get("answer") is None:
+            continue
+        if record_hash(c) != c.get("record_hash"):
+            continue
+        qid, at = primary_qid(c), _instant(c.get("at"))
+        if qid not in done or at is None or done[qid] is None or at > done[qid]:
+            continue
+        if c.get("shown_lean"):
+            out[qid] = "shown"
+        elif filed.get(qid) is not None and at >= filed[qid]:
+            out.setdefault(qid, "bare")
+    return out
+
+
+def queue_ladder(p: dict, events: list, now: datetime | None = None) -> dict:
+    """ladder() over the queue with the main checkout's capture ledger: the one call `check` and
+    the morning page make, so the two never disagree. A missing ledger is the old ladder; an
+    unreadable line in it is skipped (the capture is evidence for a stamp, never a gate)."""
+    captures, _problems = read_lines(p["asks"]) if "asks" in p else ([], [])
+    return ladder(events, now, captures=captures)
+
+
+def asks_problems(p: dict) -> list:
+    """Unreadable or edited capture rows, for `check` to list apart (Fable r1 F6): a skipped row
+    silently changes a stamp, but it is evidence, not the queue, so it never fails `check`."""
+    if "asks" not in p:
+        return []
+    rows, problems = read_lines(p["asks"])
+    return problems + [f"asks row {r.get('key', '?')[:12]}: edited outside the tool"
+                       for r in rows if record_hash(r) != r.get("record_hash")]
+
+
+def ladder(events: list, now: datetime | None = None, captures: list | None = None,
+           shown_correction_demotes: bool | None = None) -> dict:
     """THE trust-ladder count, per class: the one function `check` and the morning page read.
     Rules from the rulings only (output/codify-ui-102726/03-plan.md, closed 2026-10-28):
       D2: a class climbs R1 -> R2 on 20 held-out items with zero corrections; under 20 stays R1.
@@ -999,7 +1135,15 @@ def ladder(events: list, now: datetime | None = None) -> dict:
     Shown-lean rulings are counted apart and never feed the rung. A first pick (S6 `pick`) is
     COUNTED only, never fed to the rung (FIRST_PICKS_NOTE; Fable + Grok r1 F1): the rung and
     every other counter read exactly as they would with no pick events. A new-direction ruling
-    (option none) is a correction. Order is the resolve time."""
+    (option none) is a correction. Order is the resolve time.
+    S16 P2: a capture that SHOWED the owner a lean makes the ruling shown, whatever was filed
+    (shown_from_capture). A bare capture is counted (bare_first_asks, bare_first_ask_corrections)
+    and changes nothing else until P3 hides the lean on every surface. stamped_from_capture counts
+    rulings with any usable capture.
+    Shown corrections are always counted (shown_corrections); whether they also demote is
+    SHOWN_CORRECTION_DEMOTES. Shown agreements never climb under either setting."""
+    demotes = SHOWN_CORRECTION_DEMOTES if shown_correction_demotes is None else shown_correction_demotes
+    seen = seen_stamps(events, captures)
     now = now or datetime.now(timezone.utc)
     cls_of = {e["id"]: e.get("class") for e in events if e.get("type") == "asked"}
     res = sorted((e for e in events if e.get("type") == "resolved" and e.get("id") in cls_of),
@@ -1011,7 +1155,9 @@ def ladder(events: list, now: datetime | None = None) -> dict:
             "amendments": 0, "agreements_since_correction": 0, "last_sample_at": None,
             "days_since_sample": None, "lapsed": False, "last_ruling_at": None,
             "days_since_ruling": None, "first_picks": 0, "first_pick_corrections": 0,
-            "new_directions": 0, "last_shown_ruling_at": None, "days_since_shown_ruling": None})
+            "new_directions": 0, "last_shown_ruling_at": None, "days_since_shown_ruling": None,
+            "shown_corrections": 0, "stamped_from_capture": 0, "shown_from_capture": 0,
+            "bare_first_asks": 0, "bare_first_ask_corrections": 0})
         outcome = e.get("outcome")
         if e.get("first_pick") is not None:
             c["first_picks"] += 1
@@ -1019,9 +1165,26 @@ def ladder(events: list, now: datetime | None = None) -> dict:
                 c["first_pick_corrections"] += 1
         if outcome == "new-direction":          # counted shown or blind (Fable r2 3.F6)
             c["new_directions"] += 1
-        if e.get("lean_shown") is True:
+        stamp = seen.get(e["id"])
+        if stamp is not None:
+            c["stamped_from_capture"] += 1
+        if stamp == "bare":
+            c["bare_first_asks"] += 1
+            if outcome in CORRECTING:
+                c["bare_first_ask_corrections"] += 1
+        if stamp == "shown" and e.get("lean_shown") is not True:
+            c["shown_from_capture"] += 1
+        shown = stamp == "shown" or e.get("lean_shown") is True
+        if shown:
             c["shown_rulings"] += 1
             c["last_shown_ruling_at"] = e.get("at")
+            if outcome in CORRECTING:
+                c["shown_corrections"] += 1
+                if demotes:
+                    c["corrections"] += 1
+                    c["agreements_since_correction"] = 0
+                    c["last_sample_at"] = None
+                    c["rung"] = "R1"
             continue
         c["blind_rulings"] += 1
         c["last_ruling_at"] = e.get("at")
@@ -1119,7 +1282,7 @@ def cmd_check(p: dict) -> tuple[dict, int]:
              "promote": promote, "overrides": overrides, "citations": cited,
              "unwritten_next": unwritten, "first_picks": FIRST_PICKS_NOTE,
              "rule_candidates_open": [c["id"] for c in rule_candidates(events) if not c["closed"]],
-             "ladder": ladder(events)},
+             "ladder": queue_ladder(p, events), "asks_problems": asks_problems(p)},
             (1 if problems else 0))
 
 
@@ -1141,7 +1304,11 @@ def parser() -> argparse.ArgumentParser:
     add.add_argument("--by", default="unknown", help="the session adding the question")
     add.add_argument("--dry-run", action="store_true")
     add.add_argument("--lean", default=None,
-                     help="'<option label>: <why>', shown to Nick (rule 8); refused on a BLIND_CLASSES class")
+                     help="'<option label>: <why>', shown to Nick (rule 8); refused with --blind or on a "
+                          "BLIND_CLASSES class")
+    add.add_argument("--blind", action="store_true",
+                     help="ask with NO lean, any class (the class is kept); refused with --lean, and "
+                          "for a question already asked with a shown lean")
     add.add_argument("--rests-on", action="append", required=True,
                      help="'<repo-relative path>:<line>' the lean rests on; repeatable")
     add.add_argument("--if-nothing", required=True, help="what happens if Nick does nothing")

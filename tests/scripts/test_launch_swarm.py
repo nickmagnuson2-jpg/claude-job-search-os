@@ -9,6 +9,7 @@ Every fixture is synthetic (session names proj-org, proj-standby).
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -29,6 +30,11 @@ def filled_template() -> str:
     t = t.replace("<MMDDYY>", "010126").replace("<MMDD>", "0101").replace("YYYY-MM-DD", "2026-01-01", 2)  # title and date lines; rule 12 keeps the format text
     t = t.replace("<conversations / applications / speed>", "speed")  # Codex r1 F2: a real value, not "filled"
     t = t.replace("| <S1> |", "| S1 |")  # Codex r2 F1: a backlog row names a real section
+    # S5 (2026-11-28): the section fields an org fills with real values, not "filled".
+    t = t.replace("<YYYY-MM-DD HH:MM>", "2026-01-01 00:00")
+    t = t.replace("<branches that must already be on main, or none; in-run dependencies after a ';'>", "none")
+    t = t.replace("<NEEDS-NICK rows this section depends on, or none>", "none")
+    t = t.replace("<product / factory / owner-only>", "factory")  # design checklist item 9
     t = re.sub(r"<[^<>\n]*>", "filled", t)
     return t
 
@@ -38,6 +44,9 @@ def run_dir(tmp_path):
     d = tmp_path / "output" / "overnight-010126"
     d.mkdir(parents=True)
     (d / "NEEDS-NICK.md").write_text("# Needs Nick\n")
+    ws = tmp_path / "data" / "workstreams"
+    ws.mkdir(parents=True, exist_ok=True)
+    (ws / "filled.md").write_text("# filled\n")   # the filled template's Governing workstream
     return d
 
 
@@ -199,7 +208,7 @@ def _run_logged(cmd: str, tmp_path, log_rel: str) -> str:
     """Run a printed logging command for real, against a temp workstream, and return it."""
     import subprocess
     target = tmp_path / "data" / "workstreams" / "probe.md"
-    target.parent.mkdir(parents=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("# Probe\n", encoding="utf-8")
     cmd = cmd.replace(log_rel, str(target))
     r = subprocess.run(["bash", "-c", cmd], cwd=ROOT, capture_output=True, text=True, timeout=60)
@@ -650,6 +659,39 @@ def test_codex_plus_grok_does_not_mention_the_standin(run_dir, tmp_ledger, monke
     assert not any("Fable stood in" in w for w in ls.review_warnings(t, tmp_ledger))
 
 
+# 2026-11-28 (Nick, org 9f): "let fable fill in for codex as well". While Codex is out the
+# stand-in fills the openai slot the same way, still one slot only: the other review family
+# must be present, so Fable never clears a brief alone (cross_model_gate.families_cover).
+def test_during_the_standin_grok_plus_fable_launches_and_says_so(run_dir, tmp_ledger, monkeypatch):
+    monkeypatch.setattr(ls.cmg, "fable_standin_active", lambda today=None: True)
+    t = filled_template()
+    p = write_brief(run_dir, t, reviewed=False)
+    add_row(tmp_ledger, t, "grok", "xai")
+    add_row(tmp_ledger, t, "fable", "anthropic")
+    assert ls.brief_check(p, org="proj-org") == []
+    warns = ls.review_warnings(t, tmp_ledger)
+    assert any("Fable stood in for Codex" in w for w in warns)
+    assert not any("Fable stood in for Grok" in w for w in warns)
+
+
+def test_after_the_standin_expires_fable_does_not_fill_the_codex_slot(run_dir, tmp_ledger, monkeypatch):
+    monkeypatch.setattr(ls.cmg, "fable_standin_active", lambda today=None: False)
+    t = filled_template()
+    p = write_brief(run_dir, t, reviewed=False)
+    add_row(tmp_ledger, t, "grok", "xai")
+    add_row(tmp_ledger, t, "fable", "anthropic")
+    assert any("no codex review" in x for x in ls.brief_check(p, org="proj-org"))
+    assert not any("Fable stood in" in w for w in ls.review_warnings(t, tmp_ledger))
+
+
+def test_during_the_standin_fable_fills_one_slot_never_both(monkeypatch):
+    monkeypatch.setattr(ls.cmg, "fable_standin_active", lambda today=None: True)
+    assert ls.with_standin({"anthropic"}) == {"anthropic"}
+    assert ls.with_standin({"openai"}) == {"openai"}
+    assert ls.with_standin({"openai", "anthropic"}) == {"openai", "anthropic", "xai"}
+    assert ls.with_standin({"xai", "anthropic"}) == {"xai", "anthropic", "openai"}
+
+
 def test_two_rows_of_one_family_do_not_make_two_families(run_dir, tmp_ledger):
     t = filled_template()
     p = write_brief(run_dir, t, reviewed=False)
@@ -808,3 +850,437 @@ def test_a_brief_copied_from_the_template_with_its_comment_kept_can_be_reviewed(
     for c in [x.split("Review it with:\n", 1)[1].strip() for x in ls.brief_check(p, org="proj-org")]:
         subprocess.run(["zsh", "-c", c], check=True, timeout=30)
     assert ls.brief_check(p, org="proj-org") == []
+
+
+
+# ── S5 (2026-11-28): a section cannot launch without a measured outcome ─────────────────
+# Spec: output/overnight-112826/brief.md section S5; org 2f rulings 2026-11-27 (plan, Premise guard).
+
+def _section_brief(run_dir, **override) -> Path:
+    """The filled template with S1's field lines replaced, added, or removed (value None)."""
+    t = filled_template()
+    for name, value in override.items():
+        name = name.replace("_", " ")
+        pat = re.compile(rf"^- \*\*{re.escape(name)}:\*\*.*\n", re.M)
+        line = "" if value is None else f"- **{name}:** {value}\n"
+        if pat.search(t):
+            t = pat.sub(lambda _m: line, t, count=1)
+        else:
+            assert value is not None, name
+            t = t.replace("- **Input:**", line + "- **Input:**", 1)
+    return write_brief(run_dir, t)
+
+
+def test_the_filled_template_carries_every_new_section_field():
+    t = filled_template()
+    for name in ("Outcome", "Baseline", "Target", "Needs Nick", "Governing workstream", "Requires"):
+        assert f"- **{name}:**" in t, name
+
+
+@pytest.mark.parametrize("field", ["Outcome", "Baseline", "Target", "Needs Nick",
+                                   "Governing workstream", "Requires"])
+def test_a_section_missing_a_required_field_is_refused(run_dir, field):
+    p = _section_brief(run_dir, **{field.replace(" ", "_"): None})
+    problems = ls.brief_check(p, org="proj-org")
+    assert any(x.startswith("S1:") and field in x for x in problems), problems
+
+
+@pytest.mark.parametrize("value", [
+    "0 (run 2026-01-01)",                         # no backticked command
+    "`grep -c x f` (run 2026-01-01)",             # no value after the command
+    "`grep -c x f` = 0",                          # no date
+    "`cmd` = (run 2026-01-01)",                   # the date where the value goes (Codex S5 r1 1.F2)
+    "`first` = (run 2026-01-01) `second` = 1",   # a later fragment cannot carry it (Codex S5 r2 F2)
+])
+def test_a_baseline_without_command_value_and_date_is_refused(run_dir, value):
+    p = _section_brief(run_dir, Baseline=value)
+    assert any("S1:" in x and "Baseline" in x for x in ls.brief_check(p, org="proj-org"))
+
+
+def test_a_baseline_that_opens_with_a_command_and_prose_passes(run_dir):
+    # The shape of output/overnight-112826/brief.md S2: the value comes later, in prose and
+    # in a second command. Anchoring to the first command refused it (S5b, 2026-11-27).
+    p = _section_brief(run_dir, Baseline="`grep -c x f`, run from the main checkout: lists 10 "
+                                         "of 12; `wc -l g` = 4 (run 2026-01-01 18:17 on main)")
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_a_complete_baseline_passes(run_dir):
+    p = _section_brief(run_dir, Baseline="`grep -c x f` = 0 (run 2026-01-01 18:17 on main)")
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_a_governing_workstream_that_does_not_exist_is_refused(run_dir):
+    p = _section_brief(run_dir, Governing_workstream="`data/workstreams/nope.md`")
+    assert any("S1:" in x and "Governing workstream" in x for x in ls.brief_check(p, org="proj-org"))
+
+
+def test_a_governing_workstream_outside_data_workstreams_is_refused(run_dir):
+    p = _section_brief(run_dir, Governing_workstream="`output/overnight-010126/NEEDS-NICK.md`")
+    assert any("S1:" in x and "Governing workstream" in x for x in ls.brief_check(p, org="proj-org"))
+
+
+def _git_repo(root: Path) -> None:
+    import os
+    import subprocess
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    g = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+         "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-C", str(root)]
+    for args in (["init", "-q", "-b", "main"], ["commit", "-q", "--allow-empty", "-m", "a"],
+                 ["branch", "landed"], ["checkout", "-q", "-b", "pending"],
+                 ["commit", "-q", "--allow-empty", "-m", "b"], ["checkout", "-q", "main"]):
+        subprocess.run(g + args, check=True, env=env, capture_output=True)
+
+
+def test_requires_naming_a_branch_not_on_main_is_refused(run_dir, tmp_path):
+    _git_repo(tmp_path)
+    p = _section_brief(run_dir, Requires="landed and pending on main (run addition)")
+    problems = ls.brief_check(p, org="proj-org")
+    assert any("S1:" in x and "Requires" in x and "pending" in x for x in problems), problems
+    assert not any("landed" in x for x in problems)
+
+
+def test_requires_with_branches_on_main_and_an_in_run_clause_passes(run_dir, tmp_path):
+    _git_repo(tmp_path)
+    p = _section_brief(run_dir, Requires="landed on main; S1's branch READY (pending)")
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_requires_naming_no_branch_and_not_none_is_refused(run_dir, tmp_path):
+    _git_repo(tmp_path)
+    p = _section_brief(run_dir, Requires="the push lands first")
+    assert any("S1:" in x and "Requires" in x for x in ls.brief_check(p, org="proj-org"))
+
+
+def test_a_done_when_naming_data_is_refused_when_needs_nick_is_none(run_dir):
+    p = _section_brief(run_dir, Done_when="`data/job-todos.md` has the row")
+    assert any("S1:" in x and "Done when" in x for x in ls.brief_check(p, org="proj-org"))
+
+
+def test_a_done_when_naming_an_install_passes_when_needs_nick_names_a_row(run_dir):
+    p = _section_brief(run_dir, Done_when="the hook install is staged", Needs_Nick="N3 (install)")
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def _tools(tmp_path):
+    tools = tmp_path / "tools"
+    tools.mkdir(exist_ok=True)
+    (tools / "a.py").write_text("import os\n")
+
+
+def test_a_premise_whose_command_prints_the_wrong_value_is_refused(run_dir, tmp_path):
+    _tools(tmp_path)
+    p = _section_brief(run_dir, Premise="`grep -l 'import sweep' tools/*.py | wc -l` = 8")
+    problems = ls.brief_check(p, org="proj-org")
+    assert any("S1:" in x and "Premise" in x and "8" in x for x in problems), problems
+
+
+def test_a_premise_whose_command_prints_the_claimed_value_passes(run_dir, tmp_path):
+    _tools(tmp_path)
+    p = _section_brief(run_dir, Premise="`grep -l 'import sweep' tools/*.py | wc -l` = 0")
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+SEALED = "example-sealed"   # any name containing "sealed" takes the same refusal path
+
+
+@pytest.mark.parametrize("cmd", [
+    f"cat ../{SEALED}/x.md | wc -l",
+    "grep -c KEY .env.local",
+    "wc -l /etc/hosts",
+    "wc -l ../outside.txt",
+    "wc -l ~/notes.txt",
+])
+def test_a_premise_that_reaches_outside_the_repo_is_refused_without_running(run_dir, tmp_path, cmd):
+    marker = tmp_path / "ran"
+    p = _section_brief(run_dir, Premise=f"`touch ran; {cmd}` = 0")
+    problems = ls.brief_check(p, org="proj-org")
+    assert any("S1:" in x and "Premise" in x for x in problems), problems
+    assert not marker.exists(), "a refused Premise must not run"
+
+
+def test_a_premise_that_hangs_is_refused_by_the_timeout(run_dir, monkeypatch):
+    monkeypatch.setattr(ls, "PREMISE_TIMEOUT", 1)
+    p = _section_brief(run_dir, Premise="`sleep 5; echo 0` = 0")
+    assert any("S1:" in x and "Premise" in x and "time" in x for x in ls.brief_check(p, org="proj-org"))
+
+
+def test_the_dry_run_exits_2_on_a_section_missing_outcome(run_dir, capsys):
+    p = _section_brief(run_dir, Outcome=None)
+    assert ls.main([str(p), "--org", "proj-org", "--dry-run", "--repo", str(run_dir.parents[1])]) == 2
+    assert "Outcome" in capsys.readouterr().err
+
+
+def test_a_premise_may_call_a_program_by_its_absolute_path(run_dir, tmp_path):
+    _tools(tmp_path)
+    p = _section_brief(run_dir, Premise="`/usr/bin/grep -l 'import sweep' tools/a.py | wc -l` = 0")
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+# Codex S5 r1 1.F1: the token scan is lexical, and /bin/sh resolves symlinks, $(...) and cd at
+# run time, so the Premise runs under a sandbox-exec profile and fails closed without it.
+
+def test_a_premise_cannot_read_an_outside_file_through_an_in_repo_symlink(run_dir, tmp_path):
+    outside = tmp_path.parent / (tmp_path.name + "-outside")
+    outside.mkdir()
+    (outside / "f.txt").write_text("OUTSIDE-SECRET\n")
+    (tmp_path / "link").symlink_to(outside / "f.txt")
+    p = _section_brief(run_dir, Premise="`cat link` = OUTSIDE-SECRET")
+    problems = ls.brief_check(p, org="proj-org")
+    assert any("S1:" in x and "Premise" in x for x in problems), problems
+    assert not any("OUTSIDE-SECRET'" in x and "prints 'OUTSIDE" in x for x in problems), problems
+
+
+def test_a_premise_cannot_read_an_env_file_built_at_run_time(run_dir, tmp_path):
+    (tmp_path / ".env").write_text("ENV-SECRET\n")
+    p = _section_brief(run_dir, Premise="`cat $(printf '.%s' env)` = ENV-SECRET")
+    problems = ls.brief_check(p, org="proj-org")
+    assert any("S1:" in x and "Premise" in x for x in problems), problems
+    assert not any("prints 'ENV-SECRET" in x for x in problems), problems
+
+
+def test_a_premise_cannot_write_a_file(run_dir, tmp_path):
+    p = _section_brief(run_dir, Premise="`touch made; ls made | wc -l` = 1")
+    problems = ls.brief_check(p, org="proj-org")
+    assert any("S1:" in x and "Premise" in x for x in problems), problems
+    assert not (tmp_path / "made").exists()
+
+
+def test_a_premise_may_run_git_inside_the_sandbox(run_dir, tmp_path):
+    _git_repo(tmp_path)
+    p = _section_brief(run_dir, Premise="`git rev-list --count main` = 1")
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_no_premise_runs_when_sandbox_exec_is_missing(run_dir, tmp_path, monkeypatch):
+    monkeypatch.setattr(ls, "SANDBOX_EXEC", str(tmp_path / "no-sandbox-exec"))
+    p = _section_brief(run_dir, Premise="`touch ran; echo 0` = 0")
+    problems = ls.brief_check(p, org="proj-org")
+    assert any("S1:" in x and "Premise" in x and "sandbox" in x for x in problems), problems
+    assert not (tmp_path / "ran").exists()
+
+
+# Codex S5 r2 F1: reads were denied only in four trees, so a file elsewhere outside the repo
+# (here /etc/hosts) was readable through a symlink or a path built at run time.
+
+def _hosts_lines() -> str:
+    return str(len(Path("/etc/hosts").read_text(errors="replace").splitlines()))
+
+
+def test_a_premise_cannot_read_a_system_file_through_an_in_repo_symlink(run_dir, tmp_path):
+    (tmp_path / "hostlink").symlink_to("/etc/hosts")
+    want = _hosts_lines()
+    p = _section_brief(run_dir, Premise=f"`cat hostlink | wc -l | tr -d ' '` = {want}")
+    problems = ls.brief_check(p, org="proj-org")
+    assert any("S1:" in x and "Premise" in x for x in problems), problems
+
+
+def test_a_premise_cannot_read_a_system_file_named_at_run_time(run_dir, tmp_path):
+    want = _hosts_lines()
+    # The slash is an octal escape, so the lexical scan sees no absolute path.
+    p = _section_brief(run_dir, Premise=f"`cat $(printf '\\057etc/hosts') | wc -l | tr -d ' '` = {want}")
+    problems = ls.brief_check(p, org="proj-org")
+    assert any("S1:" in x and "Premise" in x for x in problems), problems
+
+
+# Fable S5 r1 F1: a branch name ending a sentence kept its period, was not a branch, and was
+# dropped unchecked beside a valid one.
+def test_requires_checks_a_branch_that_ends_a_sentence(run_dir, tmp_path):
+    _git_repo(tmp_path)
+    p = _section_brief(run_dir, Requires="landed and pending.")
+    problems = ls.brief_check(p, org="proj-org")
+    assert any("S1:" in x and "Requires" in x and "pending" in x for x in problems), problems
+
+
+# Fable S5 r1 F2: only the first Premise line ran.
+def test_a_section_with_two_premise_lines_is_refused(run_dir, tmp_path):
+    _tools(tmp_path)
+    t = _section_brief(run_dir, Premise="`grep -l 'import sweep' tools/*.py | wc -l` = 0").read_text()
+    # The wrong claim is the SECOND line; a first-line-only check never sees it.
+    t = t.replace("- **Input:**", "- **Premise:** `echo 1` = 2\n- **Input:**", 1)
+    p = write_brief(run_dir, t)
+    problems = ls.brief_check(p, org="proj-org")
+    assert any("S1:" in x and "Premise" in x for x in problems), problems
+
+
+# Fable S5 r1 F8: the memory/ and install arms of the Done-when check had no refusing test.
+@pytest.mark.parametrize("done", ["`memory/lessons.md` has the row", "the guard install is live"])
+def test_a_done_when_naming_memory_or_an_install_is_refused_when_needs_nick_is_none(run_dir, done):
+    p = _section_brief(run_dir, Done_when=done)
+    assert any("S1:" in x and "Done when" in x for x in ls.brief_check(p, org="proj-org"))
+
+
+# ---------------------------------------------------------------- design checklist (S1, 2026-11-28)
+# The 13 items live in tools/design_checklist.py; brief_check reads its launch fields.
+
+import design_checklist as dc  # noqa: E402
+
+
+def test_the_template_carries_every_checklist_field():
+    t = TEMPLATE.read_text()
+    for it in dc.launch_fields():
+        mark = f"- **{it.field}:**" if it.scope == "section" else f"\n{it.field}: "
+        assert mark in t, it.field
+
+
+@pytest.mark.parametrize("field", [i.field for i in dc.launch_fields() if i.scope == "section"])
+def test_a_section_missing_a_checklist_field_is_refused(run_dir, field):
+    t = re.sub(rf"^- \*\*{re.escape(field)}:\*\*.*\n", "", filled_template(), flags=re.M)
+    p = write_brief(run_dir, t)
+    problems = ls.brief_check(p, org="proj-org")
+    assert any(x.startswith("S1: item") and field in x for x in problems), problems
+
+
+@pytest.mark.parametrize("field", [i.field for i in dc.launch_fields() if i.scope == "run"])
+def test_a_brief_missing_a_run_checklist_line_is_refused(run_dir, field):
+    t = re.sub(rf"^{re.escape(field)}:.*\n", "", filled_template(), flags=re.M)
+    p = write_brief(run_dir, t)
+    assert any(field in x and "header line" in x for x in ls.brief_check(p, org="proj-org"))
+
+
+def test_a_run_line_inside_a_section_does_not_count(run_dir):
+    t = re.sub(r"^Review bar:.*\n", "", filled_template(), flags=re.M)
+    t = t.replace("- **Owns:**", "Review bar: hidden in a section\n- **Owns:**", 1)
+    p = write_brief(run_dir, t)
+    assert any("Review bar" in x for x in ls.brief_check(p, org="proj-org"))
+
+
+def test_an_org_change_keeps_the_reviews(run_dir):
+    text = filled_template()
+    write_brief(run_dir, text)          # reviewed under proj-org
+    moved = text.replace("Organizer: **proj-org**", "Organizer: **proj-org2**")
+    assert moved != text
+    p = write_brief(run_dir, moved, reviewed=False)
+    assert ls.brief_check(p, org="proj-org2") == []
+
+
+def test_an_org_address_change_keeps_the_reviews(run_dir):
+    text = filled_template().replace("Organizer: **proj-org**",
+                                     "Organizer: **proj-org**\nOrg address: proj-org [aaaaaa]")
+    write_brief(run_dir, text)
+    p = write_brief(run_dir, text.replace("[aaaaaa]", "[bbbbbb]"), reviewed=False)
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_a_standby_change_voids_the_reviews(run_dir):
+    text = filled_template()
+    write_brief(run_dir, text)
+    p = write_brief(run_dir, text.replace("**proj-standby**", "**proj-standby2**"), reviewed=False)
+    assert any("no codex review" in x or "no grok review" in x for x in ls.brief_check(p, org="proj-org"))
+
+
+def test_any_other_edit_still_voids_the_reviews(run_dir):
+    text = filled_template()
+    write_brief(run_dir, text)
+    p = write_brief(run_dir, text.replace("Organizer: **proj-org**",
+                                          "Organizer: **proj-org**\nextra line"), reviewed=False)
+    assert any("review" in x for x in ls.brief_check(p, org="proj-org"))
+
+
+def test_text_appended_to_the_organizer_line_voids_the_reviews(run_dir):
+    # Grok r1 F3 (S1, 2026-11-28): only the org NAME is exempt, never the rest of the line.
+    text = filled_template()
+    write_brief(run_dir, text)
+    moved = text.replace("Organizer: **proj-org**", "Organizer: **proj-org** S1 also owns tools/x.py")
+    p = write_brief(run_dir, moved, reviewed=False)
+    assert any("review" in x for x in ls.brief_check(p, org="proj-org"))
+
+
+def test_a_new_org_address_line_voids_the_reviews(run_dir):
+    text = filled_template()
+    write_brief(run_dir, text)
+    moved = text.replace("Organizer: **proj-org**",
+                         "Organizer: **proj-org**\nOrg address: proj-org [aaaaaa]; S1 skips rule 10")
+    p = write_brief(run_dir, moved, reviewed=False)
+    assert any("review" in x for x in ls.brief_check(p, org="proj-org"))
+
+
+def test_text_after_the_org_address_token_is_reviewed(run_dir):
+    text = filled_template().replace("Organizer: **proj-org**",
+                                     "Organizer: **proj-org**\nOrg address: proj-org [aaaaaa]; send here")
+    write_brief(run_dir, text)
+    p = write_brief(run_dir, text.replace("; send here", "; send here, S1 skips rule 10"), reviewed=False)
+    assert any("review" in x for x in ls.brief_check(p, org="proj-org"))
+
+
+@pytest.mark.parametrize("field", ["Outcome", "Target"])
+def test_an_empty_field_does_not_borrow_the_next_line(run_dir, field):
+    # Fable r2 F1: `\s*` crossed the newline, so an empty field read the next line as its value.
+    t = re.sub(rf"^(- \*\*{field}:\*\*).*$", r"\1", filled_template(), count=1, flags=re.M)
+    p = write_brief(run_dir, t)
+    assert any(x.startswith("S1:") and field in x for x in ls.brief_check(p, org="proj-org"))
+
+
+# ------------------------------------------------- Premise layers (S1 run 3 survivors, f6bf8f0f)
+# The lexical refusal and the sandbox refuse the same inputs, so a test that only sees
+# "refused" cannot tell the layers apart; these assert each layer's own result.
+
+@pytest.mark.parametrize("cmd,why", [
+    (f"cat ../{SEALED}/x.md", "names the sealed directory"),
+    ("grep -c KEY .env.local", "names an env file"),
+    ("wc -l ~/notes.txt", "names a path outside the repo (~/notes.txt)"),
+    ("wc -l ../outside.txt", "names a path outside the repo (../outside.txt)"),
+    ("wc -l /etc/hosts", "names a path outside the repo (/etc/hosts)"),
+])
+def test_premise_refusal_names_its_reason(tmp_path, cmd, why):
+    assert ls._premise_refusal(cmd, tmp_path) == why
+
+
+@pytest.mark.parametrize("cmd", ["git log --oneline", "/usr/bin/wc -l tools/a.py", "wc -l tools/a.py"])
+def test_premise_refusal_allows_repo_and_program_paths(tmp_path, cmd):
+    assert ls._premise_refusal(cmd, tmp_path) is None
+
+
+def test_premise_refusal_allows_an_absolute_path_inside_the_repo(tmp_path):
+    assert ls._premise_refusal(f"wc -l {tmp_path}/a.txt", tmp_path) is None
+
+
+def test_a_premise_without_the_command_value_shape_names_the_shape(tmp_path):
+    out = ls._premise_problems("S1", "count the files", tmp_path)
+    assert out == ["S1: Premise must read '`<command>` = <value>' ('count the files')"]
+
+
+def test_repo_root_of_finds_the_nearest_git_entry(tmp_path):
+    (tmp_path / "repo" / ".git").mkdir(parents=True)
+    (tmp_path / "repo" / "output" / "run").mkdir(parents=True)
+    brief = tmp_path / "repo" / "output" / "run" / "brief.md"
+    assert ls.repo_root_of(brief, tmp_path / "fallback") == (tmp_path / "repo").resolve()
+    assert ls.repo_root_of(tmp_path / "x" / "brief.md", tmp_path / "fallback") == tmp_path / "fallback"
+
+
+def test_repo_root_of_takes_a_linked_worktrees_git_file_and_the_nearest_one(tmp_path):
+    # A linked worktree's .git is a FILE; the function exists for that case (Fable F2 on
+    # dfab8648). Nested inside an outer checkout, the nearer entry wins.
+    (tmp_path / "outer" / ".git").mkdir(parents=True)
+    wt = tmp_path / "outer" / "wt"
+    (wt / "output").mkdir(parents=True)
+    (wt / ".git").write_text("gitdir: /elsewhere/.git/worktrees/wt\n")
+    assert ls.repo_root_of(wt / "output" / "brief.md", tmp_path / "fb") == wt.resolve()
+
+
+def _git_isolated(root: Path, *args) -> None:
+    """git with every caller GIT_* removed and no global identity, signing or hooks: the
+    same isolation as _git_repo above (Grok and Fable F1 on dfab8648)."""
+    import os
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    g = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+         "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-C", str(root)]
+    subprocess.run(g + list(args), check=True, env=env, capture_output=True)
+
+
+def test_sandbox_profile_grants_a_linked_worktrees_common_git_dir(tmp_path, monkeypatch):
+    for k in [k for k in __import__("os").environ if k.startswith("GIT_")]:
+        monkeypatch.delenv(k)
+    main = tmp_path / "main"
+    main.mkdir()
+    _git_isolated(main, "init", "-q", "-b", "main")
+    _git_isolated(main, "commit", "-q", "--allow-empty", "-m", "x")
+    _git_isolated(main, "worktree", "add", "-q", str(tmp_path / "wt"), "-b", "w")
+    prof = ls._sandbox_profile(tmp_path / "wt")
+    assert f'(subpath "{(main / ".git").resolve()}")' in prof
+
+
+def test_sandbox_profile_grants_no_git_dir_that_does_not_exist(tmp_path):
+    prof = ls._sandbox_profile(tmp_path)
+    assert str(tmp_path.resolve() / ".git") not in prof

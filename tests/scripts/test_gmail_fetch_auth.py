@@ -338,6 +338,7 @@ def test_friendly_sender(header, expected):
 # ── sanitize_body: BeautifulSoup vs regex branches ─────────────────────────────
 
 def test_sanitize_html_uses_beautifulsoup_when_available():
+    pytest.importorskip("bs4", reason="optional dependency bs4 (BeautifulSoup) is not installed")
     out = gmail_fetch.sanitize_body("<p>a &copy; b</p><p>c</p>")
     assert out == f"{gmail_fetch.XML_OPEN}\na © b\nc\n{gmail_fetch.XML_CLOSE}"
 
@@ -368,6 +369,7 @@ def test_extract_keeps_first_html_part():
 
 
 def test_extract_html_uses_beautifulsoup_when_available():
+    pytest.importorskip("bs4", reason="optional dependency bs4 (BeautifulSoup) is not installed")
     parts = [_part("text/html", "<p>a &amp; b</p><p>c</p>")]
     assert gmail_fetch.extract_plain_text(parts) == "a & b\nc"
 

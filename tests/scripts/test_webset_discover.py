@@ -41,6 +41,7 @@ def test_load_preset_unknown_name_raises(tmp_path):
 
 
 def test_build_search_payload_shape():
+    pytest.importorskip("exa_py.websets.types", reason="optional dependency exa_py is not installed")
     preset = {"query": "q", "entity_type": "company",
               "criteria": ["c1", "c2"], "count": 25}
     payload = build_search_payload(preset)
@@ -51,6 +52,7 @@ def test_build_search_payload_shape():
 
 
 def test_build_search_payload_caps_criteria_at_5():
+    pytest.importorskip("exa_py.websets.types", reason="optional dependency exa_py is not installed")
     preset = {"query": "q", "entity_type": "company",
               "criteria": ["c1", "c2", "c3", "c4", "c5", "c6"], "count": 10}
     payload = build_search_payload(preset)

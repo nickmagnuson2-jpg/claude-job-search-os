@@ -3,7 +3,7 @@ name: audit-pii
 description: Pre-commit PII gate for the public repo. Regenerates the denylist, runs the deterministic scan over changed public files, then dispatches a fresh subagent for a semantic PII pass that catches real names/companies/emails the denylist misses. Run before committing or pushing public artifacts (tests, skills, framework, docs, tool code).
 argument-hint: "(no args — scans staged + unstaged changes to public files)"
 user-invocable: true
-allowed-tools: Read(*), Glob(*), Grep(*), Bash(PYTHONIOENCODING=utf-8 python3 tools/gen_pii_denylist.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/check_public_pii.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/sweep.py:*), Bash(git status:*), Bash(git diff:*), Bash(git ls-files:*), Bash(git check-ignore:*), Task
+allowed-tools: Read(*), Glob(*), Grep(*), Bash(PYTHONIOENCODING=utf-8 python3 tools/gen_pii_denylist.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/check_public_pii.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/sweep.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/scan_commit_messages.py:*), Bash(git status:*), Bash(git diff:*), Bash(git ls-files:*), Bash(git check-ignore:*), Task
 ---
 
 # Audit PII — Pre-Commit Public-Repo Leak Gate
@@ -24,6 +24,9 @@ Two layers, by design (per `feedback_generalize_examples_in_public_artifacts`):
 
 Run this **before every commit or push that touches public files.** It is the
 commit-flow step — there is no separate git pre-commit hook.
+
+Step 1c reads commit messages, which exist only once committed: run the audit again after
+the last commit and before the push (Step 3b requires that moment too).
 
 ## Boundary (KEEP vs SCRUB)
 
@@ -111,7 +114,14 @@ that was untracked, NOT gitignored, and one `git add -A` from shipping). Both ti
 had been to append another prefix, which treats the symptom.
 
 Skip everything else (private `data/**`, gitignored caches, `output/**`, the denylist).
-If the public-file set is empty, report "No public files changed — nothing to audit" and stop.
+After the last commit the working tree is clean, so also take the branch's committed
+changes: `git diff --name-only --diff-filter=AM origin/main...HEAD` (added and modified
+only, as `land_branch.changed_files` takes them: a deleted file ships no content and
+`--scan` cannot read it), filtered the same way.
+
+If the public-file set is still empty, report "No public files changed", skip the `--scan`
+command below (on an empty list it exits 1 by design), and go to Step 1c: the branch's
+commit messages still ship with the next push, so the audit is not over.
 
 Sweep them in ONE command with `--scan`, which runs the hook's own word-boundary
 matcher over a path list and applies the same public/gitignored/binary filters:
@@ -147,15 +157,56 @@ genuinely must grep, use word boundaries: `grep -E '\b(tok1|tok2)\b'`. See
 
 Collect the `hits[]` entries into the findings list.
 
+### Step 1c — Scan the branch's unpushed commit messages (always, by script)
+
+Commit messages are published with the push, exactly as files are. Run the scanner on
+every commit the push would send; never pipe `git log` by hand (owner ruling, 2026-11-28):
+
+```bash
+msgs="$(mktemp -t audit-pii-messages)"
+PYTHONIOENCODING=utf-8 python3 tools/scan_commit_messages.py --messages-out "$msgs"
+```
+
+The default range is every commit reachable from `HEAD` that is not under
+`refs/remotes/origin/` (the destination remote only: a commit that reached only a mirror
+ref is still scanned). Pass `--base <ref>` for an explicit `<base>..HEAD`, `--remote <name>`
+for another destination, `--tip <ref>` once per ref when the push sends a ref other than
+`HEAD`.
+
+What this range does not hold: a merge commit `land_branch.py` builds after the audit, and
+its `Merge-push:` trailer. Nothing reads those messages before the push until the pre-push
+guard scans pushed messages (branch `prepush-guard-1129`, which imports this scanner).
+
+- Exit 2 = a denylist token in a message; `hits[]` names each commit sha. Add each to the
+  findings as `<commit SHA8 message>`. A message is fixed only by rewording that unpushed
+  commit, so say so.
+- Exit 1 = the scan could not run (missing or empty denylist, a rev that does not
+  resolve), or the messages file was refused or could not be written. The audit is not done; fix the cause and rerun.
+- Exit 0 = no denylist hit. `warned[]` lists ordinary words that are also a pipeline
+  company name; the Step 2 subagent reads those messages anyway.
+
+The messages file goes to a temp dir, never into the repo: the scanner refuses (exit 1) a
+`--messages-out` path inside a checkout that git does not ignore, because that file is the
+very content this step keeps off the remote.
+
+Keep the stderr reach line `scope: commit messages scanned, range ... | population N | included N | excluded: none`: it goes into the report
+under "3b — Merge and present" in Step 3, verbatim, including when N is 0 and the line says the range is empty.
+
+A denylist match cannot see a count, a private directory name, or a name not yet on the
+list. Those are why the messages file goes to the Step 2 subagent.
+
 ### Step 2 — Dispatch a FRESH subagent for the semantic pass
 
-Spawn one subagent (Task tool, `general-purpose`) over the candidate files. Give it
-ONLY the file list, the file contents, and the KEEP/SCRUB boundary above — do **not**
+Spawn one subagent (Task tool, `general-purpose`) over the candidate files **and the
+Step 1c messages file** (each message under its `--- <sha>` line). Give it
+ONLY the file list, the file contents, the messages, and the KEEP/SCRUB boundary above — do **not**
 give it the denylist (you want an independent judgment pass that catches what the
 denylist missed, per the anti-anchoring rule in CLAUDE.md / Multi-Agent Design).
 
 Subagent instructions:
-> You are a PII reviewer for a PUBLIC code repository. Below are changed files. Find
+> You are a PII reviewer for a PUBLIC code repository. Below are changed files and the
+> messages of the commits about to be pushed (also public, and permanent once pushed;
+> a private count, metric or directory name in a message is a leak too). Find
 > every piece of real personal/company identifying information that should not be in a
 > public repo: real person names, pipeline/target company names, email addresses, phone
 > numbers, physical addresses, side-venture names. Apply this boundary: KEEP real
@@ -201,6 +252,10 @@ findings. De-duplicate by (file, text). Present grouped by file:
 
 ```
 ## PII Audit — N file(s) scanned
+scope: commit messages scanned, range ... | population N | included N | excluded: none
+
+### <commit SHA8 message>
+- ⛔ SCRUB  "<text>"  (<type>) → reword the unpushed commit
 
 ### <path>
 - ⛔ SCRUB  L<line>  "<text>"  (<type>) → suggest: "<placeholder>"
@@ -302,7 +357,9 @@ PYTHONIOENCODING=utf-8 python3 tools/audit_pii_record.py record --tip "$(git rev
 ```
 
 - `--tip` is the commit being pushed. The record is keyed to its TREE, so rewording a commit
-  message keeps it, and any content change after the audit needs a new pass. Audit after the
+  message keeps it, and any content change after the audit needs a new pass. The record
+  does not cover messages: after any reword, rerun Step 1c and the Step 2 pass on the
+  messages before pushing. Audit after the
   last commit, not before it.
 - `--accept` repeats each ambiguous entry you passed to `--accept-ambiguous` in Step 1.
 - Never write a record for a pass with any SCRUB or unresolved AMBIGUOUS finding, for a pass

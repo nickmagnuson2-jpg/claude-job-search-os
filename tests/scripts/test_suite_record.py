@@ -686,6 +686,12 @@ def _review(repo, tree, paths, findings=()):
                 "findings": list(findings) if fam == "openai" else []}) + "\n")
 
 
+def _review_rows(repo):
+    p = repo / "tools" / ".cross-model-ledger.jsonl"
+    return [ln for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()] \
+        if p.exists() else []
+
+
 def _stacked(repo):
     """s6c's shape: parent P changes tools/x.py and was reviewed only at P's tree; child
     C, stacked on P, was reviewed only for its own path at C's tree."""
@@ -700,7 +706,22 @@ def _stacked(repo):
 
 
 def test_a_stacked_branch_the_gate_would_refuse_never_starts(sr, repo, tmp_parent, capsys):
+    """S12 (org 67 ruling, 11-28): the gate keys review coverage by blob content, so the
+    parent's review of tools/x.py covers the child's byte-identical copy. The refusal this
+    test guards is now a CHANGED blob: one byte added to x.py on the child after review.
+    Until S12 the child carried the parent's x.py unchanged and the refusal came from
+    tree identity alone (see the next test for that case, which now clears)."""
     _p, _c = _stacked(repo)
+    _git(repo, "checkout", "-q", "child")
+    # Add ONLY x.py: `_commit` adds with -A, which would commit the untracked review ledger
+    # onto child, and the checkout of main would then delete it, so the gate would refuse
+    # an empty ledger and this test would pass without testing a changed blob (Grok and
+    # Fable narrow pass on e86645a7, F1 P0 each).
+    (repo / "tools" / "x.py").write_text(_BIG + "#\n", encoding="utf-8")
+    _git(repo, "add", "tools/x.py")
+    _git(repo, "commit", "-q", "-m", "child edits the parent's file")
+    _git(repo, "checkout", "-q", "main")
+    assert len(_review_rows(repo)) == 4         # both reviews, two families each, still there
     code, out = _run(sr, repo, capsys, "child", "--base", "main")
     assert code == 1, out
     assert out["code"] == "gate_would_refuse"
@@ -708,6 +729,18 @@ def test_a_stacked_branch_the_gate_would_refuse_never_starts(sr, repo, tmp_paren
     assert _ledger_rows(repo) == []
     assert len(_worktrees(repo)) == 1          # no temp worktree was ever added
     assert list(tmp_parent.iterdir()) == []
+
+
+def test_a_stacked_parent_file_reviewed_at_the_parent_tree_clears(sr, repo, tmp_parent,
+                                                                   capsys):
+    """S12 policy (org 67 ruling, 11-28): coverage is by content. The child carries the
+    parent's tools/x.py byte for byte, and the parent's review saw exactly those bytes, so
+    the gate clears and the suite runs. Before S12 this refused on tree identity alone."""
+    _p, _c = _stacked(repo)
+    code, out = _run(sr, repo, capsys, "child", "--base", "main")
+    assert code == 0, out
+    assert out["recorded"] is True
+    assert out["gate"].startswith("cleared")
 
 
 def test_a_branch_reviewed_at_its_tip_runs_and_says_the_gate_cleared(sr, repo, tmp_parent,
