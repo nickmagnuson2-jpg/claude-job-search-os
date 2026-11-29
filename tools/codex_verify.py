@@ -475,6 +475,24 @@ def resolve_binary(name: str) -> str:
         f"clean review. Install it, or pass --model with one that is present.")
 
 
+# Exit code for a run skipped because the reviewer's CLI is not installed here (S1 item 3):
+# distinct from every refusal and failure code, so a skill can say "skipped" and continue.
+SKIPPED_RC = 6
+
+
+def missing_reviewer(model: str) -> str:
+    """'' when the model's CLI resolves; otherwise the skip line to print. A second user may
+    have no Codex or Grok at all: the review did not run, which is said, and it is never
+    a clean review (no ledger row is written)."""
+    try:
+        resolve_binary(MODELS[model].argv[0])
+        return ""
+    except RuntimeError:
+        return (f"skipped: no key for {MODELS[model].family} ({model}): "
+                f"{MODELS[model].argv[0]!r} is not installed here, so this review did not run. "
+                f"It is not a clean review and no ledger row was written.")
+
+
 def image_argv(model: str, images: list[Path]) -> list[str]:
     """The CLI arguments that attach `images`, or a hard failure if this model cannot.
 
@@ -1467,6 +1485,12 @@ def main(argv=None) -> int:
         # prints nothing (test_main_prints_nothing_for_a_path_the_gate_ignores).
         print(requirement, file=sys.stderr)
         print(open_p0_line(args.repo_root, args.paths), file=sys.stderr)
+
+    if not args.print_only:
+        skipped = missing_reviewer(args.model)
+        if skipped:
+            print(skipped)
+            return SKIPPED_RC
 
     # Before anything else: a verifier pointed at a mutated tree reviews fiction.
     if not args.print_only:

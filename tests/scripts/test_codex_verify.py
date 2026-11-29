@@ -2812,3 +2812,31 @@ def test_a_mirrored_row_keeps_the_tree_and_clears_the_gate_from_main(main_and_wo
     _git(wt, "-c", "user.email=t@example.com", "-c", "user.name=t",
          "commit", "-qam", "different tree")
     assert gate.check(main, push, since=0, tip=tip()).blocked is True
+
+
+# --- no key for a reviewer: skipped, said so, never a clean review (S1 item 3, 2026-11-29) ---
+# A second user may have no Codex or Grok CLI at all. The run prints "skipped: no key for
+# <provider>", writes no ledger row, and exits SKIPPED_RC, so a skill step can say so and
+# continue instead of stopping on a traceback.
+
+def test_a_missing_reviewer_is_skipped_by_name_with_no_row(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cv.shutil, "which", lambda n: None)
+    monkeypatch.setattr(cv, "EXTRA_BIN_DIRS", ())
+    rc = cv.main(["--target", "t", "--model", "grok", "--repo-root", str(tmp_path)])
+    out = capsys.readouterr().out
+    assert rc == cv.SKIPPED_RC and rc not in (0, 1, 3, 4, 5)
+    assert out.startswith("skipped: no key for xai (grok)")
+    assert "not a clean review" in out
+    assert not list(tmp_path.rglob("*.jsonl"))
+
+
+def test_print_only_is_not_skipped_for_a_missing_reviewer(monkeypatch, capsys):
+    monkeypatch.setattr(cv.shutil, "which", lambda n: None)
+    monkeypatch.setattr(cv, "EXTRA_BIN_DIRS", ())
+    assert cv.main(["--target", "t", "--model", "codex", "--print-only"]) == 0
+    assert "skipped" not in capsys.readouterr().out
+
+
+def test_the_verify_skill_says_how_to_handle_a_skipped_reviewer():
+    skill = (REPO_ROOT / ".claude/skills/verify/SKILL.md").read_text(encoding="utf-8")
+    assert "skipped: no key for" in skill and f"exits {cv.SKIPPED_RC}" in skill
