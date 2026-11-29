@@ -48,11 +48,11 @@ Read all cover-letter-relevant files listed in `framework/application-workflow.m
 
 **The matched exemplar is the generative spine for Step 5: draft by adapting it to this company and role, NOT by filling the Step 5 structure with fresh prose. The Problem-Solution arc (Step 5) shapes argument ORDER, not voice — the exemplar shapes voice. The structure is a constraint check on the adapted exemplar, never the starting point. If the exemplar isn't doing the work, the letter will read generic.**
 
-*Long-form caveat.* A cover letter is several times the length of any email exemplar, so the spine cannot be adapted one-to-one. Adapt it at the **paragraph** level: take the exemplar's sentence rhythm, register, and transition habits as the pattern each paragraph is written against, rather than stretching one email's shape across the whole letter. The sentence-level patterns (no em-dashes, ` - ` inline hyphen, `particularly` as emphasis, mission language, bare-Nick close) still apply throughout.
+*Long-form caveat.* A cover letter is several times the length of any email exemplar, so the spine cannot be adapted one-to-one. Adapt it at the **paragraph** level: take the exemplar's sentence rhythm, register, and transition habits as the pattern each paragraph is written against, rather than stretching one email's shape across the whole letter. The sentence-level patterns (no em-dashes, ` - ` inline hyphen, `particularly` as emphasis, mission language, bare-first-name close) still apply throughout.
 
 > Origin 2026-08-13: the other three drafting skills (`/draft-email`, `/cold-outreach`, `/follow-up`) all carried this spine architecture; `/cover-letter` alone still said "hold the relevant exemplars in context while drafting" — the ambient-reference pattern that [[feedback_voice_asset_must_be_generative_spine]] names as the exact defect it exists to prevent. Found by the Phase 2 memory audit (`output/analysis/081326-memory-hygiene-project.md`), which verified the rule's claim of "4 skills fixed in code" and found only 3.
 
-**Also load `framework/content-rules.md`** — the drafting-judgment index (distinct from voice mechanics). For a cover letter the load-bearing active rules are `B1` (hold the heavy scale proof-drop; keep the lens), `B2` (bring Nick's own proof, don't echo the company's framing back), and `F1`/`F2` (no meta-frames or consulting-speak labels). These are positioning rules, not voice rules — check the drafted letter against them at the Step-4 quality read.
+**Also load `framework/content-rules.md`** — the drafting-judgment index (distinct from voice mechanics). For a cover letter the load-bearing active rules are `B1` (hold the heavy scale proof-drop; keep the lens), `B2` (bring the user's own proof, don't echo the company's framing back), and `F1`/`F2` (no meta-frames or consulting-speak labels). These are positioning rules, not voice rules — check the drafted letter against them at the Step-4 quality read.
 
 Derive the company slug from Step 1 if already parsed; otherwise read `data/company-notes/<company-slug>.md` after Step 3.
 
@@ -134,7 +134,7 @@ Confident, specific, brief.
 
 ### Step 5b: Substance-Provenance Audit (mandatory)
 
-**Before this step, apply `framework/writing-discipline.md`.** It is canonical for the four provenance labels (`N` / `C` / `I` / `G`), what counts as a substantive sentence, the audit output format, and the invariant that `G` is blocked in any slot carrying a claim about who Nick is, what he brings, what he wants, or what he has done. **This step adds only the slot table below.** Do not restate the labels here; if they need to change, change them there.
+**Before this step, apply `framework/writing-discipline.md`.** It is canonical for the four provenance labels (`N` / `C` / `I` / `G`), what counts as a substantive sentence, the audit output format, and the invariant that `G` is blocked in any slot carrying a claim about who the user is, what he brings, what he wants, or what he has done. **This step adds only the slot table below.** Do not restate the labels here; if they need to change, change them there.
 
 Label the provenance of every substantive sentence in the letter before the quality gates.
 
@@ -144,17 +144,17 @@ Label the provenance of every substantive sentence in the letter before the qual
 
 | Slot | G allowed? | If G found |
 |---|---|---|
-| Thesis / opening claim (why this company, why now) | **No** | STOP. Ask Nick to dictate the thesis. |
+| Thesis / opening claim (why this company, why now) | **No** | STOP. Ask the user to dictate the thesis. |
 | Their-problem statement (the challenge the letter leads with) | **No** | STOP. Either it's `I` with a citable research source, or it's speculation - replace. |
 | Proof-point framing (what the achievement means and why it matters here) | **No** | STOP. The facts come from `data/projects/*.md`; the framing must be `N` or `C`. |
-| Self-positioning (who Nick is, what he brings, what he wants) | **No** | STOP. Ask Nick to dictate that slot. |
-| Bridge (their problem to Nick's experience) | **No** | STOP. Ask Nick for the link or extract from corpus. |
+| Self-positioning (who the user is, what he brings, what he wants) | **No** | STOP. Ask the user to dictate that slot. |
+| Bridge (their problem to the user's experience) | **No** | STOP. Ask the user for the link or extract from corpus. |
 | Closing CTA / logistics | Yes | Proceed. |
 | Salutation / sign-off | Yes | Proceed. |
 
 If any `G` blocks fire, return to Step 5 and request the spine for those slots. Do not proceed to Step 6 with `G` in any blocked slot. Trace every `I` to its source before Step 6.
 
-**Expect this to block, and do not treat that as a failure of the gate.** A cover letter is self-positioning nearly end to end, so the blocked-slot fraction is far higher than in an email. If most substantive sentences come back `G`, the finding is not "fix those sentences." It is that the letter should not be drafted yet: run the dictation-first trigger test in `framework/voice-pure-dictation.md` and ask Nick for the spine. A letter assembled from `G` in these slots is exactly the artifact the search cannot afford, because the first screen will ask him to expand on a line he never thought.
+**Expect this to block, and do not treat that as a failure of the gate.** A cover letter is self-positioning nearly end to end, so the blocked-slot fraction is far higher than in an email. If most substantive sentences come back `G`, the finding is not "fix those sentences." It is that the letter should not be drafted yet: run the dictation-first trigger test in `framework/voice-pure-dictation.md` and ask the user for the spine. A letter assembled from `G` in these slots is exactly the artifact the search cannot afford, because the first screen will ask him to expand on a line he never thought.
 
 ### Step 6: Quality Gates (mandatory — fix in place before saving)
 
@@ -185,7 +185,7 @@ Run every check. Fix issues directly in the draft — don't just flag them.
 
 **6. Tone match:**
 - Does the letter's energy match the JD's tone? Startup JD = direct and energetic. Enterprise JD = polished and measured. Mission-forward JD = warm but precise.
-- **Sounds like Nick, not polished-generic Claude.** Read it cold: does the sentence-level voice match `voice-reference.md` (compound `and`/`but` clauses, ` - ` inline hyphen, `particularly` emphasis, no AI-smoothing), or has it flattened into competent-but-anyone prose? If the latter, rework at sentence level against the voice-reference patterns — a cover letter is a different register from email, but the voice signature still carries.
+- **Sounds like the user, not polished-generic Claude.** Read it cold: does the sentence-level voice match `voice-reference.md` (compound `and`/`but` clauses, ` - ` inline hyphen, `particularly` emphasis, no AI-smoothing), or has it flattened into competent-but-anyone prose? If the latter, rework at sentence level against the voice-reference patterns — a cover letter is a different register from email, but the voice signature still carries.
 
 **7. ATS keyword weaving:**
 - Verify 3-5 key terms from the JD appear naturally in the letter body. Don't force them — the CV carries the primary ATS burden. But reinforcing keywords here strengthens the overall application.
@@ -193,7 +193,7 @@ Run every check. Fix issues directly in the draft — don't just flag them.
 **8. Language consistency:**
 - Spelling variant matches the JD (US vs. UK English).
 - Company name spelled correctly and appears at least twice.
-- Apply Nick's Voice rules from `framework/style-guidelines.md`.
+- Apply the user's Voice rules from `framework/style-guidelines.md`.
 
 ### Step 7: Apply Context Overrides
 
@@ -259,7 +259,7 @@ Then offer print and Finder reveal:
 
 > Generated `output/<company-slug>/MMDDYY-cover-letter.pdf`. Run `open -R output/<company-slug>/MMDDYY-cover-letter.pdf` to reveal in Finder (per memory/feedback_finder_open_for_attachment, drag-from-Finder is your application workflow).
 
-Do NOT auto-open without Nick's confirmation.
+Do NOT auto-open without the user's confirmation.
 
 ### Step 10: Update Pipeline
 

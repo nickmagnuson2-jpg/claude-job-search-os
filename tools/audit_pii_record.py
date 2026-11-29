@@ -16,7 +16,7 @@ Only a "kind": "audit" row with "verdict": "clean" clears a tree. A waiver clear
 push it was typed for.
 
 LIMIT: Claude writes the record, so it proves the semantic pass RAN to a clean verdict on
-that tree. It does not prove the pass was any good. (Nick, 2026-11-05.)
+that tree. It does not prove the pass was any good. (owner ruling, 2026-11-05.)
 
 FROM A LINKED WORKTREE (2026-11-22, 3 fires in one day): the CLI uses the MAIN checkout's
 ledger, the one merge-push's gate reads. `record` writes there and also to the worktree's

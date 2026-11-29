@@ -8,7 +8,7 @@ allowed-tools: Bash(*), Read(*), Write(data/discover-presets.yaml)
 
 # Discover Companies (Exa Agent API)
 
-Discover *new* companies matching Nick's role-shape thesis, score them
+Discover *new* companies matching the user's role-shape thesis, score them
 deterministically, and queue a review-gated proposal in the company queue
 (`tools/company_queue.py`), which `/standup` reads.
 Feeds the front of `/scan-companies` (which scores roles after you promote a
@@ -114,7 +114,7 @@ read is a sort key and an annotation, not an input to the score.
 ### Step 4: Queue the proposal (the company queue `/standup` reads)
 
 Discovery output waits in the company queue, not in `data/inbox.md` (funnel-intake
-decision 3, 2026-11-06). `/standup` shows the queue and Nick accepts or rejects each
+decision 3, 2026-11-06). `/standup` shows the queue and the user accepts or rejects each
 company there (`tools/company_queue.py decide`), which is what turns a company into a
 scan target. Write through the queue's own writer, never a raw Write: it holds the file
 lock and skips a company already pending or already decided.

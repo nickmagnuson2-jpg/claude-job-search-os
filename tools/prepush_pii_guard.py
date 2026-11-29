@@ -22,7 +22,7 @@ must be gated.
 Two checks, in order:
   1. Deterministic denylist scan (high precision). Override a confirmed false
      positive with PUSH_PII_OVERRIDE=1. A missing denylist skips only this scan.
-  2. The /audit-pii record (Nick, 2026-11-05). Every pushed tip's TREE must have a
+  2. The /audit-pii record (owner ruling, 2026-11-05). Every pushed tip's TREE must have a
      clean record from tools/audit_pii_record.py, written by /audit-pii on a clean
      semantic pass, which catches NEW names the denylist does not carry. Waive one
      push with AUDIT_PII_WAIVE='<reason>' (appended to the audit ledger). An
@@ -279,7 +279,7 @@ def audited_tips(root: Path, local: str, remote: str) -> list[str]:
     """The commits whose trees need a record for one pushed ref.
 
     Normally the pushed tip. For a push of merge commits built by land_branch.py
-    --merge-push (Nick, 2026-11-18: "No PRs"), each merge is git's own merge of its two
+    --merge-push (owner ruling, 2026-11-18: "No PRs"), each merge is git's own merge of its two
     parents (tools/merge_chain.py verifies it), so the trees that need a record are the
     SECOND parents', the branch tips /audit-pii ran on. Nobody audits a merge tree.
     Anything that is not a verified chain from the remote's own tip keeps the tip rule,
@@ -365,7 +365,7 @@ def main(argv: list[str] | None = None) -> int:
         if deterministic_scan(root, stdin_present, pairs, url):
             return 1
     except Exception as e:
-        # Fail CLOSED (Nick, 2026-10-13: "Block the push until it gets worked"). The
+        # Fail CLOSED (owner ruling, 2026-10-13: "Block the push until it gets worked"). The
         # override lets the push past THIS scan only: the /audit-pii record check below
         # still runs (Codex pushgate r2 F1, P0, 2026-11-05).
         if os.environ.get("PUSH_PII_OVERRIDE") != "1":

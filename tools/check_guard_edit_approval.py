@@ -125,6 +125,11 @@ NOT_HOOK_LIBRARIES = {
                         "logic shared with /standup and the suite (2026-11-23, S5)",
     "inbox_lock": "file-lock helper, imported via workstream_write; shared by every atomic "
                   "data writer, never a decision (2026-11-23, S5)",
+    "facts": "owner fact records and profile reader, imported via sent_artifact_check for "
+             "the owner's CV file stem; domain logic edited with the data tools "
+             "(2026-11-28, S2 repo-anon)",
+    "source_corrections": "comment pattern, imported via facts; domain logic "
+                          "(2026-11-28, S2 repo-anon)",
 }
 
 # Guard infrastructure. Repo-relative, matched against the tail of the path so an

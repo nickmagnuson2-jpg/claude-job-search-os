@@ -9,7 +9,7 @@ slot all day. Most of that time was tests that never execute the mutated line. T
 module records, in one baseline pass, which test ids execute each line of the target, so
 mutation_check can run a mutant against the tests that reach it first.
 
-STDLIB ONLY (Nick's call, 2026-11-04): Python 3.12+ sys.monitoring, no coverage.py.
+STDLIB ONLY (the user's call, 2026-11-04): Python 3.12+ sys.monitoring, no coverage.py.
 
 HOW
   - PY_START is the only global event. Its callback turns on LINE events for code objects

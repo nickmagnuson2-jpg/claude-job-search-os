@@ -1,0 +1,12 @@
+# Test fixture: the location policy every scanner test ran under before the policy moved to
+# config (company_scorer term lists at main c6f5a4f1). tests/conftest.py points
+# JOBSEARCH_LOCATION_CONFIG here so those tests keep checking the same behaviour.
+home:
+  terms: ["san francisco", "sf"]
+  aliases: {"s.f.": "san francisco"}
+  not_after: ["south"]
+nearby: ["south san francisco", "san mateo", "redwood city", "mountain view", "palo alto",
+         "menlo park", "sunnyvale", "santa clara", "san jose", "cupertino", "foster city",
+         "burlingame", "daly city", "millbrae"]
+region: ["bay area", "oakland", "berkeley", "alameda", "emeryville"]
+remote: drop

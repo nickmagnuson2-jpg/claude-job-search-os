@@ -13,7 +13,7 @@ import sys
 from difflib import SequenceMatcher
 from pathlib import Path
 
-# 0.90, raised from 0.80 on 2026-10-30 (Nick). Measured on the live pipeline and scanner data:
+# 0.90, raised from 0.80 on 2026-10-30 (owner ruling). Measured on the live pipeline and scanner data:
 # at 0.80, three levels of one title at one company (Associate, Enterprise and the plain
 # title; 0.84-0.88) were treated as one role, so two real roles were skipped.
 _FUZZY_THRESHOLD = 0.90
@@ -66,7 +66,7 @@ def load_pipeline_entries(repo_root: Path) -> list[dict]:
 def load_closed_entries(repo_root: Path) -> list[dict]:
     """Pipeline rows that are closed (terminal stage or under an Archived heading).
 
-    The active-only dedup above lets a role Nick already rejected or withdrew from come
+    The active-only dedup above lets a role the user already rejected or withdrew from come
     back as if it were new (362.F4). Such a role is TAGGED, not dropped: a relisting can
     be worth a second look, but it must never read as unseen. Reads the rows through
     pipe_read.parse_all_rows, the one parser for "all rows". [] when anything fails.
@@ -153,7 +153,7 @@ def filter_duplicates(roles: list[dict],
 # Role-level seen-set.
 #
 # filter_duplicates above answers "is this already in the pipeline?". That is NOT the
-# same question as "have I shown this to Nick before?", and conflating the two is why
+# same question as "have I shown this to the user before?", and conflating the two is why
 # `data/inbox.md` accumulated 56 career-scan blocks carrying the same ~30 roles: any
 # role he had not promoted to the pipeline was re-emitted every single day, and the
 # word "new" in the output meant only "not in your pipeline".

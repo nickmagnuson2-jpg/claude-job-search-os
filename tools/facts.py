@@ -13,13 +13,13 @@ and a sweep that lists the copies and artifacts still stating an old or banned f
 
 THE RECORD (one line, opened and closed on that line, under the field it describes)
 -----------------------------------------------------------------------------------
-    <!-- fact: <key> | as_of: YYYY-MM-DD | source: nick "<words>" | forms: cv=<v>; prose=<v>
+    <!-- fact: <key> | as_of: YYYY-MM-DD | source: owner "<words>" | forms: cv=<v>; prose=<v>
          | rule: <text> | banned: "<form>"; "<form>" generic
-         | supersedes: "<old>" until cv YYYY-MM-DD, prose YYYY-MM-DD, source nick -->
+         | supersedes: "<old>" until cv YYYY-MM-DD, prose YYYY-MM-DD, source owner -->
 
 (shown wrapped here; a real record is a single line). Parts are separated by " | ".
 
-- source is one of three disjoint kinds: `nick "<verbatim words>"`, `nick_file <path>`
+- source is one of three disjoint kinds: `owner "<verbatim words>"`, `owner_file <path>`
   (copied from a file the owner wrote), `agent [<detail>]` (an extraction or inference).
 - forms: one or more `audience=value`, separated by `;` before the next `audience=`.
 - banned: forms that were never correct. `generic` after a form marks one other people
@@ -28,7 +28,7 @@ THE RECORD (one line, opened and closed on that line, under the field it describ
 
 RESOLUTION (the owner's ruling, 2026-11-26 14:09: "Your words first, then date")
 -------------------------------------------------------------------------------
-Highest source rank wins (nick > nick_file > agent); within a rank, the latest as_of. An
+Highest source rank wins (owner > owner_file > agent); within a rank, the latest as_of. An
 agent value never displaces an owner value, however new. Two records of the same rank and
 date with different values are a conflict: get refuses (exit 2) rather than pick one.
 
@@ -44,6 +44,18 @@ EXIT CODES (absence is never printed as a value)
             (listed in its JSON) | 2 a home or the records file is unreadable or sealed
   sweep:    0 no stale form | 1 stale forms listed | 2 a scope is empty, unreadable or
             sealed, no records, or a malformed or conflicting record
+  owner:    0 the header fields as JSON | 2 no profile, or no Name line
+  owner-literals: 0 none outside the allowlist and no stale allow entry | 1 literals
+            listed, or an allow entry whose file no longer holds one | 2 no profile, a
+            profile without a Name line, or an unreadable allowlist (never a clean 0)
+  set:      0 written, or already present (unchanged) | 1 the record is malformed, not one
+            closed record on one line, or conflicts with a record in the homes
+            | 2 the file is not a home, the anchor matches 0 or 2+ lines, or a home is
+            unreadable, sealed or already holds a malformed record
+
+`set` is the ONE writer of a record (owner ruling, 2026-11-28: every governed state needs a
+codified writer). It validates with the same parser and resolve() the readers use, then
+writes the line under the field it describes, indented, after any record already there.
 
 Every real key and value lives in gitignored files; this file holds only generic code.
 """
@@ -54,6 +66,7 @@ import fnmatch
 import json
 import os
 import re
+import subprocess
 import sys
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -62,7 +75,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from source_corrections import COMMENT_RE  # noqa: E402  (one comment pattern, by import)
 
-SOURCE_RANK = {"agent": 0, "nick_file": 1, "nick": 2}
+SOURCE_RANK = {"agent": 0, "owner_file": 1, "owner": 2}
 HOME_GLOBS = ("data/projects/*.md",)
 HOME_FILES = ("data/profile.md", "data/goals.md")
 
@@ -128,18 +141,18 @@ def _source(s: str) -> tuple[str, str]:
     s = s.strip()
     kind, _, rest = s.partition(" ")
     rest = rest.strip()
-    if kind == "nick":
+    if kind == "owner":
         m = re.fullmatch(r'"(.+)"', rest)
         if not m or not m.group(1).strip():
-            raise Malformed('source nick needs the owner\'s words in quotes')
+            raise Malformed('source owner needs the owner\'s words in quotes')
         return kind, m.group(1)
-    if kind == "nick_file":
+    if kind == "owner_file":
         if not rest:
-            raise Malformed("source nick_file needs the path of the owner's file")
+            raise Malformed("source owner_file needs the path of the owner's file")
         return kind, rest
     if kind == "agent":
         return kind, rest
-    raise Malformed(f"source must be nick, nick_file or agent, not {kind!r}")
+    raise Malformed(f"source must be owner, owner_file or agent, not {kind!r}")
 
 
 def _forms(s: str) -> dict:
@@ -280,10 +293,17 @@ def resolve(candidates: list) -> Record | None:
     best = max(candidates, key=lambda r: (SOURCE_RANK[r.source_kind], r.as_of))
     ties = [r for r in candidates
             if (SOURCE_RANK[r.source_kind], r.as_of) == (SOURCE_RANK[best.source_kind], best.as_of)]
-    if any(r.forms != best.forms for r in ties):
+    # Every part of the record, not the forms only: an amendment of banned, supersedes or
+    # rule at the same rank and date was written by set, and max() kept the earlier one
+    # (review r2 1353 G2 F1, P0 R2-A). The source quote and where it sits do not count.
+    if any(_content(r) != _content(best) for r in ties):
         raise Conflict(f"{best.key}: {len(ties)} records of source {best.source_kind}, "
                        f"as_of {best.as_of}, disagree")
     return best
+
+
+def _content(r: Record) -> tuple:
+    return (r.forms, r.rule, r.banned, r.supersedes)
 
 
 def current(records: list) -> dict:
@@ -396,17 +416,31 @@ def judge_text(text: str, records: dict, *, path: str, audience: str, as_at: dat
         # a stale copy (data/projects/*.md is in the copy scope, Fable 1654 F2).
         line = FACT_COMMENT_RE.sub(" ", line)
         for rec in live:
+            # Spoken is its own audience only for a record that holds a spoken form; for
+            # any other record a coached answer is judged as prose, as before.
+            aud = audience if audience != "spoken" or "spoken" in rec.forms else "prose"
             checks = [(t, "banned", g) for t, g in rec.banned]
             checks += [(s.text, "superseded", False) for s in rec.supersedes
-                       if _until(s, audience) is not None and as_at > _until(s, audience)]
+                       if _until(s, aud) is not None and as_at > _until(s, aud)]
+            # A stale form that sits inside one of the record's own current forms is the
+            # current form, not a copy of the stale one: "Title, Dept" superseded while
+            # "Title, Dept, and Head of Ops" is current (owner ruling 2026-11-28, the short
+            # form superseded in writing).
+            # A form that is itself stale for this audience covers nothing: the spoken
+            # title can equal a form superseded in writing (review 1749.F1, 1753.F1).
+            stale_texts = {t.lower() for t, _k, _g in checks}
+            covered = [(c.start(), c.end()) for v in rec.forms.values()
+                       if v.lower() not in stale_texts
+                       for c in _form_re(v).finditer(line)]
             for form, kind, generic in checks:
-                if not _form_re(form).search(line):
+                m = next((x for x in _form_re(form).finditer(line)
+                          if not any(a <= x.start() and x.end() <= b for a, b in covered)), None)
+                if m is None:
                     continue
                 held = None
                 ov = OVERRIDE_RE.search(line)
                 if ov is not None:
                     held = "override" if ov.group(1).strip() else None
-                m = _form_re(form).search(line)
                 before = _window(line[:m.start()])
                 if held is None and is_guardrail(_form_re(form).sub(" ", line), rec,
                                                  related[rec.key], before=before, stale=form):
@@ -437,8 +471,268 @@ def owner_name(root: Path) -> str:
         # '' here silently dropped surname-matched CVs from the artifact scope and weakened
         # generic-form anchoring (Codex 1641 F1): an unread profile fails the run instead.
         raise Unreadable(f"data/profile.md could not be read for the owner's name: {e}") from e
-    m = re.search(r"^\s*-\s*\*\*Name:\*\*\s*(.+?)\s*$", text, re.M)
-    return m.group(1) if m else ""
+    return profile_field(text, "Name")
+
+
+def profile_field(text: str, label: str) -> str:
+    """The value of a `- **<label>:** value` line in a profile ('' when absent)."""
+    m = re.search(r"^\s*-\s*\*\*" + re.escape(label) + r":\*\*\s*(.+?)\s*$", text, re.M)
+    # import-cv writes '<!-- TODO: Add email -->' for a field it could not fill; that is
+    # no value, not the value (review r2 1353 G4 F5, G1 F5).
+    return re.sub(r"<!--.*?-->", "", m.group(1)).strip() if m else ""
+
+
+def read_profile(root: Path) -> str:
+    """data/profile.md's text. Unreadable when missing, undecodable or sealed."""
+    path = Path(root) / "data/profile.md"
+    _guard_sealed([path], Path(root))
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as e:
+        raise Unreadable(f"data/profile.md could not be read: {e}") from e
+
+
+# ---------------------------------------------------------------- owner literals
+
+# Public trees the guard covers. A literal of the owner's identity in a tracked file here
+# reaches every other user of the repo (repo-anonymize.md, plan step 1).
+OWNER_TREES = ("tools/", ".claude/skills/")
+OWNER_ALLOW = "tools/owner-literals-allow.json"
+
+
+def owner_tokens(profile_text: str) -> list[str]:
+    """The owner's identity literals from a profile: the full name and each name part of
+    3+ letters, the e-mail, the mobile number, and the LinkedIn and GitHub handles. Read at
+    call time from the gitignored profile; never written into a tracked file."""
+    toks = []
+    name = profile_field(profile_text, "Name")
+    if name:
+        toks.append(name)
+        # Any script's letters, not ASCII only (review 1753.F4, 1749.F2).
+        toks += [p for p in re.findall(r"[^\W\d_][\w'-]*", name) if len(p) > 2]
+    for label in ("E-Mail", "Email", "Mobile", "Phone"):   # Phone too, as owner_profile reads it
+        v = profile_field(profile_text, label)
+        if v:
+            toks.append(v)
+    for label in ("LinkedIn", "GitHub"):
+        handle = _handle(profile_field(profile_text, label))
+        if len(handle) > 2:
+            toks.append(handle)
+    parts = re.findall(r"[^\W\d_]+", name)
+    if len(parts) > 1:
+        toks.append("".join(parts).lower())   # the joined form, as in a launchd label
+    seen, out = set(), []
+    for t in toks:
+        if t.lower() not in seen:
+            seen.add(t.lower())
+            out.append(t)
+    return out
+
+
+def owner_profile(root: Path) -> dict:
+    """The owner's CV header fields, read from data/profile.md at call time. Raises
+    Unreadable when the profile is missing or has no Name line: a CV with no name, or with
+    someone else's, must never be built from a default."""
+    text = read_profile(root)
+    name = profile_field(text, "Name")
+    if not name:
+        raise Unreadable("data/profile.md has no '- **Name:**' line")
+    # import-cv writes Address; a hand-written profile may say Location (review r2 1353 G4 F1).
+    # Location only. Address is a postal line, never parsed into a CV location: two rounds of
+    # address rules each made a new silent error ('P.O. Box 123, Austin, TX' -> 'P.O.'; review
+    # r3 1416 G1 F1, P0; org 1e ruling 14:30). With no Location the field is empty and the
+    # owner command says so (LOCATION_MISSING), a loud absence instead of a wrong value.
+    loc = _first_sentence(profile_field(text, "Location"))
+
+    def handle(label):
+        return _handle(profile_field(text, label))
+
+    stem = cv_stem(name)
+    if not stem:   # '?' used to stem to 'cv' and pass as a CV name (review r3 1416 G1 F7)
+        raise Unreadable(f"data/profile.md Name {name!r} has no letters or digits for a CV file name")
+    return {"name": name, "header_name": name.upper(), "location": loc,
+            "email": profile_field(text, "E-Mail") or profile_field(text, "Email"),
+            "phone": profile_field(text, "Mobile") or profile_field(text, "Phone"),
+            "linkedin": handle("LinkedIn"), "github": handle("GitHub"),
+            "cv_stem": stem, "pdf_title": f"{name} - CV"}
+
+
+# A period ends the location sentence unless the word before it is one of these
+# abbreviations ("St. Louis, MO. Open to remote." -> "St. Louis, MO"; review 1753.F3).
+_LOC_ABBREV = {"st", "ft", "mt", "pt", "dr", "mr", "ms", "mrs"}
+# Credentials and generational suffixes after a surname (review 1748.F2, 1753.F6).
+_NAME_SUFFIX = {"jr", "sr", "ii", "iii", "iv", "v", "phd", "mba", "md", "dds", "esq", "cpa",
+                "jd", "cfa"}
+# Latin letters NFKD does not decompose (review r2 1353: 'Weiß' -> 'wei', 'Møller' -> 'mller').
+_UNFOLDABLE = {"ß": "ss", "ø": "o", "Ø": "o", "ł": "l", "Ł": "l", "đ": "d", "Đ": "d",
+               "æ": "ae", "Æ": "ae", "œ": "oe", "Œ": "oe", "þ": "th", "Þ": "th",
+               "ð": "d", "Ð": "d", "ı": "i"}
+
+
+def _dotted(word: str) -> bool:
+    """An abbreviation whose final period is part of it: 'D.C', 'U.S' (before that period)."""
+    return "." in word
+
+
+LOCATION_MISSING = "no Location in profile; set Location: <City, ST>"
+
+
+def _first_sentence(loc: str) -> str:
+    """The location up to the first sentence end. A period followed by a lowercase word
+    ends nothing ('U.S. remote, based in Austin'); an abbreviation's period ('St.') ends
+    nothing; a dotted abbreviation keeps its final period ('Washington, D.C.'; review r2
+    1353 G1 F6, G4 F2, G2 F6)."""
+    loc = (loc or "").strip()
+    for m in re.finditer(r"(\S+)\.\s+(?=(\S))", loc):
+        word, nxt = m.group(1), m.group(2)
+        # A lowercase word continues only after a dotted abbreviation ('U.S. remote'); after
+        # any other word the period ends the sentence ('Austin, TX. open to remote'; r3 G1 F3).
+        if word.lower().strip(".") in _LOC_ABBREV or (nxt.islower() and _dotted(word)):
+            continue
+        end = m.start(1) + len(word) + (1 if _dotted(word) else 0)
+        return loc[:end].strip()
+    last = loc.rsplit(None, 1)[-1] if loc else ""
+    return loc if _dotted(last.rstrip(".")) else loc.rstrip(".")
+
+
+def _handle(url: str) -> str:
+    """The last path segment of a profile URL, without query or fragment (review 1753.F8)."""
+    v = re.split(r"[?#]", (url or "").strip(), maxsplit=1)[0].rstrip("/")
+    return v.rsplit("/", 1)[-1] if v else ""
+
+
+def _fold(text: str) -> str:
+    """Accents folded to ASCII ('Müller' -> 'Muller'; review 1749.F9)."""
+    import unicodedata
+    text = "".join(_UNFOLDABLE.get(c, c) for c in text)
+    return "".join(c for c in unicodedata.normalize("NFKD", text)
+                   if not unicodedata.combining(c))
+
+
+def cv_stem(name: str) -> str:
+    """The CV file stem: the surname, accents folded, lowercased, letters, digits and
+    hyphens only ("Pat O'Brien-Smith" -> 'obrien-smith'). Text after a comma and a trailing
+    credential or suffix are not the surname ('Pat Example, MBA', 'Pat Example Jr.').
+    '' for an empty name."""
+    import unicodedata
+    words = unicodedata.normalize("NFC", name.split(",", 1)[0]).split()
+    # Bounded: at most one pass per word, so a loop that stopped shrinking `words` would end
+    # instead of hanging (mutation 112826-S2-mutation-facts.json, L622 timed out; org 1e ruling).
+    for _ in range(len(words)):
+        if not (len(words) > 1 and words[-1].lower().replace(".", "") in _NAME_SUFFIX):
+            break
+        if words[-1].lower() == "v" and len(words) < 3:
+            break                     # 'Michael V': V is the surname (review r3 1416 G1 F3)
+        words.pop()
+    if not words:
+        return ""
+    # Per letter: its ASCII fold when it has one ('ü' -> 'u', 'ß' -> 'ss'), else the letter
+    # itself, lowercased. A whole-word fold dropped letters with no fold ('Əliyeva' ->
+    # 'liyeva') and rewrote others ('Йорданов' -> 'иорданов'; review r3 1416 G1 F1, F2).
+    # '' only for a name with no letters or digits, so sent_artifact_check's no-stem guard
+    # still fires (r3 G1 F7).
+    out = []
+    for c in words[-1]:
+        f = _fold(c).lower()
+        if re.fullmatch(r"[a-z0-9]+", f):
+            out.append(f)
+        elif c == "-" or c.isalnum():
+            out.append(c.lower())
+    return "".join(out).strip("-")
+
+
+def _token_re(tokens: list[str]) -> re.Pattern:
+    alts = sorted((re.escape(t) for t in tokens), key=len, reverse=True)
+    # A dot or a hyphen may sit beside a token (a launchd label, "<Name>-words", a CLI flag
+    # spelled with the name); a word character may not, so a token is never matched inside
+    # a longer word, and a name followed by @ is someone's address, not the token.
+    return re.compile(r"(?<![\w@])(?:" + "|".join(alts) + r")(?!\w|@)", re.I)
+
+
+def tracked_files(root: Path, trees) -> list[str]:
+    r = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--", *trees],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise Unreadable(f"git ls-files failed: {r.stderr.strip()}")
+    return sorted(p for p in r.stdout.split("\0") if p)
+
+
+def load_owner_allow(root: Path) -> dict:
+    """path or glob -> {reason, owner}. Every entry needs a reason and an owner (the section
+    or person whose change removes it); an entry without both is an error, never a pass."""
+    path = Path(root) / OWNER_ALLOW
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError) as e:
+        raise Unreadable(f"{OWNER_ALLOW}: {e}") from e
+    out = {}
+    for e in data.get("files", []):
+        if not (isinstance(e, dict) and str(e.get("path", "")).strip()
+                and str(e.get("reason", "")).strip() and str(e.get("owner", "")).strip()):
+            raise Unreadable(f"{OWNER_ALLOW}: an entry needs path, reason and owner: {e!r}")
+        out[e["path"]] = {"reason": e["reason"], "owner": e["owner"]}
+    return out
+
+
+def owner_literals(root: Path, trees=OWNER_TREES, profile_text: str | None = None) -> dict:
+    """Every owner literal in tracked files under `trees`, split into counted and allowed.
+    Raises Unreadable when the profile is missing or yields no tokens: no tokens means
+    nothing was checked, so it is never reported clean."""
+    root = Path(root)
+    text = read_profile(root) if profile_text is None else profile_text
+    tokens = owner_tokens(text)
+    # The name is the token that matters most: an e-mail alone is not a census (1753.F9).
+    if not profile_field(text, "Name"):
+        raise Unreadable("data/profile.md has no Name line: no owner tokens to check")
+    allow = load_owner_allow(root)
+    rx = _token_re(tokens)
+    # The allowlist is scanned like any tracked file: it is public, so its entries name
+    # files by glob ("tools/launchd/*.plist"), never by a path that spells the owner.
+    files = tracked_files(root, trees)
+    hits, allowed = [], []
+    for rel in files:
+        try:
+            body = (root / rel).read_text(encoding="utf-8")
+        except UnicodeError:
+            continue                      # binary file: no prose to carry a literal
+        except OSError as e:
+            raise Unreadable(f"{rel}: {e}") from e
+        for i, line in enumerate(body.splitlines(), 1):
+            for m in rx.finditer(line):
+                entry = _allow_entry(rel, allow)
+                (allowed if entry else hits).append(
+                    {"path": rel, "line": i, "kind": _kind(m.group(0), tokens),
+                     **({"entry": entry} if entry else {})})
+    stale = sorted(p for p in allow if not any(h.get("entry") == p for h in allowed))
+    by_tree = {t: sum(1 for h in hits + allowed if h["path"].startswith(t)) for t in trees}
+    return {"trees": list(trees), "files": len(files), "tokens": len(tokens),
+            "counted": len(hits), "allowed": len(allowed), "by_tree": by_tree,
+            "stale_allow": stale, "hits": hits,
+            "allowed_files": sorted({h["path"] for h in allowed})}
+
+
+def _allow_entry(rel: str, allow: dict) -> str | None:
+    """The allowlist entry covering `rel`: an exact path first, else the first glob
+    (fnmatch; `*` crosses folders) that matches it. None when no entry covers it."""
+    if rel in allow:
+        return rel
+    return next((p for p in allow if fnmatch.fnmatch(rel, p)), None)
+
+
+def _kind(found: str, tokens: list[str]) -> str:
+    """Which kind of token matched, never the token itself (reports reach public logs)."""
+    low = found.lower()
+    if tokens and low == tokens[0].lower():
+        return "full-name"
+    if "@" in found:
+        return "email"
+    if any(ch.isdigit() for ch in found):
+        return "number"
+    if "-" in found:
+        return "handle"
+    return "name-part"
 
 
 # ---------------------------------------------------------------- sweep (build 2)
@@ -526,7 +820,13 @@ def _guard_sealed(paths: list[Path], root: Path) -> None:
 
 
 def _audience(path: Path) -> str:
-    return "cv" if path.suffix in (".yaml", ".yml") else "prose"
+    """cv for a CV YAML, spoken for a coached answer (rehearsed speech: the owner ruled
+    on 2026-11-28 that a spoken title may differ from the written one), prose otherwise."""
+    if path.suffix in (".yaml", ".yml"):
+        return "cv"
+    if "coaching/coached-answers/" in path.as_posix():
+        return "spoken"
+    return "prose"
 
 
 def file_date(path: Path) -> date:
@@ -552,7 +852,7 @@ def artifact_scope(root: Path, owner: str) -> list[Path]:
     """Search-facing files under output/ by name, plus coached answers. A CV is a YAML
     whose name carries the owner's surname; dossiers are output/<slug>/<slug>.md."""
     root = Path(root)
-    surname = owner.split()[-1].lower() if owner else ""
+    surname = cv_stem(owner)   # the stem the CV files are named with (review 1753.F2)
     out = []
     base = root / "output"
     for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
@@ -565,7 +865,10 @@ def artifact_scope(root: Path, owner: str) -> list[Path]:
             low = name.lower()
             if p.suffix.lower() not in ARTIFACT_SUFFIXES:
                 continue
-            is_cv = surname and surname in low and p.suffix.lower() in (".yaml", ".yml")
+            # The stem as a whole hyphen- or dot-delimited part of the name, not a
+            # substring: stem 'ram' is not in 'frame.yaml' (review r2 1353 G3 F1).
+            is_cv = (bool(surname) and p.suffix.lower() in (".yaml", ".yml")
+                     and re.search(r"(?<![^\W_])" + re.escape(surname) + r"(?![^\W_])", low) is not None)
             is_dossier = p.parent.parent == base and p.stem == p.parent.name
             if is_cv or is_dossier or any(fnmatch.fnmatch(low, g) for g in ARTIFACT_NAMES):
                 out.append(p)
@@ -677,6 +980,70 @@ def nightly(root: Path, today: date, records_file: Path | None = None,
                 "today": today.isoformat(), "error": f"{type(e).__name__}: {e}"}
 
 
+# ---------------------------------------------------------------- set (the one writer)
+
+class Refused(Exception):
+    """set refuses: exit 1 for the record itself, exit 2 for where it would go."""
+
+    def __init__(self, msg: str, code: int):
+        super().__init__(msg)
+        self.code = code
+
+
+def _one_record(record: str) -> Record:
+    """The single closed record on a single line, parsed; Refused(1) otherwise."""
+    # Checked here, not left to scan_text: "<record>\nstray text" and "text <record>" each
+    # parse as exactly one valid record, and the stray text would be written into the home.
+    if "\n" in record or "\r" in record:
+        raise Refused("the record must be one line", 1)
+    line = record.strip()
+    if not (RECORD_START.match(line) and line.endswith("-->")):
+        raise Refused("the record must be one '<!-- fact: ... -->' comment and nothing else", 1)
+    recs, errs = scan_text(line, "<record>")
+    if errs:
+        raise Refused(errs[0].replace("<record>:1: ", ""), 1)
+    if len(recs) != 1:
+        raise Refused(f"the record line holds {len(recs)} records, not 1", 1)
+    return recs[0]
+
+
+def set_record(root: Path, home: str, under: str, record: str, dry_run: bool = False) -> dict:
+    """Validate `record` and write it under the one line of `home` containing `under`."""
+    root = Path(root)
+    new = _one_record(record)
+    homes = home_paths(root)
+    target = root / home
+    if target.resolve() not in {p.resolve() for p in homes} or Path(home).is_absolute():
+        raise Refused(f"{home} is not a home ({', '.join(HOME_GLOBS + HOME_FILES)})", 2)
+    records, errors = load(root)          # guards the sealed paths of every home
+    if errors:
+        raise Refused(f"a home already holds a malformed record: {errors[0]}", 2)
+    resolve([r for r in records if r.key == new.key] + [new])   # Conflict -> exit 1
+    text = target.read_text(encoding="utf-8")
+    lines = text.splitlines(keepends=True)
+    if any(l.strip() == record.strip() for l in lines):
+        return {"status": "unchanged", "home": home, "key": new.key}
+    hits = [i for i, l in enumerate(lines) if under in FACT_COMMENT_RE.sub("", l)]
+    if len(hits) != 1:
+        where = "no line" if not hits else f"{len(hits)} lines ({', '.join(str(i + 1) for i in hits[:5])})"
+        raise Refused(f"--under {under!r} must match exactly one line of {home}; it matches {where}", 2)
+    at = hits[0] + 1
+    while at < len(lines) and RECORD_START.match(lines[at].strip()):
+        at += 1
+    # The line the record goes after may be the file's last line, without a newline: the
+    # anchor itself, or the last record under it (review 1748.F4).
+    if not lines[at - 1].endswith("\n"):
+        lines[at - 1] += "\n"
+    lines.insert(at, "  " + record.strip() + "\n")
+    out = {"status": "dry-run" if dry_run else "written", "home": home, "key": new.key,
+           "line": at + 1}
+    if not dry_run:
+        tmp = target.with_name(f".{target.name}.facts-set.tmp")
+        tmp.write_text("".join(lines), encoding="utf-8")
+        os.replace(tmp, target.resolve())
+    return out
+
+
 # ---------------------------------------------------------------- CLI
 
 def _cmd_get(args, root) -> int:
@@ -730,6 +1097,43 @@ def _cmd_sweep(args, root) -> int:
     return 1 if report["drift"] else 0
 
 
+def _cmd_set(args, root) -> int:
+    try:
+        out = set_record(root, args.home, args.under, args.record, args.dry_run)
+    except Refused as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return e.code
+    except Conflict as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return 1
+    print(json.dumps(out, indent=2))
+    return 0
+
+
+def _cmd_owner(args, root) -> int:
+    prof = owner_profile(root)
+    if not prof["location"]:
+        print(f"NOTE: {LOCATION_MISSING}", file=sys.stderr)
+    print(json.dumps(prof, indent=2, ensure_ascii=False))
+    return 0
+
+
+def _cmd_owner_literals(args, root) -> int:
+    trees = tuple(args.tree) if args.tree else OWNER_TREES
+    text = None
+    if args.profile:
+        _guard_sealed([args.profile], root)
+        try:
+            text = args.profile.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as e:
+            raise Unreadable(f"--profile {args.profile}: {e}") from e
+    rep = owner_literals(root, trees, profile_text=text)
+    if not args.full:
+        rep = {**rep, "hits": rep["hits"][:args.keep]}
+    print(json.dumps(rep, indent=2))
+    return 1 if rep["counted"] or rep["stale_allow"] else 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--repo-root", default=".")
@@ -744,10 +1148,27 @@ def main(argv=None) -> int:
     s.add_argument("--today")
     s.add_argument("--copy", action="append", default=[],
                    help="an extra copy file to check (repeatable), in addition to the registered list")
+    w = sub.add_parser("set", help="validate a record and write it under its field line")
+    w.add_argument("--home", required=True, help="repo-relative home file")
+    w.add_argument("--under", required=True, help="text of the one field line it goes under")
+    w.add_argument("--record", required=True, help="the whole '<!-- fact: ... -->' line")
+    w.add_argument("--dry-run", action="store_true")
+    sub.add_parser("owner", help="the owner's CV header fields from data/profile.md, as JSON")
+    o = sub.add_parser("owner-literals",
+                       help="list the owner's identity literals in tracked public files")
+    o.add_argument("--tree", action="append", default=[],
+                   help="a tracked tree to check (repeatable); default tools/ and .claude/skills/")
+    o.add_argument("--full", action="store_true", help="every hit, not the first --keep")
+    o.add_argument("--keep", type=int, default=20)
+    o.add_argument("--profile", type=Path,
+                   help="read the owner's tokens from this profile, not <repo-root>/data/profile.md "
+                        "(a worktree or a fresh clone has no data/)")
     args = ap.parse_args(argv)
     root = Path(args.repo_root).resolve()
     try:
-        return {"get": _cmd_get, "validate": _cmd_validate, "sweep": _cmd_sweep}[args.cmd](args, root)
+        return {"get": _cmd_get, "validate": _cmd_validate, "sweep": _cmd_sweep,
+                "set": _cmd_set, "owner-literals": _cmd_owner_literals,
+                "owner": _cmd_owner}[args.cmd](args, root)
     except (Unreadable, Conflict, ValueError) as e:   # a conflict is an error (Fable F4); validate reports one as exit 1
         print(f"ERROR: {e}", file=sys.stderr)
         return 2

@@ -18,7 +18,7 @@ Read the following files in parallel — skip any that don't exist, never fail. 
 | 6 | `data/certifications.md` | ✅ | — | Certifications with status |
 | 7 | `data/project-index.md` | ✅ | ✅ | Lightweight project index for relevance scanning |
 | 8 | `data/companies.md` | ✅ | — | Own companies (if applicable) |
-| 9 | `framework/style-guidelines.md` | ✅ | ✅ | Tone conventions, Nick's Voice section |
+| 9 | `framework/style-guidelines.md` | ✅ | ✅ | Tone conventions, the user's Voice section |
 | 9b | `framework/voice-reference.md` | — | ✅ | **EMPIRICAL voice reference (corpus-validated rules + verbatim exemplars).** MUST read both rules AND exemplars sections — research finding: rules alone underperform; rules + 2-3 exemplars beats both. |
 | 10 | `data/company-notes/<company-slug>.md` | ✅ | ✅ | Personal notes, call context, observations |
 | 11 | `data/networking.md` | — | ✅ | Check for contacts at this company (informs hook) |
@@ -43,23 +43,23 @@ CVs are generated as **YAML, not markdown**, and rendered to PDF by RenderCV (Ty
 
 1. **Source experience entries.** `/generate-cv` and `/apply` call `tools/projects_to_yaml.py --include <slug1>,<slug2>,...` to generate factual EXPERIENCE stubs from `data/projects/*.md`. The stub becomes the source-of-truth baseline for company, position, date, location, highlights. Per lesson #54, every quantified claim on the final CV must trace to this stub or directly to `data/projects/<slug>.md`. Tailored phrasing is fine; invented numbers are not.
 
-2. **Compose content YAML.** Claude tailors the stubs for the JD, writes summary/skills/education sections, emits `output/<slug>/MMDDYY-magnuson.content.yaml`. MUST NOT contain a `design:` block.
+2. **Compose content YAML.** Claude tailors the stubs for the JD, writes summary/skills/education sections, emits `output/<slug>/MMDDYY-<cv_stem>.content.yaml`. MUST NOT contain a `design:` block.
 
-3. **Merge theme.** `tools/cv_merge_theme.py` composes the content YAML with `framework/cv-themes/tuck-mbb.yaml` (the single source of design truth — Times New Roman, ALL CAPS small-caps section titles, COMPANY-over-italic-POSITION experience template, hairline rules, year-only dates) into `output/<slug>/MMDDYY-magnuson.yaml`. This file is design+content baked together — reproducible standalone months later even if the shared theme changes.
+3. **Merge theme.** `tools/cv_merge_theme.py` composes the content YAML with `framework/cv-themes/tuck-mbb.yaml` (the single source of design truth — Times New Roman, ALL CAPS small-caps section titles, COMPANY-over-italic-POSITION experience template, hairline rules, year-only dates) into `output/<slug>/MMDDYY-<cv_stem>.yaml`. This file is design+content baked together — reproducible standalone months later even if the shared theme changes.
 
 4. **Render.** `rendercv render` produces:
-   - `output/<slug>/MMDDYY-magnuson.pdf` — the artifact sent
-   - `output/<slug>/MMDDYY-magnuson.md` — rendercv-emitted markdown, used by `/review-cv` and `/review-cv-deep`
+   - `output/<slug>/MMDDYY-<cv_stem>.pdf` — the artifact sent
+   - `output/<slug>/MMDDYY-<cv_stem>.md` — rendercv-emitted markdown, used by `/review-cv` and `/review-cv-deep`
 
 **Reference visual:** `output/example-ventures/042826-cos-example.pdf` (a sent CV, validated Tuck/MBB aesthetic).
 
-**Filenames** standardise on `MMDDYY-magnuson.*` for all CV artifacts (yaml, content.yaml, pdf, md, DEEP-REVIEW.md). Cheat sheets keep their role-slug since they are role-specific (`MMDDYY-[role-slug]-cheatsheet.md`). Collision on same-day same-company multi-app → `-v2`, `-v3` suffix on the four CV files.
+**Filenames** standardise on `MMDDYY-<cv_stem>.*` for all CV artifacts, where `<cv_stem>` is the user's surname as `PYTHONIOENCODING=utf-8 python3 tools/facts.py owner` prints it from `data/profile.md` (yaml, content.yaml, pdf, md, DEEP-REVIEW.md). Cheat sheets keep their role-slug since they are role-specific (`MMDDYY-[role-slug]-cheatsheet.md`). Collision on same-day same-company multi-app → `-v2`, `-v3` suffix on the four CV files.
 
 **To re-render after edits** (no skill needed):
 ```bash
-rendercv render output/<slug>/MMDDYY-magnuson.yaml \
-  --pdf-path MMDDYY-magnuson.pdf \
-  --markdown-path MMDDYY-magnuson.md \
+rendercv render output/<slug>/MMDDYY-<cv_stem>.yaml \
+  --pdf-path MMDDYY-<cv_stem>.pdf \
+  --markdown-path MMDDYY-<cv_stem>.md \
   --output-folder output/<slug>/rendercv_output \
   --dont-generate-html --dont-generate-png
 rm -rf output/<slug>/rendercv_output/
@@ -70,7 +70,7 @@ rm -rf output/<slug>/rendercv_output/
 Do not reason about layout from the markdown alone — rendercv quirks are only visible in the actual render.
 
 1. **Render a PNG and `Read` it.** Drop `--dont-generate-png`, then open the PNG (`rendercv_output/*_1.png`) with the Read tool to visually confirm italics, line breaks, spacing, and page fill. This catches broken emphasis, stray asterisks, and awkward wraps that the markdown hides.
-2. **Count pages.** `PYTHONIOENCODING=utf-8 python3 -c "from pypdf import PdfReader; print(len(PdfReader('output/<slug>/MMDDYY-magnuson.pdf').pages))"`. For the candidate this must be 1; trim per Length & One-Page Verification if over. **Delete the PDF before each render** (`rm -f output/<slug>/MMDDYY-magnuson.pdf`): a failed render writes no PDF, and a leftover one from the previous run then counts as a pass.
+2. **Count pages.** `PYTHONIOENCODING=utf-8 python3 -c "from pypdf import PdfReader; print(len(PdfReader('output/<slug>/MMDDYY-<cv_stem>.pdf').pages))"`. For the candidate this must be 1; trim per Length & One-Page Verification if over. **Delete the PDF before each render** (`rm -f output/<slug>/MMDDYY-<cv_stem>.pdf`): a failed render writes no PDF, and a leftover one from the previous run then counts as a pass.
 3. **Clean up** `rm -rf rendercv_output/` once verified.
 
 **RenderCV layout gotchas (learned 2026-06-11):**
@@ -404,7 +404,7 @@ Generate a pre-interview cheat sheet alongside each CV. Contents:
 
 ```markdown
 # Interview Cheat Sheet — [Role] at [Company]
-> Generated [date] from CV: output/<company-slug>/MMDDYY-magnuson.pdf
+> Generated [date] from CV: output/<company-slug>/MMDDYY-<cv_stem>.pdf
 
 ## 15-Second Pitch
 [Tailored pitch for this role]

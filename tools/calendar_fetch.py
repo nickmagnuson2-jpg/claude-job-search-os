@@ -3,7 +3,7 @@
 calendar_fetch.py — Read-only list of upcoming Google Calendar events, as JSON.
 
 The morning page needs calls on the calendar: a replay of past weeks found real calls
-in no file the standup collector reads. Nick approved
+in no file the standup collector reads. The user approved
 read-only access on 2026-10-27: "yeah give google with readonly access".
 
 Enforcement tier: a dependency Google enforces. The token this script writes is
@@ -56,7 +56,7 @@ def _clean(text: str) -> str:
     return " ".join(sanitize_text(text, MAX_FIELD_CHARS).split())
 
 # Private appointments, printed as "Private appointment" with their times only: the
-# morning page still shows the hour is taken (Nick approved 2026-10-28). An event is
+# morning page still shows the hour is taken (the user approved 2026-10-28). An event is
 # private when Google marks it so (visibility "private" or "confidential", set on the
 # event in Google Calendar), or when its location, description, or conference links name
 # a host listed in the gitignored tools/.private-calendar-domains.txt, one per line.

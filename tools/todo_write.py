@@ -423,7 +423,7 @@ _ROTATION_MARKER = re.compile(r"\[[\w.-]+:\d{4}-\d{2}-\d{2}:[0-9a-f]+\]")
 def recurring_reason(task: str, notes: str, repo_root: Path) -> str:
     """Why this row is a recurring row, or "" if it is not one.
 
-    Spec 090826 section 6, option (a), Nick 2026-10-30: `done` refuses a recurring row,
+    Spec 090826 section 6, option (a), owner ruling, 2026-10-30: `done` refuses a recurring row,
     because closing one without its successor silently retires a lead source. Two
     signals, either is enough:
       - the task matches a `todo_fragment` in data/source-checks.json (the registry

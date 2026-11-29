@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""company_queue.py - the discovery queue: where discovered companies wait for Nick's call.
+"""company_queue.py - the discovery queue: where discovered companies wait for the user's call.
 
-Built 2026-11-17 to execute decisions Nick settled on 2026-11-06 in
+Built 2026-11-17 to execute decisions the user settled on 2026-11-06 in
 data/workstreams/funnel-intake.md, which sat unbuilt for 11 days:
 
   1. Discovery output lands in a queue file /standup reads (the role-queue pattern),
@@ -10,8 +10,8 @@ data/workstreams/funnel-intake.md, which sat unbuilt for 11 days:
   2. "Accept" checks for a public Ashby / Greenhouse / Lever board at accept time:
      board found -> a scan target with `ats` and `slug`; none -> an outreach-only
      target (no `ats`). A board that answers with zero postings is still a board: it
-     becomes a scan target too, and `read` names it under `empty_boards` until Nick
-     clears it with `ack-empty` (Nick 2026-11-19: "empty boards can stay scan targets,
+     becomes a scan target too, and `read` names it under `empty_boards` until the user
+     clears it with `ack-empty` (owner ruling, 2026-11-19: "empty boards can stay scan targets,
      but I want them to bring it up"). Both go through tools/act_apply.py target-add, the one writer
      for data/scan-targets.yaml. "Reject" goes through target-reject, which records the
      company under `rejected:` so the weekly collector never proposes it again.
@@ -155,7 +155,7 @@ def _merge_note(data: dict, entity: str, row: dict) -> bool:
 def add(repo_root: Path, preset: str, entity: str, candidates: list[dict],
         today: str) -> dict:
     """Queue candidates. A key already pending or already decided is skipped, so a
-    company Nick rejected here is never queued twice even if the collector's own seen
+    company the user rejected here is never queued twice even if the collector's own seen
     set is reset."""
     counts = {"added": 0, "skipped": 0, "notes_merged": 0}
 
@@ -169,7 +169,7 @@ def add(repo_root: Path, preset: str, entity: str, candidates: list[dict],
         for e in data["pending"] + data["decided"]:
             if isinstance(e, dict) and e.get("entity") != "person":
                 names_by_key.setdefault(e.get("key"), []).append(e.get("name"))
-        # A company written another way ("Acme" / "Acme AI") is KEPT and tagged for Nick,
+        # A company written another way ("Acme" / "Acme AI") is KEPT and tagged for the user,
         # never skipped: this is a discovery path (company-key-1121 ruling).
         companies = KeyIndex([e.get("name") for e in data["pending"] + data["decided"]
                               if isinstance(e, dict) and e.get("entity") != "person"])
@@ -237,13 +237,13 @@ def read(repo_root: Path, top: int = 4) -> dict:
 
 
 def _live_flag(flag) -> bool:
-    """An empty-board flag Nick has not cleared and whose board has not filled again."""
+    """An empty-board flag the user has not cleared and whose board has not filled again."""
     return (isinstance(flag, dict) and not flag.get("acked_on")
             and not flag.get("recovered_on") and not flag.get("retired_on"))
 
 
 def _empty_boards(data: dict) -> list[dict]:
-    """Boards with 0 postings that Nick has not cleared: accepted with an empty board
+    """Boards with 0 postings that the user has not cleared: accepted with an empty board
     (source accept), or a scan target whose board the nightly scan found empty (source
     scan, empty-board-drop-1121)."""
     out = []
@@ -263,7 +263,7 @@ def _empty_boards(data: dict) -> list[dict]:
 
 
 def ack_empty(repo_root: Path, name: str, board: str | None = None) -> dict:
-    """Nick has seen an empty-board flag: stop naming it in read. Writes nothing else.
+    """The user has seen an empty-board flag: stop naming it in read. Writes nothing else.
 
     Every live flag under `name` is a candidate, accept-time and scan-time alike. `board`
     ("ats:slug") picks one. A bare name that matches more than one is refused and nothing
@@ -304,7 +304,7 @@ def ack_empty(repo_root: Path, name: str, board: str | None = None) -> dict:
     if found.get("ambiguous"):
         return {"status": "error", "code": "ambiguous", "boards": found["ambiguous"],
                 "message": f"{name!r} names {len(found['ambiguous'])} empty boards; nothing "
-                           "cleared. Pass --board ats:slug for the one Nick has seen"}
+                           "cleared. Pass --board ats:slug for the one the user has seen"}
     if not found.get("name"):
         return {"status": "error", "code": "not_flagged",
                 "message": f"no unacknowledged empty-board flag for {name!r}"
@@ -312,7 +312,7 @@ def ack_empty(repo_root: Path, name: str, board: str | None = None) -> dict:
     return {"status": "ok", "name": found["name"]}
 
 
-# --- scan-time empty boards (empty-board-drop-1121, Nick 2026-11-21 "4, sure") -----------
+# --- scan-time empty boards (empty-board-drop-1121, owner ruling, 2026-11-21 "4, sure") -----------
 def board_key(ats, slug) -> str:
     """The identity of one scan target's board: never the display name, which two
     targets can share and a rename changes (Codex r1 F1/F2, empty-board-drop-1121)."""
@@ -329,7 +329,7 @@ def record_board_counts(repo_root: Path, counts: list[dict], today: str,
     keyed by board_key(ats, slug); `name` is the latest display name, for the line.
     `read` names a live flag until `ack-empty` clears it.
 
-    The transition rule (Nick 2026-11-21, funnel-intake "Empty-board drop-to-0: Nick's
+    The transition rule (owner ruling, 2026-11-21, funnel-intake "Empty-board drop-to-0: the user's
     two design rulings"): a board at 0 is flagged only when the last scan of it saw
     postings ("Only after it had postings"). A board that stays at 0 is not flagged
     again, so an acked flag stays acked until the board fills and empties again. A board
@@ -370,7 +370,7 @@ def record_board_counts(repo_root: Path, counts: list[dict], today: str,
             if seen_at:
                 rec["observed_at"] = seen_at
             if n == 0:
-                # Nick 2026-11-21, ruling 1, "Only after it had postings": a 0 is flagged
+                # owner ruling, 2026-11-21, ruling 1, "Only after it had postings": a 0 is flagged
                 # only when the last scan of this board saw postings. A board never seen
                 # with postings (and so one already flagged empty at accept) never is.
                 if prev is not None and (prev.get("last_count") or 0) > 0:
@@ -501,7 +501,7 @@ def detect_board(name: str, fetchers: dict | None = None) -> dict | None:
     An empty board is `{"ats", "slug", "n_roles": 0, "empty": True}`: a fetcher with an
     `errors` channel answered with no postings and recorded nothing (all three public
     APIs answer a wrong slug with HTTP 404, checked live 2026-11-19), or Ashby's hosted
-    page showed a live board with 0 postings. Nick 2026-11-19: "empty boards can stay
+    page showed a live board with 0 postings. owner ruling, 2026-11-19: "empty boards can stay
     scan targets, but I want them to bring it up." A fetcher without an `errors` channel
     cannot tell an empty board from a wrong slug, so it never yields one.
 
@@ -630,7 +630,7 @@ def decide(repo_root: Path, name: str, decision: str, reason: str | None = None,
     if result.get("status") == "ok" and result.get("added") is False:
         return {"status": "error", "code": "already_known", "act_apply": result,
                 "message": f"{entry['name']} is already in scan-targets.yaml (companies or "
-                           f"rejected); nothing written, it stays queued for Nick to resolve"}
+                           f"rejected); nothing written, it stays queued for the user to resolve"}
     if result.get("status") != "ok":
         return {"status": "error", "code": "act_apply_failed", "act_apply": result,
                 "message": "scan-targets.yaml not changed; the company stays queued"}
@@ -775,7 +775,7 @@ def main(argv=None) -> int:
     n.add_argument("--preset", required=True)
     n.add_argument("--entity", choices=("company", "person"), default="company")
     n.add_argument("--today", default=None, help="YYYY-MM-DD; default the local date")
-    k = sub.add_parser("ack-empty", help="clear one empty-board flag after Nick has seen it")
+    k = sub.add_parser("ack-empty", help="clear one empty-board flag after the user has seen it")
     k.add_argument("--name", required=True)
     k.add_argument("--board", default=None, metavar="ATS/SLUG",
                    help="the one board to clear when two empty boards share a name, as the /standup line prints it (ats/slug)")

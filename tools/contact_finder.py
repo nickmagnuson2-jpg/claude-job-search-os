@@ -184,7 +184,7 @@ def load_role_tokens(goals_path: Path) -> str:
     """The role query: the first title on goals.md's Open to Work line.
 
     Read through the scorer's parser (tools/career_scanner/scorer.py
-    _extract_target_titles), the one source for target titles (Nick, 2026-11-24:
+    _extract_target_titles), the one source for target titles (owner ruling, 2026-11-24:
     "The goals should read the open-to-work titles"). Until l1-contact-finder-1124 this
     read a "Role types" list that goals.md no longer has, so the role query was dropped
     on every run. Runtime read (goals.md is gitignored). Empty string on any failure."""

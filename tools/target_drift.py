@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Check that the scanners accept every title Nick advertises, and that goals.md is fresh.
+"""Check that the scanners accept every title the user advertises, and that goals.md is fresh.
 
 Read-only. target-drift-1106 (2026-11-06); spec: the target-drift spec in infra-backlog.
 Not a hook (hence not named check_*.py): the nightly career scan calls nightly() and writes
 the result into the role queue that /standup reads.
 
 A thesis refresh updated goals.md and LinkedIn but none of the tools that read them: the
-scorer kept reading a superseded role list, and the fetch filters cut half the titles Nick
+scorer kept reading a superseded role list, and the fetch filters cut half the titles the user
 advertises.
-Nothing compared what Nick advertises with what the tools accept. This does.
+Nothing compared what the user advertises with what the tools accept. This does.
 
 For each title on the goals.md Open to Work line it reports:
   - cut_at_fetch: every active, scannable target whose title filters cut it, with the

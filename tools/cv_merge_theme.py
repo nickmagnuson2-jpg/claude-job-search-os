@@ -2,7 +2,7 @@
 """Merge a CV content YAML with a design theme YAML.
 
 The architecture (decided 2026-05-12, see data/job-todos.md row CV-INFRA 4/6):
-keep Nick's CV design as a single shared YAML at framework/cv-themes/tuck-mbb.yaml
+keep the user's CV design as a single shared YAML at framework/cv-themes/tuck-mbb.yaml
 and compose it into every generated CV YAML before rendering. Output CV YAMLs
 end up with the full design block baked in, so they remain reproducible
 standalone — re-rendering an old CV doesn't depend on this theme file.
@@ -98,7 +98,7 @@ def _capture_first_draft(content_path: Path):
     id, or None when this file was captured on an earlier run or the capture failed.
 
     Every generated CV passes through this tool before it is rendered, and its content file
-    is then corrected in place by review passes and by Nick. Without a copy taken here there
+    is then corrected in place by review passes and by the user. Without a copy taken here there
     is no first draft to compare with what was sent (2026-10-06: 32 companies had a CV on
     disk and none had one). A failure here must not stop a CV from being built.
     """

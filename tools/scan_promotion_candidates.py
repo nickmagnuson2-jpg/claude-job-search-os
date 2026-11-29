@@ -43,7 +43,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from promotion_schema import reads_as_unpromoted as _ps_reads_as_unpromoted  # noqa: E402
-import learning_state as ls  # noqa: E402  the one definition of due (Nick, 2026-11-22)
+import learning_state as ls  # noqa: E402  the one definition of due (owner ruling, 2026-11-22)
 import memory_frontmatter as mf  # noqa: E402  the one frontmatter reader
 
 FRONTMATTER_RE = re.compile(r"^---\n(.*?)\n---\n", re.DOTALL)
@@ -218,7 +218,7 @@ def is_terminal(fm: dict) -> bool:
 
     The 2026-08-13 corpus audit classified 25 of 230 rules terminal-behavioral: correct as
     written, landed nowhere, and un-promotable in principle (calibration judgments, "match
-    Nick's read", "don't offer deferral on a pain he just named"). They are not failures of
+    the user's read", "don't offer deferral on a pain he just named"). They are not failures of
     the promotion ladder; they are rules whose only possible tier is behavioral.
 
     Left unmarked they re-surface at every scan forever, and a candidate list padded with
@@ -719,7 +719,7 @@ def main(argv: list[str]) -> None:
     #
     # It is IMPORTED here rather than copied or scheduled separately, so the invariants
     # cannot drift from their definition and so the violations land in the file this job
-    # already writes and Nick already reads. Failures are caught: a schema-gate error must
+    # already writes and the user already reads. Failures are caught: a schema-gate error must
     # not take down the backlog regeneration, which is this job's actual product.
     schema_lines = []
     try:

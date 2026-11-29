@@ -7,9 +7,9 @@ Reads ONLY the Notes table — not History (which is noisy raw dictation,
 mostly Claude Code prompts). Notes are intentional captures: phone-side
 or desktop "save this thought" actions that sync via Wispr cloud.
 
-Voice purity: this is a faithful transcription of Nick's dictation — no
+Voice purity: this is a faithful transcription of the user's dictation — no
 AI processing of content. Direction-of-flow respects the vault rule:
-"Agents read, humans write" — Nick spoke it, the tool only formats it.
+"Agents read, humans write" — the user spoke it, the tool only formats it.
 
 State: tracks last-imported modifiedAt in tools/.wispr-state.json.
 Re-runs are incremental.
