@@ -113,12 +113,17 @@ def test_the_stale_session_block_says_why_and_how_to_fix_it():
     assert "check_calendar_mcp.py" in p.stderr and "Restart the session" in p.stderr
 
 
-# --- opt-in: a sent-mail search through the connector (F5, swarm-112926b S2) --
-# The user sets `gmail_connector_sent_search: true` in data/email-sources.yaml
-# (template examples/data/email-sources.yaml). With it on, a search_threads call whose
-# query is restricted to sent mail passes; every other Gmail read still blocks.
-# The hook cannot see which skill called it, so the opt-in is per user (Fable r1 F18).
+# --- opt-in levels for the voice corpus (F5; Nick's S2-1 ruling, 2026-11-29) ---
+# data/email-sources.yaml (template examples/data/email-sources.yaml) holds one key,
+# gmail_connector_access, with three values. Both opt-in levels are off by default.
+#   off            every Gmail read blocks, as before
+#   sent-search    a search_threads call restricted to sent mail passes
+#   read-threads   that search, plus get_thread (any thread becomes readable)
+# The hook cannot see which skill called it, so the level is per user (Fable r1 F18).
 SEARCH = "mcp__claude_ai_Gmail__search_threads"
+THREAD = "mcp__claude_ai_Gmail__get_thread"
+MESSAGE = "mcp__claude_ai_Gmail__get_message"
+LABELS = "mcp__claude_ai_Gmail__list_labels"
 SENT_ONLY = ["in:sent", "IN:SENT", "in:sent from:me", "in:sent newer_than:2y",
              "to:someone@example.com in:sent", "in:sent -label:receipts"]
 NOT_SENT_ONLY = [
@@ -126,6 +131,7 @@ NOT_SENT_ONLY = [
     "{in:sent in:inbox}", "in:sent in:inbox", "in:sent in:anywhere", "(in:sent) OR x",
     '"in:sent"', '"note in:sent here"', "label:sent", "in:sentx", "xin:sent",
 ]
+OFF, L1, L2 = "off", "sent-search", "read-threads"
 
 
 def _config(tmp_path, text):
@@ -134,70 +140,98 @@ def _config(tmp_path, text):
     return str(p)
 
 
-def test_opt_in_reads_only_a_literal_true(tmp_path):
-    assert h.read_opt_in(_config(tmp_path, "gmail_connector_sent_search: true\n")) is True
-    for text in ("gmail_connector_sent_search: false\n", "gmail_connector_sent_search: yes\n",
-                 "# gmail_connector_sent_search: true\n", "other_key: true\n", ""):
-        assert h.read_opt_in(_config(tmp_path, text)) is False, text
+def test_level_values_are_the_three_documented_strings():
+    assert (h.LEVEL_OFF, h.LEVEL_SENT_SEARCH, h.LEVEL_READ_THREADS) == (OFF, L1, L2)
 
 
-def test_opt_in_missing_or_unreadable_file_is_off(tmp_path):
-    assert h.read_opt_in(str(tmp_path / "absent.yaml")) is False
-    assert h.read_opt_in(str(tmp_path)) is False  # a directory, not a file
+def test_access_level_reads_only_an_exact_value(tmp_path):
+    for value, level in (("off", OFF), ("sent-search", L1), ("read-threads", L2)):
+        assert h.read_access_level(_config(tmp_path, f"gmail_connector_access: {value}\n")) == level
+    assert h.read_access_level(_config(tmp_path, "gmail_connector_access: read-threads  # both\n")) == L2
+    for text in ("gmail_connector_access: true\n", "gmail_connector_access: Sent-Search\n",
+                 "gmail_connector_access: yes\n", "# gmail_connector_access: read-threads\n",
+                 "other_key: sent-search\n", "gmail_connector_sent_search: true\n", ""):
+        assert h.read_access_level(_config(tmp_path, text)) == OFF, text
 
 
-def test_sent_only_queries_pass_with_opt_in():
+def test_access_level_missing_or_unreadable_file_is_off(tmp_path):
+    assert h.read_access_level(str(tmp_path / "absent.yaml")) == OFF
+    assert h.read_access_level(str(tmp_path)) == OFF  # a directory, not a file
+
+
+def test_sent_only_query_rule():
     for q in SENT_ONLY:
-        assert h.sent_search_allowed(SEARCH, {"query": q}, True) is True, q
-
-
-def test_other_queries_block_even_with_opt_in():
+        assert h.is_sent_only_search({"query": q}) is True, q
     for q in NOT_SENT_ONLY:
-        assert h.sent_search_allowed(SEARCH, {"query": q}, True) is False, q
-    assert h.sent_search_allowed(SEARCH, {}, True) is False
-    assert h.sent_search_allowed(SEARCH, {"query": "in:sent", "includeTrash": True}, True) is False
-    assert h.sent_search_allowed(SEARCH, {"query": ["in:sent"]}, True) is False
+        assert h.is_sent_only_search({"query": q}) is False, q
+    assert h.is_sent_only_search({}) is False
+    assert h.is_sent_only_search({"query": "in:sent", "includeTrash": True}) is False
+    assert h.is_sent_only_search({"query": ["in:sent"]}) is False
+    assert h.is_sent_only_search("in:sent") is False
 
 
-def test_opt_in_off_allows_nothing():
+def test_off_allows_no_gmail_read():
+    for t in READ_TOOLS:
+        assert h.access_allowed(t, {"query": "in:sent"}, OFF) is False, t
+        assert h.access_allowed(t, {"threadId": "x"}, OFF) is False, t
+
+
+def test_level_one_allows_only_the_sent_search():
     for q in SENT_ONLY:
-        assert h.sent_search_allowed(SEARCH, {"query": q}, False) is False, q
+        assert h.access_allowed(SEARCH, {"query": q}, L1) is True, q
+    for q in NOT_SENT_ONLY:
+        assert h.access_allowed(SEARCH, {"query": q}, L1) is False, q
+    for t in (THREAD, MESSAGE, LABELS):
+        assert h.access_allowed(t, {"threadId": "x", "query": "in:sent"}, L1) is False, t
 
 
-def test_opt_in_covers_only_the_search_tool():
+def test_level_two_adds_get_thread_and_nothing_else():
+    assert h.access_allowed(THREAD, {"threadId": "x"}, L2) is True
+    for q in SENT_ONLY:
+        assert h.access_allowed(SEARCH, {"query": q}, L2) is True, q
+    for q in NOT_SENT_ONLY:
+        assert h.access_allowed(SEARCH, {"query": q}, L2) is False, q
+    for t in (MESSAGE, LABELS):
+        assert h.access_allowed(t, {"messageId": "x"}, L2) is False, t
+
+
+def test_unknown_level_allows_nothing():
     for t in READ_TOOLS:
-        if t != SEARCH:
-            assert h.sent_search_allowed(t, {"query": "in:sent"}, True) is False, t
+        assert h.access_allowed(t, {"query": "in:sent"}, "everything") is False, t
 
 
-def _env(tmp_path, text):
-    return {h.CONFIG_ENV: _config(tmp_path, text)}
+def _env(tmp_path, value):
+    return {h.CONFIG_ENV: _config(tmp_path, f"gmail_connector_access: {value}\n")}
 
 
-def test_live_opt_in_on_sent_search_passes(tmp_path):
-    env = _env(tmp_path, "gmail_connector_sent_search: true\n")
-    assert _run({"tool_name": SEARCH, "tool_input": {"query": "in:sent newer_than:1y"}}, env) == 0
-
-
-def test_live_opt_in_on_other_reads_still_block(tmp_path):
-    env = _env(tmp_path, "gmail_connector_sent_search: true\n")
-    assert _run({"tool_name": SEARCH, "tool_input": {"query": "in:inbox"}}, env) == 2
-    for t in READ_TOOLS:
-        if t != SEARCH:
+def test_live_off_blocks_every_read(tmp_path):
+    for env in (_env(tmp_path, "off"), {h.CONFIG_ENV: str(tmp_path / "absent.yaml")}):
+        for t in READ_TOOLS:
             assert _run({"tool_name": t, "tool_input": {"query": "in:sent"}}, env) == 2, t
 
 
-def test_live_opt_in_off_sent_search_blocks(tmp_path):
-    env = _env(tmp_path, "gmail_connector_sent_search: false\n")
-    assert _run({"tool_name": SEARCH, "tool_input": {"query": "in:sent"}}, env) == 2
-    env = {h.CONFIG_ENV: str(tmp_path / "absent.yaml")}
-    assert _run({"tool_name": SEARCH, "tool_input": {"query": "in:sent"}}, env) == 2
+def test_live_level_one(tmp_path):
+    env = _env(tmp_path, "sent-search")
+    assert _run({"tool_name": SEARCH, "tool_input": {"query": "in:sent newer_than:1y"}}, env) == 0
+    assert _run({"tool_name": SEARCH, "tool_input": {"query": "in:inbox"}}, env) == 2
+    for t in (THREAD, MESSAGE, LABELS):
+        assert _run({"tool_name": t, "tool_input": {"threadId": "x"}}, env) == 2, t
 
 
-def test_block_message_names_the_opt_in_for_a_search():
-    p = subprocess.run([sys.executable, HOOK], capture_output=True, text=True,
-                       input=json.dumps({"tool_name": SEARCH, "tool_input": {"query": "x"}}))
-    assert p.returncode == 2 and "gmail_connector_sent_search" in p.stderr
+def test_live_level_two(tmp_path):
+    env = _env(tmp_path, "read-threads")
+    assert _run({"tool_name": SEARCH, "tool_input": {"query": "in:sent"}}, env) == 0
+    assert _run({"tool_name": THREAD, "tool_input": {"threadId": "x"}}, env) == 0
+    assert _run({"tool_name": SEARCH, "tool_input": {"query": "in:inbox"}}, env) == 2
+    for t in (MESSAGE, LABELS):
+        assert _run({"tool_name": t, "tool_input": {"messageId": "x"}}, env) == 2, t
+
+
+def test_block_messages_name_the_level_that_would_allow_the_call():
+    for t, want in ((SEARCH, "sent-search"), (THREAD, "read-threads")):
+        p = subprocess.run([sys.executable, HOOK], capture_output=True, text=True,
+                           input=json.dumps({"tool_name": t, "tool_input": {"query": "x"}}))
+        assert p.returncode == 2 and "gmail_connector_access" in p.stderr and want in p.stderr, t
 
 
 def test_default_config_path_is_the_repos_data_file(monkeypatch):

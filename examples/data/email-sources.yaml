@@ -7,12 +7,20 @@
 #   2. Gmail through tools/gmail_fetch.py (OAuth). Needs a Google Cloud project and
 #      tools/gmail_credentials.json once; read-only; runs as a script you can read.
 #   3. The Gmail connector in Claude, if you have already connected it. Off unless you
-#      turn it on below. When on, Claude may run ONE kind of Gmail read: a search whose
-#      query is restricted to your sent mail (`in:sent`). It returns subjects and
-#      snippets, not whole emails, so you still paste the ones you pick (way 1).
-#      Every other connector read (your inbox, a whole thread, your labels) stays
-#      blocked by tools/check_gmail_read_mcp.py. The hook cannot tell which skill is
-#      asking, so once on, the sent-mail search is open to every skill in this repo.
+#      pick a level below. Two levels; you choose, and you can set it back to off:
 #
-# Only the literal value `true` turns it on.
-gmail_connector_sent_search: false
+#      sent-search    Claude may run ONE kind of Gmail read: a search restricted to
+#                     your sent mail (`in:sent`). It returns subjects and snippets,
+#                     not whole emails, so you still paste the ones you pick (way 1).
+#                     Your inbox and every whole thread stay blocked.
+#      read-threads   That search, PLUS reading whole threads, so you paste nothing.
+#                     The cost: Claude can then read ANY thread in your mailbox, not
+#                     only your sent mail, because a thread is fetched by its id and
+#                     the check cannot tell a sent thread from any other.
+#
+#      At both levels, single messages and your label list stay blocked by
+#      tools/check_gmail_read_mcp.py. The check cannot tell which skill is asking,
+#      so the level applies to every skill in this repo, not only /setup-voice.
+#
+# Only these exact values count: off, sent-search, read-threads. Anything else is off.
+gmail_connector_access: off

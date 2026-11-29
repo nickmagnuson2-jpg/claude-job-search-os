@@ -25,13 +25,16 @@ Install and the demo tour are in [getting-started.md](getting-started.md) Steps 
 
 ## Where your sent emails come from (Step 5)
 
-You pick one. `/setup-voice` lays out the same three choices.
+You pick one. `/setup-voice` lays out the same choices, with the cost of each connector level, before you decide.
 
 | Source | Setup | What it can read |
 |---|---|---|
 | Paste them into a text file | none | only what you paste |
 | Gmail through `tools/gmail_fetch.py` | once: a Google Cloud project, `tools/gmail_credentials.json`, a browser sign-in (header of `tools/gmail_fetch.py`) | read-only; the emails you label `job-search/voice-ref` |
-| The Gmail connector in Claude, if you already connected it | one line in `data/email-sources.yaml`: `gmail_connector_sent_search: true` (copy [`examples/data/email-sources.yaml`](../examples/data/email-sources.yaml); off by default) | one kind of search: your sent mail only (`in:sent`), subjects and snippets. You still paste the emails you pick. Every other connector read stays blocked by `tools/check_gmail_read_mcp.py`. Once on, any skill in this repo can run that search |
+| The Gmail connector in Claude, level `sent-search` | one line in `data/email-sources.yaml`: `gmail_connector_access: sent-search` (copy [`examples/data/email-sources.yaml`](../examples/data/email-sources.yaml); off by default) | one kind of search: your sent mail only (`in:sent`), subjects and snippets. You still paste the emails you pick |
+| The Gmail connector in Claude, level `read-threads` | the same line set to `read-threads` | that search plus whole threads, so you paste nothing. The cost: any thread in your mailbox becomes readable, not only sent mail |
+
+At both connector levels, single messages and your label list stay blocked by `tools/check_gmail_read_mcp.py`, and the level applies to every skill in this repo, since the check cannot tell which skill is asking.
 
 ## Why the drafts sound like you
 

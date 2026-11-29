@@ -769,3 +769,15 @@ def test_setup_voice_step4_writes_a_voice_gate_and_step5_reads_it():
     assert "- **Voice Gate:** add a `## Voice Gate` section after Voice Rules." in step4
     assert step4.index("- **Exemplars:**") < step4.index("- **Voice Gate:**") < step4.index("- Show the user")
     assert "on their yes rewrite the Voice Gate block without that row." in step5
+
+
+def test_setup_voice_lays_out_both_connector_levels_and_their_cost():
+    """S2-1 (owner ruling 2026-11-29): two opt-in levels, both off by default; the user
+    picks after the skill states each one's cost. The values match the hook's."""
+    step1 = SETUP_SKILL.read_text(encoding="utf-8").split("## Step 1")[1].split("## Step 2")[0]
+    assert "`gmail_connector_access: off` by default" in step1
+    assert "`sent-search`" in step1 and "`read-threads`" in step1
+    assert "any thread in their mailbox becomes readable" in step1
+    assert "Never set or change the line for the user." in step1
+    template = (ROOT / "examples" / "data" / "email-sources.yaml").read_text(encoding="utf-8")
+    assert re.search(r"^gmail_connector_access: off$", template, re.M)
