@@ -397,6 +397,12 @@ def _blob(wt: Path, commit: str, rel: str) -> bytes | None:
     return r.stdout if r.returncode == 0 else None
 
 
+def _json_commit(d: dict) -> str | None:
+    """The run commit a mutation_check JSON records, when it records a full sha."""
+    c = d.get("run_commit")
+    return c if isinstance(c, str) and re.fullmatch(r"[0-9a-f]{40}", c) else None
+
+
 def _from_mutation_check(d: dict, src: Path, wt: Path, head: str, run_commit: str) -> dict:
     if d.get("status") != "ok":
         raise RowError("from", f"mutation_check status is {d.get('status')!r}, not 'ok'")
@@ -410,12 +416,19 @@ def _from_mutation_check(d: dict, src: Path, wt: Path, head: str, run_commit: st
         raise RowError("from", "the run did not start with the target matching HEAD")
     target = _rel(d.get("target") or "", wt)
     tests = sorted({_rel(t, wt) for t in d.get("tests") or []})
-    # mutation_check's JSON names no commit (source fix filed with S7's owner, org 9f): the
-    # run's commit comes from --run-commit (default HEAD), and is checked two ways.
+    # The run's commit: --run-commit when given, else the "run_commit" mutation_check's JSON
+    # records (run_identity, S4 mutcheck-hybrid-1129; S4 Fable r1 F5), else HEAD for a JSON
+    # from before that field existed. Checked below either way.
     if not _resolves(wt, run_commit):
         raise RowError("run_commit", f"run commit {run_commit[:12]} does not resolve")
-    if _blob_id(wt, run_commit, target) is None:
+    at = _blob_id(wt, run_commit, target)
+    if at is None:
         raise RowError("from", f"{target} does not exist at run commit {run_commit[:8]}")
+    measured = (d.get("blobs") or {}).get(target) if isinstance(d.get("blobs"), dict) else None
+    if measured is not None and measured != at:
+        raise RowError("from", f"the run measured {target} blob {str(measured)[:12]}, but run "
+                               f"commit {run_commit[:8]} holds blob {at[:12]}: it ran on "
+                               "uncommitted content")
     # The run must postdate the last commit touching the target OR any mapped test at
     # run_commit: a test-only commit after the run means the run never saw those tests
     # (Grok r1 F1, P0, 2026-11-28). The target's blob exists there, so ct is never empty.
@@ -520,7 +533,7 @@ def mutation_record(wt: Path, branch: str, src: Path, main_root: Path,
     if not isinstance(d, dict):
         raise RowError("from", f"{src} is not a JSON object")
     body = _from_hand(d, wt, head) if d.get("kind") == "hand-mutation" \
-        else _from_mutation_check(d, Path(src), wt, head, run_commit or head)
+        else _from_mutation_check(d, Path(src), wt, head, run_commit or _json_commit(d) or head)
     row = {"ts": datetime.now().astimezone().isoformat(timespec="seconds"), "branch": branch,
            "commit": head, "tree": _git(["rev-parse", "HEAD^{tree}"], wt)[1],
            "source": str(src), "source_sha256": _sha256(Path(src).read_bytes()), **body}

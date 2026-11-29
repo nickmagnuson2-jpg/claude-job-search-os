@@ -1272,3 +1272,56 @@ def test_item12_evaluate_counts_a_section_base_not_on_main(based, monkeypatch, t
     brief.write_text(text, encoding="utf-8")
     fails = dc.evaluate_brief(brief)["items"][12]["fails"]
     assert any("is not on main" in f for f in fails), fails
+
+
+# --- S4 Fable r1 F5 (routed by org 11, 2026-11-29): the run's own commit from its JSON ------
+# mutation_check.run_identity (S4's mutcheck-hybrid-1129) adds "run_commit" and "blobs" to the
+# run JSON. With --run-commit absent the record uses the JSON's run_commit, else HEAD as before,
+# so the code works on main today (fields absent) and after S4 lands (fields present).
+
+def _later_unrelated_commit(repo):
+    (repo / "docs").mkdir(exist_ok=True)
+    (repo / "docs" / "n.md").write_text("n\n")
+    _g(repo, "add", "-A")
+    _g(repo, "commit", "-qm", "unrelated")
+
+
+def test_record_uses_the_run_commit_the_json_names(repo):
+    run_at = _g(repo, "rev-parse", "HEAD")
+    _later_unrelated_commit(repo)
+    head = _g(repo, "rev-parse", "HEAD")
+    assert head != run_at
+    row = _rec(repo, _mc_json(repo, run_commit=run_at))
+    assert row["run_commit"] == run_at
+
+
+def test_record_without_a_json_run_commit_uses_head_as_before(repo):
+    _later_unrelated_commit(repo)
+    head = _g(repo, "rev-parse", "HEAD")
+    row = _rec(repo, _mc_json(repo))
+    assert row["run_commit"] == head
+
+
+def test_an_explicit_run_commit_still_wins(repo):
+    run_at = _g(repo, "rev-parse", "HEAD")
+    _later_unrelated_commit(repo)
+    head = _g(repo, "rev-parse", "HEAD")
+    row = dc.mutation_record(repo, "feat", _mc_json(repo, run_commit=head), _main_root(repo),
+                             run_commit=run_at)
+    assert row["run_commit"] == run_at
+
+
+def test_record_refuses_when_the_measured_target_blob_is_not_the_run_commits(repo):
+    """blobs[target] is the content the run measured; a run over uncommitted edits names a
+    blob the run commit does not hold, so the record would describe code nobody committed."""
+    run_at = _g(repo, "rev-parse", "HEAD")
+    with pytest.raises(dc.RowError) as e:
+        _rec(repo, _mc_json(repo, run_commit=run_at, blobs={"tools/t.py": "0" * 40}))
+    assert "blob" in str(e.value)
+
+
+def test_record_accepts_a_matching_measured_blob(repo):
+    run_at = _g(repo, "rev-parse", "HEAD")
+    blob = _g(repo, "rev-parse", f"{run_at}:tools/t.py")
+    row = _rec(repo, _mc_json(repo, run_commit=run_at, blobs={"tools/t.py": blob}))
+    assert row["run_commit"] == run_at
