@@ -211,3 +211,104 @@ def test_nested_procsub_links_its_own_owner():
                "cat <(cat <(echo a) | tr a b) | sh")
     assert out[-1] == [["sh"], ["cat"]]
     assert [["tr", "a", "b"], ["cat"]] in out
+
+
+# --- kills for the survivors of the 13783388 mutation run (S25, 2026-11-29) -----------
+
+def test_a_file_literally_named_with_a_dollar_is_still_not_read(tmp_path):
+    (tmp_path / "$X").write_text("secret\n", encoding="utf-8")
+    (tmp_path / "a`b`").write_text("secret\n", encoding="utf-8")
+    assert call("[p._file_text('$X'), p._file_text('a`b`')]", cwd=str(tmp_path)) == ["", ""]
+
+
+def test_an_unreadable_file_returns_empty_text(tmp_path):
+    f = tmp_path / "locked.sh"
+    f.write_text("x\n", encoding="utf-8")
+    f.chmod(0)
+    try:
+        if os.access(f, os.R_OK):
+            pytest.skip("running as a user who can read mode-0 files")
+        assert call("p._file_text(a[0])", str(f)) == ""
+    finally:
+        f.chmod(0o600)
+
+
+def test_procsub_output_survives_a_tokenizer_error():
+    assert call("(setattr(p, 'simple_commands', lambda s: 1 / 0), p._procsub_output('echo x'))[1]") == []
+
+
+def test_run_texts_survives_a_tokenizer_error():
+    assert call("(setattr(p, 'simple_commands', lambda s: 1 / 0), p.run_texts('bash -c x'))[1]") == []
+
+
+def test_own_stdin_of_a_missing_file_is_empty():
+    assert call("p._own_stdin(s.simple_commands('sh < /nonexistent/s25.sh')[0])") == []
+
+
+def test_echo_gets_no_printf_formatting():
+    out = call("p._printed_texts(s.simple_commands(\"echo '%d'\")[0])")
+    assert out == ["%d", "%d"]
+
+
+def test_printf_output_is_not_repeated():
+    assert call("p._printed_texts(s.simple_commands('printf x')[0])") == ["x", "x"]
+
+
+@pytest.mark.parametrize("name,args,want", [
+    ("python3", ["--", "-u"], False),          # after --, "-u" is a script file
+    ("node", ["--eval"], False), ("python3", ["-m"], False),
+    ("python3", ["--color"], True), ("python3", ["--verbose", "f.py"], False),
+])
+def test_interpreter_option_edges(name, args, want):
+    assert call("p._interpreter_reads_program_from_stdin(a[0], a[1])", name, args) is want
+
+
+def test_source_of_a_file_does_not_run_its_stdin():
+    assert call("p.scripts_run_by(s.simple_commands(\"source f.sh <<< 'rm x'\")[0], 0, None)") == []
+
+
+def test_source_dev_stdin_runs_its_stdin():
+    out = call("p.scripts_run_by(s.simple_commands(\"source /dev/stdin <<< 'rm x'\")[0], 0, None)")
+    assert "rm x" in out
+
+
+def test_run_texts_finds_a_string_only_inside_a_substitution():
+    assert "echo a" in call("p.run_texts(a[0])", "x=$(bash -c 'echo a')")
+
+
+def test_a_single_command_feeder_keeps_its_identity():
+    assert call("(lambda c: c[1].fed_by is c[0])(s.simple_commands('echo a | sh'))") is True
+
+
+def test_a_redirection_before_a_plain_subshell_registers_no_owner():
+    out = call("[c.fed_by.words if c.fed_by else None for c in s.simple_commands(a[0])]",
+               "cat < f; (echo a) | sh")
+    assert out[-1] is None
+
+
+def test_a_broken_owner_chain_cannot_loop():
+    # the merged() walk is bounded; a long chain of fragments still resolves
+    cmd = "cat " + " ".join(["<(echo a) x"] * 70) + " | sh"
+    out = call("s.simple_commands(a[0])[-1].fed_by.words[:2]", cmd)
+    assert out[:1] in (["cat"], ["x"])
+
+
+def test_the_temp_dir_root_is_its_own_root():
+    # TMPDIR outside every fixed root: only the gettempdir() entry admits it.
+    out = call("(setattr(__import__('tempfile'), 'gettempdir', lambda: '/opt/s25-fake-tmp'),"
+               " p._may_read('/opt/s25-fake-tmp/x.sh'))[1]")
+    assert out is True
+
+
+def test_the_main_checkout_root_is_its_own_root():
+    # A hook copy run from a worktree: main's files are admitted by main_checkout() only.
+    out = call("(setattr(p, 'main_checkout', lambda r: '/opt/s25-fake-main'),"
+               " p._may_read('/opt/s25-fake-main/x.sh'))[1]")
+    assert out is True
+
+
+def test_a_root_lookup_error_drops_only_that_root(tmp_path):
+    f = tmp_path / "a.sh"
+    out = call("(setattr(p, 'main_checkout', lambda r: 1 / 0), p._may_read(a[0]))[1]",
+               str(f.resolve()))
+    assert out is True
