@@ -270,9 +270,14 @@ def test_collect_survives_a_repo_with_no_optional_lanes(tmp_path):
     assert ll.collect(repo, mem)["total"] == 1
 
 
-def test_main_rejects_a_missing_memory_dir(tmp_path, capsys):
-    assert ll.main(["--memory-dir", str(tmp_path / "nope")]) == 1
-    assert "not a directory" in capsys.readouterr().err
+def test_main_reads_a_missing_memory_dir_as_an_absent_lane(tmp_path, capsys):
+    """S6 2026-11-29 (brief: --memory-dir may be absent for a new user). Before, a missing
+    folder exited 1 and hid every other lane with it."""
+    repo = tmp_path / "repo"; repo.mkdir()
+    assert ll.main(["--memory-dir", str(tmp_path / "nope"), "--repo-root", str(repo),
+                    "--json", "--summary"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert "memory" in out["absent"]
 
 
 def test_main_prints_a_lane_table(tmp_path, capsys):
@@ -409,7 +414,7 @@ def test_summary_json_drops_the_records(tmp_path, capsys):
     mem.mkdir()
     assert _ll.main(["--memory-dir", str(mem), "--repo-root", str(tmp_path), "--json", "--summary"]) == 0
     out = _json.loads(capsys.readouterr().out)
-    assert set(out) == {"total", "lanes", "due_total"}
+    assert set(out) == {"total", "lanes", "due_total", "absent"}   # S6 11-29b: absent lanes named
     assert _ll.main(["--memory-dir", str(mem), "--repo-root", str(tmp_path), "--json"]) == 0
     assert "records" in _json.loads(capsys.readouterr().out)
 
@@ -534,3 +539,188 @@ def test_a_queue_path_that_is_not_a_file_is_an_empty_lane(tmp_path):
     mem = tmp_path / "mem"
     mem.mkdir()
     assert "rulings" not in ll.collect(root, mem)["lanes"]
+
+
+# ---------------------------------------------------------------- absent lanes (S6, 2026-11-29)
+# Measured 15:35: run from a worktree, --summary printed 2 lanes where the main checkout
+# printed 6. data/, memory/ and coaching/ are gitignored, so the friction, lessons and
+# anti-pattern sources did not exist there, and their lanes were dropped without a word.
+
+def test_a_lane_whose_source_is_missing_is_reported_absent(tmp_path):
+    mem = tmp_path / "mem"; mem.mkdir()
+    repo = tmp_path / "repo"; repo.mkdir()
+    report = ll.collect(repo, mem)
+    for lane in ("friction", "lessons-1", "lessons-2", "anti-pattern", "swarm-lessons", "rulings"):
+        assert lane in report["absent"], lane
+    assert "memory" not in report["absent"]
+
+
+def test_a_present_source_is_not_absent(tmp_path):
+    mem = tmp_path / "mem"; mem.mkdir()
+    repo = tmp_path / "repo"
+    (repo / "memory").mkdir(parents=True)
+    (repo / "memory" / "friction-log.md").write_text("# empty\n", encoding="utf-8")
+    assert "friction" not in ll.collect(repo, mem)["absent"]
+
+
+def test_summary_text_prints_absent_lanes(tmp_path, capsys):
+    mem = tmp_path / "mem"; mem.mkdir()
+    repo = tmp_path / "repo"; repo.mkdir()
+    assert ll.main(["--memory-dir", str(mem), "--repo-root", str(repo)]) == 0
+    out = capsys.readouterr().out
+    assert "friction" in out and "absent" in out
+
+
+def test_summary_json_carries_the_absent_list(tmp_path, capsys):
+    mem = tmp_path / "mem"; mem.mkdir()
+    repo = tmp_path / "repo"; repo.mkdir()
+    assert ll.main(["--memory-dir", str(mem), "--repo-root", str(repo), "--json", "--summary"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert "friction" in out["absent"]
+
+
+# ---------------------------------------------------------------- swarm lessons lane (S6)
+
+LESSON_MD = """Last updated: 2026-11-28
+
+# Lessons: S1 (proposal mode)
+
+## Mistakes
+
+1. **Guessed a time.** Wrote 13:4x in a log. Same as feedback_log_timestamps_from_date_not_estimates.md.
+2. **Two rules named.** feedback_rule_a.md or feedback_rule_b, unclear which.
+   Continued on an indented line.
+- **A bold bullet lesson** that names feedback_missing_rule.md, which does not exist.
+
+## Inventory
+
+1. branch x at abc123 (an inventory line, not a lesson)
+"""
+
+
+def _swarm_repo(tmp_path, folder="lessons-1128", name="S1-abc.md", text=LESSON_MD):
+    repo = tmp_path / "repo"
+    d = repo / "output" / folder
+    d.mkdir(parents=True)
+    (d / name).write_text(text, encoding="utf-8")
+    return repo
+
+
+def _mem_with(tmp_path, *names):
+    mem = tmp_path / "mem"; mem.mkdir(exist_ok=True)
+    for n in names:
+        write_rule(mem, n)
+    return mem
+
+
+def test_the_swarm_lessons_lane_reads_numbered_and_bold_items(tmp_path):
+    repo = _swarm_repo(tmp_path)
+    mem = _mem_with(tmp_path, "feedback_log_timestamps_from_date_not_estimates.md")
+    recs = ll.read_swarm_lessons(repo, mem)
+    assert [r["ref"] for r in recs] == ["output/lessons-1128/S1-abc.md#1",
+                                        "output/lessons-1128/S1-abc.md#2",
+                                        "output/lessons-1128/S1-abc.md#3"]
+    assert all(r["lane"] == "swarm-lessons" for r in recs)
+    assert recs[0]["when"] == "2026-11-28"
+    assert "Continued on an indented line" in recs[1]["what"]
+
+
+def test_an_inventory_section_is_not_lessons(tmp_path):
+    repo = _swarm_repo(tmp_path)
+    recs = ll.read_swarm_lessons(repo, _mem_with(tmp_path))
+    assert not any("inventory line" in r["what"] for r in recs)
+
+
+def test_swarm_lessons_are_never_due_themselves(tmp_path):
+    """A swarm lesson is a fire of a rule, not a rule. Due stays learning_state's verdict on
+    the rule it bumps (one definition of due, 2026-11-22 RULING)."""
+    repo = _swarm_repo(tmp_path)
+    recs = ll.read_swarm_lessons(repo, _mem_with(tmp_path))
+    assert all(r["due"] is False for r in recs)
+
+
+def test_the_lane_reads_the_jsonl_writer_file(tmp_path):
+    repo = tmp_path / "repo"
+    d = repo / "output" / "lessons-1129b"
+    d.mkdir(parents=True)
+    row = {"at": "2026-11-29T16:00:00+00:00", "swarm": "1129b", "session": "S6", "kind": "mistake",
+           "lesson": "Guessed a time again.", "rule": "feedback_log_timestamps_from_date_not_estimates.md"}
+    (d / "lessons.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    mem = _mem_with(tmp_path, "feedback_log_timestamps_from_date_not_estimates.md")
+    recs = ll.read_swarm_lessons(repo, mem)
+    assert len(recs) == 1
+    assert recs[0]["ref"] == "output/lessons-1129b/lessons.jsonl:1"
+    assert recs[0]["when"] == "2026-11-29"
+    assert recs[0]["rule"] == "feedback_log_timestamps_from_date_not_estimates.md"
+    assert recs[0]["match"] == "exact"
+
+
+def test_a_jsonl_line_that_does_not_parse_is_a_defect_record(tmp_path):
+    repo = tmp_path / "repo"
+    d = repo / "output" / "lessons-1129b"
+    d.mkdir(parents=True)
+    (d / "lessons.jsonl").write_text("not json\n", encoding="utf-8")
+    recs = ll.read_swarm_lessons(repo, _mem_with(tmp_path))
+    assert len(recs) == 1 and recs[0]["due"] is False
+    assert "defect" in recs[0]["evidence"]
+
+
+def test_collect_lists_the_swarm_lessons_lane(tmp_path):
+    repo = _swarm_repo(tmp_path)
+    mem = _mem_with(tmp_path)
+    report = ll.collect(repo, mem)
+    assert report["lanes"]["swarm-lessons"]["records"] == 3
+    assert "swarm-lessons" not in report["absent"]
+
+
+# ---------------------------------------------------------------- exact match (one function)
+
+def test_exact_match_returns_the_one_named_existing_rule(tmp_path):
+    mem = _mem_with(tmp_path, "feedback_x_rule.md")
+    assert ll.exact_rule_match("see feedback_x_rule.md here", mem) == ("exact", "feedback_x_rule.md")
+
+
+def test_exact_match_accepts_a_name_without_the_extension(tmp_path):
+    mem = _mem_with(tmp_path, "feedback_x_rule.md")
+    assert ll.exact_rule_match("as feedback_x_rule says", mem) == ("exact", "feedback_x_rule.md")
+
+
+def test_exact_match_refuses_two_named_rules(tmp_path):
+    mem = _mem_with(tmp_path, "feedback_a_rule.md", "feedback_b_rule.md")
+    assert ll.exact_rule_match("feedback_a_rule.md or feedback_b_rule.md", mem)[0] == "ambiguous"
+
+
+def test_one_rule_named_twice_is_still_exact(tmp_path):
+    mem = _mem_with(tmp_path, "feedback_a_rule.md")
+    assert ll.exact_rule_match("feedback_a_rule.md, again feedback_a_rule", mem) == (
+        "exact", "feedback_a_rule.md")
+
+
+def test_a_named_rule_that_does_not_exist_is_no_match(tmp_path):
+    mem = _mem_with(tmp_path)
+    assert ll.exact_rule_match("feedback_ghost_rule.md", mem) == ("none", None)
+
+
+def test_no_rule_named_is_no_match(tmp_path):
+    assert ll.exact_rule_match("plain words", _mem_with(tmp_path)) == ("none", None)
+
+
+def test_exact_match_with_no_memory_dir_is_no_match(tmp_path):
+    assert ll.exact_rule_match("feedback_x_rule.md", tmp_path / "nope") == ("none", None)
+
+
+@pytest.mark.live_data(LIVE_MEMORY)
+def test_the_live_ledger_lists_a_swarm_lessons_lane():
+    main = main_checkout(REPO_ROOT)
+    report = ll.collect(main, LIVE_MEMORY)
+    assert report["lanes"]["swarm-lessons"]["records"] > 1000   # 1,186 measured 11-28
+
+
+def test_a_lessons_file_without_last_updated_takes_its_first_date(tmp_path):
+    repo = _swarm_repo(tmp_path, text="# Lessons, run of 2026-11-26\n\n1. **A lesson.** text\n")
+    assert ll.read_swarm_lessons(repo, _mem_with(tmp_path))[0]["when"] == "2026-11-26"
+
+
+def test_a_lessons_file_with_no_date_has_an_empty_when(tmp_path):
+    repo = _swarm_repo(tmp_path, text="# Lessons\n\n1. **A lesson.** text\n")
+    assert ll.read_swarm_lessons(repo, _mem_with(tmp_path))[0]["when"] == ""

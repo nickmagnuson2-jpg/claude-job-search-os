@@ -248,3 +248,77 @@ def test_set_reopen_at_rejects_a_non_positive_or_non_number(mem, value):
     code, out, _ = run(["set", "feedback_example_rule.md", f"reopen_at={value}"], mem)
     assert code == 1
     assert text(mem) == RULE
+
+
+# ------------------------------------------------------------------ bump-from-lessons (S6, 11-29b)
+# Nick's E2 ruling (2026-11-29): automatic bumps for exact matches only; he enables the
+# automatic path. Until then the subcommand prints the commands (--dry-run) and refuses to write.
+
+LESSONS = """Last updated: 2026-11-28
+
+## Mistakes
+
+1. **Same shape again.** This is feedback_example_rule.md firing in the swarm.
+2. **Unrelated lesson** naming no rule.
+3. **New rule.** Captured as feedback_example_rule.md, a new rule from this incident.
+"""
+
+
+@pytest.fixture
+def swarm(tmp_path, mem):
+    (mem / "feedback_example_rule.md").write_text(
+        RULE.replace("  last_cited: 2026-11-01\n", "  reopen_at: 3\n  last_cited: 2026-11-01\n"),
+        encoding="utf-8")
+    repo = tmp_path / "repo"
+    d = repo / "output" / "lessons-1128"
+    d.mkdir(parents=True)
+    (d / "S1-abc.md").write_text(LESSONS, encoding="utf-8")
+    return repo
+
+
+def test_bump_from_lessons_dry_run_prints_one_command_and_writes_nothing(mem, swarm):
+    before = text(mem)
+    code, out, p = run(["bump-from-lessons", "--repo-root", str(swarm), "--dry-run"], mem)
+    assert code == 0, p.stdout + p.stderr
+    assert len(out["bump"]) == 1
+    cmd = out["bump"][0]["command"]
+    assert "memory_write.py bump feedback_example_rule.md --fire" in cmd
+    assert "output/lessons-1128/S1-abc.md#1" in cmd and "2026-11-28" in cmd
+    assert text(mem) == before
+
+
+def test_a_lesson_that_proposes_the_rule_goes_to_nick_not_to_a_bump(mem, swarm):
+    code, out, _ = run(["bump-from-lessons", "--repo-root", str(swarm), "--dry-run"], mem)
+    assert [x["ref"] for x in out["to_nick"]] == ["output/lessons-1128/S1-abc.md#3"]
+
+
+def test_bump_from_lessons_without_dry_run_refuses_while_the_automatic_bump_is_off(mem, swarm):
+    before = text(mem)
+    code, out, _ = run(["bump-from-lessons", "--repo-root", str(swarm)], mem)
+    assert code == 1
+    assert "not enabled" in " ".join(out["reasons"])
+    assert text(mem) == before
+
+
+def test_enabled_bump_from_lessons_bumps_once_and_never_twice(mem, swarm, monkeypatch, capsys):
+    """The Target's fixture: a lesson naming a rule file produces one bump through
+    memory_write. A second run finds the lesson's ref in the rule body and bumps nothing."""
+    sys.path.insert(0, str(REPO / "tools"))
+    import memory_write as mw
+    monkeypatch.setattr(mw, "AUTO_BUMP_ENABLED", True)
+    monkeypatch.setenv("CLAUDECODE", "1")
+    assert mw.main(["--memory-dir", str(mem), "bump-from-lessons", "--repo-root", str(swarm)]) == 0
+    first = json.loads(capsys.readouterr().out)
+    assert [b["occurrences"] for b in first["bumped"]] == [3]
+    assert "occurrences: 3" in text(mem)
+    assert mw.main(["--memory-dir", str(mem), "bump-from-lessons", "--repo-root", str(swarm)]) == 0
+    second = json.loads(capsys.readouterr().out)
+    assert second["bumped"] == [] and len(second["already_recorded"]) == 1
+    assert "occurrences: 3" in text(mem)
+
+
+def test_bump_from_lessons_uses_the_ledgers_one_match_function():
+    sys.path.insert(0, str(REPO / "tools"))
+    import learning_ledger as ll
+    import memory_write as mw
+    assert mw.exact_rule_match is ll.exact_rule_match
