@@ -124,10 +124,12 @@ def _inside(a: Path, b: Path) -> bool:
     return a == b or b in a.parents
 
 
-def check_separation(engine: Path, target: Path, target_tree: Path) -> None:
-    """Refuse (self_target) any layout where the engine could be the file it mutates."""
-    if engine.resolve() == target.resolve():
-        raise Refusal("self_target", f"the engine {engine} is the target {target}")
+def check_separation(engine: Path, target_tree: Path) -> None:
+    """Refuse (self_target) any layout where the engine could be the file it mutates.
+
+    One check covers the same-file case too: the target is target_tree / TARGET_REL, so an
+    engine that IS the target lies inside the target tree. A separate equality check could
+    never fire first (it survived mutation, 2026-11-28, and was deleted per ORG 38)."""
     if _inside(engine, target_tree):
         raise Refusal("self_target", f"the engine {engine} lies inside the target tree "
                                      f"{target_tree}, which the run mutates")
@@ -173,13 +175,6 @@ def _engine_env(target_tree: Path, backup: Path) -> dict:
     env.update({"MUTATION_REPO_ROOT": str(target_tree), "MUTATION_BACKUP_DIR": str(backup),
                 "PYTHONIOENCODING": "utf-8"})
     return env
-
-
-def _restored(target_tree: Path, want: bytes) -> bool:
-    try:
-        return (target_tree / TARGET_REL).read_bytes() == want
-    except OSError:
-        return False
 
 
 def _refuse_not_ok(d: dict, **extra) -> None:
@@ -257,9 +252,11 @@ def cmd_run(a) -> dict:
     pinned = _blob(repo, engine_ref, TARGET_REL)
     if not a.list and not a.no_record and not writer.is_file():
         raise Refusal("writer_missing", f"no record writer at {writer}")
+    # Not created here: `git worktree add` creates missing parents, and the backup dir's
+    # mkdir(parents=True) creates it before the engine starts (a trees.mkdir survived
+    # mutation as dead code, 2026-11-28, deleted per ORG 38).
     trees = Path(os.environ.get(TREES_ENV) or
                  Path.home() / "Library" / "Caches" / "claude-worktrees").resolve()
-    trees.mkdir(parents=True, exist_ok=True)
     runs = Path(a.runs_dir) if a.runs_dir else \
         Path(_git(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo)).parent \
         / "output" / "analysis" / "mutation-self"
@@ -280,13 +277,15 @@ def cmd_run(a) -> dict:
             made.append(engine_tree)
             engine = engine_tree / TARGET_REL
         target = target_tree / TARGET_REL
-        check_separation(engine, target, target_tree)
+        check_separation(engine, target_tree)
         engine_bytes = engine.read_bytes() if engine.is_file() else b""
         if _sha(engine_bytes) != _sha(pinned):
             raise Refusal("engine_not_pinned", f"{engine} is not byte-identical to "
                                                f"{engine_ref[:12]}:{TARGET_REL}")
-        if not _restored(target_tree, target_blob):
-            raise Refusal("target_tree_dirty", f"{target} is not the tip's blob before the run")
+        # No pre-run "target equals the tip's blob" check: a fresh detached checkout holds
+        # that blob, a --target-tree passed _check_target_tree's status check, and a filter
+        # that changed the bytes fails target_restored after the run (the check survived
+        # mutation as dead code, 2026-11-28, deleted per ORG 38).
 
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         run_dir = runs / f"{a.branch.replace('/', '__')}-{tip[:8]}-{stamp}-{uuid.uuid4().hex[:6]}"
