@@ -69,10 +69,13 @@ LOCK_TIMEOUT_S = 10.0
 FIELDS = {  # name -> regex whose group 1 is the value span replaced
     "Organizer": r"^Organizer: \*\*([^*\n]+)\*\*",
     "Standby org": r"^Standby org: \*\*([^*\n]+)\*\*",
-    "Needs Nick": r"^Needs Nick: `([^`\n]+)`",
+    # The decision-list path line, under either label: the legacy one or S11's renamed
+    # template field "Needs owner". Either field name sets either line (ORG 11, 2026-11-29).
+    "Needs Nick": r"^Needs (?:Nick|owner): `([^`\n]+)`",
+    "Needs owner": r"^Needs (?:Nick|owner): `([^`\n]+)`",
     "Org address": r"^Org address: ?(.*)$",
 }
-FORBIDDEN = {"Organizer": "*", "Standby org": "*", "Needs Nick": "`"}
+FORBIDDEN = {"Organizer": "*", "Standby org": "*", "Needs Nick": "`", "Needs owner": "`"}
 SECTION_ID_RE = re.compile(r"[SL]\d+")
 PIPE_REASON = ("brief_check splits a backlog row on every '|', escaped ('\\|') or not, so a pipe "
                "breaks the row (the org 9f break); a section heading is split at '| moves:', so a pipe "
