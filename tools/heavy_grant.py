@@ -118,14 +118,17 @@ def _parse_ts(value) -> datetime | None:
     return ts if ts.tzinfo else None
 
 
-def fresh_grant(kind: str, worktree, now: datetime | None = None) -> dict | None:
+def fresh_grant(kind: str, worktree, now: datetime | None = None,
+                any_worktree: bool = False) -> dict | None:
     """The newest grant still in force for `kind` in the checkout holding `worktree`, else
-    None. This is the hook's whole reading of the file."""
+    None. This is the hook's whole reading of the file. any_worktree: a grant of the kind
+    for ANY worktree of this repository counts, for a job whose directory the hook cannot
+    resolve (`cd $(...)`; Fable r2 F6)."""
     now = now or _now()
     top = str(toplevel(worktree))
     best = None
     for row in read_grants(worktree):
-        if row.get("kind") != kind or row.get("worktree") != top:
+        if row.get("kind") != kind or (not any_worktree and row.get("worktree") != top):
             continue
         start, end = _parse_ts(row.get("granted_at")), _parse_ts(row.get("expires_at"))
         if start is None or end is None or not (start <= now < end):

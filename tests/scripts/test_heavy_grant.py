@@ -189,3 +189,15 @@ def test_cli_gate_on_status_off(repo):
     assert run("gate", "status")[1]["active"] is True
     assert run("gate", "off", "--by", "org-x")[0] == 0
     assert run("gate", "status")[1]["active"] is False
+
+
+# --- Fable r2 F6 (P1, 2026-11-29): a job whose directory the hook cannot resolve ------------
+
+def test_any_worktree_accepts_a_fresh_grant_of_the_kind_in_any_worktree(repo):
+    main, wt = repo
+    _g(wt)
+    assert hg.fresh_grant("mutation", main, now=T0 + timedelta(minutes=1)) is None
+    assert hg.fresh_grant("mutation", main, now=T0 + timedelta(minutes=1),
+                          any_worktree=True) is not None
+    assert hg.fresh_grant("suite", main, now=T0 + timedelta(minutes=1),
+                          any_worktree=True) is None
