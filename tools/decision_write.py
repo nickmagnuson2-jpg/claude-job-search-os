@@ -1165,7 +1165,7 @@ def asks_problems(p: dict) -> list:
     if "asks" not in p:
         return []
     rows, problems = read_lines(p["asks"])
-    return problems + [f"asks row {r.get('key', '?')[:12]}: edited outside the tool"
+    return problems + [f"asks row {str(r.get('key', '?'))[:12]}: edited outside the tool"
                        for r in rows if record_hash(r) != r.get("record_hash")]
 
 

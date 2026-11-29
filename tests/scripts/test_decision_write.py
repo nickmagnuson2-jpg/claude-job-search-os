@@ -1754,3 +1754,15 @@ def test_Q54_pick_then_resolve_counts_one_blind_ruling_end_to_end(main, capsys):
 def test_Q54_check_says_first_picks_feed_the_rung():
     assert "display-only" not in dw.FIRST_PICKS_NOTE
     assert "Q54" in dw.FIRST_PICKS_NOTE and "blind" in dw.FIRST_PICKS_NOTE
+
+
+@pytest.mark.parametrize("key", [None, 5])
+def test_asks_problems_names_a_row_whose_key_is_null_or_a_number(tmp_path, key):
+    """S16 staging INSTALL step 2a (gate-coverage review F1, owed before the ask_capture hook is
+    installed): `[:12]` on a null or numeric key raised TypeError, so `check` printed no JSON
+    and /standup showed the decision queue as unavailable."""
+    led = tmp_path / "asks.jsonl"
+    led.write_text(json.dumps({"type": "ask", "key": key, "record_hash": "x"}) + "\n",
+                   encoding="utf-8")
+    probs = dw.asks_problems({"asks": led})
+    assert len(probs) == 1 and "edited outside the tool" in probs[0]
