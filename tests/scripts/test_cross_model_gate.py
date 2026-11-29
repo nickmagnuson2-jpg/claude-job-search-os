@@ -2652,6 +2652,29 @@ def test_an_empty_tip_covers_nothing_even_when_the_index_holds_a_reviewed_blob(t
     git = _tree_repo(tmp_path)
     _row(tmp_path, tree=git("rev-parse", "HEAD^{tree}"))
     _commit(git, tmp_path, {"tests/scripts/test_extra.py": "pass\n"}, "tests")
-    assert g.blob_ids(tmp_path, [":tools/career_scanner/scanner.py"])[
-        ":tools/career_scanner/scanner.py"] is not None      # the index does resolve
+    # The kill depends on the INDEX copy equalling the reviewed blob (Fable narrow on
+    # ec16af03, F2): assert that, not only that ":<path>" resolves.
+    reviewed = git("rev-parse", "HEAD~1^{tree}")
+    p = "tools/career_scanner/scanner.py"
+    ids = g.blob_ids(tmp_path, [f":{p}", f"{reviewed}:{p}"])
+    assert ids[f":{p}"] is not None and ids[f":{p}"] == ids[f"{reviewed}:{p}"]
     assert g.check(tmp_path, _PUSH, since=0, tip="").blocked is True
+
+
+def test_blob_coverage_reports_only_the_paths_it_was_asked_about(tmp_path):
+    """Kills IF_TRUE on blob_coverage's `isinstance(pth, str) and pth in want` filter (S12
+    step 3 survivor; its allowlist entry was withdrawn after Fable's narrow pass on
+    ec16af03, F1: the mutant changes blob_coverage's own return). A row on an older tree
+    names two unchanged files; asked about one, blob_coverage must report only that one,
+    in cov and in the row's covered paths."""
+    git = _tree_repo(tmp_path)
+    _commit(git, tmp_path, {"tools/other_tool.py": "y = 1\n"}, "second file")
+    old_tree = git("rev-parse", "HEAD^{tree}")
+    tip = _commit(git, tmp_path, {"tests/scripts/test_extra.py": "pass\n"}, "tests")
+    row = {"recorded": "2026-09-03T10:00:00+00:00", "model": "grok", "tree": old_tree,
+           "paths": ["tools/career_scanner/scanner.py", "tools/other_tool.py"],
+           "findings": [], "waived": False}
+    cov, used = g.blob_coverage(tmp_path, [row], tip, git("rev-parse", f"{tip}^{{tree}}"),
+                                {"tools/career_scanner/scanner.py"})
+    assert set(cov) == {"tools/career_scanner/scanner.py"}, cov
+    assert used == {0: {"tools/career_scanner/scanner.py"}}, used
