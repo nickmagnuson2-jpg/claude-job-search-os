@@ -273,7 +273,7 @@ LABEL_ALIASES = {"gpt5": "openai"}
 #               Owner ruling: "the Fable stand-in should be until 11:30" (orchestration.md
 #               RULING, 11-28; Grok prompts are PII-scanned first, codex_verify pii_gate).
 #   2026-11-29: Grok hit its weekly limit too (resets in 6 days) while Codex was still out,
-#               so no family outside Anthropic was left. Nick picked "Fable fills BOTH
+#               so no family outside Anthropic was left. The owner picked "Fable fills BOTH
 #               review slots until 12-05" over buying credits (orchestration.md RULING,
 #               2026-11-29 10:46). Both dates below end 2026-12-05; on 2026-12-06 the
 #               normal rule (no stand-in) returns. The change to this file could itself be

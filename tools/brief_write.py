@@ -3,7 +3,7 @@
 
 WHY. On 2026-11-28 org 9f edited a backlog row by hand with escaped pipes ('\\|'), and
 brief_check refused the brief: its row parser splits on every '|' and does not honor the
-escape (output/lessons-1128/ORG-9f-89de00.md item 3). No writer existed for briefs; Nick's
+escape (output/lessons-1128/ORG-9f-89de00.md item 3). No writer existed for briefs; the owner's
 standing rule of 2026-11-28 is that every governed state gets a codified writer.
 
 WHAT IT DOES. Each subcommand builds a candidate brief from fields, runs brief_check on it,
