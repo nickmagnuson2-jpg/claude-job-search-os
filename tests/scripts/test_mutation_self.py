@@ -33,6 +33,7 @@ if log:
                                 "MUTATION_IN_WORKTREE_CHILD", "MUTATION_TREE_LOCK_HELD",
                                 "MUTATION_CHECK_ACTIVE", "MUTATION_SWEEP_ACTIVE",
                                 "MUTATION_CACHE_DIR"))}) + "\n")
+sys.stderr.write("stub-engine-stderr\n")
 target = root / sys.argv[1]
 if mode == "dirty":
     target.write_text(target.read_text() + "# left mutated\n")
@@ -65,6 +66,9 @@ STUB_WRITER = r'''
 import json, os, sys
 with open(os.environ["WRITER_LOG"], "a") as f:
     f.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd()}) + "\n")
+if os.environ.get("WRITER_MODE") == "refuse":
+    print(json.dumps({"status": "refused", "field": "from", "message": "stub refusal"}))
+    sys.exit(2)
 print(json.dumps({"status": "ok", "row": {}}))
 '''
 
@@ -412,3 +416,216 @@ def test_the_engines_real_scrub_keeps_the_private_backup_dir_for_the_tests(fx):
     inside = fx["repo"] / "output" / "analysis" / "mutation-self" / "x" / "backups"
     dropped = mc._test_env_base(ms._engine_env(t, inside), root=t)
     assert "MUTATION_BACKUP_DIR" not in dropped
+
+
+
+# ---------------------------------------------------------------- pre-mutation kills (S24)
+# Each test below kills a mutant predicted to survive from `mutation_check.py --list` on
+# tools/mutation_self.py (1638f178), before the driver's own mutation run.
+
+def _ms():
+    sys.path.insert(0, str(REPO_ROOT / "tools"))
+    import mutation_self as ms
+    return ms
+
+
+def _no_record_run(fx, **env):
+    rc, out = _run(fx, *_run_args(fx, "--no-record"), env_extra=env or None)
+    return rc, out
+
+
+def _record_again(fx, run_dir, env_extra=None, writer=None):
+    return _run(fx, "record", "--repo", str(fx["repo"]), "--run-dir", str(run_dir),
+                "--writer", str(writer or fx["writer"]), env_extra=env_extra)
+
+
+def test_importable_as_a_package_from_the_repo_root():
+    # The sibling import of conftest_guard needs tools/ on sys.path; the driver inserts it.
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    r = subprocess.run([sys.executable, "-c", "import tools.mutation_self as m; "
+                        "print(m.BACKUP_SUFFIX)"], cwd=str(REPO_ROOT), env=env,
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == ".mutation_backup"
+
+
+def test_a_refusal_carries_its_message():
+    e = _ms().Refusal("x_code", "the message", extra_field=1)
+    assert str(e) == "the message" and e.code == "x_code" and e.rc == 2
+    assert e.extra == {"extra_field": 1}
+
+
+def test_refusal_and_error_statuses_and_exit_codes(fx):
+    rc, out = _run(fx, *_run_args(fx, "--target-tree", str(fx["frozen_wt"])))
+    assert rc == 2 and out["status"] == "refused"
+    rc, out = _run(fx, *_run_args(fx), env_extra={"STUB_MODE": "notok"})
+    assert rc == 1 and out["status"] == "error"
+
+
+def test_the_happy_run_reports_everything_it_did(fx):
+    rc, out = _run(fx, *_run_args(fx))
+    assert rc == 0, out
+    assert "trees_left" not in out
+    run_dir = Path(out["run_dir"])
+    m = out["manifest"]
+    from datetime import datetime
+    assert datetime.fromisoformat(m["started"]) <= datetime.fromisoformat(m["ended"])
+    assert (run_dir / "engine.stderr").read_text() == "stub-engine-stderr\n"
+    rec = json.loads((run_dir / "record.json").read_text())
+    assert rec["writer_rc"] == 0 and out["record"]["writer_rc"] == 0
+    assert out["counts"] == {"killed": 2, "survived": 0, "allowlisted": 0, "unfinished": 0}
+    # The backup dir held only the engine's lock file, so it is removed after the run.
+    assert not Path(m["backup_dir"]).exists()
+    assert m["target_restored"] is True and m["engine_exit"] == 0
+
+
+def test_a_stranded_backup_dir_is_kept_for_diagnosis(fx):
+    rc, out = _run(fx, *_run_args(fx), env_extra={"STUB_MODE": "stranded"})
+    assert rc == 2 and out["code"] == "target_not_restored"
+    assert Path(out["stranded_backups"][0]).exists()
+
+
+def test_a_missing_trees_dir_is_created(fx):
+    rc, out = _run(fx, *_run_args(fx),
+                   env_extra={"MUTATION_SELF_TREES_DIR": str(fx["trees"] / "new" / "deeper")})
+    assert rc == 0, out
+    assert (fx["trees"] / "new" / "deeper").is_dir()
+
+
+def test_no_record_needs_no_writer(fx):
+    args = _run_args(fx, "--no-record")
+    args[args.index("--writer") + 1] = str(fx["tmp"] / "absent-writer.py")
+    rc, out = _run(fx, *args)
+    assert rc == 0, out
+    assert "writer_sha256" not in out["manifest"]
+
+
+def test_refuses_a_target_tree_that_does_not_exist(fx):
+    rc, out = _run(fx, *_run_args(fx, "--target-tree", str(fx["tmp"] / "nowhere")))
+    assert rc == 2 and out["code"] == "target_tree_missing", out
+
+
+def test_refuses_a_target_tree_at_another_commit(fx):
+    d = fx["tmp"] / "at-base"
+    _git(["worktree", "add", "-q", "--detach", str(d), fx["base"]], fx["repo"])
+    rc, out = _run(fx, *_run_args(fx, "--target-tree", str(d)))
+    assert rc == 2 and out["code"] == "target_tree_wrong_commit", out
+    assert not _lines(fx["stub_log"])
+
+
+def test_refuses_a_dirty_target_tree(fx):
+    t = _detached(fx, "dirty")
+    (t / "tests" / "scripts" / "test_x.py").write_text("def test_x():\n    assert 1\n")
+    rc, out = _run(fx, *_run_args(fx, "--target-tree", str(t)))
+    assert rc == 2 and out["code"] == "target_tree_dirty", out
+    assert not _lines(fx["stub_log"])
+
+
+def test_a_failing_checked_git_call_is_refused(fx):
+    plain = fx["tmp"] / "plain"
+    plain.mkdir()
+    rc, out = _run(fx, *_run_args(fx, "--target-tree", str(plain)),
+                   env_extra={"GIT_CEILING_DIRECTORIES": str(fx["tmp"])})
+    assert rc == 2 and out["code"] == "git_failed", out
+
+
+def test_an_engine_ref_without_the_engine_is_refused(fx):
+    rc, out = _run(fx, *_run_args(fx, "--engine-ref", "no-such-ref-anywhere"))
+    assert rc == 2 and out["code"] == "no_such_blob", out
+
+
+def test_record_refuses_a_run_json_that_is_not_an_object(fx):
+    rc, out = _no_record_run(fx)
+    run_dir = Path(out["run_dir"])
+    (run_dir / "run.json").write_text("[1, 2]")
+    m = json.loads((run_dir / "manifest.json").read_text())
+    m["run_json_sha256"] = hashlib.sha256(b"[1, 2]").hexdigest()
+    (run_dir / "manifest.json").write_text(json.dumps(m))
+    rc, out2 = _record_again(fx, run_dir)
+    assert rc == 1 and out2["code"] == "engine_output_unparsed", out2
+
+
+def test_record_refuses_a_run_that_was_not_ok(fx):
+    rc, out = _run(fx, *_run_args(fx, "--no-record"), env_extra={"STUB_MODE": "notok"})
+    assert rc == 1
+    rc, out2 = _record_again(fx, out["run_dir"])
+    assert rc == 1 and out2["code"] == "engine_not_ok", out2
+    assert not _lines(fx["writer_log"])
+
+
+def test_record_refuses_a_run_whose_target_was_not_restored(fx):
+    rc, out = _run(fx, *_run_args(fx, "--no-record"), env_extra={"STUB_MODE": "dirty"})
+    assert rc == 2 and out["code"] == "target_not_restored"
+    rc, out2 = _record_again(fx, out["run_dir"])
+    assert rc == 2 and out2["code"] == "target_not_restored", out2
+    assert not _lines(fx["writer_log"])
+
+
+def test_record_refuses_a_missing_writer(fx):
+    rc, out = _no_record_run(fx)
+    rc, out2 = _record_again(fx, out["run_dir"], writer=fx["tmp"] / "gone.py")
+    assert rc == 2 and out2["code"] == "writer_missing", out2
+
+
+def test_record_refuses_when_the_branch_moved(fx):
+    rc, out = _no_record_run(fx)
+    (fx["frozen_wt"] / "tests" / "scripts" / "test_x.py").write_text(
+        "def test_x():\n    assert True\n# moved\n")
+    _git(["commit", "-qam", "move"], fx["frozen_wt"])
+    rc, out2 = _record_again(fx, out["run_dir"])
+    assert rc == 2 and out2["code"] == "branch_moved", out2
+    assert not _lines(fx["writer_log"])
+
+
+def test_record_reports_a_writer_refusal(fx):
+    rc, out = _run(fx, *_run_args(fx), env_extra={"WRITER_MODE": "refuse"})
+    assert rc == 2 and out["code"] == "writer_refused", out
+    assert out["writer_output"]["message"] == "stub refusal"
+    rec = json.loads((Path(fx["runs"]).glob("*/record.json").__next__()).read_text())
+    assert rec["writer_rc"] == 2
+
+
+def test_record_reentry_removes_the_tree_it_made(fx):
+    rc, out = _no_record_run(fx)
+    rc, out2 = _record_again(fx, out["run_dir"])
+    assert rc == 0, out2
+    (w,) = _lines(fx["writer_log"])
+    wt = Path(w["argv"][w["argv"].index("--worktree") + 1])
+    assert wt.parent.resolve() == fx["trees"].resolve() and not wt.exists()
+    assert out2["record"]["writer_rc"] == 0
+
+
+def test_remove_tree_leaves_a_tree_it_did_not_make(fx):
+    ms = _ms()
+    t = _detached(fx, "not-ours")
+    assert ms._remove_tree(fx["repo"], t) is True
+    assert t.exists()
+
+
+def test_a_tree_git_will_not_remove_is_reported_on_stderr(fx, capsys):
+    ms = _ms()
+    d = ms._make_tree(fx["repo"], fx["trees"], fx["tip"])
+    _git(["worktree", "lock", str(d)], fx["repo"])
+    try:
+        assert ms._remove_tree(fx["repo"], d) is False
+        assert f"could not remove {d}" in capsys.readouterr().err
+    finally:
+        _git(["worktree", "unlock", str(d)], fx["repo"])
+        _git(["worktree", "remove", "--force", str(d)], fx["repo"])
+
+
+def test_trees_left_reaches_the_output_of_a_run(fx, monkeypatch, capsys):
+    ms = _ms()
+    for k, v in {"MUTATION_SELF_TREES_DIR": str(fx["trees"]), "STUB_LOG": str(fx["stub_log"]),
+                 "WRITER_LOG": str(fx["writer_log"])}.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(ms, "_remove_tree", lambda repo, d: False)
+    try:
+        rc = ms.main(_run_args(fx))
+        out = json.loads(capsys.readouterr().out)
+    finally:
+        for line in _git(["worktree", "list", "--porcelain"], fx["repo"]).splitlines():
+            if line.startswith("worktree ") and "/trees/selfmut-" in line:
+                _git(["worktree", "remove", "--force", line.split(" ", 1)[1]], fx["repo"])
+    assert rc == 0
+    assert len(out["trees_left"]) == 2
