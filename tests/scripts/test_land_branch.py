@@ -66,7 +66,10 @@ exit "${LB_GATE_RC:-0}"
 
 
 TOOLS_DIR = Path(__file__).resolve().parents[2] / "tools"
-TRUSTED_CHECKLIST_FILES = ("design_checklist.py", "count_report.py", "inbox_lock.py", "vault_paths.py")
+# mutation_check.py + conftest_guard.py: design_checklist.record_test_inputs imports the
+# pytest config names and the import parser from mutation_check (L28, 2026-11-29).
+TRUSTED_CHECKLIST_FILES = ("design_checklist.py", "count_report.py", "inbox_lock.py", "vault_paths.py",
+                           "mutation_check.py", "conftest_guard.py")
 
 
 @pytest.fixture
@@ -1123,6 +1126,9 @@ def run_mp(repo, names, dry_run=True, **kw):
     if dry_run:     # a dry run judges with the tools next to land_branch.py; use the stubs
         kw.setdefault("checkers", repo["root"] / "tools")
     kw.setdefault("gh", gh_local_main(repo))
+    # Target (a): a dry run prints push commands only after the suite ran on the chain's
+    # merged tree, so the helper runs the fixture's suite stub unless a test says otherwise.
+    kw.setdefault("want_suite", True)
     return lb.merge_push(repo["root"], names, dry_run=dry_run, **kw)
 
 
@@ -1398,7 +1404,10 @@ def test_cli_merge_push_and_verify_landed_flags(mp, monkeypatch, capsys):
     real = lb.merge_push
     monkeypatch.setattr(lb, "merge_push", lambda *a, **k: real(
         *a, **{**k, "checkers": mp["root"] / "tools", "run_preflight": lambda m: PF_OK}))
-    rc = lb.main(["--repo-root", str(mp["root"]), "--merge-push", "--dry-run", "one"])
+    # --suite: since Target (a) (2026-11-29) a dry run prints a push only after the suite
+    # ran on the merged tree; test_cli_dry_run_without_suite_prints_no_push_command covers
+    # the dry run without it.
+    rc = lb.main(["--repo-root", str(mp["root"]), "--merge-push", "--dry-run", "--suite", "one"])
     assert rc == 0
     assert "push origin" in capsys.readouterr().out
     assert lb.main(["--repo-root", str(mp["root"]), "--dry-run", "one"]) == 2
@@ -1886,8 +1895,9 @@ def test_mp_dry_run_refuses_a_stale_installed_hook_before_running_it(mp):
 
 def test_mp_dry_run_runs_no_suite_and_resolves_nothing_without_allowlist(mp):
     ready_branch(mp, "one", {"one.py": "x = 1\n"})
-    rep = run_mp(mp, ["one"])
-    assert rep["ok"], rep
+    rep = run_mp(mp, ["one"], want_suite=False)
+    # Since Target (a) (2026-11-29) a dry run with no suite prints no push command.
+    assert not rep["ok"] and rep["commands"] == [], rep
     assert rep["suite"] is None and rep["verify_resolved"] == []
 
 
@@ -2028,7 +2038,8 @@ def test_render_merge_push_failures_exact():
         "push gate preview: BLOCKED (rc 1)",
         "  line a",
         "  line b",
-        "full suite: not run (dry run; pass --suite to run it)",
+        "full suite: not run (dry run; pass --suite to run it; no push command is printed "
+        "without it)",
         "!!! push gate rc 1: no",
     ])
     suite_fail = _rep(chain_tip="c" * 40, gate={"ok": True, "rc": 0, "tail": "x"},
@@ -2687,3 +2698,42 @@ def test_run_passes_extra_env_to_the_child():
                         extra_env={"CMG_X": "1"})
     assert rc == 0 and out.strip() == "1"
 
+
+
+# --- Target (a) (Nick 2026-11-29 14:28 RULING, swarm 112926b S8) --------------------------
+# Main went red on 2026-11-29 after a chain was pushed from a dry run made without --suite:
+# the dry run printed push commands for a merged tree no suite had run on.
+
+def test_mp_dry_run_without_suite_prints_no_push_command(mp):
+    ready_branch(mp, "one", {"one.py": "x = 1\n"})
+    rep = run_mp(mp, ["one"], want_suite=False)
+    assert rep["commands"] == [], rep["commands"]
+    assert not rep["ok"]
+    assert rep["chain_tip"] and rep["gate"]["ok"] is True      # chain and gate still judged
+    assert any("--suite" in r and "merged tree" in r for r in rep["refusals"]), rep["refusals"]
+    text = lb.render_merge_push(rep)
+    assert "push origin" not in text and "One push lands" not in text
+
+
+def test_mp_dry_run_with_suite_prints_push_commands(mp):
+    ready_branch(mp, "one", {"one.py": "x = 1\n"})
+    rep = run_mp(mp, ["one"], want_suite=True)
+    assert rep["ok"] and rep["suite"]["ok"] is True
+    assert sum("push origin" in c for c in rep["commands"]) == 1
+
+
+def test_cli_dry_run_without_suite_prints_no_push_command(mp, monkeypatch, capsys):
+    ready_branch(mp, "one", {"one.py": "x = 1\n"})
+    seen = {}
+    real = lb.merge_push
+
+    def fake(root, branches, **kw):
+        seen.update(kw)
+        return real(mp["root"], branches, dry_run=kw["dry_run"], want_suite=kw["want_suite"],
+                    busy=lambda: [], run_preflight=lambda m: PF_OK,
+                    checkers=mp["root"] / "tools", gh=gh_local_main(mp))
+
+    monkeypatch.setattr(lb, "merge_push", fake)
+    lb.main(["one", "--merge-push", "--dry-run", "--json"])
+    out = json.loads(capsys.readouterr().out)
+    assert seen["want_suite"] is False and out["commands"] == []
