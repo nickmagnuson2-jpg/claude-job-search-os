@@ -240,6 +240,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `audit_pii_record.py` | the record /audit-pii writes on a CLEAN verdict, and the check the pre-push guard runs against it. |
 | `backfill_transcript_failures.py` | one-shot recovery of friction events missed by the broken-PostToolUse-on-error hook design (2026-05-21 → 2026-05-27). |
 | `blind_view.py` | extract a REDACTED view of a frame for a blind agent. |
+| `brief_write.py` | the writer for overnight-swarm briefs: set-field, add-row/replace-row, add-section/replace-section, each built from fields and written under the file lock only when `launch_swarm.brief_check` (imported) reports no problem the brief did not already have. Refuses any pipe in a row cell (escaped too), and an edit that voids review rows unless `--void-reviews`. JSON status line. |
 | `booking_tracker.py` | snapshot public booking-page data for venues on a public booking site; watch for changes. |
 | `build_check.py` | run the SCRIPT checks over every BUILD-LOG.md and report the drain flags. |
 | `call_analyzer.py` | Transcript analysis engine for interview call debriefs. |
