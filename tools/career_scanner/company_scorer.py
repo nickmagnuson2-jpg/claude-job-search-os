@@ -29,9 +29,10 @@ _UNKNOWN_LOCATION_PENALTY = 0.5
 # The home area, the flagged commute towns and the wider region are the USER's policy, read
 # from the gitignored data/location.yaml (template: examples/data/location.yaml; owner
 # ruling G1, 2026-11-28). No owner value is a code default: with no config, every location
-# passes and the scan says "no location filter set" (G2). Band codes are unchanged for the
-# consumers: "sf" = the home area, "peninsula" = a flagged nearby town, "bay" = the wider
-# region.
+# passes and the scan says "no location filter set" (G2). Band codes name the user's policy,
+# not one city: "home", "nearby" (a flagged commute town), "region" (the wider area). They
+# were "sf", "peninsula" and "bay" until S1 2026-11-29; band_code() reads a value written
+# under the old codes (a company-queue row, an inbox drip) as the new one.
 #
 # Classification order is mechanism, the same for every user: home first (a multi-office
 # string naming home anywhere is home), then nearby, then region, then remote, else
@@ -42,6 +43,22 @@ LOCATION_CONFIG_ENV = "JOBSEARCH_LOCATION_CONFIG"
 _REPO = Path(__file__).resolve().parents[2]
 NO_FILTER_NOTE = "no location filter set: every location passes (add data/location.yaml; template examples/data/location.yaml)"
 _REMOTE = re.compile(r"\b(?:remote|anywhere|work from home|wfh)\b")
+
+# Every band location_band can return, in classification order.
+BANDS = ("home", "nearby", "region", "remote", "excluded", "unknown")
+# Written values from before the rename, read as the new code. The one map; tested by
+# tests/scripts/test_location_band.py.
+LEGACY_BANDS = {"sf": "home", "peninsula": "nearby", "bay": "region"}
+REMOTE_VALUES = ("drop", "pass")
+
+
+def band_code(value) -> str | None:
+    """A band as written anywhere (old or new code) as the current code; None when it is
+    not a band at all."""
+    if not isinstance(value, str):
+        return None
+    v = value.strip().lower()
+    return LEGACY_BANDS.get(v) or (v if v in BANDS else None)
 
 
 class LocationConfigError(ValueError):
@@ -55,7 +72,7 @@ class LocationPolicy:
     aliases: tuple          # ((pattern, replacement), ...)
     nearby: tuple
     region: tuple
-    remote: str             # "drop" (the only value the role and company gates read today)
+    remote: str             # "drop" (default) or "pass": whether remote-only seats are kept
     source: str
 
 
@@ -106,8 +123,8 @@ def load_policy(path: Path | None = None) -> LocationPolicy | None:
     if not isinstance(aliases, dict):
         raise LocationConfigError(f"{path}: home.aliases: a mapping of spelling -> term")
     remote = data.get("remote", "drop")
-    if remote != "drop":
-        raise LocationConfigError(f"{path}: remote: only 'drop' is supported so far")
+    if remote not in REMOTE_VALUES:
+        raise LocationConfigError(f"{path}: remote: drop or pass, not {remote!r}")
     return LocationPolicy(
         home=_terms(home.get("terms"), "home.terms"),
         not_after=_terms(home.get("not_after"), "home.not_after"),
@@ -153,7 +170,7 @@ def _alias_re(spelling: str) -> re.Pattern:
 
 
 def location_band(location, policy: LocationPolicy | None | str = "current") -> str:
-    """The ONE location classifier: sf | peninsula | bay | remote | excluded | unknown.
+    """The ONE location classifier: home | nearby | region | remote | excluded | unknown.
 
     A multi-office string ("NYC / SF", "San Francisco, Palo Alto") is home when a home
     term appears ANYWHERE in it, checked before the nearby towns: a nearby office listed
@@ -172,11 +189,11 @@ def location_band(location, policy: LocationPolicy | None | str = "current") -> 
     for spelling, term in pol.aliases:
         loc = _alias_re(spelling).sub(term, loc)
     if _home_re(pol).search(loc):
-        return "sf"
+        return "home"
     if any(_term_in(t, loc) for t in pol.nearby):
-        return "peninsula"
+        return "nearby"
     if any(_term_in(t, loc) for t in pol.region):
-        return "bay"
+        return "region"
     if _REMOTE.search(loc):
         return "remote"
     return "excluded"
@@ -187,15 +204,24 @@ def location_filter_note() -> str:
     return "" if current_policy() is not None else NO_FILTER_NOTE
 
 
-def is_peninsula(location: str) -> bool:
-    """True if the location is a flagged nearby town (band "peninsula") and not home.
+def remote_passes(policy: LocationPolicy | None | str = "current") -> bool:
+    """True when the policy says `remote: pass` (remote-only seats are kept)."""
+    pol = current_policy() if policy == "current" else policy
+    return pol is not None and pol.remote == "pass"
+
+
+def is_nearby(location: str) -> bool:
+    """True if the location is a flagged nearby town (band "nearby") and not home.
 
     Exposed separately from geo_gate because the two consumers want different
     behaviour for the same fact. The company-discovery path wants Peninsula
     *flagged* (penalty 0.6, still scored); the nightly role scan wants it
     *dropped*, per the goals.md hard filter.
     """
-    return location_band(location) == "peninsula"
+    return location_band(location) == "nearby"
+
+
+is_peninsula = is_nearby   # the name callers used before the band rename
 
 
 def geo_gate(location: str) -> dict:
@@ -217,17 +243,21 @@ def geo_gate(location: str) -> dict:
     hard filter; owner ruling, 2026-11-06).
     """
     band = location_band(location)
+    if band == "remote" and remote_passes():
+        return {"band": band, **_REMOTE_PASS_GATE}
     return {"band": band, **_COMPANY_GATE[band]}
 
 
 _COMPANY_GATE = {
     "unknown": {"pass": True, "penalty": _UNKNOWN_LOCATION_PENALTY, "flag": True, "excluded": False},
-    "sf": {"pass": True, "penalty": 0.0, "flag": False, "excluded": False},
-    "peninsula": {"pass": True, "penalty": 0.6, "flag": True, "excluded": False},
-    "bay": {"pass": True, "penalty": 0.2, "flag": True, "excluded": False},
+    "home": {"pass": True, "penalty": 0.0, "flag": False, "excluded": False},
+    "nearby": {"pass": True, "penalty": 0.6, "flag": True, "excluded": False},
+    "region": {"pass": True, "penalty": 0.2, "flag": True, "excluded": False},
     "remote": {"pass": False, "penalty": 1.0, "flag": True, "excluded": True},
     "excluded": {"pass": False, "penalty": 1.0, "flag": True, "excluded": True},
 }
+# `remote: pass`: a remote company is kept, flagged, with the region's penalty.
+_REMOTE_PASS_GATE = {"pass": True, "penalty": 0.2, "flag": True, "excluded": False}
 
 
 # Funding stage ladder. Target band is Series B/C/D; center = Series C (4).

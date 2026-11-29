@@ -215,7 +215,9 @@ def title_matches(title: str, includes: list, excludes: list | None = None,
     return title_cut_reason(title, includes, excludes, allow_engineer) is None
 
 
-ROLE_LOCATION_PASS = ("sf", "bay", "unknown")   # remote-only is dropped (goals.md hard filter)
+# Bands a role passes on; nearby towns are dropped. Remote-only passes only under the
+# user's `remote: pass` (data/location.yaml); the default `drop` is the goals.md hard filter.
+ROLE_LOCATION_PASS = ("home", "region", "unknown")
 
 
 def geo_ok(location: str) -> bool:
@@ -226,8 +228,9 @@ def geo_ok(location: str) -> bool:
     multi-office string passes ("San Francisco or Remote" too). An empty location is
     NOT dropped: unknown is not the same as disqualifying.
     """
-    from tools.career_scanner.company_scorer import location_band
-    return location_band(location) in ROLE_LOCATION_PASS
+    from tools.career_scanner.company_scorer import location_band, remote_passes
+    band = location_band(location)
+    return band in ROLE_LOCATION_PASS or (band == "remote" and remote_passes())
 
 
 # The boards whose raw count is a count of postings (empty-board-drop-1121).
