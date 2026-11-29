@@ -30,7 +30,7 @@ mattering, and the discount rule becomes structural instead of something to reme
 
 THE OUTPUT HAS A CONSUMER
 -------------------------
-owner ruling, 2026-09-03: "I want to make sure that we don't fall into the same trap as
+The owner's ruling, 2026-09-03: "I want to make sure that we don't fall into the same trap as
 yesterday, making sure that the output there actually feeds into something else." That
 trap is precise: the career scanner scored ~30 roles a night for three weeks into a file
 nothing read. So this tool does not merely write a report. Every run appends a ledger
