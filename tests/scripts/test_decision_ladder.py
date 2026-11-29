@@ -331,14 +331,26 @@ def test_newest_org_row_helper():
 # resolve's lean_shown stamp says. Fable r1 F2: the ruling's own new-direction still reaches the
 # new_directions counter.
 
-def with_pick(evs, first="b", first_outcome="correction"):
+def with_pick(evs, first="b", first_outcome="correction", unseen=True):
+    """Each resolve gets the first pick it would copy, preceded by the sealed picked event that
+    carries the --unseen attestation (Fable r2 F1: no picked event, no attestation, not blind)."""
     out = []
     for e in evs:
         if e["type"] == "resolved":
             # picked_before_lean is what 3bda1ea8 wrote; the ladder must ignore it now.
+            at_ = (datetime.fromisoformat(e["at"]) - timedelta(minutes=1)).isoformat()
+            out.append(dw.sealed({"type": "picked", "id": e["id"], "at": at_, "option": first,
+                                  "window": "s", "unseen": unseen}))
             e = dict(e, first_pick=first, first_pick_outcome=first_outcome, picked_before_lean=True)
         out.append(e)
     return out
+
+
+def test_r2F1_unattested_picks_never_climb():
+    evs = with_pick(history(["agree"] * 20, cls="scope", shown=True), first="a",
+                    first_outcome="agree", unseen=False)
+    c = dw.ladder(evs, now=at(40))["scope"]
+    assert c["rung"] == "R1" and c["first_picks"] == 20 and c["first_picks_fed"] == 0
 
 
 def test_last_shown_ruling_at_is_reported_beside_the_blind_one():

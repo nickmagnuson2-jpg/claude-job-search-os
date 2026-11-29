@@ -1702,7 +1702,8 @@ def _picked_history(outcomes, shown=True, cls="scope"):
     for i, fo in enumerate(outcomes, 1):
         at = lambda h: (t0 + timedelta(days=i, hours=h)).isoformat()   # noqa: E731
         evs += [{"type": "asked", "id": f"Q{i}", "class": cls, "lean_shown": shown, "at": at(0)},
-                dw.sealed({"type": "picked", "id": f"Q{i}", "at": at(1), "option": "a", "window": "s"}),
+                dw.sealed({"type": "picked", "id": f"Q{i}", "at": at(1), "option": "a", "window": "s",
+                           "unseen": True}),
                 {"type": "resolved", "id": f"Q{i}", "outcome": "agree", "lean_shown": shown,
                  "at": at(2), "first_pick": "a" if fo == "agree" else "b",
                  "first_pick_outcome": fo}]
@@ -1743,12 +1744,38 @@ def test_Q54_a_capture_that_showed_the_lean_before_the_pick_is_not_blind():
 
 def test_Q54_pick_then_resolve_counts_one_blind_ruling_end_to_end(main, capsys):
     add(main, capsys)                                          # predicts a, lean shown True
-    run(main, "pick", "Q1", "a", "--window", "s1", capsys=capsys)
+    run(main, "pick", "Q1", "a", "--window", "s1", "--unseen", capsys=capsys)
     rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: s1")
     run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
     code, data, _, _ = run(main, "check", capsys=capsys)
     c = data["ladder"]["scope"]
     assert c["blind_rulings"] == 1 and c["shown_rulings"] == 0 and c["first_picks_fed"] == 1
+
+
+def test_r2F1_a_pick_without_unseen_is_counted_and_never_feeds_the_rung(main, capsys):
+    """Fable r2 F1 (P0): a paraphrased chat-box ask before `add` cannot be tied by text, so a
+    pick is blind only on the recording session's attestation (--unseen). Fail closed."""
+    add(main, capsys)
+    run(main, "pick", "Q1", "a", "--window", "s1", capsys=capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: fine | window: s1")
+    run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    code, data, _, _ = run(main, "check", capsys=capsys)
+    c = data["ladder"]["scope"]
+    assert c["first_picks"] == 1 and c["first_picks_fed"] == 0 and c["blind_rulings"] == 0
+
+
+def test_r2F1_the_picked_event_records_the_attestation(main, capsys):
+    add(main, capsys)
+    run(main, "pick", "Q1", "a", "--window", "s1", "--unseen", capsys=capsys)
+    picks = [e for e in dw.load_events(dw.paths(main)["questions"]) if e.get("type") == "picked"]
+    assert picks[0]["unseen"] is True and dw.record_hash(picks[0]) == picks[0]["record_hash"]
+
+
+def test_r2F1_a_first_pick_with_no_picked_event_is_not_blind():
+    """A resolved event's first_pick is copied from a picked event; without one (hand-made data)
+    there is no attestation, so it never feeds the rung."""
+    e = {"type": "resolved", "id": "Q1", "first_pick": "a", "first_pick_outcome": "agree"}
+    assert dw.blind_pick(e, {}, {}, {}) is False
 
 
 def test_Q54_check_says_first_picks_feed_the_rung():
@@ -1786,7 +1813,8 @@ def _one_filed(question="Which way should routing go?", options=("a: owner row",
     at = lambda h: (t0 + timedelta(hours=h)).isoformat()   # noqa: E731
     evs = [{"type": "asked", "id": "Q1", "class": "scope", "lean_shown": True, "at": at(1),
             "question": question, "options": list(options)},
-           dw.sealed({"type": "picked", "id": "Q1", "at": at(2), "option": "a", "window": "s"}),
+           dw.sealed({"type": "picked", "id": "Q1", "at": at(2), "option": "a", "window": "s",
+                      "unseen": True}),
            {"type": "resolved", "id": "Q1", "outcome": "agree", "lean_shown": True, "at": at(3),
             "first_pick": "a", "first_pick_outcome": "agree"}]
     return evs, t0, at

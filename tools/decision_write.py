@@ -67,7 +67,7 @@ Usage:
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py takeover --org <session>
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py check
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py show Q12
-  PYTHONIOENCODING=utf-8 python3 tools/decision_write.py pick Q12 <label|none> --window <session>
+  PYTHONIOENCODING=utf-8 python3 tools/decision_write.py pick Q12 <label|none> --window <session> [--unseen]
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py resolve Q12 --why "<one line>"   (correction)
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py close-candidate Q12 --to <where the rule went>
 
@@ -82,6 +82,12 @@ not be recorded (Q23, Q24, Q36), and resolve wrote no work for anyone, routed or
     correction resets to R1) even when the resolve shows lean_shown True, unless a chat-box
     capture showed the lean at or before the pick. `add` still prints the lean back to the
     session that wrote it.
+  - ATTESTED, FAIL CLOSED (Fable r2 F1, P0; org 11 approved 2026-11-29, in NEEDS-NICK so Nick
+    can overturn it): a pick feeds the rung only when recorded with `--unseen`. Pass --unseen
+    ONLY when nothing about this question, a paraphrase included, was shown to Nick before the
+    pick: no chat-box ask, no "(Recommended)" option, no lean in a message. If you asked him in
+    the chat box first, omit it. Without --unseen the pick is counted (first_picks) and never
+    feeds the rung, because a paraphrased chat-box ask cannot be tied to its question by text.
   - NEXT ITEM: resolve appends a next item to the question's OWN workstream (owner_file), never to
     a route, so an UNROUTED question still produces work. If that file refuses, the item goes to
     the organizer's file naming the intended file and the refusal; if that refuses too, as a dated
@@ -188,8 +194,9 @@ CORRECTING = ("correction", "new-direction")   # outcomes that need a why and fi
 TRANSIENT_WRITE = ("lock_timeout", "concurrent_modification")   # retried once, not refusals
 FIRST_PICKS_NOTE = ("first picks feed the rung as blind items (Q54, ruled 2026-11-28): list, show, "
                     "takeover and the morning page withhold an open question's lean until its "
-                    "first pick; a pick counts blind unless a chat-box capture showed the lean "
-                    "at or before it")
+                    "first pick; a pick feeds only when recorded with --unseen (nothing about the "
+                    "question, paraphrase included, was shown before the pick) and no chat-box "
+                    "capture showed the lean at or before it; an unattested pick is counted only")
 SHOW_HIDDEN = ("lean", "lean_label", "rests_on")   # what every surface withholds until the first pick
 
 
@@ -862,7 +869,8 @@ def cmd_pick(p: dict, a) -> dict:
         if a.label not in [*labels_of(q), NONE_OPTION]:
             raise Refusal("bad_pick", f"a pick is one of {labels_of(q)} or {NONE_OPTION}, got {a.label!r}")
         append(p["questions"], sealed({"type": "picked", "id": a.id, "at": now(),
-                                       "option": a.label, "window": a.window.strip()}))
+                                       "option": a.label, "window": a.window.strip(),
+                                       "unseen": bool(a.unseen)}))
     lean_label = q.get("lean_label")
     return {"status": "ok", "id": a.id, "pick": a.label, "lean": q.get("lean"),
             "lean_label": lean_label, "rests_on": q.get("rests_on"),
@@ -1183,18 +1191,20 @@ def first_shown_capture(events: list, captures: list | None) -> dict:
     return out
 
 
-def blind_pick(e: dict, pick_at: dict, shown_at: dict) -> bool:
-    """Whether a resolved event's first pick counts as a blind item (Q54). It needs a first pick
-    scored agree or correction, and no chat-box capture that showed the lean at or before the
-    pick. A pick with no sealed picked event to time it counts blind only when no capture showed
-    the lean at all (fail closed)."""
+def blind_pick(e: dict, pick_at: dict, shown_at: dict, unseen: dict) -> bool:
+    """Whether a resolved event's first pick counts as a blind item (Q54). It needs: a first pick
+    scored agree or correction; a sealed picked event carrying the recording session's --unseen
+    attestation that nothing about the question was shown to the owner before the pick (Fable r2
+    F1, P0: a paraphrased chat-box ask before `add` cannot be tied to its question by any text
+    match, so blindness is attested, never inferred; no picked event means no attestation); and
+    no tied chat-box capture that showed the lean at or before the pick (the backstop)."""
     if e.get("first_pick") is None or e.get("first_pick_outcome") not in ("agree", "correction"):
         return False
-    shown = shown_at.get(e["id"])
-    if shown is None:
-        return True
     picked = pick_at.get(e["id"])
-    return picked is not None and picked < shown
+    if picked is None or not unseen.get(e["id"]):
+        return False
+    shown = shown_at.get(e["id"])
+    return shown is None or picked < shown
 
 
 def queue_ladder(p: dict, events: list, now: datetime | None = None) -> dict:
@@ -1248,11 +1258,12 @@ def ladder(events: list, now: datetime | None = None, captures: list | None = No
     demotes = SHOWN_CORRECTION_DEMOTES if shown_correction_demotes is None else shown_correction_demotes
     seen = seen_stamps(events, captures)
     shown_at = first_shown_capture(events, captures)
-    pick_at = {}
+    pick_at, unseen = {}, {}
     for e in events:
         if (e.get("type") == "picked" and e.get("id") not in pick_at
                 and record_hash(e) == e.get("record_hash")):
             pick_at[e.get("id")] = _instant(e.get("at"))
+            unseen[e.get("id")] = e.get("unseen") is True
     now = now or datetime.now(timezone.utc)
     cls_of = {e["id"]: e.get("class") for e in events if e.get("type") == "asked"}
     res = sorted((e for e in events if e.get("type") == "resolved" and e.get("id") in cls_of),
@@ -1284,7 +1295,7 @@ def ladder(events: list, now: datetime | None = None, captures: list | None = No
                 c["bare_first_ask_corrections"] += 1
         if stamp == "shown" and e.get("lean_shown") is not True:
             c["shown_from_capture"] += 1
-        if blind_pick(e, pick_at, shown_at):
+        if blind_pick(e, pick_at, shown_at, unseen):
             c["first_picks_fed"] += 1
             outcome = e["first_pick_outcome"]       # the pick is the blind measure, not the ruling
             shown = False
@@ -1456,6 +1467,10 @@ def parser() -> argparse.ArgumentParser:
     pk.add_argument("id")
     pk.add_argument("label", help=f"an option label, or {NONE_OPTION}")
     pk.add_argument("--window", required=True, help="the session Nick picked in")
+    pk.add_argument("--unseen", action="store_true",
+                    help="attest that nothing about this question (no lean, no paraphrase in the "
+                         "chat box) was shown to Nick before this pick; without it the pick is "
+                         "counted but never feeds the rung (Fable r2 F1)")
     cc = sub.add_parser("close-candidate")
     cc.add_argument("id")
     cc.add_argument("--to", required=True, help="where the rule went (a memory file, a gate, a ruling)")
