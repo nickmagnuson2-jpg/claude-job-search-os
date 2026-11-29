@@ -96,6 +96,7 @@ TOOLS = (
     "networking_followup",
     "networking_read",
     "networking_write",
+    "new_guard",
     "note_divergence",
     "outreach_pending",
     "person_write",

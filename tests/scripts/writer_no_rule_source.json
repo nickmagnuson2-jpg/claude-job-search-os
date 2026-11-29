@@ -7,5 +7,6 @@
   "frame_write.py": "check_frame_integrity.py names the writer in prose but routes to no operation (2026-11-25); gap listed for Nick",
   "networking_write.py": "no guard route and no CLAUDE.md Write-Only line names an operation of it (2026-11-25); gap listed for Nick",
   "person_write.py": "no guard route and no CLAUDE.md Write-Only line names an operation of it (2026-11-25); gap listed for Nick",
-  "personal_todo_write.py": "no guard route and no CLAUDE.md Write-Only line names an operation of it (2026-11-25); gap listed for Nick"
+  "personal_todo_write.py": "no guard route and no CLAUDE.md Write-Only line names an operation of it (2026-11-25); gap listed for Nick",
+  "user_phrases_write.py": "no guard route names an operation of it; its guard is check_banned_phrase.py's refusal of any hand Write/Edit/MultiEdit of data/user-phrases.txt, which names this writer in its block message (2026-11-29, S7, ORG 76 grant)"
 }
