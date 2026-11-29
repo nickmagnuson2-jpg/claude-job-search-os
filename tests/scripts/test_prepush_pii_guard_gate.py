@@ -681,8 +681,24 @@ def test_F1_an_ls_remote_timeout_is_a_fallback_not_an_exclusion(repo, monkeypatc
             raise subprocess.TimeoutExpired(cmd, k.get("timeout"))
         return real(cmd, *a, **k)
     monkeypatch.setattr(g.subprocess, "run", fake)
-    oids, why = g.advertised(repo, _dest(repo))
-    assert oids is None and "timed out" in why
+    res = g.advertised(repo, _dest(repo))
+    assert isinstance(res, tuple) and res[0] is None and "timed out" in res[1], res
+
+
+def test_F1_a_url_git_cannot_resolve_is_a_fallback_with_its_own_reason(repo, monkeypatch):
+    """`ls-remote --get-url` only resolves a URL and almost never fails, so no real setup
+    reaches this branch (mutation survivors, 2026-11-28). If it does fail, the guard must
+    say so rather than report an insteadOf rewrite, and must exclude nothing."""
+    g = _guard_module()
+    real = subprocess.run
+
+    def fake(cmd, *a, **k):
+        if "--get-url" in cmd:
+            return subprocess.CompletedProcess(cmd, 128, b"", b"fatal: bad url")
+        return real(cmd, *a, **k)
+    monkeypatch.setattr(g.subprocess, "run", fake)
+    res = g.advertised(repo, _dest(repo))
+    assert res == (None, "git ls-remote --get-url exited 128"), res
 
 
 def test_F1_advertised_keeps_only_objects_this_clone_has(repo):
