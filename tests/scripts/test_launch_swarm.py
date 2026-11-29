@@ -1325,3 +1325,15 @@ def test_the_sole_window_names_both_slots(monkeypatch):
     monkeypatch.setattr(ls.cmg, "fable_sole_active", lambda today=None: True)
     assert ls.standin_slot({"anthropic"}) == "codex and grok"
     assert ls.standin_slot({"anthropic", "xai"}) == "codex"
+
+
+def test_review_warnings_says_fable_filled_both_slots(run_dir, tmp_ledger, monkeypatch):
+    """standin-1205 mutation survivor: the sole-window warning names both slots."""
+    monkeypatch.setattr(ls.cmg, "fable_sole_active", lambda today=None: True)
+    t = filled_template()
+    write_brief(run_dir, t, reviewed=False)
+    add_row(tmp_ledger, t, "fable", "anthropic")
+    w = ls.review_warnings(t, tmp_ledger)
+    assert any("Fable filled both review slots" in x for x in w), w
+    assert not any("stood in for" in x for x in w)
+

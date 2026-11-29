@@ -2790,3 +2790,56 @@ def test_blob_coverage_reports_only_the_paths_it_was_asked_about(tmp_path):
                                 {"tools/career_scanner/scanner.py"})
     assert set(cov) == {"tools/career_scanner/scanner.py"}, cov
     assert used == {0: {"tools/career_scanner/scanner.py"}}, used
+
+
+# --- standin-1205 mutation survivors (2026-11-29): the chain path, the fallback, a bare call ---
+
+def _sole_chain(tmp_path, monkeypatch):
+    monkeypatch.setattr(g, "WIRED_MODELS", ("codex", "grok", "fable"))
+    monkeypatch.setattr(g, "fable_standin_active", lambda today=None: False)
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: True)
+    git, base, t1, t2, m1, m2, tr = _two_branch_chain(tmp_path)
+    _row(tmp_path, tree=tr[t1], paths=["tools/career_scanner/scanner.py"], model="fable")
+    _row(tmp_path, tree=tr[t2], paths=["tools/report_extra.py"], model="fable")
+    return base, m2
+
+
+def test_a_sole_cleared_chain_push_is_recorded_once(tmp_path, monkeypatch):
+    base, m2 = _sole_chain(tmp_path, monkeypatch)
+    v = g.check_chain(tmp_path, base, m2, record=True)
+    assert v is not None and v.blocked is False, v and v.message
+    assert "Fable as sole reviewer" in v.message
+    rows = [json.loads(x) for x in (tmp_path / g.SOLE_LEDGER).read_text().splitlines()]
+    assert len(rows) == 1 and rows[0]["kind"] == "chain" and rows[0]["tip"] == m2
+    assert rows[0]["paths"] == ["tools/career_scanner/scanner.py", "tools/report_extra.py"]
+
+
+def test_a_sole_cleared_chain_preview_records_nothing(tmp_path, monkeypatch):
+    base, m2 = _sole_chain(tmp_path, monkeypatch)
+    v = g.check_chain(tmp_path, base, m2)
+    assert v is not None and v.blocked is False and "Fable as sole reviewer" in v.message
+    assert not (tmp_path / g.SOLE_LEDGER).exists()
+
+
+def test_a_chain_with_outside_reviews_records_nothing_even_at_push(tmp_path, monkeypatch):
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: True)
+    git, base, t1, t2, m1, m2, tr = _two_branch_chain(tmp_path)
+    _row(tmp_path, tree=tr[t1], paths=["tools/career_scanner/scanner.py"])
+    _row(tmp_path, tree=tr[t2], paths=["tools/report_extra.py"])
+    v = g.check_chain(tmp_path, base, m2, record=True)
+    assert v is not None and v.blocked is False and "sole reviewer" not in v.message
+    assert not (tmp_path / g.SOLE_LEDGER).exists()
+
+
+def test_the_sole_ledger_root_falls_back_when_main_cannot_be_placed(tmp_path, monkeypatch):
+    def boom(_root):
+        raise RuntimeError("cannot place")
+    monkeypatch.setattr(g, "main_checkout_of", boom)
+    assert g.sole_ledger_root(tmp_path) == Path(tmp_path)
+
+
+def test_families_cover_in_the_sole_window_without_a_record_list(monkeypatch):
+    """A caller that passes no sole_used list still gets the verdict, and nothing raises."""
+    monkeypatch.setattr(g, "fable_sole_active", lambda today=None: True)
+    assert g.families_cover({g.AUTHOR_FAMILY}, 2, [], "x") is True
+
