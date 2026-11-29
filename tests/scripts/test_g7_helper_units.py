@@ -197,7 +197,7 @@ def test_procsub_only_on_unquoted_less_than_paren():
 def test_pipe_link_only_right_after_the_group():
     out = call("[[c.words, c.fed_by.words if c.fed_by else None] for c in s.simple_commands(a[0])]",
                "cat <(echo a) x | sh")
-    assert out[-1] == [["sh"], ["x"]]                  # the words after `)` feed the pipe
+    assert out[-1] == [["sh"], ["cat", "x"]]           # the owner plus the words after `)` (Fable r1 F1)
     out = call("[[c.words, c.fed_by.words if c.fed_by else None] for c in s.simple_commands(a[0])]",
                "cat <(echo a); sh")
     assert out[-1] == [["sh"], None]                   # not a pipe
