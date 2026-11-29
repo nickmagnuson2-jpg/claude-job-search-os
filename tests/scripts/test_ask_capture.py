@@ -487,3 +487,32 @@ def test_main_returns_zero_for_report_and_hook(tmp_path, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["rows"] == 0
     _fake_payload(monkeypatch, ok=False, error="empty stdin")
     assert ac.main(["hook"]) == 0
+
+
+# ---------------------------------------------------------------- default transcript folders (S6, 11-29b)
+# /checkout runs the backfill nightly. Naming the folders in the public skill would print one
+# machine's home path; with no --transcripts, backfill resolves them itself.
+
+def test_backfill_with_no_folders_reads_the_project_and_worktree_folders(tmp_path, monkeypatch):
+    cfg = tmp_path / "cfg"
+    root = tmp_path / "repo"
+    (root / ".git").mkdir(parents=True)
+    main_dir = cfg / "projects" / str(root).replace("/", "-")
+    wt_dir = cfg / "projects" / "-x-claude-worktrees-branch"
+    other = cfg / "projects" / "-some-other-project"
+    for d in (main_dir, wt_dir, other):
+        d.mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cfg))
+    got = ac.default_transcript_dirs(root)
+    assert main_dir in got and wt_dir in got and other not in got
+
+
+def test_backfill_cli_runs_without_transcripts(tmp_path, monkeypatch):
+    cfg = tmp_path / "cfg"
+    (cfg / "projects").mkdir(parents=True)
+    led = tmp_path / "asks.jsonl"
+    env = dict(os.environ, CLAUDE_CONFIG_DIR=str(cfg), PYTHONIOENCODING="utf-8")
+    p = subprocess.run([sys.executable, str(Path(ac.__file__)), "backfill", "--ledger", str(led)],
+                       capture_output=True, text=True, env=env, timeout=60)
+    assert p.returncode == 0, p.stderr
+    assert json.loads(p.stdout)["asks"] == 0

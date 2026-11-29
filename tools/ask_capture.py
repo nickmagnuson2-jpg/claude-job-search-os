@@ -26,7 +26,8 @@ free-text (typed answer, never auto-scored), unscored (no lean shown) or no-answ
 
 Usage:
   PYTHONIOENCODING=utf-8 python3 tools/ask_capture.py hook            (stdin: hook payload)
-  PYTHONIOENCODING=utf-8 python3 tools/ask_capture.py backfill --transcripts DIR [--ledger PATH]
+  PYTHONIOENCODING=utf-8 python3 tools/ask_capture.py backfill [--transcripts DIR ...] [--ledger PATH]
+      (no --transcripts: this project's transcript folder plus its worktree session folders)
   PYTHONIOENCODING=utf-8 python3 tools/ask_capture.py report [--ledger PATH]
 The ledger defaults to the MAIN checkout's data/run-manifest/asks.jsonl; ASK_CAPTURE_LEDGER
 overrides it (tests point it at a tmp path).
@@ -163,6 +164,17 @@ def transcript_payloads(path: Path):
     return out
 
 
+def default_transcript_dirs(root: Path) -> list:
+    """The main checkout's project folder plus every worktree session folder (their transcripts
+    live under their own project folders, Fable r1 F4). Resolved here so /checkout, a public
+    skill, never names one machine's home path (S6, 2026-11-29b)."""
+    from hook_runtime import claude_project_dir
+    main_dir = claude_project_dir(dw.resolve_main(Path(root)))
+    dirs = [main_dir] if main_dir.is_dir() else []
+    dirs += sorted(d for d in main_dir.parent.glob("*claude-worktrees*") if d.is_dir())
+    return dirs
+
+
 def backfill(transcripts, ledger: Path) -> dict:
     """Every *.jsonl in one folder or a list of folders (worktree sessions write under their own
     project folder, Fable r1 F4)."""
@@ -207,7 +219,8 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("hook")
     bf = sub.add_parser("backfill")
-    bf.add_argument("--transcripts", required=True, nargs="+")
+    bf.add_argument("--transcripts", nargs="+", default=None,
+                    help="transcript folders (default: this project's and its worktrees')")
     bf.add_argument("--ledger", default=None)
     rp = sub.add_parser("report")
     rp.add_argument("--ledger", default=None)
@@ -215,7 +228,12 @@ def main(argv=None) -> int:
     if a.cmd == "hook":
         return hook()
     led = Path(a.ledger) if a.ledger else ledger_path(Path.cwd())
-    out = backfill([Path(x) for x in a.transcripts], led) if a.cmd == "backfill" else report(led)
+    if a.cmd == "backfill":
+        dirs = ([Path(x) for x in a.transcripts] if a.transcripts
+                else default_transcript_dirs(Path.cwd()))
+        out = backfill(dirs, led)
+    else:
+        out = report(led)
     print(json.dumps(out, ensure_ascii=False))
     return 0
 

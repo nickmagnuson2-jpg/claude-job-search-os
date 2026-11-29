@@ -3,7 +3,7 @@ name: checkout
 description: End-of-day close-out — writes daily log, surfaces tomorrow's top 3 priorities, optional reflection prompt. Bookend to /standup.
 argument-hint: ""
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Glob(output/**), Write(data/job-todos-daily-log.md), Write(data/job-todos.md), Bash(python3 tools/todo_daily_metrics.py:*), Bash(python3 tools/granola_cli.py:*), Bash(find:*), Bash(grep:*), Bash(bash tools/backup-data.sh:*), TaskList
+allowed-tools: Read(*), Glob(data/*), Glob(output/**), Write(data/job-todos-daily-log.md), Write(data/job-todos.md), Bash(python3 tools/todo_daily_metrics.py:*), Bash(python3 tools/granola_cli.py:*), Bash(find:*), Bash(grep:*), Bash(bash tools/backup-data.sh:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/ask_capture.py backfill:*), TaskList
 ---
 
 # Checkout — End-of-Day Close-Out
@@ -386,6 +386,16 @@ Anything to capture? Run `/remember "..."` for insights, contacts, or decisions 
 **On the silent-failure probe (Step 6 close):** this is an open-ended, reflective human prompt, not another automated scan. Step 4c audits *known* surfaces (stuck tasks, overdue todos, stalled pipeline); this probe catches what no structured audit can see because the system was never told about it. Ask it plainly, then stop and let the user answer. Don't pre-fill guesses, don't turn it into a checklist. If the user names something, route it via `/remember`, the relevant write script, or the right skill.
 
 **On the accomplishments check (Step 4e / Step 6):** evidence-grounded by design (the user's call, 2026-06-13) — checkout proposes from the day's real artifacts so a win isn't lost to faulty recall. Distinct from the silent-failure probe in valence (wins, not gaps) and method (grounded proposal, not open-ended). But the milestone bar is strict and ZERO candidates is the common, correct output: do NOT manufacture a win to fill the section, and never auto-log. Origin: 2026-06-13 — the commonplace-book launch was a genuine compounding win that only got captured because the user volunteered it after the silent-failure probe; this step makes that capture structural without turning every build into an "accomplishment." Composes with the `accomplishments.md` boundary (milestone-level process wins, not daily tasks) and CLAUDE.md "never inflate."
+
+### Step 6a: Capture today's chat-box answers (mandatory until the ask_capture hook is live, non-blocking)
+
+Run before Step 7, so the backup includes what it adds. Every question put to the user in the chat box and their answer becomes one row in `data/run-manifest/asks.jsonl`, which the decision ladder reads (`decision_write.py check`). Until the PostToolUse hook staged in `output/overnight-112926b/S6-staging/` is installed, this backfill is the only capture: 229 chat-box questions from 11-16 to 11-28 reached the queue as 56 entries. After the hook is live, keep running it, because it also catches answers the hook missed. It adds nothing twice: rows are keyed by session, tool call and question index.
+
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/ask_capture.py backfill
+```
+
+With no `--transcripts` it reads this project's transcript folder and every worktree session folder, because worktree sessions write transcripts under their own project folders. Read the JSON it prints and add one line under `#### System Changes` in the Step 6 summary: `Chat-box answers captured: <added> new (<asks> questions read in <files> transcripts)`. On a non-zero exit or no JSON, write `Chat-box answers: not captured (<one-line reason>)` and continue. Never block checkout on it.
 
 ### Step 7: Back up private data (closing action — mandatory, non-blocking)
 
