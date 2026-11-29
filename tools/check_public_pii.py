@@ -605,7 +605,7 @@ def _read_roots() -> list[str]:
     except Exception:
         pass
     try:
-        roots.append(str(main_checkout(repo_root())))
+        roots.append(str(main_checkout(repo_root())))   # a hook copy in a worktree
     except Exception:
         pass
     return [os.path.realpath(r) for r in roots if r]
@@ -776,9 +776,7 @@ def _cat_operands(args: list[str]) -> tuple[list[str], bool]:
             end_opts = True
         elif a == "-":
             dash = True
-        elif not end_opts and a.startswith("-") and len(a) > 1:
-            continue
-        else:
+        elif end_opts or not a.startswith("-"):
             files.append(a)
     return files, dash
 

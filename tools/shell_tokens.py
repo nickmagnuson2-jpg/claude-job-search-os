@@ -478,7 +478,9 @@ def simple_commands(s: str) -> list[SimpleCommand]:
 
     def merged(c: SimpleCommand) -> SimpleCommand:
         chain = [c]
-        while id(chain[-1]) in continues and len(chain) < 64:
+        for _ in range(64):                           # bounded: a broken link cannot spin
+            if id(chain[-1]) not in continues:
+                break
             chain.append(continues[id(chain[-1])][1])
         if len(chain) == 1:
             return c
