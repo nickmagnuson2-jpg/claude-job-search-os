@@ -2834,7 +2834,9 @@ def test_print_only_is_not_skipped_for_a_missing_reviewer(monkeypatch, capsys):
     monkeypatch.setattr(cv.shutil, "which", lambda n: None)
     monkeypatch.setattr(cv, "EXTRA_BIN_DIRS", ())
     assert cv.main(["--target", "t", "--model", "codex", "--print-only"]) == 0
-    assert "skipped" not in capsys.readouterr().out
+    # The printed prompt carries the recent git log, which may say "skipped"; the skip line
+    # itself is what must be absent.
+    assert not capsys.readouterr().out.startswith("skipped: no key for")
 
 
 def test_the_verify_skill_says_how_to_handle_a_skipped_reviewer():
