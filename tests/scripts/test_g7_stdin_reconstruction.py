@@ -274,3 +274,45 @@ def test_file_piped_as_the_program_still_blocks(repo, shape):
     f = repo / "g2.py"
     f.write_text(f"open('{GUARD}', 'w').write('x')\n", encoding="utf-8")
     assert guard(shape.format(f=f), str(repo)) == ["python3 script naming a guard path"]
+
+
+# --- Grok r1 F1 (8d86deb9): a printer behind a wrapper or keyword ----------------------
+
+@pytest.mark.parametrize("shape", ["timeout 5 cat {f} | sh", "if true; then cat {f} | sh; fi",
+                                   "nice cat {f} | bash", "env X=1 cat {f} | sh",
+                                   "timeout 5 printf '%s > %s' 'echo " + NAME + "' docs/zz-probe.md | bash"])
+def test_wrapped_printer_into_shell_pii(repo, shape):
+    f = repo / "s.sh"
+    f.write_text(WRITE + "\n", encoding="utf-8")
+    assert pii(shape.format(f=f), repo)[0] == 2
+
+
+def test_wrapped_printer_into_shell_guard(repo):
+    f = repo / "g.sh"
+    f.write_text(f"rm {GUARD}\n", encoding="utf-8")
+    assert guard(f"timeout 5 cat {f} | bash", str(repo)) == [GUARD]
+
+
+# --- Fable r1 (8d86deb9): F1 operands after a procsub, F3 joined -m, F4 cat names ------
+
+@pytest.mark.parametrize("shape", ["cat <(echo 'set -e') {f} | sh", "cat <(echo a) <(cat {f}) | sh",
+                                   "cat <(cat {f}) - | sh", "cat <(echo a) {f} | bash"])
+def test_operands_after_a_procsub_still_feed_the_shell(repo, shape):
+    f = repo / "s.sh"
+    f.write_text(WRITE + "\n", encoding="utf-8")
+    assert pii(shape.format(f=f), repo)[0] == 2
+
+
+@pytest.mark.parametrize("shape", ["cat {f} | python3 -mjson.tool", "cat {f} | python3 -um json.tool"])
+def test_joined_module_flag_is_not_a_program_on_stdin(repo, shape):
+    f = repo / "allow.json"
+    f.write_text('{"' + GUARD + '": "a reason that mentions .write(x)"} not python\n',
+                 encoding="utf-8")
+    assert guard(shape.format(f=f), str(repo)) == []
+
+
+def test_cat_never_reports_its_file_names_as_printed_text():
+    out = _py("import json,check_public_pii as p,shell_tokens as s;"
+              "c=s.simple_commands('cat a.txt b.txt | python3 -c x')[-1];"
+              "print(json.dumps(p._stdin_texts(c)))")
+    assert json.loads(out) == []

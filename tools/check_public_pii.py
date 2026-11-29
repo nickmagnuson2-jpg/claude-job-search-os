@@ -793,15 +793,22 @@ def _printed_texts(cmd, files: bool = True) -> list[str]:
     i = 0
     while i < len(words) and _ASSIGNMENT.match(words[i]):
         i += 1
+    # The printer may sit behind a wrapper or a keyword (`timeout 5 cat F | sh`,
+    # `then cat F | sh`): the same command positions the receiver side walks (Grok r1
+    # F1 on 8d86deb9). The first word keeps its old meaning when it is a printer.
     if i >= len(words) or os.path.basename(words[i]) not in _PRINTERS:
-        return []
+        later = [k for k in sorted(_all_command_positions(words))
+                 if os.path.basename(words[k]) in _PRINTERS]
+        if not later:
+            return []
+        i = later[0]
     out = _own_stdin(cmd, files)
     name = os.path.basename(words[i])
     args = words[i + 1:]
     if name == "cat" and files:
-        files, _dash = _cat_operands(args)
-        out += [t for t in (_file_text(f) for f in files) if t]
-    elif args:
+        operands, _dash = _cat_operands(args)
+        out += [t for t in (_file_text(f) for f in operands) if t]
+    elif args and name != "cat":                     # Fable r1 F4: cat prints files, not names
         out += [" ".join(args), "\n".join(args)]
         if name == "printf":
             formatted = _printf_output(args)
@@ -817,7 +824,9 @@ _STDIN_INTERPRETER = re.compile(r"(?:python[\d.]*|pypy[\d.]*|perl[\d.]*|ruby|nod
 def _interpreter_reads_program_from_stdin(name: str, args: list[str]) -> bool:
     """True when `name args` takes its program from stdin: no -c / -e / -m, and no
     script operand other than `-`."""
-    code = "c" if name.startswith(("python", "pypy")) else "eEp"
+    # Python's -c and -m take the program from the next word or the rest of the cluster
+    # (`-mjson.tool`, `-um json.tool`: Fable r1 F3); perl/ruby/node take -e/-E/-p.
+    code = "cm" if name.startswith(("python", "pypy")) else "eEp"
     k = 0
     while k < len(args):
         a = args[k]

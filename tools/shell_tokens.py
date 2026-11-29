@@ -467,9 +467,28 @@ def simple_commands(s: str) -> list[SimpleCommand]:
     # the pipe's left side would be empty. Remember the owner of each open process
     # substitution by paren depth, and when its `)` closes, the pipe that follows is
     # fed by the owner (S25, G7). Nothing else about the command list changes.
+    # Words and redirections after that `)` (`cat <(X) FILE | sh`, `cat <(X) <(Y) | sh`)
+    # still belong to the owner in the shell, though here they land in a fragment
+    # command: the fragment is linked to its owner, and a pipe is fed by the owner and
+    # its fragments merged (Fable r1 F1 on 8d86deb9). The command list is unchanged.
     depth = 0
     psub_owners: dict[int, SimpleCommand] = {}
     resume: SimpleCommand | None = None
+    continues: dict[int, tuple[SimpleCommand, SimpleCommand]] = {}   # fragment -> owner
+
+    def merged(c: SimpleCommand) -> SimpleCommand:
+        chain = [c]
+        while id(chain[-1]) in continues and len(chain) < 64:
+            chain.append(continues[id(chain[-1])][1])
+        if len(chain) == 1:
+            return c
+        chain.reverse()
+        return SimpleCommand(words=[w for x in chain for w in x.words],
+                             quoted=[q for x in chain for q in x.quoted],
+                             redirections=[r for x in chain for r in x.redirections],
+                             subs=[u for x in chain for u in x.subs],
+                             fed_by=chain[0].fed_by)
+
     k = 0
     while k < len(toks):
         t = toks[k]
@@ -484,7 +503,10 @@ def simple_commands(s: str) -> list[SimpleCommand]:
             elif t.text == ")":
                 resume = psub_owners.pop(depth, None)
                 depth = max(depth - 1, 0)
-            cur = SimpleCommand(fed_by=feeder if t.text in ("|", "|&") else None)
+            piped = t.text in ("|", "|&")
+            cur = SimpleCommand(fed_by=merged(feeder) if piped and feeder is not None else None)
+            if resume is not None:
+                continues[id(cur)] = (cur, resume)
             k += 1
             continue
         if t.kind == "heredoc":
