@@ -117,6 +117,7 @@ TOOLS = (
     "voice_extract",
     "wispr_pull",
     "workstream_probe",
+    "check_scope_claim",
 )
 
 
