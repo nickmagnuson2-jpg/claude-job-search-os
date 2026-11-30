@@ -90,8 +90,8 @@ def owner_keep(root: Path) -> set[str]:
     """The repo owner's own surname, lowercased, from data/profile.md's Name line (empty
     when there is no readable profile or Name line). Public by construction: it is the git
     author name and appears in README.md, docs/getting-started.md and CHANGELOG.md among 40
-    tracked files. It reaches person_components the moment any relative is added to
-    networking.md, and on 2026-09-04 adding one promoted the bare surname to BLOCK and put
+    tracked files. It reaches person_components the moment a contact who shares the owner's
+    surname is added to networking.md, which promotes the bare surname to BLOCK and puts
     all 40 of those public files one edit away from a refusal. Same shape as the
     fictional-cast incident documented below. The FULL phrase (a first name plus the
     surname) is unaffected and still blocks: only the bare surname is exempted, via the KEEP

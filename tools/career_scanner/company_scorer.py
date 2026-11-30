@@ -238,8 +238,7 @@ def geo_gate(location: str) -> dict:
     company reached score 5 and led a 45-company triage. It is not excluded, because
     enrichment genuinely misses the location of real home-area companies and excluding
     would trade a fail-open for a silent fail-closed. The penalty sits between the region
-    (0.2) and nearby (0.6) bands: most unknowns in practice were not home (12 of 44
-    screened failed geography outright, 2026-09-14).
+    (0.2) and nearby (0.6) bands: in practice most unknowns turned out not to be home.
 
     Remote-only is excluded for a company and, in scanner.geo_ok, for a role, unless the
     policy says `remote: pass` (then kept, flagged; the default `drop` follows the owner

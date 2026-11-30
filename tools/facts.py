@@ -516,7 +516,7 @@ def read_profile(root: Path) -> str:
 # ---------------------------------------------------------------- owner literals
 
 # Public trees the guard covers: () is every tracked file. A literal of the owner's identity
-# in any tracked file reaches every other user of the repo (repo-anonymize.md, plan step 1).
+# in any tracked file reaches every other user of the repo.
 # It covered tools/ and .claude/skills/ only until S1 2026-11-29 (Fable brief r1 F9): a
 # token in docs/, framework/ or tests/ passed unseen.
 OWNER_TREES: tuple = ()

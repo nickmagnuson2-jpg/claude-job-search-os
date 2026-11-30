@@ -1,5 +1,5 @@
 """/research-company works for a second user (O14, S3 fresh-clone run 2026-11-28; S1
-2026-11-29): it reads her goals, writes only under output/, ranks by her own target roles,
+2026-11-29): it reads the user's goals, writes only under output/, ranks by the user's own target roles,
 cites no file a clone lacks, and says what it skipped. The skill is prose the model follows;
 these checks hold the text to that."""
 import re
@@ -30,9 +30,27 @@ def test_it_writes_only_under_output():
     assert not re.search(r"(?i)write (them )?to `data/", BODY)
 
 
-@pytest.mark.parametrize("owner_word", ["BizOps", "Chief of Staff", "CoS seats", "Strategy & Operations"])
-def test_it_ranks_by_the_users_roles_not_the_owners(owner_word):
-    assert owner_word not in SKILL
+def _owner_target_titles():
+    """The machine owner's target titles, read from their own data/goals.md at test time (the
+    main checkout's, from a worktree) so no one's search targets sit in this public file. A
+    fresh clone has no goals file, so it checks a placeholder title instead."""
+    import sys
+    root = Path(__file__).resolve().parents[2]
+    sys.path.insert(0, str(root / "tools"))
+    from vault_paths import main_checkout
+    from career_scanner.scorer import _extract_target_titles
+    goals = main_checkout(root) / "data" / "goals.md"
+    try:
+        titles = _extract_target_titles(goals.read_text(encoding="utf-8"))
+    except OSError:
+        titles = []
+    return titles or ["Example Target Role"]
+
+
+def test_it_ranks_by_the_users_roles_not_the_owners():
+    """The skill names no fixed target title: ranking uses the user's own goals."""
+    present = [t for t in _owner_target_titles() if t in SKILL]
+    assert present == [], f"{len(present)} of the owner's target titles appear in the skill"
 
 
 def test_it_cites_no_file_a_clone_lacks():

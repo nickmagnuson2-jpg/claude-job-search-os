@@ -1,5 +1,5 @@
 """voice_features measures the user's own voice, not the owner's (F2; owner ruling A2,
-2026-11-29: phrases and sign-off derived from her own emails). Every email here is a
+2026-11-29: phrases and sign-off derived from the user's own emails). Every email here is a
 synthetic fixture."""
 import json
 import subprocess

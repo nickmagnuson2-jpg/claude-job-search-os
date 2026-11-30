@@ -1,6 +1,6 @@
 """The P0 block message's printed remedy must run: every flag it names for
 `finding_write.py set` is one that subcommand defines (finding 3.F1 on land-s17-1129:
-it named --source-fix and --nick-deferred, which `set` never had)."""
+it named --source-fix and an owner-named deferral flag, neither of which `set` ever had)."""
 import re
 import subprocess
 import sys

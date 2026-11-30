@@ -1,7 +1,7 @@
 """A mechanical owner-name substitution must not leave broken grammar behind (finding 3.F3
 on land-s17-1129: "makes The user stop" mid-sentence, and "owner ruling," as a lowercase
 sentence start). Scoped to the files S1 owns; the remaining hits elsewhere are a filed
-next item in data/workstreams/repo-anonymize.md."""
+next item."""
 import re
 from pathlib import Path
 

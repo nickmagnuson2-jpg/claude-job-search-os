@@ -19,7 +19,7 @@ def _root(tmp_path, profile: str | None) -> Path:
     (tmp_path / "data").mkdir()
     if profile is not None:
         (tmp_path / "data/profile.md").write_text(profile)
-    # A relative of the owner in networking: the case that promoted the bare surname.
+    # A contact who shares the owner's surname: the case that promoted the bare surname.
     (tmp_path / "data/networking.md").write_text(
         "# Networking\n\n### Casey Quillfeather\n- **Company:** Nowhere\n")
     (tmp_path / "data/job-pipeline.md").write_text("# Pipeline\n")
