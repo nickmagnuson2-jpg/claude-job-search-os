@@ -123,16 +123,44 @@ def check_gmail(repo_root: Path, stale_hours: float) -> tuple[list, list]:
     return entries, warnings
 
 
-def expected_jobs(repo_root: Path) -> set:
-    """Job short-names we expect loaded, derived from the installed plists.
+DEFAULT_MARK = "<!-- install: default -->"
 
-    The plists in tools/launchd/ are the source of truth for what SHOULD run;
-    deriving from them keeps this watchdog in sync as jobs are added/removed.
+
+def _installed(launch_agents: Path | None) -> Path:
+    return launch_agents or job_quiesce.LAUNCH_AGENTS
+
+
+def expected_jobs(repo_root: Path, launch_agents: Path | None = None) -> set:
+    """Job short-names we expect loaded, derived from the plists, never a hand list.
+
+    The standing plists in tools/launchd/ are the source of truth for what CAN run. One
+    carrying the default-set line is expected on every machine; any other standing job is
+    optional and expected only once armed, which install.sh records by its installed copy
+    in LaunchAgents (SU-1, 2026-11-29). Without the split, a clone that ran `install` was
+    told every morning that each optional job "has a plist but is not loaded".
     """
     plist_dir = repo_root / "tools" / "launchd"
+    agents = _installed(launch_agents)
+    expected = set()
     # A missing folder globs to nothing, so there is no separate "does it exist" branch.
-    return {p.name[len(JOB_PREFIX):-len(".plist")]
-            for p in plist_dir.glob(f"{JOB_PREFIX}*.plist")}
+    for p in plist_dir.glob(f"{JOB_PREFIX}*.plist"):
+        try:
+            default = DEFAULT_MARK in p.read_text(encoding="utf-8")
+        except OSError:
+            default = True             # unreadable: expect it, so a fault is still reported
+        if default or (agents / p.name).is_file():
+            expected.add(p.name[len(JOB_PREFIX):-len(".plist")])
+    return expected
+
+
+def ever_installed(launch_agents: Path | None = None) -> bool:
+    """Has install.sh ever put a job of ours in LaunchAgents? An absent folder globs to
+    nothing, so it reads False. Background jobs are optional (macOS only), so a clone that
+    never installed them is not a clone whose automation is off (SU-2, 2026-11-29)."""
+    try:
+        return any(_installed(launch_agents).glob(f"{JOB_PREFIX}*.plist"))
+    except OSError:
+        return True                    # cannot tell: keep the warning
 
 
 SWEEP_JOB = "mutation-sweep"
@@ -391,10 +419,14 @@ def check_jobs(repo_root: Path, launch_agents: Path | None = None) -> tuple[list
                     f"no sign of running for {late}h, past two scheduled runs. "
                     f"Check: launchctl print gui/$(id -u)/{label}")
     if not entries:
+        # Nothing loaded AND nothing ever installed: the optional jobs were never set up,
+        # which is not a fault to raise every morning (SU-2).
+        if not ever_installed(launch_agents):
+            return entries, warnings
         warnings.append("No com.nickmagnuson.jobsearch.* launchd jobs are loaded — automation is off.")
         return entries, warnings
     loaded = {e["job"] for e in entries}
-    for missing in sorted(expected_jobs(repo_root) - loaded):
+    for missing in sorted(expected_jobs(repo_root, launch_agents) - loaded):
         warnings.append(
             f"launchd job '{missing}' has a plist but is not loaded — automation is off "
             f"for it. Run: bash tools/launchd/install.sh install"

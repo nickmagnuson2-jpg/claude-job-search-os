@@ -26,7 +26,9 @@ def _mk_repo(tmp_path, job_shorts):
     plist_dir = tmp_path / "tools" / "launchd"
     plist_dir.mkdir(parents=True)
     for short in job_shorts:
-        (plist_dir / f"{PREFIX}{short}.plist").write_text("<plist/>", encoding="utf-8")
+        # Default-set jobs: expected whether or not they are installed (SU-1, 2026-11-29).
+        (plist_dir / f"{PREFIX}{short}.plist").write_text(
+            "<plist/>\n<!-- install: default -->", encoding="utf-8")
     return tmp_path
 
 
@@ -87,10 +89,33 @@ def test_zero_jobs_loaded_warns_once(tmp_path, monkeypatch):
     """Total wipeout: keep the original 'automation is off' warning and do NOT
     also emit a per-job missing warning for every plist (avoid double-counting)."""
     repo = _mk_repo(tmp_path, ["gmail-fetch", "career-scan"])
+    agents = tmp_path / "LaunchAgents"
+    agents.mkdir()
+    # Installed once (a rendered copy is in LaunchAgents), now nothing is loaded.
+    (agents / f"{PREFIX}career-scan.plist").write_text("<plist/>", encoding="utf-8")
     monkeypatch.setattr(subprocess, "run", _fake_launchctl([]))
-    entries, warnings = cah.check_jobs(repo)
+    entries, warnings = cah.check_jobs(repo, launch_agents=agents)
     assert len(warnings) == 1
     assert "automation is off" in warnings[0]
+
+
+def test_never_installed_is_not_a_warning(tmp_path, monkeypatch):
+    """SU-2 (2026-11-29): a user who never ran install.sh has no job loaded and no plist in
+    LaunchAgents. Background jobs are optional, so that is not "automation is off"; before
+    this every /standup on such a clone opened with that warning and an install line."""
+    repo = _mk_repo(tmp_path, ["automation-health", "career-scan"])
+    agents = tmp_path / "LaunchAgents"
+    agents.mkdir()
+    (agents / "com.example.other.plist").write_text("<plist/>", encoding="utf-8")
+    monkeypatch.setattr(subprocess, "run", _fake_launchctl([]))
+    entries, warnings = cah.check_jobs(repo, launch_agents=agents)
+    assert (entries, warnings) == ([], [])
+
+
+def test_never_installed_with_no_launchagents_folder_is_not_a_warning(tmp_path, monkeypatch):
+    repo = _mk_repo(tmp_path, ["career-scan"])
+    monkeypatch.setattr(subprocess, "run", _fake_launchctl([]))
+    assert cah.check_jobs(repo, launch_agents=tmp_path / "absent") == ([], [])
 
 
 def test_expected_jobs_derives_from_plists(tmp_path):

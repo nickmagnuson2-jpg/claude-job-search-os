@@ -2,12 +2,15 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <!-- install: default -->
+    <!-- That line puts this job in the default set: install.sh loads it on every machine.
+         Jobs without it load only once armed (install.sh, DEFAULT VS OPTIONAL). -->
     <key>Label</key>
     <string>com.nickmagnuson.jobsearch.career-scan</string>
 
     <key>ProgramArguments</key>
     <array>
-        <string>/opt/homebrew/bin/python3</string>
+        <string>__PYTHON__</string>
         <string>-m</string>
         <string>tools.career_scanner.cli</string>
         <string>--once-a-day</string>

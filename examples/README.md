@@ -150,13 +150,15 @@ Or tailor a fresh CV to a specific role:
 
 ## How to remove
 
-When you're ready to use your own data, delete the example files:
+When you're ready to use your own data, delete the example files. This removes every file the demo copied into `data/` and `output/` (including `data/location.yaml`, whose San Francisco filter would otherwise stay on your job scans), but only where your copy is still identical to the demo's. A file you have already edited is kept and listed, so check it by hand; anything you generated yourself, such as a CV in `output/`, is left alone:
 
 ```bash
-rm -rf data/projects/*
-rm -f data/profile.md data/skills.md data/certifications.md data/education.md data/project-index.md data/professional-identity.md
-rm -f data/goals.md data/job-pipeline.md data/networking.md
-rm -rf output/*
+for d in data output; do
+  (cd "examples/$d" && find . -type f) | while IFS= read -r f; do
+    if cmp -s "examples/$d/$f" "$d/$f"; then rm -f "$d/$f"
+    elif [ -e "$d/$f" ]; then echo "kept (differs from the demo): $d/${f#./}"; fi
+  done
+done
 ```
 
 Delete these before importing your own data — `/import-cv` is additive and would otherwise merge Priya's history into yours.

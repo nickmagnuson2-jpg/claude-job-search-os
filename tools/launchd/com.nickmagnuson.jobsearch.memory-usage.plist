@@ -10,7 +10,7 @@
          Never writes frontmatter. Spec: output/memory-hygiene/112226-state-matrix.md. -->
     <key>ProgramArguments</key>
     <array>
-        <string>/opt/homebrew/bin/python3</string>
+        <string>__PYTHON__</string>
         <string>__REPO_ROOT__/tools/memory_usage.py</string>
         <string>--project-dir</string>
         <string>__CLAUDE_PROJECT_DIR__</string>
