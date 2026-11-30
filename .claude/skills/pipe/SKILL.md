@@ -61,7 +61,7 @@ All pipeline data lives in `data/job-pipeline.md`.
    PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py --repo-root . add "<company>" "<role>" [--url URL] [--fit-reason "..."] [--fit-verdict fit|not-fit|neutral|unknown]
    ```
 2. If result `action == "duplicate_warning"`: warn user and show `existing_roles[]`. Ask if they want to add a second role anyway (if yes, re-run with `--stage` override) or update the existing entry.
-3. On success: display the new entry and its auto-generated action items (see Stage Actions below).
+3. On success: display the new entry and its auto-generated action items (see Stage Actions below). If the result has `"created_file": true`, this was the first entry: say "Started your pipeline at `data/job-pipeline.md`." The file is created only by `add`; every other command still reports `file_not_found` until the first `add`.
 4. **Cross-reference**: Check if this company/role appears in `.claude/skills/scan-jobs/cache.md` — if found, mention the fit score from the scan.
 
 ### Command: `update <company> <new-stage>`
