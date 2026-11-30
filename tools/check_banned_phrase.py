@@ -117,10 +117,16 @@ TABLE_PATH = Path(__file__).resolve().parent / "mannered-phrases.txt"
 # payload and never from a path suffix.
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
+# THE OWNER'S PRIVATE TABLE (owner ruling 2026-11-29, 20:07/20:12: a user's rules come
+# from that user's own corpus, never from the owner's). The shipped table above holds
+# only rows every user should have, and ships with none; the rows the owner wrote for
+# the owner's own prose live in data/mannered-phrases.txt in his main checkout (gitignored),
+# same grammar and same loader as the shipped table. He edits it by hand, as he edited
+# the shipped one (EXEMPT_PATH's mannered-phrases\.txt$ covers it). No file: no rows.
+#
 # THE USER'S OWN PHRASE LIST (E4, owner ruling 2026-11-29). A correction a user
 # makes twice becomes a row here, written only by tools/user_phrases_write.py. It is
-# gitignored with the rest of data/, so each clone carries its own user's list and
-# the owner's shipped table above stays the same for everyone. Same three columns as
+# gitignored with the rest of data/, so each clone carries its own user's list. Same three columns as
 # the shipped table, but each pattern is a COMPLETE regex: the writer adds word
 # boundaries only where the phrase starts or ends with a word character, so a row
 # for punctuation (a dash, a semicolon) still matches. No file means no user rows,
@@ -131,6 +137,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # the hook reads it there too, or in a worktree session every row would pass silently
 # (Fable 1.F3, run 1 on user-loop-1129; the same shape as check_sealed_read._root).
 DATA_ROOT = vault_paths.main_checkout(REPO_ROOT)
+PRIVATE_TABLE_PATH = DATA_ROOT / "data" / "mannered-phrases.txt"
 USER_TABLE_PATH = DATA_ROOT / "data" / "user-phrases.txt"
 USER_TABLE_TARGET = re.compile(r"(?:^|/)data/user-phrases\.txt$", re.IGNORECASE)
 USER_TABLE_WRITER = "tools/user_phrases_write.py"
@@ -207,7 +214,7 @@ AUTHORED_EXEMPT = re.compile(
 VALID_SCOPES = ("all", "authored")
 
 
-def load_table(table_path: Path, *, optional: bool = False,
+def load_table(table_path: Path, *, optional: bool = False, allow_empty: bool = False,
                word_bound: bool = True) -> list[tuple[re.Pattern, str, str]]:
     """Parse the denylist. Raises TableError on anything that is not a usable table.
 
@@ -217,6 +224,8 @@ def load_table(table_path: Path, *, optional: bool = False,
     optional=True is the user's own list: a missing file or a file with no rows is
     an empty list, not an error, because a user who has corrected nothing yet has
     nothing to enforce. A file that exists and is malformed still raises.
+    allow_empty=True is the shipped table: the file must exist and parse, but it may
+    hold no rows (it ships with none). A missing shipped table still raises.
     word_bound=False compiles each pattern as written (the user list's rows carry
     their own boundaries); the shipped table keeps the loader-added \\b on both ends.
     """
@@ -234,7 +243,8 @@ def load_table(table_path: Path, *, optional: bool = False,
         raise TableError(f"denylist is not valid UTF-8: {table_path}")
     except OSError as exc:
         raise TableError(f"denylist could not be read ({exc.__class__.__name__}): {table_path}")
-    return parse_rows(raw, str(table_path), optional=optional, word_bound=word_bound)
+    return parse_rows(raw, str(table_path), optional=optional or allow_empty,
+                      word_bound=word_bound)
 
 
 def parse_rows(raw: str, source: str, *, optional: bool = False, first_line: int = 1,
@@ -276,6 +286,14 @@ def parse_rows(raw: str, source: str, *, optional: bool = False, first_line: int
     if not rows and not optional:
         raise TableError(f"{table_path}: no usable rows")
     return rows
+
+
+def load_private_table(path: "Path | None" = None) -> list[tuple[re.Pattern, str, str]]:
+    """The owner's private table: the shipped grammar (loader-added \\b), optional.
+
+    Missing or row-free file: []. Malformed file: TableError, a BLOCK.
+    """
+    return load_table(PRIVATE_TABLE_PATH if path is None else path, optional=True)
 
 
 def load_user_table(path: "Path | None" = None) -> list[tuple[re.Pattern, str, str]]:
@@ -476,7 +494,7 @@ def main() -> None:
     # failure to load it BLOCKS. Exit 2 deliberately: an uncaught exception
     # would exit 1, which is not the documented blocking verdict.
     try:
-        table = load_table(TABLE_PATH)
+        table = load_table(TABLE_PATH, allow_empty=True) + load_private_table()
     except TableError as exc:
         print(
             f"BLOCKED (denylist unreadable): {exc}\n"
@@ -516,18 +534,19 @@ def main() -> None:
         "Rewrite using the literal phrase on the right. Do not reword around the\n"
         "pattern -- a synonym for the same figure is the same defect.\n"
         "\n"
-        "Mannered prose (Nick, 2026-09-03): metaphor and flourish substituted for\n"
-        "direct statement. The phrases exist to display the writer, not to convey\n"
+        "Mannered prose: metaphor and flourish substituted for direct\n"
+        "statement. The phrases exist to display the writer, not to convey\n"
         "the idea. They are also imprecise, because a metaphor drags in\n"
         "connotations the writer did not choose. When a literal phrase is\n"
         "available, use it.\n"
         "\n"
         "SCOPE OF THIS CHECK: it matches the enumerated phrases in\n"
-        f"{TABLE_PATH.name} and nothing else. It is NOT a mannered-prose\n"
+        f"{TABLE_PATH.name} and data/{PRIVATE_TABLE_PATH.name} and nothing else. It is NOT a mannered-prose\n"
         "detector; manneredness is a semantic property no regex can certify.\n"
         "A clean exit means no LISTED phrase was found, never that the prose is good.\n"
         "\n"
-        "Table: tools/mannered-phrases.txt (edit there, not here); your own\n"
+        "Tables: tools/mannered-phrases.txt (rows for every user) and\n"
+        "data/mannered-phrases.txt (your private rows; edit there, not here); your own\n"
         f"corrections: data/user-phrases.txt (add with {USER_TABLE_WRITER})\n"
         "Reference: memory/feedback_no_load_bearing_vocabulary.md\n",
         file=sys.stderr,
