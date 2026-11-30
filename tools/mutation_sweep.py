@@ -698,7 +698,10 @@ def _run_sweep_inner(targets, out: Path, only_mode: bool = False,
             # from this level too.
             proc = mutation_check._run_reaping_descendants(
                 [sys.executable, "tools/mutation_check.py", t["tool"], "--isolation", "--json"],
-                env, TOOL_TIMEOUT, cwd=REPO_ROOT)
+                env, TOOL_TIMEOUT, cwd=REPO_ROOT,
+                # The child is a runner too: outwait its grace and drain, so its own
+                # SIGKILL of its pytest group fires before ours (Fable F1 on S4).
+                stop_grace=mutation_check.NESTED_STOP_GRACE)
             stdout, stderr, rc = proc.stdout, proc.stderr, proc.returncode
         except subprocess.TimeoutExpired:
             stdout, stderr, rc, timed_out = "", "", None, True
