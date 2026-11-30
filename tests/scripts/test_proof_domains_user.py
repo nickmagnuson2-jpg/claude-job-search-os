@@ -78,6 +78,16 @@ def test_a_bad_entry_is_an_error_naming_the_file(tmp_path, bad):
     assert "data/settings.yaml" in str(e.value)
 
 
+def test_a_non_list_value_is_refused_as_a_non_list(tmp_path):
+    """A bare string must be refused for its shape. Iterating it would test each letter as
+    a domain and fail for an unrelated reason (or, for a single letter, accept it)."""
+    for text in ("proof_domains: sales\n", "proof_domains: x\n"):
+        root = _root(tmp_path, text)
+        with pytest.raises(proof_domains.ProofDomainsError) as e:
+            proof_domains.user_domains(root=root)
+        assert "must be a list" in str(e.value)
+
+
 @pytest.mark.parametrize("bad", ["proof_domains: [sales]\n", "proof_domains: [patient-care\n"])
 def test_a_bad_settings_file_fails_closed_for_the_gates(tmp_path, bad):
     """F3: the gates call valid_tags()/canonicalize(). A malformed settings file must not
