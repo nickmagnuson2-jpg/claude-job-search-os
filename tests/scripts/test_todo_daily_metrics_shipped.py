@@ -27,6 +27,8 @@ def repo(tmp_path):
     r = tmp_path / "repo"
     r.mkdir()
     _git(r, "init", "-q", "-b", "main")
+    # The checkout's own identity: what shipped is filtered to it (SU-22, 2026-11-29).
+    _git(r, "config", "user.email", "test@example.com")
     (r / "a.txt").write_text("a")
     _git(r, "add", "a.txt")
     _git(r, "commit", "-q", "-m", "seed", when="2026-11-02T10:00:00")
@@ -332,3 +334,97 @@ def test_run_reports_the_ref_and_its_age(remote_setup, capsys):
     assert (shipped["ref"], shipped["fresh"], shipped["fetch_error"]) == (
         "origin/main", False, "fetch skipped")
     assert shipped["as_of"] and waiting["ref"] == "origin/main"
+
+
+# ------------------------------------------------ SU-22: a second user's clone (2026-11-29)
+# In a clone of the public repo, origin/main is the upstream project, so after a pull
+# /checkout listed the upstream owner's merges as what she shipped today. What shipped is
+# now filtered to this checkout's own git identities (every configured user.email, local
+# and global: the owner's history carries both), and when origin/main holds none of her
+# commits it reads her current branch instead.
+def _isolate(monkeypatch, tmp_path):
+    """No global or system git config: the identity comes only from the repo."""
+    empty = tmp_path / "empty.gitconfig"
+    empty.write_text("")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+
+def _commit_as(repo, email, name, when):
+    (repo / f"{name}.txt").write_text(name)
+    _git(repo, "add", f"{name}.txt")
+    env = dict(os.environ, GIT_AUTHOR_EMAIL=email, GIT_COMMITTER_EMAIL=email,
+               GIT_AUTHOR_NAME="X", GIT_COMMITTER_NAME="X",
+               GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", name], check=True, env=env)
+
+
+def test_authors_filter_keeps_only_own_commits(repo):
+    _commit_as(repo, "test@example.com", "mine", "2026-11-03T10:00:00")
+    _commit_as(repo, "upstream@example.org", "theirs", "2026-11-03T11:00:00")
+    out = m.shipped_today(repo, date(2026, 11, 3), authors=("test@example.com",))
+    assert [i["title"] for i in out["items"]] == ["mine"]
+    # Control: no filter lists both.
+    assert len(m.shipped_today(repo, date(2026, 11, 3))["items"]) == 2
+
+
+def test_own_identities_reads_every_configured_email(repo, monkeypatch, tmp_path):
+    glob = tmp_path / "g.gitconfig"
+    glob.write_text("[user]\n\temail = global@example.com\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(glob))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    assert set(m.own_identities(repo)) == {"test@example.com", "global@example.com"}
+
+
+@pytest.fixture
+def upstream_clone(tmp_path, monkeypatch):
+    """Her clone of someone else's repo: origin/main holds only the upstream author."""
+    _isolate(monkeypatch, tmp_path)
+    up = tmp_path / "upstream"
+    up.mkdir()
+    _git(up, "init", "-q", "-b", "main")
+    _commit_as(up, "upstream@example.org", "seed", "2026-11-02T10:00:00")
+    _commit_as(up, "upstream@example.org", "owner-feature", "2026-11-03T09:00:00")
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(up), str(clone)], check=True)
+    _git(clone, "config", "user.email", "her@example.net")
+    _commit_as(clone, "her@example.net", "her-change", "2026-11-03T12:00:00")
+    return clone
+
+
+def test_upstream_origin_reads_her_branch_and_only_her_commits(upstream_clone, capsys):
+    (upstream_clone / "output").mkdir()
+    m._run("", "", "", "", "", "", upstream_clone / "output", upstream_clone,
+           date(2026, 11, 3))
+    out = json.loads(capsys.readouterr().out)
+    shipped = out["shipped_today"]
+    assert shipped["available"] is True, shipped
+    assert shipped["ref"] == "main", shipped
+    assert [i["title"] for i in shipped["items"]] == ["her-change"], shipped
+    assert out["waiting_to_merge"]["ref"] == "main"
+
+
+def test_no_git_email_is_unavailable_not_upstream_history(upstream_clone, capsys):
+    _git(upstream_clone, "config", "--unset", "user.email")
+    (upstream_clone / "output").mkdir()
+    m._run("", "", "", "", "", "", upstream_clone / "output", upstream_clone,
+           date(2026, 11, 3))
+    shipped = json.loads(capsys.readouterr().out)["shipped_today"]
+    assert shipped["available"] is False and shipped["items"] == []
+    assert "user.email" in shipped["reason"], shipped
+
+
+def test_own_origin_still_reads_origin_main(remote_setup, capsys, monkeypatch, tmp_path):
+    """The owner's case: origin/main carries his commits, so the ref does not change."""
+    _isolate(monkeypatch, tmp_path)
+    (remote_setup / "output").mkdir()
+    m._run("", "", "", "", "", "", remote_setup / "output", remote_setup, date(2026, 11, 3))
+    assert json.loads(capsys.readouterr().out)["shipped_today"]["ref"] == "origin/main"
+
+
+def test_author_match_is_literal_not_a_pattern(repo):
+    # '+' and '.' are regex characters; a near-miss address must not match.
+    _commit_as(repo, "a+b@example.com", "plus", "2026-11-03T10:00:00")
+    _commit_as(repo, "aab@exampleXcom", "near-miss", "2026-11-03T11:00:00")
+    out = m.shipped_today(repo, date(2026, 11, 3), authors=("a+b@example.com",))
+    assert [i["title"] for i in out["items"]] == ["plus"]
