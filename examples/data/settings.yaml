@@ -6,3 +6,12 @@
 # your plan's usage; on a Pro plan keep haiku. The synthesis step always runs on the model
 # of your own session.
 research_subagent_model: haiku
+
+# Your own proof domains for /prep-interview, when you work outside business operations.
+# The built-in 8 (customer-ops, revenue-ops, product-analytics, platform-eng, go-to-market,
+# internal-tooling, org-transformation, founder-ops) always stay. Letters and hyphens only;
+# each one broad enough that ruling it out rules out the whole area. Read by
+# tools/proof_domains.py.
+# proof_domains:
+#   - patient-care
+#   - clinical-education
