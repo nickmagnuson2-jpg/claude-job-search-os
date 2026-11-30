@@ -440,6 +440,12 @@ class _PyWrites:
         self.target_nodes: list = []                   # the call that produced each target
         self.strict = False                            # chdir or argparse: no unknown targets
         self.unsafe = False
+        # Local names bound other than by one import: a def, a class, a parameter, a store, or
+        # a second import. fold() trusts a call's NAME (tempfile.mkdtemp, os.path.join), so a
+        # name in this set cannot be trusted to be the stdlib function (Fable r5 F1, Nick
+        # route (a) 2026-11-30).
+        self.rebound: set[str] = set()
+        bound: dict[str, str] = {}
         for n in ast.walk(tree):
             if isinstance(n, ast.Import):
                 for a in n.names:
@@ -448,6 +454,8 @@ class _PyWrites:
                     local = a.asname or a.name.split(".")[0]
                     self.imports[local] = a.name if a.asname else a.name.split(".")[0]
                     self.modules.add(local)
+                    if bound.setdefault(local, self.imports[local]) != self.imports[local]:
+                        self.rebound.add(local)
             elif isinstance(n, ast.ImportFrom):
                 self.unsafe |= n.level != 0 or n.module not in _PY_SAFE_MODULES
                 self.strict |= n.module == "argparse"
@@ -456,8 +464,17 @@ class _PyWrites:
                     # `from tempfile import _os`: a private name is the same alias as F8's
                     # tempfile._io, reached without an attribute (Fable r2 F8, 2026-11-29).
                     self.unsafe |= a.name.startswith("_")
-                    self.imports[a.asname or a.name] = f"{n.module}.{a.name}"
-            elif isinstance(n, ast.Assign):
+                    local = a.asname or a.name
+                    self.imports[local] = f"{n.module}.{a.name}"
+                    if bound.setdefault(local, self.imports[local]) != self.imports[local]:
+                        self.rebound.add(local)
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                self.rebound.add(n.name)
+            elif isinstance(n, ast.arg):
+                self.rebound.add(n.arg)
+            elif isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
+                self.rebound.add(n.id)
+            if isinstance(n, ast.Assign):
                 for t in n.targets:
                     if isinstance(t, ast.Name):
                         self.values.setdefault(t.id, []).append(n.value)
@@ -473,6 +490,13 @@ class _PyWrites:
                     fold_temp_dirs and isinstance(self.parent.get(n), ast.withitem)
                     and self.parent.get(n).optional_vars is n):
                 self.values.setdefault(n.id, []).append(None)     # a loop, a tuple: unknown
+
+    def _root(self, e) -> str:
+        """The leftmost name of `a.b.c`, or ''."""
+        ast = self.ast
+        while isinstance(e, ast.Attribute):
+            e = e.value
+        return e.id if isinstance(e, ast.Name) else ""
 
     def qual(self, e) -> str:
         """`os.path.join`, `shutil.copy` (also through `from shutil import copy`), or ''."""
@@ -571,7 +595,15 @@ class _PyWrites:
                     isinstance(self.parent.get(n), ast.Attribute)
                     and self.parent[n].value is n):
                 return None                           # `o = os`: a module as a value
+            if isinstance(n, ast.Attribute) and not isinstance(n.ctx, ast.Load) \
+                    and self._root(n) in self.imports:
+                return None                           # `tempfile.mkdtemp = f`: monkeypatching
             q = self.qual(n)                          # "" for anything but a name or attribute
+            if (q in _PY_PATH_CTORS or self.fold_temp_dirs and q in _PY_TEMP_DIRS) and (
+                    self._root(n) not in self.imports or self._root(n) in self.rebound):
+                # fold() trusts this name; trust it only when it is one import, never rebound
+                # (`class tempfile:`, `def mkdtemp()`, `mkdtemp = os.getcwd`; Fable r5 F1)
+                return None
             if q in _PY_DYNAMIC or q.startswith(_PY_DYNAMIC_PREFIXES):
                 return None
             p = self.parent.get(n)
