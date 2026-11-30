@@ -693,3 +693,14 @@ def test_a_successful_append_still_reports_its_occurrence(hook_run):
     r = hook_run("python3 tools/pipe_write.py update acme", stdout=ERROR_JSON,
                  occurrences=4)
     assert "auto-logged" in r.stderr and "occurrence 4" in r.stderr
+
+
+def test_a_reply_that_is_json_but_not_an_object_is_a_failure_not_a_crash(hook_run):
+    """friction_log.py answering with a JSON list (a changed contract, or a stray print)
+    must read as a failed append. Without the dict check, .get() on the list raised and the
+    PostToolUse hook died with a traceback instead of saying nothing was logged."""
+    r = hook_run("python3 tools/pipe_write.py update acme", stdout=ERROR_JSON,
+                 friction_json=["ok"])
+    assert r.returncode == QUIET, r.stderr
+    assert "Traceback" not in r.stderr
+    assert "auto-log FAILED" in r.stderr and "Nothing was logged" in r.stderr

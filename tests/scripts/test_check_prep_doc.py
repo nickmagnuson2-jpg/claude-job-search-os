@@ -382,3 +382,39 @@ def test_a_linked_worktree_reads_the_main_checkouts_config(tmp_path, monkeypatch
     proc = subprocess.run([sys.executable, str(wt / "tools" / "check_prep_doc.py"), str(doc)],
                           capture_output=True, text=True, env=env)
     assert 7 in failed_checks(json.loads(proc.stdout)), proc.stdout
+
+
+def _load_prep_doc():
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location(
+        "cpd_units", Path(__file__).resolve().parents[2] / "tools" / "check_prep_doc.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_a_blank_dated_source_is_skipped_not_a_pattern_that_matches_every_proof():
+    """An empty string compiles to a pattern that matches anything, so a stray "" in the
+    list would mark every Primary proof as dated."""
+    pats, bad = _load_prep_doc().dated_re({"dated_proof_sources": ["", "   "]})
+    assert pats is None and bad == []
+
+
+def test_several_dated_sources_are_searched_as_one_pattern():
+    """One alternation, one search per proof; each source still matches."""
+    pats, bad = _load_prep_doc().dated_re({"dated_proof_sources": ["Globex", "Initech"]})
+    assert bad == [] and len(pats) == 1
+    assert pats[0].search("a pack at Initech") and pats[0].search("at GLOBEX")
+
+
+def test_the_override_helper_uses_the_config_it_is_given(tmp_path, monkeypatch):
+    """check_doc passes the config it already read; the helper must judge with that one,
+    not reread the file (which can differ from it, or be absent)."""
+    monkeypatch.setenv("JOBSEARCH_HOOK_CONFIG", str(tmp_path / "absent.json"))
+    mod = _load_prep_doc()
+    line = "**Primary proof** (d): x <!-- proof_override: a reason -->"
+    assert mod._override_beside_primary(line, {"proof_override_token": "tok"}) is False
+    assert mod._override_beside_primary(
+        "**Primary proof** (d): x <!-- proof_override: tok a reason -->",
+        {"proof_override_token": "tok"}) is True

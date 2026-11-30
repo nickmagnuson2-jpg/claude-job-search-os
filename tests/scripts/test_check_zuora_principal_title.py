@@ -762,3 +762,37 @@ def test_a_linked_worktree_reads_the_main_checkouts_config(tmp_path, monkeypatch
                          {"tool_name": "Write", "tool_input": {
                              "file_path": "output/acme-corp/cv.md", "content": STALE}})
     assert proc.returncode == 2, proc.stderr
+
+
+def test_blank_patterns_are_skipped_not_a_rule_that_matches_every_line(monkeypatch, tmp_path):
+    """"" compiles to a pattern that matches anything; a stray blank entry must not turn
+    the hook into one that blocks every write."""
+    _with_config(monkeypatch, tmp_path, {"title_rule": {"stale_patterns": ["", "   "]}})
+    assert _write("output/acme-corp/cv.md", "an ordinary clean line") == 0
+    assert _write("output/acme-corp/cv.md", STALE) == 0
+
+
+def test_several_patterns_are_searched_as_one_alternation(monkeypatch, tmp_path):
+    _with_config(monkeypatch, tmp_path, FICTIONAL_RULE)
+    mod = _load_module()
+    assert len(FICTIONAL_RULE["title_rule"]["stale_patterns"]) > 1
+    assert len(mod.STALE_TITLE) == 1
+    assert mod.offending_lines(STALE)
+
+
+def test_an_empty_pattern_list_is_no_rule(monkeypatch, tmp_path):
+    """A config with a title_rule but no usable pattern holds no rule (None), the same as
+    no config: main returns before reading the payload."""
+    _with_config(monkeypatch, tmp_path, {"title_rule": {"stale_patterns": []}})
+    assert _load_module().STALE_TITLE is None
+
+
+def test_with_no_rule_nothing_is_offending_and_no_payload_is_read(monkeypatch, tmp_path):
+    monkeypatch.setenv("JOBSEARCH_HOOK_CONFIG", str(tmp_path / "absent.json"))
+    mod = _load_module()
+    assert mod.offending_lines(STALE) == []
+
+    def _no_read():
+        raise AssertionError("main read the payload with no rule configured")
+    monkeypatch.setattr(mod, "read_payload", _no_read)
+    assert mod.main() is None

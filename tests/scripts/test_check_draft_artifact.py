@@ -480,3 +480,18 @@ def test_the_bio_file_and_the_profile_are_both_read(new_user):
         json.dumps({"bio_urls": ["bio-site.example.com"]}))
     body = "bio-site.example.com | linkedin.com/in/robin-roe-example\n"
     assert cda.decide(draft(body), new_user) is None
+
+
+def test_a_profile_field_that_is_not_a_link_adds_no_bio_link(tmp_path):
+    """Only a value that looks like a URL (a dot, no spaces) becomes a bio link: a
+    placeholder sentence or an empty field must not widen the exemption."""
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "profile.md").write_text(
+        "# Profile\n\n- **LinkedIn:** will add later\n"
+        "- **GitHub:** github.com/robin-roe-example\n", encoding="utf-8")
+    assert cda.profile_bio(tmp_path) == {cda_normalize("github.com/robin-roe-example")}
+
+
+def cda_normalize(url):
+    from sent_artifact_check import normalize_url
+    return normalize_url(url)
