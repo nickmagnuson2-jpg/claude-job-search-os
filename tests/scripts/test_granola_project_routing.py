@@ -32,6 +32,14 @@ from tools.granola_auto_debrief import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _fixture_owner(monkeypatch):
+    """The owner is this file's fictional Morgan Example, never the name in the machine's
+    data/profile.md: read live, these tests failed for any other user (S3 fresh-clone run,
+    2026-11-29, 12 failures across three files)."""
+    monkeypatch.setitem(classify_meeting.__globals__, "OWNER_IDENTIFIERS", ("morgan example",))
+
+
 # The personal-vault root comes from the gitignored tools/.personal-vault.conf, so these
 # tests failed in any fresh worktree (plan A1, output/mutation-parallel-102826/plan.md).
 # PERSONAL_VAULT_ROOT outranks that file, and a temp vault keeps the tests off the real one.
@@ -114,7 +122,7 @@ def test_match_by_title_keyword():
 
 
 def test_match_by_transcript_name_when_no_attendees():
-    """The in-person case: Granola lists only Nick, the counterpart is in the text."""
+    """The in-person case: Granola lists only Morgan, the counterpart is in the text."""
     meeting = {
         "title": "Robin ",
         "attendees": [],
@@ -143,7 +151,7 @@ def test_personal_call_with_attendee_classifies_personal():
 def test_in_person_personal_call_is_rescued_from_unknown():
     """The 2026-08-06 regression case.
 
-    Granola listed only Nick, so the old classifier fail-closed to 'unknown' and
+    Granola listed only Morgan, so the old classifier fail-closed to 'unknown' and
     dropped the call entirely. With a project match it must route to 'personal'.
     """
     meeting = {
@@ -182,7 +190,7 @@ def test_sealed_transcript_name_still_wins_in_person():
 
 def test_job_search_call_still_networking():
     meeting = {"title": "ActiveCo screen", "attendees": [
-        {"name": "Nick Magnuson", "email": "nick@example.com"},
+        {"name": "Morgan Example", "email": "morgan@example.com"},
         {"name": "Recruiter", "email": "r@activeco.example"},
     ]}
     assert classify_meeting(meeting, EMPTY_SEALED, PARTNER_CONFIG) == "networking"
@@ -365,22 +373,22 @@ def test_granola_cli_pull_produces_me_them_for_attribution_dicts():
 
 # --- sealed-material leak regression (adversarial review F1) ---------------
 
-NICK = {"name": "Nick Magnuson", "email": "nick@example.com"}
+OWNER = {"name": "Morgan Example", "email": "morgan@example.com"}
 SEALED_NAMED = {"attendees": {"contact@example.com"}, "names": ["Marcus Contact"]}
 TITLE_RULE = {"rules": [{"project": "side-project", "attendees": set(),
                          "names": [], "titles": ["studio", "side project"]}]}
 
 
 def test_solo_attendee_sealed_is_not_routed_personal():
-    """Granola listing ONLY Nick must not skip the sealed contact transcript scan.
+    """Granola listing ONLY Morgan must not skip the sealed contact transcript scan.
 
     The scan used to be gated on `not attendees`, so a self-created calendar
-    event (attendees == [Nick]) fell through to the project matcher. With a
+    event (attendees == [Morgan]) fell through to the project matcher. With a
     project keyword in the auto-generated title, a sealed session classified as
     'personal' and would have been written to the project folder, the personal
     inbox, to-dos, and an explicitly external-facing takeaways section.
     """
-    m = {"title": "the side project and the schedule", "attendees": [NICK],
+    m = {"title": "the side project and the schedule", "attendees": [OWNER],
          "transcript": "Marcus Contact: see you next week."}
     assert classify_meeting(m, SEALED_NAMED, TITLE_RULE) == "sealed"
 
@@ -394,20 +402,20 @@ def test_no_attendee_sealed_still_sealed_with_project_keyword_present():
 def test_real_multiparty_call_not_mis_sealed_by_passing_mention():
     """A call with a real external party must never be sealed just because a
     sealed contact's name is spoken in passing."""
-    m = {"title": "vendor sync", "attendees": [NICK, {"name": "Vendor", "email": "v@vendor.com"}],
+    m = {"title": "vendor sync", "attendees": [OWNER, {"name": "Vendor", "email": "v@vendor.com"}],
          "transcript": "Speaker A: my friend Marcus Contact recommended this place."}
     assert classify_meeting(m, SEALED_NAMED, TITLE_RULE) == "networking"
 
 
 def test_solo_attendee_personal_call_still_routes_personal():
     """The rescue must survive the fix: no sealed signal, title match -> personal."""
-    m = {"title": "side project working session", "attendees": [NICK],
+    m = {"title": "side project working session", "attendees": [OWNER],
          "transcript": "Speaker A: three sessions."}
     assert classify_meeting(m, SEALED_NAMED, TITLE_RULE) == "personal"
 
 
 def test_solo_attendee_no_signal_still_unknown():
-    m = {"title": "untitled", "attendees": [NICK], "transcript": "Speaker A: hello."}
+    m = {"title": "untitled", "attendees": [OWNER], "transcript": "Speaker A: hello."}
     assert classify_meeting(m, SEALED_NAMED, TITLE_RULE) == "unknown"
 
 
@@ -429,7 +437,7 @@ def test_vault_directive_parsed_and_resolved(tmp_path):
 
 def test_session_with_no_longer_seals_business_calls():
     """'Strategy session with the contractor' must not be sealed as sealed."""
-    m = {"title": "Strategy session with the contractor", "attendees": [NICK],
+    m = {"title": "Strategy session with the contractor", "attendees": [OWNER],
          "transcript": "Speaker A: about the quote."}
     assert classify_meeting(m, EMPTY_SEALED, {"rules": []}) != "sealed"
 
@@ -437,7 +445,7 @@ def test_session_with_no_longer_seals_business_calls():
 def test_explicit_sealed_keywords_still_seal():
     cfg = {**EMPTY_SEALED, "keywords": ["sealed check-in", "private appt", "weekly session"]}
     for t in ("sealed check-in", "Private appt", "weekly session notes"):
-        m = {"title": t, "attendees": [NICK], "transcript": "x"}
+        m = {"title": t, "attendees": [OWNER], "transcript": "x"}
         assert classify_meeting(m, cfg, {"rules": []}) == "sealed", t
         assert classify_meeting(m, EMPTY_SEALED, {"rules": []}) != "sealed", t
 
@@ -480,21 +488,21 @@ def test_contact_first_name_as_passing_mention_does_not_seal():
     third party in a business transcript sealed the whole call into the sealed
     vault. First-name evidence now requires a speaker-label position."""
     cfg = {"attendees": set(), "names": ["Robin Contact"]}
-    m = {"title": "side project working session", "attendees": [NICK],
+    m = {"title": "side project working session", "attendees": [OWNER],
          "transcript": "Speaker B: Robin wants to teach every Friday. Speaker A: nice."}
     assert classify_meeting(m, cfg, TITLE_RULE) == "personal"
 
 
 def test_contact_first_name_at_speaker_position_still_seals():
     cfg = {"attendees": set(), "names": ["Robin Contact"]}
-    m = {"title": "reflections", "attendees": [NICK],
+    m = {"title": "reflections", "attendees": [OWNER],
          "transcript": "Me: busy week.\nRobin: see you Thursday."}
     assert classify_meeting(m, cfg, TITLE_RULE) == "sealed"
 
 
 def test_contact_full_name_anywhere_still_seals():
     cfg = {"attendees": set(), "names": ["Robin Contact"]}
-    m = {"title": "side project working session", "attendees": [NICK],
+    m = {"title": "side project working session", "attendees": [OWNER],
          "transcript": "Speaker A: notes from my talk with Robin Contact today."}
     assert classify_meeting(m, cfg, TITLE_RULE) == "sealed"
 
