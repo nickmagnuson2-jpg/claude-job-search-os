@@ -1277,3 +1277,79 @@ def test_note_coverage_agrees_with_the_push_gate(reviewed, gate):
         covered = all(gate.families_cover(cov.get(p, set()), 2, [], p, []) for p in (A, B))
         assert gate.check(reviewed, changes, 0, tip="HEAD").blocked is blocked
         assert covered is not blocked
+
+
+# --- job 5 mutation gaps (279926e8): the stale-review note ------------------------------
+
+def test_a_checkout_with_no_gate_file_loads_no_gate(monkeypatch):
+    """_load_gate must not try the import when cross_model_gate.py is absent beside it."""
+    real = os.path.isfile
+    monkeypatch.setattr(g.os.path, "isfile",
+                        lambda p: False if p.endswith("cross_model_gate.py") else real(p))
+    monkeypatch.setitem(sys.modules, "cross_model_gate", None)   # an import would raise
+    assert g._load_gate() is None
+
+
+def test_push_base_with_incomparable_bases_falls_back_to_the_first(tmp_path):
+    """main merged two side branches; HEAD sits on one, MERGE_HEAD on the other. Neither
+    base contains the other, so the first (HEAD's) is the push base."""
+    root = tmp_path / "cc"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    (root / "f").write_text("0\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "root", "--no-verify")
+    for side in ("a", "b"):
+        _git(root, "checkout", "-q", "-b", side, "main")
+        (root / side).write_text(side + "\n")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-q", "-m", side, "--no-verify")
+    _git(root, "checkout", "-q", "main")
+    _git(root, "merge", "-q", "--no-ff", "-m", "merge a b", "a", "b")
+    tip_a = _git(root, "rev-parse", "a").stdout.strip()
+    tip_b = _git(root, "rev-parse", "b").stdout.strip()
+    _git(root, "checkout", "-q", "a")
+    merge_head = root / _git(root, "rev-parse", "--git-path", "MERGE_HEAD").stdout.strip()
+    merge_head.write_text(tip_b + "\n")
+    assert g._push_base(root) == tip_a
+
+
+def test_coverage_at_reports_only_the_required_paths(reviewed, gate):
+    rows = gate.read_gate_ledger(reviewed)[0]
+    cov = g.coverage_at(gate, reviewed, rows, "HEAD", {A})
+    assert set(cov) == {A}
+
+
+def test_a_note_with_nothing_else_needed_has_no_also_line_and_asks_for_one_round(reviewed):
+    _stage(reviewed, A, "v2\n")
+    note = g.stale_review_note(reviewed)
+    assert "also needs" not in note, note
+    assert "Re-review all of them in one round before the push:" in note
+
+
+def test_a_waived_commit_still_prints_the_note(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv(g.WAIVE_ENV, "test reason")
+    monkeypatch.setattr(g, "staged_paths", lambda root: ["x"])
+    monkeypatch.setattr(g, "decide", lambda *a, **k: g.Verdict(True, ["x"], "attribution"))
+    monkeypatch.setattr(g, "record_waiver", lambda *a: tmp_path / "log")
+    monkeypatch.setattr(g, "stale_review_note", lambda root: "NOTE-SENTINEL\n")
+    monkeypatch.setattr(g, "merged_unchanged", lambda root, staged: [])
+    monkeypatch.setattr(g, "invoking_commit_command", lambda pid: "")
+    monkeypatch.setattr(g, "commit_pathspecs", lambda cmd, idx: None)
+    monkeypatch.delenv(g.SESSION_ENV, raising=False)
+    assert g.main(["--repo-root", str(tmp_path)]) == 0
+    err = capsys.readouterr().err
+    assert "WAIVED: test reason" in err and "NOTE-SENTINEL" in err
+
+
+def test_the_note_loads_the_gate_when_python_runs_isolated(reviewed):
+    """`python3 -I` leaves the script's directory off sys.path; _load_gate adds it, or the
+    import fails and the note is skipped (orchestration.md precedent, the -I entry test)."""
+    _stage(reviewed, A, "v2\n")
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("GIT_") and k not in (g.SESSION_ENV, g.WAIVE_ENV)}
+    r = subprocess.run([sys.executable, "-I", str(Path(g.__file__)), "--repo-root", str(reviewed)],
+                       cwd="/", env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "note skipped" not in r.stderr, r.stderr
+    assert "stales the review of 1 path(s)" in r.stderr, r.stderr

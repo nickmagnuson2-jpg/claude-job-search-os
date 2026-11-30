@@ -262,3 +262,166 @@ def test_default_doc_set_reads_workstreams_and_memory_md(tmp_path):
     out = run("check", [], tmp_path, mem, 14)
     assert out["files_scanned"]["check"] == 2
     assert sorted((r["claim"], r["value"]) for r in out["drift"]) == [(2, 1), (4, 3)]
+
+
+# --------------------------------------------------------------------------
+# job 3 mutation gaps (279926e8): install mode, staged-file resolution, the text printer
+# --------------------------------------------------------------------------
+import os  # noqa: E402
+import time  # noqa: E402
+
+from doc_probe import check_doc, resolve_staged  # noqa: E402
+
+
+@pytest.mark.parametrize("value", [None, [1], {"a": 1}])
+def test_same_compares_non_numeric_non_string_values_as_text(value):
+    assert same(value, value)
+
+
+def test_malformed_declaration_without_a_claim_is_not_a_pinned_claim():
+    assert pinned_claims('x\n<!-- PROBE: {"argv": ["python3"], } -->\n') == []
+
+
+def test_an_undecodable_doc_is_an_error_row(tmp_path):
+    p = tmp_path / "d.md"
+    p.write_bytes(b"\xff\xfe\x00bad")
+    rows = check_doc(p, "d.md", tmp_path, 5, 1000)
+    assert len(rows) == 1 and rows[0]["kind"] == "error" and rows[0]["line"] == 0
+    assert rows[0]["error"].startswith("unreadable")
+
+
+def test_an_undecodable_install_md_is_an_error_row(tmp_path):
+    p = tmp_path / "INSTALL.md"
+    p.write_bytes(b"\xff\xfe\x00bad")
+    rows, unresolved = check_install(p, "INSTALL.md", tmp_path)
+    assert unresolved == 0 and len(rows) == 1 and rows[0]["kind"] == "error"
+    assert rows[0]["error"].startswith("unreadable")
+
+
+def test_a_doc_outside_the_repo_root_is_named_by_its_full_path(tmp_path):
+    repo, other = tmp_path / "repo", tmp_path / "other"
+    repo.mkdir()
+    doc = write(other, "d.md", probe(echo_json(8), 7) + "\n")
+    out = run("check", [str(doc)], repo, None, 14)
+    assert [r["file"] for r in out["drift"]] == [str(doc)]
+
+
+# resolve_staged: which file a row names
+
+def test_an_option_token_never_names_a_staged_file(tmp_path):
+    d = tmp_path / "s"
+    write(d, "-x", "staged\n")
+    assert resolve_staged("-x", d, tmp_path) is None
+
+
+def test_a_repo_relative_path_into_the_staging_folder_resolves(tmp_path):
+    d = tmp_path / "output" / "run" / "X-staging"
+    f = write(d, "check_x.py", "staged\n")
+    assert resolve_staged("output/run/X-staging/check_x.py", d, tmp_path) == tmp_path / "output/run/X-staging/check_x.py"
+    assert resolve_staged("output/run/X-staging/check_x.py", d, tmp_path).read_text() == f.read_text()
+
+
+def test_a_bare_name_in_a_staging_subfolder_resolves_when_unique(tmp_path):
+    d = tmp_path / "s"
+    f = write(d, "sub/check_y.py", "staged\n")
+    assert resolve_staged("check_y.py", d, tmp_path) == f
+
+
+def test_a_bare_name_at_the_top_wins_when_a_subfolder_holds_a_second_copy(tmp_path):
+    d = tmp_path / "s"
+    top = write(d, "check_x.py", "top\n")
+    write(d, "sub/check_x.py", "sub\n")
+    assert resolve_staged("check_x.py", d, tmp_path) == top
+
+
+# run(): which sets each mode scans
+
+def recent_install(root: Path, rel="output/run/X-staging") -> Path:
+    d = root / rel
+    f = write(d, "check_x.py", "staged\n")
+    return write(d, "INSTALL.md", f"| `check_x.py` | `{sha(f)}` |\n")
+
+
+def test_install_mode_scans_recent_install_md_and_not_the_docs(tmp_path):
+    recent_install(tmp_path)
+    write(tmp_path, "data/workstreams/w.md", probe(echo_json(1), 2) + "\n")
+    out = run("install", [], tmp_path, None, 14)
+    assert out["files_scanned"] == {"check": 0, "install": 1}
+    assert (out["ok_count"], out["drift_count"]) == (1, 0)
+
+
+def test_an_install_md_older_than_the_window_is_not_scanned(tmp_path):
+    old = recent_install(tmp_path)
+    t = time.time() - 30 * 86400
+    os.utime(old, (t, t))
+    out = run("install", [], tmp_path, None, 14)
+    assert out["files_scanned"]["install"] == 0
+
+
+def test_check_mode_does_not_scan_install_md(tmp_path):
+    recent_install(tmp_path)
+    doc = write(tmp_path, "d.md", probe(echo_json(7), 7) + "\n")
+    out = run("check", [str(doc)], tmp_path, None, 14)
+    assert out["files_scanned"] == {"check": 1, "install": 0}
+
+
+def test_install_mode_with_an_explicit_path_scans_only_that_file(tmp_path):
+    explicit = recent_install(tmp_path, "elsewhere/X-staging")
+    out = run("install", [str(explicit)], tmp_path, None, 14)
+    assert out["files_scanned"]["install"] == 1 and out["ok_count"] == 1
+
+
+def test_a_named_install_md_that_does_not_exist_is_one_error_and_not_scanned(tmp_path):
+    out = run("install", ["missing/INSTALL.md"], tmp_path, None, 14)
+    assert out["files_scanned"]["install"] == 0
+    assert [(r["file"], r["line"], r["error"]) for r in out["errors"]] == [
+        ("missing/INSTALL.md", 0, "no such file")]
+
+
+def test_judged_excludes_file_level_errors_but_counts_claims(tmp_path):
+    doc = write(tmp_path, "d.md", probe(echo_json(8), 7) + "\n")
+    out = run("check", [str(doc), "missing.md"], tmp_path, None, 14)
+    assert out["drift_count"] == 1 and out["error_count"] == 1
+    assert out["judged"] == 1
+
+
+# the text printer and main()
+
+def test_cli_text_output_for_a_clean_run(tmp_path):
+    write(tmp_path, "d.md", probe(echo_json(7), 7) + "\n")
+    r = cli("check", "d.md", "--repo-root", str(tmp_path), cwd=tmp_path)
+    assert r.returncode == 0
+    lines = r.stdout.splitlines()
+    assert lines[0].startswith("scope: doc_probe check")
+    assert lines[-1] == "no drift: 1 claim(s) re-measured and matched"
+
+
+def test_cli_text_output_prints_errors_and_no_no_drift_line(tmp_path):
+    write(tmp_path, "d.md", probe(echo_json(8), 7) + "\n")
+    r = cli("check", "d.md", "missing.md", "--repo-root", str(tmp_path), cwd=tmp_path)
+    assert r.returncode == 1
+    assert "ERROR missing.md:0: no such file" in r.stdout
+    assert "no drift" not in r.stdout
+
+
+def test_cli_all_with_paths_says_why_it_refused(tmp_path):
+    r = cli("all", "x.md", "--repo-root", str(tmp_path), cwd=tmp_path)
+    assert r.returncode == 2
+    assert "`all` scans the default sets" in r.stderr
+
+
+def test_when_every_row_for_a_file_is_stale_the_newest_row_is_reported(tmp_path):
+    d = tmp_path / "s"
+    write(d, "check_x.py", "staged\n")
+    install = write(d, "INSTALL.md", f"| `check_x.py` | `{'c' * 64}` |\n| `check_x.py` | `{'d' * 64}` |\n")
+    rows, _ = check_install(install, "INSTALL.md", tmp_path)
+    assert [(r["kind"], r["line"], r["claim"]) for r in rows] == [("drift", 2, "d" * 64)]
+
+
+def test_cli_runs_when_python_runs_isolated(tmp_path):
+    """`python3 -I` leaves tools/ off sys.path; doc_probe's own insert imports its siblings."""
+    write(tmp_path, "d.md", "Seven.\n" + probe(echo_json(8), 7) + "\n")
+    r = subprocess.run([PY, "-I", str(TOOL), "check", "d.md", "--repo-root", str(tmp_path)],
+                       capture_output=True, text=True, cwd="/")
+    assert r.returncode == 1, r.stderr
+    assert "DRIFT d.md:2: typed 7, measured 8" in r.stdout

@@ -211,3 +211,63 @@ def test_a_count_printed_in_an_attachment_passes(reply, att):
     with tempfile.TemporaryDirectory() as td:
         r = _run(reply, td, prior=[{"type": "attachment", "attachment": att}])
     assert r.returncode == 0, r.stderr
+
+
+# --- mutation job 2 (2026-11-29): branches no test reached ------------------------------
+
+def test_attachment_texts_reads_a_list_prompt_as_text_blocks(h):
+    rec = {"type": "attachment", "attachment": {"type": "queued_command", "prompt": [
+        {"type": "text", "text": "9 of 12"}, {"type": "image"}, "not a block"]}}
+    assert h.attachment_texts(rec) == ["9 of 12", ""]
+
+
+def test_attachment_texts_refuses_shapes_it_cannot_read(h):
+    assert h.attachment_texts("not a record") == []
+    assert h.attachment_texts({"type": "user", "attachment": {
+        "type": "queued_command", "prompt": "9"}}) == []
+    assert h.attachment_texts({"type": "attachment", "attachment": "9"}) == []
+    assert h.attachment_texts({"type": "attachment", "attachment": {
+        "type": "queued_command", "prompt": 9}}) == []
+    assert h.attachment_texts({"type": "attachment", "attachment": {
+        "type": "file", "content": "9"}}) == []
+    assert h.attachment_texts({"type": "attachment", "attachment": {
+        "type": "edited_text_file", "snippet": 9}}) == []
+
+
+def test_a_list_prompt_vouches_for_a_count():
+    rec = {"type": "attachment", "attachment": {"type": "queued_command", "prompt": [
+        {"type": "text", "text": "checked 9 tools, 0 in a plist"}]}}
+    with tempfile.TemporaryDirectory() as td:
+        r = _run("None of the 9 tools is in a plist.", td, prior=[rec])
+    assert r.returncode == 0, r.stderr
+
+
+def test_a_malformed_transcript_line_is_skipped_not_fatal(h, tmp_path):
+    t = tmp_path / "t.jsonl"
+    t.write_text("{not json\n" + json.dumps(_tool("in backticks: 34\ntotal: 41")) + "\n",
+                 encoding="utf-8")
+    sets = h.evidence_sets(str(t))
+    assert sets == [{34.0, 41.0}]
+
+
+def test_evidence_sets_of_a_missing_transcript_is_an_empty_list(h):
+    assert h.evidence_sets("/nonexistent/t.jsonl") == []
+
+
+def test_unsourced_returns_only_the_unvouched_claims(h):
+    text = "34 of 41 entries are in backticks. Also 3 of 12 files changed."
+    got = h.unsourced(text, [{34.0, 41.0}])
+    assert [c["match"] for c in got] == ["3 of 12"]
+
+
+def test_the_hook_imports_its_siblings_when_python_runs_isolated(tmp_path):
+    """`python3 -I` leaves the script's directory off sys.path; the hook's own insert is
+    what lets it import its siblings and still block (orchestration.md -I precedent)."""
+    tpath = Path(tmp_path) / "t.jsonl"
+    tpath.write_text(json.dumps(_asst("34 of 41 passed.")) + "\n", encoding="utf-8")
+    payload = {"transcript_path": str(tpath), "stop_hook_active": False}
+    r = subprocess.run([sys.executable, "-I", str(HOOK)], input=json.dumps(payload),
+                       capture_output=True, text=True, cwd="/",
+                       env={"PYTHONIOENCODING": "utf-8", "PATH": "/usr/bin:/bin"})
+    assert r.returncode == 2, r.stderr
+    assert "BLOCKED check_scope_claim" in r.stderr

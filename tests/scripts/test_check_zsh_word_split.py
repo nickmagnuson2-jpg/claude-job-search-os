@@ -439,3 +439,36 @@ def test_r1_one_value_substitutions_stay_clean(command):
 def test_r1_list_substitutions_are_still_blocked(command, needle):
     code, err = _run(command)
     assert code == 2 and needle in err, err
+
+
+# --- job 4 mutation gaps (279926e8): substitution reading ------------------------------
+# Each case pins one reading of _strip_substitutions, _substitution_bodies or _paste_lists
+# that no earlier test exercised (mut4.json, 22 of 24 survivors).
+
+@pytest.mark.parametrize("command", [
+    # whitespace only inside a quoted $(...): one value, not a word list
+    'X="$(git rev-parse HEAD)"; git show $X',
+    # nested $(...) with whitespace after the inner one: still inside the outer span
+    'X="$(echo $(date) x)"; git show $X',
+    # arithmetic $((...)) yields one number, whatever command runs inside it
+    'N=$(( $(git ls-files -z x >/dev/null && echo 1 || echo 0) + 1 )); git show $N',
+    # each substitution is judged on its own: the list command is reduced by head -1
+    'X=a$(git ls-files | head -1)$(date | cat); git show $X',
+    # the same for a backtick span followed by a $(...)
+    'X=`git ls-files | head -1`$(date | cat); git show $X',
+    # paste without -s merges files line by line; it is not a join-to-one-line marker
+    'X=$(cat a b | paste - -); git show $X',
+])
+def test_substitution_values_read_as_one_value_are_clean(command):
+    assert hook.find_violations(command) == []
+
+
+@pytest.mark.parametrize("command,needle", [
+    # whitespace outside the quoted $(...) makes a word list
+    ('X="$(date +%s) now"; git show $X', "$X"),
+    # the scan continues past an arithmetic span to the list substitution after it
+    ('X=$((1+2))$(git ls-files); git add $X', "$X"),
+])
+def test_a_list_outside_or_after_a_substitution_is_blocked(command, needle):
+    found = hook.find_violations(command)
+    assert found and needle in found[0]
