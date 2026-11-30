@@ -1,14 +1,14 @@
 ---
 name: setup-goals
-description: Identity-aware goals setup — reads professional-identity.md, derives what it can, then asks only the fields it can't infer (comp, stage, geography, phase, thesis) and writes data/goals.md
+description: Identity-aware goals setup — reads professional-identity.md, derives what it can, then asks only the fields it can't infer (target titles, what you don't want, comp, stage, geography, phase, thesis) and writes data/goals.md
 argument-hint: (no arguments needed)
 user-invocable: true
-allowed-tools: Read(*), Write(data/goals.md)
+allowed-tools: Read(*), Write(data/goals.md), Bash(date:*), Bash(PYTHONIOENCODING=utf-8 python3 -c:*)
 ---
 
 # Setup Goals — Identity-Aware Goals File Builder
 
-Bootstrap `data/goals.md` from your professional identity. Reads `data/professional-identity.md` first, derives industries, non-negotiables, and priority stack from it, then asks only for the 5–6 fields that identity doesn't cover.
+Bootstrap `data/goals.md` from your professional identity. Reads `data/professional-identity.md` first, derives industries, non-negotiables, and priority stack from it, then asks only for the fields that identity doesn't cover.
 
 ## Instructions
 
@@ -63,14 +63,24 @@ Ask for only these fields — present them as a numbered list so the candidate c
 3. **Company stage / size preference** — e.g., Series A–C, growth-stage, public, any
    [Identity rarely specifies this — almost always ask.]
 
-4. **Geographic constraint** — SF in-office only / Bay Area / remote-first / open to relocate where?
-   [Ask even if identity mentions SF — identity might say "prefer SF" without specifying flexibility.]
+4. **Geographic constraint** — in-office in your city only / your wider region / remote-first / open to relocate where?
+   [Ask even if identity names a city — it might say "prefer <city>" without saying how flexible you are.]
 
 5. **Comp floor** — minimum base you'd accept, and total comp target (base + bonus + equity value)
    [Identity never has this — always ask.]
 
 6. **Current phase + target offer date** — where are you in the search right now, and by when do you need an offer?
    (Exploring / Active / Interviewing / Negotiating + target date)
+
+7. **Target job titles** — the exact titles you would search for or put on LinkedIn's Open to Work,
+   separated by semicolons (e.g. "Data Analyst; Analytics Engineer").
+   [Always ask, even when Role types are known: the job scans rank roles by this list and by
+   nothing else, so with it empty every role scores the same.]
+
+8. **What you don't want** — roles, industries, company types or conditions you would turn down,
+   in your own words.
+   [Skip only if identity already lists hard filters / won't-do items; then show them and ask
+   whether anything should be added.]
 ```
 
 Wait for responses before proceeding.
@@ -80,6 +90,8 @@ Wait for responses before proceeding.
 Using the template from `framework/templates/goals.md` as the structure, write `data/goals.md` with:
 
 - **Search Thesis** — from the candidate's answer (or your suggested draft if accepted)
+- **Last reviewed** — today's date from `date +%F`, replacing `YYYY-MM-DD`. The job scans rank nothing while this is missing or more than 14 days old.
+- **Open to Work titles** — the `- **Open to Work titles (LinkedIn):**` line under `## Target Criteria`, with answer 7's titles exactly as the candidate gave them, separated by `; `, ending with a period, nothing else on the line. This is the only line the scans read for titles; never leave `TODO` on it when the candidate gave titles, and never add a title they did not give.
 - **Role types** — from identity (derived) or candidate's answer
 - **Company stage / size** — from candidate's answer
 - **Geography** — from candidate's answer
@@ -88,9 +100,22 @@ Using the template from `framework/templates/goals.md` as the structure, write `
 - **This Week's Focus** — leave as TODO (the user fills it; Monday `/standup` drafts the week's Top 5 separately)
 - **Week of** — leave as TODO
 - **Success Metrics** — leave targets as TODO (candidate fills these in)
-- **Notes** — add a line: `_Industries, priority stack, non-negotiables, and work style preferences are in data/professional-identity.md._`
+- **Not looking for** — answer 8 in the candidate's own words (grammar cleanup only), under a `## Not looking for` heading placed before `## Notes`. If identity already holds the hard filters and the candidate added nothing, write one line pointing there instead.
+- **Notes** — if `data/professional-identity.md` exists, add a line: `_Industries, priority stack, non-negotiables, and work style preferences are in data/professional-identity.md._` Without it, do not add that line: it would point at a file that does not exist.
 
 For any field the candidate didn't answer, leave as TODO rather than guessing.
+
+### Step 5b: Read It Back the Way the Scans Do
+
+Run the scorer's own reader on the file you just wrote:
+
+```bash
+PYTHONIOENCODING=utf-8 python3 -c "from pathlib import Path; from tools.career_scanner.scorer import load_scoring_context as c; x=c(Path('.')); print(x['target_titles'], 'stale' if x['goals_stale'] else 'fresh')"
+```
+
+The list must hold every title from answer 7 and the second word must be `fresh`. If the list is
+empty or short, or it says `stale`, fix the line or the date and run it again before Step 6. Show
+the candidate the list it printed.
 
 ### Step 6: Confirm and Suggest Next Step
 
