@@ -210,9 +210,7 @@ def cmd_add(args, pipeline_path: Path, dry_run: bool) -> None:
         return
     pos = table_insert_pos(lines, act_start, act_end, is_data_row)
     lines.insert(pos, row)
-    if created:
-        pipeline_path.parent.mkdir(parents=True, exist_ok=True)
-    save_lines(pipeline_path, lines, content)
+    save_lines(pipeline_path, lines, content)   # write_atomic makes data/ (md_table.py:54)
 
     out_ok("add", f"Added: {args.company} | {args.role} | {stage}"
            + (f" (same company, other roles: {', '.join(existing_roles)})" if existing_roles else "")

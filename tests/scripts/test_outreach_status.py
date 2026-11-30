@@ -1088,3 +1088,34 @@ def test_append_starts_the_log_on_a_new_users_first_send(tmp_path):
     code, out = append(log, recipient="Robin Roe")
     assert code == 0 and out.get("created_file") is False
     assert [r["recipient"] for r in _writer().parse_log(log)] == ["Casey Doe", "Robin Roe"]
+
+
+def test_append_to_a_header_only_log_with_a_compact_separator(tmp_path):
+    """A header-only log whose separator is written `|---|---|...` (no spaces) still takes its
+    first row under the separator. The separator is found with the parser's own test (cells
+    all '-' or space), not by the `| ---` spelling, which raised ValueError on this shape."""
+    log = write_fixture(tmp_path, "compact.md", (
+        "# Outreach Log\n\n"
+        "| Date | Skill | Channel | Recipient | Company | Subject / Summary | Status | Artifact |\n"
+        "|---|---|---|---|---|---|---|---|\n"))
+    code, out = append(log)
+    assert code == 0 and out["ok"] is True, out
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert lines[-2] == "|---|---|---|---|---|---|---|---|"
+    assert lines[-1].startswith("| 2026-10-06 | cold-outreach |")
+
+
+def test_a_backdated_row_stays_with_the_table_when_a_blank_line_follows_the_separator(tmp_path):
+    """A hand-edited log can have a blank line between the separator and the first row; the
+    parser skips it (only '|' lines are rows). A row dated before every existing row goes
+    directly above the first data row, so it stays in the same markdown table. Under the
+    separator, above the blank line, the blank line would split the existing rows off."""
+    log = write_fixture(tmp_path, "gap.md", WIDE_HEADER + "\n"
+                        + "".join(widen(r).rstrip() + "\n" for r in NARROW_ROWS))
+    code, out = append(log, date="2026-09-01", recipient="Robin Roe")
+    assert code == 0 and out["ok"] is True, out
+    lines = log.read_text(encoding="utf-8").splitlines()
+    i = next(n for n, ln in enumerate(lines) if "Robin Roe" in ln)
+    assert lines[i + 1].startswith("| 2026-10-01 |"), "the new row must sit right above the first data row"
+    assert lines[i - 1] == "", "the blank line stays above the new row, not inside the table"
+    assert [r["recipient"] for r in _writer().parse_log(log)][:2] == ["Robin Roe", "Casey Doe"]

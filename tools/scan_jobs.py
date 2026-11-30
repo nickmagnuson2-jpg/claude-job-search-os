@@ -323,9 +323,7 @@ def record(rows: list, root: Path) -> dict:
             lines.append(_cache_line(r, version))
     out = re.sub(r"^Last updated: .*$", f"Last updated: {date.today().isoformat()}",
                  "\n".join(lines) + "\n", count=1, flags=re.M)
-    if created:
-        path.parent.mkdir(parents=True, exist_ok=True)
-    write_atomic(path, out)
+    write_atomic(path, out)   # makes the cache's folder on a first scan (md_table.py:54)
     return {"appended": len(rows) - len(replace), "replaced": len(replace),
             "created_file": created}
 

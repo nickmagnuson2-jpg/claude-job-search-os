@@ -428,9 +428,7 @@ def cmd_add(args: list[str], todos_path: Path) -> None:
 
     pos = table_insert_pos(lines, act_start, act_end, is_data_row)
     lines.insert(pos, fmt_active(task, priority, due, "Pending", notes))
-    if created:
-        todos_path.parent.mkdir(parents=True, exist_ok=True)
-    save_lines(todos_path, lines, content)
+    save_lines(todos_path, lines, content)   # write_atomic makes data/ (md_table.py:54)
 
     result: dict = {
         "status": "ok", "action": "added",

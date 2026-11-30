@@ -1290,3 +1290,17 @@ def test_add_refuses_an_existing_empty_pipeline_file(tmp_path):
     result, code = run_pipe_write("--repo-root", str(tmp_path), "add", "Acme", "PM")
     assert code != 0 and result["code"] == "file_not_found"
     assert (tmp_path / "data/job-pipeline.md").read_text(encoding="utf-8") == ""
+
+
+def test_new_pipeline_text_refuses_an_example_with_no_table(tmp_path, monkeypatch, capsys):
+    """If the example file is missing or has no table separator, the first add cannot build a
+    header: it refuses with file_not_found instead of writing a file with no table (mutation
+    survivor, line 156)."""
+    sys.path.insert(0, str(TOOLS_DIR))
+    import pipe_write
+    monkeypatch.setattr(pipe_write, "EXAMPLE_PIPELINE", "examples/data/no-such-example.md")
+    with pytest.raises(SystemExit) as exc:
+        pipe_write.new_pipeline_text()
+    assert exc.value.code != 0
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert out["status"] == "error" and out["code"] == "file_not_found"

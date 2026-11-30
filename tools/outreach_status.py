@@ -129,6 +129,14 @@ def _read(path: Path) -> str:
         raise LogError(f"cannot read log: {exc}") from exc
 
 
+def _is_separator(line: str) -> bool:
+    """A table separator row: a '|' line whose cells hold only '-' and spaces (parse_text's test)."""
+    if not line.lstrip().startswith("|"):
+        return False
+    cells = [c.strip() for c in line.strip().split("|")][1:-1]
+    return bool(cells) and set("".join(cells)) <= set("- ") and "-" in "".join(cells)
+
+
 def parse_text(text: str, allow_empty: bool = False) -> list[dict]:
     rows = []
     width = None
@@ -473,8 +481,9 @@ def insert_row(text: str, values: dict) -> tuple[str, int]:
         idx = max(earlier)
     elif rows:
         idx = rows[0]["_line"] - 1
-    else:   # a header-only log (a new user's first send): the row goes under the separator
-        idx = max(i for i, ln in enumerate(lines, start=1) if ln.lstrip().startswith("| ---"))
+    else:   # a header-only log (a new user's first send): the row goes under the separator,
+        # found with parse_text's own separator test, whatever its spacing (`| --- |` or `|---|`)
+        idx = max(i for i, ln in enumerate(lines, start=1) if _is_separator(ln))
     if not lines[idx - 1].endswith("\n"):
         lines[idx - 1] += "\n"
     lines.insert(idx, "| " + " | ".join(_clean(values[f]) for f in APPEND_FIELDS) + " |\n")
@@ -505,8 +514,7 @@ def append_row(path: Path, values: dict) -> tuple[int, dict]:
     # header. Only --append creates it; every reader still treats it as absent.
     created = not path.exists()
     if created:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        md_table.write_atomic(path, NEW_LOG_TEXT)
+        md_table.write_atomic(path, NEW_LOG_TEXT)   # makes data/ too (md_table.py:54)
     for _ in range(WRITE_ATTEMPTS):
         text = _read(path)
         new_text, line = insert_row(text, values)
