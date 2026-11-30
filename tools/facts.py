@@ -393,12 +393,19 @@ def anchored(line: str, path: str, owner: str) -> bool:
     return bool(FIRST_PERSON.search(line) and VOICE_SURFACE.search(path or ""))
 
 
-def _until(s: Superseded, audience: str) -> date | None:
+def _until(s: Superseded, audience: str, spoken_form: str = "") -> date | None:
     """The date a superseded form stopped being correct for this audience, or None when the
     record gives none for it: then the form is not stale for this audience. A date is never
-    borrowed from another audience (Codex r1 F4)."""
+    borrowed from another audience (Codex r1 F4), with one ruled exception: spoken answers
+    take the written (prose) date when the record gives no spoken one (Q56 b, owner
+    2026-11-28), unless the record says otherwise by naming that form as its current
+    spoken form."""
     if audience in s.until:
         return s.until[audience]
+    if audience == "spoken":
+        if spoken_form and s.text.lower() == spoken_form.lower():
+            return None
+        return _until(s, "prose")
     return s.until.get("*")
 
 
@@ -421,7 +428,8 @@ def judge_text(text: str, records: dict, *, path: str, audience: str, as_at: dat
             aud = audience if audience != "spoken" or "spoken" in rec.forms else "prose"
             checks = [(t, "banned", g) for t, g in rec.banned]
             checks += [(s.text, "superseded", False) for s in rec.supersedes
-                       if _until(s, aud) is not None and as_at > _until(s, aud)]
+                       if (u := _until(s, aud, rec.forms.get("spoken", ""))) is not None
+                       and as_at > u]
             # A stale form that sits inside one of the record's own current forms is the
             # current form, not a copy of the stale one: "Title, Dept" superseded while
             # "Title, Dept, and Head of Ops" is current (owner ruling 2026-11-28, the short
@@ -474,6 +482,19 @@ def owner_name(root: Path) -> str:
     return profile_field(text, "Name")
 
 
+def owner_first(root: Path) -> str:
+    """The owner's first name from data/profile.md's Name line, lowercased; '' when there is
+    no readable profile or Name line. Tools that still READ a label written with the owner's
+    first name (calibration's declined label, run_metrics' correction source) build that
+    old spelling from this at run time, so the code names no owner (S1 2026-11-29)."""
+    try:
+        name = profile_field(read_profile(Path(root)), "Name")
+    except Unreadable:
+        return ""
+    parts = re.findall(r"[^\W\d_][\w'-]*", name)
+    return parts[0].lower() if parts else ""
+
+
 def profile_field(text: str, label: str) -> str:
     """The value of a `- **<label>:** value` line in a profile ('' when absent)."""
     m = re.search(r"^\s*-\s*\*\*" + re.escape(label) + r":\*\*\s*(.+?)\s*$", text, re.M)
@@ -494,9 +515,11 @@ def read_profile(root: Path) -> str:
 
 # ---------------------------------------------------------------- owner literals
 
-# Public trees the guard covers. A literal of the owner's identity in a tracked file here
-# reaches every other user of the repo (repo-anonymize.md, plan step 1).
-OWNER_TREES = ("tools/", ".claude/skills/")
+# Public trees the guard covers: () is every tracked file. A literal of the owner's identity
+# in any tracked file reaches every other user of the repo.
+# It covered tools/ and .claude/skills/ only until S1 2026-11-29 (Fable brief r1 F9): a
+# token in docs/, framework/ or tests/ passed unseen.
+OWNER_TREES: tuple = ()
 OWNER_ALLOW = "tools/owner-literals-allow.json"
 
 
@@ -706,11 +729,21 @@ def owner_literals(root: Path, trees=OWNER_TREES, profile_text: str | None = Non
                     {"path": rel, "line": i, "kind": _kind(m.group(0), tokens),
                      **({"entry": entry} if entry else {})})
     stale = sorted(p for p in allow if not any(h.get("entry") == p for h in allowed))
-    by_tree = {t: sum(1 for h in hits + allowed if h["path"].startswith(t)) for t in trees}
+    by_tree = ({t: sum(1 for h in hits + allowed if h["path"].startswith(t)) for t in trees}
+               if trees else _by_top(hits + allowed))
     return {"trees": list(trees), "files": len(files), "tokens": len(tokens),
             "counted": len(hits), "allowed": len(allowed), "by_tree": by_tree,
             "stale_allow": stale, "hits": hits,
             "allowed_files": sorted({h["path"] for h in allowed})}
+
+
+def _by_top(found: list[dict]) -> dict:
+    """Hits per top folder ('docs/') or top-level file ('README.md'), for a whole-repo run."""
+    out: dict = {}
+    for h in found:
+        top = h["path"].split("/", 1)[0] + "/" if "/" in h["path"] else h["path"]
+        out[top] = out.get(top, 0) + 1
+    return out
 
 
 def _allow_entry(rel: str, allow: dict) -> str | None:

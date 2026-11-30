@@ -27,10 +27,14 @@ property in any change here.
 import json
 import os
 import re
+import sys
 import unicodedata
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+# facts and vault_paths (the owner's name, read at import) resolve when this module is
+# imported as tools.meeting_vocab too, not only as a script.
+sys.path.insert(0, str(SCRIPT_DIR))
 DEFAULT_REPO_ROOT = SCRIPT_DIR.parent
 
 DEFAULT_OWNER_IDENTITY_CONFIG = DEFAULT_REPO_ROOT / "tools" / ".owner-identity.txt"
@@ -89,12 +93,25 @@ def _speaker_label(seg: dict) -> str:
         return str(sp)
     return "Speaker"
 
-def _load_owner_identifiers(config_path=None) -> tuple:
-    """Owner identifiers: the public name plus any gitignored private ones.
+def _profile_name(repo_root) -> str:
+    """The owner's name from data/profile.md (the main checkout's, from a worktree),
+    lowercased; '' when there is none. Read at run time so no owner name is in the code
+    (S1 2026-11-29)."""
+    import facts                      # imported here: facts imports this tree's modules
+    from vault_paths import main_checkout
+    try:
+        return facts.owner_name(main_checkout(Path(repo_root))).strip().lower()
+    except facts.Unreadable:
+        return ""
 
-    Best-effort: a missing or unreadable config degrades to the name only.
+
+def _load_owner_identifiers(config_path=None, repo_root=None) -> tuple:
+    """Owner identifiers: the profile's Name line plus any gitignored private ones.
+
+    Best-effort: a missing profile or an unreadable config degrades to what is left.
     """
-    ids = ["nick magnuson"]
+    name = _profile_name(repo_root or DEFAULT_REPO_ROOT)
+    ids = [name] if name else []
     path = config_path or DEFAULT_OWNER_IDENTITY_CONFIG
     try:
         for line in Path(path).read_text(encoding="utf-8-sig").splitlines():
@@ -104,15 +121,26 @@ def _load_owner_identifiers(config_path=None) -> tuple:
     except OSError:
         pass
     return tuple(ids)
-NICK_IDENTIFIERS = _load_owner_identifiers()
+OWNER_IDENTIFIERS = _load_owner_identifiers()
+# The old name, kept so granola_auto_debrief's import resolves until it switches.
+NICK_IDENTIFIERS = OWNER_IDENTIFIERS
 DEFAULT_SEALED_CONFIG = DEFAULT_REPO_ROOT / "tools" / ".sealed-meetings.txt"
 def unclassified_reason() -> str:
     """Why a meeting classified "unknown", for the operator. A missing sealed-meeting config
     makes EVERY meeting unknown, and saying "no sealed signal" then would invite a --type
-    override on a meeting that may be sealed (Fable r1 8.F2/10.F4)."""
+    override on a meeting that may be sealed (Fable r1 8.F2/10.F4).
+
+    A missing file cannot be told apart from a lost one, so the guard stays and the message
+    carries both branches, restore first (SU-23 and Fable r3 P0, 2026-11-29): a new user never
+    had the file, while an owner whose file is lost, or absent because this runs from a linked
+    worktree, must restore it and never create it empty, since an empty file seals nothing."""
     if load_sealed_meetings_config() is None:
-        return ("the sealed-meeting config tools/.sealed-meetings.txt is missing, so no "
-                "meeting can be classified; restore that gitignored file before persisting")
+        return ("the sealed-meeting config tools/.sealed-meetings.txt is not here, so no "
+                "meeting is classified. If you had this file before (another checkout, the main "
+                "checkout's tools/, or a backup), restore it; do not create it empty, because "
+                "an empty file seals nothing. Create it empty only if you have never had "
+                "meetings to keep private; to keep some private, list them in it (format in "
+                "tools/meeting_vocab.py, load_sealed_meetings_config). It is gitignored")
     return "no attendees, no sealed signal, no project match"
 
 
@@ -260,10 +288,10 @@ def _transcript_text(transcript) -> str:
                 parts.append(str(seg))
         return "\n".join(parts)
     return transcript or ""
-def _is_nick(attendee: dict) -> bool:
+def _is_owner(attendee: dict) -> bool:
     name = str(attendee.get("name", "")).lower()
     email = str(attendee.get("email", "")).lower()
-    return any(tok in name or tok in email for tok in NICK_IDENTIFIERS)
+    return any(tok in name or tok in email for tok in OWNER_IDENTIFIERS)
 def _attendee_is_sealed_contact(attendee: dict, config: dict) -> bool:
     name = str(attendee.get("name", "")).lower()
     email = str(attendee.get("email", "")).lower()
@@ -314,7 +342,7 @@ def classify_meeting(meeting: dict, config: dict = None, pconfig: dict = None) -
       2. the title matches a generic sealed keyword             -> sealed
       3. (no-attendee branch only) the transcript names a sealed contact -> sealed
       4. the meeting matches a personal-OS project rule          -> personal
-      5. an external (non-Nick, non-sealed contact) attendee          -> networking
+      5. an external (non-owner, non-sealed contact) attendee          -> networking
       6. otherwise                                               -> unknown
 
     Sealed always outranks personal: a sealed signal can never be downgraded
@@ -343,15 +371,15 @@ def classify_meeting(meeting: dict, config: dict = None, pconfig: dict = None) -
     if any(kw in title for kw in config.get("keywords", ())):
         return "sealed"
 
-    # An EXTERNAL party (not Nick, not a known sealed contact) is what makes a meeting
+    # An EXTERNAL party (not the owner, not a known sealed contact) is what makes a meeting
     # verifiably a real multi-party call. Granola populates attendees from the
     # calendar, so an in-person session has either no attendees at all OR just
-    # Nick (a self-created event). Both mean "nobody external is on record."
-    external = [a for a in attendees if not _is_nick(a) and not _attendee_is_sealed_contact(a, config)]
+    # the owner (a self-created event). Both mean "nobody external is on record."
+    external = [a for a in attendees if not _is_owner(a) and not _attendee_is_sealed_contact(a, config)]
 
     # 3. No external attendee on record: scan the transcript for a sealed contact name.
     #    Gated on `external`, NOT on `attendees`. Gating on `attendees` skipped this
-    #    scan whenever Granola listed Nick as sole attendee, so a solo-attendee
+    #    scan whenever Granola listed the owner as sole attendee, so a solo-attendee
     #    sealed session fell through to the project matcher and could be routed
     #    'personal' with the sealed contact's name sitting in the transcript. Before
     #    project routing existed that case merely fell to 'unknown' (safe); adding
@@ -374,6 +402,12 @@ def classify_meeting(meeting: dict, config: dict = None, pconfig: dict = None) -
 
     # 6. No external party, no sealed signal, no project match -> fail closed.
     return "unknown"
+
+
+def _is_nick(attendee: dict) -> bool:
+    """The old name of _is_owner, kept for granola_auto_debrief's re-export and the
+    single-source test that lists it; new code calls _is_owner."""
+    return _is_owner(attendee)
 
 
 # ---------------------------------------------------------------------------
@@ -473,7 +507,7 @@ def channel_turns(text: str) -> list[tuple[str, str, int]]:
 _CORRUPT_DICT_LABEL_RE = re.compile(r"\{'source':[^}]*\}:")
 
 
-# A NAMED-speaker turn: `**Nick:**`, `Nick:`, `*Taylor:*`. Markdown bold around the label is
+# A NAMED-speaker turn: `**Robin:**`, `Robin:`, `*Taylor:*`. Markdown bold around the label is
 # common in hand-formatted transcripts and was what hid this format for months -- the earlier
 # pattern required a capital letter directly after whitespace, and `**` sat in between.
 _NAMED_TURN_RE = re.compile(
@@ -488,14 +522,14 @@ _MIN_NAMED_TURNS = 3
 
 
 def _named_speaker_turns(text: str, owner_ids: tuple) -> tuple[list[str], list[str]] | None:
-    """Split a transcript labelled with real names, e.g. `**Nick:**` / `**Taylor:**`.
+    """Split a transcript labelled with real names, e.g. `**Robin:**` / `**Taylor:**`.
 
     Returns None when the text does not clearly use this scheme, so the caller can fall
     through rather than guess. Deliberately conservative: it must find at least two distinct
     labels each used >= _MIN_NAMED_TURNS times, and EXACTLY ONE of them must match an owner
     identifier. Anything else -- one speaker, three speakers, no owner match, two owner
     matches -- returns None instead of picking. Guessing who is who is worse than declining,
-    because a wrong split silently attributes the counterpart's words to Nick and every
+    because a wrong split silently attributes the counterpart's words to the owner and every
     downstream number inherits it.
     """
     counts: dict[str, int] = {}
@@ -534,12 +568,12 @@ _ANON_TURN_RE = re.compile(
     re.MULTILINE,
 )
 
-# An explicit statement of WHICH anonymous label is the owner, e.g. `Speaker A = Nick` or
-# `Speaker A appears to be Nick`. granola_save.py already writes one into the
+# An explicit statement of WHICH anonymous label is the owner, e.g. `Speaker A = Robin` or
+# `Speaker A appears to be Robin`. granola_save.py already writes one into the
 # `> **Speaker labels:**` header of every file it persists.
 #
 # The connector is REQUIRED and deliberately excludes `:`. Without that, the first
-# capitalised word of any turn body would read as a declaration -- `Speaker A: Nick and I
+# capitalised word of any turn body would read as a declaration -- `Speaker A: Robin and I
 # talked` would silently map A to the owner. The owner-identifier check below is the second
 # guard on the same failure.
 _ANON_OWNER_DECL_RE = re.compile(
@@ -552,7 +586,7 @@ def _anon_speaker_turns(text: str, owner_ids: tuple) -> tuple[list[str], list[st
 
     Returns None unless the text states which label is the owner. The labels carry no
     identity of their own, so there is nothing to infer from: `Speaker A` is NOT reliably
-    Nick, and ordering is not stable across meetings. Positional guessing would attribute a
+    the owner, and ordering is not stable across meetings. Positional guessing would attribute a
     whole conversation to the wrong person while looking perfectly well-formed, which is
     worse than the dropout it would be fixing.
 
@@ -573,7 +607,7 @@ def _anon_speaker_turns(text: str, owner_ids: tuple) -> tuple[list[str], list[st
 
     owner_tokens = set(owner_ids) | {i.split()[0] for i in owner_ids if i}
     # Trailing sentence punctuation is stripped before matching: a declaration written
-    # `Speaker B = Nick.` captured the period and silently failed to resolve, which kept a
+    # `Speaker B = Robin.` captured the period and silently failed to resolve, which kept a
     # real 604-turn transcript out of the analysis it was declared for (2026-09-08).
     declared = {f"Speaker {m.group(1)}" for m in _ANON_OWNER_DECL_RE.finditer(text)
                 if f"Speaker {m.group(1)}" in labels
@@ -620,14 +654,14 @@ def split_transcript_turns(text: str) -> tuple[list[str], list[str]]:
     parts = _TURN_RE.split(text)
     if len(parts) < 3:
         # No channel-style label. Try NAMED speakers before giving up: a transcript written
-        # `**Nick:** / **Taylor:**` is perfectly attributable, and treating it as unparseable
+        # `**Robin:** / **Taylor:**` is perfectly attributable, and treating it as unparseable
         # is what kept a real behavioural screen out of every per-speaker analysis.
-        named = _named_speaker_turns(text, NICK_IDENTIFIERS)
+        named = _named_speaker_turns(text, OWNER_IDENTIFIERS)
         if named:
             return named
         # Anonymous diarization (`Speaker A:` / `Speaker B:`), which needs a declared
         # owner mapping and declines without one.
-        anon = _anon_speaker_turns(text, NICK_IDENTIFIERS)
+        anon = _anon_speaker_turns(text, OWNER_IDENTIFIERS)
         return anon if anon else ([], [])
     owner: list[str] = []
     other: list[str] = []

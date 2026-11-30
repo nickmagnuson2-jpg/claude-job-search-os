@@ -33,6 +33,13 @@ yourself in a shell loop.** zsh passes `"x.py --flag"` as one argument, which fa
 script on five mornings before this collector existed. A name in `failed` is a source to
 degrade on (say which one is missing in the brief), never a reason to stop.
 
+`skipped` maps each source the collector did not run to a one-line note: its input does not exist
+for this user (no `data/source-checks.json`, no Gmail connection, no Claude Code memory folder
+for the project, no scheduled job from `tools/launchd/` installed). A skipped source is not a
+failure and its section of the brief is left out. Show one line, only when `skipped` is
+non-empty: `Not set up (skipped): <name> (<note>); ...`. A new user sees this on day one; it
+tells them what exists to set up later, not that something broke.
+
 **On `workstream_state.py` — the registry, and the one rule that makes it honest.**
 
 It runs each workstream's declared probe and rewrites that file's `STATE-BLOCK`. Read
@@ -319,7 +326,8 @@ Also check `inbox/` for any captured items: `Glob(inbox/*)` — list filenames o
 **Corpus state check (run in parallel with the above):**
 ```bash
 ls -lt data/reflections/*.md 2>/dev/null | head -20
-ls -lt data/projects/zuora.md data/professional-identity.md data/conviction.md 2>/dev/null
+ls -t data/projects/*.md 2>/dev/null | head -1 | xargs ls -lt 2>/dev/null
+ls -lt data/professional-identity.md data/conviction.md 2>/dev/null
 ls -lt coaching/coached-answers/*.md 2>/dev/null | head -5
 ```
 Use to compute "unsharpened reflection count" — see Step 2 corpus-state block.
@@ -341,8 +349,9 @@ running is the same defect as a daily "0 new roles" line: it trains the reader t
 section, which is how the career-scan drain stayed invisible for three weeks.
 
 ```bash
-launchctl print gui/$(id -u)/com.nickmagnuson.jobsearch.mutation-sweep > /dev/null 2>&1
-echo "sweep_armed=$?"   # 0 = loaded; non-zero = not scheduled
+sweep_plist=$(ls tools/launchd/*.mutation-sweep.plist 2>/dev/null | head -1)
+[ -n "$sweep_plist" ] && launchctl print gui/$(id -u)/"$(basename "$sweep_plist" .plist)" > /dev/null 2>&1
+echo "sweep_armed=$?"   # 0 = loaded; non-zero = not scheduled (or no sweep job in this repo)
 ```
 
 **`sweep_armed` non-zero means SKIP STEP 1c ENTIRELY.** The sweep is a TEMPORARY job,
@@ -529,7 +538,7 @@ Skip categories with zero items.
 This section enforces `memory/feedback_volume_as_cope_yellow_flag.md` (2026-05-08 refinement: corpus-with-sharpening-loop is OK; cold corpus when loop is dormant is the actual risk).
 
 1. **Find the most recent sharpening trigger.** Take max of these mtimes (skip if file missing):
-   - `data/projects/zuora.md`
+   - The most recently modified `data/projects/*.md` (the newest project file)
    - `data/professional-identity.md`
    - `data/conviction.md` (if exists)
    - Newest file in `coaching/coached-answers/*.md`
@@ -565,13 +574,17 @@ Under 5, print nothing at all: a daily "you reflected 2 days ago" is noise that 
 whole block. Ignore `_`-prefixed files (`_themes.md`, `_stoic-prompts.md` and friends are not
 reflections). If the glob matches nothing, skip silently.
 
-**b) Unreacted commonplace intake.**
+**b) Unreacted commonplace intake.** Only when `data/source-emails/` exists (a user who keeps a
+reading intake from a Gmail label) AND `results.sent_artifacts` was not skipped for a missing Gmail
+connection. Otherwise skip the whole block silently: there is no intake to report on.
 
 ```bash
 PYTHONIOENCODING=utf-8 python3 tools/fetch_source_email.py --label "Interesting thoughts" --list --json --repo-root . --max 40
 ```
 
-Read-only: it enumerates the Gmail label and diffs it against `data/source-emails/` by Message-ID.
+`Interesting thoughts` is the label this step was built for; a user who files reading under
+another label puts that name in the command. Read-only: it enumerates the Gmail label and diffs it
+against `data/source-emails/` by Message-ID.
 Writes nothing. Parse the JSON and use `unpulled_count`.
 
 - This makes a network call. **On any failure, non-zero exit, or unparseable output, skip the block
@@ -589,6 +602,10 @@ evidence. **Surfacing only — never auto-pull, never auto-write a take.** The t
 stays his (`memory/feedback_commonplace_take_is_voice_pure.md`).
 
 ### Step: Daily Stoic prompt
+
+**Gate:** only when `data/reflections/_stoic-prompts.md` exists (a user who has set up the daily
+meditation prompt). Otherwise skip this whole step silently; it is a personal practice, not part
+of the search.
 
 1. Archive any new meditation and read state:
 
@@ -759,7 +776,7 @@ whole section including its heading -- an empty section is a daily reminder that
 > 🪞 Last reflection was [N] days ago. `/reflect` when you want it.
 
 [If unpulled_count >= 1:]
-> 📚 **[N] unread in "Interesting thoughts"** — `/analyze` or pull one into `data/source-emails/`. Each needs your own take before it counts.
+> 📚 **[N] unread in "<label>"** — `/analyze` or pull one into `data/source-emails/`. Each needs your own take before it counts.
 
 [If source_dir_exists is false:]
 > ⚠️ `data/source-emails/` not found — the unread count is unreliable (everything reads as unpulled).

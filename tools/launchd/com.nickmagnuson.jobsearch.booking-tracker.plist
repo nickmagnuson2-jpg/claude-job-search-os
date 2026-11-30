@@ -13,7 +13,7 @@
 	<string>com.nickmagnuson.jobsearch.booking-tracker</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/opt/homebrew/bin/python3</string>
+		<string>__PYTHON__</string>
 		<string>__REPO_ROOT__/tools/booking_tracker.py</string>
 	</array>
 	<key>RunAtLoad</key>

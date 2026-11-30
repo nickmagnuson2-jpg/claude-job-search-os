@@ -23,7 +23,7 @@ Setup (first run):
        labels = svc.users().labels().list(userId='me').execute()
        for l in labels['labels']: print(l['id'], l['name'])
        "
-  5. Schedule via launchd: bash tools/launchd/install.sh install
+  5. Schedule via launchd (optional, macOS): bash tools/launchd/install.sh arm gmail-fetch
      (the gmail-fetch job runs every 15 min). Logs at tools/launchd/logs/.
 
 Subsequent runs (automated):
@@ -1447,7 +1447,7 @@ def main():
         state = {"historyId": history_id, "last_refresh": datetime.now().isoformat()}
         _save_state(state_path, state)
         print(f"State saved: {state_path} (historyId={history_id})")
-        print("Setup complete. Schedule via launchd: bash tools/launchd/install.sh install")
+        print("Setup complete. Schedule via launchd: bash tools/launchd/install.sh arm gmail-fetch")
         return
 
     # ── List-labels mode: read-only, prints JSON, writes nothing ──────────

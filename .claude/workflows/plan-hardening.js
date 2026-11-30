@@ -15,7 +15,7 @@ export const meta = {
 }
 
 // PARKED 2026-10-29 (S14, ruled 2026-10-28: "Yes, all three"). Not deleted: 25 files cite it
-// and one run is still OPEN. Do not start a new run without Nick reopening it.
+// and one run is still OPEN. Do not start a new run without the owner reopening it.
 //
 // Implements framework/plan-hardening-v2-spec.md. Read that before editing this file.
 //

@@ -110,15 +110,28 @@ def test_pipeline_add_source_file_in_notes(tmp_path):
     assert "northwind-job.md" in content
 
 
-def test_pipeline_add_missing_file_returns_error(tmp_path):
-    """Missing pipeline file returns JSON error, not crash."""
+def test_pipeline_add_missing_file_starts_the_pipeline(tmp_path):
+    """No pipeline file yet: the add goes through pipe_write.py add, which starts the file
+    on a new user's first add (S3 F50, SF), so the entry lands instead of erroring."""
+    result, code = run_act_apply(
+        "--repo-root", str(tmp_path),
+        "pipeline-add", "Ghost Co",
+    )
+    assert code == 0, result
+    assert result["status"] == "ok"
+    assert "| Ghost Co |" in (tmp_path / "data/job-pipeline.md").read_text(encoding="utf-8")
+
+
+def test_pipeline_add_existing_empty_file_returns_error(tmp_path):
+    """An existing empty pipeline is refused and left as found (Fable r1 1.F2)."""
+    write_fixture(tmp_path, "data/job-pipeline.md", "")
     result, code = run_act_apply(
         "--repo-root", str(tmp_path),
         "pipeline-add", "Ghost Co",
     )
     assert code != 0
     assert result["status"] == "error"
-    assert result["code"] == "file_not_found"
+    assert (tmp_path / "data/job-pipeline.md").read_text(encoding="utf-8") == ""
 
 
 # ---------------------------------------------------------------------------

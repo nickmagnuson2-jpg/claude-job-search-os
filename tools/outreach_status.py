@@ -129,7 +129,15 @@ def _read(path: Path) -> str:
         raise LogError(f"cannot read log: {exc}") from exc
 
 
-def parse_text(text: str) -> list[dict]:
+def _is_separator(line: str) -> bool:
+    """A table separator row: a '|' line whose cells hold only '-' and spaces (parse_text's test)."""
+    if not line.lstrip().startswith("|"):
+        return False
+    cells = [c.strip() for c in line.strip().split("|")][1:-1]
+    return bool(cells) and set("".join(cells)) <= set("- ") and "-" in "".join(cells)
+
+
+def parse_text(text: str, allow_empty: bool = False) -> list[dict]:
     rows = []
     width = None
     for lineno, line in enumerate(text.splitlines(), start=1):
@@ -160,7 +168,7 @@ def parse_text(text: str) -> list[dict]:
             raise LogError(f"bad Artifact cell at line {lineno}: {problem}")
         row["_line"] = lineno
         rows.append(row)
-    if not rows:
+    if not rows and not allow_empty:   # only the appender starts from a header-only log
         raise LogError("no data rows found in log")
     return rows
 
@@ -464,16 +472,33 @@ def insert_row(text: str, values: dict) -> tuple[str, int]:
     after the day's earlier ones and a backdated send lands among its own dates. Raises
     LogError on a malformed log, or on a 7-column log (run the Artifact migration first).
     """
-    rows = parse_text(text)
+    rows = parse_text(text, allow_empty=True)
     if _table_width(text) != WIDE_LOG_PARTS:
         raise LogError("the log has no Artifact column; run the Artifact migration first")
     lines = text.splitlines(keepends=True)
     earlier = [r["_line"] for r in rows if r["date"] <= values["date"]]
-    idx = max(earlier) if earlier else rows[0]["_line"] - 1
+    if earlier:
+        idx = max(earlier)
+    elif rows:
+        idx = rows[0]["_line"] - 1
+    else:   # a header-only log (a new user's first send): the row goes under the separator,
+        # found with parse_text's own separator test, whatever its spacing (`| --- |` or `|---|`)
+        idx = max(i for i, ln in enumerate(lines, start=1) if _is_separator(ln))
     if not lines[idx - 1].endswith("\n"):
         lines[idx - 1] += "\n"
     lines.insert(idx, "| " + " | ".join(_clean(values[f]) for f in APPEND_FIELDS) + " |\n")
     return "".join(lines), idx + 1
+
+
+NEW_LOG_TEXT = """# Outreach Log
+
+> Auto-appended by `/cold-outreach`, `/follow-up`, and `/draft-email` when a draft is approved for logging.
+> Chronological order — newest entries at the bottom.
+> Manual edits are fine. Status values: `Drafted` | `Sent` | `Replied` | `No reply` | `Bounced` | `Delivered` | `Delivery unknown`
+
+| Date | Skill | Channel | Recipient | Company | Subject / Summary | Status | Artifact |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+"""
 
 
 def append_row(path: Path, values: dict) -> tuple[int, dict]:
@@ -485,6 +510,11 @@ def append_row(path: Path, values: dict) -> tuple[int, dict]:
     refusal = check_append(values)
     if refusal:
         return refusal
+    # A new user's first send (SU-8, 2026-11-29): there is no log yet, so start it with its
+    # header. Only --append creates it; every reader still treats it as absent.
+    created = not path.exists()
+    if created:
+        md_table.write_atomic(path, NEW_LOG_TEXT)   # makes data/ too (md_table.py:54)
     for _ in range(WRITE_ATTEMPTS):
         text = _read(path)
         new_text, line = insert_row(text, values)
@@ -493,7 +523,7 @@ def append_row(path: Path, values: dict) -> tuple[int, dict]:
         md_table.write_atomic(path, new_text)
         row = {f: _clean(values[f]) for f in APPEND_FIELDS}
         return 0, {"action": "append", "ok": True, "row": row, "line": line,
-                   "pointer": f"{path}:{line}"}
+                   "pointer": f"{path}:{line}", "created_file": created}
     return 1, {"action": "append", "ok": False,
                "reason": f"the log changed during each of {WRITE_ATTEMPTS} attempts; re-run"}
 
