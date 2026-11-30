@@ -150,12 +150,13 @@ Or tailor a fresh CV to a specific role:
 
 ## How to remove
 
-When you're ready to use your own data, delete the example files:
+When you're ready to use your own data, delete the example files. This removes every file the demo copied into `data/` (including `data/location.yaml`, whose San Francisco filter would otherwise stay on your job scans), but only where your copy is still identical to the demo's. A file you have already edited is kept and listed, so check it by hand:
 
 ```bash
-rm -rf data/projects/*
-rm -f data/profile.md data/skills.md data/certifications.md data/education.md data/project-index.md data/professional-identity.md
-rm -f data/goals.md data/job-pipeline.md data/networking.md
+(cd examples/data && find . -type f) | while IFS= read -r f; do
+  if cmp -s "examples/data/$f" "data/$f"; then rm -f "data/$f"
+  elif [ -e "data/$f" ]; then echo "kept (differs from the demo): data/${f#./}"; fi
+done
 rm -rf output/*
 ```
 

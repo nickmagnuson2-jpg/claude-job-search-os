@@ -39,7 +39,7 @@ After `/import-cv` and `/setup-goals` (about ten minutes), the generative core w
 The skills themselves are covered by your Claude subscription. Optional third-party services are separately priced, mainly Exa (research skills and `/scan-contacts`). Skip them and the core search loop still runs.
 
 **Does it run on Linux or Windows?**
-The skills, scripts, and hooks are cross-platform (Python + markdown). The *background automation* (nine `launchd` job definitions in `tools/launchd/`, eight active and one disarmed, such as gmail-fetch, career-scan, and granola auto-debrief) uses macOS `launchd`; on Linux or Windows the interactive skills all work, but you would reimplement scheduling with cron or Task Scheduler.
+The skills, scripts, and hooks are cross-platform (Python + markdown). The *background automation* (the `launchd` jobs in `tools/launchd/`) is optional and macOS only. `bash tools/launchd/install.sh install` loads the default jobs (the daily career scan and the automation health check); jobs that read one person's mail, calendar or meeting notes, or that cost money per run, load only when you arm one with `bash tools/launchd/install.sh arm <job>`. `bash tools/launchd/install.sh status` lists what is loaded, what is optional and what is disarmed. On Linux or Windows the interactive skills all work, but you would reimplement scheduling with cron or Task Scheduler.
 
 ---
 
