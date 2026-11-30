@@ -73,14 +73,29 @@ def test_the_module_imports_as_part_of_the_tools_package():
     assert r.returncode == 0, r.stderr
 
 
-def test_a_missing_sealed_config_tells_a_new_user_how_to_opt_in(monkeypatch, tmp_path):
-    """SU-23 (2026-11-29): a second user never had tools/.sealed-meetings.txt, and the message
-    told her to "restore" it. The fail-closed guard stays (a missing file cannot be told apart
-    from the owner's lost one); only the message changes: it names the empty-file opt-in and
-    where the format is documented."""
+def test_a_missing_sealed_config_message_covers_a_lost_file_and_a_new_user(monkeypatch, tmp_path):
+    """SU-23 (2026-11-29): the message told a second user to "restore" a file she never had.
+    Fable r3 P0 on the first fix: telling everyone to create it empty invites the owner, whose
+    file is lost or absent in a linked worktree, to switch sealing off (an empty file seals
+    nothing). A missing file cannot be told apart from a lost one, so the message carries both
+    branches: restore it if you had it, never create it empty then; create it empty only if
+    you never had meetings to keep private."""
     monkeypatch.setattr(mv, "DEFAULT_SEALED_CONFIG", tmp_path / "absent.txt")
     msg = mv.unclassified_reason()
-    assert "restore" not in msg.lower()
-    assert ".sealed-meetings.txt" in msg and "empty" in msg and "tools/meeting_vocab.py" in msg
-    # The guard itself is unchanged: still no classification without the file.
-    assert mv.classify_meeting({"title": "Intro call", "attendees": []}) == "unknown"
+    low = msg.lower()
+    assert ".sealed-meetings.txt" in msg and "tools/meeting_vocab.py" in msg
+    assert "if you had this file" in low and "restore" in low
+    assert "do not create it empty" in low
+    assert "only if you have never had meetings to keep private" in low
+    # The restore branch comes first: a reader who stops early must not reach "create it empty".
+    assert low.index("restore") < low.index("create it empty only")
+
+
+def test_the_guard_still_fails_closed_for_a_meeting_that_would_be_networking(monkeypatch, tmp_path):
+    """The guard is unchanged: a call with an external attendee, which an empty config
+    classifies as networking, stays unknown when the config is missing."""
+    monkeypatch.setattr(mv, "DEFAULT_SEALED_CONFIG", tmp_path / "absent.txt")
+    call = {"title": "Coffee", "attendees": [{"name": "Sam Carter", "email": "sam@example.com"}],
+            "transcript": "Me: hi"}
+    assert mv.classify_meeting(call) == "unknown"
+    assert mv.classify_meeting(call, {"attendees": set(), "names": [], "keywords": []}) == "networking"
