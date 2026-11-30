@@ -119,6 +119,19 @@ def test_connector_step_tests_the_copy_not_a_branch_name():
     assert not re.search(r"\b[a-z0-9-]+-\d{4}\b`", _text(START)), "a branch name reaches the user"
 
 
+def test_sent_search_choice_says_received_replies_show_up():
+    # A search restricted to sent mail still returns the subject, a snippet, the sender and
+    # the recipients of up to 5 messages per matching thread, so replies the user RECEIVED
+    # in those threads are readable as snippets. The choice must say so where the user picks
+    # a level, as examples/data/email-sources.yaml does (S2 finding, 2026-11-30 14:06).
+    parts = re.split(r"^## ", _text(START), flags=re.M)
+    section = next(p for p in parts if "emails come from" in p.split("\n", 1)[0].lower())
+    bullet = next(l for l in section.splitlines() if l.startswith("- ") and "`sent-search`" in l)
+    for needle in ("snippet", "sender", "recipients", "replies you received"):
+        assert needle in bullet.lower(), f"the sent-search choice omits {needle!r}: {bullet}"
+    assert "no full email bodies" in bullet.lower()
+
+
 def _section(title_word: str) -> str:
     parts = re.split(r"^## ", _text(START), flags=re.M)
     return next(p for p in parts if title_word in p.split("\n", 1)[0].lower())

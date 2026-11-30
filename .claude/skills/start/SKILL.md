@@ -72,7 +72,7 @@ If `examples/data/email-sources.yaml` does not exist in this copy, the connector
 
 - paste them into a text file: nothing is connected;
 - `tools/gmail_fetch.py`: read-only, needs a one-time Google Cloud setup;
-- the Gmail connector at level `sent-search`: one search restricted to sent mail, you still paste;
+- the Gmail connector at level `sent-search`: one search restricted to sent mail, you still paste. It returns each thread that holds a message you sent, with the subject, a short snippet, the sender and the recipients of up to 5 messages in it, so replies you received in those threads show up as snippets too; no full email bodies;
 - the Gmail connector at level `read-threads`: no pasting, but any thread in the mailbox becomes readable.
 
 Point to `docs/guardrails/check_gmail_read_mcp.md` for how the check enforces the level. Recommend the narrowest one that works for them. **Wait** for their choice. If they pick a connector level, they set it themselves: copy `examples/data/email-sources.yaml` to `data/email-sources.yaml` and change the one line. Claude never sets or changes that line, because it decides what Claude may read. Then run `/setup-voice`, which builds `framework/voice-reference.md` from the source they chose.
