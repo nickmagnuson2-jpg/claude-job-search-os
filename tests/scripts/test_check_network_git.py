@@ -1,8 +1,7 @@
 """check_network_git.py: a network git command typed by Claude is blocked in any form.
 
 A fetch, pull, push or ls-remote from a Claude Bash call contacts a remote the user did not
-start (on the owner's machine, a Touch ID prompt; fired twice,
-feedback_no_network_git_without_checking_touch_id_rule). The settings deny-list matches
+start (on some machines, a key prompt the user did not expect). The settings deny-list matches
 only the bare prefix, so `git -C x fetch`, `cd x && git pull` and `bash -c '...'` got
 past it. Owner ruling 2026-11-05: direct git only (scripts exempt), no Claude override; a
 fetch the user wants, they run themselves with `!`.

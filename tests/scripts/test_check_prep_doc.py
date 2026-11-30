@@ -206,7 +206,7 @@ def test_validate_local_with_a_case_runs_it_instead_of_reporting_no_cases(tmp_pa
 # the fictional config above: Globex is dated.
 
 _RECENT = "rebuilt the onboarding path at Acme and cut client ramp time by half."
-_DATED = "Globex, sized an ad-delivery gap against in-season traffic."
+_DATED = "Globex, rebuilt a quarterly reporting pack for the sales team."
 
 
 def _proof_doc(tmp_path, primary: str, reserve: str, extra: str = "",
@@ -263,9 +263,9 @@ def test_override_with_no_reason_is_not_an_override(tmp_path):
 
 
 def test_recent_primary_is_clean(tmp_path):
-    reserve = "Initech contact-center pilot, built the business case off tracking data."
+    reserve = "Initech pilot, built the business case from usage data."
     code, report = _proof_doc(
-        tmp_path, "Acme, chief of staff, led the AI adoption with one measurable use case.",
+        tmp_path, "Acme, operations lead, launched one automation with a measurable result.",
         reserve)
     assert code == 0, report["failures"]
     assert 7 in failed_checks(_proof_doc(tmp_path, _DATED, reserve)[1])
