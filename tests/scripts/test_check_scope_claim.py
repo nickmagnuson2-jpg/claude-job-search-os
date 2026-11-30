@@ -271,3 +271,14 @@ def test_the_hook_imports_its_siblings_when_python_runs_isolated(tmp_path):
                        env={"PYTHONIOENCODING": "utf-8", "PATH": "/usr/bin:/bin"})
     assert r.returncode == 2, r.stderr
     assert "BLOCKED check_scope_claim" in r.stderr
+
+
+def test_a_ratio_check_derived_ratio_drops_on_its_second_strip_is_still_judged(tmp_path):
+    """Fable r3 F1: strip_noise is not idempotent (QUOTED_RE caps a quoted span at 400
+    characters; removing an inner "..." brings an outer curly span under the cap), so
+    find_derived's own strip can return a match that is not in the text the hook stripped.
+    That match must own no span; the bare count is still unsourced and blocked."""
+    text = "34 of 41“" + "a" * 398 + "\"xyz\"” (83%)"
+    r = _run(text, tmp_path)
+    assert r.returncode == 2, r.stderr
+    assert "BLOCKED check_scope_claim" in r.stderr
