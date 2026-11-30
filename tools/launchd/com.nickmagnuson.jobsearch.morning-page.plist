@@ -3,8 +3,9 @@
 <plist version="1.0">
 <dict>
     <!-- The morning page (D5, output/codify-ui-102726/03-plan.md section 4). Written
-         2026-10-29 and deliberately NOT installed (Nick's ruling): it lives in disarmed/,
-         which neither install.sh nor the health watchdog reads. To start it:
+         2026-10-29 disarmed, then armed into the standing set (commit bc5a8026). It is an
+         OPTIONAL job (no install: default line), so a fresh clone's install does not load
+         it. To start it:
            bash tools/launchd/install.sh arm morning-page
          Renders at 07:00 and every 15 minutes until 19:00; the 19:00 render also saves
          the day's dated copy. -->
@@ -13,7 +14,7 @@
 
     <key>ProgramArguments</key>
     <array>
-        <string>/opt/homebrew/bin/python3</string>
+        <string>__PYTHON__</string>
         <string>__REPO_ROOT__/tools/morning_page.py</string>
         <string>--repo-root</string>
         <string>__REPO_ROOT__</string>

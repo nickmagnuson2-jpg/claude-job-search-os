@@ -2,7 +2,7 @@
 # Install/uninstall the job-search launchd schedules.
 #
 # Usage:
-#   bash tools/launchd/install.sh          # install all jobs (see JOBS below)
+#   bash tools/launchd/install.sh          # install the default jobs + every job already armed
 #   bash tools/launchd/install.sh uninstall # remove all jobs
 #   bash tools/launchd/install.sh status    # show running schedules
 #   bash tools/launchd/install.sh arm <job>     # e.g. arm mutation-sweep
@@ -15,6 +15,14 @@
 # and the watchdog alerted every day it was unloaded, and the alert's own advice was to
 # run `install`. `arm` and `disarm` move the plist between the two folders and load or
 # unload it in the same step, so the folder and launchd cannot disagree.
+#
+# DEFAULT VS OPTIONAL (SU-1, 2026-11-29). A standing plist that carries the line
+# `<!-- install: default -->` is in the default set: `install` loads it on any machine
+# (career-scan, automation-health). Every other standing plist is OPTIONAL: it reads one
+# person's mail, calendar, meeting notes or contacts, or spends money per run, so a fresh
+# clone does not load it. `arm <job>` installs one; from then on its installed copy in
+# ~/Library/LaunchAgents is the record that it is armed, and `install` reloads it. No
+# separate list is kept, so the record cannot drift from what launchd reads.
 
 set -e
 
@@ -46,6 +54,20 @@ PY
 RENDER_REPO="${LAUNCHD_REPO_ROOT:-$RENDER_REPO}"
 RENDER_PROJECT="${LAUNCHD_CLAUDE_PROJECT_DIR:-$RENDER_PROJECT}"
 RENDER_SLUG="$(basename "$RENDER_PROJECT")"
+# __PYTHON__ is the interpreter every job runs (SU-1): LAUNCHD_PYTHON, else the python3 on
+# this shell's PATH. It must be one absolute word: the -c jobs use it unquoted, so a space or
+# a shell character would split or expand it inside launchd's shell.
+RENDER_PYTHON="${LAUNCHD_PYTHON:-$(command -v python3 || true)}"
+case "$RENDER_PYTHON" in
+    /*) ;;
+    *) echo "install.sh: no absolute python3 path to run the jobs with (got '$RENDER_PYTHON');" \
+            "set LAUNCHD_PYTHON=/path/to/python3" >&2; exit 1 ;;
+esac
+case "$RENDER_PYTHON" in
+    *[!A-Za-z0-9/._+-]*)
+        echo "install.sh: the python path must be one plain word (letters, digits and" \
+             "/ . _ + - only): $RENDER_PYTHON" >&2; exit 1 ;;
+esac
 [ -n "$RENDER_REPO" ] && [ -n "$RENDER_PROJECT" ] && [ -n "$RENDER_SLUG" ] || {
     echo "install.sh: could not resolve the repo root and Claude project folder" >&2; exit 1; }
 
@@ -77,7 +99,7 @@ fi
 # character named a different path (Codex s1c 1498.F1). Refused, with a parse check that
 # each value survives the same escape and plist parse render() uses, before anything is
 # rendered or loaded.
-python3 - "$RENDER_REPO" "$RENDER_PROJECT" "$RENDER_SLUG" <<'PY' || exit 1
+python3 - "$RENDER_REPO" "$RENDER_PROJECT" "$RENDER_SLUG" "$RENDER_PYTHON" <<'PY' || exit 1
 import plistlib
 import sys
 import unicodedata
@@ -105,17 +127,17 @@ for _v in "$RENDER_REPO" "$RENDER_SLUG"; do
     esac
 done
 
-# render <template> <dest>: the plist with its three placeholders filled in, in one pass and
+# render <template> <dest>: the plist with its four placeholders filled in, in one pass and
 # XML-escaped, so '&' or '<' in a path stays literal. sed did this until 2026-11-26; it
 # rewrote '&' to the matched token and aborted on '#' (s1c parked P1s 1473.F2 / 1475.F3).
 render() {
-    python3 - "$1" "$2" "$RENDER_REPO" "$RENDER_PROJECT" "$RENDER_SLUG" <<'PY'
+    python3 - "$1" "$2" "$RENDER_REPO" "$RENDER_PROJECT" "$RENDER_SLUG" "$RENDER_PYTHON" <<'PY'
 import re
 import sys
 from xml.sax.saxutils import escape
-src, dst, repo, project, slug = sys.argv[1:6]
+src, dst, repo, project, slug, python = sys.argv[1:7]
 values = {"__REPO_ROOT__": repo, "__CLAUDE_PROJECT_DIR__": project,
-          "__CLAUDE_PROJECT_SLUG__": slug}
+          "__CLAUDE_PROJECT_SLUG__": slug, "__PYTHON__": python}
 with open(src, encoding="utf-8") as f:
     text = f.read()
 text = re.sub("|".join(values), lambda m: escape(values[m.group(0)]), text)
@@ -123,6 +145,9 @@ with open(dst, "w", encoding="utf-8") as f:
     f.write(text)
 PY
 }
+
+# is_default <label>: the standing plist carries the default-set line.
+is_default() { grep -q '<!-- install: default' "$SOURCE_DIR/$1.plist"; }
 
 # install_one <label>: render the plist into place and (re)load it.
 install_one() {
@@ -200,19 +225,39 @@ fi
 case "${1:-install}" in
     install)
         mkdir -p "$TARGET_DIR"
+        SKIPPED=()
         for label in "${PLISTS[@]}"; do
+            # An optional job installs only when its rendered copy is already there (armed).
+            if ! is_default "$label" && [ ! -f "$TARGET_DIR/$label.plist" ]; then
+                SKIPPED+=("${label#$PREFIX}")
+                continue
+            fi
             echo "Installing $label..."
             install_one "$label"
         done
+        if [ ${#SKIPPED[@]} -gt 0 ]; then
+            echo ""
+            echo "Optional jobs not installed (each reads one person's accounts or costs money per run):"
+            for short in "${SKIPPED[@]}"; do
+                echo "  $short    to install: bash tools/launchd/install.sh arm $short"
+            done
+        fi
         echo ""
         echo "Done. Logs will appear in $LOGS_DIR/"
         echo "Run: launchctl list | grep nickmagnuson  -- to verify"
         ;;
     uninstall)
+        REARM=()
         for label in "${PLISTS[@]}"; do
+            [ -f "$TARGET_DIR/$label.plist" ] && ! is_default "$label" && \
+                REARM+=("${label#$PREFIX}")
             echo "Removing $label..."
             "$LAUNCHCTL" unload "$TARGET_DIR/$label.plist" 2>/dev/null || true
             rm -f "$TARGET_DIR/$label.plist"
+        done
+        # The installed copy was the arm record, so say how to get each optional job back.
+        for short in "${REARM[@]}"; do
+            echo "Optional job $short removed; to install it again: bash tools/launchd/install.sh arm $short"
         done
         echo "Done."
         ;;
@@ -222,6 +267,19 @@ case "${1:-install}" in
         echo ""
         echo "Plists in $TARGET_DIR:"
         ls -1 "$TARGET_DIR" | grep nickmagnuson || echo "  (none)"
+        echo ""
+        echo "Optional (installed only once armed: bash tools/launchd/install.sh arm <job>):"
+        _any=""
+        for label in "${PLISTS[@]}"; do
+            is_default "$label" && continue
+            _any=1
+            if [ -f "$TARGET_DIR/$label.plist" ]; then
+                echo "  ${label#$PREFIX} (armed)"
+            else
+                echo "  ${label#$PREFIX}"
+            fi
+        done
+        [ -n "$_any" ] || echo "  (none)"
         echo ""
         echo "Disarmed (not installed by this script, not expected by the watchdog):"
         ls -1 "$DISARMED_DIR" 2>/dev/null | grep nickmagnuson || echo "  (none)"

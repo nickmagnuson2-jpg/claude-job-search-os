@@ -23,11 +23,22 @@ import check_automation_health as cah  # noqa: E402
 import job_quiesce as jq  # noqa: E402
 
 
-def _tree(tmp_path, standing=("gmail-fetch",), disarmed=("mutation-sweep",)):
+# A standing plist carrying this line is in the default set: `install` loads it on any
+# machine. Every other standing plist is optional and loads only once armed (SU-1).
+DEFAULT_MARK = "<!-- install: default -->"
+
+
+def _standing(short):
+    return f"standing {short}\n{DEFAULT_MARK}"
+
+
+def _tree(tmp_path, standing=("gmail-fetch",), disarmed=("mutation-sweep",), optional=()):
     src = tmp_path / "repo" / "tools" / "launchd"
     (src / "disarmed").mkdir(parents=True)
     for short in standing:
-        (src / f"{PREFIX}{short}.plist").write_text(f"standing {short}", encoding="utf-8")
+        (src / f"{PREFIX}{short}.plist").write_text(_standing(short), encoding="utf-8")
+    for short in optional:
+        (src / f"{PREFIX}{short}.plist").write_text(f"optional {short}", encoding="utf-8")
     for short in disarmed:
         (src / "disarmed" / f"{PREFIX}{short}.plist").write_text(
             f"disarmed {short}", encoding="utf-8")
@@ -83,7 +94,7 @@ def test_disarm_unloads_removes_and_parks_the_plist(tmp_path):
     assert log == [f"unload {agents / name}"]
     assert not (agents / name).exists(), "the installed copy is what launchd reads"
     assert not (src / name).exists()
-    assert (src / "disarmed" / name).read_text(encoding="utf-8") == "standing mutation-sweep"
+    assert (src / "disarmed" / name).read_text(encoding="utf-8") == _standing("mutation-sweep")
     # ...and the installer no longer sees it.
     r, log = _sh(tmp_path, "install")
     assert not (agents / name).exists()
@@ -166,6 +177,11 @@ def _real_templates(src):
     names = []
     for p in sorted(real.glob(f"{PREFIX}*.plist")) + sorted((real / "disarmed").glob(f"{PREFIX}*.plist")):
         shutil.copy(p, src / p.name)
+        # Rendering is under test here, not selection: mark every copy default so
+        # `install` renders all of them (a comment after the root element is valid XML).
+        if DEFAULT_MARK not in (src / p.name).read_text(encoding="utf-8"):
+            with open(src / p.name, "a", encoding="utf-8") as f:
+                f.write("\n" + DEFAULT_MARK + "\n")
         names.append(p.name)
     return names
 
@@ -257,6 +273,9 @@ def test_a_scratch_source_without_a_logs_override_never_clears_the_repo_logs(tmp
 
 
 # ------------------------------------------------- 1498.F1-F3 (Codex s1c r3, fixed 2026-11-26)
+PY_FIXED = "/usr/local/bin/python3"
+
+
 def _install_env(tmp_path, repo, project, logs=None):
     """A scratch install's environment; LAUNCHD_LOGS_DIR only when `logs` is given."""
     src, agents, calls, fake = _tree(tmp_path, standing=(), disarmed=())
@@ -264,7 +283,7 @@ def _install_env(tmp_path, repo, project, logs=None):
     env = {k: v for k, v in os.environ.items() if k != "LAUNCHD_LOGS_DIR"}
     env.update({"LAUNCHD_SOURCE_DIR": str(src), "LAUNCHD_TARGET_DIR": str(agents),
                 "LAUNCHCTL": str(fake), "LAUNCHD_REPO_ROOT": repo,
-                "LAUNCHD_CLAUDE_PROJECT_DIR": project})
+                "LAUNCHD_CLAUDE_PROJECT_DIR": project, "LAUNCHD_PYTHON": PY_FIXED})
     if logs is not None:
         env["LAUNCHD_LOGS_DIR"] = logs
     return src, agents, calls, env
@@ -299,7 +318,7 @@ def test_every_rendered_value_survives_the_plist_parse_unchanged(tmp_path):
     r = _run(env)
     assert r.returncode == 0, r.stderr
     values = {"__REPO_ROOT__": repo, "__CLAUDE_PROJECT_DIR__": project,
-              "__CLAUDE_PROJECT_SLUG__": os.path.basename(project)}
+              "__CLAUDE_PROJECT_SLUG__": os.path.basename(project), "__PYTHON__": PY_FIXED}
 
     def fill(v):
         if isinstance(v, str):
@@ -390,3 +409,122 @@ def test_a_scratch_logs_dir_inside_the_source_still_installs(tmp_path):
     assert r.returncode == 0, r.stderr
     assert sorted(p.name for p in agents.iterdir()) == sorted(
         p.name for p in src.glob(f"{PREFIX}*.plist"))
+
+
+# ------------------------------------------- SU-1/SU-3: a second user's install (2026-11-29)
+# Before this, every plist named /opt/homebrew/bin/python3 (12 of 12 standing) and `install`
+# loaded every standing plist, including jobs that only make sense on the owner's machine
+# (a named-person triage, a personal mail fetch, a paid discovery run). Now the interpreter
+# is a placeholder install.sh fills, `install` loads the default set plus any optional job
+# already installed (that installed copy is the arm record), and `arm <job>` adds one.
+def _env_with(tmp_path, **extra):
+    src, agents, calls, fake = (tmp_path / "repo" / "tools" / "launchd",
+                                tmp_path / "LaunchAgents",
+                                tmp_path / "launchctl.calls", tmp_path / "launchctl")
+    env = {**os.environ, "LAUNCHD_SOURCE_DIR": str(src), "LAUNCHD_TARGET_DIR": str(agents),
+           "LAUNCHCTL": str(fake), "LAUNCHD_LOGS_DIR": str(src / "logs"), **extra}
+    r = subprocess.run(["bash", str(SCRIPT), "install"], capture_output=True, text=True,
+                       env=env)
+    return r
+
+
+def test_no_tracked_plist_names_an_interpreter_path():
+    live = REPO / "tools" / "launchd"
+    plists = sorted(live.glob(f"{PREFIX}*.plist")) + sorted((live / "disarmed").glob(f"{PREFIX}*.plist"))
+    assert len(plists) >= 14, len(plists)
+    for p in plists:
+        args = " ".join(plistlib.loads(p.read_bytes())["ProgramArguments"])
+        assert "/opt/homebrew/bin/python3" not in args, p.name
+        assert "__PYTHON__" in args, p.name
+
+
+def test_install_fills_the_interpreter_from_launchd_python(tmp_path):
+    src, agents, _, _ = _tree(tmp_path, standing=(), disarmed=())
+    _real_templates(src)
+    r = _env_with(tmp_path, LAUNCHD_PYTHON="/usr/local/bin/python3")
+    assert r.returncode == 0, r.stderr
+    rendered = list(agents.iterdir())
+    assert len(rendered) >= 14
+    for p in rendered:
+        text = p.read_text(encoding="utf-8")
+        assert "__PYTHON__" not in text, p.name
+        assert "/usr/local/bin/python3" in " ".join(
+            plistlib.loads(p.read_bytes())["ProgramArguments"]), p.name
+
+
+@pytest.mark.parametrize("bad", ["python3", "/usr/local/my bin/python3", "/x/py$3",
+                                 "/x/py\tthon"])
+def test_an_interpreter_that_is_not_one_absolute_word_is_refused(tmp_path, bad):
+    src, agents, calls, _ = _tree(tmp_path, standing=("career-scan",), disarmed=())
+    r = _env_with(tmp_path, LAUNCHD_PYTHON=bad)
+    assert r.returncode != 0, bad
+    assert "python" in r.stderr.lower(), r.stderr
+    assert list(agents.iterdir()) == []
+    assert not calls.exists()
+
+
+def test_a_fresh_install_loads_only_the_default_set(tmp_path):
+    src, agents, _, _ = _tree(tmp_path, standing=("career-scan",), disarmed=(),
+                              optional=("gmail-fetch-personal", "booking-tracker"))
+    r, log = _sh(tmp_path, "install")
+    assert r.returncode == 0, r.stderr
+    assert sorted(p.name for p in agents.iterdir()) == [f"{PREFIX}career-scan.plist"]
+    assert not any("gmail-fetch-personal" in l or "booking-tracker" in l for l in log), log
+    assert "arm" in r.stdout and "booking-tracker" in r.stdout, r.stdout
+
+
+def test_an_optional_job_already_installed_is_reinstalled(tmp_path):
+    # The owner's machine: every job is already installed, so a reinstall changes nothing.
+    src, agents, _, _ = _tree(tmp_path, standing=("career-scan",), disarmed=(),
+                              optional=("booking-tracker",))
+    (agents / f"{PREFIX}booking-tracker.plist").write_text("old render", encoding="utf-8")
+    r, log = _sh(tmp_path, "install")
+    assert r.returncode == 0, r.stderr
+    assert (agents / f"{PREFIX}booking-tracker.plist").read_text(encoding="utf-8") == "optional booking-tracker"
+    assert f"load {agents / (PREFIX + 'booking-tracker.plist')}" in log
+
+
+def test_arming_an_optional_job_installs_it_and_install_keeps_it(tmp_path):
+    src, agents, _, _ = _tree(tmp_path, standing=("career-scan",), disarmed=(),
+                              optional=("booking-tracker",))
+    r, _ = _sh(tmp_path, "arm", "booking-tracker")
+    assert r.returncode == 0, r.stderr
+    assert (src / f"{PREFIX}booking-tracker.plist").exists(), "an optional plist stays put"
+    r, log = _sh(tmp_path, "install")
+    assert sorted(p.name for p in agents.iterdir()) == [
+        f"{PREFIX}booking-tracker.plist", f"{PREFIX}career-scan.plist"]
+
+
+def test_status_lists_optional_jobs_with_the_arm_line(tmp_path):
+    _tree(tmp_path, standing=("career-scan",), disarmed=(), optional=("booking-tracker",))
+    r, _ = _sh(tmp_path, "status")
+    assert r.returncode == 0, r.stderr
+    assert "Optional" in r.stdout and "booking-tracker" in r.stdout, r.stdout
+
+
+def test_the_real_default_set_is_the_generic_jobs_only():
+    live = REPO / "tools" / "launchd"
+    default = sorted(p.name[len(PREFIX):-len(".plist")] for p in live.glob(f"{PREFIX}*.plist")
+                     if DEFAULT_MARK in p.read_text(encoding="utf-8"))
+    assert default == ["automation-health", "career-scan"], default
+    for p in (live / "disarmed").glob("*.plist"):
+        assert DEFAULT_MARK not in p.read_text(encoding="utf-8"), p.name
+
+
+def test_the_watchdog_expects_defaults_and_installed_optional_jobs_only(tmp_path):
+    _tree(tmp_path, standing=("career-scan",), disarmed=(),
+          optional=("booking-tracker", "gmail-fetch-personal"))
+    agents = tmp_path / "LaunchAgents"
+    assert cah.expected_jobs(tmp_path / "repo", launch_agents=agents) == {"career-scan"}
+    (agents / f"{PREFIX}booking-tracker.plist").write_text("x", encoding="utf-8")
+    assert cah.expected_jobs(tmp_path / "repo", launch_agents=agents) == {
+        "career-scan", "booking-tracker"}
+
+
+def test_no_standing_plist_says_it_lives_in_disarmed():
+    # SU-3: the morning-page plist sat in the standing set while its comment said it lived
+    # in disarmed/ and was not installed.
+    live = REPO / "tools" / "launchd"
+    for p in live.glob(f"{PREFIX}*.plist"):
+        text = p.read_text(encoding="utf-8")
+        assert "it lives in disarmed/" not in text and "NOT installed" not in text, p.name
