@@ -31,7 +31,9 @@ EQUIVALENT MUTANTS ARE REAL
     Some mutants cannot change behavior (a redundant guard that a later check subsumes).
     Those may be allowlisted in `tools/mutation-allow.json`, but ONLY with a written
     reason. The reason is a required field, not a shrug: an allowlist without one is how
-    this decays back into "green means done."
+    this decays back into "green means done." An entry never covers a mutant that TIMED
+    OUT: that is a hang to bound in code, not a claim about behaviour. A matching entry
+    is named in `allowlist_ignored_timeouts` and the timeout still fails the run.
 
 USAGE
     PYTHONIOENCODING=utf-8 python3 tools/mutation_check.py tools/foo.py
@@ -42,7 +44,7 @@ USAGE
 
 EXIT CODES
     0  every mutant killed (or allowlisted with a reason)
-    2  at least one mutant SURVIVED, or an isolation run failed
+    2  at least one mutant SURVIVED or TIMED OUT, or an isolation run failed
     1  usage / setup error (no tests mapped, unparseable target, ...), or the target
        could not be put back: `code` is target_diverged (another process edited it
        during the run, and it was left as found) or target_not_restored
@@ -679,9 +681,15 @@ def acquire_run_lock(wait: float = 0.0) -> tuple[bool, str]:
 
 
 def _kill_process_group(proc: subprocess.Popen) -> None:
-    """SIGKILL the child's entire process group, falling back to the child alone."""
+    """SIGKILL the child's entire process group, falling back to the child alone.
+
+    The group id is proc.pid (every caller starts the child with start_new_session), NOT
+    os.getpgid(proc.pid): when pytest has exited but a grandchild still holds the pipe,
+    the leader is an unreaped zombie, getpgid raises ESRCH on macOS, and the fallback
+    below reaps it and sends nothing, orphaning the grandchild (Fable F3 on S4, verified
+    2026-11-29 with a probe on this machine)."""
     try:
-        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        os.killpg(proc.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError, OSError):
         try:
             proc.kill()
@@ -748,8 +756,10 @@ def dropped_env_names(environ=None, root: Path | None = None) -> list[str]:
 
 
 def _run_reaping_descendants(cmd: list[str], env: dict[str, str], timeout: int,
-                             cwd: str | Path | None = None) -> subprocess.CompletedProcess:
-    """subprocess.run, except a timeout kills the whole PROCESS GROUP.
+                             cwd: str | Path | None = None,
+                             stop_grace: float | None = None) -> subprocess.CompletedProcess:
+    """subprocess.run, except a timeout kills the whole PROCESS GROUP, and a stop asks it
+    to stop (SIGTERM, then SIGKILL after STOP_GRACE) so a mutation_check child restores.
 
     WHY THIS EXISTS (2026-09-06). `subprocess.run(timeout=...)` SIGKILLs only the DIRECT
     child. Here that child is pytest, and the tools pytest exercises spawn subprocesses of
@@ -774,21 +784,97 @@ def _run_reaping_descendants(cmd: list[str], env: dict[str, str], timeout: int,
     # own root, and its tests drive it against a throwaway fixture repo. Defaulting to
     # REPO_ROOT here silently ran the sweep's engine in the REAL tree during those tests,
     # so the stub engine recorded nothing and 18 tests failed on an empty call list.
-    proc = subprocess.Popen(cmd, cwd=str(cwd or REPO_ROOT), stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True, env=env,
-                            start_new_session=True)
+    held = _hold_stop_handlers()
     try:
-        out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        _kill_process_group(proc)
-        # Drain after the kill so the pipes close and no zombie is left behind. The
-        # group is already dead, so this returns immediately; the bound is paranoia.
+        proc = subprocess.Popen(cmd, cwd=str(cwd or REPO_ROOT), stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, env=env,
+                                start_new_session=True)
         try:
-            proc.communicate(timeout=10)
+            out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            pass
-        raise
+            _kill_process_group(proc)
+            # Drain after the kill so the pipes close and no zombie is left behind. The
+            # group is already dead, so this returns immediately; the bound is paranoia.
+            try:
+                proc.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+            raise
+        except BaseException:
+            # A STOP, not a timeout (S4 hybrid, 11-29; mutation.md 09:48 RULING). This
+            # process was told to stop (a handler raised SystemExit, or Ctrl-C). The
+            # child may be a mutation_check (mutation_sweep.py calls this runner) with a
+            # mutant on a live tool: SIGKILL would strand it. SIGTERM lets its handler
+            # restore the target; SIGKILL follows only after STOP_GRACE.
+            _stop_process_group(proc, STOP_GRACE if stop_grace is None else stop_grace)
+            raise
+    finally:
+        _release_stop_handlers(held)
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
+# How long a stopped child gets to restore its target before SIGKILL. A mutation_check
+# restore is one file write and a read-back; 30 s covers a loaded machine. A caller whose
+# child is itself a runner (mutation_sweep -> mutation_check -> pytest) must wait longer
+# than the child's own grace plus its drain, or it kills the child before the child kills
+# its pytest group, which is in another session (Fable F1 on S4): see NESTED_STOP_GRACE.
+STOP_GRACE = 30
+STOP_DRAIN = 10
+NESTED_STOP_GRACE = STOP_GRACE + STOP_DRAIN + 5
+
+
+def _raise_stop(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
+def _hold_stop_handlers() -> dict:
+    """While the test run is alive, a stop signal that would kill this interpreter
+    outright (the default action) raises SystemExit instead, so the stop path above runs
+    and the test group is not orphaned (S10, 11-28: a pytest ran on at ppid 1 for 16
+    minutes). A handler someone installed is left alone. Off the main thread: nothing."""
+    held = {}
+    for sig in _HELD_SIGNALS:
+        try:
+            if signal.getsignal(sig) == signal.SIG_DFL:
+                signal.signal(sig, _raise_stop)
+                held[sig] = signal.SIG_DFL
+        except (ValueError, OSError):
+            pass
+    return held
+
+
+def _release_stop_handlers(held: dict) -> None:
+    """Put SIG_DFL back only where our handler is still the one installed."""
+    for sig, prev in held.items():
+        try:
+            if signal.getsignal(sig) is _raise_stop:
+                signal.signal(sig, prev)
+        except (ValueError, OSError):
+            pass
+
+
+def _stop_process_group(proc: subprocess.Popen, grace: float) -> None:
+    """SIGTERM the child's group, wait up to STOP_GRACE, then SIGKILL whatever is left.
+    The group id is the child's pid (start_new_session), so the final kill reaches
+    grandchildren even after the child itself has exited. The SIGKILL sits in `finally`,
+    so a second stop during the grace ends the wait early but never skips the kill."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+    try:
+        proc.communicate(timeout=grace)
+    except BaseException:
+        pass
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+        try:
+            proc.communicate(timeout=STOP_DRAIN)
+        except BaseException:
+            pass
 
 
 def run_tests(test_files: list, timeout: int,
@@ -2224,6 +2310,57 @@ def worktree_argv(argv: list[str]) -> list[str]:
     return [_in_repo(a) for a in argv if not _is_in_worktree_flag(a)]
 
 
+def git_blob_id(data: bytes) -> str:
+    """The id git gives `data` as a blob (`git hash-object`, SHA-1 object format), computed
+    here so a file outside any repo, or a run with no git, still gets one."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def run_identity(target: Path, original: str, test_files: list,
+                 root: Path | None = None) -> tuple[str | None, dict[str, str]]:
+    """(HEAD commit, {path: blob id}) for the files this run measures.
+
+    WHY (S1/S7 follow-up, 11-28): the JSON named no commit, so design_checklist's
+    mutation-record took the run's commit as a typed --run-commit, a number a session
+    could get wrong. The target's blob is of its bytes when the run started (the
+    content it measures, which differs from HEAD's when the file has uncommitted
+    edits); each test file's blob likewise. Paths are repo-relative
+    where the file is inside the repo, absolute otherwise. The commit is None when git
+    cannot answer (not a repo, no git), never a guess.
+    """
+    root = Path(root or REPO_ROOT)
+    commit = None
+    try:
+        r = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=str(root),
+                           env=_env_without_git(), capture_output=True, text=True,
+                           timeout=15)
+        if r.returncode == 0 and r.stdout.strip():
+            commit = r.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    def key(path: Path) -> str:
+        q = Path(path).resolve()
+        try:
+            return q.relative_to(root.resolve()).as_posix()
+        except ValueError:
+            return str(q)
+
+    # Bytes, not `original`: read_text translates newlines, so a CRLF target hashed from
+    # it was not git's id (Fable r1 F4 on S13o, ported from 1afa798a). Called before any
+    # mutant is written, so the file on disk holds the content the run measures.
+    try:
+        blobs = {key(target): git_blob_id(Path(target).read_bytes())}
+    except OSError:
+        blobs = {key(target): git_blob_id(original.encode("utf-8"))}
+    for t in test_files:
+        try:
+            blobs[key(t)] = git_blob_id(Path(t).read_bytes())
+        except OSError:
+            blobs[key(t)] = None
+    return commit, blobs
+
+
 def _env_without_git() -> dict[str, str]:
     """The environment minus GIT_*. An inherited GIT_DIR (a hook, a caller's override)
     would make `git worktree add HEAD` read another checkout's HEAD (Grok 214344b883 F2)."""
@@ -2623,6 +2760,9 @@ def main() -> int:
                          indent=2))
         return 0
 
+    # Taken before the baseline: what the run measured, not what the tree holds after it.
+    run_commit, blobs = run_identity(target, original, test_files)
+
     # Baseline: the suite must be green BEFORE mutating, or every result is meaningless.
     baseline_details: dict = {}
     baseline_started = time.monotonic()
@@ -2649,6 +2789,7 @@ def main() -> int:
 
     survived, killed, allowed, weak = [], 0, [], []
     unclassified, timed_out = [], []
+    ignored_timeouts: list = []     # allowlist entries matching a timed-out mutant
     diverged = False
     control_per_file: dict[str, int] = {}
     control_refusal: list[str] | None = None
@@ -2879,6 +3020,12 @@ def main() -> int:
                 # that a suite protects a behaviour it does not. A mutant that really does
                 # hang is named here instead, where someone can read it.
                 timed_out.append(entry)
+                # The allowlist never covers one (org 67 ruling, 11-28, on org 1e's 15:13
+                # precedent: bound the loop in code). Before, timeouts were never looked
+                # up, so an entry for one was inert and read as an accepted survivor
+                # (Fable r4 F4 on S3); now a matching entry is named, not obeyed.
+                if key in allow and str(allow[key]).strip():
+                    ignored_timeouts.append({**entry, "reason": allow[key]})
             else:
                 killed += 1
                 # Killed WITHOUT an assertion firing: the suite noticed the mutation
@@ -2953,11 +3100,16 @@ def main() -> int:
         # True means: put back to the pre-run content AND read back. Not inferred.
         "target_restored": True,
         "target_matched_head_at_start": head_matched,
+        # The commit and the blob of every file measured (run_identity), so a record is
+        # tied to a tree without a typed commit.
+        "run_commit": run_commit,
+        "blobs": blobs,
         "tests": [str(t) for t in test_files],
         "killed": killed,
         "survived": len(survived),
         "timed_out": len(timed_out),
         "timed_out_mutants": timed_out,
+        "allowlist_ignored_timeouts": ignored_timeouts,
         "timeout": args.timeout,
         # The unmutated suite's own duration: the margin every mutant run has under the
         # same limit, and the only measurement of how much slower a night run is.
@@ -3036,8 +3188,11 @@ def main() -> int:
             # stopped early; they stay in their own fields.
             result["status"] = "incomplete"
 
-    # An unfinished run is not a pass: exit 2 so nothing reads it as green.
-    hard_fail = bool(survived) or bool(result.get("isolation_failures")) or bool(unfinished)
+    # An unfinished run is not a pass: exit 2 so nothing reads it as green. Nor is a run
+    # with a timed-out mutant (org 67 ruling, 11-28): it exited 0 with status
+    # mutants_timed_out, which a caller reading only the exit code took as a pass.
+    hard_fail = (bool(survived) or bool(result.get("isolation_failures")) or bool(unfinished)
+                 or bool(timed_out))
     if args.strict:
         hard_fail = hard_fail or bool(weak) or bool(audit["assertion_free"]) \
             or bool(audit["tautological"])

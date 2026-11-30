@@ -416,7 +416,7 @@ def test_load_session_outside_any_window_is_unchanged(tmp_path, conf, monkeypatc
     write_session(tmp_path, "s1", [assistant(0), human(1, "that's wrong, the board is stale")])
     s = rm.load_session(tmp_path / "s1.jsonl", *map(rm.parse_ts, WINDOW))
     assert s.sealed_excluded == 0
-    assert [x["catcher_class"] for x in rm.failures(s, names={}, org_names=set())] == ["nick"]
+    assert [x["catcher_class"] for x in rm.failures(s, names={}, org_names=set())] == ["user"]
 
 
 # Codex 2026-11-26 round 3 F1 (P0): a supplied config turned the guard off, so the round-2

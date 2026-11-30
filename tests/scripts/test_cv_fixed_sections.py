@@ -1,5 +1,9 @@
 """9b: tools/cv_fixed_sections.py blocks a CV whose fixed sections came from an older CV.
 
+The fixed lines are the USER's, read from their own data/profile.md `## CV defaults` sections
+(F45, 2026-11-29: a second user could pass the gate only by copying the owner's Skills line
+and Building entry onto their CV). A user with no defaults gets no fixed-section requirement.
+
 Placeholder CV content only (public repo).
 """
 import subprocess
@@ -13,42 +17,102 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools"))
 import cv_fixed_sections as cfs  # noqa: E402
 
-SKILLS = "*Operating:* a, b. *Data:* SQL. *Building with AI:* c."
-SKILL_MD = f"# x\n\n- **Skills section:** fixed:\n  `{SKILLS}`\n  - other text with `code`\n"
+SKILLS = "*Group one:* a, b. *Group two:* SQL. *Group three:* c."
+HANDLE = "example-user"
 
 
-def cv(skills=SKILLS, building="(github.com/example)\n- one\n- two", drop=None):
+def profile(skills=SKILLS, building=True, github=HANDLE, extra=""):
+    parts = ["# Profile", "", "- **Name:** Alex Example", "- **Location:** Austin, TX"]
+    if github is not None:
+        parts.append(f"- **GitHub:** https://github.com/{github}")
+    parts.append("")
+    if building:
+        parts += ["## CV defaults: Building bullets", "", "- **App (bullet 1):** an app.", ""]
+    if skills is not None:
+        parts += [cfs.SKILLS_HEADING, "", f"`{skills}`", ""]
+    parts += ["## Languages", "", "- English", extra]
+    return "\n".join(parts)
+
+
+def cv(skills=SKILLS, building=f"(github.com/{HANDLE})\n- one\n- two", drop=None):
     entries = [{"label": "Building", "details": building}, {"label": "Skills", "details": skills},
                {"label": "Hobbies", "details": "Running"}]
     entries = [e for e in entries if e["label"] != drop]
     return {"cv": {"name": "Alex Example", "sections": {"ADDITIONAL INFORMATION": entries}}}
 
 
-def test_the_real_skill_states_exactly_one_fixed_line():
-    line = cfs.fixed_skills(cfs.SKILL.read_text(encoding="utf-8"))
-    assert line and line.startswith("*Operating:*") and "*Building with AI:*" in line
+# ------------------------------------------------------------------ spec from the profile
+
+def test_spec_reads_the_users_own_lines():
+    assert cfs.spec(profile()) == {"skills": SKILLS, "building": True, "github": HANDLE}
 
 
-def test_fixed_skills_needs_exactly_one():
-    assert cfs.fixed_skills(SKILL_MD) == SKILLS
-    assert cfs.fixed_skills("no line") is None
-    assert cfs.fixed_skills(SKILL_MD + f"  `{SKILLS} extra`\n") is None
+def test_a_profile_with_no_defaults_requires_nothing():
+    s = cfs.spec(profile(skills=None, building=False, github=None))
+    assert s == {"skills": None, "building": False, "github": ""}
+    assert cfs.check({"cv": {"sections": {}}}, s) == []
+
+
+def test_the_skills_line_is_read_only_from_its_own_section():
+    # A backticked line under another heading is not the Skills line.
+    text = profile(skills=None, extra="\n`*Group one:* stray.`\n")
+    assert cfs.spec(text)["skills"] is None
+
+
+def test_the_skills_section_ends_at_the_next_heading():
+    text = profile(skills=None) + f"\n{cfs.SKILLS_HEADING}\n\n`{SKILLS}`\n\n## Later\n\n`other`\n"
+    assert cfs.spec(text)["skills"] == SKILLS
+
+
+def test_two_skills_lines_are_ambiguous():
+    text = profile().replace(f"`{SKILLS}`", f"`{SKILLS}`\n`{SKILLS} extra`")
+    with pytest.raises(cfs.SpecError):
+        cfs.spec(text)
+
+
+def test_a_skills_heading_with_no_line_is_an_error():
+    text = profile().replace(f"`{SKILLS}`", "no backticks here")
+    with pytest.raises(cfs.SpecError):
+        cfs.spec(text)
+
+
+def test_the_skill_file_carries_no_fixed_skills_line():
+    """F45 source fix: the user's fixed line lives in their profile, never in the tracked skill."""
+    text = cfs.SKILL.read_text(encoding="utf-8")
+    assert cfs.SKILLS_HEADING in text
+
+
+# ------------------------------------------------------------------ check
+
+FULL = {"skills": SKILLS, "building": True, "github": HANDLE}
 
 
 def test_a_correct_cv_passes():
-    assert cfs.check(cv(), SKILLS) == []
-    assert cfs.check(cv(skills=f"  {SKILLS}  "), SKILLS) == []
+    assert cfs.check(cv(), FULL) == []
+    assert cfs.check(cv(skills=f"  {SKILLS}  "), FULL) == []
+    assert cfs.check(cv(building=f"(GitHub.com/{HANDLE.upper()})\n- a"), FULL) == []
 
 
 @pytest.mark.parametrize("kw,needle", [
-    ({"skills": "*Operating:* old. *Data:* SQL."}, "Skills details differ"),
+    ({"skills": "*Group one:* old. *Group two:* SQL."}, "Skills details differ"),
     ({"building": "- one\n- two"}, "Building details must start with"),
+    ({"building": "(github.com/someone-else)\n- one"}, "Building details must start with"),
+    ({"building": f"(github.com/{HANDLE}x)\n- one"}, "Building details must start with"),
     ({"drop": "Skills"}, "no Skills entry"),
     ({"drop": "Building"}, "no Building entry"),
 ])
 def test_each_problem(kw, needle):
-    problems = cfs.check(cv(**kw), SKILLS)
+    problems = cfs.check(cv(**kw), FULL)
     assert len(problems) == 1 and needle in problems[0]
+
+
+def test_each_requirement_is_off_when_the_profile_does_not_set_it():
+    assert cfs.check(cv(drop="Skills"), dict(FULL, skills=None)) == []
+    assert cfs.check(cv(skills="anything"), dict(FULL, skills=None)) == []
+    assert cfs.check(cv(drop="Building"), dict(FULL, building=False)) == []
+    # Building set but no GitHub line: an entry is required, no handle prefix is.
+    assert cfs.check(cv(building="Apps\n- one\n- two"), dict(FULL, github="")) == []
+    assert "no Building entry" in cfs.check(cv(drop="Building"), dict(FULL, github=""))[0]
 
 
 def test_entries_tolerates_odd_shapes():
@@ -58,33 +122,184 @@ def test_entries_tolerates_odd_shapes():
     assert cfs.entries({"cv": {"sections": {"ADDITIONAL INFORMATION": ["text", {"x": 1}]}}}) == {}
 
 
-def _run(tmp_path, data, skill=SKILL_MD):
+# ------------------------------------------------------------------ CLI
+
+TOOL = str(REPO / "tools" / "cv_fixed_sections.py")
+
+
+def _run(tmp_path, data, prof=None):
     y = tmp_path / "cv.yaml"
     y.write_text(data if isinstance(data, str) else yaml.safe_dump(data))
-    s = tmp_path / "SKILL.md"
-    s.write_text(skill)
-    return subprocess.run([sys.executable, str(REPO / "tools" / "cv_fixed_sections.py"), str(y),
-                           "--skill", str(s)], capture_output=True, text=True, timeout=60)
+    p = tmp_path / "profile.md"
+    p.write_text(profile() if prof is None else prof)
+    return subprocess.run([sys.executable, TOOL, str(y), "--profile", str(p)],
+                          capture_output=True, text=True, timeout=60)
 
 
 def test_cli_exit_codes(tmp_path):
     ok = _run(tmp_path, cv())
     assert ok.returncode == 0 and "fixed sections OK" in ok.stdout
+    assert "Skills: checked" in ok.stdout and "Building: checked" in ok.stdout
     bad = _run(tmp_path, cv(skills="old line"))
     assert bad.returncode == 2 and "BLOCKED" in bad.stderr and "expected:" in bad.stderr
     assert _run(tmp_path, "a: [unclosed").returncode == 1
-    nospec = _run(tmp_path, cv(), skill="nothing here")
-    assert nospec.returncode == 1 and "exactly one fixed" in nospec.stderr
-    missing = subprocess.run([sys.executable, str(REPO / "tools" / "cv_fixed_sections.py"),
-                              str(tmp_path / "nope.yaml")], capture_output=True, text=True, timeout=60)
-    assert missing.returncode == 1 and "cannot read" in missing.stderr
-    noskill = subprocess.run([sys.executable, str(REPO / "tools" / "cv_fixed_sections.py"),
-                              str(tmp_path / "cv.yaml"), "--skill", str(tmp_path / "x.md")],
+    two = _run(tmp_path, cv(), prof=profile().replace(f"`{SKILLS}`", f"`{SKILLS}`\n`x`"))
+    assert two.returncode == 1 and "exactly one" in two.stderr
+    missing = subprocess.run([sys.executable, TOOL, str(tmp_path / "nope.yaml"),
+                              "--profile", str(tmp_path / "profile.md")],
                              capture_output=True, text=True, timeout=60)
-    assert noskill.returncode == 1 and "cannot read" in noskill.stderr
+    assert missing.returncode == 1 and "cannot read" in missing.stderr
+    noprof = subprocess.run([sys.executable, TOOL, str(tmp_path / "cv.yaml"),
+                             "--profile", str(tmp_path / "x.md")],
+                            capture_output=True, text=True, timeout=60)
+    assert noprof.returncode == 1 and "cannot read" in noprof.stderr
+
+
+def test_cli_a_second_user_with_no_defaults_passes_their_own_cv(tmp_path):
+    """F45 origin: their CV, with their own skills and no Building entry, exits 0."""
+    user_cv = {"cv": {"sections": {"ADDITIONAL INFORMATION": [
+        {"label": "Skills", "details": "SQL, Python, Tableau"}]}}}
+    r = _run(tmp_path, user_cv, prof=profile(skills=None, building=False, github=None))
+    assert r.returncode == 0, r.stderr
+    assert "Skills: not checked" in r.stdout and "Building: not checked" in r.stdout
+
+
+def test_cli_reads_the_repo_profile_by_default():
+    assert cfs.PROFILE == REPO / "data" / "profile.md"
 
 
 def test_the_skill_runs_it_before_the_first_render():
     text = cfs.SKILL.read_text(encoding="utf-8")
     i = text.index("tools/cv_fixed_sections.py")
     assert i < text.index("### Step 9b: Render PDF")
+
+
+def test_the_skill_and_framework_point_at_the_profile_defaults():
+    skill = cfs.SKILL.read_text(encoding="utf-8")
+    for heading in ("Skills line", "Summary voice", "Building bullets", "Building rules", "Rules"):
+        assert f"## CV defaults: {heading}" in skill, heading
+    assert "## CV defaults" in FRAMEWORK.read_text(encoding="utf-8")
+
+
+# ------------------------------------------------------------------ Fable r1 (2026-11-29)
+
+@pytest.mark.parametrize("heading", ["## CV defaults: Skills Line", "## CV defaults: skills line",
+                                     "## CV defaults: Skills line (2026-09-23)",
+                                     "## CV defaults: Building Bullets"])
+def test_a_near_miss_heading_fails_closed(heading):
+    """F2: a misspelled heading used to switch its check off silently (exit 0, 'not checked')."""
+    text = profile(skills=None, building=False) + f"\n{heading}\n\n`{SKILLS}`\n"
+    with pytest.raises(cfs.SpecError):
+        cfs.spec(text)
+
+
+def test_a_known_heading_twice_fails_closed():
+    text = profile() + f"\n{cfs.SKILLS_HEADING}\n\n`{SKILLS}`\n"
+    with pytest.raises(cfs.SpecError):
+        cfs.spec(text)
+
+
+def test_every_documented_heading_is_known():
+    text = profile() + "".join(f"\n## CV defaults: {h}\n\nx\n" for h in
+                               ("Summary voice", "Building rules", "Rules"))
+    assert cfs.spec(text)["skills"] == SKILLS
+
+
+@pytest.mark.parametrize("details", ["", "   ", "- one\n- two", "  - one"])
+def test_building_with_no_handle_still_needs_a_lead_line(details):
+    """F3: with no GitHub line, empty details or a leading '- ' (rendered as a literal hyphen)
+    used to pass."""
+    problems = cfs.check(cv(building=details), dict(FULL, github=""))
+    assert len(problems) == 1 and "Building" in problems[0]
+
+
+def test_building_with_no_handle_passes_with_a_lead_line():
+    assert cfs.check(cv(building="Two apps\n- one\n- two"), dict(FULL, github="")) == []
+
+
+def test_the_skill_scaffold_makes_the_github_line_conditional():
+    """F5: the YAML scaffold said every Building entry starts with the GitHub line."""
+    text = cfs.SKILL.read_text(encoding="utf-8")
+    scaffold = text[text.index("ADDITIONAL INFORMATION:"):text.index("- label: Skills")]
+    assert "only when" in scaffold.lower() and "github line" in scaffold.lower()
+
+
+FRAMEWORK = REPO / "framework" / "application-workflow.md"
+
+
+OLD_REV = "71807344"   # main on 2026-11-29, the last commit whose files fixed one person's CV
+# Lines at OLD_REV that held one person's CV rules and left the skill and framework on this
+# branch. Line numbers in an immutable commit, so the needles never sit in this file's text.
+OWNER_LINES = {
+    ".claude/skills/generate-cv/SKILL.md":
+        [125, 128, 129, 130, 131, 133, 134, 135, 137, 138, 140, *range(155, 163), *range(165, 172)],
+    "framework/application-workflow.md": [136, 137, 138, 139, 140, 144, 149, 216, 247, 248],
+}
+
+
+def _git(*args):
+    return subprocess.run(["git", *args], cwd=str(REPO), capture_output=True, text=True, timeout=60)
+
+
+def _old_text(path):
+    """The file at OLD_REV. A shallow clone lacks the commit: skip with the reason. Any other
+    failure to read it fails, so the check can never pass by not running."""
+    shallow = _git("rev-parse", "--is-shallow-repository")
+    if shallow.returncode == 0 and shallow.stdout.strip() == "true":
+        pytest.skip(f"shallow clone: {OLD_REV} is not available, so the removed lines cannot be read")
+    anc = _git("merge-base", "--is-ancestor", OLD_REV, "HEAD")
+    assert anc.returncode == 0, f"{OLD_REV} is not an ancestor of HEAD: {anc.stderr.strip()}"
+    shown = _git("show", f"{OLD_REV}:{path}")
+    assert shown.returncode == 0, f"cannot read {OLD_REV}:{path}: {shown.stderr.strip()}"
+    return shown.stdout
+
+
+@pytest.mark.parametrize("path", sorted(OWNER_LINES))
+def test_no_removed_owner_cv_line_comes_back(path):
+    """F45 and Fable r1 F1: one person's CV rules left the tracked skill and framework for
+    that person's own gitignored profile. None of those lines may return verbatim (a revert,
+    or a copy from an old CV spec)."""
+    old = _old_text(path).split("\n")
+    now = (REPO / path).read_text(encoding="utf-8")
+    needles = [old[n - 1].strip() for n in OWNER_LINES[path]]
+    assert all(len(x) >= 20 for x in needles), "a pinned line is too short to be a needle"
+    back = [x[:60] for x in needles if x in now]
+    assert back == [], back
+
+
+@pytest.mark.parametrize("spacing", ["## CV defaults:  Skills line", "## CV defaults:Skills line",
+                                     "## CV defaults: Skills line  "])
+def test_a_whitespace_variant_of_a_known_heading_is_still_read(spacing):
+    """Fable r2 (below P0, ORG ruled fix): the heading enumerator accepted these spacings as
+    'Skills line' while the section reader looked for one exact space, so the Skills check
+    switched off with 'not checked'."""
+    text = profile(skills=None) + f"\n{spacing}\n\n`{SKILLS}`\n"
+    assert cfs.spec(text)["skills"] == SKILLS
+
+
+def test_a_bare_defaults_heading_does_not_reach_the_next_line():
+    """'## CV defaults:' alone, then a line 'Skills line', is an unknown (empty) heading,
+    never the Skills section."""
+    text = profile(skills=None) + f"\n## CV defaults:\nSkills line\n\n`{SKILLS}`\n"
+    with pytest.raises(cfs.SpecError):
+        cfs.spec(text)
+
+
+def test_it_runs_as_a_module_from_the_repo_root():
+    """`python3 -m tools.cv_fixed_sections` (and any `import tools.cv_fixed_sections`) needs
+    the module's own sys.path line to reach facts.py; mutation run 2026-11-29 found no test
+    that ran it that way."""
+    r = subprocess.run([sys.executable, "-m", "tools.cv_fixed_sections", "--help"], cwd=str(REPO),
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+
+
+def test_the_skill_names_no_target_title_of_the_machine_owner():
+    """The /generate-cv examples name no title from the machine owner's own goals: a title
+    there is one person's search target in a public file (audit-pii 2026-11-30, the same class
+    as /research-company's check, whose reader this reuses)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from test_research_company_skill import _owner_target_titles
+    skill = (REPO / ".claude" / "skills" / "generate-cv" / "SKILL.md").read_text(encoding="utf-8")
+    present = [t for t in _owner_target_titles() if t in skill]
+    assert present == [], f"{len(present)} of the owner's target titles appear in the skill"

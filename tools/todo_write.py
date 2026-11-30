@@ -96,6 +96,22 @@ TODOS_FILE = "data/job-todos.md"
 PIPELINE_FILE = "data/job-pipeline.md"
 COMPLETED_HEADER = "| Task | Priority | Completed | Notes |"
 COMPLETED_SEP = "| --- | --- | --- | --- |"
+# What `add` starts from when there is no to-do file (a new user's first to-do).
+NEW_TODOS_TEXT = """# Job Search To-Dos
+
+> Managed by the `/todo` skill. Manual edits are fine.
+> Priority: High | Med | Low — Status: Pending → In Progress → Done
+
+## Active
+
+| Task | Priority | Due | Status | Notes |
+| --- | --- | --- | --- | --- |
+
+## Completed
+
+| Task | Priority | Completed | Notes |
+| --- | --- | --- | --- |
+"""
 
 
 
@@ -386,7 +402,15 @@ def cmd_add(args: list[str], todos_path: Path) -> None:
         priority = "Med"
 
     refuse_wrong_weekdays(task, notes)
-    content, lines = load_todos(todos_path)
+    # A new user's first to-do (SU-9, 2026-11-29): no file yet, so `add` starts it. Every
+    # other command still refuses on a missing file.
+    # Absent only: an EXISTING empty file is refused by load_todos, never written over (1.F2).
+    created = not todos_path.exists()
+    if created:
+        content = NEW_TODOS_TEXT
+        lines = content.splitlines()
+    else:
+        content, lines = load_todos(todos_path)
 
     act_start, act_end = find_section(lines, "## Active")
     if act_start == -1:
@@ -404,12 +428,12 @@ def cmd_add(args: list[str], todos_path: Path) -> None:
 
     pos = table_insert_pos(lines, act_start, act_end, is_data_row)
     lines.insert(pos, fmt_active(task, priority, due, "Pending", notes))
-    save_lines(todos_path, lines, content)
+    save_lines(todos_path, lines, content)   # write_atomic makes data/ (md_table.py:54)
 
     result: dict = {
         "status": "ok", "action": "added",
-        "summary": f"Added: {task} [{priority}]",
-        "task": task, "priority": priority, "due": due,
+        "summary": f"Added: {task} [{priority}]" + (f" (created {TODOS_FILE})" if created else ""),
+        "task": task, "priority": priority, "due": due, "created_file": created,
     }
     if warning:
         result["warning"] = warning

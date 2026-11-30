@@ -31,9 +31,9 @@ def policy(monkeypatch):
 
 
 @pytest.mark.parametrize("loc,band,role_ok", [
-    ("New York, NY", "sf", True), ("NYC", "sf", True), ("Brooklyn, NY", "sf", True),
-    ("N.Y.C.", "sf", True), ("San Francisco / New York", "sf", True),
-    ("Jersey City, NJ", "peninsula", False), ("Long Island, NY", "bay", True),
+    ("New York, NY", "home", True), ("NYC", "home", True), ("Brooklyn, NY", "home", True),
+    ("N.Y.C.", "home", True), ("San Francisco / New York", "home", True),
+    ("Jersey City, NJ", "nearby", False), ("Long Island, NY", "region", True),
     ("San Francisco, CA", "excluded", False), ("Remote - US", "remote", False), ("", "unknown", True),
 ])
 def test_a_new_york_policy_lists_new_york_roles(policy, loc, band, role_ok):
@@ -60,7 +60,7 @@ def test_a_policy_file_clears_the_note(policy):
 @pytest.mark.parametrize("text,why", [
     ("home: {}\n", "home.terms"),
     ("nearby: [a]\n", "home.terms"),
-    ("home: {terms: [nyc]}\nremote: pass\n", "only 'drop'"),
+    ("home: {terms: [nyc]}\nremote: keep\n", "remote: drop or pass"),
     ("home: {terms: [nyc]}\ncity: x\n", "unknown key"),
     ("home: {terms: [nyc, '']}\n", "non-empty"),
     ("home: {terms: nyc}\n", "list"),
@@ -79,7 +79,7 @@ def test_an_edited_policy_is_reread(policy, tmp_path):
     p = tmp_path / "location.yaml"
     p.write_text("home: {terms: [boston]}\n")
     policy(p)
-    assert cs.location_band("Boston, MA") == "sf"
+    assert cs.location_band("Boston, MA") == "home"
     p.write_text("home: {terms: [chicago]}\n")
     os.utime(p, ns=(p.stat().st_mtime_ns + 10**9,) * 2)
     assert cs.location_band("Boston, MA") == "excluded"
@@ -87,8 +87,8 @@ def test_an_edited_policy_is_reread(policy, tmp_path):
 
 def test_not_after_stops_a_home_match(policy):
     policy(FIX / "sf-policy.yaml")
-    assert cs.location_band("South San Francisco, CA") == "peninsula"
-    assert cs.location_band("South San Francisco / San Francisco") == "sf"
+    assert cs.location_band("South San Francisco, CA") == "nearby"
+    assert cs.location_band("South San Francisco / San Francisco") == "home"
 
 
 def test_the_example_template_is_a_valid_policy():
@@ -178,15 +178,15 @@ def test_the_policy_is_read_once_until_the_file_changes(policy, tmp_path, monkey
     q = tmp_path / "other.yaml"
     q.write_text("home: {terms: [chicago]}\n")
     monkeypatch.setenv(cs.LOCATION_CONFIG_ENV, str(q))   # not policy(): that clears the cache
-    assert cs.location_band("Chicago") == "sf"
+    assert cs.location_band("Chicago") == "home"
     cs.location_band("Boston, MA")
     assert len(cs._CACHE) == 1
 
 
 @pytest.mark.parametrize("text,loc,band", [
-    ("home: {terms: ['washington, dc']}\n", "Washington, DC", "sf"),          # 1747.F1 (item 8)
-    ("home: {terms: [winston-salem]}\n", "Winston-Salem, NC", "sf"),
-    ("home: {terms: [dc], aliases: {'d.c.': dc}}\n", "Washington D.C.", "sf"),
+    ("home: {terms: ['washington, dc']}\n", "Washington, DC", "home"),          # 1747.F1 (item 8)
+    ("home: {terms: [winston-salem]}\n", "Winston-Salem, NC", "home"),
+    ("home: {terms: [dc], aliases: {'d.c.': dc}}\n", "Washington D.C.", "home"),
 ])
 def test_policy_terms_are_normalised_like_locations(policy, tmp_path, text, loc, band):
     p = tmp_path / "location.yaml"
@@ -224,19 +224,141 @@ def _pol(tmp_path, body):
 def test_alias_and_region_terms_match_whole_words_only(tmp_path):          # r2 1353 G3 F2, F3
     pol = _pol(tmp_path, "home:\n  terms: [new york]\n  aliases: {ny: new york}\nregion: [ny]\n")
     assert cs.location_band("NYC", pol) == "excluded"          # not 'new yorkc', not home by accident
-    assert cs.location_band("NY", pol) == "sf"
+    assert cs.location_band("NY", pol) == "home"
     assert cs.location_band("Sunnyvale, CA", pol) == "excluded"
     pol2 = _pol(tmp_path, "home:\n  terms: [new york]\nnearby: [rye]\n")
-    assert cs.location_band("Rye, NY", pol2) == "peninsula"
+    assert cs.location_band("Rye, NY", pol2) == "nearby"
     assert cs.location_band("Ryegate, VT", pol2) == "excluded"
 
 
 def test_a_home_term_ending_in_a_period_matches(tmp_path):               # r2 1353 G3 F4, G1 F4
     pol = _pol(tmp_path, "home:\n  terms: [washington d.c.]\n")
-    assert cs.location_band("Washington D.C.", pol) == "sf"
-    assert cs.location_band("Washington D.C. (hybrid)", pol) == "sf"
+    assert cs.location_band("Washington D.C.", pol) == "home"
+    assert cs.location_band("Washington D.C. (hybrid)", pol) == "home"
 
 
 def test_an_alias_is_not_rewritten_inside_a_longer_word():                # r3 1416 G4 F2, G3 F1
     assert cs._alias_re("ny").sub("new york", "nyc") == "nyc"
     assert cs._alias_re("ny").sub("new york", "ny 10001") == "new york 10001"
+
+
+# --- remote: pass (S1 2026-11-29) ------------------------------------------------------------
+# A user who wants remote-only roles says `remote: pass`: the role gate lists them and the
+# company gate keeps a remote company, flagged. `drop` (the default) is unchanged.
+
+@pytest.mark.parametrize("loc", ["Remote", "Remote - US", "Fully remote", "Anywhere"])
+def test_remote_pass_lists_remote_only_roles(policy, tmp_path, loc):
+    p = tmp_path / "location.yaml"
+    p.write_text("home: {terms: [nyc, new york]}\nremote: pass\n")
+    policy(p)
+    assert cs.location_band(loc) == "remote"
+    assert geo_ok(loc) is True
+    g = cs.geo_gate(loc)
+    assert g["pass"] is True and g["excluded"] is False and g["flag"] is True
+
+
+def test_remote_pass_still_drops_an_office_outside_the_policy(policy, tmp_path):
+    p = tmp_path / "location.yaml"
+    p.write_text("home: {terms: [nyc]}\nremote: pass\n")
+    policy(p)
+    assert cs.location_band("San Francisco, CA") == "excluded"
+    assert geo_ok("San Francisco, CA") is False
+
+
+def test_remote_drop_is_still_the_default(policy, tmp_path):
+    p = tmp_path / "location.yaml"
+    p.write_text("home: {terms: [nyc]}\n")
+    policy(p)
+    assert cs.current_policy().remote == "drop"
+    assert geo_ok("Remote") is False and cs.geo_gate("Remote")["excluded"] is True
+
+
+# --- /setup-goals writes data/location.yaml through the loader (O5, S1 2026-11-29) ------------
+
+SCORER = REPO / "tools/career_scanner/company_scorer.py"
+
+
+def _write(root, *args):
+    r = subprocess.run([sys.executable, str(SCORER), "write-location", "--repo-root", str(root),
+                        *args], capture_output=True, text=True,
+                       env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    return r.returncode, (json.loads(r.stdout) if r.stdout.strip().startswith("{") else None), r
+
+
+NY = ["--home", "new york", "--home", "nyc", "--home", "brooklyn", "--alias", "n.y.c.=nyc",
+      "--nearby", "jersey city", "--region", "long island", "--remote", "drop",
+      "--check", "New York, NY", "--check", "San Francisco, CA", "--check", "Remote"]
+
+
+def test_a_new_york_answer_writes_a_policy_that_bands_new_york_home(tmp_path, policy):
+    (tmp_path / "data").mkdir()
+    code, out, r = _write(tmp_path, *NY)
+    assert code == 0, r.stderr
+    path = tmp_path / "data/location.yaml"
+    assert out["written"] == str(path)
+    assert out["checks"] == {"New York, NY": "home", "San Francisco, CA": "excluded",
+                             "Remote": "remote"}
+    policy(path)                                   # the scan's own loader reads it back
+    assert cs.location_band("Brooklyn, NY") == "home"
+    assert cs.location_band("N.Y.C.") == "home"
+    assert cs.location_band("San Francisco, CA") == "excluded"
+    assert geo_ok("Jersey City, NJ") is False and geo_ok("Long Island, NY") is True
+
+
+def test_an_existing_policy_is_not_replaced_without_replace(tmp_path):
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data/location.yaml").write_text("home: {terms: [boston]}\n")
+    code, out, _ = _write(tmp_path, *NY)
+    assert code == 1 and out["refused"].startswith("data/location.yaml exists")
+    assert (tmp_path / "data/location.yaml").read_text() == "home: {terms: [boston]}\n"
+    code, out, _ = _write(tmp_path, *NY, "--replace")
+    assert code == 0 and out["checks"]["New York, NY"] == "home"
+
+
+def test_a_policy_the_loader_refuses_is_never_written(tmp_path):
+    (tmp_path / "data").mkdir()
+    code, out, _ = _write(tmp_path, "--nearby", "jersey city")       # no home term
+    assert code == 2 and "home.terms" in out["error"]
+    assert not (tmp_path / "data/location.yaml").exists()
+    assert not list((tmp_path / "data").glob("*.tmp"))
+
+
+def test_setup_goals_may_run_its_location_writer():
+    # Fable r1 2045.F11: Step 5b runs the writer through Bash, and the skill's allowed-tools
+    # granted only Read and Write(data/goals.md), so the step could not run.
+    import re as _re
+    skill = (REPO / ".claude/skills/setup-goals/SKILL.md").read_text(encoding="utf-8")
+    front = skill.split("\n---", 1)[0]
+    allowed = _re.search(r"^allowed-tools:(.*)$", front, _re.M).group(1)
+    cmd = "PYTHONIOENCODING=utf-8 python3 tools/career_scanner/company_scorer.py write-location"
+    assert cmd in skill
+    grants = [g.strip() for g in allowed.split(",")]
+    assert "Bash" in grants or any(
+        g.startswith("Bash(") and cmd.startswith(g[5:].rstrip(")").rstrip("*").rstrip(":"))
+        for g in grants), allowed
+
+
+def test_an_alias_without_an_equals_sign_is_refused(tmp_path):
+    # Fable r1 2045.F9: a mistyped --alias was dropped and the run still exited 0.
+    (tmp_path / "data").mkdir()
+    code, out, _ = _write(tmp_path, "--home", "nyc", "--alias", "n.y.c.")
+    assert code == 2 and "--alias" in out["error"] and "=" in out["error"]
+    assert not (tmp_path / "data/location.yaml").exists()
+
+
+
+def test_write_location_creates_data_and_omits_empty_keys(tmp_path):
+    # mutation survivors (S1 7161c0a6): mkdir of data/, and the aliases / not_after lines
+    code, out, r = _write(tmp_path, "--home", "nyc")
+    assert code == 0, r.stderr
+    text = (tmp_path / "data/location.yaml").read_text()
+    assert "aliases:" not in text and "not_after:" not in text
+
+
+def test_write_location_writes_not_after_and_the_loader_applies_it(tmp_path, policy):
+    (tmp_path / "data").mkdir()
+    code, out, _ = _write(tmp_path, "--home", "san francisco", "--not-after", "south",
+                          "--nearby", "south san francisco", "--check", "South San Francisco, CA")
+    assert code == 0
+    assert "not_after:" in (tmp_path / "data/location.yaml").read_text()
+    assert out["checks"]["South San Francisco, CA"] == "nearby"

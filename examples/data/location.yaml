@@ -8,7 +8,8 @@
 #              Francisco" is not San Francisco). `aliases` rewrite spellings first.
 #   2. nearby  a commute town: companies are kept with a penalty and a flag; roles are dropped.
 #   3. region  the wider area: kept, flagged.
-#   4. remote-only ("Remote", "Anywhere"): dropped. `remote: drop` is the only value so far.
+#   4. remote-only ("Remote", "Anywhere"): `remote: drop` drops it (the default);
+#              `remote: pass` keeps remote-only roles, and remote companies flagged.
 #   5. anything else: dropped. An empty location is kept (unknown is not disqualifying).
 #
 # This example is the sample persona's (examples/data/profile.md: San Francisco).

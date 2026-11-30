@@ -261,3 +261,21 @@ def test_no_hook_subprocess_reads_the_users_real_config(tmp_path, monkeypatch):
     assert not os.path.exists(NO_CONFIG)
     assert _run({"tool_name": THREAD, "tool_input": {}}) == 2
     assert _base_env()[h.CONFIG_ENV] == NO_CONFIG
+
+
+def test_guardrail_page_states_what_sent_search_returns():
+    """Fable r1 F1 (P0) class: a sent-mail search also returns snippets, senders and
+    recipients of replies the user RECEIVED in those threads. The guardrail page's
+    sent-search row must say so, and its table must name the hook's key and levels."""
+    page = os.path.join(os.path.dirname(HOOK), "..", "docs", "guardrails", "check_gmail_read_mcp.md")
+    text = open(page, encoding="utf-8").read()
+    assert f"`{h.ACCESS_KEY}:`" in text
+    rows = {}
+    for line in text.splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) == 2 and cells[0].startswith("`"):
+            rows[cells[0].strip("`").split(" ")[0].rstrip("`")] = cells[1]
+    for level in (h.LEVEL_OFF, h.LEVEL_SENT_SEARCH, h.LEVEL_READ_THREADS):
+        assert level in rows, level
+    sent = rows[h.LEVEL_SENT_SEARCH].lower()
+    assert "received" in sent and "sender" in sent and "recipient" in sent

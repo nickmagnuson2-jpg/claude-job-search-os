@@ -342,7 +342,7 @@ Six parallel reviewers (recruiter, hiring manager, competitor analyst, skeptic, 
 /cold-outreach "Jordan Kim" "Verdant Foods" "Chief of Staff" email "MBA alum connection"
 ```
 
-Runs a cited research pass, selects a framework (Persona-Based, 3Ps, PAS, BAB, or AIDA), and produces an Outreach Brief, then stops until you state the spine (organizing claim, hook, proofs, ask). It drafts from your spine within channel limits (200–300 words for a cold first-contact email / <300 chars LinkedIn connect) and runs a four-question gate (Why you? Why now? Why me? Why this class of role?) that must quote the draft. After you approve, it logs to `data/networking.md` and `data/outreach-log.md`, creates a follow-up to-do, and archives to `output/<slug>/MMDDYY-cold-outreach-[contact-slug].md`.
+Runs a cited research pass, selects a framework (Persona-Based, 3Ps, PAS, BAB, or AIDA), and produces an Outreach Brief, then stops until you state the spine (organizing claim, hook, proofs, ask). It drafts from your spine within channel limits (a cold first-contact email at your own cold band, measured from your sent mail in `framework/voice-reference.md` / <300 chars LinkedIn connect) and runs a four-question gate (Why you? Why now? Why me? Why this class of role?) that must quote the draft. After you approve, it logs to `data/networking.md` and `data/outreach-log.md`, creates a follow-up to-do, and archives to `output/<slug>/MMDDYY-cold-outreach-[contact-slug].md`.
 
 ### Follow-up
 

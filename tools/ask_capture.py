@@ -26,7 +26,8 @@ free-text (typed answer, never auto-scored), unscored (no lean shown) or no-answ
 
 Usage:
   PYTHONIOENCODING=utf-8 python3 tools/ask_capture.py hook            (stdin: hook payload)
-  PYTHONIOENCODING=utf-8 python3 tools/ask_capture.py backfill --transcripts DIR [--ledger PATH]
+  PYTHONIOENCODING=utf-8 python3 tools/ask_capture.py backfill [--transcripts DIR ...] [--ledger PATH]
+      (no --transcripts: this project's transcript folder plus its worktree session folders)
   PYTHONIOENCODING=utf-8 python3 tools/ask_capture.py report [--ledger PATH]
 The ledger defaults to the MAIN checkout's data/run-manifest/asks.jsonl; ASK_CAPTURE_LEDGER
 overrides it (tests point it at a tmp path).
@@ -163,6 +164,66 @@ def transcript_payloads(path: Path):
     return out
 
 
+def _folder_cwds(folder: Path, files: int = 3, lines: int = 60) -> set:
+    """The working directories a session folder's transcripts recorded (first `cwd` per file)."""
+    out = set()
+    for f in sorted(folder.glob("*.jsonl"))[:files]:
+        try:
+            with f.open(encoding="utf-8", errors="replace") as fh:
+                for _, line in zip(range(lines), fh):
+                    try:
+                        o = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(o, dict) and o.get("cwd"):
+                        out.add(str(o["cwd"]))
+                        break
+        except OSError:
+            continue
+    return out
+
+
+def _branches(main: Path) -> set:
+    import subprocess
+    try:
+        r = subprocess.run(["git", "-C", str(main), "for-each-ref", "--format=%(refname:short)",
+                            "refs/heads"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    return set(r.stdout.split()) if r.returncode == 0 else set()
+
+
+def default_transcript_dirs(root: Path) -> list:
+    """The main checkout's project folder plus the worktree session folders OF THIS REPO (their
+    transcripts live under their own project folders, Fable r1 F4 of 11-28). A folder belongs
+    when a transcript's recorded cwd is inside the main checkout, is a live worktree of it, or no
+    longer exists and is named for one of its local branches. A worktree of any other repository
+    is left out (Fable r1 F4, 2026-11-29: the old glob took every repo's). Resolved here so
+    /checkout, a public skill, never names one machine's home path (S6, 2026-11-29b)."""
+    from hook_runtime import claude_project_dir
+    from vault_paths import main_checkout
+    main = dw.resolve_main(Path(root)).resolve()
+    main_dir = claude_project_dir(main)
+    dirs = [main_dir] if main_dir.is_dir() else []
+    branches = None
+    for d in sorted(main_dir.parent.glob("*claude-worktrees*")):
+        if not d.is_dir() or d == main_dir:
+            continue
+        for cwd in _folder_cwds(d):
+            c = Path(cwd)
+            if c.exists():
+                ok = (c.resolve() == main or main in c.resolve().parents
+                      or main_checkout(c).resolve() == main)
+            else:
+                if branches is None:
+                    branches = _branches(main)
+                ok = main in c.parents or c.name in branches
+            if ok:
+                dirs.append(d)
+                break
+    return dirs
+
+
 def backfill(transcripts, ledger: Path) -> dict:
     """Every *.jsonl in one folder or a list of folders (worktree sessions write under their own
     project folder, Fable r1 F4)."""
@@ -207,7 +268,8 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("hook")
     bf = sub.add_parser("backfill")
-    bf.add_argument("--transcripts", required=True, nargs="+")
+    bf.add_argument("--transcripts", nargs="+", default=None,
+                    help="transcript folders (default: this project's and its worktrees')")
     bf.add_argument("--ledger", default=None)
     rp = sub.add_parser("report")
     rp.add_argument("--ledger", default=None)
@@ -215,7 +277,12 @@ def main(argv=None) -> int:
     if a.cmd == "hook":
         return hook()
     led = Path(a.ledger) if a.ledger else ledger_path(Path.cwd())
-    out = backfill([Path(x) for x in a.transcripts], led) if a.cmd == "backfill" else report(led)
+    if a.cmd == "backfill":
+        dirs = ([Path(x) for x in a.transcripts] if a.transcripts
+                else default_transcript_dirs(Path.cwd()))
+        out = backfill(dirs, led)
+    else:
+        out = report(led)
     print(json.dumps(out, ensure_ascii=False))
     return 0
 
