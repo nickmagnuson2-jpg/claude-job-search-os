@@ -448,3 +448,36 @@ def test_waiting_keeps_the_base_ref_when_shipped_falls_back(upstream_clone, caps
     # her one unpushed commit, and feature is two.
     ahead = {i["branch"]: i["ahead"] for i in waiting["items"]}
     assert ahead == {"main": 1, "feature": 2}, ahead
+
+
+# ------------------------------------------------ mutation survivors (SG, 2026-11-29)
+def test_own_identities_is_an_empty_tuple_when_git_cannot_read(tmp_path, monkeypatch):
+    _isolate(monkeypatch, tmp_path)
+    plain = tmp_path / "not-a-repo"
+    plain.mkdir()
+    monkeypatch.setattr(m, "_git", lambda *a, **k: (False, "", "git config failed: 1"))
+    assert m.own_identities(plain) == ()
+
+
+def test_no_authors_adds_no_git_arguments():
+    assert m._author_args(()) == []
+    assert m._author_args(("a@example.com",)) == ["--fixed-strings", "--author=<a@example.com>"]
+
+
+def test_detached_head_keeps_the_base_ref(upstream_clone):
+    """No branch to fall back to: reading "HEAD" as a branch name is not her branch."""
+    _git(upstream_clone, "checkout", "-q", "--detach")
+    ref, note = m.own_ref(upstream_clone, "origin/main", ("her@example.net",))
+    assert (ref, note) == ("origin/main", None)
+
+
+def test_the_fallback_note_reaches_the_json_and_only_on_fallback(upstream_clone, capsys,
+                                                                 remote_setup):
+    (upstream_clone / "output").mkdir()
+    m._run("", "", "", "", "", "", upstream_clone / "output", upstream_clone,
+           date(2026, 11, 3))
+    shipped = json.loads(capsys.readouterr().out)["shipped_today"]
+    assert "current branch main" in shipped["note"], shipped
+    (remote_setup / "output").mkdir()
+    m._run("", "", "", "", "", "", remote_setup / "output", remote_setup, date(2026, 11, 3))
+    assert "note" not in json.loads(capsys.readouterr().out)["shipped_today"]
