@@ -191,6 +191,12 @@ def _setup(monkeypatch, tmp_path, body="Thanks for the note.", to="casey@example
     monkeypatch.setattr(cdv, "SOURCE_FILE", source)
     monkeypatch.setattr(cdv, "PERSONAL_RECIPIENTS_FILE", allow)
     monkeypatch.setattr(cdv, "read_hook_command", lambda: command)
+    # Isolate from the owner's live files: a `## Voice Gate` in the real
+    # framework/voice-reference.md replaces the built-in rules (D8), and a real
+    # data/user-phrases.txt adds rows. These tests pin the built-in rules.
+    monkeypatch.setattr(cdv, "VOICE_REFERENCE", tmp_path / "absent-voice-reference.md")
+    monkeypatch.setitem(cdv.load_user_table.__globals__, "USER_TABLE_PATH",
+                        tmp_path / "absent-user-phrases.txt")
     monkeypatch.delenv("DRAFT_OVERRIDE", raising=False)
     return draft
 
@@ -299,8 +305,8 @@ def test_empty_body_exits_zero(monkeypatch, tmp_path, capsys):
 def test_running_the_script_blocks_a_bad_draft(tmp_path):
     """`python3 tools/check_draft_voice.py` must reach main(). Runs a COPY from tmp_path,
     so its DRAFT_FILE and SOURCE_FILE are the temp ones, never the real pending draft."""
-    for name in ("check_draft_voice.py", "hook_command_lint.py", "hook_runtime.py",
-                 "shell_tokens.py"):
+    for name in ("check_draft_voice.py", "check_banned_phrase.py", "hook_command_lint.py",
+                 "hook_runtime.py", "shell_tokens.py", "vault_paths.py"):
         shutil.copy(TOOLS / name, tmp_path / name)
     (tmp_path / ".pending-draft.txt").write_text(
         "TO: casey@example.com\nSUBJECT: hi\nBODY:\nI genuinely enjoyed it.\n",

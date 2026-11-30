@@ -59,15 +59,18 @@ Before drafting, surface any accumulated voice patterns ready to be canonized:
 3. If none found, skip silently and proceed to Step 1.
 4. If any found, surface them before proceeding:
    ```
-   [N] outreach rule(s) ready to add to the user's Voice guidelines:
+   [N] outreach rule(s) ready to add to your voice reference:
 
    1. Pattern: [pattern text]
       Rule: [rule text]
       Occurrences: [N]
 
-   Promote to style-guidelines.md now? (Y / N)
+   Promote now? Each goes to the file its layer names in item 5. (Y / N)
    ```
-5. **If approved (Y):** For each rule, promote by LAYER per the `memory/lessons.md` Section 2 loop (indexed in `framework/style-guidelines.md`): **voice mechanics** → `framework/voice-reference.md` §3; **drafting judgment** (what to say/cut/position per audience) → `framework/content-rules.yaml` + its `content-rules.md` index, applying the C1 generalizability gate; **CV/format** → `framework/style-guidelines.md`. Then update the lessons.md row: set Promoted = Yes.
+5. **If approved (Y):** For each rule, promote by LAYER per the `memory/lessons.md` Section 2 loop (indexed in `framework/style-guidelines.md`): **voice mechanics** → the Voice Rules section of `framework/voice-reference.md` (the section `/setup-voice` writes); **drafting judgment** (what to say/cut/position per audience) → `framework/content-rules.yaml` + its `content-rules.md` index, applying the C1 generalizability gate; **CV/format** → `framework/style-guidelines.md`. Then mark the lessons.md row promoted with `PYTHONIOENCODING=utf-8 python3 tools/lessons_write.py set-promoted <row-match> Yes` (a hook blocks other writers).
+   **A phrase the user never wants gets enforced, not only written down.** When the promoted correction names a literal phrase (a word, an opener, a sign-off, a punctuation mark), also add it to the user's own phrase list, so the draft check and the prose check both block it from the next draft on:
+   `PYTHONIOENCODING=utf-8 python3 tools/user_phrases_write.py add --phrase "<the phrase>" --replacement "<what to write instead>" --lesson "<row-match>"`
+   Use the phrase exactly as it appeared in the draft. A refusal (`already listed`, an empty replacement) is reported to the user as printed; do not reword the phrase to get it accepted. A correction about judgment ("too formal", "cut the second paragraph") has no phrase and is not added.
 6. **If declined (N):** skip and proceed. Rules remain in lessons.md for next time.
 
 ---
@@ -99,7 +102,7 @@ Search `data/networking.md` for the contact name (case-insensitive substring mat
 
 ### Step 3: Load Context
 
-Read the following files in parallel (skip any that don't exist):
+Read the following files in parallel. A file that does not exist is skipped, never silently: when `framework/outreach-guide.md` is absent (a fresh clone has none; it is gitignored), read the starter `examples/framework/outreach-guide.md` in its place and say so. For every file still missing after that, print one line before drafting, `Skipped (not installed): <path>`, and name what Step 7 loses without it (`framework/content-rules.md` and `content-rules.yaml`: the Content-Rules Pass; `framework/voice-reference.md`: the exemplar spine, so run `/setup-voice` first).
 
 1. `data/profile.md` — sender background, location, interests
 2. `data/professional-identity.md` — strengths, values, narrative patterns
@@ -113,7 +116,7 @@ Read the following files in parallel (skip any that don't exist):
 6. Company notes — `data/company-notes/<slug>.md` — personal context, recruiter call notes, observations
 7. `data/job-pipeline.md` — pipeline status for this company
 8. `framework/outreach-guide.md` — frameworks, constraints, anti-patterns, quality gate, and the **Concision Pass** section (run in Step 7; it links to the McKinsey framework sections, which you read at that point)
-9. `framework/style-guidelines.md` — the user's voice patterns for tone matching (see "the user's Voice" section)
+9. `framework/style-guidelines.md` — rules that hold for any user (see the "Voice — Outreach & Email" section); the user's own measured voice is in item 10
 10. `framework/voice-reference.md` — **EMPIRICAL voice reference extracted from labeled corpus.** Contains validated rules + verbatim exemplars. **MUST read both the rules AND the exemplars sections — research finding: rules alone underperform; rules + 2-3 exemplars beats both.** **The matched exemplar is the generative spine for Step 6: draft by adapting it to this recipient, NOT by filling the Step 6 structure with fresh prose. The persuasion framework (Step 5) and the structure (Step 6) shape argument ORDER, not voice — the exemplar shapes voice. If the exemplar isn't doing the work, the draft will read generic.**
 11. `framework/content-rules.md` — **DRAFTING-JUDGMENT index** (what to say / cut / position — distinct from voice mechanics). Cold outreach leans on the `L2`/`L3` (subject + no alum-handshake), `I1` (name the company in sentence one), `A3` (no invented research-signal on replies), `C1`/`C3` (one ask, no logistics) rules. The **active** rules are the pre-send checklist run in Step 7's Content-Rules Pass; reference-only rules (in `content-rules.yaml`) inform what to include and cut. Rule-gate to what applies here.
 

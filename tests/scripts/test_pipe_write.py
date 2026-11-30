@@ -149,11 +149,49 @@ def test_add_preserves_existing_rows(tmp_path):
 
 
 def test_missing_file_returns_error(tmp_path):
-    """Missing pipeline file returns a JSON error, not a crash."""
-    result, code = run_pipe_write("--repo-root", str(tmp_path), "add", "X", "Y")
+    """A command that changes an existing row still refuses on a missing pipeline file."""
+    result, code = run_pipe_write("--repo-root", str(tmp_path), "update", "X", "Applied")
     assert code != 0
     assert result["status"] == "error"
     assert result["code"] == "file_not_found"
+    assert not (tmp_path / "data/job-pipeline.md").exists()
+
+
+def test_add_creates_missing_pipeline_from_example_header(tmp_path):
+    """A new user's first add creates data/job-pipeline.md (S3 F50): the example's header and
+    table header, none of the example's fictional rows, then the new row."""
+    result, code = run_pipe_write("--repo-root", str(tmp_path), "add", "Acme Health", "Data Analyst")
+    assert code == 0, result
+    assert result["status"] == "ok"
+    assert result.get("created_file") is True
+    text = (tmp_path / "data/job-pipeline.md").read_text(encoding="utf-8")
+    example = (REPO_ROOT / "examples/data/job-pipeline.md").read_text(encoding="utf-8")
+    assert text.startswith("# Job Application Pipeline\n")
+    assert "## Active Pipeline" in text
+    assert "| Company | Role | Stage | Date Updated | Next Action | CV Used | Notes | URL |" in text
+    rows = [ln for ln in text.splitlines() if ln.startswith("| ") and "---" not in ln
+            and not ln.startswith("| Company |")]
+    assert len(rows) == 1 and rows[0].startswith("| Acme Health | Data Analyst | Researching |")
+    example_rows = [ln for ln in example.splitlines() if ln.startswith("| ")
+                    and "---" not in ln and not ln.startswith("| Company |")]
+    assert example_rows, "the example must keep rows for this test to mean anything"
+    for ln in example_rows:
+        assert ln not in text
+    assert "fictional" not in text.lower()
+
+
+def test_add_dry_run_on_missing_file_writes_nothing(tmp_path):
+    result, code = run_pipe_write("--repo-root", str(tmp_path), "--dry-run", "add", "Acme", "PM")
+    assert code == 0, result
+    assert result["dry_run"] is True
+    assert not (tmp_path / "data/job-pipeline.md").exists()
+
+
+def test_add_on_existing_file_reports_no_creation(tmp_path):
+    write_fixture(tmp_path, "data/job-pipeline.md", PIPELINE_MD)
+    result, code = run_pipe_write("--repo-root", str(tmp_path), "add", "Fresh Co", "PM")
+    assert code == 0
+    assert result.get("created_file") is False
 
 
 def test_dry_run_returns_no_file_change(tmp_path):
@@ -1243,3 +1281,26 @@ def test_pipe_write_imports_as_a_package_module():
     r = subprocess.run([sys.executable, "-c", "import tools.pipe_write"], capture_output=True,
                        text=True, cwd=str(REPO_ROOT), env={**os.environ, "PYTHONIOENCODING": "utf-8"})
     assert r.returncode == 0 and r.stdout == "", r.stderr
+
+
+def test_add_refuses_an_existing_empty_pipeline_file(tmp_path):
+    """An EXISTING 0-byte pipeline is a truncated file, not a new user's first add: refuse it
+    and leave it as found, as scan_jobs does for its cache (Fable r1 1.F2)."""
+    write_fixture(tmp_path, "data/job-pipeline.md", "")
+    result, code = run_pipe_write("--repo-root", str(tmp_path), "add", "Acme", "PM")
+    assert code != 0 and result["code"] == "file_not_found"
+    assert (tmp_path / "data/job-pipeline.md").read_text(encoding="utf-8") == ""
+
+
+def test_new_pipeline_text_refuses_an_example_with_no_table(tmp_path, monkeypatch, capsys):
+    """If the example file is missing or has no table separator, the first add cannot build a
+    header: it refuses with file_not_found instead of writing a file with no table (mutation
+    survivor, line 156)."""
+    sys.path.insert(0, str(TOOLS_DIR))
+    import pipe_write
+    monkeypatch.setattr(pipe_write, "EXAMPLE_PIPELINE", "examples/data/no-such-example.md")
+    with pytest.raises(SystemExit) as exc:
+        pipe_write.new_pipeline_text()
+    assert exc.value.code != 0
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert out["status"] == "error" and out["code"] == "file_not_found"
