@@ -10,6 +10,7 @@ If you have never used Claude Code, start with Carl Vellotti's free course **Cla
 
 - **Claude Code is included in Pro.** Source: https://claude.com/pricing and https://support.claude.com/en/articles/11145838-using-claude-code-with-your-pro-or-max-plan.
 - **Install on a Mac** with `curl -fsSL https://claude.ai/install.sh | bash` (or `brew install --cask claude-code`), then open a new Terminal window and run `claude --version`. Source: https://code.claude.com/docs/en/quickstart.md. If the Terminal is new to you: https://code.claude.com/docs/en/terminal-guide.
+- **Python 3.10 or newer** runs the repo's scripts and checks. In the Terminal, type `python3 --version`. If it prints 3.10 or higher, go on; if it prints a lower number, asks you to install developer tools, or says the command is not found, install Python from https://www.python.org/downloads/ and open a new Terminal window. Then, in the repo's folder, type `python3 -m pip install -r requirements.txt` (only `pyyaml` is required; see [getting-started.md](getting-started.md)).
 - **Sign in:** in the Terminal, `cd` into this repo's folder, run `claude`, and log in with your claude.ai account. `/login` switches accounts. Source: https://code.claude.com/docs/en/quickstart.md.
 
 ## Four settings that keep you within Pro's limits
@@ -27,9 +28,13 @@ If you have never used Claude Code, start with Carl Vellotti's free course **Cla
 
 ## Where your sent emails come from
 
-Your drafts are built from emails you sent, so they sound like you. `/start` asks where those emails come from, and the choice is yours. The narrowest choice that works for you is the safest. The full text, with what each choice can read, is in [onboarding.md](onboarding.md) ("Where your sent emails come from"). In short:
+Your drafts are built from emails you sent, so they sound like you. `/start` asks where those emails come from, and the choice is yours. The full text, with what each choice can read, is in [onboarding.md](onboarding.md) ("Where your sent emails come from").
 
-- **Paste them into a text file.** Nothing is connected.
+**Without connecting Gmail (a complete path, nothing connected to your mailbox):** open Gmail's Sent folder, copy the text of 8 or more emails you wrote to people, and paste them one after another into a single text file in the repo folder; `/setup-voice` reads that file. Later, when someone replies to an outreach email, paste the reply's text into the chat. Every step of `/start` works this way: when a draft is ready, `tools/open_draft.py` opens a Gmail compose window in your browser with the text filled in (a web link, not a connection to your mailbox), and you send it yourself.
+
+The other choices, and what each can read:
+
+- **Paste them into a text file.** Nothing is connected (the path above).
 - **`tools/gmail_fetch.py`.** Read-only; reads only the emails you label `job-search/voice-ref` in Gmail; needs a one-time Google Cloud setup (see the header of `tools/gmail_fetch.py`).
 - **Gmail connector, level `sent-search`.** One kind of search, restricted to your sent mail (`in:sent`). It returns each thread that holds a message you sent, with the subject, a snippet, sender and recipients of up to 5 messages, so snippets of replies you received in those threads show too. No full bodies: you still paste the emails you pick.
 - **Gmail connector, level `read-threads`.** That search plus whole threads, so you paste nothing. The cost: any thread in your mailbox becomes readable, not only sent mail.
