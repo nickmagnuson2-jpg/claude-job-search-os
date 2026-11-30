@@ -10,7 +10,9 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[2] / "tools" / "check_draft_voice.py"
+import _voice_hooks_under_test as vh
+
+SCRIPT = vh.tools_dir() / "check_draft_voice.py"   # repo's, or staged (STAGED_HOOKS_DIR)
 _spec = importlib.util.spec_from_file_location("check_draft_voice", SCRIPT)
 cdv = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cdv)
@@ -180,6 +182,13 @@ def _run_hook(monkeypatch, tmp_path, capsys, body, override=False):
     source.write_text("follow-up\n", encoding="utf-8")
     monkeypatch.setattr(cdv, "DRAFT_FILE", draft)
     monkeypatch.setattr(cdv, "SOURCE_FILE", source)
+    # The owner's rules now judge only through his own Voice Gate (owner ruling
+    # 2026-11-29): pin a fixture reference holding his paste, never the real file.
+    ref = tmp_path / "voice-reference.md"
+    ref.write_text("# Voice\n\n" + cdv.owner_gate_text(), encoding="utf-8")
+    monkeypatch.setattr(cdv, "VOICE_REFERENCE", ref)
+    monkeypatch.setitem(cdv.load_user_table.__globals__, "USER_TABLE_PATH",
+                        tmp_path / "no-user-list.txt")
     monkeypatch.setattr(cdv, "read_hook_command",
                         lambda: "PYTHONIOENCODING=utf-8 python3 tools/open_draft.py")
     # Isolate from the owner's live files: a `## Voice Gate` in the real
@@ -204,7 +213,8 @@ def _run_hook(monkeypatch, tmp_path, capsys, body, override=False):
 def test_recipient_directive_blocks_end_to_end(monkeypatch, tmp_path, capsys, body):
     code, err = _run_hook(monkeypatch, tmp_path, capsys, body)
     assert code == 2
-    assert C6_KEY in err
+    # Under a Voice Gate a block names the row's pattern and its fix (the C6 rows' fix).
+    assert "the recipient does this already" in err
 
 
 def test_recipient_directive_clean_reply_passes_end_to_end(monkeypatch, tmp_path, capsys):

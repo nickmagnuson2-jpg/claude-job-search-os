@@ -23,7 +23,9 @@ from pathlib import Path
 
 import pytest
 
-TOOLS = Path(__file__).resolve().parents[2] / "tools"
+import _voice_hooks_under_test as vh
+
+TOOLS = vh.tools_dir()   # the repo's tools/, or the staged set (STAGED_HOOKS_DIR)
 SCRIPT = TOOLS / "check_draft_voice.py"
 _spec = importlib.util.spec_from_file_location("check_draft_voice_main_t", SCRIPT)
 cdv = importlib.util.module_from_spec(_spec)
@@ -179,7 +181,18 @@ def test_marker_naming_an_unknown_skill_is_rejected(monkeypatch, tmp_path):
 # --- main() ------------------------------------------------------------------------
 
 def _setup(monkeypatch, tmp_path, body="Thanks for the note.", to="casey@example.com",
-           marker="follow-up\n", command=INVOKE, personal=()):
+           marker="follow-up\n", command=INVOKE, personal=(), gate=None):
+    # Pinned, never the real files: run from the repo, VOICE_REFERENCE and the user list
+    # resolve to the main checkout's private copies (S7 r3 note), so these tests would
+    # judge by the owner's own gate. gate="owner" writes the owner's paste (owner_gate_text).
+    voice_ref = tmp_path / "voice-reference.md"
+    if gate == "owner":
+        voice_ref.write_text("# Voice\n\n" + cdv.owner_gate_text(), encoding="utf-8")
+    elif gate is not None:
+        voice_ref.write_text(gate, encoding="utf-8")
+    monkeypatch.setattr(cdv, "VOICE_REFERENCE", voice_ref)
+    monkeypatch.setitem(cdv.load_user_table.__globals__, "USER_TABLE_PATH",
+                        tmp_path / "no-user-list.txt")
     draft = tmp_path / ".pending-draft.txt"
     draft.write_text(f"TO: {to}\nSUBJECT: Re: hello\nBODY:\n{body}\n", encoding="utf-8")
     source = tmp_path / ".pending-draft.source"
@@ -214,30 +227,161 @@ def test_clean_draft_exits_zero_explicitly(monkeypatch, tmp_path, capsys):
 
 
 def test_voice_violation_blocks_with_line_match_and_fix(monkeypatch, tmp_path, capsys):
-    _setup(monkeypatch, tmp_path, body="First line.\nI genuinely enjoyed it.")
+    _setup(monkeypatch, tmp_path, body="First line.\nI genuinely enjoyed it.", gate="owner")
     code, err = _main(capsys)
     assert code == 2
     assert err.startswith("BLOCKED: tools/.pending-draft.txt contains voice anti-patterns.")
-    assert "Line 2:" in err and '"genuinely"' in err
+    assert "Line 2:" in err and "genuinely" in err and "(your Voice Gate)" in err
     assert "Match:" in err and "Fix:" in err
 
 
-def test_stacked_really_blocks_end_to_end(monkeypatch, tmp_path, capsys):
-    _setup(monkeypatch, tmp_path, body="Really good call. I really liked the plan.")
+def test_stacked_really_blocks_end_to_end_under_the_owners_gate(monkeypatch, tmp_path, capsys):
+    _setup(monkeypatch, tmp_path, body="Really good call. I really liked the plan.",
+           gate="owner")
     code, err = _main(capsys)
     assert code == 2
-    assert '"really" appears 2 times' in err
+    assert 'keep at most one "really" per email' in err
+
+
+def test_one_really_passes_under_the_owners_gate(monkeypatch, tmp_path, capsys):
+    _setup(monkeypatch, tmp_path, body="I really liked the plan.", gate="owner")
+    code, err = _main(capsys)
+    assert code == 0, err
+
+
+# --- no fallback to the owner's rules (owner ruling 2026-11-29, 20:07/20:12) ---------
+
+OWNER_ONLY = "I genuinely enjoyed it — the plan; I really, really liked it."
+
+
+def test_with_no_voice_gate_the_owners_rules_do_not_run(monkeypatch, tmp_path, capsys):
+    _setup(monkeypatch, tmp_path, body=OWNER_ONLY)
+    code, err = _main(capsys)
+    assert code == 0, f"a user with no Voice Gate was judged by the owner's rules: {err!r}"
+
+
+def test_a_voice_reference_without_a_gate_section_runs_no_owner_rules(monkeypatch, tmp_path, capsys):
+    _setup(monkeypatch, tmp_path, body=OWNER_ONLY,
+           gate="# Voice\n\n## Voice Rules\n\n- Short sentences.\n")
+    code, err = _main(capsys)
+    assert code == 0, err
+
+
+def test_with_no_voice_gate_their_phrase_list_still_blocks(monkeypatch, tmp_path, capsys):
+    _setup(monkeypatch, tmp_path, body="Per my last note, here it is.")
+    user_list = tmp_path / "user-phrases.txt"
+    user_list.write_text("\\bper my last\\b\tall\task again plainly\n", encoding="utf-8")
+    monkeypatch.setitem(cdv.load_user_table.__globals__, "USER_TABLE_PATH", user_list)
+    code, err = _main(capsys)
+    assert code == 2 and "ask again plainly" in err, err
+
+
+def test_in_process_tests_never_read_the_real_voice_reference(monkeypatch, tmp_path):
+    _setup(monkeypatch, tmp_path)
+    assert Path(cdv.VOICE_REFERENCE).resolve().is_relative_to(tmp_path.resolve())
+    assert Path(cdv.load_user_table.__globals__["USER_TABLE_PATH"]).resolve().is_relative_to(
+        tmp_path.resolve())
+
+
+def test_body_violations_without_gate_rows_judges_by_the_user_list_only():
+    assert cdv.body_violations(OWNER_ONLY, None, []) == []
+    assert cdv.body_violations(OWNER_ONLY, [], []) == []
+
+
+# --- the owner's paste: his former rules as his own Voice Gate -------------------------
+
+def _owner_gate_rows(tmp_path):
+    ref = tmp_path / "owner-voice-reference.md"
+    ref.write_text("# Voice\n\n## Voice Rules\n\n- x\n\n" + cdv.owner_gate_text(), encoding="utf-8")
+    return ref, cdv.load_voice_gate(ref)
+
+
+def test_owner_gate_rows_equal_patterns_row_for_row(tmp_path):
+    import re
+    _ref, rows = _owner_gate_rows(tmp_path)
+    assert len(rows) == len(cdv.PATTERNS) + 1
+    for (rx, _desc, fix), (gate_rx, scope, rep) in zip(cdv.PATTERNS, rows):
+        assert gate_rx.pattern == rx.pattern and rep == fix and scope == "all"
+        if not rx.flags & re.IGNORECASE:
+            # Gate rows compile case-insensitively; equal only for a letter-free pattern.
+            assert not re.search(r"[A-Za-z]", rx.pattern), rx.pattern
+    assert rows[-1][0].pattern == cdv.STACKED_REALLY_ROW[0]
+
+
+def test_owner_gate_blocks_every_former_owner_rule_end_to_end(monkeypatch, tmp_path, capsys):
+    body = ("I genuinely and truly, honestly, structurally — liked it; just wanted to say it.\n"
+            "Circling back, just checking in. The load-bearing part stuck with me.\n")
+    _setup(monkeypatch, tmp_path, body=body, gate="owner")
+    code, err = _main(capsys)
+    assert code == 2
+    for needle in ("genuinely", "truly", "honestly", "structurally", "—", ";",
+                   "just wanted to", "circl", "just checking in", "load", "stuck"):
+        assert needle in err, needle
+
+
+def test_owner_gate_text_does_not_ungate_his_voice_reference(tmp_path):
+    """A file naming the banned-phrase rule or its checkers is exempt from
+    check_banned_phrase as a whole (FILE_MARKER); the paste must not make his voice
+    reference such a file."""
+    cbp = cdv.load_user_table.__globals__
+    assert not cbp["FILE_MARKER"].search(cdv.owner_gate_text())
+
+
+def test_owner_gate_text_carries_the_pleasantry_opt_in(tmp_path):
+    ref, _rows = _owner_gate_rows(tmp_path)
+    assert cdv.pleasantry_opted_in(ref) is True
+
+
+# --- the pleasantry opt-in reader (one definition, used by check_draft_pleasantry) ----
+
+@pytest.mark.parametrize("text,expected", [
+    ("## Voice Gate\n\npleasantry-check: on\n", True),
+    ("## Voice Gate\n\nPleasantry-Check:  ON \n", True),
+    ("## Voice Gate (mine)\n\n   pleasantry-check: on\n```\n\\bx\\b\tall\ty\n```\n", True),
+    ("## Voice Gate\n\npleasantry-check: off\n", False),
+    ("## Voice Gate\n\npleasantry-check: on please\n", False),
+    ("## Voice Gate\n\n    pleasantry-check: on\n", False),
+    ("## Voice Gate\n\n```\npleasantry-check: on\n```\n", False),
+    ("## Voice Rules\n\npleasantry-check: on\n\n## Voice Gate\n\nnone\n", False),
+    ("## Voice Gate\n\nx\n\n## Exemplars\n\npleasantry-check: on\n", False),
+    ("pleasantry-check: on\n", False),
+    ("# Voice\n\n", False),
+])
+def test_pleasantry_opt_in_is_read_only_from_the_voice_gate_section(tmp_path, text, expected):
+    ref = tmp_path / "voice-reference.md"
+    ref.write_text(text, encoding="utf-8")
+    assert cdv.pleasantry_opted_in(ref) is expected
+
+
+def test_pleasantry_opt_in_is_false_for_a_missing_or_unreadable_file(tmp_path):
+    assert cdv.pleasantry_opted_in(tmp_path / "absent.md") is False
+    d = tmp_path / "a-directory.md"
+    d.mkdir()
+    assert cdv.pleasantry_opted_in(d) is False
+
+
+def test_pleasantry_opt_in_ignores_a_malformed_gate_row(tmp_path):
+    ref = tmp_path / "voice-reference.md"
+    ref.write_text("## Voice Gate\n\npleasantry-check: on\n\n```\nnot a row\n```\n", encoding="utf-8")
+    assert cdv.pleasantry_opted_in(ref) is True
+
+
+def test_pleasantry_opt_in_reads_the_hooks_voice_reference_by_default(monkeypatch, tmp_path):
+    ref = tmp_path / "voice-reference.md"
+    ref.write_text("## Voice Gate\n\npleasantry-check: on\n", encoding="utf-8")
+    monkeypatch.setattr(cdv, "VOICE_REFERENCE", ref)
+    assert cdv.pleasantry_opted_in() is True
 
 
 def test_override_bypasses_a_blocking_draft(monkeypatch, tmp_path, capsys):
-    _setup(monkeypatch, tmp_path, body="I genuinely enjoyed it.", marker=None)
+    _setup(monkeypatch, tmp_path, body="I genuinely enjoyed it.", marker=None, gate="owner")
     monkeypatch.setenv("DRAFT_OVERRIDE", "1")
     code, _ = _main(capsys)
     assert code == 0
 
 
 def test_override_other_than_one_does_not_bypass(monkeypatch, tmp_path, capsys):
-    _setup(monkeypatch, tmp_path, body="I genuinely enjoyed it.")
+    _setup(monkeypatch, tmp_path, body="I genuinely enjoyed it.", gate="owner")
     monkeypatch.setenv("DRAFT_OVERRIDE", "yes")
     code, _ = _main(capsys)
     assert code == 2
@@ -282,9 +426,10 @@ def test_personal_recipient_skips_provenance_but_not_voice(monkeypatch, tmp_path
     code, err = _main(capsys)
     assert code == 0, err
     _setup(monkeypatch, tmp_path, to="spouse@example.com", marker=None,
-           personal=("spouse@example.com",), body="See you at six; bring the map.")
+           personal=("spouse@example.com",), body="See you at six; bring the map.",
+           gate="owner")
     code, err = _main(capsys)
-    assert code == 2 and "semicolon" in err
+    assert code == 2 and '";"' in err
 
 
 def test_mixed_recipients_stay_gated(monkeypatch, tmp_path, capsys):
@@ -304,19 +449,26 @@ def test_empty_body_exits_zero(monkeypatch, tmp_path, capsys):
 
 def test_running_the_script_blocks_a_bad_draft(tmp_path):
     """`python3 tools/check_draft_voice.py` must reach main(). Runs a COPY from tmp_path,
-    so its DRAFT_FILE and SOURCE_FILE are the temp ones, never the real pending draft."""
+    so its DRAFT_FILE and SOURCE_FILE are the temp ones, never the real pending draft.
+    The copy sits in tmp_path/tools/, so its voice reference is tmp_path/framework/'s,
+    which holds the owner's paste: the draft is judged by that gate, not the real one."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
     for name in ("check_draft_voice.py", "check_banned_phrase.py", "hook_command_lint.py",
                  "hook_runtime.py", "shell_tokens.py", "vault_paths.py"):
-        shutil.copy(TOOLS / name, tmp_path / name)
-    (tmp_path / ".pending-draft.txt").write_text(
+        shutil.copy(TOOLS / name, tools / name)
+    (tmp_path / "framework").mkdir()
+    (tmp_path / "framework" / "voice-reference.md").write_text(
+        "# Voice\n\n" + cdv.owner_gate_text(), encoding="utf-8")
+    (tools / ".pending-draft.txt").write_text(
         "TO: casey@example.com\nSUBJECT: hi\nBODY:\nI genuinely enjoyed it.\n",
         encoding="utf-8")
-    (tmp_path / ".pending-draft.source").write_text("follow-up\n", encoding="utf-8")
+    (tools / ".pending-draft.source").write_text("follow-up\n", encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if k != "DRAFT_OVERRIDE"}
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": INVOKE}})
-    r = subprocess.run([sys.executable, str(tmp_path / "check_draft_voice.py")],
+    r = subprocess.run([sys.executable, str(tools / "check_draft_voice.py")],
                        input=payload, capture_output=True, text=True, env=env, timeout=60)
     assert r.returncode == 2, r.stderr
     assert "voice anti-patterns" in r.stderr
