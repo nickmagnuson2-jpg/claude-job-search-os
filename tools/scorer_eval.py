@@ -88,8 +88,8 @@ POSITIVE, NEGATIVE, SELF_DECLINED, UNLABELED = (
 
 def declined_spellings(repo_root: Path) -> set:
     """Every spelling of the self-declined label a written record may carry: the current one,
-    and the old one that put the owner's first name where "self" is now (81 records in the
-    owner's ledger on 2026-11-29). The old spelling is built from data/profile.md at run
+    and the old one that put the owner's first name where "self" is now (records written
+    before 2026-11-29). The old spelling is built from data/profile.md at run
     time, never written here (S1 2026-11-29)."""
     first = facts.owner_first(repo_root)
     return {SELF_DECLINED} | ({f"{first}-declined"} if first else set())
