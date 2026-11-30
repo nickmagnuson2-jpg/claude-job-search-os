@@ -1197,9 +1197,14 @@ def test_a_plain_commit_after_this_sessions_own_pick_of_the_commit_passes(repo, 
 
 @pytest.mark.parametrize("cmd,named", [
     ("git cherry-pick {sha}", True), ("git cherry-pick {short}", True),
-    ("git cherry-pick side", True), ("git -C elsewhere cherry-pick -x side", True),
-    ("git cherry-pick main..side", True), ("git cherry-pick -m 1 {sha}", True),
+    ("git -C elsewhere cherry-pick -x {short}", True),
+    ("git cherry-pick {base}..{short}", True), ("git cherry-pick -m 1 {sha}", True),
     ("x=$(git cherry-pick {sha})", True), ("git cherry-pick -n {short}", True),
+    ("git cherry-pick -s {short}", True), ("git cherry-pick --signoff {sha}", True),
+    # Fable r2 F1: a ref names whatever it points at NOW, not what was picked then
+    ("git cherry-pick side", False), ("git cherry-pick main..side", False),
+    ("git cherry-pick {base}..side", False), ("git cherry-pick side~0", False),
+    ("git cherry-pick {short6}", False),
     ("git cherry-pick main", False), ("git cherry-pick --continue", False),
     ("git cherry-pick --abort", False), ("git rebase side", False),
     ("git log {sha}", False), ("git show side", False),
@@ -1208,8 +1213,44 @@ def test_a_plain_commit_after_this_sessions_own_pick_of_the_commit_passes(repo, 
 ])
 def test_named_pick_reads_only_a_cherry_pick_of_the_picked_commit(repo, cmd, named):
     sha = _pick_stopped_on_conflict(repo)
-    c = cmd.format(sha=sha, short=sha[:8])
+    base = _git(repo, "rev-parse", "main").stdout.strip()[:10]
+    c = cmd.format(sha=sha, short=sha[:8], short6=sha[:6], base=base)
     assert g.named_pick([c], repo, sha) is named
+
+
+def test_a_branch_with_a_hex_name_is_a_ref_not_an_object_name(repo):
+    """git resolves a ref before an object prefix; `deadbeef1` as a branch must not bind."""
+    sha = _pick_stopped_on_conflict(repo)
+    _git(repo, "branch", "deadbeef1", sha)
+    assert g.named_pick(["git cherry-pick deadbeef1"], repo, sha) is False
+    assert g.named_pick([f"git cherry-pick {sha[:9]}"], repo, sha) is True      # control
+
+
+def test_a_ref_that_moved_onto_a_peers_pick_does_not_bind(repo, cfg):
+    """Fable r2 F1: this session ran `git cherry-pick feat` when feat was W; feat then
+    moved to X and a peer's pick of X stopped here. The old command named W."""
+    (repo / "cv.py").write_text("base\n")
+    _git(repo, "add", "cv.py")
+    _git(repo, "commit", "-q", "-m", "base", "--no-verify")
+    _git(repo, "checkout", "-q", "-b", "feat")
+    (repo / "w.py").write_text("w\n")
+    _git(repo, "add", "w.py")
+    _git(repo, "commit", "-q", "-m", "W", "--no-verify")
+    (repo / "x.py").write_text("x\n")
+    (repo / "cv.py").write_text("feat\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "X", "--no-verify")
+    _git(repo, "checkout", "-q", "-b", "work", "main")
+    (repo / "cv.py").write_text("work\n")
+    _git(repo, "commit", "-q", "-am", "work", "--no-verify")
+    assert _git(repo, "cherry-pick", "feat", check=False).returncode != 0   # the peer
+    x = _git(repo, "rev-parse", "feat").stdout.strip()
+    assert g.replay_unchanged(repo, ["x.py"]) == {"x.py"}                   # control
+    _write_main(cfg, _record("Bash", {"command": "git cherry-pick feat"}),
+                _record("Bash", {"command": "git commit -a -m mine"}))
+    assert g.named_pick(["git cherry-pick feat"], repo, x) is False
+    r = _git(repo, "commit", "-a", "-m", "mine", env=_env(cfg), check=False)
+    assert r.returncode != 0 and "x.py" in r.stderr
 
 
 def test_named_pick_is_false_with_nothing_picked_or_no_tokenizer(repo, monkeypatch):

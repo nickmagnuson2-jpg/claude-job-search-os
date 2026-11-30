@@ -74,7 +74,9 @@ The replay must be this committer's, by one of two bindings (ORG ruling 15:09, a
 review found that "the session ran some cherry-pick or rebase, ever" let any session
 commit a peer's stopped pick whole):
   (A) this session's own commands (Bash or owner `!`) include a `git cherry-pick` whose
-      commit argument resolves here to the replayed commit, or a range containing it; or
+      commit argument is an object name (7+ hex, not a ref) for the replayed commit, or a
+      range with two object-name ends containing it; a ref names what it points at now,
+      not what was picked then (ORG ruling 15:25); or
   (B) the commit was started by `git cherry-pick --continue` or `git rebase --continue`,
       read from the process table above this hook while the replay is live: a
       deliberate --continue chooses to finish the stopped replay, as `git add` does.
@@ -648,16 +650,32 @@ def ran_merge(commands: list[str]) -> bool:
 
 
 # cherry-pick options that take their value as the next word: that word is not a commit.
-_PICK_OPTS_WITH_VALUE = {"-m", "--mainline", "-X", "--strategy-option", "-s",
-                         "--strategy", "--cleanup"}
+# (`-s` is --signoff for cherry-pick and takes none.)
+_PICK_OPTS_WITH_VALUE = {"-m", "--mainline", "-X", "--strategy-option", "--strategy",
+                         "--cleanup"}
+# A commit argument (A) accepts: an object name, never a ref. A ref names whatever it
+# points at NOW, so `git cherry-pick feat` run when feat was W would bind to a peer's
+# later pick of feat's new tip (Fable round 2, F1).
+_HEX_ARG = re.compile(r"[0-9a-fA-F]{7,40}")
+
+
+def _object_name(root: Path, word: str) -> str:
+    """The full sha `word` names as an object (7+ hex, resolving to a commit whose sha
+    starts with it, so a hex-looking ref name does not count), or ''. Raises
+    RuntimeError on a git error."""
+    if not _HEX_ARG.fullmatch(word):
+        return ""
+    sha = _git(root, "rev-parse", "--verify", "-q", word + "^{commit}").strip()
+    return sha if sha.startswith(word.lower()) else ""
 
 
 def named_pick(commands: list[str], root: Path, picked: str) -> bool:
     """Binding (A): whether one of this session's commands (Bash calls and owner `!`
-    commands) is a `git cherry-pick` whose commit arguments resolve, in this repo, to the
-    picked commit, or name a range (`a..b`) that contains it. `--continue`, `--abort`
-    and the like name no commit. False when nothing is picked, on any git error for an
-    argument (that argument is skipped), and when the tokenizer cannot be loaded."""
+    commands) is a `git cherry-pick` whose commit argument is an object name (7+ hex)
+    for the picked commit, or a range `a..b` with both ends object names that contains
+    it. A ref (`feat`, `HEAD~1`, `-`) never binds. `--continue`, `--abort` and the like
+    name no commit. False when nothing is picked, on any git error for an argument (that
+    argument is skipped), and when the tokenizer cannot be loaded."""
     if not picked:
         return False
     try:
@@ -683,10 +701,12 @@ def named_pick(commands: list[str], root: Path, picked: str) -> bool:
                     continue
                 try:
                     if ".." in w:
-                        if picked in _git(root, "rev-list", w, "--").split():
+                        a, _sep, b = w.partition("..")
+                        a, b = _object_name(root, a), _object_name(root, b)
+                        if a and b and picked in _git(root, "rev-list", f"{a}..{b}",
+                                                      "--").split():
                             return True
-                    elif _git(root, "rev-parse", "--verify", "-q",
-                              w + "^{commit}").strip() == picked:
+                    elif _object_name(root, w) == picked:
                         return True
                 except (RuntimeError, OSError):
                     continue
