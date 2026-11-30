@@ -287,11 +287,33 @@ def test_with_no_config_no_source_is_dated(tmp_path, monkeypatch):
     assert 7 not in failed_checks(report) and code == 0, report["failures"]
 
 
-@pytest.mark.parametrize("body", ["{not json", "[1]", '{"dated_proof_sources": "Globex"}'])
-def test_a_malformed_config_never_crashes_the_check(tmp_path, monkeypatch, body):
+@pytest.mark.parametrize("body", ["{}", '{"dated_proof_sources": null}',
+                                  '{"dated_proof_sources": []}'])
+def test_a_config_with_no_dated_source_leaves_check_7_inert(tmp_path, monkeypatch, body):
     _set_config(monkeypatch, tmp_path, body)
     proc = run_script_raw("check_prep_doc.py", str(W4 / "compliant-prep.md"))
     assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize("body", ["{not json", '{"dated_proof_sources": ["x"],}', "\ufeff{}",
+                                  "[1]", "7", '{"dated_proof_sources": "Globex"}',
+                                  '{"dated_proof_sources": {"a": "Globex"}}'])
+def test_a_config_of_the_wrong_shape_fails_check_7_and_names_it(tmp_path, monkeypatch, body):
+    """Fable coverage round on e88715f1, F3/F4: never a crash, never a silent pass."""
+    _set_config(monkeypatch, tmp_path, body)
+    proc = run_script_raw("check_prep_doc.py", str(W4 / "compliant-prep.md"))
+    report = json.loads(proc.stdout)
+    assert proc.returncode == 1 and failed_checks(report) == {7}, report
+    msg = "".join(f["message"] for f in report["failures"] if f["check"] == 7)
+    assert "cannot be read" in msg and "data/hook-config.json" in msg, msg
+
+
+def test_a_directory_at_the_config_path_fails_check_7(tmp_path, monkeypatch):
+    cfg = tmp_path / "custom-hook-config.json"
+    cfg.mkdir()
+    monkeypatch.setenv("JOBSEARCH_HOOK_CONFIG", str(cfg))
+    proc = run_script_raw("check_prep_doc.py", str(W4 / "compliant-prep.md"))
+    assert proc.returncode == 1 and failed_checks(json.loads(proc.stdout)) == {7}
 
 
 @pytest.mark.parametrize("bad", ["(unclosed", 7])

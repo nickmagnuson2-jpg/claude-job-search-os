@@ -664,13 +664,38 @@ def test_a_common_real_title_passes_without_a_rule(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("body", [
-    "{not json", "[1, 2]", "{}", '{"title_rule": "x"}',
+    "{}", '{"title_rule": null}', '{"title_rule": {}}',
     '{"title_rule": {"stale_patterns": []}}',
-    '{"title_rule": {"stale_patterns": "lead gardener"}}',
+    '{"title_rule": {"stale_patterns": null}}',
 ])
-def test_an_unusable_rule_allows_every_write(monkeypatch, tmp_path, body):
+def test_a_config_with_no_rule_allows_every_write(monkeypatch, tmp_path, body):
     _with_config(monkeypatch, tmp_path, body)
     assert _write("output/acme-corp/cv.md", STALE) == 0
+
+
+@pytest.mark.parametrize("body", [
+    "{not json", '{"title_rule": {"stale_patterns": ["a"],}}', "\ufeff{}", "[1, 2]", "7",
+    '{"title_rule": "x"}', '{"title_rule": ["x"]}',
+    '{"title_rule": {"stale_patterns": "lead gardener"}}',
+    '{"title_rule": {"stale_patterns": {"a": "lead gardener"}}}',
+    '{"title_rule": {"stale_patterns": 3}}',
+])
+def test_a_config_of_the_wrong_shape_blocks_and_names_the_config(monkeypatch, tmp_path, body):
+    """Fable coverage round on e88715f1, F1/F2: a config that exists but cannot be used is
+    never a silent pass; the message names the config file to fix."""
+    _with_config(monkeypatch, tmp_path, body)
+    proc = _proc({"tool_name": "Write", "tool_input": {
+        "file_path": "output/acme-corp/cv.md", "content": "an ordinary clean line"}})
+    assert proc.returncode == 2, proc.stderr
+    assert "data/hook-config.json" in proc.stderr and "cannot be read" in proc.stderr, proc.stderr
+    assert _write("data/hook-config.json", json.dumps(FICTIONAL_RULE)) == 0
+
+
+def test_a_directory_at_the_config_path_blocks(monkeypatch, tmp_path):
+    cfg = tmp_path / "custom-hook-config.json"
+    cfg.mkdir()
+    monkeypatch.setenv("JOBSEARCH_HOOK_CONFIG", str(cfg))
+    assert _write("output/acme-corp/cv.md", "an ordinary clean line") == 2
 
 
 @pytest.mark.parametrize("bad", ["(unclosed", 7])
