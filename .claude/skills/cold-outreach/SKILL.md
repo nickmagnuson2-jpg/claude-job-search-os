@@ -19,7 +19,7 @@ allowed-tools: Read(*), Glob(data/*), Grep(data/*), Edit(data/networking.md), Wr
 > An orchestrator's inference written into this skill's arguments is not a spine either.
 >
 > History: from 2026-08-26 to 2026-10-01 this skill stopped at the Brief and the user wrote the prose.
-> Origin and the dated reversal: `memory/feedback_give_<owner>_beats_not_a_polished_script.md (owner-private)`.
+> Origin and the dated reversal: the owner's private memory file on giving beats, not a polished script (not in this repo).
 
 Research a recipient and hand the user everything they need to decide the spine of a first-contact message: sender context, verified recipient facts, the why-now, sourced proofs, positioning, and the hard don'ts. Once the user proposes the spine, draft the message from it and pass it through the provenance audit, the concision pass and the quality gate. Auto-logs the contact and creates a follow-up to-do either way.
 
@@ -187,12 +187,12 @@ said it. An inferred spine is not theirs (2026-09-23 near miss, same memory file
 research on the company, on the role, on what I would bring, how I should position myself, and then I
 do the outreach? We automate everything around it so that it's still getting my voice."* An opt-in rule
 requires them to remember to invoke it at the exact moment they are moving fast, which is the moment they
-reaches for the finished draft instead. **One cold email is the worked example: it ran
+reach for the finished draft instead. **One cold email is the worked example: it ran
 through this skill, it got a reply, and they still wanted the
 prose to have been theirs.** A rule that only fires when they remember to ask loses to urgency. Per
-`memory/feedback_give_<owner>_beats_not_a_polished_script.md (owner-private)` (4th fire) and their Tier-1 authenticity
-non-negotiable. It is NOT grounded in a recipient objection (see that file's supplement before citing
-anyone).
+the owner's private memory file on beats, not scripts (4th fire; not in this repo) and the owner's authenticity
+non-negotiable. It is NOT grounded in a recipient objection (that file's supplement says so; do not cite
+any recipient as the reason).
 
 **What changed 2026-10-01 and what did not.** From 2026-08-26 this step stopped at the Brief and the user
 wrote every sentence. On 2026-10-01 they moved the first draft back to the agent, on condition that the
@@ -226,7 +226,7 @@ Then stop and ask the user for the spine (the four items above). When they give 
 
 **Pre-present check:** diff the polished draft against the guide. If the diff includes new content beyond mechanical fixes, revise to cut.
 
-See `memory/feedback_voice_pure_diff_minimal.md`, `memory/feedback_minimize_polish_on_voice_pure_dictation.md`, `memory/feedback_no_product_docs_to_employees.md`, `memory/feedback_give_<owner>_beats_not_a_polished_script.md (owner-private)`.
+See `memory/feedback_voice_pure_diff_minimal.md`, `memory/feedback_minimize_polish_on_voice_pure_dictation.md`, `memory/feedback_no_product_docs_to_employees.md`, and the owner's private memory file on beats, not scripts (not in this repo).
 
 ### Step 6: Draft the Message
 
@@ -246,11 +246,15 @@ Follow channel constraints from `framework/outreach-guide.md`:
 **Email (default):**
 - **Length: the user's own cold band, measured from their sent mail. This skill sets no number.**
   Read it from the user's `framework/voice-reference.md`, in this order:
-  1. a length rule for cold outreach in its Voice Rules section, if one is there;
+  1. a length rule for cold outreach in its Voice Rules section, if one is there (`/setup-voice` does
+     not write one by itself; it is there only when the user stated it);
   2. otherwise, the word counts of the emails under its `Cold outreach` exemplar heading
      (count each; the band is their shortest to their longest);
   3. otherwise, the "Words per email" line of `data/voice-features-report.md` (average and
-     range over all of the user's sent emails, not cold ones only; say so in the Step 8 block).
+     range over the emails at the top of `data/voice-corpus/`: all kinds, not cold ones only, and not
+     the up to 3 held out in `data/voice-corpus/holdout/`; say so in the Step 8 block). If any file in
+     `data/voice-corpus/` is marked `> **Source:** dictated`, the report measures speech as well as
+     writing: do not use it as a band.
   If none of the three exists, there is no band: say so, draft to the length of whatever
   sent emails the user has shown, and tell the user to run `/setup-voice` so the next draft has one.
   Never fill the gap with a number from another person's corpus or from this file's history.
@@ -259,12 +263,12 @@ Follow channel constraints from `framework/outreach-guide.md`:
     else. Too long shows up as added explanation and a second resonance beat; too short as
     fragments and a dropped mission beat. Regenerate from the matched exemplar, do not trim or pad.
 - 2–4 word subject line (<40 chars)
-- 3–5 short paragraphs
+- Short paragraphs, as many as the user's cold exemplars use
 - Structure:
   1. **Connection hook** (1 sentence) — the "why you" + "why now"
   2. **Credibility line** (1 sentence) — the "why me", impact not credentials
   3. **Specific company/person reference** (1 sentence) — proves research
-  4. **Low-pressure ask** (1 sentence) — coffee, 15–20 min chat, specific question
+  4. **Low-pressure ask** (1 sentence) — in the user's own ask form (guardrail 5 below)
   5. **Gracious close** — warm sign-off, first name
 
 **LinkedIn connect request:**
@@ -285,7 +289,7 @@ Follow channel constraints from `framework/outreach-guide.md`:
 2. **No thesis-jargon recital.** Grep the draft for the user's own job-search taxonomy (the role labels, lane names and thesis phrases in `data/goals.md` and `data/professional-identity.md`, for example "<target-role label> seat" or "<thesis phrase>") and de-recite it into plain speech. Reading their positioning doc aloud at the recipient reads as inauthentic. (Exception: keep a real target term like "<role type> roles" when the recipient literally works in that kind of role or company — then it reads as fluency, not jargon. Judge per recipient.)
 3. **One resonance beat, then the ask.** Two consecutive "why this resonates" paragraphs kill the ask for a 5-second scanner. Keep exactly ONE resonance beat, then the ask.
 4. **Tight + scannable (~5 seconds).** Cut surface repetition and any corpus-validated phrase that reads as filler *in this context* (corpus-validated ≠ always-keep). Cold email should be scannable fast.
-5. **Ask the way the user asks.** Follow the ask form in the user's `framework/voice-reference.md` (its Voice Rules or Structure: concrete times, a calendar link, or an open question). If it states none, ask the user which they want for this send.
+5. **Ask the way the user asks.** Follow the ask form in the user's `framework/voice-reference.md` (its Voice Rules, or how its Cold outreach exemplars ask: specific times, a calendar link, or an open question). If it states none, ask the user which they want for this send.
 
 ### Step 6b: Substance-Provenance Audit (mandatory)
 
@@ -402,7 +406,7 @@ Show the draft with metadata:
 
 **Metrics:**
 - Word count: [N] (target: the user's cold band and which source it came from, or "no band: run /setup-voice")
-- Character count: [N] (LinkedIn only — target: <300 for connect)
+- Character count: [N] (LinkedIn only — target: the connect-request limit from Step 6)
 - Suggested send time: [day/time in recipient timezone if known]
 - Tone calibration: matched exemplar — [its heading in the user's framework/voice-reference.md] (cold = first contact, no prior body for this recipient)
 - Content-rules pass: [rules checked: L2, L3, I1, C1... → `ok`, or rule-id + what fired]
@@ -523,7 +527,7 @@ Outreach log updated → data/outreach-log.md
 - **No arguments:** Display usage message with examples.
 - **Name matches existing contact with recent interaction (<14 days):** Strong warning to use `/follow-up` instead. Only proceed on explicit confirmation.
 - **No company dossier and web search returns thin results:** Draft with available information, note research gaps, suggest `/research-company` for depth.
-- **LinkedIn connect over 300 chars:** Trim aggressively. Drop the least critical sentence. Count characters, not words.
+- **LinkedIn connect over the Step 6 limit:** Trim aggressively. Drop the least critical sentence. Count characters, not words.
 - **No prior sent messages for tone matching:** Default to professional, concise, peer-to-peer tone.
 - **Contact at a company already in pipeline:** Note the pipeline stage and tailor the outreach accordingly (e.g., if already "Applied", the cold outreach might reference the application).
 - **`data/networking.md` doesn't exist:** Create it with the standard header and contacts table before adding the new contact.

@@ -13,8 +13,7 @@
 ## Channel constraints
 
 - Email length: **your own, measured from your sent emails.** `/setup-voice` builds `framework/voice-reference.md` from them; the cold band is the length of the cold emails in it (a length rule in its Voice Rules, else the word counts of its Cold outreach exemplars). Follow-ups and replies follow your own sent replies the same way. This guide sets no number. Subject lines 2-4 words; questions outperform statements.
-- For orientation only: a common benchmark for high-volume cold email is 75-125 words. Your own measured range replaces it.
-- LinkedIn connection request: **≤ 300 characters**.
+- LinkedIn connection request: **≤ 300 characters** with LinkedIn Premium, if you have it; **≤ 200** on a free account, which can send only a few notes a day.
 - LinkedIn InMail: **≤ 1,900 characters** (but shorter still wins).
 
 ## Personalization waterfall (most to least specific)
