@@ -292,3 +292,14 @@ def test_it_runs_as_a_module_from_the_repo_root():
     r = subprocess.run([sys.executable, "-m", "tools.cv_fixed_sections", "--help"], cwd=str(REPO),
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
+
+
+def test_the_skill_names_no_target_title_of_the_machine_owner():
+    """The /generate-cv examples name no title from the machine owner's own goals: a title
+    there is one person's search target in a public file (audit-pii 2026-11-30, the same class
+    as /research-company's check, whose reader this reuses)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from test_research_company_skill import _owner_target_titles
+    skill = (REPO / ".claude" / "skills" / "generate-cv" / "SKILL.md").read_text(encoding="utf-8")
+    present = [t for t in _owner_target_titles() if t in skill]
+    assert present == [], f"{len(present)} of the owner's target titles appear in the skill"

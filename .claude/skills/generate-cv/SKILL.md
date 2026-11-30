@@ -17,8 +17,8 @@ Generate a fully tailored CV and companion interview cheat sheet for a specific 
   - **`[context]`** (optional) — additional instructions, e.g. `"emphasize consulting work"`, `"US resume format"`, `"focus on operations experience"`
 
 Examples:
-- `/generate-cv https://jobs.northwind.example.com/cos-role` — fetch and tailor to that posting
-- `/generate-cv "Chief of Staff, Northwind..." "emphasize food/FMCG experience"` — pasted JD with context
+- `/generate-cv https://jobs.northwind.example.com/ops-role` — fetch and tailor to that posting
+- `/generate-cv "Operations Lead, Northwind..." "emphasize food/FMCG experience"` — pasted JD with context
 - `/generate-cv https://example.com/job "US format, keep to 1 page"`
 
 If no arguments provided, display usage:
