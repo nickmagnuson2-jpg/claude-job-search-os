@@ -114,7 +114,7 @@ def user_domains(root=None) -> list[str]:
         return []
     raw = data[SETTINGS_KEY]
     if not isinstance(raw, list):
-        raise ProofDomainsError(f"{SETTINGS_REL}: {SETTINGS_KEY} must be a list of domain names")
+        raise ProofDomainsError(f"{SETTINGS_REL}: {SETTINGS_KEY} must be a list, one domain name per entry")
     out: list[str] = []
     for item in raw:
         if not isinstance(item, str) or not _fold(item):
