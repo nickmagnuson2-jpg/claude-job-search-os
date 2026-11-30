@@ -437,7 +437,7 @@ def test_help_in_first_position_still_passes(cmd):
 def test_without_a_config_the_message_names_no_owner_setup():
     code, err = _run("git pull")
     assert code == 2
-    assert "Touch ID" not in err and "did not start" not in err, err
+    assert "did not start" not in err and "PLANTED" not in err, err
     assert "run it yourself with `!`" in err
 
 

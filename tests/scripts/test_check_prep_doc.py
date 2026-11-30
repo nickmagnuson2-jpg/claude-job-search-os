@@ -273,10 +273,10 @@ def test_recent_primary_is_clean(tmp_path):
 
 def test_dated_source_match_is_word_bounded(tmp_path):
     """'Globexx' must not read as the dated source."""
-    code, report = _proof_doc(tmp_path, "trained a Globexx speech model at Acme.", _RECENT)
+    code, report = _proof_doc(tmp_path, "rebuilt a Globexx reporting pack at Acme.", _RECENT)
     assert 7 not in failed_checks(report)
     assert 7 in failed_checks(
-        _proof_doc(tmp_path, "trained a Globex speech model at Acme.", _RECENT)[1])
+        _proof_doc(tmp_path, "rebuilt a Globex reporting pack at Acme.", _RECENT)[1])
 
 
 def test_with_no_config_no_source_is_dated(tmp_path, monkeypatch):

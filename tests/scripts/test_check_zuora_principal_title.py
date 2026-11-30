@@ -10,8 +10,8 @@ version of the same file that must stay clean.
 
 The rule is the user's own (gitignored data/hook-config.json, second-user audit SU-7), so
 every case runs against FICTIONAL_RULE below through JOBSEARCH_HOOK_CONFIG: a made-up title
-("Head of Widgets and Technology" is the stale form of "Chief Widget and Technology
-Officer" at the made-up Globex). The SU-7 section at the end covers a missing config.
+("Lead Gardener - Orchards" is the stale form of "Master Orchardist" at the made-up
+Globex). The SU-7 section at the end covers a missing config.
 """
 from pathlib import Path
 import importlib.util
@@ -37,13 +37,13 @@ REPO_TOOLS = os.environ.get(
 
 FICTIONAL_RULE = {"title_rule": {
     "stale_patterns": [
-        r"head\s+of\s+widgets\s*(?:and|&|/|\+)\s*tech(?:nology)?\b",
-        r"chief\s+of\s+staff\s+to\s+(?:the\s+)?(?:globex'?s\s+)?head\s+of\s+widgets",
-        r"globex'?s\s+head\s+of\s+widgets",
+        r"lead\s+gardener\s*(?:-|,|:|/)\s*orchards?\b",
+        r"deputy\s+to\s+(?:the\s+)?(?:globex'?s\s+)?lead\s+gardener",
+        r"globex'?s\s+lead\s+gardener",
     ],
-    "self_correcting": r"chief\s+widget\s+and\s+technology\s+officer|\bCWTO\b",
-    "message": ("Fix: render it as `Chief of Staff to the Chief Widget and Technology "
-                "Officer`.\nReference: FICTIONAL-RULE-REFERENCE."),
+    "self_correcting": r"master\s+orchardist",
+    "message": ("Fix: render it as `Deputy to the Master Orchardist`.\n"
+                "Reference: FICTIONAL-RULE-REFERENCE."),
 }}
 
 
@@ -102,21 +102,20 @@ def _bash(command: str) -> int:
 def test_write_branch_blocks_and_passes_with_named_outcomes():
     bad = _proc({"tool_name": "Write", "tool_input": {
         "file_path": "output/acme-corp/091026-casey-doe.md",
-        "content": "position: Chief of Staff to Head of Widgets and Technology",
+        "content": "position: Deputy to Lead Gardener - Orchards",
     }})
     assert bad.returncode == 2, (
         f"stale title must BLOCK with exit 2, got {bad.returncode}; "
         f"stderr={bad.stderr[:200]!r}")
     assert "BLOCKED (check_zuora_principal_title.py)" in bad.stderr, (
         f"a block must name itself on stderr; stderr={bad.stderr[:200]!r}")
-    assert f"Chief of Staff to the {'Chief Widget and Technology Officer'}" \
+    assert f"Deputy to the {'Master Orchardist'}" \
         in bad.stderr, (
         f"the block must name the canonical fix; stderr={bad.stderr[:400]!r}")
 
     good = _proc({"tool_name": "Write", "tool_input": {
         "file_path": "output/acme-corp/091026-casey-doe.md",
-        "content": "position: Chief of Staff to the Chief Widget and "
-                   "Technology Officer",
+        "content": "position: Deputy to the Master Orchardist",
     }})
     assert good.returncode == 0, (
         f"canonical title must pass with exit 0, got {good.returncode}; "
@@ -128,7 +127,7 @@ def test_write_branch_blocks_and_passes_with_named_outcomes():
 # --------------------------------------------------------------------------
 # ORIGIN INPUT: a fictional CV content file built on a stale baseline, which
 # renders the stale title in 4 places. The clean variant is the same text with
-# "Chief Widget and Technology Officer".
+# "Master Orchardist".
 # --------------------------------------------------------------------------
 ORIGIN_PATH = "output/acme-corp/010126-sample.content.yaml"
 
@@ -136,21 +135,21 @@ ORIGIN_INPUT = """\
 sections:
   SUMMARY:
     - "Operator who keeps planning and follow-through on track for busy teams. \
-Most recently Chief of Staff to the Head of Widgets and \
-Technology at Globex, running weekly reviews and the team calendar \
+Most recently Deputy to the Lead Gardener - \
+Orchards at Globex, running weekly reviews and the team calendar \
 for a mid-sized group."
   EXPERIENCE:
     - company: GLOBEX
-      position: Chief of Staff to the Head of Widgets and Technology
+      position: Deputy to the Lead Gardener - Orchards
       highlights:
-        - Supported the Head of Widgets and Technology \
+        - Supported the Lead Gardener - Orchards \
 on quarterly planning, collecting inputs from several teams.
         - Built a shared status tracker, \
-reviewed weekly with the Head of Widgets and Technology.
+reviewed weekly with the Lead Gardener - Orchards.
 """
 
 CLEAN_VARIANT = ORIGIN_INPUT.replace(
-    "Head of Widgets and Technology", "Chief Widget and Technology Officer"
+    "Lead Gardener - Orchards", "Master Orchardist"
 )
 
 
@@ -166,15 +165,15 @@ def test_allows_corrected_origin_input():
 # BLOCK cases — the stale title asserted in a new artifact
 # --------------------------------------------------------------------------
 @pytest.mark.parametrize("content", [
-    "*Chief of Staff to Head of Widgets and Technology*",
-    "Chief of Staff to the Head of Widgets & Technology at Globex",
-    "position: Chief of Staff to Head of Widgets and Tech",
-    "I'm Chief of Staff to Globex's Head of Widgets and Technology, running planning.",
-    "- Partner with the Head of Widgets/Technology on FY planning",
-    "> \"I finished as Chief of Staff to the head of widgets and tech at Globex.\"",
-    "HEAD OF WIDGETS AND TECHNOLOGY",
-    "Chief of Staff to the Head of Widgets",          # bare, but CoS-linked
-    "Reported to Globex's head of widgets.",           # possessive, Globex-linked
+    "*Deputy to Lead Gardener - Orchards*",
+    "Deputy to the Lead Gardener, Orchards at Globex",
+    "position: Deputy to Lead Gardener: Orchard",
+    "I'm Deputy to Globex's Lead Gardener - Orchards, running planning.",
+    "- Partner with the Lead Gardener/Orchards on FY planning",
+    "> \"I finished as Deputy to the lead gardener: orchard at Globex.\"",
+    "LEAD GARDENER - ORCHARDS",
+    "Deputy to the Lead Gardener",          # bare, but tied to the reporting line
+    "Reported to Globex's lead gardener.",           # possessive, Globex-linked
 ])
 def test_blocks_stale_title(content):
     assert _write("output/acme-corp/091026-casey-doe.md", content) == 2
@@ -185,16 +184,15 @@ def test_blocks_stale_title(content):
 # --------------------------------------------------------------------------
 @pytest.mark.parametrize("content", [
     # canonical rendering
-    "Chief of Staff to the Chief Widget and Technology Officer",
-    "position: Chief of Staff to the Chief Widget and Technology Officer",
+    "Deputy to the Master Orchardist",
+    "position: Deputy to the Master Orchardist",
     # other people's ordinary titles that merely share words with the rule
-    "| Jordan Lee | Northwind | Head of Widgets (startup) | peer |",
-    "Build named personas - Hiring Manager, CEO, Head of Widgets, Recruiter.",
-    "They just hired a Head of Widgets from Stripe.",
+    "| Jordan Lee | Northwind | Lead Gardener (startup) | peer |",
+    "Build named personas - Hiring Manager, CEO, Lead Gardener, Recruiter.",
+    "They just hired a Lead Gardener from Stripe.",
     # self-correcting line: documents the error alongside the canonical title
-    "Baseline inherited \"Head of Widgets and Technology\" (wrong; CWTO).",
-    "Do NOT write Head of Widgets & Technology; it is Chief Widget and "
-    "Technology Officer.",
+    "Baseline inherited \"Lead Gardener - Orchards\" (wrong; Master Orchardist).",
+    "Do NOT write Lead Gardener, Orchards; it is Master Orchardist.",
     "",
 ])
 def test_allows_clean_content(content):
@@ -214,13 +212,13 @@ def test_allows_clean_content(content):
 ])
 def test_exempt_paths_allow_the_stale_string(path):
     """Frozen records, the rule's own file, and fixtures stay writable."""
-    assert _write(path, "Chief of Staff to the Head of Widgets & Technology") == 0
+    assert _write(path, "Deputy to the Lead Gardener, Orchards") == 0
 
 
 def test_non_exempt_sibling_of_an_exempt_file_still_blocks():
     """data/networking.md is exempt; data/profile.md is not."""
     assert _write("data/profile.md",
-                  "Role: Chief of Staff to Head of Widgets and Technology") == 2
+                  "Role: Deputy to Lead Gardener - Orchards") == 2
 
 
 # --------------------------------------------------------------------------
@@ -230,7 +228,7 @@ def test_edit_blocks():
     assert _run({"tool_name": "Edit", "tool_input": {
         "file_path": "output/acme-corp/cover-letter.md",
         "old_string": "x",
-        "new_string": "Chief of Staff to Globex's Head of Widgets and Technology",
+        "new_string": "Deputy to Globex's Lead Gardener - Orchards",
     }}) == 2
 
 
@@ -238,8 +236,8 @@ def test_edit_ignores_old_string():
     """Removing the stale title must not be blocked."""
     assert _run({"tool_name": "Edit", "tool_input": {
         "file_path": "output/acme-corp/cover-letter.md",
-        "old_string": "Chief of Staff to Head of Widgets and Technology",
-        "new_string": "Chief of Staff to the Chief Widget and Technology Officer",
+        "old_string": "Deputy to Lead Gardener - Orchards",
+        "new_string": "Deputy to the Master Orchardist",
     }}) == 0
 
 
@@ -249,7 +247,7 @@ def test_multiedit_blocks():
         "edits": [
             {"old_string": "a", "new_string": "clean line"},
             {"old_string": "b",
-             "new_string": "Chief of Staff to the Head of Widgets & Technology"},
+             "new_string": "Deputy to the Lead Gardener, Orchards"},
         ],
     }}) == 2
 
@@ -259,10 +257,10 @@ def test_multiedit_blocks():
 # --------------------------------------------------------------------------
 @pytest.mark.parametrize("command", [
     "cat > output/acme-corp/cv.md <<'EOF'\n"
-    "*Chief of Staff to Head of Widgets and Technology*\nEOF",
-    "echo 'position: Chief of Staff to the Head of Widgets and Technology' "
+    "*Deputy to Lead Gardener - Orchards*\nEOF",
+    "echo 'position: Deputy to the Lead Gardener - Orchards' "
     ">> output/acme-corp/cv.yaml",
-    "printf '%s\\n' \"Chief of Staff to Globex's Head of Widgets & Technology\" "
+    "printf '%s\\n' \"Deputy to Globex's Lead Gardener, Orchards\" "
     "| tee output/acme-corp/cv.md",
 ])
 def test_bash_write_blocks(command):
@@ -271,15 +269,15 @@ def test_bash_write_blocks(command):
 
 @pytest.mark.parametrize("command", [
     # the audit sweep you run to VERIFY this rule must stay clean
-    "grep -rin 'head of widgets and technology' output/ data/",
-    "/usr/bin/grep -rn \"Chief of Staff to the Head of Widgets\" .",
-    "rg 'head of widgets & technology' --glob '*.md'",
+    "grep -rin 'lead gardener - orchards' output/ data/",
+    "/usr/bin/grep -rn \"Deputy to the Lead Gardener\" .",
+    "rg 'lead gardener, orchards' --glob '*.md'",
     "ls output/acme-corp/",
     # writes with the canonical title
     "cat > output/acme-corp/cv.md <<'EOF'\n"
-    "*Chief of Staff to the Chief Widget and Technology Officer*\nEOF",
+    "*Deputy to the Master Orchardist*\nEOF",
     # write to an exempt path
-    "echo 'Chief of Staff to Head of Widgets and Technology' >> data/networking.md",
+    "echo 'Deputy to Lead Gardener - Orchards' >> data/networking.md",
 ])
 def test_bash_allows(command):
     assert _bash(command) == 0
@@ -309,16 +307,16 @@ def test_block_prints_the_offending_line_and_the_canonical_fix():
     # kills DROP_CALL on the print(...) in judge() (line 178)
     proc = _proc({"tool_name": "Write", "tool_input": {
         "file_path": "output/acme-corp/091026-casey-doe.md",
-        "content": "position: Chief of Staff to Head of Widgets and Technology",
+        "content": "position: Deputy to Lead Gardener - Orchards",
     }})
     assert proc.returncode == 2
     err = proc.stderr
     assert "BLOCKED (check_zuora_principal_title.py)" in err
     assert "output/acme-corp/091026-casey-doe.md" in err
     # the offending line is echoed back
-    assert "position: Chief of Staff to Head of Widgets and Technology" in err
+    assert "position: Deputy to Lead Gardener - Orchards" in err
     # and the canonical title is named as the fix
-    assert "Chief Widget and Technology Officer" in err
+    assert "Master Orchardist" in err
     assert "FICTIONAL-RULE-REFERENCE" in err
     assert "data/hook-config.json" in err
 
@@ -331,14 +329,14 @@ def test_notebook_edit_blocks():
     # DROP_CALL on the judge(...) inside it (220)
     assert _run({"tool_name": "NotebookEdit", "tool_input": {
         "notebook_path": "output/acme-corp/analysis.ipynb",
-        "new_source": "# Chief of Staff to the Head of Widgets and Technology",
+        "new_source": "# Deputy to the Lead Gardener - Orchards",
     }}) == 2
 
 
 def test_notebook_edit_allows_canonical_title():
     assert _run({"tool_name": "NotebookEdit", "tool_input": {
         "notebook_path": "output/acme-corp/analysis.ipynb",
-        "new_source": "# Chief of Staff to the Chief Widget and Technology Officer",
+        "new_source": "# Deputy to the Master Orchardist",
     }}) == 0
 
 
@@ -346,7 +344,7 @@ def test_notebook_edit_reads_new_source_not_the_path():
     """An exempt notebook path stays writable even with the stale string."""
     assert _run({"tool_name": "NotebookEdit", "tool_input": {
         "notebook_path": "memory/scratch.ipynb",
-        "new_source": "Chief of Staff to the Head of Widgets and Technology",
+        "new_source": "Deputy to the Lead Gardener - Orchards",
     }}) == 0
 
 
@@ -358,7 +356,7 @@ def test_notebook_edit_reads_new_source_not_the_path():
 def test_unregistered_tool_with_a_command_field_is_not_judged_as_bash():
     # kills IF_TRUE on `elif tool_name == "Bash"` (221)
     assert _run({"tool_name": "mcp__shell__exec", "tool_input": {
-        "command": "echo 'Chief of Staff to Head of Widgets and Technology' "
+        "command": "echo 'Deputy to Lead Gardener - Orchards' "
                    "> output/acme-corp/cv.md",
     }}) == 0
 
@@ -369,7 +367,7 @@ def test_unregistered_tool_with_a_command_field_is_not_judged_as_bash():
 # on the caller's PYTHONPATH or on Python adding the script dir for it.
 # --------------------------------------------------------------------------
 BASH_STALE_WRITE = {"tool_name": "Bash", "tool_input": {
-    "command": "echo 'Chief of Staff to Head of Widgets and Technology' "
+    "command": "echo 'Deputy to Lead Gardener - Orchards' "
                "> output/acme-corp/cv.md",
 }}
 
@@ -427,7 +425,7 @@ def test_import_does_not_run_main():
         [sys.executable, "-c", "import check_zuora_principal_title"],
         input=json.dumps({"tool_name": "Write", "tool_input": {
             "file_path": "output/acme-corp/cv.md",
-            "content": "Chief of Staff to Head of Widgets and Technology",
+            "content": "Deputy to Lead Gardener - Orchards",
         }}),
         capture_output=True,
         text=True,
@@ -467,7 +465,7 @@ def test_test_prefixed_file_outside_tests_dir_is_exempt():
     # RETURN_NONE on its `return True` (156): a fixture named test_*.md living
     # outside tests/ would start being blocked.
     assert _write("output/acme-corp/test_stale_title_fixture.md",
-                  "Chief of Staff to the Head of Widgets & Technology") == 0
+                  "Deputy to the Lead Gardener, Orchards") == 0
 
 
 def test_is_exempt_returns_real_booleans():
@@ -483,7 +481,7 @@ def test_is_exempt_returns_real_booleans():
 
 # --- Codex review of the hook wiring (run 15, 2026-09-07), F3 -----------------
 
-STALE_LINE = "position: Chief of Staff to the Head of Widgets\n"
+STALE_LINE = "position: Deputy to the Lead Gardener\n"
 
 
 def _bash_in(command: str, cwd: str) -> int:
@@ -516,7 +514,7 @@ def test_copying_a_stale_file_into_an_artifact_blocks(tmp_path, command):
 ])
 def test_clean_or_exempt_copies_pass(tmp_path, command):
     (tmp_path / "src.md").write_text(STALE_LINE, encoding="utf-8")
-    (tmp_path / "clean.md").write_text("position: Chief of Staff\n", encoding="utf-8")
+    (tmp_path / "clean.md").write_text("position: Operations Lead\n", encoding="utf-8")
     (tmp_path / "output" / "acme-corp").mkdir(parents=True)
     assert _bash_in(command, str(tmp_path)) == 0, command
 
@@ -620,7 +618,7 @@ def test_round_five_copy_forms_block(tmp_path, command):
 @pytest.mark.parametrize("command", [
     'dest=output/acme-corp/new-cv.md; cat src.md > "$dest"',
     'src=src.md; dest=output/acme-corp/new-cv.md; cat "$src" > "$dest"',
-    'dest=output/acme-corp/new-cv.md; echo "position: Chief of Staff to the Head of Widgets" > "$dest"',
+    'dest=output/acme-corp/new-cv.md; echo "position: Deputy to the Lead Gardener" > "$dest"',
     'files="other.md src.md"; cp $files output/acme-corp/',           # unquoted: two operands
 ])
 def test_round_six_variable_forms_block(tmp_path, command):
@@ -641,7 +639,7 @@ def test_cat_of_an_unquoted_variable_splits_into_files(tmp_path):
 # SU-7 (second-user audit): with no rule configured the hook judges nothing,
 # and its message never carries a hard-coded title, employer or name.
 # --------------------------------------------------------------------------
-STALE = "position: Chief of Staff to Head of Widgets and Technology"
+STALE = "position: Deputy to Lead Gardener - Orchards"
 
 
 def _with_config(monkeypatch, tmp_path, body) -> None:
@@ -655,20 +653,20 @@ def test_no_config_file_allows_every_write(monkeypatch, tmp_path):
     proc = _proc({"tool_name": "Write", "tool_input": {
         "file_path": "output/acme-corp/cv.md", "content": STALE}})
     assert proc.returncode == 0 and proc.stderr == "", proc.stderr
-    assert _bash("echo 'Chief of Staff to Head of Widgets and Technology' > out.md") == 0
+    assert _bash("echo 'Deputy to Lead Gardener - Orchards' > out.md") == 0
 
 
 def test_a_common_real_title_passes_without_a_rule(monkeypatch, tmp_path):
     """The audit's case: a second user's own ordinary title, with no rule configured."""
     monkeypatch.setenv("JOBSEARCH_HOOK_CONFIG", str(tmp_path / "absent.json"))
     assert _write("output/my-cv/cv.md",
-                  "Head of Operations and Finance, Initech (2022-2025)") == 0
+                  "Operations Manager, Initech (2022-2025)") == 0
 
 
 @pytest.mark.parametrize("body", [
     "{not json", "[1, 2]", "{}", '{"title_rule": "x"}',
     '{"title_rule": {"stale_patterns": []}}',
-    '{"title_rule": {"stale_patterns": "head of widgets"}}',
+    '{"title_rule": {"stale_patterns": "lead gardener"}}',
 ])
 def test_an_unusable_rule_allows_every_write(monkeypatch, tmp_path, body):
     _with_config(monkeypatch, tmp_path, body)
@@ -702,8 +700,8 @@ def test_a_broken_rule_does_not_judge_a_command_that_writes_nothing(monkeypatch,
     assert _bash("ls -la output/") == 0
 
 
-@pytest.mark.parametrize("extra", [r"(?i)globex\s+widget\s+lead",
-                                   r"(?P<w>widgets)\s+czar"],
+@pytest.mark.parametrize("extra", [r"(?i)globex\s+seed\s+lead",
+                                   r"(?P<w>pears)\s+czar"],
                          ids=["inline-flag", "reused-group-name"])
 def test_patterns_valid_alone_but_not_joined_still_block(monkeypatch, tmp_path, extra):
     """Fable r2 F1: (?i) mid-alternation and a reused group name are valid alone and raise
@@ -712,7 +710,7 @@ def test_patterns_valid_alone_but_not_joined_still_block(monkeypatch, tmp_path, 
     pats = rule["title_rule"]["stale_patterns"]
     pats.append(extra)
     if "?P<w>" in extra:
-        pats.append(r"(?P<w>gadgets)\s+czar")
+        pats.append(r"(?P<w>plums)\s+czar")
     _with_config(monkeypatch, tmp_path, rule)
     stale = _proc({"tool_name": "Write", "tool_input": {
         "file_path": "output/acme-corp/cv.md", "content": STALE}})
