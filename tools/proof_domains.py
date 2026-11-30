@@ -13,9 +13,31 @@ the 2026-08-11 incident this workstream exists to prevent.
 
 Canonicalizing both tags before comparing them is what makes check 3 mean something.
 
-Stdlib only — safe to import anywhere in tools/.
+THE USER'S OWN DOMAINS. The 8 canonical tags cover business-operations careers. A user in
+another field (a nurse, a designer, a teacher) lists her own broad domains under
+`proof_domains:` in her gitignored data/settings.yaml (template examples/data/settings.yaml).
+They are folded like any tag and merged AFTER the canonical 8, which stay the default. An
+entry that is already a canonical tag or an alias, folds empty, is not a string, or repeats
+another entry is an error naming the file, never a silent drop.
+
+Reads data/settings.yaml with PyYAML only when the file exists; otherwise stdlib only.
 """
 import json
+import re
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+SETTINGS_REL = "data/settings.yaml"
+SETTINGS_KEY = "proof_domains"
+
+
+# The shape prep_doc_parse.PROOF_LINE_RE accepts for a tag; a user domain outside it could
+# never be written on a proof line.
+_TAG_SHAPE = re.compile(r"^[a-z]+(?:-[a-z]+)*$")
+
+
+class ProofDomainsError(ValueError):
+    """The user's proof_domains setting is malformed. The message names the file."""
 
 # The closed set. Adding a tag is a deliberate act: it must name a domain broad enough
 # that an interviewer excluding it excludes the whole thing.
@@ -77,22 +99,60 @@ def _fold(tag: str) -> str:
     return folded.strip("-")
 
 
-def valid_tags() -> list[str]:
-    """The canonical domain tags, in canonical order."""
-    return list(CANONICAL)
+def user_domains(root=None) -> list[str]:
+    """The user's own domains from <root>/data/settings.yaml, folded, in file order.
+    `root` defaults to this repo. No file or no key means none."""
+    path = Path(REPO if root is None else root) / SETTINGS_REL
+    if not path.is_file():
+        return []
+    import yaml
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, UnicodeError, yaml.YAMLError) as e:
+        raise ProofDomainsError(f"{SETTINGS_REL}: {e}") from e
+    if not isinstance(data, dict) or data.get(SETTINGS_KEY) is None:
+        return []
+    raw = data[SETTINGS_KEY]
+    if not isinstance(raw, list):
+        raise ProofDomainsError(f"{SETTINGS_REL}: {SETTINGS_KEY} must be a list of domain names")
+    out: list[str] = []
+    for item in raw:
+        if not isinstance(item, str) or not _fold(item):
+            raise ProofDomainsError(f"{SETTINGS_REL}: {SETTINGS_KEY} entry {item!r} is not a domain name")
+        folded = _fold(item)
+        if not _TAG_SHAPE.match(folded):
+            raise ProofDomainsError(f"{SETTINGS_REL}: {SETTINGS_KEY} entry {item!r} must be "
+                                    "letters and hyphens only (the prep doc's proof line "
+                                    "accepts no other characters)")
+        if folded in CANONICAL or folded in ALIASES:
+            target = folded if folded in CANONICAL else ALIASES[folded]
+            raise ProofDomainsError(f"{SETTINGS_REL}: {SETTINGS_KEY} entry {item!r} is already "
+                                    f"the built-in domain '{target}'; remove it")
+        if folded in out:
+            raise ProofDomainsError(f"{SETTINGS_REL}: {SETTINGS_KEY} entry {item!r} repeats "
+                                    f"'{folded}'")
+        out.append(folded)
+    return out
 
 
-def canonicalize(tag: str) -> str | None:
+def valid_tags(root=None) -> list[str]:
+    """The canonical domain tags in canonical order, then the user's own."""
+    return list(CANONICAL) + user_domains(root)
+
+
+def canonicalize(tag: str, root=None) -> str | None:
     """Map a tag or synonym to its canonical form, or None if it is not in the enum."""
     folded = _fold(tag)
     if folded in CANONICAL:
         return folded
-    return ALIASES.get(folded)
+    if folded in ALIASES:
+        return ALIASES[folded]
+    return folded if folded and folded in user_domains(root) else None
 
 
-def is_valid(tag: str) -> bool:
-    """True if `tag` resolves to a canonical domain."""
-    return canonicalize(tag) is not None
+def is_valid(tag: str, root=None) -> bool:
+    """True if `tag` resolves to a canonical or user domain."""
+    return canonicalize(tag, root) is not None
 
 
 def main() -> int:
@@ -101,17 +161,27 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Proof-domain vocabulary.")
     parser.add_argument("--canonicalize", metavar="TAG")
     parser.add_argument("--list", action="store_true")
+    parser.add_argument("--repo-root", default=None,
+                        help="folder holding data/settings.yaml (default: this repo)")
     args = parser.parse_args()
+    root = args.repo_root
+    import sys
+
+    try:
+        tags = valid_tags(root)
+    except ProofDomainsError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 2
 
     if args.list or args.canonicalize is None:
-        print(json.dumps({"valid_tags": valid_tags()}))
+        print(json.dumps({"valid_tags": tags}))
         return 0
 
-    canon = canonicalize(args.canonicalize)
+    canon = canonicalize(args.canonicalize, root)
     if canon is None:
         print(json.dumps({
             "error": f"unknown domain tag: {args.canonicalize}",
-            "valid_tags": valid_tags(),
+            "valid_tags": tags,
         }))
         return 4
     print(json.dumps({"input": args.canonicalize, "canonical": canon}))
