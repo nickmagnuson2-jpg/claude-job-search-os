@@ -423,14 +423,17 @@ def test_loading_the_hook_does_not_load_gmail_fetch_or_bs4():
 
 def test_the_entry_point_on_a_non_draft_command_does_not_load_gmail_fetch():
     """The common path: an ordinary Bash command reaches main() and must exit 0 without the
-    import chain."""
-    code = ("import sys, io, json, runpy; sys.path.insert(0, sys.argv[1]); "
-            "sys.stdin = io.StringIO(json.dumps({'tool_name': 'Bash', 'hook_event_name': 'PreToolUse', "
-            "'tool_input': {'command': 'ls'}}));\n"
+    import chain. The payload goes in on the process's real stdin, as Claude Code sends it:
+    a StringIO swapped into sys.stdin has no fileno, so the hook could not read the command,
+    treated it as unknown and read the user's REAL staged draft (S3 fresh-clone run, 2026-11-29:
+    red whenever tools/.pending-draft.txt existed)."""
+    code = ("import sys, runpy; sys.path.insert(0, sys.argv[1]);\n"
             "try:\n    runpy.run_path(sys.argv[1] + '/check_draft_artifact.py', run_name='__main__')\n"
             "except SystemExit as e:\n    assert not e.code, e.code\n"
             "print(sorted(m for m in ('sent_artifact_check', 'gmail_fetch', 'bs4') if m in sys.modules))")
-    out = subprocess.run([sys.executable, "-c", code, str(SCRIPT.parent)],
+    payload = json.dumps({"tool_name": "Bash", "hook_event_name": "PreToolUse",
+                          "tool_input": {"command": "ls"}})
+    out = subprocess.run([sys.executable, "-c", code, str(SCRIPT.parent)], input=payload,
                          capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip().splitlines()[-1] == "[]"
