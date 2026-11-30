@@ -9,7 +9,7 @@ Last updated: 2026-11-29
 | `gmail_connector_access:` | What Claude may read |
 |---|---|
 | `off` (the default, and what any other value means) | nothing through the connector |
-| `sent-search` | one kind of search, restricted to your sent mail (`in:sent`); it returns subjects and snippets, so you still paste the emails you pick |
+| `sent-search` | one kind of search, restricted to your sent mail (`in:sent`). It returns each thread that holds a message you sent, with the subject, a snippet, the sender and the recipients of up to 5 messages in it, so snippets of replies you received in those threads show too. No full bodies, so you still paste the emails you pick |
 | `read-threads` | that search, plus whole threads, so you paste nothing; the cost is that any thread in your mailbox becomes readable, not only sent mail, because a thread is fetched by its id |
 
 At every level, single messages and your label list stay blocked. The check cannot tell which skill is asking, so the level applies to every skill in the repo.
