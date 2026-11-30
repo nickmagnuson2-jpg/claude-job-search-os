@@ -110,3 +110,23 @@ def test_linkedin_connect_block_has_its_header_and_one_limit_line():
 def test_private_appendix_is_optional():
     line = next(l for l in _text().splitlines() if "8. **Record line" in l)
     assert "if present" in line
+
+
+# ORG f6 grant 20:19: the starter guide Step 3 reads on a fresh clone, and the
+# global-instructions snippet, carried the same one-person band.
+GUIDE = ROOT / "examples" / "framework" / "outreach-guide.md"
+SNIPPET = ROOT / "docs" / "global-claude-md-snippet.md"
+
+
+def test_starter_guide_takes_the_band_from_the_users_own_mail():
+    text = GUIDE.read_text(encoding="utf-8")
+    channel = text.split("## Channel constraints")[1].split("\n## ")[0]
+    assert not re.search(r"\b200\s*-\s*300\b|\b50\s*-\s*150\b", channel)
+    assert "framework/voice-reference.md" in channel
+
+
+def test_snippet_states_no_fixed_email_word_band():
+    line = next(l for l in SNIPPET.read_text(encoding="utf-8").splitlines()
+                if l.startswith("- Channel constraints:"))
+    assert not re.search(r"\b200\s*-\s*300\b|\b50\s*-\s*150\b|under 50 words", line), line
+    assert "sent" in line
