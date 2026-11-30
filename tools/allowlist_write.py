@@ -23,8 +23,8 @@ replacing someone else's justification erases the argument it recorded.
 
 Usage:
   PYTHONIOENCODING=utf-8 python3 tools/allowlist_write.py add <key> --why "<reason>"
-      (a reason that says EQUIVALENT must contain "EXECUTED: <command run> -> <observed
-      result>"; see the executed-evidence check below)
+      (every reason must contain "EXECUTED: <command run> -> <observed result>"; see
+      the executed-evidence check below)
       [--differs-from "<NOT EQUIVALENT precedent key>: <why this site differs>"]
       (required when the reason says EQUIVALENT and an entry with the same operator and
       line hash says NOT EQUIVALENT; see the precedent check below)
@@ -154,7 +154,8 @@ def not_equivalent_precedents(data: dict, key: str) -> list[str]:
 # from reading the source were refuted by review on 2026-11-17, -18 and -23). The claim must
 # carry what was run and what it returned, so a later reader can audit it rather than trust
 # it: `EXECUTED: <command run> -> <observed result>`. Checked at add time only (org ruling,
-# 2026-11-25); the 292 existing EQUIVALENT reasons are not rewritten or validated.
+# 2026-11-25); the 292 existing EQUIVALENT reasons are not rewritten or validated. Since
+# the 11-29 swarm (S13o) every added reason needs it, not only an EQUIVALENT claim.
 # The command is the text up to the FIRST arrow, the result is what follows it. Each field
 # must hold one character that is not whitespace and not part of an arrow, so an arrow
 # cannot stand in for either (`EXECUTED: -> -> x`, Codex S2 pre-commit F1), while an empty
@@ -171,12 +172,16 @@ def has_executed_evidence(reason: str) -> bool:
 
 def _checked_reason(data: dict, key: str, why: str, differs_from: str | None) -> str:
     why = why.strip()
-    if claims_equivalent(why) and not has_executed_evidence(why):
+    # EVERY reason, not only an EQUIVALENT claim (S13o, 11-29 swarm): S10's 76b77d41 entry
+    # reasoned "UNREACHABLE BY CONSTRUCTION" and passed with no evidence, because the check
+    # keyed on one word and new wording walked around it. Add time only: entries already
+    # in the file are not re-validated (org ruling 2026-11-25).
+    if not has_executed_evidence(why):
         raise ValueError(
-            f"{key}: no executed evidence for an EQUIVALENT claim. Run the mutated "
-            f"behaviour, then put what you ran and what it returned in the reason: "
-            f"'EXECUTED: <command run> -> <observed result>'. If you cannot produce that "
-            f"in a minute, write a test instead of an entry "
+            f"{key}: no executed evidence. Every allowlist reason (equivalent, "
+            f"unreachable, or anything else) needs what was run against the mutant and "
+            f"what it returned: 'EXECUTED: <command run> -> <observed result>'. If you "
+            f"cannot produce that in a minute, write a test instead of an entry "
             f"(memory/feedback_verify_equivalent_mutant_by_execution.md).")
     precedents = not_equivalent_precedents(data, key) if claims_equivalent(why) else []
     if differs_from is None:

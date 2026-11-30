@@ -12,6 +12,13 @@ was added 2026-11-29), and only ONE of the first five has a drain that runs with
     anti-pattern-tracker.md  ### heading + **Status:**       none           read by prep, no ladder
     run-manifest/questions.jsonl  sealed JSON events         YES (resolve)  close-candidate
                              (the rulings lane, S6 2026-11-29: a correction's one-line why)
+    output/lessons-*/        numbered/bold markdown items    none           memory_write.py
+                             + lessons.jsonl (swarm_lessons_write.py)       bump-from-lessons
+                             (the swarm-lessons lane, S6 2026-11-29b: 0 readers before it)
+
+A LANE WHOSE SOURCE IS MISSING IS REPORTED ABSENT, never dropped (S6, 2026-11-29b). Measured:
+run from a worktree, --summary printed 2 lanes where the main checkout printed 6, because
+data/, memory/ and coaching/ are gitignored and a missing file read as an empty lane.
 
 So "is this the 2nd fire?" -- the question the whole loop turns on -- can only be answered
 for two of the five, and "what is due for promotion across everything" cannot be answered at
@@ -31,7 +38,7 @@ writes to them automatically, not because they are markdown. And the corpus is c
 to fix a problem it does not have.
 
 Exit codes:
-    0  read every lane it could find
+    0  read every lane it could find (a lane with no source is listed as absent)
     1  bad usage
 """
 from __future__ import annotations
@@ -80,6 +87,116 @@ def _disposition(value: str) -> str:
     if v.startswith("yes") or v.startswith("promoted"):
         return DISPOSITION_DONE
     return DISPOSITION_OPEN
+
+
+LESSON_ITEM_RE = re.compile(r"^(?:\d+\.\s+|- \*\*)")
+RULE_NAME_RE = re.compile(r"\b((?:feedback|reference|project|user)_[a-z0-9_]+?)(?:\.md)?\b")
+DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
+
+
+def exact_rule_match(text: str, memory_dir: Path) -> tuple[str, str | None]:
+    """THE lesson-to-rule exact match (S6, 2026-11-29b; Nick's E2 ruling: automatic bumps for
+    exact matches only). ("exact", "<file>.md") when the text names exactly one rule file that
+    exists in memory_dir; ("ambiguous", None) when it names two or more existing rules, because
+    a lesson that compares rules is not a fire of either one; ("none", None) otherwise. A name
+    with no matching file is not a match: keyword or family similarity never counts (the 11-28
+    measure put family matches at about 60% right). The bump path imports this function."""
+    if not memory_dir.is_dir():
+        return "none", None
+    named = []
+    for m in RULE_NAME_RE.finditer(text or ""):
+        f = f"{m.group(1)}.md"
+        if f not in named and (memory_dir / f).is_file():
+            named.append(f)
+    if len(named) == 1:
+        return "exact", named[0]
+    return ("ambiguous", None) if named else ("none", None)
+
+
+def _lesson_items(text: str) -> list[str]:
+    """Top-level numbered items and `- **bold**` bullets, each with its indented continuation
+    lines, outside any section whose heading says Inventory (those list branches, not lessons)."""
+    items, current, skip = [], None, False
+    for line in text.splitlines():
+        if line.startswith("#"):
+            skip = "inventory" in line.lower()
+            current = None
+            continue
+        if skip:
+            continue
+        if LESSON_ITEM_RE.match(line):
+            current = [line.strip()]
+            items.append(current)
+        elif current is not None and line.strip() and line[:1].isspace():
+            current.append(line.strip())
+        else:
+            current = None
+    return [" ".join(i) for i in items]
+
+
+def _folder_date(folder: str, f: Path) -> str:
+    import datetime as _dt
+    fm = re.fullmatch(r"lessons-(\d{2})(\d{2})[a-z]?", folder)
+    if not fm:
+        return ""
+    year = _dt.datetime.fromtimestamp(f.stat().st_mtime, _dt.timezone.utc).year
+    try:
+        return _dt.date(year, int(fm.group(1)), int(fm.group(2))).isoformat()
+    except ValueError:
+        return ""
+
+
+def read_swarm_lessons(repo_root: Path, memory_dir: Path) -> list[dict]:
+    """The swarm-lessons lane. Two sources under output/lessons-*/: the markdown files sessions
+    wrote by hand (read-only adapter; nothing is reformatted), and lessons.jsonl, written only
+    by swarm_lessons_write.py. A lesson is never due itself: it is a fire of the rule it names,
+    and due stays learning_state's verdict on that rule. `rule`/`match` carry exact_rule_match."""
+    import swarm_lessons_write as sw
+    out = []
+    for d in sorted((repo_root / "output").glob("lessons-*")):
+        if not d.is_dir():
+            continue
+        for f in sorted(d.glob("*.md")):
+            text = f.read_text(encoding="utf-8", errors="replace")
+            m = re.search(r"^Last updated:\s*(\d{4}-\d{2}-\d{2})", text, re.M)
+            # No "Last updated" line (51 of 79 named-rule lessons, 11-29b): the run date is the
+            # folder's MMDD with the year of the file's mtime. Not the file's first date, which can
+            # be a cited rule's origin date (Fable r1 F9). No MMDD in the name: no date.
+            when = m.group(1) if m else _folder_date(d.name, f)
+            rel = f.relative_to(repo_root).as_posix()
+            for n, item in enumerate(_lesson_items(text), 1):
+                match, rule = exact_rule_match(item, memory_dir)
+                out.append({"lane": "swarm-lessons", "ref": f"{rel}#{n}", "what": item[:400],
+                            "when": when, "occurrences": 1, "disposition": DISPOSITION_OPEN,
+                            "due": False, "rule": rule, "match": match,
+                            "evidence": f"exact: {rule}" if rule else f"rule match: {match}"})
+        j = d / "lessons.jsonl"
+        if not j.is_file():
+            continue
+        rel = j.relative_to(repo_root).as_posix()
+        for n, line in enumerate(j.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+                bad = sw.validate(row)   # the writer's own schema check, not a second one
+                if bad:
+                    raise ValueError("; ".join(bad))
+            except ValueError as exc:
+                out.append({"lane": "swarm-lessons", "ref": f"{rel}:{n}", "what": line[:200],
+                            "when": "", "occurrences": 0, "disposition": DISPOSITION_OPEN,
+                            "due": False, "rule": None, "match": "none",
+                            "evidence": f"row defect: {exc}; run swarm_lessons_write.py check"})
+                continue
+            named = row.get("rule") or ""
+            match, rule = exact_rule_match(f"{named} {'' if named else row['lesson']}", memory_dir)
+            dm = DATE_RE.search(str(row.get("at") or ""))
+            out.append({"lane": "swarm-lessons", "ref": f"{rel}:{n}", "what": str(row["lesson"])[:400],
+                        "when": dm.group(1) if dm else "", "occurrences": 1,
+                        "disposition": DISPOSITION_OPEN, "due": False, "rule": rule,
+                        "match": match,
+                        "evidence": f"exact: {rule}" if rule else f"rule match: {match}"})
+    return out
 
 
 def read_memory(memory_dir: Path) -> list[dict]:
@@ -260,12 +377,39 @@ def read_rulings(repo_root: Path) -> list[dict]:
     return out
 
 
+ALL_LANES = ("memory", "lessons-1", "lessons-2", "friction", "anti-pattern", "rulings",
+             "swarm-lessons")
+
+
+def absent_lanes(repo_root: Path, memory_dir: Path) -> list[str]:
+    """The lanes whose source does not exist from here. Each is named, never dropped silently."""
+    import decision_write as dw
+    out = []
+    if not memory_dir.is_dir():
+        out.append("memory")
+    if not (repo_root / "memory" / "lessons.md").is_file():
+        out += ["lessons-1", "lessons-2"]
+    if not (repo_root / "memory" / "friction-log.md").is_file():
+        out.append("friction")
+    if not (repo_root / "coaching" / "anti-pattern-tracker.md").is_file():
+        out.append("anti-pattern")
+    if not any(d.is_dir() for d in (repo_root / "output").glob("lessons-*")):
+        out.append("swarm-lessons")
+    try:
+        if not dw.paths(dw.resolve_main(repo_root))["questions"].is_file():
+            out.append("rulings")
+    except dw.Refusal:
+        out.append("rulings")
+    return out
+
+
 def collect(repo_root: Path, memory_dir: Path) -> dict:
-    records = (read_memory(memory_dir)
+    records = ((read_memory(memory_dir) if memory_dir.is_dir() else [])
                + read_lessons(repo_root / "memory" / "lessons.md")
                + read_friction(repo_root / "memory" / "friction-log.md")
                + read_antipatterns(repo_root / "coaching" / "anti-pattern-tracker.md")
-               + read_rulings(repo_root))
+               + read_rulings(repo_root)
+               + read_swarm_lessons(repo_root, memory_dir))
     lanes: dict[str, dict] = {}
     for r in records:
         s = lanes.setdefault(r["lane"], {"records": 0, "open": 0, "due": 0, "promoted": 0,
@@ -275,8 +419,15 @@ def collect(repo_root: Path, memory_dir: Path) -> dict:
         # "due" is each lane reader's learning_state verdict; nothing is re-derived here.
         if r["due"]:
             s["due"] += 1
+    absent = absent_lanes(repo_root, memory_dir)
+    # A lane whose source exists but holds no records prints a zero row, so "present and empty"
+    # never looks like "never read" (Fable r1 F5).
+    for lane in ALL_LANES:
+        if lane not in absent:
+            lanes.setdefault(lane, {"records": 0, "open": 0, "due": 0, "promoted": 0,
+                                    "terminal": 0})
     return {"total": len(records), "lanes": lanes, "records": records,
-            "due_total": sum(v["due"] for v in lanes.values())}
+            "due_total": sum(v["due"] for v in lanes.values()), "absent": absent}
 
 
 def main(argv: list[str]) -> int:
@@ -290,13 +441,11 @@ def main(argv: list[str]) -> int:
                          "(what standup_collect reads)")
     args = ap.parse_args(argv)
 
-    if not args.memory_dir.is_dir():
-        print(f"not a directory: {args.memory_dir}", file=sys.stderr)
-        return 1
     report = collect(args.repo_root, args.memory_dir)
 
     if args.json and args.summary:
-        print(json.dumps({k: report[k] for k in ("total", "lanes", "due_total")}, indent=2))
+        print(json.dumps({k: report[k] for k in ("total", "lanes", "due_total", "absent")},
+                         indent=2))
     elif args.json:
         print(json.dumps(report, indent=2))
     elif args.due:
@@ -308,6 +457,8 @@ def main(argv: list[str]) -> int:
         for lane, s in sorted(report["lanes"].items()):
             print(f"{lane:<14}{s['records']:>9}{s.get('open',0):>7}{s['due']:>6}"
                   f"{s.get('promoted',0):>10}{s.get('terminal',0):>10}")
+        for lane in report["absent"]:
+            print(f"{lane:<14}{'absent: no source from ' + str(args.repo_root):>9}")
         print(f"{'TOTAL':<14}{report['total']:>9}{'':>7}{report['due_total']:>6}")
     return 0
 
