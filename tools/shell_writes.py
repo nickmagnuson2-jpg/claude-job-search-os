@@ -314,6 +314,13 @@ def checkout_root_of(path, tools_dir) -> str | None:
 # in check_guard_edit_approval's comment block "Python scripts: where do the writes go?".
 
 _UNKNOWN = "\0"
+# The last component of a directory tempfile.mkdtemp() or TemporaryDirectory() makes when no
+# dir= is given: a FRESH directory under the system temp dir, so it is no existing folder and
+# no ancestor of one (ORG f6 ruling (B), 2026-11-29: Nick's D5 relief for N30's mkdtemp copy-out
+# stays a KNOWN target while the memory guard fails closed on every unknown one). With dir=,
+# the fresh directory's parent is that value and its own name stays unknown.
+_FRESH_TEMP_DIR = "\x01fresh-temp-dir"
+_PY_TEMP_DIRS = {"tempfile.mkdtemp": 2, "tempfile.TemporaryDirectory": 2}   # dir= position
 _GUARD_HIT = "\0guard"            # a command that edits a guard; never a real path
 _READ_ONLY_COMMANDS = {"ls", "cat", "grep", "rg", "head", "tail", "wc", "echo", "printf",
                        "diff", "stat", "du", "file", "which", "pwd", "date", "true"}
@@ -412,7 +419,12 @@ def _concat(parts: list[set]) -> set:
 
 
 class _PyWrites:
-    def __init__(self, tree, argv: list[str], own_guard=None):
+    def __init__(self, tree, argv: list[str], own_guard=None, fold_temp_dirs=False):
+        # fold_temp_dirs: fold a plain mkdtemp()/TemporaryDirectory() to a fresh directory
+        # under the system temp dir, and follow `with X as d`. Policy, so the CALLER opts in:
+        # the memory guard does (it fails closed on unknown targets, ORG f6 (B)); the guard
+        # hook does not (it judges a write into a temp dir by its last component, D5).
+        self.fold_temp_dirs = fold_temp_dirs
         import ast
         self.ast, self.argv, self.tree = ast, argv, tree
         # own_guard(path, cwd): True for a program the CALLER owns as a guard; the
@@ -451,9 +463,16 @@ class _PyWrites:
                         self.values.setdefault(t.id, []).append(n.value)
             elif isinstance(n, ast.arg):
                 self.values.setdefault(n.arg, []).append(None)    # a parameter: unknown
+            elif fold_temp_dirs and isinstance(n, ast.withitem) and isinstance(
+                    n.optional_vars, ast.Name):
+                # `with X as d`: d is bound to X's value (a TemporaryDirectory() folds to
+                # its directory; anything else folds as unknown, as before)
+                self.values.setdefault(n.optional_vars.id, []).append(n.context_expr)
             elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and not isinstance(
-                    self.parent.get(n), ast.Assign):
-                self.values.setdefault(n.id, []).append(None)     # a loop, a with: unknown
+                    self.parent.get(n), ast.Assign) and not (
+                    fold_temp_dirs and isinstance(self.parent.get(n), ast.withitem)
+                    and self.parent.get(n).optional_vars is n):
+                self.values.setdefault(n.id, []).append(None)     # a loop, a tuple: unknown
 
     def qual(self, e) -> str:
         """`os.path.join`, `shutil.copy` (also through `from shutil import copy`), or ''."""
@@ -484,6 +503,17 @@ class _PyWrites:
         if isinstance(e, ast.Call) and self.qual(e.func) in _PY_PATH_CTORS and e.args \
                 and not e.keywords:
             return _join([self.fold(a, d) for a in e.args])
+        if self.fold_temp_dirs and isinstance(e, ast.Call) and self.qual(e.func) in _PY_TEMP_DIRS:
+            if any(isinstance(a, ast.Starred) for a in e.args) or any(
+                    k.arg is None for k in e.keywords):
+                return {_UNKNOWN}
+            at = _PY_TEMP_DIRS[self.qual(e.func)]
+            where = e.args[at] if len(e.args) > at else next(
+                (k.value for k in e.keywords if k.arg == "dir"), None)
+            if where is None:
+                import tempfile
+                return {tempfile.gettempdir().rstrip("/") + "/" + _FRESH_TEMP_DIR}
+            return {x.rstrip("/") + "/" + _UNKNOWN for x in self.fold(where, d)}
         return {_UNKNOWN}
 
     def _fold_fstring(self, e, d: int) -> set:

@@ -107,16 +107,20 @@ def _norm(path: str, cwd: str = "") -> str:
     return os.path.normpath(p) if p else p
 
 
-def _is_memory_dir(path: str) -> bool:
-    """The path is the memory folder itself, compared by file identity (a case-variant or
-    symlinked spelling counts), falling back to real-path equality when either is missing."""
+def _is_memory_dir_or_ancestor(path: str) -> bool:
+    """The path is the memory folder or any folder above it (a tree copy into an ancestor
+    lands the tree's memory/ subtree in the folder; Fable r4 F1), by file identity."""
     if not path:
         return False
-    m = str(memory_dir())
-    try:
-        return os.path.samefile(path, m)
-    except OSError:
-        return os.path.realpath(path) == os.path.realpath(m)
+    m = memory_dir()
+    for c in (m, *m.parents):
+        try:
+            if os.path.samefile(path, c):
+                return True
+        except OSError:
+            if os.path.realpath(path) == os.path.realpath(str(c)):
+                return True
+    return False
 
 
 def in_scope(path: str, cwd: str = "") -> bool:
@@ -196,11 +200,10 @@ def _python_writes(inline: str, cwd: str, scope, names_scope) -> bool | None:
     hook uses (shell_writes._PyWrites, one definition). True when a target may be a file
     `scope` accepts; None when the analysis cannot read the script (not Python, a syntax
     error, an import or a dynamic form it does not follow), so the caller keeps its own
-    verdict. A target with an unknown part may be in scope unless its last component is
-    known and is not a rule-file name."""
+    verdict. A target with an unknown part is in scope (fail closed, ORG f6 (B))."""
     import ast
     try:
-        w = _PyWrites(ast.parse(inline), [])
+        w = _PyWrites(ast.parse(inline), [], fold_temp_dirs=True)
         targets = w.targets(cwd)
     except (SyntaxError, ValueError, RecursionError):
         return None
@@ -213,16 +216,18 @@ def _python_writes(inline: str, cwd: str, scope, names_scope) -> bool | None:
     if w.strict and any(_UNKNOWN in t for t in targets):
         return True                                   # chdir or argparse: every target known
 
-    # A copy or move whose destination IS the folder lands a rule file in it (Fable r3 F1,
-    # P0: main's regex rule blocked every such script). So the folder itself is in scope, by
-    # file identity, and an unknown path whose last component could be the folder is too.
+    # A copy, move or tree copy whose destination IS the folder or an ANCESTOR of it lands
+    # rule files in the folder (Fable r3 F1 and r4 F1, F2, P0: main's regex rule blocked
+    # these). A known target is judged by file identity against the folder and each of its
+    # parents. An unknown target FAILS CLOSED (ORG f6 ruling (B), 2026-11-29): two rounds in a
+    # row found a new spelling of one hole, so no name list decides it. D5's relief survives
+    # only where the target is known: a literal path, or a plain mkdtemp()/TemporaryDirectory()
+    # (shell_writes folds that to a fresh directory under the system temp dir).
     def may_be(t: str, d: str) -> bool:
         if _UNKNOWN not in t:
             n = _norm(t, d)
-            return scope(n) or names_scope(t) or _is_memory_dir(n)
-        base = t.rstrip("/").rsplit("/", 1)[-1]
-        return (_UNKNOWN in base or bool(_SCOPE_NAME.match(base))
-                or base in ("", ".", "..", memory_dir().name))
+            return scope(n) or names_scope(t) or _is_memory_dir_or_ancestor(n)
+        return True
     return any(may_be(t, d) for i, t in enumerate(targets) for d in w.dirs_for(i, cwd))
 
 
@@ -234,7 +239,7 @@ def _resolves_into_scope(inline: str, cwd: str, scope) -> bool:
     further and nothing new blocks on an unknown part."""
     import ast
     try:
-        w = _PyWrites(ast.parse(inline), [])
+        w = _PyWrites(ast.parse(inline), [], fold_temp_dirs=True)
         targets = w.targets(cwd)
     except (SyntaxError, ValueError, RecursionError):
         return False
