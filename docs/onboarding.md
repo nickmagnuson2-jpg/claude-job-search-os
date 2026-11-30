@@ -30,7 +30,7 @@ You pick one. `/setup-voice` lays out the same choices, with the cost of each co
 | Source | Setup | What it can read |
 |---|---|---|
 | Paste them into a text file | none | only what you paste |
-| Gmail through `tools/gmail_fetch.py` | once: a Google Cloud project, `tools/gmail_credentials.json`, a browser sign-in (header of `tools/gmail_fetch.py`) | read-only; the emails you label `job-search/voice-ref` |
+| Gmail through `tools/gmail_fetch.py` | once: a Google Cloud project, `tools/gmail_credentials.json`, a browser sign-in (header of `tools/gmail_fetch.py`) | read-only, but `tools/gmail_fetch.py` can read any of your mail: its regular sync copies new messages from the whole mailbox into `inbox/` (kept out of git), and its search covers all mail unless you configure a label ID. `tools/voice_extract.py` uses the same sign-in and pulls only the emails you label `job-search/voice-ref` |
 | The Gmail connector in Claude, level `sent-search` | one line in `data/email-sources.yaml`: `gmail_connector_access: sent-search` (copy [`examples/data/email-sources.yaml`](../examples/data/email-sources.yaml); off by default) | one kind of search, restricted to your sent mail (`in:sent`). It returns each thread that holds a message you sent, with the subject, a snippet, sender and recipients of up to 5 messages, so snippets of replies you received in those threads show too. No full bodies: you still paste the emails you pick |
 | The Gmail connector in Claude, level `read-threads` | the same line set to `read-threads` | that search plus whole threads, so you paste nothing. The cost: any thread in your mailbox becomes readable, not only sent mail |
 
