@@ -1088,9 +1088,9 @@ def test_rename_detection_ignores_a_low_rename_limit(repo, cfg):
 
 # ------------------------- cherry-pick / rebase replay, owner `!` commands (2026-11-30)
 #
-# Nick's 2026-11-30 refusal: `git cherry-pick --continue` was refused for the 4 files of
+# The owner's 2026-11-30 refusal: `git cherry-pick --continue` was refused for the 4 files of
 # the picked commit, 3 of them taken from it unchanged, and the 4th (conflicted) was
-# named by Nick's own `!` command, which the guard never read. Rulings: (1) a replay's
+# named by the owner's own `!` command, which the guard never read. Rulings: (1) a replay's
 # unchanged files count as named; (2) a conflicted path, or one where HEAD differs from
 # the picked commit's parent, stays refused unless named; (3) an owner `!` command is
 # attributed exactly like a Bash call.
@@ -1105,7 +1105,7 @@ def _owner_bang(cmd):
 def _pick_stopped_on_conflict(repo):
     """`pick` changes one.py and two.py, adds three.py and changes cv.py. `work`, cut
     from the same base, changed cv.py too, so `git cherry-pick pick` stops on cv.py.
-    The conflict is resolved to the picked version (Nick's --theirs), not by this
+    The conflict is resolved to the picked version (the owner's --theirs), not by this
     session. Returns the picked commit's sha."""
     for name in ("one.py", "two.py", "cv.py"):
         (repo / name).write_text(f"{name} base\n")
@@ -1133,7 +1133,7 @@ def _continue(repo, cfg):
 
 
 def test_a_cherry_picks_unchanged_files_pass_and_its_conflicted_file_is_refused(repo, cfg):
-    """Nick's exact case: 3 files exempt, the conflicted one refused until named."""
+    """The original case: 3 files exempt, the conflicted one refused until named."""
     sha = _pick_stopped_on_conflict(repo)
     _write_main(cfg, _record("Bash", {"command": f"git cherry-pick {sha}"}),
                 _record("Bash", {"command": "git cherry-pick --continue"}))
@@ -1144,8 +1144,8 @@ def test_a_cherry_picks_unchanged_files_pass_and_its_conflicted_file_is_refused(
         assert name not in r.stderr, name
 
 
-def test_nicks_owner_bang_continue_from_a_session_that_never_ran_the_pick(repo, cfg):
-    """(b), Nick's real case: the pick was started in ANOTHER session; Nick runs his
+def test_owner_bang_continue_from_a_session_that_never_ran_the_pick(repo, cfg):
+    """(b), the real case: the pick was started in ANOTHER session; the owner runs a
     resolve line with `!` from the org's session, whose transcript has no cherry-pick
     of this commit. Binding (B), a deliberate --continue, exempts the 3 untouched
     files; the conflicted cv.py passes because the same `!` line names it."""

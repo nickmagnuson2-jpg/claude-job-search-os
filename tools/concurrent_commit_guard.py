@@ -17,12 +17,12 @@ what this session's own transcript shows the session naming:
 
   * the file_path of every Edit / Write / MultiEdit / NotebookEdit call, and
   * every path spelled out in a Bash command (repo-relative or absolute), and
-  * every path spelled out in an owner `!` command (added 2026-11-30, Nick's ruling 3).
+  * every path spelled out in an owner `!` command (added 2026-11-30, owner ruling 3).
     Claude Code records one as a user record whose whole text, or one text block's
     whole text, is <bash-input>CMD</bash-input>; CMD is judged exactly like a Bash
     call. The tags quoted inside other text (a peer's cross-session message, a prompt,
     a summary), inside a tool_result, in assistant text, or in a copy of an API request
-    do not count. Before this, a path Nick named in his own `!` command was "never
+    do not count. Before this, a path the owner named in an own `!` command was "never
     named".
 
 The session is identified by CLAUDE_CODE_SESSION_ID. Its transcripts are
@@ -63,7 +63,7 @@ incoming file, a peer staging the other side's version would pass. No exemption 
 ancestors (criss-cross), or for `git merge --squash`, which writes no MERGE_HEAD. The
 exemption fails closed on any git or OS error.
 
-A cherry-pick's or rebase's replayed files count as named (added 2026-11-30, Nick's
+A cherry-pick's or rebase's replayed files count as named (added 2026-11-30, owner
 rulings 1 and 2, after `git cherry-pick --continue` was refused for the picked commit's
 own files). The replayed commit is read from CHERRY_PICK_HEAD, and from REBASE_HEAD and
 rebase-merge/stopped-sha only while a rebase-merge or rebase-apply directory exists (git
