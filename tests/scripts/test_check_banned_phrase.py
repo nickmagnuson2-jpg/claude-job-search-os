@@ -877,3 +877,71 @@ def test_in_a_linked_worktree_the_hook_reads_the_main_checkouts_user_list(tmp_pa
     code, err = _run_clone(script, "Write", {"file_path": "output/acme/draft.md",
                                              "content": "I read how you scaled support.\n"})
     assert code == 2 and "state what you read and why it matters" in err, err
+
+
+# --- mutation job 3 survivors (output/analysis/112926-mutation-s7-check_banned_phrase-6e6a33b4) ---
+
+def test_relative_voice_reference_path_is_judged_from_the_repo_not_the_cwd(tmp_path, monkeypatch):
+    """is_repo_voice_reference::IF_TRUE: a relative payload path names the repo's file
+    even when the hook's cwd is elsewhere."""
+    monkeypatch.chdir(tmp_path)
+    assert hook.is_repo_voice_reference("framework/voice-reference.md") is True
+    assert hook.violations(VOICE_REF, _voice_ref(EXEMPLAR_PHRASE), TABLE) == []
+
+
+def test_setext_heading_text_check_returns_booleans():
+    """_is_setext_heading_text::RETURN_NONE: the helper's contract is True/False."""
+    quote = ["## Exemplars", "> quoted line", "-----"]
+    blank = ["## Exemplars", "", "-----"]
+    heading = ["## Exemplars", "", "Notes", "-----"]
+    assert hook._is_setext_heading_text(quote, 3) is False
+    assert hook._is_setext_heading_text(blank, 3) is False
+    assert hook._is_setext_heading_text(heading, 4) is True
+
+
+@pytest.mark.parametrize("closer,closes", [
+    ("```", True),          # same fence
+    ("`````", True),        # a longer fence of the same character closes
+    ("```  ", True),        # trailing spaces allowed
+    ("   ```", True),       # indented up to three spaces
+    ("``", False),          # shorter: still inside
+    ("~~~", False),         # other character: still inside
+    ("    ```", False),     # four spaces: code, not a fence
+    ("```python", False),   # an info string makes it an opener, not a closer
+])
+def test_fence_closing_rules(closer, closes):
+    """_closes_fence: every comparison in the closing rule is pinned."""
+    assert hook._closes_fence(closer, "```") is closes, closer
+
+
+def test_a_closed_fence_lets_the_next_heading_close_the_section():
+    """verbatim_exemplar_lines IF_FALSE / _closes_fence RETURN_NONE: a fence that never
+    closed would swallow the '## Notes' heading and keep everything after it exempt."""
+    content = ("## Exemplars\n\n```\nsome code\n```\n\n## Notes\n\n" + EXEMPLAR_PHRASE + "\n")
+    assert [h[0] for h in hook.violations(VOICE_REF, content, TABLE)] == [9]
+
+
+def test_a_fence_does_not_close_on_an_ordinary_line():
+    """verbatim_exemplar_lines IF_TRUE: inside a fence in Voice Rules, a plain line must not
+    close it, or the fenced '## Exemplars' after it would open the exemption."""
+    content = ("## Voice Rules\n\n```\nplain text\n## Exemplars\n```\n\n" + EXEMPLAR_PHRASE + "\n")
+    assert [h[0] for h in hook.violations(VOICE_REF, content, TABLE)] == [8]
+
+
+def test_nothing_to_judge_exits_zero_even_with_a_broken_table(tmp_path):
+    """main::IF_FALSE on `if not path or not contents`: an empty Edit is not judged, so a
+    broken table must not turn it into a block."""
+    script = tmp_path / "check_banned_phrase.py"
+    script.write_bytes(SCRIPT.read_bytes())
+    (tmp_path / "mannered-phrases.txt").write_bytes(b"broken row\n")
+    env = {**os.environ, "PYTHONPATH": str(SCRIPT.parent)}
+    for payload in ({"tool_name": "Edit", "tool_input": {"file_path": "output/a.md",
+                                                         "old_string": "x", "new_string": ""}},
+                    {"tool_name": "Write", "tool_input": {"file_path": "", "content": "text"}}):
+        r = subprocess.run([sys.executable, str(script)], input=json.dumps(payload),
+                           capture_output=True, text=True, env=env)
+        assert r.returncode == 0, (payload, r.stderr)
+    control = {"tool_name": "Write", "tool_input": {"file_path": "output/a.md", "content": "text\n"}}
+    r = subprocess.run([sys.executable, str(script)], input=json.dumps(control),
+                       capture_output=True, text=True, env=env)
+    assert r.returncode == 2, "control: with content to judge, the broken table blocks"
