@@ -38,11 +38,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from slug import slugify  # noqa: E402
 from count_report import format_line  # noqa: E402
-from voice_extract import clean_body  # noqa: E402
+from voice_extract import MIN_CHARS, clean_body, too_short  # noqa: E402
 import voice_features  # noqa: E402
 import check_draft_voice  # noqa: E402
 
-MIN_CHARS = 90          # voice_extract.py's too-short floor, kept identical
 MIN_TRAIN = 5           # fewest training emails a range is computed from
 MIN_IN_RANGE = 0.6      # share of features a held-out email must keep in range
 HOLDOUT_DIR = "holdout"
@@ -93,7 +92,7 @@ def ingest(emails: list[dict], corpus: Path, source: str = "pasted") -> dict:
     n = len(list(corpus.glob("*.md")))
     for e in emails:
         cleaned = clean_body(e["body"])
-        if len(cleaned) < MIN_CHARS:
+        if too_short(cleaned):
             short += 1
             continue
         slug = slugify(e["subject"], 40, "email")
@@ -183,7 +182,13 @@ def _measure(path: Path) -> tuple[str, dict]:
 
 
 def gate_hits(body: str) -> list[str]:
-    """What the mechanical voice gate would say about this text."""
+    """What the mechanical voice gate would say about this text. Once S7's staged
+    check_draft_voice is installed, the gate reads the USER's own voice table
+    (body_violations over load_voice_gate and load_user_table); until then it is the
+    built-in PATTERNS list."""
+    if hasattr(check_draft_voice, "body_violations"):
+        return list(check_draft_voice.body_violations(
+            body, check_draft_voice.load_voice_gate(), check_draft_voice.load_user_table()))
     hits = [desc for rx, desc, _fix in check_draft_voice.PATTERNS if rx.search(body)]
     return hits + check_draft_voice.check_stacked_really(body)
 
