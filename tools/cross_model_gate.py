@@ -17,12 +17,12 @@ WHAT THIS IS
 ------------
 The third tier from CLAUDE.md's ladder -- a check a gate reads. It fires at PUSH, not
 at commit: pushing is the outward-facing act, it is already where the PII gate makes
-The user stop, and commits are far too frequent to carry a judgement call without becoming
+the user stop, and commits are far too frequent to carry a judgement call without becoming
 noise.
 
 WHY THE WAIVER IS AN ENV VAR AND NOT A FIELD
 --------------------------------------------
-owner ruling, 2026-09-03, on what keeps this from becoming a checkbox: "As long as it's always
+The owner's ruling, 2026-09-03, on what keeps this from becoming a checkbox: "As long as it's always
 something I need to think about whether or not I want to have codex run a validation,
 then that's how it doesn't become theater." A waiver written into a file acquires a
 default value, and a default is the opposite of a decision. An env var on the push is
@@ -104,7 +104,7 @@ def is_enforcement_asset(path: str) -> bool:
 CODE_RE = re.compile(r"^(tools/|\.claude/skills/).*\.(py|sh)$")
 
 # --- BLAST RADIUS ------------------------------------------------------------
-# owner ruling, 2026-09-06, choosing the tiering axis: "the latter is blast radius."
+# The owner's ruling, 2026-09-06, choosing the tiering axis: "the latter is blast radius."
 #
 # Diff SIZE was the wrong measure and had been from the start. A three-line edit to a
 # Hard Rule outranks a four-hundred-line test refactor, and the old gate scored it the
@@ -273,7 +273,7 @@ LABEL_ALIASES = {"gpt5": "openai"}
 #               Owner ruling: "the Fable stand-in should be until 11:30" (orchestration.md
 #               RULING, 11-28; Grok prompts are PII-scanned first, codex_verify pii_gate).
 #   2026-11-29: Grok hit its weekly limit too (resets in 6 days) while Codex was still out,
-#               so no family outside Anthropic was left. Nick picked "Fable fills BOTH
+#               so no family outside Anthropic was left. The owner picked "Fable fills BOTH
 #               review slots until 12-05" over buying credits (orchestration.md RULING,
 #               2026-11-29 10:46). Both dates below end 2026-12-05; on 2026-12-06 the
 #               normal rule (no stand-in) returns. The change to this file could itself be
@@ -1261,7 +1261,8 @@ def _p0_block_text(blocking: list[dict]) -> str:
             f"--severity P0\n"
             f"  Resolve:   PYTHONIOENCODING=utf-8 python3 tools/finding_write.py set "
             f"<addr> --disposition fixed|rejected|parked --why '<reason>'\n"
-            f"             a park also needs --source-fix <branch> or --nick-deferred '<the user's words>'\n"
+            f"             a park names its source fix in --why: the branch that fixes it,\n"
+            f"             or the user's words when the fix is the user's call\n"
             f"  A parked P0 still blocks until the user accepts it:\n"
             f"             ! PYTHONIOENCODING=utf-8 python3 tools/finding_write.py accept "
             f"<addr> --why '<reason>'\n"

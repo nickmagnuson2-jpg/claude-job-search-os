@@ -401,13 +401,32 @@ def test_the_page_shows_waiting_on_them_in_its_own_section():
 
 
 @pytest.mark.parametrize("nxt,theirs", [
-    ("Will follow up Monday", False), ("I will send the deck", False), ("Nick will call back", False),
+    ("Will follow up Monday", False), ("I will send the deck", False), ("Robin will call back", False),
     ("Casey will reply by Thu", True), ("Casey to reply by EOD", True), ("Await Sam's times", True),
-    ("Call to be scheduled", False), ("Intro scheduled once Nick sends times", False),
+    ("Call to be scheduled", False), ("Intro scheduled once Robin sends times", False),
     ("team will reply soon", False), ("Need to reply by Fri", False), ("they will send it", False),
 ])
 def test_will_needs_a_named_other_person(nxt, theirs):
-    assert bool(mp.THEIRS.search(nxt)) is theirs
+    # The owner's own name comes from data/profile.md, never a literal in this file (3.F2).
+    assert bool(mp.THEIRS.search(nxt, owner="Robin Quillfeather")) is theirs
+
+
+def test_the_owner_name_is_read_not_written_in_the_pattern():
+    # Without an owner, a named person is the other side; with one, that person is not.
+    assert mp.THEIRS.search("Robin will call back")
+    assert not mp.THEIRS.search("Robin will call back", owner="Robin Quillfeather")
+    assert mp.THEIRS.search("Casey will call back", owner="Robin Quillfeather")
+
+
+def test_waiting_on_them_reads_the_owner_from_the_profile(tmp_path):
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data/profile.md").write_text("# Profile\n\n- **Name:** Robin Quillfeather\n")
+    (tmp_path / "data/job-pipeline.md").write_text(
+        "| Company | Role | Stage | Updated | Next Action |\n|---|---|---|---|---|\n"
+        "| Acme | Ops | Screen | 2026-11-20 | Robin will send times |\n"
+        "| Beta | Ops | Screen | 2026-11-20 | Casey will reply by Fri |\n")
+    rows = mp.waiting_on_them(tmp_path)["rows"]
+    assert [r["company"] for r in rows] == ["Beta"]
 
 
 def test_no_window_height_clips_or_overlaps_a_section():
@@ -815,3 +834,9 @@ def test_a_non_string_or_empty_fit_warning_is_not_rendered(bad):
     (Fable r2 6.F3: the old text check passed with the type guard removed)."""
     page = _fit_page(bad)
     assert 'id="fit-overlay"' not in page
+
+
+
+def test_owner_name_is_empty_text_without_a_profile(tmp_path):
+    # mutation survivor (S1 7161c0a6)
+    assert mp._owner_name(tmp_path) == ""
