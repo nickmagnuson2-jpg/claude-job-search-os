@@ -9,16 +9,52 @@ The ORIGIN case is pinned below: the verbatim heading from
 output/acme/050526-partner-call-prep.md, one of the Sunday-Monday prep docs Nick was
 reading on 2026-05-25 when he banned the phrase.
 """
+import atexit
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[2] / "tools" / "check_banned_phrase.py"
+REPO_TOOLS = Path(__file__).resolve().parents[2] / "tools"
+
+
+def _copy_tools(src, dest):
+    """Tracked files only (tools/new_guard.copy_tracked_tools): never gitignored tokens."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("new_guard_copy", REPO_TOOLS / "new_guard.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.copy_tracked_tools(Path(src), Path(dest))
+
+
+def _script_under_test() -> Path:
+    """The hook these tests judge: the repo's own, or a staged candidate.
+
+    A guard change is staged outside tools/ until its owner installs it (brief rule 5).
+    With STAGED_HOOKS_DIR set, the repo's tools/ is copied into a throwaway temp tree
+    and every check_*.py in that directory replaces its copy there, so the staged hook
+    runs beside the same table and shared modules it will run beside once installed.
+    The repo's tools/ is never written.
+    """
+    staged = os.environ.get("STAGED_HOOKS_DIR")
+    if not staged:
+        return REPO_TOOLS / "check_banned_phrase.py"
+    root = Path(tempfile.mkdtemp(prefix="staged-hooks-"))
+    atexit.register(shutil.rmtree, root, ignore_errors=True)
+    tree = root / "tools"
+    _copy_tools(REPO_TOOLS, tree)
+    for candidate in Path(staged).glob("check_*.py"):
+        shutil.copyfile(candidate, tree / candidate.name)
+    return tree / "check_banned_phrase.py"
+
+
+SCRIPT = _script_under_test()
 
 # Import the hook as a module so the two pure functions can be asserted directly.
 # Importing it must NOT execute main(): main() reads stdin, so an import-time run
@@ -216,17 +252,15 @@ def test_fails_open(payload):
 # --- which tools contribute content -----------------------------------------
 
 def test_unhandled_tool_contributes_no_content():
-    """A tool the hook does not handle yields the empty string, never None."""
-    # kills RETURN_NONE on `return ""` (new_content L117): None would not equal "".
-    assert hook.new_content("Bash", {"command": 'echo "load-bearing"'}) == ""
+    """A tool the hook does not handle yields an empty list, never None."""
+    assert hook.new_contents("Bash", {"command": 'echo "load-bearing"'}) == []
 
 
 def test_edits_payload_from_a_non_multiedit_tool_is_ignored():
     """Only MultiEdit's edits list is read; another tool carrying `edits` is not."""
-    # kills IF_TRUE on `if tool_name == "MultiEdit":` (new_content L114).
     payload = {"file_path": "notes.md",
                "edits": [{"old_string": "a", "new_string": "the load-bearing cell"}]}
-    assert hook.new_content("NotebookEdit", payload) == ""
+    assert hook.new_contents("NotebookEdit", payload) == []
     code, err = _run("NotebookEdit", payload)
     assert code == 0, err
 
@@ -583,3 +617,331 @@ def test_figurative_role_substitution_is_exempt_in_interaction_log():
     """networking.md quotes other people's words; scope=authored stands down there."""
     code, err = _write("data/networking.md", "The role rhymes with chief-of-staff.\n")
     assert code == 0, f"interaction log was gated; exit {code}; stderr={err!r}"
+
+
+# --- N26 addendum (Nick, 2026-11-28): the user's own words in voice-reference exemplars ---
+VOICE_REF = "framework/voice-reference.md"
+
+
+def _voice_ref(exemplar_line: str, rules_line: str = "- Short sentences, 12 words on average.") -> str:
+    return ("# Voice Reference\n\n## Voice Rules\n\n" + rules_line + "\n\n"
+            "## Exemplars (the generative spine)\n\n### Cold outreach (first contact)\n"
+            "> " + exemplar_line + "\n\n## Notes\n\nnothing here\n")
+
+
+def test_scope_all_phrase_inside_a_verbatim_exemplar_passes():
+    content = _voice_ref("That point was the load-bearing part of my pitch.")
+    assert hook.violations(VOICE_REF, content, TABLE) == []
+    code, _ = _write(VOICE_REF, content)
+    assert code == 0, "a user's own email, pasted as an exemplar, must not block the Write"
+
+
+def test_same_phrase_outside_the_exemplars_still_blocks():
+    phrase = "That point was the load-bearing part of my pitch."
+    # control: another file
+    assert hook.violations("output/analysis/note.md", phrase, TABLE)
+    # the Voice Rules section of the same file is written by the model, not the user
+    assert hook.violations(VOICE_REF, _voice_ref("Thanks for the call.", "- " + phrase), TABLE)
+    # a section after Exemplars is judged again
+    after = _voice_ref("Thanks for the call.").replace("nothing here", phrase)
+    assert [h[0] for h in hook.violations(VOICE_REF, after, TABLE)] == [len(after.splitlines())]
+
+
+def test_exemplar_headings_and_other_paths_named_voice_reference_are_judged():
+    heading = _voice_ref("Thanks for the call.").replace(
+        "### Cold outreach (first contact)", "### The load-bearing outreach")
+    assert hook.violations(VOICE_REF, heading, TABLE)
+    elsewhere = _voice_ref("That point was the load-bearing part of my pitch.")
+    assert hook.violations("output/drafts/voice-reference-notes.md", elsewhere, TABLE)
+
+
+# --- N26 review fixes (Fable run 1 on n26-voice-exempt-1129 e0caeb9a, 1.F1-1.F5) ---
+EXEMPLAR_PHRASE = "That point was the load-bearing part of my pitch."
+
+
+def test_public_template_named_voice_reference_is_judged():
+    """1.F1: only <repo root>/framework/voice-reference.md is the user's own file.
+
+    The public template examples/framework/voice-reference.md is model prose; a
+    suffix match exempted its Exemplars section.
+    """
+    content = _voice_ref(EXEMPLAR_PHRASE)
+    assert hook.violations("examples/framework/voice-reference.md", content, TABLE)
+    absolute = str(hook.REPO_ROOT / "examples" / "framework" / "voice-reference.md")
+    assert hook.violations(absolute, content, TABLE)
+    code, err = _write("examples/framework/voice-reference.md", content)
+    assert code == 2, f"template exemplar passed the hook; stderr={err!r}"
+
+
+@pytest.mark.parametrize("path", [
+    "output/drafts/framework/voice-reference.md",
+    "../framework/voice-reference.md",
+    "data/framework/voice-reference.md",
+])
+def test_prefixed_paths_ending_in_the_voice_reference_are_judged(path):
+    """1.F5: a prefix before framework/ is a different file."""
+    assert hook.violations(path, _voice_ref(EXEMPLAR_PHRASE), TABLE), path
+
+
+def test_repo_root_voice_reference_is_exempt_by_absolute_and_relative_path():
+    content = _voice_ref(EXEMPLAR_PHRASE)
+    for path in (str(hook.REPO_ROOT / "framework" / "voice-reference.md"),
+                 "framework/voice-reference.md", "./framework/voice-reference.md"):
+        assert hook.violations(path, content, TABLE) == [], path
+
+
+@pytest.mark.parametrize("closer", [
+    "# Appendix",          # level-1 ATX heading
+    "##\tNotes",           # tab-separated level-2 heading
+    "##",                  # bare level-2 heading
+    "   ## Notes",         # indented up to three spaces
+    "Notes\n-----",        # setext level 2
+    "Notes\n=====",        # setext level 1
+])
+def test_any_level_one_or_two_heading_closes_the_exemplars_section(closer):
+    """1.F2: only '## ' closed the section; anything else left the rest exempt."""
+    content = ("## Exemplars\n\n> Thanks for the call.\n\n" + closer + "\n\n"
+               + EXEMPLAR_PHRASE + "\n")
+    last = len(content.splitlines())
+    assert [h[0] for h in hook.violations(VOICE_REF, content, TABLE)] == [last], closer
+
+
+def test_setext_heading_text_is_judged_and_closes_the_section():
+    content = "## Exemplars\n\n> hi\n\nThe load-bearing notes\n---\n\n" + EXEMPLAR_PHRASE + "\n"
+    assert [h[0] for h in hook.violations(VOICE_REF, content, TABLE)] == [5, 8]
+
+
+def test_a_fenced_exemplars_heading_does_not_open_the_section():
+    """1.F4: a fence holds text, not structure."""
+    content = "## Voice Rules\n\n```\n## Exemplars\n```\n\n" + EXEMPLAR_PHRASE + "\n"
+    assert [h[0] for h in hook.violations(VOICE_REF, content, TABLE)] == [7]
+
+
+def test_a_fenced_heading_inside_the_section_does_not_close_it():
+    content = ("## Exemplars\n\n~~~\n## Notes\n" + EXEMPLAR_PHRASE + "\n~~~\n\n"
+               + EXEMPLAR_PHRASE + "\n")
+    assert hook.violations(VOICE_REF, content, TABLE) == []
+
+
+def test_level_three_heading_inside_the_section_is_judged_but_does_not_close_it():
+    content = "## Exemplars\n\n###\tThe load-bearing one\n\n" + EXEMPLAR_PHRASE + "\n"
+    assert [h[0] for h in hook.violations(VOICE_REF, content, TABLE)] == [3]
+
+
+def test_each_multiedit_new_string_is_judged_on_its_own():
+    """1.F3: joined, an edit opening an Exemplars section exempted the later edits."""
+    payload = {"file_path": VOICE_REF, "edits": [
+        {"old_string": "a", "new_string": "## Exemplars\n\n> Thanks for the call."},
+        {"old_string": "b", "new_string": EXEMPLAR_PHRASE},
+    ]}
+    assert hook.new_contents("MultiEdit", payload) == [
+        "## Exemplars\n\n> Thanks for the call.", EXEMPLAR_PHRASE]
+    code, err = _run("MultiEdit", payload)
+    assert code == 2, f"second edit passed under the first edit's heading; stderr={err!r}"
+
+
+# --- E4: the user's own phrase list (data/user-phrases.txt) -------------------------
+
+USER_ROW = "\\bI\\ read\\ how\\b\tauthored\tstate what you read and why it matters\n"
+
+
+def _fixture_clone(tmp_path, user_list: "bytes | None"):
+    """A clone tree: tools/ copied from the hook under test, data/ holding the list."""
+    tools = tmp_path / "clone" / "tools"
+    _copy_tools(SCRIPT.parent, tools)
+    (tools.parent / "data").mkdir()
+    if user_list is not None:
+        (tools.parent / "data" / "user-phrases.txt").write_bytes(user_list)
+    return tools / "check_banned_phrase.py"
+
+
+def _run_clone(script, tool_name, tool_input):
+    payload = json.dumps({"tool_name": tool_name, "tool_input": tool_input})
+    r = subprocess.run([sys.executable, str(script)], input=payload,
+                       capture_output=True, text=True, cwd=script.parent.parent)
+    return r.returncode, r.stderr
+
+
+def test_a_users_listed_phrase_blocks_with_their_replacement(tmp_path):
+    script = _fixture_clone(tmp_path, b"# my corrections\n" + USER_ROW.encode())
+    code, err = _run_clone(script, "Write", {"file_path": "output/acme/draft.md",
+                                             "content": "I read how you scaled support.\n"})
+    assert code == 2, err
+    assert "state what you read and why it matters" in err
+
+
+def test_no_user_list_behaves_as_before(tmp_path):
+    script = _fixture_clone(tmp_path, None)
+    write = {"file_path": "output/acme/draft.md", "content": "I read how you scaled support.\n"}
+    assert _run_clone(script, "Write", write)[0] == 0
+    banned = {"file_path": "output/acme/draft.md", "content": "the load-bearing part\n"}
+    assert _run_clone(script, "Write", banned)[0] == 2
+
+
+@pytest.mark.parametrize("label,body", [
+    ("two fields", b"foo\tbar\n"),
+    ("unknown scope", b"foo\tsideways\tbar\n"),
+    ("invalid regex", b"foo(\tall\tbar\n"),
+    ("matches empty text", b"x?\tall\tbar\n"),
+])
+def test_a_malformed_user_list_blocks_and_names_the_writer(tmp_path, label, body):
+    script = _fixture_clone(tmp_path, body)
+    code, err = _run_clone(script, "Write", {"file_path": "output/a.md", "content": "hello\n"})
+    assert code == 2, f"{label}: {err!r}"
+    assert "your phrase list is unreadable" in err and "user_phrases_write.py" in err, err
+    assert "user-phrases.txt" in err, err
+
+
+def test_load_user_table_missing_or_header_only_is_empty(tmp_path):
+    assert hook.load_user_table(tmp_path / "absent.txt") == []
+    header = tmp_path / "header.txt"
+    header.write_text("# nothing corrected yet\n\n")
+    assert hook.load_user_table(header) == []
+
+
+def test_user_rows_are_compiled_as_written_so_punctuation_rows_match(tmp_path):
+    f = tmp_path / "u.txt"
+    f.write_text("—\tauthored\ta comma or a period\n")
+    [(pattern, scope, replacement)] = hook.load_user_table(f)
+    assert pattern.search("one — two") and scope == "authored"
+    assert replacement == "a comma or a period"
+
+
+def test_shipped_table_row_matching_empty_text_is_refused(tmp_path):
+    f = tmp_path / "t.txt"
+    f.write_text("(?:x)?\tall\tbar\n")
+    with pytest.raises(hook.TableError, match="matches empty text"):
+        hook.load_table(f, word_bound=False)
+
+
+@pytest.mark.parametrize("tool_name,tool_input", [
+    ("Write", {"file_path": "data/user-phrases.txt", "content": "x\tall\ty\n"}),
+    ("Edit", {"file_path": "/home/u/repo/data/user-phrases.txt",
+              "old_string": "x\tall\ty", "new_string": ""}),
+    ("MultiEdit", {"file_path": "data/user-phrases.txt",
+                   "edits": [{"old_string": "a", "new_string": "b"}]}),
+])
+def test_a_hand_edit_of_the_user_list_is_refused(tool_name, tool_input):
+    code, err = _run(tool_name, tool_input)
+    assert code == 2, err
+    assert "one writer" in err and "user_phrases_write.py add" in err, err
+
+
+@pytest.mark.parametrize("tool_name,tool_input", [
+    ("Write", {"file_path": "tests/fixtures/clone/data/user-phrases.txt", "content": "x\tall\ty\n"}),
+    ("Write", {"file_path": "data/user-phrases.txt.md", "content": "notes\n"}),
+    ("Bash", {"command": "cat data/user-phrases.txt"}),
+])
+def test_fixtures_other_names_and_other_tools_are_not_the_user_list(tool_name, tool_input):
+    assert _run(tool_name, tool_input)[0] == 0
+
+
+# --- Fable round 1 on da4adb16: 1.F3 (worktree), 1.F5 (signatures and separators) -------
+
+@pytest.mark.parametrize("tail", [
+    "> Best,\n> Sam\n-- \nSam Lee, Acme\n",                 # plain-text signature delimiter
+    "> Best,\n> Sam\n--\n",                                 # bare two dashes
+    "Thanks again for the time.\nBest,\nSam\n=====\n",       # separator between pasted emails
+    "Thanks again for the time.\nBest,\nSam\n-----\n",       # dashed separator
+    "> Thanks for the time.\n-----\n",                       # under a quote line
+])
+def test_a_signature_or_separator_under_exemplar_text_does_not_close_the_section(tail):
+    """1.F5: the user's own pasted mail stays verbatim after a '-- ' or a rule line."""
+    content = ("## Exemplars\n\n### Cold outreach\n" + tail
+               + "\n### Post-call thank-you\n" + EXEMPLAR_PHRASE + "\n")
+    assert hook.violations(VOICE_REF, content, TABLE) == [], tail
+
+
+def test_a_one_line_paragraph_over_a_rule_still_closes_the_section():
+    """2023.F2 still holds: a real setext heading (one-line paragraph) closes Exemplars."""
+    content = "## Exemplars\n\n> hi\n\nNotes\n=====\n\n" + EXEMPLAR_PHRASE + "\n"
+    assert [h[0] for h in hook.violations(VOICE_REF, content, TABLE)] == [8]
+
+
+def _git(*args, cwd):
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
+def test_in_a_linked_worktree_the_hook_reads_the_main_checkouts_user_list(tmp_path):
+    """1.F3: the writer writes <main checkout>/data/user-phrases.txt; a worktree has no data/."""
+    main = tmp_path / "main"
+    (main / "tools").mkdir(parents=True)
+    _copy_tools(SCRIPT.parent, main / "tools")
+    _git("init", "-q", cwd=main)
+    _git("-c", "user.email=t@example.com", "-c", "user.name=t", "add", "tools", cwd=main)
+    _git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", "x", cwd=main)
+    _git("worktree", "add", "-q", str(tmp_path / "wt"), cwd=main)
+    (main / "data").mkdir()
+    (main / "data" / "user-phrases.txt").write_text(USER_ROW)
+    script = tmp_path / "wt" / "tools" / "check_banned_phrase.py"
+    code, err = _run_clone(script, "Write", {"file_path": "output/acme/draft.md",
+                                             "content": "I read how you scaled support.\n"})
+    assert code == 2 and "state what you read and why it matters" in err, err
+
+
+# --- mutation job 3 survivors (output/analysis/112926-mutation-s7-check_banned_phrase-6e6a33b4) ---
+
+def test_relative_voice_reference_path_is_judged_from_the_repo_not_the_cwd(tmp_path, monkeypatch):
+    """is_repo_voice_reference::IF_TRUE: a relative payload path names the repo's file
+    even when the hook's cwd is elsewhere."""
+    monkeypatch.chdir(tmp_path)
+    assert hook.is_repo_voice_reference("framework/voice-reference.md") is True
+    assert hook.violations(VOICE_REF, _voice_ref(EXEMPLAR_PHRASE), TABLE) == []
+
+
+def test_setext_heading_text_check_returns_booleans():
+    """_is_setext_heading_text::RETURN_NONE: the helper's contract is True/False."""
+    quote = ["## Exemplars", "> quoted line", "-----"]
+    blank = ["## Exemplars", "", "-----"]
+    heading = ["## Exemplars", "", "Notes", "-----"]
+    assert hook._is_setext_heading_text(quote, 3) is False
+    assert hook._is_setext_heading_text(blank, 3) is False
+    assert hook._is_setext_heading_text(heading, 4) is True
+
+
+@pytest.mark.parametrize("closer,closes", [
+    ("```", True),          # same fence
+    ("`````", True),        # a longer fence of the same character closes
+    ("```  ", True),        # trailing spaces allowed
+    ("   ```", True),       # indented up to three spaces
+    ("``", False),          # shorter: still inside
+    ("~~~", False),         # other character: still inside
+    ("    ```", False),     # four spaces: code, not a fence
+    ("```python", False),   # an info string makes it an opener, not a closer
+])
+def test_fence_closing_rules(closer, closes):
+    """_closes_fence: every comparison in the closing rule is pinned."""
+    assert hook._closes_fence(closer, "```") is closes, closer
+
+
+def test_a_closed_fence_lets_the_next_heading_close_the_section():
+    """verbatim_exemplar_lines IF_FALSE / _closes_fence RETURN_NONE: a fence that never
+    closed would swallow the '## Notes' heading and keep everything after it exempt."""
+    content = ("## Exemplars\n\n```\nsome code\n```\n\n## Notes\n\n" + EXEMPLAR_PHRASE + "\n")
+    assert [h[0] for h in hook.violations(VOICE_REF, content, TABLE)] == [9]
+
+
+def test_a_fence_does_not_close_on_an_ordinary_line():
+    """verbatim_exemplar_lines IF_TRUE: inside a fence in Voice Rules, a plain line must not
+    close it, or the fenced '## Exemplars' after it would open the exemption."""
+    content = ("## Voice Rules\n\n```\nplain text\n## Exemplars\n```\n\n" + EXEMPLAR_PHRASE + "\n")
+    assert [h[0] for h in hook.violations(VOICE_REF, content, TABLE)] == [8]
+
+
+def test_nothing_to_judge_exits_zero_even_with_a_broken_table(tmp_path):
+    """main::IF_FALSE on `if not path or not contents`: an empty Edit is not judged, so a
+    broken table must not turn it into a block."""
+    script = tmp_path / "check_banned_phrase.py"
+    script.write_bytes(SCRIPT.read_bytes())
+    (tmp_path / "mannered-phrases.txt").write_bytes(b"broken row\n")
+    env = {**os.environ, "PYTHONPATH": str(SCRIPT.parent)}
+    for payload in ({"tool_name": "Edit", "tool_input": {"file_path": "output/a.md",
+                                                         "old_string": "x", "new_string": ""}},
+                    {"tool_name": "Write", "tool_input": {"file_path": "", "content": "text"}}):
+        r = subprocess.run([sys.executable, str(script)], input=json.dumps(payload),
+                           capture_output=True, text=True, env=env)
+        assert r.returncode == 0, (payload, r.stderr)
+    control = {"tool_name": "Write", "tool_input": {"file_path": "output/a.md", "content": "text\n"}}
+    r = subprocess.run([sys.executable, str(script)], input=json.dumps(control),
+                       capture_output=True, text=True, env=env)
+    assert r.returncode == 2, "control: with content to judge, the broken table blocks"

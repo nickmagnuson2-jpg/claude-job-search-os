@@ -8,5 +8,6 @@
   "networking_write.py": "no guard route and no CLAUDE.md Write-Only line names an operation of it (2026-11-25); gap listed for Nick",
   "person_write.py": "no guard route and no CLAUDE.md Write-Only line names an operation of it (2026-11-25); gap listed for Nick",
   "personal_todo_write.py": "no guard route and no CLAUDE.md Write-Only line names an operation of it (2026-11-25); gap listed for Nick",
-  "swarm_lessons_write.py": "no guard route and no CLAUDE.md Write-Only line names an operation of it (2026-11-29, S6); it writes only output/lessons-<swarm>/lessons.jsonl (gitignored). Its schema guard is its own validate, and learning_ledger reads through it. A PreToolUse route that blocks hand-appends to lessons.jsonl is the adoption gate, filed as a memory-hygiene next item"
+  "swarm_lessons_write.py": "no guard route and no CLAUDE.md Write-Only line names an operation of it (2026-11-29, S6); it writes only output/lessons-<swarm>/lessons.jsonl (gitignored). Its schema guard is its own validate, and learning_ledger reads through it. A PreToolUse route that blocks hand-appends to lessons.jsonl is the adoption gate, filed as a memory-hygiene next item",
+  "user_phrases_write.py": "no guard route names an operation of it; its guard is check_banned_phrase.py's refusal of any hand Write/Edit/MultiEdit of data/user-phrases.txt, which names this writer in its block message (2026-11-29, S7, ORG 76 grant)"
 }
