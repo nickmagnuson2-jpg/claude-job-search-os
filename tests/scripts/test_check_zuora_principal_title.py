@@ -140,7 +140,7 @@ Most recently Chief of Staff to the Head of Widgets and \
 Technology at Globex, running weekly reviews and the team calendar \
 for a mid-sized group."
   EXPERIENCE:
-    - company: ZUORA
+    - company: GLOBEX
       position: Chief of Staff to the Head of Widgets and Technology
       highlights:
         - Supported the Head of Widgets and Technology \
@@ -202,7 +202,7 @@ def test_allows_clean_content(content):
 
 
 @pytest.mark.parametrize("path", [
-    "memory/feedback_zuora_principal_title_is_cwto.md",
+    "memory/feedback_example_title_rule.md",
     "memory/canonical-sidecar/archive-2026-07.md",
     "/Users/x/.claude/projects/p/memory/index-outreach.md",
     "inbox/_archive-2026-06-backfill/20260218-t22-reaching-out.md",
@@ -659,10 +659,10 @@ def test_no_config_file_allows_every_write(monkeypatch, tmp_path):
 
 
 def test_a_common_real_title_passes_without_a_rule(monkeypatch, tmp_path):
-    """The audit's case: a second user's own "Head of Product and Technology" title."""
+    """The audit's case: a second user's own ordinary title, with no rule configured."""
     monkeypatch.setenv("JOBSEARCH_HOOK_CONFIG", str(tmp_path / "absent.json"))
     assert _write("output/my-cv/cv.md",
-                  "Head of " + "Product and Technology, Initech (2022-2025)") == 0
+                  "Head of Operations and Finance, Initech (2022-2025)") == 0
 
 
 @pytest.mark.parametrize("body", [
