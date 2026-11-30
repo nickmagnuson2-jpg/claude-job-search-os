@@ -42,6 +42,10 @@ def repo(tmp_path, monkeypatch):
     _git(main, "worktree", "add", "-q", "-b", "b", str(wt))
     other = tmp_path / "other"
     _git(main, "worktree", "add", "-q", "-b", "o", str(other))
+    # v2: the hook enforces only while the organizer's gate is on (Fable r2 F1); every test
+    # below runs under an open gate unless it turns it off itself.
+    from datetime import datetime, timedelta
+    hg.gate_on(main, until=datetime.now().astimezone() + timedelta(hours=2), by="org-test")
     return {"main": main.resolve(), "wt": wt.resolve(), "other": other.resolve(), "lock": lock}
 
 
@@ -181,3 +185,73 @@ def test_the_hook_reads_grants_only_through_heavy_grant():
     src = HOOK.read_text(encoding="utf-8")
     assert "from heavy_grant import fresh_grant" in src
     assert "grants.jsonl" not in src and "GRANTS" not in src
+
+
+# ------------------------------------------------------------------ v2 (Fable r2 F1, F2, F6)
+
+def test_gate_off_lets_every_heavy_job_through(repo):
+    """F1: outside a swarm run the owner's own sessions are never blocked (the /standup step
+    that runs mutation_sweep.py --targets)."""
+    hg.gate_off(repo["main"], by="org-test")
+    for cmd in (MUT, SUITE, "python3 tools/mutation_sweep.py --targets"):
+        assert hook(repo, cmd)[0] == 0, cmd
+
+
+def test_no_gate_file_lets_every_heavy_job_through(repo):
+    (repo["main"] / hg.GATE).unlink()
+    assert hook(repo, MUT)[0] == 0
+
+
+def test_an_expired_gate_lets_it_through(repo):
+    from datetime import datetime, timedelta
+    past = datetime.now().astimezone() - timedelta(minutes=10)
+    hg.gate_on(repo["main"], until=past + timedelta(minutes=5), by="org-test", now=past)
+    assert hook(repo, MUT)[0] == 0
+
+
+def test_outside_a_checkout_nothing_is_enforced(repo, tmp_path):
+    loose = tmp_path / "loose"
+    loose.mkdir()
+    assert hook(repo, MUT, cwd=loose)[0] == 0
+
+
+@pytest.mark.parametrize("cmd", [
+    "python3 tools/suite_record.py --repo-root {other} run --branch o",
+    "python3 tools/suite_record.py --repo-root={other} run --branch o",
+])
+def test_suite_record_global_repo_root_before_run_is_a_suite(repo, cmd):
+    """F2: the option value before the subcommand is not the subcommand."""
+    c = cmd.format(other=repo["other"])
+    code, err = hook(repo, c)
+    assert code == 2 and str(repo["other"]) in err, err
+    grant(repo["other"], kind="suite")
+    assert hook(repo, c)[0] == 0
+
+
+def test_suite_record_status_with_repo_root_is_not_a_suite(repo):
+    assert hook(repo, f"python3 tools/suite_record.py --repo-root {repo['wt']} status")[0] == 0
+
+
+def test_cd_to_the_checkout_toplevel_substitution_is_the_same_worktree(repo):
+    """F6: `cd $(git rev-parse --show-toplevel)` stays in the session's worktree."""
+    cmd = "cd $(git rev-parse --show-toplevel) && " + MUT
+    assert hook(repo, cmd)[0] == 2
+    grant(repo["wt"])
+    assert hook(repo, cmd)[0] == 0
+
+
+def test_cd_with_an_environment_variable_is_expanded(repo, monkeypatch):
+    monkeypatch.setenv("S8WT", str(repo["other"]))
+    cmd = "cd $S8WT && " + MUT
+    code, err = hook(repo, cmd)
+    assert code == 2 and str(repo["other"]) in err, err
+    grant(repo["other"])
+    assert hook(repo, cmd)[0] == 0
+
+
+def test_cd_to_a_directory_known_only_at_run_time_needs_a_grant_in_any_worktree(repo):
+    cmd = "cd $(cat .wt-path) && " + MUT
+    code, err = hook(repo, cmd)
+    assert code == 2 and "set at run time" in err, err
+    grant(repo["other"])              # any worktree of this repository
+    assert hook(repo, cmd)[0] == 0

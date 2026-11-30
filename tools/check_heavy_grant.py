@@ -16,6 +16,11 @@ WHAT COUNTS AS HEAVY, at command position (the same parser as check_network_git,
 Found in every simple command of the line, inside `bash -c` / `sh -c` strings, `eval` and
 `$(...)` / backticks. A `cd DIR` earlier on the line moves the directory the job runs in.
 
+THE GATE (v2, Fable r2 F1): the hook enforces nothing unless the organizer's gate is on
+(`heavy_grant.py gate on --hours H --by ORG`; read through heavy_grant.gate_active, the one
+definition). Outside a swarm run the owner's own sessions are never blocked, including the
+/standup step that runs mutation_sweep.py --targets.
+
 THE GRANT is a row written by tools/heavy_grant.py (the only writer; the format and "fresh"
 are defined there and imported here as `fresh_grant`). It names the kind and the worktree's
 top level; the worktree here is the top level of the directory the command runs in (the
@@ -39,7 +44,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hook_runtime import read_payload  # noqa: E402
 from shell_tokens import simple_commands  # noqa: E402
 from check_network_git import SHELLS, _strip_prefix  # noqa: E402
-from heavy_grant import fresh_grant, toplevel  # noqa: E402
+from heavy_grant import fresh_grant, gate_active, toplevel  # noqa: E402
 
 MUTATION = {"mutation_check.py", "mutation_sweep.py"}
 SUITE = "suite_record.py"
@@ -80,8 +85,26 @@ def heavy_kind(words: list[str]) -> str | None:
     if name in MUTATION:
         return "mutation"
     if name == SUITE:
-        sub = next((a for a in args if not a.startswith("-")), None)
-        return "suite" if sub == "run" else None
+        return "suite" if _subcommand(args) == "run" else None
+    return None
+
+
+# suite_record's top-level options that take the next word as their value (Fable r2 F2:
+# `suite_record.py --repo-root /wt run` read /wt as the subcommand and passed ungranted).
+SUITE_VALUE_OPTS = {"--repo-root"}
+
+
+def _subcommand(args: list[str]) -> str | None:
+    skip = False
+    for a in args:                       # bounded by the argument count
+        if skip:
+            skip = False
+            continue
+        if a in SUITE_VALUE_OPTS:
+            skip = True
+            continue
+        if not a.startswith("-"):
+            return a
     return None
 
 
@@ -94,12 +117,24 @@ def _repo_root_arg(args: list[str]) -> str | None:
     return None
 
 
-def _cd(cwd: Path, words: list[str]) -> Path:
+TOPLEVEL_SUB = re.compile(r"^\$\(\s*git\s+rev-parse\s+--show-toplevel\s*\)$")
+
+
+def _cd(cwd: Path | None, words: list[str]) -> Path | None:
+    """The directory after `cd`, or None when it cannot be known before the line runs
+    (Fable r2 F6: `cd $(...)` and `cd $HOME/x` were kept as literal text)."""
     target = next((w for w in words[1:] if not w.startswith("-")), None)
     if target is None:
         return Path.home()
-    p = Path(os.path.expanduser(target))
-    return p if p.is_absolute() else cwd / p
+    if TOPLEVEL_SUB.match(target.strip()):
+        return cwd                       # the checkout's own top level: same worktree
+    target = os.path.expandvars(os.path.expanduser(target))
+    if "$" in target or "`" in target:
+        return None
+    p = Path(target)
+    if p.is_absolute():
+        return p
+    return None if cwd is None else cwd / p
 
 
 ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.S)
@@ -158,25 +193,38 @@ def find_heavy(command: str, cwd: Path, depth: int = 0,
                     where = cwd
                     root = _repo_root_arg(words) if kind == "suite" else None
                     if root:
-                        p = Path(os.path.expanduser(root))
-                        where = p if p.is_absolute() else cwd / p
+                        where = _cd(cwd, ["cd", root])
                     out.append((kind, where, " ".join(words[:6])))
         for sub in sc.subs:
             out += find_heavy(sub, cwd, depth + 1, env)
     return out
 
 
-def ungranted(command: str, cwd: Path) -> list[tuple[str, Path, str]]:
-    """The heavy jobs in `command` with no fresh grant for their kind and worktree."""
+def ungranted(command: str, cwd: Path) -> list[tuple[str, Path | str, str]]:
+    """The heavy jobs in `command` with no fresh grant for their kind and worktree. A job
+    whose directory cannot be resolved needs a fresh grant of its kind in ANY worktree of
+    this repository (heavy_grant.fresh_grant any_worktree; Fable r2 F6)."""
     out = []
     for k, w, t in find_heavy(command, cwd):
         try:
-            granted = fresh_grant(k, w) is not None
+            if w is None:
+                granted = fresh_grant(k, cwd, any_worktree=True) is not None
+            else:
+                granted = fresh_grant(k, w) is not None
         except Exception:                 # no repo, unreadable file: no grant can be shown
             granted = False
         if not granted:
-            out.append((k, toplevel(w), t))
+            out.append((k, "<a directory set at run time>" if w is None else toplevel(w), t))
     return out
+
+
+def _gate_on(cwd: Path) -> bool:
+    """The organizer's gate (heavy_grant.gate_active, the one definition). Outside a git
+    checkout there is no gate to read, so nothing is enforced."""
+    try:
+        return gate_active(cwd)
+    except Exception:
+        return False
 
 
 def main() -> None:
@@ -186,6 +234,8 @@ def main() -> None:
     if p.tool_name != "Bash":
         sys.exit(0)
     cwd = Path(p.cwd or os.getcwd())
+    if not _gate_on(cwd):
+        sys.exit(0)             # no swarm run in progress: the owner's own sessions pass
     misses = ungranted(p.command or "", cwd)
     if not misses:
         sys.exit(0)
