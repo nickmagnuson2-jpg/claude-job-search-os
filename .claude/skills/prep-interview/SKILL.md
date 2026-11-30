@@ -68,12 +68,12 @@ Read the following in parallel — skip any that don't exist:
 2b. Interviewer dossier — `data/people/<slug>.md` (if the interviewer is known; slug = interviewer name lowercased, accents folded, spaces→hyphens) — synthesized relationship context (what they care about, pressure points, prior touchpoints, what the user owes them). Feeds the audience-fluency read (Step 1b C1) and the Agent 3 Live-Need Bridge block. Example: `data/people/jane-doe.md`.
 3. `data/profile.md`
 4. `data/professional-identity.md`
-5. **`coaching/coached-answers/`** — the directory, ALL of it. Glob `coaching/coached-answers/*.md` and read every match, plus `_backlog.md` to see what is NOT coached yet. These are the validated SPOKEN answers and they outrank `data/projects/*.md` for anything said out loud: they carry the reconciled numbers, the framing that survived a live rep, and a delivery note naming what already went wrong. **Read them BEFORE writing any proof into the doc, and carry a matched answer's delivery note into the prep verbatim.** The legacy single file `coaching/coached-answers.md` was merged into this directory on 2026-09-21 and no longer exists. Origin: a prep doc shipped a proof framed from the project file while a validated coached version said the opposite, per `memory/feedback_coached_answers_has_two_surfaces.md`.
-6. `coaching/anti-pattern-tracker.md`
-7. `coaching/pressure-points.md`
+5. **`coaching/coached-answers/`**, if present (a new clone has none until coaching sessions write them; skip if absent) — the directory, ALL of it. Glob `coaching/coached-answers/*.md` and read every match, plus `_backlog.md` to see what is NOT coached yet. These are the validated SPOKEN answers and they outrank `data/projects/*.md` for anything said out loud: they carry the reconciled numbers, the framing that survived a live rep, and a delivery note naming what already went wrong. **Read them BEFORE writing any proof into the doc, and carry a matched answer's delivery note into the prep verbatim.** The legacy single file `coaching/coached-answers.md` was merged into this directory on 2026-09-21 and no longer exists. Origin: a prep doc shipped a proof framed from the project file while a validated coached version said the opposite, per `memory/feedback_coached_answers_has_two_surfaces.md`.
+6. `coaching/anti-pattern-tracker.md`, if present (`/debrief` seeds it from `examples/coaching/` on its first run)
+7. `coaching/pressure-points.md`, if present (skip if absent)
 8. `framework/answering-strategies/anti-patterns.md`
 8b. `framework/answering-strategies/bridge-to-stated-need.md` — the live-need bridge strategy (hypothesis H4). REQUIRED: used to generate the "Live-Need Bridge" block in the Agent 3 cheat sheet (predicted live-need sentence + in-call governor).
-8c. `framework/interview-prep-discipline.md` — REQUIRED. The 13-discipline canon (Family V + Family II). Its CHECK lines drive the Step 1b pre-flight gates, the agent enhancements below, and the inline Self-Doubt / Drill Plan / Discovery sections (Steps 4c-4e). Load before dispatching agents.
+8c. `framework/interview-prep-discipline.md` — REQUIRED if present (it is the owner's private file; a new clone does not have it, so skip it and leave the Step 1b gates that cite it at their defaults). The 13-discipline canon (Family V + Family II). Its CHECK lines drive the Step 1b pre-flight gates, the agent enhancements below, and the inline Self-Doubt / Drill Plan / Discovery sections (Steps 4c-4e). Load before dispatching agents.
 9. If CV Used field is populated in pipeline: read `output/<cv-filename>` to get the exact projects and language used
 
 Also Glob `data/projects/*.md` to have project files available for question mapping.
@@ -271,30 +271,30 @@ This is the highest-EV move and the #1 recurring miss. Produce all four:
 
 **Why the governor is unconditional, not triggered (do not 'improve' this back into a cue).** Sorted by how the need was delivered, the H4 log shows needs asked DIRECTLY at the candidate are bridged, while **needs embedded in the interviewer's own narration are missed**. A cue such as "when they *name* the live need" only fires on the direct shape, because an embedded need is never named. Cue-shaped mitigations have been tested and failed, including one where the cue fired exactly as prescribed. What works is an unconditional rehearsed action (the filler reset), never a live detection. This governor fires on EVERY handoff so there is nothing to notice. Full reasoning: `framework/answering-strategies/bridge-to-stated-need.md`, "The delivery-shape split". Owner-specific examples: `framework/interview-prep-discipline.md` (private; skip if absent).
 
-**Embedded-need rehearsal (aloud, once, in the T-minus-2 block):** [one sentence the user says out loud before dialing, in the shape he would use if the need arrived buried in the interviewer's narration rather than as a question — e.g. *"So what you're describing is <their need in their words> — that's exactly what <one owned proof> was."* Modeled on the filler reset, which is the only mitigation in this corpus with a winning record: rehearse the shape cold so it is warm, rather than trusting live detection.]
+**Embedded-need rehearsal (aloud, once, in the T-minus-2 block):** [one sentence the user says out loud before dialing, in the shape they would use if the need arrived buried in the interviewer's narration rather than as a question — e.g. *"So what you're describing is <their need in their words> — that's exactly what <one owned proof> was."* Modeled on the filler reset, which is the only mitigation in this corpus with a winning record: rehearse the shape cold so it is warm, rather than trusting live detection.]
 
 ## Frame-Import Guard (B2)
-The bridge and any story draft use ONLY details the user explicitly provided: his verbatim numbers, sequence, and words. Do NOT import settings, durations, or actions from the interviewer's vocabulary because they would "land well." The mirror to the interviewer happens at the observation level (a closing "sounds like the same shape as how you built it at X"), never inside the user's own story. Test each line: could the user say this cold, without the prep doc? If no, cut it.
+The bridge and any story draft use ONLY details the user explicitly provided: their verbatim numbers, sequence, and words. Do NOT import settings, durations, or actions from the interviewer's vocabulary because they would "land well." The mirror to the interviewer happens at the observation level (a closing "sounds like the same shape as how you built it at X"), never inside the user's own story. Test each line: could the user say this cold, without the prep doc? If no, cut it.
 
 ## Opener & Bridge Authorship (B2b — components, never a finished line)
 
 **Never write a finished opener or seam sentence into the prep doc and mark it as "the line to land."** A memorized line the candidate did not generate reads as someone else's framing; it gets rejected live or delivered flat. Build from the candidate's reactions instead.
 
-**What the doc supplies instead:** the raw components — his current role, what the work *actually* was (per the role-title rules in CLAUDE.md Hard Rules), and the seam to the target role. Frame it as a question: *"the bridge is X + Y — what does that sound like in your words?"* Then refine from his language.
+**What the doc supplies instead:** the raw components — their current role, what the work *actually* was (per the role-title rules in CLAUDE.md Hard Rules), and the seam to the target role. Frame it as a question: *"the bridge is X + Y — what does that sound like in your words?"* Then refine from their language.
 
 Two refinements, both learned the hard way:
 
-1. **Lead with a concrete ownable fact, not an abstraction.** "Operator at the intersection of strategy and implementation" is the tracked generic-self-description anti-pattern — the user's own verdict was "too not very unique." A concrete opener leads with a number or a named thing he actually did, then bridges. "Intersection of X and Y" buries the one differentiator only he can claim.
-2. **When he is BLOCKED generating** ("I don't know how to do a concrete first sentence"), give **2-3 concrete, disposable options to react to** — never one line to memorize. Plural options unblock without anchoring; he assembled a strong opener immediately after seeing three. The unlock is optionality plus a model of the shape, not a script.
+1. **Lead with a concrete ownable fact, not an abstraction.** "Operator at the intersection of strategy and implementation" is the tracked generic-self-description anti-pattern — the user's own verdict was "too not very unique." A concrete opener leads with a number or a named thing they actually did, then bridges. "Intersection of X and Y" buries the one differentiator only they can claim.
+2. **When the user is BLOCKED generating** ("I don't know how to do a concrete first sentence"), give **2-3 concrete, disposable options to react to** — never one line to memorize. Plural options unblock without anchoring; the user assembled a strong opener immediately after seeing three. The unlock is optionality plus a model of the shape, not a script.
 
-This is B2 (above) applied to authorship rather than content: B2 bans importing the *interviewer's* framing into the user's story; this bans importing *Claude's*. Same test — could he say this cold, without the doc? Origin: two interview-prep drills. See `memory/feedback_interview_opener_components_not_finished_line.md`.
+This is B2 (above) applied to authorship rather than content: B2 bans importing the *interviewer's* framing into the user's story; this bans importing *Claude's*. Same test — could the user say this cold, without the doc? Origin: two interview-prep drills. See `memory/feedback_interview_opener_components_not_finished_line.md`.
 
 ## Polished-Arc Guard (B3)
 Add this pre-call checklist item: "Count my clarifying questions before my first action verb; zero means the polished-arc reversion fired." The tell is a smooth problem-to-goal-to-action answer in under two minutes with no clarifying questions (it looks collaborative, so the "did a framework fire" check misses it). In case/behavioral drills, require 3+ self-generated clarifying questions before proposing any action.
 
-## Bare Definitions Rehearsal (B4 — MANDATORY whenever the user brings his own framework)
+## Bare Definitions Rehearsal (B4 — MANDATORY whenever the user brings their own framework)
 
-**Fires when** the round involves the user presenting or defending a frame he authored: a take-home deck, a presentation defense, a case where he proposes criteria, a scorecard, a recommendation ranked along named dimensions. Skip only for pure behavioral rounds where the user names no framework of his own.
+**Fires when** the round involves the user presenting or defending a frame they authored: a take-home deck, a presentation defense, a case where they propose criteria, a scorecard, a recommendation ranked along named dimensions. Skip only for pure behavioral rounds where the user names no framework of their own.
 
 **Produce a two-column table in the prep doc — every named term in the user's frame, and its operational definition in UNDER EIGHT WORDS:**
 
@@ -314,7 +314,7 @@ Add this pre-call checklist item: "Count my clarifying questions before my first
 
 ## Grounded Decision Panel (B4b — whenever the user brings a deliverable, NOT a generic critic)
 
-**Fires with B4** — any round where the user presents or defends something he authored (take-home deck, brief, case recommendation, scorecard).
+**Fires with B4** — any round where the user presents or defends something they authored (take-home deck, brief, case recommendation, scorecard).
 
 **Build the actual decision panel, not a McKinsey-partner critic.** A generic senior-partner persona attacks at the wrong altitude: it critiques craft and structure, while the real room asks "does this change what I do on Monday?" Construct one seat per real decision-maker from the dossier + `data/people/<slug>.md` — their function, what they own, what this deliverable costs or gains them — and critique through those seats.
 
@@ -329,7 +329,7 @@ Add this pre-call checklist item: "Count my clarifying questions before my first
 
 ## Custody Rehearsal (B5 — presentation-defense rounds only)
 
-**One rep, five minutes, before any round where the user presents slides.** The counterpart halts him on the frame page and refuses to let him advance; he delivers the rest of the argument with no visual aid.
+**One rep, five minutes, before any round where the user presents slides.** The counterpart halts them on the frame page and refuses to let them advance; they deliver the rest of the argument with no visual aid.
 
 Every delivery rehearsal assumes the deck advances. **The likeliest real failure is being stopped on the page that carries the frame and never regaining the narrative**. When this happens, most of the deck after the frame page is never delivered as designed. Add to the checklist: *"If they take the floor at the frame page, I still owe them the argument. Know which three sentences carry it without the slides."*
 
@@ -365,7 +365,7 @@ The scan is exactly three things, and the prep doc must be structured so all thr
   - Both tags come from `proof_domains.valid_tags()` — run `PYTHONIOENCODING=utf-8 python3 tools/proof_domains.py --list` to see them, or `--canonicalize <tag>` if the natural label is not in the enum. **Do not invent a tag in the doc**; pick the nearest one in the list. The built-in 8 cover business-operations careers. If the user works in another field and none fits, the user adds their own broad domains (letters and hyphens, e.g. `patient-care`, `clinical-education`) under `proof_domains:` in `data/settings.yaml` (example in `examples/data/settings.yaml`); `--list` then shows them after the built-in 8. Each must be broad enough that an interviewer excluding it excludes the whole area.
   - **The two domains MUST differ after canonicalization.** `customer-experience` and `customer-ops` are the same domain wearing two labels — one exclusion sentence takes out both, which is exactly the failure this line exists to prevent. Step 6a's checker (check 3) blocks the PDF render if they collapse.
   - The reserve is not a second-favorite proof. It is the one to reach for when the interviewer rules the primary's whole domain out of scope mid-call.
-  - **The Primary slot never holds a dated proof (check 7).** ESPN (2017-2020), and any source listed in `DATED_PROOF_SOURCES` in `tools/check_prep_doc.py`, goes in Reserve only. Lead with the last two roles or a 2025+ build. A reviewer ranking the dated proof first on strength alone is not a reason to lead with it; that call is the user's. If he chooses it, record that as `<!-- proof_override: nick <reason> -->` on the Primary proof's line or the line right after it; a marker anywhere else does not count.
+  - **The Primary slot never holds a dated proof (check 7).** ESPN (2017-2020), and any source listed in `DATED_PROOF_SOURCES` in `tools/check_prep_doc.py`, goes in Reserve only. Lead with the last two roles or a 2025+ build. A reviewer ranking the dated proof first on strength alone is not a reason to lead with it; that call is the user's. If they choose it, record that as `<!-- proof_override: nick <reason> -->` on the Primary proof's line or the line right after it; a marker anywhere else does not count.
 
   **Origin:** a prep doc pre-bound a single proof and said not to substitute it. Partway into the call the counterpart ruled that entire domain out of scope and called the proof's central deliverable commoditizable. There was no fallback, and the follow-up led with the dead proof anyway. `/follow-up` Step 3e now reads this reserve line when a transcript shows the primary was excluded.
 
@@ -461,7 +461,7 @@ Output each as: story/gap, drill type, one cold-delivery prompt, spacing note.
 
 ### Step 4e: What I'm Testing About Me (inline, F3; when discovery = true)
 
-Per `framework/interview-prep-discipline.md` F3. Only for discovery / first-call / recruiter screens. Before the questions-to-ask-them list, write 2-3 of the user's own-clarity probes: questions whose purpose is to test whether this seat energizes him when he describes it back, mapped to `data/goals.md` non-negotiables. Require that the reverse questions (Agent 3) each carry a behavioral anchor ("tell me about the last time...") rather than an abstract values question. Note inline: the post-call `/debrief` is mandatory for this rep to count.
+Per `framework/interview-prep-discipline.md` F3. Only for discovery / first-call / recruiter screens. Before the questions-to-ask-them list, write 2-3 of the user's own-clarity probes: questions whose purpose is to test whether this seat energizes them when they describe it back, mapped to `data/goals.md` non-negotiables. Require that the reverse questions (Agent 3) each carry a behavioral anchor ("tell me about the last time...") rather than an abstract values question. Note inline: the post-call `/debrief` is mandatory for this rep to count.
 
 ---
 
@@ -499,7 +499,7 @@ Run the checker on the file just saved:
 PYTHONIOENCODING=utf-8 python3 tools/check_prep_doc.py output/<company-slug>/MMDDYY-prep.md
 ```
 
-**This runs before Step 6b by design.** The PDF is the artifact the user reads on paper, morning-of. A false send-state claim or a missing reserve proof that reaches the printed page is exactly the failure mode this gate exists to stop — catching it after the render means catching it after he has already read it.
+**This runs before Step 6b by design.** The PDF is the artifact the user reads on paper, morning-of. A false send-state claim or a missing reserve proof that reaches the printed page is exactly the failure mode this gate exists to stop — catching it after the render means catching it after they have already read it.
 
 - **Exit 0 (`compliant: true`)** → proceed to Step 6b.
 - **Exit 2** → the path is wrong. Fix the path and re-run; do not skip.
@@ -514,9 +514,9 @@ PYTHONIOENCODING=utf-8 python3 tools/check_prep_doc.py output/<company-slug>/MMD
 | 6 | A stamp is malformed or v1 (no `artifact=`). Regenerate it; never hand-edit a stamp. |
 | 7 | The Primary proof names a dated source (ESPN). Lead with a proof from the last two roles or a recent build and move the dated one to Reserve. Keep it as Primary only if the user chose it, recorded as `<!-- proof_override: nick <reason> -->`. |
 
-**Do not fix a failure by deleting the offending line and moving on** when the underlying claim is what matters — a suppressive sentence removed without checking the send-state leaves the user with no guidance where he previously had wrong guidance. Resolve the fact, then write the line.
+**Do not fix a failure by deleting the offending line and moving on** when the underlying claim is what matters — a suppressive sentence removed without checking the send-state leaves the user with no guidance where they previously had wrong guidance. Resolve the fact, then write the line.
 
-If the user explicitly overrides a failure, note the check number and his reason inline in the doc. An unexplained override is indistinguishable from a skipped gate.
+If the user explicitly overrides a failure, note the check number and their reason inline in the doc. An unexplained override is indistinguishable from a skipped gate.
 
 ### Step 6b: Render PDF (mandatory terminal artifact)
 
@@ -555,7 +555,7 @@ Prepping for a **confirmed, dated** round is a state change: the pipeline row mu
 When the gate passes, advance the row via `pipe_write.py` (atomic; never Edit `job-pipeline.md`):
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py --repo-root . update "<Company>" "<interview-type> booked (<interviewer if known>, <date>)" --next-action "Prep complete; run /debrief after <date>. Hold geography + comp discipline."
+PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py --repo-root . update "<Company>" "<interview-type> booked (<interviewer if known>, <date>)" --next-action "Prep complete; run /debrief after <date>."
 ```
 
 - Build `<new stage>` from what this run already knows (Step 1 stage + Step 1b round type + interviewer + date). Example: `Executive Screen booked (Jane Doe, Mon 3/2 10:00 AM PST)`.

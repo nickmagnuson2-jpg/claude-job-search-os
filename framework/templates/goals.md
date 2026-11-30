@@ -40,6 +40,15 @@ TODO: Write your one-sentence search thesis here.
 - Total comp target: $TODO
 - Equity: TODO (important / nice-to-have / not a factor)
 
+## Non-Negotiables
+
+<!-- 3 to 7 things that would make you turn down an offer even if the role and pay fit,
+     in your own words (e.g. a commute limit, a kind of manager, a culture you will not work
+     in). /debrief screens every interview against this list (Step 6b), one row per bullet. -->
+- TODO
+- TODO
+- TODO
+
 ## Current Phase
 
 - [ ] Exploring — building pipeline and doing research
