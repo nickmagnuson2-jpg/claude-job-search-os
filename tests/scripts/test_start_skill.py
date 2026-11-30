@@ -118,6 +118,38 @@ def test_connector_step_names_the_branch_it_depends_on():
     assert "examples/data/email-sources.yaml` does not exist" in section
 
 
+def _section(title_word: str) -> str:
+    parts = re.split(r"^## ", _text(START), flags=re.M)
+    return next(p for p in parts if title_word in p.split("\n", 1)[0].lower())
+
+
+def test_location_step_never_copies_over_an_existing_file():
+    # /setup-goals (Step 2) writes a validated data/location.yaml with write-location;
+    # a plain cp of the example in Step 3 replaced it on every run (S3 fresh-clone F6).
+    section = _section("where you would work")
+    assert not re.search(r"(?<!-n )\bcp examples/data/location\.yaml data/location\.yaml", section)
+    assert "write-location" in section
+    assert "--replace" in section
+    # Success is judged by the writer's output and the file, not the exit code: without S1's
+    # branch the call is a silent no-op that exits 0.
+    assert '"written"' in section and "exits 0" in section
+
+
+def test_location_step_shows_an_existing_file_first():
+    section = _section("where you would work")
+    assert "If `data/location.yaml` exists" in section
+    assert "show" in section.lower()
+
+
+def test_allowed_tools_cannot_overwrite_location():
+    fm = _frontmatter(_text(START))
+    tools = fm["allowed-tools"]
+    assert "Bash(PYTHONIOENCODING=utf-8 python3 tools/career_scanner/company_scorer.py write-location:*)" in tools
+    assert "Bash(cp examples/data/location.yaml" not in tools
+    for cp in re.findall(r"Bash\(cp [^)]*\)", tools):
+        assert cp.startswith("Bash(cp -n "), cp
+
+
 def test_start_links_and_credits_the_course():
     text = _text(START)
     assert COURSE_URL in text
