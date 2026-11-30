@@ -14,11 +14,12 @@ Each hypothesis gets its own heading, numbered in order (H1, H2, ...):
 Status: Active | Tested | Promoted | Refuted
 Test: <what you will do on the next calls, and what result counts as support>
 
-| Date | Call | Verdict | Evidence |
-|---|---|---|---|
+| Date | Call | Format | Prediction | Observed | Verdict | Note |
+|---|---|---|---|---|---|---|
 ```
 
-Verdict is one of support, refute or inconclusive.
+Verdict is one of Support, Refute or Inconclusive. These are the seven columns /debrief Step 7
+appends, and the Format and Verdict headers are what `tools/coaching_metrics.py --ledger` reads.
 
 ## Hypothesis Backlog
 

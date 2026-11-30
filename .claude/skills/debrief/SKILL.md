@@ -56,11 +56,13 @@ Pattern: `YYYY-MM-DD-HHMM-<slug>.md` (transcript) + `YYYY-MM-DD-HHMM-<slug>-summ
 > 2. If a Granola connector is set up (the free tier works), Claude fetches the transcript with it and saves it as below.
 > 3. No recording at all (notes-only debrief): say so, and the per-call file gets `<!-- raw: none -->` in its metadata.
 
-To save a pasted or fetched transcript, write a JSON file with `meeting_id` (the Granola ID, or `pasted-<YYYY-MM-DD-HHMM>-<slug>` for a paste; the tool skips a second file with the same ID), `title`, `session_desc` (one line, e.g. the company and round), `captured` (`YYYY-MM-DD HH:MM`), `transcript` (verbatim), `summary` (empty string if none) and `type` (`recruiter`), then:
+To save a pasted or fetched transcript, write a JSON file with `meeting_id` (the Granola ID, or `pasted-<YYYY-MM-DD-HHMM>-<slug>` for a paste; with `--no-overwrite` the tool skips a second save of the same ID), `title`, `session_desc` (one line, e.g. the company and round), `captured` (`YYYY-MM-DD HH:MM`), `transcript` (verbatim), `summary` (empty string if none) and `type` (`recruiter`), then:
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/granola_save.py write --output data/voice-corpus/granola/<YYYY-MM-DD-HHMM>-<slug>.md --input <json-path>
+PYTHONIOENCODING=utf-8 python3 tools/granola_save.py write --output data/voice-corpus/granola/<YYYY-MM-DD-HHMM>-<slug>.md --input <json-path> --no-overwrite
 ```
+
+In a pasted transcript, label each turn `Me:` (the user) or `Them:` (the interviewer), one turn per line. Other labels such as "Interviewer:" parse to zero turns, and the call then has no row in Step 3's filler measure.
 
 Do NOT proceed to Step 1 until either (a) the transcript is on disk, OR (b) the user said there is no recording.
 

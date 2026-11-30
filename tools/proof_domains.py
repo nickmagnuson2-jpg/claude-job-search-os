@@ -135,9 +135,30 @@ def user_domains(root=None) -> list[str]:
     return out
 
 
+def settings_error(root=None) -> str | None:
+    """The message for a malformed proof_domains setting, or None when it is fine or absent."""
+    try:
+        user_domains(root)
+    except ProofDomainsError as e:
+        return str(e)
+    return None
+
+
+def _gate_domains(root) -> list[str]:
+    """The user's domains as the gates see them. A malformed setting FAILS CLOSED: no user
+    domain is valid, so check 3 blocks a doc that uses one, and the canonical 8 keep
+    working. Raising here instead would make a PreToolUse hook exit 1, which does not
+    block. The block message's own route (`proof_domains.py --canonicalize`) prints the
+    error naming the file."""
+    try:
+        return user_domains(root)
+    except ProofDomainsError:
+        return []
+
+
 def valid_tags(root=None) -> list[str]:
     """The canonical domain tags in canonical order, then the user's own."""
-    return list(CANONICAL) + user_domains(root)
+    return list(CANONICAL) + _gate_domains(root)
 
 
 def canonicalize(tag: str, root=None) -> str | None:
@@ -147,7 +168,7 @@ def canonicalize(tag: str, root=None) -> str | None:
         return folded
     if folded in ALIASES:
         return ALIASES[folded]
-    return folded if folded and folded in user_domains(root) else None
+    return folded if folded and folded in _gate_domains(root) else None
 
 
 def is_valid(tag: str, root=None) -> bool:
@@ -167,11 +188,11 @@ def main() -> int:
     root = args.repo_root
     import sys
 
-    try:
-        tags = valid_tags(root)
-    except ProofDomainsError as e:
-        print(f"ERROR: {e}", file=sys.stderr)
+    err = settings_error(root)
+    if err:
+        print(f"ERROR: {err}", file=sys.stderr)
         return 2
+    tags = valid_tags(root)
 
     if args.list or args.canonicalize is None:
         print(json.dumps({"valid_tags": tags}))

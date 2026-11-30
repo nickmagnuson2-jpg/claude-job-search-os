@@ -50,7 +50,7 @@ Examples:
 
 ### Step 1b: Pre-Flight Gates (interview-prep-discipline.md)
 
-Set these before loading context; they gate which sections the prep produces. Canon: `framework/interview-prep-discipline.md`.
+Set these before loading context; they gate which sections the prep produces. Canon: `framework/interview-prep-discipline.md`, if present (a new clone does not have it; the gates below are complete without it).
 
 1. **Comp pre-flight (E1/E2).** Is compensation on THIS call's agenda? Default **No** for `recruiter`, `hiring-manager`, `panel`, and `general` screens unless the context string says "comp", "offer", or "salary", or the pipeline stage is offer. If **No**: produce NO comp script, floor, walk-away, or structure probe; if comp surfaces live, the one-line deferral is "comp lives at offer stage for me; happy to use this time on the seat itself." If **Yes** (comp-agenda call or offer stage): Agent 2 includes a comp-structure question set (base/bonus/equity/vesting; for startups, percent ownership + 409A + cliff), and do not volunteer the user's floor when their quote sits above it.
 2. **Round-type branch.** If the context signals a detail/PEI-style round (deep behavioral drilling, "go deep on one story", McKinsey-style) set `pei-round = true` (drives Agent 1 PEI Deep-N and the Drill Plan in Step 4d). If the call is a discovery / first-call / recruiter screen set `discovery = true` (drives the "What I'm Testing About Me" block in Step 4e).
@@ -365,7 +365,7 @@ The scan is exactly three things, and the prep doc must be structured so all thr
   - Both tags come from `proof_domains.valid_tags()` — run `PYTHONIOENCODING=utf-8 python3 tools/proof_domains.py --list` to see them, or `--canonicalize <tag>` if the natural label is not in the enum. **Do not invent a tag in the doc**; pick the nearest one in the list. The built-in 8 cover business-operations careers. If the user works in another field and none fits, the user adds their own broad domains (letters and hyphens, e.g. `patient-care`, `clinical-education`) under `proof_domains:` in `data/settings.yaml` (example in `examples/data/settings.yaml`); `--list` then shows them after the built-in 8. Each must be broad enough that an interviewer excluding it excludes the whole area.
   - **The two domains MUST differ after canonicalization.** `customer-experience` and `customer-ops` are the same domain wearing two labels — one exclusion sentence takes out both, which is exactly the failure this line exists to prevent. Step 6a's checker (check 3) blocks the PDF render if they collapse.
   - The reserve is not a second-favorite proof. It is the one to reach for when the interviewer rules the primary's whole domain out of scope mid-call.
-  - **The Primary slot never holds a dated proof (check 7).** ESPN (2017-2020), and any source listed in `DATED_PROOF_SOURCES` in `tools/check_prep_doc.py`, goes in Reserve only. Lead with the last two roles or a 2025+ build. A reviewer ranking the dated proof first on strength alone is not a reason to lead with it; that call is the user's. If they choose it, record that as `<!-- proof_override: nick <reason> -->` on the Primary proof's line or the line right after it; a marker anywhere else does not count.
+  - **The Primary slot never holds a dated proof (check 7).** A dated proof is one from a source the user listed under `dated_proof_sources` in their gitignored `data/hook-config.json` (for example an employer from many years ago); it goes in Reserve only. With no sources listed, check 7 does nothing. Lead with the last two roles or a recent build. A reviewer ranking the dated proof first on strength alone is not a reason to lead with it; that call is the user's. If they choose it, record that as `<!-- proof_override: <reason> -->` on the Primary proof's line or the line right after it; a marker anywhere else does not count.
 
   **Origin:** a prep doc pre-bound a single proof and said not to substitute it. Partway into the call the counterpart ruled that entire domain out of scope and called the proof's central deliverable commoditizable. There was no fallback, and the follow-up led with the dead proof anyway. `/follow-up` Step 3e now reads this reserve line when a transcript shows the primary was excluded.
 
@@ -452,7 +452,7 @@ Counter-moves must be if-then implementation intentions ("If the interviewer pus
 
 ### Step 4d: Drill Plan (inline, A1-A3; when pei-round OR 2+ gaps exist)
 
-Per `framework/interview-prep-discipline.md` A1-A3 + B1. For the Deep-N stories (Agent 1) and the top gaps, produce a drill plan, not just "prep these":
+Per `framework/interview-prep-discipline.md` A1-A3 + B1, if present (the steps below are complete without it). For the Deep-N stories (Agent 1) and the top gaps, produce a drill plan, not just "prep these":
 - **Calibrate (A1):** for unfamiliar-domain content the drill is "read once, apply live", never "recall from memory." Name the drill type (recall / application / synthesis) and the baseline it assumes; a blank page means the design is wrong, not the candidate.
 - **Cold spoken retrieval (A2):** each drill is a cold, aloud, timed, no-notes delivery before any review. For high-stakes calls add one rep under added pressure (cold-open or hostile follow-up).
 - **Space + interleave (A3):** if there is more than one day, schedule spaced re-drills (next-day, +3 days) and interleave question types rather than block-repping one story.
@@ -461,7 +461,7 @@ Output each as: story/gap, drill type, one cold-delivery prompt, spacing note.
 
 ### Step 4e: What I'm Testing About Me (inline, F3; when discovery = true)
 
-Per `framework/interview-prep-discipline.md` F3. Only for discovery / first-call / recruiter screens. Before the questions-to-ask-them list, write 2-3 of the user's own-clarity probes: questions whose purpose is to test whether this seat energizes them when they describe it back, mapped to `data/goals.md` non-negotiables. Require that the reverse questions (Agent 3) each carry a behavioral anchor ("tell me about the last time...") rather than an abstract values question. Note inline: the post-call `/debrief` is mandatory for this rep to count.
+Per `framework/interview-prep-discipline.md` F3, if present (the steps below are complete without it). Only for discovery / first-call / recruiter screens. Before the questions-to-ask-them list, write 2-3 of the user's own-clarity probes: questions whose purpose is to test whether this seat energizes them when they describe it back, mapped to `data/goals.md` non-negotiables. Require that the reverse questions (Agent 3) each carry a behavioral anchor ("tell me about the last time...") rather than an abstract values question. Note inline: the post-call `/debrief` is mandatory for this rep to count.
 
 ---
 
@@ -512,7 +512,7 @@ PYTHONIOENCODING=utf-8 python3 tools/check_prep_doc.py output/<company-slug>/MMD
 | 4 | A suppressive sentence in Logistics either names no artifact or has no `delivered=true` stamp for the artifact it names. Either generate the stamp (see the Logistics gate above) or **rewrite the sentence** — *"sent \<date\>, no delivery confirmation — offer it again if asked."* Rewriting is usually the correct fix; the stamp is only correct when the artifact genuinely arrived. |
 | 5 | A stamp predates the doc. Re-run `outreach_status.py --stamp` with `--as-of` set to the doc's own date and replace it. |
 | 6 | A stamp is malformed or v1 (no `artifact=`). Regenerate it; never hand-edit a stamp. |
-| 7 | The Primary proof names a dated source (ESPN). Lead with a proof from the last two roles or a recent build and move the dated one to Reserve. Keep it as Primary only if the user chose it, recorded as `<!-- proof_override: nick <reason> -->`. |
+| 7 | The Primary proof names a dated source (one listed under `dated_proof_sources` in `data/hook-config.json`). Lead with a proof from the last two roles or a recent build and move the dated one to Reserve. Keep it as Primary only if the user chose it, recorded as `<!-- proof_override: <reason> -->`. |
 
 **Do not fix a failure by deleting the offending line and moving on** when the underlying claim is what matters — a suppressive sentence removed without checking the send-state leaves the user with no guidance where they previously had wrong guidance. Resolve the fact, then write the line.
 

@@ -74,8 +74,21 @@ def test_canonical_tags_and_aliases_still_resolve_with_user_domains(tmp_path):
 def test_a_bad_entry_is_an_error_naming_the_file(tmp_path, bad):
     root = _root(tmp_path, bad)
     with pytest.raises(proof_domains.ProofDomainsError) as e:
-        proof_domains.valid_tags(root=root)
+        proof_domains.user_domains(root=root)
     assert "data/settings.yaml" in str(e.value)
+
+
+@pytest.mark.parametrize("bad", ["proof_domains: [sales]\n", "proof_domains: [patient-care\n"])
+def test_a_bad_settings_file_fails_closed_for_the_gates(tmp_path, bad):
+    """F3: the gates call valid_tags()/canonicalize(). A malformed settings file must not
+    raise there (a raising hook exits 1, which does not block); user tags become invalid,
+    so check 3 blocks, while the canonical 8 keep working."""
+    root = _root(tmp_path, bad)
+    assert proof_domains.valid_tags(root=root) == list(proof_domains.CANONICAL)
+    assert proof_domains.canonicalize("patient-care", root=root) is None
+    assert proof_domains.canonicalize("cx", root=root) == "customer-ops"
+    assert "data/settings.yaml" in proof_domains.settings_error(root)
+    assert proof_domains.settings_error(tmp_path / "none") is None
 
 
 def test_cli_lists_user_domains(tmp_path):
@@ -129,3 +142,15 @@ def test_the_example_settings_block_uncommented_is_valid(tmp_path):
         block.append(l[2:])
     root = _root(tmp_path, "\n".join(block) + "\n")
     assert len(proof_domains.user_domains(root)) == len(block) - 1 >= 1
+
+
+def test_the_format_hook_blocks_on_a_malformed_settings_file(tmp_path, monkeypatch):
+    """F3 end to end through the hook's own function: a user-domain doc with a malformed
+    settings file is a block (problems listed), not an exception."""
+    import check_prep_doc_format
+    root = _root(tmp_path, "proof_domains: [patient-care\n")
+    monkeypatch.setattr(proof_domains, "REPO", root)
+    text = ("**Primary proof** (domain: patient-care): led a ward-wide handoff redesign\n"
+            "**Reserve proof** (domain: clinical-education): trained new graduate nurses\n")
+    problems = check_prep_doc_format.check_content(text)
+    assert problems and "not in the closed enum" in problems[0]
