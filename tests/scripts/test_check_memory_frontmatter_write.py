@@ -805,6 +805,30 @@ def test_d5_python_scripts_are_judged_by_resolved_targets(mem, script, blocked):
     assert code == (2 if blocked else 0), (script, err)
 
 
+# Fable r3 F1 (P0, ORG f6 2026-11-29): a Python copy or move whose destination IS the memory
+# folder lands a rule file there unvalidated. Main's regex rule blocked every such script;
+# D5's resolved-target analysis judged the folder itself "not a rule file" and passed it.
+_R3F1_READ = "t=open('{m}/feedback_widget_rule.md').read()\n"
+
+
+@pytest.mark.parametrize("script,blocked", [
+    ("import shutil\n" + _R3F1_READ + "shutil.copy('/tmp/s9-src.md', '{m}')", True),
+    ("import shutil\n" + _R3F1_READ + "shutil.copy2('/tmp/s9-src.md', '{m}')", True),
+    ("import shutil\n" + _R3F1_READ + "shutil.move('/tmp/s9-src.md', '{m}/')", True),
+    ("import shutil\n" + _R3F1_READ +
+     "shutil.copytree('/tmp/s9-src', '{m}', dirs_exist_ok=True)", True),
+    # an unknown prefix whose last component is the folder's own name
+    ("import shutil, os\nd=os.getcwd()\n" + _R3F1_READ +
+     "shutil.copy('/tmp/s9-src.md', f'{{d}}/memory')", True),
+    # restraint: a copy OUT of the folder into another directory still passes
+    ("import shutil\nshutil.copy('{m}/feedback_widget_rule.md', '/tmp')", False),
+])
+def test_r3f1_a_python_copy_into_the_memory_folder_blocks(mem, script, blocked):
+    cmd = "python3 - <<'PY'\n" + script.format(m=mem) + "\nPY"
+    code, err = hook(bash(cmd), mem)
+    assert code == (2 if blocked else 0), (script, err)
+
+
 # ------------------------------------------------------------------ fail closed (ORG 11, 2026-11-29)
 # Replay 1 of S9's package: judge_bash raised IndexError on 17 real commands (base and staged
 # alike) and the hook exited 1, which lets the call through. The shape: backticks inside a
