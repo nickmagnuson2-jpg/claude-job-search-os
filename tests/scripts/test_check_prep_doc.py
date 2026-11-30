@@ -287,17 +287,38 @@ def test_with_no_config_no_source_is_dated(tmp_path, monkeypatch):
     assert 7 not in failed_checks(report) and code == 0, report["failures"]
 
 
-@pytest.mark.parametrize("body", ["{not json", "[1]", '{"dated_proof_sources": "Globex"}',
-                                  '{"dated_proof_sources": ["(unclosed"]}'])
+@pytest.mark.parametrize("body", ["{not json", "[1]", '{"dated_proof_sources": "Globex"}'])
 def test_a_malformed_config_never_crashes_the_check(tmp_path, monkeypatch, body):
     _set_config(monkeypatch, tmp_path, body)
     proc = run_script_raw("check_prep_doc.py", str(W4 / "compliant-prep.md"))
     assert proc.returncode == 0, proc.stderr
 
 
-def test_a_bad_pattern_is_skipped_and_a_good_one_still_applies(tmp_path, monkeypatch):
-    _set_config(monkeypatch, tmp_path, {"dated_proof_sources": ["(unclosed", r"\bGlobex\b"]})
-    assert 7 in failed_checks(_proof_doc(tmp_path, _DATED, _RECENT)[1])
+@pytest.mark.parametrize("bad", ["(unclosed", 7])
+def test_a_pattern_that_does_not_compile_fails_check_7_and_names_itself(tmp_path, monkeypatch,
+                                                                        bad):
+    """ORG 85 ruling on Fable r2 F1: a rule the check cannot read is never a silent pass."""
+    _set_config(monkeypatch, tmp_path, {"dated_proof_sources": [bad, r"\bGlobex\b"]})
+    proc = run_script_raw("check_prep_doc.py", str(W4 / "compliant-prep.md"))
+    report = json.loads(proc.stdout)
+    assert proc.returncode == 1 and 7 in failed_checks(report), report
+    msg = "".join(f["message"] for f in report["failures"] if f["check"] == 7)
+    assert "does not compile" in msg and str(bad) in msg, msg
+
+
+@pytest.mark.parametrize("extra", [r"(?i)initech\s+wing", r"(?P<d>wing)\s+one"],
+                         ids=["inline-flag", "reused-group-name"])
+def test_patterns_valid_alone_but_not_joined_still_apply(tmp_path, monkeypatch, extra):
+    """Fable r2 F1: patterns valid alone but not inside the join; check 7 must still find
+    the dated source, and must not crash."""
+    pats = [r"\bGlobex\b", extra]
+    if "?P<d>" in extra:
+        pats.append(r"(?P<d>wing)\s+two")
+    _set_config(monkeypatch, tmp_path, {"dated_proof_sources": pats})
+    code, report = _proof_doc(tmp_path, _DATED, _RECENT)
+    assert code == 1 and 7 in failed_checks(report), report
+    code, report = _proof_doc(tmp_path, _RECENT, _DATED)
+    assert code == 0, report["failures"]
 
 
 def test_a_configured_token_must_precede_the_reason(tmp_path, monkeypatch):

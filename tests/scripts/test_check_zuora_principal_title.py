@@ -669,18 +669,56 @@ def test_a_common_real_title_passes_without_a_rule(monkeypatch, tmp_path):
     "{not json", "[1, 2]", "{}", '{"title_rule": "x"}',
     '{"title_rule": {"stale_patterns": []}}',
     '{"title_rule": {"stale_patterns": "head of widgets"}}',
-    '{"title_rule": {"stale_patterns": ["(unclosed"]}}',
 ])
 def test_an_unusable_rule_allows_every_write(monkeypatch, tmp_path, body):
     _with_config(monkeypatch, tmp_path, body)
     assert _write("output/acme-corp/cv.md", STALE) == 0
 
 
-def test_a_bad_pattern_is_skipped_and_a_good_one_still_blocks(monkeypatch, tmp_path):
+@pytest.mark.parametrize("bad", ["(unclosed", 7])
+def test_a_pattern_that_does_not_compile_blocks_and_names_itself(monkeypatch, tmp_path, bad):
+    """ORG 85 ruling on Fable r2 F1: a rule the hook cannot read is never a silent pass."""
+    rule = json.loads(json.dumps(FICTIONAL_RULE))
+    rule["title_rule"]["stale_patterns"].insert(0, bad)
+    _with_config(monkeypatch, tmp_path, rule)
+    proc = _proc({"tool_name": "Write", "tool_input": {
+        "file_path": "output/acme-corp/cv.md", "content": "an ordinary clean line"}})
+    assert proc.returncode == 2, proc.stderr
+    assert "does not compile" in proc.stderr and str(bad) in proc.stderr, proc.stderr
+
+
+def test_a_broken_rule_never_blocks_fixing_the_config(monkeypatch, tmp_path):
     rule = json.loads(json.dumps(FICTIONAL_RULE))
     rule["title_rule"]["stale_patterns"].insert(0, "(unclosed")
     _with_config(monkeypatch, tmp_path, rule)
-    assert _write("output/acme-corp/cv.md", STALE) == 2
+    assert _write("data/hook-config.json", json.dumps(FICTIONAL_RULE)) == 0
+    assert _bash("cat > data/hook-config.json <<'X'\n{}\nX") == 0
+
+
+def test_a_broken_rule_does_not_judge_a_command_that_writes_nothing(monkeypatch, tmp_path):
+    rule = json.loads(json.dumps(FICTIONAL_RULE))
+    rule["title_rule"]["stale_patterns"].insert(0, "(unclosed")
+    _with_config(monkeypatch, tmp_path, rule)
+    assert _bash("ls -la output/") == 0
+
+
+@pytest.mark.parametrize("extra", [r"(?i)globex\s+widget\s+lead",
+                                   r"(?P<w>widgets)\s+czar"],
+                         ids=["inline-flag", "reused-group-name"])
+def test_patterns_valid_alone_but_not_joined_still_block(monkeypatch, tmp_path, extra):
+    """Fable r2 F1: (?i) mid-alternation and a reused group name are valid alone and raise
+    re.error inside the join; the hook must fall back to searching each, not crash."""
+    rule = json.loads(json.dumps(FICTIONAL_RULE))
+    pats = rule["title_rule"]["stale_patterns"]
+    pats.append(extra)
+    if "?P<w>" in extra:
+        pats.append(r"(?P<w>gadgets)\s+czar")
+    _with_config(monkeypatch, tmp_path, rule)
+    stale = _proc({"tool_name": "Write", "tool_input": {
+        "file_path": "output/acme-corp/cv.md", "content": STALE}})
+    assert stale.returncode == 2, stale.stderr
+    assert "Traceback" not in stale.stderr and "error (allowing through)" not in stale.stderr
+    assert _write("output/acme-corp/cv.md", "an ordinary clean line") == 0
 
 
 def test_a_bad_self_correcting_pattern_does_not_disable_the_rule(monkeypatch, tmp_path):
