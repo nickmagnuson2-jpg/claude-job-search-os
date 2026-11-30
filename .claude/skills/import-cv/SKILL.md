@@ -69,6 +69,7 @@ Extract and merge into this structure:
 - **Born:** [date/location if available]
 - **Title:** [professional title/headline]
 - **Company:** [own company, if applicable]
+- **Location:** [City, ST (or City, Country) from the CV header, or <!-- TODO: Add City, ST -->; never the street address]
 - **Address:** [if available]
 - **Mobile:** [if available, or <!-- TODO: Add phone number -->]
 - **E-Mail:** [if available, or <!-- TODO: Add email -->]

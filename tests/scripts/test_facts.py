@@ -4,6 +4,7 @@ KB pilot builds 1-2 (output/kb-research/112626-KB-S5-vs-S5B-comparison.md sectio
 Every name, employer and title here is a placeholder.
 """
 import os
+import re
 import subprocess
 import sys
 from datetime import date
@@ -1375,3 +1376,36 @@ def test_owner_first_is_empty_text_without_a_profile_or_name(tmp_path):
     (tmp_path / "data").mkdir()
     (tmp_path / "data/profile.md").write_text("# P\n")
     assert facts.owner_first(tmp_path) == ""
+
+
+# ---------------------------------------------------------------- F44: import-cv writes Location
+
+def _import_cv_profile_template() -> str:
+    """The profile block /import-cv writes (its Step 3a markdown fence), read from the skill."""
+    text = (REPO / ".claude/skills/import-cv/SKILL.md").read_text(encoding="utf-8")
+    start = text.index("#### 3a: Profile")
+    fence = text.index("```markdown\n", start) + len("```markdown\n")
+    return text[fence:text.index("```", fence)]
+
+
+def test_the_import_cv_profile_template_gives_the_cv_a_location(tmp_path):
+    """F44 (2026-11-29): the template wrote Born and Address and no Location, and the CV reads
+    Location only (Address is never parsed, org ruling 14:30), so every /import-cv user's CV
+    had no location. Fill the template as /import-cv would and read it as /generate-cv does."""
+    samples = {"Name": "Alex Example", "Location": "Austin, TX"}
+
+    def fill(line):
+        label = re.match(r"^\s*-\s*\*\*([^:*]+):\*\*", line)
+        value = samples.get(label.group(1), "x") if label else "x"
+        return re.sub(r"\[[^\]]*\]", value, line)
+
+    body = "\n".join(fill(l) for l in _import_cv_profile_template().splitlines())
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data/profile.md").write_text(body, encoding="utf-8")
+    assert facts.owner_profile(tmp_path)["location"] == "Austin, TX"
+
+
+def test_the_import_cv_template_keeps_location_apart_from_the_street_address():
+    tpl = _import_cv_profile_template()
+    loc = [l for l in tpl.splitlines() if l.lstrip().startswith("- **Location:**")]
+    assert len(loc) == 1 and "street" in loc[0].lower()

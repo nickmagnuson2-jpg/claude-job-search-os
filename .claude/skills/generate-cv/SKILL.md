@@ -14,7 +14,7 @@ Generate a fully tailored CV and companion interview cheat sheet for a specific 
 
 - `$ARGUMENTS` (required at minimum a job URL or pasted JD text):
   - **`<job-url-or-jd>`** (required) — a URL to the job posting, or the full pasted job description text
-  - **`[context]`** (optional) — additional instructions, e.g. `"emphasize McKinsey"`, `"US resume format"`, `"focus on operations experience"`
+  - **`[context]`** (optional) — additional instructions, e.g. `"emphasize consulting work"`, `"US resume format"`, `"focus on operations experience"`
 
 Examples:
 - `/generate-cv https://jobs.northwind.example.com/cos-role` — fetch and tailor to that posting
@@ -105,11 +105,11 @@ cv:
       - <entries from Step 5 stubs, tailored>
     EDUCATION:
       - <one entry per school in data/education.md: institution in capitals, area, degree, date, location>
-    ADDITIONAL INFORMATION:          # ORDER IS FIXED: Building, Skills, Hobbies. Spec: "Additional Information spec" below.
-      - label: Building              # use "Building" NOT "Side project" (owner ruling: "side project is not what I am")
-        details: "(github.com/<github-handle>)\n- <AI-app bullet, 2 lines max>\n- <job-search agent system bullet, exactly 1 full line>"
+    ADDITIONAL INFORMATION:          # Spec: "Additional Information" below. Every entry comes from the user's own files.
+      - label: Building              # ONLY when data/profile.md has '## CV defaults: Building bullets'
+        details: "(github.com/<github-handle>)\n- <bullets per the profile's Building sections>"
       - label: Skills
-        details: "*Operating:* ... *Data:* ... *Building with AI:* ..."   # exactly 2 rendered lines
+        details: <the profile's '## CV defaults: Skills line', or a line tailored from data/skills.md>
       - label: Hobbies
         details: <hobbies line from profile.md>
 locale:
@@ -122,22 +122,15 @@ settings:
 
 Apply all **Tailoring Rules** and **CV Quality Standards** from `framework/application-workflow.md`. Key requirements:
 
-- **Professional summary** — 3–4 lines tailored to this specific role. Opens with a hook tied to the company's mission or the role's core challenge. **Voice (owner ruling, 2026-06-22):** lead with the BUILDER/OPERATOR identity and results ("I get things done, use data, and build the thing that fixes it"), NOT a credential-first opener. Do NOT lead with "McKinsey-trained" or frame the user as someone who "lands complex change in large organizations" — for early-stage/founder audiences that reads as pedigree-play (and founders hire for agency over credentials). McKinsey + Zuora are SUPPORTING credibility, named mid-summary, not the lead. First-person ("I ...") is acceptable and in voice for the summary.
+- **Professional summary** — 3–4 lines tailored to this specific role. Opens with a hook tied to the company's mission or the role's core challenge. **Voice:** if `data/profile.md` has `## CV defaults: Summary voice`, follow it as written. Otherwise lead with the user's strongest results for this role, not a credential. First-person ("I ...") is acceptable for the summary.
 - **Experience entries** — start from the Step 5 stubs verbatim. Tailor bullet PHRASING for JD relevance (emphasize keywords, lead with most-relevant impact). Do NOT invent quantified claims not present in the stubs or in `data/projects/<slug>.md`. Lesson #54: prior-CV numbers are hypotheses, source files are tests.
 - **Experience ordering** — strict reverse-chronological (most recent first). Do NOT reorder by relevance — non-chronological CVs are flagged by ATS systems and confuse recruiters. Tailor through bullet selection and emphasis, not ordering.
-- **Skills section: fixed three-group line, exactly two rendered lines (SUPERSEDES the 2026-06-22 framing; owner ruling, 2026-09-23).** Order and labels are fixed, labels italic, items sentence case:
-  `*Operating:* cross-functional stakeholder collaboration, change management, executive presentations. *Data:* SQL, R, Tableau, Looker, Excel. *Building with AI:* Claude Code, multi-agent workflows, cross-model verification, mutation testing.`
-  - **Operating goes first and the user chose these three terms on purpose.** The 2026-06-22 ban on competency phrases is overridden for this group only; do not "fix" it back, and do not add further competency phrases anywhere else. "Stakeholder management" and "cross-functional collaboration" are ONE item ("the same thing" - the user). Presenting lives here as "executive presentations"; never a separate "Executive decks: PowerPoint" group ("stupid" - the user).
-  - **Building with AI goes LAST** and is sourced from `coaching/coached-answers/how-i-work-with-ai.md` (the user's record of what he has learned building with AI), not from the product stack. Never list Next.js or Postgres ("not definitive, not important" - the user). If a term must go for space, cut the least differentiated one first; "Claude and OpenAI APIs" was cut 2026-09-23 because Claude Code already names Claude.
+- **Skills section.** If `data/profile.md` has `## CV defaults: Skills line`, the Skills details EQUAL the one backticked line there, and the notes under that heading bind (`tools/cv_fixed_sections.py` blocks the render otherwise). With no such section, write one Skills line tailored to the JD from `data/skills.md`.
   - Hedge words (`-adjacent`, `exposure`, `familiarity`) stay forbidden. Keep the evidence rule: every tool must trace to `data/skills.md` or a project file.
-  - **Superseded 2026-09-23, kept for history:** the 2026-06-22 grouping ("building with AI (Claude Code, Claude/OpenAI APIs, Next.js, Postgres, AI agent workflows), data analysis and financial modeling, executive decks (PowerPoint)") and the blanket ban on "Change Management" / "Stakeholder Management".
-- **Additional Information spec (owner ruling, 2026-09-23). The whole section must render on page 1** (it moves to page 2 as one block, so a one-line overflow anywhere costs the entire section). Trim inside this section first, then elsewhere, before touching design.
-  - **Building label line:** `Building:` bold (the label), then the GitHub link (handle from `data/profile.md`) unbolded in parentheses on the same line: `(github.com/<github-handle>)`. **GitHub never goes in the header** (an auto-generated handle can look bad there; owner ruling). Then two bullets.
+- **Additional Information.** Entries and their order come from the user's profile: Building only as above, Skills as above, then Hobbies from `data/profile.md`. Any page-placement or format rule for this section lives in the profile's `## CV defaults: Building rules`.
   - **RenderCV markup gotcha:** bullets inside a one-line entry need text or a line break BEFORE the first `- `. `details: "- A\n- B"` renders the first item as a literal hyphen. Correct: `details: "(github.com/<github-handle>)\n- A\n- B"`.
-  - **Bullet 1, the AI app: two rendered lines MAX, resume register.** Verb-led fragments, no "I", no narrative setup ("What it taught me:" was rejected as not fitting "the rest of the type prose of a resume"). Content = what he built plus the lessons from the Learnings section of that app's project file in `data/projects/`. **Default text lives in `data/profile.md` → `## CV defaults: Building bullets`; use it verbatim and tailor only when the user asks.**
-  - **Bullet 2, job-search agent system: exactly ONE full rendered line that shows scale.** Default text: `Job-search agent system running my search end to end: 180+ scripts, 40 skills, 40+ checks blocking bad output before it ships.` **Recount every time before rendering** (numbers decay): `ls tools/*.py | wc -l` (scripts), `ls .claude/skills | wc -l` (skills), checks = hooks actually WIRED, never files that exist: `PYTHONIOENCODING=utf-8 python3 -c "import json,sys,pathlib; sys.path.insert(0,'tools'); from check_hook_warn_tier import wired_hooks; n=set(); [n.update(k for k in wired_hooks(json.load(open(p))) if k.startswith('check_')) for p in ['.claude/settings.json','.claude/settings.local.json',str(pathlib.Path.home()/'.claude/settings.json')] if pathlib.Path(p).exists()]; print(len(n))"`. Round down to the stated form. As of 2026-10-26: 204 / 40 / 39 wired (50 `check_*.py` files exist). **Corrected 2026-10-26:** this line used to count checks with `ls tools/check_*.py | wc -l`, which counts files, not blocking checks, so the CV sentence ("checks blocking bad output") overstated by 11. Do not replace the parser with a grep over the settings files either: a grep counts mentions and gave 40 the same day.
   - **Verify every number taken from a project file against its live source before it goes on a CV.** On 2026-09-23 a project file said "169 automated test files"; the repo gave 217 at that file's own as-of date and 294 on the day. A project file is a pointer, not a measurement. If the number cannot be reproduced, drop it or recount and update the project file with a dated note.
-- **Building entry lives in ADDITIONAL INFORMATION and NEVER in EXPERIENCE (owner ruling, 2026-08-25).** A deep review will periodically argue for promoting the AI products into EXPERIENCE as a dated entry, usually on the grounds that they are the only evidence of hands-on building or of shipping a fix fast. The argument is reasonable and the answer is still no: these are the Building piece. Do not propose it again, and do not act on a reviewer that does. **Building entry:** label it `Building` (NOT "Side project") and name the user's AI products (the AI app named in `data/profile.md`; the job-search OS) by what they ARE + capability — see `feedback_dev_jargon_to_ceo_context`. **Exception (owner ruling, 2026-09-23):** the job-search agent bullet deliberately shows scale with recounted counts (scripts, skills, checks); that is value, not plumbing. Format and default text live in the **Additional Information spec** above, which wins over this sentence.
+- **Building entry (only when `data/profile.md` has `## CV defaults: Building bullets`).** Its label, link line, bullets, recount commands and placement follow `## CV defaults: Building bullets` and `## CV defaults: Building rules` in the profile, word for word; tailor only when the user asks. `tools/cv_fixed_sections.py` checks the entry exists and, when the profile has a GitHub line, that it starts with `(github.com/<github-handle>)`. A user with no Building section gets no Building entry.
 - **Summary must pass the McKinsey lede test (added 2026-09-14).** Apply `framework/slide-craft-mckinsey.md`
   to the SUMMARY specifically. (a) **Insight lede, not process lede** - the first sentence is a claim the
   reader could disagree with, not a category label or a chronology. (b) **No phase-counting** - "Consultant,
@@ -152,23 +145,12 @@ Apply all **Tailoring Rules** and **CV Quality Standards** from `framework/appli
 - **Never downgrade a source verb (added 2026-09-14).** If `data/projects/*.md` says "Defined", write
   "Defined". A weaker verb is justified ONLY by a dated correction comment in the source file that demands it.
   Silent conservatism reads as hedging and the user will catch it: "Advised is not a strong word."
-- **"Production" requires external users (added 2026-09-14, the user's call).** The AI app named in `data/profile.md` is production
-  (live, real users, a user-reported bug). The job-search OS is a personal system in daily use and is NOT.
-  Do not write "two production AI applications". Write "two AI applications".
-- **Lane A enterprise-deployment targets get the GenAI workshop bullet (added 2026-09-14, the user's standing
-  instruction).** For any company whose customers are large enterprises adopting AI, include the McKinsey
-  GenAI-workshop bullet from `mckinsey.md` "Other Studies". It is the closest thing in the corpus to coaching
-  an enterprise executive team on AI adoption. Verb is **"Supported"**, per the dated correction pinned in
-  `mckinsey.md`; never "developed" or "facilitated".
+- **The user's own standing CV rules** (what may be called "production", which bullet goes to which
+  kind of employer, and similar) live in `data/profile.md` `## CV defaults: Rules`. Each binds as written.
 - **One engagement, one bullet (added 2026-09-14).** Do not split a single client engagement across two
   bullets to fit more detail. Merge and cut. A reader scanning bullets reads them as separate achievements.
-  **Standing exception (owner ruling, 2026-10-21: "break the call center rule and make sure it's saved durably"):
-  the McKinsey call center pilot gets TWO bullets** - (1) the pilot, the live listening, the training built
-  from the reps' own words and the manager won over; (2) the business case built with data science,
-  presented to the client's C-suite steering committee, backed over competing pilots, modeled opportunity,
-  pilot launched. Merged into one, it ran four lines and read as a block. Scope: this engagement only; every
-  other engagement still gets one bullet. The pinned note at `data/projects/mckinsey.md` (call center line)
-  carries the same exception.
+  **Exceptions** the user has set (a named engagement that keeps two bullets) live in `data/profile.md`
+  `## CV defaults: Rules`; every other engagement gets one bullet.
 - **ATS keyword coverage** — verify all 10 extracted keywords appear at least once in the CV text. If a keyword is missing, find a natural place to include it.
 - **Achievements over responsibilities** — lead bullets with quantified outcomes where possible (sourced from stubs, not invented).
 - **No content from `data/project-background/`** — enforce absolutely.
@@ -212,7 +194,7 @@ Also grep the drafted content YAML for `—` before first render. No em dashes, 
 PYTHONIOENCODING=utf-8 python3 tools/cv_fixed_sections.py output/<company-slug>/MMDDYY-<cv_stem>.yaml
 ```
 
-Exit 2 means the Skills details differ from the fixed line in this file, or the Building details do not start with `(github.com/`: the CV was templated off an older CV (fired twice, `feedback_never_template_a_cv_off_a_prior_cv`). Fix the YAML from this spec, never from a prior CV, and rerun until it exits 0. Do not render before it does. The script reads the Skills line from this file, so edit the spec here, not the script.
+Exit 2 means a fixed section the user set in `data/profile.md` is wrong: the Skills details differ from the one backticked line under `## CV defaults: Skills line`, or the Building entry is missing or does not start with `(github.com/<github-handle>)`. The CV was templated off an older CV (fired twice, `feedback_never_template_a_cv_off_a_prior_cv`). Fix the YAML from the profile, never from a prior CV, and rerun until it exits 0. Do not render before it does. stdout names which checks ran; a user whose profile sets neither section passes with both "not checked". The script reads the fixed lines from the profile, so a change to them is made there, not in the script or this file.
 
 **Why here and not Step 10b:** both failures were caught only by the 6-agent deep review, after the render. This check costs one command and runs before the expensive pass. Origin: `memory/feedback_cv_em_dash_and_source_verb_regression.md`.
 
@@ -332,13 +314,13 @@ Wait for the deep review to complete before proceeding to Step 11. Capture the k
 
 **Why it leads:** the user's read of a finished CV catches a class no reviewer catches. On 2026-09-14 the
 six-perspective deep review caught two source-fidelity violations and flagged ZERO of the six things
-The user caught himself: a fluffy summary, a downgraded verb, an overclaimed "production", a misplaced
+The user caught themselves: a fluffy summary, a downgraded verb, an overclaimed "production", a misplaced
 Building section, a missing Lane-A bullet, and an absolute claim that should have been comparative.
 Those are voice, emphasis, and claim-level calls. No agent makes them.
 
-**But handing him a finished PDF makes that pass expensive** — he has to FIND the decisions before he
-can make them, and expensive is what gets skipped on a tired day. In his words: "my human QC is an
-important step but sometimes I get lazy." The fix is not more discipline from him. It is presenting
+**But handing them a finished PDF makes that pass expensive** — they have to FIND the decisions before they
+can make them, and expensive is what gets skipped on a tired day. In their words: "my human QC is an
+important step but sometimes I get lazy." The fix is not more discipline from them. It is presenting
 the decisions instead of the artifact.
 
 ```markdown
@@ -356,7 +338,7 @@ the decisions instead of the artifact.
 **Rules for this block:**
 - **3 to 6 items. Never zero.** An empty block means you did not look; every tailored CV contains
   claim-level and emphasis choices someone has to own.
-- **Pre-name the alternative.** The user picks, he does not generate. "Consider revisiting the summary" is
+- **Pre-name the alternative.** The user picks, they do not generate. "Consider revisiting the summary" is
   not a decision, it is homework.
 - **Only judgment calls.** Mechanical fixes are already applied per Step 10b. If it has one right
   answer, it does not belong here.
