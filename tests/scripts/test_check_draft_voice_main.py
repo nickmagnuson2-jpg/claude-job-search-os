@@ -509,3 +509,38 @@ def test_an_unclosed_fence_with_no_voice_gate_inside_it_is_not_an_error(tmp_path
     ref = tmp_path / "voice-reference.md"
     ref.write_text("## Voice Rules\n\n```\nnever closed, no gate below\n", encoding="utf-8")
     assert cdv.load_voice_gate(ref) is None
+
+
+# --- r2.F1: the realistic shape. A stray ``` above a real Voice Gate is "closed" by the
+# gate's own ``` row opener, and the gate's closer then opens a fence to end of file.
+# The r1b fix reset its flag on that close and returned "no rules" silently.
+
+STRAY_BACKTICKS_ABOVE_GATE = ("# Voice\n\n## Voice Rules\n\n```\na stray example never closed\n\n"
+                              "## Voice Gate\n\npleasantry-check: on\n\n```\n"
+                              "\\bawesome\\b\tall\tx\n```\n")
+
+
+def test_a_stray_backtick_fence_hiding_the_voice_gate_raises(tmp_path):
+    ref = tmp_path / "voice-reference.md"
+    ref.write_text(STRAY_BACKTICKS_ABOVE_GATE, encoding="utf-8")
+    with pytest.raises(cdv.TableError) as exc:
+        cdv.load_voice_gate(ref)
+    assert "fence" in str(exc.value) and "Voice Gate" in str(exc.value)
+
+
+def test_a_stray_backtick_fence_hiding_the_voice_gate_blocks_the_draft(monkeypatch, tmp_path,
+                                                                        capsys):
+    _setup(monkeypatch, tmp_path, body="Thanks for the note.", gate=STRAY_BACKTICKS_ABOVE_GATE)
+    code, err = _main(capsys)
+    assert code == 2, err
+    assert "cannot read your rules" in err and "fence" in err, err
+
+
+def test_a_closed_fence_with_a_gate_line_then_a_real_gate_still_loads(tmp_path):
+    """A documentation example (closed fence) above a real Voice Gate: the file ends
+    closed, so the example is text and the real section's rows load."""
+    ref = tmp_path / "voice-reference.md"
+    ref.write_text("## Voice Rules\n\n```\n## Voice Gate\n```\n\n## Voice Gate\n\n"
+                   "```\n\\bawesome\\b\tall\tx\n```\n", encoding="utf-8")
+    rows = cdv.load_voice_gate(ref)
+    assert [rx.pattern for rx, _s, _r in rows] == ["\\bawesome\\b"]
