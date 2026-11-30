@@ -43,6 +43,6 @@ Both connector levels are off by default, and only you turn one on, by copying `
 
 How many emails: the held-out check in `/setup-voice` needs at least 8 items to measure (3 held out, 5 measured): 8 sent emails, or at least 3 sent emails plus 5 short dictated answers to the prompts in `examples/data/voice-prompts.md`. With fewer than 20 sent emails the skill also asks for the dictated answers. 20 to 40 sent emails gives a better measure.
 
-## Research needs the Exa search server
+## Research works without an Exa account
 
-`/research-company` and `/research-industry` send most of their helper agents to the Exa search server; set it up first (see [getting-started.md](getting-started.md), Optional integrations). **Unverified:** how far a run gets on Pro with no Exa server connected.
+You do not need an Exa account. Exa is an optional search service that can add sources (see [getting-started.md](getting-started.md), Optional integrations). In a fresh-clone run of `/research-company` with Exa turned off, Claude used its built-in web search and web fetch instead, and the research finished and wrote its file, with three costs to know about. It used more web calls than an Exa run (61 against 11), so it spends more of your Pro allowance; some publisher sites refuse automated fetches, so a few sources are missing; and its independent cross-check uses the same web search as the other helpers, so that check is weaker. The skill does not yet say in writing to use web search when Exa is missing (Claude chose it in that run), so if a research run stops and asks about Exa, tell it to use web search and web fetch.
