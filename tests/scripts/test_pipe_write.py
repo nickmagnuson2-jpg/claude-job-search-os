@@ -1281,3 +1281,12 @@ def test_pipe_write_imports_as_a_package_module():
     r = subprocess.run([sys.executable, "-c", "import tools.pipe_write"], capture_output=True,
                        text=True, cwd=str(REPO_ROOT), env={**os.environ, "PYTHONIOENCODING": "utf-8"})
     assert r.returncode == 0 and r.stdout == "", r.stderr
+
+
+def test_add_refuses_an_existing_empty_pipeline_file(tmp_path):
+    """An EXISTING 0-byte pipeline is a truncated file, not a new user's first add: refuse it
+    and leave it as found, as scan_jobs does for its cache (Fable r1 1.F2)."""
+    write_fixture(tmp_path, "data/job-pipeline.md", "")
+    result, code = run_pipe_write("--repo-root", str(tmp_path), "add", "Acme", "PM")
+    assert code != 0 and result["code"] == "file_not_found"
+    assert (tmp_path / "data/job-pipeline.md").read_text(encoding="utf-8") == ""

@@ -1,6 +1,6 @@
 ---
 name: setup-goals
-description: Identity-aware goals setup — reads professional-identity.md, derives what it can, then asks only the fields it can't infer (target titles, what you don't want, comp, stage, geography, phase, thesis) and writes data/goals.md and data/location.yaml
+description: Identity-aware goals setup — reads professional-identity.md, derives what it can, then asks only the fields it can't infer (target titles, what you don't want, non-negotiables, comp, stage, geography, phase, thesis) and writes data/goals.md and data/location.yaml
 argument-hint: (no arguments needed)
 user-invocable: true
 allowed-tools: Read(*), Write(data/goals.md), Bash(PYTHONIOENCODING=utf-8 python3 tools/career_scanner/company_scorer.py write-location:*), Bash(date:*), Bash(PYTHONIOENCODING=utf-8 python3 -c:*)
@@ -82,6 +82,10 @@ Ask for only these fields — present them as a numbered list so the candidate c
    in your own words.
    [Skip only if identity already lists hard filters / won't-do items; then show them and ask
    whether anything should be added.]
+
+9. **Non-negotiables** — what would make you turn down an offer even if the role and pay fit?
+   (3-7 items, in your own words.)
+   [Always ask: /debrief checks every call against this list.]
 ```
 
 Wait for responses before proceeding.
@@ -101,6 +105,7 @@ Using the template from `framework/templates/goals.md` as the structure, write `
 - **This Week's Focus** — leave as TODO (the user fills it; Monday `/standup` drafts the week's Top 5 separately)
 - **Week of** — leave as TODO
 - **Success Metrics** — leave targets as TODO (candidate fills these in)
+- **Non-Negotiables** — answer 9 as a `## Non-Negotiables` section (exactly that heading) of bullets, one per item, in the candidate's own words (grammar cleanup only). If the template already has that heading, fill it rather than adding a second one. `/debrief` Step 6b reads each bullet as a non-negotiable; an empty section leaves that check with nothing to check.
 - **Not looking for** — answer 8 in the candidate's own words (grammar cleanup only), under a `## Not looking for` heading placed before `## Notes`. If identity already holds the hard filters and the candidate added nothing, write one line pointing there instead.
 - **Notes** — if `data/professional-identity.md` exists, add a line: `_Industries, priority stack, non-negotiables, and work style preferences are in data/professional-identity.md._` Without it, do not add that line: it would point at a file that does not exist.
 

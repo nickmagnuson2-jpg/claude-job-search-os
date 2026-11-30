@@ -404,7 +404,8 @@ def cmd_add(args: list[str], todos_path: Path) -> None:
     refuse_wrong_weekdays(task, notes)
     # A new user's first to-do (SU-9, 2026-11-29): no file yet, so `add` starts it. Every
     # other command still refuses on a missing file.
-    created = not read_file(todos_path)
+    # Absent only: an EXISTING empty file is refused by load_todos, never written over (1.F2).
+    created = not todos_path.exists()
     if created:
         content = NEW_TODOS_TEXT
         lines = content.splitlines()

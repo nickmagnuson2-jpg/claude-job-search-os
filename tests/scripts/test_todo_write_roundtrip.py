@@ -178,3 +178,14 @@ def test_done_on_a_missing_todo_file_still_refuses(tmp_path):
                           encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"})
     assert proc.returncode != 0
     assert not (tmp_path / "data/job-todos.md").exists()
+
+
+def test_add_refuses_an_existing_empty_todo_file(tmp_path):
+    """An EXISTING 0-byte to-do file is refused and left as found (Fable r1 1.F2)."""
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data/job-todos.md").write_text("", encoding="utf-8")
+    proc = subprocess.run([sys.executable, str(TOOLS_DIR / "todo_write.py"), "add", "x",
+                           "--repo-root", str(tmp_path)], capture_output=True, text=True,
+                          encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    assert proc.returncode != 0
+    assert (tmp_path / "data/job-todos.md").read_text(encoding="utf-8") == ""

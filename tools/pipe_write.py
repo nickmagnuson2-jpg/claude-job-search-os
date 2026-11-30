@@ -166,7 +166,8 @@ def cmd_add(args, pipeline_path: Path, dry_run: bool) -> None:
     if getattr(args, "fit_reason", None):
         notes = compose_fit_note(notes, args.fit_reason, getattr(args, "fit_verdict", None), today)
 
-    created = not read_file(pipeline_path)
+    # Absent only: an EXISTING empty file is a truncated pipeline, refused below (1.F2).
+    created = not pipeline_path.exists()
     if created:
         # A new user's first add (S3 F50, 2026-11-29): there is no pipeline file yet, and
         # every other command refusing on that is right, but `add` is how the file starts.
