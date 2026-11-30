@@ -187,7 +187,7 @@ def test_blocks_stale_title(content):
     # canonical rendering
     "Chief of Staff to the Chief Widget and Technology Officer",
     "position: Chief of Staff to the Chief Widget and Technology Officer",
-    # OTHER companies' real heads of product (rule: other companies untouched)
+    # other people's ordinary titles that merely share words with the rule
     "| Jordan Lee | Northwind | Head of Widgets (startup) | peer |",
     "Build named personas - Hiring Manager, CEO, Head of Widgets, Recruiter.",
     "They just hired a Head of Widgets from Stripe.",
@@ -738,11 +738,14 @@ def test_with_no_message_the_block_still_explains_itself(monkeypatch, tmp_path):
     assert "data/hook-config.json" in proc.stderr and "marks this as wrong" in proc.stderr
 
 
-def test_the_hook_source_carries_no_owner_title_rule():
-    """The patterns and the canonical text live only in the user's config."""
-    src = Path(HOOK).read_text(encoding="utf-8").lower()
-    for word in ("head\\s+of\\s+product", "officer\"", "chief of staff to the"):
-        assert word not in src, word
+def test_with_no_config_the_hook_holds_no_rule_at_all(monkeypatch, tmp_path):
+    """The patterns and the message live only in the user's config: with none, the loaded
+    hook has no stale-title rule of its own (a hook with a hard-coded rule fails here)."""
+    monkeypatch.setenv("JOBSEARCH_HOOK_CONFIG", str(tmp_path / "absent.json"))
+    mod = _load_module()
+    assert mod.STALE_TITLE is None, "the hook carries a rule of its own"
+    assert mod.BAD_PATTERNS == []
+    assert mod.MESSAGE == ""
 
 
 def test_a_linked_worktree_reads_the_main_checkouts_config(tmp_path, monkeypatch):
