@@ -2,8 +2,6 @@
 
 Last updated: 2026-11-29
 
-**Depends on:** branch `mvp-docs-1129` (the two opt-in levels below). Until that branch lands, every Gmail connector read is blocked and there is no `data/email-sources.yaml` setting.
-
 **What it stops:** Claude reading your Gmail through the Gmail connector in Claude. By default every read is blocked. You can open it one level at a time in `data/email-sources.yaml`:
 
 | `gmail_connector_access:` | What Claude may read |
