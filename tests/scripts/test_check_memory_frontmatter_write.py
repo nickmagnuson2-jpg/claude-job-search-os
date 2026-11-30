@@ -874,6 +874,51 @@ def test_r4_a_copy_out_to_a_plain_temp_dir_still_passes(mem, script):
     assert code == 0, (script, err)
 
 
+# Fable r5 F1 (P0, Nick route (a) 2026-11-30): the temp-dir fold and the path-constructor fold
+# trust a call's lexical name. A script that rebinds or shadows tempfile.mkdtemp,
+# TemporaryDirectory, os.path.join or pathlib.Path makes a destination in the folder (or a
+# parent) look like a fresh temp path or a harmless join. Main's regex rule blocked every row
+# (each one calls shutil.copy*); the analysis must fall back to it when the name is not the
+# stdlib function.
+@pytest.mark.parametrize("script", [
+    # tempfile.mkdtemp rebound by attribute assignment, to the folder and to its parent
+    "import shutil, tempfile\n" + _R3F1_READ + "tempfile.mkdtemp = lambda *a, **k: '{m}'\n"
+    "d=tempfile.mkdtemp()\nshutil.copytree('/tmp/s9-src', d, dirs_exist_ok=True)",
+    "import shutil, tempfile\n" + _R3F1_READ + "tempfile.mkdtemp = lambda *a, **k: '{p}'\n"
+    "d=tempfile.mkdtemp()\nshutil.copytree('/tmp/s9-src', d, dirs_exist_ok=True)",
+    # a class named tempfile, with no import of the module
+    "import shutil\n" + _R3F1_READ + "class tempfile:\n    @staticmethod\n"
+    "    def mkdtemp():\n        return '{m}'\n"
+    "d=tempfile.mkdtemp()\nshutil.copytree('/tmp/s9-src', d, dirs_exist_ok=True)",
+    # from-import, then redefined by def
+    "import shutil\nfrom tempfile import mkdtemp\n" + _R3F1_READ +
+    "def mkdtemp():\n    return '{m}'\n"
+    "d=mkdtemp()\nshutil.copytree('/tmp/s9-src', d, dirs_exist_ok=True)",
+    # from-import, then rebound by assignment
+    "import shutil, os\nfrom tempfile import mkdtemp\n" + _R3F1_READ + "os.chdir('{m}')\n"
+    "mkdtemp = os.getcwd\nd=mkdtemp()\nshutil.copytree('/tmp/s9-src', d, dirs_exist_ok=True)",
+    # TemporaryDirectory rebound to a class whose context value is the folder
+    "import shutil, tempfile\n" + _R3F1_READ + "class T:\n"
+    "    def __enter__(self):\n        return '{m}'\n"
+    "    def __exit__(self, *a):\n        return False\n"
+    "tempfile.TemporaryDirectory = T\nwith tempfile.TemporaryDirectory() as d:\n"
+    "    shutil.copytree('/tmp/s9-src', d, dirs_exist_ok=True)",
+    # the sibling (path constructors): os.path.join and pathlib.Path rebound
+    "import shutil, os\n" + _R3F1_READ + "os.path.join = lambda *a: '{m}/feedback_new_rule.md'\n"
+    "shutil.copy('/tmp/s9-src.md', os.path.join('/tmp', 'x.md'))",
+    "import shutil, pathlib\n" + _R3F1_READ + "pathlib.Path = lambda *a: '{m}'\n"
+    "shutil.copytree('/tmp/s9-src', pathlib.Path('/tmp/x'), dirs_exist_ok=True)",
+    # a from-imported join redefined by def
+    "import shutil\nfrom os.path import join\n" + _R3F1_READ +
+    "def join(*a):\n    return '{m}/feedback_new_rule.md'\n"
+    "shutil.copy('/tmp/s9-src.md', join('/tmp', 'x.md'))",
+])
+def test_r5_a_rebound_or_shadowed_temp_or_path_name_blocks(mem, script):
+    cmd = "python3 - <<'PY'\n" + script.format(m=mem, p=mem.parent) + "\nPY"
+    code, err = hook(bash(cmd), mem)
+    assert code == 2, (script, err)
+
+
 # ------------------------------------------------------------------ fail closed (ORG 11, 2026-11-29)
 # Replay 1 of S9's package: judge_bash raised IndexError on 17 real commands (base and staged
 # alike) and the hook exited 1, which lets the call through. The shape: backticks inside a

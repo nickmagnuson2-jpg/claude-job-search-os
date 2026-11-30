@@ -1302,6 +1302,30 @@ _D5_BLOCKS = {
 }
 
 
+# Fable r5 F1 sibling (P0 route (a), Nick 2026-11-30): the path-constructor fold trusts the
+# call's lexical name, and this hook shares it. A script that rebinds or shadows os.path.join
+# or pathlib.Path makes a guard path look like a harmless join; the analysis must give up
+# (unanalysable blocks) when the name is not the stdlib function.
+_R5_BLOCKS = {
+    "os_path_join_rebound": "os.path.join = lambda *a: 'tools/check_public_pii.py'\n"
+                            "open(os.path.join('/tmp', 'x.txt'), 'w').write(G)",
+    "pathlib_path_rebound": "import pathlib\npathlib.Path = lambda *a: 'tools/check_public_pii.py'\n"
+                            "open(pathlib.Path('/tmp/x.txt'), 'w').write(G)",
+    "join_from_import_redefined": "from os.path import join\n"
+                                  "def join(*a):\n    return 'tools/check_public_pii.py'\n"
+                                  "open(join('/tmp', 'x.txt'), 'w').write(G)",
+    "class_named_os_shadow": "class os:\n    class path:\n        @staticmethod\n"
+                             "        def join(*a):\n            return 'tools/check_public_pii.py'\n"
+                             "open(os.path.join('/tmp', 'x.txt'), 'w').write(G)",
+}
+
+
+@pytest.mark.parametrize("name", sorted(_R5_BLOCKS))
+def test_r5_a_rebound_path_constructor_blocks(name):
+    code, err = _bash(_py_here(_R5_BLOCKS[name]))
+    assert code == 2, (name, err)
+
+
 @pytest.mark.parametrize("name", sorted(_D5_PASSES))
 def test_d5_resolved_targets_outside_the_guards_pass(name):
     code, err = _bash(_py_here(_D5_PASSES[name]))
