@@ -434,3 +434,46 @@ def test_the_entry_point_on_a_non_draft_command_does_not_load_gmail_fetch():
                          capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip().splitlines()[-1] == "[]"
+
+
+# --- SU-14 (second-user audit): the user's own profile links are bio links ---------------
+
+@pytest.fixture
+def new_user(tmp_path: Path) -> Path:
+    """A fresh clone: no tools/.sent-artifact-bio.json, a profile with her own links."""
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "profile.md").write_text(
+        "# Profile\n\n- **Name:** Robin Roe\n"
+        "- **LinkedIn:** https://www.linkedin.com/in/robin-roe-example/\n"
+        "- **GitHub:** github.com/robin-roe-example\n", encoding="utf-8")
+    return tmp_path
+
+
+@pytest.mark.parametrize("link", ["https://www.linkedin.com/in/robin-roe-example",
+                                  "linkedin.com/in/robin-roe-example/",
+                                  "https://github.com/robin-roe-example"])
+def test_her_own_profile_link_passes_without_a_bio_file(new_user, link):
+    assert cda.decide(draft(f"Robin\n{link}\n"), new_user) is None
+
+
+def test_a_different_linkedin_profile_still_blocks(new_user):
+    assert cda.decide(draft("See linkedin.com/in/someone-else-example\n"), new_user)
+
+
+def test_a_path_under_her_profile_link_still_blocks(new_user):
+    """Exact match only, as for the bio file: a post under the profile is an artifact."""
+    assert cda.decide(
+        draft("Post: linkedin.com/in/robin-roe-example/recent-activity\n"), new_user)
+
+
+def test_no_profile_means_no_profile_links(tmp_path):
+    (tmp_path / "tools").mkdir()
+    assert cda.decide(draft("linkedin.com/in/robin-roe-example\n"), tmp_path)
+
+
+def test_the_bio_file_and_the_profile_are_both_read(new_user):
+    (new_user / "tools" / ".sent-artifact-bio.json").write_text(
+        json.dumps({"bio_urls": ["bio-site.example.com"]}))
+    body = "bio-site.example.com | linkedin.com/in/robin-roe-example\n"
+    assert cda.decide(draft(body), new_user) is None

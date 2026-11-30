@@ -1,11 +1,11 @@
 """check_network_git.py: a network git command typed by Claude is blocked in any form.
 
-Every GitHub remote here is SSH through a Touch ID key, so a fetch, pull, push or
-ls-remote from a Claude Bash call raises a prompt Nick did not start (fired twice,
+A fetch, pull, push or ls-remote from a Claude Bash call contacts a remote the user did not
+start (on the owner's machine, a Touch ID prompt; fired twice,
 feedback_no_network_git_without_checking_touch_id_rule). The settings deny-list matches
 only the bare prefix, so `git -C x fetch`, `cd x && git pull` and `bash -c '...'` got
-past it. Nick, 2026-11-05: direct git only (scripts exempt), no Claude override; a fetch
-he wants, he runs himself with `!`.
+past it. Owner ruling 2026-11-05: direct git only (scripts exempt), no Claude override; a
+fetch the user wants, they run themselves with `!`.
 """
 import json
 import subprocess
@@ -18,10 +18,17 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "tools" / "check_network_git.py"
 
 
-def _run(command: str, tool: str = "Bash"):
+# Hermetic by default: the hook reads the user's gitignored data/hook-config.json, so every
+# run points it at a path that does not exist unless a test passes its own config.
+_NO_CONFIG = str(REPO_ROOT / "tests" / "no-such-hook-config.json")
+
+
+def _run(command: str, tool: str = "Bash", config: str | None = None):
+    import os
     payload = {"tool_name": tool, "tool_input": {"command": command}}
+    env = dict(os.environ, JOBSEARCH_HOOK_CONFIG=config or _NO_CONFIG)
     r = subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps(payload),
-                       capture_output=True, text=True, timeout=30)
+                       capture_output=True, text=True, timeout=30, env=env)
     return r.returncode, r.stderr
 
 
@@ -75,7 +82,7 @@ def _run(command: str, tool: str = "Bash"):
 def test_network_git_blocks(cmd):
     code, err = _run(cmd)
     assert code == 2, cmd
-    assert "Touch ID" in err and "!" in err, err
+    assert "run it yourself with `!`" in err, err
 
 
 @pytest.mark.parametrize("cmd", [
@@ -424,3 +431,35 @@ def test_help_as_an_option_value_still_blocks(cmd):
 def test_help_in_first_position_still_passes(cmd):
     code, err = _run(cmd)
     assert code == 0, f"{cmd!r} should pass: {err}"
+
+
+# --- SU-12 (second-user audit): the message fits any user; the owner's reason is opt-in ---
+
+def test_without_a_config_the_message_names_no_owner_setup():
+    code, err = _run("git pull")
+    assert code == 2
+    assert "Touch ID" not in err and "did not start" not in err, err
+    assert "run it yourself with `!`" in err
+
+
+def test_the_owner_reason_line_is_printed_only_from_the_config(tmp_path):
+    cfg = tmp_path / "hook-config.json"
+    cfg.write_text(json.dumps({"network_git_owner_reason": "PLANTED-REASON: key prompt."}),
+                   encoding="utf-8")
+    code, err = _run("git fetch origin", config=str(cfg))
+    assert code == 2 and "PLANTED-REASON: key prompt." in err, err
+    assert "run it yourself with `!`" in err
+
+
+@pytest.mark.parametrize("body", ["{not json", "[1, 2]", '{"network_git_owner_reason": 7}'])
+def test_a_malformed_config_still_blocks_with_the_generic_message(tmp_path, body):
+    cfg = tmp_path / "hook-config.json"
+    cfg.write_text(body, encoding="utf-8")
+    code, err = _run("git push origin x", config=str(cfg))
+    assert code == 2 and "run it yourself with `!`" in err, err
+
+
+def test_the_stash_message_names_no_owner():
+    code, err = _run("git stash")
+    assert code == 2 and "ask " not in err, err
+    assert "run it yourself with `!`" in err

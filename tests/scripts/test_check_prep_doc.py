@@ -1,20 +1,39 @@
 """W4 — the seven prep-doc checks.
 
 Checks 1-3: a prep doc binds a primary AND a reserve proof, in canonically different
-domains. Checks 4-6: it may not tell Nick to withhold an artifact unless a stamp says
-that artifact actually arrived. Check 7: the Primary proof may not name a source listed in
-DATED_PROOF_SOURCES unless the doc records Nick's override with a reason.
+domains. Checks 4-6: it may not tell the user to withhold an artifact unless a stamp says
+that artifact actually arrived. Check 7: the Primary proof may not name a source the user
+lists in `dated_proof_sources` (gitignored data/hook-config.json) unless the doc records the
+user's override with a reason.
 
 The two cases that encode real incidents:
   * test_synonym_collapse_fails_check_3 — a "reserve" in the primary's own domain
   * test_suppressive_without_stamp_fails — the 2026-08-10 sentence itself
 
-People and companies are placeholders, except the owner's own past employers, which
-appear as proof sources because check 7 matches on one by name. This file is public.
+People and companies are placeholders; check 7 runs against a fictional config written
+per test (JOBSEARCH_HOOK_CONFIG), never the user's own. This file is public.
 """
 import json
 
+import pytest
+
 from conftest import FIXTURES_DIR, run_script_raw
+
+
+@pytest.fixture(autouse=True)
+def _fictional_hook_config(tmp_path_factory, monkeypatch):
+    """Every run reads a fictional config: one dated source (Globex), no override token.
+    The subprocess inherits os.environ, so the user's own data/hook-config.json is never read."""
+    cfg = tmp_path_factory.mktemp("hookcfg") / "hook-config.json"
+    cfg.write_text(json.dumps({"dated_proof_sources": [r"\bGlobex\b"]}), encoding="utf-8")
+    monkeypatch.setenv("JOBSEARCH_HOOK_CONFIG", str(cfg))
+    return cfg
+
+
+def _set_config(monkeypatch, tmp_path, cfg) -> None:
+    path = tmp_path / "custom-hook-config.json"
+    path.write_text(cfg if isinstance(cfg, str) else json.dumps(cfg), encoding="utf-8")
+    monkeypatch.setenv("JOBSEARCH_HOOK_CONFIG", str(path))
 
 W4 = FIXTURES_DIR / "w4"
 
@@ -183,9 +202,11 @@ def test_validate_local_with_a_case_runs_it_instead_of_reporting_no_cases(tmp_pa
 # --- Check 7: a dated source never fills the Primary proof slot ---------------
 # Two fires: a reviewer ranked an old proof first on strength alone, and the
 # candidate had already rejected it as dated. The Reserve slot is exempt by design.
+# The dated sources are the user's own (second-user audit SU-21), so these run against
+# the fictional config above: Globex is dated.
 
 _RECENT = "rebuilt the onboarding path at Acme and cut client ramp time by half."
-_DATED = "ESPN, sized an ad-delivery gap against in-season traffic."
+_DATED = "Globex, sized an ad-delivery gap against in-season traffic."
 
 
 def _proof_doc(tmp_path, primary: str, reserve: str, extra: str = "",
@@ -203,7 +224,7 @@ def _proof_doc(tmp_path, primary: str, reserve: str, extra: str = "",
     return proc.returncode, json.loads(proc.stdout)
 
 
-_MARKER = "<!-- proof_override: nick 2026-10-22 asked to lead with this one -->"
+_MARKER = "<!-- proof_override: 2026-10-22 asked to lead with this one -->"
 
 # Every passing case below is paired with the same doc changed in exactly one way that
 # must FAIL check 7, so each test dies if check 7 is removed (final review 564.F3).
@@ -213,7 +234,8 @@ def test_dated_source_as_primary_proof_fails_check_7(tmp_path):
     code, report = _proof_doc(tmp_path, _DATED, _RECENT)
     assert code == 1
     assert 7 in failed_checks(report)
-    assert "proof_override" in "".join(f["message"] for f in report["failures"])
+    msg = "".join(f["message"] for f in report["failures"])
+    assert "`<!-- proof_override: <reason> -->`" in msg
 
 
 def test_dated_source_in_reserve_only_passes(tmp_path):
@@ -236,25 +258,62 @@ def test_an_override_elsewhere_in_the_doc_does_not_count(tmp_path):
 
 def test_override_with_no_reason_is_not_an_override(tmp_path):
     code, report = _proof_doc(tmp_path, _DATED, _RECENT,
-                              after_primary="<!-- proof_override: nick -->")
+                              after_primary="<!-- proof_override: -->")
     assert code == 1 and 7 in failed_checks(report)
 
 
 def test_recent_primary_is_clean(tmp_path):
-    reserve = "McKinsey contact-center pilot, built the business case off tracking data."
+    reserve = "Initech contact-center pilot, built the business case off tracking data."
     code, report = _proof_doc(
-        tmp_path, "Zuora, chief of staff, led the AI adoption with one measurable use case.",
+        tmp_path, "Acme, chief of staff, led the AI adoption with one measurable use case.",
         reserve)
     assert code == 0, report["failures"]
     assert 7 in failed_checks(_proof_doc(tmp_path, _DATED, reserve)[1])
 
 
 def test_dated_source_match_is_word_bounded(tmp_path):
-    """'espnet' or 'respnse' must not read as the dated source."""
-    code, report = _proof_doc(tmp_path, "trained an ESPnet speech model at Acme.", _RECENT)
+    """'Globexx' must not read as the dated source."""
+    code, report = _proof_doc(tmp_path, "trained a Globexx speech model at Acme.", _RECENT)
     assert 7 not in failed_checks(report)
     assert 7 in failed_checks(
-        _proof_doc(tmp_path, "trained an ESPN speech model at Acme.", _RECENT)[1])
+        _proof_doc(tmp_path, "trained a Globex speech model at Acme.", _RECENT)[1])
+
+
+def test_with_no_config_no_source_is_dated(tmp_path, monkeypatch):
+    """SU-21: a new user has named no dated source, so check 7 never fires; the owner's
+    employers are not a default."""
+    monkeypatch.setenv("JOBSEARCH_HOOK_CONFIG", str(tmp_path / "absent.json"))
+    code, report = _proof_doc(tmp_path, _DATED, _RECENT)
+    assert 7 not in failed_checks(report) and code == 0, report["failures"]
+
+
+@pytest.mark.parametrize("body", ["{not json", "[1]", '{"dated_proof_sources": "Globex"}',
+                                  '{"dated_proof_sources": ["(unclosed"]}'])
+def test_a_malformed_config_never_crashes_the_check(tmp_path, monkeypatch, body):
+    _set_config(monkeypatch, tmp_path, body)
+    proc = run_script_raw("check_prep_doc.py", str(W4 / "compliant-prep.md"))
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_a_bad_pattern_is_skipped_and_a_good_one_still_applies(tmp_path, monkeypatch):
+    _set_config(monkeypatch, tmp_path, {"dated_proof_sources": ["(unclosed", r"\bGlobex\b"]})
+    assert 7 in failed_checks(_proof_doc(tmp_path, _DATED, _RECENT)[1])
+
+
+def test_a_configured_token_must_precede_the_reason(tmp_path, monkeypatch):
+    """The owner keeps his marker form through his config paste."""
+    _set_config(monkeypatch, tmp_path,
+                {"dated_proof_sources": [r"\bGlobex\b"], "proof_override_token": "tok"})
+    ok = "<!-- proof_override: tok asked to lead with this one -->"
+    code, report = _proof_doc(tmp_path, _DATED, _RECENT, after_primary=ok)
+    assert code == 0, report["failures"]
+    code, report = _proof_doc(tmp_path, _DATED, _RECENT,
+                              after_primary="<!-- proof_override: tok -->")
+    assert 7 in failed_checks(report)
+    code, report = _proof_doc(tmp_path, _DATED, _RECENT, after_primary=_MARKER)
+    assert 7 in failed_checks(report), "a marker without the token must not count"
+    assert "proof_override: tok <reason>" in "".join(
+        f["message"] for f in report["failures"])
 
 
 def test_override_helper_is_false_without_a_primary_line():
@@ -267,6 +326,6 @@ def test_override_helper_is_false_without_a_primary_line():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     assert mod._override_beside_primary(
-        "# Prep\n<!-- proof_override: nick a reason -->\n") is False
+        "# Prep\n<!-- proof_override: a reason -->\n", {}) is False
     assert mod._override_beside_primary(
-        "**Primary proof** (d): x <!-- proof_override: nick a reason -->") is True
+        "**Primary proof** (d): x <!-- proof_override: a reason -->", {}) is True
