@@ -1009,3 +1009,102 @@ def test_every_command_the_refusal_prints_starts_with_the_cd(l2, capsys, positio
     prefix = f"cd {wt} && "
     for at in starts:
         assert msg[:at].endswith(prefix), msg
+
+
+# --- parked-debt: how many parked P0s rest on which acceptance (N7, 2026-11-29) ------------
+
+def _p0(fid, disposition="parked", accepted_by=None, severity="P0"):
+    f = {"id": fid, "severity": severity, "summary": f"s {fid}",
+         "disposition": disposition, "why": "w" if disposition else None}
+    if accepted_by:
+        f.update(accepted_by=accepted_by, accepted_at="2026-10-14T00:00:00+00:00",
+                 accepted_why="because")
+    return f
+
+
+DEBT_ROW = {
+    "recorded": "2026-11-20T09:00:00+00:00", "model": "codex", "target": "t",
+    "report": "output/analysis/debt-r1.md", "paths": ["tools/x.py"], "waived": False,
+    "findings": [
+        _p0("F1", accepted_by="owner"),                        # finding-specific
+        _p0("F2", accepted_by=fw.LEGACY_ACCEPTOR),             # blanket only
+        _p0("F3"),                                             # not accepted
+        _p0("F4", severity="P1"),                              # parked P1: not counted
+        _p0("F5", disposition=None),                           # open P0: not counted
+        _p0("F6", disposition="fixed"),                        # fixed P0: not counted
+    ],
+}
+OTHER_DEBT_ROW = {
+    "recorded": "2026-11-21T09:00:00+00:00", "model": "grok", "target": "t2",
+    "report": "output/analysis/debt-r2.md", "paths": ["tools/y.py"], "waived": False,
+    "findings": [_p0("F1"), _p0("F2", accepted_by=fw.LEGACY_ACCEPTOR)],
+}
+
+
+@pytest.fixture()
+def debt_repo(tmp_path):
+    root = tmp_path / "debt"
+    # The same run twice: main's mirror of a worktree run appended a second time (the
+    # second carries worktree_run, the first predates it). One finding, counted once.
+    _write_ledger(root, [
+        DEBT_ROW, MALFORMED_ROW_SENTINEL, OTHER_DEBT_ROW,
+        {**OTHER_DEBT_ROW, "worktree": "/gone/wt"},
+        {**OTHER_DEBT_ROW, "worktree": "/gone/wt", "worktree_run": 4},
+    ])
+    return root
+
+
+MALFORMED_ROW_SENTINEL = {"not": "a review row"}      # no findings: contributes nothing
+
+
+def test_parked_debt_splits_parked_P0s_into_three_buckets(debt_repo):
+    out = fw.parked_debt(debt_repo)
+    assert out["specific"] == 1
+    assert out["legacy_only"] == 2
+    assert out["not_accepted"] == 2
+    assert out["total"] == 5
+    assert out["ledger"] == str(fw.ledger_path(debt_repo))
+
+
+def test_parked_debt_counts_a_mirrored_duplicate_once(debt_repo):
+    out = fw.parked_debt(debt_repo, with_list=True)
+    assert out["duplicates_skipped"] == 4            # 2 parked P0s x 2 extra copies
+    assert out["addresses"]["not_accepted"] == ["1.F3", "3.F1"]
+    assert out["addresses"]["legacy_only"] == ["1.F2", "3.F2"]
+    assert out["addresses"]["specific"] == ["1.F1"]
+
+
+def test_parked_debt_duplicate_copies_that_disagree_count_in_the_less_accepted_bucket(tmp_path):
+    """A copy accepted in one row and not in its duplicate is still debt: never understate."""
+    root = tmp_path / "r"
+    accepted = {**OTHER_DEBT_ROW, "findings": [_p0("F1", accepted_by="owner"),
+                                                OTHER_DEBT_ROW["findings"][1]]}
+    # row_identity ignores acceptance fields, so these two rows are one run.
+    _write_ledger(root, [accepted, {**OTHER_DEBT_ROW, "worktree": "/gone/wt"}])
+    out = fw.parked_debt(root, with_list=True)
+    assert (out["specific"], out["legacy_only"], out["not_accepted"]) == (0, 1, 1)
+    assert out["addresses"]["not_accepted"] == ["2.F1"]
+
+
+def test_parked_debt_without_list_prints_no_addresses(debt_repo):
+    assert "addresses" not in fw.parked_debt(debt_repo)
+
+
+def test_parked_debt_on_a_missing_ledger_is_zero(tmp_path):
+    out = fw.parked_debt(tmp_path)
+    assert (out["total"], out["specific"], out["legacy_only"], out["not_accepted"]) == (0, 0, 0, 0)
+
+
+def test_cli_parked_debt_is_read_only_and_exits_0(debt_repo, capsys):
+    before = fw.ledger_path(debt_repo).read_bytes()
+    rc, out, _ = _cli(capsys, debt_repo, "parked-debt", "--list")
+    assert rc == 0
+    assert out["total"] == 5 and out["addresses"]["specific"] == ["1.F1"]
+    assert fw.ledger_path(debt_repo).read_bytes() == before
+
+
+def test_parked_debt_agrees_with_list_parked_before_dedup(debt_repo):
+    """One reader: the rows parked-debt sees are the rows `list --parked` prints."""
+    listed = [f for f in fw.collect(debt_repo, parked_only=True, severity="P0")]
+    out = fw.parked_debt(debt_repo)
+    assert len(listed) == out["total"] + out["duplicates_skipped"]
