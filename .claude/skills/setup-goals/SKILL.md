@@ -91,7 +91,7 @@ Wait for responses before proceeding.
 Using the template from `framework/templates/goals.md` as the structure, write `data/goals.md` with:
 
 - **Search Thesis** — from the candidate's answer (or your suggested draft if accepted)
-- **Last reviewed** — today's date from `date +%F`, replacing `YYYY-MM-DD`. The job scans rank nothing while this is missing or more than 14 days old.
+- **Last reviewed** — today's date from `date +%F`, replacing whatever is there (`YYYY-MM-DD` in the template, `demo` in the example file). The job scans rank nothing while this is missing or more than 14 days old.
 - **Open to Work titles** — the `- **Open to Work titles (LinkedIn):**` line under `## Target Criteria`, with answer 7's titles exactly as the candidate gave them, separated by `; `, ending with a period, nothing else on the line. This is the only line the scans read for titles; never leave `TODO` on it when the candidate gave titles, and never add a title they did not give.
 - **Role types** — from identity (derived) or candidate's answer
 - **Company stage / size** — from candidate's answer
