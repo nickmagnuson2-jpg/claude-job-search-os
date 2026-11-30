@@ -293,7 +293,7 @@ Framework selection based on contact type and context:
 | 4. BAB (Before → After → Bridge) | Company at an inflection point (post-funding, scaling, pivoting) |
 | 5. AIDA (Attention → Interest → Desire → Action) | General case, no strong signal |
 
-**Channel limits:** email is 200–300 words for a cold first contact, 50–150 for follow-ups and replies, under 50 for logistics; <300 characters for LinkedIn connection requests. The email ranges are the measured lengths of sent emails, not the 75–125 industry benchmark this section used until 2026-10-01.
+**Channel limits:** a cold first-contact email is the user's own cold band, measured from their sent mail in `framework/voice-reference.md` (`/cold-outreach` Step 6 says how it is read; with no voice reference there is no band, and the skill says so). Follow-ups and replies are 50–150 words, logistics under 50; <300 characters for LinkedIn connection requests.
 
 **Brief first.** The skill produces an Outreach Brief and stops; drafting starts only after you state the spine (organizing claim, hook, proofs, ask).
 

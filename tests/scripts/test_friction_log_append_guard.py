@@ -201,3 +201,32 @@ def test_a_third_ordinary_occurrence_still_emits_script_patch(tmp_path):
     for _ in range(3):
         out = _append(led, "pipe_write.py", "[auto] usage: pipe_write.py update company new_stage")
     assert out["promotion_action"] == "script-patch"
+
+
+def test_append_starts_the_ledger_on_a_new_users_first_entry(tmp_path):
+    """A fresh clone has no memory/friction-log.md: the first append creates it with the
+    ## Entries marker and the table header, then records the row (SU-10a). Before, it
+    exited 1 "ledger not found"."""
+    led = tmp_path / "memory" / "friction-log.md"
+    env = dict(os.environ, FRICTION_LEDGER=str(led), PYTHONIOENCODING="utf-8")
+    r = subprocess.run([sys.executable, str(SCRIPT), "append", "pipe_write.py",
+                        "refused a valid company name", "--fix", "quoted it"],
+                       capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    out = json.loads(r.stdout.strip().splitlines()[-1])
+    assert out["status"] == "ok" and out.get("created_file") is True
+    text = led.read_text(encoding="utf-8")
+    assert text.startswith("# Friction Log\n") and "## Entries" in text
+    assert "| Date | Surface | Nature | Fix | Occurrences | Promotion | Kind |" in text
+    assert "| pipe_write.py | refused a valid company name |" in text
+
+
+def test_a_non_append_writing_command_creates_no_ledger_directory(tmp_path):
+    """Only `append` may start a ledger, so only `append` creates its directory. Another
+    writing command on a clone with no ledger reports it absent and leaves no empty
+    directory behind (mutation survivor, main line 1051)."""
+    led = tmp_path / "memory" / "friction-log.md"
+    env = dict(os.environ, FRICTION_LEDGER=str(led), PYTHONIOENCODING="utf-8")
+    r = subprocess.run([sys.executable, str(SCRIPT), "dedup"], capture_output=True, text=True, env=env)
+    assert r.returncode != 0
+    assert not (tmp_path / "memory").exists()

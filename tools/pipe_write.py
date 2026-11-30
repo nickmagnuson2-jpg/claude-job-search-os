@@ -43,7 +43,7 @@ from datetime import date
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # siblings import as `tools.X` too
 from stage_vocab import applied_dates, applied_stamp, is_applied_stage  # noqa: E402
-from md_table import JsonArgumentParser, find_section, load_lines, is_sep_row, merge_notes, out_error, out_ok, parse_cols, table_insert_pos, write_atomic  # noqa: E402
+from md_table import JsonArgumentParser, find_section, load_lines, is_sep_row, merge_notes, out_error, out_ok, parse_cols, read_file, table_insert_pos, write_atomic  # noqa: E402
 
 # Stages a row may be archived under. Must stay in sync with
 # todo_write.py TERMINAL_STAGES, which exact-matches these in ## Archived —
@@ -53,6 +53,7 @@ ARCHIVABLE_STAGES = {"Withdrawn", "Rejected", "Accepted"}
 PIPELINE_FILE   = "data/job-pipeline.md"
 PIPELINE_HEADER = "| Company | Role | Stage | Date Updated | Next Action | CV Used | Notes | URL |"
 PIPELINE_SEP    = "| --- | --- | --- | --- | --- | --- | --- | --- |"
+EXAMPLE_PIPELINE = "examples/data/job-pipeline.md"
 
 
 # ---------------------------------------------------------------------------
@@ -139,6 +140,23 @@ def save_lines(path: Path, lines: list, original_content: str) -> None:
 # Commands
 # ---------------------------------------------------------------------------
 
+def new_pipeline_text() -> str:
+    """A new pipeline file: examples/data/job-pipeline.md up to and including its table's
+    separator row, without the example's comment line or its fictional rows. Read from the
+    example so the two never drift; an absent or changed example is a file_not_found error."""
+    example = Path(__file__).resolve().parent.parent / EXAMPLE_PIPELINE
+    text = read_file(example)
+    out = []
+    for line in (text or "").splitlines():
+        if line.lstrip().startswith("<!--"):
+            continue
+        out.append(line)
+        if line.strip() == PIPELINE_SEP:
+            return "\n".join(out) + "\n"
+    out_error(f"File not found or empty: {PIPELINE_FILE}, and no usable header in {example}",
+              "file_not_found")
+
+
 def cmd_add(args, pipeline_path: Path, dry_run: bool) -> None:
     today = date.today().strftime("%Y-%m-%d")
     stage = args.stage if args.stage else "Researching"
@@ -148,7 +166,15 @@ def cmd_add(args, pipeline_path: Path, dry_run: bool) -> None:
     if getattr(args, "fit_reason", None):
         notes = compose_fit_note(notes, args.fit_reason, getattr(args, "fit_verdict", None), today)
 
-    content, lines = load_lines(pipeline_path)
+    # Absent only: an EXISTING empty file is a truncated pipeline, refused below (1.F2).
+    created = not pipeline_path.exists()
+    if created:
+        # A new user's first add (S3 F50, 2026-11-29): there is no pipeline file yet, and
+        # every other command refusing on that is right, but `add` is how the file starts.
+        content = new_pipeline_text()
+        lines = content.splitlines()
+    else:
+        content, lines = load_lines(pipeline_path)
 
     act_start, act_end = find_section(lines, r"^##\s+Active")
     if act_start == -1:
@@ -177,16 +203,19 @@ def cmd_add(args, pipeline_path: Path, dry_run: bool) -> None:
     # Dry run after the duplicate check, so its preview matches what a real run does
     # (review 846.F3, 850.F3).
     if dry_run:
-        out_ok("add", f"Would add: {args.company} | {args.role}",
-               dry_run=True, would_mutate=[{"file": str(pipeline_path), "row": row}])
+        out_ok("add", f"Would add: {args.company} | {args.role}"
+               + (f" (would create {PIPELINE_FILE})" if created else ""),
+               dry_run=True, created_file=created,
+               would_mutate=[{"file": str(pipeline_path), "row": row}])
         return
     pos = table_insert_pos(lines, act_start, act_end, is_data_row)
     lines.insert(pos, row)
-    save_lines(pipeline_path, lines, content)
+    save_lines(pipeline_path, lines, content)   # write_atomic makes data/ (md_table.py:54)
 
     out_ok("add", f"Added: {args.company} | {args.role} | {stage}"
-           + (f" (same company, other roles: {', '.join(existing_roles)})" if existing_roles else ""),
-           company=args.company, role=args.role, stage=stage,
+           + (f" (same company, other roles: {', '.join(existing_roles)})" if existing_roles else "")
+           + (f" (created {PIPELINE_FILE})" if created else ""),
+           created_file=created, company=args.company, role=args.role, stage=stage,
            fit_reason_logged=bool(getattr(args, "fit_reason", None)),
            applied_stamped=stamped)
 
