@@ -7,7 +7,7 @@
 
     <key>ProgramArguments</key>
     <array>
-        <string>/opt/homebrew/bin/python3</string>
+        <string>__PYTHON__</string>
         <string>__REPO_ROOT__/tools/scan_promotion_candidates.py</string>
         <string>--memory-dir</string>
         <string>__CLAUDE_PROJECT_DIR__/memory</string>
