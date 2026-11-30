@@ -1602,3 +1602,53 @@ def test_a_rebase_head_left_behind_by_a_finished_rebase_gives_no_exemption(repo,
                 _record("Bash", {"command": "git commit -m x"}))
     r = _git(repo, "commit", "-m", "x", env=_env(cfg), check=False)
     assert r.returncode != 0 and "one.py" in r.stderr
+
+
+# ------------------------------- mutation survivors of run 1 on 74180099 (2026-11-30)
+
+@pytest.mark.parametrize("content", [None, 7, {"text": "<bash-input>x</bash-input>"}])
+def test_a_user_record_with_content_of_another_type_names_nothing(tmp_path, content):
+    """A user record whose content is neither a string nor a list adds no command and
+    does not crash the reading of the rest."""
+    rec = json.dumps({"type": "user", "message": {"role": "user", "content": content}})
+    assert g.owner_commands(json.loads(rec), json.loads(rec)["message"], content) == []
+    c = _claims_of(tmp_path, rec, _owner_bang("git add tools/x.py"))
+    assert c.commands == ["git add tools/x.py"]
+
+
+def test_an_empty_pick_record_beside_a_stopped_rebase_is_ignored(repo):
+    """An empty CHERRY_PICK_HEAD file names nothing; the rebase's own record still
+    decides the replayed commit."""
+    _rebase_stopped_on_conflict(repo)
+    (repo / ".git" / "CHERRY_PICK_HEAD").write_text("")
+    assert g.replay_unchanged(repo, ["one.py"]) == {"one.py"}
+
+
+@pytest.mark.parametrize("words", [["git"], ["git", "--no-pager"], ["git", "-p", "-c", "a=b"]])
+def test_git_with_only_global_options_has_no_subcommand(words):
+    assert g._git_invocation(words) == ("", [])
+    assert g._git_subcommand(words) == ""
+
+
+def test_object_name_is_empty_for_a_word_that_is_not_an_object_name(repo):
+    sha = _pick_stopped_on_conflict(repo)
+    assert g._object_name(repo, "side") == ""
+    assert g._object_name(repo, sha[:6]) == ""
+    assert g._object_name(repo, sha[:7]) == sha                  # control
+
+
+@pytest.mark.parametrize("cmd", ["git cherry-pick -X {sha}", "git cherry-pick -m {sha}",
+                                 "git cherry-pick --strategy {sha} main"])
+def test_an_options_value_is_never_read_as_the_picked_commit(repo, cmd):
+    sha = _pick_stopped_on_conflict(repo)
+    assert g.named_pick([cmd.format(sha=sha)], repo, sha) is False
+    assert g.named_pick([f"git cherry-pick -X ours {sha}"], repo, sha) is True   # control
+
+
+def test_a_process_chain_longer_than_the_walk_returns_false():
+    chain = {p: (p - 1, "zsh") for p in range(2, 40)}
+    assert g.invoking_replay_continue(30, run=_Ps(chain)) is False
+
+
+def test_picked_or_empty_is_an_empty_string_on_a_git_error(tmp_path):
+    assert g._picked_or_empty(tmp_path / "not-a-repo") == ""
