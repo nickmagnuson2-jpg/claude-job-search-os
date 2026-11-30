@@ -290,7 +290,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `funnel_state.py` | the numbers the morning page's funnel section shows. |
 | `gmail_attachments.py` | Durably save Gmail attachments for a label or query. |
 | `granola_fetch.py` | REST API client for fetching Granola meetings and transcripts. |
-| `heavy_grant.py` | The organizer's heavy-job grants and gate: `grant --kind suite|mutation --worktree P --mem-free PCT --load1 N --by ORG`, `check`, `list`, `gate on --hours H --by ORG` / `gate off` / `gate status`. The only writer of `output/heavy-grants/` in the main checkout; `check_heavy_grant.py` reads it. |
+| `heavy_grant.py` | The organizer's heavy-job grants and gate: `grant --kind suite|mutation --worktree P --mem-free PCT --load1 N --by ORG`, `check`, `list`, `gate on --hours H --by ORG` / `gate off --by ORG` / `gate status`. The only writer of `output/heavy-grants/` in the main checkout; `check_heavy_grant.py` reads it. |
 | `hook_command_lint.py` | shared literal-context stripping for command-detection PreToolUse hooks (check_bare_python.py, check_todo_write_kwargs.py). |
 | `hook_telemetry.py` | the hooks workstream's speed and block-rate PROBE. |
 | `inbox_decision_log.py` | schema-checked append + coverage report for the inbox drain. |

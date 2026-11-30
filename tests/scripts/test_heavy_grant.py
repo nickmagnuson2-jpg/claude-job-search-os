@@ -201,3 +201,42 @@ def test_any_worktree_accepts_a_fresh_grant_of_the_kind_in_any_worktree(repo):
                           any_worktree=True) is not None
     assert hg.fresh_grant("suite", main, now=T0 + timedelta(minutes=1),
                           any_worktree=True) is None
+
+
+# --- mutation survivors, job A 2026-11-29 (S8): each test below kills one -------------------
+
+def test_grant_error_carries_its_message(repo):
+    _, wt = repo
+    with pytest.raises(hg.GrantError) as e:
+        hg.grant("lint", wt, mem_free_pct=50, load1=1.0, by="org", now=T0)
+    assert str(e.value) == "--kind must be one of suite, mutation"
+
+
+def test_main_checkout_outside_a_repo_is_not_a_repo(tmp_path):
+    with pytest.raises(hg.GrantError) as e:
+        hg.main_checkout(tmp_path)
+    assert e.value.code == "not_a_repo"
+
+
+def test_read_grants_skips_a_malformed_line_without_repeating_the_previous_row(repo):
+    main, wt = repo
+    f = main / hg.GRANTS
+    f.parent.mkdir(parents=True)
+    f.write_text('{"kind": "suite"}\nnot json\n{"kind": "mutation"}\n')
+    assert [r["kind"] for r in hg.read_grants(wt)] == ["suite", "mutation"]
+
+
+def test_of_two_fresh_grants_the_later_expiry_wins(repo):
+    _, wt = repo
+    _g(wt, minutes=10)
+    long = _g(wt, minutes=30, now=T0 + timedelta(minutes=1))
+    _g(wt, minutes=15, now=T0 + timedelta(minutes=2))
+    assert hg.fresh_grant("mutation", wt, now=T0 + timedelta(minutes=3)) == long
+
+
+def test_grant_refuses_a_worktree_that_does_not_exist(repo):
+    main, wt = repo
+    with pytest.raises(hg.GrantError) as e:
+        hg.grant("suite", wt / "nope", mem_free_pct=50, load1=1.0, by="org", now=T0)
+    assert e.value.code == "no_worktree"
+    assert not (main / hg.GRANTS).exists()

@@ -187,3 +187,74 @@ def test_an_unrelated_new_line_in_the_same_file_is_an_addition(repo):
     _commit(repo, "docs/a.md", f"intro\n{TOKEN} launched a different product line today\n")
     code, out = _record(repo, "--keep-public", f"docs/a.md:{TOKEN}")
     assert code == 1 and out["code"] == "keep_under_removal", out
+
+
+# --- mutation survivors, job A 2026-11-29 (S8): each test below kills one or more ----------
+
+def test_diff_lines_raises_when_git_diff_fails(repo):
+    with pytest.raises(apr.LedgerError):
+        apr._diff_lines(repo, "main...no-such-ref")
+
+
+def test_a_token_in_a_file_path_is_not_an_instance(repo):
+    """Diff headers (`diff --git`, `--- a/`, `+++ b/`) name paths; a remover that only edits a
+    file whose NAME holds the token removes no instance of it."""
+    _git(repo, "branch", "-D", "remover")
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, f"docs/{TOKEN}-notes.md", "one\n")
+    _git(repo, "checkout", "-qb", "pathonly")
+    _commit(repo, f"docs/{TOKEN}-notes.md", "two\n")
+    _git(repo, "checkout", "-q", "feat")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "sync", "main")
+    _commit(repo, "docs/b.md", f"new line about {TOKEN}\n")
+    code, out = _record(repo, "--keep-public", f"docs/b.md:{TOKEN}")
+    assert code == 0, out
+
+
+def test_net_added_stops_pairing_when_added_lines_run_out():
+    pat = apr._token_re(TOKEN)
+    rows = [("-", "a.md", 0, f"old {TOKEN} one"), ("-", "a.md", 0, f"old {TOKEN} two"),
+            ("+", "a.md", 1, f"old {TOKEN} one, edited")]
+    assert apr._net_added(rows, pat) == []
+
+
+def test_open_branches_raises_without_a_main_ref(repo):
+    _git(repo, "branch", "-m", "main", "trunk")
+    with pytest.raises(apr.LedgerError):
+        apr._open_branches(repo, _git(repo, "rev-parse", "HEAD"))
+
+
+def test_a_branch_stacked_on_this_tip_is_not_counted_as_a_remover(repo):
+    _git(repo, "branch", "-D", "remover")
+    _commit(repo, "docs/b.md", f"new line about {TOKEN}\n")
+    _git(repo, "checkout", "-qb", "stacked")
+    # later work on top of this tip drops every instance, so against main it net-removes one
+    (repo / "docs" / "b.md").write_text("new line about the example\n")
+    _commit(repo, "docs/a.md", "intro\nsee the example here\n", "later work drops it")
+    _git(repo, "checkout", "-q", "feat")
+    assert _record(repo, "--keep-public", f"docs/b.md:{TOKEN}")[0] == 0
+
+
+def test_no_tokens_returns_an_empty_list_without_reading_git(repo):
+    _git(repo, "branch", "-m", "main", "trunk")          # a diff against main would fail
+    assert apr.keep_conflicts(repo, _git(repo, "rev-parse", "HEAD"), []) == []
+
+
+def test_tokens_this_tip_does_not_add_never_list_branches(repo, monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("branches listed although nothing was added")
+    monkeypatch.setattr(apr, "_open_branches", boom)
+    assert apr.keep_conflicts(repo, _git(repo, "rev-parse", "HEAD"), [TOKEN]) == []
+
+
+def test_a_failed_removal_check_exits_2_and_records_nothing(repo, monkeypatch, capsys):
+    def fail(*a, **k):
+        raise apr.LedgerError("git diff main...x failed")
+    monkeypatch.setattr(apr, "keep_conflicts", fail)
+    monkeypatch.setattr(apr, "resolve_main", lambda root: Path(root))
+    tip = _git(repo, "rev-parse", "HEAD")
+    rc = apr.main(["--repo-root", str(repo), "record", "--tip", tip,
+                   "--keep-public", f"docs/a.md:{TOKEN}"])
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert rc == 2 and out["code"] == "removal_check_failed"
+    assert _ledger(repo) == []

@@ -1378,3 +1378,52 @@ def test_item12_checks_a_bare_sha_leading_the_clean_base_line(based, monkeypatch
     good = [p for p in dc.run_problems("Clean base: " + value.format(s=on[:8]) + "\n")
             if p.startswith("item 12 ")]
     assert good == []
+
+
+# --- Job B survivors (mutation_check on 02ab9c9d, 2026-11-29 21:32): each test below fails
+# on the engine's exact mutant named in its docstring (red proof run on a scratch copy).
+
+def test_item12_names_a_merge_base_failure_other_than_not_an_ancestor(tmp_path):
+    """base_problems IF_FALSE f9d3ae15 / DROP_CALL 8ffc3ba0: with no `main` ref, merge-base
+    exits 128, which is neither 'on main' nor 'not on main'; it must be reported, not passed."""
+    r = tmp_path / "nomain"
+    r.mkdir()
+    _g(r, "init", "-q", "-b", "trunk")
+    _g(r, "config", "user.email", "t@example.com")
+    _g(r, "config", "user.name", "t")
+    (r / "a").write_text("1")
+    _g(r, "add", "-A")
+    _g(r, "commit", "-qm", "one")
+    sha = _g(r, "rev-parse", "HEAD")
+    probs = dc.base_problems(f"branch `x` from main {sha[:8]}\n", "S1", repo=r)
+    assert len(probs) == 1 and "merge-base --is-ancestor failed (rc " in probs[0], probs
+
+
+def test_item12_checks_only_the_clean_base_run_line(based, monkeypatch):
+    """run_problems IF_TRUE 0a5be72e: a sha in another run line (Review bar) is not a base."""
+    r, on, off = based
+    monkeypatch.setattr(dc, "REPO", r)
+    text = (f"Review bar: threat model X; compare with the run cut from main {off[:8]}\n"
+            f"Clean base: from main {on[:8]}\n"
+            "Provider fallback: stop at last reviewed commit\n")
+    assert [p for p in dc.run_problems(text) if "clean_base" in p] == []
+
+
+def test_dirs_of_skips_an_absolute_test_path():
+    """_dirs_of IF_FALSE c4feae6b / DROP_CONTINUE eee0bbba: an absolute test path is outside
+    the repo walk, so none of its parent directories are listed."""
+    got = dc._dirs_of(["/abs/elsewhere/test_a.py", "tests/scripts/test_t.py"])
+    assert got == ["tests/scripts", "tests", ""], got
+
+
+def test_test_inputs_with_a_test_absent_at_one_commit(repo):
+    """record_test_inputs IF_TRUE 8d8d9bc7: a test file added after the first commit has no
+    blob there; it is still listed and the other commit's imports are still read."""
+    first = _g(repo, "rev-parse", "main")
+    (repo / "tests" / "helper_mod.py").write_text("EXPECTED = 2\n")
+    (repo / "tests" / "test_new.py").write_text("import helper_mod\n\ndef test_n(): pass\n")
+    _g(repo, "add", "-A")
+    _g(repo, "commit", "-qm", "new test")
+    tip = _g(repo, "rev-parse", "HEAD")
+    got = dc.record_test_inputs(repo, ["tests/test_new.py"], [first, tip])
+    assert "tests/test_new.py" in got and "tests/helper_mod.py" in got, got
