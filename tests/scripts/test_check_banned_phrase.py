@@ -762,7 +762,7 @@ def _run_clone(script, tool_name, tool_input):
     return r.returncode, r.stderr
 
 
-def test_a_users_listed_phrase_blocks_with_her_replacement(tmp_path):
+def test_a_users_listed_phrase_blocks_with_their_replacement(tmp_path):
     script = _fixture_clone(tmp_path, b"# my corrections\n" + USER_ROW.encode())
     code, err = _run_clone(script, "Write", {"file_path": "output/acme/draft.md",
                                              "content": "I read how you scaled support.\n"})

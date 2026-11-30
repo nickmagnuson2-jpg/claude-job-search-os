@@ -1,6 +1,6 @@
 """check_draft_voice.py: whose rules judge a draft (D8) and the user's own phrase list (E4).
 
-D8 (owner ruling 2026-11-29): a second user's drafts are judged against her own voice
+D8 (owner ruling 2026-11-29): a second user's drafts are judged against their own voice
 reference, not the owner's rules. The switch is a `## Voice Gate` section in
 <repo root>/framework/voice-reference.md. Without one, the owner's rules run as before.
 E4: rows of data/user-phrases.txt block in drafts too, read through the one loader in
@@ -96,16 +96,16 @@ def test_without_a_voice_reference_file_the_owners_rules_run(tmp_path):
     assert _draft(root, "Thanks for the time today. I will send the deck Friday.\n")[0] == 0
 
 
-# --- D8: her own Voice Gate replaces the owner's rules --------------------------------
+# --- D8: their own Voice Gate replaces the owner's rules ------------------------------
 
-def test_her_voice_gate_replaces_the_owners_rules(tmp_path):
-    """Her real sent mail uses dashes and semicolons; the owner's rules blocked it."""
+def test_users_voice_gate_replaces_the_owners_rules(tmp_path):
+    """A user whose sent mail uses dashes and semicolons; the owner's rules would block it."""
     root = _clone(tmp_path, voice_reference=_voice_ref(GATE))
     code, err = _draft(root, OWNER_ONLY_BODY)
-    assert code == 0, f"her own punctuation was judged by the owner's rules: {err!r}"
+    assert code == 0, f"the user's own punctuation was judged by the owner's rules: {err!r}"
 
 
-def test_her_voice_gate_rows_block_with_her_replacement(tmp_path):
+def test_users_voice_gate_rows_block_with_their_replacement(tmp_path):
     root = _clone(tmp_path, voice_reference=_voice_ref(GATE))
     code, err = _draft(root, "That launch was awesome.\n")
     assert code == 2, err
@@ -118,7 +118,7 @@ def test_the_stacked_really_count_is_the_owners_rule_only(tmp_path):
     assert _draft(_clone(tmp_path / "b", voice_reference=_voice_ref(GATE)), body)[0] == 0
 
 
-def test_an_empty_voice_gate_means_only_her_phrase_list(tmp_path):
+def test_an_empty_voice_gate_means_only_their_phrase_list(tmp_path):
     root = _clone(tmp_path, voice_reference=_voice_ref("## Voice Gate\n\nNothing yet.\n"))
     assert _draft(root, OWNER_ONLY_BODY)[0] == 0
 
@@ -147,13 +147,13 @@ def test_a_fenced_voice_gate_heading_does_not_switch_the_rules(tmp_path):
     assert _draft(root, OWNER_ONLY_BODY)[0] == 2
 
 
-# --- E4: her phrase list blocks under either rule set ----------------------------------
+# --- E4: their phrase list blocks under either rule set --------------------------------
 
 USER_LIST = "# my corrections\n\\bI\\ read\\ how\\b\tauthored\tstate what you read and why\n"
 
 
 @pytest.mark.parametrize("gate", ["", GATE])
-def test_her_phrase_list_blocks_in_drafts(tmp_path, gate):
+def test_users_phrase_list_blocks_in_drafts(tmp_path, gate):
     root = _clone(tmp_path, voice_reference=_voice_ref(gate), user_list=USER_LIST)
     code, err = _draft(root, "I read how you scaled support.\n")
     assert code == 2, err
@@ -216,6 +216,6 @@ def test_in_a_linked_worktree_the_hook_reads_the_main_checkouts_files(tmp_path):
     (main / "data").mkdir()
     (main / "data" / "user-phrases.txt").write_text(USER_LIST, encoding="utf-8")
     wt = tmp_path / "wt"
-    assert _draft(wt, OWNER_ONLY_BODY)[0] == 0, "her Voice Gate in the main checkout was not read"
+    assert _draft(wt, OWNER_ONLY_BODY)[0] == 0, "the user's Voice Gate in the main checkout was not read"
     code, err = _draft(wt, "I read how you scaled support.\n")
     assert code == 2 and "state what you read and why" in err, err
