@@ -697,8 +697,8 @@ def own_identities(repo_root: Path) -> tuple:
     """Every user.email git sees for this checkout (local, global and system), in order.
 
     All of them, not only the effective one: one person's history can carry more than one
-    address (a repo-local one and a global one), and the effective address alone can hide
-    most of their commits. Empty when none is set or git cannot be read.
+    address (a repo-local one and a global one), and the effective address alone can miss
+    commits made under another address. Empty when none is set or git cannot be read.
     """
     ok, out, _ = _git(repo_root, "config", "--get-all", "user.email")
     if not ok:

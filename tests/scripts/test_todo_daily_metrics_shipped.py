@@ -340,7 +340,7 @@ def test_run_reports_the_ref_and_its_age(remote_setup, capsys):
 # In a clone of the public repo, origin/main is the upstream project, so after a pull
 # /checkout listed the upstream owner's merges as what she shipped today. What shipped is
 # now filtered to this checkout's own git identities (every configured user.email, local
-# and global: the owner's history carries both), and when origin/main holds none of her
+# and global: one person's history can carry more than one), and when origin/main holds none of her
 # commits it reads her current branch instead.
 def _isolate(monkeypatch, tmp_path):
     """No global or system git config: the identity comes only from the repo."""
