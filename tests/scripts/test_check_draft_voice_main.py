@@ -191,6 +191,12 @@ def _setup(monkeypatch, tmp_path, body="Thanks for the note.", to="casey@example
     monkeypatch.setattr(cdv, "SOURCE_FILE", source)
     monkeypatch.setattr(cdv, "PERSONAL_RECIPIENTS_FILE", allow)
     monkeypatch.setattr(cdv, "read_hook_command", lambda: command)
+    # Isolate from the owner's live files: a `## Voice Gate` in the real
+    # framework/voice-reference.md replaces the built-in rules (D8), and a real
+    # data/user-phrases.txt adds rows. These tests pin the built-in rules.
+    monkeypatch.setattr(cdv, "VOICE_REFERENCE", tmp_path / "absent-voice-reference.md")
+    monkeypatch.setitem(cdv.load_user_table.__globals__, "USER_TABLE_PATH",
+                        tmp_path / "absent-user-phrases.txt")
     monkeypatch.delenv("DRAFT_OVERRIDE", raising=False)
     return draft
 
