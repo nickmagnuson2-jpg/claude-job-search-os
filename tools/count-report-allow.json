@@ -108,6 +108,7 @@
   "tools/scan_jobs.py": "pre-existing at 2026-10-23, convert when next touched",
   "tools/scan_promotion_candidates.py": "pre-existing at 2026-10-23, convert when next touched",
   "tools/scorer_eval.py": "pre-existing at 2026-10-23, convert when next touched",
+  "tools/user_settings.py": "prints one setting value (haiku, sonnet or opus), not a count, so there is no reach to state (S1 2026-11-29)",
   "tools/scoring_probe.py": "pre-existing at 2026-10-23, convert when next touched",
   "tools/slide_check.py": "pre-existing at 2026-10-23, convert when next touched",
   "tools/source_check.py": "pre-existing at 2026-10-23, convert when next touched",

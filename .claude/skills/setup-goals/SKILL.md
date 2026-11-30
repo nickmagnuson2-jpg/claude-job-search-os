@@ -1,9 +1,9 @@
 ---
 name: setup-goals
-description: Identity-aware goals setup — reads professional-identity.md, derives what it can, then asks only the fields it can't infer (target titles, what you don't want, comp, stage, geography, phase, thesis) and writes data/goals.md
+description: Identity-aware goals setup — reads professional-identity.md, derives what it can, then asks only the fields it can't infer (target titles, what you don't want, comp, stage, geography, phase, thesis) and writes data/goals.md and data/location.yaml
 argument-hint: (no arguments needed)
 user-invocable: true
-allowed-tools: Read(*), Write(data/goals.md), Bash(date:*), Bash(PYTHONIOENCODING=utf-8 python3 -c:*)
+allowed-tools: Read(*), Write(data/goals.md), Bash(PYTHONIOENCODING=utf-8 python3 tools/career_scanner/company_scorer.py write-location:*), Bash(date:*), Bash(PYTHONIOENCODING=utf-8 python3 -c:*)
 ---
 
 # Setup Goals — Identity-Aware Goals File Builder
@@ -63,8 +63,9 @@ Ask for only these fields — present them as a numbered list so the candidate c
 3. **Company stage / size preference** — e.g., Series A–C, growth-stage, public, any
    [Identity rarely specifies this — almost always ask.]
 
-4. **Geographic constraint** — in-office in your city only / your wider region / remote-first / open to relocate where?
-   [Ask even if identity names a city — it might say "prefer <city>" without saying how flexible you are.]
+4. **Geographic constraint** — which city is home, which nearby towns you would commute to
+   (or not), the wider area you'd accept, and whether remote-only roles count.
+   [Ask even if identity names a city — identity might say "prefer X" without the flexibility.]
 
 5. **Comp floor** — minimum base you'd accept, and total comp target (base + bonus + equity value)
    [Identity never has this — always ask.]
@@ -105,7 +106,35 @@ Using the template from `framework/templates/goals.md` as the structure, write `
 
 For any field the candidate didn't answer, leave as TODO rather than guessing.
 
-### Step 5b: Read It Back the Way the Scans Do
+### Step 5b: Write data/location.yaml (the scan's location filter)
+
+The career scan and `/discover-companies` read the user's location policy from
+`data/location.yaml`. With no file, every location passes and the scan prints "no location
+filter set". Turn the geography answer into the policy with the writer, which checks the file
+with the scan's own loader before saving it:
+
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/career_scanner/company_scorer.py write-location \
+  --home "<home city>" --home "<its short form>" \
+  --alias "<a spelling>=<a home term>" \
+  --nearby "<commute town>" --region "<wider area>" \
+  --remote drop \
+  --check "<home city, state>" --check "<a city they would not take>" --check "Remote"
+```
+
+- `--home` (repeatable, required): the places that count as home, lowercase, including the
+  short form people write ("new york", "nyc"). Add `--not-after south` style words when a
+  nearby town's name contains the home name.
+- `--nearby`: commute towns. Companies there are kept with a flag; roles there are dropped.
+  `--region`: the wider area, kept and flagged.
+- `--remote pass` only if the user said remote-only roles count; otherwise `drop`.
+- Show the user the printed `checks` (the band each sample location gets: home, nearby,
+  region, remote, excluded) and fix the answer if one is wrong.
+- If the file already exists the writer refuses; ask the user, then rerun with `--replace`.
+- Exit 2 means the loader refused the policy (for example no `--home`): nothing was written.
+  Fix the arguments and rerun.
+
+### Step 5c: Read It Back the Way the Scans Do
 
 Run the scorer's own reader on the file you just wrote:
 
@@ -121,6 +150,7 @@ the candidate the list it printed.
 
 ```
 ✅ data/goals.md written.
+✅ data/location.yaml written (home: [home terms]; checks: [the printed bands]).
 
 Profile guard check:
 - data/profile.md: [exists ✅ / not found ⚠️]

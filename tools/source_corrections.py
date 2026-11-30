@@ -30,9 +30,12 @@ from pathlib import Path
 # advisory -- it drives the `marker` label only. EVERY HTML comment is reported regardless,
 # because an unlabelled correction is still a correction, and a whitelist of marker words is
 # exactly the kind of filter that silently drops the one case nobody anticipated.
+# A "<NAME>'S CALL" marker (whose call a choice was) matches for any name and is returned
+# as written; it held the owner's first name as a literal until S1 2026-11-29.
+CALL_MARKER = re.compile(r"\b[A-Z][A-Z-]*'S CALL\b")
 KNOWN_MARKERS = [
     "HONESTY CORRECTION", "CORRECTED", "CORRECTION", "SCOPE FLAG",
-    "ENRICHED", "OVERSTATED", "NEEDS REF", "NICK'S CALL", "ADDED", "Lesson #",
+    "ENRICHED", "OVERSTATED", "NEEDS REF", CALL_MARKER, "ADDED", "Lesson #",
 ]
 
 # Template scaffolding from framework/templates/project.md -- an unfilled prompt, not a
@@ -48,7 +51,11 @@ BULLET_RE = re.compile(r"^\s*[-*]\s+(.*)$")
 def label(comment: str) -> str | None:
     upper = comment.upper()
     for m in KNOWN_MARKERS:
-        if m.upper() in upper:
+        if isinstance(m, re.Pattern):
+            found = m.search(upper)
+            if found:
+                return found.group(0)
+        elif m.upper() in upper:
             return m
     return None
 

@@ -1,0 +1,8 @@
+# Your settings. Copy to data/settings.yaml (gitignored) and edit. With no data/settings.yaml
+# every setting has its default. Read by tools/user_settings.py.
+
+# The model the research skills' parallel subagents run on (/research-company,
+# /research-industry): haiku (default, cheapest), sonnet or opus. Every subagent spends
+# your plan's usage; on a Pro plan keep haiku. The synthesis step always runs on the model
+# of your own session.
+research_subagent_model: haiku

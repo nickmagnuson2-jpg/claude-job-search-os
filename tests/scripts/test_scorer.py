@@ -584,3 +584,85 @@ def test_titles_warning_when_the_open_to_work_line_is_todo(tmp_path):
 def test_no_titles_warning_when_titles_are_set():
     from tools.career_scanner.scorer import titles_warning
     assert titles_warning({"target_titles": ["Data Analyst"]}) is None
+
+
+# --- the demo goals file (O7, S1 2026-11-29) -----------------------------------------------
+# A clone that copies examples/data/ gets the demo goals.md, whose review date went stale 14
+# days after it was written, so every demo scan was unranked. The demo file says
+# "Last reviewed: demo": fresh, and every scored row says so, so it never passes silently
+# as a real review. Only that exact value; anything else unparseable is still stale.
+
+from datetime import date as _date  # noqa: E402
+
+from tools.career_scanner import scorer as _sc  # noqa: E402
+
+
+def test_the_demo_goals_file_ranks_today():
+    text = (Path(__file__).resolve().parents[2] / "examples/data/goals.md").read_text()
+    f = _sc.goals_freshness(text, _date(2026, 11, 29))
+    assert f["goals_stale"] is False and f["goals_demo"] is True
+    assert f["goals_last_reviewed"] == "demo" and f["goals_age_days"] == 0
+
+
+@pytest.mark.parametrize("value", ["Demo", "demo.", "demo-2026", "sample", "TODO"])
+def test_only_the_exact_demo_value_is_fresh(value):
+    f = _sc.goals_freshness(f"Last reviewed: {value}\n", _date(2026, 11, 29))
+    assert f["goals_stale"] is True and not f.get("goals_demo")
+
+
+def test_a_real_date_is_judged_as_before():
+    f = _sc.goals_freshness("Last reviewed: 2026-11-20\n", _date(2026, 11, 29))
+    assert f == {"goals_last_reviewed": "2026-11-20", "goals_age_days": 9, "goals_stale": False}
+
+
+def test_every_scored_row_on_demo_goals_says_so():
+    demo = {"goals_demo": True}
+    assert _sc.scored_reason(7, demo) == "score 7/10 (demo goals: run /setup-goals)"
+    assert _sc.scored_reason(7, {"goals_demo": False}) == "score 7/10"
+
+
+def _scan(tmp_path, monkeypatch, ctx):
+    """scan_all_targets with the network and the scorer stubbed (as in
+    test_role_queue_path_contract._run_scan), under the given scoring context."""
+    from tools.career_scanner import scanner as scn
+    import tools.career_scanner.dedup as dd
+    monkeypatch.setattr(scn, "load_targets", lambda root: [{"name": "Acme", "ats": "ashby", "slug": "acme"}])
+    monkeypatch.setattr(scn, "fetch_company_roles", lambda target, errors=None, cuts=None: [
+        {"title": "Ops Lead", "company": "Acme", "url": "https://b/1", "location": ""}])
+    monkeypatch.setattr(scn.time, "sleep", lambda *_: None)
+    monkeypatch.setattr(_sc, "load_scoring_context", lambda root, today=None: ctx)
+    monkeypatch.setattr(_sc, "score_role", lambda role, c: 7)
+    monkeypatch.setattr(dd, "load_pipeline_entries", lambda root: [])
+    return scn.scan_all_targets(tmp_path)
+
+
+def test_the_career_scan_marks_every_role_ranked_on_demo_goals(tmp_path, monkeypatch):
+    out = _scan(tmp_path, monkeypatch, {"goals_stale": False, "goals_demo": True})
+    assert out["goals_demo"] is True
+    assert [r["goals_note"] for r in out["roles"]] == [_sc.DEMO_NOTE]
+
+
+def test_real_goals_add_no_note(tmp_path, monkeypatch):
+    out = _scan(tmp_path, monkeypatch, {"goals_stale": False})
+    assert out["goals_demo"] is False and "goals_note" not in out["roles"][0]
+
+
+def test_a_scan_jobs_row_on_demo_goals_carries_the_demo_note(tmp_path):
+    # /scan-jobs builds its own row reason (tools/scan_jobs.py); on the demo goals file
+    # every listed row says so, through scorer.scored_reason.
+    import json as _json
+    import subprocess as _sp
+    import sys as _sys
+    repo = Path(__file__).resolve().parents[2]
+    root = tmp_path / "repo"
+    (root / "data").mkdir(parents=True)
+    (root / "data/goals.md").write_text((repo / "examples/data/goals.md").read_text())
+    ad = {"title": "Account Executive", "company": "Acme", "location": "",
+          "url": "https://jobs.example.com/1", "description": "Enterprise SaaS sales."}
+    env = {k: v for k, v in os.environ.items() if k != "JOBSEARCH_LOCATION_CONFIG"}
+    r = _sp.run([_sys.executable, str(repo / "tools/scan_jobs.py"), "assess", "--repo-root",
+                 str(root)], input=_json.dumps([ad]), capture_output=True, text=True,
+                env={**env, "PYTHONIOENCODING": "utf-8"})
+    out = _json.loads(r.stdout)
+    row = (out.get("new") or out.get("cached"))[0]
+    assert row["reason"].startswith("score ") and row["reason"].endswith(f"({_sc.DEMO_NOTE})"), row
