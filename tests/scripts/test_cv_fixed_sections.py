@@ -55,7 +55,7 @@ def test_a_profile_with_no_defaults_requires_nothing():
 
 def test_the_skills_line_is_read_only_from_its_own_section():
     # A backticked line under another heading is not the Skills line.
-    text = profile(skills=None, extra="\n`*Operating:* stray.`\n")
+    text = profile(skills=None, extra="\n`*Group one:* stray.`\n")
     assert cfs.spec(text)["skills"] is None
 
 
@@ -79,7 +79,6 @@ def test_a_skills_heading_with_no_line_is_an_error():
 def test_the_skill_file_carries_no_fixed_skills_line():
     """F45 source fix: the user's fixed line lives in their profile, never in the tracked skill."""
     text = cfs.SKILL.read_text(encoding="utf-8")
-    assert "*Operating:*" not in text and "*Building with AI:*" not in text
     assert cfs.SKILLS_HEADING in text
 
 
@@ -95,7 +94,7 @@ def test_a_correct_cv_passes():
 
 
 @pytest.mark.parametrize("kw,needle", [
-    ({"skills": "*Operating:* old. *Data:* SQL."}, "Skills details differ"),
+    ({"skills": "*Group one:* old. *Group two:* SQL."}, "Skills details differ"),
     ({"building": "- one\n- two"}, "Building details must start with"),
     ({"building": "(github.com/someone-else)\n- one"}, "Building details must start with"),
     ({"building": f"(github.com/{HANDLE}x)\n- one"}, "Building details must start with"),

@@ -126,7 +126,7 @@ When the candidate's source data uses accurate but different terminology from a 
 
 ### Summary Discipline
 
-- **The opener must be a line the candidate can stand behind — true and ownable, not abstract assertion.** Avoid hollow consultant-fluff ("turns ambiguous business problems into shipped solutions", "results-driven leader who delivers impact"). Ground it in who the candidate actually is and what they actually do. The test: could the candidate say this sentence out loud, in his own voice, without flinching?
+- **The opener must be a line the candidate can stand behind — true and ownable, not abstract assertion.** Avoid hollow consultant-fluff ("turns ambiguous business problems into shipped solutions", "results-driven leader who delivers impact"). Ground it in who the candidate actually is and what they actually do. The test: could the candidate say this sentence out loud, in their own voice, without flinching?
 - **Do NOT stuff the summary with metrics to "prove" the opener.** When the candidate says "back it up," that means *make it true and ownable*, not add a dollar figure. Numbers live in the bullets; the summary establishes identity and positioning. Origin: an abstract opener was over-corrected by jamming in a dollar figure the candidate did not want to lead with. See [[feedback_cv_summary_must_be_standable]] and a recorded correction: give the candidate beats, not a polished script (private memory).
 - **No location in the summary.** Location lives in the header. A trailing "[City], in-person or hybrid" in the summary is redundant — cut it.
 - Keep to ~3 sentences (identity, current role, one differentiator). Watch for a single word ("cross-functional", "operator") repeating across the sentences.
@@ -300,7 +300,7 @@ The "Avoid Self-Sabotage" rules above apply to answers, and one addition specifi
 - "This was internal to [employer]" reads as *no client experience*.
 - Flagging a target as not-yet-a-result reads as *no result*.
 
-All three are correct and must stay true under a direct question in an interview. **None of them needs to be volunteered in a screening artifact.** Precision about what the candidate did is not the same as narrating what he did not do. Rewriting a negation into a positive assignment ("X owned delivery" instead of "I did not do delivery") does not fix this: it is the same information and a filtering screener reads it the same way.
+All three are correct and must stay true under a direct question in an interview. **None of them needs to be volunteered in a screening artifact.** Precision about what the candidate did is not the same as narrating what they did not do. Rewriting a negation into a positive assignment ("X owned delivery" instead of "I did not do delivery") does not fix this: it is the same information and a filtering screener reads it the same way.
 
 ### Close every application with a loop-log entry (mandatory, at the close of the run)
 
