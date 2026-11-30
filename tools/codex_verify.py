@@ -30,7 +30,7 @@ mattering, and the discount rule becomes structural instead of something to reme
 
 THE OUTPUT HAS A CONSUMER
 -------------------------
-owner ruling, 2026-09-03: "I want to make sure that we don't fall into the same trap as
+The owner's ruling, 2026-09-03: "I want to make sure that we don't fall into the same trap as
 yesterday, making sure that the output there actually feeds into something else." That
 trap is precise: the career scanner scored ~30 roles a night for three weeks into a file
 nothing read. So this tool does not merely write a report. Every run appends a ledger
@@ -49,7 +49,7 @@ import tempfile
 import time
 import sys
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -473,6 +473,24 @@ def resolve_binary(name: str) -> str:
         f"{name!r} not found on PATH or in {[str(d) for d in EXTRA_BIN_DIRS]}. "
         f"The verifier cannot run, and a missing verifier must never be reported as a "
         f"clean review. Install it, or pass --model with one that is present.")
+
+
+# Exit code for a run skipped because the reviewer's CLI is not installed here (S1 item 3):
+# distinct from every refusal and failure code, so a skill can say "skipped" and continue.
+SKIPPED_RC = 6
+
+
+def missing_reviewer(model: str) -> str:
+    """'' when the model's CLI resolves; otherwise the skip line to print. A second user may
+    have no Codex or Grok at all: the review did not run, which is said, and it is never
+    a clean review (no ledger row is written)."""
+    try:
+        resolve_binary(MODELS[model].argv[0])
+        return ""
+    except RuntimeError:
+        return (f"skipped: no key for {MODELS[model].family} ({model}): "
+                f"{MODELS[model].argv[0]!r} is not installed here, so this review did not run. "
+                f"It is not a clean review and no ledger row was written.")
 
 
 def image_argv(model: str, images: list[Path]) -> list[str]:
@@ -1358,7 +1376,7 @@ def refuse_guard_review_without_bar(paths, bar: str) -> str:
         "Rule: memory feedback_set_the_bar_before_a_bypass_review.md")
 
 
-def gate_requirement(paths, model: str) -> str:
+def gate_requirement(paths, model: str, today: date | None = None) -> str:
     """What the pre-push gate will demand for these paths, and whether this run counts.
 
     Printed before dispatch so the reviewer is chosen against the gate, not discovered
@@ -1374,8 +1392,12 @@ def gate_requirement(paths, model: str) -> str:
     family = MODELS[model].family
     outside = sorted(f"{name}={m.family}" for name, m in MODELS.items()
                      if m.family != gate.AUTHOR_FAMILY)
-    counts = ("does NOT count (same family as the author)" if family == gate.AUTHOR_FAMILY
-              else "counts as one")
+    # Inside the sole-reviewer window (owner ruling L1 c, 2026-11-29) the gate takes an
+    # author-family row for every slot, so this run counts; outside it, it does not.
+    counts = ("counts as one" if family != gate.AUTHOR_FAMILY
+              else f"counts for every slot until {gate.FABLE_SOLE_UNTIL.isoformat()} "
+                   f"(sole-reviewer window)" if gate.fable_sole_active(today)
+              else "does NOT count (same family as the author)")
     return (f"GATE: tier {tier} ({reason}) for {', '.join(triggers)}.\n"
             f"Push needs {need} distinct model family(ies) outside {gate.AUTHOR_FAMILY} "
             f"({', '.join(outside)}), each recorded after the newest pushed commit. "
@@ -1463,6 +1485,12 @@ def main(argv=None) -> int:
         # prints nothing (test_main_prints_nothing_for_a_path_the_gate_ignores).
         print(requirement, file=sys.stderr)
         print(open_p0_line(args.repo_root, args.paths), file=sys.stderr)
+
+    if not args.print_only:
+        skipped = missing_reviewer(args.model)
+        if skipped:
+            print(skipped)
+            return SKIPPED_RC
 
     # Before anything else: a verifier pointed at a mutated tree reviews fiction.
     if not args.print_only:

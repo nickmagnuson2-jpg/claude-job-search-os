@@ -45,7 +45,7 @@ from tools.career_scanner.scanner import geo_ok  # noqa: E402
 from tools.career_scanner.company_scorer import (  # noqa: E402
     LOCATION_CONFIG_ENV, LocationConfigError, current_policy, location_filter_note)
 from tools.career_scanner.scorer import (  # noqa: E402
-    fit_overlay_warning, load_scoring_context, score_role, unranked_reason)
+    fit_overlay_warning, load_scoring_context, score_role, scored_reason, unranked_reason)
 
 CACHE = Path(".claude/skills/scan-jobs/cache.md")
 REQUIRED = ("title", "company")
@@ -216,7 +216,7 @@ def assess(ads: list, root: Path) -> dict:
         if not located:
             reason = "location excluded"
         else:
-            reason = unranked_reason(ctx) if stale else f"score {score}/10"
+            reason = unranked_reason(ctx) if stale else scored_reason(score, ctx)
         # A title is not a posting: the same title names opposite jobs (the team doing the
         # work vs the team supporting it). With no description copied, the ad is listed,
         # tagged, and never proposed for the pipeline.

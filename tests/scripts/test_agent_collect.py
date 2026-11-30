@@ -151,7 +151,7 @@ def test_a_known_non_sf_bay_location_is_not_labelled_unverified():
     low = block.lower()
     assert "unverified" not in low, (
         f"a KNOWN Bay-Area location must not be reported as unverified. Got: {block!r}")
-    assert "bay" in low, "the band the reader needs is which geography, not that a flag fired"
+    assert "region" in low, "the band the reader needs is which geography, not that a flag fired"
 
 
 def test_unknown_band_still_says_unverified():

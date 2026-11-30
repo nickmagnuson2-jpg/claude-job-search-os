@@ -49,8 +49,8 @@ tools/.cross-model-ledger.jsonl*
 tools/.cross-model-ledger*
 tools/.role-queue.json
 tools/.company-queue.json
-# sent_artifact_check.py state (last run date) and its bio-URL config (Nick's own
-# profile handles). Glob so a .tmp or Finder duplicate is ignored too.
+# sent_artifact_check.py state (last run date) and its bio-URL config (the owner's
+# own profile handles). Glob so a .tmp or Finder duplicate is ignored too.
 tools/.sent-artifact-*
 tools/.career_seen.json*
 tools/.session-mutations.json
@@ -99,7 +99,7 @@ tools/.daily_stoic_state*
 # Scan-jobs evaluated-ads cache (personal, regenerated)
 /.claude/skills/scan-jobs/cache.md
 
-# Personal frameworks (Nick's IP / personal-OS infra — local + private, backed up via backup-data.sh)
+# Personal frameworks (the owner's IP / personal-OS infra — local + private, backed up via backup-data.sh)
 /framework/slide-craft-mckinsey.md
 /framework/problem-solving-mckinsey.md
 /framework/personal-vs-job-os-architecture.md

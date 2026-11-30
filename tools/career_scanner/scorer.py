@@ -217,13 +217,25 @@ def _extract_target_titles(text: str) -> list[str]:
     return []
 
 
+# The demo goals file (examples/data/goals.md) says "Last reviewed: demo". A clone that copies
+# the demo data ranks its first scan, and every scored row says "demo goals" (scored_reason),
+# so the demo never passes as a real review. Only this exact value (O7, S1 2026-11-29).
+DEMO_REVIEWED = "demo"
+DEMO_NOTE = "demo goals: run /setup-goals"
+
+
 def goals_freshness(text: str, today: date) -> dict:
     """Whether goals.md was reviewed within GOALS_FRESH_DAYS of `today`.
 
     A missing, unparseable or future date is stale: a check that cannot read the date
-    must not pass (a typo in the future would otherwise hide staleness for good).
+    must not pass (a typo in the future would otherwise hide staleness for good). The one
+    exception is the exact value DEMO_REVIEWED, the demo file's: fresh, and only that result
+    carries goals_demo (True), so every other result is the same dict as before.
     """
     m = _LAST_REVIEWED.search(text or "")
+    if m and m.group(1) == DEMO_REVIEWED:
+        return {"goals_last_reviewed": DEMO_REVIEWED, "goals_age_days": 0,
+                "goals_stale": False, "goals_demo": True}
     try:
         reviewed = date.fromisoformat(m.group(1)) if m else None
     except ValueError:
@@ -234,6 +246,11 @@ def goals_freshness(text: str, today: date) -> dict:
     age = (today - reviewed).days
     return {"goals_last_reviewed": reviewed.isoformat(), "goals_age_days": age,
             "goals_stale": age > GOALS_FRESH_DAYS}
+
+
+def scored_reason(score, ctx: dict) -> str:
+    """The reason a ranked role carries: its score, and the demo note on demo goals."""
+    return f"score {score}/10" + (f" ({DEMO_NOTE})" if ctx.get("goals_demo") else "")
 
 
 def unranked_reason(ctx: dict) -> str:

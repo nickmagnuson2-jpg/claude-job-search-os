@@ -38,6 +38,12 @@ PYTHONIOENCODING=utf-8 python3 tools/codex_verify.py \
 `--print-only` assembles the prompt without spending a run. `--mode diverge` for the
 independent form.
 
+**A reviewer that is not installed is skipped, said so, and the step continues.** When the
+model's CLI is missing (a user with no Codex or Grok), `codex_verify.py` prints
+`skipped: no key for <provider> (<model>)` and exits 6, writing no ledger row. Tell the user that line,
+run the next model in the step, and never report the skipped one as a clean review. A
+push the gate qualifies still needs its required families; a skip does not count as one.
+
 **Reviewing a plan before any code exists:** omit `--paths`. A verify run refuses a tracked path
 with no diff (and an untracked or missing one), because the ledger would record it as reviewed
 when no diff was sent; gitignored files are exempt. Inline the plan text in `--target`. Naming

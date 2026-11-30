@@ -279,6 +279,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `duet_snapshot.py` | Daily Markdown snapshot of job-search state for a proactive agent. |
 | `engagement_runs.py` | How many times has the analysis method actually been run, and how far did each run get? |
 | `exa_search.py` | Exa neural-search wrapper. Its docstring names /research-company Agent 6, but that skill now makes Agent 6 web-only (no Exa); Agents 1-5 use the Exa MCP tools. |
+| `explain_block.py` | Find the newest hook block in a Claude Code session transcript and name its `docs/guardrails/` page (read-only; used by `/explain`). |
 | `extract_decisions.py` | Extract an operator's verbatim decisions from a frame, a process log and session transcripts, with the query that surfaced each one. |
 | `fetch_source_email.py` | pull ONE labeled email full-body for the source-email curation workflow. |
 | `fetch_x_source.py` | pull an X (Twitter) post or X Article into the job-search OS. |
@@ -350,6 +351,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `voice_corpus_audit.py` | Falsifiable test for the two-tier capture principle. |
 | `voice_extract.py` | Pull labeled Gmail emails, clean to prose-only, save corpus. |
 | `voice_features.py` | Compute quantitative voice features across data/voice-corpus/. |
+| `user_settings.py` | The user's settings from the gitignored `data/settings.yaml` (template `examples/data/settings.yaml`). `get research_subagent_model` prints haiku, sonnet or opus (default haiku); `/research-company` and `/research-industry` pass it as their subagents' model. A bad value exits 2 naming the file. |
 | `setup_voice.py` | The deterministic half of `/setup-voice`: ingest pasted emails or dictated answers into a voice corpus, hold up to 3 sent emails out, check them against the rest. |
 | `wispr_pull.py` | Pull Wispr Flow Notes (the synced phone+desktop thoughts feature) into the Obsidian vault inbox as voice-pure markdown. |
 | `workstream_probe.py` | small, generic probes for data/workstreams/*.md. |
