@@ -6,16 +6,16 @@ Why it exists (feedback_never_template_a_cv_off_a_prior_cv, gate tripped 2026-09
 the second carried an old Skills line. Sections of ADDITIONAL INFORMATION that the user has
 fixed are not tailored, so a mechanical comparison settles them.
 
-The fixed lines are the USER's, read from her own data/profile.md at call time (F45,
+The fixed lines are the USER's, read from their own data/profile.md at call time (F45,
 2026-11-29: this file used to read one person's Skills line from the tracked skill, so any
-other user could pass only by putting that person's skills on her CV). Each check runs only
-when her profile sets it:
+other user could pass only by putting that person's skills on their CV). Each check runs only
+when their profile sets it:
 
   * `## CV defaults: Skills line` holding exactly one backticked line: the CV's Skills
     details must EQUAL that line.
   * `## CV defaults: Building bullets` present: the CV needs a Building entry; when the
     profile also has a `- **GitHub:**` line, the entry must START WITH
-    "(github.com/<her handle>)"; without one it must still open with a lead line, never
+    "(github.com/<their handle>)"; without one it must still open with a lead line, never
     empty and never with "- " (RenderCV renders a leading "- " literally).
 
 Any other `## CV defaults:` heading, or a known one twice, is an error (exit 1): a near-miss
@@ -72,7 +72,7 @@ def _section(text: str, heading: str) -> str | None:
 
 
 def spec(profile_text: str) -> dict:
-    """The user's fixed-section requirements from her profile text."""
+    """The user's fixed-section requirements from their profile text."""
     seen = [m.group(1) for m in _DEFAULTS_HEADING.finditer(profile_text)]
     unknown = [h for h in seen if h not in KNOWN_HEADINGS]
     if unknown:

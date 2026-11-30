@@ -1,8 +1,8 @@
 """9b: tools/cv_fixed_sections.py blocks a CV whose fixed sections came from an older CV.
 
-The fixed lines are the USER's, read from her own data/profile.md `## CV defaults` sections
+The fixed lines are the USER's, read from their own data/profile.md `## CV defaults` sections
 (F45, 2026-11-29: a second user could pass the gate only by copying the owner's Skills line
-and Building entry onto her CV). A user with no defaults gets no fixed-section requirement.
+and Building entry onto their CV). A user with no defaults gets no fixed-section requirement.
 
 Placeholder CV content only (public repo).
 """
@@ -17,7 +17,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools"))
 import cv_fixed_sections as cfs  # noqa: E402
 
-SKILLS = "*Operating:* a, b. *Data:* SQL. *Building with AI:* c."
+SKILLS = "*Group one:* a, b. *Group two:* SQL. *Group three:* c."
 HANDLE = "example-user"
 
 
@@ -77,7 +77,7 @@ def test_a_skills_heading_with_no_line_is_an_error():
 
 
 def test_the_skill_file_carries_no_fixed_skills_line():
-    """F45 source fix: the user's fixed line lives in her profile, never in the tracked skill."""
+    """F45 source fix: the user's fixed line lives in their profile, never in the tracked skill."""
     text = cfs.SKILL.read_text(encoding="utf-8")
     assert "*Operating:*" not in text and "*Building with AI:*" not in text
     assert cfs.SKILLS_HEADING in text
@@ -156,11 +156,11 @@ def test_cli_exit_codes(tmp_path):
     assert noprof.returncode == 1 and "cannot read" in noprof.stderr
 
 
-def test_cli_a_second_user_with_no_defaults_passes_her_own_cv(tmp_path):
-    """F45 origin: her CV, with her own skills and no Building entry, exits 0."""
-    her_cv = {"cv": {"sections": {"ADDITIONAL INFORMATION": [
+def test_cli_a_second_user_with_no_defaults_passes_their_own_cv(tmp_path):
+    """F45 origin: their CV, with their own skills and no Building entry, exits 0."""
+    user_cv = {"cv": {"sections": {"ADDITIONAL INFORMATION": [
         {"label": "Skills", "details": "SQL, Python, Tableau"}]}}}
-    r = _run(tmp_path, her_cv, prof=profile(skills=None, building=False, github=None))
+    r = _run(tmp_path, user_cv, prof=profile(skills=None, building=False, github=None))
     assert r.returncode == 0, r.stderr
     assert "Skills: not checked" in r.stdout and "Building: not checked" in r.stdout
 
@@ -175,15 +175,11 @@ def test_the_skill_runs_it_before_the_first_render():
     assert i < text.index("### Step 9b: Render PDF")
 
 
-def test_the_skill_carries_no_owner_specific_cv_rule():
-    """The owner's CV rulings moved to his own profile (2026-11-29, ORG f6 under the owner's
-    standing approval). The skill states each rule generically and points at the profile."""
-    text = cfs.SKILL.read_text(encoding="utf-8")
-    for owner_only in ("*Building with AI:*", "call center", "GenAI-workshop", "job-search agent system",
-                       "how-i-work-with-ai", "Lane A", "Lane-A"):
-        assert owner_only not in text, owner_only
+def test_the_skill_and_framework_point_at_the_profile_defaults():
+    skill = cfs.SKILL.read_text(encoding="utf-8")
     for heading in ("Skills line", "Summary voice", "Building bullets", "Building rules", "Rules"):
-        assert f"## CV defaults: {heading}" in text, heading
+        assert f"## CV defaults: {heading}" in skill, heading
+    assert "## CV defaults" in FRAMEWORK.read_text(encoding="utf-8")
 
 
 # ------------------------------------------------------------------ Fable r1 (2026-11-29)
@@ -232,15 +228,44 @@ def test_the_skill_scaffold_makes_the_github_line_conditional():
 FRAMEWORK = REPO / "framework" / "application-workflow.md"
 
 
-def test_the_framework_carries_no_owner_specific_cv_rule():
-    """F1: generate-cv applies this framework, which still fixed the Skills line and the
-    ADDITIONAL INFORMATION section to the owner's content."""
-    text = FRAMEWORK.read_text(encoding="utf-8")
-    for owner_only in ("*Operating*", "executive presentations", "AI-app bullet",
-                       "agent-system bullet", "Additional Information spec",
-                       "fixed line in the generate-cv spec"):
-        assert owner_only not in text, owner_only
-    assert "## CV defaults" in text
+OLD_REV = "71807344"   # main on 2026-11-29, the last commit whose files fixed one person's CV
+# Lines at OLD_REV that held one person's CV rules and left the skill and framework on this
+# branch. Line numbers in an immutable commit, so the needles never sit in this file's text.
+OWNER_LINES = {
+    ".claude/skills/generate-cv/SKILL.md":
+        [125, 128, 129, 130, 131, 133, 134, 135, 137, 138, 140, *range(155, 163), *range(165, 172)],
+    "framework/application-workflow.md": [136, 137, 138, 139, 140, 144, 149, 216, 247, 248],
+}
+
+
+def _git(*args):
+    return subprocess.run(["git", *args], cwd=str(REPO), capture_output=True, text=True, timeout=60)
+
+
+def _old_text(path):
+    """The file at OLD_REV. A shallow clone lacks the commit: skip with the reason. Any other
+    failure to read it fails, so the check can never pass by not running."""
+    shallow = _git("rev-parse", "--is-shallow-repository")
+    if shallow.returncode == 0 and shallow.stdout.strip() == "true":
+        pytest.skip(f"shallow clone: {OLD_REV} is not available, so the removed lines cannot be read")
+    anc = _git("merge-base", "--is-ancestor", OLD_REV, "HEAD")
+    assert anc.returncode == 0, f"{OLD_REV} is not an ancestor of HEAD: {anc.stderr.strip()}"
+    shown = _git("show", f"{OLD_REV}:{path}")
+    assert shown.returncode == 0, f"cannot read {OLD_REV}:{path}: {shown.stderr.strip()}"
+    return shown.stdout
+
+
+@pytest.mark.parametrize("path", sorted(OWNER_LINES))
+def test_no_removed_owner_cv_line_comes_back(path):
+    """F45 and Fable r1 F1: one person's CV rules left the tracked skill and framework for
+    that person's own gitignored profile. None of those lines may return verbatim (a revert,
+    or a copy from an old CV spec)."""
+    old = _old_text(path).split("\n")
+    now = (REPO / path).read_text(encoding="utf-8")
+    needles = [old[n - 1].strip() for n in OWNER_LINES[path]]
+    assert all(len(x) >= 20 for x in needles), "a pinned line is too short to be a needle"
+    back = [x[:60] for x in needles if x in now]
+    assert back == [], back
 
 
 @pytest.mark.parametrize("spacing", ["## CV defaults:  Skills line", "## CV defaults:Skills line",
