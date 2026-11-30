@@ -33,8 +33,8 @@ and load, and the row is the record that it did. FRESH means now < expires_at. A
 not consumed when a run starts: a run that fails in its first minute can be restarted under
 the same grant, and the window (default 20 minutes, at most 120) bounds that.
 
-The main checkout is the parent of `git rev-parse --git-common-dir`, so a grant written from
-any worktree lands in the one file the hook reads.
+The main checkout comes from vault_paths.main_checkout (the repo's one definition), so a grant
+written from any worktree lands in the one file the hook reads.
 """
 from __future__ import annotations
 
@@ -47,6 +47,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from inbox_lock import file_lock  # noqa: E402
+from vault_paths import main_checkout as _vault_main_checkout  # noqa: E402
 
 KINDS = ("suite", "mutation")
 GRANTS = Path("output") / "heavy-grants" / "grants.jsonl"
@@ -80,13 +81,15 @@ def toplevel(path) -> Path:
 
 
 def main_checkout(path) -> Path:
-    """The main checkout of the repository holding `path` (git-common-dir's parent)."""
+    """The main checkout of the repository holding `path`. The top level comes from git, so
+    any directory inside a checkout works and a path outside one raises not_a_repo (the hook
+    and the CLI rely on that); placing the main checkout from a linked worktree is
+    vault_paths.main_checkout, the repo's one definition (test_main_checkout_single_source)."""
     r = subprocess.run(["git", "-C", str(Path(path).expanduser()), "rev-parse",
-                        "--path-format=absolute", "--git-common-dir"],
-                       capture_output=True, text=True)
+                        "--show-toplevel"], capture_output=True, text=True)
     if r.returncode != 0 or not r.stdout.strip():
         raise GrantError("not_a_repo", f"{path} is not inside a git checkout")
-    return Path(r.stdout.strip()).resolve().parent
+    return Path(_vault_main_checkout(Path(r.stdout.strip()))).resolve()
 
 
 def grants_file(path) -> Path:
