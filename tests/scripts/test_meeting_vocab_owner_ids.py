@@ -74,7 +74,7 @@ def test_the_module_imports_as_part_of_the_tools_package():
 
 
 def test_a_missing_sealed_config_message_covers_a_lost_file_and_a_new_user(monkeypatch, tmp_path):
-    """SU-23 (2026-11-29): the message told a second user to "restore" a file she never had.
+    """SU-23 (2026-11-29): the message told a second user to "restore" a file they never had.
     Fable r3 P0 on the first fix: telling everyone to create it empty invites the owner, whose
     file is lost or absent in a linked worktree, to switch sealing off (an empty file seals
     nothing). A missing file cannot be told apart from a lost one, so the message carries both
