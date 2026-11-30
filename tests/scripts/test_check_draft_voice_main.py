@@ -472,3 +472,40 @@ def test_running_the_script_blocks_a_bad_draft(tmp_path):
                        input=payload, capture_output=True, text=True, env=env, timeout=60)
     assert r.returncode == 2, r.stderr
     assert "voice anti-patterns" in r.stderr
+
+
+# --- r1b.F2: an unclosed fence must not hide the Voice Gate silently ------------------
+# A fence opened above `## Voice Gate` and never closed swallowed the section: no rules
+# and no message, where the old hook fell back to the owner's rules. Now it blocks.
+
+# A ~~~ fence is closed only by ~~~, so the ``` block below stays inside it: the
+# '## Voice Gate' heading and its rows are all hidden in a fence that never closes.
+UNCLOSED_ABOVE_GATE = ("# Voice\n\n## Voice Rules\n\n~~~\nan example never closed\n\n"
+                       "## Voice Gate\n\npleasantry-check: on\n\n```\n\\bawesome\\b\tall\tx\n```\n")
+
+
+def test_an_unclosed_fence_hiding_the_voice_gate_raises(tmp_path):
+    ref = tmp_path / "voice-reference.md"
+    ref.write_text(UNCLOSED_ABOVE_GATE, encoding="utf-8")
+    with pytest.raises(cdv.TableError) as exc:
+        cdv.load_voice_gate(ref)
+    assert "fence" in str(exc.value) and "Voice Gate" in str(exc.value)
+
+
+def test_an_unclosed_fence_hiding_the_voice_gate_blocks_the_draft(monkeypatch, tmp_path, capsys):
+    _setup(monkeypatch, tmp_path, body="Thanks for the note.", gate=UNCLOSED_ABOVE_GATE)
+    code, err = _main(capsys)
+    assert code == 2, err
+    assert "cannot read your rules" in err and "fence" in err, err
+
+
+def test_a_closed_fence_holding_a_voice_gate_line_still_does_not_switch(tmp_path):
+    ref = tmp_path / "voice-reference.md"
+    ref.write_text("## Voice Rules\n\n```\n## Voice Gate\n```\n", encoding="utf-8")
+    assert cdv.load_voice_gate(ref) is None
+
+
+def test_an_unclosed_fence_with_no_voice_gate_inside_it_is_not_an_error(tmp_path):
+    ref = tmp_path / "voice-reference.md"
+    ref.write_text("## Voice Rules\n\n```\nnever closed, no gate below\n", encoding="utf-8")
+    assert cdv.load_voice_gate(ref) is None
