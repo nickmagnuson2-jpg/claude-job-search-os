@@ -304,6 +304,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `memory_prepass.py` | the deterministic stage of the memory-mining pipeline. |
 | `memory_usage.py` | When did each memory rule file's text last enter a session? (nightly, from transcripts) |
 | `merge_mining_verdicts.py` | turn per-agent mining records into one verdict file. |
+| `model_experiment.py` | Sonnet vs Opus paired-experiment harness (S5): writes the preregistration once and stamps its sha256 into every runs/scores row, picks a seeded task sample from workstream next items, runs both arms headless in fresh clones under a per-arm budget cap and the $700 runs stop, scores each arm blind, and analyses quality per dollar with a paired t-test. Real pairs refuse while PHASE2_OPEN is False. |
 | `morning_page.py` | the plain morning page (D5): one static local HTML file for the laptop. |
 | `mutation_linemap.py` | which tests execute which lines of ONE file, via sys.monitoring. |
 | `mutation_state.py` | the ONE definition of where mutation work lives. |
