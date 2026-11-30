@@ -107,6 +107,18 @@ def _norm(path: str, cwd: str = "") -> str:
     return os.path.normpath(p) if p else p
 
 
+def _is_memory_dir(path: str) -> bool:
+    """The path is the memory folder itself, compared by file identity (a case-variant or
+    symlinked spelling counts), falling back to real-path equality when either is missing."""
+    if not path:
+        return False
+    m = str(memory_dir())
+    try:
+        return os.path.samefile(path, m)
+    except OSError:
+        return os.path.realpath(path) == os.path.realpath(m)
+
+
 def in_scope(path: str, cwd: str = "") -> bool:
     """A memory rule file: an .md directly in the live memory folder, not an index."""
     p = Path(_norm(path, cwd))      # "" normalises to "", whose parent is "."
@@ -201,11 +213,16 @@ def _python_writes(inline: str, cwd: str, scope, names_scope) -> bool | None:
     if w.strict and any(_UNKNOWN in t for t in targets):
         return True                                   # chdir or argparse: every target known
 
+    # A copy or move whose destination IS the folder lands a rule file in it (Fable r3 F1,
+    # P0: main's regex rule blocked every such script). So the folder itself is in scope, by
+    # file identity, and an unknown path whose last component could be the folder is too.
     def may_be(t: str, d: str) -> bool:
         if _UNKNOWN not in t:
-            return scope(_norm(t, d)) or names_scope(t)
-        base = t.rsplit("/", 1)[-1]
-        return _UNKNOWN in base or bool(_SCOPE_NAME.match(base))
+            n = _norm(t, d)
+            return scope(n) or names_scope(t) or _is_memory_dir(n)
+        base = t.rstrip("/").rsplit("/", 1)[-1]
+        return (_UNKNOWN in base or bool(_SCOPE_NAME.match(base))
+                or base in ("", ".", "..", memory_dir().name))
     return any(may_be(t, d) for i, t in enumerate(targets) for d in w.dirs_for(i, cwd))
 
 
