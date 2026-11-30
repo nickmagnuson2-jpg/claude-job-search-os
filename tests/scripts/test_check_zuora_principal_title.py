@@ -796,3 +796,13 @@ def test_with_no_rule_nothing_is_offending_and_no_payload_is_read(monkeypatch, t
         raise AssertionError("main read the payload with no rule configured")
     monkeypatch.setattr(mod, "read_payload", _no_read)
     assert mod.main() is None
+
+
+@pytest.mark.parametrize("bad", ["(unclosed", 7])
+def test_a_rule_whose_every_pattern_is_bad_marks_no_line_offending(monkeypatch, tmp_path, bad):
+    """The bad pattern blocks with its own message; it must not also become a pattern that
+    matches every line (joining an empty list of good patterns compiles to "")."""
+    _with_config(monkeypatch, tmp_path, {"title_rule": {"stale_patterns": [bad]}})
+    mod = _load_module()
+    assert mod.BAD_PATTERNS
+    assert mod.offending_lines("an ordinary clean line") == []
