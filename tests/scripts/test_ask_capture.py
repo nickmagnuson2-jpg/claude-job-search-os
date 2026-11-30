@@ -487,3 +487,113 @@ def test_main_returns_zero_for_report_and_hook(tmp_path, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["rows"] == 0
     _fake_payload(monkeypatch, ok=False, error="empty stdin")
     assert ac.main(["hook"]) == 0
+
+
+# ---------------------------------------------------------------- default transcript folders (S6, 11-29b)
+# /checkout runs the backfill nightly. Naming the folders in the public skill would print one
+# machine's home path; with no --transcripts, backfill resolves them itself.
+
+def _session_folder(cfg, name, cwd):
+    d = cfg / "projects" / name
+    d.mkdir(parents=True)
+    (d / "t.jsonl").write_text(json.dumps({"type": "x"}) + "\n" + json.dumps({"cwd": str(cwd)}) + "\n",
+                               encoding="utf-8")
+    return d
+
+
+def test_backfill_with_no_folders_reads_only_this_repos_folders(tmp_path, monkeypatch):
+    """Fable r1 F4 (P1): a '*claude-worktrees*' glob matched every repository's worktree session
+    folders, so another repo's chat-box answers would be sealed into this queue's ledger."""
+    import subprocess as sp
+    cfg = tmp_path / "cfg"
+    root = tmp_path / "repo"
+    root.mkdir()
+    sp.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
+    sp.run(["git", "-C", str(root), "commit", "-q", "--allow-empty", "-m", "x"], check=True,
+           env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@x",
+                "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@x"})
+    sp.run(["git", "-C", str(root), "branch", "gone-branch"], check=True)
+    wt = tmp_path / "wts" / "live-wt"
+    sp.run(["git", "-C", str(root), "worktree", "add", "-q", "-b", "live-wt", str(wt)], check=True)
+    other = tmp_path / "other"
+    (other / ".git").mkdir(parents=True)
+    main_dir = cfg / "projects" / str(root).replace("/", "-")
+    main_dir.mkdir(parents=True)
+    ours_live = _session_folder(cfg, "-x-claude-worktrees-live-wt", wt)
+    ours_gone = _session_folder(cfg, "-x-claude-worktrees-gone-branch", tmp_path / "wts" / "gone-branch")
+    ours_inside = _session_folder(cfg, "-x-claude-worktrees-agent-1", root / ".claude" / "worktrees" / "agent-1")
+    foreign = _session_folder(cfg, "-y-claude-worktrees-feature", other)
+    foreign_gone = _session_folder(cfg, "-y-claude-worktrees-nope", tmp_path / "wts" / "not-a-branch")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cfg))
+    got = ac.default_transcript_dirs(root)
+    assert main_dir in got and ours_live in got and ours_gone in got and ours_inside in got
+    assert foreign not in got and foreign_gone not in got
+
+
+def test_backfill_cli_runs_without_transcripts(tmp_path, monkeypatch):
+    cfg = tmp_path / "cfg"
+    (cfg / "projects").mkdir(parents=True)
+    led = tmp_path / "asks.jsonl"
+    env = dict(os.environ, CLAUDE_CONFIG_DIR=str(cfg), PYTHONIOENCODING="utf-8")
+    p = subprocess.run([sys.executable, str(Path(ac.__file__)), "backfill", "--ledger", str(led)],
+                       capture_output=True, text=True, env=env, timeout=60)
+    assert p.returncode == 0, p.stderr
+    assert json.loads(p.stdout)["asks"] == 0
+
+
+# ---------------------------------------------------------------- S6 mutation survivors (11-29)
+def _fake_repo(base):
+    root = base / "repo"
+    (root / ".git").mkdir(parents=True)
+    return root
+
+
+def test_folder_cwds_skips_a_line_that_is_not_json(tmp_path):
+    """Kills ask_capture.py:177 DROP_CONTINUE (a bad first line left `o` unbound)."""
+    d = tmp_path / "f"
+    d.mkdir()
+    (d / "t.jsonl").write_text("not json\n" + json.dumps({"cwd": "/x/y"}) + "\n", encoding="utf-8")
+    assert ac._folder_cwds(d) == {"/x/y"}
+
+
+def test_branches_is_an_empty_set_when_git_cannot_run(monkeypatch, tmp_path):
+    """Kills ask_capture.py:192 RETURN_NONE (None instead of an empty set)."""
+    def boom(*a, **k):
+        raise OSError("no git")
+    monkeypatch.setattr(subprocess, "run", boom)
+    assert ac._branches(tmp_path) == set()
+
+
+def test_the_main_folder_is_listed_once_when_its_name_matches_the_worktree_glob(tmp_path, monkeypatch):
+    """Kills ask_capture.py:210 IF_FALSE and :211 DROP_CONTINUE (main folder added twice)."""
+    cfg = tmp_path / "cfg"
+    root = _fake_repo(tmp_path / "x-claude-worktrees-y")
+    main_dir = _session_folder(cfg, str(root).replace("/", "-"), root)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cfg))
+    assert ac.default_transcript_dirs(root) == [main_dir]
+
+
+def test_a_live_worktree_not_named_for_a_branch_belongs(tmp_path, monkeypatch):
+    """Kills ask_capture.py:214 IF_FALSE (a live worktree judged only by its folder name)."""
+    cfg = tmp_path / "cfg"
+    root = _fake_repo(tmp_path)
+    (root / ".git" / "worktrees" / "wt1").mkdir(parents=True)
+    wt = tmp_path / "wts" / "not-a-branch-name"
+    wt.mkdir(parents=True)
+    (wt / ".git").write_text(f"gitdir: {root}/.git/worktrees/wt1\n", encoding="utf-8")
+    ours = _session_folder(cfg, "-x-claude-worktrees-not-a-branch-name", wt)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cfg))
+    assert ours in ac.default_transcript_dirs(root)
+
+
+def test_local_branches_are_read_once_per_resolve(tmp_path, monkeypatch):
+    """Kills ask_capture.py:218 IF_TRUE (one git call per gone worktree instead of one in all)."""
+    cfg = tmp_path / "cfg"
+    root = _fake_repo(tmp_path)
+    _session_folder(cfg, "-x-claude-worktrees-gone-1", tmp_path / "wts" / "gone-1")
+    _session_folder(cfg, "-x-claude-worktrees-gone-2", tmp_path / "wts" / "gone-2")
+    calls = []
+    monkeypatch.setattr(ac, "_branches", lambda main: calls.append(main) or {"gone-1", "gone-2"})
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cfg))
+    assert len(ac.default_transcript_dirs(root)) == 2
+    assert len(calls) == 1

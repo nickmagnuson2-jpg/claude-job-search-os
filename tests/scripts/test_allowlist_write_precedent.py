@@ -31,8 +31,9 @@ SAME_SHAPE = "tools/check_draft_pleasantry.py::main::DROP_CALL::db837ff3"
 OTHER_OP = "tools/check_draft_pleasantry.py::main::IF_FALSE::db837ff3"
 OTHER_HASH = "tools/check_draft_pleasantry.py::main::DROP_CALL::0badc0de"
 EQ_SIBLING = "tools/zzz.py::main::DROP_CALL::11112222"
-# Every EQUIVALENT reason added below carries executed evidence (S2, 2026-11-25), so these
-# tests reach the precedent check rather than stopping at the evidence check.
+# Every reason added below carries executed evidence (S2, 2026-11-25, for EQUIVALENT claims;
+# S13o, 11-29, for every add), so these tests reach the precedent check rather than
+# stopping at the evidence check.
 EV = " EXECUTED: python3 -c 'run the mutant' -> same output"
 
 
@@ -142,7 +143,7 @@ def test_differs_from_without_a_precedent_is_refused(repo):
     "UNREACHABLE BY CONSTRUCTION under the runner",
 ])
 def test_non_equivalent_reasons_need_no_differs_from(repo, why):
-    assert aw.add(repo, SAME_SHAPE, why)["action"] == "added"
+    assert aw.add(repo, SAME_SHAPE, why + EV)["action"] == "added"
 
 
 def test_equivalent_with_no_precedent_needs_no_differs_from(repo):
@@ -180,10 +181,10 @@ def test_a_recorded_differs_from_does_not_become_a_precedent(repo):
 
 
 def test_force_replacement_is_checked_too(repo):
-    aw.add(repo, SAME_SHAPE, "NOT EQUIVALENT: first reason")
+    aw.add(repo, SAME_SHAPE, "NOT EQUIVALENT: first reason" + EV)
     with pytest.raises(ValueError, match="--differs-from"):
         aw.add(repo, SAME_SHAPE, "Equivalent after all" + EV, force=True)
-    assert _entries(repo)[SAME_SHAPE] == "NOT EQUIVALENT: first reason"
+    assert _entries(repo)[SAME_SHAPE] == "NOT EQUIVALENT: first reason" + EV
 
 
 # --- CLI -----------------------------------------------------------------------------
@@ -250,24 +251,29 @@ def test_evidence_is_checked_before_a_precedent_is_engaged(repo):
 
 
 def test_force_replacement_needs_evidence_too(repo):
-    aw.add(repo, OTHER_HASH, "NOT EQUIVALENT: first reason")
+    aw.add(repo, OTHER_HASH, "NOT EQUIVALENT: first reason" + EV)
     with pytest.raises(ValueError, match="no executed evidence"):
         aw.add(repo, OTHER_HASH, "Equivalent after all", force=True)
-    assert _entries(repo)[OTHER_HASH] == "NOT EQUIVALENT: first reason"
+    assert _entries(repo)[OTHER_HASH] == "NOT EQUIVALENT: first reason" + EV
 
 
 @pytest.mark.parametrize("why", [
     "NOT EQUIVALENT: kept as a speed guard",
     "UNREACHABLE BY CONSTRUCTION under the runner",
 ])
-def test_non_equivalent_reasons_need_no_evidence(repo, why):
-    assert aw.add(repo, OTHER_HASH, why)["action"] == "added"
+def test_non_equivalent_reasons_need_evidence_too(repo, why):
+    """Superseded rule (S13o, 11-29 swarm): this test used to say a reason that does not
+    claim EQUIVALENT needs no evidence. S10's 'UNREACHABLE BY CONSTRUCTION' entry passed
+    that way unchecked, so every added reason needs it now."""
+    with pytest.raises(ValueError, match="no executed evidence"):
+        aw.add(repo, OTHER_HASH, why)
+    assert aw.add(repo, OTHER_HASH, why + EV)["action"] == "added"
 
 
 def test_existing_equivalent_rows_without_evidence_are_left_alone(repo):
     """The fixture's 'EQUIVALENT: trailing exit.' sibling has no evidence; adding an
     unrelated entry must neither refuse nor rewrite it (org ruling: add time only)."""
-    aw.add(repo, OTHER_HASH, "NOT EQUIVALENT: unrelated")
+    aw.add(repo, OTHER_HASH, "NOT EQUIVALENT: unrelated" + EV)
     assert _entries(repo)["tools/yyy.py::main::DROP_CALL::11112222"] == "EQUIVALENT: trailing exit."
 
 
