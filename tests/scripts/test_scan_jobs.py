@@ -400,3 +400,17 @@ def test_record_on_an_existing_cache_reports_no_creation(root):
              "url": "https://example.com/8", "ad_date": "2026-11-20", "reason": "score 6/10"}]
     code, out = run(root, "record", rows)
     assert code == 0 and out.get("created_file") is False
+
+
+def test_assess_warns_when_goals_have_no_target_titles(root):
+    """Fresh goals with no titles: goals_stale is false, so before this nothing said the
+    scores were all alike (S3 F52). assess returns the scorer's titles_warning."""
+    code, out = run(root, "assess", [{"title": "Data Analyst", "company": "Beacon AI"}])
+    assert code == 0 and out["goals_stale"] is False
+    assert out["titles_warning"] and "Open to Work titles" in out["titles_warning"]
+    (root / "data/goals.md").write_text(
+        f"Last reviewed: {date.today().isoformat()}\n\n## Target Criteria\n\n"
+        "- **Open to Work titles (LinkedIn):** Data Analyst; Analytics Engineer.\n",
+        encoding="utf-8")
+    code, out = run(root, "assess", [{"title": "Data Analyst", "company": "Beacon AI"}])
+    assert code == 0 and out["titles_warning"] is None

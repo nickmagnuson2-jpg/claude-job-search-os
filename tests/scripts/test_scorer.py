@@ -561,3 +561,26 @@ def test_overlay_ignores_a_non_numeric_weight_value_but_keeps_the_numeric_ones()
     role = {"title": "Deployment Strategist", "description_plain": "x"}
     spec = {**_FIT_SPEC, "weights": {"in_lane_title": "high", "max_adjustment": 1.5}}
     assert _fit_overlay_adjustment(role, spec) == 1.5   # default 2.0, clamped by the numeric max
+
+
+# --- S3 F52 (2026-11-29): an empty title list must say the ranking is empty -----------------
+
+
+def test_titles_warning_when_the_open_to_work_line_is_todo(tmp_path):
+    """The template's `TODO; TODO; TODO.` line yields no titles, so every role scores the same
+    on the title dimension; the warning says so plainly, and names the line to fill."""
+    from datetime import date
+    from tools.career_scanner.scorer import load_scoring_context, titles_warning
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data/goals.md").write_text(
+        f"Last reviewed: {date.today().isoformat()}\n\n## Target Criteria\n\n"
+        "- **Open to Work titles (LinkedIn):** TODO; TODO; TODO.\n", encoding="utf-8")
+    ctx = load_scoring_context(tmp_path)
+    assert ctx["goals_stale"] is False and ctx["target_titles"] == []
+    w = titles_warning(ctx)
+    assert w and "Open to Work titles" in w and "/setup-goals" in w
+
+
+def test_no_titles_warning_when_titles_are_set():
+    from tools.career_scanner.scorer import titles_warning
+    assert titles_warning({"target_titles": ["Data Analyst"]}) is None

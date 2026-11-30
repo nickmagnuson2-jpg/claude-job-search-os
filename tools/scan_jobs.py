@@ -45,7 +45,7 @@ from tools.career_scanner.scanner import geo_ok  # noqa: E402
 from tools.career_scanner.company_scorer import (  # noqa: E402
     LOCATION_CONFIG_ENV, LocationConfigError, current_policy, location_filter_note)
 from tools.career_scanner.scorer import (  # noqa: E402
-    fit_overlay_warning, load_scoring_context, score_role, unranked_reason)
+    fit_overlay_warning, load_scoring_context, score_role, titles_warning, unranked_reason)
 
 CACHE = Path(".claude/skills/scan-jobs/cache.md")
 # A new cache: what `record` starts from when there is none (gitignored, so a fresh clone
@@ -278,6 +278,8 @@ def assess(ads: list, root: Path) -> dict:
             # when it did not (an unusable data/calibration/fit-spec.yaml).
             "fit_overlay": ctx.get("fit_overlay"),
             "fit_overlay_warning": fit_overlay_warning(ctx.get("fit_overlay")),
+            # S3 F52: no target titles means a flat ranking; say so, as goals_stale does.
+            "titles_warning": titles_warning(ctx),
             "rechecked_unchanged": rechecked_unchanged, "skipped_repeats": repeats}
 
 
