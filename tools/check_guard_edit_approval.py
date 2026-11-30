@@ -140,7 +140,9 @@ GUARD_PATTERNS = (
 # The same, anchored at a checkout's root: the Write/Edit branch judges the path relative
 # to the checkout of this repo that holds it (D6, Nick 2026-11-29), so a copy nested deeper
 # (`output/x-staging/tools/check_y.py`) is not the guard.
-_GUARD_AT_ROOT = tuple(re.compile("^" + g.pattern[len("(^|/)"):]) for g in GUARD_PATTERNS)
+# Case-insensitive: on a case-insensitive disk TOOLS/CHECK_X.PY is the guard (Fable r2 F3).
+_GUARD_AT_ROOT = tuple(re.compile("^" + g.pattern[len("(^|/)"):], re.IGNORECASE)
+                       for g in GUARD_PATTERNS)
 # A bare file name, after `cd tools` (`sed -i ... shell_tokens.py`).
 _GUARD_BASENAME = re.compile(r"^(check_[A-Za-z0-9_]+|" + "|".join(HOOK_LIBRARIES) + r")\.py$")
 # A guard path as a whole string literal in a script ('tools/check_x.py', also with a
@@ -261,11 +263,15 @@ def _guarded_target(path: str, cwd: str = "", env: dict | None = None,
 
     Copies into another checkout (a scratchpad worktree for a mutation run,
     `cp x $W/tools/check_y.py`) are not guard edits: the replay of 88db514's review
-    fixes flagged exactly that. A path that cannot be resolved (an unknown $VAR) is
-    judged as written, which blocks.
+    fixes flagged exactly that. A path that cannot be resolved (an unknown $VAR) and
+    reaches THIS function is judged as written, which blocks when its spelling matches a
+    guard pattern. Not every unresolvable path reaches it: extract_write_targets drops a
+    redirect, tee, sed -i or dd target it cannot expand, so `echo x > $UNSET/tools/
+    check_y.py` passes while `cp x $UNSET/tools/check_y.py` blocks (Fable r2 F9,
+    2026-11-29; the same on main 71807344).
 
-    `wide` (2026-11-28, N8): a bare name behind `./` counts as a bare name too. Off,
-    this is main's judgement exactly."""
+    `wide` (2026-11-28, N8): a bare name behind `./` counts as a bare name too, and the
+    user-level settings count (F2). Off, the bare-name rule is main's."""
     from check_public_pii import _expand_vars
     candidates = (_expand_vars(path, env or {}) or [path]) if "$" in path else [path]
     for c in candidates:
@@ -283,9 +289,10 @@ def _is_user_settings(path: str) -> bool:
     live hook wiring outside every checkout. Guarded on Write/Edit (D6) and, in the wide
     pass, on Bash (Fable r1 F2, ruled in by ORG 11, 2026-11-29: `echo x >
     ~/.claude/settings.json` passed main 71807344, the path lying outside the repo)."""
-    real = os.path.realpath(os.path.abspath(path))
-    user = os.path.realpath(os.path.expanduser("~/.claude"))
-    return real in (os.path.join(user, "settings.json"), os.path.join(user, "settings.local.json"))
+    from shell_writes import _same                 # identity, not spelling (Fable r2 F3)
+    user = os.path.expanduser("~/.claude")
+    return any(_same(path, os.path.join(user, n))
+               for n in ("settings.json", "settings.local.json"))
 
 
 def _names_a_guard(c: str, cwd: str, wide: bool = False) -> bool:
@@ -383,7 +390,9 @@ def _script_rewrites_a_guard(text: str, cwd: str = ".", argv: list[str] | None =
     (argv given) the write targets are then resolved, and a script whose writes all
     land outside the guards passes (`_python_rewrites_a_guard`). `wide` (2026-11-28,
     N1): a bare guard file name also triggers the analysis, and a bare target behind
-    `./` counts as bare. Off, this is main's judgement exactly."""
+    `./` counts as bare. Off, the pre-filter is main's; the analysis behind it is not
+    main's in either mode (D5's shared _PyWrites folds f-strings and tempfile; Fable r2
+    F7, 2026-11-29)."""
     pattern = _GUARD_IN_TEXT_WIDE if wide and G2_BARE_NAMES else _GUARD_IN_TEXT
     if not (pattern.search(text) and _WRITE_CALL.search(text)):
         return False
@@ -586,10 +595,12 @@ def bash_guard_writes(command: str, cwd: str = ".", _depth: int = 0,
     (`sh -c`, stdin, `$( )`) are followed. Added 2026-10-01: Bash was outside this
     hook entirely, and a scratchpad patch script rewrote shell_tokens.py unapproved.
 
-    `_wide` (2026-11-28, S9 package G). Off, this function is main's judgement: every
-    line it runs is main's, and each wide check below is skipped. On, it adds checks
-    that can only find MORE guard writes; main() blocks when either pass finds one, so
-    the hook's decision is main's decision OR the wide checks, by construction:
+    `_wide` (2026-11-28, S9 package G). Off, each wide check below is skipped, but the
+    pass is NOT main's code line for line: the ruled reliefs run in it too (D4: a tools/
+    script of this repo's worktree is not read; D5: the shared _PyWrites folds f-strings
+    and tempfile). Fable r2 F7, 2026-11-29, corrected the earlier "every line it runs is
+    main's". On, it adds checks that can only find MORE guard writes; main() blocks when
+    either pass finds one, so the hook's decision is this pass OR the wide checks:
       - N1/N12: a quoted bare guard name ('check_x.py', './check_x.py') in an INLINE
         program (heredoc, -c, stdin) or a heredoc-written script triggers the Python
         analysis. A script read from disk keeps main's pre-filter (restraint replay,

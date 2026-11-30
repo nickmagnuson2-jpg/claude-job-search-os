@@ -213,7 +213,11 @@ def simple_command_write_targets(cmd, env) -> list[str]:
     instead joins whole segments to every directory the walk may reach, which keeps the start
     directory after `cd X &&`: replay 1 of this change, 2026-11-29, read
     `cd <worktree> && cp x tools/` as a write into the main checkout's tools/ 43 times."""
-    text = " ".join(shlex.quote(w) for w in cmd.words)
+    # A word that was quoted keeps quotes: shlex.quote leaves a safe word bare, which made a
+    # quoted search term (`grep "tee" f`) read as a tee command (Fable r2 F4, 2026-11-29).
+    quoted = list(getattr(cmd, "quoted", [])) + [False] * len(cmd.words)
+    text = " ".join("'" + w.replace("'", "'\"'\"'") + "'" if q else shlex.quote(w)
+                    for w, q in zip(cmd.words, quoted))
     for r in cmd.redirections:
         if r.body is None and r.target and r.op.lstrip("0123456789&") in (">", ">>", ">|"):
             text += f" {r.op} {shlex.quote(r.target)}"
@@ -222,6 +226,17 @@ def simple_command_write_targets(cmd, env) -> list[str]:
 
 def _real(path) -> str:
     return os.path.realpath(os.path.abspath(str(path)))
+
+
+def _same(a, b) -> bool:
+    """`a` and `b` are the same file or folder: by identity (device and inode) when both
+    exist, so a different-case spelling on a case-insensitive disk or a symlinked spelling
+    counts; else by real path. Fable r2 F3, 2026-11-29: a string compare let a Write to
+    the guard spelled /users/... (one file with /Users/... on APFS) read as outside the repo."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return _real(a) == _real(b)
 
 
 def _linked_worktree_of(root: str, main: str) -> bool:
@@ -239,7 +254,7 @@ def _linked_worktree_of(root: str, main: str) -> bool:
         return False
     entry = line[len("gitdir:"):].strip()
     entry = _real(entry if os.path.isabs(entry) else os.path.join(root, entry))
-    if os.path.dirname(entry) != os.path.join(_real(main), ".git", "worktrees"):
+    if not _same(os.path.dirname(entry), os.path.join(main, ".git", "worktrees")):
         return False
     try:
         with open(os.path.join(entry, "gitdir"), encoding="utf-8") as fh:
@@ -247,7 +262,7 @@ def _linked_worktree_of(root: str, main: str) -> bool:
     except (OSError, UnicodeDecodeError):
         return False
     back = _real(back if os.path.isabs(back) else os.path.join(entry, back))
-    return back == _real(os.path.join(root, ".git"))
+    return _same(back, os.path.join(root, ".git"))
 
 
 def is_repo_tools_dir(directory, tools_dir) -> bool:
@@ -258,14 +273,14 @@ def is_repo_tools_dir(directory, tools_dir) -> bool:
     The main checkout is found from `tools_dir` the way vault_paths.main_checkout finds it,
     so a hook running from a worktree also accepts main and the sibling worktrees."""
     d, t = _real(directory), _real(tools_dir)
-    if d == t:
+    if _same(d, t):
         return True
-    if os.path.basename(d) != "tools":
+    if os.path.basename(d).lower() != "tools":
         return False
     from vault_paths import main_checkout
     main = _real(main_checkout(os.path.dirname(t)))
     root = os.path.dirname(d)
-    if root == main:
+    if _same(root, main):
         return True
     return _linked_worktree_of(root, main)
 
@@ -280,7 +295,7 @@ def checkout_root_of(path, tools_dir) -> str | None:
     main = _real(main_checkout(os.path.dirname(_real(tools_dir))))
     d = _real(path)
     while True:
-        if d == main or _linked_worktree_of(d, main):
+        if _same(d, main) or _linked_worktree_of(d, main):
             return d
         up = os.path.dirname(d)
         if up == d:
@@ -426,6 +441,9 @@ class _PyWrites:
                 self.strict |= n.module == "argparse"
                 for a in n.names:
                     self.unsafe |= a.name == "*"
+                    # `from tempfile import _os`: a private name is the same alias as F8's
+                    # tempfile._io, reached without an attribute (Fable r2 F8, 2026-11-29).
+                    self.unsafe |= a.name.startswith("_")
                     self.imports[a.asname or a.name] = f"{n.module}.{a.name}"
             elif isinstance(n, ast.Assign):
                 for t in n.targets:
@@ -513,6 +531,12 @@ class _PyWrites:
             if isinstance(n, ast.Attribute) and n.attr in _PY_MODULE_ATTRS \
                     and self.qual(n) not in ("os.path",):
                 return None                           # shutil.os.replace(...)
+            if isinstance(n, ast.Attribute) and n.attr.startswith("_") \
+                    and self.qual(n.value).split(".")[0] in _PY_SAFE_MODULES:
+                # A private attribute of a known module (tempfile._io, shutil._os, os._exit)
+                # may be another module or a writer under an alias the tables do not name
+                # (Fable r2 F8, 2026-11-29: tempfile._io.open wrote a guard unseen).
+                return None
             if isinstance(n, ast.Name) and n.id in self.modules and not (
                     isinstance(self.parent.get(n), ast.Attribute)
                     and self.parent[n].value is n):
