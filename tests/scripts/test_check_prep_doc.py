@@ -329,3 +329,35 @@ def test_override_helper_is_false_without_a_primary_line():
         "# Prep\n<!-- proof_override: a reason -->\n", {}) is False
     assert mod._override_beside_primary(
         "**Primary proof** (d): x <!-- proof_override: a reason -->", {}) is True
+
+
+def test_a_linked_worktree_reads_the_main_checkouts_config(tmp_path, monkeypatch):
+    """Fable r1 F1: dated sources come from the MAIN checkout's data/, so check 7 still
+    fires when check_prep_doc runs from a linked worktree's tools/."""
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+    main = tmp_path / "main"
+    (main / ".git" / "worktrees" / "wt").mkdir(parents=True)
+    (main / "data").mkdir()
+    (main / "data" / "hook-config.json").write_text(
+        json.dumps({"dated_proof_sources": [r"\bGlobex\b"]}), encoding="utf-8")
+    wt = tmp_path / "wt"
+    tools = Path(__file__).resolve().parents[2] / "tools"
+    shutil.copytree(tools, wt / "tools", ignore=shutil.ignore_patterns("__pycache__", ".*"))
+    (wt / ".git").write_text(f"gitdir: {main / '.git' / 'worktrees' / 'wt'}\n", encoding="utf-8")
+    monkeypatch.delenv("JOBSEARCH_HOOK_CONFIG", raising=False)
+    doc = tmp_path / "doc" / "acme-prep.md"
+    doc.parent.mkdir()
+    doc.write_text(
+        "# Acme Corp prep\n\n## THE ONE THING\n\n"
+        f"**Primary proof** (domain: customer-ops): {_DATED}\n"
+        f"**Reserve proof** (domain: product-analytics): {_RECENT}\n\n## Logistics\n\n- Camera on.\n",
+        encoding="utf-8")
+    import os
+    env = {k: v for k, v in os.environ.items() if k != "JOBSEARCH_HOOK_CONFIG"}
+    env["PYTHONIOENCODING"] = "utf-8"
+    proc = subprocess.run([sys.executable, str(wt / "tools" / "check_prep_doc.py"), str(doc)],
+                          capture_output=True, text=True, env=env)
+    assert 7 in failed_checks(json.loads(proc.stdout)), proc.stdout

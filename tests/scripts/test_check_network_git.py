@@ -463,3 +463,22 @@ def test_the_stash_message_names_no_owner():
     code, err = _run("git stash")
     assert code == 2 and "ask " not in err, err
     assert "run it yourself with `!`" in err
+
+
+def test_a_linked_worktree_reads_the_main_checkouts_config(tmp_path):
+    """Fable r1 F1: the owner's reason line comes from the MAIN checkout's data/."""
+    import os
+    import shutil
+    main = tmp_path / "main"
+    (main / ".git" / "worktrees" / "wt").mkdir(parents=True)
+    (main / "data").mkdir()
+    (main / "data" / "hook-config.json").write_text(
+        json.dumps({"network_git_owner_reason": "PLANTED-REASON: key prompt."}), encoding="utf-8")
+    wt = tmp_path / "wt"
+    shutil.copytree(SCRIPT.parent, wt / "tools", ignore=shutil.ignore_patterns("__pycache__", ".*"))
+    (wt / ".git").write_text(f"gitdir: {main / '.git' / 'worktrees' / 'wt'}\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k != "JOBSEARCH_HOOK_CONFIG"}
+    r = subprocess.run([sys.executable, str(wt / "tools" / "check_network_git.py")],
+                       input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "git pull"}}),
+                       capture_output=True, text=True, timeout=30, env=env)
+    assert r.returncode == 2 and "PLANTED-REASON" in r.stderr, r.stderr

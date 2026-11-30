@@ -705,3 +705,21 @@ def test_the_hook_source_carries_no_owner_title_rule():
     src = Path(HOOK).read_text(encoding="utf-8").lower()
     for word in ("head\\s+of\\s+product", "officer\"", "chief of staff to the"):
         assert word not in src, word
+
+
+def test_a_linked_worktree_reads_the_main_checkouts_config(tmp_path, monkeypatch):
+    """Fable r1 F1: a linked worktree has no data/, so the rule must come from the MAIN
+    checkout's data/hook-config.json, or it goes silent in every worktree session."""
+    main = tmp_path / "main"
+    (main / ".git" / "worktrees" / "wt").mkdir(parents=True)
+    (main / "data").mkdir()
+    (main / "data" / "hook-config.json").write_text(json.dumps(FICTIONAL_RULE), encoding="utf-8")
+    wt = tmp_path / "wt"
+    shutil.copytree(Path(HOOK).parent, wt / "tools",
+                    ignore=shutil.ignore_patterns("__pycache__", ".*"))
+    (wt / ".git").write_text(f"gitdir: {main / '.git' / 'worktrees' / 'wt'}\n", encoding="utf-8")
+    monkeypatch.delenv("JOBSEARCH_HOOK_CONFIG", raising=False)
+    proc = _run_isolated(str(wt / "tools" / "check_zuora_principal_title.py"),
+                         {"tool_name": "Write", "tool_input": {
+                             "file_path": "output/acme-corp/cv.md", "content": STALE}})
+    assert proc.returncode == 2, proc.stderr
