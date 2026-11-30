@@ -46,8 +46,12 @@ only a segment that WRITES somewhere is judged; write targets come from check_pu
 they write are not in the command text.
 
 Exit codes:
-  0 — no rule configured, clean, exempt path, self-correcting line, or any parse failure
-  2 — a configured stale title in a new write; BLOCKED with the user's message
+  0 — no rule configured (no config file, no title_rule, no or empty stale_patterns),
+      clean, exempt path, self-correcting line, or an unreadable tool-call payload
+  2 — a configured stale title in a new write; BLOCKED with the user's message. Also
+      BLOCKED, naming the config, when the config exists but cannot be used: unreadable,
+      not JSON, not an object, a title_rule that is not an object, a stale_patterns that
+      is not a list, or a pattern that does not compile (never a silent pass)
 
 JOBSEARCH_HOOK_CONFIG in the hook's own environment points at another config (tests).
 """
@@ -80,9 +84,11 @@ HOOK_CONFIG = str(main_checkout(Path(os.path.dirname(os.path.dirname(
 def load_rule() -> tuple[list[re.Pattern] | None, re.Pattern | None, str, list[str]]:
     """(stale, self_correcting, message, bad) from the user's config.
 
-    stale is None when there is no rule to apply: missing or malformed file, no title_rule,
-    no stale_patterns list, or a list with no non-empty entry. `bad` lists entries that do
-    not compile or are not strings: a rule the user wrote but the hook cannot read BLOCKS
+    stale is None when there is no rule to apply: no config file, no title_rule, no
+    stale_patterns, or a list with no non-empty entry. `bad` names what the hook cannot
+    read: a config that exists but is unreadable, not JSON or not an object; a title_rule
+    that is not an object; a stale_patterns that is not a list; entries that do not
+    compile or are not strings (Fable coverage round on e88715f1, F1/F2): a rule the user wrote but the hook cannot read BLOCKS
     judged writes with a message naming it, never a silent pass (ORG 85 ruling on Fable r2
     F1). The good patterns are joined into one alternation; when the join itself fails (an
     inline flag such as (?i), or a reused group name, is valid alone but not inside the
@@ -91,12 +97,20 @@ def load_rule() -> tuple[list[re.Pattern] | None, re.Pattern | None, str, list[s
     try:
         with open(path, encoding="utf-8") as fh:
             cfg = json.load(fh)
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return None, None, "", []
-    rule = cfg.get("title_rule") if isinstance(cfg, dict) else None
+    except (OSError, ValueError) as e:
+        return [], None, "", [f"the config file {path} cannot be read as JSON ({type(e).__name__})"]
+    if not isinstance(cfg, dict):
+        return [], None, "", [f"the config file {path} is a JSON {type(cfg).__name__}, not an object"]
+    rule = cfg.get("title_rule")
+    if rule is None:
+        return None, None, "", []
     if not isinstance(rule, dict):
-        return None, None, "", []
+        return [], None, "", [f"title_rule is a JSON {type(rule).__name__}, not an object"]
     raw = rule.get("stale_patterns")
+    if raw is not None and not isinstance(raw, list):
+        return [], None, "", [f"title_rule.stale_patterns is a JSON {type(raw).__name__}, not a list"]
     compiled: list[re.Pattern] = []
     sources: list[str] = []
     bad: list[str] = []
@@ -183,13 +197,14 @@ def judge(content: str, path: str) -> None:
     if BAD_PATTERNS:
         names = "\n".join(f"    {b[:160]}" for b in BAD_PATTERNS[:4])
         print(
-            f"BLOCKED (check_zuora_principal_title.py): your title rule has a pattern that "
-            f"does not compile, so the rule cannot be checked on this write to "
+            f"BLOCKED (check_zuora_principal_title.py): your title rule cannot be read (a "
+            f"pattern that does not compile, or a config of the wrong shape), so the rule "
+            f"cannot be checked on this write to "
             f"{path or '<unknown path>'}.\n"
             "\n"
             f"{names}\n"
             "\n"
-            "Fix or remove it in title_rule.stale_patterns in data/hook-config.json "
+            "Fix it in data/hook-config.json (title_rule.stale_patterns) "
             "(that file is always writable).\n",
             file=sys.stderr,
         )

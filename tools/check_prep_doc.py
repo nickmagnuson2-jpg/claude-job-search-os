@@ -87,16 +87,25 @@ _DOC_DATE_RE = re.compile(r"^(\d{2})(\d{2})(\d{2})-")
 HOOK_CONFIG = vault_paths.main_checkout(Path(__file__).resolve().parent.parent) / "data" / "hook-config.json"
 
 
+CONFIG_ERROR = "__config_error__"
+
+
 def hook_config() -> dict:
-    """The user's gitignored hook settings, or {} when absent or unreadable.
-    JOBSEARCH_HOOK_CONFIG in the environment points elsewhere (tests)."""
+    """The user's gitignored hook settings, or {} when the file is absent. A file that
+    exists but is unreadable, not JSON or not an object returns {CONFIG_ERROR: why}, so
+    check 7 fails naming it instead of going silently inert (Fable coverage round on
+    e88715f1, F3). JOBSEARCH_HOOK_CONFIG in the environment points elsewhere (tests)."""
     import os
     path = Path(os.environ.get("JOBSEARCH_HOOK_CONFIG") or HOOK_CONFIG)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
-    return data if isinstance(data, dict) else {}
+    except (OSError, ValueError) as e:
+        return {CONFIG_ERROR: f"the config file {path} cannot be read as JSON ({type(e).__name__})"}
+    if not isinstance(data, dict):
+        return {CONFIG_ERROR: f"the config file {path} is a JSON {type(data).__name__}, not an object"}
+    return data
 
 
 def dated_re(cfg: dict) -> "tuple[list[re.Pattern] | None, list[str]]":
@@ -105,7 +114,12 @@ def dated_re(cfg: dict) -> "tuple[list[re.Pattern] | None, list[str]]":
     then FAILS with a message naming them, never a silent pass (ORG 85 ruling on Fable r2 F1).
     The good patterns are joined into one alternation; when the join itself fails (an inline
     flag such as (?i) or a reused group name), each pattern is searched on its own."""
+    if CONFIG_ERROR in cfg:
+        return None, [cfg[CONFIG_ERROR]]
     raw = cfg.get("dated_proof_sources")
+    if raw is not None and not isinstance(raw, list):
+        # F4: one source written without list brackets is a rule the user wrote.
+        return None, [f"dated_proof_sources is a JSON {type(raw).__name__}, not a list"]
     compiled, sources, bad = [], [], []
     # A bare string would iterate as single letters, each a pattern that matches nearly
     # every doc; only a list counts.
@@ -266,8 +280,9 @@ def check_doc(path: Path, as_of: str | None = None) -> tuple[int, dict]:
         failures.append({
             "check": 7,
             "message": (
-                "dated_proof_sources in data/hook-config.json has a pattern that does not "
-                f"compile, so check 7 cannot run: {', '.join(b[:80] for b in bad_dated[:4])}. "
+                "dated_proof_sources in data/hook-config.json cannot be read (a pattern that "
+                f"does not compile, or a config of the wrong shape), so check 7 cannot run: "
+                f"{', '.join(b[:120] for b in bad_dated[:4])}. "
                 "Fix or remove it."
             ),
         })
