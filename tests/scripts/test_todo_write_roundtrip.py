@@ -155,3 +155,26 @@ def test_guard_catches_a_real_section_destroying_write(tmp_path):
     with pytest.raises(SystemExit):
         tw.save_lines(p, broken, original)
     assert p.read_text(encoding="utf-8") == original
+
+
+def test_add_starts_the_todo_file_on_a_new_users_first_add(tmp_path):
+    """A fresh clone has no data/job-todos.md: `add` creates it with the Active table and
+    the row (SU-9); /todo, /checkout and follow-up to-dos all start here. Other commands
+    still refuse on a missing file."""
+    code, out = _run_raw(tmp_path, "add", "Email the hiring manager", "High")
+    assert code == 0 and out["status"] == "ok", out
+    assert out.get("created_file") is True
+    text = (tmp_path / "data/job-todos.md").read_text(encoding="utf-8")
+    assert text.startswith("# Job Search To-Dos\n")
+    assert "## Active" in text and "| Task | Priority | Due | Status | Notes |" in text
+    assert "| Email the hiring manager | High |" in text
+    code, out = _run_raw(tmp_path, "add", "Second task")
+    assert code == 0 and out.get("created_file") is False
+
+
+def test_done_on_a_missing_todo_file_still_refuses(tmp_path):
+    proc = subprocess.run([sys.executable, str(TOOLS_DIR / "todo_write.py"), "done", "x",
+                           "--repo-root", str(tmp_path)], capture_output=True, text=True,
+                          encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    assert proc.returncode != 0
+    assert not (tmp_path / "data/job-todos.md").exists()

@@ -1069,3 +1069,22 @@ def test_readers_share_the_open_vocabulary():
     os_ = _writer()
     assert "Delivered" in os_.OPEN_STATUSES
     assert os_.UNRESOLVED_READ_STATUSES == {"drafted", "sent", "delivered", "pending"}
+
+
+def test_append_starts_the_log_on_a_new_users_first_send(tmp_path):
+    """A fresh clone has no data/outreach-log.md: the first --append (the auto-log of
+    /cold-outreach, /draft-email, /follow-up) creates it with the 8-column header and the
+    row (SU-8). Before, it exited 1 and the user's first send went unlogged."""
+    log = tmp_path / "data" / "outreach-log.md"
+    code, out = append(log)
+    assert code == 0 and out["ok"] is True, out
+    assert out.get("created_file") is True
+    text = log.read_text(encoding="utf-8")
+    assert text.startswith("# Outreach Log\n")
+    assert ("| Date | Skill | Channel | Recipient | Company | Subject / Summary | Status "
+            "| Artifact |") in text
+    rows = _writer().parse_log(log)
+    assert len(rows) == 1 and rows[0]["recipient"] == "Casey Doe"
+    code, out = append(log, recipient="Robin Roe")
+    assert code == 0 and out.get("created_file") is False
+    assert [r["recipient"] for r in _writer().parse_log(log)] == ["Casey Doe", "Robin Roe"]
