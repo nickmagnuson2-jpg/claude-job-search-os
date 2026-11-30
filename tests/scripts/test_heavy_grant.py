@@ -240,3 +240,14 @@ def test_grant_refuses_a_worktree_that_does_not_exist(repo):
         hg.grant("suite", wt / "nope", mem_free_pct=50, load1=1.0, by="org", now=T0)
     assert e.value.code == "no_worktree"
     assert not (main / hg.GRANTS).exists()
+
+
+def test_gate_off_refuses_a_blank_organizer(repo):
+    """gate_off IF_FALSE 245fcffc (rerun on 77b5fad2): turning the gate off names who did it,
+    as turning it on does; a blank --by is refused and the gate stays on."""
+    _, wt = repo
+    hg.gate_on(wt, until=T0 + timedelta(hours=1), by="org-x", now=T0)
+    with pytest.raises(hg.GrantError) as e:
+        hg.gate_off(wt, by="  ", now=T0 + timedelta(minutes=1))
+    assert e.value.code == "no_grantor"
+    assert hg.gate_active(wt, now=T0 + timedelta(minutes=2)) is True

@@ -255,3 +255,103 @@ def test_cd_to_a_directory_known_only_at_run_time_needs_a_grant_in_any_worktree(
     assert code == 2 and "set at run time" in err, err
     grant(repo["other"])              # any worktree of this repository
     assert hook(repo, cmd)[0] == 0
+
+
+# --- Mutation survivors (rerun on 77b5fad2, 2026-11-29 22:07): the first mutation run on this
+# hook. Guard file: the red proof is the mutation_check rerun on the commit that adds these
+# tests (ORG 85 ruling), not a hand-made or scratch-copy mutant.
+
+import importlib.util  # noqa: E402
+
+
+@pytest.fixture
+def chg():
+    """The hook imported as a module. Importing must not run main() (the __main__ guard)."""
+    spec = importlib.util.spec_from_file_location("chg_under_test", HOOK)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_importing_the_hook_does_not_run_it(chg):
+    """<module> IF_TRUE dd9abcf0."""
+    assert callable(chg.main) and chg.SUITE == "suite_record.py"
+
+
+def test_the_hook_imports_its_helpers_under_safe_path_mode(tmp_path):
+    """<module> DROP_CALL 16811be8: under `python3 -P` the script's directory is not on
+    sys.path; the hook's own insert is what lets it import its helpers."""
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONSAFEPATH")}
+    payload = json.dumps({"tool_name": "Bash", "cwd": str(tmp_path),
+                          "tool_input": {"command": "ls"}})
+    p = subprocess.run([sys.executable, "-P", str(HOOK)], input=payload, capture_output=True,
+                       text=True, env=env, cwd="/", timeout=60)
+    assert p.returncode == 0, p.stderr
+
+
+def test_python_dash_m_and_dash_c_are_not_scripts(chg):
+    """_script IF_FALSE 5e1dee13: `-m <module>` / `-c <code>` run no script file."""
+    assert chg._script(["python3", "-m", "mutation_check"]) is None
+    assert chg._script(["python3", "-c", "mutation_check.py"]) is None
+
+
+def test_another_script_with_a_run_argument_is_not_a_suite(chg):
+    """heavy_kind IF_TRUE 91761592: only suite_record.py's `run` is a suite."""
+    assert chg.heavy_kind(["python3", "tools/other_tool.py", "run"]) is None
+
+
+def test_cd_with_no_target_is_home(chg):
+    """_cd IF_FALSE abe125df / RETURN_NONE 6137829a: a bare `cd` goes to $HOME."""
+    assert chg._cd(Path("/w"), ["cd"]) == Path.home()
+    assert chg._cd(Path("/w"), ["cd", "-P"]) == Path.home()
+
+
+def test_cd_to_the_checkout_toplevel_stays_in_the_worktree(chg):
+    """_cd IF_FALSE 2a776c18 / RETURN_NONE 94187ddb."""
+    assert chg._cd(Path("/w"), ["cd", "$(git rev-parse --show-toplevel)"]) == Path("/w")
+
+
+def test_cd_to_an_absolute_path_is_known_without_a_cwd(chg):
+    """_cd IF_FALSE 74587511: an absolute target does not depend on the current directory."""
+    assert chg._cd(None, ["cd", "/abs/wt"]) == Path("/abs/wt")
+
+
+def test_a_command_nested_too_deep_is_treated_as_heavy(chg):
+    """find_heavy IF_FALSE b0671b94 / RETURN_NONE 4be20edf: past MAX_DEPTH nothing is read,
+    and the line is held as a mutation run (fail closed)."""
+    w = Path("/w")
+    assert chg.find_heavy("ls", w, depth=chg.MAX_DEPTH + 1) == [
+        ("mutation", w, "(command nested too deep to check)")]
+
+
+def test_a_variable_reassigned_from_a_substitution_is_forgotten(chg):
+    """find_heavy DROP_CALL 397b582e: `T=$(...)` replaces an earlier `T=<heavy script>`;
+    `python3 $T` then runs whatever the substitution printed, not the old value."""
+    cmd = "T=tools/mutation_check.py; T=$(echo safe.py); python3 $T tools/x.py"
+    assert chg.find_heavy(cmd, Path("/w")) == []
+
+
+def test_a_substitution_in_an_assignment_is_judged_once(chg):
+    """find_heavy DROP_CONTINUE eee0bbba: `out=$(python3 tools/mutation_check.py ...)` is
+    one mutation run, not two."""
+    got = chg.find_heavy("out=$(python3 tools/mutation_check.py tools/x.py)", Path("/w"))
+    assert [k for k, _, _ in got] == ["mutation"], got
+
+
+def test_a_redirection_alone_has_no_command(chg):
+    """find_heavy IF_TRUE 068be018: `> f` has no words; it is not read as a command."""
+    assert chg.find_heavy("> /tmp/out.txt", Path("/w")) == []
+
+
+def test_a_shell_flag_without_c_does_not_run_its_argument(chg):
+    """find_heavy IF_TRUE 85c6284c: `bash -x <file>` runs a script file; only -c (or a flag
+    cluster holding c) runs its argument as a command."""
+    assert chg.find_heavy('bash -x "python3 tools/mutation_check.py t.py"', Path("/w")) == []
+
+
+def test_gate_read_failure_is_false(chg, monkeypatch):
+    """_gate_on RETURN_NONE f7781144: an unreadable gate is False (a bool), not None."""
+    def boom(cwd):
+        raise OSError("unreadable")
+    monkeypatch.setattr(chg, "gate_active", boom)
+    assert chg._gate_on(Path("/w")) is False

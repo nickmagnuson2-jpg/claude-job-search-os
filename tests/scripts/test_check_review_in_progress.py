@@ -144,3 +144,126 @@ def test_outside_a_checkout_other_tools_and_bad_payloads_pass(repo, review, tmp_
     assert hook(tmp_path / "loose.txt")[0] == 0
     assert hook(repo["wt"] / "tools" / "x.py", tool="Bash")[0] == 0
     assert hook("", raw="not json")[0] == 0
+
+
+# --- Mutation survivors (rerun on 77b5fad2, 2026-11-29 22:01): the first mutation run on this
+# hook. In-process unit tests replace the process-table calls (_run) with fakes, so the
+# failure paths a live ps/lsof never takes are exercised; each test fails on the engine's
+# mutant named in its docstring (red proof run on a scratch copy).
+
+import importlib.util  # noqa: E402
+
+
+def _load_hook():
+    """Import the hook as a module. Importing must not run main() (the __main__ guard)."""
+    spec = importlib.util.spec_from_file_location("crp_under_test", HOOK)
+    mod = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(TOOLS))
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.path.remove(str(TOOLS))
+    return mod
+
+
+@pytest.fixture
+def crp():
+    return _load_hook()
+
+
+def test_importing_the_hook_does_not_run_it(crp):
+    """<module> IF_TRUE dd9abcf0: with the __main__ guard forced true, importing reads stdin
+    and exits; the import must give a module with main() not yet run."""
+    assert callable(crp.main) and crp.REVIEWER == "codex_verify.py"
+
+
+def test_run_reports_a_command_that_cannot_start(crp, monkeypatch):
+    """_run RETURN_NONE e849fc38: an OSError from subprocess.run is (1, ""), not None."""
+    def boom(*a, **k):
+        raise OSError("no such binary")
+    monkeypatch.setattr(crp.subprocess, "run", boom)
+    assert crp._run(["no-such-binary"]) == (1, "")
+
+
+def test_toplevel_of_a_file_path_64_levels_below_a_checkout(crp, repo):
+    """toplevel IF_FALSE 676ec812: a file path steps to its directory before the bounded
+    64-step walk; skipping that step leaves a path 65 levels deep one level short."""
+    deep = repo["wt"].joinpath(*["n"] * 64, "f.py")       # none of it exists
+    assert crp.toplevel(deep) == repo["wt"]
+
+
+PS_OUT = "\n".join([
+    "  PID COMMAND",                                         # header: no pid
+    " 11 /usr/bin/python3 /x/tools/codex_verify.py --target t",
+    " 12 /usr/bin/python3 /x/tools/helper.py --note codex_verify.py",
+    " 13 grep codex_verify.py",
+    " 14 zsh -c codex_verify.py",
+    "",
+])
+
+
+def test_review_processes_keeps_only_the_reviewer(crp, monkeypatch):
+    """review_processes IF_FALSE 6b4b7dd2, DROP_CONTINUE eee0bbba (l75), IF_FALSE and
+    NEGATE_CMP c72b22c5, DROP_CONTINUE eee0bbba.2, IF_FALSE 759fb998, DROP_CONTINUE
+    eee0bbba.3: a header line, a script that only passes the name as an argument, and a
+    grep or shell naming it are not reviews; only pid 11 is."""
+    monkeypatch.setattr(crp, "_run", lambda args, cwd=None: (0, PS_OUT))
+    got = crp.review_processes()
+    assert [pid for pid, _ in got] == [11], got
+
+
+def test_review_processes_is_none_when_ps_fails(crp, monkeypatch):
+    """review_processes IF_FALSE e16d9302: a failed ps is None (unknown), even if it printed."""
+    monkeypatch.setattr(crp, "_run", lambda args, cwd=None: (1, PS_OUT))
+    assert crp.review_processes() is None
+
+
+def test_process_cwd_is_none_when_lsof_fails(crp, monkeypatch):
+    """process_cwd IF_FALSE e16d9302: a failed lsof is None, even if it printed a name."""
+    monkeypatch.setattr(crp, "_run", lambda args, cwd=None: (1, "p1\nn/some/dir\n"))
+    assert crp.process_cwd(1) is None
+
+
+def test_repo_root_equals_form_names_the_checkout(crp, repo, monkeypatch):
+    """review_checkout IF_FALSE 320094db / RETURN_NONE 91bc997a.2: `--repo-root=<dir>` names
+    the reviewed checkout, as the two-word form does."""
+    monkeypatch.setattr(crp, "process_cwd", lambda pid: "/")
+    argv = ["python3", "codex_verify.py", f"--repo-root={repo['wt']}"]
+    assert crp.review_checkout(1, argv) == repo["wt"]
+
+
+def test_blocking_review_outside_a_checkout_is_none(crp, monkeypatch, tmp_path):
+    """blocking_review IF_FALSE f038cd41: a target in no checkout is never blocked, even when
+    a review whose checkout cannot be found (None) is running."""
+    monkeypatch.setattr(crp, "toplevel", lambda p: None)
+    monkeypatch.setattr(crp, "review_processes", lambda: [(5, ["python3", "codex_verify.py"])])
+    monkeypatch.setattr(crp, "review_checkout", lambda pid, argv: None)
+    assert crp.blocking_review(str(tmp_path / "loose.txt")) is None
+
+
+def test_blocking_review_when_ps_fails_is_none(crp, repo, monkeypatch):
+    """blocking_review IF_FALSE 35fdbef4: an unreadable process table (None) passes, it does
+    not crash the hook."""
+    monkeypatch.setattr(crp, "review_processes", lambda: None)
+    assert crp.blocking_review(str(repo["wt"] / "tools" / "x.py")) is None
+
+
+def test_a_write_with_an_empty_path_passes_while_a_review_runs(repo, review):
+    """main IF_FALSE 5fc68376 / DROP_CALL a5b711fb.2: an empty file_path is not the session
+    directory; it passes even when a review reads that checkout."""
+    review(repo["wt"])
+    raw = json.dumps({"tool_name": "Write", "tool_input": {"file_path": "", "content": "y"},
+                      "cwd": str(repo["wt"])})
+    assert hook("", raw=raw, cwd=repo["wt"])[0] == 0
+
+
+def test_the_hook_imports_its_helpers_under_safe_path_mode(tmp_path):
+    """<module> DROP_CALL 16811be8: under `python3 -P` (or PYTHONSAFEPATH) the script's own
+    directory is not on sys.path, so the hook's own sys.path.insert is what lets it import
+    hook_runtime. Run from outside tools/ with no PYTHONPATH, it must still pass a write."""
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONSAFEPATH")}
+    payload = json.dumps({"tool_name": "Write", "cwd": str(tmp_path),
+                          "tool_input": {"file_path": str(tmp_path / "x.txt"), "content": "y"}})
+    p = subprocess.run([sys.executable, "-P", str(HOOK)], input=payload, capture_output=True,
+                       text=True, env=env, cwd="/", timeout=60)
+    assert p.returncode == 0, p.stderr
