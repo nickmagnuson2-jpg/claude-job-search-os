@@ -6,13 +6,15 @@ Checks 1-3 enforce W4: a prep doc must bind a PRIMARY and a RESERVE proof, and t
 must sit in genuinely different domains (canonicalized, so `customer-experience` and
 `customer-ops` cannot pose as a fallback for one another).
 
-Checks 4-6 enforce W1 at the artifact level: a doc may not tell Nick to withhold
+Checks 4-6 enforce W1 at the artifact level: a doc may not tell the user to withhold
 something unless the outreach log says it actually arrived. This is where the suppressive-claim
 defect gets caught mechanically rather than by anyone remembering the rule.
 
-Check 7: the Primary proof may not name a dated source (DATED_PROOF_SOURCES) unless the
-doc records that Nick chose it, as `<!-- proof_override: nick <reason> -->` on the Primary
-proof line or the line right after it. The Reserve
+Check 7: the Primary proof may not name a dated source unless the doc records that the user
+chose it, as `<!-- proof_override: <reason> -->` on the Primary proof line or the line right
+after it. The dated sources are the user's own, from `dated_proof_sources` in the gitignored
+data/hook-config.json (none by default, so check 7 is inert until the user names one). An
+optional `proof_override_token` there makes the marker `proof_override: <token> <reason>`. The Reserve
 slot is exempt by design: a dated proof is an acceptable fallback, not a lead.
 
 Deliberately NOT a hook. The suppressive-phrasing boundary is contextual and a regex
@@ -30,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import artifact_vocab  # noqa: E402
 import prep_doc_parse  # noqa: E402
 import proof_domains  # noqa: E402
+import vault_paths  # noqa: E402
 
 LOCAL_VALIDATORS = "tools/.local-validators.json"
 # Exit code for "there was nothing to validate against". Not 0: until 2026-10-13 a
@@ -76,18 +79,69 @@ _ANY_HEADING_RE = re.compile(r"^(#{1,6})\s")
 
 _DOC_DATE_RE = re.compile(r"^(\d{2})(\d{2})(\d{2})-")
 
-# Check 7. Sources Nick has called too old to lead with. Extend by adding a pattern AND a
-# test. Origin: a reviewer ranked the 2017-2020 proof first on strength alone; Nick: "I
-# just felt like it was a dated reference."
-DATED_PROOF_SOURCES = [r"\bESPN\b"]
-_DATED_RE = re.compile("|".join(f"(?:{p})" for p in DATED_PROOF_SOURCES), re.I)
-# The override must carry a reason after "nick": an unexplained override cannot be told
-# apart from a skipped gate.
-_PROOF_OVERRIDE_RE = re.compile(r"<!--\s*proof_override:\s*nick\s+\S.*?-->", re.I | re.S)
+# Check 7. Sources the user has called too old to lead with, read from the user's gitignored
+# config (second-user audit SU-21: the list held one of the owner's employers, and the marker
+# required the owner's first name). Origin: a reviewer ranked an older proof first on strength
+# alone; the owner: "I just felt like it was a dated reference."
+# Main checkout's data/: a linked worktree has none (Fable r1 F1 on this change).
+HOOK_CONFIG = vault_paths.main_checkout(Path(__file__).resolve().parent.parent) / "data" / "hook-config.json"
+
+
+def hook_config() -> dict:
+    """The user's gitignored hook settings, or {} when absent or unreadable.
+    JOBSEARCH_HOOK_CONFIG in the environment points elsewhere (tests)."""
+    import os
+    path = Path(os.environ.get("JOBSEARCH_HOOK_CONFIG") or HOOK_CONFIG)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def dated_re(cfg: dict) -> "tuple[list[re.Pattern] | None, list[str]]":
+    """(patterns, bad) for the user's dated sources. patterns is None when the user names
+    none (check 7 inert). `bad` lists entries that do not compile or are not strings: check 7
+    then FAILS with a message naming them, never a silent pass (ORG 85 ruling on Fable r2 F1).
+    The good patterns are joined into one alternation; when the join itself fails (an inline
+    flag such as (?i) or a reused group name), each pattern is searched on its own."""
+    raw = cfg.get("dated_proof_sources")
+    compiled, sources, bad = [], [], []
+    # A bare string would iterate as single letters, each a pattern that matches nearly
+    # every doc; only a list counts.
+    for p in raw if isinstance(raw, list) else []:
+        if isinstance(p, str) and not p.strip():
+            continue
+        if not isinstance(p, str):
+            bad.append(repr(p))
+            continue
+        try:
+            compiled.append(re.compile(p, re.I))
+            sources.append(p)
+        except re.error:
+            bad.append(p)
+    if not compiled:
+        return None, bad
+    if len(sources) > 1:
+        try:
+            return [re.compile("|".join(f"(?:{q})" for q in sources), re.I)], bad
+        except re.error:
+            pass
+    return compiled, bad
+
+
+def override_re(cfg: dict) -> "re.Pattern":
+    """The override must carry a reason: an unexplained override cannot be told apart from a
+    skipped gate. With a token configured, the reason follows the token."""
+    tok = cfg.get("proof_override_token")
+    lead = rf"{re.escape(tok.strip())}\s+" if isinstance(tok, str) and tok.strip() else ""
+    return re.compile(rf"<!--\s*proof_override:\s*{lead}\S.*?-->", re.I | re.S)
+
+
 _PRIMARY_LINE_RE = re.compile(r"^.*\*\*Primary proof\*\*.*$", re.M)
 
 
-def _override_beside_primary(text: str) -> bool:
+def _override_beside_primary(text: str, cfg: dict | None = None) -> bool:
     """The override counts only on the Primary proof line or the line right after it,
     so a stale or unrelated marker elsewhere in the doc cannot excuse a dated lead
     (final review 554.F1)."""
@@ -96,7 +150,7 @@ def _override_beside_primary(text: str) -> bool:
         return False
     nxt = text.find("\n", m.end() + 1)
     window = text[m.start(): nxt if nxt != -1 else len(text)]
-    return bool(_PROOF_OVERRIDE_RE.search(window))
+    return bool(override_re(cfg if cfg is not None else hook_config()).search(window))
 
 
 def doc_date(path: Path, fallback: str | None) -> str | None:
@@ -205,16 +259,31 @@ def check_doc(path: Path, as_of: str | None = None) -> tuple[int, dict]:
                 ),
             })
 
-    # --- check 7: a dated source never fills the Primary slot without Nick's override
-    if proofs["primary"]:
-        dated = _DATED_RE.search(proofs["primary"]["proof"])
-        if dated and not _override_beside_primary(text):
+    # --- check 7: a dated source never fills the Primary slot without the user's override
+    cfg = hook_config()
+    dated_pats, bad_dated = dated_re(cfg)
+    if bad_dated:
+        failures.append({
+            "check": 7,
+            "message": (
+                "dated_proof_sources in data/hook-config.json has a pattern that does not "
+                f"compile, so check 7 cannot run: {', '.join(b[:80] for b in bad_dated[:4])}. "
+                "Fix or remove it."
+            ),
+        })
+    if proofs["primary"] and dated_pats:
+        dated = next((m for m in (p.search(proofs["primary"]["proof"]) for p in dated_pats)
+                      if m), None)
+        if dated and not _override_beside_primary(text, cfg):
+            tok = cfg.get("proof_override_token")
+            marker = (f"proof_override: {tok.strip()} <reason>"
+                      if isinstance(tok, str) and tok.strip() else "proof_override: <reason>")
             failures.append({
                 "check": 7,
                 "message": (
                     f"Primary proof leads with a dated source ('{dated.group(0)}'). Lead "
                     f"with the last two roles or a recent build and move it to Reserve, or "
-                    f"record Nick's choice as `<!-- proof_override: nick <reason> -->`."
+                    f"record your choice as `<!-- {marker} -->`."
                 ),
             })
 

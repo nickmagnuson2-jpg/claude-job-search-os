@@ -280,6 +280,19 @@ def main() -> int:
         parsed = json.loads(out.splitlines()[-1]) if out else {}
     except Exception:
         parsed = {}
+    if not isinstance(parsed, dict):
+        parsed = {}
+
+    # A failed append logged nothing, so never report it as logged (second-user audit
+    # SU-10b: a missing ledger exited 1 and this printed "auto-logged (occurrence ?)").
+    if result.returncode != 0 or parsed.get("status") != "ok":
+        reason = (parsed.get("message") or (result.stderr or "").strip()
+                  or out or "no output")
+        sys.stderr.write(
+            f"friction-log: auto-log FAILED for {surface} (friction_log.py exit "
+            f"{result.returncode}): {reason[:300]}. Nothing was logged.\n"
+        )
+        return 0
 
     occurrences = parsed.get("occurrences", "?")
     promotion = parsed.get("promotion_action", "none")

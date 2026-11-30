@@ -8,14 +8,14 @@ or bury another session's entry, and a stash used for a red/green check has twic
 very test it meant to run. memory/feedback_dont_git_stash_for_a_before_after_check.md: 6
 fires against a reopen gate of 2. Blocked: `git stash` with no subcommand or with any
 subcommand except `list`, `show` and `create` (none of them changes the stack), at command position in the same places the
-network check looks. A `git stash` Nick wants, he runs himself with `!`. Instead: copy the
+network check looks. A `git stash` the user wants, they run themselves with `!`. Instead: copy the
 file aside (`cp f <scratch>; edit; test; cp <scratch> f; cmp`), `git show HEAD:<path>`, or a
 second worktree.
 
-Every GitHub remote on this machine is SSH through a Secretive key that asks for Touch ID
-on each use. A `git fetch`, `pull`, `push` or `ls-remote` from a Claude Bash call raises a
-prompt Nick did not start: either a surprise he has to deny, or one he approves without
-knowing what for. Fired twice (2026-11-04 session 81, 2026-11-05 session f6), both from a
+A network git call from a Claude Bash call is an action on a remote the user did not start.
+On the owner's machine every GitHub remote is SSH through a key that asks for Touch ID on
+each use, so it raised a prompt he did not start: either a surprise to deny, or one approved
+without knowing what for. Fired twice (2026-11-04 session 81, 2026-11-05 session f6), both from a
 skill step that prescribed `git ls-remote`; see
 memory/feedback_no_network_git_without_checking_touch_id_rule.md.
 
@@ -28,10 +28,10 @@ wrappers `env`, `command`, `exec`, `nice`, `nohup`, `time`, `timeout`, `caffeina
 Quoted text, grep patterns, commit messages and heredoc bodies are arguments, not
 commands, so they pass (the tokenizer is tools/shell_tokens.py, shared with the PII hook).
 
-Decisions (Nick, 2026-11-05, org session):
+Decisions (owner, 2026-11-05, org session):
   - DIRECT git only. A script that pushes (tools/backup-data.sh, run by /checkout) is
-    exempt: Nick starts /checkout, and he taps Touch ID for that push knowingly.
-  - NO override for Claude. A fetch Nick wants, he runs himself with `!`, the way pushes
+    exempt: the user starts /checkout, and approves that push knowingly.
+  - NO override for Claude. A fetch the user wants, they run themselves with `!`, the way pushes
     already work. `!` commands do not pass through PreToolUse hooks.
 
 Network subcommands: fetch, pull, push, ls-remote, clone, fetch-pack, send-pack;
@@ -44,6 +44,10 @@ Not covered (named, not hidden): a command built at runtime (`$cmd fetch`), `xar
 ...`, `find -exec git ...`, git aliases, and any script file. A non-SSH remote would not
 prompt, but the hook does not resolve remotes; it blocks by subcommand.
 
+Message (second-user audit SU-12): generic by default. The owner-specific reason line is
+printed only when the gitignored data/hook-config.json sets `network_git_owner_reason`
+(JOBSEARCH_HOOK_CONFIG in the hook's own environment points elsewhere, for tests).
+
 BLOCK tier (exit 2): a PreToolUse warning on exit 0 is never shown to the model.
 Fails open (exit 0) on an unreadable payload, like the other Bash hooks.
 """
@@ -52,10 +56,29 @@ from __future__ import annotations
 import os
 import re
 import sys
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hook_runtime import read_payload  # noqa: E402
 from shell_tokens import simple_commands  # noqa: E402
+
+import json  # noqa: E402
+
+from vault_paths import main_checkout  # noqa: E402
+
+# Main checkout's data/: a linked worktree has none (Fable r1 F1 on this change).
+HOOK_CONFIG = main_checkout(Path(__file__).resolve().parent.parent) / "data" / "hook-config.json"
+
+
+def hook_config() -> dict:
+    """The user's gitignored hook settings, or {} when absent or unreadable."""
+    path = Path(os.environ.get("JOBSEARCH_HOOK_CONFIG") or HOOK_CONFIG)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
 
 NETWORK_SUBCOMMANDS = {"fetch", "pull", "push", "ls-remote", "clone", "fetch-pack", "send-pack"}
 REMOTE_NETWORK = {"update", "prune", "show"}
@@ -291,19 +314,22 @@ def main() -> None:
             "  - Old version of a file: `git show HEAD:<path> > <scratch>`, or a second "
             "worktree.\n"
             "  - `git stash list` and `git stash show` are allowed. If a stash is really "
-            "needed, ask Nick to run it himself with `!` in front.\n",
+            "needed, run it yourself with `!` in front of the command.\n",
             file=sys.stderr)
         sys.exit(2)
+    reason = hook_config().get("network_git_owner_reason")
+    reason_line = f"{reason.strip()}\n\n" if isinstance(reason, str) and reason.strip() else ""
     print(
         f"BLOCKED: network git from a Claude Bash call: `{hit}`.\n\n"
-        "Every GitHub remote here is SSH through a Touch ID key, so this would raise a "
-        "Touch ID prompt Nick did not start.\n\n"
+        "This hook does not let Claude run a command that contacts a git remote.\n\n"
+        f"{reason_line}"
         "Instead:\n"
+        "  - If you need it, run it yourself with `!` in front of the command "
+        "(`! git pull`). `!` commands do not pass through this hook.\n"
         "  - To know what is on GitHub, read the existing origin/<branch> ref and say how "
         "old it is, or use the read-only `gh api` (e.g. "
         "`gh api --paginate repos/<owner>/<repo>/git/matching-refs/heads`).\n"
-        "  - If the network call is really needed, ask Nick to run it himself with `!` "
-        "in front of the command. There is no override for Claude (Nick, 2026-11-05).\n",
+        "There is no override for Claude.\n",
         file=sys.stderr)
     sys.exit(2)
 

@@ -35,7 +35,6 @@
   "tools/check_stale_file_claim.py": "pre-existing at 2026-10-23, convert when next touched",
   "tools/check_table_integrity.py": "pre-existing at 2026-10-23, convert when next touched",
   "tools/check_unquoted_glob.py": "pre-existing at 2026-10-23, convert when next touched",
-  "tools/check_zuora_principal_title.py": "pre-existing at 2026-10-23, convert when next touched",
   "tools/coaching_metrics.py": "pre-existing at 2026-10-23, convert when next touched",
   "tools/codex_verify.py": "pre-existing at 2026-10-23, convert when next touched",
   "tools/company_dim.py": "pre-existing at 2026-10-23, convert when next touched",

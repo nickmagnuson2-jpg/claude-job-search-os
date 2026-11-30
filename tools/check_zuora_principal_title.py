@@ -1,105 +1,61 @@
 #!/usr/bin/env python3
 """
-check_zuora_principal_title.py — PreToolUse hook (Write|Edit|MultiEdit|Bash).
+check_zuora_principal_title.py — PreToolUse hook (Write|Edit|MultiEdit|NotebookEdit|Bash).
 
-Blocks the stale rendering of Nick's Zuora principal's title from landing in a
-new artifact. The person he was Chief of Staff to is the **Chief
-Product and Technology Officer (CPTO)**. "Head of Product and Technology",
-"Head of Product & Technology", "Head of Product and Tech", and "Chief of Staff
-to the Head of Product" are shorthand Nick uses in casual speech — they are NOT
-the title, and they read as a demotion of his own reporting line on a CV, a
-cover letter, or in an interview rep.
+Blocks a title rendering the USER has marked as wrong from landing in a new artifact. The
+rule is the user's own and lives in the gitignored data/hook-config.json under `title_rule`:
 
-WHY A HOOK, AND WHAT IT MEASURED
---------------------------------
-This is the 3rd-fire promotion named in the rule's own reopen_gate:
-"3rd fire -> add 'Head of Product' to a denylist-style pattern or a Stop-hook
-string check, since the failure is a literal string that a grep can catch and
-prose has now failed twice."
+  "title_rule": {
+    "stale_patterns":  ["<regex>", ...],   # constructions that render the title wrongly
+    "self_correcting": "<regex>",          # a line also naming the right title is exempt
+    "message":         "<text>"            # what to say instead, shown under the hits
+  }
 
-  Fire 1 (the Origin): a recruiter-channel CV
-  was generated off a prior-application
-  baseline, which rendered "Head of Product and Technology" in 4 places
-  (summary, position line, bullet 1, the AI-workflow bullet). It survived a
-  full deep review. Nick caught it: "it should be Chief Product and Technology
-  officer."
+With no config, no `title_rule`, or no pattern that compiles, the hook exits 0 before it
+reads anything: a second user has no such rule, and the owner's rule (patterns, canonical
+title, message) is his private data (second-user audit SU-7: the hard-coded rule blocked a
+common product-leader title at another user's own employer and printed the owner's title,
+employer and name). The file name predates the move to config; renaming it touches
+.claude/settings.json and is a separate item.
 
-  Fire 2: the stale variant was sitting in MEMORY.md Critical Context, the
-  always-loaded file, so Claude corrected the owner's own correct answer to
-  the wrong one, twice.
-
-Prose failed both times. The failure is a literal string, so a string check is
-the enforcement tier that actually converts (CLAUDE.md: "a check a gate reads").
-
-Measured scope before building (2026-08-25, `/usr/bin/grep -rin` over the repo
-including the gitignored trees): the Zuora-linked variant appears in 20+ frozen
-historical artifacts under `output/` and `inbox/`. Those are past outputs and
-sent mail — a hook only sees NEW writes, so they are untouched. Bare "Head of
-Product" for OTHER people (another contact's actual title in networking.md, the
-generic "Head of Product" persona in data/principles.md) appears far more often
-than the Zuora one, which is exactly why this check never fires on bare
-"Head of Product" alone.
+WHY A HOOK
+----------
+The owner's rule fired twice as prose (a CV rendered the wrong title in 4 places and
+survived a deep review; the always-loaded memory file carried the wrong variant). The
+failure is a literal string, so a string check is the tier that converts (CLAUDE.md: "a
+check a gate reads").
 
 PROPERTY, NOT PRESENCE
 ----------------------
-The check does not assert that a title field exists or is non-empty. It asserts
-a fact about the bytes about to be written: a specific forbidden phrase, in a
-construction that can only refer to Nick's Zuora principal, is present. Writing
-the section and filling it wrong is precisely what this catches.
+The check asserts a fact about the bytes about to be written: a configured stale
+construction is present on a line that does not also name the right title.
 
-DETECTION
----------
-Case-insensitive, on the content being written:
-
-  1. head of product {and|&|/} tech[nology]      — the full stale title
-  2. chief of staff to [the] [Zuora's] head of product  — the reporting-line form
-  3. Zuora's head of product                     — possessive form
-
-Bare "Head of Product" with no Zuora linkage is ALLOWED — other companies'
-heads of product are real people with that real title (rule: "Different
-companies' 'head of product' (other target companies) correctly untouched").
-
-TWO NARROWED EXCEPTIONS (both from the rule's own dated supplements)
---------------------------------------------------------------------
-  (a) Self-correcting line. If the SAME LINE also names the canonical title
-      ("Chief Product and Technology Officer" or "CPTO"), the line is discussing
-      the error, not asserting it. This is how `framework/application-workflow.md`
-      line 95 documents the rule ("inherited 'Head of Product and Technology'
-      (wrong; CPTO)") and how the memory rule file itself is written. Without
-      this, the hook would block every attempt to write the rule down.
-
-  (b) Frozen-record and meta paths. `memory/**` (the rule, the index shards, the
-      archives), `inbox/**` and `data/networking.md` (text of mail Nick ACTUALLY
-      SENT — rewriting history is a different defect), `data/job-todos.md`
-      (completed tasks), `coaching/pressure-points.md` (line 18 holds the string
-      inside a quoted INTERVIEWER OBJECTION — a skeptic's words in a challenge
-      script, deliberately left per the 2026-08-24 supplement), and `tests/**`
-      (fixtures carry the bad string on purpose; a content hook that judges its
-      own fixtures makes the suite unrunnable — HOOK_AUTHORING.md).
+EXEMPTIONS
+----------
+  (a) Self-correcting line: the same line matches `self_correcting`, so it documents the
+      error instead of asserting it.
+  (b) Frozen-record and meta paths: `memory/**`, `inbox/**`, `tests/**`, `.git/**`,
+      data/networking.md (text of mail actually sent), data/job-todos.md, data/inbox.md,
+      coaching/pressure-points.md (quoted interviewer objections), and this file.
 
 BASH BRANCH
 -----------
-A heredoc or `>` redirect is the most common way a file gets written, and it
-bypasses Write/Edit entirely (this is the 2026-08-19 lesson from
-check_public_pii.py). Bash commands are split into segments and only a segment
-that actually WRITES somewhere is judged — write targets are mined with
-check_public_pii.py's `extract_write_targets` (redirects, tee, sed -i, dd of=),
-the single source of truth for that parse. A segment with no write target is
-never judged, so `grep -rn "head of product and technology" .` — the audit sweep
-you run to verify this very rule — is clean.
+A heredoc or `>` redirect bypasses Write/Edit, so Bash commands are split into segments and
+only a segment that WRITES somewhere is judged; write targets come from check_public_pii.py's
+`extract_write_targets`. cp/mv/install/rsync and cat sources are read, because the bytes
+they write are not in the command text.
 
 Exit codes:
-  0 — clean, exempt path, self-correcting line, or any parse failure (fail-open)
-  2 — stale title detected in a new write; BLOCKED with the canonical title shown
+  0 — no rule configured, clean, exempt path, self-correcting line, or any parse failure
+  2 — a configured stale title in a new write; BLOCKED with the user's message
 
-Origin: memory/feedback_zuora_principal_title_is_cpto.md (occurrences: 2,
-reopen_gate 3rd fire). Connections: [[feedback_claimed_fix_is_not_a_closed_defect]],
-[[verification-umbrella]].
+JOBSEARCH_HOOK_CONFIG in the hook's own environment points at another config (tests).
 """
 import json
 import os
 import re
 import sys
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hook_runtime import read_payload  # noqa: E402
@@ -112,31 +68,78 @@ from check_public_pii import (  # noqa: E402
     _expand_vars, command_assignments, extract_write_targets, split_command_segments)
 from shell_tokens import simple_commands  # noqa: E402
 
-CANONICAL = "Chief Product and Technology Officer"
+# The config sits in the MAIN checkout's data/ (gitignored). A linked worktree has no data/,
+# so the path goes through vault_paths.main_checkout, or the rule would go silent in every
+# worktree session where it used to block (Fable r1 F1 on this change).
+from vault_paths import main_checkout  # noqa: E402
 
-# The three constructions that can only mean Nick's Zuora principal.
-STALE_TITLE = re.compile(
-    r"head\s+of\s+product\s*(?:and|&|/|\+)\s*tech(?:nology)?\b"      # (1)
-    r"|chief\s+of\s+staff\s+to\s+(?:the\s+)?(?:zuora'?s\s+)?head\s+of\s+product"  # (2)
-    r"|zuora'?s\s+head\s+of\s+product",                               # (3)
-    re.IGNORECASE,
-)
+HOOK_CONFIG = str(main_checkout(Path(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__))))) / "data" / "hook-config.json")
 
-# A line that also names the canonical title is documenting the rule, not asserting
-# the stale title. Keeps the rule itself, and every doc that quotes the error, writable.
-SELF_CORRECTING = re.compile(
-    r"chief\s+product\s+and\s+technology\s+officer|\bCPTO\b", re.IGNORECASE
-)
+
+def load_rule() -> tuple[list[re.Pattern] | None, re.Pattern | None, str, list[str]]:
+    """(stale, self_correcting, message, bad) from the user's config.
+
+    stale is None when there is no rule to apply: missing or malformed file, no title_rule,
+    no stale_patterns list, or a list with no non-empty entry. `bad` lists entries that do
+    not compile or are not strings: a rule the user wrote but the hook cannot read BLOCKS
+    judged writes with a message naming it, never a silent pass (ORG 85 ruling on Fable r2
+    F1). The good patterns are joined into one alternation; when the join itself fails (an
+    inline flag such as (?i), or a reused group name, is valid alone but not inside the
+    join), each pattern is searched on its own instead of crashing every call."""
+    path = os.environ.get("JOBSEARCH_HOOK_CONFIG") or HOOK_CONFIG
+    try:
+        with open(path, encoding="utf-8") as fh:
+            cfg = json.load(fh)
+    except (OSError, ValueError):
+        return None, None, "", []
+    rule = cfg.get("title_rule") if isinstance(cfg, dict) else None
+    if not isinstance(rule, dict):
+        return None, None, "", []
+    raw = rule.get("stale_patterns")
+    compiled: list[re.Pattern] = []
+    sources: list[str] = []
+    bad: list[str] = []
+    for pat in raw if isinstance(raw, list) else []:
+        if isinstance(pat, str) and not pat.strip():
+            continue
+        if not isinstance(pat, str):
+            bad.append(repr(pat))
+            continue
+        try:
+            compiled.append(re.compile(pat, re.IGNORECASE))
+            sources.append(pat)
+        except re.error:
+            bad.append(pat)
+    if not compiled and not bad:
+        return None, None, "", []
+    stale = compiled
+    if len(sources) > 1:
+        try:
+            stale = [re.compile("|".join(f"(?:{q})" for q in sources), re.IGNORECASE)]
+        except re.error:
+            stale = compiled
+    sc = rule.get("self_correcting")
+    try:
+        selfc = re.compile(sc, re.IGNORECASE) if isinstance(sc, str) and sc.strip() else None
+    except re.error:
+        selfc = None
+    msg = rule.get("message")
+    return stale, selfc, msg if isinstance(msg, str) else "", bad
+
+
+STALE_TITLE, SELF_CORRECTING, MESSAGE, BAD_PATTERNS = load_rule()
 
 # Frozen records + meta surfaces. Matched on path SEGMENTS (works for absolute and
 # repo-relative paths alike) so a test fixture in a tmpdir resolves the same way.
 EXEMPT_DIRS = ("memory/", "inbox/", "tests/", ".git/")
 EXEMPT_FILES = (
-    "data/networking.md",          # text of messages Nick actually sent
+    "data/networking.md",          # text of messages actually sent
     "data/job-todos.md",           # completed tasks
     "data/inbox.md",               # raw capture log
-    "coaching/pressure-points.md", # quoted interviewer objection, line 18
+    "coaching/pressure-points.md", # quoted interviewer objections
     "tools/check_zuora_principal_title.py",
+    "data/hook-config.json",       # the rule itself: always writable, so a bad pattern can be fixed
 )
 
 
@@ -161,39 +164,51 @@ def is_exempt(path: str) -> bool:
 
 
 def offending_lines(content: str) -> list[str]:
-    """Lines that assert the stale title (self-correcting lines excluded)."""
+    """Lines that assert a configured stale title (self-correcting lines excluded)."""
+    if not STALE_TITLE:
+        return []
     hits = []
     for line in (content or "").splitlines():
-        if STALE_TITLE.search(line) and not SELF_CORRECTING.search(line):
+        if (any(p.search(line) for p in STALE_TITLE)
+                and not (SELF_CORRECTING and SELF_CORRECTING.search(line))):
             hits.append(line.strip())
     return hits
 
 
 def judge(content: str, path: str) -> None:
-    """Exit 2 if this content, bound for this path, carries the stale title."""
+    """Exit 2 if this content, bound for this path, carries a configured stale title, or
+    if the rule has a pattern the hook cannot read (never a silent pass)."""
     if is_exempt(path):
         return
+    if BAD_PATTERNS:
+        names = "\n".join(f"    {b[:160]}" for b in BAD_PATTERNS[:4])
+        print(
+            f"BLOCKED (check_zuora_principal_title.py): your title rule has a pattern that "
+            f"does not compile, so the rule cannot be checked on this write to "
+            f"{path or '<unknown path>'}.\n"
+            "\n"
+            f"{names}\n"
+            "\n"
+            "Fix or remove it in title_rule.stale_patterns in data/hook-config.json "
+            "(that file is always writable).\n",
+            file=sys.stderr,
+        )
+        sys.exit(2)
     hits = offending_lines(content)
     if not hits:
         return
 
     shown = "\n".join(f"    {h[:160]}" for h in hits[:4])
+    tail = MESSAGE.strip() or "Your title rule (data/hook-config.json) marks this as wrong."
     print(
-        f"BLOCKED (check_zuora_principal_title.py): stale Zuora title in a write to "
-        f"{path or '<unknown path>'}.\n"
+        f"BLOCKED (check_zuora_principal_title.py): a title your rule marks as wrong, in a "
+        f"write to {path or '<unknown path>'}.\n"
         "\n"
         f"{shown}\n"
         "\n"
-        f'Nick was "Chief of Staff to the {CANONICAL}" at Zuora.\n'
-        '"Head of Product and Technology" / "Head of Product & Technology" /\n'
-        '"Chief of Staff to the Head of Product" are casual shorthand, not the\n'
-        "title, and they understate his reporting line on anything he sends.\n"
+        f"{tail}\n"
         "\n"
-        f"Fix: render it as `Chief of Staff to the {CANONICAL}`.\n"
-        "If you are building from a prior CV baseline, re-verify EVERY title\n"
-        "against data/projects/zuora.md — baselines propagate label errors.\n"
-        "\n"
-        "Reference: memory/feedback_zuora_principal_title_is_cpto.md (2 fires).\n",
+        "The rule is yours: title_rule in data/hook-config.json.\n",
         file=sys.stderr,
     )
     sys.exit(2)
@@ -301,6 +316,8 @@ def catted_content(segment: str, cwd: str, env: dict | None = None) -> str:
 
 
 def main() -> None:
+    if STALE_TITLE is None:
+        return                      # no rule configured: nothing to judge (SU-7)
     p = read_payload()
     if not p.ok:
         return
