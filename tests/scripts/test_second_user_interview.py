@@ -266,14 +266,18 @@ def test_interview_skills_refer_to_the_user_as_they():
 
 
 
-def test_prep_check_7_names_no_employer_and_no_owner_marker():
-    """Check 7 is described as the user's config drives it: the user's own dated sources,
-    and an override marker with no name in it."""
+def test_prep_check_7_holds_under_any_check_prep_doc():
+    """Check 7's text must be true whichever check_prep_doc.py is installed: the one on main
+    (fixed sources, a fixed marker) or a configurable one. So it names no config key, no
+    marker spelling and no source, and defers to the failure message, which prints the
+    exact marker (each checker's message was run and followed in a scratch copy)."""
+    import check_prep_doc
     t = _text(PREP)
     lines = [l for l in t.splitlines() if "(check 7)" in l or l.startswith("| 7 |")]
     assert len(lines) == 2, lines
     for l in lines:
-        assert "dated_proof_sources" in l and "data/hook-config.json" in l, l
-        assert "DATED_PROOF_SOURCES" not in l
-    assert "proof_override: <reason>" in t
-    assert not re.search(r"proof_override: [a-z]+ <reason>", t)
+        assert "failure message" in l, l
+        for banned in ("dated_proof_sources", "hook-config", "proof_override", "DATED_PROOF_SOURCES"):
+            assert banned not in l, (banned, l)
+        for pat in check_prep_doc.DATED_PROOF_SOURCES:
+            assert not re.search(pat, l, re.I), l
