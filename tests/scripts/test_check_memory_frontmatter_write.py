@@ -919,6 +919,52 @@ def test_r5_a_rebound_or_shadowed_temp_or_path_name_blocks(mem, script):
     assert code == 2, (script, err)
 
 
+# Mutation A2 survivors (ORG 2d route (1), 2026-11-30): behaviour of _python_writes and
+# _is_memory_dir_or_ancestor that no row above pinned.
+
+def test_a2_a_copy_into_a_memory_folder_that_does_not_exist_yet_blocks(tmp_path):
+    # samefile raises when the folder is missing; the real-path fallback still matches it
+    m = tmp_path / "projects" / "memory"
+    script = ("import shutil\nt=open('{m}/feedback_widget_rule.md').read()\n"
+              "shutil.copytree('/tmp/s9-src', '{m}', dirs_exist_ok=True)").format(m=m)
+    code, err = hook(bash("python3 - <<'PY'\n" + script + "\nPY"), m, cwd=str(tmp_path))
+    assert code == 2, err
+
+
+@pytest.mark.parametrize("script,blocked", [
+    # the analysis cannot read the script (yaml is not a safe import) and the regex rule sees
+    # only a read: main's verdict, a pass, stands
+    ("import yaml\nt=open('{m}/feedback_widget_rule.md').read()\nprint(t)", False),
+    # chdir makes the analysis strict: a known target elsewhere passes...
+    ("import os\nt=open('{m}/feedback_widget_rule.md').read()\nos.chdir('/tmp')\n"
+     "open('/tmp/s9-a2-out.txt', 'w').write(t)", False),
+    # ...and an unknown one blocks, even where the regex rule would pass it
+    ("import os\nt=open('{m}/feedback_widget_rule.md').read()\nos.chdir('/tmp')\n"
+     "d=os.getcwd()\nopen(os.path.join(d, 'r.txt'), 'w').write(t)", True),
+    # a cp into an unknown dir: the regex rule sees no write here, so only the analysis's
+    # strict verdict blocks it
+    ("import os, subprocess\nt=open('{m}/feedback_widget_rule.md').read()\nos.chdir('/tmp')\n"
+     "d=os.getcwd()\nsubprocess.run(['cp', '/tmp/s9-src.md', d])", True),
+])
+def test_a2_unreadable_and_strict_scripts(mem, script, blocked):
+    cmd = "python3 - <<'PY'\n" + script.format(m=mem) + "\nPY"
+    code, err = hook(bash(cmd), mem)
+    assert code == (2 if blocked else 0), (script, err)
+
+
+def test_a2_an_empty_target_with_no_cwd_writes_nothing_and_passes(mem):
+    # open('') writes nothing. With no cwd the target stays '', and the hook must not read
+    # '' as its own working directory (run here from inside the memory folder).
+    script = "t=open('{m}/feedback_widget_rule.md').read()\nopen('', 'w').write(t)".format(m=mem)
+    payload = {"tool_name": "Bash", "cwd": "",
+               "tool_input": {"command": "python3 - <<'PY'\n" + script + "\nPY"}}
+    env = {**os.environ, "PYTHONPATH": str(TOOLS), "MEMORY_HOOK_DIR": str(mem),
+           "MEMORY_HOOK_REPO": str(TOOLS.parent), "PYTHONIOENCODING": "utf-8"}
+    p = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload), cwd=str(mem),
+                       capture_output=True, text=True, env=env, timeout=60)
+    assert p.returncode == 0, p.stderr
+
+
 # ------------------------------------------------------------------ fail closed (ORG 11, 2026-11-29)
 # Replay 1 of S9's package: judge_bash raised IndexError on 17 real commands (base and staged
 # alike) and the hook exited 1, which lets the call through. The shape: backticks inside a
