@@ -319,7 +319,9 @@ def test_list_json_and_the_morning_page_show_no_lean(main, capsys):
     code, data, _ = run(main, capsys, "list", "--json")
     assert code == 0
     (q,) = data["open"]
-    assert q["lean"] is None and q["lean_label"] is None and q["lean_shown"] is False
+    # Q54: an unpicked question lists with its lean fields withheld (absent), not as None.
+    assert all(k not in q for k in ("lean", "lean_label", "rests_on"))
+    assert q["lean_withheld"] is True and q["lean_shown"] is False
     html = morning_page._decision_li(q)
     assert "blind: no lean shown" in html and "Lean:" not in html
 

@@ -301,6 +301,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `learning_cutover.py` | the hash-bound cutover report, and the check that binds to it. |
 | `learning_ledger.py` | one record shape across every lane the learning loop captures into. |
 | `learning_state.py` | the one definition of every learning-loop state. |
+| `swarm_lessons_write.py` | the one writer of output/lessons-<swarm>/lessons.jsonl: `add` refuses a lesson row without the schema, `check` validates every row; learning_ledger reads the file as its swarm-lessons lane. |
 | `memory_frontmatter.py` | the one reader and the one validating writer of memory-rule frontmatter. |
 | `memory_prepass.py` | the deterministic stage of the memory-mining pipeline. |
 | `memory_usage.py` | When did each memory rule file's text last enter a session? (nightly, from transcripts) |

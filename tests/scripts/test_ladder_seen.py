@@ -218,7 +218,8 @@ def test_with_no_captures_the_ladder_is_the_pre_change_ladder():
            "last_shown_ruling_at": "2026-01-08T02:00:00+00:00", "new_directions": 1, "rung": "R1",
            "shown_rulings": 2}
     new = {"shown_corrections": 1, "stamped_from_capture": 0, "shown_from_capture": 0,
-           "bare_first_asks": 0, "bare_first_ask_corrections": 0}
+           "bare_first_asks": 0, "bare_first_ask_corrections": 0,
+           "first_picks_fed": 0}          # Q54 counter: no pick in this history, so zero
     for caps in (None, []):
         assert lad(evs, caps) == {"design-shape": {**old, **new}}
 
@@ -449,3 +450,70 @@ def test_a_bare_agreement_is_not_a_bare_correction():
 def test_a_shown_capture_on_a_shown_filed_ruling_is_not_an_upgrade():
     c = lad([asked(1), resolved(1, "agree", 0)], [shown_cap(1, 0)])["design-shape"]
     assert c["shown_from_capture"] == 0 and c["stamped_from_capture"] == 1 and c["shown_rulings"] == 1
+
+
+# ---------------------------------------------------------------- S6 mutation survivors (11-29)
+def untied_cap(qtext, labels, answer, day, hour=1):
+    """A sealed capture with no Q id anywhere: tied to its question only by text or options."""
+    return cap(qtext, labels, answer, day, hour=hour)
+
+
+def test_an_option_given_as_text_only_ties_an_untied_capture():
+    """Kills decision_write.py:1154 IF_FALSE and :1155 DROP_CALL (option text key never added)."""
+    c = {"question": "", "options": ["owner row", "the board"]}
+    q = {"question": "other words", "options": ["a: owner row", "b: the board"]}
+    assert dw.untied_capture_matches(c, q) is True
+
+
+def test_options_without_a_letter_prefix_still_tie_an_untied_capture():
+    """Kills decision_write.py:1154 IF_TRUE (m.group on a non-match raises)."""
+    c = {"question": "", "options": ["owner row", "the board"]}
+    q = {"question": "other words", "options": ["owner row", "the board"]}
+    assert dw.untied_capture_matches(c, q) is True
+
+
+def test_the_same_question_text_ties_an_untied_capture_with_no_options():
+    """Kills decision_write.py:1164 IF_FALSE (question-text tie skipped)."""
+    c = {"question": "Which way should routing go? (lean)", "options": []}
+    q = {"question": "which way should routing go?", "options": ["a: x", "b: y"]}
+    assert dw.untied_capture_matches(c, q) is True
+
+
+def test_first_shown_capture_ignores_a_tied_capture_that_showed_no_lean():
+    """Kills decision_write.py:1178 IF_TRUE (a bare capture recorded as shown)."""
+    evs = [asked(1), resolved(1, "agree", 0)]
+    assert dw.first_shown_capture(evs, [blind_cap(1, 0)]) == {}
+
+
+def test_first_shown_capture_keeps_the_earliest_tied_capture():
+    """Kills decision_write.py:1178 NEGATE_CMP .2 (a later capture overwrites the earlier)."""
+    evs = [asked(1), resolved(1, "agree", 0)]
+    early = cap("Q1: which?", ["a (Recommended)", "b"], "a (Recommended)", 0, hour=0)
+    late = cap("Q1: which?", ["a (Recommended)", "b"], "a (Recommended)", 0, hour=1)
+    assert dw.first_shown_capture(evs, [early, late]) == {"Q1": dw._instant(t(0, 0))}
+
+
+def test_first_shown_capture_skips_an_untied_capture_with_an_unreadable_time():
+    """Kills decision_write.py:1186 IF_FALSE and :1187 DROP_CONTINUE (a None instant recorded)."""
+    evs = [{**asked(1), "question": "which way?", "options": ["a: x", "b: y"]},
+           resolved(1, "agree", 0)]
+    c = untied_cap("which way?", ["x (Recommended)", "y"], "x (Recommended)", 0)
+    c = dw.sealed(dict({k: v for k, v in c.items() if k != "record_hash"}, at="not a time"))
+    assert dw.first_shown_capture(evs, [c]) == {}
+
+
+def test_first_shown_capture_keeps_the_earliest_untied_capture():
+    """Kills decision_write.py:1189 NEGATE_CMP .2 (a later untied capture overwrites the earlier)."""
+    evs = [{**asked(1), "question": "which way?", "options": ["a: x", "b: y"]},
+           resolved(1, "agree", 0)]
+    early = untied_cap("which way?", ["x (Recommended)", "y"], "x (Recommended)", 0, hour=0)
+    late = untied_cap("which way?", ["x (Recommended)", "y"], "x (Recommended)", 0, hour=1)
+    assert dw.first_shown_capture(evs, [early, late]) == {"Q1": dw._instant(t(0, 0))}
+
+
+@pytest.mark.parametrize("e", [{"id": "Q1", "first_pick": None, "first_pick_outcome": "agree"},
+                               {"id": "Q1", "first_pick": "a", "first_pick_outcome": "amendment"}])
+def test_blind_pick_is_false_without_a_scored_first_pick(e):
+    """Kills decision_write.py:1201 IF_FALSE and :1202 RETURN_NONE (returns True or None)."""
+    pick_at = {"Q1": dw._instant(t(0))}
+    assert dw.blind_pick(e, pick_at, {}, {"Q1": True}) is False
