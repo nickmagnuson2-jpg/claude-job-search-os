@@ -68,7 +68,7 @@ Read the following in parallel — skip any that don't exist:
 2b. Interviewer dossier — `data/people/<slug>.md` (if the interviewer is known; slug = interviewer name lowercased, accents folded, spaces→hyphens) — synthesized relationship context (what they care about, pressure points, prior touchpoints, what the user owes them). Feeds the audience-fluency read (Step 1b C1) and the Agent 3 Live-Need Bridge block. Example: `data/people/jane-doe.md`.
 3. `data/profile.md`
 4. `data/professional-identity.md`
-5. **`coaching/coached-answers/`**, if present (a new clone has none until coaching sessions write them; skip if absent) — the directory, ALL of it. Glob `coaching/coached-answers/*.md` and read every match, plus `_backlog.md` to see what is NOT coached yet. These are the validated SPOKEN answers and they outrank `data/projects/*.md` for anything said out loud: they carry the reconciled numbers, the framing that survived a live rep, and a delivery note naming what already went wrong. **Read them BEFORE writing any proof into the doc, and carry a matched answer's delivery note into the prep verbatim.** The legacy single file `coaching/coached-answers.md` was merged into this directory on 2026-09-21 and no longer exists. Origin: a prep doc shipped a proof framed from the project file while a validated coached version said the opposite, per `memory/feedback_coached_answers_has_two_surfaces.md`.
+5. **`coaching/coached-answers/`**, if present (a new clone has none until coaching sessions write them; skip if absent) — the directory, ALL of it. Glob `coaching/coached-answers/*.md` and read every match, plus `_backlog.md` to see what is NOT coached yet. These are the validated SPOKEN answers and they outrank `data/projects/*.md` for anything said out loud: they carry the reconciled numbers, the framing that survived a live rep, and a delivery note naming what already went wrong. **Read them BEFORE writing any proof into the doc, and carry a matched answer's delivery note into the prep verbatim.** An older single file, `coaching/coached-answers.md`, was merged into this directory and no longer exists. Origin: a prep doc shipped a proof framed from the project file while a validated coached version said the opposite, per `memory/feedback_coached_answers_has_two_surfaces.md`.
 6. `coaching/anti-pattern-tracker.md`, if present (`/debrief` seeds it from `examples/coaching/` on its first run)
 7. `coaching/pressure-points.md`, if present (skip if absent)
 8. `framework/answering-strategies/anti-patterns.md`
@@ -81,7 +81,7 @@ Also Glob `data/projects/*.md` to have project files available for question mapp
 ### Step 3: Web Research if No Company Dossier
 
 If no company dossier was found (neither subfolder nor flat format):
-- Run 2 searches in parallel via Exa MCP (`mcp__exa__web_search_exa`) as primary; fall back to WebSearch only if Exa returns nothing. Per the 2026-05-19 A/B verdict, Exa decisively outperforms web on primary-source reach for company/interview research.
+- Run 2 searches in parallel via Exa MCP (`mcp__exa__web_search_exa`) as primary; fall back to WebSearch only if Exa returns nothing. Exa outperformed web search on primary-source reach for company and interview research in an A/B comparison.
   1. "[Company] recent news developments 2026" — recent developments
   2. "[Company] [role] interview process Glassdoor first-person" — interview-specific info (this query type is exactly the Glassdoor/paywalled class WebFetch tends to 403 on)
 - Use the results to construct a minimal company context.
@@ -155,7 +155,7 @@ Step 2: For each question, check EVERY file in coaching/coached-answers/ and the
 
 Step 2b: For questions that draw on the candidate's personal experience or industry knowledge, ensure answer frameworks include HYPOTHESES about the company's challenges, not just observations of the problem space. "Observer thinking" (describing what you saw) is weaker than "operator thinking" (positing what the operational challenge actually is and what you'd investigate). This is especially important for S&O, operations, and strategy roles.
 
-Step 2c (PEI Deep-N — B1): If this is a detail/PEI-style round, designate 2-3 "Deep-N" stories where the candidate OWNED the action with a QUANTIFIED, validated result. Pre-load each to four layers (Situation one line / granular first-person Action / quantified Result / Learning) and list 10+ second-order probes per story (decision rationale, others' reactions, the moment-level "what were you thinking", the trade-off, what you'd do differently). Demote any observed-not-owned or unquantified story to "frame/why-now", never a drill target (drilling it walks into an overclaim). Name THE single deepest story explicitly. Discipline line: "layer 3 of one, not layer 1 of three." Note the mid-2025 dimension relabel (Connection, Drive, Leadership, Growth); tag each Deep-N story to a dimension.
+Step 2c (PEI Deep-N — B1): If this is a detail/PEI-style round, designate 2-3 "Deep-N" stories where the candidate OWNED the action with a QUANTIFIED, validated result. Pre-load each to four layers (Situation one line / granular first-person Action / quantified Result / Learning) and list 10+ second-order probes per story (decision rationale, others' reactions, the moment-level "what were you thinking", the trade-off, what you'd do differently). Demote any observed-not-owned or unquantified story to "frame/why-now", never a drill target (drilling it walks into an overclaim). Name THE single deepest story explicitly. Discipline line: "layer 3 of one, not layer 1 of three." If the company publishes the dimensions it interviews against, tag each Deep-N story to one of them.
 
 Step 2d (tag by job — F1): Tag every prep item carry/anchor (proves listening), screen (maps to goals.md, decides if the user wants the seat), or answer (defends candidacy). Preserve any goals.md screen item even under compression.
 
@@ -284,8 +284,8 @@ The bridge and any story draft use ONLY details the user explicitly provided: th
 
 Two refinements, both learned the hard way:
 
-1. **Lead with a concrete ownable fact, not an abstraction.** "Operator at the intersection of strategy and implementation" is the tracked generic-self-description anti-pattern — the user's own verdict was "too not very unique." A concrete opener leads with a number or a named thing they actually did, then bridges. "Intersection of X and Y" buries the one differentiator only they can claim.
-2. **When the user is BLOCKED generating** ("I don't know how to do a concrete first sentence"), give **2-3 concrete, disposable options to react to** — never one line to memorize. Plural options unblock without anchoring; the user assembled a strong opener immediately after seeing three. The unlock is optionality plus a model of the shape, not a script.
+1. **Lead with a concrete ownable fact, not an abstraction.** "Operator at the intersection of strategy and implementation" is the tracked generic-self-description anti-pattern: it does not set the user apart. A concrete opener leads with a number or a named thing they actually did, then bridges. "Intersection of X and Y" buries the one differentiator only they can claim.
+2. **When the user is BLOCKED generating** (stuck on a concrete first sentence), give **2-3 concrete, disposable options to react to** — never one line to memorize. Plural options unblock without anchoring. The unlock is optionality plus a model of the shape, not a script.
 
 This is B2 (above) applied to authorship rather than content: B2 bans importing the *interviewer's* framing into the user's story; this bans importing *Claude's*. Same test — could the user say this cold, without the doc? Origin: two interview-prep drills. See `memory/feedback_interview_opener_components_not_finished_line.md`.
 
@@ -304,7 +304,7 @@ Add this pre-call checklist item: "Count my clarifying questions before my first
 
 **Rules:**
 - **If a term needs more than eight words, it is not a criterion yet.** It is a mood, and the interviewer will spend the block discovering that.
-- Each definition must name **what is measured**, not why it matters. "Contained conversations plus CSAT" is a definition. "The outcome of those actions" is a rationale wearing a definition's clothes.
+- Each definition must name **what is measured**, not why it matters. "<metric A> plus <metric B>" is a definition. "The outcome of those actions" is a rationale wearing a definition's clothes.
 - Rehearse them **aloud, as bare definitions** — not as arguments. The live failure is answering *why* when asked *what*.
 - Add the in-call governor to the checklist: *"Asked what something means → lead with the noun in under eight words, then stop. Rationale is the second sentence, only if they ask."*
 
@@ -323,7 +323,7 @@ Add this pre-call checklist item: "Count my clarifying questions before my first
 1. **Prep pressure-test** — before drafting, to find the shape.
 2. **Pre-send QC on the FINISHED artifact** — give each seat the verbatim prompt *plus* the actual built deliverable, isolated from each other (anti-anchoring, per the global multi-agent rule), and ask for **concrete corrections** ("the brief claims X but…"), never approval.
 
-**Cross-seat convergence is the signal.** When independent seats name the *same* hole, that is must-fix. Single-seat hits are triage. On one deliverable, all four seats independently named the same methodological hole (a recalibration read from rejected-only data — selective-labels censoring), caught with time left to fix it.
+**Cross-seat convergence is the signal.** When independent seats name the *same* hole, that is must-fix. Single-seat hits are triage.
 
 **Origin:** two fires on authored deliverables. See `memory/feedback_ground_pressure_test_in_decision_panel_not_generic_partner.md`. Composes with B4 above (bare definitions) and the frame hygiene gate at `framework/adversarial-analysis-pipeline.md` §7.4 — B4 tests whether the terms are defined, this tests whether the *decision* lands.
 
@@ -414,7 +414,7 @@ PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py \
 
 Paste the returned `<!-- outreach_status: … -->` comment into the Logistics block. Then:
 
-- **Never infer a send from the existence of a file under `output/`.** `output/` is a *draft archive*: a file there proves a draft was generated, not that it was attached, not that it was sent, and not that it arrived. This inference is the entire mechanism of the 2026-08-10 defect.
+- **Never infer a send from the existence of a file under `output/`.** `output/` is a *draft archive*: a file there proves a draft was generated, not that it was attached, not that it was sent, and not that it arrived. This inference is how a past send-state defect happened.
 - `resolution: not_found` → render `[unverified: no outreach-log row for <name> as of <date>]`. Do not fill the gap from memory.
 - `resolution: ambiguous` → render `[unverified: ambiguous recipient — candidates: …]`. The tool exits 2 and never guesses; neither do you.
 - **Suppressive phrasing** ("do not re-offer it", "already sent", "no need to send") must **(a) name the artifact it suppresses** and **(b)** be backed by a stamp for *that same artifact* reading `delivered=true`.

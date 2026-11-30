@@ -25,15 +25,15 @@ TODO: Write your one-sentence search thesis here.
      the fetch filters and the fit spec. The list below is for you; no tool reads it. -->
 
 **Role types** (ranked, most to least preferred):
-1. TODO (e.g., Chief of Staff)
-2. TODO (e.g., Head of Operations)
-3. TODO (e.g., Strategy & Operations Lead)
+1. TODO (e.g., Product Manager)
+2. TODO (e.g., Program Manager)
+3. TODO (e.g., Account Executive)
 
 **Company stage / size:**
-- TODO (e.g., Series A–C, 50–500 employees)
+- TODO (e.g., growth-stage, 100–1,000 employees)
 
 **Geography:**
-- TODO (e.g., SF Bay Area in-office, open to remote-first with SF hub)
+- TODO (e.g., [your city] in-office, open to remote-first with a [your city] hub)
 
 **Comp range:**
 - Base: $TODO–$TODO

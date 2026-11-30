@@ -66,7 +66,7 @@ In a pasted transcript, label each turn `Me:` (the user) or `Them:` (the intervi
 
 Do NOT proceed to Step 1 until either (a) the transcript is on disk, OR (b) the user said there is no recording.
 
-**Why this gate exists:** 2026-05-28 Phase E audit surfaced that `/debrief` was producing per-call synthesized files without verifying raw persistence — silent orphan-synthesis risk. Composes with `[[persist_granola_raw_tier_immediately]]` REOPEN gate met (5/28). Also composes with E3 `/checkout` cascade (Granola snippets — those snippets require raw on disk).
+**Why this gate exists:** an audit found `/debrief` producing per-call synthesized files without verifying raw persistence — silent orphan-synthesis risk. Composes with `[[persist_granola_raw_tier_immediately]]`. Also composes with E3 `/checkout` cascade (Granola snippets — those snippets require raw on disk).
 
 ### Step 1: Pull and stage
 
@@ -96,7 +96,7 @@ Drill format leaves orthogonal axes blank.
 
 **Otherwise** (`recruiter-screen | hiring-manager | founder-meet | peer-meet-as-evaluator | onsite-loop | drill`) — proceed to Step 2 as normal; this is real interview-evaluation content.
 
-Origin: 2026-07-09 — a networking catch-up (peer, no hiring signal) was run through the interview rubric and the user had to stop mid-scoring: "I don't think this is the right format for networking calls."
+Origin: a networking catch-up (peer, no hiring signal) was run through the interview rubric and had to be stopped mid-scoring, because the rubric did not fit the call.
 
 ### Step 1c: Proof-availability exclusion scan (real interviews only — run BEFORE scoring)
 
@@ -227,7 +227,7 @@ Quote the `citable_claim` field verbatim. It is pre-formatted as *"N% filler, ra
 computed ranking did not support. The splitter had been validated correctly against a few
 logged files, and that validation was treated as licence for a corpus-wide superlative built
 from a hand-picked five-row table. Label-corrupted transcripts were meanwhile parsing to zero
-turns and dropping out of the comparison without any warning. 13th fire of
+turns and dropping out of the comparison without any warning. A repeat of
 `feedback_name_the_scope_before_stating_the_conclusion`. Owner-specific examples:
 `framework/interview-prep-discipline.md` (private; skip if absent).
 **Validating the instrument is not computing the denominator.** This step exists so the correct
@@ -249,12 +249,12 @@ Record final scores under `## Final Scores`:
 - Per-dimension (1–5 with half-points)
 - Overall (combined; the user's call)
 - Interviewer signal (low/med/high) + one-line evidence
-- **Live-Need Bridge binary (REQUIRED — H4 / `framework/answering-strategies/bridge-to-stated-need.md`).** Three fields, with one-line evidence each. **A debrief that omits DELIVERY SHAPE is incomplete and may not be written to the H4 test log** — the split below is the hypothesis's dominant finding and it went unmeasured for ten calls because the field did not exist:
+- **Live-Need Bridge binary (REQUIRED — H4 / `framework/answering-strategies/bridge-to-stated-need.md`).** Three fields, with one-line evidence each. **A debrief that omits DELIVERY SHAPE is incomplete and may not be written to the H4 test log** — the split below is the hypothesis's dominant finding and it went unmeasured while the field did not exist:
   - *Did the interviewer state a live need?* (a constraint they're under, OR a role/value description that echoes something the user said) — Yes/No.
   - *If yes: **DELIVERY SHAPE** — was the need asked **DIRECTLY at the user** (a question addressed to them) or **EMBEDDED in the interviewer's own narration** (surfaced while they described their problem, their week, or the role)?* — Direct / Embedded. Required whenever the first answer is Yes.
   - *If yes: did the user bridge to it within one turn* (one specific proof + "that's why I want this", not a generic affirm or a contradicting default story)? — Yes/No, with valence (positive-match / negative-constraint).
-  - This binary is canonical input to Step 7's H4 test-log row. Track it every call; **the rate is the metric, and it is now reported STRATIFIED BY DELIVERY SHAPE**, not pooled. Pooled, the bridge hypothesis can look healthy while one delivery shape fails every time. A pooled rate hid a total failure inside a strong hypothesis for ten calls.
-  - **When the shape is Embedded, also record whether the unconditional governor ran** (did the user name what they just said they needed at the handoff, before answering?) — Yes/No. This is the 2026-09-06 mitigation and this field is how it gets tested rather than assumed. Two prior cue-shaped mitigations failed; if this one produces no movement in the embedded rate by the 5th embedded observation after 2026-09-06, it is refuted and the next escalation must not be another prep-doc line.
+  - This binary is canonical input to Step 7's H4 test-log row. Track it every call; **the rate is the metric, and it is now reported STRATIFIED BY DELIVERY SHAPE**, not pooled. Pooled, the bridge hypothesis can look healthy while one delivery shape fails every time. A pooled rate can hide a total failure inside a strong hypothesis.
+  - **When the shape is Embedded, also record whether the unconditional governor ran** (did the user name what they just said they needed at the handoff, before answering?) — Yes/No. This is the current mitigation and this field is how it gets tested rather than assumed. Cue-shaped mitigations have failed before; if this one produces no movement in the embedded rate by the 5th embedded observation after it is adopted, it is refuted and the next escalation must not be another prep-doc line.
 
 ### Step 6: Anti-pattern check
 
