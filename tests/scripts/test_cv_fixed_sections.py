@@ -259,3 +259,12 @@ def test_a_bare_defaults_heading_does_not_reach_the_next_line():
     text = profile(skills=None) + f"\n## CV defaults:\nSkills line\n\n`{SKILLS}`\n"
     with pytest.raises(cfs.SpecError):
         cfs.spec(text)
+
+
+def test_it_runs_as_a_module_from_the_repo_root():
+    """`python3 -m tools.cv_fixed_sections` (and any `import tools.cv_fixed_sections`) needs
+    the module's own sys.path line to reach facts.py; mutation run 2026-11-29 found no test
+    that ran it that way."""
+    r = subprocess.run([sys.executable, "-m", "tools.cv_fixed_sections", "--help"], cwd=str(REPO),
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
