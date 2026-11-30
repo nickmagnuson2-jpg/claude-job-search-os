@@ -35,7 +35,7 @@ Your drafts are built from emails you sent, so they sound like you. `/start` ask
 The other choices, and what each can read:
 
 - **Paste them into a text file.** Nothing is connected (the path above).
-- **A Google sign-in for the repo's own scripts** (`tools/gmail_fetch.py` and `tools/voice_extract.py`). Needs a one-time Google Cloud setup (see the header of `tools/gmail_fetch.py`). The sign-in grants read-only access to your **whole mailbox** (`gmail.readonly`). `tools/voice_extract.py` then pulls only the emails you label `job-search/voice-ref`; `tools/gmail_fetch.py` searches your "Job Search" label by default and can search all mail with `--all-mail`.
+- **A Google sign-in for the repo's own scripts** (`tools/gmail_fetch.py` and `tools/voice_extract.py`). Needs a one-time Google Cloud setup (see the header of `tools/gmail_fetch.py`). The sign-in grants read-only access to your **whole mailbox** (`gmail.readonly`). `tools/voice_extract.py` then pulls only the emails you label `job-search/voice-ref`. `tools/gmail_fetch.py` can read any of your mail: its regular sync copies new messages from the whole mailbox into the repo's `inbox/` folder (kept out of git), and its search covers all mail unless you configure a label ID for it.
 - **Gmail connector, level `sent-search`.** One kind of search, restricted to your sent mail (`in:sent`). It returns each thread that holds a message you sent, with the subject, a snippet, sender and recipients of up to 5 messages, so snippets of replies you received in those threads show too. No full bodies: you still paste the emails you pick.
 - **Gmail connector, level `read-threads`.** That search plus whole threads, so you paste nothing. The cost: any thread in your mailbox becomes readable, not only sent mail.
 
