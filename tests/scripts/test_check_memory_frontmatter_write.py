@@ -829,6 +829,51 @@ def test_r3f1_a_python_copy_into_the_memory_folder_blocks(mem, script, blocked):
     assert code == (2 if blocked else 0), (script, err)
 
 
+# Fable r4 F1, F2 (P0, ORG f6 2026-11-29): a tree copy into an ANCESTOR of the folder lands the
+# tree's memory/ subtree in it. Main's regex rule blocked these (shutil.copy matches copytree);
+# install 3 counted only the folder itself. unpack_archive passed on main too (same class).
+@pytest.mark.parametrize("script", [
+    "import shutil\n" + _R3F1_READ +
+    "shutil.copytree('/tmp/s9-src', '{p}', dirs_exist_ok=True)",
+    "import shutil\n" + _R3F1_READ +
+    "shutil.copytree('/tmp/s9-src', '{g}', dirs_exist_ok=True)",
+    "import shutil\n" + _R3F1_READ +
+    "shutil.copytree('/tmp/s9-src', '{m}/..', dirs_exist_ok=True)",
+    "import shutil\n" + _R3F1_READ + "shutil.unpack_archive('/tmp/s9.zip', '{p}')",
+    # unknown prefixes: an ancestor's name, and a case variant of the folder's name
+    "import shutil, os\nd=os.getcwd()\n" + _R3F1_READ +
+    "shutil.copytree('/tmp/s9-src', os.path.join(d, 'projects'), dirs_exist_ok=True)",
+    "import shutil, os\nd=os.getcwd()\n" + _R3F1_READ +
+    "shutil.copy('/tmp/s9-src.md', f'{{d}}/Memory')",
+    # fail closed (ORG f6 ruling (B)): a temp dir made with dir= is judged by that dir
+    "import shutil, tempfile\n" + _R3F1_READ + "d=tempfile.mkdtemp(dir='{p}')\n"
+    "shutil.copytree('/tmp/s9-src', d, dirs_exist_ok=True)",
+    # fail closed: any destination the analysis cannot resolve
+    "import shutil, os\nd=os.getcwd()\n" + _R3F1_READ +
+    "shutil.copytree('/tmp/s9-src', os.path.join(d, 'anything'), dirs_exist_ok=True)",
+])
+def test_r4_a_tree_copy_into_an_ancestor_of_the_memory_folder_blocks(mem, script):
+    cmd = "python3 - <<'PY'\n" + script.format(m=mem, p=mem.parent, g=mem.parent.parent) + "\nPY"
+    code, err = hook(bash(cmd), mem)
+    assert code == 2, (script, err)
+
+
+# Nick's D5 relief (N30) survives fail-closed as a KNOWN target: a plain mkdtemp() or
+# TemporaryDirectory() (no dir=) is a fresh directory under the system temp dir.
+@pytest.mark.parametrize("script", [
+    "import shutil, tempfile, os\nd=tempfile.mkdtemp()\n"
+    "shutil.copy('{m}/feedback_widget_rule.md', os.path.join(d, 'r.md'))",
+    "import shutil, tempfile, os\nd=tempfile.mkdtemp()\n"
+    "shutil.copy('{m}/feedback_widget_rule.md', os.path.join(d, 'feedback_widget_rule.md'))",
+    "import shutil, tempfile, os\nwith tempfile.TemporaryDirectory() as d:\n"
+    "    shutil.copytree('{m}', os.path.join(d, 'memory'))",
+])
+def test_r4_a_copy_out_to_a_plain_temp_dir_still_passes(mem, script):
+    cmd = "python3 - <<'PY'\n" + script.format(m=mem) + "\nPY"
+    code, err = hook(bash(cmd), mem)
+    assert code == 0, (script, err)
+
+
 # ------------------------------------------------------------------ fail closed (ORG 11, 2026-11-29)
 # Replay 1 of S9's package: judge_bash raised IndexError on 17 real commands (base and staged
 # alike) and the hook exited 1, which lets the call through. The shape: backticks inside a
