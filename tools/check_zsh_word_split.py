@@ -63,8 +63,12 @@ space or a list-producing substitution, because `D=$(date +%F); tool --date $D` 
 and correct.
 
 The list markers were narrowed on a replay of 60,633 Bash commands (2026-10-24..11-29),
-labelled by two readers until no row the new rules block was a single value
-(S12 handover, output/overnight-112926b/S12-staging/handover/).
+labelled by two readers until no row the new rules block was a single value. The staged
+copy was then replayed over 60,797 commands (the same window, read later the same day):
+all 106 labelled rows blocked, 2 new blocks, both true. A substitution is judged per
+body, `$(...)` or backticks, so a reducer at the end of one body (`| wc -l`, `| head -1`)
+makes it one value whatever follows it (Fable r1 F4); `paste -s` lists only with a
+whitespace or default tab delimiter (F5).
 
 BLOCK tier (exit 2): each shape is wrong in zsh every time, and each has one correction,
 named in the message. Fails open (exit 0) on an unreadable payload or a tokenizer error.
@@ -102,17 +106,22 @@ _ASSIGN_BUILTINS = {"export", "local", "declare", "typeset", "readonly", "intege
 _COPY = re.compile(r"^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$")
 
 # Shape 2, substitutions: markers of a command that produces a LIST of words. Read on the
-# raw substitution body: `tr '\n' ' '` and `' '.join` live inside quotes.
+# raw substitution body: `tr '\n' ' '` and `' '.join` live inside quotes. `paste -s` is
+# judged by _paste_lists, since only a whitespace (or the default tab) delimiter lists.
 _LIST_RAW = re.compile(
-    r"""tr\s+(['"])\\n\1\s+(['"])\s\2|['"] ['"]\.join|\bpaste\s+(-\w*s|-s)"""
+    r"""tr\s+(['"])\\n\1\s+(['"])\s\2|['"] ['"]\.join"""
     r"""|--name-only|\bls-files\b|\bxargs\b""")
+_PASTE = re.compile(r"""\bpaste\b(?P<args>[^|;)`]*)""")
+_PASTE_DELIM = re.compile(r"""-\w*d\s*(?:'(?P<sq>[^']*)'|"(?P<dq>[^"]*)"|(?P<bare>\S))""")
 # Read with quoted text masked, so a `| head -3` inside a python -c string does not count.
 _LIST_MASKED = re.compile(r"""\|\s*head\s+(-n\s*)?-?([2-9]|\d\d)""")
 _QUOTED = re.compile(r"""'[^']*'|"(?:[^"\\]|\\.)*\"""")
-# The last stage reduces the output to one value.
+# The last stage of ONE substitution body reduces its output to one value. Anchored at the
+# end of the body, not of the whole value, so a backtick form and a suffix after `)` (Fable
+# r1 F4: `$(... | head -1).bak`) are read the same as a bare `$(...)`.
 _SINGLE_END = re.compile(
-    r"""\|\s*(head|tail)\s+(-n\s*)?-?1\b[^|]*(\|\s*(sed|cut|tr\s+-d|awk)\b[^|]*)*\)\s*$"""
-    r"""|\|\s*wc\b[^|]*(\|\s*tr\b[^|]*)?\)\s*$|grep\s+-c\b[^|]*\)\s*$""")
+    r"""\|\s*(head|tail)\s+(-n\s*)?-?1\b[^|]*(\|\s*(sed|cut|tr\s+-d|awk)\b[^|]*)*\s*$"""
+    r"""|\|\s*wc\b[^|]*(\|\s*tr\b[^|]*)?\s*$|grep\s+-c\b[^|]*\s*$""")
 
 # Shape 4: $NAME followed by a colon and a zsh history modifier letter.
 _MODIFIER = re.compile(r"(?<![\\$])\$([A-Za-z_][A-Za-z0-9_]*):([aAcehlPqQrstu])")
@@ -163,14 +172,61 @@ def _classify_subst(raw: str, value: str) -> str:
         # A double-quoted literal with whitespace outside every $(...) is a word list.
         if re.search(r"\s", _strip_substitutions(v.strip('"'))):
             return "spaced"
-    body = v.strip('"')
-    if re.match(r"\s*\$\(\(", body):
-        return "subst"                                    # arithmetic
-    if _SINGLE_END.search(body):
-        return "subst"                                    # reduced to one value
-    if _LIST_RAW.search(body) or _LIST_MASKED.search(_QUOTED.sub("''", body)):
-        return "spaced"
+    for body in _substitution_bodies(v.strip('"')):
+        if _SINGLE_END.search(body):
+            continue                                      # reduced to one value
+        if (_LIST_RAW.search(body) or _paste_lists(body)
+                or _LIST_MASKED.search(_QUOTED.sub("''", body))):
+            return "spaced"
     return "subst"
+
+
+def _substitution_bodies(v: str) -> list[str]:
+    """The command text of each top-level `$(...)` and backtick span. Arithmetic `$((...))`
+    is skipped: it yields one number."""
+    out, i = [], 0
+    while i < len(v):
+        if v.startswith("$((", i):
+            depth, j = 0, i + 1
+            while j < len(v):
+                depth += {"(": 1, ")": -1}.get(v[j], 0)
+                if depth == 0:
+                    break
+                j += 1
+            i = j + 1
+        elif v.startswith("$(", i):
+            depth, j = 0, i + 1
+            while j < len(v):
+                depth += {"(": 1, ")": -1}.get(v[j], 0)
+                if depth == 0:
+                    break
+                j += 1
+            out.append(v[i + 2:j])
+            i = j + 1
+        elif v[i] == "`":
+            j = v.find("`", i + 1)
+            j = len(v) if j < 0 else j
+            out.append(v[i + 1:j])
+            i = j + 1
+        else:
+            i += 1
+    return out
+
+
+def _paste_lists(body: str) -> bool:
+    """`paste -s` joins lines with its delimiter: a list when the delimiter is whitespace
+    or absent (tab), one word otherwise (`paste -sd, -`; Fable r1 F5)."""
+    for m in _PASTE.finditer(body):
+        args = m.group("args")
+        if not re.search(r"(?:^|\s)-\w*s", args):
+            continue
+        d = _PASTE_DELIM.search(args)
+        if d is None:
+            return True
+        delim = next(x for x in (d.group("sq"), d.group("dq"), d.group("bare")) if x is not None)
+        if delim in ("", " ", "\\t", "\t"):
+            return True
+    return False
 
 
 def find_violations(command: str) -> list[str]:

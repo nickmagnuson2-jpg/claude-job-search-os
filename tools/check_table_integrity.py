@@ -171,7 +171,21 @@ def main() -> None:
             if results:
                 print(_format_report(results))
                 sys.exit(1)
-            checked = [f for f in GUARDED_FILES if (root / f).is_file()]
+            # Counted by an actual read, the same one scan_files made: a guarded file that
+            # exists but cannot be read was never checked and must not be listed as OK
+            # (Fable r1 F3, 2026-11-29).
+            checked, unreadable = [], []
+            for f in GUARDED_FILES:
+                try:
+                    (root / f).read_text(encoding="utf-8", errors="ignore")
+                    checked.append(f)
+                except OSError:
+                    if os.path.lexists(root / f):
+                        unreadable.append(f)
+            if unreadable:
+                print("FAIL - {} guarded file(s) exist but could not be read, so they were "
+                      "not checked: {}".format(len(unreadable), ", ".join(unreadable)))
+                sys.exit(1)
             if not checked:
                 # An empty sweep is not a pass: a wrong --repo-root must not read as clean.
                 print("FAIL - 0 guarded files found under {}: nothing was checked. "
