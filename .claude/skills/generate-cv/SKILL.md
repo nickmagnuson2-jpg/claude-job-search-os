@@ -107,7 +107,7 @@ cv:
       - <one entry per school in data/education.md: institution in capitals, area, degree, date, location>
     ADDITIONAL INFORMATION:          # Spec: "Additional Information" below. Every entry comes from the user's own files.
       - label: Building              # ONLY when data/profile.md has '## CV defaults: Building bullets'
-        details: "(github.com/<github-handle>)\n- <bullets per the profile's Building sections>"
+        details: "(github.com/<github-handle>)\n- <bullets per the profile's Building sections>"   # the (github.com/...) link line only when the profile has a GitHub line; otherwise a short lead line, never a leading "- "
       - label: Skills
         details: <the profile's '## CV defaults: Skills line', or a line tailored from data/skills.md>
       - label: Hobbies
@@ -315,7 +315,7 @@ Wait for the deep review to complete before proceeding to Step 11. Capture the k
 **Why it leads:** the user's read of a finished CV catches a class no reviewer catches. On 2026-09-14 the
 six-perspective deep review caught two source-fidelity violations and flagged ZERO of the six things
 The user caught themselves: a fluffy summary, a downgraded verb, an overclaimed "production", a misplaced
-Building section, a missing Lane-A bullet, and an absolute claim that should have been comparative.
+Building section, a missing role-specific bullet, and an absolute claim that should have been comparative.
 Those are voice, emphasis, and claim-level calls. No agent makes them.
 
 **But handing them a finished PDF makes that pass expensive** — they have to FIND the decisions before they

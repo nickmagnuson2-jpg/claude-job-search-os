@@ -15,8 +15,11 @@ when her profile sets it:
     details must EQUAL that line.
   * `## CV defaults: Building bullets` present: the CV needs a Building entry; when the
     profile also has a `- **GitHub:**` line, the entry must START WITH
-    "(github.com/<her handle>)" (the handle line comes first; RenderCV renders a leading
-    "- " literally).
+    "(github.com/<her handle>)"; without one it must still open with a lead line, never
+    empty and never with "- " (RenderCV renders a leading "- " literally).
+
+Any other `## CV defaults:` heading, or a known one twice, is an error (exit 1): a near-miss
+spelling must not switch a check off.
 
 A profile with neither section has no fixed-section requirement. stdout names which checks ran.
 
@@ -26,7 +29,8 @@ Usage:
   PYTHONIOENCODING=utf-8 python3 tools/cv_fixed_sections.py <cv.yaml> [--profile PATH]
 
 Exit codes: 0 every check that ran passed; 2 a section is wrong or missing (BLOCK); 1 bad
-input (unreadable YAML or profile, or a Skills section without exactly one backticked line).
+input (unreadable YAML or profile, an unknown or repeated `## CV defaults:` heading, or a
+Skills section without exactly one backticked line).
 """
 from __future__ import annotations
 
@@ -44,6 +48,10 @@ PROFILE = REPO_ROOT / "data" / "profile.md"
 SECTION = "ADDITIONAL INFORMATION"
 SKILLS_HEADING = "## CV defaults: Skills line"
 BUILDING_HEADING = "## CV defaults: Building bullets"
+# Every `## CV defaults:` heading /generate-cv reads. Any other one is a near miss (case, a
+# trailing date) that would switch a check off silently, so it fails closed (Fable r1 F2).
+KNOWN_HEADINGS = ("Skills line", "Summary voice", "Building bullets", "Building rules", "Rules")
+_DEFAULTS_HEADING = re.compile(r"^## CV defaults:\s*(.*?)\s*$", re.M)
 _BACKTICKED = re.compile(r"^\s*`([^`]+)`\s*$", re.M)
 
 
@@ -62,6 +70,14 @@ def _section(text: str, heading: str) -> str | None:
 
 def spec(profile_text: str) -> dict:
     """The user's fixed-section requirements from her profile text."""
+    seen = [m.group(1) for m in _DEFAULTS_HEADING.finditer(profile_text)]
+    unknown = [h for h in seen if h not in KNOWN_HEADINGS]
+    if unknown:
+        raise SpecError(f"unknown '## CV defaults:' heading(s) {unknown}; the known ones are "
+                        f"{', '.join(KNOWN_HEADINGS)} (spelled exactly)")
+    twice = sorted({h for h in seen if seen.count(h) > 1})
+    if twice:
+        raise SpecError(f"'## CV defaults:' heading(s) {twice} appear more than once")
     skills = None
     body = _section(profile_text, SKILLS_HEADING)
     if body is not None:
@@ -103,9 +119,14 @@ def check(cv: dict, req: dict) -> list[str]:
         prefix = f"(github.com/{req['github']})" if req["github"] else ""
         if "Building" not in got:
             problems.append(f"{SECTION} has no Building entry")
-        elif not got["Building"].lower().startswith(prefix.lower()):
+        elif prefix and not got["Building"].lower().startswith(prefix.lower()):
             problems.append(f"Building details must start with {prefix!r}; found "
                             f"{got['Building'][:40]!r}")
+        elif not prefix and (not got["Building"].strip()
+                             or got["Building"].lstrip().startswith("- ")):
+            # RenderCV renders a leading "- " as a literal hyphen (Fable r1 F3).
+            problems.append("Building details need a lead line before the first '- ' bullet; "
+                            f"found {got['Building'][:40]!r}")
     return problems
 
 

@@ -112,7 +112,7 @@ def test_each_requirement_is_off_when_the_profile_does_not_set_it():
     assert cfs.check(cv(skills="anything"), dict(FULL, skills=None)) == []
     assert cfs.check(cv(drop="Building"), dict(FULL, building=False)) == []
     # Building set but no GitHub line: an entry is required, no handle prefix is.
-    assert cfs.check(cv(building="- one\n- two"), dict(FULL, github="")) == []
+    assert cfs.check(cv(building="Apps\n- one\n- two"), dict(FULL, github="")) == []
     assert "no Building entry" in cfs.check(cv(drop="Building"), dict(FULL, github=""))[0]
 
 
@@ -180,7 +180,64 @@ def test_the_skill_carries_no_owner_specific_cv_rule():
     standing approval). The skill states each rule generically and points at the profile."""
     text = cfs.SKILL.read_text(encoding="utf-8")
     for owner_only in ("*Building with AI:*", "call center", "GenAI-workshop", "job-search agent system",
-                       "how-i-work-with-ai", "Lane A"):
+                       "how-i-work-with-ai", "Lane A", "Lane-A"):
         assert owner_only not in text, owner_only
     for heading in ("Skills line", "Summary voice", "Building bullets", "Building rules", "Rules"):
         assert f"## CV defaults: {heading}" in text, heading
+
+
+# ------------------------------------------------------------------ Fable r1 (2026-11-29)
+
+@pytest.mark.parametrize("heading", ["## CV defaults: Skills Line", "## CV defaults: skills line",
+                                     "## CV defaults: Skills line (2026-09-23)",
+                                     "## CV defaults: Building Bullets"])
+def test_a_near_miss_heading_fails_closed(heading):
+    """F2: a misspelled heading used to switch its check off silently (exit 0, 'not checked')."""
+    text = profile(skills=None, building=False) + f"\n{heading}\n\n`{SKILLS}`\n"
+    with pytest.raises(cfs.SpecError):
+        cfs.spec(text)
+
+
+def test_a_known_heading_twice_fails_closed():
+    text = profile() + f"\n{cfs.SKILLS_HEADING}\n\n`{SKILLS}`\n"
+    with pytest.raises(cfs.SpecError):
+        cfs.spec(text)
+
+
+def test_every_documented_heading_is_known():
+    text = profile() + "".join(f"\n## CV defaults: {h}\n\nx\n" for h in
+                               ("Summary voice", "Building rules", "Rules"))
+    assert cfs.spec(text)["skills"] == SKILLS
+
+
+@pytest.mark.parametrize("details", ["", "   ", "- one\n- two", "  - one"])
+def test_building_with_no_handle_still_needs_a_lead_line(details):
+    """F3: with no GitHub line, empty details or a leading '- ' (rendered as a literal hyphen)
+    used to pass."""
+    problems = cfs.check(cv(building=details), dict(FULL, github=""))
+    assert len(problems) == 1 and "Building" in problems[0]
+
+
+def test_building_with_no_handle_passes_with_a_lead_line():
+    assert cfs.check(cv(building="Two apps\n- one\n- two"), dict(FULL, github="")) == []
+
+
+def test_the_skill_scaffold_makes_the_github_line_conditional():
+    """F5: the YAML scaffold said every Building entry starts with the GitHub line."""
+    text = cfs.SKILL.read_text(encoding="utf-8")
+    scaffold = text[text.index("ADDITIONAL INFORMATION:"):text.index("- label: Skills")]
+    assert "only when" in scaffold.lower() and "github line" in scaffold.lower()
+
+
+FRAMEWORK = REPO / "framework" / "application-workflow.md"
+
+
+def test_the_framework_carries_no_owner_specific_cv_rule():
+    """F1: generate-cv applies this framework, which still fixed the Skills line and the
+    ADDITIONAL INFORMATION section to the owner's content."""
+    text = FRAMEWORK.read_text(encoding="utf-8")
+    for owner_only in ("*Operating*", "executive presentations", "AI-app bullet",
+                       "agent-system bullet", "Additional Information spec",
+                       "fixed line in the generate-cv spec"):
+        assert owner_only not in text, owner_only
+    assert "## CV defaults" in text

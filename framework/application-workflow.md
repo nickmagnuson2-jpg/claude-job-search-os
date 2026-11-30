@@ -133,20 +133,20 @@ When the candidate's source data uses accurate but different terminology from a 
 
 ### Skills Section Discipline
 
-> **The Skills line and the whole ADDITIONAL INFORMATION section are FIXED for the candidate (decided 2026-09-23).** The exact text, order,
-> labels and line limits live in ONE place: `.claude/skills/generate-cv/SKILL.md`, "Skills section" and "Additional Information spec".
-> Use that text; do not re-derive it from the rules below, and do not "correct" it with them. In particular the *Operating* group
-> (cross-functional stakeholder collaboration, change management, executive presentations) is the candidate's deliberate override of the
-> buzzword rule below. The rules below still govern any OTHER skills content and any other use of this framework.
+> **A user's own fixed CV lines win over the rules below.** If `data/profile.md` has `## CV defaults: Skills line`,
+> the Skills details equal that line exactly, and the notes under that heading bind, including any deliberate
+> override of the buzzword rule below (`tools/cv_fixed_sections.py` blocks the render otherwise). The same holds for
+> the ADDITIONAL INFORMATION entries the profile's `## CV defaults: Building bullets` and `Building rules` set.
+> The rules below govern every other skills line, and the whole line for a user with no such section.
 
 - **Sentence case, not Title Case.** Capitalize only proper nouns, tools, and acronyms (Claude API, SQL, Looker, OKRs). Do NOT Title-Case every term ("Structured Problem-Solving, Customer & Stakeholder Management") — it reads as a keyword dump.
 - **Lead with the concrete and differentiated** (domain craft, tools, technical/AI skills actually used). Strongest, least-generic items first.
-- **Cut generic competency buzzwords even when technically evidenced** (except the candidate's fixed *Operating* group, above). "Cross-functional delivery", "structured problem-solving", "stakeholder management", "requirements gathering" are filler — already demonstrated in the bullets, adding nothing in a skills line. Check #12 (skills evidence) is necessary but not sufficient: a skill can be evidenced and still be fluff.
+- **Cut generic competency buzzwords even when technically evidenced** (except a group the user's own `## CV defaults: Skills line` sets, above). "Cross-functional delivery", "structured problem-solving", "stakeholder management", "requirements gathering" are filler — already demonstrated in the bullets, adding nothing in a skills line. Check #12 (skills evidence) is necessary but not sufficient: a skill can be evidenced and still be fluff.
 - Group lightly with a semicolon when there are distinct clusters (e.g. operator-craft; then AI/technical), but only if it does not cost a page line.
 
 ### Length & One-Page Verification
 
-- After rendering, render a PNG and count pages (see CV Output Pipeline → Render & verify). For the candidate the target is exactly **one page**. If it spills over, trim in this order: tighten the summary, merge or cut the weakest/oldest bullets, shorten the side-project line (within the Additional Information spec's limits), drop vague filler — before touching design/margins.
+- After rendering, render a PNG and count pages (see CV Output Pipeline → Render & verify). For the candidate the target is exactly **one page**. If it spills over, trim in this order: tighten the summary, merge or cut the weakest/oldest bullets, shorten the side-project line (within any limits the user's `## CV defaults: Building rules` set), drop vague filler — before touching design/margins.
 - **Cut vague, source-unbacked filler bullets.** An older early-career role may stay as a **header-only entry** (company, title, dates, location) with NO bullet, rather than carry a generic line like "Delivered data-driven analytics and strategy recommendations to enterprise clients." A filler bullet invites doubt and costs a line. Origin: an early-career employer's bullet, whose source file had only TODO placeholders, was retained until the candidate cut it.
 
 ### Structural Consistency
@@ -213,7 +213,7 @@ Run all 20 checks against the CV. Fix any issues found **in place** — rewrite 
 
 **12. Skills evidence + quality check:**
 - Every skill listed in the Skills section must appear substantively in at least one experience bullet. Remove any skill that cannot be evidenced in the experience section. "Substantively" means used as a tool/method in a described activity — not just name-dropped.
-- **Beyond evidence, apply Skills Section Discipline:** sentence case (proper nouns/tools only, no Title Case keyword dump); strongest/most-concrete items first; cut generic competency buzzwords even when evidenced ("cross-functional delivery", "structured problem-solving", "stakeholder management" are filler). A skill can pass the evidence test and still be fluff. **Exception: the candidate's fixed *Operating* group is correct as written; see Skills Section Discipline.**
+- **Beyond evidence, apply Skills Section Discipline:** sentence case (proper nouns/tools only, no Title Case keyword dump); strongest/most-concrete items first; cut generic competency buzzwords even when evidenced ("cross-functional delivery", "structured problem-solving", "stakeholder management" are filler). A skill can pass the evidence test and still be fluff. **Exception: a Skills line set in the user's `## CV defaults: Skills line` is correct as written; see Skills Section Discipline.**
 
 **13. Metric specificity:**
 - Percentage-based claims must include the underlying metric being measured (e.g., "daily active user engagement by 25%" not just "engagement by 25%"). Include a timeframe or baseline where available from source data. Bare percentages without context are vague and invite skepticism.
@@ -244,8 +244,8 @@ Run all 20 checks against the CV. Fix any issues found **in place** — rewrite 
 
 **20. Summary + skills discipline:**
 - **Summary:** opener is a standable, true line (no hollow assertion); no metrics stuffed in to "prove" it; no location (it's in the header); ≤3 sentences; no key word repeated across sentences. Per **Summary Discipline**.
-- **Skills:** matches the fixed line in the generate-cv spec verbatim, renders in exactly two lines, italic group labels. Per **Skills Section Discipline**.
-- **Additional Information:** renders entirely on page 1; AI-app bullet ≤2 lines; agent-system bullet exactly 1 line with recounted numbers; GitHub on the Building line, not the header. Per the generate-cv **Additional Information spec**.
+- **Skills:** when the profile sets `## CV defaults: Skills line`, matches it verbatim and follows the notes under it; otherwise passes **Skills Section Discipline**.
+- **Additional Information:** entries, order, line limits and placement follow the profile's `## CV defaults: Building bullets` and `Building rules` when set; otherwise only the entries the user's own files support.
 
 ### QC Summary Template
 
@@ -314,8 +314,8 @@ captured" for exactly this reason, and their absence is what makes Run 1's four-
 a hypothesis rather than a finding.
 
 **Minimum content:** the candidate's touch count split into irreducibly-human vs avoidable-machine-failure; the
-judgments only he could make; every edit he made with word counts where the artifact has them; skills and
-agent counts; machine failures he absorbed; and any recurring pattern that fired, with its occurrence
+judgments only they could make; every edit they made with word counts where the artifact has them; skills and
+agent counts; machine failures they absorbed; and any recurring pattern that fired, with its occurrence
 number.
 
 **Why this is a step and not a suggestion:** the point of the ledger is sample size. A capture that
@@ -368,7 +368,7 @@ at the exact moment the candidate is trying to submit.
 `data/projects/*.md`), or the one detail that answers the JD's stated bar.
 
 **The candidate rewrites these in their own voice regardless.** Drafting to final length is not about producing
-final prose; it is about handing him a piece the right size to work on, so the loop is rewrite-once
+final prose; it is about handing them a piece the right size to work on, so the loop is rewrite-once
 rather than tighten-then-rewrite. Origin: `output/analysis/083126-application-human-loop-log.md` §6.1.
 
 ### Accepted costs get a to-do, not a paragraph

@@ -98,6 +98,7 @@ Use whichever section applies:
 **Merge rules:**
 - If profile.md already exists with real content in a field, keep it
 - If profile.md has a TODO and the CV provides the data, replace the TODO
+- If profile.md exists but lacks a field the template above has (a profile written before the `Location` line existed has none), add that line: the CV's value, or its TODO
 - If profile.md doesn't exist, create it with what the CV provides + TODOs for the rest
 - Compensation and availability are almost never on CVs — create TODO sections unless they're already filled in
 

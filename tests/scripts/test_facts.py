@@ -1409,3 +1409,12 @@ def test_the_import_cv_template_keeps_location_apart_from_the_street_address():
     tpl = _import_cv_profile_template()
     loc = [l for l in tpl.splitlines() if l.lstrip().startswith("- **Location:**")]
     assert len(loc) == 1 and "street" in loc[0].lower()
+
+
+def test_import_cv_merge_rules_add_a_field_an_existing_profile_lacks():
+    """Fable r1 F6: profiles written before the Location line existed have none, and the merge
+    rules covered only filled fields and TODOs. Prose check: the rule must be stated."""
+    text = (REPO / ".claude/skills/import-cv/SKILL.md").read_text(encoding="utf-8")
+    rules = text[text.index("**Merge rules:**", text.index("#### 3a: Profile")):
+                 text.index("#### 3b:")]
+    assert "lacks" in rules and "Location" in rules
