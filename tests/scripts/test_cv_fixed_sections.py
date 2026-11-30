@@ -241,3 +241,21 @@ def test_the_framework_carries_no_owner_specific_cv_rule():
                        "fixed line in the generate-cv spec"):
         assert owner_only not in text, owner_only
     assert "## CV defaults" in text
+
+
+@pytest.mark.parametrize("spacing", ["## CV defaults:  Skills line", "## CV defaults:Skills line",
+                                     "## CV defaults: Skills line  "])
+def test_a_whitespace_variant_of_a_known_heading_is_still_read(spacing):
+    """Fable r2 (below P0, ORG ruled fix): the heading enumerator accepted these spacings as
+    'Skills line' while the section reader looked for one exact space, so the Skills check
+    switched off with 'not checked'."""
+    text = profile(skills=None) + f"\n{spacing}\n\n`{SKILLS}`\n"
+    assert cfs.spec(text)["skills"] == SKILLS
+
+
+def test_a_bare_defaults_heading_does_not_reach_the_next_line():
+    """'## CV defaults:' alone, then a line 'Skills line', is an unknown (empty) heading,
+    never the Skills section."""
+    text = profile(skills=None) + f"\n## CV defaults:\nSkills line\n\n`{SKILLS}`\n"
+    with pytest.raises(cfs.SpecError):
+        cfs.spec(text)

@@ -71,3 +71,16 @@ def test_the_module_imports_as_part_of_the_tools_package():
                  f"import sys; sys.path.insert(0, {str(REPO_ROOT)!r}); import tools.meeting_vocab"],
                 capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
+
+
+def test_a_missing_sealed_config_tells_a_new_user_how_to_opt_in(monkeypatch, tmp_path):
+    """SU-23 (2026-11-29): a second user never had tools/.sealed-meetings.txt, and the message
+    told her to "restore" it. The fail-closed guard stays (a missing file cannot be told apart
+    from the owner's lost one); only the message changes: it names the empty-file opt-in and
+    where the format is documented."""
+    monkeypatch.setattr(mv, "DEFAULT_SEALED_CONFIG", tmp_path / "absent.txt")
+    msg = mv.unclassified_reason()
+    assert "restore" not in msg.lower()
+    assert ".sealed-meetings.txt" in msg and "empty" in msg and "tools/meeting_vocab.py" in msg
+    # The guard itself is unchanged: still no classification without the file.
+    assert mv.classify_meeting({"title": "Intro call", "attendees": []}) == "unknown"

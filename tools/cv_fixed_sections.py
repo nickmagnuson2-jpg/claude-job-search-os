@@ -51,7 +51,7 @@ BUILDING_HEADING = "## CV defaults: Building bullets"
 # Every `## CV defaults:` heading /generate-cv reads. Any other one is a near miss (case, a
 # trailing date) that would switch a check off silently, so it fails closed (Fable r1 F2).
 KNOWN_HEADINGS = ("Skills line", "Summary voice", "Building bullets", "Building rules", "Rules")
-_DEFAULTS_HEADING = re.compile(r"^## CV defaults:\s*(.*?)\s*$", re.M)
+_DEFAULTS_HEADING = re.compile(r"^## CV defaults:[ \t]*(.*?)[ \t]*$", re.M)
 _BACKTICKED = re.compile(r"^\s*`([^`]+)`\s*$", re.M)
 
 
@@ -60,8 +60,11 @@ class SpecError(ValueError):
 
 
 def _section(text: str, heading: str) -> str | None:
-    """The body under `heading` up to the next `## ` heading; None when the heading is absent."""
-    m = re.search(r"^" + re.escape(heading) + r"\s*$", text, re.M)
+    """The body under `heading` up to the next `## ` heading; None when the heading is absent.
+    Spacing around the name is read the way _DEFAULTS_HEADING reads it, so a heading the
+    enumerator accepts is one this finds (Fable r2: two spaces used to switch a check off)."""
+    name = heading.split(":", 1)[1].strip()
+    m = re.search(r"^## CV defaults:[ \t]*" + re.escape(name) + r"[ \t]*$", text, re.M)
     if not m:
         return None
     nxt = re.search(r"^## ", text[m.end():], re.M)

@@ -128,10 +128,16 @@ DEFAULT_SEALED_CONFIG = DEFAULT_REPO_ROOT / "tools" / ".sealed-meetings.txt"
 def unclassified_reason() -> str:
     """Why a meeting classified "unknown", for the operator. A missing sealed-meeting config
     makes EVERY meeting unknown, and saying "no sealed signal" then would invite a --type
-    override on a meeting that may be sealed (Fable r1 8.F2/10.F4)."""
+    override on a meeting that may be sealed (Fable r1 8.F2/10.F4).
+
+    The message never says "restore": a new user never had the file (SU-23, 2026-11-29). It
+    names the opt-in instead. The guard stays: a missing file cannot be told apart from one
+    that was lost, so nothing is classified until the file exists."""
     if load_sealed_meetings_config() is None:
-        return ("the sealed-meeting config tools/.sealed-meetings.txt is missing, so no "
-                "meeting can be classified; restore that gitignored file before persisting")
+        return ("the sealed-meeting config tools/.sealed-meetings.txt does not exist, so no "
+                "meeting is classified. If you have no meetings to keep private, create it "
+                "empty; to keep some private, list them in it (format in "
+                "tools/meeting_vocab.py, load_sealed_meetings_config). It is gitignored")
     return "no attendees, no sealed signal, no project match"
 
 
