@@ -32,13 +32,13 @@ Then apply these universal principles:
 - **Language variant:** Infer from `data/profile.md` location or match the job posting's language. Maintain consistency within a single CV. Match the formality level expected in the target market's language conventions (e.g. German resumes use formal professional German)
 - **Never impose a work-style assumption** (e.g. "hands-on", "building and operating", "consulting on") — let the projects and identity data speak for themselves
 
-## The user's Voice — Outreach & Email
+## Voice — Outreach & Email
 
-**Canonical source for VOICE: `framework/voice-reference.md` (gitignored; starter: [`examples/framework/voice-reference.md`](../examples/framework/voice-reference.md)).** Corpus-validated rules + verbatim exemplars from 37 labeled emails. Drafting skills (`/cold-outreach`, `/follow-up`, `/draft-email`, `/cover-letter`) read voice-reference.md directly — they MUST load both rules and exemplars.
+**Canonical source for VOICE: `framework/voice-reference.md` (gitignored; starter: [`examples/framework/voice-reference.md`](../examples/framework/voice-reference.md)).** Rules measured in your own sent emails, plus verbatim exemplars, written by `/setup-voice`. Drafting skills (`/cold-outreach`, `/follow-up`, `/draft-email`, `/cover-letter`) read voice-reference.md directly — they MUST load both rules and exemplars.
 
 **Canonical source for DRAFTING JUDGMENT: `framework/content-rules.md` (gitignored)** (+ machine-readable `content-rules.yaml`). Voice = *how* the user writes; content-rules = *what* to say, cut, and position per audience (hold-the-proof, one-ask, register calibration, attribution integrity, fact-verification). The drafting skills load it in their Load-Context step and run a rule-gated **Content-Rules Pass** in their Quality Gate. Do NOT duplicate those judgment rules here — they live in content-rules; this section stays voice-only.
 
-The legacy aspirational rules that previously lived here were reconciled into voice-reference.md Section 3 on 2026-05-07. KEEP rules are now canonical; DROP rules (e.g. close with `Thanks!` not `Best,`; ban ` - ` spaced-hyphen in outreach) were factually contradicted by the corpus and removed. See voice-reference.md "Reconciliation from legacy style-guidelines.md" for the full table.
+Each user's measured voice (punctuation rates, openers, sign-offs, exemplars) lives only in their own voice-reference.md. This file holds rules that hold for anyone.
 
 ### CV / cover-letter punctuation rule (still active here)
 
@@ -46,7 +46,7 @@ The em-dash and spaced-hyphen rule applies to **CVs and cover letters** (formal 
 
 - **No em dashes (—) anywhere.**
 - **In CVs and cover letters,** also avoid the spaced hyphen ` - ` functioning as an em dash. Use comma, semicolon, period, or colon based on clause relationship.
-- **In outreach emails,** ` - ` (space-hyphen-space) IS the user's voice signature (0.86 occurrences per 100 words in corpus). Do NOT replace it. See voice-reference.md Section 1 punctuation profile.
+- **In outreach emails,** follow the punctuation measured in your own voice-reference.md Voice Rules. If your sent email uses ` - ` as a pause, keep it there; the CV rule above does not apply to outreach.
 
 ### Sensitive names — internal-only
 
@@ -60,7 +60,7 @@ in a public artifact or in anything sent outside.
 - **External-facing artifacts** (CVs, cover letters, outreach) refer to people by role,
   not name, unless the person is a public figure or the recipient already knows them.
 - Former colleagues, managers, recruiters, and contacts are all in scope. Past employers
-  and schools are **not** (Zuora, McKinsey, Tuck, Duke, Yahoo, ESPN, IBM are public).
+  and schools are **not**: they are public.
 
 **Enforcement is two-layer and neither layer is sufficient alone:**
 `tools/check_public_pii.py` blocks known tokens from the generated denylist, and
@@ -74,48 +74,9 @@ the semantic pass caught it, because `scan-targets.yaml` was not yet a denylist 
 Origin: this rule was referenced by reflections for months (`sensitive names: ...
 internal-only`) but was never actually written down here. Codified 2026-08-12.
 
-### Capitalization rule — universal
-
-**Use proper capitalization in every draft, regardless of channel or register.** Sentences start with capitals; proper nouns capitalized; "I" capitalized. This applies to LinkedIn DMs, Slack notes, text messages, voice transcriptions surfaced as drafts — all of it.
-
-Casual register is achieved through *voice* (contractions, conversational rhythm, parenthetical asides, looser scaffolding, lower-formality vocabulary) — **never** through lowercase-everything styling. Lowercase-everything is a tech-Twitter / Gen-Z aesthetic the user is not in; it reads as performatively casual, which is the opposite of authentic casual.
-
-When dialing register *down* from formal toward casual, change these: contraction use up, sentence scaffolding cut ("Quick update:" / "I wanted to reach out about..."), conversational asides allowed, vocabulary lower-register. Do **not** change capitalization, basic punctuation, or paragraph breaks. The rule holds even when matching a recipient who writes lowercase — the user's voice doesn't.
-
-Origin: a LinkedIn DM draft. The user explicit: *"Use proper capitalization, and I want to just make it known that even casual writings do not mean lowercase."* See `memory/feedback_casual_register_proper_capitalization.md`.
-
 ### When to Apply
 
 Voice patterns: `/cold-outreach`, `/follow-up`, `/draft-email`, `/cover-letter`, and any outreach drafted inline. Read 2-3 entries from `data/networking.md` Interaction Log for additional tone-matching context if available.
-
-### CEO/founder post-call follow-up (canonical exemplar)
-
-When drafting a thank-you / momentum note to a **founder or CEO** after a substantive call, the four failure modes below are non-obvious and recur. Full guidance + verbatim exemplar: **voice-reference.md → Exemplar 5**. The short form:
-
-1. **Never grade their own decision back to them** ("X is the right answer/way"). Go a level deeper — name the mechanism it unlocks, as a peer-level claim.
-2. **No AI abstraction-preamble** ("A few things stuck with me, the one I keep coming back to..."). Lead straight into the specific thing.
-3. **Callback posture = peer, not student.** "I came in with a question, your framing answered it, that really resonated" — not "it made it click for me."
-4. **Preference framing + deferential close.** "the part of X I cared about most" / "Looking forward to hopefully hearing from <coordinator> on potential next steps soon" — not "what I'm best at" / "Let me know the next step" (and softer than even "next steps with <coordinator>"). Refinement (3rd touch): a warm forward-looking line ("Looking forward to meeting in person!"), NOT an over-hedged tag ("No rush, whenever is convenient" — the user cut exactly that). Deferential ≠ hedgy. Promoted after 2nd occurrence (two separate founder follow-ups).
-5. **Subject = plain-warm, not the clever hook.** "Thanks for today" — never the body's specific synthesized phrase ("the circle you drew"). Earned in the body, performed in the subject. The user's subject voice is functional, not a line he's proud of.
-
-Origin: a founder post-call follow-up (5 user-directed passes). Rules in `memory/lessons.md` Section 2.
-
-### Show fit with a named build; never map the company's thesis onto the user
-
-When a pitch or warm-intro reply needs to say why the user fits:
-
-1. **Show it with a named thing he built, not a claim about how he works.** Name the build (a shipped site, a working system) and what it does. A line like "building with AI hands-on rather than reading about it" tells; the named build shows. When a concrete build carries the point, it overrides the corpus-validated "X rather than Y" construction.
-2. **Never construct a clever parallel between the user's experience and the company's own thesis** (e.g. restating their tagline as a description of his past job). The user reads these as "weird / doesn't make sense to me." State the plain, true reason he wants the role, which is often close to the company's own pitch in ordinary words.
-
-Origin: a warm-intro pitch with three the user edits, recurring on three later drafts (4 occurrences, 2026-07-28 to 2026-10-22). Promoted from `memory/lessons.md` Section 2 on 2026-11-22. The same row's third edit (drop the scheduling link and offer times) is now the standard rule: the user ruled on 2026-11-22 that the ask offers 2-3 concrete times, with no calendar link unless the recipient asked for one or offered theirs (voice-reference.md Structure item 4; content-rules H7).
-
-### In-person texture in post-meeting openers
-
-When drafting a post-meeting follow-up (thank-you, momentum note, debrief reply) after the user met the recipient in person, add **in-person texture details** to the opener before the substantive callback. Texture means small concrete details that signal the user actually showed up and noticed: commute energy, office vibe, "seeing HQ in person," "the room," the case being enjoyable, "came away excited." These details are what Claude tends to skip as "too small to mention" — and exactly what makes the opener land as a user-voice thank-you rather than a templated one.
-
-Do **not** stack texture (one or two details, not a list). Do **not** invent texture the user didn't experience. The detail must be sourceable from the user's actual visit — usually you'll have it from the call transcript, the prior context, or the user's inline notes after the call.
-
-Origin: one founder follow-up added an opener with case enjoyment + office + commute + "came away excited"; a second send-time edit added "seeing HQ in person" (2nd occurrence, same shape). Promoted from `memory/lessons.md` Section 2 (Occurrences=2).
 
 ---
 
