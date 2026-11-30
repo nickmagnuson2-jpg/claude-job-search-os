@@ -1119,3 +1119,21 @@ def test_a_backdated_row_stays_with_the_table_when_a_blank_line_follows_the_sepa
     assert lines[i + 1].startswith("| 2026-10-01 |"), "the new row must sit right above the first data row"
     assert lines[i - 1] == "", "the blank line stays above the new row, not inside the table"
     assert [r["recipient"] for r in _writer().parse_log(log)][:2] == ["Robin Roe", "Casey Doe"]
+
+
+@pytest.mark.parametrize("line,expected", [
+    ("| --- | --- |", True),
+    ("|---|---|", True),
+    ("  | -- | -- |", True),
+    ("-- | --", False),             # dashes and pipes, but not a table row: no leading '|'
+    ("--- | ---", False),
+    ("-- | -- | --", False),        # two pipes, dash cells between them, still no leading '|'
+    ("note | --- | more", False),
+    ("| Date | Skill |", False),
+    ("| | |", False),               # empty cells: no dash
+    ("", False),
+])
+def test_is_separator_returns_exactly_true_or_false(line, expected):
+    """_is_separator places a new user's first row; it must accept only '|' rows whose cells
+    are dashes, and return a real bool (mutation survivors at its leading-'|' guard)."""
+    assert _writer()._is_separator(line) is expected
