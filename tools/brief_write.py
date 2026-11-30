@@ -3,7 +3,7 @@
 
 WHY. On 2026-11-28 org 9f edited a backlog row by hand with escaped pipes ('\\|'), and
 brief_check refused the brief: its row parser splits on every '|' and does not honor the
-escape (output/lessons-1128/ORG-9f-89de00.md item 3). No writer existed for briefs; Nick's
+escape (output/lessons-1128/ORG-9f-89de00.md item 3). No writer existed for briefs; the owner's
 standing rule of 2026-11-28 is that every governed state gets a codified writer.
 
 WHAT IT DOES. Each subcommand builds a candidate brief from fields, runs brief_check on it,
@@ -69,10 +69,13 @@ LOCK_TIMEOUT_S = 10.0
 FIELDS = {  # name -> regex whose group 1 is the value span replaced
     "Organizer": r"^Organizer: \*\*([^*\n]+)\*\*",
     "Standby org": r"^Standby org: \*\*([^*\n]+)\*\*",
-    "Needs Nick": r"^Needs Nick: `([^`\n]+)`",
+    # The decision-list path line, under either label: the legacy one or S11's renamed
+    # template field "Needs owner". Either field name sets either line (ORG 11, 2026-11-29).
+    "Needs Nick": r"^Needs (?:Nick|owner): `([^`\n]+)`",
+    "Needs owner": r"^Needs (?:Nick|owner): `([^`\n]+)`",
     "Org address": r"^Org address: ?(.*)$",
 }
-FORBIDDEN = {"Organizer": "*", "Standby org": "*", "Needs Nick": "`"}
+FORBIDDEN = {"Organizer": "*", "Standby org": "*", "Needs Nick": "`", "Needs owner": "`"}
 SECTION_ID_RE = re.compile(r"[SL]\d+")
 PIPE_REASON = ("brief_check splits a backlog row on every '|', escaped ('\\|') or not, so a pipe "
                "breaks the row (the org 9f break); a section heading is split at '| moves:', so a pipe "

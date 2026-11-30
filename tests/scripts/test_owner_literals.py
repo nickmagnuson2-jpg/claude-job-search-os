@@ -93,13 +93,32 @@ def test_only_whole_tokens_match(tmp_path, line):
     assert rep["counted"] == 0, rep["hits"]
 
 
-def test_untracked_and_out_of_tree_files_are_not_checked(tmp_path):
-    root = make(tmp_path, {**CLEAN, "docs/x.md": "Robin\n"})
+def test_untracked_files_are_not_checked(tmp_path):
+    root = make(tmp_path, CLEAN)
     (root / "tools/untracked.py").write_text("# Robin\n")
     r, rep = run(root)
     assert r.returncode == 0, rep["hits"]
+
+
+@pytest.mark.parametrize("rel", ["docs/x.md", "README.md", "framework/a.md", "tests/t.py",
+                                 ".gitignore"])
+def test_every_tracked_file_is_checked_by_default(tmp_path, rel):
+    # The census covers every tracked file, not tools/ and .claude/skills/ only (S1 item 4;
+    # Fable brief r1 F9): a planted token in docs/ failed nothing before.
+    root = make(tmp_path, {**CLEAN, rel: "Robin\n"})
+    r, rep = run(root)
+    assert r.returncode == 1, rep
+    assert [h["path"] for h in rep["hits"]] == [rel]
+    top = rel.split("/")[0] + "/" if "/" in rel else rel
+    assert rep["by_tree"][top] == 1
+
+
+def test_a_named_tree_still_narrows_the_run(tmp_path):
+    root = make(tmp_path, {**CLEAN, "docs/x.md": "Robin\n"})
     r, rep = run(root, "--tree", "docs/")
     assert r.returncode == 1 and rep["by_tree"] == {"docs/": 1}
+    r, rep = run(root, "--tree", "tools/")
+    assert r.returncode == 0, rep["hits"]
 
 
 def test_an_allowlisted_file_is_reported_but_does_not_fail(tmp_path):
