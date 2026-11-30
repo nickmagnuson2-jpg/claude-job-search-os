@@ -14,8 +14,10 @@ Features computed:
     space-hyphen-space, exclamation, question, asterisk
   - Pronoun ratio (I/me/my : you/your : we/us/our)
   - Hedge counts (kind of, really, particularly, specifically, just)
-  - Signature phrase counts (sweet spot, intersection of, drawn to, resonates,
-    small world, roll up my sleeves)
+  - Signature phrase counts: the 2-3 word phrases that recur across the user's own
+    emails (derive_phrases), counted per email. No phrase list is fixed in this file:
+    it held the owner's 14 phrases until S1 2026-11-29 (F2; owner ruling A2).
+  - Sign-off: the closing word before any name ("Cheers,\nRobin")
   - Opener: first 3 words after "Hi <Name>,"
   - Closer: last sentence
 
@@ -32,28 +34,18 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 # Personal Calendly handle used as a signature-detection token. Kept out of this
 # public file — set VOICE_CALENDLY_HANDLE in the env to your real handle; the
 # placeholder default is a no-op detector. (fable-audit 2026-07-07 #6)
 CALENDLY_TOKEN = os.getenv("VOICE_CALENDLY_HANDLE", "calendly.com/your-handle")
 
 
-SIGNATURE_PHRASES = [
-    "sweet spot",
-    "intersection of",
-    "drawn to",
-    "particularly drawn",
-    "resonates",
-    "really resonated",
-    "small world",
-    "roll up my sleeves",
-    "what excites me",
-    "what particularly",
-    "translating",
-    "energizing",
-    "i'd love",
-    "happy to",
-]
+# Signature phrases are derived from the user's own corpus (derive_phrases), never fixed
+# here. A phrase must recur in at least PHRASE_MIN_EMAILS emails to count as a habit.
+PHRASE_TOP = 14
+PHRASE_MIN_EMAILS = 2
 
 # Plain hedges (count any occurrence)
 HEDGES_SIMPLE = ["kinda", "really", "particularly", "specifically", "just"]
@@ -137,15 +129,81 @@ def find_closer(body: str) -> str:
     return paras[-1][:200] if paras else ""
 
 
+# A sign-off line, then a name line of one to three capitalised words and nothing else. The
+# "Thanks for ..." form is short and holds no full stop: a sentence that opens with "Thanks
+# for" and ends a paragraph is not a sign-off.
+_SIGNOFF_RE = re.compile(
+    r"(?:^|\n+)(Best|Thanks|Thanks for [^,.\n]{1,40}|Sincerely|Cheers|Regards|Warmly|"
+    r"Warm regards|Kind regards|Best regards|All the best|Talk soon)[,!]?[ \t]*\n+"
+    r"[ \t]*[A-Z][\w'.-]*(?:[ \t]+[A-Z][\w'.-]*){0,2}[ \t]*(?:\n|$)")
+
+
+def _before_signoff(body: str) -> str:
+    """The body up to the sign-off, so the sign-off and name never count as a phrase."""
+    m = _SIGNOFF_RE.search(body)
+    return body[:m.start()] if m else body
+
+
 def find_signoff(body: str) -> str:
-    """Extract closing word ('Best,' / 'Thanks,' / etc.)."""
-    m = re.search(r"\n+(Best|Thanks|Thanks for [^,\n]+|Sincerely|Cheers|Regards)[,!]?\s*\n+\s*Nick", body, re.IGNORECASE)
+    """Extract the closing word ('Best,' / 'Thanks,' / 'Cheers,' ...) when a name follows it
+    on its own line: any capitalised name, the user's or a nickname (F2: it matched only
+    the owner's first name)."""
+    m = _SIGNOFF_RE.search(body)
     if m:
         return m.group(1).strip()
     return ""
 
 
-def compute_features(body: str) -> dict:
+_URL_RE = re.compile(r"https?://\S+|www\.\S+|\S+@\S+|\b[\w-]+\.(?:com|org|io|net|co|ai)\b\S*",
+                     re.I)
+_GREETING_RE = re.compile(r"^\s*(?:hi|hello|hey|dear)\b[^\n]*\n", re.I)
+
+
+def _phrase_text(body: str) -> str:
+    """The prose a habit lives in: before the sign-off, without the greeting line, links or
+    addresses (a scheduling link repeated in every email is not a phrase)."""
+    return _URL_RE.sub(" ", _GREETING_RE.sub("", _before_signoff(body), count=1))
+
+
+def _ngrams(words: list[str], n: int) -> list[str]:
+    return [" ".join(words[i:i + n]) for i in range(len(words) - n + 1)]
+
+
+def derive_phrases(bodies: list[str], top: int = PHRASE_TOP,
+                   min_emails: int = PHRASE_MIN_EMAILS, exclude_words=()) -> list[str]:
+    """The user's recurring 2-3 word phrases: n-grams found in at least `min_emails` emails,
+    that neither start nor end with a function word or pronoun, ranked by how many emails
+    hold them, then by total
+    count. A shorter phrase found in exactly the same emails as a chosen longer one is
+    dropped (it adds nothing). A phrase holding one of `exclude_words` (the user's own name
+    parts, from data/profile.md) is not a phrase of theirs: it is their name."""
+    stop = set(COMMON_FUNCTION_WORDS) | PRONOUNS_FIRST | PRONOUNS_SECOND | PRONOUNS_FIRST_PLURAL
+    skip = {w.lower() for w in exclude_words}
+    in_emails: dict = {}
+    total: Counter = Counter()
+    for i, body in enumerate(bodies):
+        words = tokenize_words(_phrase_text(body))
+        for n in (2, 3):
+            for g in _ngrams(words, n):
+                parts = g.split()
+                if parts[0] in stop or parts[-1] in stop or skip.intersection(parts):
+                    continue
+                in_emails.setdefault(g, set()).add(i)
+                total[g] += 1
+    ranked = sorted((g for g, e in in_emails.items() if len(e) >= min_emails),
+                    key=lambda g: (-len(in_emails[g]), -total[g], -len(g.split()), g))
+    chosen: list[str] = []
+    for g in ranked:
+        if any(g in c and in_emails[g] == in_emails[c] for c in chosen):
+            continue
+        chosen = [c for c in chosen if not (c in g and in_emails[c] == in_emails[g])]
+        chosen.append(g)
+        if len(chosen) >= top:
+            break
+    return chosen
+
+
+def compute_features(body: str, phrases: list[str] | None = None) -> dict:
     """Compute all features for a single email body."""
     sentences = tokenize_sentences(body)
     words = tokenize_words(body)
@@ -164,10 +222,10 @@ def compute_features(body: str) -> dict:
         hedge_counts[h] = len(re.findall(r"\b" + re.escape(h) + r"\b", body_lower))
     hedge_counts["kind of (hedge-use)"] = len(HEDGE_KIND_OF_RE.findall(body))
 
-    # Signature phrases
-    signature_counts = {}
-    for phrase in SIGNATURE_PHRASES:
-        signature_counts[phrase] = body_lower.count(phrase)
+    # Signature phrases: the ones derived from the corpus (derive_phrases), counted as
+    # whole words
+    words_joined = " " + " ".join(words) + " "
+    signature_counts = {p: words_joined.count(f" {p} ") for p in (phrases or [])}
 
     # Punctuation
     punct = {
@@ -175,7 +233,7 @@ def compute_features(body: str) -> dict:
         "semicolon": body.count(";"),
         "em_dash": body.count("—"),  # —
         "en_dash": body.count("–"),  # –
-        "hyphen_inline": len(re.findall(r" - ", body)),  # ' - ' Nick's signature
+        "hyphen_inline": len(re.findall(r" - ", body)),  # ' - ' as a dash, a habit some writers have
         "exclamation": body.count("!"),
         "question": body.count("?"),
         "asterisk_emphasis": len(re.findall(r"\*[^*]+\*", body)),
@@ -345,6 +403,18 @@ def render_report(features_list: list[dict], aggregate: dict) -> str:
     return "\n".join(lines)
 
 
+def _user_name_parts() -> list[str]:
+    """The user's name parts from data/profile.md (the main checkout's from a worktree), or
+    [] when there is none. Read at run time; no name is written in this file."""
+    try:
+        import facts
+        from vault_paths import main_checkout
+        name = facts.owner_name(main_checkout(Path.cwd()))
+    except Exception:            # no profile, or run outside the repo: no exclusion
+        return []
+    return re.findall(r"[^\W\d_][\w'-]*", name)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--corpus", default="data/voice-corpus", help="Corpus directory")
@@ -360,15 +430,16 @@ def main():
     files = sorted(corpus.glob("*.md"))
     print(f"Processing {len(files)} files from {corpus}", file=sys.stderr)
 
+    bodies = [(f, parse_email_body(f.read_text(encoding="utf-8"))) for f in files]
+    phrases = derive_phrases([b for _, b in bodies], exclude_words=_user_name_parts())
     per_email = []
-    for f in files:
-        content = f.read_text(encoding="utf-8")
-        body = parse_email_body(content)
-        features = compute_features(body)
+    for f, body in bodies:
+        features = compute_features(body, phrases)
         features["filename"] = f.name
         per_email.append(features)
 
     agg = aggregate(per_email)
+    agg["signature_phrases_derived"] = phrases
 
     output_json_path = Path(args.output_json)
     output_md_path = Path(args.output_md)

@@ -4,6 +4,7 @@ KB pilot builds 1-2 (output/kb-research/112626-KB-S5-vs-S5B-comparison.md sectio
 Every name, employer and title here is a placeholder.
 """
 import os
+import re
 import subprocess
 import sys
 from datetime import date
@@ -1322,3 +1323,98 @@ def test_a_cv_stem_is_matched_as_a_whole_part_of_the_file_name(tmp_path):   # r2
     cv.write_text("x: 1\n")
     scope = facts.artifact_scope(root, "Pat Ram")
     assert cv in scope and frame not in scope
+
+
+# ---------------------------------------------------------------- Q56 b: written supersession reaches spoken
+
+SPOKEN_REC = ('<!-- fact: role_title.acme | as_of: 2026-11-28 | source: owner "B" '
+              '| forms: cv=Chief of Widgets; spoken=the widget chief '
+              '| supersedes: "Widget Boss" until prose 2026-11-01, source owner -->')
+
+
+def _spoken_cur():
+    [r], _ = facts.scan_text(SPOKEN_REC, "data/projects/acme.md")
+    return {r.key: r}
+
+
+def test_a_written_supersession_applies_to_spoken_answers():
+    # Q56 b (owner ruling 2026-11-28): a record with its own spoken form still carries a date
+    # given only for writing over to spoken answers.
+    hits = facts.judge_text("I was Widget Boss there.", _spoken_cur(),
+                            path="coaching/coached-answers/pitch.md", audience="spoken",
+                            as_at=date(2026, 12, 1))
+    assert [(h["form"], h["kind"]) for h in hits] == [("Widget Boss", "superseded")]
+
+
+def test_a_written_supersession_is_not_stale_in_speech_before_its_date():
+    hits = facts.judge_text("I was Widget Boss there.", _spoken_cur(),
+                            path="coaching/coached-answers/pitch.md", audience="spoken",
+                            as_at=date(2026, 10, 1))
+    assert hits == []
+
+
+def test_a_spoken_date_on_the_record_wins_over_the_written_one():
+    rec = SPOKEN_REC.replace("until prose 2026-11-01", "until prose 2026-11-01, spoken 2027-01-01")
+    [r], _ = facts.scan_text(rec, "data/projects/acme.md")
+    hits = facts.judge_text("I was Widget Boss there.", {r.key: r},
+                            path="coaching/coached-answers/pitch.md", audience="spoken",
+                            as_at=date(2026, 12, 1))
+    assert hits == []
+
+
+
+# --- mutation survivors (S1 7161c0a6): owner_first returns '' with no profile, else the first name
+
+def test_owner_first_is_the_lowercased_first_name(tmp_path):
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data/profile.md").write_text("# P\n\n- **Name:** Robin Quillfeather\n")
+    assert facts.owner_first(tmp_path) == "robin"
+
+
+def test_owner_first_is_empty_text_without_a_profile_or_name(tmp_path):
+    assert facts.owner_first(tmp_path) == ""
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data/profile.md").write_text("# P\n")
+    assert facts.owner_first(tmp_path) == ""
+
+
+# ---------------------------------------------------------------- F44: import-cv writes Location
+
+def _import_cv_profile_template() -> str:
+    """The profile block /import-cv writes (its Step 3a markdown fence), read from the skill."""
+    text = (REPO / ".claude/skills/import-cv/SKILL.md").read_text(encoding="utf-8")
+    start = text.index("#### 3a: Profile")
+    fence = text.index("```markdown\n", start) + len("```markdown\n")
+    return text[fence:text.index("```", fence)]
+
+
+def test_the_import_cv_profile_template_gives_the_cv_a_location(tmp_path):
+    """F44 (2026-11-29): the template wrote Born and Address and no Location, and the CV reads
+    Location only (Address is never parsed, org ruling 14:30), so every /import-cv user's CV
+    had no location. Fill the template as /import-cv would and read it as /generate-cv does."""
+    samples = {"Name": "Alex Example", "Location": "Austin, TX"}
+
+    def fill(line):
+        label = re.match(r"^\s*-\s*\*\*([^:*]+):\*\*", line)
+        value = samples.get(label.group(1), "x") if label else "x"
+        return re.sub(r"\[[^\]]*\]", value, line)
+
+    body = "\n".join(fill(l) for l in _import_cv_profile_template().splitlines())
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data/profile.md").write_text(body, encoding="utf-8")
+    assert facts.owner_profile(tmp_path)["location"] == "Austin, TX"
+
+
+def test_the_import_cv_template_keeps_location_apart_from_the_street_address():
+    tpl = _import_cv_profile_template()
+    loc = [l for l in tpl.splitlines() if l.lstrip().startswith("- **Location:**")]
+    assert len(loc) == 1 and "street" in loc[0].lower()
+
+
+def test_import_cv_merge_rules_add_a_field_an_existing_profile_lacks():
+    """Fable r1 F6: profiles written before the Location line existed have none, and the merge
+    rules covered only filled fields and TODOs. Prose check: the rule must be stated."""
+    text = (REPO / ".claude/skills/import-cv/SKILL.md").read_text(encoding="utf-8")
+    rules = text[text.index("**Merge rules:**", text.index("#### 3a: Profile")):
+                 text.index("#### 3b:")]
+    assert "lacks" in rules and "Location" in rules

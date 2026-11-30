@@ -1,0 +1,10 @@
+# Your own phrase list: phrases you corrected twice. Both draft and prose hooks
+# block them. Written ONLY by tools/user_phrases_write.py (a hand edit is refused).
+# Format: pattern<TAB>scope<TAB>replacement. Each pattern is a complete regex.
+#
+# SAMPLE ONLY. The real list is data/user-phrases.txt, created by the writer the
+# first time you add a phrase. Do not copy this file over it.
+# added 2026-01-15 from lessons.md 'Draft opened with I read how': I read how
+\bI\s+read\s+how\b	authored	say what you read and why it matters
+# added 2026-01-20: per my last
+\bper\s+my\s+last\b	all	ask the question again plainly

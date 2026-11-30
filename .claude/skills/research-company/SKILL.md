@@ -3,7 +3,7 @@ name: research-company
 description: Deep company research with parallel agents — overview, funding, people, news, competitive landscape, Exa primary + web cross-check — with conversation starters and similar companies to target
 argument-hint: <company-name> [url] [context]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Glob(output/**), Grep(data/*), Write(output/**), Edit(output/**), Write(data/job-todos.md), Read(data/job-todos.md), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch
+allowed-tools: Read(*), Glob(data/*), Glob(output/**), Grep(data/*), Write(output/**), Edit(output/**), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch
 ---
 
 # Research Company — Deep Dossier with Parallel Agents
@@ -57,8 +57,11 @@ Examples:
 
 ### Step 2: Load Candidate Context
 
-Read the following files in parallel (skip any that don't exist — proceed with what's available):
+**Profile guard first.** `data/profile.md` and `data/goals.md` must exist with real content (not only TODOs). If either is missing or all TODOs, stop and tell the user to run `/import-cv` (profile) or `/setup-goals` (goals). Never research against a generic candidate.
 
+Read the following files in parallel (the optional ones may be missing; list each missing one under "Skipped" in the Step 9 summary):
+
+0. `data/goals.md` — target role types (the Open to Work titles under `## Target Criteria`), company stage and size, geography. These drive the ranking in Agent 5's shortlist.
 1. `data/profile.md` — background, location, interests
 2. `data/professional-identity.md` — strengths, values, career direction
 3. `data/education.md` — schools, degrees (for alumni matching)
@@ -77,7 +80,7 @@ Also check `output/` for any existing industry dossier (`output/<industry-slug>/
 - Education details relevant for alumni matching
 - Experience domains that might overlap with the company's work
 
-**If no `data/profile.md` exists**, proceed with a generic candidate context and suggest the user run `/import-cv` first.
+The candidate context summary also names the target role types, stage preference and geography from `data/goals.md`, in the user's own words.
 
 ### Step 2b: Refresh Logic
 
@@ -92,11 +95,17 @@ If `output/<slug>/<slug>.md` already exists:
 
 ### Step 3: Launch 6 Parallel Research Agents
 
-Use the Task tool to launch **six parallel subagents** (`subagent_type: "general-purpose"`, `model: "haiku"`, `max_turns: 20`). **Agents 1-5 use Exa MCP as primary retrieval** (`mcp__exa__web_search_exa`, `mcp__exa__web_fetch_exa`); **Agent 6 is the web cross-check** using WebSearch/WebFetch only. This pattern is the post-2026-05-19 A/B verdict: Exa decisively beats web on primary-source reach (company eng blogs, live job posts, paywalled coaching, Glassdoor first-person), but keeping one web agent preserves source diversity (anti-monoculture per [[feedback_research_source_diversity_not_monoculture]]) and creates an independent corpus the synthesis step can diff for contradictions and coverage gaps.
+First read the user's subagent model (default `haiku`; the user sets it in `data/settings.yaml`, template `examples/data/settings.yaml`):
+
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/user_settings.py get research_subagent_model
+```
+
+Exit 2 means the setting is malformed: show the user the error and stop. Then use the Task tool to launch **six parallel subagents** (`subagent_type: "general-purpose"`, `model:` the printed value, `max_turns: 20`). **Agents 1-5 use Exa MCP as primary retrieval** (`mcp__exa__web_search_exa`, `mcp__exa__web_fetch_exa`); **Agent 6 is the web cross-check** using WebSearch/WebFetch only. This pattern is the post-2026-05-19 A/B verdict: Exa decisively beats web on primary-source reach (company eng blogs, live job posts, paywalled coaching, Glassdoor first-person), but keeping one web agent preserves source diversity (one retrieval source is a single point of failure) and creates an independent corpus the synthesis step can diff for contradictions and coverage gaps.
 
 **Model tiering — explicit by design:**
-- **The 6 parallel research agents run on Haiku.** Right tool for breadth: cheap, fast, parallelizable. Their job is gather-and-cite, not reason-across-sources.
-- **Synthesis (Step 4) and Executive Summary writing (Step 8) stay on the orchestrator's model (Opus/Sonnet 4.x).** This is where cross-agent contradiction detection, BLUF authoring, and rubric-application happen — the reasoning that Haiku underperforms on. The orchestrator must not delegate Step 4 or Step 8 to a sub-agent.
+- **The 6 parallel research agents run on the user's setting, Haiku by default.** Right tool for breadth: cheap, fast, parallelizable; every subagent spends the user's plan usage, so a Pro user keeps Haiku. Their job is gather-and-cite, not reason-across-sources.
+- **Synthesis (Step 4) and Executive Summary writing (Step 8) stay on the orchestrator's model (the model of the user's own session).** This is where cross-agent contradiction detection, BLUF authoring, and rubric-application happen — the reasoning that Haiku underperforms on. The orchestrator must not delegate Step 4 or Step 8 to a sub-agent.
 - **`max_turns: 20` is intentional.** Earlier versions used 12; the competitive-landscape agent in particular routinely needs 15-20 tool calls to verify careers pages and triangulate across aggregator sources. Lower caps throttle the most useful agent.
 
 **Each agent receives:**
@@ -323,15 +332,15 @@ For each: name, one-line description, why they're interesting, size/stage, HQ.
 
 ## Companies to Target — Ranked Shortlist
 
-**CRITICAL: rank by BOTH company-adjacency AND candidate-adjacency. A company that is similar to the anchor company is NOT automatically a fit for the candidate. The adjacency-is-not-fit lesson: a company can be structurally adjacent to the anchor (same vertical, city and stage) while its hiring shape is sales-ops-heavy, which does NOT match a candidate looking for BizOps / Strategy & Operations / Chief of Staff seats. A shortlist that ranks such a company high on company-adjacency alone wastes the candidate's time.**
+**CRITICAL: rank by BOTH company-adjacency AND candidate-adjacency. A company that is similar to the anchor company is NOT automatically a fit for the candidate. The adjacency-is-not-fit lesson: a company can be structurally adjacent to the anchor (same vertical, city and stage) while its hiring shape is sales-ops-heavy, which does NOT match a candidate whose target role types (from `data/goals.md`) are elsewhere.**
 
 Rank the top 8-10 companies on a composite of:
 
 1. **Company-adjacency (company shape):** similar problem/customer/stage to the anchor company
-2. **Candidate-adjacency (role shape):** the company's *actual current hiring* (not just headcount/growth) includes the candidate's target role types. Check the careers page. If a company is structurally similar to the anchor but its open roles are all Sales / Engineering / Marketing with zero BizOps/Strategy/Ops/CoS seats, it FAILS candidate-adjacency regardless of company fit.
+2. **Candidate-adjacency (role shape):** the company's *actual current hiring* (not just headcount/growth) includes the candidate's target role types. Check the careers page. If a company is structurally similar to the anchor but none of its open roles is one of the user's target role types from `data/goals.md`, it FAILS candidate-adjacency regardless of company fit.
 3. **Hiring signals (verified):** active job postings in the candidate's target role types, NOT just growth indicators or "we're hiring" claims
-4. **Geographic fit:** near candidate or remote-friendly per candidate context
-5. **Stage/culture fit:** matches candidate's stated stage preference per candidate context
+4. **Geographic fit:** per the geography in `data/goals.md` (and `data/location.yaml` when it exists: home, nearby, region, remote)
+5. **Stage/culture fit:** matches the stage and size preference in `data/goals.md`
 
 **A shortlisted company must pass BOTH company-adjacency AND candidate-adjacency.** If a company is highly adjacent to the anchor but has no role-shape match in current openings, exclude it from the shortlist — or include it with an explicit caveat: "Company fit is strong but no candidate-shape roles currently open; check back in [N] months."
 
@@ -411,7 +420,7 @@ Before producing the synthesized dossier, emit a Read manifest as an internal-ch
 
 **Rule:** Do not make claims about candidate fit, existing connections, or pipeline status from files in the third list. If a "Connection to You" claim or alumni-overlap claim requires content from networking.md / project-index.md / education.md that wasn't fully Read, Read it before writing that section. Partial reads count as "snippet only," not "full Read."
 
-Origin: [[feedback_no_confabulation_in_corpus_synthesis]]. The synthesis step is the highest-risk moment for confabulation because the orchestrator is integrating 5 agent outputs + multiple candidate files; the pull to produce a polished dossier can override grounding.
+Why: the synthesis step is the highest-risk moment for confabulation because the orchestrator is integrating 5 agent outputs + multiple candidate files; the pull to produce a polished dossier can override grounding.
 
 After the manifest, synthesize the agent findings:
 
@@ -434,7 +443,7 @@ After the manifest, synthesize the agent findings:
    (`career_scanner.greenhouse.fetch_greenhouse` / `career_scanner.lever.fetch_lever` for those boards; the slug is the path segment of the
    careers URL.) Also reject any cited source dated after today. Record the live role list and its fetch date in the dossier.
 
-4b. **Reconcile the shortlist against the pipeline (MANDATORY — do not skip, do not eyeball).**
+4b. **Reconcile the shortlist against the pipeline (MANDATORY whenever `data/job-pipeline.md` exists — then do not skip, do not eyeball).** With no pipeline file there is nothing to reconcile: skip this step and list "pipeline reconcile: no data/job-pipeline.md" under "Skipped" in the Step 9 summary.
 
    Agent 5 reasons from the public web and cannot see `data/job-pipeline.md`. A company the user already closed looks identical to a fresh lead and the rationale is confident either way. Run:
 
@@ -453,9 +462,9 @@ After the manifest, synthesize the agent findings:
    - **`Mixed history`** — has both closed and live rows. **Never exclude.**
    - **`Similar names`** — resolved by nobody. Check by hand before writing anything about that company.
 
-   Origin: `feedback_diff_agent_recommendations_against_closed_rows`, 2 fires. The first was caught only because the company sat in always-loaded Critical Context; on the second, two companies that did not reached the user ranked #1 and #3.
+   Why: twice a closed company came back as a fresh lead, ranked #1 and #3, because nothing compared the shortlist to the pipeline.
 5. **Contradiction audit** — Before writing the final dossier, scan all agent outputs for numerical claims (funding amounts, headcount, revenue, market size, growth rates). If the same metric appears in multiple agent outputs with different values, treat this as a contradiction and apply the contradiction protocol — report both values with sources and mark `[Needs verification]` — even if individual agents didn't flag it.
-5b. **Web cross-check (mandatory)** — Diff Agent 6 (Web) findings against Agents 1-4 (Exa). Produce a short `### Web Cross-Check` block placed just before the Evidence Summary Table, containing exactly: (a) **New** — material facts/sources Web surfaced that no Exa agent found; (b) **Contradictions** — any fact where Web and an Exa agent disagree (apply the `[Needs verification]` protocol); (c) **Freshness delta** — whether Web's newest source is more or less recent than the Exa agents'; (d) **Blocked URLs** — any Web 403/429/JS-only URLs Agent 6 reported (these mark Exa's structural advantage); (e) **Verdict** — one line: did Web materially change the dossier this run (yes/no + the single biggest delta), or was it redundant. This block is the standing record for whether web is earning its place in the ensemble — keep it even when "redundant this run." Pattern inverted 2026-05-19 from prior Exa-cross-check; rationale in `output/halcyon/051926-ai-native-case-AB-verdict.md`.
+5b. **Web cross-check (mandatory)** — Diff Agent 6 (Web) findings against Agents 1-4 (Exa). Produce a short `### Web Cross-Check` block placed just before the Evidence Summary Table, containing exactly: (a) **New** — material facts/sources Web surfaced that no Exa agent found; (b) **Contradictions** — any fact where Web and an Exa agent disagree (apply the `[Needs verification]` protocol); (c) **Freshness delta** — whether Web's newest source is more or less recent than the Exa agents'; (d) **Blocked URLs** — any Web 403/429/JS-only URLs Agent 6 reported (these mark Exa's structural advantage); (e) **Verdict** — one line: did Web materially change the dossier this run (yes/no + the single biggest delta), or was it redundant. This block is the standing record for whether web is earning its place in the ensemble — keep it even when "redundant this run." Pattern inverted 2026-05-19 from the earlier Exa cross-check, after an A/B run found Exa ahead on primary-source reach.
 6. **Write BLUFs** — For each major section of the dossier, draft a single bold opening sentence summarizing the key takeaway for the candidate. The BLUF answers: "If the reader only reads this one sentence, what must they know?" Keep BLUFs factual and specific — never generic filler like "The company has an interesting business model."
 7. **Draft Executive Summary** — Distill all findings into the Executive Summary format (see Step 8 template). This is the last synthesis step — do it after all deduplication, conflict resolution, and cross-linking is complete.
 8. **Build Evidence Summary Table** — Compile all high-impact claims from the dossier into a summary table. For each claim, record: the claim, source, source tier, confidence level, and as-of date. Count contradictions found, sources older than 12 months, and Tier C sources used. This table goes at the bottom of the dossier, just before the raw agent appendix.
@@ -490,11 +499,9 @@ Generate **8-12 conversation starters** tailored to the context type. Each start
 
 - **`general`**: Balanced mix of the above.
 
-### Step 7: Generate Follow-Up To-Dos
+### Step 7: Suggest Follow-Up To-Dos
 
-Based on the research findings, generate actionable follow-up items and write them to `data/job-todos.md`.
-
-Read `data/job-todos.md` first. Then add relevant to-dos such as:
+Based on the research findings, write suggested follow-up items into the dossier's `## Suggested To-Dos` section (under `output/`). This skill writes nothing under `data/`: the user adds the ones they want with `/todo add`. Suggest items such as:
 - "Read [article/talk] by [contact or company leader]" — if the research surfaced specific content worth reviewing
 - "Review [your project] for overlap discussion with [Company]" — if experience overlap was found
 - "Connect with [person] on LinkedIn" — if alumni or other connections were identified
@@ -505,13 +512,7 @@ Read `data/job-todos.md` first. Then add relevant to-dos such as:
 
 **Job posting todo rule — critical:** Never write an "Apply to [Role] at [Company]" todo based solely on a URL cited by a research agent. Agents frequently surface stale or cached job listings that no longer exist. The default for any job posting todo is: "Check [Company] careers page for [role type] — [URL]". Only upgrade to "Apply to..." language if Agent 3 explicitly marked the role as [VERIFIED] after fetching the URL. When in doubt, write "Check" not "Apply".
 
-Use the same format as existing entries in `data/job-todos.md`:
-- **Priority**: `Med` (default) or `High` if time-sensitive
-- **Due**: 7 days from today, or earlier if meeting date is known from context
-- **Status**: `Pending`
-- **Notes**: `From /research-company on [date]`
-
-If `data/job-todos.md` doesn't exist, create it with the standard header format (see `data/job-todos.md` structure from the `/todo` skill).
+Give each one a suggested priority (`Med` by default, `High` if time-sensitive) and a due date (7 days from today, or earlier if a meeting date is known), so `/todo add` can take it as written.
 
 ### Step 8: Write Output File
 
@@ -727,9 +728,9 @@ Create the output directory `output/<slug>/` if needed, then write to `output/<s
 
 **Important:** The Raw Agent Outputs appendix must contain the **complete, unedited output** from each agent. Do not summarize, truncate, or reformat. The double `---` line before the appendix visually separates the authoritative dossier from the audit trail.
 
-### Step 8b: Render PDF (mandatory terminal artifact)
+### Step 8b: Offer a PDF (optional)
 
-After saving the markdown dossier in Step 8, render a printable PDF as the closing action. Per `memory/feedback_print_prep_pdfs`, the user reads high-stakes dossiers on paper before live calls.
+After saving the markdown dossier in Step 8, offer a printable PDF; render it when the user wants one (some read high-stakes dossiers on paper before a live call). A declined or failed PDF goes under "Skipped" in the Step 9 summary.
 
 ```bash
 PYTHONIOENCODING=utf-8 python3 tools/md_to_pdf_doc.py output/<slug>/<slug>.md
@@ -772,8 +773,11 @@ After writing the file, display a concise summary to the user. This is derived d
 ### Similar Companies to Target
 [Top 3-5 from the ranked shortlist, one line each: name — why it's a fit — hiring signal]
 
-### To-Dos Created
-- [List of to-dos added to job-todos.md]
+### Suggested To-Dos
+- [The suggested to-dos written to the dossier; add any with `/todo add`]
+
+### Skipped
+- [Each step or input skipped and why: a missing optional file, no pipeline file, an agent that failed, no PDF. "None" when nothing was skipped.]
 
 ### What's Next?
 [2-3 relevant suggestions from Step 10]
@@ -801,7 +805,7 @@ Display 2-3 of the most relevant suggestions based on context type and findings 
 - **Company not found / thin results**: Complete the dossier with whatever was found. Add a "Research Gaps" section noting what couldn't be found. Suggest the user provide a URL or more specific company name.
 - **Ambiguous company name** (e.g., "Mercury" could be bank, insurance, car): If search results show multiple companies, ask the user to clarify — suggest providing a URL or industry.
 - **Contact name extracted but not in networking.md**: Note in the dossier that this contact isn't tracked yet. Suggest: "Consider running `/networking add \"[Name]\" [Company] [Role]`".
-- **No profile data**: Proceed with generic candidate context. Note in output: "Candidate context was limited — run `/import-cv` for better personalization."
+- **No profile data or no goals**: Stop (Step 2 profile guard) and point the user to `/import-cv` or `/setup-goals`.
 - **Agent returns thin results**: Proceed with remaining agents' data. Note which research dimension was thin in the output. Do NOT fail the entire operation because one agent struggled.
 - **Agent failure / timeout**: If an agent fails to return, proceed with the remaining agents. Note the gap in the output and what section is affected.
 - **Niche industry with few competitors**: If Agent 5 finds very few direct competitors, it should broaden to adjacent industries and note the niche nature. The shortlist may be shorter than 8 — that's fine, quality over quantity.
