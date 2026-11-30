@@ -723,6 +723,30 @@ def test_the_engine_is_run_with_isolation_and_utf8(repo, monkeypatch, capsys):
     assert "--isolation" in c["argv"] and "--json" in c["argv"]
 
 
+def test_the_sweep_outwaits_its_mutation_check_childs_stop(repo, monkeypatch, capsys):
+    """Fable F1 on S4: the sweep's child is a runner too (mutation_check -> pytest, pytest
+    in its own session). The sweep's stop grace must exceed the child's grace plus its
+    drain, or the sweep SIGKILLs mutation_check before mutation_check SIGKILLs its pytest."""
+    import json as _json
+    state = write_targets(repo, [{"tool": "tools/a.py", "w": False, "h": False,
+                                  "tests": 1, "mutants": 3}])
+    mod = load(repo, monkeypatch)
+    seen = []
+
+    def capture(cmd, env, timeout, cwd=None, **kw):
+        seen.append(kw)
+        return subprocess.CompletedProcess(cmd, 0, _json.dumps(
+            {"status": "clean", "survived": 0, "killed": 3}), "")
+
+    monkeypatch.setattr(mod.mutation_check, "_run_reaping_descendants", capture)
+    mod.run_sweep(state)
+    capsys.readouterr()
+    mc = mod.mutation_check
+    assert seen, "the sweep never ran its child through the runner"
+    floor = mc.STOP_GRACE + getattr(mc, "STOP_DRAIN", 10)
+    assert seen[0].get("stop_grace", mc.STOP_GRACE) > floor, seen[0]
+
+
 def test_a_nonzero_engine_exit_is_still_banked_with_its_result(repo, monkeypatch, capsys):
     """mutation_check exits nonzero when survivors exist. That is the normal case for an
     unmeasured corpus, not an error — treating it as one would bank nothing at all."""

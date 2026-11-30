@@ -16,6 +16,7 @@ The ledger is append-only, so a run number is stable.
 
 Usage:
   PYTHONIOENCODING=utf-8 python3 tools/finding_write.py list [--open] [--severity P0]
+  PYTHONIOENCODING=utf-8 python3 tools/finding_write.py parked-debt [--list]
   PYTHONIOENCODING=utf-8 python3 tools/finding_write.py set 1.F3 \
       --disposition fixed --why "cross_model_gate.py:236 now requires full coverage"
 
@@ -115,12 +116,12 @@ def parse_addr(addr: str) -> tuple[int, str]:
     return n, fid.strip()
 
 
-def collect(repo_root: Path, only_open: bool = False,
-            severity: str | None = None,
-            unlocated_only: bool = False,
-            parked_only: bool = False) -> list[dict]:
-    """Every finding, addressed. Malformed rows contribute nothing but are not lost."""
-    out = []
+def _findings(repo_root: Path):
+    """(run number, row, finding) for every finding dict in this checkout's ledger.
+
+    The one reader behind `list` and `parked-debt`. Run numbers count every non-blank
+    line, parsed or not, so an address stays the same when a row is unreadable.
+    """
     for i, line in enumerate(read_lines(ledger_path(repo_root)), start=1):
         try:
             row = json.loads(line)
@@ -129,34 +130,90 @@ def collect(repo_root: Path, only_open: bool = False,
         if not isinstance(row, dict):
             continue
         for f in row.get("findings") or []:
-            if not isinstance(f, dict):
-                continue
-            disp = (f.get("disposition") or "").strip()
-            if only_open and disp:
-                continue
-            if severity and str(f.get("severity") or "") != severity:
-                continue
-            if unlocated_only and (f.get("location") or "").strip():
-                continue
-            if parked_only and disp != "parked":
-                continue
-            out.append({
-                "addr": f"{i}.{f.get('id')}",
-                "run": i,
-                "recorded": row.get("recorded"),
-                "target": row.get("target"),
-                "paths": list(row.get("paths") or []),
-                "report": row.get("report"),
-                "severity": f.get("severity"),
-                # None on every row written before 2026-09-06. A finding with no
-                # location cannot be verified at path:line, which is what the review
-                # protocol requires before anything acts on it.
-                "location": f.get("location"),
-                "summary": f.get("summary"),
-                "disposition": disp or None,
-                "why": f.get("why"),
-                "accepted_by": f.get("accepted_by"),
-            })
+            if isinstance(f, dict):
+                yield i, row, f
+
+
+def collect(repo_root: Path, only_open: bool = False,
+            severity: str | None = None,
+            unlocated_only: bool = False,
+            parked_only: bool = False) -> list[dict]:
+    """Every finding, addressed. Malformed rows contribute nothing but are not lost."""
+    out = []
+    for i, row, f in _findings(repo_root):
+        disp = (f.get("disposition") or "").strip()
+        if only_open and disp:
+            continue
+        if severity and str(f.get("severity") or "") != severity:
+            continue
+        if unlocated_only and (f.get("location") or "").strip():
+            continue
+        if parked_only and disp != "parked":
+            continue
+        out.append({
+            "addr": f"{i}.{f.get('id')}",
+            "run": i,
+            "recorded": row.get("recorded"),
+            "target": row.get("target"),
+            "paths": list(row.get("paths") or []),
+            "report": row.get("report"),
+            "severity": f.get("severity"),
+            # None on every row written before 2026-09-06. A finding with no
+            # location cannot be verified at path:line, which is what the review
+            # protocol requires before anything acts on it.
+            "location": f.get("location"),
+            "summary": f.get("summary"),
+            "disposition": disp or None,
+            "why": f.get("why"),
+            "accepted_by": f.get("accepted_by"),
+        })
+    return out
+
+
+# parked-debt buckets, least accepted first. A duplicate copy keeps the less accepted one.
+DEBT_BUCKETS = ("not_accepted", "legacy_only", "specific")
+
+
+def parked_debt(repo_root: Path, with_list: bool = False) -> dict:
+    """Count the parked P0s in this checkout's ledger by what they rest on. Read-only.
+
+    Buckets: "specific" (accepted with a reason for that finding), "legacy_only" (accepted
+    only by the 2026-10-14 blanket pass, LEGACY_ACCEPTOR) and "not_accepted" (still
+    blocking pushes to its paths). Before this, the split was counted by hand each time.
+
+    It reads the same ledger as `list --parked`, through the same reader. A run that
+    appears more than once in that ledger (main can hold a worktree run's mirror twice, one
+    copy from before worktree_run existed) is one run by codex_verify.row_identity, so each
+    finding is counted once; when the copies disagree, the less accepted copy decides the
+    bucket, so the debt is never understated. From a linked worktree this counts the
+    worktree's own ledger only, as `list` does; run it from the main checkout for the
+    ledger every worktree mirrors into.
+    """
+    import codex_verify as cv     # its row identity; no second copy of it
+    chosen: dict = {}             # (row identity, finding id) -> (bucket rank, addr)
+    seen = 0
+    for i, row, f in _findings(repo_root):
+        if (f.get("disposition") or "").strip() != "parked":
+            continue
+        if str(f.get("severity") or "") != "P0":
+            continue
+        seen += 1
+        by = f.get("accepted_by")
+        bucket = ("legacy_only" if by == LEGACY_ACCEPTOR
+                  else "specific" if by else "not_accepted")
+        rank = DEBT_BUCKETS.index(bucket)
+        key = (cv.row_identity(row), str(f.get("id")))
+        if key not in chosen or rank < chosen[key][0]:
+            chosen[key] = (rank, f"{i}.{f.get('id')}")
+    lists: dict = {b: [] for b in DEBT_BUCKETS}
+    for rank, addr in chosen.values():
+        lists[DEBT_BUCKETS[rank]].append(addr)
+    out = {"ledger": str(ledger_path(repo_root)), "total": len(chosen),
+           **{b: len(lists[b]) for b in DEBT_BUCKETS},
+           "duplicates_skipped": seen - len(chosen)}
+    if with_list:
+        out["addresses"] = {b: sorted(lists[b], key=lambda a: (int(a.split(".")[0]), a))
+                            for b in DEBT_BUCKETS}
     return out
 
 
@@ -487,6 +544,11 @@ def main(argv=None) -> int:
     p_acc.add_argument("--why", required=True,
                        help="why this debt may ship unpaid, recorded on the finding")
 
+    p_debt = sub.add_parser("parked-debt",
+                            help="read-only: count parked P0s by what accepted them")
+    p_debt.add_argument("--list", action="store_true", dest="with_list",
+                        help="also print the addresses in each bucket")
+
     args = ap.parse_args(argv)
     root = Path(args.repo_root).resolve()
 
@@ -495,6 +557,9 @@ def main(argv=None) -> int:
                         unlocated_only=args.unlocated_only,
                         parked_only=args.parked_only)
         print(json.dumps({"count": len(found), "findings": found}, indent=2))
+        return 0
+    if args.cmd == "parked-debt":
+        print(json.dumps(parked_debt(root, with_list=args.with_list), indent=2))
         return 0
 
     try:

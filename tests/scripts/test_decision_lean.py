@@ -94,13 +94,23 @@ def test_add_stores_lean_label_rests_on_if_nothing_group_and_lean_shown(main, ca
 
 
 def test_public_view_and_list_json_carry_the_new_fields(main, capsys):
+    """Q54: before the first pick, list carries the context fields and withholds the lean, its
+    label and rests_on; after the pick it carries every field."""
     add(main, capsys)
     code, data, _ = run(main, capsys, "list", "--json")
     q = data["open"][0]
-    for k, v in {"lean": "a: the data favors it", "lean_label": "a", "lean_shown": True,
-                 "rests_on": ["data/facts.md:2"], "if_nothing": "the owner waits a day",
-                 "group": "policy", "by_date": None}.items():
+    context = {"lean_shown": True, "if_nothing": "the owner waits a day", "group": "policy",
+               "by_date": None}
+    for k, v in context.items():
         assert q[k] == v, k
+    assert all(k not in q for k in ("lean", "lean_label", "rests_on")) and q["lean_withheld"] is True
+    run(main, capsys, "pick", "Q1", "b", "--window", "aa")
+    code, data, _ = run(main, capsys, "list", "--json")
+    q = data["open"][0]
+    for k, v in {"lean": "a: the data favors it", "lean_label": "a",
+                 "rests_on": ["data/facts.md:2"], **context}.items():
+        assert q[k] == v, k
+    assert q["lean_withheld"] is False
 
 
 def test_public_view_never_carries_the_prediction(main, capsys):
@@ -248,9 +258,14 @@ def test_a_legacy_row_still_lists_and_checks_clean(main, capsys):
     qs.write_text(json.dumps(e) + "\n", encoding="utf-8")
     _, data, _ = run(main, capsys, "list", "--json")
     q = data["open"][0]
-    assert q["lean"] is None and q["rests_on"] is None and q["lean_shown"] is None
+    assert all(k not in q for k in ("lean", "rests_on")) and q["lean_withheld"] is True
+    assert q["lean_shown"] is None
     code, data, _ = run(main, capsys, "check")
     assert code == 0 and data["problems"] == []
+    run(main, capsys, "pick", "Q1", "a", "--window", "aa")       # Q54: the pick reveals the
+    _, data, _ = run(main, capsys, "list", "--json")             # legacy row's empty lean
+    q = data["open"][0]
+    assert q["lean"] is None and q["rests_on"] is None and q["lean_withheld"] is False
 
 
 def test_the_r1_stamp_is_bound_by_the_record_hash(main, capsys):
