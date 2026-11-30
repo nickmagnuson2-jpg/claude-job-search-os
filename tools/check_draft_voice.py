@@ -16,6 +16,12 @@ Failure modes caught (drawn from memory/lessons.md Section 2 + framework/voice-r
   - Meta-narration labels ("Quick reframe", "To summarize", "Here's where I'm headed")
   - "not as X, but as Y" rhetorical contrast (drop the contrast; name the artifact)
 
+Those are the OWNER'S rules. A second user is judged against their own voice
+reference instead (D8, owner ruling 2026-11-29): when framework/voice-reference.md
+has a `## Voice Gate` section, its rows replace the list above (load_voice_gate).
+Either way the rows of the user's own phrase list, data/user-phrases.txt, are added,
+read through check_banned_phrase.load_user_table (one loader for both hooks).
+
 Cleanly-detectable voice anti-patterns only. Semantic ones (coined hyphenated
 compounds, speculative framing of the recipient's work, temporal jump-cuts,
 dev-jargon lists to non-technical recipients) can't be regex'd without false
@@ -56,6 +62,59 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hook_command_lint import _strip_heredoc_bodies, strip_literals  # noqa: E402
 from hook_runtime import read_payload  # noqa: E402
+# The user's phrase list and the table grammar have ONE definition, in the banned-
+# phrase hook. Imported, never copied (CLAUDE.md enforcement tier: a dependency).
+from check_banned_phrase import TableError, load_user_table, parse_rows  # noqa: E402
+from check_banned_phrase import DATA_ROOT  # noqa: E402
+
+# WHOSE RULES JUDGE THE DRAFT (D8, owner ruling 2026-11-29). PATTERNS below are the
+# owner's measured voice. A second user's drafts are judged against THEIR voice
+# reference: when <repo root>/framework/voice-reference.md has a `## Voice Gate`
+# section, its fenced table rows (the same grammar as tools/mannered-phrases.txt,
+# each pattern a complete regex) replace PATTERNS and the stacked-"really" count.
+# Without that section the owner's rules run, exactly as before. The user's phrase
+# list (data/user-phrases.txt) applies in both cases.
+# The voice reference is gitignored, so it lives in the main checkout; DATA_ROOT is the
+# banned-phrase hook's resolution of that (a linked worktree has no copy; Fable 1.F3).
+VOICE_REFERENCE = DATA_ROOT / "framework" / "voice-reference.md"
+# A suffix after the words is allowed ("## Voice Gate (my rows)"), as for the Exemplars
+# heading; "## Voice Gateway" is a different heading (Fable 1.F6).
+VOICE_GATE_HEADING = re.compile(r"^ {0,3}##[ \t]+Voice Gate\b", re.IGNORECASE)
+_SECTION_CLOSER = re.compile(r"^ {0,3}#{1,2}(?:[ \t]|$)")
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+
+
+def load_voice_gate(path: "Path | None" = None) -> "list | None":
+    """The user's own gate rows, or None when the user's voice reference has no Voice Gate.
+
+    None means "use the owner's rules". A Voice Gate section with no rows is [] (their
+    rules are only their phrase list). Rows sit inside fenced blocks in the section;
+    text outside a fence is explanation. An unreadable file or a malformed row
+    raises TableError, which main() turns into a BLOCK.
+    """
+    path = VOICE_REFERENCE if path is None else path
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise TableError(f"voice reference could not be read ({exc.__class__.__name__}): {path}")
+    rows, inside, found, fence = [], False, False, None
+    for i, line in enumerate(lines, start=1):
+        opener = _FENCE.match(line)
+        if fence is not None:
+            stripped = line.strip()
+            if stripped and set(stripped) == {fence[0]} and len(stripped) >= len(fence):
+                fence = None
+            elif inside:
+                rows.extend(parse_rows(line, f"{path} (Voice Gate)", optional=True,
+                                       first_line=i, word_bound=False))
+        elif opener:
+            fence = opener.group(1)
+        elif _SECTION_CLOSER.match(line):
+            inside = bool(VOICE_GATE_HEADING.match(line))
+            found = found or inside
+    return rows if found else None
 
 # open_draft.py is always run as a script argument to a python interpreter
 # (PYTHONIOENCODING=utf-8 python3 tools/open_draft.py). Match THAT shape, not a
@@ -498,24 +557,20 @@ def main():
 
     body = extract_body(content)
 
-    violations = []
+    try:
+        user_rows = load_user_table()
+        gate_rows = load_voice_gate()
+    except TableError as exc:
+        print(
+            f"BLOCKED: the draft check cannot read your rules: {exc}\n"
+            "Your phrase list is written by tools/user_phrases_write.py (run its `check`);\n"
+            "Voice Gate rows live in a fenced block under '## Voice Gate' in\n"
+            "framework/voice-reference.md, one `pattern<TAB>scope<TAB>replacement` per line.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
 
-    # Pattern checks (run on body only — headers have legitimate uses of some terms)
-    for regex, desc, fix in PATTERNS:
-        for m in regex.finditer(body):
-            line_no = body[:m.start()].count("\n") + 1
-            snippet_start = max(0, m.start() - 25)
-            snippet_end = min(len(body), m.end() + 25)
-            snippet = body[snippet_start:snippet_end].replace("\n", " ").strip()
-            violations.append(
-                f'  • Line {line_no}: {desc}\n'
-                f'    Match: "...{snippet}..."\n'
-                f'    Fix: {fix}'
-            )
-
-    # Count-based checks
-    for v in check_stacked_really(body):
-        violations.append(f"  • {v}")
+    violations = body_violations(body, gate_rows, user_rows)
 
     if violations:
         msg = (
@@ -529,6 +584,42 @@ def main():
         sys.exit(2)  # PreToolUse: exit 2 blocks the tool call
 
     sys.exit(0)
+
+
+def body_violations(body: str, gate_rows: "list | None", user_rows: list) -> list[str]:
+    """Every rule hit in the body, as message blocks. Empty list = clean.
+
+    gate_rows None: the owner's PATTERNS and the stacked-"really" count. A list: the
+    user's own Voice Gate rows instead. user_rows are added either way.
+    """
+    if gate_rows is None:
+        rules = list(PATTERNS)
+    else:
+        rules = [(rx, f'"{rx.pattern}" (your Voice Gate)', fix) for rx, _scope, fix in gate_rows]
+    rules += [(rx, f'"{rx.pattern}" (a phrase you corrected twice)', fix)
+              for rx, _scope, fix in user_rows]
+
+    violations = []
+
+    # Pattern checks (run on body only — headers have legitimate uses of some terms)
+    for regex, desc, fix in rules:
+        for m in regex.finditer(body):
+            line_no = body[:m.start()].count("\n") + 1
+            snippet_start = max(0, m.start() - 25)
+            snippet_end = min(len(body), m.end() + 25)
+            snippet = body[snippet_start:snippet_end].replace("\n", " ").strip()
+            violations.append(
+                f'  • Line {line_no}: {desc}\n'
+                f'    Match: "...{snippet}..."\n'
+                f'    Fix: {fix}'
+            )
+
+    # Count-based checks: the owner's corpus rule, so only under the owner's rules
+    if gate_rows is None:
+        for v in check_stacked_really(body):
+            violations.append(f"  • {v}")
+
+    return violations
 
 
 if __name__ == "__main__":

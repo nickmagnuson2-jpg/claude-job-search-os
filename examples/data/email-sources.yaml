@@ -1,0 +1,29 @@
+# Where /setup-voice may read your sent emails from. Copy to data/email-sources.yaml
+# (gitignored) and edit. With no data/email-sources.yaml everything here is off.
+#
+# Your voice reference is built from 20-40 of your own sent emails. Three ways in:
+#
+#   1. Paste them into a text file (any mail account). No setup, nothing connected.
+#   2. Gmail through tools/gmail_fetch.py (OAuth). Needs a Google Cloud project and
+#      tools/gmail_credentials.json once; read-only; runs as a script you can read.
+#   3. The Gmail connector in Claude, if you have already connected it. Off unless you
+#      pick a level below. Two levels; you choose, and you can set it back to off:
+#
+#      sent-search    Claude may run ONE kind of Gmail read: a search restricted to
+#                     your sent mail (`in:sent`). It returns threads that contain a
+#                     message you sent, and for each one the subject, a short snippet,
+#                     the sender and the recipients of up to 5 messages in it, so
+#                     replies you RECEIVED in those threads show up as snippets too.
+#                     No full email bodies: you still paste the ones you pick (way 1).
+#                     Threads you never replied to, and every full body, stay blocked.
+#      read-threads   That search, PLUS reading whole threads, so you paste nothing.
+#                     The cost: Claude can then read ANY thread in your mailbox, not
+#                     only your sent mail, because a thread is fetched by its id and
+#                     the check cannot tell a sent thread from any other.
+#
+#      At both levels, single messages and your label list stay blocked by
+#      tools/check_gmail_read_mcp.py. The check cannot tell which skill is asking,
+#      so the level applies to every skill in this repo, not only /setup-voice.
+#
+# Only these exact values count: off, sent-search, read-threads. Anything else is off.
+gmail_connector_access: off

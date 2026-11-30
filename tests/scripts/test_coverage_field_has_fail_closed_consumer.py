@@ -317,6 +317,14 @@ REGISTRY: dict[tuple[str, str, str | None], object] = {
         "cold-outreach, draft-email to-do steps)",
         shown=Text("tools/networking_write.py", r'"skipped": \[s for s, on in'),
         enforced=Branch("networking_write.py", "cmd_log", reads="backdated")),
+    ("standup_collect.py", "skipped", None): Displayed(
+        "sources the collector did not run because this user lacks their input (no "
+        "source-checks registry, Gmail token, memory folder or installed launchd job): a "
+        "second user starts with none, so failing on it would fail every new user's first "
+        "/standup (B4, 2026-11-29). /standup shows each note; a source that RAN and gave no "
+        "output still goes to `failed`, and the CLI exits 1 on that",
+        shown=Text(".claude/skills/standup/SKILL.md", r"^`skipped` maps each source"),
+        enforced=Branch("standup_collect.py", "exit_code", reads="failed", closes="exit")),
     ("frame_write.py", "fully_covered", None): Displayed(
         "a faithful copy of what the checker reported, written to the frame's check_log "
         "and returned to the caller; the writer refuses a write on what the checker "
@@ -477,7 +485,7 @@ MAX_KNOWN_GAPS = 0
 # A Displayed row takes a field OUT of the gap count without giving it a consumer, so
 # it has a ceiling of its own. Raising this is the owner's decision that one more field
 # is informational, made here where a reviewer sees it, not by retyping a Gap row.
-MAX_DISPLAYED = 7
+MAX_DISPLAYED = 8   # 7 -> 8 (2026-11-29, ORG f6 under the owner's 20:21 second-user approval): standup_collect `skipped`
 
 
 def registry_problems(root: Path, registry: dict) -> list[str]:

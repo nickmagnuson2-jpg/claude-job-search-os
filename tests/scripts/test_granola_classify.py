@@ -22,6 +22,14 @@ sys.path.insert(0, str(REPO_ROOT))
 from tools.granola_auto_debrief import classify_meeting, load_sealed_meetings_config
 
 
+
+@pytest.fixture(autouse=True)
+def _fixture_owner(monkeypatch):
+    """The owner is this file's fictional Morgan Example, never the name in the machine's
+    data/profile.md: read live, these tests failed for any other user (S3 fresh-clone run,
+    2026-11-29, 12 failures across three files)."""
+    monkeypatch.setitem(classify_meeting.__globals__, "OWNER_IDENTIFIERS", ("morgan example",))
+
 # ---------------------------------------------------------------------------
 # Fixtures: a fake gitignored-style config
 # ---------------------------------------------------------------------------
@@ -89,7 +97,7 @@ def test_virtual_sealed_by_attendee_email(config):
     meeting = {
         "title": "Weekly check-in",  # innocuous, no sealed keyword
         "attendees": [
-            {"name": "Nick Magnuson", "email": "owner@example.com"},
+            {"name": "Morgan Example", "email": "owner@example.com"},
             {"name": "V. Contact", "email": "fake.virtual@example.com"},
         ],
         "transcript": "Me: hi. Them: how have you been.",
@@ -140,7 +148,7 @@ def test_networking_with_external_attendee(config):
     meeting = {
         "title": "Acme intro",
         "attendees": [
-            {"name": "Nick Magnuson", "email": "owner@example.com"},
+            {"name": "Morgan Example", "email": "owner@example.com"},
             {"name": "Jane Recruiter", "email": "jane@acme.com"},
         ],
         "transcript": "Them: tell me about your background.",
@@ -154,7 +162,7 @@ def test_networking_call_mentioning_contact_first_name_still_networking(config):
     meeting = {
         "title": "Acme intro",
         "attendees": [
-            {"name": "Nick Magnuson", "email": "owner@example.com"},
+            {"name": "Morgan Example", "email": "owner@example.com"},
             {"name": "Inperson Hiring Manager", "email": "hm@acme.com"},
         ],
         "transcript": "Them: our colleague Inperson will join next round.",
@@ -178,11 +186,11 @@ def test_nameless_attendeeless_innocuous_title_is_unknown(config):
     assert classify_meeting(meeting, config) == "unknown"
 
 
-def test_only_nick_attendee_is_unknown(config):
-    """A solo session where only Nick is an attendee and no sealed signal -> unknown."""
+def test_only_morgan_attendee_is_unknown(config):
+    """A solo session where only Morgan is an attendee and no sealed signal -> unknown."""
     meeting = {
         "title": "Brain dump",
-        "attendees": [{"name": "Nick Magnuson", "email": "owner@example.com"}],
+        "attendees": [{"name": "Morgan Example", "email": "owner@example.com"}],
         "transcript": "Me: just talking through some ideas.",
     }
     assert classify_meeting(meeting, config) == "unknown"

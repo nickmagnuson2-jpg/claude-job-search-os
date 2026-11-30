@@ -195,7 +195,8 @@ import shutil as _shutil
 import subprocess as _subprocess
 
 _TOOLS = os.path.join(os.path.dirname(__file__), "..", "..", "tools")
-_HOOK_MODULES = ("check_draft_pleasantry.py", "check_draft_voice.py", "hook_command_lint.py", "hook_runtime.py", "shell_tokens.py")
+_HOOK_MODULES = ("check_draft_pleasantry.py", "check_draft_voice.py", "check_banned_phrase.py",
+                 "hook_command_lint.py", "hook_runtime.py", "shell_tokens.py", "vault_paths.py")
 _RUNNER = (
     "import datetime, runpy, sys\n"
     "class D(datetime.date):\n"

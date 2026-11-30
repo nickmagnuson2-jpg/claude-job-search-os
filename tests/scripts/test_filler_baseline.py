@@ -15,11 +15,21 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "tools"))
 
 from meeting_vocab import split_transcript_turns  # noqa: E402
 import filler_baseline as fb  # noqa: E402
+
+@pytest.fixture(autouse=True)
+def _fixture_owner(monkeypatch):
+    """The owner is this file's fictional Morgan Example, never the name in the machine's
+    data/profile.md: read live, these tests failed for any other user (S3 fresh-clone run,
+    2026-11-29, 12 failures across three files)."""
+    monkeypatch.setitem(split_transcript_turns.__globals__, "OWNER_IDENTIFIERS", ("morgan example",))
+
 
 SCRIPT = REPO_ROOT / "tools" / "filler_baseline.py"
 
@@ -344,7 +354,7 @@ def test_barely_present_counterpart_still_counts_as_collapsed(tmp_path):
     assert out["ranked"][0]["unreliable"], "1 counterpart word in 400 is still collapsed"
 
 
-# --- named-speaker format (**Nick:** / **Taylor:**) -------------------------
+# --- named-speaker format (**Morgan:** / **Taylor:**) -------------------------
 # A fourth on-disk format, found 2026-08-25. Markdown bold around the label is what hid it:
 # the channel-style pattern required a capital letter directly after whitespace and `**` sat
 # in between, so a real behavioural screen with 23 turns each side parsed to zero and sat
@@ -352,19 +362,19 @@ def test_barely_present_counterpart_still_counts_as_collapsed(tmp_path):
 # guesses, because a wrong split silently attributes the counterpart's words to the owner.
 
 def test_named_speakers_with_markdown_bold_are_split():
-    text = ("**Taylor:** Hey Nick, how is it going?\n\n"
-            "**Nick:** Doing well, thanks.\n\n"
+    text = ("**Taylor:** Hey Morgan, how is it going?\n\n"
+            "**Morgan:** Doing well, thanks.\n\n"
             "**Taylor:** Good to hear.\n\n"
-            "**Nick:** Likewise.\n\n"
+            "**Morgan:** Likewise.\n\n"
             "**Taylor:** Shall we start?\n\n"
-            "**Nick:** Ready.\n\n")
+            "**Morgan:** Ready.\n\n")
     owner, other = split_transcript_turns(text)
     assert owner == ["Doing well, thanks.", "Likewise.", "Ready."]
     assert len(other) == 3
 
 
 def test_named_speakers_without_bold_also_split():
-    text = "".join(f"Taylor: q{i}\nNick: a{i}\n" for i in range(4))
+    text = "".join(f"Taylor: q{i}\nMorgan: a{i}\n" for i in range(4))
     owner, other = split_transcript_turns(text)
     assert owner == [f"a{i}" for i in range(4)]
     assert len(other) == 4
@@ -373,26 +383,26 @@ def test_named_speakers_without_bold_also_split():
 def test_prose_colons_do_not_become_speakers():
     """`Format:` / `Speakers:` appear once in real headers. Without the frequency floor a
     header line becomes a participant."""
-    text = ("**Speakers:** Me = Nick\n**Format:** structured\n"
+    text = ("**Speakers:** Me = Morgan\n**Format:** structured\n"
             "**Cross-references:** none\n\nsome prose with no turns at all\n")
     assert split_transcript_turns(text) == ([], [])
 
 
 def test_named_split_declines_when_no_label_matches_the_owner():
-    """Two speakers, neither is Nick. Declining is correct: guessing which side is the owner
+    """Two speakers, neither is Morgan. Declining is correct: guessing which side is the owner
     would silently mis-attribute every word."""
     text = "".join(f"Alice: q{i}\nBob: a{i}\n" for i in range(4))
     assert split_transcript_turns(text) == ([], [])
 
 
 def test_named_split_declines_on_a_single_speaker():
-    text = "".join(f"Nick: line {i}\n" for i in range(6))
+    text = "".join(f"Morgan: line {i}\n" for i in range(6))
     assert split_transcript_turns(text) == ([], [])
 
 
 def test_channel_labels_still_win_over_named_fallback():
     """The named pass is a FALLBACK. A transcript with Me:/Them: must never reach it."""
-    text = "Me: mine\nThem: theirs\nMe: more\nNick: should not be read as a label\n"
+    text = "Me: mine\nThem: theirs\nMe: more\nMorgan: should not be read as a label\n"
     owner, other = split_transcript_turns(text)
     assert "mine" in owner and "theirs" in other
 
@@ -401,7 +411,7 @@ def test_sub_threshold_label_is_excluded_from_the_split():
     """A name used once or twice is prose or a passing mention, not a speaker. Including it
     would attribute stray text to the counterpart and inflate their word share -- which is
     the signal the collapsed-channel check reads."""
-    text = ("".join(f"Taylor: q{i}\nNick: a{i}\n" for i in range(4))
+    text = ("".join(f"Taylor: q{i}\nMorgan: a{i}\n" for i in range(4))
             + "Moderator: a one-off aside\n")
     owner, other = split_transcript_turns(text)
     assert owner == [f"a{i}" for i in range(4)]
@@ -417,7 +427,7 @@ def test_sub_threshold_label_is_excluded_from_the_split():
 # per-speaker analysis.
 #
 # The labels are anonymous, so which one is the owner CANNOT be read off the label and must
-# never be guessed positionally: "Speaker A" is not reliably Nick. The mapping is taken only
+# never be guessed positionally: "Speaker A" is not reliably Morgan. The mapping is taken only
 # from an explicit declaration in the file, which granola_save.py already writes into the
 # `> **Speaker labels:**` header. No declaration means decline, exactly as before.
 
@@ -425,7 +435,7 @@ _ANON_BODY = "".join(f"Speaker A: mine {i}\nSpeaker B: theirs {i}\n" for i in ra
 
 
 def test_anon_labels_split_when_the_owner_is_declared():
-    text = "> **Speaker labels:** Speaker A = Nick, Speaker B = Taylor\n\n" + _ANON_BODY
+    text = "> **Speaker labels:** Speaker A = Morgan, Speaker B = Taylor\n\n" + _ANON_BODY
     owner, other = split_transcript_turns(text)
     assert owner == [f"mine {i}" for i in range(4)]
     assert other == [f"theirs {i}" for i in range(4)]
@@ -433,7 +443,7 @@ def test_anon_labels_split_when_the_owner_is_declared():
 
 def test_anon_labels_are_not_positional():
     """`Speaker A` is not reliably the owner. Declaring B must move the whole split."""
-    text = "> **Speaker labels:** Speaker B = Nick\n\n" + _ANON_BODY
+    text = "> **Speaker labels:** Speaker B = Morgan\n\n" + _ANON_BODY
     owner, other = split_transcript_turns(text)
     assert owner == [f"theirs {i}" for i in range(4)]
     assert other == [f"mine {i}" for i in range(4)]
@@ -441,7 +451,7 @@ def test_anon_labels_are_not_positional():
 
 def test_anon_prose_declaration_is_read():
     """One real file words it as prose, not as `=`."""
-    text = ("> **Speaker labels:** Speaker A appears to be Nick and Speaker B Jordan.\n\n"
+    text = ("> **Speaker labels:** Speaker A appears to be Morgan and Speaker B Jordan.\n\n"
             + _ANON_BODY)
     owner, _ = split_transcript_turns(text)
     assert owner == [f"mine {i}" for i in range(4)]
@@ -454,12 +464,12 @@ def test_anon_labels_without_a_declaration_decline():
 
 def test_anon_turn_bodies_cannot_be_read_as_a_declaration():
     """A turn that merely says the owner's name must not become the mapping."""
-    body = "".join(f"Speaker A: Nick and I talked {i}\nSpeaker B: sure {i}\n" for i in range(4))
+    body = "".join(f"Speaker A: Morgan and I talked {i}\nSpeaker B: sure {i}\n" for i in range(4))
     assert split_transcript_turns(body) == ([], [])
 
 
 def test_anon_three_speakers_decline_rather_than_pick_two():
-    text = "> **Speaker labels:** Speaker A = Nick\n\n" + "".join(
+    text = "> **Speaker labels:** Speaker A = Morgan\n\n" + "".join(
         f"Speaker A: a{i}\nSpeaker B: b{i}\nSpeaker C: c{i}\n" for i in range(4))
     assert split_transcript_turns(text) == ([], [])
 
@@ -470,9 +480,9 @@ def test_anon_declaration_naming_someone_else_declines():
 
 
 def test_anon_declaration_ending_in_a_period_still_resolves():
-    """`Speaker B = Nick.` -- the trailing period is sentence punctuation, not part of the
+    """`Speaker B = Morgan.` -- the trailing period is sentence punctuation, not part of the
     name. Capturing it kept a real 604-turn transcript out of the analysis (2026-09-08)."""
-    text = "> **Speaker labels:** Speaker A = Jordan; Speaker B = Nick.\n\n" + _ANON_BODY
+    text = "> **Speaker labels:** Speaker A = Jordan; Speaker B = Morgan.\n\n" + _ANON_BODY
     owner, other = split_transcript_turns(text)
     assert owner == [f"theirs {i}" for i in range(4)]
     assert other == [f"mine {i}" for i in range(4)]

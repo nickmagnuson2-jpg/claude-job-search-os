@@ -31,9 +31,22 @@ Exit codes:
 
 Override (rare — a read the script genuinely can't express):
   set GMAIL_MCP_OVERRIDE=1 in the hook process env.
+
+Opt-in levels for a new user's voice corpus (F5; owner ruling S2-1, 2026-11-29):
+  A user who has the Gmail connector but no OAuth setup can set one key in
+  data/email-sources.yaml (gitignored; template examples/data/email-sources.yaml):
+    gmail_connector_access: off           every Gmail read blocks (the default)
+    gmail_connector_access: sent-search   a search_threads call restricted to sent
+                                          mail passes; the user pastes the bodies
+    gmail_connector_access: read-threads  that search, plus get_thread, so no
+                                          pasting; any thread becomes readable
+  get_message, list_labels and every other search block at every level. The hook
+  cannot see which skill made the call, so the level is per user, not per skill.
+  No file, or any value but the three above, is off.
 """
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -50,19 +63,83 @@ GATED_READ_TOOLS = {
 }
 
 
-def read_tool_name() -> "str | None":
-    """Read the PreToolUse JSON from stdin and return tool_name, or None if
-    stdin is unreadable (caller fails open)."""
+def read_tool_call():
+    """Read the PreToolUse JSON from stdin and return (tool_name, tool_input), or
+    (None, {}) if stdin is unreadable (caller fails open)."""
     p = read_payload()
-    if not p.ok:
-        return None
-    data = p.data
-    return data.get("tool_name")
+    if not p.ok or not isinstance(p.data, dict):
+        return None, {}
+    return p.data.get("tool_name"), p.data.get("tool_input") or {}
 
 
 def should_block(tool_name: "str | None") -> bool:
     """Pure decision: block only the gated Gmail READ tools."""
     return tool_name in GATED_READ_TOOLS
+
+
+# The one definition of the opt-in: this key and its three values, read by
+# read_access_level() only, decided by access_allowed() only.
+ACCESS_KEY = "gmail_connector_access"
+LEVEL_OFF = "off"
+LEVEL_SENT_SEARCH = "sent-search"
+LEVEL_READ_THREADS = "read-threads"
+CONFIG_ENV = "JOBSEARCH_EMAIL_SOURCES_CONFIG"
+SEARCH_TOOL = "mcp__claude_ai_Gmail__search_threads"
+THREAD_TOOL = "mcp__claude_ai_Gmail__get_thread"
+_ACCESS_LINE = re.compile(
+    r"^" + ACCESS_KEY + r":\s*(" + LEVEL_OFF + "|" + LEVEL_SENT_SEARCH + "|"
+    + LEVEL_READ_THREADS + r")\s*(#.*)?$")
+# Any of these lets a query reach past sent mail: OR / braces widen it, quotes and
+# parentheses can hide the in:sent term inside a phrase or group.
+_WIDENING = re.compile(r'(?i)(^|\s)or(\s|$)|[{}()"]')
+
+
+def config_path() -> str:
+    """$JOBSEARCH_EMAIL_SOURCES_CONFIG, else <repo>/data/email-sources.yaml."""
+    env = os.environ.get(CONFIG_ENV)
+    if env:
+        return env
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(root, "data", "email-sources.yaml")
+
+
+def read_access_level(path: str) -> str:
+    """The first `gmail_connector_access: <level>` line with one of the three exact
+    values. A missing or unreadable file, or any other value, is LEVEL_OFF."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return LEVEL_OFF
+    for line in lines:
+        m = _ACCESS_LINE.match(line.strip())
+        if m:
+            return m.group(1)
+    return LEVEL_OFF
+
+
+def is_sent_only_search(tool_input) -> bool:
+    """A search_threads input restricted to sent mail: a bare `in:sent` term, no other
+    `in:` term, no `-in:sent`, nothing that widens the query (OR, braces, parentheses,
+    quotes) and no includeTrash."""
+    if not isinstance(tool_input, dict):
+        return False
+    query = tool_input.get("query")
+    if not isinstance(query, str) or tool_input.get("includeTrash") is True:
+        return False
+    if _WIDENING.search(query):
+        return False
+    in_terms = [t for t in query.lower().split() if "in:" in t]
+    return bool(in_terms) and all(t == "in:sent" for t in in_terms)
+
+
+def access_allowed(tool_name, tool_input, level: str) -> bool:
+    """Pure decision for a gated read under the user's level."""
+    if level not in (LEVEL_SENT_SEARCH, LEVEL_READ_THREADS):
+        return False
+    if tool_name == SEARCH_TOOL:
+        return is_sent_only_search(tool_input)
+    return level == LEVEL_READ_THREADS and tool_name == THREAD_TOOL
 
 
 # Calendar tools are gated by tools/check_calendar_mcp.py (Touch ID for writes, 2026-10-28).
@@ -72,7 +149,7 @@ STALE_CALENDAR_PREFIX = "mcp__claude_ai_Google_Calendar__"
 
 
 def main():
-    tool_name = read_tool_name()
+    tool_name, tool_input = read_tool_call()
     if isinstance(tool_name, str) and tool_name.startswith(STALE_CALENDAR_PREFIX):
         print("BLOCKED: Google Calendar tools are gated by tools/check_calendar_mcp.py, which "
               "this session has not loaded. Restart the session to pick up the hook.",
@@ -84,6 +161,9 @@ def main():
 
     if not should_block(tool_name):
         sys.exit(0)  # write/label/draft tools + unknowns + bad input: allow
+
+    if access_allowed(tool_name, tool_input, read_access_level(config_path())):
+        sys.exit(0)  # the user's opt-in level (data/email-sources.yaml)
 
     short = tool_name.split("__")[-1]
     msg = (
@@ -97,6 +177,13 @@ def main():
         "  Reserve the Gmail MCP for actions the script CAN'T do (drafting/sending,\n"
         "  labels). Rule: memory/feedback_prefer_gmail_fetch_script_over_mcp.md (4th fire).\n"
         "  Override (rare, a read the script can't express): GMAIL_MCP_OVERRIDE=1."
+        + ("\n\n  Building a voice corpus without OAuth: the USER (never Claude) may set, in\n"
+           "  data/email-sources.yaml,\n"
+           f"  `{ACCESS_KEY}: {LEVEL_SENT_SEARCH}` (a search with `in:sent` and nothing that\n"
+           "  widens it passes) or "
+           f"`{ACCESS_KEY}: {LEVEL_READ_THREADS}` (that search plus\n"
+           "  get_thread; any thread becomes readable). Template: examples/data/email-sources.yaml."
+           if tool_name in (SEARCH_TOOL, THREAD_TOOL) else "")
     )
     print(msg, file=sys.stderr)
     sys.exit(2)

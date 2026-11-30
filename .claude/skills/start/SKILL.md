@@ -60,19 +60,19 @@ On a first run, before Step 1, say: the basics of Claude Code itself are covered
 - If `data/location.yaml` exists: show it to them (home terms, commute towns, wider region, whether remote roles count) and ask whether it is right. **Wait.** To change it, rerun the writer with their corrected answers and `--replace`:
   `PYTHONIOENCODING=utf-8 python3 tools/career_scanner/company_scorer.py write-location --replace --home "<home>" --nearby "<commute town>" --region "<wider area>" --remote drop --check "<a place>"` (`--remote pass` only if they said remote roles count). Show them the printed `checks`.
 - If it does not exist: ask the same questions (**Wait**), then write it with the same command without `--replace`.
-- The writer worked only if it printed JSON with `"written"` and `data/location.yaml` now exists. In a copy of the repo without S1's branch `mvp-code-1129`, `company_scorer.py` has no command line: the call prints nothing, writes nothing and still exits 0. Then, and only when the file is still absent: `cp -n examples/data/location.yaml data/location.yaml`, which never overwrites, and go through it with them, editing it to their answers.
+- The writer worked only if it printed JSON with `"written"` and `data/location.yaml` now exists. In an older copy of the repo, `company_scorer.py` has no command line: the call prints nothing, writes nothing and still exits 0. Then, and only when the file is still absent: `cp -n examples/data/location.yaml data/location.yaml`, which never overwrites, and go through it with them, editing it to their answers.
 
 ## Step 4: Your voice, and where your emails come from
 
 **Say:** drafts here are built from your own sent emails, not written from scratch, so they sound like you. That needs 20 to 40 emails you sent. Where they come from is a security choice, and it is yours.
 
-**Depends on:** branch `mvp-docs-1129` for the two connector levels. If `examples/data/email-sources.yaml` does not exist in this copy, the connector is blocked at every level: offer only the first two choices below, and say the connector option is not available yet.
+If `examples/data/email-sources.yaml` does not exist in this copy, the connector is blocked at every level: offer only the first two choices below, and say the connector option is not available yet.
 
-**Do:** lay out the choices (`docs/onboarding.md`, "Where your sent emails come from", once that branch has landed), with what each can read:
+**Do:** lay out the choices (`docs/onboarding.md`, "Where your sent emails come from", when that section exists), with what each can read:
 
 - paste them into a text file: nothing is connected;
 - `tools/gmail_fetch.py`: read-only, needs a one-time Google Cloud setup;
-- the Gmail connector at level `sent-search`: one search restricted to sent mail, you still paste;
+- the Gmail connector at level `sent-search`: one search restricted to sent mail, you still paste. It returns each thread that holds a message you sent, with the subject, a short snippet, the sender and the recipients of up to 5 messages in it, so replies you received in those threads show up as snippets too; no full email bodies;
 - the Gmail connector at level `read-threads`: no pasting, but any thread in the mailbox becomes readable.
 
 Point to `docs/guardrails/check_gmail_read_mcp.md` for how the check enforces the level. Recommend the narrowest one that works for them. **Wait** for their choice. If they pick a connector level, they set it themselves: copy `examples/data/email-sources.yaml` to `data/email-sources.yaml` and change the one line. Claude never sets or changes that line, because it decides what Claude may read. Then run `/setup-voice`, which builds `framework/voice-reference.md` from the source they chose.

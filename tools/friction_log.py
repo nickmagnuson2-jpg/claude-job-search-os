@@ -84,6 +84,14 @@ HEADER = (
     "|---|---|---|---|---|---|---|"
 )
 
+# What `append` starts from when there is no ledger (a new user's first entry).
+NEW_LEDGER_TEXT = (
+    "# Friction Log\n\n"
+    "> Ledger of small script, hook and template errors that cost a turn. One row per logical\n"
+    "> friction; `tools/friction_log.py append` adds a row or bumps the matching one.\n\n"
+    + ENTRIES_MARKER + "\n\n" + HEADER + "\n"
+)
+
 # Stopwords stripped before keyword overlap; tuned for tech-error text.
 STOPWORDS = {
     "the", "a", "an", "and", "or", "but", "on", "in", "for", "with", "of",
@@ -407,11 +415,17 @@ def cmd_append(args: argparse.Namespace) -> None:
     # failing test is dev signal, not a tool friction. Reject at this single
     # chokepoint — every logger (auto + manual + backfill) funnels through here —
     # reusing the same is_false_positive() the dedup pass uses.
+    # A new user's first entry (SU-10a, 2026-11-29): memory/ is gitignored, so a fresh clone
+    # has no ledger. Only append starts it; every other command still reports it absent.
+    created = not LEDGER.exists()
+
     if is_false_positive(nature, fix):
         ok({"action": "skipped",
             "reason": "non-friction (test-runner or stdout output)",
             "surface": surface, "nature": nature[:120]})
 
+    if created:
+        atomic_write(LEDGER, NEW_LEDGER_TEXT)
     pre, header_block, data_rows, trailing = read_ledger()
     parsed = [parse_row(r) for r in data_rows]
     parsed = [p for p in parsed if p]
@@ -478,6 +492,7 @@ def cmd_append(args: argparse.Namespace) -> None:
         "promotion_action": promotion_action,
         "matched_rows": matched_raw,
         "row": format_row(new_row),
+        "created_file": created,
     })
 
 
@@ -1033,6 +1048,8 @@ def main(argv: list[str]) -> None:
     if args.cmd not in WRITING_COMMANDS:
         args.func(args)
         return
+    if args.cmd == "append":
+        LEDGER.parent.mkdir(parents=True, exist_ok=True)   # SU-10a: the lock sits beside it
     try:
         with file_lock(LEDGER, timeout=LEDGER_LOCK_TIMEOUT_S):
             args.func(args)
