@@ -17,6 +17,7 @@ import json
 import re
 import subprocess
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -174,7 +175,7 @@ def test_a_missing_report_yields_no_findings(tmp_path):
 # --- landing in the ledger ----------------------------------------------------
 
 def test_a_run_appends_a_ledger_row_the_gate_can_read(tmp_path, monkeypatch):
-    """THE CONSUMER. Nick, 2026-09-03: 'make sure the output actually feeds into
+    """THE CONSUMER. The owner, 2026-09-03: 'make sure the output actually feeds into
     something else.' A report with no ledger row is the career-scan drain again."""
     report = tmp_path / "out" / "r.md"
 
@@ -234,7 +235,7 @@ def test_print_only_calls_nothing(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# HOW MUCH TO FEED IT. Nick, 2026-09-03: "I want to make sure that codex is fed the
+# HOW MUCH TO FEED IT. The owner, 2026-09-03: "I want to make sure that codex is fed the
 # right amount of information to validate."
 #
 # The evidence across four real runs says the payload that earns its keep is: the
@@ -1015,7 +1016,7 @@ def test_a_missing_binary_raises_instead_of_being_dispatched(monkeypatch):
 
     Before 2026-09-16 the argv carried the bare name, so an absent binary produced a
     generic non-zero rc from the jail wrapper. grok lives in ~/.local/bin, which is on
-    Nick's interactive PATH and NOT on the PATH this harness runs with, so every grok
+    the user's interactive PATH and NOT on the PATH this harness runs with, so every grok
     dispatch from a Claude Code session failed this way and the failure was
     indistinguishable from an ordinary bad run.
     """
@@ -1889,7 +1890,8 @@ def test_guard_review_with_a_bar_or_no_guard_dispatches():
 # the reviewer was picked without reading the gate's tier and family rules).
 def test_gate_requirement_names_tier_need_and_whether_this_run_counts():
     paths = ["tools/check_sealed_read.py"]
-    fable = cv.gate_requirement(paths, "fable")
+    after = cv.gate.FABLE_SOLE_UNTIL + timedelta(days=1)   # outside the sole window
+    fable = cv.gate_requirement(paths, "fable", today=after)
     assert fable.startswith("GATE: tier 3") and "tools/check_sealed_read.py" in fable
     assert "needs 2 distinct" in fable and "(fable=anthropic) does NOT count" in fable
     assert "(codex=openai, grok=xai)" in fable
@@ -1899,6 +1901,19 @@ def test_gate_requirement_names_tier_need_and_whether_this_run_counts():
     assert "needs 1 distinct" not in tier1
     assert cv.gate_requirement(["data/x.md"], "codex") == ""
     assert cv.gate_requirement(None, "codex") == ""
+
+
+def test_gate_requirement_says_a_fable_run_counts_inside_the_sole_window():
+    # standin-1205 (owner ruling L1 c, 2026-11-29): a Fable row covers every slot until
+    # FABLE_SOLE_UNTIL, so the banner must not tell a section its Fable run does not count.
+    paths = ["tools/check_sealed_read.py"]
+    inside = cv.gate.FABLE_SOLE_UNTIL
+    banner = cv.gate_requirement(paths, "fable", today=inside)
+    assert "does NOT count" not in banner
+    assert f"counts for every slot until {inside.isoformat()}" in banner
+    after = cv.gate_requirement(paths, "fable", today=inside + timedelta(days=1))
+    assert "does NOT count (same family as the author)" in after
+    assert "counts as one" in cv.gate_requirement(paths, "grok", today=inside)
 
 
 def test_main_prints_the_gate_requirement(capsys):
@@ -2682,7 +2697,7 @@ def test_run_holds_the_worktree_lock_through_the_first_mirror(main_and_worktree,
     assert at_mirror and gate.ledger_path(wt).resolve() in at_mirror[0]
 
 
-# --- TREE KEY (Nick, 2026-11-16: "Tree hash") ----------------------------------
+# --- TREE KEY (owner, 2026-11-16: "Tree hash") ---------------------------------
 # Each row records the tree the reviewer saw, so the gate can accept a review for a
 # push with the same final tree even when newer commits exist.
 
@@ -2797,3 +2812,40 @@ def test_a_mirrored_row_keeps_the_tree_and_clears_the_gate_from_main(main_and_wo
     _git(wt, "-c", "user.email=t@example.com", "-c", "user.name=t",
          "commit", "-qam", "different tree")
     assert gate.check(main, push, since=0, tip=tip()).blocked is True
+
+
+# --- no key for a reviewer: skipped, said so, never a clean review (S1 item 3, 2026-11-29) ---
+# A second user may have no Codex or Grok CLI at all. The run prints "skipped: no key for
+# <provider>", writes no ledger row, and exits SKIPPED_RC, so a skill step can say so and
+# continue instead of stopping on a traceback.
+
+def test_a_missing_reviewer_is_skipped_by_name_with_no_row(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cv.shutil, "which", lambda n: None)
+    monkeypatch.setattr(cv, "EXTRA_BIN_DIRS", ())
+    rc = cv.main(["--target", "t", "--model", "grok", "--repo-root", str(tmp_path)])
+    out = capsys.readouterr().out
+    assert rc == cv.SKIPPED_RC and rc not in (0, 1, 3, 4, 5)
+    assert out.startswith("skipped: no key for xai (grok)")
+    assert "not a clean review" in out
+    assert not list(tmp_path.rglob("*.jsonl"))
+
+
+def test_print_only_is_not_skipped_for_a_missing_reviewer(monkeypatch, capsys):
+    monkeypatch.setattr(cv.shutil, "which", lambda n: None)
+    monkeypatch.setattr(cv, "EXTRA_BIN_DIRS", ())
+    assert cv.main(["--target", "t", "--model", "codex", "--print-only"]) == 0
+    # The printed prompt carries the recent git log, which may say "skipped"; the skip line
+    # itself is what must be absent.
+    assert not capsys.readouterr().out.startswith("skipped: no key for")
+
+
+def test_the_verify_skill_says_how_to_handle_a_skipped_reviewer():
+    skill = (REPO_ROOT / ".claude/skills/verify/SKILL.md").read_text(encoding="utf-8")
+    assert "skipped: no key for" in skill and f"exits {cv.SKIPPED_RC}" in skill
+
+
+
+def test_missing_reviewer_is_empty_text_when_the_cli_resolves(monkeypatch):
+    # mutation survivor (S1 7161c0a6): the found case returns '' exactly
+    monkeypatch.setattr(cv.shutil, "which", lambda n: "/usr/bin/" + n)
+    assert cv.missing_reviewer("grok") == ""

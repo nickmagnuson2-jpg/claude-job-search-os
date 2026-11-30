@@ -29,6 +29,16 @@ CLAUDECODE=1 is in the environment, which Claude Code sets in every Bash call an
 and cron do not. Headless Claude jobs (`claude -p`, codex_verify, mutation runs) also
 carry CLAUDECODE, so the tripwire does not stop them; the rule above does.
 
+  bump-from-lessons [--repo-root DIR] --dry-run
+      The swarm-lessons drain (S6, 2026-11-29b; Nick's E2 ruling: automatic bumps for exact
+      matches only). Reads learning_ledger's swarm-lessons lane and, for each lesson that names
+      exactly one existing rule (learning_ledger.exact_rule_match, the one match function),
+      plans one bump. A lesson whose ref or swarm folder the rule body already cites is
+      already recorded and never bumped again. Ambiguous lessons, and lessons that propose or
+      create the rule rather than fire it, go to `to_nick`. --dry-run prints the exact bump
+      commands and writes nothing. Without --dry-run it refuses until Nick enables the
+      automatic bump (AUTO_BUMP_ENABLED); this is the one switch, and a test pins it off.
+
 <file> is a rule file name (resolved in the live memory folder of the main checkout) or a
 path. --memory-dir overrides the folder (tests, dry runs on a copy).
 
@@ -44,11 +54,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import shlex
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import memory_frontmatter as mf  # noqa: E402
+from learning_ledger import exact_rule_match, read_swarm_lessons  # noqa: E402,F401
 from hook_runtime import claude_project_dir  # noqa: E402
 from vault_paths import main_checkout  # noqa: E402
 
@@ -59,6 +72,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # refuse a valid pointer (77's finding, 2026-11-22).
 POINTER_ROOT = main_checkout(REPO_ROOT)
 TRIPWIRE_ENV = "CLAUDECODE"
+# Nick enables the automatic exact-match bump (brief S6, Needs Nick). Off until he does.
+AUTO_BUMP_ENABLED = False
+# A lesson that creates or proposes its rule is not a fire of it, and one that says not to
+# bump is the author's own call; both go to Nick (11-29b live sample: 'Captured as feedback_x').
+NOT_A_FIRE_RE = re.compile(r"captured as|new rule|new feedback|\bcreat(?:e|es|ed|ing)\b|"
+                           r"\bpropos(?:e|es|ed|ing|al)\b|do not bump|don't bump|"
+                           r"not bump twice", re.I)
 
 
 def default_memory_dir() -> Path:
@@ -133,6 +153,61 @@ def cmd_bump(args, memory_dir: Path) -> int:
     return emit({"action": "bumped", "file": str(args.path), "occurrences": n}, 0)
 
 
+def plan_lesson_bumps(repo_root: Path, memory_dir: Path) -> dict:
+    """Sort the swarm-lessons lane into bump / already_recorded / to_nick. Reads only."""
+    plan = {"bump": [], "already_recorded": [], "to_nick": []}
+    planned: set = set()
+    for r in read_swarm_lessons(repo_root, memory_dir):
+        if r["match"] == "none":
+            continue
+        item = {"ref": r["ref"], "rule": r["rule"], "when": r["when"]}
+        if r["match"] != "exact":
+            plan["to_nick"].append(dict(item, why="names more than one rule"))
+            continue
+        if NOT_A_FIRE_RE.search(r["what"]):
+            plan["to_nick"].append(dict(item, why="the lesson proposes or creates the rule, "
+                                                  "or says not to bump"))
+            continue
+        if not r["when"]:
+            plan["to_nick"].append(dict(item, why="no YYYY-MM-DD date for the fire"))
+            continue
+        body = (memory_dir / r["rule"]).read_text(encoding="utf-8", errors="replace")
+        folder = r["ref"].split("/")[1] if r["ref"].count("/") >= 2 else r["ref"]
+        # Whole-name match: lessons-1129 must not match lessons-1129b (Fable r1 F3).
+        cited = re.search(rf"{re.escape(folder)}(?![A-Za-z0-9])", body)
+        # One fire per (rule, swarm folder), decided here so the dry run prints exactly what the
+        # enabled path writes (Fable r1 F2).
+        if r["ref"] in body or cited or (r["rule"], folder) in planned:
+            plan["already_recorded"].append(item)
+            continue
+        planned.add((r["rule"], folder))
+        fire = f"{r['when']}: swarm lesson {r['ref']} names this rule (exact match)"
+        plan["bump"].append(dict(item, fire=fire, command=(
+            "PYTHONIOENCODING=utf-8 python3 tools/memory_write.py bump "
+            f"{r['rule']} --fire {shlex.quote(fire)}")))
+    return plan
+
+
+def cmd_bump_from_lessons(args, memory_dir: Path) -> int:
+    plan = plan_lesson_bumps(args.repo_root, memory_dir)
+    if args.dry_run:
+        return emit(dict(plan, action="dry_run"), 0)
+    if not AUTO_BUMP_ENABLED:
+        return emit({"action": "refused", "reasons": [
+            "the automatic exact-match bump is not enabled (Nick enables it); "
+            "run with --dry-run to print the commands"]}, 1)
+    bumped, refused = [], []
+    for b in plan["bump"]:   # already one per (rule, swarm folder): plan_lesson_bumps dedups
+        try:
+            n = mf.record_fire(memory_dir / b["rule"], b["fire"])
+        except mf.WriteRefused as exc:
+            refused.append(dict(b, reasons=list(exc.reasons)))
+            continue
+        bumped.append({"rule": b["rule"], "ref": b["ref"], "occurrences": n})
+    return emit({"action": "bumped", "bumped": bumped, "refused": refused,
+                 "already_recorded": plan["already_recorded"], "to_nick": plan["to_nick"]}, 0)
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="memory_write.py", description=__doc__.split("\n")[0])
     p.add_argument("--memory-dir", type=Path, default=None)
@@ -143,12 +218,18 @@ def main(argv: list[str] | None = None) -> int:
     pb = sub.add_parser("bump", help="record one witnessed fire")
     pb.add_argument("file")
     pb.add_argument("--fire", required=True, help="what happened, with a YYYY-MM-DD date")
+    pl = sub.add_parser("bump-from-lessons", help="plan or apply exact-match swarm-lesson bumps")
+    pl.add_argument("--repo-root", type=Path, default=POINTER_ROOT,
+                    help="where output/lessons-*/ lives (default: the main checkout)")
+    pl.add_argument("--dry-run", action="store_true", help="print the commands; write nothing")
     args = p.parse_args(argv)
 
     refusal = tripwire_refusal()
     if refusal:
         return emit({"action": "refused", "reasons": [refusal]}, 1)
     memory_dir = args.memory_dir or default_memory_dir()
+    if args.cmd == "bump-from-lessons":
+        return cmd_bump_from_lessons(args, memory_dir)
     args.path = resolve(args.file, memory_dir)
     if not args.path.is_file():
         return emit({"action": "refused", "file": str(args.path),

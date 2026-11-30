@@ -11,6 +11,7 @@ from tools.agent_core import (load_dotenv, make_client, run_agent, _norm_name,
 from tools.agent_discover import struct_to_candidates, load_preset, score_company_candidates
 
 import company_queue
+from tools.career_scanner.company_scorer import band_code  # noqa: E402
 QUEUE_ROOT = _REPO_ROOT   # the queue lives at <root>/tools/.company-queue.json
 SEEN_PATH = _REPO_ROOT / "tools" / ".agent_seen.json"
 INBOX = _REPO_ROOT / "data" / "inbox.md"
@@ -85,9 +86,12 @@ def render_inbox_block(record, candidates, today):
             # labelling every flagged company "unverified" reports a verified East Bay
             # address as unverified. Found by cross-model review 2026-09-14 (F2), forty
             # minutes after the flag-surfacing change that introduced it.
-            _LABELS = {"sf": "", "bay": " [Bay, not SF]", "peninsula": " [Peninsula]",
-                       "unknown": " [location unverified]", "excluded": " [out of geo]"}
-            band = c.get("geo_band")
+            # Bands name the user's own policy (data/location.yaml); a band written under
+            # the old codes (sf/peninsula/bay) reads as the new one (band_code).
+            _LABELS = {"home": "", "region": " [region, not home]", "nearby": " [nearby town]",
+                       "remote": " [remote]", "unknown": " [location unverified]",
+                       "excluded": " [out of geo]"}
+            band = band_code(c.get("geo_band"))
             if band in _LABELS:
                 mark = _LABELS[band]
             else:

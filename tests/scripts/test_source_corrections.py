@@ -211,3 +211,16 @@ def test_an_undecodable_file_is_unread_and_does_not_discard_the_others(tmp_path)
     run(str(bad), "--json", expect=2)
     assert run(str(tmp_path), str(good), "--json", expect=2)["unreadable"] == [str(tmp_path)], (
         "a directory is not a file that was read")
+
+
+# --- a "<name>'S CALL" marker for any name (S1 2026-11-29) -----------------------------
+# The marker list carried the owner's first name; a user's own name now labels the same way,
+# returned as written, and no owner name is in the code.
+
+def test_a_call_marker_is_labelled_for_any_name():
+    import source_corrections as sc
+    assert sc.label("<!-- ROBIN'S CALL: keep the short title -->") == "ROBIN'S CALL"
+    assert sc.label("casey's call: dropped") == "CASEY'S CALL"
+    assert sc.label("a phone call about it") is None
+    # The order of the list still decides: an earlier marker wins over a later call marker.
+    assert sc.label("CORRECTED. robin's call") == "CORRECTED"

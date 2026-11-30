@@ -1,7 +1,7 @@
 # Job Search Goals & Thesis
 <!-- Example data for the fictional candidate "Priya Anand." Copy this structure to your own data/goals.md (gitignored) and fill it in. -->
 
-Last reviewed: 2026-11-07
+Last reviewed: demo
 
 ## Search Thesis
 

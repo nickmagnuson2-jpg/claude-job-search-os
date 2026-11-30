@@ -1,7 +1,7 @@
 """Tests for tools/scorer_eval.py — the read-only calibration outcome resolver.
 
 Covers the 4-class weak-label taxonomy (engaged=positive / rejected-early=negative /
-nick-declined=excluded / unlabeled) and the cross-tool parity guard that pins the
+self-declined=excluded / unlabeled) and the cross-tool parity guard that pins the
 local pipeline row-split to pipe_read's active-row count (fable-audit Theme 2 lesson).
 """
 import json
@@ -33,12 +33,12 @@ def test_engagement_recovered_from_notes_when_stage_is_terminal():
 def test_notes_product_description_is_not_engagement():
     # Bare description words must NOT count as a process event.
     assert se.classify_company_outcome(
-        "Considered - passed (self)", "Inventory forecasting SaaS; we offer a use case tool") == se.NICK_DECLINED
+        "Considered - passed (self)", "Inventory forecasting SaaS; we offer a use case tool") == se.SELF_DECLINED
 
 
 def test_nick_self_pass_is_excluded_not_negative():
-    assert se.classify_company_outcome("Considered - passed (self, 3/2)") == se.NICK_DECLINED
-    assert se.classify_company_outcome("Withdrawn", "Applied via Ashby; GTM role") == se.NICK_DECLINED
+    assert se.classify_company_outcome("Considered - passed (self, 3/2)") == se.SELF_DECLINED
+    assert se.classify_company_outcome("Withdrawn", "Applied via Ashby; GTM role") == se.SELF_DECLINED
 
 
 def test_terminal_without_engagement_is_negative():
@@ -72,19 +72,19 @@ def test_contact_drafted_is_unlabeled():
     assert se.classify_contact_outcome("Drafted") == se.UNLABELED
 
 
-# --- tally excludes nick-declined + unlabeled from resolved -----------------
+# --- tally excludes self-declined + unlabeled from resolved -----------------
 
 def test_resolved_excludes_declined_and_unlabeled():
     rows = [
         {"label": se.POSITIVE}, {"label": se.POSITIVE},
         {"label": se.NEGATIVE},
-        {"label": se.NICK_DECLINED}, {"label": se.NICK_DECLINED},
+        {"label": se.SELF_DECLINED}, {"label": se.SELF_DECLINED},
         {"label": se.UNLABELED},
     ]
     t = se._tally(rows)
     assert t["resolved"] == 3           # 2 pos + 1 neg
     assert t["total"] == 6
-    assert t["nick-declined"] == 2
+    assert t["self-declined"] == 2
 
 
 # --- cross-tool parity: local row-split vs pipe_read active count -----------
@@ -129,7 +129,7 @@ def test_no_ledger_falls_back_to_deterministic(tmp_path):
 
 
 def test_ledger_label_map_covers_taxonomy():
-    assert set(se.LEDGER_LABEL_MAP) == {"engaged", "rejected-early", "nick-declined", "unlabeled"}
+    assert set(se.LEDGER_LABEL_MAP) == {"engaged", "rejected-early", "self-declined", "unlabeled"}
     assert se.LEDGER_LABEL_MAP["engaged"] == se.POSITIVE
     assert se.LEDGER_LABEL_MAP["rejected-early"] == se.NEGATIVE
 
@@ -215,3 +215,29 @@ def test_resolve_contact_outcomes_ignores_indented_rows(tmp_path):
         "| Date | Skill | Channel | Recipient | Company | Subject | Status |\n|---|---|---|---|---|---|---|\n"
         " | 2026-02-01 | cold | email | Ann Example | Acme | Hi | Replied |\n", encoding="utf-8")
     assert se.resolve_contact_outcomes(tmp_path) == []
+
+
+# --- the old owner-named spelling still reads, built from the profile (S1 2026-11-29) -----
+
+def test_a_legacy_owner_named_label_reads_as_self_declined(tmp_path):
+    (tmp_path / "data/calibration").mkdir(parents=True)
+    (tmp_path / "data/profile.md").write_text("# Profile\n\n- **Name:** Robin Quillfeather\n")
+    (tmp_path / "data/calibration/company-outcomes.json").write_text(json.dumps(
+        [{"entity": "Acme", "final_label": "robin-declined"},
+         {"entity": "Beta", "final_label": "casey-declined"}]))
+    led = se.load_verified_ledger(tmp_path)
+    assert se.scorer_label(led["Acme"]) == se.SELF_DECLINED
+    assert se.scorer_label(led["Beta"]) is None        # not the owner's name: unrecognised
+    assert se.declined_spellings(tmp_path) == {"self-declined", "robin-declined"}
+    assert se.declined_spellings(tmp_path / "nowhere") == {"self-declined"}
+
+
+
+# --- mutation survivors (S1 7161c0a6): the report's table header and rows -------------------
+
+def test_the_report_table_names_self_declined_and_shows_each_domain_row():
+    t = {"positive": 1, "negative": 2, "self-declined": 3, "unlabeled": 4, "resolved": 3,
+         "total": 10, "metric_ready": False}
+    md = se.render_report({"which-company": t})
+    assert "| Domain | Positive | Negative | self-declined | Unlabeled |" in md
+    assert "| which-company | 1 | 2 | 3 | 4 |" in md

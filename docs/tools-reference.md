@@ -277,6 +277,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `duet_snapshot.py` | Daily Markdown snapshot of job-search state for a proactive agent. |
 | `engagement_runs.py` | How many times has the analysis method actually been run, and how far did each run get? |
 | `exa_search.py` | Exa neural-search wrapper. Its docstring names /research-company Agent 6, but that skill now makes Agent 6 web-only (no Exa); Agents 1-5 use the Exa MCP tools. |
+| `explain_block.py` | Find the newest hook block in a Claude Code session transcript and name its `docs/guardrails/` page (read-only; used by `/explain`). |
 | `extract_decisions.py` | Extract an operator's verbatim decisions from a frame, a process log and session transcripts, with the query that surfaced each one. |
 | `fetch_source_email.py` | pull ONE labeled email full-body for the source-email curation workflow. |
 | `fetch_x_source.py` | pull an X (Twitter) post or X Article into the job-search OS. |
@@ -298,10 +299,12 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `learning_cutover.py` | the hash-bound cutover report, and the check that binds to it. |
 | `learning_ledger.py` | one record shape across every lane the learning loop captures into. |
 | `learning_state.py` | the one definition of every learning-loop state. |
+| `swarm_lessons_write.py` | the one writer of output/lessons-<swarm>/lessons.jsonl: `add` refuses a lesson row without the schema, `check` validates every row; learning_ledger reads the file as its swarm-lessons lane. |
 | `memory_frontmatter.py` | the one reader and the one validating writer of memory-rule frontmatter. |
 | `memory_prepass.py` | the deterministic stage of the memory-mining pipeline. |
 | `memory_usage.py` | When did each memory rule file's text last enter a session? (nightly, from transcripts) |
 | `merge_mining_verdicts.py` | turn per-agent mining records into one verdict file. |
+| `model_experiment.py` | Sonnet vs Opus paired-experiment harness (S5): writes the preregistration once and stamps its sha256 into every runs/scores row, picks a seeded task sample from workstream next items, runs both arms headless in fresh clones under a per-arm budget cap and the $700 runs stop, scores each arm blind, and analyses quality per dollar with a paired t-test. Real pairs refuse while PHASE2_OPEN is False. |
 | `morning_page.py` | the plain morning page (D5): one static local HTML file for the laptop. |
 | `mutation_linemap.py` | which tests execute which lines of ONE file, via sys.monitoring. |
 | `mutation_state.py` | the ONE definition of where mutation work lives. |
@@ -346,6 +349,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `voice_corpus_audit.py` | Falsifiable test for the two-tier capture principle. |
 | `voice_extract.py` | Pull labeled Gmail emails, clean to prose-only, save corpus. |
 | `voice_features.py` | Compute quantitative voice features across data/voice-corpus/. |
+| `user_settings.py` | The user's settings from the gitignored `data/settings.yaml` (template `examples/data/settings.yaml`). `get research_subagent_model` prints haiku, sonnet or opus (default haiku); `/research-company` and `/research-industry` pass it as their subagents' model. A bad value exits 2 naming the file. |
 | `setup_voice.py` | The deterministic half of `/setup-voice`: ingest pasted emails or dictated answers into a voice corpus, hold up to 3 sent emails out, check them against the rest. |
 | `wispr_pull.py` | Pull Wispr Flow Notes (the synced phone+desktop thoughts feature) into the Obsidian vault inbox as voice-pure markdown. |
 | `workstream_probe.py` | small, generic probes for data/workstreams/*.md. |

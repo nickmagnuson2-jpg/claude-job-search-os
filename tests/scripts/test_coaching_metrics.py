@@ -17,7 +17,7 @@ SEP = "|---|---|---|---|---|---|---|---|---|---|"
 
 def row(date, call="Acme / Someone (screen)", fmt="unstructured-chat (recruiter)",
         d1="3", d2="3", d3="3", d4="3", d5="3", overall="3.0/5",
-        signal="high (Nick) / high (Claude)"):
+        signal="high (Robin) / high (Claude)"):
     return f"| {date} | {call} | {fmt} | {d1} | {d2} | {d3} | {d4} | {d5} | {overall} | {signal} |"
 
 
@@ -102,16 +102,16 @@ def test_half_split_odd_length_puts_middle_point_in_the_late_half():
 
 def test_calibration_counts_agreement_and_disagreement():
     content = doc(
-        row("2026-05-01", signal="high (Nick) / high (Claude)"),
-        row("2026-05-02", signal="med (Nick) / high (Claude)"),
-        row("2026-05-03", signal="low (Nick) / low (Claude)"),
+        row("2026-05-01", signal="high (Robin) / high (Claude)"),
+        row("2026-05-02", signal="med (Robin) / high (Claude)"),
+        row("2026-05-03", signal="low (Robin) / low (Claude)"),
     )
     out = cm.calibration(cm.parse_trend(content))
     assert out == {"scored_both": 3, "agree": 2, "disagree": 1, "agreement_pct": 67}
 
 
 def test_calibration_skips_rows_without_both_reads():
-    content = doc(row("2026-05-01", signal="high (Nick)"),
+    content = doc(row("2026-05-01", signal="high (Robin)"),
                   row("2026-05-02", signal="warm relationship"))
     out = cm.calibration(cm.parse_trend(content))
     assert out["scored_both"] == 0 and out["agreement_pct"] is None
@@ -503,3 +503,12 @@ def test_main_ledger_writes_the_out_file_and_says_how_many_rows(tmp_path, capsys
     assert json.loads(out.read_text(encoding="utf-8"))["totals"]["rows"] == 1
     said = capsys.readouterr().out
     assert str(out) in said and "1 test-log rows" in said
+
+
+def test_calibration_reads_the_user_by_any_name_and_needs_one_claude_read():
+    # The user's read used to count only under the owner's first name (S1 2026-11-29).
+    content = doc(row("2026-05-01", signal="high (Casey) / high (Claude)"),
+                  row("2026-05-02", signal="med (You) / high (Claude)"),
+                  row("2026-05-03", signal="high (Claude) / high (Claude)"))
+    out = cm.calibration(cm.parse_trend(content))
+    assert out == {"scored_both": 2, "agree": 1, "disagree": 1, "agreement_pct": 50}
