@@ -14,8 +14,8 @@ If you have never used Claude Code, start with Carl Vellotti's free course **Cla
 
 ## Four settings that keep you within Pro's limits
 
-1. **Use Sonnet as your default model.** Pro's default is Opus, and Anthropic's costs page names an Opus default as a common cause of high usage and recommends Sonnet for most work. In Claude Code, run `/model` and pick Sonnet (or set it under `/config`). Source: Anthropic's Claude Code documentation (https://code.claude.com/docs/en/quickstart.md and its "Model configuration" and "Manage costs" pages; **unverified:** the direct links to those two pages are not recorded here yet).
-2. **Know the two limits.** Pro has a 5-hour session limit and a weekly limit, and both are **shared with claude.ai chat**: an afternoon of chat uses the same allowance as Claude Code. Anthropic publishes no hour or token amounts for Pro. `/usage` shows where you are. At a limit you see "You've hit your session limit" (or "weekly limit"); wait for the reset, or buy usage credits with `/usage-credits` if you choose to. Source: https://support.claude.com/en/articles/11145838-using-claude-code-with-your-pro-or-max-plan.
+1. **Use Sonnet as your default model.** Claude Code on Pro starts on Opus (source: https://code.claude.com/docs/en/model-config), and Anthropic's costs page recommends Sonnet for most work (https://code.claude.com/docs/en/costs). In Claude Code, run `/model` and pick Sonnet (or set it under `/config`).
+2. **Know the two limits.** Pro has a 5-hour session limit and a weekly limit, and both are **shared with claude.ai chat**: an afternoon of chat uses the same allowance as Claude Code. Source: https://support.claude.com/en/articles/11145838-using-claude-code-with-your-pro-or-max-plan. `/usage` shows where you are. At a limit you see "You've hit your session limit" (or "weekly limit"); wait for the reset, or buy usage credits with `/usage-credits` if you choose to (source: https://code.claude.com/docs/en/costs).
 3. **Run one research job at a time.** `/research-company` and `/research-industry` run several helper agents in parallel. Helper agents count against the same limit and use it faster. One company per sitting is a sensible pace on Pro. Leave "agent teams" off (they are off by default). Source: https://support.claude.com/en/articles/11145838-using-claude-code-with-your-pro-or-max-plan.
 4. **Stop at the limit message, then resume.** Every setup step in `/start` writes a file when it finishes, and `/start` resumes at the first step whose file is missing. If you hit a limit mid-step, wait for the reset and run `/start` again.
 
@@ -30,14 +30,14 @@ If you have never used Claude Code, start with Carl Vellotti's free course **Cla
 Your drafts are built from emails you sent, so they sound like you. `/start` asks where those emails come from, and the choice is yours. The narrowest choice that works for you is the safest. The full text, with what each choice can read, is in [onboarding.md](onboarding.md) ("Where your sent emails come from"). In short:
 
 - **Paste them into a text file.** Nothing is connected.
-- **`tools/gmail_fetch.py`.** Read-only; needs a one-time Google Cloud setup.
+- **`tools/gmail_fetch.py`.** Read-only; reads only the emails you label `job-search/voice-ref` in Gmail; needs a one-time Google Cloud setup (see the header of `tools/gmail_fetch.py`).
 - **Gmail connector, level `sent-search`.** One kind of search, restricted to your sent mail (`in:sent`). It returns each thread that holds a message you sent, with the subject, a snippet, sender and recipients of up to 5 messages, so snippets of replies you received in those threads show too. No full bodies: you still paste the emails you pick.
 - **Gmail connector, level `read-threads`.** That search plus whole threads, so you paste nothing. The cost: any thread in your mailbox becomes readable, not only sent mail.
 
-Both connector levels are off by default, and only you turn one on, by editing one line in `data/email-sources.yaml`. You add the Gmail connector itself at https://claude.ai/customize/connectors; Claude Code then lists it under `/mcp` when you are logged in with that claude.ai account. **Unverified:** whether the Gmail connector is offered on Pro; check that page. Do not add Gmail with `claude mcp add`.
+Both connector levels are off by default, and only you turn one on, by copying `examples/data/email-sources.yaml` to `data/email-sources.yaml` and changing its one line, `gmail_connector_access: off`, to the level you chose. Claude never sets that line. You add the Gmail connector itself at https://claude.ai/customize/connectors; Claude Code then lists it under `/mcp` when you are logged in with that claude.ai account. **Unverified:** whether the Gmail connector is offered on Pro; check that page. Do not add Gmail with `claude mcp add`.
 
-How many emails: `/setup-voice` needs at least 8 sent emails (3 held out to check the result, 5 measured), or fewer emails plus 5 short dictated answers to the prompts in `examples/data/voice-prompts.md`. 20 to 40 gives a better measure.
+How many emails: the held-out check in `/setup-voice` needs at least 8 items to measure (3 held out, 5 measured): 8 sent emails, or at least 3 sent emails plus 5 short dictated answers to the prompts in `examples/data/voice-prompts.md`. With fewer than 20 sent emails the skill also asks for the dictated answers. 20 to 40 sent emails gives a better measure.
 
-## Research without an Exa key
+## Research needs the Exa search server
 
-`/research-company` uses the Exa search server when it is connected (see [getting-started.md](getting-started.md), Optional integrations). **Unverified:** how far a run gets on Pro with no Exa server connected. If you have no Exa account, ask `/research-company` to use web search only, and expect fewer sources.
+`/research-company` and `/research-industry` send most of their helper agents to the Exa search server; set it up first (see [getting-started.md](getting-started.md), Optional integrations). **Unverified:** how far a run gets on Pro with no Exa server connected.
