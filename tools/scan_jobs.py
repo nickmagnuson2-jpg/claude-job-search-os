@@ -48,6 +48,19 @@ from tools.career_scanner.scorer import (  # noqa: E402
     fit_overlay_warning, load_scoring_context, score_role, unranked_reason)
 
 CACHE = Path(".claude/skills/scan-jobs/cache.md")
+# A new cache: what `record` starts from when there is none (gitignored, so a fresh clone
+# has none). Its `Last updated:` line is what `record` stamps.
+CACHE_HEADER = """# Evaluated Ads Cache
+
+> Managed by the `/scan-jobs` skill. Manual edits are fine (e.g. to change status to `applied`).
+
+Last updated: never
+
+## Evaluated Listings
+
+| Title | Company | Fit | Status | Ad Date | URL | Notes |
+|-------|---------|-----|--------|---------|-----|-------|
+"""
 REQUIRED = ("title", "company")
 # Bump when the judging LOGIC changes (scorer, gates, status rules). fit-spec.yaml, which
 # the scorer reads, is hashed in rules_version directly.
@@ -270,9 +283,16 @@ def assess(ads: list, root: Path) -> dict:
 
 def record(rows: list, root: Path) -> dict:
     path = root / CACHE
-    text = read_file(path)
-    if not text:
-        out_error(f"cache not found or empty: {path}", "file_not_found")
+    created = not path.exists()
+    if created:
+        # A new user's first scan (S3 F51, 2026-11-29): the cache is gitignored, so a fresh
+        # clone has none. Start it here, the one command that writes it. An EXISTING empty
+        # file still refuses: that is a truncated cache, and writing over it would hide the loss.
+        text = CACHE_HEADER
+    else:
+        text = read_file(path)
+        if not text:
+            out_error(f"cache not found or empty: {path}", "file_not_found")
     keys, keys_no_url, urls = cached_index(text)
     version = rules_version(root)
     lines = text.rstrip("\n").split("\n")
@@ -300,8 +320,11 @@ def record(rows: list, root: Path) -> dict:
             lines.append(_cache_line(r, version))
     out = re.sub(r"^Last updated: .*$", f"Last updated: {date.today().isoformat()}",
                  "\n".join(lines) + "\n", count=1, flags=re.M)
+    if created:
+        path.parent.mkdir(parents=True, exist_ok=True)
     write_atomic(path, out)
-    return {"appended": len(rows) - len(replace), "replaced": len(replace)}
+    return {"appended": len(rows) - len(replace), "replaced": len(replace),
+            "created_file": created}
 
 
 def _cache_line(r: dict, version: str) -> str:

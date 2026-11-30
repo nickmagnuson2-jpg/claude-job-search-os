@@ -366,3 +366,37 @@ def test_assess_with_a_usable_spec_warns_nothing(root):
     out = sj.assess([{"title": "Strategist", "company": "Beacon AI",
                       "location": "San Francisco"}], root)
     assert out["fit_overlay"] == "loaded" and out["fit_overlay_warning"] is None
+
+
+def test_record_starts_the_cache_on_a_new_users_first_scan(root):
+    """A fresh clone has no cache (it is gitignored): the first `record` creates it with its
+    header, stamps today, and appends the rows (S3 F51). Before, it refused with
+    file_not_found, so a new user's first /scan-jobs could not record anything."""
+    cache = root / ".claude/skills/scan-jobs/cache.md"
+    cache.unlink()
+    cache.parent.rmdir()
+    rows = [{"title": "Data Analyst", "company": "Beacon AI", "score": 6, "status": "listed",
+             "url": "https://example.com/9", "ad_date": "2026-11-20", "reason": "score 6/10"}]
+    code, out = run(root, "record", rows)
+    assert code == 0, out
+    assert out["appended"] == 1 and out.get("created_file") is True
+    text = cache.read_text(encoding="utf-8")
+    assert text.startswith("# Evaluated Ads Cache\n")
+    assert f"Last updated: {date.today().isoformat()}" in text
+    assert "## Evaluated Listings" in text
+    assert "| Title | Company | Fit | Status | Ad Date | URL | Notes |" in text
+    assert "| Data Analyst | Beacon AI | 6/10 | listed | 2026-11-20 |" in text
+    # The created cache is read back like any other: a second record of the role is refused,
+    # and assess sees it as cached.
+    code, out = run(root, "record", rows)
+    assert code == 1 and out["code"] == "duplicate"
+    code, out = run(root, "assess", [{"title": "Data Analyst", "company": "Beacon AI",
+                                      "url": "https://example.com/9"}])
+    assert code == 0 and len(out["cached"]) == 1 and out["new"] == []
+
+
+def test_record_on_an_existing_cache_reports_no_creation(root):
+    rows = [{"title": "Analyst", "company": "Beacon AI", "score": 6, "status": "listed",
+             "url": "https://example.com/8", "ad_date": "2026-11-20", "reason": "score 6/10"}]
+    code, out = run(root, "record", rows)
+    assert code == 0 and out.get("created_file") is False

@@ -34,7 +34,7 @@ If no search query was given, build one from the target titles in `data/scan-tar
 
 ### Step 2: Lookback window
 
-Read `Last updated:` at the top of `.claude/skills/scan-jobs/cache.md`. Lookback = days since then + 1, clamped to 1-14; 7 if missing. Use it for any date filter the portal supports. (Reading the cache for dedupe is the script's job, not yours.)
+Read `Last updated:` at the top of `.claude/skills/scan-jobs/cache.md`. Lookback = days since then + 1, clamped to 1-14; 7 if missing, `never`, or the file does not exist yet (a first scan: `record` creates it). Use it for any date filter the portal supports. (Reading the cache for dedupe is the script's job, not yours.)
 
 ### Step 3: Navigate the Portal
 
@@ -178,7 +178,7 @@ One row per `new` entry, sorted by score, highest first; when `goals_stale`, in 
 PYTHONIOENCODING=utf-8 python3 tools/scan_jobs.py record < output/scan-jobs/new.json
 ```
 
-where `output/scan-jobs/new.json` holds the `new` array from Step 6. It appends the rows and stamps `Last updated`; it refuses an ad that is already cached. A status change the user asks for later ("mark X as applied") is the one hand edit of the cache this skill makes.
+where `output/scan-jobs/new.json` holds the `new` array from Step 6. It appends the rows and stamps `Last updated`; it refuses an ad that is already cached. On a first scan there is no cache yet (it is gitignored): `record` creates it and returns `"created_file": true`. An existing but empty cache is refused, not overwritten. A status change the user asks for later ("mark X as applied") is the one hand edit of the cache this skill makes.
 
 ### Step 9: Pipeline proposals
 
