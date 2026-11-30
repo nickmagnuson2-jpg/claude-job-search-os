@@ -1337,7 +1337,7 @@ def _spoken_cur():
 
 
 def test_a_written_supersession_applies_to_spoken_answers():
-    # Q56 b (Nick 2026-11-28): a record with its own spoken form still carries a date
+    # Q56 b (owner ruling 2026-11-28): a record with its own spoken form still carries a date
     # given only for writing over to spoken answers.
     hits = facts.judge_text("I was Widget Boss there.", _spoken_cur(),
                             path="coaching/coached-answers/pitch.md", audience="spoken",
