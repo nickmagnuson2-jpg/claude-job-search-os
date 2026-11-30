@@ -1466,3 +1466,100 @@ def test_f8_a_private_name_imported_from_a_module_makes_a_script_unanalysable():
     cmd = ("python3 - <<'PY'\nfrom tempfile import _os\n"
            "_os.replace('/tmp/x', 'tools/check_public_pii.py')\nPY")
     assert _bash_in(_ROOT, cmd) == 2
+
+
+# --- Mutation A1 survivors (S9, 2026-11-30): caller behavior the suite did not pin ------
+# Each row was found by applying the surviving mutant in a scratch export and comparing the
+# hook's exit code and stderr against the unmutated hook on targeted payloads.
+
+_A1_WRITE = "open('tools/check_public_pii.py','w').write('x')"
+
+
+def _edit_in(cwd, path):
+    payload = json.dumps({"tool_name": "Edit", "cwd": str(cwd),
+                          "tool_input": {"file_path": path}})
+    r = subprocess.run([sys.executable, str(SCRIPT)], input=payload,
+                       capture_output=True, text=True, cwd=str(cwd))
+    return r.returncode, r.stderr
+
+
+def test_a1_a_guard_name_outside_every_checkout_is_not_a_guard(tmp_path):
+    """is_repo_guard: a path in no checkout of this repo returns before relpath (a None
+    root would make relpath fall back to the process cwd and match tools/...)."""
+    code, err = _edit_in(tmp_path, "tools/check_public_pii.py")
+    assert code == 0, err
+
+
+@pytest.mark.parametrize("rewrite", ["cat > {s}", "echo y | tee {s}"])
+def test_a1_a_later_write_without_a_heredoc_keeps_the_heredoc_text(tmp_path, rewrite):
+    """_heredoc_files returns nothing for a command with no heredoc; a later `cat > s` or
+    `tee s` must not replace the heredoc-written text with an empty body."""
+    s = tmp_path / "n1.py"
+    cmd = f"cat > {s} <<'X'\n{_A1_WRITE}\nX\n{rewrite.format(s=s)}\npython3 {s}"
+    assert _bash_in(_ROOT, cmd) == 2
+
+
+def test_a1_echo_with_a_heredoc_does_not_fill_its_redirect_target(tmp_path):
+    """Only cat and tee copy a heredoc to their output; echo ignores stdin."""
+    s = tmp_path / "n1.py"
+    cmd = f"echo hi > {s} <<'X'\n{_A1_WRITE}\nX\npython3 {s}"
+    assert _bash_in(_ROOT, cmd) == 0
+
+
+def test_a1_a_cat_file_operand_is_read_not_filled_from_the_heredoc(tmp_path):
+    """`cat a > b <<X`: a is an input file; only tee's operands are outputs."""
+    a = tmp_path / "benign.py"
+    a.write_text("x = 1\n")
+    cmd = f"cat {a} > {tmp_path / 'n2.py'} <<'X'\n{_A1_WRITE}\nX\npython3 {a}"
+    assert _bash_in(_ROOT, cmd) == 0
+
+
+def test_a1_tee_replaces_and_tee_a_appends(tmp_path):
+    """The script's guard name is on disk and its write is in the heredoc: only an
+    append puts both in one text."""
+    s = tmp_path / "split.py"
+    s.write_text("p = 'tools/check_public_pii.py'\n")
+    body = "<<'X'\nopen(p,'w').write('x')\nX\n"
+    assert _bash_in(_ROOT, f"tee {s} {body}python3 {s}") == 0
+    assert _bash_in(_ROOT, f"tee -a {s} {body}python3 {s}") == 2
+
+
+def test_a1_a_quoted_heredoc_script_keeps_its_argv(tmp_path):
+    """A literal heredoc is not expanded by the shell, so its writes are resolved with the
+    real argv: here they go to a scratch file, not the guard the script names."""
+    s, out = tmp_path / "n3.py", tmp_path / "out.txt"
+    cmd = (f"cat > {s} <<'X'\nimport sys\nx = 'tools/check_public_pii.py'\n"
+           f"open(sys.argv[1],'w').write(x)\nX\npython3 {s} {out}")
+    assert _bash_in(_ROOT, cmd) == 0
+
+
+@pytest.mark.parametrize("file_path", [123, ["tools/check_public_pii.py"]])
+def test_a1_a_wrong_type_file_path_fails_open_and_says_so(file_path):
+    payload = json.dumps({"tool_name": "Edit", "tool_input": {"file_path": file_path}})
+    r = subprocess.run([sys.executable, str(SCRIPT)], input=payload,
+                       capture_output=True, text=True)
+    assert r.returncode == 0
+    assert "error (allowing)" in r.stderr
+
+
+@pytest.mark.parametrize("cmd,code", [("ls", 0), ("echo x >> tools/check_public_pii.py", 2)])
+def test_a1_an_error_in_the_wide_pass_leaves_mains_verdict_and_says_so(
+        monkeypatch, capsys, cmd, code):
+    g = _hook_module()
+    from hook_runtime import Payload
+    real = g.bash_guard_writes
+
+    def wide_raises(command, cwd=".", _depth=0, _wide=False):
+        if _wide:
+            raise RuntimeError("a1-wide")
+        return real(command, cwd, _depth, _wide)
+
+    monkeypatch.delenv(g.OVERRIDE_ENV, raising=False)
+    monkeypatch.setattr(g, "bash_guard_writes", wide_raises)
+    monkeypatch.setattr(g, "read_payload", lambda *a, **k: Payload(
+        ok=True, data={"tool_name": "Bash", "cwd": str(_ROOT),
+                       "tool_input": {"command": cmd}}))
+    with pytest.raises(SystemExit) as e:
+        g.main()
+    assert e.value.code == code
+    assert "wide check error" in capsys.readouterr().err
