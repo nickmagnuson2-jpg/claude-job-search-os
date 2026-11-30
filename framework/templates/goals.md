@@ -13,7 +13,7 @@ Last reviewed: YYYY-MM-DD
 
 > One sentence: role title + company type + narrative hook.
 > This is what you say when someone asks "what are you looking for?"
-> Example: "Operator-minded CoS or Head of Ops at a mission-driven Series A–C health/wellness company in SF, leveraging an MBA + GTM + program delivery background to build systems and lead cross-functional work."
+> Example: "Enterprise Account Executive at a Series B–D developer-tools company in [your city], leveraging an engineer-to-product-manager background to win the technical buyers other sellers cannot."
 
 TODO: Write your one-sentence search thesis here.
 

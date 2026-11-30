@@ -8,8 +8,8 @@ not leave the user with nothing. That guarantee is only real if the two domains 
 differ. With free-text tags, `customer-experience` and `customer-ops` are different
 strings naming the SAME domain — so a naive string-compare checker goes green on a doc
 whose "reserve" would be excluded by the very same sentence that excluded the primary.
-That is not hypothetical: customer-ops is exactly the domain the interviewer excluded in
-the 2026-08-11 incident this workstream exists to prevent.
+That is not hypothetical: an interviewer can rule a whole domain such as customer-ops out
+of scope mid-call, which is the failure this enum exists to prevent.
 
 Canonicalizing both tags before comparing them is what makes check 3 mean something.
 

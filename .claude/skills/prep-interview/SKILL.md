@@ -18,17 +18,17 @@ Generates a comprehensive interview prep document for a scheduled or upcoming in
   - **`[context]`** (optional) — interview type (`recruiter`, `hiring-manager`, `panel`), date, or specific focus (e.g., `"hiring manager round, 2026-03-05"`, `"focus on operations experience"`)
 
 Examples:
-- `/prep-interview "Beacon"` — full prep for Beacon
+- `/prep-interview "Acme AI"` — full prep for Acme AI
 - `/prep-interview "Acme AI" "Strategy & Operations"` — specify role
 - `/prep-interview "Northwind" "hiring manager, 2026-03-10"` — with date and type
-- `/prep-interview "Beacon" "Chief of Staff" "panel interview, focus on leadership"` — full args
+- `/prep-interview "Acme AI" "Chief of Staff" "panel interview, focus on leadership"` — full args
 
 If no company provided, display usage:
 ```
 Usage: /prep-interview <company> [role] [context]
 
 Examples:
-  /prep-interview "Beacon"
+  /prep-interview "Acme AI"
   /prep-interview "Acme AI" "Strategy & Operations"
   /prep-interview "Northwind" "hiring manager, 2026-03-10"
 ```
@@ -265,7 +265,7 @@ This is the highest-EV move and the #1 recurring miss. Produce all four:
 
 **Predicted live-need sentence(s):** [1-2 sentences predicting how THIS interviewer will state what they need — a constraint they're under, a problem they're living, OR how they'll describe the role / what excites them. Ground in dossier + company-notes + interview type. e.g. founder: "we need X shipped before <event>"; hiring manager: "this person has to own <gap> from day one".]
 
-**My match (specific, quantified):** [the 1-2 owned, quantified proofs from profile/projects that map onto the predicted need — NOT a value restatement. e.g. "call-center pilot: built the listening framework, drove $10M rollout".]
+**My match (specific, quantified):** [the 1-2 owned, quantified proofs from profile/projects that map onto the predicted need — NOT a value restatement. e.g. "<project>: built <the thing you owned>, drove <the measured result>".]
 
 **In-call governor (read this line in the call):** *"Every time it comes back to me, FIRST name what they just said they needed. Then answer. One specific bridge sentence + 'that's why I want this' → then stop. No default story. No generic affirm."*
 
@@ -645,7 +645,7 @@ Example output:
    Defense: write target proper nouns out longhand before every call.
 
 3. **Chronological career walkthrough** (N occurrences, last seen 2026-02-24).
-   Defense: McKinsey-first descending-size opening.
+   Defense: open with your largest-scope role, then work backward.
 ```
 
 ## Section: Promoted Hypotheses for This Format
