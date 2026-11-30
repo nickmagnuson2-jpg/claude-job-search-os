@@ -13,10 +13,10 @@ requirements are checked here, before any window opens.
 
 WHAT brief_check REQUIRES (framework/templates/overnight-brief.md is the shape):
   * an `Organizer: **<name>**` line equal to --org, a `Standby org: **<name>**` line and a
-    `Needs owner:` line (or the legacy `Needs Nick:`), and output/<run>/NEEDS-OWNER.md (or
-    the legacy NEEDS-NICK.md) existing next to the brief;
+    `Needs owner:` line (or the legacy label built from the owner's first name, see
+    needs_legacy), and output/<run>/NEEDS-OWNER.md (or the legacy file) next to the brief;
   * a `Job-search output: <what the run produces that the search uses>` line above the first
-    heading, not none and not a placeholder (the owner, 2026-11-29 15:12 RULING);
+    heading, not none and not a placeholder (owner ruling, 2026-11-29);
   * the headings Ranked backlog, Rules for every session, Sections and Close-out: run
     metrics, with the backlog before the sections;
   * rules numbered 1 to 18 under Rules for every session;
@@ -31,7 +31,7 @@ WHAT brief_check REQUIRES (framework/templates/overnight-brief.md is the shape):
     (review_check, below). While the gate's Grok-outage stand-in is active
     (cross_model_gate.FABLE_STANDIN_UNTIL), a Fable row fills the one missing slot, Grok's or
     Codex's (with_standin). While the sole-reviewer window is active
-    (cross_model_gate.FABLE_SOLE_UNTIL, Nick 2026-11-29, until 2026-12-05), a Fable row
+    (cross_model_gate.FABLE_SOLE_UNTIL, owner ruling 2026-11-29, until 2026-12-05), a Fable row
     fills both slots.
 
 THE REVIEW CHECK. On 2026-11-24 a brief passed every check above while Codex and Grok had
@@ -84,21 +84,36 @@ LOGGING_BLOCK_MARK = "LOGGING IS MANDATORY"
 SECTION_RE = re.compile(r"^### ([SL]\d+): (.*?)\s*$", re.M)
 PLACEHOLDER_RE = re.compile(r"<[^<>\n]+>")
 MOVES = {"conversations", "applications", "speed"}
-# Outcome-first (Nick, 2026-11-27, knowledge-base.md next item; S5 2026-11-28). A section must
+# Outcome-first (owner ruling, 2026-11-27, knowledge-base.md next item; S5 2026-11-28). A section must
 # say what it moves, how that was measured before, and what it must reach. These are fields a
 # schema demands: brief_check refuses the launch without them.
 # The owner label (ORG 11, 2026-11-29: owner tokens leave the public template). NEEDS_FIELD and
-# NEEDS_FILE are the one definition; the LEGACY names are still read so a brief written before
-# the rename (and brief_write.py, which still writes the old label) keeps passing. A later run
-# removes the LEGACY tuples (next item in data/workstreams/orchestration.md).
+# NEEDS_FILE are the one definition. Briefs written before the rename used a label built from
+# the owner's first name; needs_legacy() builds that spelling at run time from the gitignored
+# profile (facts.owner_first, as calibration and run_metrics do), so this file names no owner.
+# With no profile (a fresh clone) there is no legacy label. A later run removes the alias.
 NEEDS_FIELD = "Needs owner"
-NEEDS_FIELD_LEGACY = ("Needs Nick",)
 NEEDS_FILE = "NEEDS-OWNER.md"
-NEEDS_FILE_LEGACY = ("NEEDS-NICK.md",)
-NEEDS_LABELS = "|".join(re.escape(x) for x in (NEEDS_FIELD,) + NEEDS_FIELD_LEGACY)
+
+
+def needs_legacy(root: Path | None = None) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(legacy labels, legacy file names), built from the profile under `root` (default: this
+    repo). Both empty when the profile or its Name line is missing."""
+    import facts  # noqa: PLC0415 (read at call time; facts reads the gitignored profile)
+    first = facts.owner_first(Path(LEDGER_ROOT if root is None else root))
+    if not first:
+        return (), ()
+    return (f"Needs {first.capitalize()}",), (f"NEEDS-{first.upper()}.md",)
+
+
+def needs_labels_re(root: Path | None = None) -> str:
+    """The Needs header labels a brief may use, as a regex alternation."""
+    return "|".join(re.escape(x) for x in (NEEDS_FIELD,) + needs_legacy(root)[0])
+
+
 SECTION_FIELDS = ("Outcome", "Baseline", "Target", NEEDS_FIELD, "Governing workstream", "Requires")
-# Every brief names the job-search output its run produces (the owner, 2026-11-29 15:12
-# RULING: "This is the last day that that is okay."). One run-level line above the first
+# Every brief names the job-search output its run produces (owner ruling, 2026-11-29). One
+# run-level line above the first
 # heading; brief_check refuses it missing, empty, a placeholder, or none.
 JOB_OUTPUT_FIELD = "Job-search output"
 JOB_OUTPUT_NONE_RE = re.compile(r"^\s*(?:none|n/?a|nothing|-+)(?![\w/])", re.I)
@@ -128,8 +143,8 @@ SANDBOX_READ_DATA = (("literal", "/"), ("subpath", "/usr"), ("subpath", "/bin"),
                      ("subpath", "/private/var/db/dyld"), ("subpath", "/private/var/select"),
                      ("subpath", "/private/var/db/timezone"),
                      ("literal", "/private/etc/localtime"))
-# A Done when that writes these needs Nick (rule 3, hard limits): it must name a Needs Nick row.
-NICK_ONLY_RE = re.compile(r"(?<![\w/])(?:data|memory)/|\binstall", re.I)
+# A Done when that writes these needs the owner (rule 3, hard limits): it must name a Needs owner row.
+OWNER_ONLY_RE = re.compile(r"(?<![\w/])(?:data|memory)/|\binstall", re.I)
 TEMPLATE = Path(__file__).resolve().parents[1] / "framework" / "templates" / "overnight-brief.md"
 LEDGER_ROOT = Path(__file__).resolve().parents[1]
 REVIEW_FAMILIES = {"openai": "codex", "xai": "grok"}  # family -> the /verify model that supplies it
@@ -174,12 +189,7 @@ class Brief:
     headings: list
     sections: list
     text: str
-    needs_label: str = NEEDS_FIELD   # the label this brief used (new, or a LEGACY one)
-
-    @property
-    def needs_nick(self) -> str | None:
-        """LEGACY name of needs_owner; brief_write and its tests still read it (next item)."""
-        return self.needs_owner
+    needs_label: str = NEEDS_FIELD   # the label this brief used (new, or a legacy one)
 
 
 def _strip_comments(text: str) -> str:
@@ -205,7 +215,7 @@ def parse_brief(text: str) -> Brief:
     text = _strip_comments(text)
     org = re.search(r"^Organizer: \*\*([^*]+)\*\*", text, re.M)
     standby = re.search(r"^Standby org: \*\*([^*]+)\*\*", text, re.M)
-    needs = re.search(rf"^({NEEDS_LABELS}): `([^`]+)`", text, re.M)
+    needs = re.search(rf"^({needs_labels_re()}): `([^`]+)`", text, re.M)
     head = text.split("\n## ", 1)[0]   # run-level lines sit above the first heading
     job = re.search(rf"^{re.escape(JOB_OUTPUT_FIELD)}:[ \t]*(.*)$", head, re.M)
     headings = re.findall(r"^## (.+?)\s*$", text, re.M)
@@ -302,16 +312,16 @@ def with_standin(have: set) -> set:
     """The families a brief's reviews count as, with the gate's outage stand-in applied.
 
     One rule for briefs and pushes (cross_model_gate.families_cover): while
-    cmg.fable_standin_active() (Nick's dated ruling), a Fable (author-family) row fills ONE
+    cmg.fable_standin_active() (the owner's dated ruling), a Fable (author-family) row fills ONE
     missing review slot, Grok's (11-26) or Codex's (11-28, "let fable fill in for codex as
     well"), and only when the other review family is present. While cmg.fable_sole_active()
-    (Nick 2026-11-29, L1 c: Codex and Grok both out, until 2026-12-05), a Fable row fills
+    (owner ruling 2026-11-29, L1 c: Codex and Grok both out, until 2026-12-05), a Fable row fills
     every missing slot, so Fable alone clears a brief; on 2026-12-06 the one-slot rule
     returns."""
     if cmg.AUTHOR_FAMILY not in have:
         return have
     missing = set(REVIEW_FAMILIES) - have
-    # Sole-reviewer window (cmg.FABLE_SOLE_UNTIL, Nick 2026-11-29: Codex and Grok both out):
+    # Sole-reviewer window (cmg.FABLE_SOLE_UNTIL, owner ruling 2026-11-29: Codex and Grok out):
     # Fable fills every missing slot. Off on 2026-12-06, when the one-slot rule below holds.
     if cmg.fable_sole_active():
         return have | missing
@@ -491,7 +501,7 @@ def section_field_problems(s: "Section", root: Path) -> list:
     """The Outcome-first fields of one section (S5, 2026-11-28)."""
     out = []
     values = {name: _field(s.body, name) for name in SECTION_FIELDS}
-    for old in NEEDS_FIELD_LEGACY:
+    for old in needs_legacy()[0]:
         values[NEEDS_FIELD] = values[NEEDS_FIELD] or _field(s.body, old)
     for name, v in values.items():
         if not v:
@@ -513,7 +523,7 @@ def section_field_problems(s: "Section", root: Path) -> list:
         out += _requires_problems(s.id, values["Requires"], root)
     owner = values[NEEDS_FIELD]
     if s.done_when and owner and re.fullmatch(r"\s*none\.?\s*", owner, re.I) \
-            and NICK_ONLY_RE.search(s.done_when):
+            and OWNER_ONLY_RE.search(s.done_when):
         out.append(f"{s.id}: Done when names data/, memory/ or an install, which needs the "
                    f"owner, but {NEEDS_FIELD} is none")
     premise = _field(s.body, "Premise")
@@ -541,10 +551,11 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
         problems.append("no 'Standby org: **<name>**' line")
     if b.needs_owner is None:
         problems.append(f"no '{NEEDS_FIELD}: `<path>`' line")
-    if not any((path.parent / f).is_file() for f in (NEEDS_FILE,) + NEEDS_FILE_LEGACY):
+    legacy_labels, legacy_files = needs_legacy()
+    if not any((path.parent / f).is_file() for f in (NEEDS_FILE,) + legacy_files):
         # Named in the brief's own vocabulary: a legacy-label brief is told its legacy file.
-        legacy = b.needs_label in NEEDS_FIELD_LEGACY
-        want = NEEDS_FILE_LEGACY[NEEDS_FIELD_LEGACY.index(b.needs_label)] if legacy else NEEDS_FILE
+        legacy = b.needs_label in legacy_labels
+        want = legacy_files[legacy_labels.index(b.needs_label)] if legacy else NEEDS_FILE
         problems.append(f"{path.parent / want} does not exist; create it before any window opens")
     if b.job_output is None:
         problems.append(f"no '{JOB_OUTPUT_FIELD}: <what this run produces that the search "
@@ -552,7 +563,7 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
     elif not b.job_output or JOB_OUTPUT_NONE_RE.match(b.job_output) \
             or PLACEHOLDER_RE.search(b.job_output):
         problems.append(f"{JOB_OUTPUT_FIELD} is {b.job_output!r}: name what this run produces "
-                        f"that the job search uses (none is refused, the owner 2026-11-29)")
+                        f"that the job search uses (none is refused, owner ruling 2026-11-29)")
 
     for h in REQUIRED_HEADINGS:
         if h not in b.headings:
@@ -608,7 +619,7 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
             problems.append(f"{s.id}: no '- **Log file:**' line with a backticked path")
         if not s.done_when:
             problems.append(f"{s.id}: no '- **Done when:**' line")
-        # A workaround needs a filed source fix in the same report (Nick, 2026-11-25: "always
+        # A workaround needs a filed source fix in the same report (owner, 2026-11-25: "always
         # fix at the source"). Required here so the line is a gate, not template prose.
         if not s.workarounds:
             problems.append(f"{s.id}: no '- **Workarounds:**' line")
@@ -624,7 +635,7 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
     problems += design_checklist.run_problems(head)
 
     checked = "\n".join(
-        [ln for ln in b.text.splitlines() if re.match(rf"^(# |Organizer:|Standby org:|Handover:|{NEEDS_LABELS}:|{re.escape(JOB_OUTPUT_FIELD)}:)", ln)]
+        [ln for ln in b.text.splitlines() if re.match(rf"^(# |Organizer:|Standby org:|Handover:|{needs_labels_re()}:|{re.escape(JOB_OUTPUT_FIELD)}:)", ln)]
         + [_h2_block(b.text, h) for h in ("Ranked backlog", "Rules checked against this plan", "Sections")])
     found = sorted(set(PLACEHOLDER_RE.findall(checked)))
     if found:

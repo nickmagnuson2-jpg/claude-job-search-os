@@ -1343,8 +1343,7 @@ def test_review_warnings_says_fable_filled_both_slots(run_dir, tmp_ledger, monke
 
 
 # ---------------------------------------------------------------- S11, 2026-11-29
-# The owner, 2026-11-29 (15:12 RULING): "I am okay with 3: that the swarm produces no job
-# search output. This is the last day that that is okay." From the next swarm on, a brief
+# Owner ruling, 2026-11-29: from the next swarm on, a brief
 # names its job-search output, and brief_check refuses one that does not.
 
 def _without_line(text: str, label: str) -> str:
@@ -1403,67 +1402,121 @@ def test_a_job_search_output_line_below_the_first_heading_does_not_count(run_dir
 # carries a Job-search output line; the 11-29b brief has none and launched under main's
 # tools, so S11 lands only after that run's last window (Fable r1 F1).
 
-def test_the_template_uses_the_new_owner_label_and_file():
+FICTIONAL_PROFILE = "# Profile\n\n- **Name:** Jordan Lee\n"
+
+
+@pytest.fixture
+def legacy_profile(tmp_ledger):
+    """A fictional owner (Jordan Lee) for the legacy label, read from the gitignored profile the
+    way needs_legacy() reads the real one. tmp_ledger points LEDGER_ROOT at tmp_path."""
+    d = tmp_ledger / "data"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "profile.md").write_text(FICTIONAL_PROFILE, encoding="utf-8")
+    labels, files = ls.needs_legacy()
+    assert labels == ("Needs Jordan",) and files == ("NEEDS-JORDAN.md",)
+    return labels[0], files[0]
+
+
+def test_needs_legacy_is_empty_without_a_profile(tmp_ledger):
+    assert ls.needs_legacy() == ((), ())
+
+
+def test_needs_legacy_is_built_from_the_profile_name(legacy_profile):
+    pass   # asserted in the fixture: the first name, capitalized and upper-cased
+
+
+def test_the_template_uses_the_new_owner_label_and_file(legacy_profile):
+    old, old_file = legacy_profile
     t = TEMPLATE.read_text()
     assert re.search(rf"^{re.escape(ls.NEEDS_FIELD)}: `output/overnight-<MMDDYY>/{ls.NEEDS_FILE}`", t, re.M)
     assert f"- **{ls.NEEDS_FIELD}:**" in t
-    for old in ls.NEEDS_FIELD_LEGACY + ls.NEEDS_FILE_LEGACY:
-        assert old not in t, old
+    assert old not in t and old_file not in t
+
+
+def _owner_hits(text: str, profile_text: str) -> list:
+    sys.path.insert(0, str(ROOT / "tools"))
+    import facts
+    return [tok for tok in facts.owner_tokens(profile_text)
+            if re.search(rf"(?<![\w]){re.escape(tok)}(?![\w])", text, re.I)]
+
+
+def test_the_owner_check_finds_a_planted_name():
+    # Planted control: the same check that clears the template finds a name put into it.
+    planted = TEMPLATE.read_text() + "\nNeeds Jordan: x\n"
+    assert _owner_hits(planted, FICTIONAL_PROFILE)
 
 
 def test_the_template_names_no_owner():
-    # Public template: the owner is "the owner" (S1 census, 2026-11-29).
-    assert not re.search(r"\bNick\b|NICK", TEMPLATE.read_text())
+    """Public template: no token of the real owner's profile (S1 census, 2026-11-29). The
+    tokens are read from the gitignored profile, so a fresh clone without one skips."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    import vault_paths
+    for root in (ROOT, vault_paths.main_checkout(ROOT)):
+        prof = Path(root) / "data" / "profile.md"
+        if prof.is_file():
+            break
+    else:
+        pytest.skip("no data/profile.md: the owner's tokens are not readable here")
+    assert _owner_hits(TEMPLATE.read_text(), prof.read_text(encoding="utf-8")) == []
 
 
-def _legacy(text: str) -> str:
-    old, = ls.NEEDS_FIELD_LEGACY
-    old_file, = ls.NEEDS_FILE_LEGACY
+def _legacy(text: str, old: str, old_file: str) -> str:
     return text.replace(ls.NEEDS_FIELD, old).replace(ls.NEEDS_FILE, old_file)
 
 
-def test_a_brief_with_the_legacy_label_and_file_passes(run_dir):
-    old_file, = ls.NEEDS_FILE_LEGACY
+def test_a_brief_with_the_legacy_label_and_file_passes(run_dir, legacy_profile):
+    old, old_file = legacy_profile
     (run_dir / ls.NEEDS_FILE).unlink(missing_ok=True)
     (run_dir / old_file).write_text("# legacy\n")
-    p = write_brief(run_dir, _legacy(filled_template()))
+    p = write_brief(run_dir, _legacy(filled_template(), old, old_file))
     assert ls.brief_check(p, org="proj-org") == []
 
 
-def test_a_brief_with_the_new_label_and_file_passes(run_dir):
-    for f in ls.NEEDS_FILE_LEGACY:
-        (run_dir / f).unlink(missing_ok=True)
+def test_a_legacy_label_is_not_read_without_a_profile(run_dir):
+    """No profile, no alias: a brief using another person's legacy label fails as unlabelled."""
+    t = _legacy(filled_template(), "Needs Jordan", "NEEDS-JORDAN.md")
+    p = write_brief(run_dir, t)
+    assert any(f"no '{ls.NEEDS_FIELD}:" in x for x in ls.brief_check(p, org="proj-org"))
+
+
+def test_a_brief_with_the_new_label_and_file_passes(run_dir, legacy_profile):
+    (run_dir / legacy_profile[1]).unlink(missing_ok=True)
     (run_dir / ls.NEEDS_FILE).write_text("# new\n")
     p = write_brief(run_dir, filled_template())
     assert ls.brief_check(p, org="proj-org") == []
 
 
-def test_neither_needs_file_is_refused(run_dir):
-    for f in (ls.NEEDS_FILE,) + ls.NEEDS_FILE_LEGACY:
+def test_neither_needs_file_is_refused(run_dir, legacy_profile):
+    for f in (ls.NEEDS_FILE, legacy_profile[1]):
         (run_dir / f).unlink(missing_ok=True)
     p = write_brief(run_dir, filled_template())
     assert any(ls.NEEDS_FILE in x for x in ls.brief_check(p, org="proj-org"))
 
 
+def test_a_legacy_brief_missing_its_file_is_told_the_legacy_name(run_dir, legacy_profile):
+    old, old_file = legacy_profile
+    (run_dir / ls.NEEDS_FILE).unlink(missing_ok=True)
+    p = write_brief(run_dir, _legacy(filled_template(), old, old_file))
+    assert any(f"{old_file} does not exist" in x for x in ls.brief_check(p, org="proj-org"))
+
+
 @pytest.mark.parametrize("label", ["new", "legacy"])
-def test_no_needs_header_line_under_either_label_is_refused(run_dir, label):
-    t = filled_template() if label == "new" else _legacy(filled_template())
+def test_no_needs_header_line_under_either_label_is_refused(run_dir, legacy_profile, label):
+    t = filled_template() if label == "new" else _legacy(filled_template(), *legacy_profile)
     t = re.sub(r"^Needs \w+: `.*\n", "", t, flags=re.M)
     p = write_brief(run_dir, t)
     assert any(f"no '{ls.NEEDS_FIELD}:" in x for x in ls.brief_check(p, org="proj-org"))
 
 
-def test_a_section_needs_field_under_the_legacy_label_counts(run_dir):
-    old, = ls.NEEDS_FIELD_LEGACY
-    t = filled_template().replace(f"- **{ls.NEEDS_FIELD}:**", f"- **{old}:**")
+def test_a_section_needs_field_under_the_legacy_label_counts(run_dir, legacy_profile):
+    t = filled_template().replace(f"- **{ls.NEEDS_FIELD}:**", f"- **{legacy_profile[0]}:**")
     p = write_brief(run_dir, t)
     assert ls.brief_check(p, org="proj-org") == []
 
 
-def test_a_legacy_section_needs_none_still_trips_the_done_when_rule(run_dir):
-    old, = ls.NEEDS_FIELD_LEGACY
+def test_a_legacy_section_needs_none_still_trips_the_done_when_rule(run_dir, legacy_profile):
     p = _section_brief(run_dir, Needs_owner=None)
-    t = p.read_text().replace("- **Input:**", f"- **{old}:** none\n- **Input:**", 1)
+    t = p.read_text().replace("- **Input:**", f"- **{legacy_profile[0]}:** none\n- **Input:**", 1)
     t = re.sub(r"^- \*\*Done when:\*\*.*$", "- **Done when:** data/x.md written", t,
                count=1, flags=re.M)
     p = write_brief(run_dir, t)
@@ -1487,8 +1540,7 @@ def test_the_template_carries_the_11_29_rulings(phrase):
     assert phrase in TEMPLATE.read_text(), phrase
 
 
-def test_the_legacy_needs_nick_attribute_reads_the_owner_path(run_dir):
-    """brief_write (S1) still reads Brief.needs_nick until its next item lands."""
+def test_parse_brief_reads_the_owner_path(run_dir):
     b = ls.parse_brief(filled_template())
     assert b.needs_owner == "output/overnight-010126/NEEDS-OWNER.md"
-    assert b.needs_nick == b.needs_owner
+    assert b.needs_label == ls.NEEDS_FIELD

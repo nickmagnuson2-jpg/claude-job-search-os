@@ -42,11 +42,6 @@
       "owner": "Q51"
     },
     {
-      "path": "framework/templates/overnight-brief.md",
-      "reason": "pending: routed to S11 on branch brief-rules-1129, which removes these lines; the brief template, including the decision-list field label that brief_write.py and brief_check.py read; routed to S11, which owns the template",
-      "owner": "S11 (brief-rules-1129), pending"
-    },
-    {
       "path": "tests/*",
       "reason": "test fixtures and comments across ~120 files that this run's other sections also edit; swept in a dedicated pass after this run's branches land, to avoid merge conflicts (ORG 1c ruling (a), 2026-11-29)",
       "owner": "S1 next item: tests/ sweep after the run"
@@ -278,11 +273,6 @@
     },
     {
       "path": "tools/land_branch.py",
-      "reason": "owned by S1 tonight; swept after it lands",
-      "owner": "S1"
-    },
-    {
-      "path": "tools/launch_swarm.py",
       "reason": "owned by S1 tonight; swept after it lands",
       "owner": "S1"
     },

@@ -735,9 +735,13 @@ def _run_locked(root: Path, common_git: Path, ledger: Path, branch: str, base: s
         if rc is None:
             return _fail("timeout", f"timeout after {timeout} s", duration_s=duration, **ids)
         counts = parse_junit(junit)
-        skips = junit_cases(junit)["skips_by_reason"]
+        cases = junit_cases(junit)
+        skips = cases["skips_by_reason"]
+        # Every failing test by name: the log and report die with the temp dir, and the
+        # 15-line output_tail named 14 of S12's 19 failures (ORG ae route, 2026-11-30).
         common = {"returncode": rc, "duration_s": duration, "output_tail": _tail(log),
-                  **ids, **(counts or {}), "skips_by_reason": skips}
+                  **ids, **(counts or {}), "skips_by_reason": skips,
+                  "failing": cases["failing"]}
         if rc == 5:
             return _fail("pytest_exit_5", "pytest exit 5: collected 0 tests", **common)
         if counts is None:
