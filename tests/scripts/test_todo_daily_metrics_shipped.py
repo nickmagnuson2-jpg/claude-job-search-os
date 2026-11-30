@@ -401,7 +401,7 @@ def test_upstream_origin_reads_her_branch_and_only_her_commits(upstream_clone, c
     assert shipped["available"] is True, shipped
     assert shipped["ref"] == "main", shipped
     assert [i["title"] for i in shipped["items"]] == ["her-change"], shipped
-    assert out["waiting_to_merge"]["ref"] == "main"
+    assert out["waiting_to_merge"]["ref"] == "origin/main"
 
 
 def test_no_git_email_is_unavailable_not_upstream_history(upstream_clone, capsys):
@@ -415,7 +415,7 @@ def test_no_git_email_is_unavailable_not_upstream_history(upstream_clone, capsys
 
 
 def test_own_origin_still_reads_origin_main(remote_setup, capsys, monkeypatch, tmp_path):
-    """The owner's case: origin/main carries his commits, so the ref does not change."""
+    """The upstream owner's case: origin/main carries their commits, so the ref stays."""
     _isolate(monkeypatch, tmp_path)
     (remote_setup / "output").mkdir()
     m._run("", "", "", "", "", "", remote_setup / "output", remote_setup, date(2026, 11, 3))
@@ -425,6 +425,26 @@ def test_own_origin_still_reads_origin_main(remote_setup, capsys, monkeypatch, t
 def test_author_match_is_literal_not_a_pattern(repo):
     # '+' and '.' are regex characters; a near-miss address must not match.
     _commit_as(repo, "a+b@example.com", "plus", "2026-11-03T10:00:00")
-    _commit_as(repo, "aab@exampleXcom", "near-miss", "2026-11-03T11:00:00")
+    # '.' unescaped would match 'X'; Fable r1 F8: "aab" could never match, so the test
+    # passed with --fixed-strings removed.
+    _commit_as(repo, "a+b@exampleXcom", "near-miss", "2026-11-03T11:00:00")
     out = m.shipped_today(repo, date(2026, 11, 3), authors=("a+b@example.com",))
     assert [i["title"] for i in out["items"]] == ["plus"]
+
+
+def test_waiting_keeps_the_base_ref_when_shipped_falls_back(upstream_clone, capsys):
+    # Fable r1 F7: on a feature branch, waiting_to_merge against that branch listed main and
+    # every sibling as "waiting". Her unmerged work is measured against the base ref.
+    _git(upstream_clone, "checkout", "-q", "-b", "feature")
+    _commit_as(upstream_clone, "her@example.net", "feature-work", "2026-11-03T13:00:00")
+    (upstream_clone / "output").mkdir()
+    m._run("", "", "", "", "", "", upstream_clone / "output", upstream_clone,
+           date(2026, 11, 3))
+    out = json.loads(capsys.readouterr().out)
+    assert out["shipped_today"]["ref"] == "feature"
+    waiting = out["waiting_to_merge"]
+    assert waiting["ref"] == "origin/main", waiting
+    # Against "feature", main would read as 0-ahead "waiting" work; against origin/main it is
+    # her one unpushed commit, and feature is two.
+    ahead = {i["branch"]: i["ahead"] for i in waiting["items"]}
+    assert ahead == {"main": 1, "feature": 2}, ahead

@@ -452,6 +452,33 @@ def test_install_fills_the_interpreter_from_launchd_python(tmp_path):
             plistlib.loads(p.read_bytes())["ProgramArguments"]), p.name
 
 
+def test_install_says_which_interpreter_it_rendered(tmp_path):
+    # Fable r1 F1: a reinstall from a venv or a shim rewrote every job's interpreter silently.
+    _tree(tmp_path, standing=("career-scan",), disarmed=())
+    r = _env_with(tmp_path, LAUNCHD_PYTHON="/usr/local/bin/python3")
+    assert r.returncode == 0, r.stderr
+    assert "/usr/local/bin/python3" in r.stdout, r.stdout
+
+
+def test_a_homebrew_versioned_keg_path_is_accepted(tmp_path):
+    # Fable r1 F2: '@' is how `brew --prefix python@3.x` names a pinned version.
+    src, agents, _, _ = _tree(tmp_path, standing=(), disarmed=())
+    _real_templates(src)
+    keg = "/opt/homebrew/opt/python@3.14/bin/python3"
+    r = _env_with(tmp_path, LAUNCHD_PYTHON=keg)
+    assert r.returncode == 0, r.stderr
+    p = agents / f"{PREFIX}career-scan.plist"
+    assert plistlib.loads(p.read_bytes())["ProgramArguments"][0] == keg
+
+
+def test_the_skip_message_does_not_call_every_optional_job_personal(tmp_path):
+    # Fable r1 F4: four optional jobs read only the repo and the Claude project folder.
+    _tree(tmp_path, standing=("career-scan",), disarmed=(), optional=("memory-usage",))
+    r, _ = _sh(tmp_path, "install")
+    assert "reads one person's accounts or costs money" not in r.stdout, r.stdout
+    assert "memory-usage" in r.stdout
+
+
 @pytest.mark.parametrize("bad", ["python3", "/usr/local/my bin/python3", "/x/py$3",
                                  "/x/py\tthon"])
 def test_an_interpreter_that_is_not_one_absolute_word_is_refused(tmp_path, bad):

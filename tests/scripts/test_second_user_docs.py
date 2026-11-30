@@ -46,7 +46,8 @@ def test_removal_deletes_every_demo_file_including_location(tmp_path):
     left = sorted(str(p.relative_to(root / "data")) for p in (root / "data").rglob("*")
                   if p.is_file())
     assert left == [], left
-    assert list((root / "output").iterdir()) == []
+    assert [p for p in (root / "output").rglob("*") if p.is_file()] == [
+        root / "output" / "demo.md"], "only the demo's own output goes"
 
 
 def test_removal_keeps_and_names_a_file_the_user_edited(tmp_path):
@@ -72,3 +73,23 @@ def test_faq_states_no_job_count_and_names_the_status_command():
     assert not re.search(r"\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|"
                          r"twelve|\d+)\s+(`launchd` )?job", para), para
     assert "install.sh status" in para, para
+
+
+def test_removal_keeps_output_the_user_generated(tmp_path):
+    # Fable r1 F9: `rm -rf output/*` deleted CVs she generated while trying the demo.
+    root = _clone(tmp_path)
+    shutil.copytree(REPO / "examples" / "output", root / "output", dirs_exist_ok=True)
+    (root / "output" / "my-real-cv.md").write_text("mine\n", encoding="utf-8")
+    r = _run(root, _remove_block())
+    assert r.returncode == 0, r.stderr
+    assert (root / "output" / "my-real-cv.md").exists()
+    demo = [p.relative_to(REPO / "examples" / "output")
+            for p in (REPO / "examples" / "output").rglob("*") if p.is_file()]
+    assert demo and not any((root / "output" / d).exists() for d in demo)
+
+
+def test_gmail_setup_points_at_arm_not_install():
+    # Fable r1 F5: gmail-fetch is optional, so `install` no longer schedules it.
+    text = (REPO / "tools" / "gmail_fetch.py").read_text(encoding="utf-8")
+    assert "install.sh install" not in text
+    assert text.count("install.sh arm gmail-fetch") == 2

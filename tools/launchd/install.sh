@@ -18,9 +18,9 @@
 #
 # DEFAULT VS OPTIONAL (SU-1, 2026-11-29). A standing plist that carries the line
 # `<!-- install: default -->` is in the default set: `install` loads it on any machine
-# (career-scan, automation-health). Every other standing plist is OPTIONAL: it reads one
-# person's mail, calendar, meeting notes or contacts, or spends money per run, so a fresh
-# clone does not load it. `arm <job>` installs one; from then on its installed copy in
+# (career-scan, automation-health). Every other standing plist is OPTIONAL: it reads the
+# user's mail, calendar, meeting notes or contacts, spends money per run, or runs one of the
+# maintainer's own memory and page workflows, so a fresh clone does not load it. `arm <job>` installs one; from then on its installed copy in
 # ~/Library/LaunchAgents is the record that it is armed, and `install` reloads it. No
 # separate list is kept, so the record cannot drift from what launchd reads.
 
@@ -64,9 +64,9 @@ case "$RENDER_PYTHON" in
             "set LAUNCHD_PYTHON=/path/to/python3" >&2; exit 1 ;;
 esac
 case "$RENDER_PYTHON" in
-    *[!A-Za-z0-9/._+-]*)
+    *[!A-Za-z0-9/._+@-]*)
         echo "install.sh: the python path must be one plain word (letters, digits and" \
-             "/ . _ + - only): $RENDER_PYTHON" >&2; exit 1 ;;
+             "/ . _ + @ - only): $RENDER_PYTHON" >&2; exit 1 ;;
 esac
 [ -n "$RENDER_REPO" ] && [ -n "$RENDER_PROJECT" ] && [ -n "$RENDER_SLUG" ] || {
     echo "install.sh: could not resolve the repo root and Claude project folder" >&2; exit 1; }
@@ -184,7 +184,7 @@ case "${1:-install}" in
             mv "$DISARMED_DIR/$label.plist" "$SOURCE_DIR/$label.plist"
         fi
         mkdir -p "$TARGET_DIR"
-        echo "Arming $label..."
+        echo "Arming $label (runs with $RENDER_PYTHON)..."
         install_one "$label"
         exit 0
         ;;
@@ -237,12 +237,14 @@ case "${1:-install}" in
         done
         if [ ${#SKIPPED[@]} -gt 0 ]; then
             echo ""
-            echo "Optional jobs not installed (each reads one person's accounts or costs money per run):"
+            echo "Optional jobs not installed (they read your own mail, calendar or meeting notes, cost"
+            echo "money per run, or run the maintainer's memory and page workflows; arm the ones you want):"
             for short in "${SKIPPED[@]}"; do
                 echo "  $short    to install: bash tools/launchd/install.sh arm $short"
             done
         fi
         echo ""
+        echo "Jobs run with: $RENDER_PYTHON (set LAUNCHD_PYTHON to choose another)"
         echo "Done. Logs will appear in $LOGS_DIR/"
         echo "Run: launchctl list | grep nickmagnuson  -- to verify"
         ;;

@@ -696,10 +696,9 @@ def parse_shipped_log(raw: str) -> list:
 def own_identities(repo_root: Path) -> tuple:
     """Every user.email git sees for this checkout (local, global and system), in order.
 
-    All of them, not only the effective one: the owner's own history carries two (344 of
-    387 first-parent commits on origin/main since 2026-10-01 under one, 43 under the
-    other), so the effective address alone would have hidden most of what he shipped.
-    Empty when none is set or git cannot be read.
+    All of them, not only the effective one: one person's history can carry more than one
+    address (a repo-local one and a global one), and the effective address alone can hide
+    most of their commits. Empty when none is set or git cannot be read.
     """
     ok, out, _ = _git(repo_root, "config", "--get-all", "user.email")
     if not ok:
@@ -868,7 +867,9 @@ def _run(todos_content, daily_log_content, pipeline_content, networking_content,
                    "reason": "no git user.email is set, so this checkout's own commits "
                              "cannot be told apart from upstream's"}
     shipped.update({k: base[k] for k in ("fresh", "as_of", "fetch_error")})
-    waiting = waiting_to_merge(repo_root, today, ref=ref)
+    # Unmerged work is measured against the base ref, not the fallback branch: against a
+    # feature branch, main and every sibling read as "waiting" (Fable r1 F7).
+    waiting = waiting_to_merge(repo_root, today, ref=base["ref"])
 
     result = {
         "target_date": today.strftime("%Y-%m-%d"),
