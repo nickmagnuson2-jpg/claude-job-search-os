@@ -80,6 +80,7 @@ TOOLS = (
     "daily_stoic",
     "dossier_freshness",
     "draft_capture",
+    "explain_block",
     "fetch_transcript",
     "fetch_x_source",
     "frame_write",

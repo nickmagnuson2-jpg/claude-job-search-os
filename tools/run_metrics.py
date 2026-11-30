@@ -12,7 +12,7 @@ WHAT IT REPORTS for a time window (one run):
     idle cap excluded), the user's prompts and user-minutes, branches seen.
   * per branch: first commit, landing time on the main ref, minutes from one to the other.
   * failure candidates: each event that reads as a caught failure, and who caught it
-    (nick | org | peer | hook | self). CANDIDATES, not a count: validated 2026-11-23 on
+    (user | org | peer | hook | self). CANDIDATES, not a count: validated 2026-11-23 on
     the 11-21 run, the catcher matched 6 of 14 hand-coded failure rows, and many
     candidates are not failures (see output/overnight-112226/S6-C7-report.md). A run's
     failure table is still written by the org; these candidates are its starting list.
@@ -22,7 +22,7 @@ DEFINITIONS (stated here because each one is a choice):
   * The user prompt: a user line whose `origin.kind` is "human". Peer messages, task
     notifications, tool results and meta lines are not the user.
   * user-minutes: for each the user prompt, the time since the session's previous assistant
-    line, capped at --nick-cap-min (default 10). A first prompt with no earlier output
+    line, capped at --user-cap-min (default 10). A first prompt with no earlier output
     counts 0. This measures reading-and-replying time, not wall-clock attention.
   * Session name: found by matching the body of a SendMessage this session sent to a
     cross-session message another session received (which carries `from-name`). A session
@@ -30,7 +30,7 @@ DEFINITIONS (stated here because each one is a choice):
   * Failure and catcher. These are text heuristics, so validate them against a hand-coded
     table before trusting counts:
       - hook: a tool error naming a hook script, with "BLOCKED" or "hook error";
-      - nick: a user prompt matching CORRECTION_RE;
+      - user: a user prompt matching CORRECTION_RE;
       - org/peer: a received cross-session message matching CORRECTION_RE, classed org
         when the sender is in --org;
       - self: a message this session sent matching SELF_CORRECTION_RE.
@@ -605,7 +605,7 @@ def failures(s: Session, names: dict, org_names: set) -> list:
         if text is None:
             continue
         if CORRECTION_RE.search(text) or NICK_CATCH_RE.search(text):
-            out.append(_event(t, me, "nick", "nick", "nick_correction", text))
+            out.append(_event(t, me, "user", "user", "user_correction", text))
     for t, sender, body in s.received:
         if body is None:
             continue
@@ -711,7 +711,7 @@ def branch_timing(repo: Path, branch: str, main_ref: str = "main",
 def dedupe_failures(events: list) -> list:
     """One event per (catcher, message). A message that is both the sender's self-correction
     and a correction seen by its receivers is kept once, as self."""
-    rank = {"self": 0, "hook": 1, "nick": 1, "org": 2, "peer": 2}
+    rank = {"self": 0, "hook": 1, "user": 1, "org": 2, "peer": 2}
     best = {}
     for e in sorted(events, key=lambda e: (rank.get(e["catcher_class"], 9), e["ts"])):
         fp = e.get("fingerprint") or e["excerpt"]
@@ -811,7 +811,7 @@ def main(argv=None) -> int:
     ap.add_argument("--land-ref", default="refs/remotes/origin/main",
                     help="ref whose reflog records pushes; landing = first entry containing the tip")
     ap.add_argument("--idle-cap-min", type=float, default=10)
-    ap.add_argument("--nick-cap-min", type=float, default=10)
+    ap.add_argument("--user-cap-min", dest="nick_cap_min", type=float, default=10)
     ap.add_argument("--out", type=Path)
     a = ap.parse_args(argv)
     if a.out:

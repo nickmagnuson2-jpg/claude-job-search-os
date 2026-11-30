@@ -12,9 +12,54 @@
       "owner": "S6"
     },
     {
+      "path": "CLAUDE.md",
+      "reason": "pending: routed to S7 on branch user-loop-1129, which removes these lines; shared staged file, edited only through the org's assembled package; the lines are routed to S7's staged CLAUDE.md diff",
+      "owner": "S7 (user-loop-1129), pending"
+    },
+    {
+      "path": "docs/hooks.md",
+      "reason": "the lowercase principal label the readers accept as syntax (build_check.py BUILD-LOG fields, waived/signoff lines, check_prep_doc.py proof_override); renamed with Q51's profile-read label",
+      "owner": "Q51"
+    },
+    {
+      "path": "docs/mutation-baseline-runbook.md",
+      "reason": "the launchd label prefix of the real jobs; renamed with the owner install path",
+      "owner": "owner install path"
+    },
+    {
+      "path": "docs/tools-reference.md",
+      "reason": "the lowercase principal label the readers accept as syntax (build_check.py BUILD-LOG fields, waived/signoff lines, check_prep_doc.py proof_override); renamed with Q51's profile-read label; also the launchd label prefix in a runnable command, renamed with the owner install path",
+      "owner": "Q51"
+    },
+    {
+      "path": "framework/artifact-workflow.md",
+      "reason": "the lowercase principal label the readers accept as syntax (build_check.py BUILD-LOG fields, waived/signoff lines, check_prep_doc.py proof_override); renamed with Q51's profile-read label",
+      "owner": "Q51"
+    },
+    {
+      "path": "framework/templates/build-log.md",
+      "reason": "the lowercase principal label the readers accept as syntax (build_check.py BUILD-LOG fields, waived/signoff lines, check_prep_doc.py proof_override); renamed with Q51's profile-read label",
+      "owner": "Q51"
+    },
+    {
+      "path": "framework/templates/overnight-brief.md",
+      "reason": "pending: routed to S11 on branch brief-rules-1129, which removes these lines; the brief template, including the decision-list field label that brief_write.py and brief_check.py read; routed to S11, which owns the template",
+      "owner": "S11 (brief-rules-1129), pending"
+    },
+    {
+      "path": "tests/*",
+      "reason": "test fixtures and comments across ~120 files that this run's other sections also edit; swept in a dedicated pass after this run's branches land, to avoid merge conflicts (ORG 1c ruling (a), 2026-11-29)",
+      "owner": "S1 next item: tests/ sweep after the run"
+    },
+    {
       "path": "tools/approval_signing.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
       "owner": "owner install path"
+    },
+    {
+      "path": "tools/brief_write.py",
+      "reason": "pending: S11 on branch brief-rules-1129 renames the brief template field and the decision-list file name; brief_write.py reads them (lines 11, 42, 72, 75) and follows after that branch lands",
+      "owner": "S11 (brief-rules-1129), pending"
     },
     {
       "path": "tools/build_check.py",
@@ -25,11 +70,6 @@
       "path": "tools/calendar_approval.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
       "owner": "owner install path"
-    },
-    {
-      "path": "tools/calibration_review.py",
-      "reason": "the owner-named declined label is a value in written calibration files; a rename needs a reader for both spellings",
-      "owner": "S2 next item"
     },
     {
       "path": "tools/check_ats_raw_fetch.py",
@@ -187,29 +227,19 @@
       "owner": "owner install path"
     },
     {
-      "path": "tools/coaching_metrics.py",
-      "reason": "parses owner-name labels in written coaching logs; needs a reader for an owner-neutral label first",
-      "owner": "S2 next item"
-    },
-    {
-      "path": "tools/cross_model_gate.py",
-      "reason": "an owner-named CLI flag is in use in ledgers and docs; a rename needs an alias",
-      "owner": "S2 next item"
-    },
-    {
       "path": "tools/decision_write.py",
       "reason": "owned by S6 tonight; swept after it lands",
       "owner": "S6"
     },
     {
+      "path": "tools/design_checklist.py",
+      "reason": "pending: routed to S8 on branch loop-mech-1129, which removes these lines; two prose lines (5, 69), routed to its owner",
+      "owner": "S8 (loop-mech-1129), pending"
+    },
+    {
       "path": "tools/eic_review.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
       "owner": "owner install path"
-    },
-    {
-      "path": "tools/gen_pii_denylist.py",
-      "reason": "KEEP exempts the owner's own surname; should read it from the profile (next item)",
-      "owner": "S2 next item"
     },
     {
       "path": "tools/gmail_fetch.py",
@@ -282,11 +312,6 @@
       "owner": "owner install path"
     },
     {
-      "path": "tools/meeting_vocab.py",
-      "reason": "the owner's speaker label and id are code literals; should read facts.py owner (next item)",
-      "owner": "S2 next item"
-    },
-    {
       "path": "tools/memory_frontmatter.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
       "owner": "owner install path"
@@ -298,8 +323,8 @@
     },
     {
       "path": "tools/morning_page.py",
-      "reason": "owned by S8 tonight; swept after it lands",
-      "owner": "S8"
+      "reason": "line 43 names the launchd plist, whose file name the owner install path renames; lines 600-601 read the stored ruling label that title_cut_ruling.py writes (Q51)",
+      "owner": "Q51"
     },
     {
       "path": "tools/mutation-allow.json",
@@ -317,24 +342,9 @@
       "owner": "S5"
     },
     {
-      "path": "tools/run_metrics.py",
-      "reason": "an owner-named catcher class is a value in written run reports and in a CLI flag; a rename needs both spellings read",
-      "owner": "S2 next item"
-    },
-    {
-      "path": "tools/scorer_eval.py",
-      "reason": "the owner-named declined label is a value in written calibration files; a rename needs a reader for both spellings",
-      "owner": "S2 next item"
-    },
-    {
       "path": "tools/shell_writes.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
       "owner": "owner install path"
-    },
-    {
-      "path": "tools/source_corrections.py",
-      "reason": "an owner-named correction marker already written in data files; the reader must accept both spellings first",
-      "owner": "S2 next item"
     },
     {
       "path": "tools/standup_collect.py",
@@ -345,16 +355,6 @@
       "path": "tools/title_cut_ruling.py",
       "reason": "the approval principal label is read here (Q51 in data/run-manifest/questions.jsonl)",
       "owner": "Q51"
-    },
-    {
-      "path": "tools/voice_extract.py",
-      "reason": "voice method files: changes go to the org first (S3 launch note)",
-      "owner": "S3/org"
-    },
-    {
-      "path": "tools/voice_features.py",
-      "reason": "voice method files: changes go to the org first (S3 launch note)",
-      "owner": "S3/org"
     }
   ]
 }
