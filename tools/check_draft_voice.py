@@ -16,7 +16,7 @@ Failure modes caught (drawn from memory/lessons.md Section 2 + framework/voice-r
   - Meta-narration labels ("Quick reframe", "To summarize", "Here's where I'm headed")
   - "not as X, but as Y" rhetorical contrast (drop the contrast; name the artifact)
 
-Those are the OWNER'S rules. A second user is judged against her own voice
+Those are the OWNER'S rules. A second user is judged against their own voice
 reference instead (D8, owner ruling 2026-11-29): when framework/voice-reference.md
 has a `## Voice Gate` section, its rows replace the list above (load_voice_gate).
 Either way the rows of the user's own phrase list, data/user-phrases.txt, are added,
@@ -68,7 +68,7 @@ from check_banned_phrase import TableError, load_user_table, parse_rows  # noqa:
 from check_banned_phrase import DATA_ROOT  # noqa: E402
 
 # WHOSE RULES JUDGE THE DRAFT (D8, owner ruling 2026-11-29). PATTERNS below are the
-# owner's measured voice. A second user's drafts are judged against HER voice
+# owner's measured voice. A second user's drafts are judged against THEIR voice
 # reference: when <repo root>/framework/voice-reference.md has a `## Voice Gate`
 # section, its fenced table rows (the same grammar as tools/mannered-phrases.txt,
 # each pattern a complete regex) replace PATTERNS and the stacked-"really" count.
@@ -85,10 +85,10 @@ _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 
 
 def load_voice_gate(path: "Path | None" = None) -> "list | None":
-    """The user's own gate rows, or None when her voice reference has no Voice Gate.
+    """The user's own gate rows, or None when the user's voice reference has no Voice Gate.
 
-    None means "use the owner's rules". A Voice Gate section with no rows is [] (her
-    rules are only her phrase list). Rows sit inside fenced blocks in the section;
+    None means "use the owner's rules". A Voice Gate section with no rows is [] (their
+    rules are only their phrase list). Rows sit inside fenced blocks in the section;
     text outside a fence is explanation. An unreadable file or a malformed row
     raises TableError, which main() turns into a BLOCK.
     """
