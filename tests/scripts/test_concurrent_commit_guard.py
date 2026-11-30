@@ -1144,31 +1144,92 @@ def test_a_cherry_picks_unchanged_files_pass_and_its_conflicted_file_is_refused(
         assert name not in r.stderr, name
 
 
-def test_the_conflicted_file_named_by_an_owner_bang_command_passes(repo, cfg):
-    sha = _pick_stopped_on_conflict(repo)
-    _write_main(cfg, _record("Bash", {"command": f"git cherry-pick {sha}"}),
-                _owner_bang("git checkout --theirs -- cv.py && git add cv.py"),
-                _record("Bash", {"command": "git cherry-pick --continue"}))
+def test_nicks_owner_bang_continue_from_a_session_that_never_ran_the_pick(repo, cfg):
+    """(b), Nick's real case: the pick was started in ANOTHER session; Nick runs his
+    resolve line with `!` from the org's session, whose transcript has no cherry-pick
+    of this commit. Binding (B), a deliberate --continue, exempts the 3 untouched
+    files; the conflicted cv.py passes because the same `!` line names it."""
+    _pick_stopped_on_conflict(repo)
+    line = ("(cd repo && git checkout --theirs -- cv.py && git add cv.py && "
+            "GIT_EDITOR=true git cherry-pick --continue)")
+    _write_main(cfg, _owner_bang(line))
     r = _continue(repo, cfg)
     assert r.returncode == 0, r.stderr
     assert _committed(repo) == ["cv.py", "one.py", "three.py", "two.py"]
 
 
-def test_no_exemption_without_a_cherry_pick_or_rebase_command(repo, cfg):
-    """A stopped pick another session started is not this session's."""
+def test_an_owner_bang_continue_that_does_not_name_the_conflict_refuses_only_it(repo, cfg):
     _pick_stopped_on_conflict(repo)
-    _write_main(cfg, _record("Bash", {"command": "git checkout --theirs -- cv.py"}),
-                _record("Bash", {"command": "git commit --no-edit"}))
+    _write_main(cfg, _owner_bang("GIT_EDITOR=true git cherry-pick --continue"))
     r = _continue(repo, cfg)
     assert r.returncode != 0
-    assert "one.py" in r.stderr and "three.py" in r.stderr
-    assert "cv.py" not in r.stderr
+    assert "cv.py" in r.stderr
+    for name in ("one.py", "two.py", "three.py"):
+        assert name not in r.stderr, name
 
 
-def test_a_rebase_replays_unchanged_files_pass_via_rebase_head(repo, cfg):
-    """A rebase stopped on a conflict: REBASE_HEAD names the commit being replayed.
-    (`git rebase --continue` runs no pre-commit hook on git 2.53; a `git commit` made
-    while the rebase is stopped does, and that is what is judged here.)"""
+def test_a_peers_stopped_pick_is_refused_to_another_sessions_plain_commit(repo, cfg):
+    """(a), Fable r1 F1: a peer's pick is left stopped here. This session once ran an
+    unrelated rebase and an unrelated cherry-pick; its `git commit -a` must not carry
+    the peer's picked files under its own message."""
+    _pick_stopped_on_conflict(repo)                        # the peer's pick
+    _write_main(cfg, _record("Bash", {"command": "git rebase main"}),
+                _record("Bash", {"command": "git cherry-pick main"}),
+                _record("Bash", {"command": "git commit -a -m mine"}))
+    r = _git(repo, "commit", "-a", "-m", "mine", env=_env(cfg), check=False)
+    assert r.returncode != 0
+    for name in ("one.py", "two.py", "three.py", "cv.py"):
+        assert name in r.stderr, name
+
+
+def test_a_plain_commit_after_this_sessions_own_pick_of_the_commit_passes(repo, cfg):
+    """Binding (A): this session ran `git cherry-pick <sha>`, then finished with a plain
+    `git commit` instead of --continue."""
+    sha = _pick_stopped_on_conflict(repo)
+    _write_main(cfg, _record("Bash", {"command": f"git cherry-pick {sha}"}),
+                _record("Bash", {"command": "git commit --no-edit"}))
+    r = _git(repo, "commit", "--no-edit", env=_env(cfg), check=False)
+    assert r.returncode != 0
+    assert "cv.py" in r.stderr
+    for name in ("one.py", "two.py", "three.py"):
+        assert name not in r.stderr, name
+
+
+@pytest.mark.parametrize("cmd,named", [
+    ("git cherry-pick {sha}", True), ("git cherry-pick {short}", True),
+    ("git cherry-pick side", True), ("git -C elsewhere cherry-pick -x side", True),
+    ("git cherry-pick main..side", True), ("git cherry-pick -m 1 {sha}", True),
+    ("x=$(git cherry-pick {sha})", True), ("git cherry-pick -n {short}", True),
+    ("git cherry-pick main", False), ("git cherry-pick --continue", False),
+    ("git cherry-pick --abort", False), ("git rebase side", False),
+    ("git log {sha}", False), ("git show side", False),
+    ("git cherry-pick nosuchref", False), ("echo git cherry-pick {sha}", False),
+    ('git commit -m "git cherry-pick {sha}"', False),
+])
+def test_named_pick_reads_only_a_cherry_pick_of_the_picked_commit(repo, cmd, named):
+    sha = _pick_stopped_on_conflict(repo)
+    c = cmd.format(sha=sha, short=sha[:8])
+    assert g.named_pick([c], repo, sha) is named
+
+
+def test_named_pick_is_false_with_nothing_picked_or_no_tokenizer(repo, monkeypatch):
+    sha = _pick_stopped_on_conflict(repo)
+    assert g.named_pick([f"git cherry-pick {sha}"], repo, sha) is True    # control
+    assert g.named_pick([f"git cherry-pick {sha}"], repo, "") is False
+    import builtins
+    real = builtins.__import__
+
+    def no_tokens(name, *a, **k):
+        if name == "shell_tokens":
+            raise ImportError(name)
+        return real(name, *a, **k)
+    monkeypatch.setattr(builtins, "__import__", no_tokens)
+    monkeypatch.delitem(sys.modules, "shell_tokens", raising=False)
+    assert g.named_pick([f"git cherry-pick {sha}"], repo, sha) is False
+
+
+def _rebase_stopped_on_conflict(repo):
+    """topic changes one.py and cv.py; main changed cv.py, so `git rebase main` stops."""
     for name in ("one.py", "cv.py"):
         (repo / name).write_text(f"{name} base\n")
     _git(repo, "add", "-A")
@@ -1186,17 +1247,36 @@ def test_a_rebase_replays_unchanged_files_pass_via_rebase_head(repo, cfg):
     assert not (repo / ".git" / "CHERRY_PICK_HEAD").exists()
     _git(repo, "checkout", "--theirs", "--", "cv.py")
     _git(repo, "add", "cv.py")
+
+
+def test_a_stopped_rebase_is_read_through_rebase_head(repo):
+    _rebase_stopped_on_conflict(repo)
+    assert g.replay_unchanged(repo, ["one.py", "cv.py"]) == {"one.py"}
+
+
+def test_a_plain_commit_during_a_stopped_rebase_gets_no_exemption(repo, cfg):
+    """`git rebase --continue` runs no pre-commit hook on git 2.53, so a commit judged
+    during a rebase is a `git commit`: no (B), and (A) reads cherry-picks only."""
+    _rebase_stopped_on_conflict(repo)
     _write_main(cfg, _record("Bash", {"command": "git rebase main"}),
                 _record("Bash", {"command": "git commit -m topic"}))
     r = _git(repo, "commit", "-m", "topic", env=_env(cfg), check=False)
     assert r.returncode != 0
-    assert "cv.py" in r.stderr and "one.py" not in r.stderr
-    _write_main(cfg, _record("Bash", {"command": "git rebase main"}),
-                _owner_bang("git checkout --theirs -- cv.py"),
-                _record("Bash", {"command": "git commit -m topic"}))
-    r = _git(repo, "commit", "-m", "topic", env=_env(cfg), check=False)
-    assert r.returncode == 0, r.stderr
-    assert _committed(repo) == ["cv.py", "one.py"]
+    assert "one.py" in r.stderr and "cv.py" in r.stderr
+
+
+def test_a_rebase_continue_exempts_the_rebase_replays_unchanged_files(repo, tmp_path, cfg):
+    """(B) for a rebase, through decide: the replay set from REBASE_HEAD is kept when
+    the commit came from `git rebase --continue`."""
+    _rebase_stopped_on_conflict(repo)
+    t = _main_transcript(cfg)
+    t.write_text(_owner_bang("git checkout --theirs -- cv.py") + "\n")
+    replayed = g.replay_unchanged(repo, ["one.py", "cv.py"])
+    picked = g.replay_head(repo)
+    kw = dict(session_id=SID, transcripts=[t], peers=[], root=repo,
+              replayed=replayed, picked=picked)
+    assert g.decide(["one.py", "cv.py"], **kw).paths == ["one.py"]
+    assert not g.decide(["one.py", "cv.py"], replay_continue=True, **kw).blocked
 
 
 def test_replay_unchanged_lists_exactly_the_files_taken_unchanged(repo):
@@ -1330,42 +1410,61 @@ def test_a_replay_deletion_mode_change_or_rename_target_is_not_exempt(repo):
     assert g.replay_unchanged(repo, staged) == set()
 
 
-@pytest.mark.parametrize("cmd,ran", [
-    ("git cherry-pick abc123", True), ("git cherry-pick --continue", True),
-    ("git rebase main", True), ("git -C x rebase --continue", True),
-    ("GIT_EDITOR=true git -c a=b cherry-pick -x abc", True),
-    ("x=$(git rebase -q main)", True),
-    ("git pull --rebase", False), ("git merge main", False),
-    ("git log --grep=rebase", False), ('git commit -m "cherry-pick x"', False),
-    ("echo git rebase", False), ("git config pull.rebase true", False),
-])
-def test_only_a_git_cherry_pick_or_rebase_command_counts_as_a_replay(cmd, ran):
-    assert g.ran_replay([cmd]) is ran
+def test_decide_drops_the_replay_set_unless_a_binding_holds(tmp_path, cfg):
+    t = _main_transcript(cfg)
+    t.write_text(_record("Bash", {"command": "git cherry-pick abc"}) + "\n")
+    kw = dict(session_id=SID, transcripts=[t], peers=[], root=tmp_path,
+              replayed={"a.py"})
+    v = g.decide(["a.py"], **kw)
+    assert v.blocked and v.paths == ["a.py"]       # ran a pick, but not of this commit
+    assert not g.decide(["a.py"], replay_continue=True, **kw).blocked
 
 
-def test_ran_replay_is_false_when_the_tokenizer_cannot_load(monkeypatch):
-    import builtins
-    real = builtins.__import__
-
-    def no_tokens(name, *a, **k):
-        if name == "shell_tokens":
-            raise ImportError(name)
-        return real(name, *a, **k)
-    monkeypatch.setattr(builtins, "__import__", no_tokens)
-    monkeypatch.delitem(sys.modules, "shell_tokens", raising=False)
-    assert g.ran_replay(["git cherry-pick abc"]) is False
-
-
-def test_decide_drops_the_replay_set_unless_this_session_ran_a_replay(tmp_path, cfg):
+def test_a_replay_continue_cannot_pass_a_path_outside_the_replay_set(tmp_path, cfg):
     t = _main_transcript(cfg)
     t.write_text(_record("Bash", {"command": "git status"}) + "\n")
-    v = g.decide(["a.py"], session_id=SID, transcripts=[t], peers=[], root=tmp_path,
-                 replayed={"a.py"})
-    assert v.blocked and v.paths == ["a.py"]
-    t.write_text(_record("Bash", {"command": "git cherry-pick abc"}) + "\n")
-    v = g.decide(["a.py"], session_id=SID, transcripts=[t], peers=[], root=tmp_path,
-                 replayed={"a.py"})
-    assert not v.blocked
+    v = g.decide(["a.py", "b.py"], session_id=SID, transcripts=[t], peers=[],
+                 root=tmp_path, replayed={"a.py"}, replay_continue=True)
+    assert v.blocked and v.paths == ["b.py"]
+
+
+@pytest.mark.parametrize("chain,expected", [
+    ({30: (20, "/bin/sh .git/hooks/pre-commit"),
+      20: (10, "/usr/libexec/git-core/git commit --no-edit --cleanup=strip"),
+      10: (5, "git cherry-pick --continue"), 5: (1, "zsh")}, True),
+    ({30: (20, "/bin/sh .git/hooks/pre-commit"), 20: (10, "git commit --no-edit"),
+      10: (5, "/usr/bin/git rebase --continue"), 5: (1, "zsh")}, True),
+    ({30: (20, "/bin/sh .git/hooks/pre-commit"),
+      20: (10, "git -C /r cherry-pick --continue"), 10: (1, "zsh")}, True),
+    ({30: (20, "/bin/sh .git/hooks/pre-commit"), 20: (10, "git commit -a -m x"),
+      10: (1, "zsh")}, False),
+    ({30: (20, "/bin/sh .git/hooks/pre-commit"), 20: (10, "git cherry-pick --abort"),
+      10: (1, "zsh")}, False),
+    ({30: (20, "/bin/sh .git/hooks/pre-commit"), 20: (10, "git merge --continue"),
+      10: (1, "zsh")}, False),
+    ({30: (20, "/bin/sh .git/hooks/pre-commit"), 20: (10, "mygit cherry-pick --continue"),
+      10: (1, "zsh")}, False),
+    ({30: (20, "/bin/sh .git/hooks/pre-commit"),
+      20: (10, "echo git cherry-pick --continue"), 10: (1, "zsh")}, False),
+    ({}, False),
+])
+def test_invoking_replay_continue_reads_the_process_chain(chain, expected):
+    assert g.invoking_replay_continue(30, run=_Ps(chain)) is expected
+
+
+def test_invoking_replay_continue_is_false_when_ps_fails():
+    def boom(argv, **kw):
+        raise OSError("no ps")
+    assert g.invoking_replay_continue(30, run=boom) is False
+
+
+def test_a_real_cherry_pick_continue_is_seen_from_the_hook(repo, cfg):
+    """The process chain measured on git 2.53: hook <- git commit <- git cherry-pick
+    --continue. Without (B) this commit would be refused: the session ran no pick."""
+    _pick_stopped_on_conflict(repo)
+    _write_main(cfg, _record("Bash", {"command": "git checkout --theirs -- cv.py"}))
+    r = _continue(repo, cfg)
+    assert r.returncode == 0, r.stderr
 
 
 # ------------------------------------------------------- owner `!` commands (ruling 3)
@@ -1384,6 +1483,17 @@ def test_an_owner_bang_command_is_read_as_a_command(tmp_path):
 def test_an_owner_bang_command_in_a_text_block_is_read_as_a_command(tmp_path):
     rec = json.dumps({"type": "user", "message": {"role": "user", "content": [
         {"type": "text", "text": "<bash-input>git add tools/x.py</bash-input>"}]}})
+    assert _claims_of(tmp_path, rec).commands == ["git add tools/x.py"]
+
+
+def test_a_subagent_records_bash_input_is_not_an_owner_command(tmp_path):
+    """Fable r1 F2: a subagent transcript opens with a user record holding the prompt
+    the assistant wrote; Claude Code marks every subagent record isSidechain."""
+    rec = json.dumps({"type": "user", "isSidechain": True, "message": {
+        "role": "user", "content": "<bash-input>git add tools/x.py</bash-input>"}})
+    assert _claims_of(tmp_path, rec).commands == []
+    rec = json.dumps({"type": "user", "isSidechain": False, "message": {
+        "role": "user", "content": "<bash-input>git add tools/x.py</bash-input>"}})
     assert _claims_of(tmp_path, rec).commands == ["git add tools/x.py"]
 
 

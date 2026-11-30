@@ -70,15 +70,24 @@ rebase-merge/stopped-sha only while a rebase-merge or rebase-apply directory exi
 leaves REBASE_HEAD behind after a rebase that stopped on a conflict finishes); if they
 name different commits there is no exemption. It must
 have exactly one parent, so a merge commit picked with -m, or a root commit, gives none.
-A staged path counts when this session's own commands include a `git cherry-pick` or
-`git rebase`; the staged entry (mode and blob) equals the replayed commit's; HEAD's entry
+The replay must be this committer's, by one of two bindings (ORG ruling 15:09, after a
+review found that "the session ran some cherry-pick or rebase, ever" let any session
+commit a peer's stopped pick whole):
+  (A) this session's own commands (Bash or owner `!`) include a `git cherry-pick` whose
+      commit argument resolves here to the replayed commit, or a range containing it; or
+  (B) the commit was started by `git cherry-pick --continue` or `git rebase --continue`,
+      read from the process table above this hook while the replay is live: a
+      deliberate --continue chooses to finish the stopped replay, as `git add` does.
+A plain `git commit` or `commit -a` gets the exemption only through (A). Then a staged
+path counts when the staged entry (mode and blob) equals the replayed commit's; HEAD's entry
 equals the replayed commit's PARENT's; the pick changed no mode; and the path existed at
 the parent or git sees the pick ADD it (not a rename target, -M -l0). A deletion never
 counts. Still refused, and still needing names: a conflicted path, and any path where
 HEAD differs from the parent even when git applied the pick cleanly, because taking the
 picked version there would overwrite this branch's edit (ruling 2). Measured on git
-2.53: `git cherry-pick --continue` runs this hook; `git rebase --continue` does not, so
-for a rebase the exemption applies to a `git commit` made while the rebase is stopped.
+2.53: `git cherry-pick --continue` runs this hook (from a child `git commit`); `git rebase
+--continue` does not, and (A) reads cherry-pick commands only, so a `git commit` made
+while a rebase is stopped gets no exemption and its paths must be named.
 Any git or OS error gives no exemption.
 
 WHAT IT CANNOT DETECT (read before trusting a pass)
@@ -93,14 +102,17 @@ WHAT IT CANNOT DETECT (read before trusting a pass)
     `git pull` owns the merge in progress. That check has no repo or time bound: a merge
     run in another repo (`-C`), a `pull --rebase`, or one finished hours ago all count,
     so such a session can complete a peer's stopped merge in this worktree.
-  * The replay exemption has the same gap: any `git cherry-pick` or `git rebase` in
-    this session's commands, in any repo and at any time, counts as owning the
-    cherry-pick or rebase stopped in this worktree. `git pull --rebase` is not counted
-    as a replay, so a rebase it stops gets no exemption (more refusals, not fewer).
+  * The replay bindings trust intent, not identity. (B): any session, or the owner,
+    that runs `git cherry-pick --continue` here finishes whatever pick is stopped here,
+    a peer's included, and the files it takes unchanged pass. (A): a `git cherry-pick`
+    of the same commit run in another repo or worktree sharing these objects, at any
+    time, counts. Neither lets a file pass that is not byte-for-byte the replayed
+    commit's on a path this branch never changed.
   * An owner `!` command reaches the transcript on Claude Code's schedule, like every
-    other record, so one typed moments before the commit may not be read yet. Its words
-    are the owner's: a record that is exactly <bash-input>...</bash-input> counts even
-    if the owner typed the tags in a prompt rather than running `!`.
+    other record, so one typed moments before the commit may not be read yet. A main
+    transcript record that is exactly <bash-input>...</bash-input> counts even if the
+    owner typed the tags in a prompt rather than running `!`; subagent (sidechain)
+    records never count.
   * Files a script generated without their path appearing in a command (a tool that
     writes its own output file, `git mv` into a directory, a `cd` followed by a
     relative name, a directory pathspec such as `git add tools/`) are NOT attributed
@@ -188,9 +200,12 @@ _OWNER_INPUT = re.compile(r"\s*<bash-input>((?:(?!</bash-input>).)*)</bash-input
 
 def owner_commands(rec, msg, content) -> list[str]:
     """The command of an owner `!` input record, judged like a Bash call; [] otherwise.
-    Only a `type: user` record with role user: a tool_result block, assistant text and
-    a copy of an API request are never the owner's input."""
+    Only a `type: user` record with role user that is not a sidechain: a tool_result
+    block, assistant text, a copy of an API request, and a subagent transcript's records
+    (isSidechain true; its first user record is the prompt the assistant wrote) are never
+    the owner's input."""
     if not (isinstance(rec, dict) and rec.get("type") == "user"
+            and rec.get("isSidechain") is not True
             and isinstance(msg, dict) and msg.get("role") == "user"):
         return []
     if isinstance(content, str):
@@ -401,7 +416,8 @@ def invoking_commit_command(pid: int, run=subprocess.run) -> str:
 def decide(staged: list[str], *, session_id: str, transcripts: list[Path],
            peers: list[int], root: Path, commit_command: str = "",
            merged: frozenset[str] | set[str] = frozenset(),
-           replayed: frozenset[str] | set[str] = frozenset()) -> Verdict:
+           replayed: frozenset[str] | set[str] = frozenset(),
+           replay_continue: bool = False, picked: str = "") -> Verdict:
     if not staged:
         return Verdict(False, mode="nothing-staged")
     if not session_id:
@@ -410,8 +426,8 @@ def decide(staged: list[str], *, session_id: str, transcripts: list[Path],
     claims.commands.append(commit_command)      # '' when there is none: names nothing
     if not ran_merge(claims.commands):
         merged = frozenset()          # a merge another session started is not ours
-    if not ran_replay(claims.commands):
-        replayed = frozenset()        # nor is a cherry-pick or rebase
+    if replayed and not (replay_continue or named_pick(claims.commands, root, picked)):
+        replayed = frozenset()        # nor is a replay this session did not take on
     missing = [p for p in unattributed(staged, claims, root)
                if p not in merged and p not in replayed]
     if not missing:
@@ -504,7 +520,10 @@ def merged_unchanged(root: Path, staged: list[str]) -> set[str]:
 # Where git records the commit a stopped cherry-pick or rebase is replaying. git removes
 # CHERRY_PICK_HEAD when the pick ends, but LEAVES REBASE_HEAD after a rebase that stopped
 # on a conflict finishes (3 worktrees on this machine held one, 2026-11-30), so the
-# rebase records count only while a rebase is in progress.
+# rebase records are read only while a rebase-merge or rebase-apply directory exists.
+# rebase-apply also exists during a stopped `git am`, so a leftover REBASE_HEAD can be
+# read then; it still gives nothing unless a binding holds (see decide): `git am
+# --continue` is not a replay command, and named_pick reads cherry-pick commands only.
 _PICK_RECORDS = ("CHERRY_PICK_HEAD",)
 _REBASE_RECORDS = ("REBASE_HEAD", "rebase-merge/stopped-sha")
 _REBASE_DIRS = ("rebase-merge", "rebase-apply")
@@ -585,23 +604,28 @@ _GIT_STOP_OPTS = {"--exec-path", "--version", "--help", "-h", "--html-path",
 
 def _git_subcommand(words: list[str]) -> str:
     """The subcommand of a `git ...` simple command (after global options), or ''."""
+    return _git_invocation(words)[0]
+
+
+def _git_invocation(words: list[str]) -> tuple[str, list[str]]:
+    """(subcommand, the words after it) of a `git ...` simple command, or ('', [])."""
     i = 0
     while i < len(words) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[i]):
         i += 1                                     # leading VAR=value assignments
     if i >= len(words) or os.path.basename(words[i]) != "git":
-        return ""
+        return "", []
     i += 1
     while i < len(words):
         w = words[i]
         if w in _GIT_STOP_OPTS:
-            return ""                              # git prints something and exits
+            return "", []                          # git prints something and exits
         if w in _GIT_OPTS_WITH_VALUE:
             i += 2
         elif w.startswith("-"):
             i += 1
         else:
-            return w
-    return ""
+            return w, words[i + 1:]
+    return "", []
 
 
 def ran_merge(commands: list[str]) -> bool:
@@ -623,10 +647,19 @@ def ran_merge(commands: list[str]) -> bool:
     return False
 
 
-def ran_replay(commands: list[str]) -> bool:
-    """Whether any of this session's commands (Bash calls and owner `!` commands) ran
-    `git cherry-pick` or `git rebase`, parsed as ran_merge parses. `git pull --rebase`
-    is a pull, not a replay this checks for. False if the tokenizer cannot be loaded."""
+# cherry-pick options that take their value as the next word: that word is not a commit.
+_PICK_OPTS_WITH_VALUE = {"-m", "--mainline", "-X", "--strategy-option", "-s",
+                         "--strategy", "--cleanup"}
+
+
+def named_pick(commands: list[str], root: Path, picked: str) -> bool:
+    """Binding (A): whether one of this session's commands (Bash calls and owner `!`
+    commands) is a `git cherry-pick` whose commit arguments resolve, in this repo, to the
+    picked commit, or name a range (`a..b`) that contains it. `--continue`, `--abort`
+    and the like name no commit. False when nothing is picked, on any git error for an
+    argument (that argument is skipped), and when the tokenizer cannot be loaded."""
+    if not picked:
+        return False
     try:
         from shell_tokens import simple_commands
     except ImportError:
@@ -634,10 +667,63 @@ def ran_replay(commands: list[str]) -> bool:
     pending = list(commands)
     while pending:
         for cmd in simple_commands(pending.pop()):
-            if _git_subcommand(cmd.words) in ("cherry-pick", "rebase"):
-                return True
             pending.extend(cmd.subs)
+            sub, rest = _git_invocation(cmd.words)
+            if sub != "cherry-pick":
+                continue
+            skip = False
+            for w in rest:
+                if skip:
+                    skip = False
+                    continue
+                if w in _PICK_OPTS_WITH_VALUE:
+                    skip = True
+                    continue
+                if w.startswith("-"):
+                    continue
+                try:
+                    if ".." in w:
+                        if picked in _git(root, "rev-list", w, "--").split():
+                            return True
+                    elif _git(root, "rev-parse", "--verify", "-q",
+                              w + "^{commit}").strip() == picked:
+                        return True
+                except (RuntimeError, OSError):
+                    continue
     return False
+
+
+_REPLAY_SUBCOMMANDS = ("cherry-pick", "rebase")
+
+
+def invoking_replay_continue(pid: int, run=subprocess.run) -> bool:
+    """Binding (B): whether this commit was started by `git cherry-pick --continue` or
+    `git rebase --continue`, read from the process table by walking up from pid (the
+    sequencer runs `git commit` as a child, which runs this hook). A deliberate
+    --continue is the caller choosing to finish the replay stopped in this worktree,
+    as a deliberate `git add` is. A plain `git commit` or `commit -a` is not. False on
+    any process-table error."""
+    for _ in range(8):
+        try:
+            out = run(["ps", "-o", "ppid=,args=", "-p", str(pid)], capture_output=True,
+                      text=True, timeout=10).stdout
+        except (OSError, subprocess.SubprocessError):
+            return False
+        parts = out.strip().split(None, 1)
+        if len(parts) < 2 or not parts[0].isdigit():
+            return False
+        sub, rest = _git_invocation(parts[1].split())
+        if sub in _REPLAY_SUBCOMMANDS and "--continue" in rest:
+            return True
+        pid = int(parts[0])
+    return False
+
+
+def _picked_or_empty(root: Path) -> str:
+    try:
+        return replay_head(root)
+    except (RuntimeError, OSError):
+        return ""
 
 
 def record_waiver(root: Path, paths: list[str], reason: str, mode: str) -> Path:
@@ -695,13 +781,17 @@ def main(argv=None) -> int:
         need_peers = bool(staged) and bool(session_id) and not transcripts
         peers = (peer_sessions(live_process_rows(), os.getpid(), root)
                  if need_peers else [])
+        replayed = replay_unchanged(root, staged)
         v = decide(staged, session_id=session_id, transcripts=transcripts,
                    peers=peers, root=root,
                    commit_command=commit_pathspecs(
                        invoking_commit_command(os.getpid()),
                        os.environ.get("GIT_INDEX_FILE", "")),
                    merged=merged_unchanged(root, staged),
-                   replayed=replay_unchanged(root, staged))
+                   replayed=replayed,
+                   replay_continue=bool(replayed)
+                   and invoking_replay_continue(os.getpid()),
+                   picked=_picked_or_empty(root) if replayed else "")
         if not v.blocked:
             return 0
         if waive:
