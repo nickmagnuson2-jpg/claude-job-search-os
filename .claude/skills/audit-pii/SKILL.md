@@ -366,6 +366,9 @@ PYTHONIOENCODING=utf-8 python3 tools/audit_pii_record.py record --tip "$(git rev
   does not cover messages: after any reword, rerun Step 1c and the Step 2 pass on the
   messages before pushing. Audit after the
   last commit, not before it.
+- A record with any `--accept` or `--keep-public` entry must be made at a branch tip, not at
+  main's HEAD or any commit already on main: there it is refused with `keep_at_tip_on_main`
+  and nothing is recorded, because the removal check has no change over main to look at.
 - `--accept` repeats each ambiguous entry you passed to `--accept-ambiguous` in Step 1.
 - `--keep-public` names each KEEP whose reason is that the token is already public. Both
   lists are checked against unmerged branches that remove the token. A `keep_under_removal`
