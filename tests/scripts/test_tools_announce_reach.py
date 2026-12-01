@@ -8,9 +8,10 @@ NEW tools from printing bare counts.
 DETECTOR DEFINITION (a heuristic over the AST, stated so its misses are known). A top-level
 tools/*.py file "prints counts" when it contains either
   (a) an f-string with at least one interpolated value whose literal text contains a count
-      word (found, total, count(s), scanned, matched, records, files, rows, items, of) or a
+      word (found, total, count(s), scanned, matched, records, files, rows, items) or a
       `%`, or that interpolates a `len(...)` call, uses a percent format spec (`:.1%`), or
-      has `{a}/{b}`; or
+      has `{a}/{b}` or `{a} of {b}` (2026-12-01: a bare "of" in the text flagged prose
+      such as "a config of the wrong shape"; it now counts only between two values); or
   (b) a `print(...)` call that passes a `len(...)` call, or passes a string containing a
       count word next to a non-literal argument (`print("Found", n, "records")`).
 It flags f-strings that are never printed (error messages, file writes), and it misses
@@ -176,7 +177,7 @@ GRANDFATHERED = frozenset([
 GRANDFATHERED_AT_CREATION = len(GRANDFATHERED)  # 133
 
 COUNT_WORDS = re.compile(
-    r"\b(?:found|total|count|counts|scanned|matched|records|files|rows|items|of)\b", re.I)
+    r"\b(?:found|total|count|counts|scanned|matched|records|files|rows|items)\b", re.I)
 
 
 def _is_count_call(node: ast.AST) -> bool:
@@ -201,7 +202,9 @@ def _fstring_counts(node: ast.JoinedStr) -> bool:
             return True
     for a, b, c in zip(node.values, node.values[1:], node.values[2:]):
         if (isinstance(a, ast.FormattedValue) and isinstance(c, ast.FormattedValue)
-                and isinstance(b, ast.Constant) and b.value.strip() == "/"):
+                and isinstance(b, ast.Constant) and b.value.strip() in ("/", "of")):
+            # {a}/{b} and {a} of {b}. "of" counts only between two values: as a word
+            # in prose ("a config of the wrong shape") it flagged messages with no count.
             return True
     return False
 
@@ -400,6 +403,12 @@ def test_ordinary_count_output_is_caught(tmp_path, body):
     ('print("Wrote", path)', False),
     ('def f(:', True),
     ('msg = f"{a} of {b} done"', True),
+    ('msg = f"{a} of {b}"', True),
+    ('msg = f"step {i} of {n}: {name}"', True),
+    # "of" is a count word only between two values; in prose it is not a count.
+    ('msg = f"a config of the wrong shape: {x}"', False),
+    ('msg = f"the rule for {path} is one of the old ones"', False),
+    ('print("a config of the wrong shape", x)', False),
     ('print(f"{a}/{b}")', True),
     ('print(f"{r:.1%}")', True),
     ('print(f"{pct}% done")', True),
