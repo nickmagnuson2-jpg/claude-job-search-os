@@ -10,10 +10,12 @@ tools/*.py file "prints counts" when it contains either
   (a) an f-string with at least one interpolated value whose literal text contains a count
       word (found, total, count(s), scanned, matched, records, files, rows, items) or a
       `%`, or that interpolates a `len(...)` call, uses a percent format spec (`:.1%`), or
-      has `{a}/{b}` or `{a} of {b}` (2026-12-01: a bare "of" in the text flagged prose
-      such as "a config of the wrong shape"; it now counts only between two values); or
+      has `{a}/{b}` or `{a} of {b}` (also "out of", "of these", and a trailing `{n} of `)
+      (2026-12-01: a bare "of" in the text flagged prose such as "a config of the wrong
+      shape"; it now counts only between two values); or
   (b) a `print(...)` call that passes a `len(...)` call, or passes a string containing a
-      count word next to a non-literal argument (`print("Found", n, "records")`).
+      count word next to a non-literal argument (`print("Found", n, "records")`), or an
+      "of" / "out of" literal between two non-literal arguments (`print(n, "of", m)`).
 It flags f-strings that are never printed (error messages, file writes), and it misses
 counts built with `%`/`.format()` or printed through a helper other than `print`. A file
 that does not parse is flagged. It does not look in tools/ subdirectories.
@@ -178,6 +180,10 @@ GRANDFATHERED_AT_CREATION = len(GRANDFATHERED)  # 133
 
 COUNT_WORDS = re.compile(
     r"\b(?:found|total|count|counts|scanned|matched|records|files|rows|items)\b", re.I)
+# The literal between two values in an N-of-M count: "of", "out of", "of these".
+# Prose that merely contains "of" ("a config of the wrong shape") does not match.
+OF_JOIN = re.compile(r"^(?:out\s+)?of(?:\s+\w+)?$", re.I)
+OF_TAIL = re.compile(r"^(?:out\s+)?of$", re.I)
 
 
 def _is_count_call(node: ast.AST) -> bool:
@@ -202,10 +208,16 @@ def _fstring_counts(node: ast.JoinedStr) -> bool:
             return True
     for a, b, c in zip(node.values, node.values[1:], node.values[2:]):
         if (isinstance(a, ast.FormattedValue) and isinstance(c, ast.FormattedValue)
-                and isinstance(b, ast.Constant) and b.value.strip() in ("/", "of")):
+                and isinstance(b, ast.Constant)
+                and (b.value.strip() == "/" or OF_JOIN.match(b.value.strip()))):
             # {a}/{b} and {a} of {b}. "of" counts only between two values: as a word
             # in prose ("a config of the wrong shape") it flagged messages with no count.
             return True
+    last = node.values[-2:]
+    if (len(last) == 2 and isinstance(last[0], ast.FormattedValue)
+            and isinstance(last[1], ast.Constant) and isinstance(last[1].value, str)
+            and OF_TAIL.match(last[1].value.strip())):
+        return True     # f"{n} of " + str(m): the second value is joined outside the f-string
     return False
 
 
@@ -216,7 +228,12 @@ def _print_counts(node: ast.Call) -> bool:
     words = any(isinstance(a, ast.Constant) and isinstance(a.value, str)
                 and COUNT_WORDS.search(a.value) for a in args)
     values = any(not isinstance(a, (ast.Constant, ast.JoinedStr)) for a in args)
-    return words and values
+    if words and values:
+        return True
+    value = lambda a: not isinstance(a, (ast.Constant, ast.JoinedStr))  # noqa: E731
+    return any(value(a) and value(c) and isinstance(b, ast.Constant)
+               and isinstance(b.value, str) and OF_JOIN.match(b.value.strip())
+               for a, b, c in zip(args, args[1:], args[2:]))     # print(n, "of", m)
 
 
 def prints_counts(text: str) -> bool:
@@ -409,6 +426,12 @@ def test_ordinary_count_output_is_caught(tmp_path, body):
     ('msg = f"a config of the wrong shape: {x}"', False),
     ('msg = f"the rule for {path} is one of the old ones"', False),
     ('print("a config of the wrong shape", x)', False),
+    # Fable r1 F1, F2: N-of-M forms the 9d2bbf21 detector caught must stay caught.
+    ('print("Processed", done, "of", total_n)', True),
+    ('print(done, "out of", n)', True),
+    ('print(f"{done} out of {n}")', True),
+    ('print(f"{n} of these {m}")', True),
+    ('print(f"{n} of " + str(m))', True),
     ('print(f"{a}/{b}")', True),
     ('print(f"{r:.1%}")', True),
     ('print(f"{pct}% done")', True),
