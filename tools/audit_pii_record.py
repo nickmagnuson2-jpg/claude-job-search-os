@@ -207,14 +207,21 @@ def _net_added(rows, pat) -> list[str]:
 
 
 def _patch_landed(root: Path, branch: str) -> bool:
-    """True when `git cherry` lists at least one non-merge commit `branch` has over main and
-    marks every one "-" (already on main as the same patch under another sha). A branch
-    rebased and landed as a copy stays "not merged" by ancestry forever (infra-c,
-    2026-11-30: its only commit was on main as 4d5ea3de and it still refused records for a
-    day). `git cherry` omits merge commits, so EMPTY output means a merge-only branch, whose
-    merge resolution can itself remove a token: that is NOT landed (r8 F2, 2026-12-01).
-    A multi-commit branch landed by squash never matches by patch-id and stays counted
-    (fails safe). A failed cherry raises, so the removal check fails closed."""
+    """True only when `branch` has NO merge commits over main, and `git cherry` lists at
+    least one non-merge commit and marks every one "-" (already on main as the same patch
+    under another sha). A branch rebased and landed as a copy stays "not merged" by ancestry
+    forever (infra-c, 2026-11-30: its only commit was on main as 4d5ea3de and it still
+    refused records for a day). `git cherry` cannot see merge commits, and a merge's
+    resolution can itself remove a token, so any branch holding a merge over main is NOT
+    landed: a merge-only branch (empty cherry output; r8 F2) and a landed commit beside a
+    sync merge (r9 F1), 2026-12-01. A multi-commit branch landed by squash never matches by
+    patch-id and stays counted (fails safe). A failed git call raises, so the removal check
+    fails closed."""
+    rc, merges = _run_git(root, "rev-list", "--count", "--merges", f"{MAIN_REF}..{branch}")
+    if rc != 0 or not merges.strip().isdigit():
+        raise LedgerError(f"git rev-list --merges {MAIN_REF}..{branch} failed")
+    if int(merges) > 0:
+        return False
     rc, out = _run_git(root, "cherry", MAIN_REF, branch)
     if rc != 0:
         raise LedgerError(f"git cherry {MAIN_REF} {branch} failed")
@@ -224,7 +231,8 @@ def _patch_landed(root: Path, branch: str) -> bool:
 
 def _open_branches(root: Path, tip: str) -> list[str]:
     """Local branches not merged into main, not containing `tip` (those are this change),
-    and with at least one commit whose patch is not on main yet. LIMIT: a partly-landed
+    and not patch-landed (_patch_landed: every branch holding a merge over main is counted,
+    as is any branch with a non-merge commit whose patch is not on main). LIMIT: a partly-landed
     branch is diffed from its old merge-base, so a removal inside its landed commit still
     counts (fails safe: an extra refusal, never a false clean record)."""
     rc, out = _run_git(root, "for-each-ref", "--format=%(refname:short)",
@@ -326,14 +334,34 @@ def main(argv: list[str] | None = None) -> int:
             return _out({"status": "error", "code": "bad_entry", "message": str(e)}, 2)
         # No main ref (a scratch repo): there is no "not merged into main" to check against,
         # so the check is skipped and the row says so (the real repo always has main).
-        has_main = _run_git(root, "rev-parse", "--verify", "--quiet",
-                            f"refs/heads/{MAIN_REF}")[0] == 0
+        # Exit 1 is "no such ref"; any other nonzero exit is a git failure, which fails
+        # closed like every other git failure here (r9 F3, 2026-12-01).
+        rc_main = _run_git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{MAIN_REF}")[0]
+        if rc_main not in (0, 1):
+            return _out({"status": "error", "code": "removal_check_failed",
+                         "message": f"git rev-parse --verify refs/heads/{MAIN_REF} exited "
+                                    f"{rc_main}; nothing recorded"}, 2)
+        has_main = rc_main == 0
+        tip_sha = commit_of(root, args.tip)
         try:
-            conflicts = keep_conflicts(root, commit_of(root, args.tip),
-                                       [t for _, t in kept]) if has_main else []
+            conflicts = keep_conflicts(root, tip_sha, [t for _, t in kept]) if has_main else []
+            # At a tip that is main's HEAD or an ancestor of main, main...tip is empty, so
+            # the removal check above saw nothing: refuse rather than record it as checked
+            # (r9 F2, ORG 23 ruling b, 2026-12-01). Later improvement, parked: diff the tip
+            # against its first parent instead.
+            on_main = (_run_git(root, "merge-base", "--is-ancestor", tip_sha, MAIN_REF)[0]
+                       if has_main and kept else 1)
+            if on_main not in (0, 1):
+                raise LedgerError(f"git merge-base --is-ancestor {tip_sha} {MAIN_REF} failed")
         except LedgerError as e:
             return _out({"status": "error", "code": "removal_check_failed",
                          "message": f"{e}; nothing recorded"}, 2)
+        if not conflicts and on_main == 0:
+            return _out({"status": "error", "code": "keep_at_tip_on_main",
+                         "message": f"--tip is {MAIN_REF}'s HEAD or an ancestor of {MAIN_REF}, "
+                                    f"so no change over {MAIN_REF} exists to check a KEEP or "
+                                    "ACCEPT verdict against open branches. Audit from a branch "
+                                    f"(its tip not on {MAIN_REF}); nothing recorded"}, 1)
         if conflicts:
             return _out({"status": "error", "code": "keep_under_removal", "conflicts": conflicts,
                          "message": "a KEEP verdict cannot rest on prior exposure while another "

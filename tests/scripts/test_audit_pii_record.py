@@ -333,3 +333,60 @@ def test_a_merge_only_remover_still_counts(repo):
     assert code == 1 and out["code"] == "keep_under_removal", out
     assert out["conflicts"][0]["removed_by"] == ["evil"]
     assert _ledger(repo) == []
+
+
+# --- Fable r9 (round 2), ORG 23 rulings 2026-12-01 ----------------------------------------------
+
+def test_a_landed_commit_beside_a_token_dropping_merge_still_counts(repo):
+    """r9 F1 (P0): the branch's one non-merge commit landed on main as a rebased copy, and a
+    sync merge on the branch dropped the token in its resolution. `git cherry` prints "- A"
+    (it omits the merge), yet main...branch still removes the token."""
+    _git(repo, "branch", "-D", "remover")
+    _git(repo, "checkout", "-q", "-b", "x", "main")
+    a = _commit(repo, "docs/x.md", "x work\n", "A")
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, "docs/other.md", "unrelated\n", "main moves on")
+    _git(repo, "checkout", "-q", "x")
+    _git(repo, "merge", "-q", "--no-ff", "--no-commit", "main")
+    (repo / "docs/a.md").write_text("intro\nsee the example here\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "sync merge (resolution drops the token)")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "cherry-pick", a)                         # A lands as A', the merge does not
+    cherry = _git(repo, "cherry", "main", "x").splitlines()
+    assert cherry and all(ln.startswith("-") for ln in cherry), cherry   # the shape
+    assert _git(repo, "rev-list", "--count", "--merges", "main..x") == "1"
+    _git(repo, "checkout", "-q", "-B", "feat", "main")
+    _commit(repo, "docs/b.md", f"new line about {TOKEN}\n")
+    code, out = _record(repo, "--keep-public", f"docs/b.md:{TOKEN}")
+    assert code == 1 and out["code"] == "keep_under_removal", out
+    assert out["conflicts"][0]["removed_by"] == ["x"]
+    assert _ledger(repo) == []
+
+
+def test_keep_public_at_a_tip_on_main_is_refused(repo):
+    """r9 F2 (P0): at a tip that is main's HEAD or an ancestor of main, main...tip is empty,
+    so the removal check is vacuous. A KEEP there is refused, never recorded as checked."""
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, "docs/b.md", f"new line about {TOKEN}\n")      # `remover` still removes it
+    code, out = _record(repo, "--keep-public", f"docs/b.md:{TOKEN}")
+    assert code == 1 and out["code"] == "keep_at_tip_on_main", out
+    assert "branch" in out["message"]
+    assert _ledger(repo) == []
+
+
+def test_a_git_failure_looking_up_main_records_nothing(repo, monkeypatch, capsys):
+    """r9 F3: exit 1 from rev-parse --verify means no main ref; any other exit (128) is a
+    git failure, which must exit 2 with nothing recorded, not skip the check."""
+    real = apr._run_git
+
+    def broken(root, *args):
+        return (128, "") if args[:2] == ("rev-parse", "--verify") else real(root, *args)
+    _commit(repo, "docs/b.md", f"new line about {TOKEN}\n")
+    monkeypatch.setattr(apr, "_run_git", broken)
+    monkeypatch.setattr(apr, "resolve_main", lambda root: Path(root))
+    rc = apr.main(["--repo-root", str(repo), "record", "--tip", _git(repo, "rev-parse", "HEAD"),
+                   "--keep-public", f"docs/b.md:{TOKEN}"])
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert rc == 2 and out["code"] == "removal_check_failed", out
+    assert _ledger(repo) == []
