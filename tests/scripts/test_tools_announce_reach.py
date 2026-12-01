@@ -10,7 +10,9 @@ tools/*.py file "prints counts" when it contains either
   (a) an f-string with at least one interpolated value whose literal text contains a count
       word (found, total, count(s), scanned, matched, records, files, rows, items) or a
       `%`, or that interpolates a `len(...)` call, uses a percent format spec (`:.1%`), or
-      has `{a}/{b}` or `{a} of {b}` (also "out of", "of these", and a trailing `{n} of `)
+      has `{a}/{b}` or `{a} of {b}` (the literal between the two values starts with "of"
+      or "out of", after optional punctuation: "of these", "(of", "of the variants";
+      also a trailing `{n} of `)
       (2026-12-01: a bare "of" in the text flagged prose such as "a config of the wrong
       shape"; it now counts only between two values); or
   (b) a `print(...)` call that passes a `len(...)` call, or passes a string containing a
@@ -180,9 +182,11 @@ GRANDFATHERED_AT_CREATION = len(GRANDFATHERED)  # 133
 
 COUNT_WORDS = re.compile(
     r"\b(?:found|total|count|counts|scanned|matched|records|files|rows|items)\b", re.I)
-# The literal between two values in an N-of-M count: "of", "out of", "of these".
-# Prose that merely contains "of" ("a config of the wrong shape") does not match.
-OF_JOIN = re.compile(r"^(?:out\s+)?of(?:\s+\w+)?$", re.I)
+# The literal between two values in an N-of-M count STARTS with "of" or "out of", after
+# optional punctuation: "of", "out of", "of these", "(of", "of the manifest's variants,
+# need" (Fable r2 F1). A literal that starts with another word ("is not one of") is prose,
+# and so is "of" outside a gap between two values ("a config of the wrong shape").
+OF_JOIN = re.compile(r"^[^\w\s]*\s*(?:out\s+)?of\b", re.I)
 OF_TAIL = re.compile(r"^(?:out\s+)?of$", re.I)
 
 
@@ -432,6 +436,13 @@ def test_ordinary_count_output_is_caught(tmp_path, body):
     ('print(f"{done} out of {n}")', True),
     ('print(f"{n} of these {m}")', True),
     ('print(f"{n} of " + str(m))', True),
+    # Fable r2 F1: punctuation before "of", or several words after it, is still N-of-M.
+    ('print(f"{passed} (of {n})")', True),
+    ('msg = f"{tag}: matches {hit} of the manifest\'s variants, need {need}"', True),
+    ('print(passed, "(of", n, ")")', True),
+    # A literal between two values that starts with another word is prose, not a count.
+    ('msg = f"{kind!r} is not one of {allowed}"', False),
+    ('msg = f"{x} (expected one of {choices})"', False),
     ('print(f"{a}/{b}")', True),
     ('print(f"{r:.1%}")', True),
     ('print(f"{pct}% done")', True),
@@ -441,6 +452,24 @@ def test_ordinary_count_output_is_caught(tmp_path, body):
 ])
 def test_detector_definition(line, flag):
     assert prints_counts(line) is flag
+
+
+# The 11 tools whose count-report-allow.json entries were removed on 2026-12-01
+# (commit 21fdc9a9): the detector must not flag them, or their entries are owed back.
+UNFLAGGED_SINCE_OF_FIX = [
+    "tools/act_apply.py", "tools/check_doc_precedence.py", "tools/check_network_git.py",
+    "tools/check_prep_doc_format.py", "tools/check_zuora_principal_title.py",
+    "tools/inbox_lock.py", "tools/rederivation_log.py", "tools/swarm_lessons_write.py",
+    "tools/user_phrases_write.py", "tools/user_settings.py", "tools/workstream_probe.py",
+]
+
+
+@pytest.mark.parametrize("rel", UNFLAGGED_SINCE_OF_FIX)
+def test_tools_dropped_from_allowlist_stay_unflagged(rel):
+    path = REPO_ROOT / rel
+    if not path.exists():
+        pytest.skip(f"{rel} no longer exists")
+    assert prints_counts(path.read_text(encoding="utf-8")) is False
 
 
 def test_helper_itself_is_exempt(tmp_path):
