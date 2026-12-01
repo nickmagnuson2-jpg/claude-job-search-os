@@ -6,7 +6,7 @@
 	<string>com.nickmagnuson.jobsearch.granola-auto-debrief</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/opt/homebrew/bin/python3</string>
+		<string>__PYTHON__</string>
 		<string>__REPO_ROOT__/tools/granola_auto_debrief.py</string>
 	</array>
 	<key>EnvironmentVariables</key>

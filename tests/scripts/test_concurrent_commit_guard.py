@@ -1652,3 +1652,270 @@ def test_a_process_chain_longer_than_the_walk_returns_false():
 
 def test_picked_or_empty_is_an_empty_string_on_a_git_error(tmp_path):
     assert g._picked_or_empty(tmp_path / "not-a-repo") == ""
+# ------------------------------------------------------------ stale-review note (S12)
+# Rule feedback_a_commit_stales_every_review_on_the_push_range (13 fires): a commit that
+# changes a reviewed file voids that review, and the writer learned it at push time, then
+# re-reviewed one path per round. The note names every staled path and every other path
+# the push gate still needs, at commit time, and never changes the exit code. Each test
+# runs the real cross_model_gate (beside the guard) on a throwaway repo and ledger.
+
+A, B, C = "framework/a.md", "framework/b.md", "framework/c.md"   # tier 2: two families
+
+
+@pytest.fixture
+def gate(monkeypatch):
+    """The gate module the note loads, with the Fable windows closed, so a row of one
+    outside family does not cover a tier-2 path by itself."""
+    gm = g._load_gate()
+    assert gm is not None
+    import datetime
+    monkeypatch.setattr(gm, "FABLE_SOLE_UNTIL", datetime.date(2000, 1, 1))
+    monkeypatch.setattr(gm, "FABLE_STANDIN_UNTIL", datetime.date(2000, 1, 1))
+    return gm
+
+
+@pytest.fixture
+def reviewed(tmp_path, gate):
+    """main holds a and b; branch `work` changes both and is reviewed at its tip by two
+    outside families (openai, xai)."""
+    root = tmp_path / "rv"
+    (root / "framework").mkdir(parents=True)
+    (root / "tools").mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    for p in (A, B):
+        (root / p).write_text("v0\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "base", "--no-verify")
+    _git(root, "checkout", "-q", "-b", "work")
+    for p in (A, B):
+        (root / p).write_text("v1\n")
+    _git(root, "commit", "-q", "-am", "work", "--no-verify")
+    _review(root, [A, B], ["openai", "xai"])
+    return root
+
+
+def _review(root, paths, families, tree=None):
+    tree = tree or _git(root, "rev-parse", "HEAD^{tree}").stdout.strip()
+    with open(root / "tools" / ".cross-model-ledger.jsonl", "a", encoding="utf-8") as fh:
+        for fam in families:
+            fh.write(json.dumps({"tree": tree, "paths": paths, "family": fam,
+                                 "model": fam, "verified": True,
+                                 "recorded": "2026-11-29T12:00:00+00:00"}) + "\n")
+
+
+def _stage(root, path, text):
+    (root / path).parent.mkdir(parents=True, exist_ok=True)
+    (root / path).write_text(text)
+    _git(root, "add", "--", path)
+
+
+def test_note_names_the_reviewed_file_a_fix_commit_changes(reviewed):
+    _stage(reviewed, A, "v2\n")
+    note = g.stale_review_note(reviewed)
+    assert "stales the review of 1 path(s)" in note, note
+    assert f"    {A}" in note and B not in note
+    assert "openai, xai" in note
+    assert f"--paths {A} ..." in note
+
+
+def test_note_lists_every_path_the_gate_needs_so_one_round_covers_them(reviewed):
+    """Fires 4, 10a, 11: the re-review named only the staled file, and the next push
+    refused the new one. One command for all of them."""
+    _stage(reviewed, A, "v2\n")
+    _stage(reviewed, C, "new\n")
+    note = g.stale_review_note(reviewed)
+    assert "also needs 1 path(s)" in note and f"    {C}" in note, note
+    assert f"--paths {A} {C} ..." in note
+
+
+def test_a_merge_of_main_judges_the_range_from_main_not_from_the_old_base(reviewed):
+    """main moves on (z.md); the merge commit also edits a.md. a.md is staled; z.md came
+    from main, is outside the push range, and is not listed."""
+    _git(reviewed, "checkout", "-q", "main")
+    _stage(reviewed, "framework/z.md", "main\n")
+    _git(reviewed, "commit", "-q", "-m", "main moves", "--no-verify")
+    _git(reviewed, "checkout", "-q", "work")
+    _git(reviewed, "merge", "-q", "--no-commit", "--no-ff", "main")
+    _stage(reviewed, A, "v2\n")
+    note = g.stale_review_note(reviewed)
+    assert f"    {A}" in note, note
+    assert "z.md" not in note
+
+
+def test_no_ledger_no_note(reviewed):
+    (reviewed / "tools" / ".cross-model-ledger.jsonl").unlink()
+    _stage(reviewed, A, "v2\n")
+    assert g.stale_review_note(reviewed) == ""
+
+
+def test_a_commit_that_leaves_every_reviewed_blob_alone_stales_nothing(reviewed):
+    """The review's tree differs from the new tree, but a.md and b.md are unchanged, so
+    blob coverage still holds. Keying on the tree alone would report both."""
+    _stage(reviewed, "notes.txt", "unrelated\n")
+    assert g.stale_review_note(reviewed) == ""
+
+
+def test_a_new_tree_that_is_itself_reviewed_stales_nothing(reviewed):
+    _stage(reviewed, A, "v2\n")
+    new = _git(reviewed, "write-tree").stdout.strip()
+    _review(reviewed, [A, B], ["openai", "xai"], tree=new)
+    assert g.stale_review_note(reviewed) == ""
+
+
+def test_a_range_the_gate_does_not_require_has_no_note(tmp_path, gate):
+    root = tmp_path / "small"
+    (root / "tools").mkdir(parents=True)
+    _git(root, "init", "-q", "-b", "main")
+    (root / "tools" / "x.py").write_text("a = 1\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "base", "--no-verify")
+    _git(root, "checkout", "-q", "-b", "work")
+    (root / "tools" / "x.py").write_text("a = 2\n")
+    _git(root, "commit", "-q", "-am", "small", "--no-verify")
+    _review(root, ["tools/x.py"], ["openai"])
+    _stage(root, "tools/x.py", "a = 3\n")
+    assert g.stale_review_note(root) == ""
+
+
+def test_coverage_HEAD_never_had_is_not_reported_as_staled(tmp_path, gate):
+    """One outside family on a tier-2 path is not coverage, before or after."""
+    root = tmp_path / "one"
+    (root / "framework").mkdir(parents=True)
+    (root / "tools").mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    (root / A).write_text("v0\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "base", "--no-verify")
+    _git(root, "checkout", "-q", "-b", "work")
+    (root / A).write_text("v1\n")
+    _git(root, "commit", "-q", "-am", "work", "--no-verify")
+    _review(root, [A], ["openai"])
+    _stage(root, A, "v2\n")
+    assert g.stale_review_note(root) == ""
+
+
+def test_an_error_gives_one_line_and_never_raises(reviewed, gate, monkeypatch):
+    def boom(_root):
+        raise OSError("ledger unreadable")
+    monkeypatch.setattr(gate, "read_gate_ledger", boom)
+    _stage(reviewed, A, "v2\n")
+    note = g.stale_review_note(reviewed)
+    assert note == "(stale-review note skipped: ledger unreadable)\n", note
+
+
+def test_a_repo_with_no_main_has_no_push_range_and_no_note(reviewed):
+    _stage(reviewed, A, "v2\n")
+    _git(reviewed, "branch", "-q", "-m", "main", "trunk")      # no main, no origin/main
+    assert g.stale_review_note(reviewed) == ""
+
+
+def test_main_passes_when_the_note_errors(reviewed, gate, monkeypatch, capsys):
+    monkeypatch.delenv(g.SESSION_ENV, raising=False)
+    monkeypatch.setattr(gate, "read_gate_ledger", lambda _r: 1 / 0)
+    _stage(reviewed, A, "v2\n")
+    assert g.main(["--repo-root", str(reviewed)]) == 0
+    assert "stale-review note skipped" in capsys.readouterr().err
+
+
+def test_a_checkout_without_the_gate_is_silent(monkeypatch, reviewed):
+    monkeypatch.setattr(g, "_load_gate", lambda: None)
+    _stage(reviewed, A, "v2\n")
+    assert g.stale_review_note(reviewed) == ""
+
+
+def test_main_prints_the_note_and_still_passes(reviewed, monkeypatch, capsys):
+    monkeypatch.delenv(g.SESSION_ENV, raising=False)           # not a session: passes
+    _stage(reviewed, A, "v2\n")
+    assert g.main(["--repo-root", str(reviewed)]) == 0
+    assert "stales the review of 1 path(s)" in capsys.readouterr().err
+
+
+def test_note_coverage_agrees_with_the_push_gate(reviewed, gate):
+    """coverage_at repeats check()'s exact-tree branch; this keeps them in step."""
+    base = _git(reviewed, "merge-base", "main", "HEAD").stdout.strip()
+    changes = g._numstat(reviewed, base, "HEAD")
+    rows = gate.read_gate_ledger(reviewed)[0]
+    for families, blocked in ((["openai", "xai"], False), (["openai"], True)):
+        (reviewed / "tools" / ".cross-model-ledger.jsonl").unlink()
+        _review(reviewed, [A, B], families)
+        rows = gate.read_gate_ledger(reviewed)[0]
+        cov = g.coverage_at(gate, reviewed, rows, "HEAD", {A, B})
+        covered = all(gate.families_cover(cov.get(p, set()), 2, [], p, []) for p in (A, B))
+        assert gate.check(reviewed, changes, 0, tip="HEAD").blocked is blocked
+        assert covered is not blocked
+
+
+# --- job 5 mutation gaps (279926e8): the stale-review note ------------------------------
+
+def test_a_checkout_with_no_gate_file_loads_no_gate(monkeypatch):
+    """_load_gate must not try the import when cross_model_gate.py is absent beside it."""
+    real = os.path.isfile
+    monkeypatch.setattr(g.os.path, "isfile",
+                        lambda p: False if p.endswith("cross_model_gate.py") else real(p))
+    monkeypatch.setitem(sys.modules, "cross_model_gate", None)   # an import would raise
+    assert g._load_gate() is None
+
+
+def test_push_base_with_incomparable_bases_falls_back_to_the_first(tmp_path):
+    """main merged two side branches; HEAD sits on one, MERGE_HEAD on the other. Neither
+    base contains the other, so the first (HEAD's) is the push base."""
+    root = tmp_path / "cc"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    (root / "f").write_text("0\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "root", "--no-verify")
+    for side in ("a", "b"):
+        _git(root, "checkout", "-q", "-b", side, "main")
+        (root / side).write_text(side + "\n")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-q", "-m", side, "--no-verify")
+    _git(root, "checkout", "-q", "main")
+    _git(root, "merge", "-q", "--no-ff", "-m", "merge a b", "a", "b")
+    tip_a = _git(root, "rev-parse", "a").stdout.strip()
+    tip_b = _git(root, "rev-parse", "b").stdout.strip()
+    _git(root, "checkout", "-q", "a")
+    merge_head = root / _git(root, "rev-parse", "--git-path", "MERGE_HEAD").stdout.strip()
+    merge_head.write_text(tip_b + "\n")
+    assert g._push_base(root) == tip_a
+
+
+def test_coverage_at_reports_only_the_required_paths(reviewed, gate):
+    rows = gate.read_gate_ledger(reviewed)[0]
+    cov = g.coverage_at(gate, reviewed, rows, "HEAD", {A})
+    assert set(cov) == {A}
+
+
+def test_a_note_with_nothing_else_needed_has_no_also_line_and_asks_for_one_round(reviewed):
+    _stage(reviewed, A, "v2\n")
+    note = g.stale_review_note(reviewed)
+    assert "also needs" not in note, note
+    assert "Re-review all of them in one round before the push:" in note
+
+
+def test_a_waived_commit_still_prints_the_note(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv(g.WAIVE_ENV, "test reason")
+    monkeypatch.setattr(g, "staged_paths", lambda root: ["x"])
+    monkeypatch.setattr(g, "decide", lambda *a, **k: g.Verdict(True, ["x"], "attribution"))
+    monkeypatch.setattr(g, "record_waiver", lambda *a: tmp_path / "log")
+    monkeypatch.setattr(g, "stale_review_note", lambda root: "NOTE-SENTINEL\n")
+    monkeypatch.setattr(g, "merged_unchanged", lambda root, staged: [])
+    monkeypatch.setattr(g, "invoking_commit_command", lambda pid: "")
+    monkeypatch.setattr(g, "commit_pathspecs", lambda cmd, idx: None)
+    monkeypatch.delenv(g.SESSION_ENV, raising=False)
+    assert g.main(["--repo-root", str(tmp_path)]) == 0
+    err = capsys.readouterr().err
+    assert "WAIVED: test reason" in err and "NOTE-SENTINEL" in err
+
+
+def test_the_note_loads_the_gate_when_python_runs_isolated(reviewed):
+    """`python3 -I` leaves the script's directory off sys.path; _load_gate adds it, or the
+    import fails and the note is skipped (orchestration.md precedent, the -I entry test)."""
+    _stage(reviewed, A, "v2\n")
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("GIT_") and k not in (g.SESSION_ENV, g.WAIVE_ENV)}
+    r = subprocess.run([sys.executable, "-I", str(Path(g.__file__)), "--repo-root", str(reviewed)],
+                       cwd="/", env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "note skipped" not in r.stderr, r.stderr
+    assert "stales the review of 1 path(s)" in r.stderr, r.stderr

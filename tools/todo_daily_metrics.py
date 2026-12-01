@@ -23,7 +23,9 @@ Outputs JSON to stdout with keys:
   networking_activity[]  — contacts with pending follow-up (separator rows filtered)
   substantive_work{}     — artifact volume signal: outputs_today, reflections_today,
                            memories_today, inbox_entries_today, outreach_touches_today
-  shipped_today{}        — what landed on origin/main during the logical day:
+  shipped_today{}        — what landed on origin/main during the logical day, by this
+                           checkout's own git user.email(s) only; when origin/main holds
+                           none of them, the current branch instead (`note` says so):
                            { available, items: [{sha, time, pr, branch, title}], ref, fresh,
                            as_of, fetch_error, reason }. available=false means git could not
                            be read; never read that as "nothing shipped". fresh=false means
@@ -691,7 +693,48 @@ def parse_shipped_log(raw: str) -> list:
     return items
 
 
-def shipped_today(repo_root: Path, today: date, ref: str = "main") -> dict:
+def own_identities(repo_root: Path) -> tuple:
+    """Every user.email git sees for this checkout (local, global and system), in order.
+
+    All of them, not only the effective one: one person's history can carry more than one
+    address (a repo-local one and a global one), and the effective address alone can miss
+    commits made under another address. Empty when none is set or git cannot be read.
+    """
+    ok, out, _ = _git(repo_root, "config", "--get-all", "user.email")
+    if not ok:
+        return ()
+    return tuple(dict.fromkeys(line.strip() for line in out.splitlines() if line.strip()))
+
+
+def _author_args(authors) -> list:
+    """`--author` per identity (git ORs repeated --author patterns), matched as fixed
+    strings: as a regex a '.' matches any character and, in git's basic regex, '\\+' is a
+    quantifier, so an escaped address could still match someone else's."""
+    if not authors:
+        return []
+    return ["--fixed-strings", *(f"--author=<{a}>" for a in authors)]
+
+
+def own_ref(repo_root: Path, ref: str, authors) -> tuple:
+    """(ref, note): `ref` when it holds any commit by `authors`, else the current branch.
+
+    In a clone of someone else's repository origin/main is THEIR history, so reading it
+    showed the upstream owner's merges as what this user shipped (SU-22, 2026-11-29).
+    A ref with none of her commits is not hers; her current branch is where her work is.
+    """
+    ok, out, _ = _git(repo_root, "log", "-1", "--format=%H", *_author_args(authors), ref)
+    if ok and out.strip():
+        return ref, None
+    ok, head, _ = _git(repo_root, "rev-parse", "--abbrev-ref", "HEAD")
+    head = head.strip()
+    if not ok or not head or head == "HEAD":
+        return ref, None
+    return head, (f"{ref} holds no commit by this checkout's git user.email, so it is "
+                  f"someone else's history; reading the current branch {head}")
+
+
+def shipped_today(repo_root: Path, today: date, ref: str = "main",
+                  authors: tuple = ()) -> dict:
     """What landed on `ref` during the logical day (04:00 to 04:00 local), from git.
 
     /checkout's System Changes reads docs/CHANGELOG.md only, so a day of merged PRs with
@@ -708,6 +751,7 @@ def shipped_today(repo_root: Path, today: date, ref: str = "main") -> dict:
     start = datetime(today.year, today.month, today.day, todo_read.ROLLOVER_HOUR)
     end = start + timedelta(days=1) - timedelta(seconds=1)
     ok, out, reason = _git(repo_root, "log", ref, "--first-parent", "--reverse",
+                           *_author_args(authors),
                            "--since=" + start.strftime(_GIT_TIME),
                            "--until=" + end.strftime(_GIT_TIME),
                            "--date=format-local:%H:%M",
@@ -809,8 +853,22 @@ def _run(todos_content, daily_log_content, pipeline_content, networking_content,
     networking = parse_networking_activity(networking_content, todos_content)
     substantive_work = scan_substantive_work(repo_root, today)
     base = resolve_main(repo_root, fetch=fetch)
-    shipped = shipped_today(repo_root, today, ref=base["ref"])
+    # Only this checkout's own commits count as shipped (SU-22): with no identity there is
+    # no way to tell them from upstream's, which is "unavailable", never "nothing shipped".
+    ids = own_identities(repo_root)
+    if ids:
+        ref, note = own_ref(repo_root, base["ref"], ids)
+        shipped = shipped_today(repo_root, today, ref=ref, authors=ids)
+        if note:
+            shipped["note"] = note
+    else:
+        ref = base["ref"]
+        shipped = {"available": False, "items": [], "ref": ref,
+                   "reason": "no git user.email is set, so this checkout's own commits "
+                             "cannot be told apart from upstream's"}
     shipped.update({k: base[k] for k in ("fresh", "as_of", "fetch_error")})
+    # Unmerged work is measured against the base ref, not the fallback branch: against a
+    # feature branch, main and every sibling read as "waiting" (Fable r1 F7).
     waiting = waiting_to_merge(repo_root, today, ref=base["ref"])
 
     result = {

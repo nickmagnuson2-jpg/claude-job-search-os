@@ -38,7 +38,7 @@ def bw(tmp_path, monkeypatch):
 def brief(tmp_path):
     d = tmp_path / "output" / "overnight-010126"
     d.mkdir(parents=True)
-    (d / "NEEDS-NICK.md").write_text("# Needs Nick\n")
+    (d / "NEEDS-OWNER.md").write_text("# Needs owner\n")   # the template's label (S11)
     ws = tmp_path / "data" / "workstreams"
     ws.mkdir(parents=True, exist_ok=True)
     (ws / "filled.md").write_text("# filled\n")   # the filled template's Governing workstream (brief_check, S1)
@@ -210,9 +210,9 @@ def test_set_field_replaces_the_value_and_keeps_the_trailing_text(bw, brief, cap
     assert ls.parse_brief(brief.read_text()).standby == "proj-standby-2"
 
 
-def test_set_field_needs_nick_is_backticked(bw, brief, capsys):
-    call(bw, capsys, "set-field", brief, "Needs Nick", "output/overnight-010126/NEEDS-NICK.md")
-    assert ls.parse_brief(brief.read_text()).needs_nick == "output/overnight-010126/NEEDS-NICK.md"
+def test_set_field_sets_the_path_brief_check_parses(bw, brief, capsys):
+    call(bw, capsys, "set-field", brief, "Needs owner", "output/overnight-010126/NEEDS-OWNER-2.md")
+    assert ls.parse_brief(brief.read_text()).needs_owner == "output/overnight-010126/NEEDS-OWNER-2.md"
 
 
 def test_set_field_organizer_is_checked_against_its_own_value(bw, brief, capsys):
@@ -271,7 +271,7 @@ SEC = ["--id", "S2", "--title", "A second section", "--moves", "speed",
        "--field", "Outcome", "filled",
        "--field", "Baseline", "`filled` = filled (run 2026-01-01 00:00 on filled)",
        "--field", "Target", "filled",
-       "--field", "Needs Nick", "none",
+       "--field", "Needs owner", "none",
        "--field", "Governing workstream", "`data/workstreams/filled.md`",
        "--field", "Requires", "none",
        "--field", "Input", "filled",
@@ -549,15 +549,15 @@ def test_the_candidate_file_is_removed_after_a_refusal_and_a_write(bw, brief, ca
     call(bw, capsys, "add-row", brief, "--rank", "2", "--item", "x", "--moves", "speed",
          "--evidence", "e", "--section", "S99")
     call(bw, capsys, "add-row", brief, *ROW)
-    assert sorted(p.name for p in brief.parent.iterdir()) == ["NEEDS-NICK.md", "brief.md"]
+    assert sorted(p.name for p in brief.parent.iterdir()) == ["NEEDS-OWNER.md", "brief.md"]
 
 
-def test_a_missing_needs_nick_file_is_an_old_problem_not_a_new_one(bw, brief, capsys):
-    """The candidate is checked beside the brief, so the NEEDS-NICK.md check sees the real dir."""
-    (brief.parent / "NEEDS-NICK.md").unlink()
+def test_a_missing_needs_file_names_the_real_run_dir(bw, brief, capsys):
+    """The candidate is checked beside the brief, so the NEEDS-OWNER.md check sees the real dir."""
+    (brief.parent / "NEEDS-OWNER.md").unlink()
     code, out = call(bw, capsys, "add-row", brief, *ROW)
     assert code == 0, out
-    assert any("NEEDS-NICK.md does not exist" in p and str(brief.parent) in p for p in out["old_problems"])
+    assert any("NEEDS-OWNER.md does not exist" in p and str(brief.parent) in p for p in out["old_problems"])
 
 
 def test_voided_families_are_only_the_ones_that_covered_the_old_text(bw, brief, capsys, tmp_path):
@@ -698,13 +698,13 @@ def test_a_reword_seen_only_on_the_candidate_side_fails_closed(bw, brief, capsys
     assert "Codex review is missing" in out["message"]
 
 
-def test_a_relative_path_without_needs_nick_is_still_editable(bw, brief, capsys, monkeypatch):
+def test_a_relative_path_without_the_needs_file_names_it(bw, brief, capsys, monkeypatch):
     """Fable r2 F1: the old side named a relative parent, the candidate an absolute one."""
-    (brief.parent / "NEEDS-NICK.md").unlink()
+    (brief.parent / "NEEDS-OWNER.md").unlink()
     monkeypatch.chdir(brief.parent.parent)
     code, out = call(bw, capsys, "add-row", Path(brief.parent.name) / brief.name, *ROW)
     assert code == 0, out
-    assert any("NEEDS-NICK.md does not exist" in p for p in out["old_problems"])
+    assert any("NEEDS-OWNER.md does not exist" in p for p in out["old_problems"])
 
 
 def test_a_placeholder_in_a_field_name_is_refused(bw, brief, capsys):
@@ -759,10 +759,9 @@ def test_a_missing_row_or_section_says_there_is_none(bw, brief, capsys):
 
 @pytest.fixture
 def owner_brief(brief):
-    text = brief.read_text().replace("Needs Nick: `", "Needs owner: `", 1)
-    assert "Needs owner: `" in text
-    brief.write_text(text)
-    (brief.parent / "NEEDS-NICK.md").rename(brief.parent / "NEEDS-OWNER.md")
+    # The template writes "Needs owner" since S11, so the plain fixture already is one.
+    assert "Needs owner: `" in brief.read_text()
+    assert (brief.parent / "NEEDS-OWNER.md").is_file()
     return brief
 
 

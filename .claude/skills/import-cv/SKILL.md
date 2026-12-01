@@ -69,6 +69,7 @@ Extract and merge into this structure:
 - **Born:** [date/location if available]
 - **Title:** [professional title/headline]
 - **Company:** [own company, if applicable]
+- **Location:** [City, ST (or City, Country) from the CV header, or <!-- TODO: Add City, ST -->; never the street address]
 - **Address:** [if available]
 - **Mobile:** [if available, or <!-- TODO: Add phone number -->]
 - **E-Mail:** [if available, or <!-- TODO: Add email -->]
@@ -97,6 +98,7 @@ Use whichever section applies:
 **Merge rules:**
 - If profile.md already exists with real content in a field, keep it
 - If profile.md has a TODO and the CV provides the data, replace the TODO
+- If profile.md exists but lacks a field the template above has (a profile written before the `Location` line existed has none), add that line: the CV's value, or its TODO
 - If profile.md doesn't exist, create it with what the CV provides + TODOs for the rest
 - Compensation and availability are almost never on CVs — create TODO sections unless they're already filled in
 

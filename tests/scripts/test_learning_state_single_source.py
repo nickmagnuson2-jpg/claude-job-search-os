@@ -64,6 +64,9 @@ ALLOWLIST = {
                           "not a frontmatter block and not a memory rule",
     "tools/check_no_confabulation.py": "strips the frontmatter of agent prompt files before "
                                        "checking their body; reads no state key",
+    "tools/launch_swarm.py": "parse_brief matches the run-level `Job-search output:` field "
+                             "line of a swarm brief, not a frontmatter block and not a memory "
+                             "rule; reads no state key",
     "tools/check_voice_pure.py": "checks the `voice:` label of dated reflection files; reads "
                                  "no state key",
     "tools/voice_corpus_audit.py": "reads the `voice:` label of voice-corpus files; reads no "

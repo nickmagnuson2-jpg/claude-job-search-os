@@ -161,6 +161,19 @@ def fit_overlay_warning(status) -> str | None:
     return None
 
 
+def titles_warning(ctx: dict) -> str | None:
+    """The line every reader shows when goals.md names no target titles, else None.
+
+    With no titles every role gets the same title score, so the ranking says nothing about
+    what the user wants, while goals_stale can still be false (S3 F52, 2026-11-29)."""
+    if ctx.get("target_titles"):
+        return None
+    return ("No target titles: the \"Open to Work titles\" line in data/goals.md is empty or "
+            "TODO, so every role gets the same title score and this ranking does not reflect "
+            "what you want. Run /setup-goals, or write your titles on that line, separated by "
+            "semicolons.")
+
+
 # The colon may sit inside or just outside the bold (Grok F7, review r1).
 _OPEN_TO_WORK = re.compile(r"\*\*Open to Work titles[^*]*(?::\*\*|\*\*:)(.*)$", re.IGNORECASE)
 # A word, then a period, then whitespace or the line's end: a candidate sentence end.

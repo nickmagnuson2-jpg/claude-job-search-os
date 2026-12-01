@@ -3,12 +3,12 @@ name: debrief
 description: Debrief a real interview or drill — user-first cold scoring against the v0.9+ rubric, then Claude annotates, then ≥1pt disagreements trigger reconciliation. Updates progress/_summary.md, hypotheses.md, anti-pattern-tracker.md.
 argument-hint: <path-to-cv-or-call-context>
 user-invocable: true
-allowed-tools: Read(*), Glob(*), Grep(*), Write(coaching/**), Edit(coaching/**), Write(data/company-notes/**), Bash(python3 tools/pipe_write.py:*), Bash(python3 tools/todo_write.py:*)
+allowed-tools: Read(*), Glob(*), Grep(*), Write(coaching/**), Edit(coaching/**), Write(data/company-notes/**), Bash(python3 tools/pipe_write.py:*), Bash(python3 tools/todo_write.py:*), Bash(cp -Rn examples/coaching/. coaching/), Bash(PYTHONIOENCODING=utf-8 python3 tools/granola_save.py write:*)
 ---
 
 # /debrief — Cross-call interview debrief
 
-> **MANDATORY READ before writing any output:** `framework/two-tier-capture.md` and `coaching/debrief-rubric.md`. This skill is a synthesis-producing skill operating on voice-corpus material AND a scoring skill bound to a versioned rubric. The principle: raw transcript preserved verbatim with wiki-links + synthesized debrief written separately. Both exist. Never collapse.
+> **MANDATORY READ before writing any output:** `coaching/debrief-rubric.md` (Step 0 seeds it on a new clone), and `framework/two-tier-capture.md` if present (the owner's private note on the principle below; a new clone does not have it and needs nothing from it). This skill is a synthesis-producing skill operating on voice-corpus material AND a scoring skill bound to a versioned rubric. The principle: raw transcript preserved verbatim with wiki-links + synthesized debrief written separately. Both exist. Never collapse.
 
 ## Purpose
 
@@ -18,7 +18,7 @@ canonical cross-call view (`coaching/progress/_summary.md`).
 
 ## Inputs
 
-- A Granola transcript (live or pasted) OR a session note the user wrote
+- The call's transcript, pasted into the chat (the default), or pulled from Granola when a Granola connector is set up (the free tier works), OR a session note the user wrote
 - The call's date, target, and (best guess) format tag
 - The rubric: `coaching/debrief-rubric.md` (read on every invocation — reference for scoring)
 - Active hypotheses: `coaching/hypotheses.md`
@@ -27,9 +27,19 @@ canonical cross-call view (`coaching/progress/_summary.md`).
 
 ## Workflow (mandatory order)
 
+### Step 0: Seed the coaching files on a new clone
+
+`coaching/` is gitignored, so a new clone has none of the files above. If `coaching/debrief-rubric.md` does not exist, copy the starter set and tell the user in one line that you did:
+
+```bash
+cp -Rn examples/coaching/. coaching/
+```
+
+`-n` never overwrites a file that already exists, so this is safe to run when only some of the files are missing. The starter rubric is generic; the user can edit `coaching/debrief-rubric.md` at any time, keeping the five dimension names.
+
 ### Step 0.5: Raw-Granola precondition hard gate (MANDATORY — do NOT skip)
 
-Before any per-call synthesized file is created in `coaching/progress/`, **verify that the raw transcript has been persisted to `data/voice-corpus/granola/`.** This is a hard gate — the synthesized output exists separately from but anchored to the raw; writing a debrief without the raw on disk produces an orphan synthesis with no source-of-truth, and silently violates the two-tier-capture principle (`framework/two-tier-capture.md`).
+Before any per-call synthesized file is created in `coaching/progress/`, **verify that the raw transcript has been persisted to `data/voice-corpus/granola/`.** This is a hard gate — the synthesized output exists separately from but anchored to the raw; writing a debrief without the raw on disk produces an orphan synthesis with no source-of-truth, and silently violates the two-tier-capture principle (`framework/two-tier-capture.md`, if present).
 
 **Check:** the granola corpus directory should contain a file matching the call:
 
@@ -41,18 +51,26 @@ Pattern: `YYYY-MM-DD-HHMM-<slug>.md` (transcript) + `YYYY-MM-DD-HHMM-<slug>-summ
 
 **If raw is missing:** BLOCK and tell the user:
 
-> ⚠️ Raw Granola transcript not found at `data/voice-corpus/granola/` for this call. The two-tier-capture rule requires raw-on-disk before any synthesized debrief. Options:
-> 1. Run `/granola-pull` first to fetch and persist (recommended)
-> 2. If transcript was pasted (no Granola source), persist it manually: `python3 tools/granola_save.py --transcript <path> --date <YYYY-MM-DD> --slug <slug>`
-> 3. To bypass for a one-off case (e.g., notes-only debrief with no recording): set `DEBRIEF_NO_RAW=1` in environment and re-invoke. This will produce a per-call file with `<!-- raw: none, bypass-flag -->` in the metadata, which `/checkout` will surface for audit.
+> ⚠️ No saved transcript found at `data/voice-corpus/granola/` for this call. The raw transcript is saved before any debrief is written. Options:
+> 1. **Paste the transcript into the chat** (the default). Claude saves it as below.
+> 2. If a Granola connector is set up (the free tier works), Claude fetches the transcript with it and saves it as below.
+> 3. No recording at all (notes-only debrief): say so, and the per-call file gets `<!-- raw: none -->` in its metadata.
 
-Do NOT proceed to Step 1 until either (a) raw is on disk, OR (b) bypass flag is set.
+To save a pasted or fetched transcript, write a JSON file with `meeting_id` (the Granola ID, or `pasted-<YYYY-MM-DD-HHMM>-<slug>` for a paste; with `--no-overwrite` the tool skips a second save of the same ID), `title`, `session_desc` (one line, e.g. the company and round), `captured` (`YYYY-MM-DD HH:MM`), `transcript` (verbatim), `summary` (empty string if none) and `type` (`recruiter`), then:
 
-**Why this gate exists:** 2026-05-28 Phase E audit surfaced that `/debrief` was producing per-call synthesized files without verifying raw persistence — silent orphan-synthesis risk. Composes with `[[persist_granola_raw_tier_immediately]]` REOPEN gate met (5/28). Also composes with E3 `/checkout` cascade (Granola snippets — those snippets require raw on disk).
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/granola_save.py write --output data/voice-corpus/granola/<YYYY-MM-DD-HHMM>-<slug>.md --input <json-path> --no-overwrite
+```
+
+In a pasted transcript, label each turn `Me:` (the user) or `Them:` (the interviewer), one turn per line. Other labels such as "Interviewer:" parse to zero turns, and the call then has no row in Step 3's filler measure.
+
+Do NOT proceed to Step 1 until either (a) the transcript is on disk, OR (b) the user said there is no recording.
+
+**Why this gate exists:** an audit found `/debrief` producing per-call synthesized files without verifying raw persistence — silent orphan-synthesis risk. Composes with `[[persist_granola_raw_tier_immediately]]`. Also composes with E3 `/checkout` cascade (Granola snippets — those snippets require raw on disk).
 
 ### Step 1: Pull and stage
 
-Pull the transcript via `/granola-pull` if not already provided. Confirm
+Use the transcript saved in Step 0.5. Confirm
 date, target, and format tag with the user. Create the per-call file at
 `coaching/progress/<YYYY-MM-DD>-<HHMM>-<slug>.md` with metadata block:
 
@@ -78,7 +96,7 @@ Drill format leaves orthogonal axes blank.
 
 **Otherwise** (`recruiter-screen | hiring-manager | founder-meet | peer-meet-as-evaluator | onsite-loop | drill`) — proceed to Step 2 as normal; this is real interview-evaluation content.
 
-Origin: 2026-07-09 — a networking catch-up (peer, no hiring signal) was run through the interview rubric and the user had to stop mid-scoring: "I don't think this is the right format for networking calls."
+Origin: a networking catch-up (peer, no hiring signal) was run through the interview rubric and had to be stopped mid-scoring, because the rubric did not fit the call.
 
 ### Step 1c: Proof-availability exclusion scan (real interviews only — run BEFORE scoring)
 
@@ -209,7 +227,7 @@ Quote the `citable_claim` field verbatim. It is pre-formatted as *"N% filler, ra
 computed ranking did not support. The splitter had been validated correctly against a few
 logged files, and that validation was treated as licence for a corpus-wide superlative built
 from a hand-picked five-row table. Label-corrupted transcripts were meanwhile parsing to zero
-turns and dropping out of the comparison without any warning. 13th fire of
+turns and dropping out of the comparison without any warning. A repeat of
 `feedback_name_the_scope_before_stating_the_conclusion`. Owner-specific examples:
 `framework/interview-prep-discipline.md` (private; skip if absent).
 **Validating the instrument is not computing the denominator.** This step exists so the correct
@@ -231,12 +249,12 @@ Record final scores under `## Final Scores`:
 - Per-dimension (1–5 with half-points)
 - Overall (combined; the user's call)
 - Interviewer signal (low/med/high) + one-line evidence
-- **Live-Need Bridge binary (REQUIRED — H4 / `framework/answering-strategies/bridge-to-stated-need.md`).** Three fields, with one-line evidence each. **A debrief that omits DELIVERY SHAPE is incomplete and may not be written to the H4 test log** — the split below is the hypothesis's dominant finding and it went unmeasured for ten calls because the field did not exist:
+- **Live-Need Bridge binary (REQUIRED — H4 / `framework/answering-strategies/bridge-to-stated-need.md`).** Three fields, with one-line evidence each. **A debrief that omits DELIVERY SHAPE is incomplete and may not be written to the H4 test log** — the split below is the hypothesis's dominant finding and it went unmeasured while the field did not exist:
   - *Did the interviewer state a live need?* (a constraint they're under, OR a role/value description that echoes something the user said) — Yes/No.
-  - *If yes: **DELIVERY SHAPE** — was the need asked **DIRECTLY at the user** (a question addressed to him) or **EMBEDDED in the interviewer's own narration** (surfaced while they described their problem, their week, or the role)?* — Direct / Embedded. Required whenever the first answer is Yes.
+  - *If yes: **DELIVERY SHAPE** — was the need asked **DIRECTLY at the user** (a question addressed to them) or **EMBEDDED in the interviewer's own narration** (surfaced while they described their problem, their week, or the role)?* — Direct / Embedded. Required whenever the first answer is Yes.
   - *If yes: did the user bridge to it within one turn* (one specific proof + "that's why I want this", not a generic affirm or a contradicting default story)? — Yes/No, with valence (positive-match / negative-constraint).
-  - This binary is canonical input to Step 7's H4 test-log row. Track it every call; **the rate is the metric, and it is now reported STRATIFIED BY DELIVERY SHAPE**, not pooled. Pooled, the bridge hypothesis can look healthy while one delivery shape fails every time. A pooled rate hid a total failure inside a strong hypothesis for ten calls.
-  - **When the shape is Embedded, also record whether the unconditional governor ran** (did the user name what they just said they needed at the handoff, before answering?) — Yes/No. This is the 2026-09-06 mitigation and this field is how it gets tested rather than assumed. Two prior cue-shaped mitigations failed; if this one produces no movement in the embedded rate by the 5th embedded observation after 2026-09-06, it is refuted and the next escalation must not be another prep-doc line.
+  - This binary is canonical input to Step 7's H4 test-log row. Track it every call; **the rate is the metric, and it is now reported STRATIFIED BY DELIVERY SHAPE**, not pooled. Pooled, the bridge hypothesis can look healthy while one delivery shape fails every time. A pooled rate can hide a total failure inside a strong hypothesis.
+  - **When the shape is Embedded, also record whether the unconditional governor ran** (did the user name what they just said they needed at the handoff, before answering?) — Yes/No. This is the current mitigation and this field is how it gets tested rather than assumed. Cue-shaped mitigations have failed before; if this one produces no movement in the embedded rate by the 5th embedded observation after it is adopted, it is refuted and the next escalation must not be another prep-doc line.
 
 ### Step 6: Anti-pattern check
 
@@ -253,7 +271,7 @@ Anti-Pattern Scorecard, and a new section in `anti-pattern-tracker.md`.
 
 The rubric scores **how the user delivered**. Step 6b scores **what the call REVEALED about role fit** against the user's Tier-1 non-negotiables. Distinct dimension; do not collapse with rubric scoring.
 
-**Source-of-truth:** read `data/goals.md` § Non-Negotiables. Each bullet there is a Tier-1 NN. Do NOT hardcode — the list evolves per `[[Goals.md cadence]]` (frequent updates), and stale hardcoded copies drift silently.
+**Source-of-truth:** read `data/goals.md` § Non-Negotiables. Each bullet there is a Tier-1 NN, and the table below gets one row per bullet, in the user's own words. Do NOT hardcode or borrow a list: the user's list changes, and a copied one drifts silently. **If `data/goals.md` has no Non-Negotiables section or it is all TODO,** skip the table, say so in one line, and suggest adding 3 to 7 bullets (`framework/templates/goals.md` has the section; `/setup-goals` asks for them).
 
 **Screen each NN against the call** using this 4-state rubric:
 
@@ -271,13 +289,9 @@ The rubric scores **how the user delivered**. Step 6b scores **what the call REV
 
 | Non-Negotiable | Status | Evidence (one line from call) |
 |---|---|---|
-| Mission-aligned / interesting work | PASS \| YELLOW \| FAIL \| NOT TESTED | "[verbatim quote or paraphrase + speaker]" |
-| In-person / hybrid Bay Area | ... | ... |
-| Supportive leadership invested in growth | ... | ... |
-| Direct assertive culture | ... | ... |
-| Not a pressure cooker w/o safety net | ... | ... |
-| Pushback / declining doesn't pay social cost | ... | ... |
-| Ambiguity surfaces + resolves fast | ... | ... |
+| <non-negotiable 1, as worded in goals.md> | PASS \| YELLOW \| FAIL \| NOT TESTED | "[verbatim quote or paraphrase + speaker]" |
+| <non-negotiable 2> | ... | ... |
+| <one row per bullet in goals.md> | ... | ... |
 
 ### Untested this call
 - [NN name] — probe target for next session: `[suggested screen question from goals.md or derived]`
@@ -295,7 +309,7 @@ The rubric scores **how the user delivered**. Step 6b scores **what the call REV
 - `/prep-interview` Family V update (Phase E M3) — the "Untested" list from prior debrief flows into next prep
 - `[[feedback_debrief_add_signal_analysis_step]]` (the rule this step implements, REOPEN gate met)
 
-**Gap-surface behavior:** if all 7 NN are NOT TESTED, surface a stronger note in the Net read: "no fit-signal extracted from this call — was the format wrong, or did the user not probe?" This is a Step 6b → the user coaching loop.
+**Gap-surface behavior:** if every NN is NOT TESTED, surface a stronger note in the Net read: "no fit-signal extracted from this call — was the format wrong, or did the user not probe?" This is a Step 6b → the user coaching loop.
 
 ### Step 7: Hypothesis test log
 
@@ -387,7 +401,7 @@ A debrief means a real conversation just happened and its transcript is on disk 
 
 > "Want me to draft the follow-up? `/follow-up \"<Name>\"` will pull this transcript for the specific callback (content only — your email voice still comes from the corpus)."
 
-Do NOT auto-invoke — offer and let the user choose. The transcript-aware branch lives in `/follow-up` Step 3b (content-not-tone, auto-detect from granola, graceful degradation); this hand-off is the link in the chain `/granola-pull → /debrief → /follow-up`. Skip for drills (no real counterpart to follow up with). Origin: the user asked to ground post-interview follow-ups in the actual transcript and to link the two skills.
+Do NOT auto-invoke — offer and let the user choose. The transcript-aware branch lives in `/follow-up` Step 3b (content-not-tone, auto-detect from granola, graceful degradation); this hand-off is the link in the chain `saved transcript → /debrief → /follow-up`. Skip for drills (no real counterpart to follow up with). Origin: the user asked to ground post-interview follow-ups in the actual transcript and to link the two skills.
 
 ## Anti-patterns this skill is designed against
 
