@@ -206,15 +206,31 @@ def _net_added(rows, pat) -> list[str]:
     return [f"{p}:{n}: {x}" for p, n, x in plus]
 
 
+def _patch_landed(root: Path, branch: str) -> bool:
+    """True when every commit `branch` has over main is already on main as the same patch
+    under another sha (`git cherry` marks it "-"), or it has none. A branch rebased and
+    landed as a copy stays "not merged" by ancestry forever (infra-c, 2026-11-30: its only
+    commit was on main as 4d5ea3de and it still refused records for a day). A failed
+    cherry raises, so the removal check fails closed."""
+    rc, out = _run_git(root, "cherry", MAIN_REF, branch)
+    if rc != 0:
+        raise LedgerError(f"git cherry {MAIN_REF} {branch} failed")
+    return all(ln.startswith("-") for ln in out.splitlines() if ln.strip())
+
+
 def _open_branches(root: Path, tip: str) -> list[str]:
-    """Local branches not merged into main and not containing `tip` (those are this change)."""
+    """Local branches not merged into main, not containing `tip` (those are this change),
+    and with at least one commit whose patch is not on main yet. LIMIT: a partly-landed
+    branch is diffed from its old merge-base, so a removal inside its landed commit still
+    counts (fails safe: an extra refusal, never a false clean record)."""
     rc, out = _run_git(root, "for-each-ref", "--format=%(refname:short)",
                        f"--no-merged={MAIN_REF}", "refs/heads/")
     if rc != 0:
         raise LedgerError(f"could not list branches not merged into {MAIN_REF}")
     names = []
     for b in out.splitlines():
-        if b and _run_git(root, "merge-base", "--is-ancestor", tip, b)[0] != 0:
+        if b and _run_git(root, "merge-base", "--is-ancestor", tip, b)[0] != 0 \
+                and not _patch_landed(root, b):
             names.append(b)
     return names
 

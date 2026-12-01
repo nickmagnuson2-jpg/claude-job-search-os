@@ -258,3 +258,54 @@ def test_a_failed_removal_check_exits_2_and_records_nothing(repo, monkeypatch, c
     out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert rc == 2 and out["code"] == "removal_check_failed"
     assert _ledger(repo) == []
+
+
+# --- A remover whose patch already landed on main under another sha (2026-11-30, ORG 02) ------
+# infra-c's only commit was on main as a rebased copy (4d5ea3de), yet the ancestry check kept
+# counting infra-c as a remover, so every record keeping its token was refused for a day.
+# _open_branches now skips a branch whose commits `git cherry main <branch>` marks all "-".
+
+def _land_copy_of(repo, branch_commit):
+    """Cherry-pick `branch_commit` onto a main that has moved on: the same patch under a new
+    sha (on an unmoved main the pick reproduces the identical commit)."""
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, "docs/other.md", "unrelated\n", "main moves on")
+    _git(repo, "cherry-pick", branch_commit)
+    _git(repo, "checkout", "-q", "feat")
+
+
+def test_a_remover_whose_patch_landed_as_a_rebased_copy_does_not_count(repo):
+    rm = _git(repo, "rev-parse", "remover")
+    _land_copy_of(repo, rm)
+    assert _git(repo, "rev-parse", "main") != rm         # landed under a new sha
+    _commit(repo, "docs/b.md", f"new line about {TOKEN}\n")
+    code, out = _record(repo, "--keep-public", f"docs/b.md:{TOKEN}")
+    assert code == 0, out
+    assert apr._open_branches(repo, _git(repo, "rev-parse", "HEAD")) == []
+
+
+def test_a_partly_landed_remover_still_counts(repo):
+    """One of the remover's two removal commits landed; the other did not."""
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, "docs/c.md", f"also {TOKEN}\n", "second carrier")
+    _git(repo, "checkout", "-q", "-B", "remover2")
+    first = _commit(repo, "docs/a.md", "intro\nsee the example here\n", "remove a")
+    _commit(repo, "docs/c.md", "also the example\n", "remove c")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "cherry-pick", first)
+    _git(repo, "checkout", "-q", "-B", "feat")
+    _commit(repo, "docs/b.md", f"new line about {TOKEN}\n")
+    code, out = _record(repo, "--keep-public", f"docs/b.md:{TOKEN}")
+    assert code == 1 and out["code"] == "keep_under_removal", out
+    assert "remover2" in out["conflicts"][0]["removed_by"]
+
+
+def test_a_failed_patch_check_fails_closed(repo, monkeypatch):
+    real = apr._run_git
+
+    def no_cherry(root, *args):
+        return (128, "") if args and args[0] == "cherry" else real(root, *args)
+    _commit(repo, "docs/b.md", "feat work\n")      # feat must not be an ancestor of remover
+    monkeypatch.setattr(apr, "_run_git", no_cherry)
+    with pytest.raises(apr.LedgerError):
+        apr._open_branches(repo, _git(repo, "rev-parse", "HEAD"))
