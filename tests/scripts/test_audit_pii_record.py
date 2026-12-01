@@ -390,3 +390,42 @@ def test_a_git_failure_looking_up_main_records_nothing(repo, monkeypatch, capsys
     out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert rc == 2 and out["code"] == "removal_check_failed", out
     assert _ledger(repo) == []
+
+
+# --- Mutation survivors on fdece57f's new git calls (2026-12-01, ORG 23 OK) ----------------------
+
+def _record_in_process(repo, monkeypatch, capsys, fail_args, stdout=""):
+    """Record a KEEP in-process with every git call whose leading args match `fail_args`
+    exiting 128 and printing `stdout`; returns (exit code, output json)."""
+    real = apr._run_git
+
+    def broken(root, *args):
+        return (128, stdout) if args[:len(fail_args)] == fail_args else real(root, *args)
+    monkeypatch.setattr(apr, "_run_git", broken)
+    monkeypatch.setattr(apr, "resolve_main", lambda root: Path(root))
+    rc = apr.main(["--repo-root", str(repo), "record", "--tip", _git(repo, "rev-parse", "HEAD"),
+                   "--keep-public", f"docs/b.md:{TOKEN}"])
+    return rc, json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+
+
+def test_a_failed_merge_count_fails_closed(repo, monkeypatch, capsys):
+    """_patch_landed's `git rev-list --count --merges` failing must not be read as 0 merges."""
+    _commit(repo, "docs/b.md", f"new line about {TOKEN}\n")
+    # stdout "0": a run that ignored the exit code would read 0 merges and go on, so the
+    # assertion (not a crash on int("")) is what catches it.
+    rc, out = _record_in_process(repo, monkeypatch, capsys, ("rev-list", "--count", "--merges"),
+                                 stdout="0")
+    assert rc == 2 and out["code"] == "removal_check_failed", out
+    assert _ledger(repo) == []
+
+
+def test_a_failed_tip_on_main_check_fails_closed(repo, monkeypatch, capsys):
+    """`git merge-base --is-ancestor <tip> main` exiting 128 is a git failure, not 'not on
+    main'. `remover` is a real branch here, so only this call is made to fail."""
+    _commit(repo, "docs/b.md", f"new line about {TOKEN}\n")
+    _git(repo, "branch", "-D", "remover")              # no conflict, so the check is reached
+    tip = _git(repo, "rev-parse", "HEAD")
+    rc, out = _record_in_process(repo, monkeypatch, capsys,
+                                 ("merge-base", "--is-ancestor", tip))
+    assert rc == 2 and out["code"] == "removal_check_failed", out
+    assert _ledger(repo) == []
