@@ -207,15 +207,19 @@ def _net_added(rows, pat) -> list[str]:
 
 
 def _patch_landed(root: Path, branch: str) -> bool:
-    """True when every commit `branch` has over main is already on main as the same patch
-    under another sha (`git cherry` marks it "-"), or it has none. A branch rebased and
-    landed as a copy stays "not merged" by ancestry forever (infra-c, 2026-11-30: its only
-    commit was on main as 4d5ea3de and it still refused records for a day). A failed
-    cherry raises, so the removal check fails closed."""
+    """True when `git cherry` lists at least one non-merge commit `branch` has over main and
+    marks every one "-" (already on main as the same patch under another sha). A branch
+    rebased and landed as a copy stays "not merged" by ancestry forever (infra-c,
+    2026-11-30: its only commit was on main as 4d5ea3de and it still refused records for a
+    day). `git cherry` omits merge commits, so EMPTY output means a merge-only branch, whose
+    merge resolution can itself remove a token: that is NOT landed (r8 F2, 2026-12-01).
+    A multi-commit branch landed by squash never matches by patch-id and stays counted
+    (fails safe). A failed cherry raises, so the removal check fails closed."""
     rc, out = _run_git(root, "cherry", MAIN_REF, branch)
     if rc != 0:
         raise LedgerError(f"git cherry {MAIN_REF} {branch} failed")
-    return all(ln.startswith("-") for ln in out.splitlines() if ln.strip())
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    return bool(lines) and all(ln.startswith("-") for ln in lines)
 
 
 def _open_branches(root: Path, tip: str) -> list[str]:

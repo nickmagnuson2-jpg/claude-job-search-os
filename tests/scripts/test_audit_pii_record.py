@@ -309,3 +309,27 @@ def test_a_failed_patch_check_fails_closed(repo, monkeypatch):
     monkeypatch.setattr(apr, "_run_git", no_cherry)
     with pytest.raises(apr.LedgerError):
         apr._open_branches(repo, _git(repo, "rev-parse", "HEAD"))
+
+
+def test_a_merge_only_remover_still_counts(repo):
+    """r8 F2 (ruled P0 by ORG 23, 2026-12-01): `git cherry` omits merge commits, so a branch
+    whose only commits over main are merges prints nothing. An evil merge that drops the
+    token in its resolution must still count as a remover (landing-rehearsal-1122-r3 has this
+    shape on the real repo: 2 merges, 0 other commits)."""
+    _git(repo, "branch", "-D", "remover")                # isolate the merge-only branch
+    _git(repo, "checkout", "-q", "-b", "evil", "main")
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, "docs/other.md", "unrelated\n", "main moves on")
+    _git(repo, "checkout", "-q", "evil")
+    _git(repo, "merge", "-q", "--no-ff", "--no-commit", "main")
+    (repo / "docs/a.md").write_text("intro\nsee the example here\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "merge main (resolution drops the token)")
+    assert _git(repo, "cherry", "main", "evil") == ""     # the shape: cherry sees nothing
+    assert _git(repo, "rev-list", "--count", "--no-merges", "main..evil") == "0"
+    _git(repo, "checkout", "-q", "-B", "feat", "main")
+    _commit(repo, "docs/b.md", f"new line about {TOKEN}\n")
+    code, out = _record(repo, "--keep-public", f"docs/b.md:{TOKEN}")
+    assert code == 1 and out["code"] == "keep_under_removal", out
+    assert out["conflicts"][0]["removed_by"] == ["evil"]
+    assert _ledger(repo) == []
