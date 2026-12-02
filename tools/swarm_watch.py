@@ -20,8 +20,11 @@ Flags per label: ok / STALE (live, newest heading at or past its threshold, or n
 idle (not live, has a heading) / idle-none (not live, no heading). --live defaults to every
 section in the brief. --org labels are always live.
 
+--heartbeat PATH (repeatable) with --org-id TEXT writes '<YYYY-MM-DD HH:MM:SS TZ> TEXT' to each
+PATH from the real clock, before the watch runs, so the org's tick is one call (swarm-120126 L7c).
+
 Exit: 0 nothing live is stale; 1 a live label is stale; 2 usage error (unknown --live label,
-unreadable brief, bad time).
+unreadable brief, bad time, --heartbeat without --org-id) or a heartbeat that could not be written.
 """
 from __future__ import annotations
 
@@ -189,6 +192,27 @@ def suite_status(repo_root: Path) -> dict:
     return {"rc": r.returncode, "state": state, "detail": detail}
 
 
+def write_heartbeat(paths: list[Path], org_id: str) -> list[str]:
+    """Write '<YYYY-MM-DD HH:MM:SS TZ> <org_id>' to each path (the line the standby reads; its age
+    decides a takeover). The stamp is the real clock, never --now. Each file is replaced
+    atomically (temp file in the same folder, then os.replace), so a reader never sees half a
+    line. Returns the paths that could not be written."""
+    line = f"{datetime.now().astimezone().strftime('%Y-%m-%d %H:%M:%S %Z')} {org_id}\n"
+    failed = []
+    for p in paths:
+        tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
+        try:
+            tmp.write_text(line, encoding="utf-8")
+            os.replace(tmp, p)
+        except OSError:
+            failed.append(str(p))
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    return failed
+
+
 def main_checkout() -> Path:
     """The main checkout (data/ lives there, not in a worktree), from vault_paths.main_checkout:
     the one definition (test_main_checkout_single_source), a file read with no git subprocess."""
@@ -217,7 +241,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-suite", action="store_true", help="skip the suite_record.py status call")
     ap.add_argument("--now", type=_time, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--heartbeat", action="append", type=Path, default=[],
+                    help="write the org heartbeat line here (repeatable); needs --org-id")
+    ap.add_argument("--org-id", default=None,
+                    help="text after the stamp in the heartbeat, e.g. 'proj-org [abc123] ORG <run>'")
     a = ap.parse_args(argv)
+    if a.heartbeat and not a.org_id:
+        ap.error("--heartbeat needs --org-id (the session the standby would take over from)")
 
     try:
         sections = section_labels(a.brief.read_text(encoding="utf-8"))
@@ -229,6 +259,9 @@ def main(argv: list[str] | None = None) -> int:
     unknown = sorted(live - set(sections))
     if unknown:
         ap.error(f"--live names labels not in the brief: {', '.join(unknown)}")
+
+    # The heartbeat goes first: it says the org's tick ran, whatever the watch then finds.
+    hb_failed = write_heartbeat(a.heartbeat, a.org_id) if a.heartbeat else []
 
     root = main_checkout()
     wsdir = a.workstreams or root / "data" / "workstreams"
@@ -264,6 +297,9 @@ def main(argv: list[str] | None = None) -> int:
         if bad:
             print(f"bad heading stamps (skipped): {', '.join(bad)}")
         print(f"since {a.since:%Y-%m-%d %H:%M}  now {now:%Y-%m-%d %H:%M:%S}")
+    if hb_failed:
+        print("heartbeat not written: " + ", ".join(hb_failed), file=sys.stderr)
+        return 2
     return 1 if stale else 0
 
 

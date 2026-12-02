@@ -419,3 +419,60 @@ def test_imports_as_part_of_the_tools_package():
     r = subprocess.run([sys.executable, "-c", "import tools.swarm_watch"], cwd=REPO_ROOT,
                        capture_output=True, text=True, env=env)
     assert r.returncode == 0, r.stderr[-600:]
+
+
+# --- U1 (swarm-120126 L7c): the tick writes the org heartbeat itself -------------------------
+# Before: the org's cron prose said `echo "$(date ...) <org>" > org-heartbeat.txt`, a hand step a
+# tick could skip, and the standby takes over when that file is older than 45 minutes.
+
+HB_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \S+ (?P<org>.+)\n$")
+
+
+def _hb_args(tmp_path, *extra):
+    d = _ws(tmp_path, [])
+    return ["--brief", str(_brief(tmp_path)), "--workstreams", str(d), "--since", "2026-11-28 12:00",
+            "--no-suite", *extra]
+
+
+def test_heartbeat_written_to_every_path_with_the_org_id(tmp_path, capsys):
+    a, b = tmp_path / "run" / "org-heartbeat.txt", tmp_path / "old" / "org-heartbeat.txt"
+    a.parent.mkdir(), b.parent.mkdir()
+    b.write_text("2026-11-29 01:00:00 PST someone else\n", encoding="utf-8")
+    sw.main(_hb_args(tmp_path, "--heartbeat", str(a), "--heartbeat", str(b),
+                     "--org-id", "job-search-xx [abc123] ORG 0000"))
+    for p in (a, b):
+        m = HB_RE.match(p.read_text(encoding="utf-8"))
+        assert m and m.group("org") == "job-search-xx [abc123] ORG 0000"
+    # the stamp is the real clock, not --now and not the old content
+    stamp = datetime.strptime(a.read_text()[:19], "%Y-%m-%d %H:%M:%S")
+    assert abs((datetime.now() - stamp).total_seconds()) < 120
+    assert sorted(x.name for x in a.parent.iterdir()) == ["org-heartbeat.txt"]  # no temp file left
+
+
+def test_heartbeat_is_written_even_when_a_section_is_stale(tmp_path):
+    hb = tmp_path / "hb.txt"
+    rc = sw.main(_hb_args(tmp_path, "--heartbeat", str(hb), "--org-id", "ORG t"))
+    assert rc == 1  # every section is live with no heading: STALE
+    assert HB_RE.match(hb.read_text(encoding="utf-8"))
+
+
+def test_heartbeat_without_org_id_is_a_usage_error(tmp_path, capsys):
+    with pytest.raises(SystemExit) as e:
+        sw.main(_hb_args(tmp_path, "--heartbeat", str(tmp_path / "hb.txt")))
+    assert e.value.code == 2
+    assert "--heartbeat needs --org-id" in capsys.readouterr().err
+    assert not (tmp_path / "hb.txt").exists()
+
+
+def test_heartbeat_write_failure_exits_2_and_names_the_path(tmp_path, capsys):
+    bad = tmp_path / "no-such-dir" / "hb.txt"
+    rc = sw.main(_hb_args(tmp_path, "--heartbeat", str(bad), "--org-id", "ORG t"))
+    assert rc == 2
+    assert f"heartbeat not written: {bad}" in capsys.readouterr().err
+
+
+def test_no_heartbeat_flag_writes_nothing(tmp_path):
+    args = _hb_args(tmp_path)
+    before = sorted(p.name for p in tmp_path.rglob("*"))
+    sw.main(args)
+    assert sorted(p.name for p in tmp_path.rglob("*")) == before
