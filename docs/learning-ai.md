@@ -27,7 +27,7 @@ Each page says what the check stops, where in `/start` you would meet it, the re
 | [check_gmail_read_mcp](guardrails/check_gmail_read_mcp.md) | reading Gmail through the connector beyond the level you chose | email source |
 | [check_email_via_skill](guardrails/check_email_via_skill.md) | an email written outside the drafting skills | outreach draft |
 | [check_draft_voice](guardrails/check_draft_voice.md) | patterns you do not write, in a draft | outreach draft |
-| [check_draft_pleasantry](guardrails/check_draft_pleasantry.md) | a weekend send with no warm line | outreach draft |
+| [check_draft_pleasantry](guardrails/check_draft_pleasantry.md) | a weekend send with no warm line, if your voice reference turns it on | outreach draft |
 | [check_draft_weekday](guardrails/check_draft_weekday.md) | a weekday that does not match its date | outreach draft |
 | [check_draft_artifact](guardrails/check_draft_artifact.md) | an attachment or link with no record of what it is | outreach draft |
 | [check_todo_write_kwargs](guardrails/check_todo_write_kwargs.md) | the wrong form of the to-do command | logging |
