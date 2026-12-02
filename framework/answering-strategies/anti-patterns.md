@@ -218,7 +218,7 @@ Before answering any recruiter question, silently ask: **"What checkbox are they
 ✓ **Freelance:** "My rate is [amount]. Is that within budget?" / **DE:** "Mein Stundensatz liegt bei [XXX] Euro. Liegt das im Budget?"
 ✓ **Permanent:** "My salary expectation is [amount]. Does that fit the range?"
 ✓ "I'm available from [date]. Does that work with the project timeline?"
-✓ "I'm based in San Francisco, so three days on-site works. Is the team flexible on which days?"
+✓ "I'm based in [your city], so three days on-site works. Is the team flexible on which days?"
 ✓ "My preference is two days, but I can do three. Is there flexibility?"
 
 ---

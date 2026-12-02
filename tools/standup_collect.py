@@ -32,6 +32,10 @@ Output (stdout, one JSON object):
 when one of its probes errored): use its data and say what its stderr reports. `failed` is a
 script with no usable output.
 
+`skipped` maps a source to a one-line note when this user lacks its input (no
+data/source-checks.json, no Gmail token, no memory folder, no installed tools/launchd job):
+the source is not run and does not count as failed (skip_reasons).
+
 Exit codes: 0 nothing failed; 1 at least one script produced no usable output.
 A failed script never stops the others: /standup degrades per source, it does not abort.
 """
@@ -63,7 +67,7 @@ def commands(target_date: str, read_only: bool = False,
     render = [] if read_only else ["--render"]
     no_state = ["--no-state"] if read_only else []
     # The live memory tier sits outside the repo, in Claude Code's per-project folder.
-    memory = str(claude_project_dir(root or REPO_ROOT) / "memory")
+    memory = str(_memory_dir(root or REPO_ROOT))
     return {
         "pipeline_staleness": ["tools/pipeline_staleness.py", *d],
         "outreach_pending": ["tools/outreach_pending.py", *d],
@@ -92,7 +96,42 @@ def commands(target_date: str, read_only: bool = False,
         # the file the scan wrote; never runs the scan itself.
         "memory_freshness": ["tools/memory_usage.py", "--project-dir",
                              str(claude_project_dir(root or REPO_ROOT)), "--standup"],
+        # S12 (2026-11-29, org 11 grant): typed claims pinned to a probe, and staged
+        # INSTALL.md hashes, re-measured. Report-only (Q24 ruling a); exit 1 means drift.
+        "doc_probe": ["tools/doc_probe.py", "all", *r, "--memory-dir", memory, "--json"],
     }
+
+
+# Where launchd reads per-user jobs. A module constant so tests can point it elsewhere.
+LAUNCH_AGENTS = Path.home() / "Library" / "LaunchAgents"
+
+
+def _memory_dir(root: Path) -> Path:
+    return claude_project_dir(root) / "memory"
+
+
+def skip_reasons(root: Path) -> dict[str, str]:
+    """Sources whose input this user does not have, each with the one-line note /standup
+    shows. A second user starts with none of them (B4, 2026-11-29: a fresh clone exited 1 on
+    the first two and read another machine's launchd jobs into her brief). Not running a
+    source is not a failure; running one whose input is absent is noise."""
+    skips = {}
+    if not (root / "data" / "source-checks.json").exists():
+        skips["source_check"] = ("no data/source-checks.json: no recurring lead-source "
+                                 "checks are set up")
+    if not (root / "tools" / "gmail_token.json").exists():
+        skips["sent_artifacts"] = ("no Gmail connection (tools/gmail_token.json): sent mail "
+                                   "was not checked")
+    if not _memory_dir(root).is_dir():
+        note = "no Claude Code memory folder for this project yet"
+        skips["learning_ledger"] = note
+        skips["memory_freshness"] = note
+    # This repo's own scheduled jobs: tools/launchd/*.plist, checked only once one of them
+    # is installed for this user.
+    plists = {p.name for p in (root / "tools" / "launchd").glob("*.plist")}
+    if not any((LAUNCH_AGENTS / name).exists() for name in plists):
+        skips["automation_health"] = "no scheduled jobs from tools/launchd/ are installed"
+    return skips
 
 
 def run_one(argv: list[str], root: Path, read_only: bool = False) -> dict:
@@ -117,7 +156,8 @@ def run_one(argv: list[str], root: Path, read_only: bool = False) -> dict:
 
 
 def collect(root: Path, target_date: str, read_only: bool = False) -> dict:
-    cmds = commands(target_date, read_only, root)
+    skipped = skip_reasons(root)
+    cmds = {n: a for n, a in commands(target_date, read_only, root).items() if n not in skipped}
     with ThreadPoolExecutor(max_workers=len(cmds)) as pool:
         futures = {name: pool.submit(run_one, argv, root, read_only)
                    for name, argv in cmds.items()}
@@ -129,7 +169,12 @@ def collect(root: Path, target_date: str, read_only: bool = False) -> dict:
     partial = [n for n, r in results.items() if r["rc"] != 0 and r["data"] is not None]
     return {"target_date": target_date, "read_only": read_only,
             "ok": [n for n in results if n not in failed and n not in partial],
-            "partial": partial, "failed": failed, "results": results}
+            "partial": partial, "failed": failed, "skipped": skipped, "results": results}
+
+
+def exit_code(out: dict) -> int:
+    """1 when a source that ran gave no usable output; skipped sources never fail the run."""
+    return 1 if out["failed"] else 0
 
 
 def main(argv=None) -> int:
@@ -144,7 +189,7 @@ def main(argv=None) -> int:
     target = args.target_date or todo_read.logical_today().isoformat()
     out = collect(Path(args.repo_root).resolve(), target, args.read_only)
     print(json.dumps(out, indent=1, ensure_ascii=False))
-    return 1 if out["failed"] else 0
+    return exit_code(out)
 
 
 if __name__ == "__main__":

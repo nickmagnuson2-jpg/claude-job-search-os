@@ -82,6 +82,7 @@ TOOLS = (
     "daily_stoic",
     "dossier_freshness",
     "draft_capture",
+    "explain_block",
     "fetch_transcript",
     "fetch_x_source",
     "frame_write",
@@ -98,6 +99,7 @@ TOOLS = (
     "networking_followup",
     "networking_read",
     "networking_write",
+    "new_guard",
     "note_divergence",
     "outreach_pending",
     "person_write",
@@ -119,6 +121,7 @@ TOOLS = (
     "voice_extract",
     "wispr_pull",
     "workstream_probe",
+    "check_scope_claim",
 )
 
 

@@ -195,6 +195,12 @@ NON_HOOK_CHECKERS = {
     # entry then. Also declared in tools/hook-unwired-allow.json (the two registries).
     "check_heavy_grant.py",
     "check_review_in_progress.py",
+    # UNWIRED UNTIL THE OWNER INSTALLS ITS settings.json FRAGMENT (S12, 2026-11-29). A Stop
+    # hook built for feedback_name_the_scope_before_stating_the_conclusion; the fragment
+    # is staged in output/overnight-112926b/S12-staging/p5/settings-fragment.json. Also
+    # declared in tools/hook-unwired-allow.json (the two registries are read separately).
+    # Remove both entries in the commit that wires it.
+    "check_scope_claim.py",
 }
 
 

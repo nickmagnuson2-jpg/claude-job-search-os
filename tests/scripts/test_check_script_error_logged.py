@@ -27,7 +27,7 @@ effect: whether friction_log.py was invoked, with which argv, and what went to s
 WHY friction_log.py IS INTERCEPTED, NOT MOCKED AWAY. The hook shells out with a literal
 `subprocess.run(["python3", FRICTION_LOG_PY, "append", ...])`, and friction_log.py appends
 a row to the REAL memory/friction-log.md. A test suite that let that run would write
-garbage rows into Nick's live ledger and inflate the very occurrence counts the promotion
+garbage rows into the owner's live ledger and inflate the very occurrence counts the promotion
 ladder reads. Because the hook resolves `python3` through PATH (not sys.executable), the
 tests put a recording shim named `python3` first on PATH: the real hook file, the real CLI
 entry point, the real subprocess call -- and the callee replaced by a script that records
@@ -42,7 +42,7 @@ verbatim copy of the hook inside a tmp repo -- flagged where it happens.
 
 BOTH DIRECTIONS CARRY EQUAL WEIGHT. A false negative stops the ledger accruing. A false
 positive is just as bad in the other direction: it fabricates friction rows for successful
-commands, inflates occurrence counts, and trips promotion gates that demand Nick's time.
+commands, inflates occurrence counts, and trips promotion gates that demand the owner's time.
 """
 from __future__ import annotations
 
@@ -83,6 +83,7 @@ SHIM = (
     "#!/bin/sh\n"
     'for a in "$@"; do printf "%s\\n" "$a" >> "$FRICTION_RECORD"; done\n'
     'printf "%s\\n" "$FRICTION_STDOUT"\n'
+    'exit "${FRICTION_EXIT:-0}"\n'
 )
 
 
@@ -132,7 +133,8 @@ def hook_run(tmp_path):
     def _run(command: str = "", stdout: str = "", stderr: str = "", *,
              tool_name: str = "Bash", raw: str | None = None,
              hook: Path = HOOK, promotion: str = "none", occurrences: int = 1,
-             shim_on_path: bool = True) -> Result:
+             shim_on_path: bool = True, friction_json: dict | None = None,
+             friction_exit: int = 0) -> Result:
         payload = raw if raw is not None else json.dumps({
             "tool_name": tool_name,
             "tool_input": {"command": command},
@@ -144,8 +146,10 @@ def hook_run(tmp_path):
             "PYTHONIOENCODING": "utf-8",
             "FRICTION_RECORD": str(record),
             "FRICTION_STDOUT": json.dumps(
+                friction_json if friction_json is not None else
                 {"status": "ok", "occurrences": occurrences,
                  "promotion_action": promotion}),
+            "FRICTION_EXIT": str(friction_exit),
         }
         proc = subprocess.run([sys.executable, str(hook)], input=payload,
                               capture_output=True, text=True, env=env)
@@ -244,7 +248,7 @@ def test_the_fix_field_is_filled_with_a_placeholder_not_left_empty(hook_run):
 def test_a_nothing_to_do_result_is_not_logged_as_friction(hook_run, message):
     """These scripts use status:error to mean "no work here" -- sweeps, idempotent done,
     query-no-match. Logging them fabricates friction from ordinary success and inflates
-    occurrence counts toward promotion gates that cost Nick real time. Caught live on
+    occurrence counts toward promotion gates that cost the owner real time. Caught live on
     2026-05-21 when a /checkout sweep auto-logged an absent prep todo."""
     r = hook_run("python3 tools/todo_write.py done prep",
                  stdout='{"status": "error", "message": "%s"}' % message)
@@ -476,7 +480,7 @@ def sandbox_hook(tmp_path):
 
     The dedup path reads REPO_ROOT/memory/friction-log.md, and REPO_ROOT is derived from
     the hook's own __file__. Exercising it against the real ledger would either depend on
-    Nick's live rows (nondeterministic) or require writing to them (forbidden). Copying
+    the owner's live rows (nondeterministic) or require writing to them (forbidden). Copying
     the unmodified file relocates only the paths it computes, not its logic.
     """
     tools = tmp_path / "repo" / "tools"
@@ -654,3 +658,49 @@ def test_a_crash_inside_the_tool_is_still_blamed_on_the_tool_when_piped(hook_run
               'json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)\n')
     r = hook_run(cmd, stdout=caller, stderr=PIPE_WRITE_TRACEBACK)
     assert r.surface == "pipe_write.py"
+
+
+# --- SU-10b (second-user audit): a failed append is reported as a failure -----------
+
+def test_a_failed_append_is_never_reported_as_logged(hook_run):
+    """friction_log.py exits 1 when its ledger is missing (a fresh clone). The hook used
+    to print "auto-logged ... (occurrence ?)" after that failure."""
+    r = hook_run("python3 tools/pipe_write.py update acme", stdout=ERROR_JSON,
+                 friction_json={"status": "error", "message": "ledger not found: x"},
+                 friction_exit=1)
+    assert r.returncode == QUIET
+    assert "auto-logged" not in r.stderr
+    assert "auto-log FAILED" in r.stderr
+    assert "ledger not found" in r.stderr
+    assert "Nothing was logged" in r.stderr
+
+
+def test_a_nonzero_exit_with_ok_json_is_still_a_failure(hook_run):
+    r = hook_run("python3 tools/pipe_write.py update acme", stdout=ERROR_JSON,
+                 friction_exit=3)
+    assert "auto-logged" not in r.stderr
+    assert "exit 3" in r.stderr
+
+
+def test_an_error_status_with_exit_zero_is_still_a_failure(hook_run):
+    r = hook_run("python3 tools/pipe_write.py update acme", stdout=ERROR_JSON,
+                 friction_json={"status": "error", "message": "bad row"})
+    assert "auto-logged" not in r.stderr
+    assert "bad row" in r.stderr
+
+
+def test_a_successful_append_still_reports_its_occurrence(hook_run):
+    r = hook_run("python3 tools/pipe_write.py update acme", stdout=ERROR_JSON,
+                 occurrences=4)
+    assert "auto-logged" in r.stderr and "occurrence 4" in r.stderr
+
+
+def test_a_reply_that_is_json_but_not_an_object_is_a_failure_not_a_crash(hook_run):
+    """friction_log.py answering with a JSON list (a changed contract, or a stray print)
+    must read as a failed append. Without the dict check, .get() on the list raised and the
+    PostToolUse hook died with a traceback instead of saying nothing was logged."""
+    r = hook_run("python3 tools/pipe_write.py update acme", stdout=ERROR_JSON,
+                 friction_json=["ok"])
+    assert r.returncode == QUIET, r.stderr
+    assert "Traceback" not in r.stderr
+    assert "auto-log FAILED" in r.stderr and "Nothing was logged" in r.stderr

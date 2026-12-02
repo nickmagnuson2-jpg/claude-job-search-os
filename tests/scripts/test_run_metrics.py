@@ -160,11 +160,11 @@ def test_plain_tool_error_is_not_a_caught_failure(tmp_path):
     assert rm.failures(s, names={}, org_names=set()) == []
 
 
-def test_nick_correction_is_caught_by_nick(tmp_path):
+def test_a_user_correction_is_caught_by_the_user(tmp_path):
     write_session(tmp_path, "s1", [assistant(0), human(1, "that's wrong, the board is stale")])
     s = rm.load_session(tmp_path / "s1.jsonl", *map(rm.parse_ts, WINDOW))
     f = rm.failures(s, names={}, org_names=set())
-    assert [x["catcher_class"] for x in f] == ["nick"]
+    assert [x["catcher_class"] for x in f] == ["user"]
 
 
 def test_nick_prompt_without_a_correction_word_is_not_a_failure(tmp_path):
@@ -278,7 +278,7 @@ def test_report_carries_every_run_field(tmp_path, repo):
     assert "proj-a1" in names and "proj-org" in names
     assert all(set(rm.SESSION_FIELDS) <= set(s) for s in rep["sessions"])
     assert rep["org_messages_sent"] == 1
-    assert rep["candidates_by_catcher_class"] == {"nick": 1}
+    assert rep["candidates_by_catcher_class"] == {"user": 1}
     assert [b["branch"] for b in rep["branches"]] == ["feat-q"]
 
 
@@ -443,7 +443,7 @@ def test_branch_with_no_commits_of_its_own_reports_zero_commits(repo):
 def test_nick_question_and_directive_shapes_are_catches(tmp_path, text):
     write_session(tmp_path, "s1", [assistant(0), human(1, text)])
     s = rm.load_session(tmp_path / "s1.jsonl", *map(rm.parse_ts, WINDOW))
-    assert [x["catcher_class"] for x in rm.failures(s, names={}, org_names=set())] == ["nick"]
+    assert [x["catcher_class"] for x in rm.failures(s, names={}, org_names=set())] == ["user"]
 
 
 @pytest.mark.parametrize("text", ["keep going", "I am going to go to dinner", "yes do both builds", "what's the status"])

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """morning_page.py - the plain morning page (D5): one static local HTML file for the laptop.
 
-Plan: output/codify-ui-102726/03-plan.md section 4. Nick ruled "One plain page first" (D5):
+Plan: output/codify-ui-102726/03-plan.md section 4. the owner ruled "One plain page first" (D5):
 used for a week on the laptop screen, then variants judged against what it lacked.
 
 WHAT IT DOES. Renders one HTML file from sources that only read:
@@ -17,8 +17,8 @@ What it writes: the page (default output/morning-page/index.html), and at 19:00 
 also a dated copy (output/morning-page/<date>.html) as the day's record. calendar_fetch
 may refresh its own token file; nothing else is written.
 
-Content, in Nick's order: 3 the funnel FIRST, full width (funnel-intake.md step 1, Nick
-2026-11-17: "I haven't been getting shown the roles that are coming in"): this week's
+Content, in the owner's order: 3 the funnel FIRST, full width (funnel-intake.md step 1,
+owner 2026-11-17: "I haven't been getting shown the roles that are coming in"): this week's
 applications against the target, sends, replies, live processes, watched companies, the
 roles the latest scan passed with their scores, and EVERY role it cut, each with the key
 tools/title_cut_ruling.py takes to record "should have shown". Then 1 must-dos, 2 waiting
@@ -59,6 +59,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import day_check  # noqa: E402
 import decision_write  # noqa: E402
+import facts  # noqa: E402
 import funnel_state  # noqa: E402
 import standup_collect  # noqa: E402
 from stage_vocab import is_terminal_stage  # noqa: E402
@@ -97,7 +98,7 @@ def calendar_events(root: Path, days: int = 4) -> dict:
 
 
 def empty_take(text: str) -> bool:
-    """True when the `## My take` section holds no line of Nick's (a blockquote line)."""
+    """True when the `## My take` section holds no line of the user's (a blockquote line)."""
     m = re.search(r"^## My take.*?\n(.*?)(?=^## |\Z)", text, re.S | re.M)
     if not m:
         return False
@@ -136,29 +137,43 @@ def claude_read(root: Path, today: date) -> dict:
 
 # The next move is the OTHER side's: an awaited reply or read, a call they booked, a wait
 # after an interview. Matched in the Next Action cell, or in Stage when that cell is empty.
-# "scheduled" alone is not theirs: "to be scheduled" is Nick's move, and a booked call is on
-# the calendar block already (D5 review 838.F3, 842.F1).
+# "scheduled" alone is not theirs: "to be scheduled" is the user's move, and a booked call is
+# on the calendar block already (D5 review 838.F3, 842.F1).
 # "<Name> will reply" needs a named other person: "Will follow up Monday" and "I will send"
-# are Nick's own moves (D5 review 836.F1).
+# are the user's own moves (D5 review 836.F1).
 THEIRS_CI = re.compile(
     r"^(await|wait\b|waiting\b|ball (is )?on\b|pending (their|his|her)\b|their move)"
     r"|\bawaiting\b|\bshe calls\b|\bhe calls\b|\bthey call\b",
     re.I)
 # Case-SENSITIVE on purpose: under re.I, [A-Z] matched "team", "they" and "Need" as names
-# (848.F2, 852.F2). A capitalised name other than I/Nick/We/Need, then the verb.
+# (848.F2, 852.F2). A capitalised name other than I/We/Need, then the verb. The user's own
+# name is not in the pattern: it is read from data/profile.md and passed as `owner` (3.F2).
 THEIRS_NAMED = re.compile(
-    r"\b(?!(?:I|Nick|We|Need|Must|Should|Then|Also)\b)[A-Z][\w'-]* "
+    r"\b(?!(?:I|We|Need|Must|Should|Then|Also)\b)([A-Z][\w'-]*) "
     r"(?:will (?:reply|respond|send|call|follow up|let)|to (?:reply|respond) by|is to reply)\b")
 
 
 class _Theirs:
-    """THEIRS.search(text): the other side's move, by either pattern."""
+    """THEIRS.search(text, owner=...): the other side's move, by either pattern. A name
+    that is part of `owner` (the profile's Name line) is the user, not the other side."""
     @staticmethod
-    def search(text):
-        return THEIRS_CI.search(text) or THEIRS_NAMED.search(text)
+    def search(text, owner: str = ""):
+        if THEIRS_CI.search(text):
+            return True
+        mine = {p.lower() for p in re.findall(r"[^\W\d_][\w'-]*", owner or "")}
+        return any(m.group(1).lower() not in mine for m in THEIRS_NAMED.finditer(text))
 
 
 THEIRS = _Theirs()
+
+
+def _owner_name(root: Path) -> str:
+    """The profile's Name line, or '' when there is no readable profile: then every named
+    person reads as the other side, which shows a row rather than hiding one."""
+    try:
+        return facts.owner_name(root)
+    except facts.Unreadable:
+        return ""
 
 
 def waiting_on_them(root: Path) -> dict:
@@ -170,6 +185,7 @@ def waiting_on_them(root: Path) -> dict:
     text, err = day_check._read(root / "data" / "job-pipeline.md")
     if text is None:
         return {"error": err, "rows": None}
+    owner = _owner_name(root)
     rows = []
     for cols in day_check.pipeline_rows(text):
         if len(cols) < 5:  # the header and separator rows match nothing below
@@ -179,8 +195,8 @@ def waiting_on_them(root: Path) -> dict:
             continue
         has_next = nxt not in ("", "—", "-")
         # The Next Action cell decides when there is one: a row whose stage says "awaiting
-        # read" but whose next action is Nick's ("Send deck to ...") is his move.
-        if THEIRS.search(nxt if has_next else stage):
+        # read" but whose next action is the user's ("Send deck to ...") is the user's move.
+        if THEIRS.search(nxt if has_next else stage, owner=owner):
             rows.append({"company": company, "next": (nxt if has_next else stage)[:90],
                          "updated": updated})
     return {"error": None, "rows": rows}
@@ -190,7 +206,7 @@ READ_ERRORS = (decision_write.Refusal, OSError, ValueError, KeyError, TypeError,
 
 
 def decisions_waiting(root: Path) -> dict:
-    """Build M (orchestration.md 2026-11-21 19:05): the open questions for Nick, read through
+    """Build M (orchestration.md 2026-11-21 19:05): the open questions for the user, read through
     decision_write's own listing, so the page and `decision_write.py list --json` cannot
     disagree (one reader, imported, never re-parsed here). The listing reads only; it routes
     each question from the board and never shows the sealed prediction. A failure is stated
@@ -327,13 +343,13 @@ def funnel_view(f: dict, day: dict) -> dict:
     week = {k: (counts.get(k) or {}).get("week") for k in ("applications", "sends", "replies")}
 
     rulings = f.get("rulings") or {}
-    # Only Nick's rulings are the R1 log (funnel-intake.md, Autonomy ladder): only they are
+    # Only the owner's rulings are the R1 log (funnel-intake.md, Autonomy ladder): only they are
     # counted, listed, and mark a cut. Entries by anyone else are counted apart, never mixed.
     all_rulings = rulings.get("rulings")
-    nick = None if all_rulings is None else [r for r in all_rulings if _by(r) == ""]
+    owners = None if all_rulings is None else [r for r in all_rulings if _by(r) == ""]
     # Joined on the full posting identity (Fable F4); a role_key that is not text is
     # skipped, never used as a dict key (Codex/Grok F1, round 2).
-    by_key = {r["role_key"]: r for r in (nick or []) if isinstance(r.get("role_key"), str)}
+    by_key = {r["role_key"]: r for r in (owners or []) if isinstance(r.get("role_key"), str)}
     cuts = f.get("cuts") or {}
     rows = None
     if cuts.get("cuts") is not None:
@@ -371,9 +387,9 @@ def funnel_view(f: dict, day: dict) -> dict:
         "scans_error": f.get("scans_error"),
         "fetch_failures": f.get("fetch_failures"),
         "cut_groups": groups,
-        "rulings": list(reversed(nick or []))[:MAX_ITEMS],
-        "ruling_count": None if nick is None else len(nick),
-        "other_entries": 0 if all_rulings is None else len(all_rulings) - len(nick),
+        "rulings": list(reversed(owners or []))[:MAX_ITEMS],
+        "ruling_count": None if owners is None else len(owners),
+        "other_entries": 0 if all_rulings is None else len(all_rulings) - len(owners),
         "rulings_error": rulings.get("error"),
         "rulings_bad_lines": rulings.get("bad_lines") or 0,
         "passed": f.get("passed") or {"error": "not read", "roles": None},
@@ -405,7 +421,7 @@ def drift_view(rq) -> dict:
         err = fd.get("error")
         if err and NO_RECORDS in str(err):
             lines.append("Fact records missing: no fact record is in any home yet, so no "
-                         "copy is checked (NEEDS-NICK N2).")
+                         "copy is checked (owner decision N2).")
         elif err:
             lines.append(f"Fact sweep could not run: {err}")
         else:
@@ -579,8 +595,8 @@ def _link(url, text) -> str:
 
 
 def _by(ruling: dict) -> str:
-    """'' for Nick's own ruling; ' (by claude)' otherwise. Only Nick's rulings earn R1
-    (funnel-intake.md, Autonomy ladder), so a ruling Claude made must not read as his."""
+    """'' for the owner's own ruling; ' (by claude)' otherwise. Only the owner's rulings earn R1
+    (funnel-intake.md, Autonomy ladder), so a ruling Claude made must not read as the owner's."""
     by = str(ruling.get("by") or "nick")
     return "" if by == "nick" else f" (by {_e(by)})"
 
@@ -604,13 +620,18 @@ def _decision_li(q: dict) -> str:
     head = _e(text if len(text) <= QUESTION_CHARS else text[:QUESTION_CHARS - 1].rstrip() + "\u2026")
     if q.get("group") == "time-bound" and q.get("by_date"):
         head += f' <span class="muted">by {_e(q["by_date"])}</span>'
+    # Q54 (2026-11-28): listing() withholds the lean and its data lines until the first pick.
+    withheld = q.get("lean_withheld") is True
     lean = (f"Lean: {_e(q['lean'])}" if q.get("lean")
             else '<span class="muted">blind: no lean shown</span>' if q.get("lean_shown") is False
+            else '<span class="muted">lean withheld until your first pick</span>' if withheld
             else '<span class="muted">no lean recorded</span>')
     # A sealed row can still carry a field of the wrong type (a hand edit that check reports
     # later); the page shows what it can rather than aborting the launchd job (Grok r1 F1).
     rests = q.get("rests_on") if isinstance(q.get("rests_on"), list) else []
     rests_html = (" ".join(f"<code>{_e(r)}</code>" for r in rests) if rests
+                  else '<span class="muted">data lines withheld until your first pick</span>'
+                  if withheld
                   else '<span class="muted">no data line recorded</span>')
     nothing = (f"<br>If nothing: {_e(q['if_nothing'])}" if q.get("if_nothing") else "")
     over = q.get("not_answered") if isinstance(q.get("not_answered"), dict) else {}
@@ -641,6 +662,12 @@ def _ladder_line(cls: str, c: dict) -> str:
     if c.get("shown_corrections"):
         n_sc = c["shown_corrections"]
         parts.append(f"{n_sc} shown-lean correction" + ("" if n_sc == 1 else "s"))
+    # A first pick feeds the rung only when attested (S6's --unseen rule); show both counts so
+    # an unattested pick is visible (S6 Fable r3 3.F3).
+    if c.get("first_picks"):
+        fp, fed = c["first_picks"], c.get("first_picks_fed")
+        parts.append(f"{fp} first pick" + ("" if fp == 1 else "s")
+                     + (f" ({fed} fed the rung)" if fed is not None else ""))
     return ", ".join(_e(x) for x in parts)
 
 

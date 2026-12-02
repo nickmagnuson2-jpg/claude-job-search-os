@@ -1,0 +1,42 @@
+# Fixture rows for tests/scripts/test_check_banned_phrase.py and the voice-hook tests:
+# the rows the shipped table held before 2026-11-29. Loaded as a PRIVATE table
+# (data/mannered-phrases.txt in a temp tree), never as a policy that ships.
+load[\s\-_–—]?bearing	all	the thing that matters
+connective tissue	authored	what actually connects them
+table stakes	authored	the minimum / what is expected
+moves? the needle	authored	changes the outcome
+earns? (?:its|their) keep	authored	still matters
+dials? (?:worth turning|to turn)	authored	a parameter worth varying
+low[\s\-]hanging fruit	authored	the easy wins
+boil the ocean	authored	do everything at once
+silver bullet	authored	a single fix
+double[\s\-]edged sword	authored	it cuts both ways: say how
+elephant in the room	authored	the thing nobody is saying
+tip of the iceberg	authored	a small part of it
+canary in the coal mine	authored	an early warning
+force multiplier	authored	it makes X faster: say how much
+punch(?:es|ing)? above its weight	authored	does more than its size predicts
+long pole in the tent	authored	the slowest step
+peel(?:ing)? (?:back )?the onion	authored	look at the next layer
+square the circle	authored	reconcile the two
+beating heart of	authored	the central part of
+tapestry of	authored	a mix of
+masterclass in	authored	an unusually good example of
+sea change	authored	a large change
+watershed moment	authored	a turning point
+writing on the wall	authored	the obvious outcome
+shine a light on	authored	show / reveal
+breathe new life into	authored	revive / restart
+paints? a picture	authored	shows / describes
+speaks volumes	authored	says a lot: say what
+a testament to	authored	evidence of
+underscores the importance	authored	shows that X matters
+lifeblood of	authored	essential to
+linchpin	authored	the part everything depends on
+cornerstone	authored	the basis / the foundation
+delve into	authored	look at / examine
+stark contrast	authored	a clear difference
+held hostage	authored	blocked by
+shape\s+of\s+(?:the|this|that|your|our|my|a|an)\s+(?:role|seat|gig|position|opportunity)(?!-)	authored	the role / the seat / what you described
+the\s+shape\s+(?:I|that\s+I|I'd)\s+(?:like|want|prefer|enjoy)	authored	name the attribute: scope, team, stage
+(?:role|seat|job|position)\s+rhymes\s+with	authored	is essentially a X role

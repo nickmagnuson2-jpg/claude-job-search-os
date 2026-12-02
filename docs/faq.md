@@ -1,4 +1,4 @@
-Last updated: 2026-10-23
+Last updated: 2026-12-01
 
 # FAQ
 
@@ -39,7 +39,7 @@ After `/import-cv` and `/setup-goals` (about ten minutes), the generative core w
 The skills themselves are covered by your Claude subscription. Optional third-party services are separately priced, mainly Exa (research skills and `/scan-contacts`). Skip them and the core search loop still runs.
 
 **Does it run on Linux or Windows?**
-The skills, scripts, and hooks are cross-platform (Python + markdown). The *background automation* (nine `launchd` job definitions in `tools/launchd/`, eight active and one disarmed, such as gmail-fetch, career-scan, and granola auto-debrief) uses macOS `launchd`; on Linux or Windows the interactive skills all work, but you would reimplement scheduling with cron or Task Scheduler.
+The skills, scripts, and hooks are cross-platform (Python + markdown). The *background automation* (the `launchd` jobs in `tools/launchd/`) is optional and macOS only. `bash tools/launchd/install.sh install` loads the default jobs (the daily career scan and the automation health check); every other job (mail, calendar and meeting-note readers, paid discovery runs, and the maintainer's memory and morning-page jobs) loads only when you arm it with `bash tools/launchd/install.sh arm <job>`. `bash tools/launchd/install.sh status` lists what is loaded, what is optional and what is disarmed. On Linux or Windows the interactive skills all work, but you would reimplement scheduling with cron or Task Scheduler.
 
 ---
 
@@ -93,7 +93,7 @@ One of two guards fired. Either you tried to write email-shaped content outside 
 Because that bypasses the voice anchoring and the provenance audit entirely. Email written outside the skills does not get tone-matched to your corpus or checked sentence-by-sentence, which is exactly the value those skills add. Use the skill.
 
 **It keeps removing my em dashes.**
-That is intentional. No em dashes appear in anything outgoing; the draft-voice hook blocks a draft containing one. Use commas, periods, or hyphens.
+That happens when your Voice Gate has an em-dash row, which `/setup-voice` adds when your own sent emails do not use them. The draft-voice hook then blocks a draft containing one. If you do use em dashes, remove that row from the `## Voice Gate` section of `framework/voice-reference.md`.
 
 **How does it learn my voice?**
 Three layers: a corpus of your actual sent email anchors tone (`framework/voice-reference.md`), raw dictation is preserved verbatim before any polish, and every draft is labeled by provenance so model-generated prose cannot silently stand in for your own. With no corpus and no dictation, it falls back to careful neutral prose rather than guessing at your voice.

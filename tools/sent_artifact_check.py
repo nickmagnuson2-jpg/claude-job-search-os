@@ -64,11 +64,14 @@ DEFAULT_DAYS = 7
 
 def cv_name_re(repo_root: Path) -> re.Pattern | None:
     """The CV filename rule for this repo's owner: MMDDYY-<stem>[-v<N>].pdf, the stem read
-    from data/profile.md through facts.owner_profile. None when the profile is missing or
-    has no Name: then no attachment passes as a CV, so it is flagged, never excused."""
+    from data/profile.md through facts.owner_profile. The profile is gitignored and exists
+    only in the main checkout, so it is read there even from a linked worktree (Fable run
+    10 F1). None when the profile is missing or has no Name: then no attachment passes as
+    a CV, so it is flagged, never excused."""
     import facts
+    from vault_paths import main_checkout
     try:
-        stem = facts.owner_profile(repo_root)["cv_stem"]
+        stem = facts.owner_profile(main_checkout(repo_root))["cv_stem"]
     except facts.Unreadable:
         return None
     if not stem:

@@ -119,12 +119,15 @@ def half_split(series: list[tuple[str, float]]) -> dict | None:
 
 
 def calibration(rows: list[dict]) -> dict:
-    """Agreement between Nick's read and Claude's read of interviewer signal."""
+    """Agreement between the user's read and Claude's read of interviewer signal. A row
+    counts when it holds exactly two reads, one labelled Claude and one labelled with any
+    other name: the user's own (it was the owner's first name only until S1 2026-11-29)."""
     agree = disagree = 0
     for r in rows:
-        found = re.findall(r"(high|med-high|med|low)[^/]*?\((Nick|Claude)\)",
+        found = re.findall(r"(high|med-high|med|low)[^/]*?\(([^()/]+?)\)",
                            r["signal_raw"], re.I)
-        if len(found) == 2:
+        claude = [f for f in found if f[1].strip().lower() == "claude"]
+        if len(found) == 2 and len(claude) == 1:
             if found[0][0].lower() == found[1][0].lower():
                 agree += 1
             else:

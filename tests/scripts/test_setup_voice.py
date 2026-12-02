@@ -149,7 +149,24 @@ def test_split_refuses_second_run(tmp_path):
 
 # ── check ────────────────────────────────────────────────────────────────────
 
-def test_check_consistent_holdout_passes(tmp_path):
+def _pin_gate(monkeypatch, tmp_path):
+    """Pin the gate setup_voice.check() scores with to a tmp reference holding the
+    owner's paste, and the phrase list to a missing tmp file. Unpinned, gate_hits
+    reads the main checkout's private framework/voice-reference.md and
+    data/user-phrases.txt, so these tests passed only where the owner's files are
+    installed (Fable 2026-12-01 F1, F2 on voice-corpus-1129)."""
+    cdv = sv.check_draft_voice
+    pin = tmp_path.parent / (tmp_path.name + "-pinned-gate")  # outside the corpus folder
+    pin.mkdir()
+    ref = pin / "voice-reference.md"
+    ref.write_text("# Voice\n\n" + cdv.owner_gate_text(), encoding="utf-8")
+    monkeypatch.setattr(cdv, "VOICE_REFERENCE", ref)
+    monkeypatch.setitem(cdv.load_user_table.__globals__, "USER_TABLE_PATH",
+                        pin / "no-user-list.txt")
+
+
+def test_check_consistent_holdout_passes(monkeypatch, tmp_path):
+    _pin_gate(monkeypatch, tmp_path)
     _write_corpus(tmp_path, [_plain(i) for i in range(8)])
     sv.split(tmp_path, k=3)
     report = sv.check(tmp_path)
@@ -172,7 +189,8 @@ def test_check_planted_off_voice_email_is_flagged(tmp_path):
     assert by_body["01-email.md"]["in_range"] < sv.MIN_IN_RANGE
 
 
-def test_check_reports_gate_hits_on_users_own_email(tmp_path):
+def test_check_reports_gate_hits_on_users_own_email(monkeypatch, tmp_path):
+    _pin_gate(monkeypatch, tmp_path)
     _write_corpus(tmp_path, [_plain(i) for i in range(6)])
     hold = tmp_path / "holdout"
     _write_corpus(hold, [_plain(10).replace("Thanks", "I genuinely appreciated it. Thanks")])
@@ -182,7 +200,8 @@ def test_check_reports_gate_hits_on_users_own_email(tmp_path):
     assert any("genuinely" in h for h in hits)
 
 
-def test_check_reports_stacked_really(tmp_path):
+def test_check_reports_stacked_really(monkeypatch, tmp_path):
+    _pin_gate(monkeypatch, tmp_path)
     _write_corpus(tmp_path, [_plain(i) for i in range(6)])
     hold = tmp_path / "holdout"
     _write_corpus(hold, [_plain(10) + " I really liked it and really mean it."])
@@ -680,3 +699,110 @@ def test_ingest_bound_counts_entries_whatever_their_case(tmp_path):
     assert report["kept"] == 1
     if (tmp_path / "000-SAME.md").exists():   # case-insensitive volume
         assert report["files"] == ["010-same.md"]
+
+
+# ── swarm-112926b S2: O10, N18, N21 (setup-voice) and O12, O17 (cold-outreach) ──
+SETUP_SKILL = ROOT / ".claude" / "skills" / "setup-voice" / "SKILL.md"
+COLD_SKILL = ROOT / ".claude" / "skills" / "cold-outreach" / "SKILL.md"
+
+
+def _known_conflict_template() -> str:
+    skill = SETUP_SKILL.read_text(encoding="utf-8")
+    m = re.search(r'"(Known conflict:[^"]*<pattern>[^"]*)"', skill)
+    assert m, "Step 5 must quote the Known conflict line with a <pattern> slot"
+    return m.group(1)
+
+
+def test_known_conflict_line_passes_the_banned_phrase_hook():
+    """O10: Step 5 writes this line into Voice Rules. Filled with a banned phrase, it
+    must pass check_banned_phrase.py, or the hook blocks the reference Write."""
+    import check_banned_phrase as cbp
+    # The tables the hook loads (main(): shipped table with allow_empty, plus the
+    # owner's private table). The shipped table ships with no rows and the private
+    # one exists only in the owner's checkout, so the row this test needs is planted
+    # here through the hook's own grammar: the test passes the same on any clone.
+    table = (cbp.load_table(cbp.TABLE_PATH, allow_empty=True) + cbp.load_private_table()
+             + cbp.parse_rows("load[\\s\\-_–—]?bearing\tall\tthe thing that matters\n",
+                              "planted row"))
+    line = _known_conflict_template().replace("<pattern>", "load-bearing")
+    body = "# Voice Reference\n\n## Voice Rules\n\n- " + line + "\n"
+    assert cbp.violations("framework/voice-reference.md", body, table) == []
+    # Planted control through the same call: the line without its ban wording blocks.
+    control = body.replace(line, "The draft check flags load-bearing, which you use.")
+    assert cbp.violations("framework/voice-reference.md", control, table) != []
+
+
+def test_setup_voice_does_not_preapprove_writes_into_the_corpus():
+    """N21: tools/setup_voice.py writes the corpus; the model never needs Write there."""
+    front = SETUP_SKILL.read_text(encoding="utf-8").split("---")[1]
+    assert "data/voice-corpus" not in front
+
+
+def test_setup_voice_dictated_answers_need_their_own_file_and_five_kept():
+    """N18: the answers go in a file of their own, and the ingest must report 5 kept."""
+    skill = SETUP_SKILL.read_text(encoding="utf-8")
+    step2 = skill.split("## Step 2")[1].split("## Step 3")[0]
+    assert "separate file" in step2
+    assert re.search(r"`kept`[^.]*\b5\b", step2), "Step 2 must check the ingest kept 5"
+
+
+def _cold_step(n: str, nxt: str) -> str:
+    skill = COLD_SKILL.read_text(encoding="utf-8")
+    return skill.split(f"### Step {n}:")[1].split(f"### Step {nxt}")[0]
+
+
+def test_cold_outreach_step0_names_the_voice_rules_section():
+    """O17: the reference /setup-voice writes has Voice Rules and Exemplars, no §3."""
+    step0 = _cold_step("0", "1")
+    assert "§3" not in step0
+    assert "Voice Rules section of `framework/voice-reference.md`" in step0
+    assert "style-guidelines.md now?" not in step0
+
+
+def test_cold_outreach_step3_reads_starters_and_prints_what_it_skipped():
+    """O12: a fresh clone has no framework/outreach-guide.md or content-rules; Step 3
+    falls back to the examples/ starter and prints each file it skipped."""
+    step3 = _cold_step("3", "4")
+    assert "examples/framework/outreach-guide.md" in step3
+    assert "Skipped (not installed):" in step3
+    assert "skip any that don't exist" not in step3
+
+
+def test_style_guidelines_carry_no_one_persons_corpus_measurement():
+    """O13: the tracked style guide holds rules for anyone; each user's measured voice
+    lives in their own gitignored voice-reference.md."""
+    text = (ROOT / "framework" / "style-guidelines.md").read_text(encoding="utf-8")
+    assert not re.search(r"per 100 words in corpus|labeled emails|canonical exemplar", text)
+    assert "Exemplar 5" not in text
+
+
+# ── S7 insertions (output/overnight-112926b/S7-staging/S2-step-texts.md): they describe
+# S7's staged hooks and tools/user_phrases_write.py, so this branch lands with or after S7.
+def test_cold_outreach_step0_enforces_a_promoted_phrase_through_the_writer():
+    step0 = _cold_step("0", "1")
+    item5 = step0.split("5. **If approved (Y):**")[1].split("6. **If declined (N):**")[0]
+    assert "tools/user_phrases_write.py add --phrase" in item5
+    assert "--lesson" in item5 and "reported to the user as printed" in item5
+
+
+def test_setup_voice_step4_writes_a_voice_gate_and_step5_reads_it():
+    # S7's revised 2b: the first wording ("remove it from the block") tripped the
+    # never-tell-the-user-to-delete tripwire above; the revision asks before a rewrite.
+    skill = SETUP_SKILL.read_text(encoding="utf-8")
+    step4 = skill.split("## Step 4")[1].split("## Step 5")[0]
+    step5 = skill.split("## Step 5")[1].split("## Step 6")[0]
+    assert "- **Voice Gate:** add a `## Voice Gate` section after Voice Rules." in step4
+    assert step4.index("- **Exemplars:**") < step4.index("- **Voice Gate:**") < step4.index("- Show the user")
+    assert "on their yes rewrite the Voice Gate block without that row." in step5
+
+
+def test_setup_voice_lays_out_both_connector_levels_and_their_cost():
+    """S2-1 (owner ruling 2026-11-29): two opt-in levels, both off by default; the user
+    picks after the skill states each one's cost. The values match the hook's."""
+    step1 = SETUP_SKILL.read_text(encoding="utf-8").split("## Step 1")[1].split("## Step 2")[0]
+    assert "`gmail_connector_access: off` by default" in step1
+    assert "`sent-search`" in step1 and "`read-threads`" in step1
+    assert "any thread in their mailbox becomes readable" in step1
+    assert "Never set or change the line for the user." in step1
+    template = (ROOT / "examples" / "data" / "email-sources.yaml").read_text(encoding="utf-8")
+    assert re.search(r"^gmail_connector_access: off$", template, re.M)

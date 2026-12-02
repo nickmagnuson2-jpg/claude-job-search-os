@@ -215,19 +215,23 @@ def title_matches(title: str, includes: list, excludes: list | None = None,
     return title_cut_reason(title, includes, excludes, allow_engineer) is None
 
 
-ROLE_LOCATION_PASS = ("sf", "bay", "unknown")   # remote-only is dropped (goals.md hard filter)
+# Bands a role passes on; nearby towns are dropped. Remote-only passes only under the
+# user's `remote: pass` (data/location.yaml); the default `drop` is the goals.md hard filter.
+ROLE_LOCATION_PASS = ("home", "region", "unknown")
 
 
 def geo_ok(location: str) -> bool:
-    """Whether a role's location clears the goals.md SF hard filter.
+    """Whether a role's location clears the user's location policy (data/location.yaml).
 
-    Drops anything outside the Bay, anything on the Peninsula / South Bay only, and
-    remote-only (goals.md hard filter; owner ruling, 2026-11-06). An SF office anywhere in a
-    multi-office string passes ("San Francisco or Remote" too). An empty location is
-    NOT dropped: unknown is not the same as disqualifying.
+    Passes home and region; drops a nearby town only, anything outside the policy, and
+    remote-only unless the policy says `remote: pass` (the default `drop` matches the owner
+    ruling of 2026-11-06). A home office anywhere in a multi-office string passes ("<home>
+    or Remote" too). An empty location is NOT dropped: unknown is not the same as
+    disqualifying. With no policy file every location is unknown and passes (G2).
     """
-    from tools.career_scanner.company_scorer import location_band
-    return location_band(location) in ROLE_LOCATION_PASS
+    from tools.career_scanner.company_scorer import location_band, remote_passes
+    band = location_band(location)
+    return band in ROLE_LOCATION_PASS or (band == "remote" and remote_passes())
 
 
 # The boards whose raw count is a count of postings (empty-board-drop-1121).
@@ -495,8 +499,12 @@ def scan_all_targets(repo_root: Path, dry_run: bool = False, today=None) -> dict
             time.sleep(0.5)
 
     # Score all roles
+    demo = bool(scoring_ctx.get("goals_demo"))
     for role in all_roles:
         role["score"] = None if stale else score_role(role, scoring_ctx)
+        if demo:   # ranked on the demo goals file: every role says so (O7)
+            from tools.career_scanner.scorer import DEMO_NOTE
+            role["goals_note"] = DEMO_NOTE
 
     # Pipeline history (owner ruling, 2026-11-06), the SAME check /scan-jobs runs: every role is
     # labelled; the same role already active in the pipeline is a duplicate (counted in
@@ -555,6 +563,7 @@ def scan_all_targets(repo_root: Path, dry_run: bool = False, today=None) -> dict
         # them (Grok F1, review r1): a count alone hides which roles they were.
         "skipped_repeat_roles": repeats,
         "goals_stale": stale,
+        "goals_demo": demo,
         "target_drift": drift,
         "location_filter": location_filter,
         "fit_overlay": fit_overlay,
