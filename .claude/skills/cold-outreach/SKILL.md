@@ -264,11 +264,11 @@ Follow channel constraints from `framework/outreach-guide.md`:
     fragments and a dropped mission beat. Regenerate from the matched exemplar, do not trim or pad.
 - 2–4 word subject line (<40 chars)
 - Short paragraphs, as many as the user's cold exemplars use
-- Structure:
-  1. **Connection hook** (1 sentence) — the "why you" + "why now"
-  2. **Credibility line** (1 sentence) — the "why me", impact not credentials
-  3. **Specific company/person reference** (1 sentence) — proves research
-  4. **Low-pressure ask** (1 sentence) — in the user's own ask form (guardrail 5 below)
+- Structure (the ask is in the first paragraph; guardrail 6 below):
+  1. **Connection hook** (1 sentence) — who the user is to this reader, the "why you" + "why now"
+  2. **Low-pressure ask** (1 sentence, same paragraph as the hook) — in the user's own ask form (guardrail 5 below)
+  3. **Credibility line** (1 sentence) — the "why me", impact not credentials
+  4. **Specific company/person reference** (1 sentence) — proves research
   5. **Gracious close** — warm sign-off, first name
 
 **LinkedIn connect request:**
@@ -290,6 +290,7 @@ Follow channel constraints from `framework/outreach-guide.md`:
 3. **One resonance beat, then the ask.** Two consecutive "why this resonates" paragraphs kill the ask for a 5-second scanner. Keep exactly ONE resonance beat, then the ask.
 4. **Tight + scannable (~5 seconds).** Cut surface repetition and any corpus-validated phrase that reads as filler *in this context* (corpus-validated ≠ always-keep). Cold email should be scannable fast.
 5. **Ask the way the user asks.** Follow the ask form in the user's `framework/voice-reference.md` (its Voice Rules, or how its Cold outreach exemplars ask: specific times, a calendar link, or an open question). If it states none, ask the user which they want for this send.
+6. **The ask is in the first paragraph (mandatory).** Count the paragraphs before the ask sentence. More than one: move the ask up into the first paragraph, right after the line that says who the user is, then let the credibility and research lines follow it. A busy reader may stop before the last paragraph and never see the request. If the user's own spine puts the ask later, keep their order and say so in the Step 8 block, so the choice is theirs and visible. Origin: skills-maintenance row SM-10 (2026-10-08: ten revisions of a re-engagement email to a CEO kept the ask as the closing paragraph because the skill's structure listed it late).
 
 ### Step 6b: Substance-Provenance Audit (mandatory)
 
