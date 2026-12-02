@@ -24,7 +24,6 @@ Usage:
   PYTHONIOENCODING=utf-8 python3 tools/personal_todo_write.py clear
 """
 import json
-import re
 import sys
 from datetime import date
 from pathlib import Path
@@ -32,6 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tools import vault_paths
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # siblings import as `tools.X` too
+import todo_read  # noqa: E402  (the to-do header rule: one source)
 from md_table import out_ok, parse_cols, safe_cell, table_insert_pos, write_atomic_or_exit  # noqa: E402
 
 DONE_HEADER = "| Task | Completed | Notes |"
@@ -64,13 +64,9 @@ def out_error(message: str) -> None:
 # ---------------------------------------------------------------------------
 
 def is_data_row(line: str) -> bool:
-    if not line.startswith("|"):
-        return False
-    if re.match(r"^\|\s*:?-+:?\s*\|", line):
-        return False
-    if line.startswith("| Task"):
-        return False
-    return True
+    """A to-do data row, by the one header rule in todo_read.is_row (first cell exactly
+    "Task"). A "| Task" prefix test here hid any to-do whose text starts with "Task"."""
+    return todo_read.is_row(line)
 
 
 def fmt_active(task: str, priority: str, due: str, status: str, notes: str) -> str:

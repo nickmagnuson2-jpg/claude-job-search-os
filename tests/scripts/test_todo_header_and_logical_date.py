@@ -159,3 +159,18 @@ def test_todo_write_has_no_calendar_date_stamp_left():
     # one date.today() allowed to remain.
     assert src.count("date.today()") == 1
     assert "find_mismatches(text, date.today())" in src
+
+
+# --- (4) the personal to-do writer uses the same header rule (Fable F4 on this branch) ----
+
+import personal_todo_write as ptw  # noqa: E402
+
+
+def test_personal_writer_counts_a_task_force_row():
+    assert ptw.is_data_row(TASK_ROW) is True
+    assert ptw.is_data_row(TASKS_ROW) is True
+
+
+def test_personal_writer_agrees_with_the_reader_on_every_line():
+    for line in FILE.splitlines() + ["|  Task  | Priority |", "| --- | --- |", "plain text"]:
+        assert ptw.is_data_row(line) == tr.is_row(line), line
