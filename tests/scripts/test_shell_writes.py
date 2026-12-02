@@ -304,7 +304,60 @@ def test_repo_tools_dir_refuses_a_broken_marker(repo_and_worktrees, tmp_path):
     assert not sw.is_repo_tools_dir(bad / "tools", main / "tools")
 
 
+def test_repo_tools_dir_refuses_with_false_not_none(repo_and_worktrees, tmp_path):
+    """`-> bool` is the contract the two hooks importing it rely on: every refusal is the
+    value False (long B (e) 2026-12-01 survivors: lines 252, 254, 258, 263, 279)."""
+    main, wt1, _ = repo_and_worktrees
+    assert sw.is_repo_tools_dir(wt1 / "scripts", main / "tools") is False      # not tools/
+    nogit = tmp_path / "nogit"
+    (nogit / "tools").mkdir(parents=True)
+    assert sw.is_repo_tools_dir(nogit / "tools", main / "tools") is False      # no .git file
+    bad = tmp_path / "bad"
+    (bad / "tools").mkdir(parents=True)
+    (bad / ".git").write_text("not a gitdir line\n", encoding="utf-8")
+    assert sw.is_repo_tools_dir(bad / "tools", main / "tools") is False        # no gitdir:
+    other = tmp_path / "other"
+    (other / ".git" / "worktrees" / "x").mkdir(parents=True)
+    (bad / ".git").write_text(f"gitdir: {other}/.git/worktrees/x\n", encoding="utf-8")
+    assert sw.is_repo_tools_dir(bad / "tools", main / "tools") is False        # another repo
+    (bad / ".git").write_text(f"gitdir: {main}/.git/worktrees/ghost\n", encoding="utf-8")
+    assert sw.is_repo_tools_dir(bad / "tools", main / "tools") is False        # no back-pointer
+
+
+def test_a_worktree_marker_must_start_with_lowercase_gitdir(repo_and_worktrees):
+    """git reads a .git file only when it starts with `gitdir: `; a marker spelled any
+    other way is not a worktree even when the rest of it points back correctly (long B (e)
+    2026-12-01 survivor: line 253 IF_FALSE)."""
+    main, wt1, _ = repo_and_worktrees
+    marker = wt1 / ".git"
+    line = marker.read_text(encoding="utf-8")
+    assert line.startswith("gitdir:")
+    assert sw.is_repo_tools_dir(wt1 / "tools", main / "tools")
+    marker.write_text("GITDIR:" + line[len("gitdir:"):], encoding="utf-8")
+    assert sw.is_repo_tools_dir(wt1 / "tools", main / "tools") is False
+
+
 # --- D6 (Nick 2026-11-29): which checkout of this repo holds a path ---------------------
+
+def test_checkout_root_of_ends_its_walk_at_the_filesystem_root(repo_and_worktrees, tmp_path):
+    """A path in no checkout walks up to / and stops there. A walk that never stops is a
+    hang, which a mutation run can only time out on; the alarm turns it into a failure.
+    Keep this test FIRST in the D6 block: mutation_check runs with -x in file order, and
+    the tests below also reach the walk (long B (e) 2026-12-01, line 301 IF_FALSE)."""
+    import signal
+
+    def hung(*_):
+        raise TimeoutError("checkout_root_of did not stop at the filesystem root")
+
+    main, _, _ = repo_and_worktrees
+    old = signal.signal(signal.SIGALRM, hung)
+    signal.setitimer(signal.ITIMER_REAL, 10)
+    try:
+        assert sw.checkout_root_of(tmp_path / "elsewhere" / "x.py", main / "tools") is None
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+
 
 def test_checkout_root_of_finds_main_and_worktrees(repo_and_worktrees, tmp_path):
     import os
@@ -335,3 +388,104 @@ def test_checkout_root_of_prefers_the_nearest_checkout(repo_and_worktrees):
            check=True)
     assert sw.checkout_root_of(inner / "tools" / "x.py", main / "tools") == \
         os.path.realpath(inner)
+
+
+# --- _PyWrites: rows for the long B (e) survivors of 2026-12-01 ---------------------------
+
+def _py_targets(src, fold_temp_dirs=False):
+    import ast
+    return sw._PyWrites(ast.parse(src), [], fold_temp_dirs=fold_temp_dirs).targets("/tmp/cwd")
+
+
+def _fresh(rest):
+    import tempfile
+    return tempfile.gettempdir().rstrip("/") + "/" + sw._FRESH_TEMP_DIR + rest
+
+
+def test_an_f_string_with_too_many_values_is_unknown():
+    """Past _PY_MAX_VALUES combinations an f-string is one unknown target, never 81
+    guesses and never a crash (lines 416 IF_FALSE, 417 RETURN_NONE)."""
+    src = "".join(f"a = 'a{i}'\nb = 'b{i}'\n" for i in range(9)) + "open(f'{a}{b}', 'w')\n"
+    assert _py_targets(src) == [sw._UNKNOWN]
+
+
+def test_a_second_import_under_the_same_name_is_not_trusted():
+    """A name imported twice with different meanings is rebound: fold() may not trust a
+    path constructor called through it (lines 457/458 Import, 469/470 ImportFrom)."""
+    assert _py_targets("import posixpath\nimport os.path as posixpath\n"
+                       "open(posixpath.join('a', 'b'), 'w')\n") is None
+    assert _py_targets("from os.path import join\nfrom posixpath import join\n"
+                       "open(join('a', 'b'), 'w')\n") is None
+    # control: one import of the same constructor folds
+    assert _py_targets("import posixpath\nopen(posixpath.join('a', 'b'), 'w')\n") == ["a/b"]
+
+
+def test_a_parameter_named_like_a_module_is_not_trusted():
+    """`def f(os)` rebinds os, so os.path.join is not followed (lines 473 IF_FALSE,
+    474 DROP_CALL)."""
+    assert _py_targets("import os\ndef f(os):\n    pass\n"
+                       "open(os.path.join('a', 'b'), 'w')\n") is None
+
+
+def test_with_temporary_directory_as_d_folds_to_a_fresh_directory():
+    """With fold_temp_dirs, `with TemporaryDirectory() as d` binds d to a fresh directory
+    under the temp dir (lines 483 IF_FALSE, 487 DROP_CALL, 491 NEGATE_CMP); without it, d
+    is unknown as before."""
+    src = "import tempfile\nwith tempfile.TemporaryDirectory() as d:\n    open(f'{d}/x.md', 'w')\n"
+    assert _py_targets(src, fold_temp_dirs=True) == [_fresh("/x.md")]
+    assert _py_targets(src) == [sw._UNKNOWN + "/x.md"]
+
+
+def test_mkdtemp_with_star_args_or_kwargs_is_unknown():
+    """`mkdtemp(*a)` and `mkdtemp(**kw)` may pass dir=, so the directory is unknown, not
+    the fresh default (lines 531 IF_FALSE, 532 NEGATE_CMP, 533 RETURN_NONE)."""
+    star = "import tempfile\na = []\nd = tempfile.mkdtemp(*a)\nopen(f'{d}/x', 'w')\n"
+    kw = "import tempfile\nkw = {}\nd = tempfile.mkdtemp(**kw)\nopen(f'{d}/x', 'w')\n"
+    assert _py_targets(star, fold_temp_dirs=True) == [sw._UNKNOWN + "/x"]
+    assert _py_targets(kw, fold_temp_dirs=True) == [sw._UNKNOWN + "/x"]
+    # control: no arguments is the fresh default
+    plain = "import tempfile\nd = tempfile.mkdtemp()\nopen(f'{d}/x', 'w')\n"
+    assert _py_targets(plain, fold_temp_dirs=True) == [_fresh("/x")]
+
+
+def test_mkdtemp_with_dir_folds_to_an_unknown_name_in_that_dir():
+    """`mkdtemp(dir='/tmp/q')` is some new folder inside /tmp/q (line 540 RETURN_NONE)."""
+    src = "import tempfile\nd = tempfile.mkdtemp(dir='/tmp/q')\nopen(f'{d}/x', 'w')\n"
+    assert _py_targets(src, fold_temp_dirs=True) == ["/tmp/q/" + sw._UNKNOWN + "/x"]
+
+
+def test_inside_answers_false_when_no_parent_is_of_the_kinds():
+    """`_inside -> bool`: a node with no parent of the given kinds is False (line 691)."""
+    import ast
+    w = sw._PyWrites(ast.parse("x = 1\n"), [])
+    assert w._inside(w.tree.body[0].value, (ast.For,)) is False
+
+
+def test_mkstemp_with_dir_writes_inside_that_dir():
+    """mkstemp's dir= places the new file; without it the place is unknown (line 654
+    NEGATE_CMP)."""
+    assert _py_targets("import tempfile\ntempfile.mkstemp(dir='/tmp/q')\n") == \
+        ["/tmp/q/" + sw._UNKNOWN]
+    assert _py_targets("import tempfile\ntempfile.mkstemp(suffix='.md')\n") == \
+        [sw._UNKNOWN + "/" + sw._UNKNOWN]
+
+
+# --- long B (e) 2026-12-01, survivor 222: `>&file` and `<>` are writes -------------------
+
+def test_command_write_targets_see_ampersand_greater_file_and_read_write():
+    """`>&word` whose word is a file writes stdout and stderr to it, and `<>` opens the
+    file read-write, creating it. Both reported no write target before this fix, so
+    `echo x >&tools/g.py` passed the guard unseen."""
+    assert _one("echo x >&out.md") == ["out.md"]
+    assert _one("echo x 1>&out.md") == ["out.md"]
+    assert _one("echo x 2>&err.log") == ["err.log"]
+    assert _one("echo x >&../tools/g.py") == ["../tools/g.py"]
+    assert _one("cat <> rw.md") == ["rw.md"]
+    assert _one("cat 3<> rw.md") == ["rw.md"]
+
+
+def test_command_write_targets_still_skip_descriptor_dups_and_reads():
+    """A descriptor word (`2`, `2-`, `-`) after `>&` is a dup or a close, not a file."""
+    for c in ("echo x >&2", "echo x 2>&1", "cmd >&-", "cmd 1>&2-", "cat <&0",
+              "cat < in.md", "cat <<< word", "cat 9< f", "cat <<EOF\nbody\nEOF"):
+        assert _one(c) == [], c

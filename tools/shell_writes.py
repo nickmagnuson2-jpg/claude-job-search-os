@@ -219,7 +219,11 @@ def simple_command_write_targets(cmd, env) -> list[str]:
     text = " ".join("'" + w.replace("'", "'\"'\"'") + "'" if q else shlex.quote(w)
                     for w, q in zip(cmd.words, quoted))
     for r in cmd.redirections:
-        if r.body is None and r.target and r.op.lstrip("0123456789&") in (">", ">>", ">|"):
+        # `>&word` with a FILE word writes stdout and stderr to it, and `<>` opens a file
+        # read-write, creating it; a descriptor word (`2`, `2-`, `-`) is a dup or a close.
+        base = r.op.lstrip("0123456789&")
+        if r.body is None and r.target and (base in (">", ">>", ">|", "<>") or (
+                base == ">&" and not re.fullmatch(r"\d+-?|-", r.target))):
             text += f" {r.op} {shlex.quote(r.target)}"
     return list(_pii.extract_write_targets(text, env)) if text.strip() else []
 
@@ -633,14 +637,12 @@ class _PyWrites:
                     return None                       # a chdir it cannot place
                 self.chdirs.append(os.path.expanduser(d))
                 self.chdir_nodes.append(n)
-                continue
             if q == _PY_FILETYPE:
                 if None in kw or any(isinstance(a, ast.Starred) for a in n.args):
                     return None
                 mode = n.args[0] if n.args else kw.get("mode")
                 if mode is not None and self._write_mode(mode):
                     out.append(_UNKNOWN)              # the path comes from the command line
-                continue
             if (q in _PY_OPENERS or q in _PY_WRITE_FUNCS or q in _PY_RUNNERS
                     or q in _PY_TEMP_FILES
                     or method in _PY_PATH_WRITES | _PY_PATH_MOVES | {"open"}) and (
@@ -652,7 +654,6 @@ class _PyWrites:
                     where = n.args[at] if len(n.args) > at else kw.get("dir")
                     out += [x.rstrip("/") + "/" + _UNKNOWN
                             for x in (self.fold(where) if where is not None else {_UNKNOWN})]
-                continue
             if q in _PY_OPENERS:
                 mode = n.args[1] if len(n.args) > 1 else kw.get("mode")
                 if mode is not None and self._write_mode(mode):    # no mode: read
