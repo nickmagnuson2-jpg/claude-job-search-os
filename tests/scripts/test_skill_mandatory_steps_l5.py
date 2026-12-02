@@ -52,3 +52,52 @@ def test_sm9_block_rewrite_step_sits_at_the_open_draft_call(skill):
     assert "re-check every claim in the rewritten sentence" in lowered
     # The origin row, so a later reader can find the fires.
     assert "SM-9" in step
+
+
+# --- SM-9 source fix: the voice hook's own BLOCK message says the same thing ---
+# The skill step reaches a session only if it reads that step; the hook's BLOCK
+# message is printed at the moment of every block, from any skill. The change is
+# staged under output/overnight-120126/L5-staging/ (brief rule 5): this test is red
+# on tools/ until the owner installs it, and green with STAGED_HOOKS_DIR pointed at
+# the staged copy.
+
+def test_sm9_voice_hook_block_message_requires_a_sourced_rewrite(monkeypatch, tmp_path, capsys):
+    import importlib.util
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import _voice_hooks_under_test as vh
+
+    script = vh.tools_dir() / "check_draft_voice.py"
+    spec = importlib.util.spec_from_file_location("check_draft_voice_l5_sm9", script)
+    cdv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cdv)
+
+    draft = tmp_path / ".pending-draft.txt"
+    draft.write_text("TO: a@example.com\nSUBJECT: hi\nBODY:\nI genuinely enjoyed it.\n",
+                     encoding="utf-8")
+    source = tmp_path / ".pending-draft.source"
+    source.write_text("draft-email\n2026-12-01T22:00:00\n", encoding="utf-8")
+    monkeypatch.setattr(cdv, "DRAFT_FILE", draft)
+    monkeypatch.setattr(cdv, "SOURCE_FILE", source)
+    monkeypatch.setattr(cdv, "PERSONAL_RECIPIENTS_FILE", tmp_path / "absent.txt")
+    # Pinned gate, never the real files (as in test_check_draft_voice_main._setup):
+    # the owner's gate text, which blocks "genuinely"; no per-user table.
+    voice_ref = tmp_path / "voice-reference.md"
+    voice_ref.write_text("# Voice\n\n" + cdv.owner_gate_text(), encoding="utf-8")
+    monkeypatch.setattr(cdv, "VOICE_REFERENCE", voice_ref)
+    monkeypatch.setitem(cdv.load_user_table.__globals__, "USER_TABLE_PATH",
+                        tmp_path / "no-user-list.txt")
+    monkeypatch.setattr(cdv, "read_hook_command",
+                        lambda: "PYTHONIOENCODING=utf-8 python3 tools/open_draft.py")
+    monkeypatch.delenv("DRAFT_OVERRIDE", raising=False)
+
+    with pytest.raises(SystemExit) as exc:
+        cdv.main()
+    err = capsys.readouterr().err
+    assert exc.value.code == 2, err
+    assert "voice anti-patterns" in err
+    lowered = err.lower()
+    assert "transcript" in lowered and "dictation" in lowered
+    assert "never a new claim" in lowered
+    assert "re-check every claim in the rewritten sentence" in lowered
