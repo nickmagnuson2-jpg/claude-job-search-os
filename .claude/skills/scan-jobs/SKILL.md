@@ -3,7 +3,7 @@ name: scan-jobs
 description: Scan a job portal for matching roles. The model fetches and copies listings; tools/scan_jobs.py dedupes, gates, scores and records them deterministically
 argument-hint: <portal-url-or-name> [search query]
 user-invocable: true
-allowed-tools: WebFetch(*), mcp__exa__web_fetch_exa, mcp__exa__web_search_exa, Read(*), Edit(.claude/skills/scan-jobs/cache.md), Write(.claude/skills/scan-jobs/cache.md), Read(data/job-pipeline.md), Write(output/scan-jobs/**), Bash(PYTHONIOENCODING=utf-8 python3 tools/scan_jobs.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/ats_board.py:*)
+allowed-tools: WebFetch(*), mcp__exa__web_fetch_exa, mcp__exa__web_search_exa, Read(*), Edit(.claude/skills/scan-jobs/cache.md), Write(.claude/skills/scan-jobs/cache.md), Read(data/job-pipeline.md), Bash(/usr/bin/grep -i:*), Write(output/scan-jobs/**), Bash(PYTHONIOENCODING=utf-8 python3 tools/scan_jobs.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/ats_board.py:*)
 ---
 
 # Scan Job Portal
@@ -158,6 +158,18 @@ PYTHONIOENCODING=utf-8 python3 tools/scan_jobs.py assess < output/scan-jobs/ads.
 It returns `found`, `cached` (already evaluated, skipped), `new` (each with `score` 1-10, `status`, `reason`), `propose_for_pipeline`, `skipped_repeats`, `rechecked_unchanged`, `rules_version`, `goals_stale` / `goals_last_reviewed` / `goals_age_days`, and `titles_warning`. **The score only ranks (owner ruling, 2026-11-06).** It failed the back-test that day (AUC 0.60 separating roles the user wanted from roles they passed on), so it never sets a status and never holds a role back. `status` is `listed` for every role that passes the location rule and `excluded` for one that fails it. The rule is the user's own `data/location.yaml` (its header explains it); with no such file every location passes. An unknown location passes, and a home office anywhere in a multi-office string passes. **If `titles_warning` is not null, show it first, word for word:** the scores are then all alike on the title dimension and rank nothing the user asked for. **If `goals_stale` is true, say so first:** `goals.md last reviewed <goals_last_reviewed> (<goals_age_days> days; limit 14): nothing is ranked until it is reviewed.` Every role is still returned in `new` with `score: null`. A role that passes the location rule is `listed` with an `unranked:` reason; a role that fails it stays `excluded` with `location excluded`, exactly as on fresh goals. Proposals come in the order found (target-drift-1106). Report the numbers exactly as returned. If `new` and `skipped_repeats` are both empty, say so and stop; a scan whose only hits are held-back repeats still lists them (Step 9).
 
 `(re-checked under new rules; was <status>)` in a `reason` marks a cached verdict this script wrote under older rules (`rules_version`) whose status has changed. `rechecked_unchanged` counts the ones whose status held. Rows written by hand in the cache are never re-judged. `record` writes a re-checked row over its old one, never as a second row.
+
+### Step 6b: Check outreach already in flight (mandatory, before Output)
+
+`scan_jobs.py` dedupes against the cache and the pipeline only. Outreach about a role can live only in `data/networking.md` or `data/outreach-log.md`, and a pipeline row for a different, closed role does not mean this role is untouched. For each distinct company in `new`:
+
+```bash
+/usr/bin/grep -i "<Company>" data/networking.md data/outreach-log.md
+```
+
+(`/usr/bin/grep`, because the shell's `grep` skips these gitignored files.) Read the latest dated entries. If outreach about this company exists, the role is not presented as a fresh find: append `(outreach: <date> <who>, from <file>)` to its Reason in Step 7 and say it first in its Step 9 proposal. Quote the date and name from the row, never from recall. A missing file is skipped and named in the Step 10 summary.
+
+Origin: skills-maintenance row SM-22 (2026-10-15: a role the user had re-engaged a contact about on 2026-09-23, logged only in networking.md, was listed as new).
 
 ### Step 7: Output
 

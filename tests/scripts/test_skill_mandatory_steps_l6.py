@@ -97,3 +97,24 @@ def test_sm19_supplied_facts_are_tagged_and_not_counted():
     assert "**Mark every fact you supply (mandatory, SM-19).**" in step3
     assert "[SUPPLIED: <where it came from>]" in step3
     assert "Never count it toward agreement between agents" in step3
+
+
+# --- SM-21: scan results go to the company note, not networking.md (/scan-contacts) ---
+
+def test_sm21_scan_contacts_writes_options_to_the_company_note():
+    text = _skill("scan-contacts")
+    step = _between(text, "### Step 6: Record the options in the company note", "### Step 7:")
+    assert "act_apply.py --repo-root . company-note-add <slug>" in step
+    assert "Never offer to add scan results to `data/networking.md`" in step
+    assert "Add any of these to data/networking.md" not in text
+    assert "Write(data/networking.md)" not in text.split("---", 2)[1]
+
+
+# --- SM-22: outreach in flight is checked before a role is shown as new (/scan-jobs) ---
+
+def test_sm22_scan_jobs_checks_networking_and_outreach_log_before_output():
+    text = _skill("scan-jobs")
+    step = _between(text, "### Step 6b: Check outreach already in flight (mandatory", "### Step 7: Output")
+    assert '/usr/bin/grep -i "<Company>" data/networking.md data/outreach-log.md' in step
+    assert "never from recall" in step
+    assert "Bash(/usr/bin/grep -i:*)" in text.split("---", 2)[1]
