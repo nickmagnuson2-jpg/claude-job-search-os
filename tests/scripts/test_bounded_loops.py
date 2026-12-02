@@ -66,6 +66,10 @@ ALLOWED: dict[tuple[str, str, int], str] = {
     ("tools/mutation_check.py", "acquire_run_lock", 0):
         "run-lock acquisition retry; ends on acquire or returns False at the monotonic "
         "deadline, checked on every failed attempt",
+    ("tools/suite_record.py", "_shared_ledger_lock", 0):
+        "lock acquisition retry; ends on acquire or raises LockTimeout at the monotonic "
+        "deadline, checked on every failed attempt (pinned by "
+        "test_suite_record_shared_lock_loop_raises_at_its_deadline)",
     ("tools/shell_tokens.py", "_read_heredoc_bodies", 0):
         "line scan over a string of length n; pos advances to the next line end + 1 on each "
         "pass and the first check breaks at pos >= n (condition-bounded)",
@@ -168,3 +172,61 @@ def test_no_stale_allowlist_entries():
     stale = [k for k in ALLOWED if k not in found]
     assert not stale, ("allowlist entries that match no loop (remove them, or a later loop "
                        f"in that function inherits the exemption): {stale}")
+
+
+# ------------------------------------------------------------------ pinned bounds
+
+
+def raises_at_deadline(source: str, qual: str, ordinal: int, exc: str) -> bool:
+    """True when loop #`ordinal` of `qual` holds an `if time.monotonic() >= deadline:` whose
+    body raises `exc(...)`. Lets an allowlist reason that names a deadline be checked against
+    the code, so deleting the bound fails a test (org 120126 ruling, 2026-12-01)."""
+    loops: list[ast.While] = []
+
+    def visit(node: ast.AST, q: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            cq = q
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                cq = child.name if q == "<module>" else f"{q}.{child.name}"
+            if (isinstance(child, ast.While) and _truthy_constant(child.test)
+                    and q == qual):
+                loops.append(child)
+            visit(child, cq)
+
+    visit(ast.parse(source), "<module>")
+    if len(loops) <= ordinal:
+        return False
+    for node in ast.walk(loops[ordinal]):
+        if not (isinstance(node, ast.If) and isinstance(node.test, ast.Compare)):
+            continue
+        c = node.test
+        left = c.left
+        if not (isinstance(left, ast.Call) and isinstance(left.func, ast.Attribute)
+                and left.func.attr == "monotonic" and isinstance(left.func.value, ast.Name)
+                and left.func.value.id == "time"):
+            continue
+        if not (len(c.ops) == 1 and isinstance(c.ops[0], ast.GtE)
+                and isinstance(c.comparators[0], ast.Name)
+                and c.comparators[0].id == "deadline"):
+            continue
+        if any(isinstance(s, ast.Raise) and isinstance(s.exc, ast.Call)
+               and isinstance(s.exc.func, ast.Name) and s.exc.func.id == exc
+               for b in node.body for s in ast.walk(b)):
+            return True
+    return False
+
+
+def test_suite_record_shared_lock_loop_raises_at_its_deadline():
+    """The ALLOWED entry for suite_record._shared_ledger_lock says the loop ends at a
+    monotonic deadline. Pin that: the loop must raise LockTimeout on
+    `time.monotonic() >= deadline`. Planted controls first, so the checker can fail."""
+    bounded = ("import time\ndef f(deadline):\n    while True:\n"
+               "        if time.monotonic() >= deadline:\n            raise LockTimeout('x')\n")
+    assert raises_at_deadline(bounded, "f", 0, "LockTimeout")
+    assert not raises_at_deadline(bounded.replace(">=", "<"), "f", 0, "LockTimeout")
+    assert not raises_at_deadline("def f(deadline):\n    while True:\n        pass\n",
+                                  "f", 0, "LockTimeout")
+    src = (TOOLS / "suite_record.py").read_text(encoding="utf-8")
+    assert raises_at_deadline(src, "_shared_ledger_lock", 0, "LockTimeout"), (
+        "suite_record._shared_ledger_lock's retry loop no longer raises LockTimeout at "
+        "time.monotonic() >= deadline; its ALLOWED reason in this file is then false")
