@@ -243,6 +243,16 @@ it. This section holds only what the gate cannot know.
    a small tool; one P0 in round 2, then one P1 per round from Codex while Grok was clean from
    round 5.
 
+0c. **Before committing a fix for a bypass finding, list the input class (mandatory).** When a
+   review finds that a validator, path check or ref parser lets one spelling through, do not
+   fix only that spelling. First write down every spelling of the same input (absolute and
+   relative paths, doubled separators, symlink and `/proc` aliases, `$HOME` and `~` forms,
+   ref and revision syntaxes, whichever apply), add a failing test for each spelling, and fix
+   them all in one commit. Fixing one spelling per round invites the next round to find the
+   next spelling, and each round's commit voids the reviews before it. Origin:
+   skills-maintenance row SM-26 (three sessions on 2026-11-25 each closed one spelling per
+   round for 3 to 4 rounds; occurrences 4).
+
 1. **Run `/audit-pii` before the last verification round, not after.** The audit commits
    nothing, but a scrub it finds needs a commit, and a commit makes the earlier reviews
    stale: the gate counts a review only if it was recorded at or after the newest commit

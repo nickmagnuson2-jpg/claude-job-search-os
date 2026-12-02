@@ -241,3 +241,20 @@ def test_sm25_gate_line_stays_empty_for_a_path_the_gate_ignores():
     inside = min(_gate_dates_as_date().values())
     assert _cv.gate_requirement(["data/x.md"], "codex", today=inside) == ""
     assert _cv.gate_requirement(None, "codex", today=inside) == ""
+
+
+# --- SM-26: before a validator fix is committed, list the input class with a test each ---
+
+SM26_LABEL = "0c. **Before committing a fix for a bypass finding, list the input class (mandatory).**"
+
+
+def test_sm26_blocked_push_lists_the_input_class_before_a_validator_fix():
+    section = _between(_skill("verify"), "## Ending a blocked push",
+                       "## Before relaying anything it says")
+    assert SM26_LABEL in section
+    step = section.split(SM26_LABEL, 1)[1].split("\n\n", 1)[0]
+    lowered = step.lower()
+    assert "every spelling" in lowered
+    assert "a failing test for each spelling" in lowered
+    assert "one commit" in lowered
+    assert "SM-26" in step
