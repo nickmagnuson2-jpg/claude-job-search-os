@@ -154,3 +154,14 @@ def test_sm4_route_offers_the_source_articles_entry():
     assert "**Offer the commonplace entry (mandatory on a wisdom-tier artifact, SM-4).**" in route
     assert '/remember "interesting: <title> <url>"' in route
     assert "data/source-articles/" in route
+
+
+# --- SM-20: reviewers read the shipped PDF text, not the Markdown export (/review-cv-deep) ---
+
+def test_sm20_reviewers_read_the_pdftotext_of_the_shipped_pdf():
+    step3 = _between(_skill("review-cv-deep"), "### Step 3: Launch Six Parallel Reviews", "#### Perspective 1:")
+    rule = step3.index("**Review the shipped CV, not the export (mandatory, SM-20).**")
+    assert rule < step3.index("**Context strategy")
+    assert "pdftotext -layout <cv>.pdf" in step3
+    assert "pypdf" in step3
+    assert "the extracted shipped text from the step above" in step3
