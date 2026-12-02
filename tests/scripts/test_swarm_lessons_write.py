@@ -203,3 +203,19 @@ def test_the_ledger_still_reads_a_row_whose_key_is_the_old_form(tmp_path):
     with an old-form key still carries a lesson worth reading."""
     import swarm_lessons_write as sw
     assert sw.validate(dict(GOOD_ROW, session="proj-a1-L4", at="2026-12-02T06:03:22+00:00")) == []
+
+
+
+def test_learning_ledger_reads_an_old_form_key_row_as_a_lesson(tmp_path):
+    """2171.F10: read through learning_ledger itself, not only validate()."""
+    import learning_ledger as ll
+    d = tmp_path / "output" / "lessons-1201"
+    d.mkdir(parents=True)
+    row = dict(GOOD_ROW, swarm="1201", session="proj-a1-L4", at="2026-12-02T06:03:22+00:00",
+               lesson="An old-form key still carries a lesson worth reading.")
+    (d / "lessons.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    (rec,) = [r for r in ll.read_swarm_lessons(tmp_path, mem) if r["ref"].endswith("lessons.jsonl:1")]
+    assert rec["occurrences"] == 1 and "row defect" not in rec["evidence"]
+    assert rec["what"].startswith("An old-form key")

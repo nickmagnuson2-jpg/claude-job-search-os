@@ -659,12 +659,14 @@ def test_lessons_path_comes_from_the_run_folder_name(tmp_path):
 def test_closeout_reports_each_step_per_session(tmp_path, capsys, monkeypatch):
     run, brief = _closeout_run(tmp_path)
     monkeypatch.setattr(sw, "_ps_output", lambda: "")
+    monkeypatch.setattr(sw, "suite_status", lambda root: {"rc": 0, "state": "free", "detail": {}})
     d = _ws(tmp_path, [])
     rc = sw.main(["--brief", str(brief), "--workstreams", str(d), "--since", "2026-11-28 12:00", "--no-suite",
                   "--done", "S1", "S2", "S10", "--closeout", "job-search-aa-111111", "job-search-bb-222222", "--json"])
     out = json.loads(capsys.readouterr().out)["closeout"]
     by = {r["session"]: r for r in out["sessions"]}
-    assert by["job-search-aa-111111"] == {"session": "job-search-aa-111111", "lessons": 1, "saved_readme": True, "ok": True}
+    assert {k: v for k, v in by["job-search-aa-111111"].items() if k != "info"} == {
+        "session": "job-search-aa-111111", "lessons": 1, "saved_readme": True, "ok": True}
     assert by["job-search-bb-222222"]["lessons"] == 0 and by["job-search-bb-222222"]["saved_readme"] is False
     assert out["processes_left"] == [] and out["ok"] is False
     assert rc == 1
@@ -673,6 +675,7 @@ def test_closeout_reports_each_step_per_session(tmp_path, capsys, monkeypatch):
 def test_closeout_fails_while_a_heavy_process_or_probe_runs(tmp_path, capsys, monkeypatch):
     run, brief = _closeout_run(tmp_path)
     monkeypatch.setattr(sw, "_ps_output", lambda: "  301   00:05 python3 tools/capacity_probe.py --every 60\n")
+    monkeypatch.setattr(sw, "suite_status", lambda root: {"rc": 0, "state": "free", "detail": {}})
     d = _ws(tmp_path, [])
     rc = sw.main(["--brief", str(brief), "--workstreams", str(d), "--since", "2026-11-28 12:00", "--no-suite",
                   "--done", "S1", "S2", "S10", "--closeout", "job-search-aa-111111"])
@@ -685,6 +688,7 @@ def test_closeout_fails_while_a_heavy_process_or_probe_runs(tmp_path, capsys, mo
 def test_closeout_all_clear_exits_0(tmp_path, capsys, monkeypatch):
     run, brief = _closeout_run(tmp_path)
     monkeypatch.setattr(sw, "_ps_output", lambda: "")
+    monkeypatch.setattr(sw, "suite_status", lambda root: {"rc": 0, "state": "free", "detail": {}})
     d = _ws(tmp_path, [])
     rc = sw.main(["--brief", str(brief), "--workstreams", str(d), "--since", "2026-11-28 12:00", "--no-suite",
                   "--done", "S1", "S2", "S10", "--closeout", "job-search-aa-111111"])
@@ -700,10 +704,107 @@ def test_closeout_counts_lessons_and_readme_under_old_form_aliases(tmp_path, cap
     (run / "saved" / "job-search-cc-L4").mkdir()
     (run / "saved" / "job-search-cc-L4" / "README.md").write_text("- y\n")
     monkeypatch.setattr(sw, "_ps_output", lambda: "")
+    monkeypatch.setattr(sw, "suite_status", lambda root: {"rc": 0, "state": "free", "detail": {}})
     d = _ws(tmp_path, [])
     rc = sw.main(["--brief", str(brief), "--workstreams", str(d), "--since", "2026-11-28 12:00", "--no-suite",
                   "--done", "S1", "S2", "S10", "--closeout", "job-search-cc-333333=job-search-cc-L4", "--json"])
     (row,) = json.loads(capsys.readouterr().out)["closeout"]["sessions"]
+    row.pop("info", None)
     assert row == {"session": "job-search-cc-333333", "aliases": ["job-search-cc-L4"], "lessons": 1,
                    "saved_readme": True, "ok": True}
     assert rc == 0
+
+
+
+# --- U9 (swarm-120126 L7c): Fable run 2171 fixes F1, F3, F4, F5, F9, F10 ----------------------
+
+@pytest.mark.parametrize("title,finished", [
+    ("S1: DONE, branch READY", True),
+    ("S1: close-out: lessons written", True),
+    ("S1: Close-out entry", True),
+    ("S1: Done-when check passes on main", False),   # 2171.F1
+    ("S1: done with unit 2, unit 3 next", False),     # 2171.F1
+    ("S1: unit 2 done", False),
+])
+def test_finished_needs_upper_case_done_or_close_out(title, finished):
+    h = sw.Heading(datetime(2026, 11, 28, 12, 10), "orchestration.md", title)
+    assert (sw.finished_labels({"S1": h}, ["S1"], []) == ["S1"]) is finished
+
+
+def _co(tmp_path, monkeypatch, capsys, ps="", suite_state="free", extra=(), fresh=True):
+    if fresh:
+        _closeout_run(tmp_path)
+    run = tmp_path / "output" / "swarm-120126"
+    brief = run / "brief.md"
+    monkeypatch.setattr(sw, "_ps_output", lambda: ps)
+    monkeypatch.setattr(sw, "suite_status", lambda root: {"rc": 0 if suite_state == "free" else 1,
+                                                          "state": suite_state, "detail": {}})
+    d = _ws(tmp_path, [])
+    rc = sw.main(["--brief", str(brief), "--workstreams", str(d), "--since", "2026-11-28 12:00",
+                  "--no-suite", "--done", "S1", "S2", "S10", "--closeout", "job-search-aa-111111", *extra])
+    return rc, capsys.readouterr().out, run
+
+
+def test_closeout_fails_while_the_suite_lock_is_held_with_no_suite_record_process(tmp_path, monkeypatch, capsys):
+    """2171.F3: a suite's pytest can outlive suite_record.py while holding the lock; ps shows no
+    suite_record, so the lock itself is asked."""
+    rc, out, _ = _co(tmp_path, monkeypatch, capsys, suite_state="held")
+    assert rc == 1 and "closeout: suite lock held" in out and "closeout: FAIL" in out
+
+
+def test_closeout_fails_when_the_suite_lock_cannot_be_read(tmp_path, monkeypatch, capsys):
+    rc, out, _ = _co(tmp_path, monkeypatch, capsys, suite_state="error")
+    assert rc == 1 and "closeout: suite lock error" in out
+
+
+def test_closeout_fails_when_ps_fails(tmp_path, monkeypatch, capsys):
+    """2171.F5: a failed ps is not an empty process table."""
+    rc, out, _ = _co(tmp_path, monkeypatch, capsys, ps=None)
+    assert rc == 1 and "closeout: processes left: ps failed" in out
+
+
+def test_processes_flag_says_ps_failed(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(sw, "_ps_output", lambda: None)
+    sw.main(_hb_args(tmp_path, "--processes"))
+    assert "proc: ps failed" in capsys.readouterr().out
+    sw.main(_hb_args(tmp_path, "--processes", "--json"))
+    assert json.loads(capsys.readouterr().out)["processes"] is None
+
+
+def test_ps_output_is_none_on_a_nonzero_exit(monkeypatch):
+    class R:
+        returncode, stdout = 1, ""
+    monkeypatch.setattr(sw.subprocess, "run", lambda *a, **k: R())
+    assert sw._ps_output() is None
+
+
+def test_closeout_names_a_missing_lessons_learned_file_as_info_only(tmp_path, monkeypatch, capsys):
+    """2171.F4 (org ruling): the jsonl row is required; rule 18's /lessons-learned .md file is
+    shown as INFO and never fails the run."""
+    rc, out, run = _co(tmp_path, monkeypatch, capsys)
+    les = tmp_path / "output" / "lessons-1201"
+    assert rc == 0 and "closeout: OK" in out
+    assert f"closeout: INFO job-search-aa-111111 has no /lessons-learned file {les / 'job-search-aa-111111.md'}" in out
+    (les / "job-search-aa-111111.md").write_text("# lessons\n", encoding="utf-8")
+    rc, out, _ = _co(tmp_path, monkeypatch, capsys, fresh=False)
+    assert rc == 0 and "INFO" not in out
+
+
+@pytest.mark.parametrize("name", ["Org-State.md", "ORG-STATE.MD", "org-state.md"])
+def test_write_state_refuses_org_state_md_in_any_case(tmp_path, capsys, name):
+    """2171.F9: APFS is case-insensitive, so Org-State.md is org-state.md."""
+    d = _done_ws(tmp_path)
+    with pytest.raises(SystemExit) as e:
+        sw.main(_args(tmp_path, d, "--write-state", str(tmp_path / name)))
+    assert e.value.code == 2
+
+
+def test_heartbeat_is_written_even_when_the_watch_then_crashes(tmp_path, monkeypatch):
+    """2171.F10: the heartbeat goes before the watch; a crash in the watch still leaves it."""
+    def boom(*a, **k):
+        raise RuntimeError("watch crashed")
+    monkeypatch.setattr(sw, "latest_headings", boom)
+    hb = tmp_path / "hb.txt"
+    with pytest.raises(RuntimeError):
+        sw.main(_hb_args(tmp_path, "--heartbeat", str(hb), "--org-id", "ORG t"))
+    assert HB_RE.match(hb.read_text(encoding="utf-8"))

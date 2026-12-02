@@ -126,7 +126,8 @@ def latest_headings(files: list[Path], labels: list[str], since: datetime,
 
 # A finished section (org ruling, swarm-120126 2026-12-01): its newest heading's title, after
 # '<X>:', starts with DONE or close-out. A later word 'done' ("unit 2 done") does not count.
-FINISHED_RE = re.compile(r"^[^:]+:\s*(DONE\b|close-?out\b)", re.IGNORECASE)
+# Case matters for DONE (Fable 2171.F1): 'Done-when check' and 'done with unit 2' are live work.
+FINISHED_RE = re.compile(r"^[^:]+:\s*(DONE\b|[Cc]lose-?out\b|CLOSE-?OUT\b)")
 
 
 def finished_labels(latest: dict[str, Heading], sections: list[str], done: list[str]) -> list[str]:
@@ -207,9 +208,14 @@ def suite_status(repo_root: Path) -> dict:
 HEAVY_SCRIPTS = ("mutation_check", "suite_record", "codex_verify")
 
 
-def _ps_output() -> str:
-    r = subprocess.run(["ps", "-axo", "pid=,etime=,command="], capture_output=True, text=True)
-    return r.stdout
+def _ps_output() -> str | None:
+    """ps text, or None when ps failed: an empty table from a failed ps must not read as 'no
+    heavy process' (Fable 2171.F5)."""
+    try:
+        r = subprocess.run(["ps", "-axo", "pid=,etime=,command="], capture_output=True, text=True)
+    except OSError:
+        return None
+    return r.stdout if r.returncode == 0 else None
 
 
 def heavy_processes(ps_text: str, scripts: tuple = HEAVY_SCRIPTS) -> list[dict]:
@@ -250,11 +256,15 @@ def default_lessons_path(run_dir: Path) -> Path:
     return run_dir.parent / f"lessons-{suffix}" / "lessons.jsonl"
 
 
-def closeout(run_dir: Path, lessons: Path, sessions: list[str], ps_text: str) -> dict:
+def closeout(run_dir: Path, lessons: Path, sessions: list[str], ps_text: str | None,
+             suite_state: str = "free") -> dict:
     """The brief's close-out steps per session: (1) at least one lessons row whose session field is
     exactly the key, (2) saved/<key>/README.md exists; and (3) for the run, no capacity_probe,
     mutation_check, suite_record or codex_verify process left (ps cannot say whose, so any one
-    fails the close-out)."""
+    fails the close-out), a failed ps fails it too (Fable 2171.F5), and the suite lock must be
+    free, since a suite's pytest can outlive suite_record.py while holding it (2171.F3).
+    Rule 18's /lessons-learned file, <lessons dir>/<key>.md, is reported as INFO only and never
+    fails the run (org ruling on 2171.F4): the jsonl row is the record a script reads."""
     counts: dict[str, int] = {}
     try:
         for line in lessons.read_text(encoding="utf-8").splitlines():
@@ -278,11 +288,16 @@ def closeout(run_dir: Path, lessons: Path, sessions: list[str], ps_text: str) ->
         if aliases:
             row["aliases"] = aliases
         row.update({"lessons": n, "saved_readme": readme, "ok": n >= 1 and readme})
+        if not any((lessons.parent / f"{k}.md").is_file() for k in names):
+            row["info"] = f"has no /lessons-learned file {lessons.parent / (key + '.md')}"
         rows.append(row)
-    left = [r for r in heavy_processes(ps_text, CLOSEOUT_SCRIPTS)]
-    return {"lessons_file": str(lessons), "sessions": rows,
-            "processes_left": [f"{r['pid']} {r['kind']}" for r in left],
-            "ok": all(r["ok"] for r in rows) and not left}
+    if ps_text is None:
+        left = ["ps failed"]
+    else:
+        left = [f"{r['pid']} {r['kind']}" for r in heavy_processes(ps_text, CLOSEOUT_SCRIPTS)]
+    return {"lessons_file": str(lessons), "sessions": rows, "processes_left": left,
+            "suite_lock": suite_state,
+            "ok": all(r["ok"] for r in rows) and not left and suite_state == "free"}
 
 
 def write_heartbeat(paths: list[Path], org_id: str) -> list[str]:
@@ -306,7 +321,8 @@ def write_heartbeat(paths: list[Path], org_id: str) -> list[str]:
     return failed
 
 
-def text_lines(rows, finished, show_all, suite, procs, cap_path, cap, bad, since, now) -> list[str]:
+def text_lines(rows, finished, show_all, suite, procs, cap_path, cap, bad, since, now,
+               ps_failed: bool = False) -> list[str]:
     """The tick's text view: printed to stdout, and the body of --write-state."""
     out = []
     for r in rows:
@@ -319,7 +335,9 @@ def text_lines(rows, finished, show_all, suite, procs, cap_path, cap, bad, since
         out.append("finished (hidden, --all shows): " + " ".join(finished))
     if suite is not None:
         out.append(f"suite: rc {suite['rc']} ({suite['state']}) {json.dumps(suite['detail'])[:160]}")
-    if procs is not None:
+    if ps_failed:
+        out.append("proc: ps failed")
+    elif procs is not None:
         for pr in procs:
             out.append(f"proc: {pr['pid']} {pr['kind']} {pr['etime']}  {pr['args'][:110]}")
         if not procs:
@@ -403,7 +421,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--org-id", default=None,
                     help="text after the stamp in the heartbeat, e.g. 'proj-org [abc123] ORG <run>'")
     a = ap.parse_args(argv)
-    if a.write_state is not None and a.write_state.name == "org-state.md":
+    # casefold: APFS is case-insensitive, so Org-State.md IS org-state.md (Fable 2171.F9)
+    if a.write_state is not None and a.write_state.name.casefold() == "org-state.md":
         ap.error("--write-state never writes org-state.md (the org's own notes); use org-watch.md")
     if a.heartbeat and not a.org_id:
         ap.error("--heartbeat needs --org-id (the session the standby would take over from)")
@@ -441,24 +460,31 @@ def main(argv: list[str] | None = None) -> int:
     cap = capacity_last_row(a.capacity) if a.capacity else None
     stale = any(r["flag"] == "STALE" for r in rows)
     ps_text = _ps_output() if (a.processes or a.closeout) else ""
-    procs = heavy_processes(ps_text) if a.processes else None
+    procs = heavy_processes(ps_text) if (a.processes and ps_text is not None) else None
     co = None
     if a.closeout:
         run_dir = a.brief.resolve().parent
-        co = closeout(run_dir, a.lessons or default_lessons_path(run_dir), a.closeout, ps_text)
+        lock = (suite if suite is not None else suite_status(root))["state"]
+        co = closeout(run_dir, a.lessons or default_lessons_path(run_dir), a.closeout, ps_text, lock)
 
     if a.json:
         print(json.dumps({"now": now.strftime("%Y-%m-%d %H:%M:%S"), "since": a.since.strftime(_ww.STAMP_FMT),
                           "workstreams": str(wsdir), "stale": stale, "labels": rows, "finished": finished, "suite": suite,
                           "bad_headings": bad, "processes": procs, "closeout": co, "capacity": cap, "capacity_file": str(a.capacity) if a.capacity else None,
                           "capacity_note": capacity_note(a.capacity) if a.capacity else None}, indent=1))
-    lines = text_lines(rows, finished, a.all, suite, procs, a.capacity, cap, bad, a.since, now)
+    lines = text_lines(rows, finished, a.all, suite, procs, a.capacity, cap, bad, a.since, now,
+                       ps_failed=a.processes and ps_text is None)
     if co is not None:
         for r in co["sessions"]:
             lines.append(f"closeout: {r['session']} lessons {r['lessons']} readme "
                          f"{'yes' if r['saved_readme'] else 'NO'} {'ok' if r['ok'] else 'FAIL'}")
+        for r in co["sessions"]:
+            if r.get("info"):
+                lines.append(f"closeout: INFO {r['session']} {r['info']} (rule 18; does not fail)")
         if co["processes_left"]:
             lines.append("closeout: processes left: " + ", ".join(co["processes_left"]))
+        if co["suite_lock"] != "free":
+            lines.append(f"closeout: suite lock {co['suite_lock']}")
         lines.append(f"closeout: {'OK' if co['ok'] else 'FAIL'} (lessons from {co['lessons_file']})")
     if not a.json:
         print("\n".join(lines))
