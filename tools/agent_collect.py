@@ -1,5 +1,7 @@
-import json, sys
+import json, sys, time
 from pathlib import Path
+
+from requests.exceptions import ConnectionError as NetworkError
 import sys as _sys
 _sys.path.insert(0, str(Path(__file__).resolve().parent))
 import inbox_lock
@@ -125,6 +127,29 @@ def append_inbox(block):
     return written
 
 
+# Gap 14 (wiring-gaps.md, 2026-12-02): the 2026-11-30 weekly run died on one DNS failure
+# resolving the Exa API, a requests ConnectionError, and lost a week of collection. One retry
+# after RETRY_WAIT_S; a second failure ends the run with one line (exit 1), not a traceback.
+RETRY_WAIT_S = 600
+_sleep = time.sleep   # tests replace this
+
+
+class NetworkDown(Exception):
+    """The Agent API was unreachable twice in a row for one preset."""
+
+
+def run_agent_retrying(client, preset):
+    args = (client, preset["query"], preset.get("output_schema"), preset.get("effort", "low"))
+    try:
+        return run_agent(*args)
+    except NetworkError:
+        _sleep(RETRY_WAIT_S)
+    try:
+        return run_agent(*args)
+    except NetworkError as exc:
+        raise NetworkDown(f"{type(exc).__name__}: {str(exc)[:160]}") from None
+
+
 def queue_fresh(preset, entity, candidates, today):
     """Write proposals to the discovery queue (tools/company_queue.py). False on failure,
     so the caller leaves them unseen and the next run proposes them again."""
@@ -154,8 +179,15 @@ def main():
         if not preset.get("monitor"):
             continue
         entity = preset.get("entity_type", "company")
-        res = run_agent(client, preset["query"], preset.get("output_schema"),
-                        preset.get("effort", "low"))
+        try:
+            res = run_agent_retrying(client, preset)
+        except NetworkDown as exc:
+            # Keep what the presets before this one found, then stop with one line.
+            write_seen(seen)
+            print(f"ERROR: agent_collect: preset {name}: Agent API unreachable after one "
+                  f"retry {RETRY_WAIT_S // 60} min later ({exc}); presets done: "
+                  f"{sorted(summary)}", file=sys.stderr)
+            sys.exit(1)
         if res["status"] != "completed":
             summary[name] = {"status": res["status"]}; continue
         cands = filter_known(struct_to_candidates(res["structured"], entity), known)
