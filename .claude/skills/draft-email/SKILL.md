@@ -425,6 +425,8 @@ This marker is read by the `check_draft_voice.py` PreToolUse hook to verify the 
 
 Then automatically run `python3 tools/open_draft.py` using the Bash tool. Show the output from the script to confirm it ran.
 
+**If `check_draft_voice.py` blocks the draft (mandatory):** change only the blocked phrase, and write its replacement from the call transcript or the user's dictation, never a new claim. Then re-check every claim in the rewritten sentence against its source, using the Step 5b labels: a rewrite that adds a fact, feeling or result no source holds is a `G`, so return to Step 4b and ask the user for those words. Refresh the marker and re-run `open_draft.py` in two calls, as above. Origin: skills-maintenance row SM-9 (fires 2026-11-18 and 2026-11-20: a rewrite after a block added an unsourced claim to a post-call thank-you).
+
 **Reply vs. new-email behavior** (handled by `open_draft.py` based on subject):
 - **New email** (subject does NOT start with `Re:`): script opens Gmail compose URL with `to`, `subject`, `body` pre-filled.
 - **Reply** (subject starts with `Re:`): Gmail compose URL doesn't thread into existing conversations (it opens a new compose with `Re:` prepended), so the script instead `pbcopy`s the body and prints instructions for the user to open the existing thread and paste. **Drafts of replies must still go through this flow** — the provenance marker and voice hook still gate.
