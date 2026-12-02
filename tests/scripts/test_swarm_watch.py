@@ -689,3 +689,21 @@ def test_closeout_all_clear_exits_0(tmp_path, capsys, monkeypatch):
     rc = sw.main(["--brief", str(brief), "--workstreams", str(d), "--since", "2026-11-28 12:00", "--no-suite",
                   "--done", "S1", "S2", "S10", "--closeout", "job-search-aa-111111"])
     assert rc == 0 and "closeout: OK" in capsys.readouterr().out
+
+
+def test_closeout_counts_lessons_and_readme_under_old_form_aliases(tmp_path, capsys, monkeypatch):
+    """U8: rows written under an old-form key ('job-search-aa-L4') are matched through KEY=ALIAS,
+    never by editing the append-only file."""
+    run, brief = _closeout_run(tmp_path)
+    les = tmp_path / "output" / "lessons-1201" / "lessons.jsonl"
+    les.write_text(les.read_text() + json.dumps({"session": "job-search-cc-L4", "lesson": "z" * 20}) + "\n")
+    (run / "saved" / "job-search-cc-L4").mkdir()
+    (run / "saved" / "job-search-cc-L4" / "README.md").write_text("- y\n")
+    monkeypatch.setattr(sw, "_ps_output", lambda: "")
+    d = _ws(tmp_path, [])
+    rc = sw.main(["--brief", str(brief), "--workstreams", str(d), "--since", "2026-11-28 12:00", "--no-suite",
+                  "--done", "S1", "S2", "S10", "--closeout", "job-search-cc-333333=job-search-cc-L4", "--json"])
+    (row,) = json.loads(capsys.readouterr().out)["closeout"]["sessions"]
+    assert row == {"session": "job-search-cc-333333", "aliases": ["job-search-cc-L4"], "lessons": 1,
+                   "saved_readme": True, "ok": True}
+    assert rc == 0

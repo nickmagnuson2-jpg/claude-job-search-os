@@ -266,10 +266,19 @@ def closeout(run_dir: Path, lessons: Path, sessions: list[str], ps_text: str) ->
     except OSError:
         pass
     rows = []
-    for key in sessions:
-        n = counts.get(key, 0)
-        readme = (run_dir / "saved" / key / "README.md").is_file()
-        rows.append({"session": key, "lessons": n, "saved_readme": readme, "ok": n >= 1 and readme})
+    for spec in sessions:
+        # KEY or KEY=ALIAS[,ALIAS...]: rows and saved folders written under an old-form key count
+        # for the session without editing the append-only lessons file (swarm-120126 L7 U8).
+        key, _, al = spec.partition("=")
+        aliases = [x for x in al.split(",") if x]
+        names = [key] + aliases
+        n = sum(counts.get(k, 0) for k in names)
+        readme = any((run_dir / "saved" / k / "README.md").is_file() for k in names)
+        row = {"session": key}
+        if aliases:
+            row["aliases"] = aliases
+        row.update({"lessons": n, "saved_readme": readme, "ok": n >= 1 and readme})
+        rows.append(row)
     left = [r for r in heavy_processes(ps_text, CLOSEOUT_SCRIPTS)]
     return {"lessons_file": str(lessons), "sessions": rows,
             "processes_left": [f"{r['pid']} {r['kind']}" for r in left],
@@ -385,7 +394,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--write-state", type=Path, default=None,
                     help="write the tick's text view to this generated file (never org-state.md)")
     ap.add_argument("--closeout", nargs="+", default=None, metavar="SESSION-REF",
-                    help="check the close-out steps for these session keys (lessons row, saved README, no heavy process)")
+                    help="check the close-out steps for these session keys (lessons row, saved README, no heavy process); "
+                         "KEY=ALIAS,ALIAS also counts rows and saved folders under old-form keys")
     ap.add_argument("--lessons", type=Path, default=None,
                     help="lessons.jsonl for --closeout (default: from the brief's run folder name)")
     ap.add_argument("--heartbeat", action="append", type=Path, default=[],
