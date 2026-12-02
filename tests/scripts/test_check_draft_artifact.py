@@ -137,7 +137,8 @@ def test_a_log_one_level_down_is_accepted(repo):
     assert cda.decide(draft(attach=["/tmp/p.pdf"], artifact=rel), repo) is None
 
 
-def test_nicks_waiver_in_the_log_passes(repo):
+def test_the_users_waiver_in_the_log_passes(repo):
+    """build_check.WAIVED reads the waiver line; the line's wording is that pattern's."""
     rel = log(repo, "waived: nick 2026-10-26 (a page for family)\n")
     assert cda.decide(draft(attach=["/tmp/p.pdf"], artifact=rel), repo) is None
 
