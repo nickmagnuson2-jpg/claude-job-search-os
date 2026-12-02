@@ -610,3 +610,24 @@ def test_write_state_failure_exits_2(tmp_path, capsys):
     d = _done_ws(tmp_path)
     rc = sw.main(_args(tmp_path, d, "--write-state", str(tmp_path / "missing" / "org-watch.md")))
     assert rc == 2 and "state not written:" in capsys.readouterr().err
+
+
+# --- U5 (swarm-120126 L7c): a section added mid-run through brief_write is watched -------------
+# The brief's Sections block is the one section list (brief One definition line); a lane added with
+# brief_write add-section must reach the tick with no second list to edit.
+
+def test_a_section_added_by_brief_write_is_watched(tmp_path, capsys):
+    import argparse
+    import brief_write as bw
+    text = BRIEF + "\n## Org work\n\n- org notes\n"
+    new = bw.edit_section(text, argparse.Namespace(id="L8", title="mid-run lane", moves="speed",
+                                                   field=[("Log file", "orchestration.md")]),
+                          replace=False)
+    assert sw.section_labels(new) == ["S1", "S2", "S10", "L8"]
+    brief = tmp_path / "brief.md"
+    brief.write_text(new, encoding="utf-8")
+    d = _ws(tmp_path, [_heading("2026-11-28 13:20", "L8: started mid-run")])
+    rc = sw.main(["--brief", str(brief), "--workstreams", str(d), "--since", "2026-11-28 12:00",
+                  "--now", "2026-11-28 13:30", "--no-suite", "--live", "L8", "--json"])
+    rows = {r["label"]: r for r in json.loads(capsys.readouterr().out)["labels"]}
+    assert rc == 0 and rows["L8"]["flag"] == "ok" and rows["L8"]["title"] == "L8: started mid-run"
