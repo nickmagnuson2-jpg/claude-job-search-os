@@ -1524,3 +1524,38 @@ def test_docs_row_names_coached_answers_and_the_profile_exit():
     sweep = _clause("sweep")
     assert "coaching/coached-answers/" in sweep
     assert "profile" in sweep and "missing" in sweep
+
+
+# ---------------------------------------------------------------- 1654.F5 (KB item 13)
+# A negation anywhere in the 4 words before a stale form held the hit: "Pat had no team as
+# Widget Intern" was excused because "no" governs "team". A negation now excuses only when
+# it governs the form: every word between them is an article, a saying or naming verb (and
+# the name after "call"/"describe"), a copula, or a word for the form itself ("title").
+
+@pytest.mark.parametrize("line", [
+    "Pat had no team as Widget Intern.",
+    "Pat never shipped as Widget Intern.",
+    "Not much changed when Pat became Widget Intern.",
+    "We avoided layoffs; Pat, Widget Intern.",
+    "Pat did not stay long as the Widget Intern.",
+])
+def test_a_negation_that_governs_another_word_does_not_excuse_the_form(cur, line):
+    assert len(counted(line, cur)) == 1, line
+
+
+@pytest.mark.parametrize("line", [
+    "Never use the title Widget Intern.",
+    "Pat was never the Widget Intern.",
+    "Do not write it as Widget Intern.",
+    "Wrong: Widget Intern.",
+    "Avoid Widget Intern.",
+    # Real-data shapes from the 2026-12-01 sweep diff (main checkout), with
+    # placeholder text: a negation naming a quoted phrase that holds the form, and one
+    # governing a slash list or a hyphenated modifier before it.
+    'Pat was an analyst, NOT "ran Widget Intern" work.',
+    'Do not say "led Widget Intern" in the pitch.',
+    "Fit gap: no paid/Widget Intern experience.",
+    "Fit gap: no hands-on paid/Widget Intern experience.",
+])
+def test_a_negation_that_governs_the_form_still_excuses(cur, line):
+    assert counted(line, cur) == [], line

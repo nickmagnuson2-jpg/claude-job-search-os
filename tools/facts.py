@@ -358,6 +358,57 @@ def _window(text_before: str) -> str:
     return " ".join(text_before[start:].split()[-GUARDRAIL_WINDOW:])
 
 
+# A negation in the window excuses the form only when it governs the form: every word between
+# the negation and the form is one of these. "Pat had no team as X" is not a ban on X ("no"
+# governs "team"; Fable 1654 F5, the 4-word window alone excused it). The error goes toward
+# reporting a line, never toward excusing a stale form.
+GOVERN_FILLER = {
+    "the", "a", "an", "this", "that", "it", "him", "her", "them", "me", "us", "you",
+    "as", "to", "be", "been", "being", "is", "was", "are", "were", "ever", "again",
+    "say", "said", "saying", "write", "wrote", "writing", "use", "used", "using", "list",
+    "put", "mention", "type", "spell", "print", "refer", "label",
+    "title", "titles", "form", "forms", "role", "name", "word", "phrase", "term", "line"}
+# After one of these, the person being named may sit between ("Never call Dr. Smith X").
+NAMING_VERBS = {"call", "called", "calling", "describe", "described", "describing",
+                "name", "named", "address", "introduce", "introduced"}
+_GOVERN_TOKEN = re.compile(r"[^\s\"'“”‘’*_()\[\]:,]+")
+
+
+def _open_quote(text: str) -> bool:
+    """A quote opened in `text` and not closed by its end: the form sits inside it."""
+    return text.count('"') % 2 == 1 or text.count("“") > text.count("”")
+
+
+def _governs(before: str) -> bool:
+    """A guardrail word in `before` whose remaining words up to the form are filler. Two
+    more shapes govern the form, both found in the real-data diff of 2026-12-01:
+    a quote opened after the negation and still open at the form ('NOT "ran X"': the ban
+    names the quoted phrase), and a phrase of list members or hyphenated modifiers
+    ('no hands-on paid/X')."""
+    for m in GUARDRAIL.finditer(before):
+        rest = before[m.end():]
+        if _open_quote(rest):
+            return True
+        names_ok = False
+        for tok in _GOVERN_TOKEN.findall(rest):
+            word = tok.lower()
+            if word in GOVERN_FILLER:
+                continue
+            if word.endswith("/") or re.fullmatch(r"[a-z]+(?:-[a-z]+)+", word):
+                continue
+            if word.endswith(".") and word.rstrip(".") in ABBREVIATIONS:
+                continue
+            if word in NAMING_VERBS:
+                names_ok = True
+                continue
+            if names_ok and tok[:1].isupper():
+                continue
+            break
+        else:
+            return True
+    return False
+
+
 def is_guardrail(line: str, rec: Record, related: list | None = None,
                  before: str | None = None, stale: str | None = None) -> bool:
     """A line naming a wrong form in order to ban it, or that also states a current form of
@@ -374,8 +425,11 @@ def is_guardrail(line: str, rec: Record, related: list | None = None,
     `stale` is the stale form itself: a related record's form that it already contains
     does not excuse the line. "Aide to the CWO ... worked with the CWO" names the same
     principal twice; it corrects nothing (Fable 1654 F1, the Monday prep's primary-proof
-    line). The record's own current forms still excuse."""
-    if GUARDRAIL.search(line if before is None else before):
+    line). The record's own current forms still excuse.
+
+    With `before`, the negation must also govern the form (_governs): "had no team as X"
+    does not excuse X (Fable 1654 F5)."""
+    if GUARDRAIL.search(line) if before is None else _governs(before):
         return True
     forms = list(rec.forms.values())
     forms += [v for r in (related or []) for v in r.forms.values()
