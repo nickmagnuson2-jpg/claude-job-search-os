@@ -123,6 +123,17 @@ def latest_headings(files: list[Path], labels: list[str], since: datetime,
     return latest
 
 
+# A finished section (org ruling, swarm-120126 2026-12-01): its newest heading's title, after
+# '<X>:', starts with DONE or close-out. A later word 'done' ("unit 2 done") does not count.
+FINISHED_RE = re.compile(r"^[^:]+:\s*(DONE\b|close-?out\b)", re.IGNORECASE)
+
+
+def finished_labels(latest: dict[str, Heading], sections: list[str], done: list[str]) -> list[str]:
+    """Sections that are finished, in brief order: named by --done, or newest heading DONE/close-out."""
+    return [s for s in sections
+            if s in done or (s in latest and FINISHED_RE.match(latest[s].title))]
+
+
 def classify(latest: dict[str, Heading], sections: list[str], live: set[str], org_labels: list[str],
              now: datetime, stale_min: float, org_stale_min: float) -> list[dict]:
     rows = []
@@ -275,6 +286,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-suite", action="store_true", help="skip the suite_record.py status call")
     ap.add_argument("--now", type=_time, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--done", nargs="+", default=[],
+                    help="sections the org has closed, whatever their newest heading says")
+    ap.add_argument("--all", action="store_true", help="show finished sections too (flag 'done')")
     ap.add_argument("--processes", action="store_true",
                     help="list running mutation_check / suite_record / codex_verify processes (display only)")
     ap.add_argument("--heartbeat", action="append", type=Path, default=[],
@@ -295,6 +309,9 @@ def main(argv: list[str] | None = None) -> int:
     unknown = sorted(live - set(sections))
     if unknown:
         ap.error(f"--live names labels not in the brief: {', '.join(unknown)}")
+    unknown_done = sorted(set(a.done) - set(sections))
+    if unknown_done:
+        ap.error(f"--done names labels not in the brief: {', '.join(unknown_done)}")
 
     # The heartbeat goes first: it says the org's tick ran, whatever the watch then finds.
     hb_failed = write_heartbeat(a.heartbeat, a.org_id) if a.heartbeat else []
@@ -304,7 +321,13 @@ def main(argv: list[str] | None = None) -> int:
     now = a.now or datetime.now()
     bad: list[str] = []
     latest = latest_headings(sorted(wsdir.glob("*.md")), sections + a.org, a.since, bad=bad)
-    rows = classify(latest, sections, live, a.org, now, a.stale_min, a.org_stale_min)
+    finished = finished_labels(latest, sections, a.done)
+    rows = classify(latest, sections, live - set(finished), a.org, now, a.stale_min, a.org_stale_min)
+    for r in rows:
+        if r["label"] in finished:
+            r["flag"] = "done"
+    if not a.all:
+        rows = [r for r in rows if r["label"] not in finished]
     suite = None if a.no_suite else suite_status(root)
     cap = capacity_last_row(a.capacity) if a.capacity else None
     stale = any(r["flag"] == "STALE" for r in rows)
@@ -312,7 +335,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.json:
         print(json.dumps({"now": now.strftime("%Y-%m-%d %H:%M:%S"), "since": a.since.strftime(_ww.STAMP_FMT),
-                          "workstreams": str(wsdir), "stale": stale, "labels": rows, "suite": suite,
+                          "workstreams": str(wsdir), "stale": stale, "labels": rows, "finished": finished, "suite": suite,
                           "bad_headings": bad, "processes": procs, "capacity": cap, "capacity_file": str(a.capacity) if a.capacity else None,
                           "capacity_note": capacity_note(a.capacity) if a.capacity else None}, indent=1))
     else:
@@ -322,6 +345,8 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(f"{r['label']:7} {r['ts'][11:]} {r['age_min']:5.0f} min {r['flag']:9} {r['file']}  "
                       f"{r['title'][:70]}")
+        if finished and not a.all:
+            print("finished (hidden, --all shows): " + " ".join(finished))
         if suite is not None:
             print(f"suite: rc {suite['rc']} ({suite['state']}) {json.dumps(suite['detail'])[:160]}")
         if procs is not None:

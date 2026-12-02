@@ -517,3 +517,58 @@ def test_without_processes_flag_ps_is_not_called(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(sw, "_ps_output", boom)
     sw.main(_hb_args(tmp_path, "--json"))
     assert json.loads(capsys.readouterr().out)["processes"] is None
+
+
+# --- U3 (swarm-120126 L7c): finished sections drop out of the tick ------------------------------
+# Org ruling 2026-12-01: finished = newest heading '<X>: DONE...' or a close-out entry, or --done X;
+# --all shows everything. A finished section is never STALE (no chase of a closed lane).
+
+def _done_ws(tmp_path):
+    return _ws(tmp_path, [
+        _heading("2026-11-28 12:10", "S1: DONE, branch READY"),
+        _heading("2026-11-28 12:10", "S2: close-out: lessons written, crons deleted"),
+        _heading("2026-11-28 12:10", "S10: unit 3 committed; not done yet"),
+    ])
+
+
+def _args(tmp_path, d, *extra):
+    return ["--brief", str(_brief(tmp_path)), "--workstreams", str(d), "--since", "2026-11-28 12:00",
+            "--now", "2026-11-28 13:30", "--no-suite", *extra]
+
+
+def test_done_and_closeout_headings_are_hidden_and_not_stale(tmp_path, capsys):
+    d = _done_ws(tmp_path)
+    rc = sw.main(_args(tmp_path, d, "--json"))
+    out = json.loads(capsys.readouterr().out)
+    assert [r["label"] for r in out["labels"]] == ["S10"]
+    assert out["finished"] == ["S1", "S2"]
+    assert rc == 1  # S10 is 80 minutes old and live: STALE; S1/S2 do not count
+
+
+def test_all_shows_finished_rows_flagged_done(tmp_path, capsys):
+    d = _done_ws(tmp_path)
+    sw.main(_args(tmp_path, d, "--json", "--all"))
+    flags = {r["label"]: r["flag"] for r in json.loads(capsys.readouterr().out)["labels"]}
+    assert flags == {"S1": "done", "S2": "done", "S10": "STALE"}
+
+
+def test_done_flag_marks_a_section_finished_whatever_its_heading(tmp_path, capsys):
+    d = _done_ws(tmp_path)
+    rc = sw.main(_args(tmp_path, d, "--done", "S10"))
+    out = capsys.readouterr().out
+    assert rc == 0 and not [l for l in out.splitlines() if l.startswith("S10 ")]
+    assert "finished (hidden, --all shows): S1 S2 S10" in out
+
+
+def test_done_flag_with_unknown_label_is_a_usage_error(tmp_path, capsys):
+    d = _done_ws(tmp_path)
+    with pytest.raises(SystemExit) as e:
+        sw.main(_args(tmp_path, d, "--done", "S99"))
+    assert e.value.code == 2
+    assert "--done names labels not in the brief: S99" in capsys.readouterr().err
+
+
+def test_the_word_done_later_in_a_title_does_not_finish_a_section(tmp_path, capsys):
+    d = _ws(tmp_path, [_heading("2026-11-28 12:10", "S1: unit 2 done; unit 3 next")])
+    sw.main(_args(tmp_path, d, "--json"))
+    assert json.loads(capsys.readouterr().out)["finished"] == []
