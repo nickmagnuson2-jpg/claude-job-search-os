@@ -320,12 +320,10 @@ def test_incomplete_payloads_do_not_block(payload):
 
 # --- known defects, pinned so a fix is visible ------------------------------
 
-def test_KNOWN_DEFECT_a_markdown_link_starting_with_the_is_blocked_as_a_placeholder():
-    """FALSE POSITIVE. `[the ...]` matches any markdown link text beginning with "the", so
-    "See [the full list](notes.md)" is blocked in every scoped file. This is the highest-
-    traffic FP surface in the hook. Pinned, not endorsed -- if this starts passing, the
-    regex was tightened and this test should be inverted."""
-    assert run(PREP, "See [the full list](notes.md) for the breakdown.").returncode == BLOCK
+def test_a_markdown_link_starting_with_the_is_not_a_placeholder():
+    """Was KNOWN_DEFECT (pinned BLOCK): `[the ...]` matched any markdown link text beginning
+    with "the". Inverted with the SU-20 fix, which skips a bracket followed by "](" ."""
+    assert run(PREP, "See [the full list](notes.md) for the breakdown.").returncode == ALLOW
 
 
 def test_KNOWN_DEFECT_the_hook_judges_its_own_test_fixtures():
@@ -344,3 +342,23 @@ def test_KNOWN_DEFECT_a_leading_horizontal_rule_makes_the_body_unscannable():
     up to the next rule discarded, and placeholders in it ship silently."""
     body = "---\n\nWe delivered x measurable outcomes.\n\n---\n\nTail is clean.\n"
     assert run(PREP, body).returncode == ALLOW, "defect fixed -- invert this test"
+
+
+# --- SU-20 (second-user audit): a markdown link is not a placeholder ----------------
+
+@pytest.mark.parametrize("body", [
+    "Read [the Acme blog post](https://example.com/blog/launch) before the call.",
+    "See [your onboarding guide](https://example.com/guide) for the steps.",
+    "Background: [the 2025 annual report](https://example.com/ar.pdf).",
+], ids=["the-link", "your-link", "the-link-with-year"])
+def test_a_markdown_link_whose_text_starts_with_the_or_your_is_allowed(body):
+    assert run(PREP, body).returncode == ALLOW, body
+
+
+@pytest.mark.parametrize("body", [
+    "I led [the migration project] across three teams.",
+    "I drove [your metric here] up by a lot.",
+    "Lead with [the Acme result] (source pending).",
+], ids=["bare-the", "bare-your", "space-before-paren"])
+def test_a_bracket_placeholder_not_followed_by_a_link_still_blocks(body):
+    assert run(PREP, body).returncode == BLOCK, body

@@ -7,9 +7,9 @@ other than the bio links) and no ARTIFACT: header saying what it is.
 
 Why this exists:
   An artifact that left by email with no build log is invisible to everything that reads the
-  logs (tools/build_check.py). Proposal 1c-S of the 2026-10-23 codify run, approved by Nick
+  logs (tools/build_check.py). Proposal 1c-S of the 2026-10-23 codify run, approved by the owner
   2026-10-26: the draft Claude stages is the one place a send can be stopped before Gmail.
-  It is partial by construction: Nick attaches files and presses Send himself, so a file
+  It is partial by construction: the user attaches files and presses Send themselves, so a file
   attached in Gmail never passes here. tools/sent_artifact_check.py finds those after the send.
 
 What passes:
@@ -18,8 +18,10 @@ What passes:
     under output/; the rule lives in tools/sent_artifact_check.py and is imported, not copied);
   - `ARTIFACT: none (<reason>)` with a reason, for a plain link such as a job posting;
   - `ARTIFACT: output/<slug>/BUILD-LOG.md` naming a log that exists with reader_ask filled or
-    Nick's waiver (read by tools/build_check.ask_state, the one reader of those lines).
-Any link counts, not a list of hosts, so a custom domain is caught. The bio links and the URL
+    the user's waiver (read by tools/build_check.ask_state, the one reader of those lines).
+The bio links are the gitignored tools/.sent-artifact-bio.json plus the LinkedIn and GitHub
+URLs in the user's data/profile.md (SU-14). Any link counts, not a list of hosts, so a
+custom domain is caught. The bio links and the URL
 pattern come from tools/sent_artifact_check.py, so the two checks agree on what a link is.
 
 Exit codes:
@@ -37,6 +39,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from build_check import ask_state  # noqa: E402
 from check_draft_voice import extract_body, is_open_draft_invocation, read_hook_command  # noqa: E402
+from vault_paths import main_checkout  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DRAFT_FILE = Path(__file__).parent / ".pending-draft.txt"
@@ -67,6 +70,25 @@ def _is_rendered_cv(path: str, cvs: set[str]) -> bool:
     return p.name in cvs and p.with_suffix(".yaml").is_file()
 
 
+def profile_bio(root: Path) -> set[str]:
+    """The user's own profile links (LinkedIn, GitHub) from data/profile.md, normalized the
+    way sent_artifact_check compares bio URLs. Second-user audit SU-14: the bio exemption
+    lived only in the gitignored tools/.sent-artifact-bio.json, which nothing seeds, so a
+    new user's own LinkedIn link blocked her draft. Empty when the profile is missing."""
+    import facts
+    from sent_artifact_check import normalize_url
+    try:
+        text = facts.read_profile(root)
+    except Exception:          # missing, unreadable or sealed: no profile links
+        return set()
+    out = set()
+    for label in ("LinkedIn", "GitHub"):
+        value = facts.profile_field(text, label)
+        if value and "." in value and " " not in value:
+            out.add(normalize_url(value))
+    return out
+
+
 def artifact_items(content: str, root: Path) -> list[str]:
     """Attachments that are not a rendered CV, and links that are not a bio link."""
     # Imported here, not at module level: sent_artifact_check pulls in gmail_fetch and
@@ -75,7 +97,11 @@ def artifact_items(content: str, root: Path) -> list[str]:
     from sent_artifact_check import URL_RE, cv_index, is_bio, load_bio
     attach, _, subject = headers(content)
     cvs = cv_index(root)
-    bio, _err = load_bio(root / "tools")
+    # The profile and the bio file are gitignored and exist only in the main checkout;
+    # output/ is read from the draft's own tree (Fable run 8 F2, run 9 F1).
+    main = main_checkout(root)
+    bio, _err = load_bio(main / "tools")
+    bio = bio | profile_bio(main)
     files = [a for a in attach if not _is_rendered_cv(a, cvs)]
     text = subject + "\n" + extract_body(content)
     links = []
@@ -174,6 +200,8 @@ def decide(content: str, root: Path = REPO_ROOT) -> str | None:
         "Add one line above BODY: in tools/.pending-draft.txt:\n"
         "  ARTIFACT: none (<reason>)               a plain link, such as a job posting\n"
         "  ARTIFACT: output/<slug>/BUILD-LOG.md    a page, demo or file built for this reader\n"
+        "Your own LinkedIn or GitHub link needs no header once it is on its line in\n"
+        "data/profile.md: `- **LinkedIn:** <url>` or `- **GitHub:** <url>` (/import-cv writes both).\n"
         "The log must have reader_ask filled (framework/artifact-workflow.md). A rendered CV\n"
         "passes without it. If this is a false positive, log it:\n"
         '  PYTHONIOENCODING=utf-8 python3 tools/friction_log.py append check_draft_artifact.py "FP: <what>"\n'

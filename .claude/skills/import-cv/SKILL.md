@@ -73,6 +73,8 @@ Extract and merge into this structure:
 - **Address:** [if available]
 - **Mobile:** [if available, or <!-- TODO: Add phone number -->]
 - **E-Mail:** [if available, or <!-- TODO: Add email -->]
+- **LinkedIn:** [profile URL if on the CV, or <!-- TODO: Add LinkedIn URL -->]
+- **GitHub:** [profile URL if on the CV, or <!-- TODO: Add GitHub URL -->]
 <!-- If the CV indicates freelance/self-employed status, add: -->
 <!-- - **Independent since:** [year] -->
 
@@ -100,6 +102,7 @@ Use whichever section applies:
 - If profile.md has a TODO and the CV provides the data, replace the TODO
 - If profile.md exists but lacks a field the template above has (a profile written before the `Location` line existed has none), add that line: the CV's value, or its TODO
 - If profile.md doesn't exist, create it with what the CV provides + TODOs for the rest
+- The LinkedIn and GitHub lines are how the draft check knows these links are the user's own: a draft carrying either URL passes only when it is on its line here
 - Compensation and availability are almost never on CVs — create TODO sections unless they're already filled in
 
 #### 3b: Skills (`data/skills.md`)

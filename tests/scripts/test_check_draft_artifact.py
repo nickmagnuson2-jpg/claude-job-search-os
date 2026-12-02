@@ -137,7 +137,8 @@ def test_a_log_one_level_down_is_accepted(repo):
     assert cda.decide(draft(attach=["/tmp/p.pdf"], artifact=rel), repo) is None
 
 
-def test_nicks_waiver_in_the_log_passes(repo):
+def test_the_users_waiver_in_the_log_passes(repo):
+    """build_check.WAIVED reads the waiver line; the line's wording is that pattern's."""
     rel = log(repo, "waived: nick 2026-10-26 (a page for family)\n")
     assert cda.decide(draft(attach=["/tmp/p.pdf"], artifact=rel), repo) is None
 
@@ -423,14 +424,203 @@ def test_loading_the_hook_does_not_load_gmail_fetch_or_bs4():
 
 def test_the_entry_point_on_a_non_draft_command_does_not_load_gmail_fetch():
     """The common path: an ordinary Bash command reaches main() and must exit 0 without the
-    import chain."""
-    code = ("import sys, io, json, runpy; sys.path.insert(0, sys.argv[1]); "
-            "sys.stdin = io.StringIO(json.dumps({'tool_name': 'Bash', 'hook_event_name': 'PreToolUse', "
-            "'tool_input': {'command': 'ls'}}));\n"
+    import chain. The payload goes in on the process's real stdin, as Claude Code sends it:
+    a StringIO swapped into sys.stdin has no fileno, so the hook could not read the command,
+    treated it as unknown and read the user's REAL staged draft (S3 fresh-clone run, 2026-11-29:
+    red whenever tools/.pending-draft.txt existed)."""
+    code = ("import sys, runpy; sys.path.insert(0, sys.argv[1]);\n"
             "try:\n    runpy.run_path(sys.argv[1] + '/check_draft_artifact.py', run_name='__main__')\n"
             "except SystemExit as e:\n    assert not e.code, e.code\n"
             "print(sorted(m for m in ('sent_artifact_check', 'gmail_fetch', 'bs4') if m in sys.modules))")
-    out = subprocess.run([sys.executable, "-c", code, str(SCRIPT.parent)],
+    payload = json.dumps({"tool_name": "Bash", "hook_event_name": "PreToolUse",
+                          "tool_input": {"command": "ls"}})
+    out = subprocess.run([sys.executable, "-c", code, str(SCRIPT.parent)], input=payload,
                          capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip().splitlines()[-1] == "[]"
+
+
+# --- SU-14 (second-user audit): the user's own profile links are bio links ---------------
+
+@pytest.fixture
+def new_user(tmp_path: Path) -> Path:
+    """A fresh clone: no tools/.sent-artifact-bio.json, a profile with her own links."""
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "profile.md").write_text(
+        "# Profile\n\n- **Name:** Robin Roe\n"
+        "- **LinkedIn:** https://www.linkedin.com/in/robin-roe-example/\n"
+        "- **GitHub:** github.com/robin-roe-example\n", encoding="utf-8")
+    return tmp_path
+
+
+@pytest.mark.parametrize("link", ["https://www.linkedin.com/in/robin-roe-example",
+                                  "linkedin.com/in/robin-roe-example/",
+                                  "https://github.com/robin-roe-example"])
+def test_her_own_profile_link_passes_without_a_bio_file(new_user, link):
+    assert cda.decide(draft(f"Robin\n{link}\n"), new_user) is None
+
+
+def test_a_different_linkedin_profile_still_blocks(new_user):
+    assert cda.decide(draft("See linkedin.com/in/someone-else-example\n"), new_user)
+
+
+def test_a_path_under_her_profile_link_still_blocks(new_user):
+    """Exact match only, as for the bio file: a post under the profile is an artifact."""
+    assert cda.decide(
+        draft("Post: linkedin.com/in/robin-roe-example/recent-activity\n"), new_user)
+
+
+def test_no_profile_means_no_profile_links(tmp_path):
+    (tmp_path / "tools").mkdir()
+    assert cda.decide(draft("linkedin.com/in/robin-roe-example\n"), tmp_path)
+
+
+def test_the_bio_file_and_the_profile_are_both_read(new_user):
+    (new_user / "tools" / ".sent-artifact-bio.json").write_text(
+        json.dumps({"bio_urls": ["bio-site.example.com"]}))
+    body = "bio-site.example.com | linkedin.com/in/robin-roe-example\n"
+    assert cda.decide(draft(body), new_user) is None
+
+
+def test_a_profile_field_that_is_not_a_link_adds_no_bio_link(tmp_path):
+    """Only a value that looks like a URL (a dot, no spaces) becomes a bio link: a
+    placeholder sentence or an empty field must not widen the exemption."""
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "profile.md").write_text(
+        "# Profile\n\n- **LinkedIn:** will add later\n"
+        "- **GitHub:** github.com/robin-roe-example\n", encoding="utf-8")
+    assert cda.profile_bio(tmp_path) == {cda_normalize("github.com/robin-roe-example")}
+
+
+def cda_normalize(url):
+    from sent_artifact_check import normalize_url
+    return normalize_url(url)
+
+
+# --- Fable run 8 F1: the profile lines come from the /import-cv template ------------------
+
+IMPORT_CV = REPO_ROOT / ".claude" / "skills" / "import-cv" / "SKILL.md"
+HER_LINK = "https://www.linkedin.com/in/robin-roe-example/"
+
+
+def _template_line(label: str) -> str:
+    """The `- **<label>:**` line of the /import-cv profile template."""
+    lines = [l for l in IMPORT_CV.read_text(encoding="utf-8").splitlines()
+             if l.startswith(f"- **{label}:**")]
+    assert len(lines) == 1, (label, lines)
+    return lines[0]
+
+
+def _profile_from_template(tmp_path: Path, linkedin: str | None) -> Path:
+    """A profile as /import-cv writes it: the LinkedIn line filled from the CV, or left as
+    the template's TODO when the CV has no link."""
+    _template_line("LinkedIn")
+    line = f"- **LinkedIn:** {linkedin or '<!-- TODO: Add LinkedIn URL -->'}"
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "profile.md").write_text(
+        f"# Profile\n\n- **Name:** Robin Roe\n{line}\n", encoding="utf-8")
+    return tmp_path
+
+
+def test_the_import_cv_template_writes_the_link_lines():
+    for label in ("LinkedIn", "GitHub"):
+        assert "TODO" in _template_line(label), label
+
+
+def test_her_link_from_an_import_cv_profile_passes(tmp_path):
+    root = _profile_from_template(tmp_path, HER_LINK)
+    assert cda.decide(draft(f"Robin\n{HER_LINK}\n"), root) is None
+
+
+def test_without_the_profile_line_the_block_names_it(tmp_path):
+    root = _profile_from_template(tmp_path, None)
+    msg = cda.decide(draft(f"Robin\n{HER_LINK}\n"), root)
+    assert msg and "data/profile.md" in msg and "- **LinkedIn:**" in msg, msg
+
+
+# --- Fable run 8 F2: a linked worktree reads the main checkout's profile ------------------
+
+def test_a_linked_worktree_reads_the_main_checkouts_profile(tmp_path):
+    """The profile is gitignored and lives in the main checkout only, so the hook run from a
+    linked worktree's tools/ must read it there, as check_prep_doc does."""
+    import os
+    import shutil
+    main = tmp_path / "main"
+    (main / ".git" / "worktrees" / "wt").mkdir(parents=True)
+    _profile_from_template(main, HER_LINK)
+    wt = tmp_path / "wt"
+    shutil.copytree(SCRIPT.parent, wt / "tools", ignore=shutil.ignore_patterns("__pycache__", ".*"))
+    (wt / ".git").write_text(f"gitdir: {main / '.git' / 'worktrees' / 'wt'}\n", encoding="utf-8")
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import check_draft_artifact as c; "
+            "print(c.decide(sys.stdin.read()))")
+    r = subprocess.run([sys.executable, "-c", code, str(wt / "tools")],
+                       input=draft(f"Robin\n{HER_LINK}\n"), capture_output=True, text=True,
+                       timeout=60, env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    assert r.returncode == 0 and r.stdout.strip() == "None", (r.stdout, r.stderr)
+
+
+# --- Fable run 9 F1: only the profile and the bio file come from the main checkout --------
+
+def _linked_worktree(tmp_path: Path) -> tuple[Path, Path]:
+    """main/ with a .git dir and wt/ whose .git file points at it, the hook copied to wt/tools."""
+    import shutil
+    main, wt = tmp_path / "main", tmp_path / "wt"
+    (main / ".git" / "worktrees" / "wt").mkdir(parents=True)
+    shutil.copytree(SCRIPT.parent, wt / "tools", ignore=shutil.ignore_patterns("__pycache__", ".*"))
+    (wt / ".git").write_text(f"gitdir: {main / '.git' / 'worktrees' / 'wt'}\n", encoding="utf-8")
+    return main, wt
+
+
+def _decide_from(wt: Path, content: str) -> str:
+    import os
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import check_draft_artifact as c; "
+            "print(c.decide(sys.stdin.read()))")
+    r = subprocess.run([sys.executable, "-c", code, str(wt / "tools")], input=content,
+                       capture_output=True, text=True, timeout=60,
+                       env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+def test_a_build_log_in_the_worktree_clears_a_draft_staged_there(tmp_path):
+    main, wt = _linked_worktree(tmp_path)
+    rel = log(wt, FILLED)
+    assert _decide_from(wt, draft(attach=["/tmp/p.pdf"], artifact=rel)) == "None"
+
+
+def test_a_filled_log_in_main_does_not_clear_an_unfilled_worktree_log(tmp_path):
+    main, wt = _linked_worktree(tmp_path)
+    log(main, FILLED)
+    rel = log(wt, "# Build log\nreader: Casey Doe\n")
+    assert _decide_from(wt, draft(attach=["/tmp/p.pdf"], artifact=rel)) != "None"
+
+
+def _cv_in(root: Path) -> Path:
+    """A rendered CV for the profile name Casey Doe (stem 'doe'), PDF with its RenderCV YAML."""
+    (root / "output" / "acme").mkdir(parents=True, exist_ok=True)
+    (root / "output" / "acme" / "102626-doe.yaml").write_text("cv: {}")
+    cv = root / "output" / "acme" / "102626-doe.pdf"
+    cv.write_bytes(b"%PDF")
+    return cv
+
+
+def test_a_rendered_cv_built_in_the_worktree_passes_with_the_profile_in_main(tmp_path):
+    """Fable run 10 F1: the CV name comes from the main checkout's profile (gitignored, the
+    only copy); the CV itself is found under the draft's own tree."""
+    main, wt = _linked_worktree(tmp_path)
+    (main / "data").mkdir()
+    (main / "data" / "profile.md").write_text("# Profile\n\n- **Name:** Casey Doe\n")
+    cv = _cv_in(wt)
+    assert _decide_from(wt, draft(attach=[str(cv)])) == "None"
+
+
+def test_a_profile_only_in_the_worktree_does_not_name_the_cv(tmp_path):
+    """The CV name is read where the profile and bio file are read, the main checkout, so a
+    stray worktree copy of data/profile.md does not excuse an attachment (run 10 F1)."""
+    main, wt = _linked_worktree(tmp_path)
+    (wt / "data").mkdir()
+    (wt / "data" / "profile.md").write_text("# Profile\n\n- **Name:** Casey Doe\n")
+    cv = _cv_in(wt)
+    out = _decide_from(wt, draft(attach=[str(cv)]))
+    assert out.startswith("BLOCKED check_draft_artifact") and "102626-doe.pdf" in out, out
