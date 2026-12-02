@@ -50,8 +50,9 @@ def _clone(tmp_path, *, voice_reference=None, user_list=None):
     _copy_tools(REPO_TOOLS, tools)
     staged = os.environ.get("STAGED_HOOKS_DIR")
     if staged:
-        for candidate in Path(staged).glob("check_*.py"):
-            shutil.copyfile(candidate, tools / candidate.name)
+        for pattern in ("check_*.py", "mannered-phrases.txt"):
+            for candidate in Path(staged).glob(pattern):
+                shutil.copyfile(candidate, tools / candidate.name)
     for leftover in (".pending-draft.txt", ".pending-draft.source", ".personal-recipients.txt"):
         (tools / leftover).unlink(missing_ok=True)
     if voice_reference is not None:
@@ -81,18 +82,46 @@ def _voice_ref(gate=""):
             + "\n## Exemplars\n\n### Cold outreach\n> Hi there.\n")
 
 
-# --- owner's rules: unchanged without a Voice Gate ------------------------------------
+# --- no fallback to the owner's rules (owner ruling 2026-11-29, 20:07/20:12) ----------
+# A user's voice rules come from that user's own email corpus. Without a Voice Gate
+# only the user's own phrase list judges their drafts; the owner keeps his rules as his
+# own gate.
 
-def test_without_a_voice_gate_the_owners_rules_run(tmp_path):
+def test_without_a_voice_gate_the_owners_rules_do_not_run(tmp_path):
     root = _clone(tmp_path, voice_reference=_voice_ref())
     code, err = _draft(root, OWNER_ONLY_BODY)
-    assert code == 2, err
-    assert "em-dash" in err and "semicolon" in err, err
+    assert code == 0, f"judged by the owner's rules without a Voice Gate: {err!r}"
 
 
-def test_without_a_voice_reference_file_the_owners_rules_run(tmp_path):
+def test_without_a_voice_reference_file_the_owners_rules_do_not_run(tmp_path):
     root = _clone(tmp_path)
-    assert _draft(root, OWNER_ONLY_BODY)[0] == 2
+    assert _draft(root, OWNER_ONLY_BODY)[0] == 0
+
+
+def test_without_a_voice_gate_their_phrase_list_still_blocks(tmp_path):
+    root = _clone(tmp_path, user_list="\\bper my last\\b\tall\task the question again plainly\n")
+    code, err = _draft(root, "Per my last note, here it is.\n")
+    assert code == 2 and "ask the question again plainly" in err, err
+
+
+def _owner_paste():
+    """owner_gate_text() of the hook under test, from a throwaway clone's tools/."""
+    import importlib.util
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        root = _clone(Path(d))
+        spec = importlib.util.spec_from_file_location(
+            "cdv_paste", root / "tools" / "check_draft_voice.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.owner_gate_text()
+
+
+def test_the_owners_paste_keeps_his_rules(tmp_path):
+    root = _clone(tmp_path, voice_reference=_voice_ref(_owner_paste()))
+    code, err = _draft(root, OWNER_ONLY_BODY)
+    assert code == 2, err
+    assert "—" in err and ";" in err and "(your Voice Gate)" in err, err
     assert _draft(root, "Thanks for the time today. I will send the deck Friday.\n")[0] == 0
 
 
@@ -112,10 +141,13 @@ def test_users_voice_gate_rows_block_with_their_replacement(tmp_path):
     assert "say what was good about it" in err and "your Voice Gate" in err, err
 
 
-def test_the_stacked_really_count_is_the_owners_rule_only(tmp_path):
+def test_the_stacked_really_count_is_the_owners_gate_row_only(tmp_path):
     body = "I really liked it and really want to help.\n"
-    assert _draft(_clone(tmp_path / "a", voice_reference=_voice_ref()), body)[0] == 2
+    assert _draft(_clone(tmp_path / "a", voice_reference=_voice_ref()), body)[0] == 0
     assert _draft(_clone(tmp_path / "b", voice_reference=_voice_ref(GATE)), body)[0] == 0
+    owner = _clone(tmp_path / "c", voice_reference=_voice_ref(_owner_paste()))
+    assert _draft(owner, body)[0] == 2
+    assert _draft(owner, "I really liked it.\n")[0] == 0
 
 
 def test_an_empty_voice_gate_means_only_their_phrase_list(tmp_path):
@@ -142,9 +174,11 @@ def test_rows_outside_a_fence_and_other_sections_are_not_rules(tmp_path):
 
 
 def test_a_fenced_voice_gate_heading_does_not_switch_the_rules(tmp_path):
-    text = "## Voice Rules\n\n```\n## Voice Gate\n```\n"
+    # A fenced '## Voice Gate' line is text, not a heading: the fenced row after it is
+    # not a gate row, so "awesome" passes.
+    text = "## Voice Rules\n\n```\n## Voice Gate\n```\n\n```\n\\bawesome\\b\tall\tx\n```\n"
     root = _clone(tmp_path, voice_reference=text)
-    assert _draft(root, OWNER_ONLY_BODY)[0] == 2
+    assert _draft(root, "That launch was awesome.\n")[0] == 0
 
 
 # --- E4: their phrase list blocks under either rule set --------------------------------
@@ -201,7 +235,7 @@ def test_a_voice_gate_heading_with_a_suffix_still_switches_the_rules(tmp_path):
 def test_a_heading_that_only_starts_with_voice_gate_does_not_switch(tmp_path):
     root = _clone(tmp_path, voice_reference=_voice_ref(GATE.replace("## Voice Gate\n",
                                                                     "## Voice Gateway notes\n")))
-    assert _draft(root, OWNER_ONLY_BODY)[0] == 2
+    assert _draft(root, "That launch was awesome.\n")[0] == 0   # its rows are not gate rows
 
 
 def test_in_a_linked_worktree_the_hook_reads_the_main_checkouts_files(tmp_path):

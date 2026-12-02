@@ -40,20 +40,32 @@ def _script_under_test() -> Path:
     With STAGED_HOOKS_DIR set, the repo's tools/ is copied into a throwaway temp tree
     and every check_*.py in that directory replaces its copy there, so the staged hook
     runs beside the same table and shared modules it will run beside once installed.
-    The repo's tools/ is never written.
+    The repo's tools/ is never written. A staged mannered-phrases.txt replaces the
+    shipped table too.
+
+    The tree is built in every run, staged or not: the hook reads its private table
+    from the main checkout's data/ (DATA_ROOT), so run from the repo it would judge by
+    the owner's real private rows, and in a fresh clone by none. In a temp tree (not a
+    git worktree) DATA_ROOT is the tree's root, which holds the fixture rows below.
     """
-    staged = os.environ.get("STAGED_HOOKS_DIR")
-    if not staged:
-        return REPO_TOOLS / "check_banned_phrase.py"
-    root = Path(tempfile.mkdtemp(prefix="staged-hooks-"))
+    root = Path(tempfile.mkdtemp(prefix="banned-phrase-hooks-"))
     atexit.register(shutil.rmtree, root, ignore_errors=True)
     tree = root / "tools"
     _copy_tools(REPO_TOOLS, tree)
-    for candidate in Path(staged).glob("check_*.py"):
-        shutil.copyfile(candidate, tree / candidate.name)
+    staged = os.environ.get("STAGED_HOOKS_DIR")
+    if staged:
+        for pattern in ("check_*.py", "mannered-phrases.txt"):
+            for candidate in Path(staged).glob(pattern):
+                shutil.copyfile(candidate, tree / candidate.name)
+    (root / "data").mkdir()
+    shutil.copyfile(PRIVATE_FIXTURE, root / "data" / "mannered-phrases.txt")
     return tree / "check_banned_phrase.py"
 
 
+# The rows the shipped table held before the owner's rows moved to his private table
+# (owner ruling 2026-11-29). They are this file's test policy, loaded as the PRIVATE
+# table, so every mechanism test below also exercises the private-table path.
+PRIVATE_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "banned-phrase-private-table.txt"
 SCRIPT = _script_under_test()
 
 # Import the hook as a module so the two pure functions can be asserted directly.
@@ -61,11 +73,15 @@ SCRIPT = _script_under_test()
 # would blow up collection. That is exactly what pins the __main__ guard.
 _spec = importlib.util.spec_from_file_location("check_banned_phrase", SCRIPT)
 hook = importlib.util.module_from_spec(_spec)
+_saved_path = list(sys.path)
 _spec.loader.exec_module(hook)  # kills IF_TRUE on `if __name__ == "__main__":` (L187)
+# The hook puts its own (temp) tools/ first on sys.path; undo it so later test files
+# do not see a second tools/ (test_no_tool_name_shadows_a_stdlib_or_installed_module).
+sys.path[:] = _saved_path
 
-# The SHIPPED table, not a fixture: these tests assert against the policy that
-# actually runs. A fixture table here would let the real one rot unnoticed.
-TABLE = hook.load_table(hook.TABLE_PATH)
+# The fixture rows, loaded the way the hook loads a table (loader-added \b). The
+# shipped table now holds no rows; test_the_shipped_table_* below pin that.
+TABLE = hook.load_table(PRIVATE_FIXTURE)
 
 # Verbatim line from an origin-era prep doc (output/acme/050526-partner-call-prep.md).
 ORIGIN_LINE = (
@@ -507,8 +523,6 @@ def _run_with_table(tmp_path, table_text):
 
 @pytest.mark.parametrize("label,table", [
     ("missing file", None),
-    ("empty file", b""),
-    ("comments only", b"# nothing but a comment\n"),
     ("no tab separator", b"foo bar baz\n"),
     ("too many fields", b"foo\tall\tbar\tbaz\n"),
     ("unknown scope", b"foo\tsideways\tbar\n"),
@@ -746,10 +760,12 @@ USER_ROW = "\\bI\\ read\\ how\\b\tauthored\tstate what you read and why it matte
 
 
 def _fixture_clone(tmp_path, user_list: "bytes | None"):
-    """A clone tree: tools/ copied from the hook under test, data/ holding the list."""
+    """A clone tree: tools/ copied from the hook under test, data/ holding the list and
+    the fixture private table (the owner's case: his rows live in data/)."""
     tools = tmp_path / "clone" / "tools"
     _copy_tools(SCRIPT.parent, tools)
     (tools.parent / "data").mkdir()
+    shutil.copyfile(PRIVATE_FIXTURE, tools.parent / "data" / "mannered-phrases.txt")
     if user_list is not None:
         (tools.parent / "data" / "user-phrases.txt").write_bytes(user_list)
     return tools / "check_banned_phrase.py"
@@ -812,6 +828,14 @@ def test_shipped_table_row_matching_empty_text_is_refused(tmp_path):
     f.write_text("(?:x)?\tall\tbar\n")
     with pytest.raises(hook.TableError, match="matches empty text"):
         hook.load_table(f, word_bound=False)
+
+
+def test_a_row_with_an_empty_pattern_is_refused(tmp_path):
+    # Without this check "" becomes \b\b, which matches at every word boundary.
+    f = tmp_path / "t.txt"
+    f.write_text("\tall\tbar\n")
+    with pytest.raises(hook.TableError, match="empty pattern"):
+        hook.load_table(f)
 
 
 @pytest.mark.parametrize("tool_name,tool_input", [
@@ -945,3 +969,79 @@ def test_nothing_to_judge_exits_zero_even_with_a_broken_table(tmp_path):
     r = subprocess.run([sys.executable, str(script)], input=json.dumps(control),
                        capture_output=True, text=True, env=env)
     assert r.returncode == 2, "control: with content to judge, the broken table blocks"
+
+
+# --- the owner's rows move to his private table (owner ruling 2026-11-29) ------------
+# A user's phrase rules come from that user's own writing. The shipped table keeps only
+# rows every user should have and ships with none; the owner's rows live in the
+# gitignored data/mannered-phrases.txt of his main checkout, same grammar and loader.
+
+SHIPPED_TABLE = SCRIPT.parent / "mannered-phrases.txt"
+
+
+def test_the_shipped_table_holds_no_rows():
+    assert hook.load_table(SHIPPED_TABLE, allow_empty=True) == []
+
+
+def test_the_shipped_table_loads_with_no_rows_and_a_clean_write_passes(tmp_path):
+    for label, table in (("empty file", b""), ("comments only", b"# a comment\n")):
+        code, err = _run_with_table(tmp_path, table)
+        assert code == 0, f"{label}: a row-free shipped table must load; stderr={err!r}"
+
+
+def test_a_row_free_table_still_raises_where_rows_are_required(tmp_path):
+    table = tmp_path / "t.txt"
+    table.write_text("# only a comment\n", encoding="utf-8")
+    with pytest.raises(hook.TableError):
+        hook.load_table(table)
+    assert hook.load_table(table, allow_empty=True) == []
+
+
+def test_a_missing_shipped_table_still_raises_with_allow_empty(tmp_path):
+    with pytest.raises(hook.TableError):
+        hook.load_table(tmp_path / "absent.txt", allow_empty=True)
+
+
+def test_the_private_table_is_the_main_checkouts_data_file():
+    assert hook.PRIVATE_TABLE_PATH == hook.DATA_ROOT / "data" / "mannered-phrases.txt"
+
+
+def test_a_missing_private_table_is_no_rows(tmp_path):
+    assert hook.load_private_table(tmp_path / "absent.txt") == []
+
+
+def test_private_table_rows_carry_the_loader_word_boundary(tmp_path):
+    table = tmp_path / "p.txt"
+    table.write_text("linchpin\tauthored\tthe key part\n", encoding="utf-8")
+    (rx, scope, rep), = hook.load_private_table(table)
+    assert rx.search("the linchpin of it") and not rx.search("linchpins")
+    assert (scope, rep) == ("authored", "the key part")
+
+
+def test_a_private_row_blocks_a_write_through_the_hook():
+    """The fixture rows sit ONLY in the temp tree's private table; the shipped table in
+    that tree is the branch's (no rows once installed), so this block comes from data/."""
+    code, err = _write("output/acme/112926-note.md", "the linchpin of the plan\n")
+    assert code == 2, err
+    assert "'linchpin'" in err, err
+
+
+def test_a_malformed_private_table_blocks_and_names_it(tmp_path):
+    root = tmp_path / "clone"
+    tree = root / "tools"
+    _copy_tools(SCRIPT.parent, tree)
+    (root / "data").mkdir()
+    (root / "data" / "mannered-phrases.txt").write_text("broken row\n", encoding="utf-8")
+    payload = json.dumps({"tool_name": "Write", "tool_input": {
+        "file_path": "output/a.md", "content": "ordinary sentence\n"}})
+    r = subprocess.run([sys.executable, str(tree / "check_banned_phrase.py")],
+                       input=payload, capture_output=True, text=True)
+    assert r.returncode == 2, r.stderr
+    assert "data/mannered-phrases.txt" in r.stderr, r.stderr
+
+
+def test_the_block_message_names_both_tables_and_no_person():
+    code, err = _write("output/acme/112926-note.md", "the linchpin of the plan\n")
+    assert code == 2
+    assert "tools/mannered-phrases.txt" in err and "data/mannered-phrases.txt" in err, err
+    assert "Mannered prose:" in err, err
