@@ -430,8 +430,10 @@ REGISTRY: dict[tuple[str, str, str | None], object] = {
     ("source_corrections.py", "unreadable", None): [
         Branch("source_corrections.py", "main", reads="unreadable", closes="exit")],
     ("facts.py", "unreadable", None): [
-        # facts.py:580 emits it per scope; the `if unreadable:` in sweep() raises Unreadable
-        # (facts.py:582-584), so any unread file fails the run and the CLI exits 2.
+        # sweep() emits it per scope and brief() carries its count into the nightly queue;
+        # the `if unreadable:` in sweep() raises Unreadable before brief() can see a report
+        # with one, so any unread file fails the run and the CLI exits 2. Functions, not line
+        # numbers: test_the_facts_unreadable_row_comment_names_every_emitter_and_no_stale_line.
         Branch("facts.py", "sweep", reads="unreadable", closes="exit")],
     ("check_public_pii.py", "unreadable", None): [
         Branch("check_public_pii.py", "scan_paths", reads="unreadable", closes="exit")],
@@ -790,3 +792,21 @@ def test_guard_fails_when_a_displayed_field_is_no_longer_shown_or_enforced(tmp_p
     shown_only = Displayed("x" * 20, shown=Text("tools/example_check.py", r"fully_covered="))
     assert displayed_problem(shown_only, root) is None
 
+
+
+def test_the_facts_unreadable_row_comment_names_every_emitter_and_no_stale_line():
+    # Finding 1654.F7: the comment cited facts.py:580 as THE emitter while emitted_fields
+    # also records brief(); line numbers drift on every edit above them. The comment now
+    # names functions, and must name each function emitted_fields finds the field in.
+    src = (REPO_ROOT / "tools/facts.py").read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    lines = emitted_fields(REPO_ROOT / "tools/facts.py")[("facts.py", "unreadable", None)]
+    funcs = {fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
+             for ln in lines if fn.lineno <= ln <= fn.end_lineno}
+    assert funcs, lines
+    me = Path(__file__).read_text(encoding="utf-8")
+    start = me.index('("facts.py", "unreadable", None): [')
+    comment = me[start:me.index('Branch("facts.py"', start)]
+    assert not re.search(r"facts\.py:\d", comment), comment
+    for f in funcs:
+        assert f"{f}()" in comment, (f, comment)
