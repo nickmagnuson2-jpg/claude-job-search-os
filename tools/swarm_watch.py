@@ -25,6 +25,7 @@ PATH from the real clock, before the watch runs, so the org's tick is one call (
 
 Exit: 0 nothing live is stale; 1 a live label is stale; 2 usage error (unknown --live label,
 unreadable brief, bad time, --heartbeat without --org-id) or a heartbeat that could not be written.
+With --closeout SESSION-REF..., exit 1 also when a close-out step fails for any named session.
 """
 from __future__ import annotations
 
@@ -211,7 +212,7 @@ def _ps_output() -> str:
     return r.stdout
 
 
-def heavy_processes(ps_text: str) -> list[dict]:
+def heavy_processes(ps_text: str, scripts: tuple = HEAVY_SCRIPTS) -> list[dict]:
     """Heavy jobs from `ps -axo pid=,etime=,command=` text: a process whose script (argv[0], after an optional
     `timeout N` and a python interpreter of any case) is one of HEAVY_SCRIPTS. A grep or an editor that only
     mentions the name is not one. Display only: whether the suite slot is held stays
@@ -230,11 +231,49 @@ def heavy_processes(ps_text: str) -> list[dict]:
         if not argv:
             continue
         name = Path(argv[0]).name
-        for kind in HEAVY_SCRIPTS:
+        for kind in scripts:
             if name == f"{kind}.py":
                 rows.append({"pid": int(parts[0]), "etime": parts[1], "kind": kind, "command": parts[2],
                              "args": " ".join(argv)})
     return rows
+
+
+CLOSEOUT_SCRIPTS = HEAVY_SCRIPTS + ("capacity_probe",)
+_RUN_SUFFIX_RE = re.compile(r"(\d{4})\d{2}([a-z]?)$")
+
+
+def default_lessons_path(run_dir: Path) -> Path:
+    """output/swarm-120126 -> output/lessons-1201/lessons.jsonl (swarm_lessons_write's --swarm takes
+    the 4-digit folder suffix plus an optional letter: 112926b -> 1129b)."""
+    m = _RUN_SUFFIX_RE.search(run_dir.name)
+    suffix = (m.group(1) + m.group(2)) if m else run_dir.name
+    return run_dir.parent / f"lessons-{suffix}" / "lessons.jsonl"
+
+
+def closeout(run_dir: Path, lessons: Path, sessions: list[str], ps_text: str) -> dict:
+    """The brief's close-out steps per session: (1) at least one lessons row whose session field is
+    exactly the key, (2) saved/<key>/README.md exists; and (3) for the run, no capacity_probe,
+    mutation_check, suite_record or codex_verify process left (ps cannot say whose, so any one
+    fails the close-out)."""
+    counts: dict[str, int] = {}
+    try:
+        for line in lessons.read_text(encoding="utf-8").splitlines():
+            try:
+                s = json.loads(line).get("session")
+            except (ValueError, AttributeError):
+                continue
+            counts[s] = counts.get(s, 0) + 1
+    except OSError:
+        pass
+    rows = []
+    for key in sessions:
+        n = counts.get(key, 0)
+        readme = (run_dir / "saved" / key / "README.md").is_file()
+        rows.append({"session": key, "lessons": n, "saved_readme": readme, "ok": n >= 1 and readme})
+    left = [r for r in heavy_processes(ps_text, CLOSEOUT_SCRIPTS)]
+    return {"lessons_file": str(lessons), "sessions": rows,
+            "processes_left": [f"{r['pid']} {r['kind']}" for r in left],
+            "ok": all(r["ok"] for r in rows) and not left}
 
 
 def write_heartbeat(paths: list[Path], org_id: str) -> list[str]:
@@ -345,6 +384,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="list running mutation_check / suite_record / codex_verify processes (display only)")
     ap.add_argument("--write-state", type=Path, default=None,
                     help="write the tick's text view to this generated file (never org-state.md)")
+    ap.add_argument("--closeout", nargs="+", default=None, metavar="SESSION-REF",
+                    help="check the close-out steps for these session keys (lessons row, saved README, no heavy process)")
+    ap.add_argument("--lessons", type=Path, default=None,
+                    help="lessons.jsonl for --closeout (default: from the brief's run folder name)")
     ap.add_argument("--heartbeat", action="append", type=Path, default=[],
                     help="write the org heartbeat line here (repeatable); needs --org-id")
     ap.add_argument("--org-id", default=None,
@@ -387,14 +430,26 @@ def main(argv: list[str] | None = None) -> int:
     suite = None if a.no_suite else suite_status(root)
     cap = capacity_last_row(a.capacity) if a.capacity else None
     stale = any(r["flag"] == "STALE" for r in rows)
-    procs = heavy_processes(_ps_output()) if a.processes else None
+    ps_text = _ps_output() if (a.processes or a.closeout) else ""
+    procs = heavy_processes(ps_text) if a.processes else None
+    co = None
+    if a.closeout:
+        run_dir = a.brief.resolve().parent
+        co = closeout(run_dir, a.lessons or default_lessons_path(run_dir), a.closeout, ps_text)
 
     if a.json:
         print(json.dumps({"now": now.strftime("%Y-%m-%d %H:%M:%S"), "since": a.since.strftime(_ww.STAMP_FMT),
                           "workstreams": str(wsdir), "stale": stale, "labels": rows, "finished": finished, "suite": suite,
-                          "bad_headings": bad, "processes": procs, "capacity": cap, "capacity_file": str(a.capacity) if a.capacity else None,
+                          "bad_headings": bad, "processes": procs, "closeout": co, "capacity": cap, "capacity_file": str(a.capacity) if a.capacity else None,
                           "capacity_note": capacity_note(a.capacity) if a.capacity else None}, indent=1))
     lines = text_lines(rows, finished, a.all, suite, procs, a.capacity, cap, bad, a.since, now)
+    if co is not None:
+        for r in co["sessions"]:
+            lines.append(f"closeout: {r['session']} lessons {r['lessons']} readme "
+                         f"{'yes' if r['saved_readme'] else 'NO'} {'ok' if r['ok'] else 'FAIL'}")
+        if co["processes_left"]:
+            lines.append("closeout: processes left: " + ", ".join(co["processes_left"]))
+        lines.append(f"closeout: {'OK' if co['ok'] else 'FAIL'} (lessons from {co['lessons_file']})")
     if not a.json:
         print("\n".join(lines))
     state_failed = write_state(a.write_state, lines) if a.write_state else None
@@ -404,7 +459,7 @@ def main(argv: list[str] | None = None) -> int:
     if hb_failed:
         print("heartbeat not written: " + ", ".join(hb_failed), file=sys.stderr)
         return 2
-    return 1 if stale else 0
+    return 1 if stale or (co is not None and not co["ok"]) else 0
 
 
 if __name__ == "__main__":

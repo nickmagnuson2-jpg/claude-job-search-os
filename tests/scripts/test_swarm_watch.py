@@ -631,3 +631,61 @@ def test_a_section_added_by_brief_write_is_watched(tmp_path, capsys):
                   "--now", "2026-11-28 13:30", "--no-suite", "--live", "L8", "--json"])
     rows = {r["label"]: r for r in json.loads(capsys.readouterr().out)["labels"]}
     assert rc == 0 and rows["L8"]["flag"] == "ok" and rows["L8"]["title"] == "L8: started mid-run"
+
+
+# --- U7 (swarm-120126 L7c): --closeout checks the brief's three close-out steps -----------------
+# (1) a lessons row for the session in output/lessons-<swarm>/lessons.jsonl, (2) its saved folder
+# has a README, (3) no capacity_probe / mutation_check / suite_record / codex_verify left running.
+
+def _closeout_run(tmp_path):
+    run = tmp_path / "output" / "swarm-120126"
+    (run / "saved" / "job-search-aa-111111").mkdir(parents=True)
+    (run / "saved" / "job-search-aa-111111" / "README.md").write_text("- x.py: a probe\n", encoding="utf-8")
+    (run / "saved" / "job-search-bb-222222").mkdir(parents=True)  # no README
+    les = tmp_path / "output" / "lessons-1201"
+    les.mkdir(parents=True)
+    rows = [{"session": "job-search-aa-111111", "lesson": "x" * 20}, {"session": "job-search-aa-1111110", "lesson": "y" * 20}]
+    (les / "lessons.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    brief = run / "brief.md"
+    brief.write_text(BRIEF, encoding="utf-8")
+    return run, brief
+
+
+def test_lessons_path_comes_from_the_run_folder_name(tmp_path):
+    assert sw.default_lessons_path(tmp_path / "output" / "swarm-120126") == tmp_path / "output" / "lessons-1201" / "lessons.jsonl"
+    assert sw.default_lessons_path(tmp_path / "output" / "swarm-112926b") == tmp_path / "output" / "lessons-1129b" / "lessons.jsonl"
+
+
+def test_closeout_reports_each_step_per_session(tmp_path, capsys, monkeypatch):
+    run, brief = _closeout_run(tmp_path)
+    monkeypatch.setattr(sw, "_ps_output", lambda: "")
+    d = _ws(tmp_path, [])
+    rc = sw.main(["--brief", str(brief), "--workstreams", str(d), "--since", "2026-11-28 12:00", "--no-suite",
+                  "--done", "S1", "S2", "S10", "--closeout", "job-search-aa-111111", "job-search-bb-222222", "--json"])
+    out = json.loads(capsys.readouterr().out)["closeout"]
+    by = {r["session"]: r for r in out["sessions"]}
+    assert by["job-search-aa-111111"] == {"session": "job-search-aa-111111", "lessons": 1, "saved_readme": True, "ok": True}
+    assert by["job-search-bb-222222"]["lessons"] == 0 and by["job-search-bb-222222"]["saved_readme"] is False
+    assert out["processes_left"] == [] and out["ok"] is False
+    assert rc == 1
+
+
+def test_closeout_fails_while_a_heavy_process_or_probe_runs(tmp_path, capsys, monkeypatch):
+    run, brief = _closeout_run(tmp_path)
+    monkeypatch.setattr(sw, "_ps_output", lambda: "  301   00:05 python3 tools/capacity_probe.py --every 60\n")
+    d = _ws(tmp_path, [])
+    rc = sw.main(["--brief", str(brief), "--workstreams", str(d), "--since", "2026-11-28 12:00", "--no-suite",
+                  "--done", "S1", "S2", "S10", "--closeout", "job-search-aa-111111"])
+    text = capsys.readouterr().out
+    assert rc == 1
+    assert "closeout: job-search-aa-111111 lessons 1 readme yes ok" in text
+    assert "closeout: processes left: 301 capacity_probe" in text and "closeout: FAIL" in text
+
+
+def test_closeout_all_clear_exits_0(tmp_path, capsys, monkeypatch):
+    run, brief = _closeout_run(tmp_path)
+    monkeypatch.setattr(sw, "_ps_output", lambda: "")
+    d = _ws(tmp_path, [])
+    rc = sw.main(["--brief", str(brief), "--workstreams", str(d), "--since", "2026-11-28 12:00", "--no-suite",
+                  "--done", "S1", "S2", "S10", "--closeout", "job-search-aa-111111"])
+    assert rc == 0 and "closeout: OK" in capsys.readouterr().out
