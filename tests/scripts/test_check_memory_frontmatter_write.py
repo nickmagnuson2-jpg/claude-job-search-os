@@ -722,3 +722,272 @@ def test_a_create_must_set_a_whole_number_count(mem, value):
 def test_a_create_with_count_zero_is_allowed(mem):
     body = RULE.replace("widget", "new").replace("occurrences: 2", "occurrences: 0")
     assert hook(write(mem / "feedback_new_rule.md", body), mem)[0] == 0
+
+
+# ------------------------------------------------------------------ D4 (Nick 2026-11-29)
+# N11: a read-only repo tool run from a linked worktree's tools/ was read and judged, while
+# the same tool under main's tools/ is exempt. In process, with TOOLS_DIR pointed at a real
+# main checkout made by git, so the worktree is a real one.
+
+def _d4_repo(tmp_path):
+    main = tmp_path / "main"
+    (main / "tools").mkdir(parents=True)
+    (main / "tools" / "keep.py").write_text("x = 1\n", encoding="utf-8")
+    git = ["git", "-c", "user.email=t@example.com", "-c", "user.name=t"]
+    subprocess.run(git + ["init", "-q", str(main)], check=True)
+    subprocess.run(git + ["-C", str(main), "add", "."], check=True)
+    subprocess.run(git + ["-C", str(main), "commit", "-q", "-m", "init"], check=True)
+    wt = tmp_path / "wt"
+    subprocess.run(git + ["-C", str(main), "worktree", "add", "-q", "-b", "w", str(wt)],
+                   check=True)
+    return main, wt
+
+
+def _d4_actions(mem, tools_dir, script, monkeypatch):
+    sys.path.insert(0, str(TOOLS))
+    import check_memory_frontmatter_write as h
+    monkeypatch.setattr(h, "TOOLS_DIR", Path(tools_dir))
+    monkeypatch.setattr(h, "memory_dir", lambda: mem)
+    return h.bash_actions(f"python3 {script}", str(mem.parent),
+                          lambda q: h.in_scope(q), h._names_scope)
+
+
+def _d4_probe(mem):
+    return (f"p = '{mem}/feedback_widget_rule.md'\nopen(p).read()\n"
+            "out = open(p + '.bak', 'w')\nout.write('x')\n")
+
+
+def test_d4_a_worktree_tool_is_exempt_like_mains(mem, tmp_path, monkeypatch):
+    main, wt = _d4_repo(tmp_path)
+    (wt / "tools" / "reach.py").write_text(_d4_probe(mem), encoding="utf-8")
+    got = _d4_actions(mem, main / "tools", wt / "tools" / "reach.py", monkeypatch)
+    assert not [a for a in got if a.shape.startswith("blocked")], got
+
+
+def test_d4_a_tool_outside_the_repo_is_still_judged(mem, tmp_path, monkeypatch):
+    main, _ = _d4_repo(tmp_path)
+    other = tmp_path / "other" / "tools"
+    other.mkdir(parents=True)
+    (other / "reach.py").write_text(_d4_probe(mem), encoding="utf-8")
+    got = _d4_actions(mem, main / "tools", other / "reach.py", monkeypatch)
+    assert [a for a in got if a.shape.startswith("blocked")], got
+
+
+# ------------------------------------------------------------------ D5 (Nick 2026-11-29)
+# N2: a script that only READ a rule file and wrote f-string scratch paths was blocked
+# (the regex rule treats an f-string target as opaque). Python scripts are now judged by
+# shell_writes._PyWrites, the analysis the guard hook uses; unresolvable still blocks.
+
+@pytest.mark.parametrize("script,blocked", [
+    # N2's shape: read the rule, write an f-string scratch path
+    ("out='/tmp/s9-n2'\nt=open('{m}/feedback_widget_rule.md').read()\n"
+     "open(f'{{out}}/r.json','w').write(t)", False),
+    # copy a rule OUT to scratch (what S4 did by hand), and through a mkdtemp dir
+    ("import shutil\nshutil.copy('{m}/feedback_widget_rule.md', '/tmp/s9-copy.md')", False),
+    ("import shutil, tempfile, os\nd=tempfile.mkdtemp()\n"
+     "shutil.copy('{m}/feedback_widget_rule.md', os.path.join(d, 'r.md'))", False),
+    # still blocked: an f-string that lands on the rule file
+    ("m='{m}'\nopen(f'{{m}}/feedback_widget_rule.md','w').write('x')", True),
+    # an unknown dir with a rule-file name
+    ("import os\nd=os.getcwd()\nt=open('{m}/feedback_widget_rule.md').read()\n"
+     "open(f'{{d}}/feedback_widget_rule.md','w').write(t)", True),
+    # a format spec is not folded
+    ("n=1\nt=open('{m}/feedback_widget_rule.md').read()\nopen(f'{{n:03d}}','w').write(t)", True),
+    # moving the rule away is a write to it
+    ("import shutil\nshutil.move('{m}/feedback_widget_rule.md', '/tmp/s9-moved.md')", True),
+    # a script the analysis cannot read keeps the regex verdict (an f-string target: opaque)
+    ("import yaml\nout='/tmp/x'\nt=open('{m}/feedback_widget_rule.md').read()\n"
+     "open(f'{{out}}/r.json','w').write(t)", True),
+])
+def test_d5_python_scripts_are_judged_by_resolved_targets(mem, script, blocked):
+    cmd = "python3 - <<'PY'\n" + script.format(m=mem) + "\nPY"
+    code, err = hook(bash(cmd), mem)
+    assert code == (2 if blocked else 0), (script, err)
+
+
+# Fable r3 F1 (P0, ORG f6 2026-11-29): a Python copy or move whose destination IS the memory
+# folder lands a rule file there unvalidated. Main's regex rule blocked every such script;
+# D5's resolved-target analysis judged the folder itself "not a rule file" and passed it.
+_R3F1_READ = "t=open('{m}/feedback_widget_rule.md').read()\n"
+
+
+@pytest.mark.parametrize("script,blocked", [
+    ("import shutil\n" + _R3F1_READ + "shutil.copy('/tmp/s9-src.md', '{m}')", True),
+    ("import shutil\n" + _R3F1_READ + "shutil.copy2('/tmp/s9-src.md', '{m}')", True),
+    ("import shutil\n" + _R3F1_READ + "shutil.move('/tmp/s9-src.md', '{m}/')", True),
+    ("import shutil\n" + _R3F1_READ +
+     "shutil.copytree('/tmp/s9-src', '{m}', dirs_exist_ok=True)", True),
+    # an unknown prefix whose last component is the folder's own name
+    ("import shutil, os\nd=os.getcwd()\n" + _R3F1_READ +
+     "shutil.copy('/tmp/s9-src.md', f'{{d}}/memory')", True),
+    # restraint: a copy OUT of the folder into another directory still passes
+    ("import shutil\nshutil.copy('{m}/feedback_widget_rule.md', '/tmp')", False),
+])
+def test_r3f1_a_python_copy_into_the_memory_folder_blocks(mem, script, blocked):
+    cmd = "python3 - <<'PY'\n" + script.format(m=mem) + "\nPY"
+    code, err = hook(bash(cmd), mem)
+    assert code == (2 if blocked else 0), (script, err)
+
+
+# Fable r4 F1, F2 (P0, ORG f6 2026-11-29): a tree copy into an ANCESTOR of the folder lands the
+# tree's memory/ subtree in it. Main's regex rule blocked these (shutil.copy matches copytree);
+# install 3 counted only the folder itself. unpack_archive passed on main too (same class).
+@pytest.mark.parametrize("script", [
+    "import shutil\n" + _R3F1_READ +
+    "shutil.copytree('/tmp/s9-src', '{p}', dirs_exist_ok=True)",
+    "import shutil\n" + _R3F1_READ +
+    "shutil.copytree('/tmp/s9-src', '{g}', dirs_exist_ok=True)",
+    "import shutil\n" + _R3F1_READ +
+    "shutil.copytree('/tmp/s9-src', '{m}/..', dirs_exist_ok=True)",
+    "import shutil\n" + _R3F1_READ + "shutil.unpack_archive('/tmp/s9.zip', '{p}')",
+    # unknown prefixes: an ancestor's name, and a case variant of the folder's name
+    "import shutil, os\nd=os.getcwd()\n" + _R3F1_READ +
+    "shutil.copytree('/tmp/s9-src', os.path.join(d, 'projects'), dirs_exist_ok=True)",
+    "import shutil, os\nd=os.getcwd()\n" + _R3F1_READ +
+    "shutil.copy('/tmp/s9-src.md', f'{{d}}/Memory')",
+    # fail closed (ORG f6 ruling (B)): a temp dir made with dir= is judged by that dir
+    "import shutil, tempfile\n" + _R3F1_READ + "d=tempfile.mkdtemp(dir='{p}')\n"
+    "shutil.copytree('/tmp/s9-src', d, dirs_exist_ok=True)",
+    # fail closed: any destination the analysis cannot resolve
+    "import shutil, os\nd=os.getcwd()\n" + _R3F1_READ +
+    "shutil.copytree('/tmp/s9-src', os.path.join(d, 'anything'), dirs_exist_ok=True)",
+])
+def test_r4_a_tree_copy_into_an_ancestor_of_the_memory_folder_blocks(mem, script):
+    cmd = "python3 - <<'PY'\n" + script.format(m=mem, p=mem.parent, g=mem.parent.parent) + "\nPY"
+    code, err = hook(bash(cmd), mem)
+    assert code == 2, (script, err)
+
+
+# Nick's D5 relief (N30) survives fail-closed as a KNOWN target: a plain mkdtemp() or
+# TemporaryDirectory() (no dir=) is a fresh directory under the system temp dir.
+@pytest.mark.parametrize("script", [
+    "import shutil, tempfile, os\nd=tempfile.mkdtemp()\n"
+    "shutil.copy('{m}/feedback_widget_rule.md', os.path.join(d, 'r.md'))",
+    "import shutil, tempfile, os\nd=tempfile.mkdtemp()\n"
+    "shutil.copy('{m}/feedback_widget_rule.md', os.path.join(d, 'feedback_widget_rule.md'))",
+    "import shutil, tempfile, os\nwith tempfile.TemporaryDirectory() as d:\n"
+    "    shutil.copytree('{m}', os.path.join(d, 'memory'))",
+])
+def test_r4_a_copy_out_to_a_plain_temp_dir_still_passes(mem, script):
+    cmd = "python3 - <<'PY'\n" + script.format(m=mem) + "\nPY"
+    code, err = hook(bash(cmd), mem)
+    assert code == 0, (script, err)
+
+
+# Fable r5 F1 (P0, Nick route (a) 2026-11-30): the temp-dir fold and the path-constructor fold
+# trust a call's lexical name. A script that rebinds or shadows tempfile.mkdtemp,
+# TemporaryDirectory, os.path.join or pathlib.Path makes a destination in the folder (or a
+# parent) look like a fresh temp path or a harmless join. Main's regex rule blocked every row
+# (each one calls shutil.copy*); the analysis must fall back to it when the name is not the
+# stdlib function.
+@pytest.mark.parametrize("script", [
+    # tempfile.mkdtemp rebound by attribute assignment, to the folder and to its parent
+    "import shutil, tempfile\n" + _R3F1_READ + "tempfile.mkdtemp = lambda *a, **k: '{m}'\n"
+    "d=tempfile.mkdtemp()\nshutil.copytree('/tmp/s9-src', d, dirs_exist_ok=True)",
+    "import shutil, tempfile\n" + _R3F1_READ + "tempfile.mkdtemp = lambda *a, **k: '{p}'\n"
+    "d=tempfile.mkdtemp()\nshutil.copytree('/tmp/s9-src', d, dirs_exist_ok=True)",
+    # a class named tempfile, with no import of the module
+    "import shutil\n" + _R3F1_READ + "class tempfile:\n    @staticmethod\n"
+    "    def mkdtemp():\n        return '{m}'\n"
+    "d=tempfile.mkdtemp()\nshutil.copytree('/tmp/s9-src', d, dirs_exist_ok=True)",
+    # from-import, then redefined by def
+    "import shutil\nfrom tempfile import mkdtemp\n" + _R3F1_READ +
+    "def mkdtemp():\n    return '{m}'\n"
+    "d=mkdtemp()\nshutil.copytree('/tmp/s9-src', d, dirs_exist_ok=True)",
+    # from-import, then rebound by assignment
+    "import shutil, os\nfrom tempfile import mkdtemp\n" + _R3F1_READ + "os.chdir('{m}')\n"
+    "mkdtemp = os.getcwd\nd=mkdtemp()\nshutil.copytree('/tmp/s9-src', d, dirs_exist_ok=True)",
+    # TemporaryDirectory rebound to a class whose context value is the folder
+    "import shutil, tempfile\n" + _R3F1_READ + "class T:\n"
+    "    def __enter__(self):\n        return '{m}'\n"
+    "    def __exit__(self, *a):\n        return False\n"
+    "tempfile.TemporaryDirectory = T\nwith tempfile.TemporaryDirectory() as d:\n"
+    "    shutil.copytree('/tmp/s9-src', d, dirs_exist_ok=True)",
+    # the sibling (path constructors): os.path.join and pathlib.Path rebound
+    "import shutil, os\n" + _R3F1_READ + "os.path.join = lambda *a: '{m}/feedback_new_rule.md'\n"
+    "shutil.copy('/tmp/s9-src.md', os.path.join('/tmp', 'x.md'))",
+    "import shutil, pathlib\n" + _R3F1_READ + "pathlib.Path = lambda *a: '{m}'\n"
+    "shutil.copytree('/tmp/s9-src', pathlib.Path('/tmp/x'), dirs_exist_ok=True)",
+    # a from-imported join redefined by def
+    "import shutil\nfrom os.path import join\n" + _R3F1_READ +
+    "def join(*a):\n    return '{m}/feedback_new_rule.md'\n"
+    "shutil.copy('/tmp/s9-src.md', join('/tmp', 'x.md'))",
+])
+def test_r5_a_rebound_or_shadowed_temp_or_path_name_blocks(mem, script):
+    cmd = "python3 - <<'PY'\n" + script.format(m=mem, p=mem.parent) + "\nPY"
+    code, err = hook(bash(cmd), mem)
+    assert code == 2, (script, err)
+
+
+# Mutation A2 survivors (ORG 2d route (1), 2026-11-30): behaviour of _python_writes and
+# _is_memory_dir_or_ancestor that no row above pinned.
+
+def test_a2_a_copy_into_a_memory_folder_that_does_not_exist_yet_blocks(tmp_path):
+    # samefile raises when the folder is missing; the real-path fallback still matches it
+    m = tmp_path / "projects" / "memory"
+    script = ("import shutil\nt=open('{m}/feedback_widget_rule.md').read()\n"
+              "shutil.copytree('/tmp/s9-src', '{m}', dirs_exist_ok=True)").format(m=m)
+    code, err = hook(bash("python3 - <<'PY'\n" + script + "\nPY"), m, cwd=str(tmp_path))
+    assert code == 2, err
+
+
+@pytest.mark.parametrize("script,blocked", [
+    # the analysis cannot read the script (yaml is not a safe import) and the regex rule sees
+    # only a read: main's verdict, a pass, stands
+    ("import yaml\nt=open('{m}/feedback_widget_rule.md').read()\nprint(t)", False),
+    # chdir makes the analysis strict: a known target elsewhere passes...
+    ("import os\nt=open('{m}/feedback_widget_rule.md').read()\nos.chdir('/tmp')\n"
+     "open('/tmp/s9-a2-out.txt', 'w').write(t)", False),
+    # ...and an unknown one blocks, even where the regex rule would pass it
+    ("import os\nt=open('{m}/feedback_widget_rule.md').read()\nos.chdir('/tmp')\n"
+     "d=os.getcwd()\nopen(os.path.join(d, 'r.txt'), 'w').write(t)", True),
+    # a cp into an unknown dir: the regex rule sees no write here, so only the analysis's
+    # strict verdict blocks it
+    ("import os, subprocess\nt=open('{m}/feedback_widget_rule.md').read()\nos.chdir('/tmp')\n"
+     "d=os.getcwd()\nsubprocess.run(['cp', '/tmp/s9-src.md', d])", True),
+])
+def test_a2_unreadable_and_strict_scripts(mem, script, blocked):
+    cmd = "python3 - <<'PY'\n" + script.format(m=mem) + "\nPY"
+    code, err = hook(bash(cmd), mem)
+    assert code == (2 if blocked else 0), (script, err)
+
+
+def test_a2_an_empty_target_with_no_cwd_writes_nothing_and_passes(mem):
+    # open('') writes nothing. With no cwd the target stays '', and the hook must not read
+    # '' as its own working directory (run here from inside the memory folder).
+    script = "t=open('{m}/feedback_widget_rule.md').read()\nopen('', 'w').write(t)".format(m=mem)
+    payload = {"tool_name": "Bash", "cwd": "",
+               "tool_input": {"command": "python3 - <<'PY'\n" + script + "\nPY"}}
+    env = {**os.environ, "PYTHONPATH": str(TOOLS), "MEMORY_HOOK_DIR": str(mem),
+           "MEMORY_HOOK_REPO": str(TOOLS.parent), "PYTHONIOENCODING": "utf-8"}
+    p = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload), cwd=str(mem),
+                       capture_output=True, text=True, env=env, timeout=60)
+    assert p.returncode == 0, p.stderr
+
+
+# ------------------------------------------------------------------ fail closed (ORG 11, 2026-11-29)
+# Replay 1 of S9's package: judge_bash raised IndexError on 17 real commands (base and staged
+# alike) and the hook exited 1, which lets the call through. The shape: backticks inside a
+# double-quoted word give a token span past the end of the command (shell_tokens offsets).
+
+_TICKS = 'sed -n 1,200p notes.md | grep -n "python3\\|```\\|Step\\|##" | head -40'
+
+
+def test_backticks_in_double_quotes_are_judged_not_crashed(mem):
+    code, err = hook(bash(_TICKS), mem)
+    assert code == 0, err
+    assert "Traceback" not in err
+
+
+def test_a_parse_error_fails_closed(mem, monkeypatch):
+    sys.path.insert(0, str(TOOLS))
+    import check_memory_frontmatter_write as h
+
+    def boom(*a, **k):
+        raise IndexError("planted")
+    monkeypatch.setattr(h, "bash_actions", boom)
+
+    class P:
+        tool_name, tool_input, command, cwd = "Bash", {}, "echo hi", str(mem.parent)
+    reasons = h.judge(P())
+    assert reasons and "could not be parsed" in reasons[0], reasons

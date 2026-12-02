@@ -185,19 +185,28 @@ def test_an_assignment_prefix_does_not_hide_the_interpreter(lessons, cmd):
     assert "script that writes" in err
 
 
-def test_a_script_that_only_mentions_lessons_is_blocked_today(lessons):
-    """PINS A KNOWN OVER-BLOCK (P1, parked by org 72, 2026-11-22). A script that names
-    memory/lessons.md and writes through a target the hook cannot resolve (a Path(...)
-    binding, a reassigned name) is blocked, even when it writes another file. A string
-    literal target is already judged by its value. 8 of the 78 calls the prefix fix newly
-    blocked in the replay have this shape. REOPEN when a session is blocked writing a
-    non-memory file because its script only mentions a memory path; the fix there
-    resolves the write target (Path(...) and reassignment), and this test then flips."""
+def test_a_script_that_only_mentions_lessons_and_writes_elsewhere_passes(lessons):
+    """Was a pinned over-block (P1, parked by org 72, 2026-11-22): a script that names
+    memory/lessons.md and writes another file through a Path(...) binding was blocked. It
+    flipped when the shared Python write analysis (shell_writes._PyWrites, hooks D5) began
+    resolving Path(...) bindings and reassigned names, as this test's REOPEN note said it
+    would. The same shapes writing INTO lessons.md still block (next test)."""
     cmd = ("PYTHONIOENCODING=utf-8 python3 - <<'PY'\n"
            "from pathlib import Path\n"
            "# rows like memory/lessons.md Section 2\n"
            "p = Path('/tmp/notes-out.md')\n"
            "p.write_text('x')\nPY")
+    code, err = hook(bash(cmd), lessons)
+    assert code == 0, err
+
+
+@pytest.mark.parametrize("script", [
+    "from pathlib import Path\np = Path('{f}')\np.write_text('x')",
+    "q = '{f}'\np = q\nopen(p, 'w').write('x')",
+])
+def test_a_path_binding_or_reassigned_name_into_lessons_still_blocks(lessons, script):
+    """The other half of the flip above: resolving the target must not open a hole."""
+    cmd = "PYTHONIOENCODING=utf-8 python3 - <<'PY'\n" + script.format(f=lessons) + "\nPY"
     code, err = hook(bash(cmd), lessons)
     assert code == 2 and "script that writes" in err
 

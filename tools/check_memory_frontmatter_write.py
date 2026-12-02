@@ -60,6 +60,7 @@ from shell_tokens import simple_commands, tokenize  # noqa: E402
 from check_public_pii import (extract_write_targets, command_assignments,  # noqa: E402
                               _expand_vars, _command_positions, _WRAPPERS)
 import memory_frontmatter as mf  # noqa: E402
+from shell_writes import _UNKNOWN, _PyWrites, is_repo_tools_dir  # noqa: E402
 
 TOOLS_DIR = Path(os.path.dirname(os.path.abspath(__file__)))
 # MEMORY_HOOK_REPO: tests and the staged copy only (the installed hook lives in tools/).
@@ -104,6 +105,22 @@ def _norm(path: str, cwd: str = "") -> str:
     else:                            # `$HOME/...` arrives already expanded by _expand_vars
         p = os.path.join(cwd, p)     # an absolute p, or an empty cwd, leaves p as it is
     return os.path.normpath(p) if p else p
+
+
+def _is_memory_dir_or_ancestor(path: str) -> bool:
+    """The path is the memory folder or any folder above it (a tree copy into an ancestor
+    lands the tree's memory/ subtree in the folder; Fable r4 F1), by file identity."""
+    if not path:
+        return False
+    m = memory_dir()
+    for c in (m, *m.parents):
+        try:
+            if os.path.samefile(path, c):
+                return True
+        except OSError:
+            if os.path.realpath(path) == os.path.realpath(str(c)):
+                return True
+    return False
 
 
 def in_scope(path: str, cwd: str = "") -> bool:
@@ -178,12 +195,69 @@ def _bound_once(name: str, inline: str) -> bool:
                           inline, re.M)) == 1
 
 
+def _python_writes(inline: str, cwd: str, scope, names_scope) -> bool | None:
+    """D5 (Nick 2026-11-29, N2): a Python script's write targets from the analysis the guard
+    hook uses (shell_writes._PyWrites, one definition). True when a target may be a file
+    `scope` accepts; None when the analysis cannot read the script (not Python, a syntax
+    error, an import or a dynamic form it does not follow), so the caller keeps its own
+    verdict. A target with an unknown part is in scope (fail closed, ORG f6 (B))."""
+    import ast
+    try:
+        w = _PyWrites(ast.parse(inline), [], fold_temp_dirs=True)
+        targets = w.targets(cwd)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    if targets is None:
+        return None
+    if not targets and re.search(r"\.write\(", inline):
+        # A write through a handle the script never opens (`fh.write(t)`): the analysis
+        # sees no target, the regex rule below counts it as opaque. Keep that verdict.
+        return None
+    if w.strict and any(_UNKNOWN in t for t in targets):
+        return True                                   # chdir or argparse: every target known
+
+    # A copy, move or tree copy whose destination IS the folder or an ANCESTOR of it lands
+    # rule files in the folder (Fable r3 F1 and r4 F1, F2, P0: main's regex rule blocked
+    # these). A known target is judged by file identity against the folder and each of its
+    # parents. An unknown target FAILS CLOSED (ORG f6 ruling (B), 2026-11-29): two rounds in a
+    # row found a new spelling of one hole, so no name list decides it. D5's relief survives
+    # only where the target is known: a literal path, or a plain mkdtemp()/TemporaryDirectory()
+    # (shell_writes folds that to a fresh directory under the system temp dir).
+    def may_be(t: str, d: str) -> bool:
+        if _UNKNOWN not in t:
+            n = _norm(t, d)
+            return scope(n) or names_scope(t) or _is_memory_dir_or_ancestor(n)
+        return True
+    return any(may_be(t, d) for i, t in enumerate(targets) for d in w.dirs_for(i, cwd))
+
+
+def _resolves_into_scope(inline: str, cwd: str, scope) -> bool:
+    """A Python script with a write target the shared analysis resolves COMPLETELY to a file
+    `scope` accepts, whatever the text names (D5, 2026-11-29: `m='<memory dir>'` then
+    open(f'{m}/feedback_x.md', 'w') named no rule path the pre-check reads, and passed on
+    main). Only fully known targets count, so a script writing elsewhere is not examined
+    further and nothing new blocks on an unknown part."""
+    import ast
+    try:
+        w = _PyWrites(ast.parse(inline), [], fold_temp_dirs=True)
+        targets = w.targets(cwd)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    return any(_UNKNOWN not in t and scope(_norm(t, d))
+               for i, t in enumerate(targets or []) for d in w.dirs_for(i, cwd))
+
+
 def script_writes(inline: str, cwd: str, scope, names_scope) -> bool:
-    """True when an interpreter script may write a file `scope` accepts. A write whose
+    """True when an interpreter script may write a file `scope` accepts. A Python script the
+    shared analysis can read is judged by its resolved targets (_python_writes, D5). Any
+    other script keeps the regex rule below: a write whose
     target is a string literal is judged by that literal; a write through a variable, a
     rename or a copy cannot be resolved here and counts as a write to the file (the script
     already names it). A script that only reads the file and writes a literal path
     elsewhere is allowed."""
+    resolved = _python_writes(inline, cwd, scope, names_scope)
+    if resolved is not None:
+        return resolved
     if _OPAQUE_WRITE.search(inline):
         return True
     targets = _OPEN_FOR_WRITE.findall(inline) + _WRITE_METHOD.findall(inline)
@@ -267,6 +341,12 @@ def _literal_texts(command: str) -> set[str]:
     for t in tokenize(command):
         if t.kind == "heredoc":
             this = bool(t.quoted)
+        elif not 0 <= t.start <= t.end <= len(command):
+            # A span outside the command (shell_tokens offsets after backticks inside a
+            # double-quoted word): it cannot be checked, so it is not literal. Before
+            # 2026-11-29 this raised IndexError and the hook failed open (S9 replay 1: 17 real
+            # commands).
+            this = False
         else:   # literal when no `$` or backtick sits outside '...'
             sq = [(a, b) for k, a, b in t.spans if k == "sq"]
             active = [i for i in range(t.start, t.end) if command[i] in "$`"]
@@ -381,7 +461,10 @@ def bash_actions(command: str, cwd: str, scope, names_scope) -> list[Action]:
                 script = next((w for w in args if not w.startswith("-")), None)
                 if script:
                     sf = Path(_norm(script, here))
-                    if sf.parent not in (TOOLS_DIR, REPO_ROOT / "tools"):
+                    # D4 (Nick 2026-11-29, N11): this repo's tools/ in a linked worktree
+                    # is exempt like main's (shell_writes.is_repo_tools_dir).
+                    if sf.parent not in (TOOLS_DIR, REPO_ROOT / "tools") and \
+                            not is_repo_tools_dir(sf.parent, TOOLS_DIR):
                         inline += _read(sf) or ""
             # An argument naming a rule file, or the memory folder itself (a script that
             # joins the folder with a file name it holds: replay 2026-10-14, `python3 - "$M"`).
@@ -398,6 +481,9 @@ def bash_actions(command: str, cwd: str, scope, names_scope) -> list[Action]:
                   and script_writes(inline, "", lambda q: True, names_scope)):
                 out.append(Action("(script)", f"blocked:a {prog} script that writes a rule "
                                   "file by name after a cd the hook cannot resolve"))
+            elif inline and any(_resolves_into_scope(inline, d, scope) for d in sorted(dirs)):
+                out.append(Action("(script)", f"blocked:a {prog} script whose resolved write "
+                                  "target is a rule file"))
         if prog in _COPIERS and len(words) > 1:
             for d in _expand(words[-1], env):
                 nd = at(d)
@@ -488,7 +574,13 @@ def judge(p) -> list[str]:
     tool, ti = p.tool_name, p.tool_input
     reasons: list[str] = []
     if tool == "Bash":
-        reasons = judge_bash(p.command, p.cwd)
+        try:
+            reasons = judge_bash(p.command, p.cwd)
+        except Exception as e:
+            # Fail CLOSED (ORG 11 ruling, 2026-11-29): an uncaught error exited 1, which
+            # Claude Code treats as allow, so a command this hook could not read went through.
+            reasons = [f"(command): it could not be parsed ({type(e).__name__}), so a write "
+                       "to a memory rule file cannot be ruled out"]
     elif tool in ("Write", "Edit", "MultiEdit") and in_scope(p.file_path, p.cwd):
         target = Path(_norm(p.file_path, p.cwd))
         new = text_after(tool, ti, _read(target))
