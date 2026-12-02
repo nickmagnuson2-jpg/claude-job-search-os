@@ -668,3 +668,91 @@ def test_grace_does_not_cover_a_next_item_two_days_old(ww, wsn, capsys, monkeypa
     _at(ww, monkeypatch, 0, 5, day=22)     # next item 2026-11-20, clock 2026-11-22 00:05
     code, out = _call(ww, capsys, "add-section", str(wsn), "--title", "S5: x", "--body", "b")
     assert code == 1 and out["code"] == "stale_next", out
+
+
+# --- L3 unit 6 (swarm 120226): set-field, the writer for one header row. Header rows had no
+# writer: the org applied the knowledge-base header's terminal-condition clause and due_total
+# probe by hand on 2026-12-02. ---
+
+HEADER_FILE = """# Workstream: example
+
+| Field | Value |
+|---|---|
+| **Status** | ACTIVE |
+| **Owner** | org |
+| **Probe** | open items (`x.py`, field `n`; 3 on 2026-12-01) |
+
+```json next
+[]
+```
+
+<!-- STATE-BLOCK BEGIN -->
+| **Status** | inside the state block |
+<!-- STATE-BLOCK END -->
+
+## 2026-11-20 10:00 by `date` | earlier
+- old entry
+"""
+
+
+@pytest.fixture
+def hf(tmp_path):
+    d = tmp_path / "repo" / "data" / "workstreams"
+    d.mkdir(parents=True)
+    f = d / "example.md"
+    f.write_text(HEADER_FILE, encoding="utf-8")
+    return f
+
+
+def test_set_field_changes_only_that_row(ww, hf, capsys):
+    before = hf.read_text(encoding="utf-8").splitlines(keepends=True)
+    code, out = _call(ww, capsys, "set-field", str(hf), "--field", "Probe",
+                      "--value", "due records (`learning_ledger.py --summary`; 527 on 2026-12-02)")
+    assert code == 0, out
+    after = hf.read_text(encoding="utf-8").splitlines(keepends=True)
+    diff = [i for i, (a, b) in enumerate(zip(before, after)) if a != b]
+    assert len(before) == len(after) and len(diff) == 1
+    assert after[diff[0]] == ("| **Probe** | due records (`learning_ledger.py --summary`; "
+                              "527 on 2026-12-02) |\n")
+    assert out["old"].startswith("open items") and out["field"] == "Probe"
+
+
+def test_set_field_refuses_an_unknown_field(ww, hf, capsys):
+    before = hf.read_bytes()
+    code, out = _call(ww, capsys, "set-field", str(hf), "--field", "Colour", "--value", "x")
+    assert code == 1 and out["code"] == "unknown_field"
+    assert hf.read_bytes() == before
+
+
+def test_set_field_never_touches_the_state_block(ww, hf, capsys):
+    _call(ww, capsys, "set-field", str(hf), "--field", "Status", "--value", "PARKED")
+    text = hf.read_text(encoding="utf-8")
+    assert "| **Status** | PARKED |" in text
+    assert "| **Status** | inside the state block |" in text
+
+
+def test_set_field_escapes_a_pipe_and_refuses_a_newline(ww, hf, capsys):
+    code, out = _call(ww, capsys, "set-field", str(hf), "--field", "Owner", "--value", "a | b")
+    assert code == 0, out
+    assert "| **Owner** | a \\| b |" in hf.read_text(encoding="utf-8")
+    sys.path.insert(0, str(TOOLS))
+    import workstream_state as wst
+    sys.path.remove(str(TOOLS))
+    assert wst.read_header(hf.read_text(encoding="utf-8"))["rows"]["Owner"] == "a | b"
+    code, out = _call(ww, capsys, "set-field", str(hf), "--field", "Owner", "--value", "a\nb")
+    assert code == 1
+
+
+def test_set_field_refuses_a_duplicated_row(ww, hf, capsys):
+    hf.write_text(HEADER_FILE.replace("| **Owner** | org |",
+                                      "| **Owner** | org |\n| **Owner** | other |"),
+                  encoding="utf-8")
+    code, out = _call(ww, capsys, "set-field", str(hf), "--field", "Owner", "--value", "x")
+    assert code == 1 and out["code"] == "duplicate_field"
+
+
+def test_set_field_refuses_a_file_outside_data_workstreams(ww, tmp_path, capsys):
+    f = tmp_path / "elsewhere.md"
+    f.write_text(HEADER_FILE, encoding="utf-8")
+    code, out = _call(ww, capsys, "set-field", str(f), "--field", "Owner", "--value", "x")
+    assert code == 1
