@@ -73,7 +73,11 @@ SCRIPT = _script_under_test()
 # would blow up collection. That is exactly what pins the __main__ guard.
 _spec = importlib.util.spec_from_file_location("check_banned_phrase", SCRIPT)
 hook = importlib.util.module_from_spec(_spec)
+_saved_path = list(sys.path)
 _spec.loader.exec_module(hook)  # kills IF_TRUE on `if __name__ == "__main__":` (L187)
+# The hook puts its own (temp) tools/ first on sys.path; undo it so later test files
+# do not see a second tools/ (test_no_tool_name_shadows_a_stdlib_or_installed_module).
+sys.path[:] = _saved_path
 
 # The fixture rows, loaded the way the hook loads a table (loader-added \b). The
 # shipped table now holds no rows; test_the_shipped_table_* below pin that.
