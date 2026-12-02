@@ -1891,6 +1891,18 @@ def _hook_push(tmp_path, *, old_hook, old_gate, rows):
     head, tree = git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
     for make in rows:
         _row(repo, **make(tree))
+    # The new hook's third gate (suite record, 2026-12-02) needs a PASS row for the pushed
+    # tip; the old hook has no such gate. Seeded for both so only the cross-model gate differs.
+    # suite_record imports inbox_lock.held_fd, which the old gate's inbox_lock predates; the
+    # current inbox_lock only adds functions, and both hooks of a comparison get the same one.
+    for f in ("tools/suite_record.py", "tools/stack_check.py", "tools/inbox_lock.py"):
+        (repo / f).write_text(_source(f, False), encoding="utf-8")
+    (repo / "tools" / ".suite-ledger.jsonl").write_text(json.dumps(
+        {"kind": "suite", "verdict": "pass", "tree": tree, "branch": "w", "base": base,
+         "base_sha": base, "branch_tip": head, "merged_commit": head, "collected": 1,
+         "passed": 1, "failed": 0, "errors": 0, "skipped": 0, "duration_s": 1.0,
+         "recorded_at": "2026-12-02T12:00:00+00:00", "tool_version": "fixture"}) + "\n",
+        encoding="utf-8")
     p = subprocess.run(["bash", str(hook), "origin", "file:///elsewhere"], cwd=repo,
                        input=f"refs/heads/w {head} refs/heads/w {base}\n",
                        capture_output=True, text=True, timeout=120)
