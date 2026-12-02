@@ -286,6 +286,15 @@ def check_doc(path: Path, as_of: str | None = None) -> tuple[int, dict]:
                 "Fix or remove it."
             ),
         })
+    tok = cfg.get("proof_override_token")
+    if tok is not None and not isinstance(tok, str):
+        failures.append({
+            "check": 7,
+            "message": (
+                f"proof_override_token in data/hook-config.json is a JSON {type(tok).__name__}, "
+                "not a string, so the override marker cannot be checked. Fix or remove it."
+            ),
+        })
     if proofs["primary"] and dated_pats:
         dated = next((m for m in (p.search(proofs["primary"]["proof"]) for p in dated_pats)
                       if m), None)

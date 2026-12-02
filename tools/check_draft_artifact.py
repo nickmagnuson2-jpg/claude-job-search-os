@@ -39,8 +39,11 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from build_check import ask_state  # noqa: E402
 from check_draft_voice import extract_body, is_open_draft_invocation, read_hook_command  # noqa: E402
+from vault_paths import main_checkout  # noqa: E402
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+# Main checkout: data/profile.md, the bio file and output/ are gitignored, so a linked
+# worktree has none of them (Fable run 8 F2).
+REPO_ROOT = main_checkout(Path(__file__).resolve().parents[1])
 DRAFT_FILE = Path(__file__).parent / ".pending-draft.txt"
 
 NONE_RE = re.compile(r"^none\s*\(\s*\S.*\)$", re.I)
@@ -196,6 +199,8 @@ def decide(content: str, root: Path = REPO_ROOT) -> str | None:
         "Add one line above BODY: in tools/.pending-draft.txt:\n"
         "  ARTIFACT: none (<reason>)               a plain link, such as a job posting\n"
         "  ARTIFACT: output/<slug>/BUILD-LOG.md    a page, demo or file built for this reader\n"
+        "Your own LinkedIn or GitHub link needs no header once it is on its line in\n"
+        "data/profile.md: `- **LinkedIn:** <url>` or `- **GitHub:** <url>` (/import-cv writes both).\n"
         "The log must have reader_ask filled (framework/artifact-workflow.md). A rendered CV\n"
         "passes without it. If this is a false positive, log it:\n"
         '  PYTHONIOENCODING=utf-8 python3 tools/friction_log.py append check_draft_artifact.py "FP: <what>"\n'
