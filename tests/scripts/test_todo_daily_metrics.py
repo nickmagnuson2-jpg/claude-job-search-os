@@ -545,3 +545,50 @@ def test_checkout_progress_line_prints_the_tools_labels():
     progress = skill.split("#### Progress", 1)[1].split("####", 1)[0]
     assert "metrics.labels.this_week" in progress
     assert "metrics.labels.avg_per_day" in progress
+
+
+@pytest.mark.parametrize("logged,in_todos,expected_today", [
+    (2, 3, 3),   # completions closed after the entry was written: todo file wins (kills "log wins")
+    (3, 2, 3),   # entry counts more than the todo file still shows: log wins (kills "todos win")
+])
+def test_today_counts_the_larger_of_log_and_todo_file(tmp_path, logged, in_todos, expected_today):
+    """SM-1, review 2164.F1: today's count is max(log entry, todo file). Unequal
+    counts pin max; equal counts (the no-double-count test) cannot."""
+    rows = "\n".join(f"    | Send note {i} | High | 2026-12-01 | Completed 2026-12-01 |"
+                     for i in range(in_todos))
+    write_fixture(tmp_path, "data/job-todos.md", f"""\
+    # Job Search To-Dos
+
+    ## Active
+    | Task | Priority | Due | Status | Notes |
+    |------|----------|-----|--------|-------|
+
+    ## Completed
+    | Task | Priority | Completed | Notes |
+    |------|----------|-----------|-------|
+{rows}
+""")
+    write_fixture(tmp_path, "data/job-todos-daily-log.md", f"""\
+        # Job Search — Daily Progress Log
+
+        ### 2026-12-01 (Tuesday)
+        **Completed today: {logged}** | Active remaining: 8 | Overdue: 1
+
+        ### 2026-11-30 (Monday)
+        **Completed today: 4** | Active remaining: 10 | Overdue: 1
+    """)
+    m = run_script("todo_daily_metrics.py", "--target-date", "2026-12-01",
+                   "--repo-root", str(tmp_path))["metrics"]
+    assert m["this_week"] == 4 + expected_today
+    assert m["all_time"] == 4 + expected_today
+
+
+def test_checkout_skill_states_how_today_is_counted_and_its_limit():
+    """Review 2164.F3: the skill's metrics description must not say only the
+    streak counts today's pre-log completions, and must state that todos
+    closed after Step 1 are not counted (presence check of the stated limit)."""
+    skill = (REPO_ROOT / ".claude" / "skills" / "checkout" / "SKILL.md").read_text(encoding="utf-8")
+    assert "streak (corrected to count today's pre-log completions)" not in skill
+    assert "todos closed after Step 1" in skill
+    step4 = skill.split("### Step 4: Use Trend Metrics", 1)[1].split("### Step 4b", 1)[0]
+    assert "metrics.labels" in step4
