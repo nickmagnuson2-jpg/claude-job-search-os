@@ -57,6 +57,7 @@ def test_presented_message_is_the_staged_body(skill):
     s = _present_step(skill)
     assert "The Message section is the staged `BODY:` verbatim" in s
     assert "restage, refresh the marker, then show the revision" in s
+    assert "no Markdown added inside it" in s and "no `[link]` placeholders" in s
 
 
 @pytest.mark.parametrize("skill", DRAFTING)
