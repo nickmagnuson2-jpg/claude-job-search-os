@@ -114,6 +114,9 @@ Exit 2 means the setting is malformed: show the user the error and stop. Then us
 - The contact name (if extracted from context)
 - Their specific research focus and instructions (below)
 - The shared evidence quality standards (below)
+- **The verified current posting, when a role is in play (SM-18), as a fixed fact:** URL, `datePosted`, pay. Read it yourself before launching, never from a search hit: follow the link on the company's own careers page (`curl` it) to the posting or ATS board, and read the ATS API (`tools/ats_board.py`, Step 4a) or the posting's `application/ld+json` JobPosting block (`title`, `datePosted`, `validThrough`, `baseSalary`). A live page that the company's careers page does not link to is not the current posting. A removed range is still a historical fact: record when it was posted, not only that it is gone.
+
+**Mark every fact you supply (mandatory, SM-19).** Any figure or claim you put into an agent prompt comes back in its report phrased as a finding, and agents sharing one prompt then agree because of the prompt. In each prompt, tag every supplied fact `[SUPPLIED: <where it came from>]` and phrase an unverified one as a task: "the listing claims X; confirm or refute it from your own source and say which." The verified posting above is tagged `[SUPPLIED: verified <fetch date>, <URL>]` and is not re-researched. At Step 4, a supplied fact that comes back counts as a finding only when the agent names a source of its own; "per the briefing" or "per research assignment" is the tell. Never count it toward agreement between agents. Origin: skills-maintenance row SM-19 (2026-09-08: a funding figure in all six prompts came back as a finding from an agent that never checked it; the agent that did check it found the figure belonged to another company).
 
 **Important:** Tell Agents 1-5 to use the Exa MCP tools (`mcp__exa__web_search_exa` for search, `mcp__exa__web_fetch_exa` for fetching page content). Agent 6 uses WebSearch + WebFetch as the cross-check (it must NOT use Exa — that's the whole point of having an independent retrieval). Each agent should perform 3-5 targeted searches and follow the most promising results. For Exa queries, write them as semantically rich descriptions of the ideal page (e.g., "blog post explaining [Company]'s business model"), not bare keywords — that's how Exa's neural search performs best.
 
@@ -254,7 +257,7 @@ Notable alumni or shared-background team members.
 
 If Glassdoor or review data is unavailable, note it and suggest the candidate ask about culture directly.
 
-**Job posting verification rule:** If you find or cite any specific open role at this company, you MUST attempt to WebFetch the careers page URL to confirm the role is currently listed. If you successfully fetch the page and the role is present, mark it [VERIFIED, as of YYYY-MM-DD]. If you cannot fetch the page or the role is not found, mark it [UNVERIFIED — confirm manually at careers URL before acting]. Never present a job posting as "active" without attempting to fetch the URL. If you cannot verify, default to "Check careers page for [role type]" language rather than naming a specific role.
+**Job posting verification rule:** If you find or cite any specific open role at this company, you MUST attempt to WebFetch the careers page URL to confirm the role is currently listed. If you successfully fetch the page and the role is present, mark it [VERIFIED, as of YYYY-MM-DD]. **A search-index fetch is not a live read:** an Exa fetch returns the index's cached copy, so never tag [VERIFIED] from it. Only a direct fetch of the page the company's own careers page links to, or the ATS structured data, verifies a role, its date or its pay. If two pages from the company disagree, report the one its careers page links to, with that page's date. If you cannot fetch the page or the role is not found, mark it [UNVERIFIED — confirm manually at careers URL before acting]. Never present a job posting as "active" without attempting to fetch the URL. If you cannot verify, default to "Check careers page for [role type]" language rather than naming a specific role.
 ```
 
 ---
@@ -442,6 +445,13 @@ After the manifest, synthesize the agent findings:
 
    (`career_scanner.greenhouse.fetch_greenhouse` / `career_scanner.lever.fetch_lever` for those boards; the slug is the path segment of the
    careers URL.) Also reject any cited source dated after today. Record the live role list and its fetch date in the dossier.
+
+   **Any other board (SM-18):** `curl` the company's careers page, follow its own link to the posting, and read the posting's
+   `application/ld+json` JobPosting block (`datePosted`, `validThrough`, `baseSalary`). A repost can change the URL while the old
+   one redirects. A pay figure or date in the dossier comes from that record, with its URL and `datePosted`; a figure an agent read
+   from a page the careers page does not link to, or from a search-index fetch, is dropped or marked `[Needs verification]`.
+   Origin: skills-maintenance row SM-18 (2026-10-28 and 2026-11-17: an unlinked careers page kept a stale pay range online, and
+   nine agents across three runs reported it as live, several tagged VERIFIED from a cached fetch).
 
 4b. **Reconcile the shortlist against the pipeline (MANDATORY whenever `data/job-pipeline.md` exists — then do not skip, do not eyeball).** With no pipeline file there is nothing to reconcile: skip this step and list "pipeline reconcile: no data/job-pipeline.md" under "Skipped" in the Step 9 summary.
 

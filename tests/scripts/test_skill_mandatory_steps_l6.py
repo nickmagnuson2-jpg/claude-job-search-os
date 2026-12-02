@@ -67,3 +67,33 @@ def test_sm17_closing_strategy_never_prescribes_an_interest_statement():
     closing = _between(_skill("prep-interview"), "## Closing Strategy\n", "## Questions to Ask")
     assert "Never prescribe an in-room statement of interest" in closing
     assert "follow-up note" in closing
+
+
+# --- SM-18: the verified posting is a fixed fact; a search-index fetch is not a live read (/research-company) ---
+
+def test_sm18_agents_receive_the_verified_posting_as_a_fixed_fact():
+    receives = _between(_skill("research-company"), "**Each agent receives:**", "**Important:**")
+    assert "The verified current posting" in receives
+    assert "`datePosted`" in receives
+    assert "careers page does not link to is not the current posting" in receives
+
+
+def test_sm18_agent3_cannot_tag_verified_from_a_search_index_fetch():
+    rule = _between(_skill("research-company"), "**Job posting verification rule:**", "```")
+    assert "A search-index fetch is not a live read" in rule
+    assert "never tag [VERIFIED] from it" in rule
+
+
+def test_sm18_step4a_reads_the_linked_jobposting_on_other_boards():
+    step = _between(_skill("research-company"), "4a. **Verify the company's open roles", "4b. **Reconcile")
+    assert "**Any other board (SM-18):**" in step
+    assert "application/ld+json" in step
+
+
+# --- SM-19: facts supplied in agent prompts are tagged and not counted as findings (/research-company) ---
+
+def test_sm19_supplied_facts_are_tagged_and_not_counted():
+    step3 = _between(_skill("research-company"), "### Step 3: Launch 6 Parallel Research Agents", "### Step 4:")
+    assert "**Mark every fact you supply (mandatory, SM-19).**" in step3
+    assert "[SUPPLIED: <where it came from>]" in step3
+    assert "Never count it toward agreement between agents" in step3
