@@ -4,13 +4,15 @@ import json
 import os
 import subprocess
 import sys
-from datetime import date
 
 import pytest
 
 from conftest import REPO_ROOT, TOOLS_DIR, write_fixture
 
-TODAY = date.today().isoformat()
+sys.path.insert(0, str(TOOLS_DIR))
+import todo_read  # noqa: E402
+
+TODAY = todo_read.logical_today().isoformat()  # the stamp's own rule
 AH = "| Task | Priority | Due | Status | Notes |\n|---|---|---|---|---|\n"
 CH = "| Task | Priority | Completed | Notes |\n|---|---|---|---|\n"
 FILE = ("# To-Dos\n\n## Active\n\n" + AH +

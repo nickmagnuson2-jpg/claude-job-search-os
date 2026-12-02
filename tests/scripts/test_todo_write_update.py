@@ -19,9 +19,11 @@ import json
 import os
 import subprocess
 import sys
-from datetime import date
 
 from conftest import run_script, TOOLS_DIR
+
+sys.path.insert(0, str(TOOLS_DIR))
+import todo_read  # noqa: E402
 
 FIXTURE = """\
 # Job Search To-Dos
@@ -143,7 +145,7 @@ def test_task_rename_records_the_old_text(tmp_path):
                      "--repo-root", str(tmp_path))
     assert res["revisions_recorded"] == 1
     row = _row(p, "Ship the gadget")
-    assert f'[rev {date.today():%Y-%m-%d}: task was "Ship the widget"]' in row
+    assert f'[rev {todo_read.logical_today():%Y-%m-%d}: task was "Ship the widget"]' in row
 
 
 def test_due_change_records_the_old_date(tmp_path):

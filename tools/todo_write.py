@@ -88,6 +88,7 @@ from stage_vocab import closed_todo_word, is_closed_todo_status, is_terminal_sta
 # ordinary prose -- was already solved for the PII denylist, so the classifier is imported
 # rather than reimplemented here (CLAUDE.md: consolidate duplicated domain logic).
 from gen_pii_denylist import is_distinctive_single, load_dictionary  # noqa: E402
+import todo_read  # noqa: E402  (row/header rule and the logical day: one source)
 from md_table import merge_notes, out_ok, parse_cols, safe_cell, table_insert_pos, write_atomic  # noqa: E402
 # Shared weekday/date parser (single source of truth with the outbound-draft hook).
 from check_draft_weekday import find_mismatches  # noqa: E402
@@ -214,10 +215,9 @@ def is_data_row(line: str) -> bool:
     # Separator rows: | --- | --- | ...
     if re.match(r"^\|\s*:?-+:?\s*\|", line):
         return False
-    # Known header rows
-    if line.startswith("| Task") or line.startswith("| Company"):
-        return False
-    return True
+    # Header rows: the first cell is exactly "Task" (todo_read.is_row, one rule for the
+    # reader and this writer) or "Company". A prefix test hid any to-do starting "Task".
+    return todo_read.is_row(line) and todo_read.first_cell(line) != "Company"
 
 
 def fmt_active(task: str, priority: str, due: str, status: str, notes: str) -> str:
@@ -488,7 +488,9 @@ def cmd_done(args: list[str], todos_path: Path) -> None:
         out_error("Usage: done <task_fragment>")
 
     fragment = args[0].lower()
-    today_str = date.today().strftime("%Y-%m-%d")
+    # The 04:00 logical day every daily tool reads (todo_read.logical_today), so a to-do
+    # closed after midnight counts toward the day being worked, not the calendar date.
+    today_str = todo_read.logical_today().strftime("%Y-%m-%d")
 
     content, lines = load_todos(todos_path)
 
@@ -673,7 +675,7 @@ def cmd_rotate(args: list[str], todos_path: Path) -> None:
     """
     fragment, flags = _parse_rotate_flags(args)
     due = flags["--due"]
-    closed_on = flags.get("--closed-on") or date.today().strftime("%Y-%m-%d")
+    closed_on = flags.get("--closed-on") or todo_read.logical_today().strftime("%Y-%m-%d")
     op_id = flags.get("--op-id") or f"rotate:{closed_on}:{uuid.uuid4().hex[:6]}"
     refuse_wrong_weekdays(flags.get("--notes", ""))
 
@@ -739,7 +741,7 @@ def cmd_withdraw(args: list[str], todos_path: Path) -> None:
         out_error("Usage: withdraw <task_fragment>")
 
     fragment = args[0].lower()
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = todo_read.logical_today().strftime("%Y-%m-%d")
     content, lines = load_todos(todos_path)
 
     # 1) Active section: move the row out, marked Withdrawn.
@@ -937,7 +939,7 @@ def cmd_update(args: list[str], todos_path: Path) -> None:
     # Legacy rows may carry literal pipes in notes; rejoin exactly as cmd_withdraw does.
     notes = " | ".join(cols[4:]) if len(cols) > 4 else "—"
 
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = todo_read.logical_today().strftime("%Y-%m-%d")
     revs: list[str] = []
 
     def _stamp(field_name: str, old: str, new: str) -> None:
@@ -1008,7 +1010,7 @@ def cmd_supersede(args: list[str], todos_path: Path) -> None:
     if act_start == -1:
         out_error("Could not find ## Active section in job-todos.md")
 
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = todo_read.logical_today().strftime("%Y-%m-%d")
     matches = []
     for i in range(act_start, act_end):
         if is_data_row(lines[i]):
@@ -1038,7 +1040,7 @@ def cmd_supersede(args: list[str], todos_path: Path) -> None:
 
 def cmd_clear(todos_path: Path) -> None:
     """Move all Done/Withdrawn rows from Active to Completed."""
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = todo_read.logical_today().strftime("%Y-%m-%d")
 
     content, lines = load_todos(todos_path)
 
@@ -1177,7 +1179,7 @@ def cmd_sync(todos_path: Path, pipeline_path: Path, apply: bool = False) -> None
          clause -- origin notes, REOPEN gates, parentheticals -- and those citations are
          not opportunity threads.
     """
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = todo_read.logical_today().strftime("%Y-%m-%d")
 
     pipeline_content = read_file(pipeline_path)
     if not pipeline_content:

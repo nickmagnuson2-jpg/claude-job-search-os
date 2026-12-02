@@ -17,6 +17,7 @@ from conftest import REPO_ROOT, TOOLS_DIR, write_fixture
 
 sys.path.insert(0, str(TOOLS_DIR))
 import todo_write as tw  # noqa: E402
+import todo_read  # noqa: E402
 
 TODOS = """\
 # Job To-Dos
@@ -97,11 +98,10 @@ def test_rotate_takes_new_priority_and_notes(tmp_path):
 
 
 def test_rotate_generates_an_op_id_and_closes_today(tmp_path):
-    from datetime import date
     p = _todos(tmp_path)
     out, code = _run(tmp_path, "rotate", "Check ACME", "--due", "2026-09-11")
     assert code == 0, out
-    today = date.today().isoformat()
+    today = todo_read.logical_today().isoformat()
     assert out["closed_on"] == today and out["op_id"].startswith(f"rotate:{today}:")
     assert out["op_id"] in _live(p)[0][4]
 

@@ -12,9 +12,11 @@ import json
 import os
 import subprocess
 import sys
-from datetime import date
 
 from conftest import TOOLS_DIR
+
+sys.path.insert(0, str(TOOLS_DIR))
+import todo_read  # noqa: E402
 
 PIPE_HEAD = ("| Company | Role | Stage | Date Updated | Next Action | CV Used | Notes | URL |\n"
              "| --- | --- | --- | --- | --- | --- | --- | --- |\n")
@@ -66,7 +68,7 @@ def test_apply_writes_exact_completed_rows_and_summary(tmp_path):
     note, gets the bare auto note when its notes were empty, and the summary names
     every company with its stage, in row order."""
     path = _write(tmp_path, PIPELINE, TODOS)
-    today = date.today().isoformat()
+    today = todo_read.logical_today().isoformat()
 
     out = _sync(tmp_path, apply=True)
 
@@ -107,7 +109,7 @@ def test_apply_creates_the_completed_section_when_the_file_has_none(tmp_path):
     todos = ("# Job Search To-Dos\n\n## Active\n\n" + ACTIVE_HEAD
              + "| Apply to Globex | High | — | Pending | — |\n")
     path = _write(tmp_path, PIPELINE, todos)
-    today = date.today().isoformat()
+    today = todo_read.logical_today().isoformat()
 
     out = _sync(tmp_path, apply=True)
 
