@@ -558,3 +558,39 @@ def test_a_linked_worktree_reads_the_main_checkouts_profile(tmp_path):
                        input=draft(f"Robin\n{HER_LINK}\n"), capture_output=True, text=True,
                        timeout=60, env={**os.environ, "PYTHONIOENCODING": "utf-8"})
     assert r.returncode == 0 and r.stdout.strip() == "None", (r.stdout, r.stderr)
+
+
+# --- Fable run 9 F1: only the profile and the bio file come from the main checkout --------
+
+def _linked_worktree(tmp_path: Path) -> tuple[Path, Path]:
+    """main/ with a .git dir and wt/ whose .git file points at it, the hook copied to wt/tools."""
+    import shutil
+    main, wt = tmp_path / "main", tmp_path / "wt"
+    (main / ".git" / "worktrees" / "wt").mkdir(parents=True)
+    shutil.copytree(SCRIPT.parent, wt / "tools", ignore=shutil.ignore_patterns("__pycache__", ".*"))
+    (wt / ".git").write_text(f"gitdir: {main / '.git' / 'worktrees' / 'wt'}\n", encoding="utf-8")
+    return main, wt
+
+
+def _decide_from(wt: Path, content: str) -> str:
+    import os
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import check_draft_artifact as c; "
+            "print(c.decide(sys.stdin.read()))")
+    r = subprocess.run([sys.executable, "-c", code, str(wt / "tools")], input=content,
+                       capture_output=True, text=True, timeout=60,
+                       env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+def test_a_build_log_in_the_worktree_clears_a_draft_staged_there(tmp_path):
+    main, wt = _linked_worktree(tmp_path)
+    rel = log(wt, FILLED)
+    assert _decide_from(wt, draft(attach=["/tmp/p.pdf"], artifact=rel)) == "None"
+
+
+def test_a_filled_log_in_main_does_not_clear_an_unfilled_worktree_log(tmp_path):
+    main, wt = _linked_worktree(tmp_path)
+    log(main, FILLED)
+    rel = log(wt, "# Build log\nreader: Casey Doe\n")
+    assert _decide_from(wt, draft(attach=["/tmp/p.pdf"], artifact=rel)) != "None"
