@@ -292,12 +292,20 @@ def test_a_lesson_that_proposes_the_rule_goes_to_nick_not_to_a_bump(mem, swarm):
     assert [x["ref"] for x in out["to_nick"]] == ["output/lessons-1128/S1-abc.md#3"]
 
 
-def test_bump_from_lessons_without_dry_run_refuses_while_the_automatic_bump_is_off(mem, swarm):
-    before = text(mem)
-    code, out, _ = run(["bump-from-lessons", "--repo-root", str(swarm)], mem)
-    assert code == 1
-    assert "not enabled" in " ".join(out["reasons"])
-    assert text(mem) == before
+def test_the_automatic_exact_match_bump_is_on():
+    """Nick 2026-12-02 14:22 item 4 (orchestration.md): "automatic occurrence bumps for exact
+    rule matches": YES. L3 unit 8 turns the switch on; this pins it on."""
+    sys.path.insert(0, str(REPO / "tools"))
+    import memory_write as mw
+    assert mw.AUTO_BUMP_ENABLED is True
+
+
+def test_bump_from_lessons_without_dry_run_bumps_by_default(mem, swarm):
+    """No monkeypatch: the shipped switch bumps the one exact match, and only it."""
+    code, out, p = run(["bump-from-lessons", "--repo-root", str(swarm)], mem)
+    assert code == 0, p.stdout + p.stderr
+    assert [b["rule"] for b in out["bumped"]] == ["feedback_example_rule.md"]
+    assert [x["ref"] for x in out["to_nick"]] == ["output/lessons-1128/S1-abc.md#3"]
 
 
 def test_enabled_bump_from_lessons_bumps_once_and_never_twice(mem, swarm, monkeypatch, capsys):

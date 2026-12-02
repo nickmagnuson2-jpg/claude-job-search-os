@@ -36,8 +36,9 @@ carry CLAUDECODE, so the tripwire does not stop them; the rule above does.
       plans one bump. A lesson whose ref or swarm folder the rule body already cites is
       already recorded and never bumped again. Ambiguous lessons, and lessons that propose or
       create the rule rather than fire it, go to `to_nick`. --dry-run prints the exact bump
-      commands and writes nothing. Without --dry-run it refuses until Nick enables the
-      automatic bump (AUTO_BUMP_ENABLED); this is the one switch, and a test pins it off.
+      commands and writes nothing. Without --dry-run it bumps each planned exact match through
+      record_fire (AUTO_BUMP_ENABLED, the one switch; on since Nick's 2026-12-02 ruling, and a
+      test pins it on).
 
 <file> is a rule file name (resolved in the live memory folder of the main checkout) or a
 path. --memory-dir overrides the folder (tests, dry runs on a copy).
@@ -72,8 +73,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # refuse a valid pointer (77's finding, 2026-11-22).
 POINTER_ROOT = main_checkout(REPO_ROOT)
 TRIPWIRE_ENV = "CLAUDECODE"
-# Nick enables the automatic exact-match bump (brief S6, Needs Nick). Off until he does.
-AUTO_BUMP_ENABLED = False
+# The automatic exact-match bump. ON: Nick, 2026-12-02 14:22 item 4 (orchestration.md),
+# "automatic occurrence bumps for exact rule matches: YES". L3 unit 8, swarm 120226.
+AUTO_BUMP_ENABLED = True
 # A lesson that creates or proposes its rule is not a fire of it, and one that says not to
 # bump is the author's own call; both go to Nick (11-29b live sample: 'Captured as feedback_x').
 NOT_A_FIRE_RE = re.compile(r"captured as|new rule|new feedback|\bcreat(?:e|es|ed|ing)\b|"
