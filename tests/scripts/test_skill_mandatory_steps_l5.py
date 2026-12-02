@@ -160,3 +160,84 @@ def test_sm25_verify_skill_does_not_say_fable_never_counts_unconditionally():
     text = _skill("verify")
     assert "and `fable` never counts toward the total." not in text
     assert "so Fable alone does not." not in text
+
+
+# --- SM-25: the GATE line codex_verify prints names every active exception ---
+# Text only: gate_requirement() is printed to stderr by codex_verify.main and feeds no
+# verdict, exit code or ledger field. Outside every window its value must be
+# byte-identical to the function at BASE_SHA (main when L5 branched); a deliberate later
+# change to the GATE text moves BASE_SHA in the same commit.
+
+import importlib.util as _ilu
+import subprocess as _sp
+import sys as _sys
+from datetime import timedelta as _td
+
+_sys.path.insert(0, str(ROOT))
+from tools import codex_verify as _cv  # noqa: E402
+
+BASE_SHA = "b74fc31f"
+_GATE_PATHS = (["tools/check_sealed_read.py"], ["tools/codex_verify.py"], ["tools/foo.py"],
+               [".claude/skills/verify/SKILL.md"], ["data/x.md"], None)
+_MODELS = ("codex", "grok", "fable")
+
+
+def _base_codex_verify():
+    src = _sp.run(["git", "show", f"{BASE_SHA}:tools/codex_verify.py"], cwd=ROOT,
+                  check=True, capture_output=True, text=True).stdout
+    spec = _ilu.spec_from_loader("codex_verify_at_base_l5", loader=None)
+    mod = _ilu.module_from_spec(spec)
+    mod.__file__ = str(ROOT / "tools" / "codex_verify.py")
+    # dataclasses resolve a class's module through sys.modules, so register it first.
+    _sys.modules[spec.name] = mod
+    try:
+        exec(compile(src, mod.__file__, "exec"), mod.__dict__)
+    finally:
+        _sys.modules.pop(spec.name, None)
+    return mod
+
+
+def _after_every_window():
+    return max(_gate_dates_as_date().values()) + _td(days=1)
+
+
+def _gate_dates_as_date():
+    return {name: getattr(_cv.gate, name) for name in _gate_exceptions()}
+
+
+def test_sm25_gate_line_is_byte_identical_to_base_outside_every_window():
+    base = _base_codex_verify()
+    after = _after_every_window()
+    nonempty = 0
+    for paths in _GATE_PATHS:
+        for model in _MODELS:
+            got = _cv.gate_requirement(paths, model, today=after)
+            want = base.gate_requirement(paths, model, today=after)
+            assert got == want, (paths, model)
+            nonempty += bool(got)
+    assert nonempty >= 9  # the comparison covered real GATE lines, not only empty strings
+
+
+def test_sm25_gate_line_names_every_active_exception_for_every_model():
+    dates = _gate_dates_as_date()
+    inside = min(dates.values())  # every window is open on its earliest end date
+    for paths in (["tools/check_sealed_read.py"], ["tools/foo.py"]):  # tier 3 and tier 1
+        for model in _MODELS:
+            line = _cv.gate_requirement(paths, model, today=inside)
+            assert "Active review exceptions:" in line, (paths, model)
+            for name, until in dates.items():
+                assert f"{name} until {until.isoformat()}" in line, (paths, model, name)
+
+
+def test_sm25_gate_line_drops_an_exception_the_day_after_it_ends():
+    dates = _gate_dates_as_date()
+    for name, until in dates.items():
+        line = _cv.gate_requirement(["tools/check_sealed_read.py"], "codex",
+                                    today=until + _td(days=1))
+        assert f"{name} until" not in line
+
+
+def test_sm25_gate_line_stays_empty_for_a_path_the_gate_ignores():
+    inside = min(_gate_dates_as_date().values())
+    assert _cv.gate_requirement(["data/x.md"], "codex", today=inside) == ""
+    assert _cv.gate_requirement(None, "codex", today=inside) == ""

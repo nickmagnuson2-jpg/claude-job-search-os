@@ -1376,18 +1376,44 @@ def refuse_guard_review_without_bar(paths, bar: str) -> str:
         "Rule: memory feedback_set_the_bar_before_a_bypass_review.md")
 
 
+# What each review-exception window lets the author family do, by constant name. The
+# dates are never typed here: they are read from cross_model_gate's `*_UNTIL` constants.
+_EXCEPTION_MEANING = {
+    "FABLE_STANDIN_UNTIL": "Fable fills one slot; one family outside the author's is still needed",
+    "FABLE_SOLE_UNTIL": "Fable fills every slot; each push it clears goes to the sole ledger",
+}
+
+
+def active_review_exceptions(today: date | None = None) -> str:
+    """One clause naming every cross_model_gate `*_UNTIL` window still open today, or "".
+
+    Text only (skills-maintenance SM-25: the /verify banner and the gate disagreed). It is
+    appended to the GATE line and feeds no verdict. A new `*_UNTIL` constant is listed
+    without a change here; one missing from _EXCEPTION_MEANING points to the gate file."""
+    day = today or date.today()
+    active = []
+    for name in sorted(vars(gate)):
+        until = getattr(gate, name)
+        if name.endswith("_UNTIL") and isinstance(until, date) and day <= until:
+            meaning = _EXCEPTION_MEANING.get(name, "see tools/cross_model_gate.py")
+            active.append(f"{name} until {until.isoformat()} ({meaning})")
+    return ("\nActive review exceptions: " + "; ".join(active) + ".") if active else ""
+
+
 def gate_requirement(paths, model: str, today: date | None = None) -> str:
     """What the pre-push gate will demand for these paths, and whether this run counts.
 
     Printed before dispatch so the reviewer is chosen against the gate, not discovered
     at push time (2026-10-21: two blocked pushes, one from a same-family review, one
-    from a tier-3 push cleared by a single outside family)."""
+    from a tier-3 push cleared by a single outside family). Every GATE line ends with
+    the active review exceptions, whichever model runs (SM-25)."""
     tier, triggers, reason = gate.classify(paths or [])
     if tier < 2:    # below tier 2 the gate qualifies a push by its size, not its paths
         return "" if not tier else (
             f"GATE: tier 1 for {', '.join(triggers)}: a push needs 1 model family outside "
             f"{gate.AUTHOR_FAMILY} only if it changes >= {gate.LARGE_CHANGE_LINES} code "
-            f"lines or >= {gate.BROAD_CHANGE_FILES} code files.")
+            f"lines or >= {gate.BROAD_CHANGE_FILES} code files."
+            + active_review_exceptions(today))
     need = gate.models_required(tier)
     family = MODELS[model].family
     outside = sorted(f"{name}={m.family}" for name, m in MODELS.items()
@@ -1401,7 +1427,8 @@ def gate_requirement(paths, model: str, today: date | None = None) -> str:
     return (f"GATE: tier {tier} ({reason}) for {', '.join(triggers)}.\n"
             f"Push needs {need} distinct model family(ies) outside {gate.AUTHOR_FAMILY} "
             f"({', '.join(outside)}), each recorded after the newest pushed commit. "
-            f"This run ({model}={family}) {counts}.")
+            f"This run ({model}={family}) {counts}."
+            + active_review_exceptions(today))
 
 
 def open_p0_line(repo_root: Path, paths) -> str:
