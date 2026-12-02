@@ -592,3 +592,45 @@ def test_checkout_skill_states_how_today_is_counted_and_its_limit():
     assert "todos closed after Step 1" in skill
     step4 = skill.split("### Step 4: Use Trend Metrics", 1)[1].split("### Step 4b", 1)[0]
     assert "metrics.labels" in step4
+
+
+def _overdue_fixture(tmp_path, overdue_now, prior_overdue, today_entry_overdue=None):
+    rows = "\n".join(f"    | Follow up {i} | High | 2026-11-20 | Pending | — |"
+                     for i in range(overdue_now))
+    write_fixture(tmp_path, "data/job-todos.md", f"""\
+    # Job Search To-Dos
+
+    ## Active
+    | Task | Priority | Due | Status | Notes |
+    |------|----------|-----|--------|-------|
+{rows}
+
+    ## Completed
+    | Task | Priority | Completed | Notes |
+    |------|----------|-----------|-------|
+""")
+    entries = []
+    if today_entry_overdue is not None:
+        entries.append(f"### 2026-12-01 (Tuesday)\n**Completed today: 0** | Active remaining: 1 | Overdue: {today_entry_overdue}\n")
+    for i in range(1, 8):
+        d = f"2026-11-{30 - i + 1:02d}"
+        entries.append(f"### {d}\n**Completed today: 1** | Active remaining: 1 | Overdue: {prior_overdue}\n")
+    write_fixture(tmp_path, "data/job-todos-daily-log.md",
+                  "# Job Search — Daily Progress Log\n\n" + "\n".join(entries))
+    return run_script("todo_daily_metrics.py", "--target-date", "2026-12-01",
+                      "--repo-root", str(tmp_path))["metrics"]
+
+
+def test_overdue_arrow_reads_today_from_the_todo_file_before_the_entry_exists(tmp_path):
+    """SM-1, Fable P0-only round on 2f52ed2a: /checkout computes the arrow
+    before it writes today's entry, so a log-only today read 0 overdue and
+    printed a drop: on real data the arrow read down at checkout time and up
+    once the entry existed. Today's overdue comes from the todo file the run reads."""
+    assert _overdue_fixture(tmp_path, overdue_now=12, prior_overdue=10)["overdue_trend"] == "↑"
+
+
+def test_overdue_arrow_prefers_the_live_todo_file_over_an_older_entry(tmp_path):
+    """A same-day re-run: today's entry (written earlier) says 12, the todo file
+    now has 8 overdue. The run reports the live count, as Step 3 will write it."""
+    assert _overdue_fixture(tmp_path, overdue_now=8, prior_overdue=10,
+                            today_entry_overdue=12)["overdue_trend"] == "↓"

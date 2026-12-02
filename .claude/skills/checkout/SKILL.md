@@ -30,7 +30,7 @@ Parse the JSON output. The script reads all source files and returns:
 - `outreach_touches_today_from_networking[]` — raw subset (the networking-only side of the union, for transparency)
 - `research_completed_today[]` — dossier files updated today
 - `changelog_today[]` — changelog entries for today
-- `metrics{}` — streak, this_week, last_7, last_30, all_time, avg_per_day, overdue_trend, labels. Every count that includes today takes today as the larger of today's log entry and the todo file's completions, so today counts before Step 2 writes the entry. Limit: todos closed after Step 1 (e.g. by Step 4b) are in no total, today's or later. `labels{}` names each metric's window; print those labels.
+- `metrics{}` — streak, this_week, last_7, last_30, all_time, avg_per_day, overdue_trend, labels. Every count that includes today takes today as the larger of today's log entry and the todo file's completions, so today counts before Step 3 writes the entry. The Overdue arrow reads today's overdue count from the todo file the same way. Limit: on a single run, todos closed after Step 1 (e.g. by Step 4b) are not in today's numbers; a second /checkout the same day picks them up, and a run between midnight and the 04:00 rollover leaves them to the next day's run. `labels{}` names each metric's window; print those labels.
 - `pipeline_snapshot{}` — **BUCKETED**: `{ active_process: [], evaluation_backlog: [], terminal: [] }`. Use `active_process` for the displayed snapshot. `evaluation_backlog` is the "To Evaluate / To Apply / Researching" surface (count it, don't list it). `terminal` is Closed/Rejected/Withdrawn/Skipped/Archived (don't display).
 - `networking_activity[]` — contacts with pending todos (separator rows filtered)
 - `substantive_work{}` — `{ outputs_today, outputs_by_entity{}, outputs_paths_by_entity{}, reflections_today, reflections_paths[], memories_today, memories_names[], inbox_entries_today }`. **Treat this as a first-class progress signal**, not optional decoration — heavy work-up days (deep reviews, agent runs, memory captures, drafts) show up here when `completed_today` undercounts them.
@@ -357,7 +357,7 @@ If all five rows are zero, show: "> No substantive artifacts today — light day
 #### Progress
 Streak: **N days** | {metrics.labels.this_week}: **N** | {metrics.labels.avg_per_day}: **N.N/day** | Overdue: **↑/→/↓**
 
-(Print each label exactly as `metrics.labels` gives it: the tool names each window once, so "This week" is a 7-day total and Velocity an all-time mean per active day, and the two are not comparable. The totals include today's completions present when Step 1 ran, before today's log entry is written; todos closed after Step 1 are not counted.)
+(Print each label exactly as `metrics.labels` gives it: the tool names each window once, so "This week" is a 7-day total and Velocity an all-time mean per active day, and the two are not comparable. The totals include today's completions present when Step 1 ran, before today's log entry is written; todos closed after Step 1 are not in this run's numbers.)
 
 > Note: "Done" count reflects formal todo completions only. Substantive Work above is the real volume signal — a heavy work-up day with low "Done" count + high Outputs/Memories/Outreach is a high-output day, not a low-output day. Don't conflate the two.
 

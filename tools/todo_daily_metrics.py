@@ -144,7 +144,8 @@ METRIC_LABELS = {
 }
 
 
-def parse_daily_log(content: str, today: date, today_completions_from_todos: int = 0) -> dict:
+def parse_daily_log(content: str, today: date, today_completions_from_todos: int = 0,
+                    today_overdue_from_todos: int | None = None) -> dict:
     """Parse daily log and compute streak + velocity metrics."""
     today_str = today.strftime("%Y-%m-%d")
 
@@ -220,7 +221,11 @@ def parse_daily_log(content: str, today: date, today_completions_from_todos: int
         m = re.search(r"Overdue:\s*(\d+)", text)
         return int(m.group(1)) if m else 0
 
-    today_overdue = overdue_for(today_str)
+    # Today's overdue comes from the todo file this run read, when the caller has it:
+    # /checkout computes this BEFORE it writes today's entry (a log-only read gave 0
+    # and a false drop), and on a same-day re-run the older entry is stale (SM-1).
+    today_overdue = (today_overdue_from_todos if today_overdue_from_todos is not None
+                     else overdue_for(today_str))
     avg_overdue = sum(overdue_for((today - timedelta(days=i)).strftime("%Y-%m-%d"))
                       for i in range(1, 8)) / 7
     if today_overdue > avg_overdue + 0.5:
@@ -845,7 +850,8 @@ def _run(todos_content, daily_log_content, pipeline_content, networking_content,
          outreach_content, changelog_content, output_dir, repo_root, today, fetch=False):
     # Process each source
     completed_today, active, overdue = parse_todos(todos_content, today)
-    metrics = parse_daily_log(daily_log_content, today, today_completions_from_todos=len(completed_today))
+    metrics = parse_daily_log(daily_log_content, today, today_completions_from_todos=len(completed_today),
+                              today_overdue_from_todos=len(overdue))
     outreach_today_from_log = parse_outreach_today(outreach_content, today)
     networking_touches_today = parse_networking_touches_today(networking_content, today)
 
