@@ -1335,11 +1335,6 @@ def merge_push(root: Path, branches: list[str], *, dry_run: bool, gh=None,
         write_backfill(main, cross, audit)
         rep["backfill"]["written"] = True
         cross, audit = [], []
-    g = preview_gate(root, main, gate_tools, base, cur, base_rep["remote_url"], cross, audit)
-    rep["gate"] = g
-    if not g["ok"]:
-        rep["refusals"].append(f"push gate rc {g['rc']}: {g.get('reason')}")
-        return rep
     if want_suite:
         tool = gate_tools / "suite_record.py"
         # --wait: queue behind a builder's suite (suite_record's lock) instead of failing.
@@ -1362,6 +1357,15 @@ def merge_push(root: Path, branches: list[str], *, dry_run: bool, gh=None,
         # suite passed on THIS chain's merged tree in this same run.
         rep["refusals"].append("no suite ran on the chain's merged tree in this run, so no "
                                "push command is printed; re-run the dry run with --suite")
+        return rep
+    # The push-gate preview runs AFTER the suite (org, 2026-12-02): the pre-push gate refuses
+    # a tree with no suite PASS row, and on a first landing that row is the one the run
+    # above just wrote (or the one --reuse cited). A failing cross-model verdict still
+    # stops before pytest: suite_record run calls gate_verdict first.
+    g = preview_gate(root, main, gate_tools, base, cur, base_rep["remote_url"], cross, audit)
+    rep["gate"] = g
+    if not g["ok"]:
+        rep["refusals"].append(f"push gate rc {g['rc']}: {g.get('reason')}")
         return rep
     rep["commands"] = [
         f"! git -C {main} push origin {cur}:refs/heads/main",

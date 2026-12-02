@@ -2709,7 +2709,9 @@ def test_mp_dry_run_without_suite_prints_no_push_command(mp):
     rep = run_mp(mp, ["one"], want_suite=False)
     assert rep["commands"] == [], rep["commands"]
     assert not rep["ok"]
-    assert rep["chain_tip"] and rep["gate"]["ok"] is True      # chain and gate still judged
+    # The chain is still built; the push-gate preview now runs only after a suite (org,
+    # 2026-12-02), since the pre-push gate needs the suite's PASS row for the chain tree.
+    assert rep["chain_tip"] and rep["gate"] is None
     assert any("--suite" in r and "merged tree" in r for r in rep["refusals"]), rep["refusals"]
     text = lb.render_merge_push(rep)
     assert "push origin" not in text and "One push lands" not in text
@@ -2831,3 +2833,95 @@ def test_land_branch_never_builds_the_reuse_key():
               for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Call)}
     assert not called & {"reuse_key", "find_pass", "has_pass", "is_pass_row", "merged_tree"}
     assert '"--reuse"' in src
+
+
+# ---- org 2026-12-02: L5's pre-push gate refuses a tree with no suite PASS row, so merge_push
+# must run the push-gate preview AFTER the suite run writes that row, not before it.
+
+PASS_ROW_HOOK = """#!/bin/bash
+in="$(cat)"
+case "$in" in
+  *refs/heads/main*)
+    tip="${in%% *}"
+    tree="$(git rev-parse "$tip^{tree}")"
+    ledger="$(git rev-parse --path-format=absolute --git-common-dir)/../tools/.suite-ledger.jsonl"
+    if ! grep -q "$tree" "$ledger" 2>/dev/null; then
+      echo "BLOCKED: no suite PASS row for tree $tree" >&2; exit 1
+    fi
+    echo "PREVIEW_SAW_ROW $tree" >> "$LB_PUSH_LOG"
+    exit 0;;
+esac
+exit 0
+"""
+SUITE_STUB_WRITES_ROW = (
+    "import json, os, subprocess, sys\n"
+    "if sys.argv[1:] == ['run', '--help']:\n"
+    "    print('options:\\n  --wait WAIT'); sys.exit(0)\n"
+    "a = sys.argv[1:]\n"
+    "open(os.environ['LB_ARGV_LOG'], 'a').write(json.dumps(['suite', *a]) + '\\n')\n"
+    "rc = int(os.environ.get('LB_SUITE_RC', '0'))\n"
+    "if rc == 0 and os.environ.get('LB_SUITE_NO_ROW') != '1':\n"
+    "    root = a[a.index('--repo-root') + 1]\n"
+    "    tip = a[a.index('--branch') + 1]\n"
+    "    tree = subprocess.run(['git', '-C', root, 'rev-parse', tip + '^{tree}'],\n"
+    "                          capture_output=True, text=True).stdout.strip()\n"
+    "    open(os.path.join(root, 'tools', '.suite-ledger.jsonl'), 'a').write(\n"
+    "        json.dumps({'kind': 'suite', 'verdict': 'pass', 'tree': tree}) + '\\n')\n"
+    "print(json.dumps({'status': 'ok' if rc == 0 else 'error'}))\n"
+    "sys.exit(rc)\n")
+
+
+def _install_pass_row_gate(mp):
+    root = mp["root"]
+    (root / "tools" / "hooks" / "pre-push").write_text(PASS_ROW_HOOK)
+    (root / "tools" / "suite_record.py").write_text(SUITE_STUB_WRITES_ROW)
+    sh(root, "commit", "-qam", "checkers: PASS-row push gate")
+    sh(root, "update-ref", "refs/remotes/origin/main", sh(root, "rev-parse", "HEAD"))
+    mp["base"] = sh(root, "rev-parse", "HEAD")
+    installed = Path(sh(root, "rev-parse", "--path-format=absolute", "--git-path",
+                        "hooks")) / "pre-push"
+    installed.write_text(PASS_ROW_HOOK)
+
+
+def _two_built_branches(mp):
+    """Two READY branches, each with the builder's PASS row for its own one-branch merge onto
+    main (rule 10), so check()'s per-branch gate clears both. The two-branch chain's tree is
+    new: no row exists for it until merge_push's own suite run writes one."""
+    root = mp["root"]
+    for name in ("one", "two"):
+        wt, tip = ready_branch(mp, name, {f"{name}.py": f"{name} = 1\n"})
+        seed_branch_ledgers(wt, tip)
+        tree = sh(root, "merge-tree", "--write-tree", mp["base"], tip).splitlines()[0]
+        with (root / "tools" / ".suite-ledger.jsonl").open("a") as fh:
+            fh.write(json.dumps({"kind": "suite", "verdict": "pass", "tree": tree}) + "\n")
+
+
+def test_mp_previews_the_push_gate_after_the_suite_writes_its_row(mp):
+    _install_pass_row_gate(mp)
+    _two_built_branches(mp)
+    rep = run_mp(mp, ["one", "two"], dry_run=False)
+    assert rep["ok"], rep["refusals"]
+    assert [b["branch"] for b in rep["built"]] == ["one", "two"]
+    assert rep["gate"]["ok"] and rep["suite"]["ok"]
+    tree = sh(mp["root"], "rev-parse", rep["chain_tip"] + "^{tree}")
+    assert f"PREVIEW_SAW_ROW {tree}" in Path(os.environ["LB_PUSH_LOG"]).read_text()
+
+
+def test_a_suite_failure_refuses_before_the_preview_runs(mp, monkeypatch):
+    _install_pass_row_gate(mp)
+    _two_built_branches(mp)
+    monkeypatch.setenv("LB_SUITE_RC", "1")
+    rep = run_mp(mp, ["one", "two"], dry_run=False)
+    assert not rep["ok"] and rep["suite"]["ok"] is False
+    assert rep["gate"] is None                           # never previewed: the suite refused
+    assert any("full suite" in r for r in rep["refusals"])
+
+
+def test_a_gate_refusal_after_a_passing_suite_still_refuses(mp, monkeypatch):
+    _install_pass_row_gate(mp)
+    _two_built_branches(mp)
+    monkeypatch.setenv("LB_SUITE_NO_ROW", "1")           # suite passes, writes no row
+    rep = run_mp(mp, ["one", "two"], dry_run=False)
+    assert not rep["ok"] and rep["commands"] == []
+    assert rep["suite"]["ok"] is True and rep["gate"]["ok"] is False
+    assert any(r.startswith("push gate rc 1") for r in rep["refusals"])
