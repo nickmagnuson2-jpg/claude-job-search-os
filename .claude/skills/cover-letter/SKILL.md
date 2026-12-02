@@ -3,7 +3,7 @@ name: cover-letter
 description: Generate a research-backed Problem-Solution cover letter for a specific role — leads with their challenge, proves you've solved it, bridges to what you'd do for them — saved to output/ with date prefix
 argument-hint: <job-url-or-jd> [context]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Glob(framework/*), Write(output/**), Write(data/job-pipeline.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch
+allowed-tools: Read(*), Glob(data/*), Glob(framework/*), Write(output/**), Write(data/job-pipeline.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*)
 ---
 
 # Cover Letter — Problem-Solution Generator
@@ -32,6 +32,16 @@ Examples:
 ```
 
 ## Instructions
+
+### Entry: Profile Guard (mandatory, runs first)
+
+Before anything else in this skill, run:
+
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py
+```
+
+Exit 0: continue. Exit 2: stop, show the user the `message` field of its JSON, and do nothing else in this skill. Any other exit: stop and show the error. Never fall back to a generic candidate. This check has one definition, `tools/profile_ready.py`; do not restate or re-implement it here (`tests/scripts/test_skill_profile_ready_calls.py`).
 
 ### Step 1: Parse Arguments & Fetch JD
 

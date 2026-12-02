@@ -3,7 +3,7 @@ name: generate-cv
 description: Generate a tailored CV + interview cheat sheet for a specific role — follows the 11-step resume workflow, saves to output/, and updates the pipeline
 argument-hint: <job-url-or-jd> [context]
 user-invocable: true
-allowed-tools: AskUserQuestion, Read(*), Glob(data/*), Glob(plugins/*), Glob(framework/*), Write(output/**), Write(data/job-pipeline.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(python3 tools/projects_to_yaml.py:*), Bash(python3 tools/cv_merge_theme.py:*), Bash(~/.local/bin/rendercv render:*), Bash(rendercv render:*), Bash(rm -rf output/**/rendercv_output), Bash(rm -f output/**/*.pdf), Bash(PYTHONIOENCODING=utf-8 python3 tools/facts.py owner)
+allowed-tools: AskUserQuestion, Read(*), Glob(data/*), Glob(plugins/*), Glob(framework/*), Write(output/**), Write(data/job-pipeline.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(python3 tools/projects_to_yaml.py:*), Bash(python3 tools/cv_merge_theme.py:*), Bash(~/.local/bin/rendercv render:*), Bash(rendercv render:*), Bash(rm -rf output/**/rendercv_output), Bash(rm -f output/**/*.pdf), Bash(PYTHONIOENCODING=utf-8 python3 tools/facts.py owner), Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*)
 ---
 
 # Generate CV — Tailored Resume + Cheat Sheet
@@ -32,6 +32,16 @@ Examples:
 ```
 
 ## Instructions
+
+### Entry: Profile Guard (mandatory, runs first)
+
+Before anything else in this skill, run:
+
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py
+```
+
+Exit 0: continue. Exit 2: stop, show the user the `message` field of its JSON, and do nothing else in this skill. Any other exit: stop and show the error. Never fall back to a generic candidate. This check has one definition, `tools/profile_ready.py`; do not restate or re-implement it here (`tests/scripts/test_skill_profile_ready_calls.py`).
 
 ### Step 1: Parse Arguments
 
@@ -407,7 +417,7 @@ the decisions instead of the artifact.
 
 - **URL fetch fails**: Ask user to paste the JD text directly. Do not attempt to reconstruct the JD from partial content.
 - **Too few projects**: If fewer than 3 relevant projects exist, use all available. Note in summary: "Only N projects available — consider adding more to `data/projects/`."
-- **Missing profile.md**: Proceed without personal details. Omit compensation/availability from cheat sheet. Flag in summary.
+- **Missing or placeholder profile.md or goals.md**: the entry profile guard stops the skill; show `tools/profile_ready.py`'s message.
 - **Missing `coaching/coached-answers/`**: Skip that section of cheat sheet silently. Read the whole directory when present, not a single file.
 - **Keywords not coverable**: If a keyword can't be added naturally to the CV (e.g. a technology the candidate genuinely doesn't have), flag it in the ATS coverage table as `⚠️ Gap — omit` and note it in the summary as a genuine skill gap.
 - **Multiple roles at same company in pipeline**: Update the most recently active matching entry.

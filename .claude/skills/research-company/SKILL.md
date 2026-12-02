@@ -3,7 +3,7 @@ name: research-company
 description: Deep company research with parallel agents — overview, funding, people, news, competitive landscape, Exa primary + web cross-check — with conversation starters and similar companies to target
 argument-hint: <company-name> [url] [context]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Glob(output/**), Grep(data/*), Write(output/**), Edit(output/**), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch
+allowed-tools: Read(*), Glob(data/*), Glob(output/**), Grep(data/*), Write(output/**), Edit(output/**), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*)
 ---
 
 # Research Company — Deep Dossier with Parallel Agents
@@ -26,6 +26,16 @@ Examples:
 - `/research-company "Acme AI"` — general research, no specific context
 
 ## Instructions
+
+### Entry: Profile Guard (mandatory, runs first)
+
+Before anything else in this skill, run:
+
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py
+```
+
+Exit 0: continue. Exit 2: stop, show the user the `message` field of its JSON, and do nothing else in this skill. Any other exit: stop and show the error. Never fall back to a generic candidate. This check has one definition, `tools/profile_ready.py`; do not restate or re-implement it here (`tests/scripts/test_skill_profile_ready_calls.py`).
 
 ### Step 1: Parse Arguments
 
@@ -57,7 +67,7 @@ Examples:
 
 ### Step 2: Load Candidate Context
 
-**Profile guard first.** `data/profile.md` and `data/goals.md` must exist with real content (not only TODOs). If either is missing or all TODOs, stop and tell the user to run `/import-cv` (profile) or `/setup-goals` (goals). Never research against a generic candidate.
+**Profile guard:** done at entry (see **Entry: Profile Guard** above). Never research against a generic candidate.
 
 Read the following files in parallel (the optional ones may be missing; list each missing one under "Skipped" in the Step 9 summary):
 
@@ -815,7 +825,7 @@ Display 2-3 of the most relevant suggestions based on context type and findings 
 - **Company not found / thin results**: Complete the dossier with whatever was found. Add a "Research Gaps" section noting what couldn't be found. Suggest the user provide a URL or more specific company name.
 - **Ambiguous company name** (e.g., "Mercury" could be bank, insurance, car): If search results show multiple companies, ask the user to clarify — suggest providing a URL or industry.
 - **Contact name extracted but not in networking.md**: Note in the dossier that this contact isn't tracked yet. Suggest: "Consider running `/networking add \"[Name]\" [Company] [Role]`".
-- **No profile data or no goals**: Stop (Step 2 profile guard) and point the user to `/import-cv` or `/setup-goals`.
+- **No profile data or no goals**: Stop at the entry profile guard and show `tools/profile_ready.py`'s message.
 - **Agent returns thin results**: Proceed with remaining agents' data. Note which research dimension was thin in the output. Do NOT fail the entire operation because one agent struggled.
 - **Agent failure / timeout**: If an agent fails to return, proceed with the remaining agents. Note the gap in the output and what section is affected.
 - **Niche industry with few competitors**: If Agent 5 finds very few direct competitors, it should broaden to adjacent industries and note the niche nature. The shortlist may be shorter than 8 — that's fine, quality over quantity.
