@@ -415,3 +415,54 @@ def test_an_enabled_bump_the_rule_refuses_is_listed_as_refused(tmp_path, mem, mo
     assert [r["rule"] for r in out["refused"]] == ["feedback_example_rule.md"]
     assert out["refused"][0]["reasons"]
     assert text(mem) == RULE
+
+
+# --- L3 unit 8 follow-up (b), org ruling 2026-12-02: an automatic bump of a jsonl lesson also
+# writes that lesson's `bump` disposition, so a bumped lesson does not hold the next launch. ---
+
+def _jsonl_repo(tmp_path, mem, disposed=False):
+    (mem / "feedback_example_rule.md").write_text(
+        RULE.replace("  last_cited: 2026-11-01\n", "  reopen_at: 3\n  last_cited: 2026-11-01\n"),
+        encoding="utf-8")
+    repo = tmp_path / "repo"
+    sys.path.insert(0, str(REPO / "tools"))
+    import learning_ledger as ll
+    row = {"at": "2026-12-02T22:00:00+00:00", "swarm": "1202", "session": "proj-a1-abc123",
+           "kind": "mistake", "lesson": "Same shape again, a fire of the example rule.",
+           "rule": "feedback_example_rule.md"}
+    if disposed:
+        row["disposition"] = ll.make_disposition("drop", "already handled by the finding ledger",
+                                                 "proj-a1-abc123", row["at"])
+    f = repo / "output" / "lessons-1202" / "lessons.jsonl"
+    f.parent.mkdir(parents=True)
+    f.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    return repo
+
+
+def test_a_bumped_jsonl_lesson_gets_a_bump_disposition(tmp_path, mem):
+    repo = _jsonl_repo(tmp_path, mem)
+    code, out, p = run(["bump-from-lessons", "--repo-root", str(repo)], mem)
+    assert code == 0, p.stdout + p.stderr
+    assert [b["rule"] for b in out["bumped"]] == ["feedback_example_rule.md"]
+    assert out["bumped"][0]["disposition"] == "disposed"
+    import swarm_lessons_write as sw
+    assert sw.undisposed(repo) == []
+    d = sw.dispositions(sw.read_rows(repo / "output" / "lessons-1202" / "lessons.jsonl"))[1]
+    assert d["kind"] == "bump" and d["detail"] == "feedback_example_rule.md"
+
+
+def test_the_dry_run_plans_the_disposition_and_writes_nothing(tmp_path, mem):
+    repo = _jsonl_repo(tmp_path, mem)
+    f = repo / "output" / "lessons-1202" / "lessons.jsonl"
+    before = f.read_text(encoding="utf-8")
+    code, out, _ = run(["bump-from-lessons", "--repo-root", str(repo), "--dry-run"], mem)
+    assert code == 0 and "dispose" in out["bump"][0]["dispose_command"]
+    assert f.read_text(encoding="utf-8") == before
+
+
+def test_an_already_disposed_lesson_is_never_bumped(tmp_path, mem):
+    repo = _jsonl_repo(tmp_path, mem, disposed=True)
+    before = text(mem)
+    code, out, _ = run(["bump-from-lessons", "--repo-root", str(repo)], mem)
+    assert code == 0 and out["bumped"] == [] and len(out["already_recorded"]) == 1
+    assert text(mem) == before

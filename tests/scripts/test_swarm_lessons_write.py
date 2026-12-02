@@ -325,3 +325,19 @@ def test_the_vocabulary_is_imported_not_redefined():
     text = SCRIPT.read_text(encoding="utf-8")
     for word in ('"bump"', '"new-rule"', '"drop"', '"fixed"'):
         assert word not in text, f"{word} redefined in swarm_lessons_write"
+
+
+def test_dispose_refuses_an_empty_session_instead_of_writing_an_unreadable_event(tmp_path):
+    """L3 (b), 2026-12-02: dispose() with session '' appended an event validate_event rejects,
+    so every reader skipped it and the lesson stayed undisposed with no error."""
+    import swarm_lessons_write as sw
+    import learning_ledger as ll
+    f = tmp_path / "output" / "lessons-1202" / "lessons.jsonl"
+    f.parent.mkdir(parents=True)
+    f.write_text(json.dumps({"at": "2026-12-02T22:00:00+00:00", "swarm": "1202",
+                             "session": "proj-a1-abc123", "kind": "mistake",
+                             "lesson": "An example lesson."}) + "\n", encoding="utf-8")
+    before = f.read_text(encoding="utf-8")
+    out = sw.dispose(tmp_path, "1202", 1, "", "drop", "x" * ll.MIN_DROP_REASON)
+    assert out["action"] == "refused" and any("session" in r for r in out["reasons"])
+    assert f.read_text(encoding="utf-8") == before

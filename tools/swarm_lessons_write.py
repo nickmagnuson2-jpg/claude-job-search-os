@@ -215,40 +215,50 @@ def cmd_add(a, root: Path) -> int:
     return emit({"action": "added", "file": str(f), "line": n + 1}, 0)
 
 
-def cmd_dispose(a, root: Path) -> int:
-    session = (a.session or "").strip()
-    reasons = ll.disposition_defects(a.disposition, a.detail)
+def dispose(root: Path, swarm: str, line: int, session: str, kind: str, detail: str,
+            replace: bool = False, **extra) -> dict:
+    """Append one dispose event for lesson `line` of swarm `swarm`. Returns
+    {"action": "disposed", ...} or {"action": "refused", "reasons": [...]}. The one dispose path:
+    the CLI and memory_write's automatic bump both call it."""
+    session = (session or "").strip()
+    reasons = ll.disposition_defects(kind, detail)
     form = session_form_defect({"session": session})
     if form:
         reasons.append(form)
-    if not SWARM_RE.match(a.swarm or ""):
-        reasons.append(f"swarm: {a.swarm!r} is not a folder suffix like 1129b")
+    if not SWARM_RE.match(swarm or ""):
+        reasons.append(f"swarm: {swarm!r} is not a folder suffix like 1129b")
     if reasons:
-        return emit({"action": "refused", "reasons": reasons}, 1)
-    f = path_for(root, a.swarm)
+        return {"action": "refused", "reasons": reasons}
+    f = path_for(root, swarm)
     if not f.is_file():
-        return emit({"action": "refused", "reasons": [f"no lessons file: {f}"]}, 1)
+        return {"action": "refused", "reasons": [f"no lessons file: {f}"]}
     try:
         with inbox_lock.file_lock(f):
             rows = read_rows(f)
-            target = dict(rows).get(a.line)
+            target = dict(rows).get(line)
             if not isinstance(target, dict) or is_event(target) or validate(target):
-                return emit({"action": "refused",
-                             "reasons": [f"line {a.line} is not a valid lesson row"]}, 1)
-            if a.line in dispositions(rows) and not a.replace:
-                return emit({"action": "refused", "reasons": [
-                    f"line {a.line} already has a disposition; pass --replace to supersede"]}, 1)
+                return {"action": "refused", "reasons": [f"line {line} is not a valid lesson row"]}
+            if line in dispositions(rows) and not replace:
+                return {"action": "refused", "reasons": [
+                    f"line {line} already has a disposition; pass --replace to supersede"]}
             at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-            event = {"type": "dispose", "at": at, "swarm": a.swarm, "session": session,
-                     "line": a.line, "lesson_sha": ll.item_sha(str(target["lesson"])),
-                     "disposition": ll.make_disposition(a.disposition, a.detail, session, at)}
+            event = {"type": "dispose", "at": at, "swarm": swarm, "session": session,
+                     "line": line, "lesson_sha": ll.item_sha(str(target["lesson"])),
+                     "disposition": ll.make_disposition(kind, detail, session, at, **extra)}
+            bad = validate_event(event)   # never append an event every reader would skip
+            if bad:
+                return {"action": "refused", "reasons": bad}
             with f.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(event, ensure_ascii=False) + "\n")
     except inbox_lock.LockTimeout as exc:
-        return emit({"action": "refused", "reasons": [f"locked by another writer: {exc}"]}, 1)
-    return emit({"action": "disposed", "file": str(f), "line": a.line,
-                 "disposition": a.disposition,
-                 "reads_as": ll.DISPOSITION_KINDS[a.disposition]}, 0)
+        return {"action": "refused", "reasons": [f"locked by another writer: {exc}"]}
+    return {"action": "disposed", "file": str(f), "line": line, "disposition": kind,
+            "reads_as": ll.DISPOSITION_KINDS[kind]}
+
+
+def cmd_dispose(a, root: Path) -> int:
+    out = dispose(root, a.swarm, a.line, a.session, a.disposition, a.detail, a.replace)
+    return emit(out, 0 if out["action"] == "disposed" else 1)
 
 
 def cmd_open(a, root: Path) -> int:

@@ -62,7 +62,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import memory_frontmatter as mf  # noqa: E402
-from learning_ledger import exact_rule_match, read_swarm_lessons  # noqa: E402,F401
+from learning_ledger import DISPOSITION_OPEN, exact_rule_match, read_swarm_lessons  # noqa: E402,F401
 from hook_runtime import claude_project_dir  # noqa: E402
 from vault_paths import main_checkout  # noqa: E402
 
@@ -155,14 +155,44 @@ def cmd_bump(args, memory_dir: Path) -> int:
     return emit({"action": "bumped", "file": str(args.path), "occurrences": n}, 0)
 
 
+# A lessons.jsonl record's ref (learning_ledger.read_swarm_lessons): output/lessons-<swarm>/lessons.jsonl:<n>.
+JSONL_REF_RE = re.compile(r"^output/lessons-([0-9]{4}[a-z]?)/lessons\.jsonl:([0-9]+)$")
+AUTO_BY = "memory_write bump-from-lessons"
+
+
+def auto_session(ref: str) -> str:
+    """The name-ref session key the automatic dispose writes under: `bump-from-lessons-` plus
+    the first 6 hex of the ref's sha, so a reader can tell it from any live session and the
+    same lesson always gets the same key. `by` on the disposition names the writer."""
+    import learning_ledger as ll
+    return f"bump-from-lessons-{ll.item_sha(ref)[:6]}"
+
+
+def _dispose_fields(ref: str, rule: str) -> dict:
+    """For a jsonl lesson: the `bump` disposition this bump also writes (org ruling 2026-12-02,
+    unit 8 follow-up b), so a bumped lesson does not hold the next launch. {} for markdown."""
+    m = JSONL_REF_RE.match(ref)
+    if not m:
+        return {}
+    return {"swarm": m.group(1), "line": int(m.group(2)), "dispose_command": (
+        "PYTHONIOENCODING=utf-8 python3 tools/swarm_lessons_write.py dispose "
+        f"--swarm {m.group(1)} --line {m.group(2)} --session {auto_session(ref)} --disposition bump "
+        f"--detail {shlex.quote(rule)}")}
+
+
 def plan_lesson_bumps(repo_root: Path, memory_dir: Path) -> dict:
-    """Sort the swarm-lessons lane into bump / already_recorded / to_nick. Reads only."""
-    plan = {"bump": [], "already_recorded": [], "to_nick": []}
+    """Sort the swarm-lessons lane into bump / already_recorded / to_nick. Reads only.
+    A jsonl lesson that is already cited but still undisposed lands in `dispose_only`: the
+    bump happened (or a person recorded it) and only the disposition is missing."""
+    plan = {"bump": [], "already_recorded": [], "to_nick": [], "dispose_only": []}
     planned: set = set()
     for r in read_swarm_lessons(repo_root, memory_dir):
         if r["match"] == "none":
             continue
         item = {"ref": r["ref"], "rule": r["rule"], "when": r["when"]}
+        if r.get("disposition", DISPOSITION_OPEN) != DISPOSITION_OPEN:
+            plan["already_recorded"].append(item)   # someone already decided this lesson
+            continue
         if r["match"] != "exact":
             plan["to_nick"].append(dict(item, why="names more than one rule"))
             continue
@@ -180,13 +210,14 @@ def plan_lesson_bumps(repo_root: Path, memory_dir: Path) -> dict:
         # One fire per (rule, swarm folder), decided here so the dry run prints exactly what the
         # enabled path writes (Fable r1 F2).
         if r["ref"] in body or cited or (r["rule"], folder) in planned:
-            plan["already_recorded"].append(item)
+            extra = _dispose_fields(r["ref"], r["rule"])
+            (plan["dispose_only"] if extra else plan["already_recorded"]).append(dict(item, **extra))
             continue
         planned.add((r["rule"], folder))
         fire = f"{r['when']}: swarm lesson {r['ref']} names this rule (exact match)"
         plan["bump"].append(dict(item, fire=fire, command=(
             "PYTHONIOENCODING=utf-8 python3 tools/memory_write.py bump "
-            f"{r['rule']} --fire {shlex.quote(fire)}")))
+            f"{r['rule']} --fire {shlex.quote(fire)}"), **_dispose_fields(r["ref"], r["rule"])))
     return plan
 
 
@@ -198,6 +229,15 @@ def cmd_bump_from_lessons(args, memory_dir: Path) -> int:
         return emit({"action": "refused", "reasons": [
             "the automatic exact-match bump is not enabled (Nick enables it); "
             "run with --dry-run to print the commands"]}, 1)
+    import swarm_lessons_write as sw
+
+    def _dispose(b: dict) -> str | None:
+        if "swarm" not in b:
+            return None
+        out = sw.dispose(args.repo_root, b["swarm"], b["line"], auto_session(b["ref"]), "bump",
+                         b["rule"], by=AUTO_BY)
+        return out["action"] if out["action"] == "disposed" else "; ".join(out["reasons"])
+
     bumped, refused = [], []
     for b in plan["bump"]:   # already one per (rule, swarm folder): plan_lesson_bumps dedups
         try:
@@ -205,8 +245,11 @@ def cmd_bump_from_lessons(args, memory_dir: Path) -> int:
         except mf.WriteRefused as exc:
             refused.append(dict(b, reasons=list(exc.reasons)))
             continue
-        bumped.append({"rule": b["rule"], "ref": b["ref"], "occurrences": n})
-    return emit({"action": "bumped", "bumped": bumped, "refused": refused,
+        bumped.append({"rule": b["rule"], "ref": b["ref"], "occurrences": n,
+                       "disposition": _dispose(b)})
+    disposed = [{"rule": b["rule"], "ref": b["ref"], "disposition": _dispose(b)}
+                for b in plan["dispose_only"]]
+    return emit({"action": "bumped", "bumped": bumped, "refused": refused, "disposed": disposed,
                  "already_recorded": plan["already_recorded"], "to_nick": plan["to_nick"]}, 0)
 
 
