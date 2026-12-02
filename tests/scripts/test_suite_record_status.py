@@ -136,15 +136,19 @@ def test_a_stale_holder_record_on_a_free_lock_reads_free(sr, repo, capsys):
 
 
 def test_status_writes_no_record(sr, repo, lockdir, capsys):
-    hp = sr.holder_path(repo / LEDGER)
+    legacy = sr.holder_path(repo / LEDGER)
+    hp = sr.holder_path(repo / LEDGER, "other-branch")
     _status(sr, repo, capsys)
-    assert not hp.exists()
+    _status_branch(sr, repo, capsys, "other-branch")
+    assert not hp.exists() and not legacy.exists()
     assert not (repo / LEDGER).exists()
     holder = _hold(repo, lockdir)
     try:
         before = hp.read_bytes()
         _status(sr, repo, capsys)
+        _status_branch(sr, repo, capsys, "other-branch")
         assert hp.read_bytes() == before
+        assert not legacy.exists()
     finally:
         _stop(holder)
 
@@ -198,3 +202,125 @@ def test_status_inside_this_process_s_own_hold_reads_held(sr, repo, capsys):
     assert out["branch"] == "this-branch" and out["pid"] == os.getpid()
     code, out = _status(sr, repo, capsys)           # and free again once it is released
     assert code == 0 and out["status"] == "free"
+
+
+# ---------------------------------------------------------------- per-branch lock (S11, 2026-11-29)
+# status with no --branch: exit 1 while ANY suite runs (the org's grant check and memory gate),
+# naming every running branch. status --branch B: only B's lock.
+
+def _status_branch(sr, repo, capsys, branch):
+    code = sr.main(["--repo-root", str(repo), "status", "--branch", branch])
+    return code, json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+
+
+def test_two_running_branches_are_both_named(sr, repo, lockdir, capsys):
+    a = _hold(repo, lockdir, branch="a")
+    b = _hold(repo, lockdir, branch="b")
+    try:
+        code, out = _status(sr, repo, capsys)
+    finally:
+        _stop(a)
+        _stop(b)
+    assert code == 1 and out["status"] == "held"
+    assert sorted(h["branch"] for h in out["held"]) == ["a", "b"]
+    assert {h["pid"] for h in out["held"]} == {a.pid, b.pid}
+
+
+def test_status_for_a_free_branch_exits_0_while_another_runs(sr, repo, lockdir, capsys):
+    a = _hold(repo, lockdir, branch="a")
+    try:
+        code, out = _status_branch(sr, repo, capsys, "b")
+    finally:
+        _stop(a)
+    assert code == 0 and out["status"] == "free" and out["branch"] == "b"
+
+
+def test_status_for_a_running_branch_exits_1_and_names_it(sr, repo, lockdir, capsys):
+    a = _hold(repo, lockdir, branch="a")
+    try:
+        code, out = _status_branch(sr, repo, capsys, "a")
+    finally:
+        _stop(a)
+    assert code == 1 and out["status"] == "held"
+    assert out["branch"] == "a" and out["pid"] == a.pid
+
+
+def test_an_old_copy_run_reads_held_with_its_record(sr, repo, lockdir, capsys):
+    """A run from a copy made before the per-branch lock is still seen (the old LIMIT closed)."""
+    rec = {"pid": os.getpid(), "branch": "old-copy", "started_at": "2026-11-29T00:00:00+00:00"}
+    holder = _hold(repo, lockdir, holder=rec)
+    try:
+        code, out = _status(sr, repo, capsys)
+    finally:
+        _stop(holder)
+    assert code == 1 and [h["branch"] for h in out["held"]] == ["old-copy"]
+
+
+def test_a_stale_branch_record_is_not_listed(sr, repo, lockdir, capsys):
+    """A run killed with SIGKILL leaves its branch record; its pid and pytest are gone."""
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    hp = sr.holder_path(repo / LEDGER, "gone")
+    hp.parent.mkdir(parents=True, exist_ok=True)
+    hp.write_text(json.dumps({"pid": dead.pid, "pytest_pid": None, "branch": "gone",
+                              "started_at": "x"}), encoding="utf-8")
+    a = _hold(repo, lockdir, branch="a")
+    try:
+        code, out = _status(sr, repo, capsys)
+    finally:
+        _stop(a)
+    assert code == 1 and [h["branch"] for h in out["held"]] == ["a"]
+
+
+def test_a_free_status_lists_nothing(sr, repo, capsys):
+    code, out = _status(sr, repo, capsys)
+    assert code == 0 and out.get("held", []) == []
+
+
+def test_status_for_another_spelling_of_a_running_branch_reads_held(sr, repo, lockdir, capsys):
+    """Fable r1 F4: status --branch canonicalizes as run does."""
+    subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@example.com", "-c", "user.name=T",
+                    "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+    subprocess.run(["git", "-C", str(repo), "branch", "a"], check=True)
+    a = _hold(repo, lockdir, branch="a")
+    try:
+        code, out = _status_branch(sr, repo, capsys, "refs/heads/a")
+    finally:
+        _stop(a)
+    assert code == 1 and out["status"] == "held" and out["pid"] == a.pid
+
+
+# ---------------------------------------------------------------- mutation survivors, 80c4146c
+
+def test_a_run_holding_two_branch_locks_is_listed_once(sr, repo, lockdir, capsys):
+    """suite_record.py:421. A sha at two branch tips takes both locks and writes both records;
+    status names that run once."""
+    code = ("import sys, time; from pathlib import Path\n"
+            f"sys.path.insert(0, {str(TOOLS)!r})\n"
+            "import suite_record as s\n"
+            f"with s.suite_lock(Path({str(repo / LEDGER)!r}), 'abc', 0,"
+            " ['refs/heads/feat', 'refs/heads/twin']):\n"
+            "    print('held', flush=True)\n    time.sleep(60)\n")
+    env = {**os.environ, "JOBSEARCH_LOCK_DIR": str(lockdir), "PYTHONIOENCODING": "utf-8"}
+    p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, env=env)
+    assert p.stdout.readline().strip() == "held"
+    try:
+        rc, out = _status(sr, repo, capsys)
+    finally:
+        _stop(p)
+    assert rc == 1 and [h["pid"] for h in out["held"]] == [p.pid]
+
+
+def test_status_for_a_branch_this_process_holds_reads_held(sr, repo, capsys):
+    """suite_record.py:560-561. file_lock is re-entrant within a thread, so without asking
+    held_fd first the per-branch probe would enter its own hold and read free."""
+    with sr.suite_lock(repo / LEDGER, "this-branch", 0):
+        code, out = _status_branch(sr, repo, capsys, "this-branch")
+    assert code == 1 and out["status"] == "held" and out["pid"] == os.getpid()
+
+
+def test_probe_returns_a_bool(sr, repo, lockdir):
+    """suite_record.py:567. _probe is typed bool; a free lock is False, not merely falsy."""
+    target = sr.branch_target(repo / LEDGER, "free-branch")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    assert sr._probe(target) is False

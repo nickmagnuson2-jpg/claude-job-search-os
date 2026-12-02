@@ -4,14 +4,15 @@ Last updated: YYYY-MM-DD
 
 <!--
 HOW TO USE. Copy to output/overnight-<MMDDYY>/brief.md, fill every <...>, create
-output/overnight-<MMDDYY>/NEEDS-NICK.md, then launch with:
+output/overnight-<MMDDYY>/NEEDS-OWNER.md, then launch with:
 
   PYTHONIOENCODING=utf-8 python3 tools/launch_swarm.py output/overnight-<MMDDYY>/brief.md --org <org-session-name> --dry-run
 
 tools/launch_swarm.py refuses to open any window unless this brief passes its checks (the
 headings below, the org line matching --org, the backlog before the sections, each
-section's Owns / Log file / Done when lines and its Outcome / Baseline / Target / Needs Nick /
-Governing workstream / Requires lines, a Premise when present, and NEEDS-NICK.md existing). It also writes
+section's Owns / Log file / Done when lines and its Outcome / Baseline / Target / Needs owner /
+Governing workstream / Requires lines, a Premise when present, a Job-search output line that is
+not none, and NEEDS-OWNER.md existing). It also writes
 each session's launch prompt, including the logging block, so that text lives only there.
 
 REVIEW BEFORE LAUNCH. The launcher also refuses unless the cross-model ledger holds a Codex
@@ -35,13 +36,15 @@ Keep the headings exactly as written; the checker reads them.
 -->
 
 Organizer: **<org-session-name>**
-Standby org: **<standby-session-name>** (takes over if the organizer runs out of context; named before launch)
-Needs Nick: `output/overnight-<MMDDYY>/NEEDS-NICK.md` (exists before the first dispatch; every question for Nick is listed there as it arises)
+Standby org: **<standby-session-name>** (takes over on a stale heartbeat, per the Handover line; named before launch)
+Handover: Nothing lives only in an organizer's session: every cron and one-shot prompt is written to output/overnight-<MMDDYY>/org-prompts/, state to org-state.md, and liveness to org-heartbeat.txt each tick; the standby takes over only when the heartbeat is older than <N> minutes.
+Needs owner: `output/overnight-<MMDDYY>/NEEDS-OWNER.md` (exists before the first dispatch; every question for the owner is listed there as it arises)
+Job-search output: <what this run produces that the job search uses (drafts stopped before send, applications prepared, targets researched), with counts; none is refused (the owner, 2026-11-29)>
 Review bar: <every review's bar for this run: threat model, what counts as a finding, when review stops>
 Clean base: <the commit every section branches from; no branch cut from an unlanded branch>
 Provider fallback: <which sections keep landing, in what order, if a review provider runs out; the rest stop at their last reviewed commit>
 
-**Governing test (Nick, 2026-11-18):** "Will this help me get a job?" Each section names which of conversations, applications or speed of a repeatable workflow it moves.
+**Governing test (the owner, 2026-11-18):** "Will this help me get a job?" Each section names which of conversations, applications or speed of a repeatable workflow it moves.
 
 ## Ranked backlog
 
@@ -62,20 +65,20 @@ Ranked by value to the search before any section is written: live processes firs
 1. **Check in with the org by SendMessage** at start (name + section), at each commit, when blocked, when done, and at least every 30 minutes. Silence for 30+ minutes is chased; 60 is flagged.
 2. **Timestamps come from `date`**, never an estimate. Log entries go through the writer in rule 12, which stamps each heading from the clock, into your section's log file (named per section below).
 3. **No sends, no pushes, no applications.** Do not write `data/job-pipeline.md`, `data/scan-targets.yaml`, the company queue or `data/inbox.md`. Drafts only through `/follow-up`, `/cold-outreach`, `/draft-email`, stopping before send.
-4. **Code only in a worktree** under `~/Library/Caches/claude-worktrees/`. Mutation `--max-hours 2` unless the section says otherwise. Codex then Grok, serially, fully staged. Ask the org for the suite slot. A section that runs parallel subagents runs at most 20 at once; each agent gets an explicit private scratch path, every other scratchpad path is forbidden to it, and each agent writes a provenance file of the scratch paths it touched. No `git stash`: the stash list is shared across worktrees, so a stash in one session can be popped by another.
+4. **Code only in a worktree** under `~/Library/Caches/claude-worktrees/`. Mutation `--max-hours 2` unless the section says otherwise. Codex then Grok, serially, fully staged. Ask the org for the suite slot. A section that runs parallel subagents runs at most 20 at once; each agent gets an explicit private scratch path, every other scratchpad path is forbidden to it, and each agent writes a provenance file of the scratch paths it touched. No `git stash`: the stash list is shared across worktrees, so a stash in one session can be popped by another. The first mutation run narrows `--tests` to the target's own test file (after a read-only line-map pass); add another test file only for a named survivor, with its rc recorded. Run the review rounds before the long mutation run: a change a review forces voids any mutation run done before it.
 5. **Guard-protected files** (`tools/check_*.py`, `.claude/settings.json`, `CLAUDE.md`, anything `check_guard_edit_approval` blocks): stage the change under `output/overnight-<MMDDYY>/<section>-staging/` with INSTALL.md and a sha256 baseline. Do not ask another session to apply it. The org installs onto the section's branch and commits; THEN the builder runs Codex + Grok (`--bar`) on that installed tip, then the suite. Reviews of the staged copy do not count for the push. Any repair after install is a new staged baseline, a new install commit and both reviews again.
 6. **Memory tier:** only the sections named for it write it, only after the org says so, only through the writers (`record_fire` / `memory_write`). Everyone else proposes lessons to `output/lessons-<MMDD>/<session>-<ref>.md`.
-7. **Questions for Nick go only through `tools/decision_write.py add`** (with `--lean`, `--rests-on`, `--if-nothing`), after checking `data/goals.md`, RULING lines in `data/workstreams/*.md` and the decision queue. The morning page lists them.
-8. **Every number states its denominator and how it was obtained.** A number that decides a question for Nick rests on at least 2 independent blind readers; the brief names the second reader. Verify on real data. `/verify` before commit; `/audit-pii` before landing any public-file change. Public repo: placeholders only in tracked files.
+7. **Questions for the owner go only through `tools/decision_write.py add`** (with `--lean`, `--rests-on`, `--if-nothing`), after checking `data/goals.md`, RULING lines in `data/workstreams/*.md` and the decision queue. The morning page lists them.
+8. **Every number states its denominator and how it was obtained.** A number that decides a question for the owner rests on at least 2 independent blind readers; the brief names the second reader. Verify on real data. `/verify` before commit; `/audit-pii` before landing any public-file change. Public repo: placeholders only in tracked files.
 9. **Exa: at most $2 per session**, logged per batch.
 10. **READY means files and git, not a message**: a PASS row in `tools/.suite-ledger.jsonl` for the merged tree (the branch tip merged onto the base, which is the tree `suite_record.py` keys its rows to); a mutation record under `output/analysis/` with 0 unexplained survivors; and, for the branch tip's own tree, Codex and Grok rows in the main cross-model ledger with every finding dispositioned and an audit-pii row in main's ledger. The org checks each before landing. READY also means, in this order, from the branch's own worktree and inside a granted suite slot: `PYTHONIOENCODING=utf-8 python3 tools/suite_record.py run --branch <branch>` (runs the suite and writes the PASS row), then a clean `PYTHONIOENCODING=utf-8 python3 tools/land_branch.py --json --suite <branch>`. `land_branch.py --suite` only checks for a matching suite record for the merged tree; it never runs the suite.
 11. **Scope:** only your section. Report anything else to the org; do not start it.
 12. **Logging:** every section logs to its named log file through the writer, never by hand: `PYTHONIOENCODING=utf-8 python3 tools/workstream_write.py add-section <log file> --title '<X>: <what>' --body-file - <<'EOF'`, then the entry's lines, then a line holding only `EOF` (each section's dispatch prompt prints the full block). The quoted heredoc keeps `$` and backticks in the entry exactly as typed. It stamps the heading `## YYYY-MM-DD HH:MM by \`date\` | <X>: <what>` from the clock and appends under the file's lock. Write at start, each commit, each review result, block, plan change, done; never more than 30 minutes apart. Log first, then message the org. The org's cron reads the newest `| <X>:` heading and chases a gap over 30 minutes. At its first check-in, each section creates its own check-in cron (two fixed minutes per hour, 30 apart), so the cadence does not depend on remembering.
-13. **Check-in format:** every check-in and every reply to an org ping is "(1) changed (2) uncommitted (3) unlogged (4) blocked on". Reply to an org ping in the same turn. Before any AskUserQuestion or long measurement, message the org "waiting on Nick for X" / "measuring X until about HH:MM". Each section runs in its own Terminal window, so its AskUserQuestion reaches Nick. Use it for an approval that must live in that window (a guard install, a memory-tier write), and tell the org first.
-14. **Ask why, and is there a better way, before building:** every build plan, design lean or pilot names Why (conversations / applications / speed, with evidence) and Alternatives considered (2+, including services Nick already has) and why the chosen one wins. The org rejects plans without both lines. Send the plan to the org before the first code commit. Every plan also names the existing tool it extends, and why the change is the smallest that keeps the same function.
+13. **Check-in format:** every check-in and every reply to an org ping is "(1) changed (2) uncommitted (3) unlogged (4) blocked on". Reply to an org ping in the same turn. Before any AskUserQuestion or long measurement, message the org "waiting on the owner for X" / "measuring X until about HH:MM". Each section runs in its own Terminal window, so its AskUserQuestion reaches the owner. Use it for an approval that must live in that window (a guard install, a memory-tier write), and tell the org first.
+14. **Ask why, and is there a better way, before building:** every build plan, design lean or pilot names Why (conversations / applications / speed, with evidence) and Alternatives considered (2+, including services the owner already has) and why the chosen one wins. The org rejects plans without both lines. Send the plan to the org before the first code commit. Every plan also names the existing tool it extends, and why the change is the smallest that keeps the same function.
 15. **Next items are add-only:** never rewrite, reorder or delete another entry's text in a workstream file, by hand or by script; add a new dated entry that supersedes it. Never edit a STATE-BLOCK.
-16. **Suite slot = a live "go now" from the org only**, granted only when no suite is running. "Free whenever you're ready" is not a grant. Release it by message when done. The check is `PYTHONIOENCODING=utf-8 python3 tools/suite_record.py status`: exit 0 means free, exit 1 means held, exit 2 means it could not locate the lock (grant nothing). When held, the JSON names the holder's branch, start time and pid if the holder has recorded itself (all null, with `pid_alive: null`, for a run that has not named itself yet); `pid_alive: false` means its pytest still holds the lock after the run that started it exited. It asks the lock itself, so do not parse `ps` or `pgrep`. The grant goes in a later tool call than the check, after its result is read. The authority is `suite_record.py`'s own one-suite lock (commit 642ef597): a second `run` refuses with `suite_locked` and names the holder. `status` is the org's check, so a slot is not granted into that refusal. Limit: a worktree branched before 642ef597 runs its suite without the lock, so `status` cannot see it. Branch every section worktree from a base that contains that commit. That requirement is written down, not enforced: no gate checks a worktree's base, and copies made before the commit cannot be fixed from here.
-17. **Review staging:** `git add` every new file before a review (never `git add -N`), run models one after another, and check the `tree` field of your ledger rows; a `tree: null` row does not count. Review rounds: one Codex + one Grok; a third only for a P0. Only a P0 gets a fix; a P1 is parked with a reason unless org or Nick rules otherwise.
+16. **Suite slot = a live "go now" from the org only**, granted when the org's memory gate allows another suite and none is running on that branch. "Free whenever you're ready" is not a grant. Release it by message when done. The check is `PYTHONIOENCODING=utf-8 python3 tools/suite_record.py status`: exit 0 means free, exit 1 means held, exit 2 means it could not locate the lock (grant nothing). When held, the JSON names the holder's branch, start time and pid if the holder has recorded itself (all null, with `pid_alive: null`, for a run that has not named itself yet); `pid_alive: false` means its pytest still holds the lock after the run that started it exited. It asks the lock itself, so do not parse `ps` or `pgrep`. The grant goes in a later tool call than the check, after its result is read. The authority is `suite_record.py`'s own lock (commit 642ef597; per branch since S11, 2026-11-29): a second `run` on the same branch refuses with `suite_locked` and names the holder, and runs on different branches go at once, so the org's memory gate decides how many run. With no `--branch`, `status` exits 1 while any suite runs and lists every running branch under `held`; `status --branch <branch>` asks only that branch's lock. `status` is the org's check, so a slot is not granted into that refusal. Limit: a worktree branched before 642ef597 runs its suite without the lock, so `status` cannot see it. Branch every section worktree from a base that contains that commit. That requirement is written down, not enforced: no gate checks a worktree's base, and copies made before the commit cannot be fixed from here.
+17. **Review staging:** `git add` every new file before a review (never `git add -N`), run models one after another on a staged tree, and check the `tree` field of your ledger rows; a `tree: null` row does not count. Two reviews of one committed tip that nobody edits while they read (an untouched committed tip) may run in parallel: the one-after-another rule exists for a staged tree that changes between reviews. Review rounds: one Codex + one Grok; a third only for a P0. Only a P0 gets a fix; a P1 is parked with a reason unless the org or the owner rules otherwise.
 18. **Close-out:** when the org calls the close-out, run /lessons-learned in proposal mode to `output/lessons-<MMDD>/<session>-<ref>.md` and report an inventory, one line per piece of work and where it lives. Nothing is removed before every session has answered.
 
 ## Sections
@@ -84,12 +87,12 @@ Ranked by value to the search before any section is written: live processes firs
 
 ### S1: <title> | moves: <conversations / applications / speed>
 
-<!-- Outcome-first (Nick, 2026-11-27; launch_swarm.brief_check refuses a section without these):
+<!-- Outcome-first (the owner, 2026-11-27; launch_swarm.brief_check refuses a section without these):
 Baseline holds a backticked command, the value it printed, and the date it ran. Governing
 workstream names an existing data/workstreams/*.md. Requires names branches that must already
 be on main (each is checked with git merge-base --is-ancestor), or none; an in-run dependency
 (another section's branch READY) goes after a ';' and is not checked. A Done when that names
-data/, memory/ or an install needs a Needs Nick row. Optional: '- **Premise:** `<command>` =
+data/, memory/ or an install needs a Needs owner row. Optional: '- **Premise:** `<command>` =
 <value>' for a claim the section rests on, one per section; the check refuses any command
 that names the sealed sibling, an env file, or a path outside the repo, runs the rest in the
 repo root under sandbox-exec (file data readable only in the repo, its git dir and system
@@ -98,7 +101,7 @@ mismatch. A Baseline value may not start with "(". -->
 - **Outcome:** <the measured result this section moves>
 - **Baseline:** `<command>` = <value> (run <YYYY-MM-DD HH:MM> on <branch or sha>)
 - **Target:** <the value the Baseline command must print after>
-- **Needs Nick:** <NEEDS-NICK rows this section depends on, or none>
+- **Needs owner:** <NEEDS-OWNER rows this section depends on, or none>
 - **Governing workstream:** `data/workstreams/<file>.md`
 - **Requires:** <branches that must already be on main, or none; in-run dependencies after a ';'>
 - **Input:** <files, rulings, with paths>
@@ -107,7 +110,7 @@ mismatch. A Baseline value may not start with "(". -->
 - **Scratch isolation:** <only if the section runs parallel subagents: the scratch root, one private path per agent, and where each agent's provenance file goes; otherwise 'none'>
 - **Log file:** `data/workstreams/<file>.md`
 - **Done when:** <the named files that exist, with every listed field filled>
-- **Workarounds:** a workaround needs a filed source fix in the same report: the branch that fixes the source, or a NEEDS-NICK item when the fix is Nick's call.
+- **Workarounds:** a workaround needs a filed source fix in the same report: the branch that fixes the source, or a NEEDS-OWNER item when the fix is the owner's call.
 <!-- Design checklist (tools/design_checklist.py ITEMS; launch_swarm.brief_check refuses a
 section without these lines). Writer, Writer guard, Reader and Breaking it may read
 "n/a: no state written" only when Done when names no commit, branch, mutation, READY or tools/
@@ -116,17 +119,20 @@ landing: a design_checklist.py mutation-record row for the branch, 0 unexplained
 - **One definition:** <the rule or constant this section defines, where its one definition lives, and the single-source test; or none>
 - **Writer:** <the script that writes the state this section changes>
 - **Writer guard:** <the guard or test that refuses any other writer>
-- **Reader:** <what reads this output (hook, launchd job, skill step, /standup) and when Nick last ran it>
+- **Reader:** <what reads this output (hook, launchd job, skill step, /standup) and when the owner last ran it>
 - **Breaking it:** <the mutation run or hand mutation that proves the tests, recorded with design_checklist.py mutation-record>
 - **Audience:** <product / factory / owner-only>
 - **Shared files:** <which copy of a shared ledger or file this section writes, or none>
 
 ## Org work
 
-- **Before launch:** NEEDS-NICK.md created; the backlog ranked; the standby org named; file ownership checked for overlaps.
+- **Before launch:** NEEDS-OWNER.md created; the Job-search output line names what the run produces; the backlog ranked; the standby org named; file ownership checked for overlaps.
 - **Before launch and before any irreversible step:** read every peer message queued during the turn; a hold from a peer stops the step.
-- **At every handover:** the incoming org checks each item it keeps against the sections' Owns lines and Nick's rulings.
-- **During the run:** the suite slot; installs of staged guard changes under Nick's logged approval; the check-in cron.
+- **At every handover:** the incoming org checks each item it keeps against the sections' Owns lines and the owner's rulings.
+- **During the run:** the suite slot; installs of staged guard changes under the owner's logged approval; the check-in cron.
+- **Commands only the owner may run** (pushes, waivers, `--force`, installs, `--verify-landed`): each is sent as one ready line: a `! ` prefix, steps chained with `&&`, subshells for `cd`, put on the owner's clipboard with `printf %s "LINE" | pbcopy` and confirmed with `pbpaste`.
+- **Landing a held branch after main moves:** merge main into that branch, never build a new combined branch. A new combined branch has no records of its own, and `tools/land_branch.py`'s per-branch preview already refuses that (push gate rows keyed to the tip's tree, `audit_pii_record check`, `suite_record check`).
+- **Ending a session:** the org ends a closed-out session by SIGTERM to the pid mapped from its socket and confirmed in its launch prompt, only after its close-out entry and lessons file exist; never by a name pattern.
 - **Morning:** `output/overnight-<MMDDYY>/MORNING.md` with READY branches, one push command, the decision-queue count and the lanes' outputs.
 
 ## Close-out: run metrics
@@ -137,4 +143,4 @@ The org runs this after the last session answers the close-out, and links the ou
 PYTHONIOENCODING=utf-8 python3 tools/run_metrics.py --start <window start, ISO with offset> --end <window end> --org <org-session-name> [--org <successor org>] --run-id overnight-<MMDDYY> --out output/overnight-<MMDDYY>/run-metrics.json
 ```
 
-`run-metrics.json` carries the run fields (`RUN_FIELDS` in `tools/run_metrics.py`): sessions with timings and Nick-minutes, branches with time-to-land, and `failure_candidates` with a catcher. The candidates are a starting list, not a count: validated on the 11-21 run, the catcher matched 6 of 14 hand-coded rows. The org writes the run's failure table from them (failure, who caught it, fix tier).
+`run-metrics.json` carries the run fields (`RUN_FIELDS` in `tools/run_metrics.py`): sessions with timings and owner-minutes, branches with time-to-land, and `failure_candidates` with a catcher. The candidates are a starting list, not a count: validated on the 11-21 run, the catcher matched 6 of 14 hand-coded rows. The org writes the run's failure table from them (failure, who caught it, fix tier).

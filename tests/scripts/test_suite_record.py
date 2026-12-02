@@ -849,3 +849,22 @@ def test_a_git_failure_reading_the_chain_refuses(sr, repo, tmp_parent, capsys, m
     code, out = _run(sr, repo, capsys, "feat", "--base", "main")
     assert code == 1 and out["code"] == "gate_unreadable", out
     assert "rev-list failed" in out["message"]
+
+
+# ---- a failing run names every failing test (ORG ae route from S12, 2026-11-30): only the
+# last 15 lines of pytest output survived the run's temp dir, so S12's 19 failures were named 14.
+
+def test_a_failing_run_names_every_failing_test(sr, repo, tmp_parent, capsys):
+    many = "".join(f"def test_bad_{i:02d}():\n    assert False\n\n\n" for i in range(20))
+    _branch(repo, "many", {"tests/test_many.py": many})
+    code, out = _run(sr, repo, capsys, "many", "--base", "main")
+    assert code == 1 and out["code"] == "tests_failed" and out["failed"] == 20
+    names = sorted(f.rsplit("::", 1)[1] for f in out["failing"])
+    assert names == [f"test_bad_{i:02d}" for i in range(20)]
+    assert len(out["output_tail"].splitlines()) <= 15   # the tail alone cannot carry them
+
+
+def test_a_passing_run_names_no_failing_test(sr, repo, tmp_parent, capsys):
+    _branch(repo, "good", {"tests/test_good.py": PASSING})
+    code, out = _run(sr, repo, capsys, "good", "--base", "main")
+    assert code == 0 and out.get("failing", []) == []

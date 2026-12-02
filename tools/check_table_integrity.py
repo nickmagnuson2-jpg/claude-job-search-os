@@ -36,11 +36,18 @@ Escaped pipes ("\\|") are removed before counting - they are literal content in 
 not separators, and counting them would produce false positives on legitimately escaped
 rows.
 
-FAIL-OPEN, ALWAYS
------------------
+FAIL-OPEN, ALWAYS (hook mode)
+-----------------------------
 Any unexpected exception exits 0. A guard that crashes the workflow it protects is worse
 than the corruption it looks for, and this one runs on every Bash/Write/Edit call.
 Measured cost on the live data files: ~1.2 ms per pass.
+
+--scan NEVER PASSES OVER NOTHING (S12, 2026-11-29)
+--------------------------------------------------
+`--scan` over a root holding none of GUARDED_FILES used to print "OK ... 0 guarded
+file(s)" and exit 0, so a wrong --repo-root read as a clean check. It now exits 1 and
+says nothing was checked (feedback_guard_must_hard_abort_on_empty_input). Hook mode is
+unchanged: a checkout without the data files has nothing to protect.
 """
 import json
 import os
@@ -164,7 +171,27 @@ def main() -> None:
             if results:
                 print(_format_report(results))
                 sys.exit(1)
-            checked = [f for f in GUARDED_FILES if (root / f).is_file()]
+            # Counted by an actual read, the same one scan_files made: a guarded file that
+            # exists but cannot be read was never checked and must not be listed as OK
+            # (Fable r1 F3, 2026-11-29).
+            checked, unreadable = [], []
+            for f in GUARDED_FILES:
+                try:
+                    (root / f).read_text(encoding="utf-8", errors="ignore")
+                    checked.append(f)
+                except OSError:
+                    if os.path.lexists(root / f):
+                        unreadable.append(f)
+            if unreadable:
+                print("FAIL - {} guarded file(s) exist but could not be read, so they were "
+                      "not checked: {}".format(len(unreadable), ", ".join(unreadable)))
+                sys.exit(1)
+            if not checked:
+                # An empty sweep is not a pass: a wrong --repo-root must not read as clean.
+                print("FAIL - 0 guarded files found under {}: nothing was checked. "
+                      "Expected any of: {}. Check --repo-root.".format(
+                          root, ", ".join(GUARDED_FILES)))
+                sys.exit(1)
             print("OK - no malformed rows in {} guarded file(s): {}".format(
                 len(checked), ", ".join(checked)))
             sys.exit(0)

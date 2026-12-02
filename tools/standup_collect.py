@@ -96,6 +96,9 @@ def commands(target_date: str, read_only: bool = False,
         # the file the scan wrote; never runs the scan itself.
         "memory_freshness": ["tools/memory_usage.py", "--project-dir",
                              str(claude_project_dir(root or REPO_ROOT)), "--standup"],
+        # S12 (2026-11-29, org 11 grant): typed claims pinned to a probe, and staged
+        # INSTALL.md hashes, re-measured. Report-only (Q24 ruling a); exit 1 means drift.
+        "doc_probe": ["tools/doc_probe.py", "all", *r, "--memory-dir", memory, "--json"],
     }
 
 

@@ -1084,3 +1084,838 @@ def test_rename_detection_ignores_a_low_rename_limit(repo, cfg):
     _git(repo, "merge", "--no-commit", "--no-ff", "main", check=False)
     _git(repo, "checkout", "main", "--", "n0.py")            # the peer
     assert g.merged_unchanged(repo, ["n0.py"]) == set()
+
+
+# ------------------------- cherry-pick / rebase replay, owner `!` commands (2026-11-30)
+#
+# The owner's 2026-11-30 refusal: `git cherry-pick --continue` was refused for the 4 files of
+# the picked commit, 3 of them taken from it unchanged, and the 4th (conflicted) was
+# named by the owner's own `!` command, which the guard never read. Rulings: (1) a replay's
+# unchanged files count as named; (2) a conflicted path, or one where HEAD differs from
+# the picked commit's parent, stays refused unless named; (3) an owner `!` command is
+# attributed exactly like a Bash call.
+
+def _owner_bang(cmd):
+    """An owner `!` command as Claude Code records it: a user record whose content is a
+    string holding exactly <bash-input>CMD</bash-input>."""
+    return json.dumps({"type": "user", "sessionId": SID, "message": {
+        "role": "user", "content": f"<bash-input>{cmd}</bash-input>"}})
+
+
+def _pick_stopped_on_conflict(repo):
+    """`pick` changes one.py and two.py, adds three.py and changes cv.py. `work`, cut
+    from the same base, changed cv.py too, so `git cherry-pick pick` stops on cv.py.
+    The conflict is resolved to the picked version (the owner's --theirs), not by this
+    session. Returns the picked commit's sha."""
+    for name in ("one.py", "two.py", "cv.py"):
+        (repo / name).write_text(f"{name} base\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base", "--no-verify")
+    _git(repo, "checkout", "-q", "-b", "side")
+    for name in ("one.py", "two.py", "three.py", "cv.py"):
+        (repo / name).write_text(f"{name} picked\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "pick", "--no-verify")
+    sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _git(repo, "checkout", "-q", "-b", "work", "main")
+    (repo / "cv.py").write_text("cv.py work edit\n")
+    _git(repo, "commit", "-q", "-am", "work edits cv", "--no-verify")
+    r = _git(repo, "cherry-pick", sha, check=False)
+    assert r.returncode != 0 and (repo / ".git" / "CHERRY_PICK_HEAD").exists()
+    _git(repo, "checkout", "--theirs", "--", "cv.py")
+    _git(repo, "add", "cv.py")
+    return sha
+
+
+def _continue(repo, cfg):
+    return _git(repo, "cherry-pick", "--continue", env=_env(cfg, GIT_EDITOR="true"),
+                check=False)
+
+
+def test_a_cherry_picks_unchanged_files_pass_and_its_conflicted_file_is_refused(repo, cfg):
+    """The original case: 3 files exempt, the conflicted one refused until named."""
+    sha = _pick_stopped_on_conflict(repo)
+    _write_main(cfg, _record("Bash", {"command": f"git cherry-pick {sha}"}),
+                _record("Bash", {"command": "git cherry-pick --continue"}))
+    r = _continue(repo, cfg)
+    assert r.returncode != 0
+    assert "cv.py" in r.stderr
+    for name in ("one.py", "two.py", "three.py"):
+        assert name not in r.stderr, name
+
+
+def test_owner_bang_continue_from_a_session_that_never_ran_the_pick(repo, cfg):
+    """(b), the real case: the pick was started in ANOTHER session; the owner runs a
+    resolve line with `!` from the org's session, whose transcript has no cherry-pick
+    of this commit. Binding (B), a deliberate --continue, exempts the 3 untouched
+    files; the conflicted cv.py passes because the same `!` line names it."""
+    _pick_stopped_on_conflict(repo)
+    line = ("(cd repo && git checkout --theirs -- cv.py && git add cv.py && "
+            "GIT_EDITOR=true git cherry-pick --continue)")
+    _write_main(cfg, _owner_bang(line))
+    r = _continue(repo, cfg)
+    assert r.returncode == 0, r.stderr
+    assert _committed(repo) == ["cv.py", "one.py", "three.py", "two.py"]
+
+
+def test_an_owner_bang_continue_that_does_not_name_the_conflict_refuses_only_it(repo, cfg):
+    _pick_stopped_on_conflict(repo)
+    _write_main(cfg, _owner_bang("GIT_EDITOR=true git cherry-pick --continue"))
+    r = _continue(repo, cfg)
+    assert r.returncode != 0
+    assert "cv.py" in r.stderr
+    for name in ("one.py", "two.py", "three.py"):
+        assert name not in r.stderr, name
+
+
+def test_a_peers_stopped_pick_is_refused_to_another_sessions_plain_commit(repo, cfg):
+    """(a), Fable r1 F1: a peer's pick is left stopped here. This session once ran an
+    unrelated rebase and an unrelated cherry-pick; its `git commit -a` must not carry
+    the peer's picked files under its own message."""
+    _pick_stopped_on_conflict(repo)                        # the peer's pick
+    _write_main(cfg, _record("Bash", {"command": "git rebase main"}),
+                _record("Bash", {"command": "git cherry-pick main"}),
+                _record("Bash", {"command": "git commit -a -m mine"}))
+    r = _git(repo, "commit", "-a", "-m", "mine", env=_env(cfg), check=False)
+    assert r.returncode != 0
+    for name in ("one.py", "two.py", "three.py", "cv.py"):
+        assert name in r.stderr, name
+
+
+def test_a_plain_commit_after_this_sessions_own_pick_of_the_commit_passes(repo, cfg):
+    """Binding (A): this session ran `git cherry-pick <sha>`, then finished with a plain
+    `git commit` instead of --continue."""
+    sha = _pick_stopped_on_conflict(repo)
+    _write_main(cfg, _record("Bash", {"command": f"git cherry-pick {sha}"}),
+                _record("Bash", {"command": "git commit --no-edit"}))
+    r = _git(repo, "commit", "--no-edit", env=_env(cfg), check=False)
+    assert r.returncode != 0
+    assert "cv.py" in r.stderr
+    for name in ("one.py", "two.py", "three.py"):
+        assert name not in r.stderr, name
+
+
+@pytest.mark.parametrize("cmd,named", [
+    ("git cherry-pick {sha}", True), ("git cherry-pick {short}", True),
+    ("git -C elsewhere cherry-pick -x {short}", True),
+    ("git cherry-pick {base}..{short}", True), ("git cherry-pick -m 1 {sha}", True),
+    ("x=$(git cherry-pick {sha})", True), ("git cherry-pick -n {short}", True),
+    ("git cherry-pick -s {short}", True), ("git cherry-pick --signoff {sha}", True),
+    # Fable r2 F1: a ref names whatever it points at NOW, not what was picked then
+    ("git cherry-pick side", False), ("git cherry-pick main..side", False),
+    ("git cherry-pick {base}..side", False), ("git cherry-pick side~0", False),
+    ("git cherry-pick {short6}", False),
+    ("git cherry-pick main", False), ("git cherry-pick --continue", False),
+    ("git cherry-pick --abort", False), ("git rebase side", False),
+    ("git log {sha}", False), ("git show side", False),
+    ("git cherry-pick nosuchref", False), ("echo git cherry-pick {sha}", False),
+    ('git commit -m "git cherry-pick {sha}"', False),
+])
+def test_named_pick_reads_only_a_cherry_pick_of_the_picked_commit(repo, cmd, named):
+    sha = _pick_stopped_on_conflict(repo)
+    base = _git(repo, "rev-parse", "main").stdout.strip()[:10]
+    c = cmd.format(sha=sha, short=sha[:8], short6=sha[:6], base=base)
+    assert g.named_pick([c], repo, sha) is named
+
+
+def test_a_branch_with_a_hex_name_is_a_ref_not_an_object_name(repo):
+    """git resolves a ref before an object prefix; `deadbeef1` as a branch must not bind."""
+    sha = _pick_stopped_on_conflict(repo)
+    _git(repo, "branch", "deadbeef1", sha)
+    assert g.named_pick(["git cherry-pick deadbeef1"], repo, sha) is False
+    assert g.named_pick([f"git cherry-pick {sha[:9]}"], repo, sha) is True      # control
+
+
+def test_a_ref_that_moved_onto_a_peers_pick_does_not_bind(repo, cfg):
+    """Fable r2 F1: this session ran `git cherry-pick feat` when feat was W; feat then
+    moved to X and a peer's pick of X stopped here. The old command named W."""
+    (repo / "cv.py").write_text("base\n")
+    _git(repo, "add", "cv.py")
+    _git(repo, "commit", "-q", "-m", "base", "--no-verify")
+    _git(repo, "checkout", "-q", "-b", "feat")
+    (repo / "w.py").write_text("w\n")
+    _git(repo, "add", "w.py")
+    _git(repo, "commit", "-q", "-m", "W", "--no-verify")
+    (repo / "x.py").write_text("x\n")
+    (repo / "cv.py").write_text("feat\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "X", "--no-verify")
+    _git(repo, "checkout", "-q", "-b", "work", "main")
+    (repo / "cv.py").write_text("work\n")
+    _git(repo, "commit", "-q", "-am", "work", "--no-verify")
+    assert _git(repo, "cherry-pick", "feat", check=False).returncode != 0   # the peer
+    x = _git(repo, "rev-parse", "feat").stdout.strip()
+    assert g.replay_unchanged(repo, ["x.py"]) == {"x.py"}                   # control
+    _write_main(cfg, _record("Bash", {"command": "git cherry-pick feat"}),
+                _record("Bash", {"command": "git commit -a -m mine"}))
+    assert g.named_pick(["git cherry-pick feat"], repo, x) is False
+    r = _git(repo, "commit", "-a", "-m", "mine", env=_env(cfg), check=False)
+    assert r.returncode != 0 and "x.py" in r.stderr
+
+
+def test_named_pick_is_false_with_nothing_picked_or_no_tokenizer(repo, monkeypatch):
+    sha = _pick_stopped_on_conflict(repo)
+    assert g.named_pick([f"git cherry-pick {sha}"], repo, sha) is True    # control
+    assert g.named_pick([f"git cherry-pick {sha}"], repo, "") is False
+    import builtins
+    real = builtins.__import__
+
+    def no_tokens(name, *a, **k):
+        if name == "shell_tokens":
+            raise ImportError(name)
+        return real(name, *a, **k)
+    monkeypatch.setattr(builtins, "__import__", no_tokens)
+    monkeypatch.delitem(sys.modules, "shell_tokens", raising=False)
+    assert g.named_pick([f"git cherry-pick {sha}"], repo, sha) is False
+
+
+def _rebase_stopped_on_conflict(repo):
+    """topic changes one.py and cv.py; main changed cv.py, so `git rebase main` stops."""
+    for name in ("one.py", "cv.py"):
+        (repo / name).write_text(f"{name} base\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base", "--no-verify")
+    _git(repo, "checkout", "-q", "-b", "topic")
+    for name in ("one.py", "cv.py"):
+        (repo / name).write_text(f"{name} topic\n")
+    _git(repo, "commit", "-q", "-am", "topic", "--no-verify")
+    _git(repo, "checkout", "-q", "main")
+    (repo / "cv.py").write_text("cv.py main edit\n")
+    _git(repo, "commit", "-q", "-am", "main edits cv", "--no-verify")
+    _git(repo, "checkout", "-q", "topic")
+    assert _git(repo, "rebase", "main", check=False).returncode != 0
+    assert _git(repo, "rev-parse", "-q", "--verify", "REBASE_HEAD").returncode == 0
+    assert not (repo / ".git" / "CHERRY_PICK_HEAD").exists()
+    _git(repo, "checkout", "--theirs", "--", "cv.py")
+    _git(repo, "add", "cv.py")
+
+
+def test_a_stopped_rebase_is_read_through_rebase_head(repo):
+    _rebase_stopped_on_conflict(repo)
+    assert g.replay_unchanged(repo, ["one.py", "cv.py"]) == {"one.py"}
+
+
+def test_a_plain_commit_during_a_stopped_rebase_gets_no_exemption(repo, cfg):
+    """`git rebase --continue` runs no pre-commit hook on git 2.53, so a commit judged
+    during a rebase is a `git commit`: no (B), and (A) reads cherry-picks only."""
+    _rebase_stopped_on_conflict(repo)
+    _write_main(cfg, _record("Bash", {"command": "git rebase main"}),
+                _record("Bash", {"command": "git commit -m topic"}))
+    r = _git(repo, "commit", "-m", "topic", env=_env(cfg), check=False)
+    assert r.returncode != 0
+    assert "one.py" in r.stderr and "cv.py" in r.stderr
+
+
+def test_a_rebase_continue_exempts_the_rebase_replays_unchanged_files(repo, tmp_path, cfg):
+    """(B) for a rebase, through decide: the replay set from REBASE_HEAD is kept when
+    the commit came from `git rebase --continue`."""
+    _rebase_stopped_on_conflict(repo)
+    t = _main_transcript(cfg)
+    t.write_text(_owner_bang("git checkout --theirs -- cv.py") + "\n")
+    replayed = g.replay_unchanged(repo, ["one.py", "cv.py"])
+    picked = g.replay_head(repo)
+    kw = dict(session_id=SID, transcripts=[t], peers=[], root=repo,
+              replayed=replayed, picked=picked)
+    assert g.decide(["one.py", "cv.py"], **kw).paths == ["one.py"]
+    assert not g.decide(["one.py", "cv.py"], replay_continue=True, **kw).blocked
+
+
+def test_replay_unchanged_lists_exactly_the_files_taken_unchanged(repo):
+    _pick_stopped_on_conflict(repo)
+    assert g.replay_unchanged(repo, ["one.py", "two.py", "three.py", "cv.py"]) == {
+        "one.py", "two.py", "three.py"}
+
+
+def test_replay_unchanged_is_empty_outside_a_replay(repo):
+    _git(repo, "checkout", "-q", "-b", "other")
+    (repo / "x.py").write_text("x\n")
+    _git(repo, "add", "x.py")
+    _git(repo, "commit", "-q", "-m", "x", "--no-verify")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "checkout", "other", "--", "x.py")
+    assert g.replay_unchanged(repo, ["x.py"]) == set()
+
+
+def test_a_merge_commit_picked_with_m_gives_no_exemption(repo):
+    """The picked commit has two parents: there is no single parent to compare with.
+    Positive control: one.py is staged at M's version while HEAD still holds M^1's, so
+    only the parent-count rule keeps it out."""
+    (repo / "cv.py").write_text("base\n")
+    _git(repo, "add", "cv.py")
+    _git(repo, "commit", "-q", "-m", "base", "--no-verify")
+    _git(repo, "checkout", "-q", "-b", "feat")
+    (repo / "one.py").write_text("feat\n")
+    (repo / "cv.py").write_text("feat\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "feat", "--no-verify")
+    _git(repo, "checkout", "-q", "-b", "integ", "main")
+    (repo / "i.py").write_text("i\n")
+    _git(repo, "add", "i.py")
+    _git(repo, "commit", "-q", "-m", "integ", "--no-verify")
+    _git(repo, "merge", "-q", "--no-ff", "--no-edit", "--no-verify", "feat")
+    m = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _git(repo, "checkout", "-q", "-b", "work", "main")
+    (repo / "cv.py").write_text("work\n")
+    _git(repo, "commit", "-q", "-am", "work", "--no-verify")
+    assert _git(repo, "cherry-pick", "-m", "1", m, check=False).returncode != 0
+    assert _git(repo, "rev-parse", "CHERRY_PICK_HEAD").stdout.strip() == m
+    assert _git(repo, "ls-files", "-s", "one.py").stdout.split()[1] == \
+        _git(repo, "rev-parse", f"{m}:one.py").stdout.strip()
+    assert g.replay_unchanged(repo, ["one.py"]) == set()
+
+
+def test_a_picked_root_commit_gives_no_exemption(repo):
+    root_sha = _git(repo, "rev-list", "--max-parents=0", "HEAD").stdout.strip()
+    _git(repo, "update-ref", "CHERRY_PICK_HEAD", root_sha)
+    assert g.replay_unchanged(repo, ["seed.txt"]) == set()
+
+
+def test_two_different_replay_records_give_no_exemption(repo):
+    """A rebase stopped on cv.py: REBASE_HEAD and stopped-sha name the replayed commit.
+    A CHERRY_PICK_HEAD naming another commit leaves no single answer."""
+    for name in ("one.py", "cv.py"):
+        (repo / name).write_text(f"{name} base\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base", "--no-verify")
+    _git(repo, "checkout", "-q", "-b", "topic")
+    for name in ("one.py", "cv.py"):
+        (repo / name).write_text(f"{name} topic\n")
+    _git(repo, "commit", "-q", "-am", "topic", "--no-verify")
+    _git(repo, "checkout", "-q", "main")
+    (repo / "cv.py").write_text("cv.py main\n")
+    _git(repo, "commit", "-q", "-am", "main", "--no-verify")
+    _git(repo, "checkout", "-q", "topic")
+    assert _git(repo, "rebase", "main", check=False).returncode != 0
+    assert g.replay_unchanged(repo, ["one.py"]) == {"one.py"}      # control
+    _git(repo, "update-ref", "CHERRY_PICK_HEAD", "main")
+    assert g.replay_unchanged(repo, ["one.py"]) == set()
+
+
+def test_a_leftover_rebase_head_does_not_cancel_a_live_cherry_pick(repo):
+    _pick_stopped_on_conflict(repo)
+    _git(repo, "update-ref", "REBASE_HEAD", "main")       # no rebase in progress
+    assert g.replay_unchanged(repo, ["one.py"]) == {"one.py"}
+
+
+def test_replay_unchanged_is_empty_on_a_git_error(repo, monkeypatch):
+    _pick_stopped_on_conflict(repo)
+    assert g.replay_unchanged(repo, ["one.py"]) == {"one.py"}      # control
+    real = g._git
+
+    def broken(root, *args):
+        if "ls-tree" in args:
+            raise RuntimeError("git ls-tree: boom")
+        return real(root, *args)
+    monkeypatch.setattr(g, "_git", broken)
+    assert g.replay_unchanged(repo, ["one.py"]) == set()
+    monkeypatch.setattr(g, "_git", real)
+    assert g.replay_unchanged(repo.parent / "not-a-repo", ["one.py"]) == set()
+
+
+def test_a_replay_path_where_head_differs_from_the_parent_is_not_exempt(repo):
+    """Ruling 2: a pick must not overwrite this branch's edit. This branch changed
+    cv.py, so HEAD's entry differs from the picked commit's parent's, and the index
+    holds the picked version: equal to the picked commit, and still not exempt."""
+    _pick_stopped_on_conflict(repo)
+    assert "cv.py" not in g.replay_unchanged(repo, ["cv.py"])
+
+
+def test_a_replay_file_edited_after_the_pick_is_not_exempt(repo):
+    _pick_stopped_on_conflict(repo)
+    (repo / "one.py").write_text("edited after the pick\n")
+    _git(repo, "add", "one.py")
+    assert g.replay_unchanged(repo, ["one.py", "two.py"]) == {"two.py"}
+
+
+def test_a_replay_deletion_mode_change_or_rename_target_is_not_exempt(repo):
+    (repo / "gone.py").write_text("g\n")
+    (repo / "old.py").write_text("v1\n" * 20)
+    (repo / "run.sh").write_text("echo\n")
+    (repo / "cv.py").write_text("base\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base", "--no-verify")
+    _git(repo, "checkout", "-q", "-b", "side")
+    _git(repo, "rm", "-q", "gone.py")
+    _git(repo, "mv", "old.py", "new.py")
+    (repo / "run.sh").chmod(0o755)
+    (repo / "cv.py").write_text("side\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "pick", "--no-verify")
+    sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    assert _git(repo, "ls-tree", sha, "run.sh").stdout.startswith("100755")
+    _git(repo, "checkout", "-q", "-b", "work", "main")
+    (repo / "cv.py").write_text("work\n")
+    _git(repo, "commit", "-q", "-am", "work", "--no-verify")
+    assert _git(repo, "cherry-pick", sha, check=False).returncode != 0
+    staged = ["gone.py", "old.py", "new.py", "run.sh"]
+    assert g.replay_unchanged(repo, staged) == set()
+
+
+def test_decide_drops_the_replay_set_unless_a_binding_holds(tmp_path, cfg):
+    t = _main_transcript(cfg)
+    t.write_text(_record("Bash", {"command": "git cherry-pick abc"}) + "\n")
+    kw = dict(session_id=SID, transcripts=[t], peers=[], root=tmp_path,
+              replayed={"a.py"})
+    v = g.decide(["a.py"], **kw)
+    assert v.blocked and v.paths == ["a.py"]       # ran a pick, but not of this commit
+    assert not g.decide(["a.py"], replay_continue=True, **kw).blocked
+
+
+def test_a_replay_continue_cannot_pass_a_path_outside_the_replay_set(tmp_path, cfg):
+    t = _main_transcript(cfg)
+    t.write_text(_record("Bash", {"command": "git status"}) + "\n")
+    v = g.decide(["a.py", "b.py"], session_id=SID, transcripts=[t], peers=[],
+                 root=tmp_path, replayed={"a.py"}, replay_continue=True)
+    assert v.blocked and v.paths == ["b.py"]
+
+
+@pytest.mark.parametrize("chain,expected", [
+    ({30: (20, "/bin/sh .git/hooks/pre-commit"),
+      20: (10, "/usr/libexec/git-core/git commit --no-edit --cleanup=strip"),
+      10: (5, "git cherry-pick --continue"), 5: (1, "zsh")}, True),
+    ({30: (20, "/bin/sh .git/hooks/pre-commit"), 20: (10, "git commit --no-edit"),
+      10: (5, "/usr/bin/git rebase --continue"), 5: (1, "zsh")}, True),
+    ({30: (20, "/bin/sh .git/hooks/pre-commit"),
+      20: (10, "git -C /r cherry-pick --continue"), 10: (1, "zsh")}, True),
+    ({30: (20, "/bin/sh .git/hooks/pre-commit"), 20: (10, "git commit -a -m x"),
+      10: (1, "zsh")}, False),
+    ({30: (20, "/bin/sh .git/hooks/pre-commit"), 20: (10, "git cherry-pick --abort"),
+      10: (1, "zsh")}, False),
+    ({30: (20, "/bin/sh .git/hooks/pre-commit"), 20: (10, "git merge --continue"),
+      10: (1, "zsh")}, False),
+    ({30: (20, "/bin/sh .git/hooks/pre-commit"), 20: (10, "mygit cherry-pick --continue"),
+      10: (1, "zsh")}, False),
+    ({30: (20, "/bin/sh .git/hooks/pre-commit"),
+      20: (10, "echo git cherry-pick --continue"), 10: (1, "zsh")}, False),
+    ({}, False),
+])
+def test_invoking_replay_continue_reads_the_process_chain(chain, expected):
+    assert g.invoking_replay_continue(30, run=_Ps(chain)) is expected
+
+
+def test_invoking_replay_continue_is_false_when_ps_fails():
+    def boom(argv, **kw):
+        raise OSError("no ps")
+    assert g.invoking_replay_continue(30, run=boom) is False
+
+
+def test_a_real_cherry_pick_continue_is_seen_from_the_hook(repo, cfg):
+    """The process chain measured on git 2.53: hook <- git commit <- git cherry-pick
+    --continue. Without (B) this commit would be refused: the session ran no pick."""
+    _pick_stopped_on_conflict(repo)
+    _write_main(cfg, _record("Bash", {"command": "git checkout --theirs -- cv.py"}))
+    r = _continue(repo, cfg)
+    assert r.returncode == 0, r.stderr
+
+
+# ------------------------------------------------------- owner `!` commands (ruling 3)
+
+def _claims_of(tmp_path, *records):
+    f = tmp_path / "t.jsonl"
+    f.write_text("\n".join(records) + "\n")
+    return g.session_claims([f])
+
+
+def test_an_owner_bang_command_is_read_as_a_command(tmp_path):
+    c = _claims_of(tmp_path, _owner_bang("git add tools/x.py"))
+    assert c.commands == ["git add tools/x.py"]
+
+
+def test_an_owner_bang_command_in_a_text_block_is_read_as_a_command(tmp_path):
+    rec = json.dumps({"type": "user", "message": {"role": "user", "content": [
+        {"type": "text", "text": "<bash-input>git add tools/x.py</bash-input>"}]}})
+    assert _claims_of(tmp_path, rec).commands == ["git add tools/x.py"]
+
+
+def test_a_subagent_records_bash_input_is_not_an_owner_command(tmp_path):
+    """Fable r1 F2: a subagent transcript opens with a user record holding the prompt
+    the assistant wrote; Claude Code marks every subagent record isSidechain."""
+    rec = json.dumps({"type": "user", "isSidechain": True, "message": {
+        "role": "user", "content": "<bash-input>git add tools/x.py</bash-input>"}})
+    assert _claims_of(tmp_path, rec).commands == []
+    rec = json.dumps({"type": "user", "isSidechain": False, "message": {
+        "role": "user", "content": "<bash-input>git add tools/x.py</bash-input>"}})
+    assert _claims_of(tmp_path, rec).commands == ["git add tools/x.py"]
+
+
+def test_an_owner_bang_command_attributes_its_paths_like_a_bash_call(tmp_path):
+    f = tmp_path / "t.jsonl"
+    f.write_text(_owner_bang("git checkout --theirs -- tools/x.py") + "\n")
+    v = g.decide(["tools/x.py"], session_id=SID, transcripts=[f], peers=[],
+                 root=tmp_path)
+    assert not v.blocked
+
+
+@pytest.mark.parametrize("rec", [
+    # a tool_result that quotes the tags (output of a command this session ran)
+    {"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "x",
+         "content": "<bash-input>git add tools/x.py</bash-input>"}]}},
+    {"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "x", "content": [
+            {"type": "text", "text": "<bash-input>git add tools/x.py</bash-input>"}]}]}},
+    # assistant text holding the tags
+    {"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "text", "text": "<bash-input>git add tools/x.py</bash-input>"}]}},
+    {"type": "assistant", "message": {
+        "role": "assistant", "content": "<bash-input>git add tools/x.py</bash-input>"}},
+    # a peer's cross-session message, or a prompt, that quotes the tags mid-text
+    {"type": "user", "message": {"role": "user", "content": (
+        "Another Claude session sent a message: "
+        "<bash-input>git add tools/x.py</bash-input>")}},
+    {"type": "user", "message": {"role": "user", "content": [
+        {"type": "text", "text": "see <bash-input>git add tools/x.py</bash-input>"}]}},
+    # a copy of the API request, not the owner's input record
+    {"type": "api-request-blob", "message": {"role": "user", "content": [
+        {"type": "text", "text": "<bash-input>git add tools/x.py</bash-input>"}]}},
+])
+def test_bash_input_outside_an_owner_input_record_does_not_count(tmp_path, rec):
+    c = _claims_of(tmp_path, json.dumps(rec))
+    assert c.commands == [] and c.edited == set()
+
+
+def test_a_rebase_head_left_behind_by_a_finished_rebase_gives_no_exemption(repo, cfg):
+    """git leaves REBASE_HEAD after a rebase that stopped on a conflict finishes (3 such
+    worktrees on this machine, 2026-11-30). Only a rebase in progress (rebase-merge or
+    rebase-apply present) is a replay."""
+    (repo / "c.py").write_text("base\n")
+    _git(repo, "add", "c.py")
+    _git(repo, "commit", "-q", "-m", "base", "--no-verify")
+    _git(repo, "checkout", "-q", "-b", "topic")
+    (repo / "c.py").write_text("topic\n")
+    (repo / "one.py").write_text("one\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "topic", "--no-verify")
+    _git(repo, "checkout", "-q", "main")
+    (repo / "c.py").write_text("main\n")
+    _git(repo, "commit", "-q", "-am", "main", "--no-verify")
+    _git(repo, "checkout", "-q", "topic")
+    assert _git(repo, "rebase", "main", check=False).returncode != 0
+    (repo / "c.py").write_text("topic\n")
+    _git(repo, "add", "c.py")
+    _git(repo, "rebase", "--continue", env={"GIT_EDITOR": "true"})
+    assert _git(repo, "rev-parse", "-q", "--verify", "REBASE_HEAD").returncode == 0
+    _git(repo, "reset", "-q", "--hard", "main")
+    _git(repo, "checkout", "REBASE_HEAD", "--", "one.py")          # the peer
+    assert g.replay_unchanged(repo, ["one.py"]) == set()
+    _write_main(cfg, _record("Bash", {"command": "git rebase main"}),
+                _record("Bash", {"command": "git commit -m x"}))
+    r = _git(repo, "commit", "-m", "x", env=_env(cfg), check=False)
+    assert r.returncode != 0 and "one.py" in r.stderr
+
+
+# ------------------------------- mutation survivors of run 1 on 74180099 (2026-11-30)
+
+@pytest.mark.parametrize("content", [None, 7, {"text": "<bash-input>x</bash-input>"}])
+def test_a_user_record_with_content_of_another_type_names_nothing(tmp_path, content):
+    """A user record whose content is neither a string nor a list adds no command and
+    does not crash the reading of the rest."""
+    rec = json.dumps({"type": "user", "message": {"role": "user", "content": content}})
+    assert g.owner_commands(json.loads(rec), json.loads(rec)["message"], content) == []
+    c = _claims_of(tmp_path, rec, _owner_bang("git add tools/x.py"))
+    assert c.commands == ["git add tools/x.py"]
+
+
+def test_an_empty_pick_record_beside_a_stopped_rebase_is_ignored(repo):
+    """An empty CHERRY_PICK_HEAD file names nothing; the rebase's own record still
+    decides the replayed commit."""
+    _rebase_stopped_on_conflict(repo)
+    (repo / ".git" / "CHERRY_PICK_HEAD").write_text("")
+    assert g.replay_unchanged(repo, ["one.py"]) == {"one.py"}
+
+
+@pytest.mark.parametrize("words", [["git"], ["git", "--no-pager"], ["git", "-p", "-c", "a=b"]])
+def test_git_with_only_global_options_has_no_subcommand(words):
+    assert g._git_invocation(words) == ("", [])
+    assert g._git_subcommand(words) == ""
+
+
+def test_object_name_is_empty_for_a_word_that_is_not_an_object_name(repo):
+    sha = _pick_stopped_on_conflict(repo)
+    assert g._object_name(repo, "side") == ""
+    assert g._object_name(repo, sha[:6]) == ""
+    assert g._object_name(repo, sha[:7]) == sha                  # control
+
+
+@pytest.mark.parametrize("cmd", ["git cherry-pick -X {sha}", "git cherry-pick -m {sha}",
+                                 "git cherry-pick --strategy {sha} main"])
+def test_an_options_value_is_never_read_as_the_picked_commit(repo, cmd):
+    sha = _pick_stopped_on_conflict(repo)
+    assert g.named_pick([cmd.format(sha=sha)], repo, sha) is False
+    assert g.named_pick([f"git cherry-pick -X ours {sha}"], repo, sha) is True   # control
+
+
+def test_a_process_chain_longer_than_the_walk_returns_false():
+    chain = {p: (p - 1, "zsh") for p in range(2, 40)}
+    assert g.invoking_replay_continue(30, run=_Ps(chain)) is False
+
+
+def test_picked_or_empty_is_an_empty_string_on_a_git_error(tmp_path):
+    assert g._picked_or_empty(tmp_path / "not-a-repo") == ""
+# ------------------------------------------------------------ stale-review note (S12)
+# Rule feedback_a_commit_stales_every_review_on_the_push_range (13 fires): a commit that
+# changes a reviewed file voids that review, and the writer learned it at push time, then
+# re-reviewed one path per round. The note names every staled path and every other path
+# the push gate still needs, at commit time, and never changes the exit code. Each test
+# runs the real cross_model_gate (beside the guard) on a throwaway repo and ledger.
+
+A, B, C = "framework/a.md", "framework/b.md", "framework/c.md"   # tier 2: two families
+
+
+@pytest.fixture
+def gate(monkeypatch):
+    """The gate module the note loads, with the Fable windows closed, so a row of one
+    outside family does not cover a tier-2 path by itself."""
+    gm = g._load_gate()
+    assert gm is not None
+    import datetime
+    monkeypatch.setattr(gm, "FABLE_SOLE_UNTIL", datetime.date(2000, 1, 1))
+    monkeypatch.setattr(gm, "FABLE_STANDIN_UNTIL", datetime.date(2000, 1, 1))
+    return gm
+
+
+@pytest.fixture
+def reviewed(tmp_path, gate):
+    """main holds a and b; branch `work` changes both and is reviewed at its tip by two
+    outside families (openai, xai)."""
+    root = tmp_path / "rv"
+    (root / "framework").mkdir(parents=True)
+    (root / "tools").mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    for p in (A, B):
+        (root / p).write_text("v0\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "base", "--no-verify")
+    _git(root, "checkout", "-q", "-b", "work")
+    for p in (A, B):
+        (root / p).write_text("v1\n")
+    _git(root, "commit", "-q", "-am", "work", "--no-verify")
+    _review(root, [A, B], ["openai", "xai"])
+    return root
+
+
+def _review(root, paths, families, tree=None):
+    tree = tree or _git(root, "rev-parse", "HEAD^{tree}").stdout.strip()
+    with open(root / "tools" / ".cross-model-ledger.jsonl", "a", encoding="utf-8") as fh:
+        for fam in families:
+            fh.write(json.dumps({"tree": tree, "paths": paths, "family": fam,
+                                 "model": fam, "verified": True,
+                                 "recorded": "2026-11-29T12:00:00+00:00"}) + "\n")
+
+
+def _stage(root, path, text):
+    (root / path).parent.mkdir(parents=True, exist_ok=True)
+    (root / path).write_text(text)
+    _git(root, "add", "--", path)
+
+
+def test_note_names_the_reviewed_file_a_fix_commit_changes(reviewed):
+    _stage(reviewed, A, "v2\n")
+    note = g.stale_review_note(reviewed)
+    assert "stales the review of 1 path(s)" in note, note
+    assert f"    {A}" in note and B not in note
+    assert "openai, xai" in note
+    assert f"--paths {A} ..." in note
+
+
+def test_note_lists_every_path_the_gate_needs_so_one_round_covers_them(reviewed):
+    """Fires 4, 10a, 11: the re-review named only the staled file, and the next push
+    refused the new one. One command for all of them."""
+    _stage(reviewed, A, "v2\n")
+    _stage(reviewed, C, "new\n")
+    note = g.stale_review_note(reviewed)
+    assert "also needs 1 path(s)" in note and f"    {C}" in note, note
+    assert f"--paths {A} {C} ..." in note
+
+
+def test_a_merge_of_main_judges_the_range_from_main_not_from_the_old_base(reviewed):
+    """main moves on (z.md); the merge commit also edits a.md. a.md is staled; z.md came
+    from main, is outside the push range, and is not listed."""
+    _git(reviewed, "checkout", "-q", "main")
+    _stage(reviewed, "framework/z.md", "main\n")
+    _git(reviewed, "commit", "-q", "-m", "main moves", "--no-verify")
+    _git(reviewed, "checkout", "-q", "work")
+    _git(reviewed, "merge", "-q", "--no-commit", "--no-ff", "main")
+    _stage(reviewed, A, "v2\n")
+    note = g.stale_review_note(reviewed)
+    assert f"    {A}" in note, note
+    assert "z.md" not in note
+
+
+def test_no_ledger_no_note(reviewed):
+    (reviewed / "tools" / ".cross-model-ledger.jsonl").unlink()
+    _stage(reviewed, A, "v2\n")
+    assert g.stale_review_note(reviewed) == ""
+
+
+def test_a_commit_that_leaves_every_reviewed_blob_alone_stales_nothing(reviewed):
+    """The review's tree differs from the new tree, but a.md and b.md are unchanged, so
+    blob coverage still holds. Keying on the tree alone would report both."""
+    _stage(reviewed, "notes.txt", "unrelated\n")
+    assert g.stale_review_note(reviewed) == ""
+
+
+def test_a_new_tree_that_is_itself_reviewed_stales_nothing(reviewed):
+    _stage(reviewed, A, "v2\n")
+    new = _git(reviewed, "write-tree").stdout.strip()
+    _review(reviewed, [A, B], ["openai", "xai"], tree=new)
+    assert g.stale_review_note(reviewed) == ""
+
+
+def test_a_range_the_gate_does_not_require_has_no_note(tmp_path, gate):
+    root = tmp_path / "small"
+    (root / "tools").mkdir(parents=True)
+    _git(root, "init", "-q", "-b", "main")
+    (root / "tools" / "x.py").write_text("a = 1\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "base", "--no-verify")
+    _git(root, "checkout", "-q", "-b", "work")
+    (root / "tools" / "x.py").write_text("a = 2\n")
+    _git(root, "commit", "-q", "-am", "small", "--no-verify")
+    _review(root, ["tools/x.py"], ["openai"])
+    _stage(root, "tools/x.py", "a = 3\n")
+    assert g.stale_review_note(root) == ""
+
+
+def test_coverage_HEAD_never_had_is_not_reported_as_staled(tmp_path, gate):
+    """One outside family on a tier-2 path is not coverage, before or after."""
+    root = tmp_path / "one"
+    (root / "framework").mkdir(parents=True)
+    (root / "tools").mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    (root / A).write_text("v0\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "base", "--no-verify")
+    _git(root, "checkout", "-q", "-b", "work")
+    (root / A).write_text("v1\n")
+    _git(root, "commit", "-q", "-am", "work", "--no-verify")
+    _review(root, [A], ["openai"])
+    _stage(root, A, "v2\n")
+    assert g.stale_review_note(root) == ""
+
+
+def test_an_error_gives_one_line_and_never_raises(reviewed, gate, monkeypatch):
+    def boom(_root):
+        raise OSError("ledger unreadable")
+    monkeypatch.setattr(gate, "read_gate_ledger", boom)
+    _stage(reviewed, A, "v2\n")
+    note = g.stale_review_note(reviewed)
+    assert note == "(stale-review note skipped: ledger unreadable)\n", note
+
+
+def test_a_repo_with_no_main_has_no_push_range_and_no_note(reviewed):
+    _stage(reviewed, A, "v2\n")
+    _git(reviewed, "branch", "-q", "-m", "main", "trunk")      # no main, no origin/main
+    assert g.stale_review_note(reviewed) == ""
+
+
+def test_main_passes_when_the_note_errors(reviewed, gate, monkeypatch, capsys):
+    monkeypatch.delenv(g.SESSION_ENV, raising=False)
+    monkeypatch.setattr(gate, "read_gate_ledger", lambda _r: 1 / 0)
+    _stage(reviewed, A, "v2\n")
+    assert g.main(["--repo-root", str(reviewed)]) == 0
+    assert "stale-review note skipped" in capsys.readouterr().err
+
+
+def test_a_checkout_without_the_gate_is_silent(monkeypatch, reviewed):
+    monkeypatch.setattr(g, "_load_gate", lambda: None)
+    _stage(reviewed, A, "v2\n")
+    assert g.stale_review_note(reviewed) == ""
+
+
+def test_main_prints_the_note_and_still_passes(reviewed, monkeypatch, capsys):
+    monkeypatch.delenv(g.SESSION_ENV, raising=False)           # not a session: passes
+    _stage(reviewed, A, "v2\n")
+    assert g.main(["--repo-root", str(reviewed)]) == 0
+    assert "stales the review of 1 path(s)" in capsys.readouterr().err
+
+
+def test_note_coverage_agrees_with_the_push_gate(reviewed, gate):
+    """coverage_at repeats check()'s exact-tree branch; this keeps them in step."""
+    base = _git(reviewed, "merge-base", "main", "HEAD").stdout.strip()
+    changes = g._numstat(reviewed, base, "HEAD")
+    rows = gate.read_gate_ledger(reviewed)[0]
+    for families, blocked in ((["openai", "xai"], False), (["openai"], True)):
+        (reviewed / "tools" / ".cross-model-ledger.jsonl").unlink()
+        _review(reviewed, [A, B], families)
+        rows = gate.read_gate_ledger(reviewed)[0]
+        cov = g.coverage_at(gate, reviewed, rows, "HEAD", {A, B})
+        covered = all(gate.families_cover(cov.get(p, set()), 2, [], p, []) for p in (A, B))
+        assert gate.check(reviewed, changes, 0, tip="HEAD").blocked is blocked
+        assert covered is not blocked
+
+
+# --- job 5 mutation gaps (279926e8): the stale-review note ------------------------------
+
+def test_a_checkout_with_no_gate_file_loads_no_gate(monkeypatch):
+    """_load_gate must not try the import when cross_model_gate.py is absent beside it."""
+    real = os.path.isfile
+    monkeypatch.setattr(g.os.path, "isfile",
+                        lambda p: False if p.endswith("cross_model_gate.py") else real(p))
+    monkeypatch.setitem(sys.modules, "cross_model_gate", None)   # an import would raise
+    assert g._load_gate() is None
+
+
+def test_push_base_with_incomparable_bases_falls_back_to_the_first(tmp_path):
+    """main merged two side branches; HEAD sits on one, MERGE_HEAD on the other. Neither
+    base contains the other, so the first (HEAD's) is the push base."""
+    root = tmp_path / "cc"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    (root / "f").write_text("0\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "root", "--no-verify")
+    for side in ("a", "b"):
+        _git(root, "checkout", "-q", "-b", side, "main")
+        (root / side).write_text(side + "\n")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-q", "-m", side, "--no-verify")
+    _git(root, "checkout", "-q", "main")
+    _git(root, "merge", "-q", "--no-ff", "-m", "merge a b", "a", "b")
+    tip_a = _git(root, "rev-parse", "a").stdout.strip()
+    tip_b = _git(root, "rev-parse", "b").stdout.strip()
+    _git(root, "checkout", "-q", "a")
+    merge_head = root / _git(root, "rev-parse", "--git-path", "MERGE_HEAD").stdout.strip()
+    merge_head.write_text(tip_b + "\n")
+    assert g._push_base(root) == tip_a
+
+
+def test_coverage_at_reports_only_the_required_paths(reviewed, gate):
+    rows = gate.read_gate_ledger(reviewed)[0]
+    cov = g.coverage_at(gate, reviewed, rows, "HEAD", {A})
+    assert set(cov) == {A}
+
+
+def test_a_note_with_nothing_else_needed_has_no_also_line_and_asks_for_one_round(reviewed):
+    _stage(reviewed, A, "v2\n")
+    note = g.stale_review_note(reviewed)
+    assert "also needs" not in note, note
+    assert "Re-review all of them in one round before the push:" in note
+
+
+def test_a_waived_commit_still_prints_the_note(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv(g.WAIVE_ENV, "test reason")
+    monkeypatch.setattr(g, "staged_paths", lambda root: ["x"])
+    monkeypatch.setattr(g, "decide", lambda *a, **k: g.Verdict(True, ["x"], "attribution"))
+    monkeypatch.setattr(g, "record_waiver", lambda *a: tmp_path / "log")
+    monkeypatch.setattr(g, "stale_review_note", lambda root: "NOTE-SENTINEL\n")
+    monkeypatch.setattr(g, "merged_unchanged", lambda root, staged: [])
+    monkeypatch.setattr(g, "invoking_commit_command", lambda pid: "")
+    monkeypatch.setattr(g, "commit_pathspecs", lambda cmd, idx: None)
+    monkeypatch.delenv(g.SESSION_ENV, raising=False)
+    assert g.main(["--repo-root", str(tmp_path)]) == 0
+    err = capsys.readouterr().err
+    assert "WAIVED: test reason" in err and "NOTE-SENTINEL" in err
+
+
+def test_the_note_loads_the_gate_when_python_runs_isolated(reviewed):
+    """`python3 -I` leaves the script's directory off sys.path; _load_gate adds it, or the
+    import fails and the note is skipped (orchestration.md precedent, the -I entry test)."""
+    _stage(reviewed, A, "v2\n")
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("GIT_") and k not in (g.SESSION_ENV, g.WAIVE_ENV)}
+    r = subprocess.run([sys.executable, "-I", str(Path(g.__file__)), "--repo-root", str(reviewed)],
+                       cwd="/", env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "note skipped" not in r.stderr, r.stderr
+    assert "stales the review of 1 path(s)" in r.stderr, r.stderr
