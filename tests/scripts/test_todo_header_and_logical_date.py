@@ -88,3 +88,74 @@ def test_done_has_no_date_rule_of_its_own():
     src = inspect.getsource(tw.cmd_done)
     assert "logical_today" in src and "date.today()" not in src
     assert date  # imported for readers of this file: the old rule was date.today()
+
+
+# --- (3) every other todo_write stamp uses the logical day (SM-26: one input class) -------
+# Each command runs at 01:30 on 2031-03-10, so the logical day is 2031-03-09. A stamp of
+# 2031-03-10 means the command still reads the calendar date.
+
+import test_todo_write_commands_exact as cx  # noqa: E402
+import test_todo_write_rotate as rot  # noqa: E402
+import test_todo_write_sync_survivors as syn  # noqa: E402
+
+LATE = datetime(2031, 3, 10, 1, 30)
+
+
+def _late(monkeypatch):
+    monkeypatch.setattr(tr, "datetime", _At(LATE))
+
+
+def _assert_logical(text):
+    assert "2031-03-09" in text
+    assert "2031-03-10" not in text
+
+
+def test_withdraw_at_0130_stamps_the_previous_day(tmp_path, monkeypatch):
+    _late(monkeypatch)
+    p = cx.todos(tmp_path)
+    tw.cmd_withdraw(["Sam — call"], p)
+    _assert_logical(p.read_text(encoding="utf-8"))
+
+
+def test_supersede_at_0130_stamps_the_previous_day(tmp_path, monkeypatch):
+    _late(monkeypatch)
+    p = cx.todos(tmp_path)
+    tw.cmd_supersede(["Follow up: Sam"], p)
+    _assert_logical(p.read_text(encoding="utf-8"))
+
+
+def test_update_at_0130_stamps_the_previous_day(tmp_path, monkeypatch):
+    _late(monkeypatch)
+    p = cx.todos(tmp_path)
+    tw.cmd_update(["Sam — call", "--due", "2031-04-01"], p)
+    _assert_logical(p.read_text(encoding="utf-8").split("## Completed")[0].replace("2031-04-01", ""))
+
+
+def test_clear_at_0130_stamps_the_previous_day(tmp_path, monkeypatch):
+    _late(monkeypatch)
+    p = cx.todos(tmp_path)
+    tw.cmd_clear(p)
+    _assert_logical(p.read_text(encoding="utf-8"))
+
+
+def test_rotate_at_0130_closes_on_the_previous_day(tmp_path, monkeypatch, capsys):
+    _late(monkeypatch)
+    p = rot._todos(tmp_path)
+    tw.cmd_rotate(["Check ACME", "--due", "2031-04-01"], p)
+    _assert_logical(p.read_text(encoding="utf-8").replace("2031-04-01", ""))
+
+
+def test_sync_at_0130_stamps_the_previous_day(tmp_path, monkeypatch, capsys):
+    _late(monkeypatch)
+    p = syn._write(tmp_path, syn.PIPELINE, syn.TODOS)
+    tw.cmd_sync(p, p.parent / "job-pipeline.md", apply=True)
+    _assert_logical(p.read_text(encoding="utf-8"))
+
+
+def test_todo_write_has_no_calendar_date_stamp_left():
+    import inspect
+    src = inspect.getsource(tw)
+    # The weekday check (find_mismatches) takes a reference date, not a stamp; it is the
+    # one date.today() allowed to remain.
+    assert src.count("date.today()") == 1
+    assert "find_mismatches(text, date.today())" in src

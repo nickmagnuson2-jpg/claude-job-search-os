@@ -675,7 +675,7 @@ def cmd_rotate(args: list[str], todos_path: Path) -> None:
     """
     fragment, flags = _parse_rotate_flags(args)
     due = flags["--due"]
-    closed_on = flags.get("--closed-on") or date.today().strftime("%Y-%m-%d")
+    closed_on = flags.get("--closed-on") or todo_read.logical_today().strftime("%Y-%m-%d")
     op_id = flags.get("--op-id") or f"rotate:{closed_on}:{uuid.uuid4().hex[:6]}"
     refuse_wrong_weekdays(flags.get("--notes", ""))
 
@@ -741,7 +741,7 @@ def cmd_withdraw(args: list[str], todos_path: Path) -> None:
         out_error("Usage: withdraw <task_fragment>")
 
     fragment = args[0].lower()
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = todo_read.logical_today().strftime("%Y-%m-%d")
     content, lines = load_todos(todos_path)
 
     # 1) Active section: move the row out, marked Withdrawn.
@@ -939,7 +939,7 @@ def cmd_update(args: list[str], todos_path: Path) -> None:
     # Legacy rows may carry literal pipes in notes; rejoin exactly as cmd_withdraw does.
     notes = " | ".join(cols[4:]) if len(cols) > 4 else "—"
 
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = todo_read.logical_today().strftime("%Y-%m-%d")
     revs: list[str] = []
 
     def _stamp(field_name: str, old: str, new: str) -> None:
@@ -1010,7 +1010,7 @@ def cmd_supersede(args: list[str], todos_path: Path) -> None:
     if act_start == -1:
         out_error("Could not find ## Active section in job-todos.md")
 
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = todo_read.logical_today().strftime("%Y-%m-%d")
     matches = []
     for i in range(act_start, act_end):
         if is_data_row(lines[i]):
@@ -1040,7 +1040,7 @@ def cmd_supersede(args: list[str], todos_path: Path) -> None:
 
 def cmd_clear(todos_path: Path) -> None:
     """Move all Done/Withdrawn rows from Active to Completed."""
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = todo_read.logical_today().strftime("%Y-%m-%d")
 
     content, lines = load_todos(todos_path)
 
@@ -1179,7 +1179,7 @@ def cmd_sync(todos_path: Path, pipeline_path: Path, apply: bool = False) -> None
          clause -- origin notes, REOPEN gates, parentheticals -- and those citations are
          not opportunity threads.
     """
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = todo_read.logical_today().strftime("%Y-%m-%d")
 
     pipeline_content = read_file(pipeline_path)
     if not pipeline_content:
