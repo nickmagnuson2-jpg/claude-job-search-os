@@ -1559,3 +1559,40 @@ def test_a_negation_that_governs_another_word_does_not_excuse_the_form(cur, line
 ])
 def test_a_negation_that_governs_the_form_still_excuses(cur, line):
     assert counted(line, cur) == [], line
+
+
+# ---------------------------------------------------------------- 1652.F1 (KB item 10)
+# tools/count-report-allow.json's facts.py reason states which constructs the reach detector
+# flags and which one is a false positive. It cited line numbers, and they drifted (on
+# b74fc31f it named 283, 447, 583, 650 and 685; the detector flagged 300, 679, 810, 955,
+# 1039, 1061, 1086 and 1121). The reason now names functions; this test applies the detector
+# exactly as test_tools_announce_reach does and requires the same set of functions.
+
+def _reach_flagged_functions() -> set[str]:
+    import ast
+    import test_tools_announce_reach as reach
+    src = (REPO / "tools/facts.py").read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    lines = {n.lineno for n in ast.walk(tree)
+             if (isinstance(n, ast.JoinedStr) and reach._fstring_counts(n))
+             or (isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                 and n.func.id == "print" and reach._print_counts(n))}
+    funcs = [f for f in ast.walk(tree) if isinstance(f, ast.FunctionDef)]
+    out = set()
+    for ln in lines:
+        inner = [f for f in funcs if f.lineno <= ln <= f.end_lineno]
+        out.add(min(inner, key=lambda f: f.end_lineno - f.lineno).name if inner else "<module>")
+    return out
+
+
+def test_count_report_reason_names_the_functions_the_detector_flags():
+    import json
+    reason = json.loads((REPO / "tools/count-report-allow.json").read_text(encoding="utf-8"))
+    reason = reason["tools/facts.py"]
+    import ast
+    defined = {f.name for f in ast.walk(ast.parse((REPO / "tools/facts.py").read_text(
+        encoding="utf-8"))) if isinstance(f, ast.FunctionDef)}
+    named = {n for n in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\(\)", reason) if n in defined}
+    assert named == _reach_flagged_functions(), (named, _reach_flagged_functions())
+    assert not re.search(r"\blines? \d", reason), reason
+    assert "_sealed_hook() is the one false positive" in reason, reason
