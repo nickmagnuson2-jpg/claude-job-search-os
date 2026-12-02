@@ -1474,3 +1474,53 @@ def test_import_cv_merge_rules_add_a_field_an_existing_profile_lacks():
     rules = text[text.index("**Merge rules:**", text.index("#### 3a: Profile")):
                  text.index("#### 3b:")]
     assert "lacks" in rules and "Location" in rules
+
+
+# ---------------------------------------------------------------- docs row (KB item 10, 13)
+# docs/tools-reference.md's facts.py row is what a reader trusts for what sweep checks and
+# when each command exits 2. Findings 1652.F2-F4 and 1654.F6: it named the copy list alone,
+# omitted coached answers, and listed too few exit-2 causes. Each test reads the row.
+
+def _facts_row() -> str:
+    text = (REPO / "docs/tools-reference.md").read_text(encoding="utf-8")
+    return next(l for l in text.splitlines() if l.startswith("| `facts.py` |"))
+
+
+def _clause(cmd: str) -> str:
+    """The row's text for one subcommand: from its `name` to the next subcommand's."""
+    row = _facts_row()
+    start = row.index(f"`{cmd}")
+    nxt = [row.index(f"; `{c}", start) for c in ("get", "validate", "sweep", "set", "owner")
+           if f"; `{c}" in row[start + 1:] and row.index(f"; `{c}", start) > start]
+    return row[start:min(nxt)] if nxt else row[start:]
+
+
+def test_docs_row_names_the_built_in_copy_scope():
+    # 1652.F2: copy_scope always checks COPY_SCOPE, not only the registered list.
+    sweep = _clause("sweep")
+    for g in facts.COPY_SCOPE:
+        assert f"`{g}`" in sweep, g
+    assert "output/facts/copies.txt" in sweep and "--copy" in sweep
+
+
+def test_docs_row_names_every_sweep_exit_2_cause():
+    # 1652.F3: an empty scope, zero records and a conflicting record also exit 2.
+    sweep = _clause("sweep")
+    for cause in ("empty scope", "no fact records", "conflict", "malformed",
+                  "unreadable", "sealed", "copy list"):
+        assert cause in sweep, cause
+
+
+def test_docs_row_says_validate_exits_2_on_an_unreadable_or_sealed_input():
+    # 1652.F4: validate exits 2 when a home or the --records file is unreadable or sealed.
+    validate = _clause("validate")
+    assert "exit 2" in validate or "exits 2" in validate
+    assert "unreadable" in validate and "sealed" in validate
+
+
+def test_docs_row_names_coached_answers_and_the_profile_exit():
+    # 1654.F6: coached answers are in the artifact scope, and a missing or sealed home or an
+    # unreadable profile also stops the sweep.
+    sweep = _clause("sweep")
+    assert "coaching/coached-answers/" in sweep
+    assert "profile" in sweep and "missing" in sweep
