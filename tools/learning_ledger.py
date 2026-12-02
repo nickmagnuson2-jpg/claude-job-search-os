@@ -569,6 +569,73 @@ def collect(repo_root: Path, memory_dir: Path) -> dict:
             "due_total": sum(v["due"] for v in lanes.values()), "absent": absent}
 
 
+# ---------------------------------------------------------------- snapshot and flow
+# due_total is a stock. A loop that captures faster than it closes shows nothing until the stock
+# is large (promotions 60 in October, 8 in November: kb-deep-dive.md section 2). The flow is
+# per lane: captured_7d (refs present now and absent from the baseline) and closed_7d (refs open
+# in the baseline and closed now, or new and already closed). L3 unit 5, swarm 120226.
+SNAPSHOT_DIR_REL = Path("output") / "learning-snapshots"
+FLOW_DAYS = 7
+
+
+def snapshot_payload(report: dict, today: str) -> dict:
+    lanes: dict = {}
+    for r in report["records"]:
+        side = "open" if r["disposition"] == DISPOSITION_OPEN else "closed"
+        lanes.setdefault(r["lane"], {"open": set(), "closed": set()})[side].add(r["ref"])
+    return {"date": today, "due_total": report.get("due_total", 0),
+            "lanes": {k: {"open": sorted(v["open"]), "closed": sorted(v["closed"])}
+                      for k, v in sorted(lanes.items())}}
+
+
+def flow(now: dict, old: dict) -> dict:
+    out = {}
+    for lane, cur in now["lanes"].items():
+        base = old["lanes"].get(lane, {"open": [], "closed": []})
+        before = set(base["open"]) | set(base["closed"])
+        was_open = set(base["open"])
+        closed_now = set(cur["closed"])
+        captured = (set(cur["open"]) | closed_now) - before
+        closed = (closed_now & was_open) | (closed_now & captured)
+        out[lane] = {"captured_7d": len(captured), "closed_7d": len(closed)}
+    return {"baseline": old["date"], "lanes": out}
+
+
+def _baseline(folder: Path, today: str) -> dict | None:
+    """The newest snapshot dated at least FLOW_DAYS before today, or None."""
+    import datetime as _dt
+    cutoff = (_dt.date.fromisoformat(today) - _dt.timedelta(days=FLOW_DAYS)).isoformat()
+    if not folder.is_dir():
+        return None
+    dated = sorted(f for f in folder.glob("*.json")
+                   if re.fullmatch(r"\d{4}-\d{2}-\d{2}", f.stem) and f.stem <= cutoff)
+    for f in reversed(dated):
+        try:
+            return json.loads(f.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            continue
+    return None
+
+
+def flow_report(repo_root: Path, now: dict) -> dict:
+    old = _baseline(repo_root / SNAPSHOT_DIR_REL, now["date"])
+    if old is None:
+        return {"date": now["date"], "baseline": None, "lanes": None,
+                "reason": f"no snapshot {FLOW_DAYS}+ days old in {SNAPSHOT_DIR_REL}"}
+    return {"date": now["date"], **flow(now, old)}
+
+
+def write_snapshot(repo_root: Path, now: dict) -> dict:
+    """Write today's snapshot (same day overwrites) and return the flow against the baseline."""
+    folder = repo_root / SNAPSHOT_DIR_REL
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"{now['date']}.json"
+    tmp = target.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(now, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(target)
+    return {"snapshot": str(target), **flow_report(repo_root, now)}
+
+
 # Lanes whose own store has a writer that closes a record; dispose names it and refuses.
 OTHER_WRITERS = {
     "friction": "tools/friction_log.py resolve",
@@ -658,9 +725,22 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--summary", action="store_true",
                     help="with --json: the per-lane counts and due_total only, no records "
                          "(what standup_collect reads)")
+    ap.add_argument("--snapshot", action="store_true",
+                    help="write output/learning-snapshots/<today>.json and print the 7-day flow")
+    ap.add_argument("--flow", action="store_true",
+                    help="print the 7-day flow against the newest snapshot 7+ days old; writes nothing")
+    ap.add_argument("--today", default=None, help="YYYY-MM-DD (tests); default: today")
     args = ap.parse_args(argv)
 
     report = collect(args.repo_root, args.memory_dir)
+    if args.snapshot or args.flow:
+        import datetime as _dt
+        today = args.today or _dt.date.today().isoformat()
+        now = snapshot_payload(report, today)
+        out = write_snapshot(args.repo_root, now) if args.snapshot \
+            else flow_report(args.repo_root, now)
+        print(json.dumps(out, indent=2))
+        return 0
 
     if args.json and args.summary:
         print(json.dumps({k: report[k] for k in ("total", "lanes", "due_total", "absent")},

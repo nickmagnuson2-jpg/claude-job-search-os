@@ -910,3 +910,80 @@ def test_seal_changes_with_any_field():
                             "2026-12-02T00:00:00+00:00")
     assert ll.sealed_disposition(d) is not None
     assert ll.sealed_disposition({**d, "detail": "another reason here"}) is None
+
+
+# --- L3 unit 5 (swarm 120226): --snapshot and the flow count. Promotions fell from 60 in
+# October to 8 in November (kb-deep-dive.md section 2) and no number showed it: due_total is a
+# stock, not a flow. captured_7d and closed_7d per lane are the flow. ---
+
+def _report(lanes_refs):
+    """A fake collect() report: {lane: [(ref, disposition), ...]}."""
+    recs = [{"lane": lane, "ref": ref, "disposition": disp, "due": False}
+            for lane, items in lanes_refs.items() for ref, disp in items]
+    return {"records": recs, "lanes": {}, "due_total": 0, "total": len(recs), "absent": []}
+
+
+def test_two_snapshots_compute_closed_7d_and_captured_7d(tmp_path):
+    old = ll.snapshot_payload(_report({"friction": [("a", "open"), ("b", "open"),
+                                                    ("c", "terminal")],
+                                       "memory": [("m1", "open")]}), "2026-11-25")
+    now = ll.snapshot_payload(_report({"friction": [("a", "terminal"), ("b", "open"),
+                                                    ("c", "terminal"), ("d", "open")],
+                                       "memory": [("m1", "promoted"), ("m2", "open"),
+                                                  ("m3", "promoted")]}), "2026-12-02")
+    f = ll.flow(now, old)
+    assert f["baseline"] == "2026-11-25"
+    assert f["lanes"]["friction"] == {"captured_7d": 1, "closed_7d": 1}
+    # m3 was captured AND closed inside the window: it counts in both.
+    assert f["lanes"]["memory"] == {"captured_7d": 2, "closed_7d": 2}
+
+
+def test_snapshot_writes_a_dated_file_and_uses_a_baseline_at_least_7_days_old(tmp_path):
+    d = tmp_path / "output" / "learning-snapshots"
+    d.mkdir(parents=True)
+    for day, refs in (("2026-11-20", [("x", "open")]), ("2026-11-25", [("x", "open"),
+                                                                     ("y", "open")]),
+                      ("2026-11-30", [("x", "terminal"), ("y", "open")])):
+        (d / f"{day}.json").write_text(_json.dumps(ll.snapshot_payload(
+            _report({"friction": refs}), day)), encoding="utf-8")
+    now = ll.snapshot_payload(_report({"friction": [("x", "terminal"), ("y", "terminal")]}),
+                              "2026-12-02")
+    out = ll.write_snapshot(tmp_path, now)
+    assert (d / "2026-12-02.json").is_file()
+    assert out["baseline"] == "2026-11-25"        # newest on or before 12-02 minus 7 days
+    assert out["lanes"]["friction"]["closed_7d"] == 2
+
+
+def test_no_baseline_old_enough_reports_null_not_zero(tmp_path):
+    now = ll.snapshot_payload(_report({"friction": [("x", "open")]}), "2026-12-02")
+    out = ll.write_snapshot(tmp_path, now)
+    assert out["baseline"] is None and out["lanes"] is None
+    assert "no snapshot" in out["reason"]
+
+
+def test_snapshot_cli_writes_into_the_repo_root(tmp_path):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    code = ll.main(["--memory-dir", str(mem), "--repo-root", str(tmp_path), "--snapshot",
+                    "--today", "2026-12-02"])
+    assert code == 0
+    assert (tmp_path / "output" / "learning-snapshots" / "2026-12-02.json").is_file()
+
+
+def test_flow_flag_writes_nothing(tmp_path, capsys):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    assert ll.main(["--memory-dir", str(mem), "--repo-root", str(tmp_path), "--flow",
+                    "--today", "2026-12-02"]) == 0
+    assert not (tmp_path / "output" / "learning-snapshots").exists()
+    assert "baseline" in _json.loads(capsys.readouterr().out)
+
+
+def test_the_snapshot_plist_runs_snapshot_and_is_optional():
+    p = Path(__file__).resolve().parents[2] / "tools" / "launchd" / \
+        "com.nickmagnuson.jobsearch.learning-snapshot.plist"
+    text = p.read_text(encoding="utf-8")
+    assert "tools/learning_ledger.py" in text and "--snapshot" in text
+    assert "install: default" not in text      # optional: Nick arms it
+    import plistlib
+    assert plistlib.loads(text.encode())["Label"] == "com.nickmagnuson.jobsearch.learning-snapshot"
