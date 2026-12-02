@@ -925,6 +925,54 @@ def test_the_sealed_rules_are_read_once_per_root_per_process(tmp_path, monkeypat
     first = facts.sealed_roots(root)
     monkeypatch.setenv(vault_paths.ENV_VAR, str(root.parent / "another-vault"))
     assert facts.sealed_roots(root) == first
+    # Positive control (KB item 9, finding 1644.F1): a fresh load under the changed variable
+    # DOES give different roots, so the equality above is the cache at work and not a hook
+    # that ignores PERSONAL_VAULT_ROOT (which would make both sides equal for the wrong reason).
+    monkeypatch.setattr(facts, "_HOOKS", {})
+    fresh = facts.sealed_roots(root)
+    assert fresh != first
+    assert (root.parent / "another-vault" / "data").resolve() in fresh
+
+
+def _scan_text_continue_sites():
+    """(line, col, op) for every bare `continue` in facts.scan_text, found from the source,
+    never from a line number (the numbers drift)."""
+    import ast
+    src = Path(facts.__file__).read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "scan_text")
+    sites = [(n.lineno, n.col_offset, "DROP_CONTINUE") for n in ast.walk(fn)
+             if isinstance(n, ast.Continue)]
+    return src, tree, sites
+
+
+def test_the_two_scan_text_continues_have_distinct_mutant_keys():
+    # Findings 1642.F1 / 1644.F2: the two continues share one stripped source line, so
+    # mutant_key alone gives them one key and one allowlist entry would waive both.
+    # unique_keys (a159f61b) numbers the second site, so each needs its own entry.
+    import mutation_check
+    src, tree, sites = _scan_text_continue_sites()
+    assert len(sites) == 2
+    keys = mutation_check.unique_keys("tools/facts.py", tree, src.splitlines(), sites)
+    assert len(set(keys.values())) == 2, keys
+
+
+def test_the_scan_text_continue_allow_reason_states_the_keys_as_they_are():
+    # The CAUTION in the entry's reason said the key also names the second continue and
+    # would waive it (1642.F1 / 1644.F2). With per-site keys that is false: the entry covers
+    # the first continue only, and the reason must say so and name the second site's key.
+    import mutation_check
+    src, tree, sites = _scan_text_continue_sites()
+    keys = sorted(mutation_check.unique_keys("tools/facts.py", tree, src.splitlines(),
+                                             sites).items())
+    first_key, second_key = keys[0][1], keys[1][1]
+    import json
+    entries = json.loads((Path(facts.__file__).resolve().parent / "mutation-allow.json")
+                         .read_text(encoding="utf-8"))
+    reason = entries[first_key]
+    assert "CAUTION" not in reason
+    assert second_key.rsplit("::", 1)[1] in reason
+    assert second_key not in entries     # the second continue is killed, never waived
 
 
 # ---------------------------------------------------------------- S2 kb-sweep-1128 (overnight 11-28)
