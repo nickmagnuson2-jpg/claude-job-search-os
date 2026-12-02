@@ -245,6 +245,8 @@ For dimensions within 0.5 of each other: take the user's score, no reconciliatio
 
 ### Step 5: Final scores + interviewer signal
 
+**Check a quote before it drives a decision (mandatory):** before a counterpart quote drives a decision or a system change (the interviewer-signal read, a next-step or nudge date, a pipeline move in Step 9b, a skill or rule change, a written rationale), read the transcript line it comes from and show it next to the remembered version. Neither the transcript nor the user's recollection is automatically authoritative: the transcript mis-hears short lines, and recollection drifts. If they disagree, say so and ask the user which is right before the quote is used. Correcting the citation is not disputing what the user wants, so say that too. Origin: skills-maintenance row SM-8 (fires ran both ways: 2026-06-30 the transcript was wrong, 2026-08-26 the recollection was wrong).
+
 Record final scores under `## Final Scores`:
 - Per-dimension (1–5 with half-points)
 - Overall (combined; the user's call)
