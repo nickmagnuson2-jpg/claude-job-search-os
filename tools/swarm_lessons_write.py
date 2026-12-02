@@ -18,7 +18,9 @@ A row: {at, swarm, session, kind, lesson, incident?, rule?, dest?}
 
 Subcommands:
   add --swarm S --session X --kind K --lesson "..." [--incident ...] [--rule F] [--dest ...]
-  check [--swarm S]      validate every row of every lessons.jsonl; exit 1 on any defect
+  check [--swarm S]      validate every row of every lessons.jsonl; exit 1 on any defect, or on a
+                         row since SESSION_FORM_SINCE whose session is not name-ref (listed under
+                         session_form, never rewritten)
 
 The file is written in the MAIN checkout (output/ is gitignored and exists only there);
 --root overrides it (tests). Appends hold inbox_lock.file_lock. Exit 0 ok, 1 refused or a
@@ -43,6 +45,13 @@ SWARM_RE = re.compile(r"^\d{4}[a-z]?$")
 RULE_RE = re.compile(r"^(?:feedback|reference|project|user)_[a-z0-9_]+\.md$")
 MIN_LESSON = 12
 REQUIRED = ("at", "swarm", "session", "kind", "lesson")
+# --session is the session's name plus its 6-hex ref, the brief's '<session>-<ref>' (e.g.
+# proj-a1-abc123). Rows keyed by a lane label alone ('L4', 'L5-<8 hex>') or a name plus a
+# lane label could not be found by key in swarm_watch --closeout (swarm L7 U8).
+# Kept OUT of validate(): learning_ledger turns a row validate() refuses into a row defect and
+# drops its lesson; an old-form key is a naming defect, not a broken lesson.
+SESSION_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-f]{6}$")
+SESSION_FORM_SINCE = "2026-12-02T00:00:00+00:00"   # rows before the rule are not reported
 
 
 def validate(row) -> list[str]:
@@ -64,6 +73,15 @@ def validate(row) -> list[str]:
     return reasons
 
 
+def session_form_defect(row: dict) -> str | None:
+    """A reason when the row's session key is not name-ref, else None."""
+    s = str(row.get("session") or "").strip()
+    if s and not SESSION_RE.fullmatch(s):
+        return (f"session: {s!r} is not name-ref, the session name plus its 6-hex ref "
+                "(e.g. proj-a1-abc123)")
+    return None
+
+
 def path_for(root: Path, swarm: str) -> Path:
     return root / "output" / f"lessons-{swarm}" / "lessons.jsonl"
 
@@ -83,6 +101,9 @@ def cmd_add(a, root: Path) -> int:
         if v and v.strip():
             row[k] = v.strip()
     reasons = validate(row)
+    form = session_form_defect(row)
+    if form:
+        reasons.append(form)
     if reasons:
         return emit({"action": "refused", "reasons": reasons}, 1)
     f = path_for(root, a.swarm)
@@ -101,7 +122,7 @@ def cmd_add(a, root: Path) -> int:
 def cmd_check(a, root: Path) -> int:
     files = ([path_for(root, a.swarm)] if a.swarm
              else sorted((root / "output").glob("lessons-*/lessons.jsonl")))
-    defects, total = [], 0
+    defects, total, form = [], 0, []
     for f in files:
         if not f.is_file():
             continue
@@ -110,13 +131,18 @@ def cmd_check(a, root: Path) -> int:
                 continue
             total += 1
             try:
-                reasons = validate(json.loads(line))
+                row = json.loads(line)
+                reasons = validate(row)
             except json.JSONDecodeError as exc:
-                reasons = [f"not JSON: {exc.msg}"]
+                row, reasons = None, [f"not JSON: {exc.msg}"]
+            if (isinstance(row, dict) and str(row.get("at") or "") >= SESSION_FORM_SINCE
+                    and session_form_defect(row)):
+                # reported, never rewritten: the file is append-only
+                form.append({"file": str(f), "line": n, "session": row.get("session")})
             if reasons:
                 defects.append({"file": str(f), "line": n, "reasons": reasons})
-    return emit({"action": "check", "files": len(files), "rows": total, "defects": defects},
-                1 if defects else 0)
+    return emit({"action": "check", "files": len(files), "rows": total, "defects": defects,
+                 "session_form": form}, 1 if defects or form else 0)
 
 
 def main(argv: list[str] | None = None) -> int:

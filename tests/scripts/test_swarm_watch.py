@@ -419,3 +419,505 @@ def test_imports_as_part_of_the_tools_package():
     r = subprocess.run([sys.executable, "-c", "import tools.swarm_watch"], cwd=REPO_ROOT,
                        capture_output=True, text=True, env=env)
     assert r.returncode == 0, r.stderr[-600:]
+
+
+# --- U1 (swarm-120126 L7c): the tick writes the org heartbeat itself -------------------------
+# Before: the org's cron prose said `echo "$(date ...) <org>" > org-heartbeat.txt`, a hand step a
+# tick could skip, and the standby takes over when that file is older than 45 minutes.
+
+HB_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \S+ (?P<org>.+)\n$")
+
+
+def _hb_args(tmp_path, *extra):
+    d = _ws(tmp_path, [])
+    return ["--brief", str(_brief(tmp_path)), "--workstreams", str(d), "--since", "2026-11-28 12:00",
+            "--no-suite", *extra]
+
+
+def test_heartbeat_written_to_every_path_with_the_org_id(tmp_path, capsys):
+    a, b = tmp_path / "run" / "org-heartbeat.txt", tmp_path / "old" / "org-heartbeat.txt"
+    a.parent.mkdir(), b.parent.mkdir()
+    b.write_text("2026-11-29 01:00:00 PST someone else\n", encoding="utf-8")
+    sw.main(_hb_args(tmp_path, "--heartbeat", str(a), "--heartbeat", str(b),
+                     "--org-id", "job-search-xx [abc123] ORG 0000"))
+    for p in (a, b):
+        m = HB_RE.match(p.read_text(encoding="utf-8"))
+        assert m and m.group("org") == "job-search-xx [abc123] ORG 0000"
+    # the stamp is the real clock, not --now and not the old content
+    stamp = datetime.strptime(a.read_text()[:19], "%Y-%m-%d %H:%M:%S")
+    assert abs((datetime.now() - stamp).total_seconds()) < 120
+    assert sorted(x.name for x in a.parent.iterdir()) == ["org-heartbeat.txt"]  # no temp file left
+
+
+def test_heartbeat_is_written_even_when_a_section_is_stale(tmp_path):
+    hb = tmp_path / "hb.txt"
+    rc = sw.main(_hb_args(tmp_path, "--heartbeat", str(hb), "--org-id", "ORG t"))
+    assert rc == 1  # every section is live with no heading: STALE
+    assert HB_RE.match(hb.read_text(encoding="utf-8"))
+
+
+def test_heartbeat_without_org_id_is_a_usage_error(tmp_path, capsys):
+    with pytest.raises(SystemExit) as e:
+        sw.main(_hb_args(tmp_path, "--heartbeat", str(tmp_path / "hb.txt")))
+    assert e.value.code == 2
+    assert "--heartbeat needs --org-id" in capsys.readouterr().err
+    assert not (tmp_path / "hb.txt").exists()
+
+
+def test_heartbeat_write_failure_exits_2_and_names_the_path(tmp_path, capsys):
+    bad = tmp_path / "no-such-dir" / "hb.txt"
+    rc = sw.main(_hb_args(tmp_path, "--heartbeat", str(bad), "--org-id", "ORG t"))
+    assert rc == 2
+    assert f"heartbeat not written: {bad}" in capsys.readouterr().err
+
+
+def test_no_heartbeat_flag_writes_nothing(tmp_path):
+    args = _hb_args(tmp_path)
+    before = sorted(p.name for p in tmp_path.rglob("*"))
+    sw.main(args)
+    assert sorted(p.name for p in tmp_path.rglob("*")) == before
+
+
+# --- U2 (swarm-120126 L7c): heavy processes shown in the tick -----------------------------------
+# Before: the cron prose said "ps for mutation_check, suite and codex_verify processes", typed by
+# hand each tick. Display only: the suite lock's authority stays suite_record.py status.
+
+PS = """  101   01:02:03 /usr/bin/python3 tools/mutation_check.py tools/facts.py --max-hours 2
+  102      05:00 python3 /x/tools/suite_record.py run --branch kb-1201
+  103      00:10 /usr/bin/grep mutation_check.py
+  104      00:20 python3 tools/codex_verify.py --bar
+  105      00:30 vim notes_about_mutation_check.py.md
+  106      00:40 python3 -m pytest -q tests/scripts
+  107      02:21 /opt/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python tools/codex_verify.py --model fable
+  108      00:03 timeout 1200 python3 tools/mutation_check.py tools/x.py
+"""
+
+
+def test_heavy_processes_matches_script_argv_not_any_mention():
+    rows = sw.heavy_processes(PS)
+    assert [(r["pid"], r["kind"]) for r in rows] == [
+        (101, "mutation_check"), (102, "suite_record"), (104, "codex_verify"),
+        (107, "codex_verify"), (108, "mutation_check")]  # 107: macOS argv0 'Python'
+    assert rows[0]["etime"] == "01:02:03" and "tools/facts.py" in rows[0]["command"]
+
+
+def test_processes_flag_prints_them_and_json_carries_them(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(sw, "_ps_output", lambda: PS)
+    sw.main(_hb_args(tmp_path, "--processes"))
+    out = capsys.readouterr().out
+    assert "proc: 101 mutation_check 01:02:03  tools/mutation_check.py tools/facts.py" in out
+    assert "proc: 107 codex_verify 02:21  tools/codex_verify.py --model fable" in out
+    sw.main(_hb_args(tmp_path, "--processes", "--json"))
+    assert [r["pid"] for r in json.loads(capsys.readouterr().out)["processes"]] == [101, 102, 104, 107, 108]
+
+
+def test_without_processes_flag_ps_is_not_called(tmp_path, capsys, monkeypatch):
+    def boom():
+        raise AssertionError("ps called")
+    monkeypatch.setattr(sw, "_ps_output", boom)
+    sw.main(_hb_args(tmp_path, "--json"))
+    assert json.loads(capsys.readouterr().out)["processes"] is None
+
+
+# --- U3 (swarm-120126 L7c): finished sections drop out of the tick ------------------------------
+# Org ruling 2026-12-01: finished = newest heading '<X>: DONE...' or a close-out entry, or --done X;
+# --all shows everything. A finished section is never STALE (no chase of a closed lane).
+
+def _done_ws(tmp_path):
+    return _ws(tmp_path, [
+        _heading("2026-11-28 12:10", "S1: DONE, branch READY"),
+        _heading("2026-11-28 12:10", "S2: close-out: lessons written, crons deleted"),
+        _heading("2026-11-28 12:10", "S10: unit 3 committed; not done yet"),
+    ])
+
+
+def _args(tmp_path, d, *extra):
+    return ["--brief", str(_brief(tmp_path)), "--workstreams", str(d), "--since", "2026-11-28 12:00",
+            "--now", "2026-11-28 13:30", "--no-suite", *extra]
+
+
+def test_done_and_closeout_headings_are_hidden_and_not_stale(tmp_path, capsys):
+    d = _done_ws(tmp_path)
+    rc = sw.main(_args(tmp_path, d, "--json"))
+    out = json.loads(capsys.readouterr().out)
+    assert [r["label"] for r in out["labels"]] == ["S10"]
+    assert out["finished"] == ["S1", "S2"]
+    assert rc == 1  # S10 is 80 minutes old and live: STALE; S1/S2 do not count
+
+
+def test_all_shows_finished_rows_flagged_done(tmp_path, capsys):
+    d = _done_ws(tmp_path)
+    sw.main(_args(tmp_path, d, "--json", "--all"))
+    flags = {r["label"]: r["flag"] for r in json.loads(capsys.readouterr().out)["labels"]}
+    assert flags == {"S1": "done", "S2": "done", "S10": "STALE"}
+
+
+def test_done_flag_marks_a_section_finished_whatever_its_heading(tmp_path, capsys):
+    d = _done_ws(tmp_path)
+    rc = sw.main(_args(tmp_path, d, "--done", "S10"))
+    out = capsys.readouterr().out
+    assert rc == 0 and not [l for l in out.splitlines() if l.startswith("S10 ")]
+    assert "finished (hidden, --all shows): S1 S2 S10" in out
+
+
+def test_done_flag_with_unknown_label_is_a_usage_error(tmp_path, capsys):
+    d = _done_ws(tmp_path)
+    with pytest.raises(SystemExit) as e:
+        sw.main(_args(tmp_path, d, "--done", "S99"))
+    assert e.value.code == 2
+    assert "--done names labels not in the brief: S99" in capsys.readouterr().err
+
+
+def test_the_word_done_later_in_a_title_does_not_finish_a_section(tmp_path, capsys):
+    d = _ws(tmp_path, [_heading("2026-11-28 12:10", "S1: unit 2 done; unit 3 next")])
+    sw.main(_args(tmp_path, d, "--json"))
+    assert json.loads(capsys.readouterr().out)["finished"] == []
+
+
+# --- U4 (swarm-120126 L7c): the tick writes a generated org-watch file --------------------------
+
+def test_write_state_holds_the_same_text_view_as_stdout(tmp_path, capsys):
+    d = _done_ws(tmp_path)
+    st = tmp_path / "org-watch.md"
+    sw.main(_args(tmp_path, d, "--write-state", str(st)))
+    out = capsys.readouterr().out.strip("\n").splitlines()
+    body = st.read_text(encoding="utf-8")
+    assert body.startswith(sw.STATE_BANNER)
+    block = body.split("```\n", 1)[1].rsplit("\n```", 1)[0].splitlines()
+    assert block == out and any(l.startswith("S10 ") for l in block)
+    assert [x.name for x in tmp_path.iterdir() if x.name.startswith(".")] == []
+
+
+def test_write_state_with_json_still_writes_the_text_view(tmp_path, capsys):
+    d = _done_ws(tmp_path)
+    st = tmp_path / "org-watch.md"
+    sw.main(_args(tmp_path, d, "--json", "--write-state", str(st)))
+    json.loads(capsys.readouterr().out)  # stdout stays pure JSON
+    assert "finished (hidden, --all shows): S1 S2" in st.read_text(encoding="utf-8")
+
+
+def test_write_state_refuses_org_state_md(tmp_path, capsys):
+    d = _done_ws(tmp_path)
+    target = tmp_path / "org-state.md"
+    target.write_text("the org's own notes\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as e:
+        sw.main(_args(tmp_path, d, "--write-state", str(target)))
+    assert e.value.code == 2 and "never writes org-state.md" in capsys.readouterr().err
+    assert target.read_text(encoding="utf-8") == "the org's own notes\n"
+
+
+def test_write_state_failure_exits_2(tmp_path, capsys):
+    d = _done_ws(tmp_path)
+    rc = sw.main(_args(tmp_path, d, "--write-state", str(tmp_path / "missing" / "org-watch.md")))
+    assert rc == 2 and "state not written:" in capsys.readouterr().err
+
+
+# --- U5 (swarm-120126 L7c): a section added mid-run through brief_write is watched -------------
+# The brief's Sections block is the one section list (brief One definition line); a lane added with
+# brief_write add-section must reach the tick with no second list to edit.
+
+def test_a_section_added_by_brief_write_is_watched(tmp_path, capsys):
+    import argparse
+    import brief_write as bw
+    text = BRIEF + "\n## Org work\n\n- org notes\n"
+    new = bw.edit_section(text, argparse.Namespace(id="L8", title="mid-run lane", moves="speed",
+                                                   field=[("Log file", "orchestration.md")]),
+                          replace=False)
+    assert sw.section_labels(new) == ["S1", "S2", "S10", "L8"]
+    brief = tmp_path / "brief.md"
+    brief.write_text(new, encoding="utf-8")
+    d = _ws(tmp_path, [_heading("2026-11-28 13:20", "L8: started mid-run")])
+    rc = sw.main(["--brief", str(brief), "--workstreams", str(d), "--since", "2026-11-28 12:00",
+                  "--now", "2026-11-28 13:30", "--no-suite", "--live", "L8", "--json"])
+    rows = {r["label"]: r for r in json.loads(capsys.readouterr().out)["labels"]}
+    assert rc == 0 and rows["L8"]["flag"] == "ok" and rows["L8"]["title"] == "L8: started mid-run"
+
+
+# --- U7 (swarm-120126 L7c): --closeout checks the brief's three close-out steps -----------------
+# (1) a lessons row for the session in output/lessons-<swarm>/lessons.jsonl, (2) its saved folder
+# has a README, (3) no capacity_probe / mutation_check / suite_record / codex_verify left running.
+
+def _closeout_run(tmp_path):
+    run = tmp_path / "output" / "swarm-120126"
+    (run / "saved" / "job-search-aa-111111").mkdir(parents=True)
+    (run / "saved" / "job-search-aa-111111" / "README.md").write_text("- x.py: a probe\n", encoding="utf-8")
+    (run / "saved" / "job-search-bb-222222").mkdir(parents=True)  # no README
+    les = tmp_path / "output" / "lessons-1201"
+    les.mkdir(parents=True)
+    rows = [{"session": "job-search-aa-111111", "lesson": "x" * 20}, {"session": "job-search-aa-1111110", "lesson": "y" * 20}]
+    (les / "lessons.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    brief = run / "brief.md"
+    brief.write_text(BRIEF, encoding="utf-8")
+    return run, brief
+
+
+def test_lessons_path_comes_from_the_run_folder_name(tmp_path):
+    assert sw.default_lessons_path(tmp_path / "output" / "swarm-120126") == tmp_path / "output" / "lessons-1201" / "lessons.jsonl"
+    assert sw.default_lessons_path(tmp_path / "output" / "swarm-112926b") == tmp_path / "output" / "lessons-1129b" / "lessons.jsonl"
+
+
+def test_closeout_reports_each_step_per_session(tmp_path, capsys, monkeypatch):
+    run, brief = _closeout_run(tmp_path)
+    monkeypatch.setattr(sw, "_ps_output", lambda: "")
+    monkeypatch.setattr(sw, "suite_status", lambda root: {"rc": 0, "state": "free", "detail": {}})
+    d = _ws(tmp_path, [])
+    rc = sw.main(["--brief", str(brief), "--workstreams", str(d), "--since", "2026-11-28 12:00", "--no-suite",
+                  "--done", "S1", "S2", "S10", "--closeout", "job-search-aa-111111", "job-search-bb-222222", "--json"])
+    out = json.loads(capsys.readouterr().out)["closeout"]
+    by = {r["session"]: r for r in out["sessions"]}
+    assert {k: v for k, v in by["job-search-aa-111111"].items() if k != "info"} == {
+        "session": "job-search-aa-111111", "lessons": 1, "saved_readme": True, "ok": True}
+    assert by["job-search-bb-222222"]["lessons"] == 0 and by["job-search-bb-222222"]["saved_readme"] is False
+    assert out["processes_left"] == [] and out["ok"] is False
+    assert rc == 1
+
+
+def test_closeout_fails_while_a_heavy_process_or_probe_runs(tmp_path, capsys, monkeypatch):
+    run, brief = _closeout_run(tmp_path)
+    monkeypatch.setattr(sw, "_ps_output", lambda: "  301   00:05 python3 tools/capacity_probe.py --every 60\n")
+    monkeypatch.setattr(sw, "suite_status", lambda root: {"rc": 0, "state": "free", "detail": {}})
+    d = _ws(tmp_path, [])
+    rc = sw.main(["--brief", str(brief), "--workstreams", str(d), "--since", "2026-11-28 12:00", "--no-suite",
+                  "--done", "S1", "S2", "S10", "--closeout", "job-search-aa-111111"])
+    text = capsys.readouterr().out
+    assert rc == 1
+    assert "closeout: job-search-aa-111111 lessons 1 readme yes ok" in text
+    assert "closeout: processes left: 301 capacity_probe" in text and "closeout: FAIL" in text
+
+
+def test_closeout_all_clear_exits_0(tmp_path, capsys, monkeypatch):
+    run, brief = _closeout_run(tmp_path)
+    monkeypatch.setattr(sw, "_ps_output", lambda: "")
+    monkeypatch.setattr(sw, "suite_status", lambda root: {"rc": 0, "state": "free", "detail": {}})
+    d = _ws(tmp_path, [])
+    rc = sw.main(["--brief", str(brief), "--workstreams", str(d), "--since", "2026-11-28 12:00", "--no-suite",
+                  "--done", "S1", "S2", "S10", "--closeout", "job-search-aa-111111"])
+    assert rc == 0 and "closeout: OK" in capsys.readouterr().out
+
+
+def test_closeout_counts_lessons_and_readme_under_old_form_aliases(tmp_path, capsys, monkeypatch):
+    """U8: rows written under an old-form key ('job-search-aa-L4') are matched through KEY=ALIAS,
+    never by editing the append-only file."""
+    run, brief = _closeout_run(tmp_path)
+    les = tmp_path / "output" / "lessons-1201" / "lessons.jsonl"
+    les.write_text(les.read_text() + json.dumps({"session": "job-search-cc-L4", "lesson": "z" * 20}) + "\n")
+    (run / "saved" / "job-search-cc-L4").mkdir()
+    (run / "saved" / "job-search-cc-L4" / "README.md").write_text("- y\n")
+    monkeypatch.setattr(sw, "_ps_output", lambda: "")
+    monkeypatch.setattr(sw, "suite_status", lambda root: {"rc": 0, "state": "free", "detail": {}})
+    d = _ws(tmp_path, [])
+    rc = sw.main(["--brief", str(brief), "--workstreams", str(d), "--since", "2026-11-28 12:00", "--no-suite",
+                  "--done", "S1", "S2", "S10", "--closeout", "job-search-cc-333333=job-search-cc-L4", "--json"])
+    (row,) = json.loads(capsys.readouterr().out)["closeout"]["sessions"]
+    row.pop("info", None)
+    assert row == {"session": "job-search-cc-333333", "aliases": ["job-search-cc-L4"], "lessons": 1,
+                   "saved_readme": True, "ok": True}
+    assert rc == 0
+
+
+
+# --- U9 (swarm-120126 L7c): Fable run 2171 fixes F1, F3, F4, F5, F9, F10 ----------------------
+
+@pytest.mark.parametrize("title,finished", [
+    ("S1: DONE, branch READY", True),
+    ("S1: close-out: lessons written", True),
+    ("S1: Close-out entry", True),
+    ("S1: Done-when check passes on main", False),   # 2171.F1
+    ("S1: done with unit 2, unit 3 next", False),     # 2171.F1
+    ("S1: unit 2 done", False),
+])
+def test_finished_needs_upper_case_done_or_close_out(title, finished):
+    h = sw.Heading(datetime(2026, 11, 28, 12, 10), "orchestration.md", title)
+    assert (sw.finished_labels({"S1": h}, ["S1"], []) == ["S1"]) is finished
+
+
+def _co(tmp_path, monkeypatch, capsys, ps="", suite_state="free", extra=(), fresh=True):
+    if fresh:
+        _closeout_run(tmp_path)
+    run = tmp_path / "output" / "swarm-120126"
+    brief = run / "brief.md"
+    monkeypatch.setattr(sw, "_ps_output", lambda: ps)
+    monkeypatch.setattr(sw, "suite_status", lambda root: {"rc": 0 if suite_state == "free" else 1,
+                                                          "state": suite_state, "detail": {}})
+    d = _ws(tmp_path, [])
+    rc = sw.main(["--brief", str(brief), "--workstreams", str(d), "--since", "2026-11-28 12:00",
+                  "--no-suite", "--done", "S1", "S2", "S10", "--closeout", "job-search-aa-111111", *extra])
+    return rc, capsys.readouterr().out, run
+
+
+def test_closeout_fails_while_the_suite_lock_is_held_with_no_suite_record_process(tmp_path, monkeypatch, capsys):
+    """2171.F3: a suite's pytest can outlive suite_record.py while holding the lock; ps shows no
+    suite_record, so the lock itself is asked."""
+    rc, out, _ = _co(tmp_path, monkeypatch, capsys, suite_state="held")
+    assert rc == 1 and "closeout: suite lock held" in out and "closeout: FAIL" in out
+
+
+def test_closeout_fails_when_the_suite_lock_cannot_be_read(tmp_path, monkeypatch, capsys):
+    rc, out, _ = _co(tmp_path, monkeypatch, capsys, suite_state="error")
+    assert rc == 1 and "closeout: suite lock error" in out
+
+
+def test_closeout_fails_when_ps_fails(tmp_path, monkeypatch, capsys):
+    """2171.F5: a failed ps is not an empty process table."""
+    rc, out, _ = _co(tmp_path, monkeypatch, capsys, ps=None)
+    assert rc == 1 and "closeout: processes left: ps failed" in out
+
+
+def test_processes_flag_says_ps_failed(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(sw, "_ps_output", lambda: None)
+    sw.main(_hb_args(tmp_path, "--processes"))
+    assert "proc: ps failed" in capsys.readouterr().out
+    sw.main(_hb_args(tmp_path, "--processes", "--json"))
+    assert json.loads(capsys.readouterr().out)["processes"] is None
+
+
+def test_ps_output_is_none_on_a_nonzero_exit(monkeypatch):
+    class R:
+        returncode, stdout = 1, ""
+    monkeypatch.setattr(sw.subprocess, "run", lambda *a, **k: R())
+    assert sw._ps_output() is None
+
+
+def test_closeout_names_a_missing_lessons_learned_file_as_info_only(tmp_path, monkeypatch, capsys):
+    """2171.F4 (org ruling): the jsonl row is required; rule 18's /lessons-learned .md file is
+    shown as INFO and never fails the run."""
+    rc, out, run = _co(tmp_path, monkeypatch, capsys)
+    les = tmp_path / "output" / "lessons-1201"
+    assert rc == 0 and "closeout: OK" in out
+    assert f"closeout: INFO job-search-aa-111111 has no /lessons-learned file {les / 'job-search-aa-111111.md'}" in out
+    (les / "job-search-aa-111111.md").write_text("# lessons\n", encoding="utf-8")
+    rc, out, _ = _co(tmp_path, monkeypatch, capsys, fresh=False)
+    assert rc == 0 and "INFO" not in out
+
+
+@pytest.mark.parametrize("name", ["Org-State.md", "ORG-STATE.MD", "org-state.md"])
+def test_write_state_refuses_org_state_md_in_any_case(tmp_path, capsys, name):
+    """2171.F9: APFS is case-insensitive, so Org-State.md is org-state.md."""
+    d = _done_ws(tmp_path)
+    with pytest.raises(SystemExit) as e:
+        sw.main(_args(tmp_path, d, "--write-state", str(tmp_path / name)))
+    assert e.value.code == 2
+
+
+def test_heartbeat_is_written_even_when_the_watch_then_crashes(tmp_path, monkeypatch):
+    """2171.F10: the heartbeat goes before the watch; a crash in the watch still leaves it."""
+    def boom(*a, **k):
+        raise RuntimeError("watch crashed")
+    monkeypatch.setattr(sw, "latest_headings", boom)
+    hb = tmp_path / "hb.txt"
+    with pytest.raises(RuntimeError):
+        sw.main(_hb_args(tmp_path, "--heartbeat", str(hb), "--org-id", "ORG t"))
+    assert HB_RE.match(hb.read_text(encoding="utf-8"))
+
+
+# --- U11 (swarm L7c): P0-only round 2 fixes 2.F1, 2.F2 ------------------------------------------
+
+@pytest.mark.parametrize("name", ["org-state.md", "Org-State.md"])
+def test_heartbeat_refuses_org_state_md(tmp_path, name):
+    """2.F1: a heartbeat path named org-state.md would replace the org's notes each tick."""
+    notes = tmp_path / name
+    notes.write_text("the org's notes\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as e:
+        sw.main(_hb_args(tmp_path, "--heartbeat", str(notes), "--org-id", "ORG t"))
+    assert e.value.code == 2
+    assert notes.read_text(encoding="utf-8") == "the org's notes\n"
+
+
+@pytest.mark.parametrize("cmd,kind", [
+    ("python3 -X utf8 tools/mutation_check.py tools/x.py", "mutation_check"),
+    ("python3 -I tools/suite_record.py run", "suite_record"),
+    ("python3 -W ignore tools/codex_verify.py --model fable", "codex_verify"),
+    ("python3 -Wignore -u tools/codex_verify.py", "codex_verify"),
+    ("python3 -m tools.mutation_check tools/x.py", "mutation_check"),
+    ("python3 -m mutation_check tools/x.py", "mutation_check"),
+    ("/usr/bin/env python3 tools/suite_record.py run", "suite_record"),
+    ("/usr/bin/env PYTHONIOENCODING=utf-8 python3 -X utf8 tools/mutation_check.py x", "mutation_check"),
+    ("timeout 600 python3 -X utf8 tools/codex_verify.py", "codex_verify"),
+])
+def test_heavy_processes_sees_interpreter_options_module_and_env_forms(cmd, kind):
+    """2.F2: these forms ran unseen, so --closeout could say OK with the job running."""
+    (row,) = sw.heavy_processes(f"  501 01:00 {cmd}\n")
+    assert row["kind"] == kind and row["pid"] == 501
+
+
+@pytest.mark.parametrize("cmd", [
+    "python3 -c import mutation_check",
+    "python3 -m pytest tests/scripts/test_mutation_check.py",
+    "python3 -X utf8 tools/other.py mutation_check.py",
+    "grep -n codex_verify.py tools/",
+])
+def test_heavy_processes_still_ignores_mentions(cmd):
+    assert sw.heavy_processes(f"  502 00:10 {cmd}\n") == []
+
+
+# --- U12 (swarm L7c): tests for the survivors of the mutation run at the U11 tip ----------------
+
+def test_ps_output_returns_the_text_on_success(monkeypatch):
+    class R:
+        returncode, stdout = 0, "  1 00:01 init\n"
+    monkeypatch.setattr(sw.subprocess, "run", lambda *a, **k: R())
+    assert sw._ps_output() == "  1 00:01 init\n"
+
+
+def test_heavy_processes_skips_short_and_non_pid_lines():
+    ps = ("\n   \n12 00:01\nabc 00:01 python3 tools/mutation_check.py x\n"
+          "501 01:00 python3 tools/mutation_check.py x\n")
+    assert [r["pid"] for r in sw.heavy_processes(ps)] == [501]
+
+
+@pytest.mark.parametrize("cmd", [
+    "timeout -k 5 600 python3 tools/codex_verify.py --model fable",
+    "timeout -s KILL 600 python3 tools/codex_verify.py",
+    "timeout --foreground 600 python3 tools/codex_verify.py",
+])
+def test_heavy_processes_reads_timeout_options(cmd):
+    (row,) = sw.heavy_processes(f"  601 00:05 {cmd}\n")
+    assert row["kind"] == "codex_verify" and row["args"].startswith("tools/codex_verify.py")
+
+
+@pytest.mark.parametrize("cmd", [
+    "python3 -c tools/mutation_check.py",       # -c runs a string, not that file (3.F2)
+    "python3 -X utf8",                           # nothing after the options
+    "python3",
+])
+def test_heavy_processes_ignores_c_strings_and_bare_interpreters(cmd):
+    assert sw.heavy_processes(f"  602 00:05 {cmd}\n") == []
+
+
+def test_closeout_skips_a_bad_json_line_without_counting_it(tmp_path):
+    les = tmp_path / "lessons.jsonl"
+    les.write_text("not json\n" + json.dumps({"session": "proj-a1-abc123"}) + "\n{broken\n", encoding="utf-8")
+    co = sw.closeout(tmp_path, les, ["proj-a1-abc123"], "")
+    assert co["sessions"][0]["lessons"] == 1
+
+
+def test_failed_heartbeat_write_leaves_no_tmp_file(tmp_path, monkeypatch):
+    def fail(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(sw.os, "replace", fail)
+    p = tmp_path / "org-heartbeat.txt"
+    assert sw.write_heartbeat([p], "ORG t") == [str(p)]
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_failed_state_write_leaves_no_tmp_file(tmp_path, monkeypatch):
+    def fail(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(sw.os, "replace", fail)
+    assert sw.write_state(tmp_path / "org-watch.md", ["line"]) is not None
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_processes_says_none_only_when_there_are_none(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(sw, "_ps_output", lambda: "  1 00:01 /sbin/launchd\n")
+    sw.main(_hb_args(tmp_path, "--processes"))
+    assert "proc: none of mutation_check, suite_record, codex_verify" in capsys.readouterr().out
+    monkeypatch.setattr(sw, "_ps_output", lambda: "  9 00:01 python3 tools/suite_record.py run\n")
+    sw.main(_hb_args(tmp_path, "--processes"))
+    assert "proc: none of" not in capsys.readouterr().out
+
+
+def test_clean_closeout_prints_no_processes_or_lock_line(tmp_path, monkeypatch, capsys):
+    rc, out, _ = _co(tmp_path, monkeypatch, capsys)
+    assert rc == 0 and "closeout: OK" in out
+    assert "closeout: processes left" not in out and "closeout: suite lock" not in out

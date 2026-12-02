@@ -28,7 +28,7 @@ def run(args, root: Path):
     return p.returncode, out, p
 
 
-GOOD = ["add", "--swarm", "1129b", "--session", "S6", "--kind", "mistake",
+GOOD = ["add", "--swarm", "1129b", "--session", "proj-a1-abc123", "--kind", "mistake",
         "--lesson", "Guessed a time in a log entry instead of running date."]
 
 
@@ -41,7 +41,7 @@ def test_add_appends_one_schema_row(tmp_path):
     code, out, p = run(GOOD + ["--rule", "feedback_log_timestamps_from_date_not_estimates.md"], tmp_path)
     assert code == 0, p.stdout + p.stderr
     (r,) = rows(tmp_path)
-    assert r["swarm"] == "1129b" and r["session"] == "S6" and r["kind"] == "mistake"
+    assert r["swarm"] == "1129b" and r["session"] == "proj-a1-abc123" and r["kind"] == "mistake"
     assert r["rule"] == "feedback_log_timestamps_from_date_not_estimates.md"
     assert r["at"][:4].isdigit() and "T" in r["at"]
     assert out["action"] == "added" and out["line"] == 1
@@ -160,3 +160,62 @@ def test_check_skips_a_blank_line(tmp_path):
     f.write_text(f.read_text(encoding="utf-8") + "\n", encoding="utf-8")
     code, out, _ = run(["check"], tmp_path)
     assert code == 0 and out["defects"] == [] and out["rows"] == 1
+
+
+# ---- swarm-120126 L7 U8: --session is the session name plus its 6-hex ref ---------------------
+# Old-form keys seen in practice: a lane label alone, a lane label with a hex suffix, or a name plus a lane label, for the brief's
+# '<session>-<ref>', so swarm_watch --closeout (exact key) could not find a lane's lessons.
+
+@pytest.mark.parametrize("key", ["S6", "L6", "L5-abcd1234", "proj-a1-L4", "proj-a1-ABC123",
+                                 "proj-a1 [abc123]", "proj-a1-abc123-L7", "abc123"])
+def test_add_refuses_a_session_key_that_is_not_name_ref(tmp_path, key):
+    code, out, p = run(["add", "--swarm", "1201", "--session", key, "--kind", "mistake",
+                        "--lesson", "A lesson that is long enough to pass."], tmp_path)
+    assert code == 1 and out["action"] == "refused"
+    assert any("session" in r and "name-ref" in r for r in out["reasons"]), out
+    assert not (tmp_path / "output" / "lessons-1201" / "lessons.jsonl").exists()
+
+
+@pytest.mark.parametrize("key", ["proj-a1-abc123", "proj-org-0f9e8d", "proj-b-abc123"])
+def test_add_takes_a_name_ref_key(tmp_path, key):
+    code, out, p = run(["add", "--swarm", "1201", "--session", key, "--kind", "validated",
+                        "--lesson", "A lesson that is long enough to pass."], tmp_path)
+    assert code == 0, p.stdout + p.stderr
+
+
+def test_check_reports_bad_keys_since_the_rule_and_rewrites_nothing(tmp_path):
+    d = tmp_path / "output" / "lessons-1201"
+    d.mkdir(parents=True)
+    old = dict(GOOD_ROW, session="S6", at="2026-11-29T00:00:00+00:00")       # before the rule: exempt
+    new_bad = dict(GOOD_ROW, swarm="1201", session="proj-a1-L4", at="2026-12-02T06:03:22+00:00")
+    new_ok = dict(GOOD_ROW, swarm="1201", session="proj-a1-abc123", at="2026-12-02T06:10:00+00:00")
+    text = "\n".join(json.dumps(r) for r in (old, new_bad, new_ok)) + "\n"
+    (d / "lessons.jsonl").write_text(text, encoding="utf-8")
+    code, out, p = run(["check"], tmp_path)
+    assert code == 1
+    assert out["defects"] == []          # the schema itself holds on every row
+    assert out["session_form"] == [{"file": str(d / "lessons.jsonl"), "line": 2, "session": "proj-a1-L4"}]
+    assert (d / "lessons.jsonl").read_text(encoding="utf-8") == text
+
+
+def test_the_ledger_still_reads_a_row_whose_key_is_the_old_form(tmp_path):
+    """The key form is not the schema: learning_ledger drops a row validate() refuses, and a lesson
+    with an old-form key still carries a lesson worth reading."""
+    import swarm_lessons_write as sw
+    assert sw.validate(dict(GOOD_ROW, session="proj-a1-L4", at="2026-12-02T06:03:22+00:00")) == []
+
+
+
+def test_learning_ledger_reads_an_old_form_key_row_as_a_lesson(tmp_path):
+    """2171.F10: read through learning_ledger itself, not only validate()."""
+    import learning_ledger as ll
+    d = tmp_path / "output" / "lessons-1201"
+    d.mkdir(parents=True)
+    row = dict(GOOD_ROW, swarm="1201", session="proj-a1-L4", at="2026-12-02T06:03:22+00:00",
+               lesson="An old-form key still carries a lesson worth reading.")
+    (d / "lessons.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    (rec,) = [r for r in ll.read_swarm_lessons(tmp_path, mem) if r["ref"].endswith("lessons.jsonl:1")]
+    assert rec["occurrences"] == 1 and "row defect" not in rec["evidence"]
+    assert rec["what"].startswith("An old-form key")
