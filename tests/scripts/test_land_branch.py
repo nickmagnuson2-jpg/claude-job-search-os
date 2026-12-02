@@ -2925,3 +2925,82 @@ def test_a_gate_refusal_after_a_passing_suite_still_refuses(mp, monkeypatch):
     assert not rep["ok"] and rep["commands"] == []
     assert rep["suite"]["ok"] is True and rep["gate"]["ok"] is False
     assert any(r.startswith("push gate rc 1") for r in rep["refusals"])
+
+
+# ---- org 2026-12-02: the landing-order constraint, executable. merge_push driven through a
+# copy of L5's real pre-push hook (wiring-1202 f1b8f04c: gate 3 refuses a pushed tip with no
+# suite PASS row, via the real `suite_record.py check`), with the real suite_record and gate.
+
+REAL_GATE_HOOK = Path(__file__).resolve().parents[1] / "fixtures" / "land_branch" / \
+    "pre-push-pass-row-gate"
+STUBBED = {"audit_pii_record.py", "check_public_pii.py"}     # mp's stubs stay
+
+
+def _real_gate_checkout(mp):
+    """mp, with the real tools (bar mp's audit and PII stubs), L5's hook installed and
+    tracked, and one passing test so suite_record's pytest collects something."""
+    root = mp["root"]
+    for f in TOOLS_DIR.glob("*.py"):
+        if f.name not in STUBBED:
+            shutil.copy2(f, root / "tools" / f.name)
+    hook = REAL_GATE_HOOK.read_text()
+    (root / "tools" / "hooks" / "pre-push").write_text(hook)
+    (root / "tests").mkdir(exist_ok=True)
+    (root / "tests" / "test_ok.py").write_text("def test_ok():\n    assert True\n")
+    with (root / ".gitignore").open("a") as fh:
+        fh.write("__pycache__/\n.pytest_cache/\n")
+    sh(root, "add", "-A")
+    sh(root, "commit", "-qm", "real checkers + PASS-row gate")
+    mp["base"] = sh(root, "rev-parse", "HEAD")
+    sh(root, "update-ref", "refs/remotes/origin/main", mp["base"])
+    installed = Path(sh(root, "rev-parse", "--path-format=absolute", "--git-path",
+                        "hooks")) / "pre-push"
+    installed.write_text(hook)
+    installed.chmod(0o755)
+    for name in (".cross-model-ledger.jsonl", ".audit-pii-ledger.jsonl"):
+        (root / "tools" / name).touch()                 # the real gate reads main's ledgers
+
+
+def _builder_suite(mp, name):
+    """Rule 10: the builder records a PASS row for its branch merged onto main."""
+    r = subprocess.run([sys.executable, str(mp["root"] / "tools" / "suite_record.py"),
+                        "--repo-root", str(mp["root"]), "run", "--branch", name,
+                        "--base", "main"], capture_output=True, text=True, timeout=600,
+                       env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+
+
+def _old_order_land_branch():
+    """land_branch as it was before this change (gate preview BEFORE the suite), loaded
+    from the commit this branch started from, under its own module name."""
+    import importlib.util
+    src = subprocess.run(["git", "-C", str(TOOLS_DIR.parent), "show",
+                          "91cd3f54:tools/land_branch.py"], capture_output=True, text=True,
+                         check=True).stdout
+    path = Path(tempfile.mkdtemp()) / "land_branch_old.py"
+    path.write_text(src)
+    spec = importlib.util.spec_from_file_location("land_branch_old", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.parametrize("order", ["new", "old"])
+def test_two_branches_land_through_the_real_pass_row_gate_only_in_the_new_order(mp, order):
+    _real_gate_checkout(mp)
+    for name in ("one", "two"):
+        wt, tip = ready_branch(mp, name, {f"notes/{name}.md": f"{name}\n"})
+        seed_branch_ledgers(wt, tip)
+        _builder_suite(mp, name)
+    mod = lb if order == "new" else _old_order_land_branch()
+    rep = mod.merge_push(mp["root"], ["one", "two"], dry_run=False, busy=lambda: [],
+                         run_preflight=lambda main: PF_OK, gh=gh_local_main(mp),
+                         want_suite=True)
+    if order == "new":
+        assert rep["ok"], (rep["refusals"], rep["held"])
+        assert [b["branch"] for b in rep["built"]] == ["one", "two"]
+        assert rep["suite"]["ok"] and rep["gate"]["ok"]
+    else:
+        assert not rep["ok"]
+        assert any("push gate" in r for r in rep["refusals"]), rep["refusals"]
+        assert "no suite PASS row" in json.dumps(rep["gate"])
