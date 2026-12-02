@@ -536,6 +536,50 @@ def section_field_problems(s: "Section", root: Path) -> list:
     return out
 
 
+# ---------------------------------------------------------------- lesson dispositions
+# L3 unit 7 (swarm 120226; Nick 2026-12-02 14:22 item 5): the next swarm cannot launch while an
+# EARLIER swarm left a lesson with no disposition. "Earlier" is by date: the lesson's swarm id
+# (learning_ledger.swarm_date) against the launching brief's folder date, so Run 2 of a swarm is
+# never blocked by its own Run 1 lessons (org job-search-70, 2026-12-02). Rows of swarms dated before
+# learning_ledger.DISPOSITION_REQUIRED_FROM are exempt by id (org note 2199.F12). The vocabulary
+# and the reader are imported, never copied.
+_BRIEF_FOLDER_RE = re.compile(r"^(?:swarm|overnight)-(\d{2})(\d{2})(\d{2})$")
+
+
+def launch_date(brief: Path) -> str | None:
+    """ISO date of the brief's folder (output/swarm-MMDDYY/ or output/overnight-MMDDYY/), else None."""
+    m = _BRIEF_FOLDER_RE.match(Path(brief).parent.name)
+    if not m:
+        return None
+    import datetime as _dt
+    try:
+        return _dt.date(2000 + int(m.group(3)), int(m.group(1)), int(m.group(2))).isoformat()
+    except ValueError:
+        return None
+
+
+def lesson_problems(brief: Path, root: Path) -> list:
+    """One problem naming every undisposed lesson of an earlier swarm, or []."""
+    import learning_ledger as ll
+    import swarm_lessons_write as sw
+    when = launch_date(brief)
+    rows = [r for r in sw.undisposed(root)
+            if when is None or ll.swarm_date(r["swarm"], r["at"]) < when]
+    if not rows:
+        return []
+    swarms = sorted({r["swarm"] for r in rows})
+    first = "; ".join(f"lessons-{r['swarm']}/lessons.jsonl:{r['line']} ({r['session']})"
+                      for r in rows[:5])
+    scope = ("the brief folder has no date (swarm-MMDDYY), so every swarm since "
+             f"{ll.DISPOSITION_REQUIRED_FROM} is checked" if when is None
+             else f"swarms before {when}")
+    return [f"{len(rows)} lesson row(s) of {', '.join(swarms)} have no disposition ({scope}): "
+            f"{first}. Dispose each: PYTHONIOENCODING=utf-8 python3 tools/swarm_lessons_write.py "
+            f"dispose --swarm <S> --line <N> --session <name-ref> --disposition "
+            f"<{'|'.join(ll.DISPOSITION_KINDS)}> --detail '<rule file, reason or evidence>' "
+            f"(or tools/learning_ledger.py dispose for a markdown lesson)"]
+
+
 def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Path | None = None) -> list:
     """Every reason this brief may not launch; [] means it may."""
     path = Path(path)
@@ -642,6 +686,7 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
     if found:
         problems.append(f"unfilled placeholder(s): {', '.join(found[:8])}")
     problems += review_check(raw, LEDGER_ROOT if ledger_root is None else ledger_root, path.resolve())
+    problems += lesson_problems(path, root)
     return problems
 
 

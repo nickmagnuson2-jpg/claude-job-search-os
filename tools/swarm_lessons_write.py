@@ -166,7 +166,7 @@ def undisposed(root: Path, swarm: str | None = None) -> list[dict]:
             if not isinstance(r, dict) or is_event(r) or validate(r):
                 continue
             if ll.requires_disposition(r["swarm"], r["at"]) and n not in done:
-                out.append({"file": str(f), "line": n, "swarm": r["swarm"],
+                out.append({"file": str(f), "line": n, "swarm": r["swarm"], "at": r["at"],
                             "session": r["session"], "lesson": str(r["lesson"])[:160]})
     return out
 
