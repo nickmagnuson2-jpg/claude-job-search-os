@@ -22,7 +22,7 @@ The `.gitignore` excludes all personal data directories by default:
 
 ## What stays local vs. what's shared
 
-> **See also:** the Profile guard rule in CLAUDE.md Hard Rules. CLAUDE.md instructs skills to stop when profile or goals are missing. This is an instruction, not a hook, and `/generate-cv` proceeds without `profile.md`.
+> **See also:** the Profile guard rule in CLAUDE.md Hard Rules. A generative or research skill stops when `data/profile.md` or `data/goals.md` is missing or all TODOs. `tools/profile_ready.py` is the check: exit 2 means stop, then run `/import-cv` (profile) or fill `data/goals.md` from `framework/templates/goals.md`. It is a check a skill runs at entry, not a hook, so it stops only the skills that call it.
 
 ```
 Safe to push (methodology)          Private (your data)

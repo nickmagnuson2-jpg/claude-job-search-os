@@ -26,7 +26,7 @@ Read the following files in parallel — skip any that don't exist, never fail. 
 | 13 | `coaching/anti-pattern-tracker.md` | cheat sheet | — | "Do NOT say" warnings for cheat sheet |
 | 14 | `framework/answering-strategies/anti-patterns.md` | cheat sheet | — | Pre-call warnings for cheat sheet |
 
-**If `data/profile.md` is missing:** warn "Profile not found — run `/import-cv` first for best results. Proceeding with available data."
+**If `data/profile.md` or `data/goals.md` is missing or all TODOs:** stop. `PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py` is the check: exit 2 means stop and tell the user to run `/import-cv` (profile) or fill `data/goals.md` from `framework/templates/goals.md`. Never write a CV from generic candidate context.
 
 **Plugins:** If `data/plugin-activation.md` exists, read it. Glob `plugins/*/plugin.md` and check for any plugin with `scope: cv` or `scope: all`. If found, read those plugin files and apply any instructions they contain for CV generation.
 
