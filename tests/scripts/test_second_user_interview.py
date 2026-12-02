@@ -270,8 +270,11 @@ def test_prep_check_7_holds_under_any_check_prep_doc():
     """Check 7's text must be true whichever check_prep_doc.py is installed: the one on main
     (fixed sources, a fixed marker) or a configurable one. So it names no config key, no
     marker spelling and no source, and defers to the failure message, which prints the
-    exact marker (each checker's message was run and followed in a scratch copy)."""
+    exact marker (each checker's message was run and followed in a scratch copy). The
+    sources are the user's own, read through the checker's own loader: the fixed list left
+    check_prep_doc.py in SU-21 (second-user-hooks-1129)."""
     import check_prep_doc
+    dated = check_prep_doc.dated_re(check_prep_doc.hook_config())[0] or []
     t = _text(PREP)
     lines = [l for l in t.splitlines() if "(check 7)" in l or l.startswith("| 7 |")]
     assert len(lines) == 2, lines
@@ -279,5 +282,5 @@ def test_prep_check_7_holds_under_any_check_prep_doc():
         assert "failure message" in l, l
         for banned in ("dated_proof_sources", "hook-config", "proof_override", "DATED_PROOF_SOURCES"):
             assert banned not in l, (banned, l)
-        for pat in check_prep_doc.DATED_PROOF_SOURCES:
-            assert not re.search(pat, l, re.I), l
+        for rx in dated:
+            assert not rx.search(l), l
