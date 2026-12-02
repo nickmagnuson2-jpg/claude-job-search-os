@@ -24,6 +24,7 @@ feedback_verify_auto_capture_actually_fires (the capture fired; quality was the 
 Pure functions, stdlib only. No I/O.
 """
 import re
+import sys
 
 # tools/*.py actually invoked by python (not embedded in echo'd JSON/strings).
 SCRIPT_RE = re.compile(
@@ -60,6 +61,9 @@ _STDLIB_NOISE = {
     "pathlib", "time", "math", "collections", "itertools", "functools",
     "argparse", "typing", "io", "csv", "random", "string", "hashlib",
 }
+# L3 1202 (replay-38: #89 ast, #327 zipfile, #97 importlib): any standard-library module is
+# noise for the import rule, not only the 21 above. sys.stdlib_module_names exists from 3.10.
+_STDLIB_NOISE = _STDLIB_NOISE | set(getattr(sys, "stdlib_module_names", ()))
 
 # Recognizable error signal in free text. Used to gate the PostToolUseFailure
 # exit-code-unknown fallback (see looks_like_real_error): a chained/piped bash

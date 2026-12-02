@@ -322,3 +322,40 @@ def test_c2_excluded_capture_script_frame_is_not_the_surface():
           '  File "/repo/tools/log_tool_failure.py", line 40, in main\n'
           "ValueError: bad\n")
     assert fs.derive_surface("Bash", "python3 -c 'import os'", tb) != "log_tool_failure.py"
+
+
+# --- L3 unit 1 follow-up (replay-38, records #89, #327, #97): a stdlib module named by the
+# import rule is noise, whichever stdlib module it is (sys.stdlib_module_names), not only the
+# 21 in _STDLIB_NOISE. Shapes from the replayed events; paths are generic. ---
+
+PATHLIB_TB = ("Traceback (most recent call last):\n"
+              '  File "<stdin>", line 3, in <module>\n'
+              '  File "/opt/py/lib/python3.14/pathlib/__init__.py", line 787, in read_text\n'
+              "FileNotFoundError: [Errno 2] No such file or directory: '/tmp/x/manifest.json'\n")
+ZIP_TB = ("Exit code 1\nTraceback (most recent call last):\n"
+          '  File "<string>", line 3, in <module>\n'
+          '  File "/opt/py/lib/python3.14/zipfile/__init__.py", line 1453, in __init__\n'
+          "FileNotFoundError: [Errno 2] No such file or directory: 'fixtures/run_a.xlsx'\n")
+EXEC_TB = ("Exit code 1\nTraceback (most recent call last):\n"
+           '  File "<string>", line 5, in <module>\n'
+           '  File "<string>", line 16, in <module>\n'
+           "NameError: name '__file__' is not defined.\n")
+
+
+@pytest.mark.parametrize("cmd,tb,expected", [
+    ("for r in a b; do python3 - \"$r\" <<'EOF'\nimport json, sys, ast, subprocess\n"
+     "from pathlib import Path\nEOF\ndone", PATHLIB_TB, "inline:json"),            # #89 (was ast.py)
+    ('python3 -c "\nimport zipfile,re\nz=zipfile.ZipFile(\'a.xlsx\')\n"', ZIP_TB,
+     "inline:zipfile"),                                                           # #327 (was zipfile.py)
+    ('python3 -c "\nimport importlib.util,sys\nexec(src, ns)\n"', EXEC_TB,
+     "inline:importlib"),                                                         # #97 (was importlib.py)
+])
+def test_any_stdlib_import_is_noise_for_the_import_rule(cmd, tb, expected):
+    assert fs.derive_surface("Bash", cmd, tb) == expected
+
+
+def test_a_third_party_import_still_names_the_module():
+    cmd = 'python3 -c "import json, openpyxl; openpyxl.load_workbook(1)"'
+    tb = ("Traceback (most recent call last):\n  File \"<string>\", line 1, in <module>\n"
+          "TypeError: bad\n")
+    assert fs.derive_surface("Bash", cmd, tb) == "openpyxl.py"
