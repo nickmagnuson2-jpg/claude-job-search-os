@@ -19,6 +19,7 @@ sys.path.insert(0, str(REPO / "tools"))
 
 import source_check as sc  # noqa: E402
 import todo_write as tw  # noqa: E402
+import todo_read  # noqa: E402
 
 
 TODOS = """# Job To-Dos
@@ -262,8 +263,29 @@ def test_today_uses_target_date_when_given():
     assert sc._today("2001-03-14") != dt.date.today()
 
 
-def test_today_falls_back_to_real_today():
-    assert sc._today(None) == dt.date.today()
+def test_today_falls_back_to_the_logical_day():
+    # The same 04:00 day /standup and todo_write use (todo_read.logical_today).
+    assert sc._today(None) == todo_read.logical_today()
+
+
+class _At:
+    """A datetime whose now() is fixed, patched into todo_read (2031: far from any run date)."""
+
+    def __init__(self, when):
+        self.when = when
+
+    def now(self):
+        return self.when
+
+
+@pytest.mark.parametrize("argv", [["due"], ["mark", "any-source", "--none"]])
+def test_due_and_mark_at_0130_use_the_previous_day(argv, monkeypatch, tmp_path):
+    monkeypatch.setattr(todo_read, "datetime", _At(dt.datetime(2031, 3, 10, 1, 30)))
+    seen = []
+    monkeypatch.setattr(sc, "cmd_due", lambda root, day, as_json: seen.append(day) or 0)
+    monkeypatch.setattr(sc, "cmd_mark", lambda root, sid, day, found, dry: seen.append(day) or 0)
+    assert sc.main(["--repo-root", str(tmp_path), *argv]) == 0
+    assert seen == [dt.date(2031, 3, 9)]
 
 
 def test_run_todo_parses_json_from_last_stdout_line(repo: Path, monkeypatch):
