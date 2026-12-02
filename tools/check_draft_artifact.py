@@ -41,9 +41,7 @@ from build_check import ask_state  # noqa: E402
 from check_draft_voice import extract_body, is_open_draft_invocation, read_hook_command  # noqa: E402
 from vault_paths import main_checkout  # noqa: E402
 
-# Main checkout: data/profile.md, the bio file and output/ are gitignored, so a linked
-# worktree has none of them (Fable run 8 F2).
-REPO_ROOT = main_checkout(Path(__file__).resolve().parents[1])
+REPO_ROOT = Path(__file__).resolve().parents[1]
 DRAFT_FILE = Path(__file__).parent / ".pending-draft.txt"
 
 NONE_RE = re.compile(r"^none\s*\(\s*\S.*\)$", re.I)
@@ -99,8 +97,11 @@ def artifact_items(content: str, root: Path) -> list[str]:
     from sent_artifact_check import URL_RE, cv_index, is_bio, load_bio
     attach, _, subject = headers(content)
     cvs = cv_index(root)
-    bio, _err = load_bio(root / "tools")
-    bio = bio | profile_bio(root)
+    # The profile and the bio file are gitignored and exist only in the main checkout;
+    # output/ is read from the draft's own tree (Fable run 8 F2, run 9 F1).
+    main = main_checkout(root)
+    bio, _err = load_bio(main / "tools")
+    bio = bio | profile_bio(main)
     files = [a for a in attach if not _is_rendered_cv(a, cvs)]
     text = subject + "\n" + extract_body(content)
     links = []
