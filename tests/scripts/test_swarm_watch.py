@@ -808,3 +808,43 @@ def test_heartbeat_is_written_even_when_the_watch_then_crashes(tmp_path, monkeyp
     with pytest.raises(RuntimeError):
         sw.main(_hb_args(tmp_path, "--heartbeat", str(hb), "--org-id", "ORG t"))
     assert HB_RE.match(hb.read_text(encoding="utf-8"))
+
+
+# --- U11 (swarm L7c): P0-only round 2 fixes 2.F1, 2.F2 ------------------------------------------
+
+@pytest.mark.parametrize("name", ["org-state.md", "Org-State.md"])
+def test_heartbeat_refuses_org_state_md(tmp_path, name):
+    """2.F1: a heartbeat path named org-state.md would replace the org's notes each tick."""
+    notes = tmp_path / name
+    notes.write_text("the org's notes\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as e:
+        sw.main(_hb_args(tmp_path, "--heartbeat", str(notes), "--org-id", "ORG t"))
+    assert e.value.code == 2
+    assert notes.read_text(encoding="utf-8") == "the org's notes\n"
+
+
+@pytest.mark.parametrize("cmd,kind", [
+    ("python3 -X utf8 tools/mutation_check.py tools/x.py", "mutation_check"),
+    ("python3 -I tools/suite_record.py run", "suite_record"),
+    ("python3 -W ignore tools/codex_verify.py --model fable", "codex_verify"),
+    ("python3 -Wignore -u tools/codex_verify.py", "codex_verify"),
+    ("python3 -m tools.mutation_check tools/x.py", "mutation_check"),
+    ("python3 -m mutation_check tools/x.py", "mutation_check"),
+    ("/usr/bin/env python3 tools/suite_record.py run", "suite_record"),
+    ("/usr/bin/env PYTHONIOENCODING=utf-8 python3 -X utf8 tools/mutation_check.py x", "mutation_check"),
+    ("timeout 600 python3 -X utf8 tools/codex_verify.py", "codex_verify"),
+])
+def test_heavy_processes_sees_interpreter_options_module_and_env_forms(cmd, kind):
+    """2.F2: these forms ran unseen, so --closeout could say OK with the job running."""
+    (row,) = sw.heavy_processes(f"  501 01:00 {cmd}\n")
+    assert row["kind"] == kind and row["pid"] == 501
+
+
+@pytest.mark.parametrize("cmd", [
+    "python3 -c import mutation_check",
+    "python3 -m pytest tests/scripts/test_mutation_check.py",
+    "python3 -X utf8 tools/other.py mutation_check.py",
+    "grep -n codex_verify.py tools/",
+])
+def test_heavy_processes_still_ignores_mentions(cmd):
+    assert sw.heavy_processes(f"  502 00:10 {cmd}\n") == []

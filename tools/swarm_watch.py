@@ -229,19 +229,53 @@ def heavy_processes(ps_text: str, scripts: tuple = HEAVY_SCRIPTS) -> list[dict]:
         if len(parts) < 3 or not parts[0].isdigit():
             continue
         argv = parts[2].split()
-        if argv and Path(argv[0]).name == "timeout":
-            argv = argv[2:]  # timeout DURATION cmd ...
-        # macOS framework Python runs as .../MacOS/Python (capital P).
-        if argv and Path(argv[0]).name.lower().startswith("python"):
-            argv = argv[1:]
-        if not argv:
-            continue
-        name = Path(argv[0]).name
-        for kind in scripts:
-            if name == f"{kind}.py":
-                rows.append({"pid": int(parts[0]), "etime": parts[1], "kind": kind, "command": parts[2],
-                             "args": " ".join(argv)})
+        kind, at = _script_kind(argv, scripts)
+        if kind:
+            rows.append({"pid": int(parts[0]), "etime": parts[1], "kind": kind, "command": parts[2],
+                         "args": " ".join(argv[at:])})
     return rows
+
+
+_PY_OPTS_WITH_VALUE = {"-W", "-X", "-Q"}
+
+
+def _script_kind(argv: list[str], scripts: tuple) -> tuple[str | None, int]:
+    """(the heavy script this argv runs or None, the index its args start at). Accepts a leading `timeout [opts] N`, `env
+    [VAR=val ...]`, a python interpreter of any case (macOS framework Python is .../MacOS/Python),
+    interpreter options (-X utf8, -W ignore, -I, -u, ...) and `-m [pkg.]<script>`. Without them a
+    job started as 'python3 -X utf8 tools/mutation_check.py' ran unseen and --closeout said OK
+    (Fable P0-only round 2, F2). capacity_probe.classify_argv walks the same options; one shared
+    classifier is the parked source fix."""
+    i = 0
+    if i < len(argv) and Path(argv[i]).name == "timeout":
+        i += 1
+        while i < len(argv) and argv[i].startswith("-"):
+            i += 2 if argv[i] in ("-k", "-s") else 1
+        i += 1  # the duration
+    if i < len(argv) and Path(argv[i]).name == "env":
+        i += 1
+        while i < len(argv) and ("=" in argv[i] or argv[i].startswith("-")):
+            i += 1
+    if i < len(argv) and Path(argv[i]).name.lower().startswith("python"):
+        i += 1
+        while i < len(argv):
+            a = argv[i]
+            if a == "-m":
+                mod = argv[i + 1].rsplit(".", 1)[-1] if i + 1 < len(argv) else ""
+                return (mod, i) if mod in scripts else (None, 0)
+            if a == "-c":
+                return None, 0
+            if a in _PY_OPTS_WITH_VALUE:
+                i += 2
+                continue
+            if a.startswith("-"):
+                i += 1
+                continue
+            break
+    if i >= len(argv):
+        return None, 0
+    name = Path(argv[i]).name
+    return next((k for k in scripts if name == f"{k}.py"), None), i
 
 
 CLOSEOUT_SCRIPTS = HEAVY_SCRIPTS + ("capacity_probe",)
@@ -424,6 +458,9 @@ def main(argv: list[str] | None = None) -> int:
     # casefold: APFS is case-insensitive, so Org-State.md IS org-state.md (Fable 2171.F9)
     if a.write_state is not None and a.write_state.name.casefold() == "org-state.md":
         ap.error("--write-state never writes org-state.md (the org's own notes); use org-watch.md")
+    # A heartbeat path is replaced whole each tick; org-state.md is the org's own notes (2.F1).
+    if any(p.name.casefold() == "org-state.md" for p in a.heartbeat):
+        ap.error("--heartbeat never writes org-state.md (the org's own notes); use org-heartbeat.txt")
     if a.heartbeat and not a.org_id:
         ap.error("--heartbeat needs --org-id (the session the standby would take over from)")
 
