@@ -40,7 +40,7 @@ At both connector levels, single messages and your label list stay blocked by `t
 
 - **You state the spine.** `/cold-outreach` writes a brief (why this person, why now, sourced proofs) and stops (`.claude/skills/cold-outreach/SKILL.md`, Step 5b). You say what the message is for; the draft is built from your sentence.
 - **Drafts are built from your own sent email.** Step 5 puts your real messages into `framework/voice-reference.md`; the drafting skills adapt the closest one to the new recipient instead of writing fresh prose.
-- **Gates block generic or unverified text.** Each sentence is labelled by its source (`framework/writing-discipline.md`), and a generated claim about who you are stops the draft until you supply your own words. `tools/check_draft_voice.py` blocks filler phrasing and em dashes before the draft opens.
+- **Gates block generic or unverified text.** Each sentence is labelled by its source (`framework/writing-discipline.md`), and a generated claim about who you are stops the draft until you supply your own words. Before the draft opens, `tools/check_draft_voice.py` blocks patterns your own sent emails never use (your Voice Gate) and phrases you have corrected more than once.
 - **Nothing is sent without you.** `tools/open_draft.py` opens a Gmail compose window; you edit and press Send.
 
 The whole flow on the fictional demo persona, sentence by sentence: [`examples/framework/worked-example-cold-outreach.md`](../examples/framework/worked-example-cold-outreach.md).

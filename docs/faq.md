@@ -1,4 +1,4 @@
-Last updated: 2026-10-23
+Last updated: 2026-12-01
 
 # FAQ
 
@@ -93,7 +93,7 @@ One of two guards fired. Either you tried to write email-shaped content outside 
 Because that bypasses the voice anchoring and the provenance audit entirely. Email written outside the skills does not get tone-matched to your corpus or checked sentence-by-sentence, which is exactly the value those skills add. Use the skill.
 
 **It keeps removing my em dashes.**
-That is intentional. No em dashes appear in anything outgoing; the draft-voice hook blocks a draft containing one. Use commas, periods, or hyphens.
+That happens when your Voice Gate has an em-dash row, which `/setup-voice` adds when your own sent emails do not use them. The draft-voice hook then blocks a draft containing one. If you do use em dashes, remove that row from the `## Voice Gate` section of `framework/voice-reference.md`.
 
 **How does it learn my voice?**
 Three layers: a corpus of your actual sent email anchors tone (`framework/voice-reference.md`), raw dictation is preserved verbatim before any polish, and every draft is labeled by provenance so model-generated prose cannot silently stand in for your own. With no corpus and no dictation, it falls back to careful neutral prose rather than guessing at your voice.

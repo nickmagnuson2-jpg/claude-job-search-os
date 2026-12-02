@@ -43,7 +43,7 @@ The labels come from `framework/writing-discipline.md`. A first pass had one mor
 
 ## 6. Checks, then you send
 
-When the draft opens, `tools/check_draft_voice.py` blocks the compose window if it finds em dashes or known filler phrases, and `tools/check_draft_weekday.py` blocks a weekday that does not match its date. `tools/open_draft.py` then opens a Gmail compose window with the draft. **Nothing is sent for you.** Priya edits a word and presses Send herself.
+When the draft opens, `tools/check_draft_voice.py` blocks the compose window if it finds a pattern from Priya's own Voice Gate or a phrase on her list, and `tools/check_draft_weekday.py` blocks a weekday that does not match its date. `tools/open_draft.py` then opens a Gmail compose window with the draft. **Nothing is sent for you.** Priya edits a word and presses Send herself.
 
 ## 7. After the send
 

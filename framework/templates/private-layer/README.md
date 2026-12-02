@@ -26,7 +26,7 @@ Why the ladder: a rule written in a file depends on the assistant reading and ap
 
 ## Whose rules judge your drafts
 
-`check_draft_voice.py` carries the repo owner's measured habits (no em dashes, no semicolons, and others). Those are one person's voice. When your `framework/voice-reference.md` has a `## Voice Gate` section, the check uses your rows instead, and your phrase list either way. `/setup-voice` writes the section from counts in your own sent email when your copy of the skill has its Voice Gate step (Step 4); without that step, paste the sample from `voice-gate-section.md` here and edit the rows.
+`check_draft_voice.py` judges your drafts only by your own rules: the rows of the `## Voice Gate` section in your `framework/voice-reference.md`, plus your phrase list. Without that section only the phrase list is checked. No other person's habits apply. `/setup-voice` writes the section from counts in your own sent email when your copy of the skill has its Voice Gate step (Step 4); without that step, paste the sample from `voice-gate-section.md` here and edit the rows.
 
 ## Files in this folder
 
