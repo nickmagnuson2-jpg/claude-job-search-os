@@ -137,3 +137,20 @@ def test_sm12_locked_profile_dates_outrank_generic_checks():
     rules = _between(_skill("generate-cv"), "### Step 6: Generate the CV YAML", "### Step 5b:")
     assert "**Dates follow the profile's locked CV decisions first (mandatory, SM-12).**" in rules
     assert "#10" in rules and "#17" in rules
+
+
+# --- SM-3 and SM-4: /analyze names the lens first and offers the commonplace entry ---
+
+def test_sm3_lens_is_named_before_the_three_reads():
+    step3 = _between(_skill("analyze"), "## Step 3: Applicability pass", "## Step 4:")
+    lens = step3.index("**Step 3.0: Name the lens first (mandatory, before the three reads).**")
+    assert lens < step3.index("- **Systems fit:**")
+    assert "data/job-todos.md" in step3
+    assert "never which reads RUN" in step3
+
+
+def test_sm4_route_offers_the_source_articles_entry():
+    route = _between(_skill("analyze"), "**Route** (never auto-write to data files):", "## Evolvability seams")
+    assert "**Offer the commonplace entry (mandatory on a wisdom-tier artifact, SM-4).**" in route
+    assert '/remember "interesting: <title> <url>"' in route
+    assert "data/source-articles/" in route
