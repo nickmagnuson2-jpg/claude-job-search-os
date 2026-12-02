@@ -359,6 +359,25 @@ def test_a_configured_token_must_precede_the_reason(tmp_path, monkeypatch):
         f["message"] for f in report["failures"])
 
 
+
+@pytest.mark.parametrize("tok", [5, True, ["tok"], {"tok": 1}], ids=["int", "bool", "list", "object"])
+def test_a_token_that_is_not_a_string_fails_check_7_naming_the_key(tmp_path, monkeypatch, tok):
+    """Fable run 8 F3: a proof_override_token that is not a string was read as no token, so
+    a marker without the token passed check 7 and nothing named the bad key."""
+    _set_config(monkeypatch, tmp_path,
+                {"dated_proof_sources": [r"\bGlobex\b"], "proof_override_token": tok})
+    code, report = _proof_doc(tmp_path, _DATED, _RECENT, after_primary=_MARKER)
+    assert code == 1 and 7 in failed_checks(report), report
+    assert "proof_override_token" in "".join(f["message"] for f in report["failures"])
+
+
+def test_a_null_token_still_means_no_token(tmp_path, monkeypatch):
+    """The pair of the test above: JSON null is an absent token, so the plain marker counts."""
+    _set_config(monkeypatch, tmp_path,
+                {"dated_proof_sources": [r"\bGlobex\b"], "proof_override_token": None})
+    code, report = _proof_doc(tmp_path, _DATED, _RECENT, after_primary=_MARKER)
+    assert code == 0, report["failures"]
+
 def test_override_helper_is_false_without_a_primary_line():
     """check_doc reaches the helper only when a Primary proof exists, so the
     no-Primary branch is pinned directly: it must return False, not crash."""

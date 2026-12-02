@@ -464,6 +464,12 @@ def test_the_stash_message_names_no_owner():
     assert "run it yourself with `!`" in err
 
 
+
+def test_the_stash_message_cites_no_owner_memory_file():
+    """Fable run 8 F8: a second user has no owner memory tier, so the message cites none."""
+    code, err = _run("git stash")
+    assert code == 2 and "memory/" not in err and "feedback_" not in err, err
+
 def test_a_linked_worktree_reads_the_main_checkouts_config(tmp_path):
     """Fable r1 F1: the owner's reason line comes from the MAIN checkout's data/."""
     import os

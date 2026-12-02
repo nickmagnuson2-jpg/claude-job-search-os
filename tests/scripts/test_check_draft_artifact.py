@@ -495,3 +495,65 @@ def test_a_profile_field_that_is_not_a_link_adds_no_bio_link(tmp_path):
 def cda_normalize(url):
     from sent_artifact_check import normalize_url
     return normalize_url(url)
+
+
+# --- Fable run 8 F1: the profile lines come from the /import-cv template ------------------
+
+IMPORT_CV = REPO_ROOT / ".claude" / "skills" / "import-cv" / "SKILL.md"
+HER_LINK = "https://www.linkedin.com/in/robin-roe-example/"
+
+
+def _template_line(label: str) -> str:
+    """The `- **<label>:**` line of the /import-cv profile template."""
+    lines = [l for l in IMPORT_CV.read_text(encoding="utf-8").splitlines()
+             if l.startswith(f"- **{label}:**")]
+    assert len(lines) == 1, (label, lines)
+    return lines[0]
+
+
+def _profile_from_template(tmp_path: Path, linkedin: str | None) -> Path:
+    """A profile as /import-cv writes it: the LinkedIn line filled from the CV, or left as
+    the template's TODO when the CV has no link."""
+    _template_line("LinkedIn")
+    line = f"- **LinkedIn:** {linkedin or '<!-- TODO: Add LinkedIn URL -->'}"
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "profile.md").write_text(
+        f"# Profile\n\n- **Name:** Robin Roe\n{line}\n", encoding="utf-8")
+    return tmp_path
+
+
+def test_the_import_cv_template_writes_the_link_lines():
+    for label in ("LinkedIn", "GitHub"):
+        assert "TODO" in _template_line(label), label
+
+
+def test_her_link_from_an_import_cv_profile_passes(tmp_path):
+    root = _profile_from_template(tmp_path, HER_LINK)
+    assert cda.decide(draft(f"Robin\n{HER_LINK}\n"), root) is None
+
+
+def test_without_the_profile_line_the_block_names_it(tmp_path):
+    root = _profile_from_template(tmp_path, None)
+    msg = cda.decide(draft(f"Robin\n{HER_LINK}\n"), root)
+    assert msg and "data/profile.md" in msg and "- **LinkedIn:**" in msg, msg
+
+
+# --- Fable run 8 F2: a linked worktree reads the main checkout's profile ------------------
+
+def test_a_linked_worktree_reads_the_main_checkouts_profile(tmp_path):
+    """The profile is gitignored and lives in the main checkout only, so the hook run from a
+    linked worktree's tools/ must read it there, as check_prep_doc does."""
+    import os
+    import shutil
+    main = tmp_path / "main"
+    (main / ".git" / "worktrees" / "wt").mkdir(parents=True)
+    _profile_from_template(main, HER_LINK)
+    wt = tmp_path / "wt"
+    shutil.copytree(SCRIPT.parent, wt / "tools", ignore=shutil.ignore_patterns("__pycache__", ".*"))
+    (wt / ".git").write_text(f"gitdir: {main / '.git' / 'worktrees' / 'wt'}\n", encoding="utf-8")
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import check_draft_artifact as c; "
+            "print(c.decide(sys.stdin.read()))")
+    r = subprocess.run([sys.executable, "-c", code, str(wt / "tools")],
+                       input=draft(f"Robin\n{HER_LINK}\n"), capture_output=True, text=True,
+                       timeout=60, env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    assert r.returncode == 0 and r.stdout.strip() == "None", (r.stdout, r.stderr)

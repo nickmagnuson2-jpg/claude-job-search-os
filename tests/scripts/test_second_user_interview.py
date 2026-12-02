@@ -272,9 +272,13 @@ def test_prep_check_7_holds_under_any_check_prep_doc():
     marker spelling and no source, and defers to the failure message, which prints the
     exact marker (each checker's message was run and followed in a scratch copy). The
     sources are the user's own, read through the checker's own loader: the fixed list left
-    check_prep_doc.py in SU-21 (second-user-hooks-1129)."""
+    check_prep_doc.py in SU-21 (second-user-hooks-1129). A config that cannot be read
+    fails this test: the checker would fail check 7 on every doc, and "no sources" would
+    hide that (Fable run 8 F6)."""
     import check_prep_doc
-    dated = check_prep_doc.dated_re(check_prep_doc.hook_config())[0] or []
+    dated, bad = check_prep_doc.dated_re(check_prep_doc.hook_config())
+    assert not bad, f"the hook config cannot be read, so check 7 cannot be judged: {bad}"
+    dated = dated or []
     t = _text(PREP)
     lines = [l for l in t.splitlines() if "(check 7)" in l or l.startswith("| 7 |")]
     assert len(lines) == 2, lines
