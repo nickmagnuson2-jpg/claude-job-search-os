@@ -8,6 +8,7 @@ Every fixture is synthetic (session names proj-org, proj-standby).
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -1544,3 +1545,56 @@ def test_parse_brief_reads_the_owner_path(run_dir):
     b = ls.parse_brief(filled_template())
     assert b.needs_owner == "output/overnight-010126/NEEDS-OWNER.md"
     assert b.needs_label == ls.NEEDS_FIELD
+
+
+# --- swarm-120126 L7c U6: the launcher writes the org's cron tick as one swarm_watch call ------
+# Before: prompts/ORG-cron-current.txt was hand-written prose each run (heartbeat by echo, ps by
+# hand, per-section log ages by hand); swarm_watch was called by 0 cron or brief files.
+
+def _cron(run_dir):
+    return (run_dir / "prompts" / "ORG-cron-current.txt").read_text(encoding="utf-8")
+
+
+def test_launch_writes_the_org_cron_tick_calling_swarm_watch_with_heartbeat(run_dir, monkeypatch):
+    monkeypatch.setattr(ls, "open_window", lambda cmd: None)
+    p = write_brief(run_dir, filled_template())
+    assert ls.main([str(p), "--org", "proj-org", "--dry-run", "--repo", str(run_dir.parents[1])]) == 0
+    text = _cron(run_dir)
+    call = [l for l in text.splitlines() if "tools/swarm_watch.py" in l]
+    assert len(call) == 1, text
+    c = call[0]
+    assert "--brief output/overnight-010126/brief.md" in c
+    assert "--heartbeat output/overnight-010126/org-heartbeat.txt" in c
+    assert "--org-id 'proj-org overnight-010126'" in c
+    assert "--write-state output/overnight-010126/org-watch.md" in c and "--processes" in c
+    assert re.search(r"--since '\d{4}-\d{2}-\d{2} \d{2}:\d{2}'", c)
+    # Usage budget (Nick, 2026-12-01): the coordination tick runs every 30 minutes, logs only on change.
+    assert "every 30 minutes" in text and "log only on change" in text
+    m = re.search(r"cron '(\d+),(\d+) \* \* \* \*'", text)
+    assert m and int(m.group(2)) - int(m.group(1)) == 30
+
+
+def test_the_generated_tick_command_runs_against_its_own_brief(run_dir, monkeypatch):
+    """The call is not only text: run it (with --no-suite, --now) from the repo root it names."""
+    monkeypatch.setattr(ls, "open_window", lambda cmd: None)
+    p = write_brief(run_dir, filled_template())
+    ls.main([str(p), "--org", "proj-org", "--dry-run", "--repo", str(run_dir.parents[1])])
+    c = [l for l in _cron(run_dir).splitlines() if "tools/swarm_watch.py" in l][0]
+    cmd = c[c.index("tools/swarm_watch.py"):].replace("tools/swarm_watch.py", str(ROOT / "tools" / "swarm_watch.py"), 1)
+    r = subprocess.run(f"{sys.executable} {cmd} --no-suite --workstreams data/workstreams", shell=True,
+                       cwd=run_dir.parents[1], capture_output=True, text=True,
+                       env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    assert r.returncode in (0, 1), r.stderr[-800:]
+    assert (run_dir / "org-heartbeat.txt").read_text(encoding="utf-8").rstrip().endswith("proj-org overnight-010126")
+    assert (run_dir / "org-watch.md").exists()
+
+
+def test_an_existing_org_cron_file_is_kept_on_a_later_launch(run_dir, monkeypatch, capsys):
+    """A mid-run launch of one window must not reset the org's tick (its --since would move)."""
+    monkeypatch.setattr(ls, "open_window", lambda cmd: None)
+    p = write_brief(run_dir, filled_template())
+    (run_dir / "prompts").mkdir(exist_ok=True)
+    (run_dir / "prompts" / "ORG-cron-current.txt").write_text("the org's current tick\n", encoding="utf-8")
+    ls.main([str(p), "--org", "proj-org", "--dry-run", "--repo", str(run_dir.parents[1])])
+    assert _cron(run_dir) == "the org's current tick\n"
+    assert "kept existing" in capsys.readouterr().out
