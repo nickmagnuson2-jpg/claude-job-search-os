@@ -88,6 +88,7 @@ from stage_vocab import closed_todo_word, is_closed_todo_status, is_terminal_sta
 # ordinary prose -- was already solved for the PII denylist, so the classifier is imported
 # rather than reimplemented here (CLAUDE.md: consolidate duplicated domain logic).
 from gen_pii_denylist import is_distinctive_single, load_dictionary  # noqa: E402
+import todo_read  # noqa: E402  (row/header rule and the logical day: one source)
 from md_table import merge_notes, out_ok, parse_cols, safe_cell, table_insert_pos, write_atomic  # noqa: E402
 # Shared weekday/date parser (single source of truth with the outbound-draft hook).
 from check_draft_weekday import find_mismatches  # noqa: E402
@@ -214,10 +215,9 @@ def is_data_row(line: str) -> bool:
     # Separator rows: | --- | --- | ...
     if re.match(r"^\|\s*:?-+:?\s*\|", line):
         return False
-    # Known header rows
-    if line.startswith("| Task") or line.startswith("| Company"):
-        return False
-    return True
+    # Header rows: the first cell is exactly "Task" (todo_read.is_row, one rule for the
+    # reader and this writer) or "Company". A prefix test hid any to-do starting "Task".
+    return todo_read.is_row(line) and todo_read.first_cell(line) != "Company"
 
 
 def fmt_active(task: str, priority: str, due: str, status: str, notes: str) -> str:
