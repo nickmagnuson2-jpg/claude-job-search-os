@@ -100,9 +100,21 @@ SUITE_WAIT_S = 3600 + 1800
 def suite_supports_wait(tool: Path) -> bool:
     """True if the checkers' suite_record.py accepts --wait (C2). GitHub main's copy before C2
     lands rejects the flag with argparse exit 2, so it is passed only when supported (Grok
-    585ac8c5 F1). The parser is asked (`run --help`), not the file text: a comment or a
-    string naming "--wait" is not support (1294.F2, 1306.F3, 1322.F2). Unreadable, failing
-    or silent means unsupported."""
+    585ac8c5 F1)."""
+    return _suite_run_accepts(tool, "--wait")
+
+
+def suite_supports_reuse(tool: Path) -> bool:
+    """True if the checkers' suite_record.py accepts `run --reuse` (suite-reuse-1202). GitHub
+    main's copy before that branch lands rejects it, so it is passed only when supported;
+    the probe is the same parser question as suite_supports_wait."""
+    return _suite_run_accepts(tool, "--reuse")
+
+
+def _suite_run_accepts(tool: Path, flag: str) -> bool:
+    """True if `tool run --help` lists `flag` as an option. The parser is asked, not the file
+    text: a comment or a string naming the flag is not support (1294.F2, 1306.F3, 1322.F2).
+    Unreadable, failing or silent means unsupported."""
     if not Path(tool).is_file():
         return False
     try:
@@ -110,7 +122,18 @@ def suite_supports_wait(tool: Path) -> bool:
                            text=True, timeout=60, cwd=str(Path(tool).parent))
     except (OSError, subprocess.SubprocessError):
         return False
-    return r.returncode == 0 and re.search(r"^\s+--wait\b", r.stdout, re.M) is not None
+    return r.returncode == 0 and re.search(rf"^\s+{re.escape(flag)}\b", r.stdout, re.M) is not None
+
+
+def suite_reused(out: str) -> bool:
+    """True when suite_record's last JSON line says it reused a PASS row ("reused": true)."""
+    for line in reversed(out.strip().splitlines()):
+        try:
+            payload = json.loads(line)
+        except ValueError:
+            continue
+        return isinstance(payload, dict) and payload.get("reused") is True
+    return False
 
 
 MAIN_NAMES = {"main", "origin/main", "refs/heads/main", "refs/remotes/origin/main"}
@@ -1321,10 +1344,14 @@ def merge_push(root: Path, branches: list[str], *, dry_run: bool, gh=None,
         tool = gate_tools / "suite_record.py"
         # --wait: queue behind a builder's suite (suite_record's lock) instead of failing.
         wait = ["--wait", str(SUITE_WAIT_S)] if suite_supports_wait(tool) else []
+        # --reuse (suite-reuse-1202): suite_record skips pytest when a PASS row already has
+        # this merge's key; the key is suite_record.reuse_key, never built here.
+        reuse = ["--reuse"] if suite_supports_reuse(tool) else []
         rc, out, err = run([sys.executable, str(tool), "run", "--branch", cur, "--base", base,
-                            *wait, "--repo-root", str(main)], cwd=main,
+                            *wait, *reuse, "--repo-root", str(main)], cwd=main,
                            timeout=SUITE_WAIT_S + 4 * 3600)
-        rep["suite"] = {"rc": rc, "ok": rc == 0, "tail": tail(out + err, 40)}
+        rep["suite"] = {"rc": rc, "ok": rc == 0, "tail": tail(out + err, 40),
+                        "reused": rc == 0 and suite_reused(out)}
         if rc != 0:
             rep["refusals"].append(f"full suite on the merged tree did not pass (rc {rc}); "
                                    "failing output is in suite.tail")

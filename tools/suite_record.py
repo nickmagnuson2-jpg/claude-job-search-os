@@ -38,7 +38,13 @@ shares one ledger:
 skips_by_reason (2026-11-24) is also in every failure payload that has a report. Its counts
 sum to "skipped" (xfails are filed under <skipped> by JUnit, so they appear here too).
 
-Exit codes: run 0 recorded / 1 not recorded. check 0 pass on record / 1 none (incl. a merge
+REUSE (suite-reuse-1202, 2026-12-02): `run --reuse` exits 0 with "reused": true and
+"recorded": false, writing no row, when a PASS row carries this merge's reuse_key (merged
+tree AND base_sha); the stack check, the merge and the gate still run first. land_branch
+--merge-push passes it, so a morning landing does not rerun a suite the builder already
+passed on the identical merge.
+
+Exit codes: run 0 recorded or reused / 1 not recorded. check 0 pass on record / 1 none (incl. a merge
 conflict) / 2 usage error, bad ref, or unreadable ledger. status 0 free / 1 held / 2 the lock
 could not be located or opened (no git repository, or an unusable lock directory).
 
@@ -196,9 +202,60 @@ def read_rows(path: Path) -> list[dict]:
     return rows
 
 
+# Fields suite_record's own writer puts on every PASS row (run, above). All 180 PASS rows in
+# the live ledger on 2026-12-02 carry all of them; skips_by_reason (added 11-24, on 120) is
+# not required. A row lacking one was not written by this tool and never counts as a PASS,
+# so a hand-written {kind, verdict, tree} row cannot satisfy `check`, `run --reuse`, or the
+# pre-push gate that reads has_pass (org ruling for L5, 2026-12-02).
+_ROW_STRINGS = ("tree", "branch", "base", "base_sha", "branch_tip", "merged_commit",
+                "recorded_at", "tool_version")
+_ROW_COUNTS = ("collected", "passed", "failed", "errors", "skipped")
+
+
+def _count(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+def is_pass_row(r: dict) -> bool:
+    """A PASS row as suite_record writes it: kind suite, verdict pass, every writer string
+    field non-empty, every count a non-negative int, at least one test collected, no
+    failures or errors, fewer skipped than collected, and a numeric duration."""
+    if r.get("kind") != "suite" or r.get("verdict") != "pass":
+        return False
+    if not all(isinstance(r.get(k), str) and r.get(k) for k in _ROW_STRINGS):
+        return False
+    if not all(_count(r.get(k)) for k in _ROW_COUNTS):
+        return False
+    d = r.get("duration_s")
+    if not isinstance(d, (int, float)) or isinstance(d, bool):
+        return False
+    return (r["collected"] > 0 and r["failed"] == 0 and r["errors"] == 0
+            and r["skipped"] < r["collected"])
+
+
 def has_pass(path: Path, tree: str) -> bool:
-    return any(r.get("kind") == "suite" and r.get("verdict") == "pass" and r.get("tree") == tree
-               for r in read_rows(path))
+    return any(is_pass_row(r) and r.get("tree") == tree for r in read_rows(path))
+
+
+def reuse_key(tree: str | None, base_sha: str | None) -> tuple:
+    """THE suite-reuse key (suite-reuse-1202), defined only here: the merged tree AND the
+    base commit it was merged against. `run --reuse` compares the key of the merge it is
+    about to test with each PASS row's; land_branch never builds a key, it passes --reuse to
+    the main checkout's copy of this tool. The base is in the key, not only the tree, so a
+    pass recorded against an older main is never reused after main moves (org, 2026-12-02)."""
+    return (tree, base_sha)
+
+
+def find_pass(path: Path, key: tuple) -> dict | None:
+    """The newest writer-shaped PASS row (is_pass_row) whose reuse_key equals `key`, else None.
+    LedgerError propagates: an unreadable ledger is a refusal, never a miss."""
+    hits = [r for r in read_rows(path)
+            if is_pass_row(r) and reuse_key(r.get("tree"), r.get("base_sha")) == key]
+    return hits[-1] if hits else None
+
+
+REUSED_FIELDS = ("recorded_at", "merged_commit", "branch", "branch_tip", "collected", "passed",
+                 "skipped", "duration_s", "tool_version")
 
 
 def parse_junit(path: Path) -> dict | None:
@@ -524,7 +581,8 @@ def _fail(code: str, message: str, **extra) -> int:
                  **extra}, 1)
 
 
-def cmd_run(root: Path, branch: str, base: str, timeout: int, wait: float = 0) -> int:
+def cmd_run(root: Path, branch: str, base: str, timeout: int, wait: float = 0,
+            reuse: bool = False) -> int:
     try:
         common_git = common_dir(root)
     except GitError as e:
@@ -532,7 +590,8 @@ def cmd_run(root: Path, branch: str, base: str, timeout: int, wait: float = 0) -
     ledger = common_git.parent / LEDGER
     try:
         with suite_lock(ledger, branch, wait, lock_keys(root, branch)) as keys:
-            return _run_locked(root, common_git, ledger, branch, base, timeout, keys)
+            return _run_locked(root, common_git, ledger, branch, base, timeout, keys,
+                               reuse=reuse)
     except SuiteLocked as e:
         h = e.holder
         who = (f"pid {h.get('pid', '?')} on branch {h.get('branch', '?')}, "
@@ -680,7 +739,7 @@ def _gate_verdict(cross_model_gate, merge_chain, main: Path, base_sha: str, tip_
 
 
 def _run_locked(root: Path, common_git: Path, ledger: Path, branch: str, base: str,
-                timeout: int, keys: list[str] | None = None) -> int:
+                timeout: int, keys: list[str] | None = None, reuse: bool = False) -> int:
     keys = keys or [branch]
     base_sha = resolve_commit(root, base)
     tip_sha = resolve_commit(root, branch)
@@ -711,6 +770,17 @@ def _run_locked(root: Path, common_git: Path, ledger: Path, branch: str, base: s
     refuse, gate = gate_verdict(common_git.parent, base_sha, tip_sha, merged_commit)
     if refuse:
         return _fail(refuse, gate, **ids)
+    if reuse:
+        # After the stack check, the merge and the gate, all unchanged: reuse skips pytest
+        # only. The key is this merge's (tree, base_sha), with base_sha resolved just above.
+        try:
+            hit = find_pass(ledger, reuse_key(tree, base_sha))
+        except LedgerError as e:
+            return _fail("ledger_unreadable", str(e), **ids)
+        if hit is not None:
+            return _out({"status": "ok", "action": "run", **ids, "recorded": False,
+                         "reused": True, "reused_row": {k: hit.get(k) for k in REUSED_FIELDS},
+                         "ledger": str(ledger), "gate": gate}, 0)
 
     tmp = Path(tempfile.mkdtemp(prefix="suite-record-"))
     wt = tmp / "wt"
@@ -822,6 +892,9 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT)
     run.add_argument("--wait", type=_nonneg, default=0.0,
                      help="seconds to queue behind a running suite (default 0: refuse)")
+    run.add_argument("--reuse", action="store_true",
+                     help="exit 0 without running pytest when a PASS row has this merge's "
+                          "tree and base_sha (reuse_key); the gate still runs")
     run.add_argument("--repo-root", dest="repo_root_sub", default=None)
     chk = sub.add_parser("check")
     chk.add_argument("--tip", required=True)
@@ -834,7 +907,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     root = Path(args.repo_root_sub or args.repo_root)
     if args.command == "run":
-        return cmd_run(root, args.branch, args.base, args.timeout, args.wait)
+        return cmd_run(root, args.branch, args.base, args.timeout, args.wait, args.reuse)
     if args.command == "status":
         return cmd_status(root, args.branch)
     return cmd_check(root, args.tip, args.base)

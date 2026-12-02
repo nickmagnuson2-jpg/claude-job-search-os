@@ -398,7 +398,8 @@ def test_ledger_blank_lines_are_skipped_and_non_objects_refused(sr, repo, tmp_pa
     _branch(repo, "feat", {"tests/test_feat.py": PASSING})
     tree = _merged_tree(repo, "main", "feat")
     (repo / "tools").mkdir()
-    row = json.dumps({"kind": "suite", "verdict": "pass", "tree": tree})
+    # A full writer row: since suite-reuse-1202 a bare {kind, verdict, tree} is not a PASS.
+    row = json.dumps(_writer_row(tree, _git(repo, "rev-parse", "main").stdout.strip()))
     (repo / LEDGER).write_text("\n   \n" + row + "\n\n", encoding="utf-8")
     assert _check(sr, repo, capsys, "feat")[0] == 0
     (repo / LEDGER).write_text(row + "\n[1, 2]\n", encoding="utf-8")
@@ -868,3 +869,200 @@ def test_a_passing_run_names_no_failing_test(sr, repo, tmp_parent, capsys):
     _branch(repo, "good", {"tests/test_good.py": PASSING})
     code, out = _run(sr, repo, capsys, "good", "--base", "main")
     assert code == 0 and out.get("failing", []) == []
+
+
+# ---- suite-reuse-1202: `run --reuse` skips pytest on a PASS row for the same (merged tree,
+# base_sha); the key is defined once, in suite_record.reuse_key (orchestration.md 13:38).
+
+def _no_pytest(sr, monkeypatch):
+    calls = []
+
+    def fake(*a, **k):
+        calls.append(a)
+        raise AssertionError("pytest started under --reuse with a matching PASS row")
+    monkeypatch.setattr(sr, "_run_pytest", fake)
+    return calls
+
+
+def _counting_pytest(sr, monkeypatch):
+    calls = []
+    real = sr._run_pytest
+
+    def counted(*a, **k):
+        calls.append(a)
+        return real(*a, **k)
+    monkeypatch.setattr(sr, "_run_pytest", counted)
+    return calls
+
+
+def test_reuse_returns_the_pass_row_without_running_pytest(sr, repo, tmp_parent, capsys,
+                                                           monkeypatch):
+    _branch(repo, "feat", {"tests/test_feat.py": PASSING})
+    assert _run(sr, repo, capsys, "feat", "--base", "main")[0] == 0
+    first = _ledger_rows(repo)[0]
+    _no_pytest(sr, monkeypatch)
+    code, out = _run(sr, repo, capsys, "feat", "--base", "main", "--reuse")
+    assert code == 0, out
+    assert out["reused"] is True and out["recorded"] is False
+    assert out["tree"] == first["tree"] and out["base_sha"] == first["base_sha"]
+    assert out["reused_row"]["recorded_at"] == first["recorded_at"]
+    assert out["reused_row"]["merged_commit"] == first["merged_commit"]
+    assert len(_ledger_rows(repo)) == 1          # reuse cites the row; it writes none
+
+
+def test_without_reuse_a_matching_row_still_runs_the_suite(sr, repo, tmp_parent, capsys,
+                                                           monkeypatch):
+    _branch(repo, "feat", {"tests/test_feat.py": PASSING})
+    assert _run(sr, repo, capsys, "feat", "--base", "main")[0] == 0
+    calls = _counting_pytest(sr, monkeypatch)
+    code, out = _run(sr, repo, capsys, "feat", "--base", "main")
+    assert code == 0 and out["recorded"] is True and "reused" not in out
+    assert len(calls) == 1 and len(_ledger_rows(repo)) == 2
+
+
+def test_reuse_runs_when_the_base_moved_but_the_merged_tree_did_not(sr, repo, tmp_parent,
+                                                                    capsys, monkeypatch):
+    """Same merged tree, different base commit: the key is (tree, base_sha), so it runs."""
+    _branch(repo, "feat", {"tests/test_feat.py": PASSING})
+    assert _run(sr, repo, capsys, "feat", "--base", "main")[0] == 0
+    old = _ledger_rows(repo)[0]
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "main moves, tree unchanged")
+    assert _merged_tree(repo, "main", "feat") == old["tree"]
+    calls = _counting_pytest(sr, monkeypatch)
+    code, out = _run(sr, repo, capsys, "feat", "--base", "main", "--reuse")
+    assert code == 0 and out["recorded"] is True and out.get("reused") is not True
+    assert len(calls) == 1
+    assert out["base_sha"] == _git(repo, "rev-parse", "main").stdout.strip() != old["base_sha"]
+
+
+def test_reuse_keys_on_the_base_merged_against_not_a_stale_ledger_base(sr, repo, tmp_parent,
+                                                                       capsys, monkeypatch):
+    """Org check, 2026-12-02: a PASS row for the branch against the OLD main must not be reused
+    once main has moved on with real content; the base is resolved now, not read from
+    the ledger."""
+    _branch(repo, "feat", {"tests/test_feat.py": PASSING})
+    assert _run(sr, repo, capsys, "feat", "--base", "main")[0] == 0
+    old = _ledger_rows(repo)[0]
+    (repo / "tests" / "test_main2.py").write_text(PASSING, encoding="utf-8")
+    _git(repo, "add", "tests/test_main2.py")        # not -A: keep the ledger untracked
+    _git(repo, "commit", "-q", "-m", "main moves with content")
+    calls = _counting_pytest(sr, monkeypatch)
+    code, out = _run(sr, repo, capsys, "feat", "--base", "main", "--reuse")
+    assert code == 0 and out.get("reused") is not True and len(calls) == 1
+    assert out["base_sha"] != old["base_sha"] and out["tree"] != old["tree"]
+
+
+def test_reuse_runs_when_the_branch_tree_changed(sr, repo, tmp_parent, capsys, monkeypatch):
+    _branch(repo, "feat", {"tests/test_feat.py": PASSING})
+    assert _run(sr, repo, capsys, "feat", "--base", "main")[0] == 0
+    _git(repo, "checkout", "-q", "feat")
+    # Add ONLY the new test: `_commit` adds with -A, which would commit the untracked ledger
+    # onto feat, and the checkout of main would then delete it.
+    (repo / "tests" / "test_feat2.py").write_text(PASSING, encoding="utf-8")
+    _git(repo, "add", "tests/test_feat2.py")
+    _git(repo, "commit", "-q", "-m", "feat grows")
+    _git(repo, "checkout", "-q", "main")
+    calls = _counting_pytest(sr, monkeypatch)
+    code, out = _run(sr, repo, capsys, "feat", "--base", "main", "--reuse")
+    assert code == 0 and out.get("reused") is not True and len(calls) == 1
+    assert len(_ledger_rows(repo)) == 2
+
+
+@pytest.mark.parametrize("row", [
+    {"kind": "suite", "verdict": "fail"},
+    {"kind": "other", "verdict": "pass"},
+    {"verdict": "pass"},
+])
+def test_reuse_needs_a_suite_pass_row(sr, repo, tmp_parent, capsys, monkeypatch, row):
+    _branch(repo, "feat", {"tests/test_feat.py": PASSING})
+    p = repo / LEDGER
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({**row, "tree": _merged_tree(repo, "main", "feat"),
+                             "base_sha": _git(repo, "rev-parse", "main").stdout.strip()})
+                 + "\n", encoding="utf-8")
+    calls = _counting_pytest(sr, monkeypatch)
+    code, out = _run(sr, repo, capsys, "feat", "--base", "main", "--reuse")
+    assert code == 0 and out.get("reused") is not True and len(calls) == 1
+
+
+def test_reuse_does_not_skip_the_gate(sr, repo, tmp_parent, capsys, monkeypatch):
+    _branch(repo, "feat", {"tests/test_feat.py": PASSING})
+    assert _run(sr, repo, capsys, "feat", "--base", "main")[0] == 0
+    _no_pytest(sr, monkeypatch)
+    monkeypatch.setattr(sr, "gate_verdict", lambda *a: ("gate_refused", "gate says no"))
+    code, out = _run(sr, repo, capsys, "feat", "--base", "main", "--reuse")
+    assert code == 1 and out["code"] == "gate_refused" and out.get("reused") is not True
+
+
+def test_reuse_with_an_unreadable_ledger_refuses(sr, repo, tmp_parent, capsys, monkeypatch):
+    _branch(repo, "feat", {"tests/test_feat.py": PASSING})
+    p = repo / LEDGER
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("not json\n", encoding="utf-8")
+    _no_pytest(sr, monkeypatch)
+    code, out = _run(sr, repo, capsys, "feat", "--base", "main", "--reuse")
+    assert code == 1 and out["code"] == "ledger_unreadable"
+
+
+def test_find_pass_matches_on_reuse_key_and_returns_the_newest(sr, tmp_path):
+    p = tmp_path / "l.jsonl"
+    rows = [_writer_row("T", "B", {"n": 1}), _writer_row("T", "X", {"n": 2}),
+            _writer_row("U", "B", {"n": 3}), _writer_row("T", "B", {"n": 4})]
+    p.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    assert sr.find_pass(p, sr.reuse_key("T", "B"))["n"] == 4
+    assert sr.find_pass(p, sr.reuse_key("T", "Z")) is None
+    assert sr.find_pass(tmp_path / "missing.jsonl", sr.reuse_key("T", "B")) is None
+    assert sr.reuse_key("T", "B") != sr.reuse_key("B", "T")
+
+
+# ---- org 2026-12-02 (L5's pre-push writer guard): a row only counts as a PASS when it
+# carries the fields suite_record's own writer puts on every row. All 180 PASS rows in the
+# live ledger have these 15 (skips_by_reason is on 120: added 11-24, so it is not required).
+
+def _writer_row(tree, base_sha, over=None):
+    row = {"kind": "suite", "verdict": "pass", "tree": tree, "branch": "feat", "base": "main",
+           "base_sha": base_sha, "branch_tip": "a" * 40, "merged_commit": "b" * 40,
+           "collected": 3, "passed": 3, "failed": 0, "errors": 0, "skipped": 0,
+           "duration_s": 1.0, "recorded_at": "2026-12-02T00:00:00+00:00", "tool_version": "1"}
+    row.update(over or {})
+    return {k: v for k, v in row.items() if v is not _DROP}
+
+
+_DROP = object()
+
+
+def test_a_full_writer_row_counts(sr, tmp_path):
+    p = tmp_path / "l.jsonl"
+    p.write_text(json.dumps(_writer_row("T", "B")) + "\n", encoding="utf-8")
+    assert sr.has_pass(p, "T") is True
+    assert sr.find_pass(p, sr.reuse_key("T", "B")) is not None
+
+
+@pytest.mark.parametrize("over", [
+    {"branch_tip": _DROP}, {"base_sha": _DROP}, {"merged_commit": _DROP},
+    {"recorded_at": _DROP}, {"tool_version": _DROP}, {"collected": _DROP},
+    {"passed": _DROP}, {"failed": _DROP}, {"errors": _DROP}, {"skipped": _DROP},
+    {"duration_s": _DROP}, {"branch": _DROP}, {"base": _DROP},
+    {"collected": 0}, {"collected": "3"}, {"collected": True}, {"failed": 1}, {"errors": 2},
+    {"skipped": 3}, {"branch_tip": ""}, {"recorded_at": ""}, {"tool_version": None},
+], ids=lambda o: "-".join(f"{k}={'drop' if v is _DROP else v!r}" for k, v in o.items()))
+def test_a_row_missing_a_writer_field_is_not_a_pass(sr, tmp_path, over):
+    p = tmp_path / "l.jsonl"
+    p.write_text(json.dumps(_writer_row("T", "B", over)) + "\n", encoding="utf-8")
+    assert sr.has_pass(p, "T") is False
+    assert sr.find_pass(p, sr.reuse_key("T", "B")) is None
+
+
+def test_a_hand_written_kind_verdict_tree_row_is_ignored_by_check_and_reuse(
+        sr, repo, tmp_parent, capsys, monkeypatch):
+    tip = _branch(repo, "feat", {"tests/test_feat.py": PASSING})
+    tree = _merged_tree(repo, "main", "feat")
+    base_sha = _git(repo, "rev-parse", "main").stdout.strip()
+    p = repo / LEDGER
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"kind": "suite", "verdict": "pass", "tree": tree,
+                             "base_sha": base_sha}) + "\n", encoding="utf-8")
+    assert _check(sr, repo, capsys, tip)[0] == 1
+    calls = _counting_pytest(sr, monkeypatch)
+    code, out = _run(sr, repo, capsys, "feat", "--base", "main", "--reuse")
+    assert code == 0 and out.get("reused") is not True and len(calls) == 1

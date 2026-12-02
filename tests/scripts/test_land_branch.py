@@ -2737,3 +2737,97 @@ def test_cli_dry_run_without_suite_prints_no_push_command(mp, monkeypatch, capsy
     lb.main(["one", "--merge-push", "--dry-run", "--json"])
     out = json.loads(capsys.readouterr().out)
     assert seen["want_suite"] is False and out["commands"] == []
+
+
+# ---- suite-reuse-1202: merge-push passes --reuse to a checker that accepts it -----------
+
+SUITE_STUB_REUSE = ("import json, os, sys\n"
+                    "if sys.argv[1:] == ['run', '--help']:\n"
+                    "    print('options:\\n  --wait WAIT\\n  --reuse'); sys.exit(0)\n"
+                    "open(os.environ['LB_ARGV_LOG'], 'a').write(json.dumps(['suite', *sys.argv[1:]]) + '\\n')\n"
+                    "print(json.dumps({'status': 'ok', 'reused': os.environ.get('LB_REUSED') == '1'}))\n"
+                    "sys.exit(int(os.environ.get('LB_SUITE_RC', '0')))\n")
+
+
+def _install_reuse_stub(mp):
+    (mp["root"] / "tools" / "suite_record.py").write_text(SUITE_STUB_REUSE)
+    sh(mp["root"], "commit", "-qam", "checkers accept --reuse")
+    sh(mp["root"], "update-ref", "refs/remotes/origin/main", sh(mp["root"], "rev-parse", "HEAD"))
+    mp["base"] = sh(mp["root"], "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("reused", ["1", "0"])
+def test_mp_passes_reuse_and_reports_it(mp, monkeypatch, reused):
+    _install_reuse_stub(mp)
+    monkeypatch.setenv("LB_REUSED", reused)
+    wt, tip = ready_branch(mp, "one", {"one.py": "x = 1\n"})
+    seed_branch_ledgers(wt, tip)
+    rep = run_mp(mp, ["one"], dry_run=False)
+    assert rep["ok"], rep
+    argv = [json.loads(x) for x in Path(os.environ["LB_ARGV_LOG"]).read_text().splitlines()]
+    suite = [a for a in argv if a[:2] == ["suite", "run"]]
+    assert suite and all("--reuse" in a for a in suite)
+    assert rep["suite"]["reused"] is (reused == "1")
+
+
+def test_mp_does_not_pass_reuse_to_a_checker_that_lacks_it(mp):
+    wt, tip = ready_branch(mp, "one", {"one.py": "x = 1\n"})     # SUITE_STUB: --wait only
+    seed_branch_ledgers(wt, tip)
+    rep = run_mp(mp, ["one"], dry_run=False)
+    assert rep["ok"], rep
+    argv = [json.loads(x) for x in Path(os.environ["LB_ARGV_LOG"]).read_text().splitlines()]
+    suite = [a for a in argv if a[:2] == ["suite", "run"]]
+    assert suite and all("--reuse" not in a for a in suite)
+    assert rep["suite"]["reused"] is False
+
+
+def test_a_failed_suite_is_never_reported_reused(mp, monkeypatch):
+    _install_reuse_stub(mp)
+    monkeypatch.setenv("LB_REUSED", "1")
+    monkeypatch.setenv("LB_SUITE_RC", "1")
+    ready_branch(mp, "one", {"one.py": "x = 1\n"})
+    rep = run_mp(mp, ["one"], dry_run=False)
+    assert not rep["ok"] and rep["suite"]["reused"] is False
+
+
+def test_suite_supports_reuse_asks_the_parser(tmp_path):
+    parser = ("import argparse\n"
+              "ap = argparse.ArgumentParser()\nsub = ap.add_subparsers(dest='c')\n"
+              "run = sub.add_parser('run')\n{extra}\nap.parse_args()\n")
+    real = tmp_path / "real.py"
+    real.write_text(parser.format(extra="run.add_argument('--reuse', action='store_true')"))
+    other = tmp_path / "other.py"
+    other.write_text('# "--reuse" one day\n' + parser.format(extra="run.add_argument('--wait')"))
+    assert lb.suite_supports_reuse(real) is True
+    assert lb.suite_supports_reuse(other) is False
+    assert lb.suite_supports_wait(other) is True and lb.suite_supports_wait(real) is False
+    assert lb.suite_supports_reuse(tmp_path / "missing.py") is False
+
+
+def test_the_real_suite_record_accepts_reuse():
+    assert lb.suite_supports_reuse(Path(lb.__file__).resolve().parent / "suite_record.py")
+
+
+@pytest.mark.parametrize("out,want", [
+    ('{"status": "ok", "reused": true}\n', True),
+    ('noise\n{"status": "ok", "reused": true}\n', True),
+    ('{"status": "ok", "reused": false}\n', False),
+    ('{"status": "ok", "recorded": true}\n', False),
+    ('{"reused": "true"}\n', False),
+    ('[1]\n', False),
+    ('not json\n', False),
+    ('', False),
+])
+def test_suite_reused_reads_the_last_json_line(out, want):
+    assert lb.suite_reused(out) is want
+
+
+def test_land_branch_never_builds_the_reuse_key():
+    """One definition (brief L1): the key is suite_record.reuse_key; land_branch only passes
+    --reuse to the main checkout's suite_record and must not compute or read a key itself."""
+    import ast
+    src = Path(lb.__file__).read_text(encoding="utf-8")
+    called = {n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", None)
+              for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Call)}
+    assert not called & {"reuse_key", "find_pass", "has_pass", "is_pass_row", "merged_tree"}
+    assert '"--reuse"' in src
