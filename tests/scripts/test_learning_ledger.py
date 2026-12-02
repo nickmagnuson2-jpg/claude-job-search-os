@@ -987,3 +987,42 @@ def test_the_snapshot_plist_runs_snapshot_and_is_optional():
     assert "install: default" not in text      # optional: Nick arms it
     import plistlib
     assert plistlib.loads(text.encode())["Label"] == "com.nickmagnuson.jobsearch.learning-snapshot"
+
+
+# --- L3 unit 9 (swarm 120226): the detector lane, read-only, from the newest dated file. ---
+
+def _detector_file(root, day, fires):
+    d = root / "output" / "detector-runs"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{day}.json").write_text(_json.dumps({"date": day, "fires": fires}), encoding="utf-8")
+
+
+def test_the_detector_lane_reads_the_newest_file_and_is_never_due(tmp_path):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    fire = {"rule": "feedback_a.md", "session": "s1", "line": "x", "match": "x",
+            "occurrences_before": 1, "key": "k1"}
+    _detector_file(tmp_path, "2026-11-30", [fire])
+    _detector_file(tmp_path, "2026-12-01", [fire, dict(fire, key="k2")])
+    report = ll.collect(tmp_path, mem)
+    lane = report["lanes"]["detector"]
+    assert lane["records"] == 2 and lane["due"] == 0 and lane["open"] == 2
+    rec = [r for r in report["records"] if r["lane"] == "detector"][0]
+    assert rec["when"] == "2026-12-01" and "proposed" in rec["evidence"]
+    assert rec["ref"].startswith("feedback_a.md:")
+
+
+def test_no_detector_folder_is_an_absent_lane(tmp_path):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    assert "detector" in ll.collect(tmp_path, mem)["absent"]
+
+
+def test_an_unreadable_newest_detector_file_is_a_defect_record_not_a_crash(tmp_path):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    d = tmp_path / "output" / "detector-runs"
+    d.mkdir(parents=True)
+    (d / "2026-12-01.json").write_text("{not json", encoding="utf-8")
+    recs = [r for r in ll.collect(tmp_path, mem)["records"] if r["lane"] == "detector"]
+    assert len(recs) == 1 and "defect" in recs[0]["evidence"] and recs[0]["due"] is False

@@ -636,3 +636,37 @@ def test_an_exit1_record_line_never_counts_as_a_fire(tmp_path, key):
     rule(tmp_path, "feedback_a.md", sig=r"\bNEEDLE\b", control="NEEDLE here")
     t = _transcript(tmp_path, "s1.jsonl", f"  {key}: tests/scripts/x.py NEEDLE")
     assert dr.scan(tmp_path, [t])["fires"] == []
+
+
+# ---------------------------------------------------------------- L3 unit 9 (swarm 120226)
+# The nightly detector-scan appended full JSON to a 26.6 MB launchd log that nothing read
+# (kb-deep-dive.md F7: 8,157 proposed fires per run reached no record). --out-dir writes the full
+# report to a dated file and prints ONE summary line; learning_ledger reads the newest file.
+
+def test_out_dir_writes_a_dated_file_and_prints_one_line(tmp_path, capsys):
+    rule(tmp_path, "feedback_a.md", sig=r"\bNOT FOUND\b", control="NOT FOUND")
+    (tmp_path / "s1.jsonl").write_text("NOT FOUND here", encoding="utf-8")
+    out_dir = tmp_path / "runs"
+    code = dr.main(["--memory-dir", str(tmp_path), "--transcripts", str(tmp_path),
+                    "--out-dir", str(out_dir), "--today", "2026-12-02"])
+    assert code == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert len(lines) == 1 and "fires 1" in lines[0] and "2026-12-02.json" in lines[0]
+    report = json.loads((out_dir / "2026-12-02.json").read_text(encoding="utf-8"))
+    assert len(report["fires"]) == 1 and report["fires"][0]["key"]
+    assert report["date"] == "2026-12-02"
+
+
+def test_out_dir_with_json_still_prints_one_line_not_the_report(tmp_path, capsys):
+    rule(tmp_path, "feedback_a.md", sig=r"\berror\b", control="an error")
+    dr.main(["--memory-dir", str(tmp_path), "--out-dir", str(tmp_path / "runs"), "--json",
+             "--today", "2026-12-02"])
+    assert len(capsys.readouterr().out.strip().splitlines()) == 1
+
+
+def test_a_fire_key_is_stable_across_runs(tmp_path):
+    rule(tmp_path, "feedback_a.md", sig=r"\bNOT FOUND\b", control="NOT FOUND")
+    (tmp_path / "s1.jsonl").write_text("NOT FOUND here", encoding="utf-8")
+    a = dr.scan(tmp_path, [tmp_path / "s1.jsonl"])["fires"][0]["key"]
+    b = dr.scan(tmp_path, [tmp_path / "s1.jsonl"])["fires"][0]["key"]
+    assert a == b
