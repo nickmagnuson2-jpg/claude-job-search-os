@@ -572,3 +572,41 @@ def test_the_word_done_later_in_a_title_does_not_finish_a_section(tmp_path, caps
     d = _ws(tmp_path, [_heading("2026-11-28 12:10", "S1: unit 2 done; unit 3 next")])
     sw.main(_args(tmp_path, d, "--json"))
     assert json.loads(capsys.readouterr().out)["finished"] == []
+
+
+# --- U4 (swarm-120126 L7c): the tick writes a generated org-watch file --------------------------
+
+def test_write_state_holds_the_same_text_view_as_stdout(tmp_path, capsys):
+    d = _done_ws(tmp_path)
+    st = tmp_path / "org-watch.md"
+    sw.main(_args(tmp_path, d, "--write-state", str(st)))
+    out = capsys.readouterr().out.strip("\n").splitlines()
+    body = st.read_text(encoding="utf-8")
+    assert body.startswith(sw.STATE_BANNER)
+    block = body.split("```\n", 1)[1].rsplit("\n```", 1)[0].splitlines()
+    assert block == out and any(l.startswith("S10 ") for l in block)
+    assert [x.name for x in tmp_path.iterdir() if x.name.startswith(".")] == []
+
+
+def test_write_state_with_json_still_writes_the_text_view(tmp_path, capsys):
+    d = _done_ws(tmp_path)
+    st = tmp_path / "org-watch.md"
+    sw.main(_args(tmp_path, d, "--json", "--write-state", str(st)))
+    json.loads(capsys.readouterr().out)  # stdout stays pure JSON
+    assert "finished (hidden, --all shows): S1 S2" in st.read_text(encoding="utf-8")
+
+
+def test_write_state_refuses_org_state_md(tmp_path, capsys):
+    d = _done_ws(tmp_path)
+    target = tmp_path / "org-state.md"
+    target.write_text("the org's own notes\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as e:
+        sw.main(_args(tmp_path, d, "--write-state", str(target)))
+    assert e.value.code == 2 and "never writes org-state.md" in capsys.readouterr().err
+    assert target.read_text(encoding="utf-8") == "the org's own notes\n"
+
+
+def test_write_state_failure_exits_2(tmp_path, capsys):
+    d = _done_ws(tmp_path)
+    rc = sw.main(_args(tmp_path, d, "--write-state", str(tmp_path / "missing" / "org-watch.md")))
+    assert rc == 2 and "state not written:" in capsys.readouterr().err
