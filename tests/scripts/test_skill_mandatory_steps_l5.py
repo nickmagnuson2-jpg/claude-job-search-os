@@ -101,3 +101,22 @@ def test_sm9_voice_hook_block_message_requires_a_sourced_rewrite(monkeypatch, tm
     assert "transcript" in lowered and "dictation" in lowered
     assert "never a new claim" in lowered
     assert "re-check every claim in the rewritten sentence" in lowered
+
+
+# --- SM-8: read the transcript line before a remembered quote drives a decision ---
+
+SM8_LABEL = "**Check a quote before it drives a decision (mandatory):**"
+
+
+def test_sm8_debrief_reads_the_transcript_line_before_a_quote_drives_a_decision():
+    """The check sits in Step 5, where the interviewer-signal and next-step read is made."""
+    step5 = _between(_skill("debrief"), "### Step 5: Final scores + interviewer signal",
+                     "### Step 6:")
+    assert SM8_LABEL in step5
+    step = step5.split(SM8_LABEL, 1)[1].split("\n\n", 1)[0]
+    lowered = step.lower()
+    assert "read the transcript line" in lowered
+    # Both directions fired (2026-06-30 transcript wrong; 2026-08-26 recollection wrong).
+    assert "neither" in lowered and "authoritative" in lowered
+    assert "decision" in lowered and "system change" in lowered
+    assert "SM-8" in step
