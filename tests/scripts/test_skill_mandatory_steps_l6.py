@@ -42,3 +42,28 @@ def test_sm10_cold_outreach_guardrail_requires_ask_in_first_paragraph():
     assert "6. **The ask is in the first paragraph (mandatory).**" in guard
     assert "More than one: move the ask up" in guard
     assert "say so in the Step 8 block" in guard
+
+
+# --- SM-16: prior calls and governing instructions before drill content (/prep-interview) ---
+
+def test_sm16_prior_calls_step_sits_before_context_load():
+    text = _skill("prep-interview")
+    step = _between(text, "### Step 1c: Prior Calls and Governing Instructions (mandatory", "### Step 2: Load Context")
+    assert "data/voice-corpus/granola/*<slug>*.md" in step
+    assert "coaching/progress/*<slug>*.md" in step
+    assert "Do not build a drill plan from company research alone" in step
+    assert "the process lines win" in step
+
+
+def test_sm16_prep_doc_first_section_carries_the_process_source():
+    glance = _between(_skill("prep-interview"), "## At a Glance\n", "## 15-Second Pitch")
+    assert "| Process source |" in glance
+    assert "### Governing Instructions" in glance
+
+
+# --- SM-17: no in-room interest statement prescribed (/prep-interview) ---
+
+def test_sm17_closing_strategy_never_prescribes_an_interest_statement():
+    closing = _between(_skill("prep-interview"), "## Closing Strategy\n", "## Questions to Ask")
+    assert "Never prescribe an in-room statement of interest" in closing
+    assert "follow-up note" in closing

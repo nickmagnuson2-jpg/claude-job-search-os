@@ -56,6 +56,17 @@ Set these before loading context; they gate which sections the prep produces. Ca
 2. **Round-type branch.** If the context signals a detail/PEI-style round (deep behavioral drilling, "go deep on one story", McKinsey-style) set `pei-round = true` (drives Agent 1 PEI Deep-N and the Drill Plan in Step 4d). If the call is a discovery / first-call / recruiter screen set `discovery = true` (drives the "What I'm Testing About Me" block in Step 4e).
 3. **Audience-fluency (C1).** If the interviewer's professional background is known (company-notes, pipeline, or research, e.g. ex-MBB/consulting), flag their fluency and pass it to Agent 2. MBB/consulting-fluent means the prep deploys structure AND updates it (never "drop the consulting voice"); operator/founder without that background keeps the "don't perform structure" guidance.
 
+### Step 1c: Prior Calls and Governing Instructions (mandatory, before any drill content)
+
+Research about the company is not evidence about the interview. The recruiter or logistics call usually states the format, and that recording is the one nobody re-opens. Before Step 2:
+
+1. **List every call already held with this company.** Check, in this order: `ls data/voice-corpus/granola/*<slug>*.md` (raw transcripts, the `/granola-pull` path), `ls coaching/progress/*<slug>*.md` (debriefs), the `## YYYY-MM-DD` entries in `data/company-notes/<slug>.md`, and this company's rows in `data/networking.md`. If a call is known but no transcript is on disk, pull it with `/granola-pull` before going on. Print the list, one line per call: date, who, file read (or "no transcript, <reason>").
+2. **Read each transcript or email that describes the process**: format, number and order of rounds, interviewer roles, case or no case, what is being evaluated. Quote the lines verbatim.
+3. **Instructions that live only in Gmail, a DM or a screenshot are saved verbatim to `output/<slug>/MMDDYY-process-instructions.md` first.** If none are on disk or findable, ask the user where the process was described before choosing any drill content. Do not build a drill plan from company research alone.
+4. **Carry it forward.** The verbatim process lines go into the prep doc's first section (the `Process source` row and `### Governing Instructions` block under At a Glance), and into the Agent 1 and Agent 3 prompts as fixed facts. When the process lines and the research disagree on what will be asked, the process lines win, and the doc says so.
+
+Origin: skills-maintenance row SM-16 (2026-08-13: a recruiter call said the round was "all about product" and "a little bit of a case study"; an eight-concept technical drill plan was built the same morning from research without reading it, and six days of drilling followed. 2026-09-16: a client take-home ran an hour with its brief only in Gmail).
+
 ### Step 2: Load Context (parallel)
 
 Read the following in parallel — skip any that don't exist:
@@ -379,7 +390,8 @@ The scan is exactly three things, and the prep doc must be structured so all thr
 
 ## Closing Strategy
 [How to close the call — what to ask, what to confirm, how to leave a strong impression]
-[Specific suggested closing move for [interview type] at [Company]]
+[Specific suggested closing move for [interview type] at [Company]: a question about timing and next steps is fine]
+[Never prescribe an in-room statement of interest ("say you want to move forward", "verdict first"). The user states interest in the follow-up note, not in the room; that is their call. Origin: skills-maintenance row SM-17, 2026-10-02.]
 
 ## Questions to Ask — [Interview Type] at [Company]
 [5–7 strong questions tailored to this interview type and company. For each: the question + one-line note on what it signals.]
@@ -610,6 +622,10 @@ After the interview: `/debrief` to log session and update coached answers
 | Date | [date or "TBD"] |
 | Key contact | [if known from pipeline or research] |
 | CV used | [filename or "not specified"] |
+| Process source | [each call or email from Step 1c that describes the format: date + file, or "none found, asked the user"] |
+
+### Governing Instructions
+[The verbatim lines from Step 1c about format, rounds, interviewer roles and what is evaluated, each with its source file. Empty only when Step 1c found none and the user confirmed there are none.]
 
 [IF INCONSISTENCIES FOUND IN STEP 3b]:
 ## ⚠️ Consistency Warnings
