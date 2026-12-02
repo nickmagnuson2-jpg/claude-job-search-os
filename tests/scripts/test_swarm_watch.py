@@ -848,3 +848,76 @@ def test_heavy_processes_sees_interpreter_options_module_and_env_forms(cmd, kind
 ])
 def test_heavy_processes_still_ignores_mentions(cmd):
     assert sw.heavy_processes(f"  502 00:10 {cmd}\n") == []
+
+
+# --- U12 (swarm L7c): tests for the survivors of the mutation run at the U11 tip ----------------
+
+def test_ps_output_returns_the_text_on_success(monkeypatch):
+    class R:
+        returncode, stdout = 0, "  1 00:01 init\n"
+    monkeypatch.setattr(sw.subprocess, "run", lambda *a, **k: R())
+    assert sw._ps_output() == "  1 00:01 init\n"
+
+
+def test_heavy_processes_skips_short_and_non_pid_lines():
+    ps = ("\n   \n12 00:01\nabc 00:01 python3 tools/mutation_check.py x\n"
+          "501 01:00 python3 tools/mutation_check.py x\n")
+    assert [r["pid"] for r in sw.heavy_processes(ps)] == [501]
+
+
+@pytest.mark.parametrize("cmd", [
+    "timeout -k 5 600 python3 tools/codex_verify.py --model fable",
+    "timeout -s KILL 600 python3 tools/codex_verify.py",
+    "timeout --foreground 600 python3 tools/codex_verify.py",
+])
+def test_heavy_processes_reads_timeout_options(cmd):
+    (row,) = sw.heavy_processes(f"  601 00:05 {cmd}\n")
+    assert row["kind"] == "codex_verify" and row["args"].startswith("tools/codex_verify.py")
+
+
+@pytest.mark.parametrize("cmd", [
+    "python3 -c tools/mutation_check.py",       # -c runs a string, not that file (3.F2)
+    "python3 -X utf8",                           # nothing after the options
+    "python3",
+])
+def test_heavy_processes_ignores_c_strings_and_bare_interpreters(cmd):
+    assert sw.heavy_processes(f"  602 00:05 {cmd}\n") == []
+
+
+def test_closeout_skips_a_bad_json_line_without_counting_it(tmp_path):
+    les = tmp_path / "lessons.jsonl"
+    les.write_text("not json\n" + json.dumps({"session": "proj-a1-abc123"}) + "\n{broken\n", encoding="utf-8")
+    co = sw.closeout(tmp_path, les, ["proj-a1-abc123"], "")
+    assert co["sessions"][0]["lessons"] == 1
+
+
+def test_failed_heartbeat_write_leaves_no_tmp_file(tmp_path, monkeypatch):
+    def fail(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(sw.os, "replace", fail)
+    p = tmp_path / "org-heartbeat.txt"
+    assert sw.write_heartbeat([p], "ORG t") == [str(p)]
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_failed_state_write_leaves_no_tmp_file(tmp_path, monkeypatch):
+    def fail(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(sw.os, "replace", fail)
+    assert sw.write_state(tmp_path / "org-watch.md", ["line"]) is not None
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_processes_says_none_only_when_there_are_none(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(sw, "_ps_output", lambda: "  1 00:01 /sbin/launchd\n")
+    sw.main(_hb_args(tmp_path, "--processes"))
+    assert "proc: none of mutation_check, suite_record, codex_verify" in capsys.readouterr().out
+    monkeypatch.setattr(sw, "_ps_output", lambda: "  9 00:01 python3 tools/suite_record.py run\n")
+    sw.main(_hb_args(tmp_path, "--processes"))
+    assert "proc: none of" not in capsys.readouterr().out
+
+
+def test_clean_closeout_prints_no_processes_or_lock_line(tmp_path, monkeypatch, capsys):
+    rc, out, _ = _co(tmp_path, monkeypatch, capsys)
+    assert rc == 0 and "closeout: OK" in out
+    assert "closeout: processes left" not in out and "closeout: suite lock" not in out

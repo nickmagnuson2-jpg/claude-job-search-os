@@ -1598,3 +1598,16 @@ def test_an_existing_org_cron_file_is_kept_on_a_later_launch(run_dir, monkeypatc
     ls.main([str(p), "--org", "proj-org", "--dry-run", "--repo", str(run_dir.parents[1])])
     assert _cron(run_dir) == "the org's current tick\n"
     assert "kept existing" in capsys.readouterr().out
+
+
+def test_write_org_cron_says_what_it_did(tmp_path):
+    """U12 (mutation at the U11 tip): main prints this line, so it must name the file written."""
+    prompts = tmp_path / "prompts"
+    prompts.mkdir()
+    brief = tmp_path / "output" / "swarm-010126" / "brief.md"
+    brief.parent.mkdir(parents=True)
+    brief.write_text("x\n", encoding="utf-8")
+    first = ls.write_org_cron(prompts, "proj-org", tmp_path, brief, "output/swarm-010126/brief.md")
+    assert first == f"wrote {prompts / ls.ORG_CRON_FILE}"
+    assert ls.write_org_cron(prompts, "proj-org", tmp_path, brief, "output/swarm-010126/brief.md") \
+        == f"kept existing {prompts / ls.ORG_CRON_FILE}"
