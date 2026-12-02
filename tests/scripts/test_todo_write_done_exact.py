@@ -8,7 +8,6 @@ import json
 import os
 import subprocess
 import sys
-from datetime import date
 
 import pytest
 
@@ -17,7 +16,10 @@ from conftest import REPO_ROOT, TOOLS_DIR, write_fixture
 sys.path.insert(0, str(TOOLS_DIR))
 import todo_write as tw  # noqa: E402
 
-TODAY = date.today().isoformat()
+# `done` stamps the 04:00 logical day; computing the expectation any other way fails
+# every run between midnight and 04:00.
+import todo_read  # noqa: E402
+TODAY = todo_read.logical_today().isoformat()
 ACTIVE_HEAD = "| Task | Priority | Due | Status | Notes |\n|---|---|---|---|---|\n"
 DONE_HEAD = "| Task | Priority | Completed | Notes |\n|---|---|---|---|\n"
 FILE = ("# To-Dos\n\n## Active\n\n" + ACTIVE_HEAD +

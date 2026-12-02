@@ -488,7 +488,9 @@ def cmd_done(args: list[str], todos_path: Path) -> None:
         out_error("Usage: done <task_fragment>")
 
     fragment = args[0].lower()
-    today_str = date.today().strftime("%Y-%m-%d")
+    # The 04:00 logical day every daily tool reads (todo_read.logical_today), so a to-do
+    # closed after midnight counts toward the day being worked, not the calendar date.
+    today_str = todo_read.logical_today().strftime("%Y-%m-%d")
 
     content, lines = load_todos(todos_path)
 
