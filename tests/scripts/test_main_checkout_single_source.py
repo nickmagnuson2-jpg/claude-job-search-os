@@ -34,6 +34,10 @@ ALLOWED = {
         "reads git's per-worktree admin dir for cleanup, not the main checkout",
     ("mutation_check.py", "_is_linked_worktree"):
         "a yes/no predicate (git-dir != git-common-dir) that fails closed, not a locator",
+    ("shell_writes.py", "_linked_worktree_of"):
+        "a yes/no predicate: is `root` a linked worktree of the `main` it is given, read both "
+        "ways from git's own files (no subprocess, safe in a hook). Its callers take main from "
+        "vault_paths.main_checkout; it never locates main itself",
 }
 
 
