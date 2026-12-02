@@ -698,7 +698,13 @@ def test_known_conflict_line_passes_the_banned_phrase_hook():
     """O10: Step 5 writes this line into Voice Rules. Filled with a banned phrase, it
     must pass check_banned_phrase.py, or the hook blocks the reference Write."""
     import check_banned_phrase as cbp
-    table = cbp.load_table(cbp.TABLE_PATH)
+    # The tables the hook loads (main(): shipped table with allow_empty, plus the
+    # owner's private table). The shipped table ships with no rows and the private
+    # one exists only in the owner's checkout, so the row this test needs is planted
+    # here through the hook's own grammar: the test passes the same on any clone.
+    table = (cbp.load_table(cbp.TABLE_PATH, allow_empty=True) + cbp.load_private_table()
+             + cbp.parse_rows("load[\\s\\-_–—]?bearing\tall\tthe thing that matters\n",
+                              "planted row"))
     line = _known_conflict_template().replace("<pattern>", "load-bearing")
     body = "# Voice Reference\n\n## Voice Rules\n\n- " + line + "\n"
     assert cbp.violations("framework/voice-reference.md", body, table) == []
