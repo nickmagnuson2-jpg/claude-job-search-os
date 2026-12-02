@@ -594,3 +594,33 @@ def test_a_filled_log_in_main_does_not_clear_an_unfilled_worktree_log(tmp_path):
     log(main, FILLED)
     rel = log(wt, "# Build log\nreader: Casey Doe\n")
     assert _decide_from(wt, draft(attach=["/tmp/p.pdf"], artifact=rel)) != "None"
+
+
+def _cv_in(root: Path) -> Path:
+    """A rendered CV for the profile name Casey Doe (stem 'doe'), PDF with its RenderCV YAML."""
+    (root / "output" / "acme").mkdir(parents=True, exist_ok=True)
+    (root / "output" / "acme" / "102626-doe.yaml").write_text("cv: {}")
+    cv = root / "output" / "acme" / "102626-doe.pdf"
+    cv.write_bytes(b"%PDF")
+    return cv
+
+
+def test_a_rendered_cv_built_in_the_worktree_passes_with_the_profile_in_main(tmp_path):
+    """Fable run 10 F1: the CV name comes from the main checkout's profile (gitignored, the
+    only copy); the CV itself is found under the draft's own tree."""
+    main, wt = _linked_worktree(tmp_path)
+    (main / "data").mkdir()
+    (main / "data" / "profile.md").write_text("# Profile\n\n- **Name:** Casey Doe\n")
+    cv = _cv_in(wt)
+    assert _decide_from(wt, draft(attach=[str(cv)])) == "None"
+
+
+def test_a_profile_only_in_the_worktree_does_not_name_the_cv(tmp_path):
+    """The CV name is read where the profile and bio file are read, the main checkout, so a
+    stray worktree copy of data/profile.md does not excuse an attachment (run 10 F1)."""
+    main, wt = _linked_worktree(tmp_path)
+    (wt / "data").mkdir()
+    (wt / "data" / "profile.md").write_text("# Profile\n\n- **Name:** Casey Doe\n")
+    cv = _cv_in(wt)
+    out = _decide_from(wt, draft(attach=[str(cv)]))
+    assert out.startswith("BLOCKED check_draft_artifact") and "102626-doe.pdf" in out, out
