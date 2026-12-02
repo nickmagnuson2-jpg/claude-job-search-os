@@ -149,7 +149,24 @@ def test_split_refuses_second_run(tmp_path):
 
 # ── check ────────────────────────────────────────────────────────────────────
 
-def test_check_consistent_holdout_passes(tmp_path):
+def _pin_gate(monkeypatch, tmp_path):
+    """Pin the gate setup_voice.check() scores with to a tmp reference holding the
+    owner's paste, and the phrase list to a missing tmp file. Unpinned, gate_hits
+    reads the main checkout's private framework/voice-reference.md and
+    data/user-phrases.txt, so these tests passed only where the owner's files are
+    installed (Fable 2026-12-01 F1, F2 on voice-corpus-1129)."""
+    cdv = sv.check_draft_voice
+    pin = tmp_path.parent / (tmp_path.name + "-pinned-gate")  # outside the corpus folder
+    pin.mkdir()
+    ref = pin / "voice-reference.md"
+    ref.write_text("# Voice\n\n" + cdv.owner_gate_text(), encoding="utf-8")
+    monkeypatch.setattr(cdv, "VOICE_REFERENCE", ref)
+    monkeypatch.setitem(cdv.load_user_table.__globals__, "USER_TABLE_PATH",
+                        pin / "no-user-list.txt")
+
+
+def test_check_consistent_holdout_passes(monkeypatch, tmp_path):
+    _pin_gate(monkeypatch, tmp_path)
     _write_corpus(tmp_path, [_plain(i) for i in range(8)])
     sv.split(tmp_path, k=3)
     report = sv.check(tmp_path)
@@ -172,7 +189,8 @@ def test_check_planted_off_voice_email_is_flagged(tmp_path):
     assert by_body["01-email.md"]["in_range"] < sv.MIN_IN_RANGE
 
 
-def test_check_reports_gate_hits_on_users_own_email(tmp_path):
+def test_check_reports_gate_hits_on_users_own_email(monkeypatch, tmp_path):
+    _pin_gate(monkeypatch, tmp_path)
     _write_corpus(tmp_path, [_plain(i) for i in range(6)])
     hold = tmp_path / "holdout"
     _write_corpus(hold, [_plain(10).replace("Thanks", "I genuinely appreciated it. Thanks")])
@@ -182,7 +200,8 @@ def test_check_reports_gate_hits_on_users_own_email(tmp_path):
     assert any("genuinely" in h for h in hits)
 
 
-def test_check_reports_stacked_really(tmp_path):
+def test_check_reports_stacked_really(monkeypatch, tmp_path):
+    _pin_gate(monkeypatch, tmp_path)
     _write_corpus(tmp_path, [_plain(i) for i in range(6)])
     hold = tmp_path / "holdout"
     _write_corpus(hold, [_plain(10) + " I really liked it and really mean it."])
