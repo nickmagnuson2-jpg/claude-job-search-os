@@ -120,3 +120,43 @@ def test_sm8_debrief_reads_the_transcript_line_before_a_quote_drives_a_decision(
     assert "neither" in lowered and "authoritative" in lowered
     assert "decision" in lowered and "system change" in lowered
     assert "SM-8" in step
+
+
+# --- SM-25: /verify lists the active review exceptions, read from the gate's constants ---
+# One definition: the exception windows are cross_model_gate.py's `*_UNTIL = date(...)`
+# constants. The skill names each constant and never retypes its date, so the skill and
+# the gate cannot disagree about which exceptions exist or when they end.
+
+import re as _re
+
+GATE_SRC = ROOT / "tools" / "cross_model_gate.py"
+_UNTIL_RE = _re.compile(r"^([A-Z][A-Z0-9_]*_UNTIL)\s*=\s*date\((\d{4}),\s*(\d{1,2}),\s*(\d{1,2})\)",
+                        _re.MULTILINE)
+
+
+def _gate_exceptions() -> dict[str, str]:
+    found = {m.group(1): f"{int(m.group(2)):04d}-{int(m.group(3)):02d}-{int(m.group(4)):02d}"
+             for m in _UNTIL_RE.finditer(GATE_SRC.read_text(encoding="utf-8"))}
+    assert found, "no *_UNTIL exception constants parsed from cross_model_gate.py"
+    return found
+
+
+def test_sm25_verify_skill_names_every_gate_exception_constant():
+    text = _skill("verify")
+    section = _between(text, "**Active review exceptions (read the gate, not this file):**", "\n\n")
+    for name in _gate_exceptions():
+        assert f"`{name}`" in section, f"/verify does not name {name}"
+    assert "SM-25" in section
+
+
+def test_sm25_verify_skill_never_retypes_an_exception_date():
+    text = _skill("verify")
+    for name, iso in _gate_exceptions().items():
+        assert iso not in text, f"/verify retypes {name}'s date {iso}; name the constant instead"
+
+
+def test_sm25_verify_skill_does_not_say_fable_never_counts_unconditionally():
+    """The sentence that disagreed with the gate during the sole-reviewer window."""
+    text = _skill("verify")
+    assert "and `fable` never counts toward the total." not in text
+    assert "so Fable alone does not." not in text

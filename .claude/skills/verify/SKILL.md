@@ -69,7 +69,19 @@ bar, and the next converged in two once the bar was written down. A reviewer ask
 find bypasses with no stopping rule always finds one. Codex refuses bypass-hunting prompts
 under OpenAI's cyber filter, but answers the same review framed as correctness and
 regression against the stated bar. Guard changes need an OpenAI review AND an xAI review to
-clear the gate (`cross_model_gate.py` counts model families), so Fable alone does not.
+clear the gate (`cross_model_gate.py` counts model families), so outside an active review
+exception (below), Fable alone does not.
+
+**Active review exceptions (read the gate, not this file):** the gate can let Fable, the
+author's own family, fill review slots for a dated window after an owner ruling. Each
+window is a constant in `tools/cross_model_gate.py`: `FABLE_STANDIN_UNTIL` (Fable fills
+one slot; at least one family outside Anthropic is still needed) and `FABLE_SOLE_UNTIL`
+(Fable fills every slot, and each push it clears is recorded in the sole ledger). This
+file never types their dates. To see which are active today, read those constants or the
+`GATE:` line `codex_verify.py` prints; when the two disagree with this text, the gate is
+right. Origin: skills-maintenance row SM-25 (the banner and the gate disagreed;
+occurrences 6). A test (`tests/scripts/test_skill_mandatory_steps_l5.py`) fails when a
+new `*_UNTIL` constant is not named here.
 
 ## Reader review: a finished document someone will read
 
@@ -211,7 +223,8 @@ it. This section holds only what the gate cannot know.
 0. **Choose reviewers against the `GATE:` line, before dispatch.** `codex_verify.py` prints
    to stderr what the gate will demand for `--paths`: the tier, how many families outside
    Anthropic it needs, and whether this run counts. Enforcement machinery needs both
-   `codex` and `grok`, and `fable` never counts toward the total. A review row records
+   `codex` and `grok`; `fable` counts toward the total only inside an active review
+   exception (see "Active review exceptions" above). A review row records
    the tree it read (`tree`); it covers a push only when that equals the pushed tip's
    tree, so a commit after a review voids it unless the tree is unchanged (a message
    amend or same-tree re-commit keeps it). Rows with no `tree` predate 2026-11-16 and
