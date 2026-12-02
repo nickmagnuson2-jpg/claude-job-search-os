@@ -57,6 +57,130 @@ DISPOSITION_OPEN = "open"
 DISPOSITION_DONE = "promoted"
 DISPOSITION_TERMINAL = "terminal"
 
+# ---------------------------------------------------------------- disposition vocabulary
+# THE ONE DEFINITION (L3, swarm 120226; Nick 2026-12-02 14:22 item 5: "disposition required for
+# every lesson at swarm close-out"; item 7: "fix the structural causes that cause lessons to be
+# captured but never closed"). swarm_lessons_write and launch_swarm import these names; a
+# single-source test pins that neither defines its own copy.
+#   kind      detail it requires                      the record then reads as
+#   bump      the rule file it is a fire of           promoted (memory_write bumps the count)
+#   new-rule  the rule file name it should become     promoted (a rule to write)
+#   skill     the skill or backlog row it routes to   promoted (a step to add)
+#   drop      the reason it needs no action           terminal
+#   fixed     a commit sha or file:line that fixed it terminal
+DISPOSITION_KINDS = {
+    "bump": DISPOSITION_DONE,
+    "new-rule": DISPOSITION_DONE,
+    "skill": DISPOSITION_DONE,
+    "drop": DISPOSITION_TERMINAL,
+    "fixed": DISPOSITION_TERMINAL,
+}
+_RULE_FILE_RE = re.compile(r"^(?:feedback|reference|project|user)_[a-z0-9_]+\.md$")
+_EVIDENCE_RE = re.compile(r"\b[0-9a-f]{7,40}\b|\S+:\d+")
+MIN_DROP_REASON = 12
+# Lessons of swarms dated on or after this day need a disposition before the next launch
+# (org note 2199.F12: old rows are defined by swarm id, never by the field being absent).
+DISPOSITION_REQUIRED_FROM = "2026-12-02"
+SEAL_TAG = "learning_ledger.disposition.v1"
+
+
+def disposition_defects(kind: str, detail: str) -> list[str]:
+    """Every reason a (kind, detail) pair is not a valid disposition; [] when it is."""
+    detail = (detail or "").strip()
+    if kind not in DISPOSITION_KINDS:
+        return [f"disposition: {kind!r} is not one of {'|'.join(DISPOSITION_KINDS)}"]
+    if not detail:
+        return [f"disposition {kind}: detail missing"]
+    if kind in ("bump", "new-rule") and not _RULE_FILE_RE.match(detail):
+        return [f"disposition {kind}: {detail!r} is not a rule file name like feedback_x.md"]
+    if kind == "drop" and len(detail) < MIN_DROP_REASON:
+        return [f"disposition drop: reason under {MIN_DROP_REASON} characters"]
+    if kind == "fixed" and not _EVIDENCE_RE.search(detail):
+        return ["disposition fixed: evidence must name a commit sha or file:line"]
+    return []
+
+
+def _canonical(obj) -> bytes:
+    return json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def seal(fields: dict) -> str:
+    """The seal a writer stamps on a disposition: sha256 over the tag and the canonical fields
+    (every key but `seal`). A hand edit that adds or changes a disposition without going through
+    a writer does not carry a matching seal, so the record still reads as open."""
+    import hashlib
+    body = {k: v for k, v in fields.items() if k != "seal"}
+    return hashlib.sha256(SEAL_TAG.encode() + b"\0" + _canonical(body)).hexdigest()
+
+
+def sealed_disposition(d) -> dict | None:
+    """The disposition dict if it is well formed and its seal matches, else None."""
+    if not isinstance(d, dict):
+        return None
+    if disposition_defects(str(d.get("kind") or ""), str(d.get("detail") or "")):
+        return None
+    if d.get("seal") != seal(d):
+        return None
+    return d
+
+
+def make_disposition(kind: str, detail: str, session: str, at: str, **extra) -> dict:
+    """A sealed disposition. Callers check disposition_defects first."""
+    d = {"kind": kind, "detail": detail.strip(), "session": session, "at": at, **extra}
+    d["seal"] = seal(d)
+    return d
+
+
+def item_sha(text: str) -> str:
+    import hashlib
+    return hashlib.sha256((text or "").strip().encode("utf-8")).hexdigest()[:16]
+
+
+def swarm_date(swarm: str, at: str) -> str:
+    """The ISO date of swarm id MMDD[x], year taken from the row's `at` (a swarm dated after its
+    own row, as 1231 read from a January row, is last year's)."""
+    import datetime as _dt
+    m = re.fullmatch(r"(\d{2})(\d{2})[a-z]?", str(swarm or ""))
+    am = re.match(r"(\d{4})-(\d{2})-(\d{2})", str(at or ""))
+    if not m or not am:
+        return ""
+    year = int(am.group(1))
+    try:
+        d = _dt.date(year, int(m.group(1)), int(m.group(2)))
+        if d > _dt.date(year, int(am.group(2)), int(am.group(3))) + _dt.timedelta(days=1):
+            d = _dt.date(year - 1, int(m.group(1)), int(m.group(2)))
+    except ValueError:
+        return ""
+    return d.isoformat()
+
+
+def requires_disposition(swarm: str, at: str) -> bool:
+    d = swarm_date(swarm, at)
+    return bool(d) and d >= DISPOSITION_REQUIRED_FROM
+
+
+# The sidecar for records whose own store has no disposition field (the hand-written markdown
+# lessons under output/lessons-*/). Keyed by lane, ref and the item's sha: if the item's text
+# changes, the old disposition no longer applies and the item reads open again.
+SIDECAR_REL = Path("output") / "learning-dispositions.jsonl"
+
+
+def read_sidecar(repo_root: Path) -> dict:
+    """{(lane, ref, sha): sealed disposition}; a row with a bad seal is ignored."""
+    f = repo_root / SIDECAR_REL
+    out: dict = {}
+    if not f.is_file():
+        return out
+    for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        d = sealed_disposition(row) if isinstance(row, dict) else None
+        if d and d.get("lane") and d.get("ref") and d.get("sha"):
+            out[(d["lane"], d["ref"], d["sha"])] = d
+    return out
+
 
 def _row_cells(line: str) -> list[str]:
     """Split a markdown table row into cells. Returns [] for separators and non-rows."""
@@ -153,6 +277,7 @@ def read_swarm_lessons(repo_root: Path, memory_dir: Path) -> list[dict]:
     and due stays learning_state's verdict on that rule. `rule`/`match` carry exact_rule_match."""
     import swarm_lessons_write as sw
     out = []
+    side = read_sidecar(repo_root)
     for d in sorted((repo_root / "output").glob("lessons-*")):
         if not d.is_dir():
             continue
@@ -166,19 +291,29 @@ def read_swarm_lessons(repo_root: Path, memory_dir: Path) -> list[dict]:
             rel = f.relative_to(repo_root).as_posix()
             for n, item in enumerate(_lesson_items(text), 1):
                 match, rule = exact_rule_match(item, memory_dir)
-                out.append({"lane": "swarm-lessons", "ref": f"{rel}#{n}", "what": item[:400],
-                            "when": when, "occurrences": 1, "disposition": DISPOSITION_OPEN,
+                ref = f"{rel}#{n}"
+                disp = side.get(("swarm-lessons", ref, item_sha(item)))
+                out.append({"lane": "swarm-lessons", "ref": ref, "what": item[:400],
+                            "when": when, "occurrences": 1,
+                            "disposition": DISPOSITION_KINDS[disp["kind"]] if disp
+                            else DISPOSITION_OPEN,
                             "due": False, "rule": rule, "match": match,
-                            "evidence": f"exact: {rule}" if rule else f"rule match: {match}"})
+                            "evidence": (f"disposed {disp['kind']}: {disp['detail']}" if disp
+                                         else f"exact: {rule}" if rule
+                                         else f"rule match: {match}")})
         j = d / "lessons.jsonl"
         if not j.is_file():
             continue
         rel = j.relative_to(repo_root).as_posix()
+        rows = sw.read_rows(j)
+        done = sw.dispositions(rows)
         for n, line in enumerate(j.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
             if not line.strip():
                 continue
             try:
                 row = json.loads(line)
+                if sw.is_event(row) and not sw.validate(row):
+                    continue   # a dispose event is joined onto its lesson, not a record
                 bad = sw.validate(row)   # the writer's own schema check, not a second one
                 if bad:
                     raise ValueError("; ".join(bad))
@@ -191,11 +326,15 @@ def read_swarm_lessons(repo_root: Path, memory_dir: Path) -> list[dict]:
             named = row.get("rule") or ""
             match, rule = exact_rule_match(f"{named} {'' if named else row['lesson']}", memory_dir)
             dm = DATE_RE.search(str(row.get("at") or ""))
+            disp = done.get(n)
             out.append({"lane": "swarm-lessons", "ref": f"{rel}:{n}", "what": str(row["lesson"])[:400],
                         "when": dm.group(1) if dm else "", "occurrences": 1,
-                        "disposition": DISPOSITION_OPEN, "due": False, "rule": rule,
-                        "match": match,
-                        "evidence": f"exact: {rule}" if rule else f"rule match: {match}"})
+                        "disposition": DISPOSITION_KINDS[disp["kind"]] if disp
+                        else DISPOSITION_OPEN,
+                        "due": False, "rule": rule, "match": match,
+                        "evidence": (f"disposed {disp['kind']}: {disp['detail']}" if disp
+                                     else f"exact: {rule}" if rule
+                                     else f"rule match: {match}")})
     return out
 
 
@@ -430,7 +569,87 @@ def collect(repo_root: Path, memory_dir: Path) -> dict:
             "due_total": sum(v["due"] for v in lanes.values()), "absent": absent}
 
 
+# Lanes whose own store has a writer that closes a record; dispose names it and refuses.
+OTHER_WRITERS = {
+    "friction": "tools/friction_log.py resolve",
+    "memory": "tools/memory_write.py",
+    "rulings": "tools/decision_write.py close-candidate",
+    "lessons-1": "memory/lessons.md Section 2 Promoted cell",
+    "lessons-2": "memory/lessons.md Section 2 Promoted cell",
+    "anti-pattern": "coaching/anti-pattern-tracker.md **Status:** line",
+}
+
+
+def dispose_main(argv: list[str]) -> int:
+    """learning_ledger.py dispose --lane swarm-lessons --ref REF --disposition K --detail D
+    --session X [--repo-root R]. A jsonl ref (`output/lessons-S/lessons.jsonl:N`) goes through
+    swarm_lessons_write's dispose; a markdown ref (`output/lessons-S/<file>.md#N`) is written to
+    the sidecar, keyed by lane, ref and the item's current sha. Prints one JSON object."""
+    import swarm_lessons_write as sw
+    from vault_paths import main_checkout
+    ap = argparse.ArgumentParser(prog="learning_ledger.py dispose")
+    ap.add_argument("--lane", required=True)
+    ap.add_argument("--ref", required=True)
+    ap.add_argument("--disposition", required=True)
+    ap.add_argument("--detail", required=True)
+    ap.add_argument("--session", required=True)
+    ap.add_argument("--repo-root", type=Path, default=None)
+    ap.add_argument("--replace", action="store_true")
+    a = ap.parse_args(argv)
+    root = a.repo_root or main_checkout(REPO_ROOT)
+
+    def refuse(*reasons):
+        print(json.dumps({"action": "refused", "reasons": list(reasons)}))
+        return 1
+
+    if a.lane in OTHER_WRITERS:
+        return refuse(f"lane {a.lane} has its own writer: {OTHER_WRITERS[a.lane]}")
+    if a.lane != "swarm-lessons":
+        return refuse(f"unknown lane {a.lane!r}")
+    bad = disposition_defects(a.disposition, a.detail)
+    if bad:
+        return refuse(*bad)
+    form = sw.session_form_defect({"session": a.session})
+    if form:
+        return refuse(form)
+    jm = re.fullmatch(r"output/lessons-([0-9a-z]+)/lessons\.jsonl:(\d+)", a.ref)
+    if jm:
+        argv2 = ["--root", str(root), "dispose", "--swarm", jm.group(1), "--line", jm.group(2),
+                 "--session", a.session, "--disposition", a.disposition, "--detail", a.detail]
+        return sw.main(argv2 + (["--replace"] if a.replace else []))
+    mm = re.fullmatch(r"(output/lessons-[0-9a-z]+/[^/#]+\.md)#(\d+)", a.ref)
+    if not mm:
+        return refuse(f"ref {a.ref!r} is not output/lessons-S/lessons.jsonl:N or "
+                      "output/lessons-S/<file>.md#N")
+    f = root / mm.group(1)
+    items = _lesson_items(f.read_text(encoding="utf-8", errors="replace")) if f.is_file() else []
+    n = int(mm.group(2))
+    if not 1 <= n <= len(items):
+        return refuse(f"{a.ref}: no lesson item {n} (the file has {len(items)})")
+    sha = item_sha(items[n - 1])
+    side_f = root / SIDECAR_REL
+    side_f.parent.mkdir(parents=True, exist_ok=True)
+    import inbox_lock
+    from datetime import datetime, timezone
+    try:
+        with inbox_lock.file_lock(side_f):
+            if ("swarm-lessons", a.ref, sha) in read_sidecar(root) and not a.replace:
+                return refuse(f"{a.ref} already has a disposition; pass --replace to supersede")
+            at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            row = make_disposition(a.disposition, a.detail, a.session, at,
+                                   lane="swarm-lessons", ref=a.ref, sha=sha)
+            with side_f.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except inbox_lock.LockTimeout as exc:
+        return refuse(f"locked by another writer: {exc}")
+    print(json.dumps({"action": "disposed", "ref": a.ref, "sha": sha,
+                      "reads_as": DISPOSITION_KINDS[a.disposition], "file": str(side_f)}))
+    return 0
+
+
 def main(argv: list[str]) -> int:
+    if argv and argv[0] == "dispose":
+        return dispose_main(argv[1:])
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--memory-dir", required=True, type=Path)
     ap.add_argument("--repo-root", type=Path, default=REPO_ROOT)

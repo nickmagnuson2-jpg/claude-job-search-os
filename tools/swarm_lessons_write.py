@@ -9,7 +9,17 @@ launchd, measured 2026-11-28 (output/analysis/112826-measure-lessons-drain.md), 
 both forms as its swarm-lessons lane; this tool writes the structured form, and a row
 without the schema is refused here, before it lands.
 
-A row: {at, swarm, session, kind, lesson, incident?, rule?, dest?}
+A row: {at, swarm, session, kind, lesson, incident?, rule?, dest?, new_rule?, disposition?}
+  - new_rule: the rule file name a lesson with no existing rule should become (L3 1202).
+  - disposition: a sealed {kind, detail, session, at, seal}; the vocabulary and the seal are
+    defined ONCE in learning_ledger (DISPOSITION_KINDS, make_disposition). A disposition
+    without a matching seal (a hand edit) is ignored: the lesson reads open.
+A dispose event (L3 1202): {type: "dispose", at, swarm, session, line, lesson_sha,
+  disposition}. The file is append-only, so a later disposition is an event naming the lesson's
+  line and the sha of its text, never a rewrite of the lesson row.
+Lessons of a swarm dated 2026-12-02 or later must be disposed before the next launch
+  (learning_ledger.requires_disposition; launch_swarm refuses otherwise). Older swarms' rows are
+  exempt by their swarm id, not by the field being absent (org note 2199.F12).
   - swarm: the folder suffix, e.g. 1129b for output/lessons-1129b/
   - kind: mistake | validated | friction (the three kinds the 11-28 extractors tagged)
   - rule: a rule file the lesson is a fire of (feedback_x.md). Naming one makes the lesson an
@@ -18,6 +28,10 @@ A row: {at, swarm, session, kind, lesson, incident?, rule?, dest?}
 
 Subcommands:
   add --swarm S --session X --kind K --lesson "..." [--incident ...] [--rule F] [--dest ...]
+  add ... [--new-rule F] [--disposition K --detail D]
+  dispose --swarm S --line N --session X --disposition K --detail D
+                         dispose one lesson row (bump|new-rule|skill|drop|fixed)
+  open [--swarm S]       list lesson rows that need a disposition and have none; exit 1 if any
   check [--swarm S]      validate every row of every lessons.jsonl; exit 1 on any defect, or on a
                          row since SESSION_FORM_SINCE whose session is not name-ref (listed under
                          session_form, never rewritten)
@@ -37,6 +51,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import inbox_lock  # noqa: E402
+import learning_ledger as ll  # noqa: E402  the disposition vocabulary and seal: one definition
 from vault_paths import main_checkout  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -54,10 +69,27 @@ SESSION_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-f]{6}$")
 SESSION_FORM_SINCE = "2026-12-02T00:00:00+00:00"   # rows before the rule are not reported
 
 
+def validate_event(row: dict) -> list[str]:
+    """Every reason a dispose event breaks the schema; [] when it holds."""
+    reasons = [f"{k}: missing" for k in ("at", "swarm", "session", "lesson_sha")
+               if not str(row.get(k) or "").strip()]
+    if not isinstance(row.get("line"), int) or row["line"] < 1:
+        reasons.append("line: not a positive integer")
+    if ll.sealed_disposition(row.get("disposition")) is None:
+        reasons.append("disposition: missing, invalid, or its seal does not match")
+    return reasons
+
+
+def is_event(row) -> bool:
+    return isinstance(row, dict) and row.get("type") == "dispose"
+
+
 def validate(row) -> list[str]:
     """Every reason a row breaks the schema; [] when it holds. add and check both call this."""
     if not isinstance(row, dict):
         return ["row: not a JSON object"]
+    if is_event(row):
+        return validate_event(row)
     reasons = [f"{k}: missing" for k in REQUIRED if not str(row.get(k) or "").strip()]
     if row.get("swarm") and not SWARM_RE.match(str(row["swarm"])):
         reasons.append(f"swarm: {row['swarm']!r} is not a folder suffix like 1129b")
@@ -68,6 +100,8 @@ def validate(row) -> list[str]:
         reasons.append(f"lesson: under {MIN_LESSON} characters")
     if row.get("rule") and not RULE_RE.match(str(row["rule"])):
         reasons.append(f"rule: {row['rule']!r} is not a rule file name like feedback_x.md")
+    if row.get("new_rule") and not RULE_RE.match(str(row["new_rule"])):
+        reasons.append(f"new_rule: {row['new_rule']!r} is not a rule file name like feedback_x.md")
     if row.get("at") and not re.match(r"^\d{4}-\d{2}-\d{2}T", str(row["at"])):
         reasons.append("at: not an ISO timestamp")
     return reasons
@@ -86,6 +120,57 @@ def path_for(root: Path, swarm: str) -> Path:
     return root / "output" / f"lessons-{swarm}" / "lessons.jsonl"
 
 
+def read_rows(f: Path) -> list[tuple[int, dict | None]]:
+    """(line number, parsed row or None) for every non-blank line."""
+    out = []
+    if not f.is_file():
+        return out
+    for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            out.append((n, json.loads(line)))
+        except json.JSONDecodeError:
+            out.append((n, None))
+    return out
+
+
+def dispositions(rows: list[tuple[int, dict | None]]) -> dict[int, dict]:
+    """{lesson line: sealed disposition}. A lesson's own sealed field, then any later dispose
+    event whose lesson_sha matches that line's text (the last valid event wins)."""
+    lessons = {n: r for n, r in rows if isinstance(r, dict) and not is_event(r)}
+    out: dict[int, dict] = {}
+    for n, r in lessons.items():
+        d = ll.sealed_disposition(r.get("disposition"))
+        if d:
+            out[n] = d
+    for _, r in rows:
+        if not is_event(r) or validate_event(r):
+            continue
+        target = lessons.get(r["line"])
+        if target and r["lesson_sha"] == ll.item_sha(str(target.get("lesson") or "")):
+            out[r["line"]] = r["disposition"]
+    return out
+
+
+def undisposed(root: Path, swarm: str | None = None) -> list[dict]:
+    """Lesson rows that require a disposition (swarm dated on or after
+    learning_ledger.DISPOSITION_REQUIRED_FROM) and carry none. launch_swarm reads this."""
+    files = ([path_for(root, swarm)] if swarm
+             else sorted((root / "output").glob("lessons-*/lessons.jsonl")))
+    out = []
+    for f in files:
+        rows = read_rows(f)
+        done = dispositions(rows)
+        for n, r in rows:
+            if not isinstance(r, dict) or is_event(r) or validate(r):
+                continue
+            if ll.requires_disposition(r["swarm"], r["at"]) and n not in done:
+                out.append({"file": str(f), "line": n, "swarm": r["swarm"],
+                            "session": r["session"], "lesson": str(r["lesson"])[:160]})
+    return out
+
+
 def emit(obj: dict, code: int) -> int:
     print(json.dumps(obj, ensure_ascii=False))
     return code
@@ -97,10 +182,21 @@ def cmd_add(a, root: Path) -> int:
         rule += ".md"
     row = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "swarm": a.swarm,
            "session": (a.session or "").strip(), "kind": a.kind, "lesson": (a.lesson or "").strip()}
-    for k, v in (("incident", a.incident), ("rule", rule), ("dest", a.dest)):
+    new_rule = (a.new_rule or "").strip()
+    if new_rule and not new_rule.endswith(".md"):
+        new_rule += ".md"
+    for k, v in (("incident", a.incident), ("rule", rule), ("dest", a.dest),
+                 ("new_rule", new_rule)):
         if v and v.strip():
             row[k] = v.strip()
     reasons = validate(row)
+    if a.disposition or a.detail:
+        bad = ll.disposition_defects(a.disposition or "", a.detail or "")
+        if bad:
+            reasons += bad
+        else:
+            row["disposition"] = ll.make_disposition(a.disposition, a.detail, row["session"],
+                                                     row["at"])
     form = session_form_defect(row)
     if form:
         reasons.append(form)
@@ -117,6 +213,47 @@ def cmd_add(a, root: Path) -> int:
     except inbox_lock.LockTimeout as exc:
         return emit({"action": "refused", "reasons": [f"locked by another writer: {exc}"]}, 1)
     return emit({"action": "added", "file": str(f), "line": n + 1}, 0)
+
+
+def cmd_dispose(a, root: Path) -> int:
+    session = (a.session or "").strip()
+    reasons = ll.disposition_defects(a.disposition, a.detail)
+    form = session_form_defect({"session": session})
+    if form:
+        reasons.append(form)
+    if not SWARM_RE.match(a.swarm or ""):
+        reasons.append(f"swarm: {a.swarm!r} is not a folder suffix like 1129b")
+    if reasons:
+        return emit({"action": "refused", "reasons": reasons}, 1)
+    f = path_for(root, a.swarm)
+    if not f.is_file():
+        return emit({"action": "refused", "reasons": [f"no lessons file: {f}"]}, 1)
+    try:
+        with inbox_lock.file_lock(f):
+            rows = read_rows(f)
+            target = dict(rows).get(a.line)
+            if not isinstance(target, dict) or is_event(target) or validate(target):
+                return emit({"action": "refused",
+                             "reasons": [f"line {a.line} is not a valid lesson row"]}, 1)
+            if a.line in dispositions(rows) and not a.replace:
+                return emit({"action": "refused", "reasons": [
+                    f"line {a.line} already has a disposition; pass --replace to supersede"]}, 1)
+            at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            event = {"type": "dispose", "at": at, "swarm": a.swarm, "session": session,
+                     "line": a.line, "lesson_sha": ll.item_sha(str(target["lesson"])),
+                     "disposition": ll.make_disposition(a.disposition, a.detail, session, at)}
+            with f.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(event, ensure_ascii=False) + "\n")
+    except inbox_lock.LockTimeout as exc:
+        return emit({"action": "refused", "reasons": [f"locked by another writer: {exc}"]}, 1)
+    return emit({"action": "disposed", "file": str(f), "line": a.line,
+                 "disposition": a.disposition,
+                 "reads_as": ll.DISPOSITION_KINDS[a.disposition]}, 0)
+
+
+def cmd_open(a, root: Path) -> int:
+    rows = undisposed(root, a.swarm)
+    return emit({"action": "open", "undisposed": len(rows), "rows": rows}, 1 if rows else 0)
 
 
 def cmd_check(a, root: Path) -> int:
@@ -157,11 +294,24 @@ def main(argv: list[str] | None = None) -> int:
     pa.add_argument("--incident")
     pa.add_argument("--rule")
     pa.add_argument("--dest")
+    pa.add_argument("--new-rule", dest="new_rule")
+    pa.add_argument("--disposition", choices=tuple(ll.DISPOSITION_KINDS))
+    pa.add_argument("--detail")
+    pd = sub.add_parser("dispose", help="dispose one lesson row (append-only event)")
+    pd.add_argument("--swarm", required=True)
+    pd.add_argument("--line", required=True, type=int)
+    pd.add_argument("--session", required=True)
+    pd.add_argument("--disposition", required=True, choices=tuple(ll.DISPOSITION_KINDS))
+    pd.add_argument("--detail", required=True)
+    pd.add_argument("--replace", action="store_true")
+    po = sub.add_parser("open", help="lesson rows that need a disposition and have none")
+    po.add_argument("--swarm")
     pc = sub.add_parser("check", help="validate every row")
     pc.add_argument("--swarm")
     a = p.parse_args(argv)
     root = a.root or main_checkout(REPO_ROOT)
-    return cmd_add(a, root) if a.cmd == "add" else cmd_check(a, root)
+    return {"add": cmd_add, "dispose": cmd_dispose, "open": cmd_open,
+            "check": cmd_check}[a.cmd](a, root)
 
 
 if __name__ == "__main__":
