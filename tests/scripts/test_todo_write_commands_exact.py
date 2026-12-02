@@ -1,18 +1,17 @@
 """todo_write.py add / withdraw / update / supersede / clear / sync: whole-file results and
 error paths, from the 2026-10-30 mutation run (survivors where only "ok" was checked)."""
 import json
-import os
-import subprocess
 import sys
 
 import pytest
 
 from conftest import REPO_ROOT, TOOLS_DIR, write_fixture
+from frozen_clock import FROZEN_NOW, run_tool
 
 sys.path.insert(0, str(TOOLS_DIR))
 import todo_read  # noqa: E402
 
-TODAY = todo_read.logical_today().isoformat()  # the stamp's own rule
+TODAY = todo_read.logical_today(FROZEN_NOW).isoformat()  # the stamp's own rule, frozen clock
 AH = "| Task | Priority | Due | Status | Notes |\n|---|---|---|---|---|\n"
 CH = "| Task | Priority | Completed | Notes |\n|---|---|---|---|\n"
 FILE = ("# To-Dos\n\n## Active\n\n" + AH +
@@ -25,9 +24,7 @@ NO_ACTIVE = "# To-Dos\n\n## Completed\n\n" + CH
 
 
 def run(tmp_path, *args):
-    r = subprocess.run([sys.executable, str(TOOLS_DIR / "todo_write.py"), "--repo-root", str(tmp_path), *args],
-                       capture_output=True, text=True, encoding="utf-8",
-                       env={**os.environ, "PYTHONIOENCODING": "utf-8"}, cwd=str(REPO_ROOT))
+    r = run_tool(TOOLS_DIR / "todo_write.py", ["--repo-root", tmp_path, *args], cwd=REPO_ROOT)
     return json.loads(r.stdout.strip().splitlines()[-1]), r.returncode
 
 
