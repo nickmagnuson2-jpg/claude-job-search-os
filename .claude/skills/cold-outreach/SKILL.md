@@ -373,9 +373,37 @@ If any answer is bad, the exemplar didn't drive the draft. **Regenerate from the
 
 **Concision Pass (mandatory, visible output).** Run the `## Concision Pass` section of `framework/outreach-guide.md`. It cites five rules by file and heading in `framework/slide-craft-mckinsey.md` and `framework/problem-solving-mckinsey.md`; read each cited section now, then check the draft against it. The section's three limits apply: it is not a length target (the user's band from Step 6 stands), voice signatures from the matched exemplar stay, and sentences the user dictated are not edited. Record one line per rule in the Concision row of the Step 8 block: the sentence before and after, or `no hits`.
 
-### Step 8: Present Draft
+### Step 8: Stage, Then Present Draft
 
-Show the draft with metadata:
+**Stage first, then present (mandatory order).** Write `tools/.pending-draft.txt` and its marker BEFORE the draft appears in chat, then present the staged text. The Message section you show is the staged `BODY:` copied, not retyped. Why: the `check_email_block_in_chat.py` Stop hook exempts an email block in chat only when its text is in a draft file this session staged, so a draft presented first and staged after is blocked when the turn ends. Every revision follows the same order: restage, refresh the marker, then show the revision. Origin: L2 Stop hook, ruled by the user 2026-12-02 14:33; swarm 120226 L6.
+
+**1. Stage the draft.** Write `tools/.pending-draft.txt` with this format (overwriting any previous draft):
+
+```
+TO:
+SUBJECT: [subject line, or blank for LinkedIn]
+ATTACH: [optional absolute path — omit line entirely if no attachment]
+ARTIFACT: [none (<reason>) | output/<slug>/BUILD-LOG.md — required when the draft has an ATTACH: line or a link other than the bio links; omit otherwise]
+BODY:
+[full message text]
+```
+
+`ARTIFACT:` is read by `tools/check_draft_artifact.py`, which blocks `open_draft.py` on a draft carrying an attachment or a non-bio link without it, and is never sent. It follows the Brief record line's `artifact` key, with one difference: the header's `none` needs a reason in parentheses, so a Brief's `artifact: none` becomes `ARTIFACT: none (<reason>)`, e.g. `ARTIFACT: none (job posting link)`. For a page, demo or file built for this reader it is the BUILD-LOG path. A rendered CV passes without it.
+
+`ATTACH:` is optional and almost always omitted for cold outreach. Default behavior: do NOT attach a resume on first contact — offer to send if interested. Only include `ATTACH:` when the recipient has already asked for a CV/portfolio, or under the carve-out. **CV carve-out (the user's ruling 2026-11-22, item 8.1):** after the user has applied to a role at the company, a note to someone there carries the CV (add an `ATTACH:` line with the rendered CV). Before they have applied, attach it only if the recipient asked for it. Check `data/job-pipeline.md` for an applied row before deciding. When included, `open_draft.py` copies the file to the macOS clipboard so Cmd+V in Gmail compose attaches it.
+
+**2. Write the marker.** Immediately after writing `.pending-draft.txt`, write `tools/.pending-draft.source` with two lines:
+
+```
+cold-outreach
+<ISO 8601 timestamp, e.g. 2026-05-13T15:30:42>
+```
+
+This marker is read by the `check_draft_voice.py` PreToolUse hook to verify the draft was produced by a skill (not inline). Without it, the hook blocks `open_draft.py`.
+
+**Write the marker in a SEPARATE Bash call that completes BEFORE the `open_draft.py` call — never chain them with `&&`.** The PreToolUse hook evaluates the whole command string before any of it runs, so `printf … > .pending-draft.source && python3 tools/open_draft.py` is checked against the PREVIOUS marker: if that one is more than five minutes old the call BLOCKs as "stale marker", and if it is fresh the call passes on the previous draft's provenance rather than this one's (corrected 2026-09-23 after cross-model review; `check_draft_voice.py` requires the marker to exist, be readable, have a file modification time no more than five minutes old and no more than ten seconds in the future, and have an allowed skill name on its first line; the ISO timestamp on line two is never read, and the marker is never tied to the current draft). Two calls: (1) refresh the marker, (2) run `open_draft.py`. Same applies to every draft re-open when iterating. Per [[reference_pending_draft_marker_before_open_draft]] (fired 2026-06-22 + 2026-07-16).
+
+**3. Present the draft** with this template. The Message section is the staged `BODY:` verbatim:
 
 ```markdown
 ## Cold Outreach Draft — [Name] at [Company]
@@ -416,32 +444,6 @@ Show the draft with metadata:
 ---
 Want me to log this contact and create a follow-up to-do? (Y/N)
 ```
-
-**After presenting the draft**, immediately write `tools/.pending-draft.txt` with this format (overwriting any previous draft):
-
-```
-TO:
-SUBJECT: [subject line, or blank for LinkedIn]
-ATTACH: [optional absolute path — omit line entirely if no attachment]
-ARTIFACT: [none (<reason>) | output/<slug>/BUILD-LOG.md — required when the draft has an ATTACH: line or a link other than the bio links; omit otherwise]
-BODY:
-[full message text]
-```
-
-`ARTIFACT:` is read by `tools/check_draft_artifact.py`, which blocks `open_draft.py` on a draft carrying an attachment or a non-bio link without it, and is never sent. It follows the Brief record line's `artifact` key, with one difference: the header's `none` needs a reason in parentheses, so a Brief's `artifact: none` becomes `ARTIFACT: none (<reason>)`, e.g. `ARTIFACT: none (job posting link)`. For a page, demo or file built for this reader it is the BUILD-LOG path. A rendered CV passes without it.
-
-`ATTACH:` is optional and almost always omitted for cold outreach. Default behavior: do NOT attach a resume on first contact — offer to send if interested. Only include `ATTACH:` when the recipient has already asked for a CV/portfolio, or under the carve-out. **CV carve-out (the user's ruling 2026-11-22, item 8.1):** after the user has applied to a role at the company, a note to someone there carries the CV (add an `ATTACH:` line with the rendered CV). Before they have applied, attach it only if the recipient asked for it. Check `data/job-pipeline.md` for an applied row before deciding. When included, `open_draft.py` copies the file to the macOS clipboard so Cmd+V in Gmail compose attaches it.
-
-**Immediately after writing `.pending-draft.txt`, also write `tools/.pending-draft.source`** with two lines:
-
-```
-cold-outreach
-<ISO 8601 timestamp, e.g. 2026-05-13T15:30:42>
-```
-
-This marker is read by the `check_draft_voice.py` PreToolUse hook to verify the draft was produced by a skill (not inline). Without it, the hook blocks `open_draft.py`.
-
-**Write the marker in a SEPARATE Bash call that completes BEFORE the `open_draft.py` call — never chain them with `&&`.** The PreToolUse hook evaluates the whole command string before any of it runs, so `printf … > .pending-draft.source && python3 tools/open_draft.py` is checked against the PREVIOUS marker: if that one is more than five minutes old the call BLOCKs as "stale marker", and if it is fresh the call passes on the previous draft's provenance rather than this one's (corrected 2026-09-23 after cross-model review; `check_draft_voice.py` requires the marker to exist, be readable, have a file modification time no more than five minutes old and no more than ten seconds in the future, and have an allowed skill name on its first line; the ISO timestamp on line two is never read, and the marker is never tied to the current draft). Two calls: (1) refresh the marker, (2) run `open_draft.py`. Same applies to every draft re-open when iterating. Per [[reference_pending_draft_marker_before_open_draft]] (fired 2026-06-22 + 2026-07-16).
 
 Then automatically run `python3 tools/open_draft.py` using the Bash tool to open the draft in Gmail. Show the output from the script to confirm it opened.
 
