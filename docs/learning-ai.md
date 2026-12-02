@@ -1,6 +1,6 @@
 # Learning AI through your job search
 
-Last updated: 2026-11-29
+Last updated: 2026-12-01
 
 This repo runs a job search with Claude Code. Using it also shows how to work with an AI model: where it is reliable, where it is not, and what holds it to what you asked. This page is the map.
 

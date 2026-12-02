@@ -33,7 +33,7 @@ The worry with AI help on job-search writing is that the result sounds like a mo
    - **G**: generated with no source
 
    A **G** sentence about who you are or what you have done stops the draft until you supply your own words.
-5. Checks run before the draft reaches your mail: `tools/check_draft_voice.py` blocks the patterns in your own Voice Gate (built from your sent emails by `/setup-voice`) and phrases you have corrected, and `tools/check_draft_weekday.py` blocks a weekday that does not match its date. Then `tools/open_draft.py` opens a Gmail compose window with the draft. **Nothing is sent automatically**; you press Send.
+5. Checks run before the draft reaches your mail: `tools/check_draft_voice.py` blocks the patterns in your own Voice Gate (built from your sent emails by `/setup-voice`) and phrases you have corrected more than once, and `tools/check_draft_weekday.py` blocks a weekday that does not match its date. Then `tools/open_draft.py` opens a Gmail compose window with the draft. **Nothing is sent automatically**; you press Send.
 6. After you send, `tools/networking_write.py` logs the message to your private notes (`data/networking.md`) and a follow-up to-do is created.
 7. When you correct a draft ("too formal", "I would never say that"), the correction is recorded in `memory/lessons.md` through `tools/lessons_write.py`; one that comes back twice is offered as a rule in your voice reference.
 

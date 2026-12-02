@@ -1,6 +1,6 @@
 # check_draft_artifact
 
-Last updated: 2026-11-29
+Last updated: 2026-12-01
 
 **What it stops:** opening a draft that carries an attachment (an `ATTACH:` line) or a link other than your bio links (the LinkedIn and GitHub links in `data/profile.md`), when the draft has no `ARTIFACT:` line saying what the attachment or link is.
 
