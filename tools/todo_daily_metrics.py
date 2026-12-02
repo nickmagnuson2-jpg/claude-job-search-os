@@ -132,6 +132,18 @@ def parse_todos(content: str, today: date) -> tuple[list, list, list]:
     return completed_today, active, overdue
 
 
+_COMPLETED_TODAY_RE = re.compile(r"^\*\*Completed today:\s*(\d+)", re.MULTILINE)
+
+# Each Progress metric's window, named once here and printed by /checkout (SM-1).
+METRIC_LABELS = {
+    "streak": "Streak (consecutive days with a completion, ending today)",
+    "this_week": "This week (last 7 days incl. today)",
+    "last_30": "Last 30 days",
+    "all_time": "All-time",
+    "avg_per_day": "Velocity (all-time mean per active day)",
+}
+
+
 def parse_daily_log(content: str, today: date, today_completions_from_todos: int = 0) -> dict:
     """Parse daily log and compute streak + velocity metrics."""
     today_str = today.strftime("%Y-%m-%d")
@@ -154,10 +166,22 @@ def parse_daily_log(content: str, today: date, today_completions_from_todos: int
     if current_date:
         entries[current_date] = "\n".join(current_lines)
 
-    def completions_for(date_str: str) -> int:
-        text = entries.get(date_str, "")
-        m = re.search(r"\*\*Completed today:\s*(\d+)\*\*", text)
+    # One parser for every completion count: the window sums, the all-time
+    # numerator and the active-day denominator all read the same lines (SM-1).
+    def logged_completions(text: str) -> int:
+        m = _COMPLETED_TODAY_RE.search(text)
         return int(m.group(1)) if m else 0
+
+    # Today's log entry may not exist yet (/checkout computes these metrics
+    # BEFORE it writes the entry), so today's count is the larger of the log
+    # and the todo file. Every window that includes today uses it (SM-1).
+    effective_today = max(logged_completions(entries.get(today_str, "")),
+                          today_completions_from_todos)
+    by_date = {d: logged_completions(t) for d, t in entries.items()}
+    by_date[today_str] = effective_today
+
+    def completions_for(date_str: str) -> int:
+        return by_date.get(date_str, 0)
 
     # This week (last 7 days including today)
     this_week = sum(completions_for((today - timedelta(days=i)).strftime("%Y-%m-%d"))
@@ -168,20 +192,11 @@ def parse_daily_log(content: str, today: date, today_completions_from_todos: int
                   for i in range(30))
 
     # All-time
-    all_time = sum(
-        int(re.search(r"\*\*Completed today:\s*(\d+)\*\*", text).group(1))
-        for text in entries.values()
-        if re.search(r"\*\*Completed today:\s*(\d+)\*\*", text)
-    )
+    all_time = sum(by_date.values())
 
     # Streak — consecutive days ending today with >=1 completion
-    # Today's log entry may not exist yet (chicken/egg with /checkout writing it),
-    # so use today_completions_from_todos as the today-day signal if log is empty.
     streak = 0
     check_date = today
-    today_str_for_streak = today.strftime("%Y-%m-%d")
-    today_log_count = completions_for(today_str_for_streak)
-    effective_today = max(today_log_count, today_completions_from_todos)
 
     if effective_today >= 1:
         streak = 1
@@ -196,8 +211,7 @@ def parse_daily_log(content: str, today: date, today_completions_from_todos: int
     # If today is zero, streak stays 0 — that's the correct semantic.
 
     # Avg per active day
-    active_days = sum(1 for text in entries.values()
-                      if re.search(r"\*\*Completed today:\s*[1-9]", text))
+    active_days = sum(1 for n in by_date.values() if n >= 1)
     avg_per_day = round(all_time / active_days, 1) if active_days > 0 else 0.0
 
     # Overdue trend — compare today vs 7-day rolling average
@@ -225,6 +239,7 @@ def parse_daily_log(content: str, today: date, today_completions_from_todos: int
         "avg_per_day": avg_per_day,
         "overdue_trend": overdue_trend,
         "entry_count": len(entries),
+        "labels": dict(METRIC_LABELS),
     }
 
 

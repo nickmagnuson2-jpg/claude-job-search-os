@@ -444,3 +444,104 @@ def test_is_closed_status_needs_a_date_or_punctuation_after_the_word(status, clo
     import importlib, sys
     sys.path.insert(0, str(REPO_ROOT / "tools"))
     assert importlib.import_module("todo_daily_metrics").is_closed_status(status) is closed
+
+
+# ===========================================================================
+# SM-1 (skills-maintenance backlog, 2026-12-01): /checkout's Progress block
+# showed a 7-day total that read low, next to an all-time Velocity. /checkout
+# computes metrics BEFORE it writes today's daily-log entry, so the window sums
+# omitted today's completions. The streak already used the todo file for today;
+# the sums did not. Velocity is an all-time mean per active day, a different
+# window from "This week", and nothing named either window.
+# ===========================================================================
+
+_SM1_TODOS = """\
+    # Job Search To-Dos
+
+    ## Active
+    | Task | Priority | Due | Status | Notes |
+    |------|----------|-----|--------|-------|
+
+    ## Completed
+    | Task | Priority | Completed | Notes |
+    |------|----------|-----------|-------|
+    | Send recruiter note | High | 2026-12-01 | Completed 2026-12-01 |
+    | Update tracker | High | 2026-12-01 | Completed 2026-12-01 |
+"""
+
+_SM1_LOG_WITHOUT_TODAY = """\
+    # Job Search — Daily Progress Log
+
+    ### 2026-11-30 (Monday)
+    **Completed today: 4** | Active remaining: 10 | Overdue: 1
+"""
+
+
+def test_this_week_counts_today_before_todays_log_entry_exists(tmp_path):
+    """SM-1 D1: at checkout time today's entry is not written yet; the 7-day,
+    30-day and all-time totals must still include today's completions."""
+    write_fixture(tmp_path, "data/job-todos.md", _SM1_TODOS)
+    write_fixture(tmp_path, "data/job-todos-daily-log.md", _SM1_LOG_WITHOUT_TODAY)
+    m = run_script("todo_daily_metrics.py", "--target-date", "2026-12-01",
+                   "--repo-root", str(tmp_path))["metrics"]
+    assert m["this_week"] == 6
+    assert m["last_30"] == 6
+    assert m["all_time"] == 6
+
+
+def test_this_week_does_not_double_count_when_todays_entry_exists(tmp_path):
+    """SM-1 D1, the other side: once today's entry is written, today counts once."""
+    write_fixture(tmp_path, "data/job-todos.md", _SM1_TODOS)
+    write_fixture(tmp_path, "data/job-todos-daily-log.md", """\
+        # Job Search — Daily Progress Log
+
+        ### 2026-12-01 (Tuesday)
+        **Completed today: 2** | Active remaining: 8 | Overdue: 1
+
+        ### 2026-11-30 (Monday)
+        **Completed today: 4** | Active remaining: 10 | Overdue: 1
+    """)
+    m = run_script("todo_daily_metrics.py", "--target-date", "2026-12-01",
+                   "--repo-root", str(tmp_path))["metrics"]
+    assert m["this_week"] == 6
+    assert m["all_time"] == 6
+    assert m["avg_per_day"] == 3.0
+
+
+def test_velocity_numerator_and_denominator_read_the_same_lines(tmp_path):
+    """SM-1 D2: a line with free text after the number, like
+    '**Completed today: N marked done**', was an active day in the denominator but absent from the
+    all-time numerator. One parser decides both."""
+    write_fixture(tmp_path, "data/job-todos-daily-log.md", """\
+        # Job Search — Daily Progress Log
+
+        ### 2026-11-02 (Monday)
+        **Completed today: 9 closed in a batch** | Active remaining: 10 | Overdue: 1
+
+        ### 2026-11-01 (Sunday)
+        **Completed today: 3** | Active remaining: 10 | Overdue: 1
+    """)
+    m = run_script("todo_daily_metrics.py", "--target-date", "2026-12-01",
+                   "--repo-root", str(tmp_path))["metrics"]
+    assert m["all_time"] == 12
+    assert m["avg_per_day"] == 6.0
+
+
+def test_each_progress_metric_names_its_window(tmp_path):
+    """SM-1 D2: 'This week' is a trailing 7 days; 'Velocity' is an all-time
+    mean per active day. The tool names each window once, in its label."""
+    m = run_script("todo_daily_metrics.py", "--target-date", "2026-12-01",
+                   "--repo-root", str(tmp_path))["metrics"]
+    labels = m["labels"]
+    assert "last 7 days" in labels["this_week"]
+    assert "all-time" in labels["avg_per_day"] and "active day" in labels["avg_per_day"]
+
+
+def test_checkout_progress_line_prints_the_tools_labels():
+    """SM-1: the /checkout template prints the labels the tool emits rather
+    than retyping a window name (presence check: proves the template reads
+    the labels, not that a session follows it)."""
+    skill = (REPO_ROOT / ".claude" / "skills" / "checkout" / "SKILL.md").read_text(encoding="utf-8")
+    progress = skill.split("#### Progress", 1)[1].split("####", 1)[0]
+    assert "metrics.labels.this_week" in progress
+    assert "metrics.labels.avg_per_day" in progress

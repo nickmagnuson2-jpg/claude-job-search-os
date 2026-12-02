@@ -354,7 +354,9 @@ If all five rows are zero, show: "> No substantive artifacts today — light day
 (Un-debriefed non-private calls from the last 24h, per Step 4d. Propose only. Omit section entirely if all debriefed or none found.)
 
 #### Progress
-Streak: **N days** | This week: **N** | Velocity: **N.N/day** | Overdue: **↑/→/↓**
+Streak: **N days** | {metrics.labels.this_week}: **N** | {metrics.labels.avg_per_day}: **N.N/day** | Overdue: **↑/→/↓**
+
+(Print each label exactly as `metrics.labels` gives it: the tool names each window once, so "This week" is a 7-day total and Velocity an all-time mean per active day, and the two are not comparable. The totals already include today's completions before today's log entry is written.)
 
 > Note: "Done" count reflects formal todo completions only. Substantive Work above is the real volume signal — a heavy work-up day with low "Done" count + high Outputs/Memories/Outreach is a high-output day, not a low-output day. Don't conflate the two.
 
