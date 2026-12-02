@@ -130,11 +130,15 @@ def has_clean_record(root: Path, tree: str) -> bool:
 # Owner-approved 2026-11-29 (swarm 112926b S8): a KEEP verdict cannot rest on "the token is
 # already public" while another open branch is removing that token. On 2026-11-28 a section
 # added instances of a token with a clean record, while a sibling branch removed it (S5 L14,
-# ORG-67 Org mistakes 8). `record` checks every token it is told was kept (--keep-public, and
-# --accept) against the local branches not merged into main: a branch whose diff against main
+# ORG-67 Org mistakes 8). `record` checks every token it is told was kept (--keep-public)
+# against the local branches not merged into main: a branch whose diff against main
 # removes more instances of the token than it adds is removing it. If this tip also ADDS
 # instances against main, the pass is refused and the added lines are listed apart from the
 # carried ones. LIMIT: only declared tokens are checked, and only local branches are seen.
+# --accept entries are NOT checked (L2 fix unit, 2026-12-02): an accept is an ordinary-word
+# verdict ("this word is not the private name"), not a claim that the token is already public,
+# so another branch removing the token does not undo it. They still count for
+# keep_at_tip_on_main (r9 F2, ORG 23 ruling b).
 MAIN_REF = "main"
 
 
@@ -329,7 +333,8 @@ def main(argv: list[str] | None = None) -> int:
     ledger = str(main / LEDGER)
     if args.command == "record":
         try:
-            kept = parse_entries(args.keep_public) + parse_entries(args.accept)
+            keep_public = parse_entries(args.keep_public)
+            kept = keep_public + parse_entries(args.accept)
         except ValueError as e:
             return _out({"status": "error", "code": "bad_entry", "message": str(e)}, 2)
         # No main ref (a scratch repo): there is no "not merged into main" to check against,
@@ -344,7 +349,10 @@ def main(argv: list[str] | None = None) -> int:
         has_main = rc_main == 0
         tip_sha = commit_of(root, args.tip)
         try:
-            conflicts = keep_conflicts(root, tip_sha, [t for _, t in kept]) if has_main else []
+            # The removal check reads --keep-public tokens only; an --accept is an
+            # ordinary-word verdict, not "already public" (L2 fix unit, 2026-12-02).
+            conflicts = (keep_conflicts(root, tip_sha, [t for _, t in keep_public])
+                         if has_main else [])
             # At a tip that is main's HEAD or an ancestor of main, main...tip is empty, so
             # the removal check above saw nothing: refuse rather than record it as checked
             # (r9 F2, ORG 23 ruling b, 2026-12-01). Later improvement, parked: diff the tip
@@ -373,7 +381,7 @@ def main(argv: list[str] | None = None) -> int:
                "recorded": _now(), "files_scanned": args.files, "accepted": args.accept,
                "keep_public": args.keep_public,
                "removal_check": ("ran" if has_main else f"not run: no {MAIN_REF} ref")
-               if kept else "no kept tokens"}
+               if keep_public else "no kept tokens"}
         append_row(main, row)
         if in_worktree:
             # The worktree's copy too: a push run from the worktree, and land_branch

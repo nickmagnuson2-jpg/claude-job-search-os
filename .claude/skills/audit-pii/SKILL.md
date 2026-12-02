@@ -26,7 +26,7 @@ Run this **before every commit or push that touches public files.** It is the
 commit-flow step — there is no separate git pre-commit hook.
 
 Step 1c reads commit messages, which exist only once committed: run the audit again after
-the last commit and before the push (Step 3b requires that moment too).
+the last commit and before the push (Step 3c requires that moment too).
 
 ## Boundary (KEEP vs SCRUB)
 
@@ -40,7 +40,7 @@ Per `memory/feedback_nick_pii_redaction_boundary`:
   emails/phones, side-venture names, donor/WPI work, anything sealed.
 - **Ambiguous → flag, don't auto-edit.** Surface it and let the user decide.
 - **KEEP because "already public" is not final while another branch removes the token (L78,
-  2026-11-29).** Pass every such token to Step 3b as `--keep-public FILE:TOKEN`. The recorder
+  2026-11-29).** Pass every such token to Step 3c as `--keep-public FILE:TOKEN`. The recorder
   refuses (`keep_under_removal`) when an unmerged branch removes the token and this change ADDS
   instances. It lists the added lines apart from the carried ones. Treat the added lines as
   REMOVE. A KEEP you do not declare is not checked.
@@ -253,7 +253,11 @@ both directions: false-clean on real names in examples (2026-06-15, 3x) and fals
 placeholder that collided with a real first name (2026-08-14).
 
 **3b — Merge and present.** Merge deterministic hits (Step 1) with your *verified* SCRUB + AMBIGUOUS
-findings. De-duplicate by (file, text). Present grouped by file:
+findings. De-duplicate by (file, text). Also list every KEEP-because-public token: a token the
+subagent or you kept because it is already on origin/main (checked with `git grep -n "<token>"
+origin/main` in 3a). Each one becomes a `--keep-public FILE:TOKEN` argument in Step 3c, so list
+them under their file with that exact FILE:TOKEN. A KEEP for any other reason (a public employer,
+a placeholder) is not listed. Present grouped by file:
 
 ```
 ## PII Audit — N file(s) scanned
@@ -265,9 +269,13 @@ scope: commit messages scanned, range ... | population N | included N | excluded
 ### <path>
 - ⛔ SCRUB  L<line>  "<text>"  (<type>) → suggest: "<placeholder>"
 - ⚠️ AMBIGUOUS  L<line>  "<text>" → your call (likely KEEP because ...)
+- KEEP-PUBLIC  L<line>  "<token>" → already on origin/main; Step 3c: --keep-public <path>:<token>
 
 [If clean:] ✅ <path> — clean
 ```
+
+A KEEP-PUBLIC line does not block the verdict. It is the list Step 3c passes as `--keep-public`.
+If the list is empty, say so in the report ("KEEP-PUBLIC: none"), so a missing list is visible.
 
 **No ledger table here, deliberately** — this gate runs before every public commit, and a
 mandatory table on a high-frequency path is the kind of ceremony that gets skipped, which
@@ -348,9 +356,9 @@ right six times out of six has not been observed yet (2026-08-14: two of six wer
   the subagent's say-so — the failure mode this guards against is a confidently-wrong
   all-clear, which is worse than no check at all. See
   `memory/feedback_pii_subagents_rationalize_examples.md`.
-- **All clean** → report `✅ PII audit clean — safe to commit.`, then do Step 3b.
+- **All clean** → report `✅ PII audit clean — safe to commit.`, then do Step 3c.
 
-### Step 3b — Record the clean pass (mandatory, and ONLY on an all-clean verdict)
+### Step 3c — Record the clean pass (mandatory, and ONLY on an all-clean verdict)
 
 The pre-push guard (`tools/prepush_pii_guard.py`) BLOCKS a push to the public repo whose
 pushed tip tree has no clean record (owner ruling, 2026-11-05). After an all-clean Step 3, and only
@@ -368,10 +376,14 @@ PYTHONIOENCODING=utf-8 python3 tools/audit_pii_record.py record --tip "$(git rev
   last commit, not before it.
 - A record with any `--accept` or `--keep-public` entry must be made at a branch tip, not at
   main's HEAD or any commit already on main: there it is refused with `keep_at_tip_on_main`
-  and nothing is recorded, because the removal check has no change over main to look at.
+  and nothing is recorded. For `--keep-public` the reason is that the removal check has no
+  change over main to look at; `--accept` entries are refused there too (ruling of 2026-12-01).
 - `--accept` repeats each ambiguous entry you passed to `--accept-ambiguous` in Step 1.
-- `--keep-public` names each KEEP whose reason is that the token is already public. Both
-  lists are checked against unmerged branches that remove the token. A `keep_under_removal`
+- `--keep-public` names each KEEP whose reason is that the token is already public: pass
+  every KEEP-PUBLIC line from 3b, one `--keep-public FILE:TOKEN` each. Only this list is
+  checked against unmerged branches that remove the token. `--accept` entries are not: an
+  accept says the word is an ordinary word, not that the token is already public, so another
+  branch removing it does not change the verdict (2026-12-02). A `keep_under_removal`
   refusal writes no record: change the added lines, then audit again.
 - Never write a record for a pass with any SCRUB or unresolved AMBIGUOUS finding, for a pass
   whose semantic subagent did not run, or for a tree you did not scan.
@@ -390,7 +402,7 @@ each Write/Edit as a backstop.
 ## Notes
 
 - This skill READS and proposes; it does not commit or push. Its one write is the clean-pass
-  record in Step 3b, to the gitignored `tools/.audit-pii-ledger.jsonl`.
+  record in Step 3c, to the gitignored `tools/.audit-pii-ledger.jsonl`.
 - The denylist is regenerated each run so newly-added contacts/pipeline rows are covered
   by the deterministic layer immediately.
 - Origin: 2026-06-11, hook+subagent promotion of `feedback_generalize_examples_in_public_artifacts`.

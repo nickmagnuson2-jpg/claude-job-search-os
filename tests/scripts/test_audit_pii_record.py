@@ -6,8 +6,8 @@ Origin: on 2026-11-28 a section added new instances of a token and recorded a cl
 a KEEP verdict because the token was already on main, while a sibling branch was removing it
 from the repo (S5-8bb98d.md L14; ORG-67-f68688.md Org mistakes 8). The rule lived in the
 skill as prose; here it is a check in the recorder: `record` refuses when a token it is told
-was kept (--keep-public, or --accept) is net-removed by another branch not merged into main
-AND this tip adds instances against main. The refusal lists the lines this change ADDS apart
+was kept (--keep-public; --accept is not checked, 2026-12-02) is net-removed by another branch
+not merged into main AND this tip adds instances against main. The refusal lists the lines this change ADDS apart
 from the instances it only CARRIES.
 
 Token fixtures are invented and never real: this file is a public artifact.
@@ -82,10 +82,43 @@ def test_refuses_keep_on_a_token_another_branch_removes_when_this_tip_adds_it(re
     assert _ledger(repo) == [], "a refused pass must write no record"
 
 
-def test_accept_entries_are_checked_too(repo):
+# --- --accept is an ordinary-word verdict, not "already public" (L2 fix unit, 2026-12-02) -------
+# An --accept says "this word is not the private name", not "this token is already on main", so a
+# branch removing the token does not undo it. The removal check runs on --keep-public only.
+
+def test_an_accept_on_a_token_another_branch_removes_records(repo):
+    _commit(repo, "docs/b.md", f"new line about {TOKEN}\n")          # `remover` removes it
+    code, out = _record(repo, "--accept", f"docs/b.md:{TOKEN}")
+    assert code == 0 and out["status"] == "ok", out
+    (row,) = _ledger(repo)
+    assert row["accepted"] == [f"docs/b.md:{TOKEN}"] and row["keep_public"] == []
+    assert row["removal_check"] == "no kept tokens"
+
+
+def test_a_keep_public_beside_an_accept_is_still_refused(repo):
+    _commit(repo, "docs/b.md", f"new line about {TOKEN}\nthe Plinth word\n")
+    code, out = _record(repo, "--accept", "docs/b.md:Plinth",
+                        "--keep-public", f"docs/b.md:{TOKEN}")
+    assert code == 1 and out["code"] == "keep_under_removal", out
+    assert [c["token"] for c in out["conflicts"]] == [TOKEN]
+    assert _ledger(repo) == []
+
+
+def test_the_same_token_as_accept_and_keep_public_is_still_refused(repo):
+    _commit(repo, "docs/b.md", f"new line about {TOKEN}\n")
+    code, out = _record(repo, "--accept", f"docs/b.md:{TOKEN}",
+                        "--keep-public", f"docs/b.md:{TOKEN}")
+    assert code == 1 and out["code"] == "keep_under_removal", out
+    assert _ledger(repo) == []
+
+
+def test_an_accept_at_a_tip_on_main_is_still_refused(repo):
+    """keep_at_tip_on_main (r9 F2, ORG 23 ruling b) still covers ACCEPT entries."""
+    _git(repo, "checkout", "-q", "main")
     _commit(repo, "docs/b.md", f"new line about {TOKEN}\n")
     code, out = _record(repo, "--accept", f"docs/b.md:{TOKEN}")
-    assert code == 1 and out["code"] == "keep_under_removal", out
+    assert code == 1 and out["code"] == "keep_at_tip_on_main", out
+    assert _ledger(repo) == []
 
 
 def test_match_is_word_bounded_and_case_insensitive(repo):
@@ -421,7 +454,12 @@ def test_a_failed_merge_count_fails_closed(repo, monkeypatch, capsys):
 
 def test_a_failed_tip_on_main_check_fails_closed(repo, monkeypatch, capsys):
     """`git merge-base --is-ancestor <tip> main` exiting 128 is a git failure, not 'not on
-    main'. `remover` is a real branch here, so only this call is made to fail."""
+    main', so the record exits 2 with nothing written. The test deletes `remover` first, so no
+    conflict is found and the tip-on-main check is reached. Its fail_args match every
+    `merge-base --is-ancestor <tip> ...` call, so _open_branches' call for `feat` also exits
+    128 and `feat` is read as another open branch; `feat` adds the token rather than removing
+    it, so that does not change the outcome. The test kills the mutant that drops the
+    `on_main not in (0, 1)` raise."""
     _commit(repo, "docs/b.md", f"new line about {TOKEN}\n")
     _git(repo, "branch", "-D", "remover")              # no conflict, so the check is reached
     tip = _git(repo, "rev-parse", "HEAD")
