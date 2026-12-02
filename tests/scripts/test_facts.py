@@ -317,10 +317,18 @@ def test_sweep_fails_closed_on_an_empty_artifact_scope(tmp_path):
     root = make_repo(tmp_path / "repo")
     (root / "data/company-notes").mkdir()
     (root / "data/company-notes/acme.md").write_text("ok\n")
+    # A registered copy list, so the CLI half reaches the empty-artifact check instead of
+    # exiting 2 on a missing output/facts/copies.txt (KB item 8; findings 1640.F4, 1641.F2,
+    # 1643.F2: the old assertion passed for that unrelated reason).
+    (root / "memory-copy.md").write_text("Pat was Chief of Widgets, Gadgets.\n")
+    (root / "output/facts").mkdir(parents=True)
+    (root / "output/facts/copies.txt").write_text("# registered copies\nmemory-copy.md\n")
     with pytest.raises(facts.Unreadable, match="artifacts is empty"):
         facts.sweep(root, date(2026, 11, 27))
     r = run(root, "sweep")
     assert r.returncode == 2
+    assert "artifacts is empty" in r.stdout + r.stderr, r.stdout + r.stderr
+    assert "copies.txt" not in r.stdout + r.stderr
 
 
 def test_sweep_fails_closed_with_no_records(tmp_path):
