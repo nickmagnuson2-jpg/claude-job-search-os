@@ -21,7 +21,10 @@ Subcommands:
       (each --block / --allow is a command). Refused: a NAME that is not lower_snake_case, a
       pattern that does not compile or matches empty text, a --block the pattern misses or
       an --allow it hits, an existing output file, or an --out inside tools/ or .claude/
-      (a staged hook is installed by you, never by this tool).
+      (a staged hook is installed by you, never by this tool). Last, it prints and runs the
+      back-propagation sweep, tools/audit_rule_violations.py --pattern (case-insensitive, as
+      the hook matches) over --sweep-root (default: this repo), and reports the artifacts
+      that already break the rule under "back_propagation".
   replay --hook PATH [--old PATH] [--staged-dir DIR] --transcripts DIR [--days N]
          --tools Write,Edit,MultiEdit|Bash --control JSON --out REPORT.json [--limit N]
          [--workers N]
@@ -250,10 +253,47 @@ def _run_tests(test_file: Path) -> dict:
     return {"exit": r.returncode, "passed": passed, "failed": failed, "summary": tail}
 
 
+# The two rsync backup copies of the memory tier: every hit there duplicates a live one
+# (CLAUDE.md, "grep here skips gitignored trees").
+SWEEP_EXCLUDES = ("memory/canonical-sidecar", "memory/global-claude-mirror")
+
+
+def back_propagate(pattern: str, root: Path, out: Path) -> dict:
+    """The backward half of a new rule (CLAUDE.md Self-Improvement Loop, Step 3): list what
+    already breaks it. Runs tools/audit_rule_violations.py case-insensitively, as the hook
+    matches, over `root`, skipping the backup trees and the staged hook's own folder."""
+    root = Path(root).resolve()
+    excludes = list(SWEEP_EXCLUDES)
+    try:
+        excludes.append(str(Path(out).resolve().relative_to(root)))
+    except ValueError:
+        pass
+    argv = [sys.executable, str(TOOLS / "audit_rule_violations.py"), "--pattern",
+            f"(?i){pattern}", "--root", str(root), "--exclude", *excludes]
+    command = "PYTHONIOENCODING=utf-8 python3 tools/audit_rule_violations.py " + " ".join(
+        _shell_quote(a) for a in argv[2:])
+    r = subprocess.run(argv, capture_output=True, text=True,
+                       env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    try:
+        report = json.loads(r.stdout)
+    except json.JSONDecodeError:
+        report = None
+    if r.returncode != 0 or not isinstance(report, dict) or report.get("status") != "ok":
+        return {"status": "error", "command": command,
+                "error": (r.stderr.strip() or r.stdout.strip())[:400]}
+    return {"status": "ok", "command": command, "count": report["count"],
+            "files": report["files"], "files_scanned": report["files_scanned"],
+            "file_list": report["file_list"], "violations": report["violations"][:50]}
+
+
+def _shell_quote(arg: str) -> str:
+    return arg if re.fullmatch(r"[\w@%+=:,./-]+", arg) else "'" + arg.replace("'", "'\\''") + "'"
+
+
 def scaffold(name: str, kind: str, pattern: str, message: str, block: list[str],
              allow: list[str], out: Path, path_scope: str | None = None,
              why: str | None = None, today: str | None = None,
-             sample_path: str | None = None) -> dict:
+             sample_path: str | None = None, sweep_root: Path = REPO_ROOT) -> dict:
     reasons = []
     if not NAME.match(name):
         reasons.append(f"--name must be lower_snake_case, 2-41 characters: {name!r}")
@@ -342,8 +382,16 @@ def scaffold(name: str, kind: str, pattern: str, message: str, block: list[str],
         tools=",".join(CONTENT_TOOLS) if kind == "content" else "Bash",
         control=control.replace("'", "'\\''"), try_it=try_it, blocked=blocked),
         encoding="utf-8")
+    sweep = back_propagate(pattern, sweep_root, out)
+    if sweep["status"] == "ok":
+        print(f"back-propagation: {sweep['command']}\n  {sweep['count']} hit(s) in "
+              f"{sweep['files']} file(s) of {sweep['files_scanned']} scanned; fix or "
+              "justify each before installing the hook", file=sys.stderr)
+    else:
+        print(f"back-propagation FAILED: {sweep['command']}\n  {sweep['error']}",
+              file=sys.stderr)
     return {"status": "scaffolded", "out": str(out), "files": {k: str(v) for k, v in files.items()},
-            "red": red, "green": green}
+            "red": red, "green": green, "back_propagation": sweep}
 
 
 # ----------------------------------------------------------------------------- replay
@@ -528,6 +576,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--path-scope")
     s.add_argument("--sample-path")
     s.add_argument("--why")
+    s.add_argument("--sweep-root", type=Path, default=REPO_ROOT,
+                   help="where the back-propagation sweep looks (default: this repo)")
     r = sub.add_parser("replay")
     r.add_argument("--hook", required=True, type=Path)
     r.add_argument("--old", type=Path)
@@ -545,7 +595,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "scaffold":
             result = scaffold(args.name, args.kind, args.pattern, args.message, args.block,
                               args.allow, args.out, args.path_scope, args.why,
-                              sample_path=args.sample_path)
+                              sample_path=args.sample_path, sweep_root=args.sweep_root)
         else:
             try:
                 control = json.loads(args.control)
