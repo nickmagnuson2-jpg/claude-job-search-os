@@ -476,3 +476,44 @@ def test_no_heartbeat_flag_writes_nothing(tmp_path):
     before = sorted(p.name for p in tmp_path.rglob("*"))
     sw.main(args)
     assert sorted(p.name for p in tmp_path.rglob("*")) == before
+
+
+# --- U2 (swarm-120126 L7c): heavy processes shown in the tick -----------------------------------
+# Before: the cron prose said "ps for mutation_check, suite and codex_verify processes", typed by
+# hand each tick. Display only: the suite lock's authority stays suite_record.py status.
+
+PS = """  101   01:02:03 /usr/bin/python3 tools/mutation_check.py tools/facts.py --max-hours 2
+  102      05:00 python3 /x/tools/suite_record.py run --branch kb-1201
+  103      00:10 /usr/bin/grep mutation_check.py
+  104      00:20 python3 tools/codex_verify.py --bar
+  105      00:30 vim notes_about_mutation_check.py.md
+  106      00:40 python3 -m pytest -q tests/scripts
+  107      02:21 /opt/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python tools/codex_verify.py --model fable
+  108      00:03 timeout 1200 python3 tools/mutation_check.py tools/x.py
+"""
+
+
+def test_heavy_processes_matches_script_argv_not_any_mention():
+    rows = sw.heavy_processes(PS)
+    assert [(r["pid"], r["kind"]) for r in rows] == [
+        (101, "mutation_check"), (102, "suite_record"), (104, "codex_verify"),
+        (107, "codex_verify"), (108, "mutation_check")]  # 107: macOS argv0 'Python'
+    assert rows[0]["etime"] == "01:02:03" and "tools/facts.py" in rows[0]["command"]
+
+
+def test_processes_flag_prints_them_and_json_carries_them(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(sw, "_ps_output", lambda: PS)
+    sw.main(_hb_args(tmp_path, "--processes"))
+    out = capsys.readouterr().out
+    assert "proc: 101 mutation_check 01:02:03  tools/mutation_check.py tools/facts.py" in out
+    assert "proc: 107 codex_verify 02:21  tools/codex_verify.py --model fable" in out
+    sw.main(_hb_args(tmp_path, "--processes", "--json"))
+    assert [r["pid"] for r in json.loads(capsys.readouterr().out)["processes"]] == [101, 102, 104, 107, 108]
+
+
+def test_without_processes_flag_ps_is_not_called(tmp_path, capsys, monkeypatch):
+    def boom():
+        raise AssertionError("ps called")
+    monkeypatch.setattr(sw, "_ps_output", boom)
+    sw.main(_hb_args(tmp_path, "--json"))
+    assert json.loads(capsys.readouterr().out)["processes"] is None

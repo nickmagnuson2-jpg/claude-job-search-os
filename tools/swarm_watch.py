@@ -192,6 +192,40 @@ def suite_status(repo_root: Path) -> dict:
     return {"rc": r.returncode, "state": state, "detail": detail}
 
 
+HEAVY_SCRIPTS = ("mutation_check", "suite_record", "codex_verify")
+
+
+def _ps_output() -> str:
+    r = subprocess.run(["ps", "-axo", "pid=,etime=,command="], capture_output=True, text=True)
+    return r.stdout
+
+
+def heavy_processes(ps_text: str) -> list[dict]:
+    """Heavy jobs from `ps -axo pid=,etime=,command=` text: a process whose script (argv[0], after an optional
+    `timeout N` and a python interpreter of any case) is one of HEAVY_SCRIPTS. A grep or an editor that only
+    mentions the name is not one. Display only: whether the suite slot is held stays
+    suite_record.py status's answer (brief rule 16)."""
+    rows = []
+    for line in ps_text.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) < 3 or not parts[0].isdigit():
+            continue
+        argv = parts[2].split()
+        if argv and Path(argv[0]).name == "timeout":
+            argv = argv[2:]  # timeout DURATION cmd ...
+        # macOS framework Python runs as .../MacOS/Python (capital P).
+        if argv and Path(argv[0]).name.lower().startswith("python"):
+            argv = argv[1:]
+        if not argv:
+            continue
+        name = Path(argv[0]).name
+        for kind in HEAVY_SCRIPTS:
+            if name == f"{kind}.py":
+                rows.append({"pid": int(parts[0]), "etime": parts[1], "kind": kind, "command": parts[2],
+                             "args": " ".join(argv)})
+    return rows
+
+
 def write_heartbeat(paths: list[Path], org_id: str) -> list[str]:
     """Write '<YYYY-MM-DD HH:MM:SS TZ> <org_id>' to each path (the line the standby reads; its age
     decides a takeover). The stamp is the real clock, never --now. Each file is replaced
@@ -241,6 +275,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-suite", action="store_true", help="skip the suite_record.py status call")
     ap.add_argument("--now", type=_time, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--processes", action="store_true",
+                    help="list running mutation_check / suite_record / codex_verify processes (display only)")
     ap.add_argument("--heartbeat", action="append", type=Path, default=[],
                     help="write the org heartbeat line here (repeatable); needs --org-id")
     ap.add_argument("--org-id", default=None,
@@ -272,11 +308,12 @@ def main(argv: list[str] | None = None) -> int:
     suite = None if a.no_suite else suite_status(root)
     cap = capacity_last_row(a.capacity) if a.capacity else None
     stale = any(r["flag"] == "STALE" for r in rows)
+    procs = heavy_processes(_ps_output()) if a.processes else None
 
     if a.json:
         print(json.dumps({"now": now.strftime("%Y-%m-%d %H:%M:%S"), "since": a.since.strftime(_ww.STAMP_FMT),
                           "workstreams": str(wsdir), "stale": stale, "labels": rows, "suite": suite,
-                          "bad_headings": bad, "capacity": cap, "capacity_file": str(a.capacity) if a.capacity else None,
+                          "bad_headings": bad, "processes": procs, "capacity": cap, "capacity_file": str(a.capacity) if a.capacity else None,
                           "capacity_note": capacity_note(a.capacity) if a.capacity else None}, indent=1))
     else:
         for r in rows:
@@ -287,6 +324,11 @@ def main(argv: list[str] | None = None) -> int:
                       f"{r['title'][:70]}")
         if suite is not None:
             print(f"suite: rc {suite['rc']} ({suite['state']}) {json.dumps(suite['detail'])[:160]}")
+        if procs is not None:
+            for pr in procs:
+                print(f"proc: {pr['pid']} {pr['kind']} {pr['etime']}  {pr['args'][:110]}")
+            if not procs:
+                print("proc: none of " + ", ".join(HEAVY_SCRIPTS))
         if a.capacity:
             if not cap:
                 print(f"capacity: no data row in {a.capacity}")
