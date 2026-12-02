@@ -483,7 +483,7 @@ def test_every_workstream_state_name_the_writer_imports_still_exists(ww):
     st = _state()
     assert ww.STATE_NAMES == ("_visible_lines", "read_header", "_read_next", "NEXT_FENCE",
                               "MIN_ACTION", "load_exemptions", "ExemptFileError",
-                              "EXEMPT_FILE")
+                              "EXEMPT_FILE", "next_due_date")
     missing = [n for n in ww.STATE_NAMES if not hasattr(st, n)]
     assert not missing, f"workstream_state no longer defines {missing}; workstream_write.py " \
                         "imports them for add-next"
@@ -630,3 +630,41 @@ def test_a_malformed_exempt_file_refuses_rather_than_guessing(ww, tw, capsys):
     assert code == 1 and out["code"] == "exempt_file_invalid"
     assert tw.read_bytes() == before
 
+
+
+# ============================================================ add-section: midnight grace (L45)
+# Owner-approved 2026-11-29 (swarm 112926b S8): every section logging just after midnight
+# was refused with stale_next because the next items were dated the previous day (3 fires
+# in the 11-28 lessons). Until 00:30 a next item dated yesterday is accepted, and the suite
+# check (workstream_state.check_workstream) applies the same grace through the same function,
+# so a section the writer accepts never turns the suite red.
+
+def _at(ww, monkeypatch, hh, mm, day=21):
+    monkeypatch.setattr(ww, "_now", lambda: FIXED.replace(day=day, hour=hh, minute=mm))
+
+
+def test_add_section_accepts_yesterdays_next_item_before_0030(ww, wsn, capsys, monkeypatch):
+    # WS_TEXT's own 11-21 10:00 heading is stale by design; this file's last section is the
+    # evening before, so the only section after midnight is the one written here.
+    wsn.write_text(WS_TEXT.replace("## 2026-11-21 10:00", "## 2026-11-20 22:00"),
+                   encoding="utf-8")
+    assert _check(wsn)["reasons"] == [], "fixture must start valid"
+    _at(ww, monkeypatch, 0, 10)            # next item 2026-11-20, clock 2026-11-21 00:10
+    code, out = _call(ww, capsys, "add-section", str(wsn), "--title", "S5: x", "--body", "b")
+    assert code == 0, out
+    assert out["heading"].startswith("## 2026-11-21 00:10")
+    assert _check(wsn)["reasons"] == [], "the suite check must agree with the writer"
+
+
+def test_add_section_refuses_yesterdays_next_item_from_0030(ww, wsn, capsys, monkeypatch):
+    _at(ww, monkeypatch, 0, 30)
+    before = wsn.read_bytes()
+    code, out = _call(ww, capsys, "add-section", str(wsn), "--title", "S5: x", "--body", "b")
+    assert code == 1 and out["code"] == "stale_next", out
+    assert wsn.read_bytes() == before
+
+
+def test_grace_does_not_cover_a_next_item_two_days_old(ww, wsn, capsys, monkeypatch):
+    _at(ww, monkeypatch, 0, 5, day=22)     # next item 2026-11-20, clock 2026-11-22 00:05
+    code, out = _call(ww, capsys, "add-section", str(wsn), "--title", "S5: x", "--body", "b")
+    assert code == 1 and out["code"] == "stale_next", out

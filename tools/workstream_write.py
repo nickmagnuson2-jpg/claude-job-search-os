@@ -57,7 +57,7 @@ import workstream_state as _ws  # noqa: E402
 # no other branch touches workstream_state.py; test_every_workstream_state_name_the_writer_
 # imports_still_exists fails by name if one is renamed.
 STATE_NAMES = ("_visible_lines", "read_header", "_read_next", "NEXT_FENCE", "MIN_ACTION",
-               "load_exemptions", "ExemptFileError", "EXEMPT_FILE")
+               "load_exemptions", "ExemptFileError", "EXEMPT_FILE", "next_due_date")
 
 HEADING_FMT = "## {stamp} by `date` | {title}"
 STAMP_FMT = "%Y-%m-%d %H:%M"
@@ -176,8 +176,11 @@ def add_section(path: Path, title: str, body: str) -> dict:
             # newest next item is the shape that failed S3's 07:59 suite. Refused here because
             # this heading never appears in a command the guard could read.
             today = now.date().isoformat()
+            # Midnight grace (L45): the due date comes from workstream_state.next_due_date,
+            # the function the suite check uses, so the two cannot disagree.
+            due = _ws.next_due_date(now.date(), now.strftime("%H:%M")).isoformat()
             newest = newest_next_date(target.read_text(encoding="utf-8"), now.date())
-            if newest is not None and newest < today:
+            if newest is not None and newest < due:
                 raise WriteError("stale_next", stale_next_message(target, newest, today))
             # Stamped inside the lock, so sections from serialized writers stay in clock order.
             heading, block = render(title, body, now)

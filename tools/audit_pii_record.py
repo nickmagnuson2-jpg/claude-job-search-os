@@ -2,7 +2,10 @@
 """audit_pii_record.py -- the record /audit-pii writes on a CLEAN verdict, and the check
 the pre-push guard runs against it.
 
-    record --tip SHA [--files N] [--accept FILE:TOKEN ...]   append a clean record
+    record --tip SHA [--files N] [--accept FILE:TOKEN ...] [--keep-public FILE:TOKEN ...]
+                                                            append a clean record (refused
+                                                            while a kept token is removed
+                                                            by another open branch, L78)
     check  --tip SHA                                        exit 0 if the tip's tree has one
 
 A record is keyed to the TREE of the pushed commit (`git rev-parse SHA^{tree}`), not the
@@ -123,6 +126,161 @@ def has_clean_record(root: Path, tree: str) -> bool:
                for r in rows)
 
 
+# ---------------------------------------------------------------- L78: KEEP under removal
+# Owner-approved 2026-11-29 (swarm 112926b S8): a KEEP verdict cannot rest on "the token is
+# already public" while another open branch is removing that token. On 2026-11-28 a section
+# added instances of a token with a clean record, while a sibling branch removed it (S5 L14,
+# ORG-67 Org mistakes 8). `record` checks every token it is told was kept (--keep-public)
+# against the local branches not merged into main: a branch whose diff against main
+# removes more instances of the token than it adds is removing it. If this tip also ADDS
+# instances against main, the pass is refused and the added lines are listed apart from the
+# carried ones. LIMIT: only declared tokens are checked, and only local branches are seen.
+# --accept entries are NOT checked (L2 fix unit, 2026-12-02): an accept is an ordinary-word
+# verdict ("this word is not the private name"), not a claim that the token is already public,
+# so another branch removing the token does not undo it. They still count for
+# keep_at_tip_on_main (r9 F2, ORG 23 ruling b).
+MAIN_REF = "main"
+
+
+def _token_re(token: str):
+    import re
+    return re.compile(rf"(?<!\w){re.escape(token)}(?!\w)", re.IGNORECASE)
+
+
+def _run_git(root: Path, *args: str) -> tuple[int, str]:
+    r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
+                       errors="replace")
+    return r.returncode, r.stdout
+
+
+def parse_entries(items: list[str]) -> list[tuple[str, str]]:
+    """FILE:TOKEN pairs; ValueError names the first malformed one."""
+    out = []
+    for x in items:
+        f, sep, tok = x.rpartition(":")
+        if not sep or not f.strip() or not tok.strip():
+            raise ValueError(f"{x!r} is not FILE:TOKEN")
+        out.append((f.strip(), tok.strip()))
+    return out
+
+
+def _diff_lines(root: Path, rng: str) -> list[tuple[str, str, int, str]]:
+    """(sign, path, new-side line number, text) for each added/removed line in `rng`."""
+    rc, out = _run_git(root, "diff", "-U0", "--no-color", "--no-ext-diff", rng)
+    if rc != 0:
+        raise LedgerError(f"git diff {rng} failed")
+    rows, path, n = [], None, 0
+    for ln in out.splitlines():
+        if ln.startswith("+++ "):
+            path = ln[6:] if ln.startswith("+++ b/") else None
+        elif ln.startswith("--- "):
+            continue
+        elif ln.startswith("@@"):
+            # @@ -a,b +c,d @@: new-side line numbers start at c
+            n = int(ln.split("+", 1)[1].split(" ", 1)[0].split(",")[0])
+        elif ln.startswith("+"):
+            rows.append(("+", path or "", n, ln[1:]))
+            n += 1
+        elif ln.startswith("-"):
+            rows.append(("-", path or "", 0, ln[1:]))
+    return rows
+
+
+PAIR_FLOOR = 0.6     # SequenceMatcher ratio at which an added line counts as an edit
+
+
+def _net_added(rows, pat) -> list[str]:
+    """The `+` lines carrying the token that are NEW, not edits of a removed line that
+    carried it (Fable r1 F2: a reflowed line was reported as an addition). Each removed
+    line with the token cancels the most similar added line with it IN THE SAME FILE when
+    they are at least PAIR_FLOOR similar; what remains is listed. Bounded: one pass per
+    removed line."""
+    import difflib
+    plus = [(p, n, x) for s, p, n, x in rows if s == "+" and pat.search(x)]
+    minus = [(p, x) for s, p, _, x in rows if s == "-" and pat.search(x)]
+    for mp, mx in minus:
+        # Only an edit of the same line cancels it: same file, and at least PAIR_FLOOR
+        # similar (Fable r2 F3: a removed line in a.md cancelled a brand-new line in b.md).
+        same = [i for i in range(len(plus)) if plus[i][0] == mp]
+        if not same:
+            continue
+        best = max(same, key=lambda i: difflib.SequenceMatcher(None, mx, plus[i][2]).ratio())
+        if difflib.SequenceMatcher(None, mx, plus[best][2]).ratio() >= PAIR_FLOOR:
+            plus.pop(best)
+    return [f"{p}:{n}: {x}" for p, n, x in plus]
+
+
+def _patch_landed(root: Path, branch: str) -> bool:
+    """True only when `branch` has NO merge commits over main, and `git cherry` lists at
+    least one non-merge commit and marks every one "-" (already on main as the same patch
+    under another sha). A branch rebased and landed as a copy stays "not merged" by ancestry
+    forever (infra-c, 2026-11-30: its only commit was on main as 4d5ea3de and it still
+    refused records for a day). `git cherry` cannot see merge commits, and a merge's
+    resolution can itself remove a token, so any branch holding a merge over main is NOT
+    landed: a merge-only branch (empty cherry output; r8 F2) and a landed commit beside a
+    sync merge (r9 F1), 2026-12-01. A multi-commit branch landed by squash never matches by
+    patch-id and stays counted (fails safe). A failed git call raises, so the removal check
+    fails closed."""
+    rc, merges = _run_git(root, "rev-list", "--count", "--merges", f"{MAIN_REF}..{branch}")
+    if rc != 0 or not merges.strip().isdigit():
+        raise LedgerError(f"git rev-list --merges {MAIN_REF}..{branch} failed")
+    if int(merges) > 0:
+        return False
+    rc, out = _run_git(root, "cherry", MAIN_REF, branch)
+    if rc != 0:
+        raise LedgerError(f"git cherry {MAIN_REF} {branch} failed")
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    return bool(lines) and all(ln.startswith("-") for ln in lines)
+
+
+def _open_branches(root: Path, tip: str) -> list[str]:
+    """Local branches not merged into main, not containing `tip` (those are this change),
+    and not patch-landed (_patch_landed: every branch holding a merge over main is counted,
+    as is any branch with a non-merge commit whose patch is not on main). LIMIT: a partly-landed
+    branch is diffed from its old merge-base, so a removal inside its landed commit still
+    counts (fails safe: an extra refusal, never a false clean record)."""
+    rc, out = _run_git(root, "for-each-ref", "--format=%(refname:short)",
+                       f"--no-merged={MAIN_REF}", "refs/heads/")
+    if rc != 0:
+        raise LedgerError(f"could not list branches not merged into {MAIN_REF}")
+    names = []
+    for b in out.splitlines():
+        if b and _run_git(root, "merge-base", "--is-ancestor", tip, b)[0] != 0 \
+                and not _patch_landed(root, b):
+            names.append(b)
+    return names
+
+
+def keep_conflicts(root: Path, tip: str, tokens: list[str]) -> list[dict]:
+    """One dict per kept token that another open branch removes while this tip adds it."""
+    tokens = list(dict.fromkeys(tokens))
+    if not tokens:
+        return []
+    mine = _diff_lines(root, f"{MAIN_REF}...{tip}")
+    pats = {t: _token_re(t) for t in tokens}
+    added = {t: _net_added(mine, pats[t]) for t in tokens}
+    todo = [t for t in tokens if added[t]]
+    if not todo:
+        return []
+    removers = {t: [] for t in todo}
+    for b in _open_branches(root, tip):          # bounded: the local branch list
+        rows = _diff_lines(root, f"{MAIN_REF}...{b}")
+        for t in todo:
+            plus = sum(len(pats[t].findall(x)) for s, _, _, x in rows if s == "+")
+            minus = sum(len(pats[t].findall(x)) for s, _, _, x in rows if s == "-")
+            if minus > plus:
+                removers[t].append(b)
+    out = []
+    for t in todo:
+        if not removers[t]:
+            continue
+        rc, grep = _run_git(root, "grep", "-c", "-i", "-w", "-F", "-e", t, tip, "--")
+        total = sum(int(ln.rsplit(":", 1)[1]) for ln in grep.splitlines() if ln) if rc == 0 else 0
+        out.append({"token": t, "removed_by": removers[t], "added": added[t],
+                    "carried": max(0, total - len(added[t]))})
+    return out
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -153,6 +311,9 @@ def main(argv: list[str] | None = None) -> int:
     rec.add_argument("--files", type=int, default=None, help="files the pass scanned")
     rec.add_argument("--accept", action="append", default=[],
                      help="an accepted ambiguous entry, FILE:TOKEN (repeatable)")
+    rec.add_argument("--keep-public", action="append", default=[],
+                     help="a KEEP verdict resting on prior exposure, FILE:TOKEN (repeatable); "
+                          "refused while another open branch removes the token (L78)")
     chk = sub.add_parser("check")
     chk.add_argument("--tip", required=True)
     args = ap.parse_args(argv)
@@ -171,8 +332,56 @@ def main(argv: list[str] | None = None) -> int:
     in_worktree = main.resolve() != root.resolve()
     ledger = str(main / LEDGER)
     if args.command == "record":
+        try:
+            keep_public = parse_entries(args.keep_public)
+            kept = keep_public + parse_entries(args.accept)
+        except ValueError as e:
+            return _out({"status": "error", "code": "bad_entry", "message": str(e)}, 2)
+        # No main ref (a scratch repo): there is no "not merged into main" to check against,
+        # so the check is skipped and the row says so (the real repo always has main).
+        # Exit 1 is "no such ref"; any other nonzero exit is a git failure, which fails
+        # closed like every other git failure here (r9 F3, 2026-12-01).
+        rc_main = _run_git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{MAIN_REF}")[0]
+        if rc_main not in (0, 1):
+            return _out({"status": "error", "code": "removal_check_failed",
+                         "message": f"git rev-parse --verify refs/heads/{MAIN_REF} exited "
+                                    f"{rc_main}; nothing recorded"}, 2)
+        has_main = rc_main == 0
+        tip_sha = commit_of(root, args.tip)
+        try:
+            # The removal check reads --keep-public tokens only; an --accept is an
+            # ordinary-word verdict, not "already public" (L2 fix unit, 2026-12-02).
+            conflicts = (keep_conflicts(root, tip_sha, [t for _, t in keep_public])
+                         if has_main else [])
+            # At a tip that is main's HEAD or an ancestor of main, main...tip is empty, so
+            # the removal check above saw nothing: refuse rather than record it as checked
+            # (r9 F2, ORG 23 ruling b, 2026-12-01). Later improvement, parked: diff the tip
+            # against its first parent instead.
+            on_main = (_run_git(root, "merge-base", "--is-ancestor", tip_sha, MAIN_REF)[0]
+                       if has_main and kept else 1)
+            if on_main not in (0, 1):
+                raise LedgerError(f"git merge-base --is-ancestor {tip_sha} {MAIN_REF} failed")
+        except LedgerError as e:
+            return _out({"status": "error", "code": "removal_check_failed",
+                         "message": f"{e}; nothing recorded"}, 2)
+        if not conflicts and on_main == 0:
+            return _out({"status": "error", "code": "keep_at_tip_on_main",
+                         "message": f"--tip is {MAIN_REF}'s HEAD or an ancestor of {MAIN_REF}, "
+                                    f"so no change over {MAIN_REF} exists to check a KEEP or "
+                                    "ACCEPT verdict against open branches. Audit from a branch "
+                                    f"(its tip not on {MAIN_REF}); nothing recorded"}, 1)
+        if conflicts:
+            return _out({"status": "error", "code": "keep_under_removal", "conflicts": conflicts,
+                         "message": "a KEEP verdict cannot rest on prior exposure while another "
+                                    "open branch removes the token: this change ADDS the lines "
+                                    "listed under 'added' (the 'carried' instances were already "
+                                    "on main). Treat the added lines as REMOVE; nothing "
+                                    "recorded"}, 1)
         row = {"kind": "audit", "verdict": "clean", "tree": tree, "tip": args.tip,
-               "recorded": _now(), "files_scanned": args.files, "accepted": args.accept}
+               "recorded": _now(), "files_scanned": args.files, "accepted": args.accept,
+               "keep_public": args.keep_public,
+               "removal_check": ("ran" if has_main else f"not run: no {MAIN_REF} ref")
+               if keep_public else "no kept tokens"}
         append_row(main, row)
         if in_worktree:
             # The worktree's copy too: a push run from the worktree, and land_branch

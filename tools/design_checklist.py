@@ -2,7 +2,7 @@
 """The design checklist every swarm build must meet, and its shadow-row writer.
 
 ONE DEFINITION. The 13 items live here and nowhere else; launch_swarm.brief_check and
-land_branch read them from this module (Nick's ruling on the checklist shape,
+land_branch read them from this module (the owner's ruling on the checklist shape,
 data/workstreams/orchestration.md, 2026-11-28).
 
 SHADOW ROWS. `record` is the only writer of a run's shadow-rows.jsonl: one validated row per
@@ -66,7 +66,7 @@ ITEMS = (
          ("launch",), field="Writer"),
     Item(5, "no_hand_writes", "the writer is the only writer: a guard or test names it",
          ("launch", "landing"), field="Writer guard"),
-    Item(6, "wired_reader", "every output has a reader that references it, and when Nick last ran it",
+    Item(6, "wired_reader", "every output has a reader that references it, and when the owner last ran it",
          ("launch", "landing"), field="Reader"),
     Item(7, "proven_by_breaking", "a mutation record for the branch with 0 unexplained survivors",
          ("launch", "landing"), field="Breaking it"),
@@ -99,6 +99,44 @@ SOURCE_RES = (
 # A Done when naming any of these is building state, so items 4-7 cannot be n/a.
 BUILDS_STATE_RE = re.compile(r"\b(?:commit|branch|mutation|READY)\b|\btools/", re.I)
 PLACEHOLDER_RE = re.compile(r"<[^<>\n]+>")
+
+
+# Item 12 (Target (c), owner RULING 2026-11-29 14:28): a stated base is checked against main
+# with git, not only for the presence of a 'Clean base:' line. A base is a sha, bare or in
+# backticks, written as "from main <sha>", "from <branch> at <sha>", or "branch ... from
+# <sha>" within one clause. A bare "from <hex word>" elsewhere in prose is not a base
+# (Fable r1 F1: "lessons from 112926b" and "from 1700000 rows" were read as bases).
+REPO = Path(__file__).resolve().parents[1]
+MAIN_REF = "main"
+BASE_RE = re.compile(
+    r"(?:\bfrom\s+main\s+|\bfrom\s+[\w./-]+\s+at\s+|\bbranch(?:es)?\s+`[^`\n]+`\s+from\s+)"
+    r"`?([0-9a-f]{7,40})`?(?![\w])")
+# The branch form needs the branch NAME in backticks right before "from" (Fable r2 F4: "the
+# branch rules from 112926b" read a swarm id as a base). The Clean base line's own first
+# word may also be a bare sha, the template's literal form (Fable r2 F5).
+LEAD_SHA_RE = re.compile(r"^`?([0-9a-f]{7,40})`?(?![\w])")
+
+
+def base_problems(text: str, tag: str, repo: Path | None = None) -> list:
+    """One problem per stated base in `text` that does not resolve to a commit, or is not an
+    ancestor of main (git merge-base --is-ancestor)."""
+    repo = REPO if repo is None else Path(repo)
+    out = []
+    for sha in dict.fromkeys(BASE_RE.findall(text or "")):
+        head = f"{tag}: item 12 (clean_base): base {sha}"
+        rc, _ = _git(["rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}"], repo)
+        if rc != 0:
+            out.append(f"{head} does not resolve to a commit in {repo}")
+            continue
+        r = subprocess.run(["git", "merge-base", "--is-ancestor", sha, MAIN_REF], cwd=str(repo),
+                           capture_output=True, text=True)
+        if r.returncode == 1:
+            out.append(f"{head} is not on {MAIN_REF}; cut the branch from main, not from an "
+                       "unlanded branch")
+        elif r.returncode != 0:
+            out.append(f"{head}: merge-base --is-ancestor failed (rc {r.returncode}): "
+                       f"{r.stderr.strip()[:200]}")
+    return out
 
 
 def _line(body: str, name: str) -> str | None:
@@ -140,6 +178,7 @@ def section_problems(sid: str, body: str, done_when: str | None) -> list:
             continue
         if it.n == 9 and not re.match(rf"^(?:{'|'.join(AUDIENCES)})\b", v, re.I):
             out.append(f"{tag}: Audience must start with one of {', '.join(AUDIENCES)}")
+    out += base_problems(body, sid)          # item 12: every base this section states
     return out
 
 
@@ -152,6 +191,10 @@ def run_problems(text: str) -> list:
         v = _header(text, it.field)
         if not v or PLACEHOLDER_RE.fullmatch(v):
             out.append(f"item {it.n} ({it.key}): no '{it.field}: <text>' header line")
+        elif it.n == 12:
+            lead = LEAD_SHA_RE.match(v)
+            stated = v + (f" from main {lead.group(1)}" if lead else "")
+            out += [p.split(": ", 1)[1] for p in base_problems(stated, "Clean base")]
     return out
 
 
@@ -297,6 +340,59 @@ def conftest_paths(tests) -> list:
     return list(dict.fromkeys(out))
 
 
+def _dirs_of(tests) -> list:
+    """Each directory from each in-repo test's own up to the repo root ("" for the root)."""
+    out = []
+    for t in tests:
+        if Path(t).is_absolute():
+            continue
+        for d in Path(t).parents:     # finite: bounded by construction
+            out.append("" if str(d) == "." else d.as_posix())
+    return list(dict.fromkeys(out))
+
+
+def _ls(wt: Path, commit: str, dirs) -> set:
+    """Paths of the files directly inside `dirs` at `commit` (empty when it does not resolve)."""
+    out = set()
+    for d in dirs:
+        rc, names = _git(["ls-tree", "--name-only", commit, "--", f"{d}/" if d else "."], wt)
+        if rc == 0:
+            out.update(x for x in names.splitlines() if x)
+    return out
+
+
+def record_test_inputs(wt: Path, tests, commits) -> list:
+    """Every file whose change alters what `tests` check, at any of `commits` (L28, owner
+    approved 2026-11-29): the tests, each conftest.py pytest loads for them, the pytest
+    configuration files pytest reads from their directories up to the root (pytest.ini,
+    pyproject.toml, setup.cfg, tox.ini and any pytest.* / .pytest.* file; the names are
+    mutation_check's, imported, so the two checks cannot disagree), and every module in
+    those directories that a test imports (a helper). A file present at only one commit
+    still counts, so an added or deleted helper or config file voids a record."""
+    from mutation_check import (_PYTEST_CONFIG_FILES, _PYTEST_CONFIG_PREFIXES,
+                                _imported_names)
+    tests = sorted(dict.fromkeys(tests))
+    dirs = _dirs_of(tests)
+    out = [*tests, *conftest_paths(tests)]
+    for d in dirs:
+        out += [f"{d}/{n}" if d else n for n in sorted(_PYTEST_CONFIG_FILES)]
+    present = set()
+    names = set()
+    for c in commits:
+        present |= _ls(wt, c, dirs)
+        for t in tests:
+            if not Path(t).is_absolute():
+                blob = _blob(wt, c, t)
+                if blob is not None:
+                    names |= _imported_names(blob.decode("utf-8", "replace"))
+    for p in sorted(present):
+        name = Path(p).name
+        if name.startswith(_PYTEST_CONFIG_PREFIXES) or (
+                p.endswith(".py") and Path(p).stem in names):
+            out.append(p)
+    return list(dict.fromkeys(out))
+
+
 def changed_paths(wt: Path, a: str, b: str, paths) -> list:
     """The paths whose content differs between commits a and b (a path missing in one counts).
 
@@ -309,6 +405,12 @@ def changed_paths(wt: Path, a: str, b: str, paths) -> list:
 def _blob(wt: Path, commit: str, rel: str) -> bytes | None:
     r = subprocess.run(["git", "show", f"{commit}:{rel}"], cwd=str(wt), capture_output=True)
     return r.stdout if r.returncode == 0 else None
+
+
+def _json_commit(d: dict) -> str | None:
+    """The run commit a mutation_check JSON records, when it records a full sha."""
+    c = d.get("run_commit")
+    return c if isinstance(c, str) and re.fullmatch(r"[0-9a-f]{40}", c) else None
 
 
 def _from_mutation_check(d: dict, src: Path, wt: Path, head: str, run_commit: str) -> dict:
@@ -324,16 +426,23 @@ def _from_mutation_check(d: dict, src: Path, wt: Path, head: str, run_commit: st
         raise RowError("from", "the run did not start with the target matching HEAD")
     target = _rel(d.get("target") or "", wt)
     tests = sorted({_rel(t, wt) for t in d.get("tests") or []})
-    # mutation_check's JSON names no commit (source fix filed with S7's owner, org 9f): the
-    # run's commit comes from --run-commit (default HEAD), and is checked two ways.
+    # The run's commit: --run-commit when given, else the "run_commit" mutation_check's JSON
+    # records (run_identity, S4 mutcheck-hybrid-1129; S4 Fable r1 F5), else HEAD for a JSON
+    # from before that field existed. Checked below either way.
     if not _resolves(wt, run_commit):
         raise RowError("run_commit", f"run commit {run_commit[:12]} does not resolve")
-    if _blob_id(wt, run_commit, target) is None:
+    at = _blob_id(wt, run_commit, target)
+    if at is None:
         raise RowError("from", f"{target} does not exist at run commit {run_commit[:8]}")
+    measured = (d.get("blobs") or {}).get(target) if isinstance(d.get("blobs"), dict) else None
+    if measured is not None and measured != at:
+        raise RowError("from", f"the run measured {target} blob {str(measured)[:12]}, but run "
+                               f"commit {run_commit[:8]} holds blob {at[:12]}: it ran on "
+                               "uncommitted content")
     # The run must postdate the last commit touching the target OR any mapped test at
     # run_commit: a test-only commit after the run means the run never saw those tests
     # (Grok r1 F1, P0, 2026-11-28). The target's blob exists there, so ct is never empty.
-    support = [*tests, *conftest_paths(tests)]
+    support = [x for x in record_test_inputs(wt, tests, [run_commit, head]) if x != target]
     ct = _git(["log", "-1", "--format=%ct", run_commit, "--", target, *support], wt)[1]
     if src.stat().st_mtime < int(ct):
         raise RowError("from", f"{src} is older than the last commit to {target} or its tests "
@@ -387,7 +496,7 @@ def _from_hand(d: dict, wt: Path, head: str) -> dict:
             explained += 1
         tests.update(TEST_PATH_RE.findall(r.get("cmd") or ""))
         n[v] += 1
-    moved = changed_paths(wt, tip, head, [*sorted(tests), *conftest_paths(sorted(tests))])
+    moved = changed_paths(wt, tip, head, record_test_inputs(wt, sorted(tests), [tip, head]))
     if moved:
         raise RowError("from", f"{', '.join(moved)} differ between tip {tip[:8]} and HEAD; "
                                f"it names another tree")
@@ -434,7 +543,7 @@ def mutation_record(wt: Path, branch: str, src: Path, main_root: Path,
     if not isinstance(d, dict):
         raise RowError("from", f"{src} is not a JSON object")
     body = _from_hand(d, wt, head) if d.get("kind") == "hand-mutation" \
-        else _from_mutation_check(d, Path(src), wt, head, run_commit or head)
+        else _from_mutation_check(d, Path(src), wt, head, run_commit or _json_commit(d) or head)
     row = {"ts": datetime.now().astimezone().isoformat(timespec="seconds"), "branch": branch,
            "commit": head, "tree": _git(["rev-parse", "HEAD^{tree}"], wt)[1],
            "source": str(src), "source_sha256": _sha256(Path(src).read_bytes()), **body}
@@ -484,7 +593,7 @@ def landing_mutation_problems(main_root: Path, wt: Path, branch: str, tip: str, 
             out["problems"].append(f"item 7: record for {target} names commit {c[:8]}, which does not resolve")
             continue
         tests = row.get("tests", [])
-        if changed_paths(wt, c, tip, [target, *tests, *conftest_paths(tests)]):
+        if changed_paths(wt, c, tip, [target, *record_test_inputs(wt, tests, [c, tip])]):
             out["problems"].append(f"item 7: {target} or its tests changed since the record at {c[:8]}; "
                                    f"rerun the mutation and record it")
         if row.get("unexplained", 1) != 0:
@@ -537,8 +646,10 @@ def evaluate_brief(path: Path) -> dict:
         per[n]["pass"] += not bad
         per[n]["fails"] += bad
 
+    sec12 = []                            # item 12 is run-scope but checks section bases too
     for s in b.sections:
         mine = section_problems(s.id, s.body, s.done_when)
+        sec12 += [p for p in mine if "item 12 (" in p]
         owned = launch_swarm.section_field_problems(s, root)
         for it in ITEMS:
             if it.scope != "section":
@@ -553,7 +664,8 @@ def evaluate_brief(path: Path) -> dict:
     runp = run_problems(head)
     for it in ITEMS:
         if it.scope == "run" and it.field:
-            tally(it.n, [p for p in runp if p.startswith(f"item {it.n} ")])
+            tally(it.n, [p for p in runp if p.startswith(f"item {it.n} ")]
+                  + (sec12 if it.n == 12 else []))
     want, have = launch_swarm.template_rules(), launch_swarm._rule_lines(b.text)
     ok8 = 8 in want and want[8].match(have.get(8, ""))
     tally(8, [] if ok8 else ["rule 8 missing or not the template's text"])

@@ -1329,6 +1329,13 @@ def merge_push(root: Path, branches: list[str], *, dry_run: bool, gh=None,
             rep["refusals"].append(f"full suite on the merged tree did not pass (rc {rc}); "
                                    "failing output is in suite.tail")
             return rep
+    else:
+        # Target (a), owner RULING 2026-11-29 14:28: main went red that day after a chain was
+        # pushed from a dry run made without --suite. Push commands are printed only when the
+        # suite passed on THIS chain's merged tree in this same run.
+        rep["refusals"].append("no suite ran on the chain's merged tree in this run, so no "
+                               "push command is printed; re-run the dry run with --suite")
+        return rep
     rep["commands"] = [
         f"! git -C {main} push origin {cur}:refs/heads/main",
         f"! git -C {main} merge --ff-only {cur}",
@@ -1372,7 +1379,8 @@ def render_merge_push(rep: dict) -> str:
         if not s["ok"]:
             out += ["  " + ln for ln in s["tail"].splitlines()]
     elif rep["chain_tip"]:
-        out.append("full suite: not run (dry run; pass --suite to run it)")
+        out.append("full suite: not run (dry run; pass --suite to run it; no push command "
+                   "is printed without it)")
     out += [f"!!! {r}" for r in rep["refusals"]]
     if rep.get("fetch_command"):
         out += ["", "Run this first, then re-run:", f"  {rep['fetch_command']}"]

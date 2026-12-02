@@ -190,6 +190,11 @@ NON_HOOK_CHECKERS = {
     # make authoring impossible. It is invoked as a gate before an artifact ships,
     # the same shape as check_prep_doc.py.
     "check_frame_integrity.py",
+    # S8 (swarm 112926b), 2026-11-29: wired by the owner's settings.json install
+    # (fragment output/overnight-112926b/S8-staging/settings-fragment.json); remove this
+    # entry then. Also declared in tools/hook-unwired-allow.json (the two registries).
+    "check_heavy_grant.py",
+    "check_review_in_progress.py",
     # UNWIRED UNTIL THE OWNER INSTALLS ITS settings.json FRAGMENT (S12, 2026-11-29). A Stop
     # hook built for feedback_name_the_scope_before_stating_the_conclusion; the fragment
     # is staged in output/overnight-112926b/S12-staging/p5/settings-fragment.json. Also

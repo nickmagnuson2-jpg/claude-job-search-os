@@ -318,6 +318,23 @@ SEPARATOR_RE = re.compile(r"^\|[\s|:-]+\|$")
 HEADER_ROW_RE = re.compile(r"^\|\s*\*\*([^*|]+)\*\*\s*\|(.*)\|$")
 HEADING_RE = re.compile(r"^#{1,6} ")
 DATED_HEADING_RE = re.compile(r"^## (\d{4}-\d{2}-\d{2})")
+# The heading's clock time, when it carries one (`## YYYY-MM-DD HH:MM ...`, the writer's form).
+TIMED_HEADING_RE = re.compile(r"^## (\d{4}-\d{2}-\d{2})(?: (\d{2}:\d{2}))?")
+
+# MIDNIGHT GRACE (L45, owner-approved 2026-11-29, swarm 112926b S8): a section stamped before
+# this time is judged against the previous day's next items. Without it, every section logged
+# just after midnight was refused with stale_next (3 fires in the 11-28 lessons). ONE
+# definition: workstream_write's stale_next check and check_workstream below both call
+# next_due_date, so the writer never accepts a section the suite then refuses.
+GRACE_UNTIL = "00:30"
+
+
+def next_due_date(day: _dt.date, hhmm: str | None) -> _dt.date:
+    """The date a section stamped `day` at `hhmm` requires the newest next item to reach:
+    the day before when hhmm is before GRACE_UNTIL, else `day`. No time, no grace."""
+    if hhmm is not None and hhmm < GRACE_UNTIL:
+        return day - _dt.timedelta(days=1)
+    return day
 DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 NEXT_FENCE = "```json next"
 VALUE_RE = re.compile(r"^(V[1-4])(?:\s*\|\s*evidence:(.*))?$")
@@ -515,6 +532,10 @@ def check_workstream(slug: str, text: str, *, today: _dt.date, root: Path,
     heading_dates = [d for d in (_date(m.group(1)) for m in map(DATED_HEADING_RE.match, lines)
                                  if m) if d]
     newest_heading = max(heading_dates).isoformat() if heading_dates else None
+    # What the newest next item must reach: each heading's date after the midnight grace.
+    due = [next_due_date(d, m.group(2)) for m in map(TIMED_HEADING_RE.match, lines) if m
+           for d in [_date(m.group(1))] if d]
+    newest_due = max(due).isoformat() if due else None
     header = read_header(text)
     r = {"slug": slug, "terminal": _header_status(header, text) == "TERMINAL", "reasons": [],
          "newest_heading": newest_heading, "value": None, "evidence": None, "size": None,
@@ -537,7 +558,7 @@ def check_workstream(slug: str, text: str, *, today: _dt.date, root: Path,
     if not next_reasons:
         r["next"] = items
         r["oldest"], r["newest"] = dates[0].isoformat(), dates[-1].isoformat()
-        if newest_heading and r["newest"] < newest_heading:
+        if newest_due and r["newest"] < newest_due:
             reasons.append(f"newest next item {r['newest']} is older than the newest "
                            f"dated section ({newest_heading})")
 
@@ -663,9 +684,11 @@ def backlog(registry: Path, *, today: _dt.date, root: Path, question_state, bran
             continue
         if exempt:
             problems.append(f"{slug}: header is valid; remove it from {EXEMPT_FILE}")
-        board = board_owner(slug)
-        drift = not (r["owner"] == board
-                     or (r["owner"] == "unheld" and board.startswith("UNROUTED")))
+        # board_owner None: no second record of who holds a workstream (Q53 made the Owner row
+        # the one routing source), so there is nothing to drift from.
+        board = board_owner(slug) if board_owner is not None else None
+        drift = board is not None and not (
+            r["owner"] == board or (r["owner"] == "unheld" and board.startswith("UNROUTED")))
         ranked.append({
             "slug": slug, "group": "blocked" if r["blockers"] else "free",
             "value": r["value"], "evidence": r["evidence"], "size": r["size"],
@@ -715,12 +738,13 @@ def backlog_sources(repo_root: Path, dw=None) -> dict:
     events = dw.load_events(p["questions"])
     open_ids = set(dw.open_questions(events))
     asked = {e.get("id") for e in events if e.get("type") == "asked"}
-    route, _status = dw.routing(p)
+    # No board_owner: decision_write.routing() reads this same Owner row since Q53 (2026-11-28),
+    # so comparing the two compared the row with itself.
     return {"main": main, "registry": p["workstreams"],
             "question_state": lambda q: ("open" if q in open_ids
                                          else "resolved" if q in asked else None),
             "branch_state": lambda b: _git_branch_state(main, b),
-            "board_owner": route}
+            "board_owner": None}
 
 
 def _backlog_error(as_json: bool, code: str, message: str) -> int:

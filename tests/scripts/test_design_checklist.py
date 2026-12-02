@@ -1123,3 +1123,307 @@ def test_conftest_walk_terminates_with_the_expected_parents(paths, want):
         pytest.fail(f"conftest_paths did not return within 10 s for {paths!r}")
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout) == want
+
+
+# --- L28 (owner-approved 2026-11-29, swarm 112926b S8): every test INPUT voids a record ------
+# A commit that edits a pytest config file or a helper module a mapped test imports changes
+# what the tests check as surely as a conftest.py does, so it voids the record too.
+
+@pytest.mark.parametrize("rel,text", [
+    ("pytest.ini", "[pytest]\naddopts = -k 'not test_f'\n"),
+    ("pyproject.toml", "[tool.pytest.ini_options]\naddopts = \"-k 'not test_f'\"\n"),
+    ("setup.cfg", "[tool:pytest]\naddopts = -k 'not test_f'\n"),
+    ("tox.ini", "[pytest]\naddopts = -k 'not test_f'\n"),
+    ("tests/pytest.ini", "[pytest]\naddopts = -k 'not test_f'\n"),
+    (".pytest.toml", "[pytest]\naddopts = [\"-k\", \"not test_f\"]\n"),
+])
+def test_landing_refuses_a_pytest_config_change_after_a_clean_record(repo, rel, text):
+    _rec(repo, _mc_json(repo))
+    _conftest(repo, rel, text)
+    out = _land(repo)
+    assert not out["ok"] and "changed since the record" in out["problems"][0], out
+
+
+def _with_helper(repo):
+    """test_t.py imports tests/helper_mod.py; committed on feat before the record."""
+    (repo / "tests" / "helper_mod.py").write_text("EXPECTED = 2\n")
+    (repo / "tests" / "test_t.py").write_text(
+        "import helper_mod\n\ndef test_f():\n    assert helper_mod.EXPECTED\n")
+    _g(repo, "add", "-A")
+    _g(repo, "commit", "-qm", "helper")
+
+
+def test_landing_refuses_an_imported_helper_change_after_a_clean_record(repo):
+    _with_helper(repo)
+    _rec(repo, _mc_json(repo))
+    _conftest(repo, "tests/helper_mod.py", "EXPECTED = 0\n")
+    out = _land(repo)
+    assert not out["ok"] and "changed since the record" in out["problems"][0], out
+
+
+def test_record_refuses_a_helper_change_between_run_commit_and_head(repo):
+    _with_helper(repo)
+    run = _mc_json(repo)
+    old = _g(repo, "rev-parse", "HEAD")
+    _conftest(repo, "tests/helper_mod.py", "EXPECTED = 0\n")
+    with pytest.raises(dc.RowError) as e:
+        dc.mutation_record(repo, "feat", run, _main_root(repo), run_commit=old)
+    assert "tests/helper_mod.py" in str(e.value)
+
+
+def test_a_helper_no_mapped_test_imports_does_not_void_the_record(repo):
+    _rec(repo, _mc_json(repo))
+    _conftest(repo, "tests/other_helper.py", "X = 1\n")
+    assert _land(repo)["ok"]
+
+
+def test_a_pytest_config_on_another_tree_does_not_void_the_record(repo):
+    _rec(repo, _mc_json(repo))
+    _conftest(repo, "docs/pytest.ini", "[pytest]\n")
+    assert _land(repo)["ok"]
+
+
+def test_test_inputs_names_config_and_helpers(repo):
+    _with_helper(repo)
+    _conftest(repo, "tests/pytest.ini", "[pytest]\n")   # prefix-matched: listed when present
+    tip = _g(repo, "rev-parse", "HEAD")
+    got = dc.record_test_inputs(repo, ["tests/test_t.py"], [tip])
+    for want in ("tests/test_t.py", "tests/conftest.py", "conftest.py",
+                 "pyproject.toml", "setup.cfg", "tox.ini", "tests/pytest.ini",
+                 "tests/helper_mod.py"):
+        assert want in got, (want, got)
+    assert "tests/other_helper.py" not in got
+
+
+# --- Target (c) (owner RULING 2026-11-29 14:28, swarm 112926b S8): item 12 checks ancestry ---
+# Item 12 (clean_base) passed on the presence of a 'Clean base:' line. It now runs
+# `git merge-base --is-ancestor <base> main` for every base a section or the Clean base line
+# states ("from main <sha>", "from <branch> at <sha>", "from <sha>").
+
+@pytest.fixture
+def based(tmp_path):
+    """main with two commits; side branch with one commit main does not contain."""
+    r = tmp_path / "b"
+    r.mkdir()
+    _g(r, "init", "-q", "-b", "main")
+    _g(r, "config", "user.email", "t@example.com")
+    _g(r, "config", "user.name", "t")
+    (r / "a").write_text("1")
+    _g(r, "add", "-A")
+    _g(r, "commit", "-qm", "one")
+    on_main = _g(r, "rev-parse", "HEAD")
+    _g(r, "checkout", "-qb", "side")
+    (r / "a").write_text("2")
+    _g(r, "commit", "-qam", "side")
+    off_main = _g(r, "rev-parse", "HEAD")
+    _g(r, "checkout", "-q", "main")
+    return r, on_main, off_main
+
+
+def test_item12_passes_a_section_base_that_is_on_main(based):
+    r, on, _ = based
+    body = f"- **Do:** branch `x` from main {on[:8]}; build it.\n"
+    assert dc.base_problems(body, "S1", repo=r) == []
+
+
+@pytest.mark.parametrize("phrase", ["from main {s}", "from land-x-1129 at {s}", "from {s}"])
+def test_item12_fails_a_planted_base_not_on_main(based, phrase):
+    r, _, off = based
+    body = "- **Do:** branch `x` " + phrase.format(s=off[:8]) + ".\n"
+    probs = dc.base_problems(body, "S1", repo=r)
+    assert len(probs) == 1 and probs[0].startswith("S1: item 12 (clean_base): base "), probs
+    assert "is not on main" in probs[0]
+
+
+def test_item12_fails_a_base_that_does_not_resolve(based):
+    r, _, _ = based
+    probs = dc.base_problems("branch from main deadbeef0\n", "S2", repo=r)
+    assert len(probs) == 1 and "does not resolve" in probs[0], probs
+
+
+def test_item12_section_problems_runs_the_ancestry_check(based, monkeypatch):
+    """Wiring: launch_swarm calls section_problems, so the check must run inside it."""
+    r, _, off = based
+    monkeypatch.setattr(dc, "REPO", r)
+    body = f"- **Do:** branch `x` from main {off[:8]}.\n"
+    assert any("item 12 (clean_base)" in p for p in dc.section_problems("S3", body, None))
+
+
+def test_item12_run_problems_checks_the_clean_base_line(based, monkeypatch):
+    r, on, off = based
+    monkeypatch.setattr(dc, "REPO", r)
+    good = f"Clean base: every section branches from main {on[:8]}.\n"
+    bad = f"Clean base: every section branches from main {off[:8]}.\n"
+    assert not [p for p in dc.run_problems(good) if p.startswith("item 12 ")]
+    hit = [p for p in dc.run_problems(bad) if p.startswith("item 12 ")]
+    assert len(hit) == 1 and "is not on main" in hit[0], hit
+
+
+def test_item12_evaluate_counts_a_section_base_not_on_main(based, monkeypatch, tmp_path):
+    r, _, off = based
+    monkeypatch.setattr(dc, "REPO", r)
+    brief = tmp_path / "brief.md"
+    common = _g(ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    real = Path(common).parent / "output" / "swarm-112926b" / "brief.md"   # main checkout
+    if not real.is_file():
+        pytest.skip("needs a real brief to evaluate (gitignored output/)")
+    text = real.read_text(encoding="utf-8").replace(
+        "- **Requires:** none\n", f"- **Requires:** none; branch from main {off[:8]}\n", 1)
+    brief.write_text(text, encoding="utf-8")
+    fails = dc.evaluate_brief(brief)["items"][12]["fails"]
+    assert any("is not on main" in f for f in fails), fails
+
+
+# --- S4 Fable r1 F5 (routed by org 11, 2026-11-29): the run's own commit from its JSON ------
+# mutation_check.run_identity (S4's mutcheck-hybrid-1129) adds "run_commit" and "blobs" to the
+# run JSON. With --run-commit absent the record uses the JSON's run_commit, else HEAD as before,
+# so the code works on main today (fields absent) and after S4 lands (fields present).
+
+def _later_unrelated_commit(repo):
+    (repo / "docs").mkdir(exist_ok=True)
+    (repo / "docs" / "n.md").write_text("n\n")
+    _g(repo, "add", "-A")
+    _g(repo, "commit", "-qm", "unrelated")
+
+
+def test_record_uses_the_run_commit_the_json_names(repo):
+    run_at = _g(repo, "rev-parse", "HEAD")
+    _later_unrelated_commit(repo)
+    head = _g(repo, "rev-parse", "HEAD")
+    assert head != run_at
+    row = _rec(repo, _mc_json(repo, run_commit=run_at))
+    assert row["run_commit"] == run_at
+
+
+def test_record_without_a_json_run_commit_uses_head_as_before(repo):
+    _later_unrelated_commit(repo)
+    head = _g(repo, "rev-parse", "HEAD")
+    row = _rec(repo, _mc_json(repo))
+    assert row["run_commit"] == head
+
+
+def test_an_explicit_run_commit_still_wins(repo):
+    run_at = _g(repo, "rev-parse", "HEAD")
+    _later_unrelated_commit(repo)
+    head = _g(repo, "rev-parse", "HEAD")
+    row = dc.mutation_record(repo, "feat", _mc_json(repo, run_commit=head), _main_root(repo),
+                             run_commit=run_at)
+    assert row["run_commit"] == run_at
+
+
+def test_record_refuses_when_the_measured_target_blob_is_not_the_run_commits(repo):
+    """blobs[target] is the content the run measured; a run over uncommitted edits names a
+    blob the run commit does not hold, so the record would describe code nobody committed."""
+    run_at = _g(repo, "rev-parse", "HEAD")
+    with pytest.raises(dc.RowError) as e:
+        _rec(repo, _mc_json(repo, run_commit=run_at, blobs={"tools/t.py": "0" * 40}))
+    assert "blob" in str(e.value)
+
+
+def test_record_accepts_a_matching_measured_blob(repo):
+    run_at = _g(repo, "rev-parse", "HEAD")
+    blob = _g(repo, "rev-parse", f"{run_at}:tools/t.py")
+    row = _rec(repo, _mc_json(repo, run_commit=run_at, blobs={"tools/t.py": blob}))
+    assert row["run_commit"] == run_at
+
+
+# --- Fable r1 F1 (P1, 2026-11-29): item 12 reads only phrases that state a branch base -----
+
+@pytest.mark.parametrize("prose", [
+    "carry the lessons from 112926b into the template",
+    "rebuilt the counts from 1700000 rows",
+    "read the rulings from 2026112 and earlier",
+    "copied from abcdef1234 in the old notes",
+])
+def test_item12_ignores_hex_or_decimal_words_after_from_in_prose(based, prose):
+    r, _, _ = based
+    assert dc.base_problems(f"- **Do:** {prose}.\n", "S1", repo=r) == []
+
+
+@pytest.mark.parametrize("phrase", ["from main `{s}`", "branch `x` from `{s}`",
+                                    "from land-x-1129 at `{s}`"])
+def test_item12_checks_a_backticked_base(based, phrase):
+    r, _, off = based
+    probs = dc.base_problems("- **Do:** " + phrase.format(s=off[:8]) + ".\n", "S1", repo=r)
+    assert len(probs) == 1 and "is not on main" in probs[0], probs
+
+
+def test_item12_still_reads_the_real_brief_phrasings(based):
+    r, on, _ = based
+    s = on[:8]
+    text = (f"S1 and S2 branch from land-s17-1129 at {s}; S4, S6 and S8 branch from main {s}; "
+            f"S5's harness branches from main {s}. Branch `m` from main {s}.")
+    assert dc.BASE_RE.findall(text) == [s] * 4
+    assert dc.base_problems(text, "run", repo=r) == []
+
+
+# --- Fable r2 F4, F5 (P1, 2026-11-29) ------------------------------------------------------
+
+@pytest.mark.parametrize("prose", [
+    "carry the branch rules from 112926b forward",
+    "the branches from 112926b were landed in order",
+])
+def test_item12_branch_prose_with_a_swarm_id_is_not_a_base(based, prose):
+    r, _, _ = based
+    assert dc.base_problems(f"- **Do:** {prose}.\n", "S1", repo=r) == []
+
+
+@pytest.mark.parametrize("value", ["{s}", "`{s}`", "{s} (main after push 3)"])
+def test_item12_checks_a_bare_sha_leading_the_clean_base_line(based, monkeypatch, value):
+    r, on, off = based
+    monkeypatch.setattr(dc, "REPO", r)
+    bad = [p for p in dc.run_problems("Clean base: " + value.format(s=off[:8]) + "\n")
+           if p.startswith("item 12 ")]
+    assert len(bad) == 1 and "is not on main" in bad[0], bad
+    good = [p for p in dc.run_problems("Clean base: " + value.format(s=on[:8]) + "\n")
+            if p.startswith("item 12 ")]
+    assert good == []
+
+
+# --- Job B survivors (mutation_check on 02ab9c9d, 2026-11-29 21:32): each test below fails
+# on the engine's exact mutant named in its docstring (red proof run on a scratch copy).
+
+def test_item12_names_a_merge_base_failure_other_than_not_an_ancestor(tmp_path):
+    """base_problems IF_FALSE f9d3ae15 / DROP_CALL 8ffc3ba0: with no `main` ref, merge-base
+    exits 128, which is neither 'on main' nor 'not on main'; it must be reported, not passed."""
+    r = tmp_path / "nomain"
+    r.mkdir()
+    _g(r, "init", "-q", "-b", "trunk")
+    _g(r, "config", "user.email", "t@example.com")
+    _g(r, "config", "user.name", "t")
+    (r / "a").write_text("1")
+    _g(r, "add", "-A")
+    _g(r, "commit", "-qm", "one")
+    sha = _g(r, "rev-parse", "HEAD")
+    probs = dc.base_problems(f"branch `x` from main {sha[:8]}\n", "S1", repo=r)
+    assert len(probs) == 1 and "merge-base --is-ancestor failed (rc " in probs[0], probs
+
+
+def test_item12_checks_only_the_clean_base_run_line(based, monkeypatch):
+    """run_problems IF_TRUE 0a5be72e: a sha in another run line (Review bar) is not a base."""
+    r, on, off = based
+    monkeypatch.setattr(dc, "REPO", r)
+    text = (f"Review bar: threat model X; compare with the run cut from main {off[:8]}\n"
+            f"Clean base: from main {on[:8]}\n"
+            "Provider fallback: stop at last reviewed commit\n")
+    assert [p for p in dc.run_problems(text) if "clean_base" in p] == []
+
+
+def test_dirs_of_skips_an_absolute_test_path():
+    """_dirs_of IF_FALSE c4feae6b / DROP_CONTINUE eee0bbba: an absolute test path is outside
+    the repo walk, so none of its parent directories are listed."""
+    got = dc._dirs_of(["/abs/elsewhere/test_a.py", "tests/scripts/test_t.py"])
+    assert got == ["tests/scripts", "tests", ""], got
+
+
+def test_test_inputs_with_a_test_absent_at_one_commit(repo):
+    """record_test_inputs IF_TRUE 8d8d9bc7: a test file added after the first commit has no
+    blob there; it is still listed and the other commit's imports are still read."""
+    first = _g(repo, "rev-parse", "main")
+    (repo / "tests" / "helper_mod.py").write_text("EXPECTED = 2\n")
+    (repo / "tests" / "test_new.py").write_text("import helper_mod\n\ndef test_n(): pass\n")
+    _g(repo, "add", "-A")
+    _g(repo, "commit", "-qm", "new test")
+    tip = _g(repo, "rev-parse", "HEAD")
+    got = dc.record_test_inputs(repo, ["tests/test_new.py"], [first, tip])
+    assert "tests/test_new.py" in got and "tests/helper_mod.py" in got, got
