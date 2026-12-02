@@ -118,3 +118,22 @@ def test_sm22_scan_jobs_checks_networking_and_outreach_log_before_output():
     assert '/usr/bin/grep -i "<Company>" data/networking.md data/outreach-log.md' in step
     assert "never from recall" in step
     assert "Bash(/usr/bin/grep -i:*)" in text.split("---", 2)[1]
+
+
+# --- SM-11 and SM-12: /generate-cv summary names the latest role, cuts listed, profile dates first ---
+
+def test_sm11_summary_names_the_most_recent_role():
+    rules = _between(_skill("generate-cv"), "### Step 6: Generate the CV YAML", "### Step 5b:")
+    assert "**The summary names the most recent role (mandatory, SM-11).**" in rules
+
+
+def test_sm11_step11_lists_every_bullet_cut_for_space():
+    step11 = _between(_skill("generate-cv"), "### Step 11: Display Summary", "## CV Generated")
+    assert "**List every bullet cut for space (mandatory, SM-11).**" in step11
+    assert "before and after" in step11
+
+
+def test_sm12_locked_profile_dates_outrank_generic_checks():
+    rules = _between(_skill("generate-cv"), "### Step 6: Generate the CV YAML", "### Step 5b:")
+    assert "**Dates follow the profile's locked CV decisions first (mandatory, SM-12).**" in rules
+    assert "#10" in rules and "#17" in rules
