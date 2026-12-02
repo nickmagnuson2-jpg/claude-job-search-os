@@ -826,6 +826,14 @@ def test_shipped_table_row_matching_empty_text_is_refused(tmp_path):
         hook.load_table(f, word_bound=False)
 
 
+def test_a_row_with_an_empty_pattern_is_refused(tmp_path):
+    # Without this check "" becomes \b\b, which matches at every word boundary.
+    f = tmp_path / "t.txt"
+    f.write_text("\tall\tbar\n")
+    with pytest.raises(hook.TableError, match="empty pattern"):
+        hook.load_table(f)
+
+
 @pytest.mark.parametrize("tool_name,tool_input", [
     ("Write", {"file_path": "data/user-phrases.txt", "content": "x\tall\ty\n"}),
     ("Edit", {"file_path": "/home/u/repo/data/user-phrases.txt",

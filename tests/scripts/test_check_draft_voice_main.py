@@ -326,6 +326,13 @@ def test_owner_gate_text_carries_the_pleasantry_opt_in(tmp_path):
     assert cdv.pleasantry_opted_in(ref) is True
 
 
+def test_owner_gate_text_refuses_a_tab_in_a_row(monkeypatch):
+    # A tab would split the row into extra fields in the pasted gate table.
+    monkeypatch.setattr(cdv, "STACKED_REALLY_ROW", ("a\tb", "fix"))
+    with pytest.raises(ValueError, match="tab or newline"):
+        cdv.owner_gate_text()
+
+
 # --- the pleasantry opt-in reader (one definition, used by check_draft_pleasantry) ----
 
 @pytest.mark.parametrize("text,expected", [
