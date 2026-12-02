@@ -298,13 +298,13 @@ def checkout_root_of(path, tools_dir) -> str | None:
     from vault_paths import main_checkout
     main = _real(main_checkout(os.path.dirname(_real(tools_dir))))
     d = _real(path)
-    while True:
-        if _same(d, main) or _linked_worktree_of(d, main):
-            return d
-        up = os.path.dirname(d)
-        if up == d:
-            return None
-        d = up
+    # A bounded walk: the path and each of its parents once, nearest first. No condition
+    # can make it endless (long B 2026-12-01: the old `while True` hung under a mutant).
+    from pathlib import PurePath
+    for c in (d, *map(str, PurePath(d).parents)):
+        if _same(c, main) or _linked_worktree_of(c, main):
+            return c
+    return None
 
 
 # --- Python scripts: where do the writes go? (moved from check_guard_edit_approval) --------
