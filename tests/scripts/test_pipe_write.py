@@ -1304,3 +1304,59 @@ def test_new_pipeline_text_refuses_an_example_with_no_table(tmp_path, monkeypatc
     assert exc.value.code != 0
     out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert out["status"] == "error" and out["code"] == "file_not_found"
+
+
+# ===========================================================================
+# SM-2 (skills-maintenance backlog, 2026-12-01): /pipe SKILL.md documents
+# `remove ... --fit-reason "..." --fit-verdict ...` (the fit read captured when
+# a company passes or the user declines, the highest-signal fit-negative), and
+# `pipe_write.py remove` rejected both flags with argparse's "unrecognized
+# arguments". The documented command must run and record the tag.
+# ===========================================================================
+
+def _run_pipe_write_rc(*args):
+    """(returncode, stdout, stderr) without assuming stdout is JSON: argparse
+    errors print plain text to stderr."""
+    proc = subprocess.run(
+        [sys.executable, str(TOOLS_DIR / "pipe_write.py"), *[str(a) for a in args]],
+        capture_output=True, text=True, encoding="utf-8",
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"}, cwd=str(REPO_ROOT),
+    )
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def test_remove_accepts_the_documented_fit_reason_and_fit_verdict(tmp_path):
+    """SM-2: the pipe SKILL.md remove command runs and archives the fit read."""
+    write_fixture(tmp_path, "data/job-pipeline.md", PIPELINE_WITH_ROW)
+    code, out, err = _run_pipe_write_rc(
+        "--repo-root", str(tmp_path), "remove", "Acme Corp", "--stage", "Rejected",
+        "--fit-reason", "comp below floor", "--fit-verdict", "not-fit",
+    )
+    assert code == 0, err
+    assert json.loads(out)["status"] == "ok"
+    lines = (tmp_path / "data/job-pipeline.md").read_text(encoding="utf-8").splitlines()
+    archived_start = next(i for i, l in enumerate(lines) if l.strip() == "## Archived")
+    row = next(l for l in lines[archived_start:] if l.startswith("| Acme Corp |"))
+    cols = [c.strip() for c in row.strip("|").split("|")]
+    assert len(cols) == 8
+    assert cols[2] == "Rejected"
+    assert " not-fit: comp below floor]" in cols[6] and "[fit-reason " in cols[6]
+    assert "Rejected" in cols[6]
+
+
+def test_every_flag_the_pipe_skill_documents_for_remove_is_accepted():
+    """SM-2 drift guard: each --flag in the SKILL.md `pipe_write.py ... remove`
+    command line must appear in `remove --help`, so the doc cannot again name
+    a flag the tool rejects."""
+    import re
+    skill = (REPO_ROOT / ".claude" / "skills" / "pipe" / "SKILL.md").read_text(encoding="utf-8")
+    blocks = re.findall(r"pipe_write\.py --repo-root \. remove[^\n]*(?:\n[ \t]+[^\n]*)*", skill)
+    assert blocks, "pipe SKILL.md no longer shows a remove command"
+    documented = set()
+    for b in blocks:
+        documented |= set(re.findall(r"(--[a-z][a-z-]+)", b))
+    documented.discard("--repo-root")
+    code, out, err = _run_pipe_write_rc("remove", "--help")
+    assert code == 0
+    missing = sorted(f for f in documented if f not in out)
+    assert not missing, f"SKILL.md documents remove flags the tool rejects: {missing}"

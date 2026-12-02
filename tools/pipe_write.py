@@ -7,7 +7,7 @@ Subcommands:
   update <company> <new-stage> [--role ROLE] [--new-role ROLE] [--next-action TEXT]
                                [--cv-used TEXT] [--notes TEXT | --notes-append TEXT
                                | --notes-prepend TEXT]
-  remove <company> [--role ROLE]
+  remove <company> [--role ROLE] [--stage STAGE] [--fit-reason TEXT] [--fit-verdict V]
   note <company> --append TEXT [--role ROLE]
                                adds to the Notes cell only; Stage and Date Updated stay,
                                so a note is not counted as a pipeline move
@@ -400,6 +400,9 @@ def cmd_remove(args, pipeline_path: Path, dry_run: bool) -> None:
         else f"{stage} {today}"
     )
 
+    if getattr(args, "fit_reason", None):
+        new_notes = compose_fit_note(new_notes, args.fit_reason, getattr(args, "fit_verdict", None), today)
+
     archived_row = fmt_row(
         cols[0],
         cols[1] if len(cols) > 1 else "—",
@@ -429,7 +432,8 @@ def cmd_remove(args, pipeline_path: Path, dry_run: bool) -> None:
     save_lines(pipeline_path, lines, content)
 
     out_ok("soft_delete", f"Archived: {args.company} → {stage}",
-           company=args.company, stage=stage)
+           company=args.company, stage=stage,
+           fit_reason_logged=bool(getattr(args, "fit_reason", None)))
 
 
 # ---------------------------------------------------------------------------
@@ -587,6 +591,12 @@ def parse_args():
              "when the company passed, Accepted when an offer was taken — "
              "archiving a rejection as a withdrawal inverts the fact.",
     )
+    # The fit read is most often given when a row closes (a decline or a pass), so
+    # remove takes it too, as /pipe SKILL.md documents (SM-2, 2026-12-01).
+    rem_p.add_argument("--fit-reason", dest="fit_reason", default=None,
+                       help="One-line fit rationale for this close; appended to Notes as a [fit-reason ...] tag.")
+    rem_p.add_argument("--fit-verdict", dest="fit_verdict", default=None, choices=list(FIT_VERDICTS),
+                       help="Optional fit_verdict class for the fit-reason tag (feeds the scorer target).")
 
     rs_p = sub.add_parser("restage")
     rs_p.add_argument("company")
