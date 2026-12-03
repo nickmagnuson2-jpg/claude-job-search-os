@@ -75,7 +75,7 @@ Research about the company is not evidence about the interview. The recruiter or
 3. **Instructions that live only in Gmail, a DM or a screenshot are saved verbatim to `output/<slug>/MMDDYY-process-instructions.md` first.** If none are on disk or findable, ask the user where the process was described before choosing any drill content. Do not build a drill plan from company research alone.
 4. **Carry it forward.** The verbatim process lines go into the prep doc's first section (the `Process source` row and `### Governing Instructions` block under At a Glance), and into the Agent 1 and Agent 3 prompts as fixed facts. When the process lines and the research disagree on what will be asked, the process lines win, and the doc says so.
 
-Origin: skills-maintenance row SM-16 (a recruiter call described the round as product-focused with a short case; a technical drill plan was built from research without reading it, and days of drilling followed. Separately, a take-home ran an hour with its brief only in email).
+Origin: skills-maintenance row SM-16 (a recruiter's description of the round format was not read before the drill plan was built; separately, a take-home brief existed only in email).
 
 ### Step 2: Load Context (parallel)
 
