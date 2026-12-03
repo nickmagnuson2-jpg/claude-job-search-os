@@ -1339,6 +1339,15 @@ def ladder(events: list, now: datetime | None = None, captures: list | None = No
     return dict(sorted(out.items()))
 
 
+def resolved_ids(events: list) -> set:
+    """Ids of the resolved events whose record_hash verifies: the seal check (record_hash) that
+    `check` applies to every event and ladder() to picks, so a resolved event
+    edited or written by hand is not counted. For a hook that must know which questions are
+    truly closed."""
+    return {e.get("id") for e in events
+            if e.get("type") == "resolved" and record_hash(e) == e.get("record_hash")}
+
+
 def cmd_check(p: dict) -> tuple[dict, int]:
     org_file(p)     # the two-file split is refused up front, whatever the queue holds
     events, problems = read_lines(p["questions"])
