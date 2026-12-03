@@ -295,7 +295,8 @@ def read_swarm_lessons(repo_root: Path, memory_dir: Path) -> list[dict]:
                 disp = side.get(("swarm-lessons", ref, item_sha(item)))
                 out.append({"lane": "swarm-lessons", "ref": ref, "what": item[:400],
                             "when": when, "occurrences": 1,
-                            "disposition": DISPOSITION_KINDS[disp["kind"]] if disp
+                            "disposition_kind": disp["kind"] if disp else None,
+                        "disposition": DISPOSITION_KINDS[disp["kind"]] if disp
                             else DISPOSITION_OPEN,
                             "due": False, "rule": rule, "match": match,
                             "evidence": (f"disposed {disp['kind']}: {disp['detail']}" if disp
@@ -330,6 +331,7 @@ def read_swarm_lessons(repo_root: Path, memory_dir: Path) -> list[dict]:
             out.append({"lane": "swarm-lessons", "ref": f"{rel}:{n}", "what": str(row["lesson"])[:400],
                         "kind": row.get("kind"),
                         "when": dm.group(1) if dm else "", "occurrences": 1,
+                        "disposition_kind": disp["kind"] if disp else None,
                         "disposition": DISPOSITION_KINDS[disp["kind"]] if disp
                         else DISPOSITION_OPEN,
                         "due": False, "rule": rule, "match": match,

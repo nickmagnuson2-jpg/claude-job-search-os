@@ -190,7 +190,11 @@ def plan_lesson_bumps(repo_root: Path, memory_dir: Path) -> dict:
         if r["match"] == "none":
             continue
         item = {"ref": r["ref"], "rule": r["rule"], "when": r["when"]}
-        if r.get("disposition", DISPOSITION_OPEN) != DISPOSITION_OPEN:
+        disposed = r.get("disposition", DISPOSITION_OPEN) != DISPOSITION_OPEN
+        # A `bump` disposition a session wrote is a claim that the fire was counted; it counts
+        # as recorded only when the rule body carries the evidence record_fire writes (checked
+        # below). Without it the bump is still owed (Fable 2229.F1, P0, org ruling 2026-12-02).
+        if disposed and r.get("disposition_kind") != "bump":
             plan["already_recorded"].append(item)   # someone already decided this lesson
             continue
         if r["match"] != "exact":
@@ -214,14 +218,15 @@ def plan_lesson_bumps(repo_root: Path, memory_dir: Path) -> dict:
         # One fire per (rule, swarm folder), decided here so the dry run prints exactly what the
         # enabled path writes (Fable r1 F2).
         if r["ref"] in body or cited or (r["rule"], folder) in planned:
-            extra = _dispose_fields(r["ref"], r["rule"])
+            extra = {} if disposed else _dispose_fields(r["ref"], r["rule"])
             (plan["dispose_only"] if extra else plan["already_recorded"]).append(dict(item, **extra))
             continue
         planned.add((r["rule"], folder))
         fire = f"{r['when']}: swarm lesson {r['ref']} names this rule (exact match)"
         plan["bump"].append(dict(item, fire=fire, command=(
             "PYTHONIOENCODING=utf-8 python3 tools/memory_write.py bump "
-            f"{r['rule']} --fire {shlex.quote(fire)}"), **_dispose_fields(r["ref"], r["rule"])))
+            f"{r['rule']} --fire {shlex.quote(fire)}"),
+            **({} if disposed else _dispose_fields(r["ref"], r["rule"]))))
     return plan
 
 

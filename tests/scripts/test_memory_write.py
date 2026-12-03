@@ -481,3 +481,37 @@ def test_a_validated_lesson_naming_a_rule_is_never_bumped(tmp_path, mem):
     assert code == 0 and out["bumped"] == []
     assert [x["ref"] for x in out["to_nick"]] == ["output/lessons-1202/lessons.jsonl:1"]
     assert text(mem) == before
+
+
+# --- Fable 2229.F1 (P0, org ruling 2026-12-02): a session-written `bump` disposition is a claim;
+# it counts as recorded only when the rule body carries the evidence record_fire writes. ---
+
+def _bump_disposed_repo(tmp_path, mem):
+    repo = _jsonl_repo(tmp_path, mem)
+    import learning_ledger as ll
+    f = repo / "output" / "lessons-1202" / "lessons.jsonl"
+    row = json.loads(f.read_text(encoding="utf-8").splitlines()[0])
+    row["disposition"] = ll.make_disposition("bump", "feedback_example_rule.md",
+                                             "proj-a1-abc123", row["at"])
+    f.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    return repo
+
+
+def test_a_session_written_bump_disposition_without_evidence_still_bumps(tmp_path, mem):
+    repo = _bump_disposed_repo(tmp_path, mem)
+    code, out, p = run(["bump-from-lessons", "--repo-root", str(repo), "--dry-run"], mem)
+    assert code == 0, p.stdout + p.stderr
+    assert [b["ref"] for b in out["bump"]] == ["output/lessons-1202/lessons.jsonl:1"]
+    assert "dispose_command" not in out["bump"][0]   # it is already disposed; only the bump is owed
+    code, out, _ = run(["bump-from-lessons", "--repo-root", str(repo)], mem)
+    assert [b["occurrences"] for b in out["bumped"]] == [3]
+    assert out["bumped"][0]["disposition"] is None
+
+
+def test_a_bump_disposition_whose_rule_cites_the_folder_is_recorded(tmp_path, mem):
+    repo = _bump_disposed_repo(tmp_path, mem)
+    p = mem / "feedback_example_rule.md"
+    p.write_text(p.read_text(encoding="utf-8") + "\nFire: swarm lesson output/lessons-1202/lessons.jsonl:1\n",
+                 encoding="utf-8")
+    code, out, _ = run(["bump-from-lessons", "--repo-root", str(repo), "--dry-run"], mem)
+    assert out["bump"] == [] and len(out["already_recorded"]) == 1
