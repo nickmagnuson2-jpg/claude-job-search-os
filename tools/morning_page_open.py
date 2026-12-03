@@ -9,8 +9,9 @@ minutes from 07:00 to 19:00. Each tick:
   3. a tab shows output/morning-page/index.html: log found_open;
   4. the page was opened or found open earlier today and is gone now: Nick closed it,
      so log closed_by_user and leave it closed (REOPEN_AFTER_CLOSE, org ruling 12-02);
-  5. otherwise open it in a new window placed on the built-in display and log opened
-     (or open_failed).
+  5. otherwise open it in a new window placed on the built-in display and log opened;
+     opened_unplaced when no bounds were found (the browser picks the display), or
+     open_failed.
 
 What it writes: one JSON line per tick in output/morning-page/open-log.jsonl, shape
 {"v": 1, "writer": "morning_page_open", "ts": <ISO with offset>, "action": <str>}.
@@ -47,7 +48,7 @@ OPEN_FROM = time(7, 0)
 OPEN_UNTIL = time(19, 0)
 REOPEN_AFTER_CLOSE = False
 BROWSERS = ("Google Chrome", "Safari")
-SEEN = ("opened", "found_open")
+SEEN = ("opened", "opened_unplaced", "found_open")
 # Long enough for Nick to answer a first-run Automation prompt, capped so a prompt
 # nobody answers cannot hang the launchd job: on expiry the tick logs
 # permission_pending (Fable r1 F4, org ruling 2026-12-02).
@@ -136,14 +137,16 @@ def opened_today(log: Path, today: date) -> dict:
 
 # --------------------------------------------------------------------------- macOS side
 
-# Per browser (Fable r1 F2): Application(name).running() throws -2700 for an app that is
-# not installed, which is skipped; a running browser whose query throws makes the whole
-# answer null (query_failed), because the page could be in it.
+# Per browser (Fable r1 F2, Codex 2228.F2): Application(name).running() throws
+# errorNumber -2700 for an app that is not installed, which is skipped. Any other throw,
+# from running() or from the tab query, makes the whole answer null (query_failed):
+# an installed browser we cannot ask could be showing the page.
 _WINDOWS_JXA = """
 var names = %s, out = [], failed = false;
 for (var i = 0; i < names.length; i++) {
   var app, running;
-  try { app = Application(names[i]); running = app.running(); } catch (e) { continue; }
+  try { app = Application(names[i]); running = app.running(); }
+  catch (e) { if (e.errorNumber === -2700) continue; failed = true; continue; }
   if (!running) continue;
   try {
     var ws = app.windows();
@@ -172,7 +175,8 @@ _OPEN_JXA = """
 var names = %s, uri = %s, b = %s, app = null, installed = null;
 for (var i = 0; i < names.length; i++) {
   var a, r;
-  try { a = Application(names[i]); r = a.running(); } catch (e) { continue; }
+  try { a = Application(names[i]); r = a.running(); }
+  catch (e) { if (e.errorNumber === -2700) continue; throw e; }
   if (installed === null) installed = a;
   if (r) { app = a; break; }
 }
@@ -246,7 +250,14 @@ def run(root: Path, now: datetime, windows=window_urls, screens=screen_list,
     before = opened_today(log, now.date())["opened"]
     action = decide(windows(), page_uri, before, now)
     if action == "open":
-        action = "opened" if opener(page_uri, laptop_bounds(screens())) else "open_failed"
+        # No bounds (screen query failed, or no built-in display, e.g. lid closed): the
+        # page still opens, wherever the browser puts it, and the log says so
+        # (Codex 2228.F1, org ruling 2026-12-02).
+        bounds = laptop_bounds(screens())
+        if not opener(page_uri, bounds):
+            action = "open_failed"
+        else:
+            action = "opened" if bounds else "opened_unplaced"
     record(log, action, now)
     return action
 

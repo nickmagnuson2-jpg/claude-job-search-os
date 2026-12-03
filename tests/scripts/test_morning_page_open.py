@@ -257,3 +257,67 @@ def test_a_browser_that_is_not_installed_is_skipped_not_a_failure(monkeypatch):
 def test_opening_with_no_supported_browser_installed_fails_cleanly(monkeypatch):
     monkeypatch.setattr(mpo, "BROWSERS", ("NoSuchBrowserForTests",))
     assert mpo.open_window(PAGE, None) is False
+
+
+# --- Codex 2228 (F1, F2) ---------------------------------------------------------------------
+
+def test_a_failed_screen_query_still_opens_and_logs_opened_unplaced(tmp_path):
+    action, calls = _run(tmp_path, [], screens=None)
+    assert action == "opened_unplaced"
+    assert len(calls) == 1 and calls[0][1] is None
+    assert mpo.opened_today(mpo.log_path(tmp_path), NINE.date())["opened"] is True
+    # Counted as opened, so a later tick with no tab is closed_by_user, not a reopen.
+    action, calls = _run(tmp_path, [], now=datetime(2026, 1, 7, 9, 15), screens=None)
+    assert action == "closed_by_user" and calls == []
+
+
+def test_no_built_in_screen_is_opened_unplaced(tmp_path):
+    external = [s for s in SCREENS if not s["builtin"]]
+    action, _ = _run(tmp_path, [], screens=external)
+    assert action == "opened_unplaced"
+
+
+NODE = shutil.which("node")
+
+
+def _jxa_in_node(script: str, apps: dict) -> str:
+    """Run a JXA script body in node with a stub Application(): apps maps a name to
+    'missing' (running() throws -2700), 'denied' (running() throws -1743), 'off', or a
+    list of tab URLs (running, one window)."""
+    stub = (
+        "var APPS=" + json.dumps(apps) + ";"
+        "function delay(){}"
+        "function Application(n){var a=APPS[n];return {name:function(){return n;},"
+        "running:function(){if(a==='missing'){var e=new Error('gone');e.errorNumber=-2700;throw e;}"
+        "if(a==='denied'){var e=new Error('no');e.errorNumber=-1743;throw e;}return a!=='off';},"
+        "windows:function(){return [{tabs:function(){return (a||[]).map(function(u){"
+        "return {url:function(){return u;}};});}}];},"
+        "activate:function(){},Window:function(){return {make:function(){"
+        "return {activeTab:{}};}};}};}")
+    r = subprocess.run([NODE, "-e", stub + "\nprocess.stdout.write(String(eval("
+                        + json.dumps(script) + ")));"],
+                       capture_output=True, text=True, timeout=30)
+    return r.stdout if r.returncode == 0 else "THREW:" + r.stderr.splitlines()[0]
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+@pytest.mark.parametrize("apps,want", [
+    ({"Google Chrome": [PAGE], "Safari": "missing"}, json.dumps([PAGE])),
+    ({"Google Chrome": "missing", "Safari": "off"}, "[]"),
+    # 2228.F2: an installed browser whose running() throws is not "not installed".
+    ({"Google Chrome": "denied", "Safari": "off"}, "null"),
+    ({"Google Chrome": "off", "Safari": "denied"}, "null"),
+])
+def test_the_window_query_skips_only_a_missing_browser(apps, want):
+    script = mpo._WINDOWS_JXA % json.dumps(list(mpo.BROWSERS))
+    assert _jxa_in_node(script, apps) == want
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_the_opener_refuses_when_an_installed_browser_cannot_be_asked():
+    script = mpo._OPEN_JXA % (json.dumps(list(mpo.BROWSERS)), json.dumps(PAGE), "null")
+    # Chrome installed but off, Safari installed but cannot be asked: before 2228.F2 the
+    # opener skipped Safari and opened a blind Chrome window.
+    assert _jxa_in_node(script, {"Google Chrome": "off", "Safari": "denied"}).startswith("THREW")
+    assert _jxa_in_node(script, {"Google Chrome": "missing", "Safari": "missing"}).startswith("THREW")
+    assert _jxa_in_node(script, {"Google Chrome": "off", "Safari": "missing"}) == "ok"
