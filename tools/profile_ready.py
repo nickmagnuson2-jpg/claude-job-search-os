@@ -14,6 +14,8 @@ A file is ready when it has at least one REAL line. A line is not real when it i
   - verbatim a line of the file's template (framework/templates/goals.md for goals,
     examples/data/profile.md for the profile), so an unedited copy is still a placeholder.
 The template rule matters: the shipped goals template has dozens of lines without TODO.
+A missing or unreadable template is status "template_missing", not ready: without it an
+unedited copy would pass (fail closed, Codex 2210.F1).
 
 Usage:  python3 tools/profile_ready.py [--repo-root DIR]
 Exit 0 both ready, 2 either not ready. Output: one JSON object on stdout.
@@ -63,8 +65,11 @@ def _status(root: Path, rel: str, template_rel: str) -> dict:
         return {"path": rel, "status": "unreadable", "real_lines": 0, "error": str(exc)}
     try:
         template = (root / template_rel).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        template = ""
+    except (OSError, UnicodeDecodeError) as exc:
+        # Fail closed (Codex 2210.F1): without the template an unedited copy of it would
+        # read as filled in, so the check cannot run and the file is not ready.
+        return {"path": rel, "status": "template_missing", "real_lines": 0,
+                "error": f"{template_rel}: {exc}"}
     n = len(real_lines(text, template))
     return {"path": rel, "status": "ready" if n else "placeholder", "real_lines": n}
 
@@ -75,7 +80,10 @@ def check(root: Path | str = REPO_ROOT) -> dict:
     for rel, template_rel, fix in FILES:
         st = _status(root, rel, template_rel)
         files.append(st)
-        if st["status"] != "ready":
+        if st["status"] == "template_missing":
+            fixes.append(f"{template_rel} is missing or unreadable, so {rel} cannot be checked "
+                         f"against it: restore it with `git checkout -- {template_rel}`")
+        elif st["status"] != "ready":
             fixes.append(f"{rel} is {st['status']}: {fix}")
     ready = not fixes
     message = ("profile and goals are filled in" if ready else

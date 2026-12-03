@@ -144,12 +144,40 @@ def test_text_after_a_closed_comment_counts(tmp_path):
     assert rc == 0
 
 
-def test_works_without_templates_in_the_repo(tmp_path):
-    rc, out = _run(_repo(tmp_path, FILLED_PROFILE, FILLED_GOALS, templates=False))
-    assert rc == 0
-    rc, out = _run(_repo(tmp_path / "b", "# Profile\n\nTODO\n", FILLED_GOALS,
-                         templates=False))
+def test_a_missing_template_fails_closed(tmp_path):
+    """Codex 2210.F1: a missing template read as empty, so an unedited template copy passed.
+    Without the template the copy check cannot run, so the file is not ready (exit 2)."""
+    root = _repo(tmp_path, FILLED_PROFILE, GOALS_TEMPLATE.read_text(encoding="utf-8"))
+    (root / "framework" / "templates" / "goals.md").unlink()
+    rc, out = _run(root)
     assert rc == 2
+    assert _status(out, "goals.md") == "template_missing"
+    assert _status(out, "profile.md") == "ready"
+    assert "framework/templates/goals.md" in out["message"]
+
+
+def test_a_missing_example_profile_fails_closed(tmp_path):
+    root = _repo(tmp_path, PROFILE_TEMPLATE.read_text(encoding="utf-8"), FILLED_GOALS)
+    (root / "examples" / "data" / "profile.md").unlink()
+    rc, out = _run(root)
+    assert rc == 2
+    assert _status(out, "profile.md") == "template_missing"
+
+
+def test_an_unreadable_template_fails_closed(tmp_path):
+    root = _repo(tmp_path, FILLED_PROFILE, FILLED_GOALS)
+    t = root / "framework" / "templates" / "goals.md"
+    t.unlink()
+    t.mkdir()
+    rc, out = _run(root)
+    assert rc == 2
+    assert _status(out, "goals.md") == "template_missing"
+
+
+def test_no_templates_at_all_is_not_ready(tmp_path):
+    rc, out = _run(_repo(tmp_path, FILLED_PROFILE, FILLED_GOALS, templates=False))
+    assert rc == 2
+    assert {f["status"] for f in out["files"]} == {"template_missing"}
 
 
 def test_unreadable_file_is_not_ready(tmp_path):
