@@ -756,3 +756,47 @@ def test_set_field_refuses_a_file_outside_data_workstreams(ww, tmp_path, capsys)
     f.write_text(HEADER_FILE, encoding="utf-8")
     code, out = _call(ww, capsys, "set-field", str(f), "--field", "Owner", "--value", "x")
     assert code == 1
+
+
+# --- Mutation survivors (batch B, 2026-12-02): set-field's refusals, each by its own code. ---
+
+def test_set_field_refuses_a_file_with_no_header_table(ww, hf, capsys):
+    hf.write_text("# Workstream: example\n\n## 2026-11-20 10:00 by `date` | e\n- x\n",
+                  encoding="utf-8")
+    before = hf.read_bytes()
+    code, out = _call(ww, capsys, "set-field", str(hf), "--field", "Owner", "--value", "x")
+    assert code == 1 and out["code"] == "no_header"
+    assert hf.read_bytes() == before
+
+
+@pytest.mark.parametrize("field,value,want", [
+    ("  ", "x", "empty_field"),
+    ("Owner", "   ", "empty_value"),
+    ("Owner", "a\nb", "multiline_value"),
+    ("Owner", "a\rb", "multiline_value"),
+])
+def test_set_field_names_each_bad_argument(ww, hf, capsys, field, value, want):
+    before = hf.read_bytes()
+    code, out = _call(ww, capsys, "set-field", str(hf), "--field", field, "--value", value)
+    assert code == 1 and out["code"] == want
+    assert hf.read_bytes() == before
+
+
+def test_set_field_writes_nothing_when_the_edit_does_not_reparse(ww, hf, capsys, monkeypatch):
+    """The post-edit check: if the edited table re-parses to anything but the old rows with
+    only this value changed, refuse and leave the file alone."""
+    real = ww._ws.read_header
+    calls = []
+
+    def flaky(text):
+        h = real(text)
+        calls.append(1)
+        if len(calls) == 2:                      # the re-parse of the edited text
+            h = dict(h, rows={**h["rows"], "Owner": "something else"})
+        return h
+
+    monkeypatch.setattr(ww._ws, "read_header", flaky)
+    before = hf.read_bytes()
+    code, out = _call(ww, capsys, "set-field", str(hf), "--field", "Owner", "--value", "x")
+    assert code == 1 and out["code"] == "set_unverified"
+    assert hf.read_bytes() == before
