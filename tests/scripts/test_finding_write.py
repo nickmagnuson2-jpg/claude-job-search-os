@@ -896,41 +896,88 @@ def _bytes(root):
     return fw.ledger_path(root).read_bytes()
 
 
-def test_l2_set_from_main_on_a_worktree_run_refuses_and_writes_nothing(l2, capsys):
+def _normalized(rows):
+    """Ledger rows with the write's clock fields blanked, so two writes a second apart compare."""
+    out = json.loads(json.dumps(rows))
+    for r in out:
+        for f in r.get("findings") or []:
+            for k in ("dispositioned", "accepted_at", "mirrored_at"):
+                if k in f:
+                    f[k] = "<time>"
+    return out
+
+
+# drain-1203 (friction row 2026-11-25..2026-12-02, 28 fires): from main, a run whose worktree
+# is live AND whose position there is recorded is written by running the command the S4b
+# refusal printed, in that worktree. The S4b reason (no second row matcher writing the
+# worktree copy from main) still holds: the write goes through the worktree's own path.
+
+def test_l2_set_from_main_runs_the_printed_command_in_the_worktree(l2, capsys):
+    main, wt = l2
+    assert cmg.open_p0_against(wt, {"tools/x.py"})             # the gate refuses today
+    rc, out, err = _cli(capsys, main, "set", "2.F1", "--disposition", "fixed", "--why", "done")
+    assert rc == 0, err
+    assert out["ran_in_worktree"] == str(wt) and out["worktree_addr"] == "1.F1"
+    assert out["mirrored"] is True and out["disposition"] == "fixed"
+    assert not cmg.open_p0_against(wt, {"tools/x.py"})         # the worktree's gate now passes
+    assert _rows(wt)[0]["findings"][0]["disposition"] == "fixed"
+    assert _rows(main)[1]["findings"][0]["disposition"] == "fixed"
+    assert _rows(main)[0] == MAIN_OWN                             # main's own row untouched
+
+
+@pytest.mark.parametrize("verb", [
+    ["set", "{a}", "--disposition", "fixed", "--why", "done"],
+    ["set", "{a}", "--disposition", "fixed", "--why", "w", "--force"],
+])
+def test_the_rerun_writes_exactly_what_the_pasted_command_writes(mirrored, capsys, tmp_path, verb):
+    """Two identical pairs: one written from main, one by the pasted command in the
+    worktree. Both ledgers, in both checkouts, end equal (clock fields aside)."""
+    import shutil
+    main, wt = mirrored
+    _write_ledger(wt, [W_OPEN])
+    _write_ledger(main, [MAIN_OWN, {**W_OPEN, "worktree": str(wt), "worktree_run": 1}])
+    snap = {r: _rows(r) for r in (main, wt)}
+    rc_a, _, err_a = _cli(capsys, main, *[v.format(a="2.F1") for v in verb])
+    after_main = {r: _rows(r) for r in (main, wt)}
+    for r, rows in snap.items():                                   # reset, then paste
+        _write_ledger(r, rows)
+    rc_b, _, err_b = _cli(capsys, wt, *[v.format(a="1.F1") for v in verb])
+    after_paste = {r: _rows(r) for r in (main, wt)}
+    assert rc_a == rc_b == 0, (err_a, err_b)
+    assert {r: _normalized(v) for r, v in after_main.items()} == \
+        {r: _normalized(v) for r, v in after_paste.items()}
+    assert after_main[wt] != snap[wt]                              # something was written
+
+
+def test_accept_from_main_runs_in_the_worktree(l2, capsys):
+    main, wt = l2
+    _cli(capsys, wt, "set", "1.F1", "--disposition", "parked", "--why", "later")
+    rc, out, err = _cli(capsys, main, "accept", "2.F1", "--why", "ship")
+    assert rc == 0, err
+    assert out["ran_in_worktree"] == str(wt) and out["worktree_addr"] == "1.F1"
+    assert _rows(wt)[0]["findings"][0]["accepted_why"] == "ship"
+    assert _rows(main)[1]["findings"][0]["accepted_why"] == "ship"
+
+
+def test_an_error_in_the_worktree_is_reported_and_writes_nothing(l2, capsys):
+    """The worktree write refuses (already dispositioned, no --force): rc 2, nothing changes
+    in either checkout."""
+    main, wt = l2
+    _cli(capsys, wt, "set", "1.F1", "--disposition", "parked", "--why", "later")
+    before = (_bytes(main), _bytes(wt))
+    rc, out, err = _cli(capsys, main, "set", "2.F1", "--disposition", "fixed", "--why", "w")
+    assert rc == 2 and out is None and "already dispositioned" in json.loads(err)["error"]
+    assert (_bytes(main), _bytes(wt)) == before
+
+
+def test_a_library_caller_still_gets_the_refusal(l2):
     main, wt = l2
     before = (_bytes(main), _bytes(wt))
-    assert cmg.open_p0_against(wt, {"tools/x.py"})             # the gate refuses today
-    rc, out, err = _cli(capsys, main, "set", "2.F1", "--disposition", "parked", "--why", "later on")
-    assert rc == 2 and out is None
-    assert cmg.open_p0_against(wt, {"tools/x.py"})             # still refused: nothing written
+    with pytest.raises(ValueError) as exc:
+        fw.set_disposition(main, "2.F1", "parked", "w")
+    assert isinstance(exc.value, fw.WorktreeRun) and exc.value.addr == "1.F1"
+    assert "nothing was written" in str(exc.value)
     assert (_bytes(main), _bytes(wt)) == before
-    msg = json.loads(err)["error"]
-    assert msg.endswith(f"cd {wt} && {TOOL} set 1.F1 --disposition parked --why 'later on'")
-    assert "nothing was written" in msg
-
-
-def test_l2_the_printed_command_clears_the_worktree_gate_and_main(l2, capsys):
-    main, wt = l2
-    _cli(capsys, main, "set", "2.F1", "--disposition", "fixed", "--why", "done")
-    rc, out, _ = _cli(capsys, wt, "set", "1.F1", "--disposition", "fixed", "--why", "done")
-    assert rc == 0 and out["mirrored"] is True
-    assert not cmg.open_p0_against(wt, {"tools/x.py"})
-    assert _rows(main)[1]["findings"][0]["disposition"] == "fixed"
-
-
-def test_set_from_main_with_force_names_force_in_the_command(l2, capsys):
-    main, wt = l2
-    rc, _, err = _cli(capsys, main, "set", "2.F2", "--disposition", "fixed", "--why", "w", "--force")
-    assert rc == 2
-    assert json.loads(err)["error"].endswith(f"{TOOL} set 1.F2 --disposition fixed --why w --force")
-
-
-def test_accept_from_main_on_a_worktree_run_refuses_with_the_accept_command(l2, capsys):
-    main, wt = l2
-    before = _bytes(main)
-    rc, _, err = _cli(capsys, main, "accept", "2.F1", "--why", "ship")
-    assert rc == 2 and _bytes(main) == before
-    assert json.loads(err)["error"].endswith(f"cd {wt} && {TOOL} accept 1.F1 --why ship")
 
 
 def test_set_from_main_without_a_recorded_position_points_to_list(mirrored, capsys):
@@ -990,7 +1037,7 @@ def _printed_commands(msg):
     return [m.start() for m in re.finditer(re.escape(TOOL), msg)]
 
 
-@pytest.mark.parametrize("positioned", [True, False])
+@pytest.mark.parametrize("positioned", [False])
 @pytest.mark.parametrize("verb", [["set", "2.F1", "--disposition", "fixed", "--why", "w"],
                                   ["accept", "2.F1", "--why", "w"]])
 def test_every_command_the_refusal_prints_starts_with_the_cd(l2, capsys, positioned, verb):
@@ -1009,6 +1056,17 @@ def test_every_command_the_refusal_prints_starts_with_the_cd(l2, capsys, positio
     prefix = f"cd {wt} && "
     for at in starts:
         assert msg[:at].endswith(prefix), msg
+
+
+def test_the_positioned_refusal_text_still_starts_every_command_with_the_cd(l2):
+    """b7 on the positioned refusal, now carried by WorktreeRun for library callers."""
+    main, wt = l2
+    with pytest.raises(fw.WorktreeRun) as exc:
+        fw.accept(main, "2.F1", "w")
+    msg = str(exc.value)
+    starts = _printed_commands(msg)
+    assert len(starts) == 1 and msg[:starts[0]].endswith(f"cd {wt} && ")
+    assert msg.endswith(f"cd {wt} && {TOOL} accept 1.F1 --why w")
 
 
 # --- parked-debt: how many parked P0s rest on which acceptance (N7, 2026-11-29) ------------
@@ -1108,3 +1166,4 @@ def test_parked_debt_agrees_with_list_parked_before_dedup(debt_repo):
     listed = [f for f in fw.collect(debt_repo, parked_only=True, severity="P0")]
     out = fw.parked_debt(debt_repo)
     assert len(listed) == out["total"] + out["duplicates_skipped"]
+

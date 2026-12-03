@@ -58,6 +58,13 @@ set from main changed main's mirror only, and the worktree's gate kept refusing 
 P0 (L2, overnight 2026-11-24). It refuses instead of writing the worktree's copy from main,
 because that would be a second row matcher, run in reverse, that has to agree with
 mirror_to_main. A row whose worktree is gone is written in main as before.
+
+THE CLI RUNS THAT COMMAND ITSELF (drain-1203, 2026-12-02). When main records the run's number
+in the worktree (worktree_run), `set` and `accept` from main write through the worktree's own
+path at that number, as the printed command does, and report "ran_in_worktree" and
+"worktree_addr"; 28 refusals were pasted back by hand before this. With no recorded number the
+refusal stands (the address in the worktree is unknown). A library caller still gets the
+refusal, as WorktreeRun (a ValueError).
 """
 import argparse
 import json
@@ -226,6 +233,20 @@ def live_worktree(row: dict) -> Path | None:
     return path if (path / ".git").is_file() else None
 
 
+class WorktreeRun(ValueError):
+    """The refusal for a run whose worktree is live and whose position there is recorded.
+    Its message is the paste-ready command; main() runs that command's write itself
+    (drain-1203, friction row 2026-11-25..2026-12-02, 28 fires). The S4b reason for
+    refusing still holds: nothing here writes the worktree's copy from main's row; the
+    write goes through the worktree's own ledger path, exactly as the pasted command does.
+    A library caller still gets the ValueError."""
+
+    def __init__(self, message: str, worktree: Path, addr: str):
+        super().__init__(message)
+        self.worktree = worktree
+        self.addr = addr
+
+
 def worktree_command(row: dict, fid: str, verb_args: list[str]) -> str:
     """The refusal text: where to run this write instead, as a command to paste."""
     wt = live_worktree(row)
@@ -297,7 +318,11 @@ def _edit_finding(repo_root: Path, addr: str, apply, verb_args: list[str] | None
         if not isinstance(row, dict):
             raise KeyError(f"run {run_no} is not an object")
         if verb_args is not None and from_main and live_worktree(row) is not None:
-            raise ValueError(worktree_command(row, fid, verb_args))
+            msg = worktree_command(row, fid, verb_args)
+            run = row.get("worktree_run")
+            if isinstance(run, int) and not isinstance(run, bool):
+                raise WorktreeRun(msg, live_worktree(row), f"{run}.{fid}")
+            raise ValueError(msg)
 
         # EXACTLY ONE match, never "the first". (F2, P1.) Nothing rejects duplicate ids at
         # ingest, so a model emitting two findings called F1 makes `collect()` advertise
@@ -562,12 +587,20 @@ def main(argv=None) -> int:
         print(json.dumps(parked_debt(root, with_list=args.with_list), indent=2))
         return 0
 
-    try:
+    def _write(at: Path, addr: str) -> dict:
         if args.cmd == "accept":
-            result = accept(root, args.addr, args.why)
-        else:
-            result = set_disposition(root, args.addr, args.disposition, args.why,
-                                     force=args.force)
+            return accept(at, addr, args.why)
+        return set_disposition(at, addr, args.disposition, args.why, force=args.force)
+
+    try:
+        try:
+            result = _write(root, args.addr)
+        except WorktreeRun as moved:
+            # The command the refusal printed, run here: the worktree's ledger at the
+            # worktree's own run number, which mirrors to main.
+            result = _write(moved.worktree.resolve(), moved.addr)
+            result["ran_in_worktree"] = str(moved.worktree)
+            result["worktree_addr"] = moved.addr
     except (KeyError, ValueError) as exc:
         # args[0], not str(exc): str() of a KeyError wraps it in quotes, and stripping them
         # also cut the closing quote off a refusal's command (S4b).
