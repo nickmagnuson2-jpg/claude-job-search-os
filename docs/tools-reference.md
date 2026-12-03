@@ -244,7 +244,6 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `approval_signing.py` | an approval is a signature made with the user's Touch ID key. |
 | `ask_capture.py` | every chat-box (AskUserQuestion) question and the owner's answer as one sealed row in `data/run-manifest/asks.jsonl`: options as displayed, the lean shown, picks, outcome. `hook` (PostToolUse, staged, never blocks), `backfill --transcripts DIR [DIR ...]`, `report`. `decision_write.queue_ladder` reads it. |
 | `audit_pii_record.py` | the record /audit-pii writes on a CLEAN verdict, and the check the pre-push guard runs against it. |
-| `backfill_transcript_failures.py` | one-shot recovery of friction events missed by the broken-PostToolUse-on-error hook design (2026-05-21 → 2026-05-27). |
 | `blind_view.py` | extract a REDACTED view of a frame for a blind agent. |
 | `brief_write.py` | the writer for overnight-swarm briefs: set-field, add-row/replace-row, add-section/replace-section, each built from fields and written under the file lock only when `launch_swarm.brief_check` (imported) reports no problem the brief did not already have. Refuses any pipe in a row cell (escaped too), and an edit that voids review rows unless `--void-reviews`. JSON status line. |
 | `booking_tracker.py` | snapshot public booking-page data for venues on a public booking site; watch for changes. |
@@ -325,6 +324,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `pipeline_history.py` | one pipeline-history check for both role scanners. |
 | `population_probe.py` | The FOUNDATION PROBE: is a comparison's denominator commensurable on both sides? |
 | `prepush_pii_guard.py` | public-repo pre-push PII gate. |
+| `profile_ready.py` | the profile guard, executable: exit 0 when `data/profile.md` and `data/goals.md` each hold a real line, 2 when either is missing, a placeholder (TODO-only or an unedited template copy) or its template is missing. Skills call it at entry instead of restating the check. |
 | `promotion_schema.py` | make a promotion an OBSERVABLE EVENT, and make exit 2 cost something. |
 | `provenance_probe.py` | THE PROVENANCE PROBE: which printed numbers have no formula behind them? |
 | `reader_review.py` | three-question cross-model review of a finished document for a named reader. |
@@ -352,7 +352,6 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `title_cut_ruling.py` | the user's rulings on roles the career scan cut at fetch (the R1 log). |
 | `todo_read.py` | the one reader for data/job-todos.md, and the one definition of overdue. |
 | `todos_summary.py` | Pre-process job-todos.md for /standup. |
-| `validate_run.py` | Gate a v4 run: reject one whose evidence was not preserved, then emit the scoring input. |
 | `voice_corpus_audit.py` | Falsifiable test for the two-tier capture principle. |
 | `voice_extract.py` | Pull labeled Gmail emails, clean to prose-only, save corpus. |
 | `voice_features.py` | Compute quantitative voice features across data/voice-corpus/. |

@@ -569,3 +569,95 @@ def test_main_returns_zero_on_success(tmp_path, scaffolded, capsys):
                     "--tools", "Write", "--control", CONTROL, "--out", str(tmp_path / "r.json"),
                     "--days", "100000", "--workers", "1"])
     assert code == 0 and json.loads(capsys.readouterr().out)["status"] == "replayed"
+
+
+# --- gap 11: the back-propagation sweep runs at scaffold time ---------------------------
+# CLAUDE.md (Self-Improvement Loop, Step 3) calls the backward sweep mandatory, yet
+# audit_rule_violations.py had 0 executions in 60 days (wiring-gaps.md gap 11). The scaffold
+# now prints the command and runs it, so every new guard reports the artifacts that already
+# break its rule.
+
+def _sweep_root(tmp_path):
+    root = tmp_path / "corpus"
+    (root / "docs").mkdir(parents=True)
+    (root / "docs" / "old-draft.md").write_text(
+        "line one\nI READ HOW your team shipped it.\nline three\n", encoding="utf-8")
+    (root / "docs" / "clean.md").write_text("I read your post.\n", encoding="utf-8")
+    (root / "memory" / "canonical-sidecar").mkdir(parents=True)
+    (root / "memory" / "canonical-sidecar" / "copy.md").write_text(
+        "I read how it went (a backup copy).\n", encoding="utf-8")
+    return root
+
+
+def test_scaffold_runs_the_back_propagation_sweep(tmp_path):
+    out = tmp_path / "stage"
+    code, res, err = _tool("scaffold", *CONTENT_ARGS, "--out", out,
+                           "--sweep-root", _sweep_root(tmp_path))
+    assert code == 0, (res, err)
+    bp = res["back_propagation"]
+    assert bp["status"] == "ok", bp
+    # Case-insensitive, like the hook: "I READ HOW" is a hit. The backup tree is excluded.
+    assert bp["count"] == 1 and bp["file_list"] == ["docs/old-draft.md"], bp
+    assert bp["violations"][0]["line"] == 2
+    assert "audit_rule_violations.py" in bp["command"] and "--pattern" in bp["command"]
+    assert "audit_rule_violations.py" in err and "1 hit" in err, err
+
+
+def test_the_sweep_skips_the_staged_hook_itself(tmp_path):
+    root = _sweep_root(tmp_path)
+    out = root / "output" / "new-guard" / "no_i_read_how"
+    code, res, err = _tool("scaffold", *CONTENT_ARGS, "--out", out, "--sweep-root", root)
+    assert code == 0, (res, err)
+    assert res["back_propagation"]["file_list"] == ["docs/old-draft.md"], res
+
+
+def test_a_clean_corpus_reports_zero_hits(tmp_path):
+    root = tmp_path / "empty"
+    (root / "docs").mkdir(parents=True)
+    (root / "docs" / "a.md").write_text("nothing here\n", encoding="utf-8")
+    code, res, err = _tool("scaffold", *CONTENT_ARGS, "--out", tmp_path / "s",
+                           "--sweep-root", root)
+    assert code == 0, (res, err)
+    assert res["back_propagation"]["count"] == 0
+    assert res["back_propagation"]["files_scanned"] >= 1
+
+
+def test_a_failed_sweep_is_reported_not_hidden(tmp_path, monkeypatch):
+    sys.path.insert(0, str(REPO / "tools"))
+    try:
+        import new_guard as ng
+    finally:
+        sys.path.pop(0)
+
+    class Done:
+        returncode, stdout, stderr = 2, "not json", "boom"
+    monkeypatch.setattr(ng.subprocess, "run", lambda *a, **k: Done())
+    bp = ng.back_propagate(r"\bxyz\b", tmp_path, tmp_path / "out")
+    assert bp["status"] == "error" and "boom" in bp["error"], bp
+
+
+def test_the_default_sweep_root_is_the_repo():
+    sys.path.insert(0, str(REPO / "tools"))
+    try:
+        import new_guard as ng
+    finally:
+        sys.path.pop(0)
+    import inspect
+    assert inspect.signature(ng.scaffold).parameters["sweep_root"].default == ng.REPO_ROOT
+
+
+def test_scaffold_reports_a_failed_sweep_on_stderr(tmp_path, monkeypatch, capsys):
+    """Mutation of wiring-1202 at b0e35f60: no test read scaffold's stderr report when the
+    sweep fails (new_guard.py:386 IF_TRUE and :391 DROP_CALL survived). The failure must reach
+    the person running the scaffold, not only the JSON."""
+    ng = _import_tool()
+    runs = iter([{"exit": 1, "passed": 0, "failed": 4, "summary": "4 failed"},
+                 {"exit": 0, "passed": 4, "failed": 0, "summary": "4 passed"}])
+    monkeypatch.setattr(ng, "_run_tests", lambda f: next(runs))
+    monkeypatch.setattr(ng, "back_propagate", lambda *a, **k: {
+        "status": "error", "command": "audit_rule_violations.py --pattern x",
+        "error": "sweep exploded"})
+    res = ng.scaffold("no_x", "content", r"\bxyz\b", "m", ["xyz"], ["abc"], tmp_path / "s")
+    err = capsys.readouterr().err
+    assert res["back_propagation"]["status"] == "error"
+    assert "back-propagation FAILED" in err and "sweep exploded" in err, err

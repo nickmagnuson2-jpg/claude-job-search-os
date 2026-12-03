@@ -423,6 +423,9 @@ REGISTRY: dict[tuple[str, str, str | None], object] = {
     # --- sweeps and lookups ----------------------------------------------------------
     # Closed 2026-10-13: each tool now keeps the paths it should have read and could
     # not apart from the paths it is not meant to read, and exits non-zero on the former.
+    # profile_ready (2026-12-02): any status but "ready" sets ready False, which exits 2.
+    ("profile_ready.py", "status", "unreadable"): [
+        Branch("profile_ready.py", "check", reads="status", literal="ready")],
     ("sweep.py", "unreadable", None): [
         Branch("sweep.py", "main", reads="unreadable", closes="exit")],
     ("sweep.py", "skipped", None): NotCoverage(

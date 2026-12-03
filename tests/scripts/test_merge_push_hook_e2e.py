@@ -27,6 +27,7 @@ import pytest
 SRC = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(SRC / "tools"))
 import merge_chain as mc  # noqa: E402
+import suite_record as sr  # noqa: E402
 
 PUBLIC_URL = "git@github.com:example/claude-job-search-os.git"
 CODE = "tools/career_scanner/scanner.py"
@@ -79,6 +80,17 @@ class Repo:
         self.review(sha, paths)
         self.audit(sha)
 
+    def suite(self, base, tip):
+        """A suite PASS row for tip merged onto base: the hook's third gate needs one
+        (Nick, 2026-12-02 14:33, ruling 1). Fields as suite_record.py run writes them."""
+        row = {"kind": "suite", "verdict": "pass", "tree": sr.merged_tree(self.root, base, tip),
+               "branch": "fixture", "base": base, "base_sha": base, "branch_tip": tip,
+               "merged_commit": tip, "collected": 1, "passed": 1, "failed": 0, "errors": 0,
+               "skipped": 0, "duration_s": 1.0, "tool_version": sr.TOOL_VERSION,
+               "recorded_at": "2026-12-02T12:00:00+00:00"}
+        with sr.ledger_path(self.root).open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row) + "\n")
+
     def push(self, lines: list[str], url=PUBLIC_URL):
         env = {k: v for k, v in os.environ.items()
                if k not in ("CODEX_VERIFY_WAIVE", "AUDIT_PII_WAIVE", "PUSH_PII_OVERRIDE")}
@@ -123,6 +135,7 @@ def covered_chain(r: Repo):
 
 def test_control_a_covered_chain_passes(repo):
     base, *_, m2 = covered_chain(repo)
+    repo.suite(base, m2)
     rc, out = repo.push([main_line(m2, base)])
     assert rc == 0, out
 
@@ -171,6 +184,7 @@ def test_allowlist_conflict_resolved_by_key_passes(repo):
     base, t1, t2, m1 = allow_chain(repo)
     m2 = mc.build(repo.root, m1, t2, "two")
     assert mc.walk(repo.root, base, m2)[-1].resolved_allowlist
+    repo.suite(base, m2)
     rc, out = repo.push([main_line(m2, base)])
     assert rc == 0, out
 
@@ -219,6 +233,7 @@ def test_a_new_ref_is_judged_from_its_merge_base_with_origin_main(repo):
     rc, out = repo.push([new_ref_line(tip)], url="file:///elsewhere")
     assert rc != 0 and "tools/uncovered.py" in out, out
     repo.review(tip, ["tools/uncovered.py"])
+    repo.suite(base, tip)
     rc, out = repo.push([new_ref_line(tip)], url="file:///elsewhere")
     assert rc == 0, out
 
