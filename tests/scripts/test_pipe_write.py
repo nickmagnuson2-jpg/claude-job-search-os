@@ -1465,3 +1465,11 @@ def test_hint_names_only_the_case_that_applies(tmp_path):
     result, _ = run_pipe_write("--repo-root", tmp_path, "update", "Exampl Labs", "Interview")
     assert result["active_candidates"] and result["archived_matches"] == []
     assert "active_candidates" in result["hint"] and "restage" not in result["hint"]
+
+
+@pytest.mark.parametrize("name,company", [("", "Acme"), ("Acme", ""), ("  ", "Acme"), ("Acme", "   ")])
+def test_an_empty_name_or_company_cell_is_never_near(name, company):
+    """A blank side would be a prefix of everything ("acme".startswith("") is True), so every
+    row with an empty Company cell would be suggested. False exactly, not merely falsy."""
+    import pipe_write as pw
+    assert pw._near(name, company) is False
