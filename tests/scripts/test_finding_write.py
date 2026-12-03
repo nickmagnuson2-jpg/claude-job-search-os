@@ -693,7 +693,7 @@ def test_a_failed_worktree_write_never_reaches_main(mirrored, capsys):
     main, wt = mirrored
     before = fw.ledger_path(main).read_bytes()
     rc, out, err = _cli(capsys, wt, "set", "1.F9", "--disposition", "parked", "--why", "w")
-    assert rc == 2 and out is None
+    assert rc == 2 and out == json.loads(err)
     assert fw.ledger_path(main).read_bytes() == before
 
 
@@ -966,7 +966,7 @@ def test_an_error_in_the_worktree_is_reported_and_writes_nothing(l2, capsys):
     _cli(capsys, wt, "set", "1.F1", "--disposition", "parked", "--why", "later")
     before = (_bytes(main), _bytes(wt))
     rc, out, err = _cli(capsys, main, "set", "2.F1", "--disposition", "fixed", "--why", "w")
-    assert rc == 2 and out is None and "already dispositioned" in json.loads(err)["error"]
+    assert rc == 2 and out == json.loads(err) and "already dispositioned" in json.loads(err)["error"]
     assert (_bytes(main), _bytes(wt)) == before
 
 
@@ -1167,3 +1167,27 @@ def test_parked_debt_agrees_with_list_parked_before_dedup(debt_repo):
     out = fw.parked_debt(debt_repo)
     assert len(listed) == out["total"] + out["duplicates_skipped"]
 
+
+# --- B6 (drain-1203): an error prints its JSON on stdout too, exit stays 2 -------------------
+# Friction row 2026-11-26..2026-12-01 (20 fires): callers parsing stdout of a refused set got
+# an empty string. pipe_write's contract since 5f22a203.
+
+@pytest.mark.parametrize("argv", [
+    ["set", "9.F1", "--disposition", "fixed", "--why", "w"],
+    ["set", "1.F1", "--disposition", "fixed", "--why", " "],
+    ["accept", "9.F1", "--why", "w"],
+])
+def test_an_error_prints_the_same_json_on_stdout_and_stderr_with_exit_2(repo, capsys, argv):
+    rc, out, err = _cli(capsys, repo, *argv)
+    assert rc == 2
+    assert out is not None and set(out) == {"error"} and out["error"]
+    assert out == json.loads(err)
+
+
+def test_the_cli_error_parses_from_stdout_in_a_subprocess(repo):
+    """The failing shape itself: a separate process, stdout read alone."""
+    r = subprocess.run([sys.executable, str(Path(fw.__file__)), "--repo-root", str(repo),
+                        "set", "9.F1", "--disposition", "fixed", "--why", "w"],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 2
+    assert json.loads(r.stdout)["error"].startswith("no run 9")

@@ -604,8 +604,13 @@ def main(argv=None) -> int:
     except (KeyError, ValueError) as exc:
         # args[0], not str(exc): str() of a KeyError wraps it in quotes, and stripping them
         # also cut the closing quote off a refusal's command (S4b).
-        print(json.dumps({"error": str(exc.args[0]) if exc.args else str(exc)}),
-              file=sys.stderr)
+        # On stdout AND stderr, exit 2 (drain-1203 B6). stderr alone left stdout empty, and a
+        # caller parsing stdout got "Expecting value: line 1 column 1" instead of the reason
+        # (friction row 2026-11-26..2026-12-01, 20 fires). pipe_write's contract since
+        # 5f22a203. The exit code, not the stream, says it failed.
+        err = json.dumps({"error": str(exc.args[0]) if exc.args else str(exc)})
+        print(err)
+        print(err, file=sys.stderr)
         return 2
     print(json.dumps(result, indent=2))
     return 0
