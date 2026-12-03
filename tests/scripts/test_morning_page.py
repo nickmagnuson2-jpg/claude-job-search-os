@@ -7,6 +7,7 @@ import html
 import json
 import plistlib
 import re
+import shutil
 import subprocess
 import sys
 from datetime import datetime
@@ -47,11 +48,54 @@ def test_live_render_has_the_fixed_live_private_band():
     assert '<div class="band live">LIVE, PRIVATE</div>' in page and mp.DEMO_BAND not in page
 
 
-def test_the_page_embeds_generated_at_and_a_30_minute_stale_check():
+def test_the_page_embeds_generated_at_with_its_offset_and_a_stale_check_at_twice_the_interval():
     page = demo_html()
-    assert 'data-generated-at="2026-01-07T09:00:00"' in page
-    assert "var lim=30*60*1000" in page and "STALE" in page
-    assert mp.STALE_MINUTES == 30
+    # The offset keeps the browser's check right across a time-zone change (dash-1202).
+    assert re.search(r'data-generated-at="2026-01-07T09:00:00[+-]\d\d:\d\d"', page)
+    assert f"var lim={mp.STALE_MINUTES}*60*1000" in page and "STALE" in page
+
+
+def test_stale_minutes_is_derived_from_the_render_interval_once():
+    # One definition: the threshold is twice the interval, and no other number is typed.
+    assert mp.RENDER_INTERVAL_MINUTES == 5
+    assert mp.STALE_MINUTES == 2 * mp.RENDER_INTERVAL_MINUTES
+    src = (TOOLS / "morning_page.py").read_text()
+    assert re.search(r"^STALE_MINUTES = 2 \* RENDER_INTERVAL_MINUTES$", src, re.M)
+
+
+NODE = shutil.which("node")
+
+
+def _stale_state(generated_at: str) -> str:
+    """Run the page's own STALE script in node against a stub DOM; return the band's
+    display value after the first check."""
+    page = demo_html()
+    js = re.search(r"<script>(.*?)</script>", page, re.S).group(1)
+    harness = (
+        "var el={style:{display:'none'},textContent:''};"
+        f"var document={{body:{{dataset:{{generatedAt:{json.dumps(generated_at)}}}}},"
+        "getElementById:function(){return el;}};"
+        "function setInterval(){}" + js + "\nprocess.stdout.write(el.style.display);")
+    r = subprocess.run([NODE, "-e", harness], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_an_old_generated_at_shows_the_stale_band_and_a_fresh_one_does_not():
+    from datetime import timedelta as td
+    now = datetime.now().astimezone()
+    old = (now - td(minutes=mp.STALE_MINUTES + 1)).isoformat(timespec="seconds")
+    fresh = (now - td(minutes=mp.STALE_MINUTES - 1)).isoformat(timespec="seconds")
+    assert _stale_state(old) == "block"
+    assert _stale_state(fresh) == "none"
+    assert _stale_state("not a time") == "block"
+
+
+def test_the_stale_band_is_full_width_large_and_stays_on_screen():
+    rule = re.search(r"#stale\{([^}]*)\}", mp.CSS).group(1)
+    for part in ("position:sticky", "top:0", "width:100%", "font-size:28px"):
+        assert part in rule, part
 
 
 # --- content, in Nick's order -----------------------------------------------------------
@@ -203,14 +247,37 @@ def test_the_demo_shift_keeps_times_and_offsets_and_leaves_other_sections_alone(
 
 # --- the CLI and the archive copy ------------------------------------------------------------
 
-def test_live_main_writes_the_page_and_the_dated_copy_after_19(tmp_path, monkeypatch):
+def test_every_live_render_writes_the_dated_record_and_the_last_one_wins(tmp_path, monkeypatch):
+    # dash-1202: 12-01 had no record because the copy was written only at 19:00 or later,
+    # and that day's last render ran before 19:00.
     monkeypatch.setattr(mp, "gather_live", lambda root, now: mp.gather_demo())
     out = tmp_path / "index.html"
-    assert mp.main(["--repo-root", str(tmp_path), "--out", str(out), "--now", "2026-01-07T18:45"]) == 0
-    assert not (tmp_path / "2026-01-07.html").exists()
-    assert mp.main(["--repo-root", str(tmp_path), "--out", str(out), "--now", "2026-01-07T19:00"]) == 0
-    assert (tmp_path / "2026-01-07.html").read_text() == out.read_text()
+    rec = tmp_path / "2026-01-07.html"
+    assert mp.main(["--repo-root", str(tmp_path), "--out", str(out), "--now", "2026-01-07T07:00"]) == 0
+    assert rec.read_text() == out.read_text()
+    assert mp.main(["--repo-root", str(tmp_path), "--out", str(out), "--now", "2026-01-07T16:55"]) == 0
+    assert rec.read_text() == out.read_text() and "4:55 PM" in rec.read_text()
     assert mp.LIVE_BAND in out.read_text()
+
+
+def test_demo_never_writes_a_dated_record(tmp_path):
+    out = tmp_path / "demo.html"
+    assert mp.main(["--demo", "--out", str(out), "--now", "2026-01-07T19:30"]) == 0
+    assert sorted(x.name for x in tmp_path.iterdir()) == ["demo.html"]
+
+
+def test_the_page_says_when_yesterdays_record_is_missing(tmp_path, monkeypatch):
+    monkeypatch.setattr(mp, "gather_live", lambda root, now: mp.gather_demo())
+    out = tmp_path / "index.html"
+    assert mp.main(["--repo-root", str(tmp_path), "--out", str(out), "--now", "2026-01-07T09:00"]) == 0
+    assert "record missing" in out.read_text() and "2026-01-06.html" in out.read_text()
+    # The next day finds the 01-07 record and says nothing.
+    assert mp.main(["--repo-root", str(tmp_path), "--out", str(out), "--now", "2026-01-08T09:00"]) == 0
+    assert 'id="record-missing"' not in out.read_text()
+
+
+def test_demo_never_claims_a_record_is_missing():
+    assert 'id="record-missing"' not in demo_html()
 
 
 def test_bad_now_exits_2(capsys):
@@ -225,14 +292,18 @@ def test_the_docstring_names_the_armed_plist():
     assert "disarmed" not in mp.__doc__
 
 
-def test_plist_is_armed_and_runs_every_15_minutes_from_7_to_19():
+def test_plist_is_armed_and_runs_every_render_interval_from_7_to_19():
     assert not (TOOLS / "launchd" / "disarmed" / PLIST.name).exists(), "armed: must not also sit in disarmed/"
     p = plistlib.loads(PLIST.read_bytes())
     assert p["Label"] == "com.nickmagnuson.jobsearch.morning-page"
     assert p["ProgramArguments"][1].endswith("/tools/morning_page.py")
     slots = [(s["Hour"], s["Minute"]) for s in p["StartCalendarInterval"]]
-    assert slots[0] == (7, 0) and slots[-1] == (19, 0) and len(slots) == 49
-    assert all(m in (0, 15, 30, 45) for _, m in slots) and len(set(slots)) == 49
+    for s in p["StartCalendarInterval"]:
+        assert set(s) == {"Hour", "Minute"}, s
+    # Single source: the plist's spacing is RENDER_INTERVAL_MINUTES, 07:00 through 19:00.
+    step = mp.RENDER_INTERVAL_MINUTES
+    want = [(m // 60, m % 60) for m in range(7 * 60, 19 * 60 + 1, step)]
+    assert slots == want and len(slots) == 145
     assert p["RunAtLoad"] is False
     assert p["EnvironmentVariables"]["PYTHONDONTWRITEBYTECODE"] == "1"
 
@@ -351,7 +422,11 @@ def test_write_page_creates_the_folder(tmp_path):
 def test_main_prints_the_path_and_the_script_runs(tmp_path, capsys):
     out = tmp_path / "d.html"
     assert mp.main(["--demo", "--out", str(out), "--now", "2026-01-07T09:00"]) == 0
-    assert capsys.readouterr().out.strip() == str(out)
+    line = capsys.readouterr().out.strip()
+    # "<ISO time with offset> <path>": the launchd log shows when each render ran.
+    stamp, path = line.split(" ", 1)
+    assert path == str(out)
+    assert re.fullmatch(r"2026-01-07T09:00:00[+-]\d\d:\d\d", stamp), stamp
     r = subprocess.run([sys.executable, str(TOOLS / "morning_page.py"), "--demo", "--out",
                         str(tmp_path / "e.html"), "--now", "bad"], capture_output=True, text=True,
                        timeout=60)
@@ -840,3 +915,12 @@ def test_a_non_string_or_empty_fit_warning_is_not_rendered(bad):
 def test_owner_name_is_empty_text_without_a_profile(tmp_path):
     # mutation survivor (S1 7161c0a6)
     assert mp._owner_name(tmp_path) == ""
+
+
+def test_drift_lines_are_never_clamped_to_two_lines():
+    # KB item [16]: the generic li rule clamps to two lines; #drift li must override it,
+    # after it, so a long drift line is shown whole.
+    css = mp.CSS
+    generic = css.index("-webkit-line-clamp:2")
+    assert "#drift li{display:block}" in css
+    assert css.index("#drift li{display:block}") > generic
