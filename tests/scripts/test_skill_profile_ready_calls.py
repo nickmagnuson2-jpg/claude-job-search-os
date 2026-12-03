@@ -102,11 +102,27 @@ def test_skill_is_allowed_to_run_the_call(skill):
     assert PERM in line or re.search(r"(?:: |, )Bash(?:,|$)", line), f"{skill}: allowed-tools cannot run {CALL}"
 
 
+# A "carry on without a profile" fallback, in any wording seen so far: "Proceed with
+# generic candidate context", "proceed with a generic candidate context", "Proceed
+# without personal details". Codex 2219.F1 found the first form the literal check missed.
+FALLBACK = re.compile(r"(?i)\bproceed(?:ing)?\s+(?:with(?:out)?)\b[^.\n]{0,40}\b(?:generic\s+candidate|personal\s+details|candidate\s+context)")
+
+
 @pytest.mark.parametrize("skill", GUARDED)
 def test_no_generic_candidate_fallback_left(skill):
-    text = _text(skill)
-    assert "proceed with a generic candidate context" not in text.lower()
-    assert "Proceed without personal details" not in text
+    hits = [line.strip()[:120] for line in _text(skill).splitlines() if FALLBACK.search(line)]
+    assert not hits, f"{skill}: keeps a no-profile fallback: {hits}"
+
+
+def test_fallback_signature_catches_every_known_wording():
+    for old in (
+        "- **No profile data**: Proceed with generic candidate context. Note in output:",
+        "proceed with a generic candidate context",
+        "- **Missing profile.md**: Proceed without personal details",
+    ):
+        assert FALLBACK.search(old), old
+    assert not FALLBACK.search("Never fall back to a generic candidate.")
+    assert not FALLBACK.search("Never research against a generic candidate.")
 
 
 def test_no_skill_restates_the_todo_check():

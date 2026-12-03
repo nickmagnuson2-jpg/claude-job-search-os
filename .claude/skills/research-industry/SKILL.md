@@ -989,7 +989,7 @@ Display 2-3 of the most relevant suggestions based on context type and findings 
 - **Industry too broad** (e.g., "technology"): If initial searches return overly generic results, ask the user to narrow: "Technology is very broad — could you specify a segment? E.g., 'health tech', 'climate tech', 'defense tech', 'fintech'."
 - **Industry too niche**: If search results are very thin, broaden to the parent industry and note the niche focus. E.g., "precision fermentation" → research within "alternative proteins" / "food tech" while keeping the niche lens.
 - **Anchor company extracted**: Include it in the target list and use it as a reference point ("companies like [Anchor]"). Suggest running `/research-company` for a deep dive on the anchor.
-- **No profile data**: Proceed with generic candidate context. Note in output: "Candidate context was limited — run `/import-cv` for better personalization."
+- **No profile data**: the entry profile guard already stopped the skill and showed its message, which points the user to `/import-cv`. Never research against a generic candidate.
 - **Agent returns thin results**: Proceed with remaining agents' data. Note which research dimension was thin in the output. Do NOT fail the entire operation because one agent struggled.
 - **Agent failure / timeout**: If an agent fails to return, proceed with the remaining agents. Note the gap in the output and what section is affected.
 - **Existing company research found**: If `output/` contains company subfolders with dossiers for companies in this industry, reference them in the "Connection to You" section and note them in the target list.
