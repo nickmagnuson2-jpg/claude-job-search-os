@@ -260,10 +260,7 @@ def same_repository(a: Path, b: Path) -> bool:
     directory whose .git file points nowhere valid resolves to itself, so it never matches
     another checkout (Codex 2336.F1)."""
     from vault_paths import main_checkout
-    try:
-        return main_checkout(Path(a)).resolve() == main_checkout(Path(b)).resolve()
-    except OSError:
-        return False
+    return main_checkout(Path(a)).resolve() == main_checkout(Path(b)).resolve()
 
 
 def rerun_refusal(root: Path, moved: "WorktreeRun") -> dict | None:
