@@ -33,9 +33,18 @@ Subcommands:
       on the same calls and reports where verdicts differ. --control is a payload that MUST
       block; it runs first and the replay stops if it does not (no count is reported from
       wiring that cannot block). --staged-dir copies the hook's tools/ into a temp tree and
-      overlays every check_*.py in DIR, so a staged change runs beside the files it will
-      run beside once installed. --limit caps the calls run and the report says so. --workers
+      overlays DIR onto it (mapped as stage-check below), so a staged change runs beside the
+      files it will run beside once installed. --limit caps the calls run and the report says so. --workers
       sets how many hook runs go at once (default 4; keep it low on a busy machine).
+  stage-check --staged-dir DIR
+      The staging check on its own, for a staged set written by hand. scaffold runs it too,
+      after green and before INSTALL.md (Nick, Q80 option A, 2026-12-03): the three repo-wide
+      tests in STAGE_TESTS run against a temp copy of this repo's tools/ (tracked files only),
+      the files they read, and DIR overlaid. While any of them fails, scaffold writes no
+      INSTALL.md and removes the check and test it wrote, so it can run again. DIR maps onto
+      the repo by path: tools/..., tests/..., docs/... as written; a top-level check_*.py into
+      tools/, test_*.py into tests/scripts/, hooks.md or tools-reference.md into docs/, any
+      other X.py into tools/ only when tools/X.py already exists. Everything else is ignored.
 
 Exit 0 done, 1 refused or a red/green/control expectation failed (the JSON says which),
 2 usage error. Output: one JSON object on stdout.
@@ -217,7 +226,7 @@ Scaffolded {date} by `tools/new_guard.py`. Nothing here is active until you do t
    ```
    cp {out}/check_{name}.py tools/check_{name}.py
    cp {out}/test_check_{name}.py tests/scripts/test_check_{name}.py
-   PYTHONIOENCODING=utf-8 python3 -m pytest -q tests/scripts/test_check_{name}.py
+{also}   PYTHONIOENCODING=utf-8 python3 -m pytest -q tests/scripts/test_check_{name}.py
    ```
 3. Replay it over your last 30 days of sessions. A block on work you consider fine means the pattern is too wide; fix it and add that case to ALLOW before going on:
    ```
@@ -373,6 +382,15 @@ def scaffold(name: str, kind: str, pattern: str, message: str, block: list[str],
         raise Refused([f"green step: the tests do not all pass with the check: {green['summary']}"],
                       red=red, green=green)
 
+    staging = stage_check(out)
+    if staging["status"] != "passed":
+        for written in (files["check"], files["test"]):
+            written.unlink(missing_ok=True)
+        raise Refused(_staging_reasons(staging), red=red, green=green, staging=staging)
+    own = {files["check"].name, files["test"].name}
+    also = "".join(f"   cp {out}/{src} {dest}\n" for src, dest in staging["overlaid"]
+                   if src not in own)
+
     command = f"PYTHONIOENCODING=utf-8 python3 $CLAUDE_PROJECT_DIR/tools/check_{name}.py"
     files["fragment"].write_text(json.dumps({"hooks": {"PreToolUse": [{
         "matcher": tools_matcher, "hooks": [{"type": "command", "command": command}]}]}},
@@ -380,7 +398,7 @@ def scaffold(name: str, kind: str, pattern: str, message: str, block: list[str],
     files["install"].write_text(INSTALL_TEMPLATE.format(
         name=name, date=date, why=why, what=what, pattern=pattern, out=out,
         tools=",".join(CONTENT_TOOLS) if kind == "content" else "Bash",
-        control=control.replace("'", "'\\''"), try_it=try_it, blocked=blocked),
+        control=control.replace("'", "'\\''"), try_it=try_it, blocked=blocked, also=also),
         encoding="utf-8")
     sweep = back_propagate(pattern, sweep_root, out)
     if sweep["status"] == "ok":
@@ -391,7 +409,7 @@ def scaffold(name: str, kind: str, pattern: str, message: str, block: list[str],
         print(f"back-propagation FAILED: {sweep['command']}\n  {sweep['error']}",
               file=sys.stderr)
     return {"status": "scaffolded", "out": str(out), "files": {k: str(v) for k, v in files.items()},
-            "red": red, "green": green, "back_propagation": sweep}
+            "red": red, "green": green, "staging": staging, "back_propagation": sweep}
 
 
 # ----------------------------------------------------------------------------- replay
@@ -461,13 +479,114 @@ def copy_tracked_tools(src: Path, dest: Path) -> list[str]:
     return rels
 
 
+# The three repo-wide tests a staged guard must pass before INSTALL.md exists (Nick, Q80
+# option A, 2026-12-03). Each used to run only in the full suite, after install: on
+# 2026-12-03 the P26 hook failed all three there (an unclassified import, no TOOLS row, no
+# docs/hooks.md row). The one list: scaffold, stage-check and the staged tree all read it.
+STAGE_TESTS = (
+    "tests/scripts/test_check_guard_edit_approval.py::"
+    "test_every_tools_module_a_guard_imports_is_classified",
+    "tests/scripts/test_shared_module_package_import.py::test_every_shared_module_user_is_listed",
+    "tests/scripts/test_tools_documented.py::"
+    "test_live_every_tracked_tool_is_documented_or_allowlisted",
+)
+# What those tests read outside tools/, copied from the hook's checkout into the staged tree.
+STAGE_SUPPORT = ("tests/conftest.py", "tests/scripts/conftest.py",
+                 "tests/scripts/tools_doc_allowlist.json", "docs/tools-reference.md",
+                 "docs/hooks.md")
+STAGE_ROOTS = ("tools", "tests", "docs")
+STAGE_TIMEOUT = 600
+
+
+def _stage_dest(rel: Path, root: Path) -> Path | None:
+    """Where a staged file goes in the tree, or None when it is not a repo file."""
+    if any(part.startswith(".") or part == "__pycache__" for part in rel.parts):
+        return None
+    if len(rel.parts) > 1:
+        return rel if rel.parts[0] in STAGE_ROOTS else None
+    name = rel.name
+    if name.endswith(".py") and name.startswith("check_"):
+        return Path("tools") / name
+    if name.endswith(".py") and name.startswith("test_"):
+        return Path("tests") / "scripts" / name
+    if name in ("hooks.md", "tools-reference.md"):
+        return Path("docs") / name
+    if name == "tools_doc_allowlist.json":
+        return Path("tests") / "scripts" / name
+    if name.endswith(".py") and (root / "tools" / name).is_file():
+        return Path("tools") / name
+    return None
+
+
+def _build_tree(tools_src: Path, staged_dir: Path | None) -> tuple[Path, list[list[str]]]:
+    """A temp repo tree: tools_src's tracked files as tools/, the STAGE_TESTS files and
+    STAGE_SUPPORT from tools_src's checkout, then every staged file on top at its repo path.
+    Returns the tree root and the [staged path, tree path] pairs overlaid."""
+    root = Path(tempfile.mkdtemp(prefix=STAGED_PREFIX))
+    copy_tracked_tools(tools_src, root / "tools")
+    checkout = tools_src.parent
+    for rel in [n.split("::")[0] for n in STAGE_TESTS] + list(STAGE_SUPPORT):
+        if (checkout / rel).is_file():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(checkout / rel, root / rel)
+    overlaid = []
+    if staged_dir is not None:
+        for src in sorted(p for p in staged_dir.rglob("*") if p.is_file()):
+            rel = src.relative_to(staged_dir)
+            dest = _stage_dest(rel, root)
+            if dest is not None:
+                (root / dest).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src, root / dest)
+                overlaid.append([rel.as_posix(), dest.as_posix()])
+    return root, overlaid
+
+
 def _staged_tree(hook: Path, staged_dir: Path) -> Path:
-    """A temp copy of the hook's tools/ (tracked files only) with staged check_*.py on top."""
-    tree = Path(tempfile.mkdtemp(prefix=STAGED_PREFIX)) / "tools"
-    copy_tracked_tools(hook.parent, tree)
-    for candidate in staged_dir.glob("check_*.py"):
-        shutil.copyfile(candidate, tree / candidate.name)
-    return tree / hook.name
+    """The staged tree for a replay: the hook's path in it."""
+    root, _ = _build_tree(hook.parent, staged_dir)
+    return root / "tools" / hook.name
+
+
+def stage_check(staged_dir: Path, tools_src: Path = TOOLS) -> dict:
+    """Run STAGE_TESTS against the staged tree. Fails closed: a test counts as passing only
+    when pytest reports it PASSED and pytest exits 0."""
+    root, overlaid = _build_tree(tools_src, staged_dir)
+    try:
+        # test_tools_documented reads `git ls-files`, so the tree is a repo with the staged
+        # files added; the environment's PYTHONPATH is dropped so nothing resolves outside it.
+        for argv in (["git", "init", "-q", str(root)], ["git", "-C", str(root), "add", "-A"]):
+            subprocess.run(argv, capture_output=True, text=True, check=True)
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        # COLUMNS: pytest cuts a summary line to the terminal width, which drops the reason.
+        env.update({"PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1",
+                    "COLUMNS": "100000"})
+        r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-rA", "--tb=line",
+                            "-p", "no:cacheprovider", *STAGE_TESTS], capture_output=True,
+                           text=True, cwd=root, env=env, timeout=STAGE_TIMEOUT)
+        out, code = r.stdout, r.returncode
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
+        out, code = f"staging check could not run: {exc}", -1
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    passed = set(re.findall(r"^PASSED (\S+)", out, re.M))
+    why = dict(re.findall(r"^(?:FAILED|ERROR) (\S+?) - (.*)$", out, re.M))
+    failed = [n for n in STAGE_TESTS if n not in passed]
+    return {"status": "passed" if code == 0 and not failed else "failed",
+            "failed": failed, "why": {n: why.get(n, "") for n in failed},
+            "pytest_exit": code, "overlaid": overlaid,
+            "summary": (out.strip().splitlines() or [""])[-1]}
+
+
+def _staging_reasons(staging: dict) -> list[str]:
+    reasons = [f"staging check: {n} fails with the staged files in place: "
+               f"{staging['why'].get(n) or staging['summary']}" for n in staging["failed"]]
+    if not reasons:
+        reasons = [f"staging check: pytest exited {staging['pytest_exit']}: "
+                   f"{staging['summary']}"]
+    return reasons + ["no INSTALL.md is written while one fails. Stage the fix in the staged "
+                      "folder at its repo path (for example docs/hooks.md, tests/scripts/"
+                      "test_shared_module_package_import.py, tools/check_guard_edit_approval.py) "
+                      "and run again"]
 
 
 def _remove_staged_tree(hook: Path) -> None:
@@ -589,6 +708,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--out", required=True, type=Path)
     r.add_argument("--limit", type=int)
     r.add_argument("--workers", type=int, default=4)
+    c = sub.add_parser("stage-check")
+    c.add_argument("--staged-dir", required=True, type=Path)
     args = parser.parse_args(argv)
 
     try:
@@ -596,6 +717,14 @@ def main(argv: list[str] | None = None) -> int:
             result = scaffold(args.name, args.kind, args.pattern, args.message, args.block,
                               args.allow, args.out, args.path_scope, args.why,
                               sample_path=args.sample_path, sweep_root=args.sweep_root)
+        elif args.cmd == "stage-check":
+            if not args.staged_dir.is_dir():
+                print(json.dumps({"status": "usage",
+                                  "reasons": [f"--staged-dir is not a folder: {args.staged_dir}"]}))
+                return 2
+            result = stage_check(args.staged_dir)
+            if result["status"] != "passed":
+                raise Refused(_staging_reasons(result), staging=result)
         else:
             try:
                 control = json.loads(args.control)
