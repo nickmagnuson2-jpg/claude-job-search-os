@@ -110,17 +110,21 @@ def test_the_stale_check_reruns_when_the_page_is_shown_again():
     page = demo_html()
     js = re.search(r"<script>(.*?)</script>", page, re.S).group(1)
     harness = (
-        "var el={style:{display:'none'},textContent:''},h={};"
+        # One listener map per target (Fable r2 F4): in a browser visibilitychange and
+        # resume fire on document, pageshow and focus on window, so a listener on the
+        # wrong target never runs and must not pass here.
+        "var el={style:{display:'none'},textContent:''},hd={},hw={};"
         "var t0=Date.now(),gen=new Date(t0-60000).toISOString();"
         "var document={body:{dataset:{generatedAt:gen}},getElementById:function(){return el;},"
-        "addEventListener:function(n,f){h[n]=f;}};"
-        "var window={addEventListener:function(n,f){h[n]=f;}};"
+        "addEventListener:function(n,f){hd[n]=f;}};"
+        "var window={addEventListener:function(n,f){hw[n]=f;}};"
+        "var TARGET={visibilitychange:hd,resume:hd,pageshow:hw,focus:hw};"
         "function setInterval(){}" + js +
         "\nvar first=el.style.display;"
         # The laptop sleeps past the limit: only the clock moves, no timer fires.
         "Date.now=function(){return t0+(%d+5)*60000;};" % mp.STALE_MINUTES +
         "var out=[first];['visibilitychange','pageshow','focus','resume'].forEach(function(n){"
-        "el.style.display='none';h[n]();out.push(n+'='+el.style.display);});"
+        "el.style.display='none';var f=TARGET[n][n];if(f)f();out.push(n+'='+el.style.display);});"
         "process.stdout.write(out.join(','));")
     r = subprocess.run([NODE, "-e", harness], capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
