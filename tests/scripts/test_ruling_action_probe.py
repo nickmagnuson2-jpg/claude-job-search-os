@@ -276,3 +276,26 @@ def test_main_returns_zero_and_prints_each_unlinked_ruling(tmp_path, capsys):
     lines = capsys.readouterr().out.splitlines()
     assert lines[1].startswith("  example@2026-12-01 12:00 | data/workstreams/example.md:")
     assert rap.main(["--repo-root", str(root), "--json", "--now", NOW.isoformat()]) == 0
+
+
+def test_a_section_key_links_as_a_substring_even_glued_to_a_word(tmp_path):
+    """Only a Q<n> key needs a whole word (Q7 must not match Q71). A section key is matched
+    as a substring, so a row that glues it to a following word still links it (Codex 2286.F1:
+    the allowlist entry that called the word-boundary mutant equivalent was false)."""
+    todos = TODOS.replace("ruling example@2026-12-01 10:00 |", "ruling example@2026-12-01 10:00followup |")
+    assert "10:00followup" in todos
+    out = rap.probe(make_root(tmp_path, todos=todos), now=NOW)
+    assert "example@2026-12-01 10:00" in keys(out["linked"])
+
+
+def test_workstream_rulings_returns_one_row_per_section_key(tmp_path):
+    """workstream_rulings' own contract, not only merge()'s: one row per section key, the
+    first one seen kept (org ruling 2026-12-02 on Fable F1/F2: the dedupe is the function's)."""
+    ws = _ws("## 2026-12-01 09:00 by `date` | RULING (Nick): heading\n- RULING (Nick): line.\n\n"
+             "## 2026-12-01 10:00 by `date` | progress\n- RULING (Nick): first.\n"
+             "- RULING (Nick): second.\n- RULING (Nick): third.\n")
+    rows = rap.workstream_rulings(make_root(tmp_path, workstream=ws))
+    assert [(r["key"], r["text"]) for r in rows] == [
+        ("example@2026-12-01 09:00", "## 2026-12-01 09:00 by `date` | RULING (Nick): heading"),
+        ("example@2026-12-01 10:00", "- RULING (Nick): first."),
+    ]
