@@ -2612,6 +2612,15 @@ def main() -> int:
     if not target.exists():
         print(json.dumps({"status": "error", "message": f"no such file: {target}"}))
         return 1
+    # A target outside this checkout has no repo-relative name, no mapped tests and no git
+    # history here; relative_to(REPO_ROOT) below raised a bare ValueError on it (friction
+    # row 2026-08-31..2026-10-23, 5 fires on a skill script under the home directory).
+    if not target.is_relative_to(REPO_ROOT):
+        print(json.dumps({"status": "error", "code": "target_outside_repo",
+                          "message": f"{target} is not under {REPO_ROOT}. mutation_check "
+                                     f"mutates files of the checkout it runs from: run the "
+                                     f"copy of mutation_check in the target's own repo."}))
+        return 1
 
     if target.resolve() == SELF:
         print(json.dumps({"status": "error", "code": "self_mutation_refused",
