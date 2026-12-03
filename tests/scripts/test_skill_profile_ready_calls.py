@@ -105,12 +105,13 @@ def test_skill_is_allowed_to_run_the_call(skill):
 # A "carry on without a profile" fallback, in any wording seen so far: "Proceed with
 # generic candidate context", "proceed with a generic candidate context", "Proceed
 # without personal details". Codex 2219.F1 found the first form the literal check missed.
-FALLBACK = re.compile(r"(?i)\bproceed(?:ing)?\s+(?:with(?:out)?)\b[^.\n]{0,40}\b(?:generic\s+candidate|personal\s+details|candidate\s+context)")
+FALLBACK = re.compile(r"(?i)\bproceed(?:ing)?\s+(?:with(?:out)?)\b[^.]{0,40}\b(?:generic\s+candidate|personal\s+details|candidate\s+context)")
 
 
 @pytest.mark.parametrize("skill", GUARDED)
 def test_no_generic_candidate_fallback_left(skill):
-    hits = [line.strip()[:120] for line in _text(skill).splitlines() if FALLBACK.search(line)]
+    # Paragraph scope (wrapped lines joined), so a fallback wrapped across lines still matches.
+    hits = [f"{n}: {para[:120]}" for n, para in _paragraphs(_text(skill)) if FALLBACK.search(para)]
     assert not hits, f"{skill}: keeps a no-profile fallback: {hits}"
 
 
@@ -121,6 +122,8 @@ def test_fallback_signature_catches_every_known_wording():
         "- **Missing profile.md**: Proceed without personal details",
     ):
         assert FALLBACK.search(old), old
+    wrapped = "- **No profile data**: Proceed with\ngeneric candidate context."
+    assert any(FALLBACK.search(p) for _, p in _paragraphs(wrapped)), "wrapped fallback missed"
     assert not FALLBACK.search("Never fall back to a generic candidate.")
     assert not FALLBACK.search("Never research against a generic candidate.")
 

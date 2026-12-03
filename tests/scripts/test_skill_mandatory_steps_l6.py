@@ -201,3 +201,25 @@ def test_step_command_is_in_allowed_tools(skill, command, perm):
     assert command in body, f"{skill}: step command moved: {command!r}"
     allowed = next(l for l in text.split("---", 2)[1].splitlines() if l.startswith("allowed-tools:"))
     assert perm in allowed, f"{skill}: allowed-tools lacks {perm}"
+
+
+# --- Fable scoped round 2.F1-2.F3: Step 1c is savable, has a fallback, and governs the agents ---
+
+def test_sm16_process_instructions_saved_as_quotes_not_an_email():
+    step = _between(_skill("prep-interview"), "### Step 1c: Prior Calls", "### Step 2: Load Context")
+    assert "as quoted process lines only" in step
+    assert "Leave out the greeting, `Subject:` line and sign-off" in step
+    assert "saved verbatim to `output/<slug>/MMDDYY-process-instructions.md`" not in step
+
+
+def test_sm16_granola_pull_has_a_fallback():
+    step = _between(_skill("prep-interview"), "### Step 1c: Prior Calls", "### Step 2: Load Context")
+    assert "If `/granola-pull` is not installed, ask the user to paste the transcript" in step
+
+
+def test_sm16_agent_templates_defer_to_step_1c():
+    text = _skill("prep-interview")
+    agent1 = _between(text, "Step 1: Generate 10–12 likely questions", "For a recruiter screen")
+    assert "The governing instructions from Step 1c, when present, decide the question types" in agent1
+    fmt = _between(text, "## Format & Logistics Reminders\n", "- Interview type:")
+    assert "the Step 1c governing instructions first" in fmt

@@ -70,9 +70,9 @@ Set these before loading context; they gate which sections the prep produces. Ca
 
 Research about the company is not evidence about the interview. The recruiter or logistics call usually states the format, and that recording is the one nobody re-opens. Before Step 2:
 
-1. **List every call already held with this company.** Check, in this order: `ls data/voice-corpus/granola/*<slug>*.md` (raw transcripts, the `/granola-pull` path), `ls coaching/progress/*<slug>*.md` (debriefs), the `## YYYY-MM-DD` entries in `data/company-notes/<slug>.md`, and this company's rows in `data/networking.md`. If a call is known but no transcript is on disk, pull it with `/granola-pull` before going on. Print the list, one line per call: date, who, file read (or "no transcript, <reason>").
+1. **List every call already held with this company.** Check, in this order: `ls data/voice-corpus/granola/*<slug>*.md` (raw transcripts, the `/granola-pull` path), `ls coaching/progress/*<slug>*.md` (debriefs), the `## YYYY-MM-DD` entries in `data/company-notes/<slug>.md`, and this company's rows in `data/networking.md`. If a call is known but no transcript is on disk, pull it with `/granola-pull` before going on. If `/granola-pull` is not installed, ask the user to paste the transcript (or point to it) and save it as `/debrief` Step 1 does; never skip the call. Print the list, one line per call: date, who, file read (or "no transcript, <reason>").
 2. **Read each transcript or email that describes the process**: format, number and order of rounds, interviewer roles, case or no case, what is being evaluated. Quote the lines verbatim.
-3. **Instructions that live only in Gmail, a DM or a screenshot are saved verbatim to `output/<slug>/MMDDYY-process-instructions.md` first.** If none are on disk or findable, ask the user where the process was described before choosing any drill content. Do not build a drill plan from company research alone.
+3. **Instructions that live only in Gmail, a DM or a screenshot are saved to `output/<slug>/MMDDYY-process-instructions.md` first, as quoted process lines only:** each line verbatim as a `>` quote, with its sender and date above it. Leave out the greeting, `Subject:` line and sign-off; the file is a record of the process, not a copy of the email (`check_email_via_skill.py` blocks email-shaped writes outside the draft archives). If none are on disk or findable, ask the user where the process was described before choosing any drill content. Do not build a drill plan from company research alone.
 4. **Carry it forward.** The verbatim process lines go into the prep doc's first section (the `Process source` row and `### Governing Instructions` block under At a Glance), and into the Agent 1 and Agent 3 prompts as fixed facts. When the process lines and the research disagree on what will be asked, the process lines win, and the doc says so.
 
 Origin: skills-maintenance row SM-16 (a recruiter's description of the round format was not read before the drill plan was built; separately, a take-home brief existed only in email).
@@ -165,6 +165,7 @@ Context provided:
 - Projects/experience: [from CV if available, otherwise project summaries]
 
 Step 1: Generate 10–12 likely questions for this specific role and interview type.
+The governing instructions from Step 1c, when present, decide the question types and their weight; use the interview type and company signals below only where those instructions are silent.
 For a recruiter screen: focus on background, motivation, logistics, fit.
 For a hiring manager: focus on behavioral STAR questions, strategic thinking, specific experience.
 For a panel: mix of above plus role-specific technical/functional questions.
@@ -416,6 +417,7 @@ For panel: mix — some technical/functional, some culture, some about the panel
 ...
 
 ## Format & Logistics Reminders
+- Source: the Step 1c governing instructions first; pipeline notes and research only where they are silent.
 - Interview type: [recruiter/hiring manager/panel]
 - Platform: [if known from context, otherwise "confirm platform before the call"]
 - Duration: [if known, otherwise "typically N minutes for [type]"]
