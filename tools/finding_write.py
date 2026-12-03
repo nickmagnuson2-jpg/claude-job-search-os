@@ -418,8 +418,11 @@ def set_disposition(repo_root: Path, addr: str, disposition: str, why: str,
     def _apply(target: dict) -> None:
         existing = (target.get("disposition") or "").strip()
         if existing and not force:
+            accepted = (f" It is ACCEPTED by {target.get('accepted_by')}: --force also "
+                        f"clears that acceptance." if target.get("accepted_by") else "")
             raise ValueError(
-                f"{addr} is already dispositioned {existing!r}; pass --force to change it. "
+                f"{addr} is already dispositioned {existing!r}; pass --force to change it."
+                f"{accepted} "
                 "Silently flipping a recorded decision is how the record stops meaning "
                 "anything.")
 
@@ -677,9 +680,24 @@ def main(argv=None) -> int:
         rerun = (f"cd {shlex.quote(wt)} && PYTHONIOENCODING=utf-8 python3 tools/finding_write.py "
                  f"set {where} --disposition {shlex.quote(str(result.get('disposition')))} "
                  f"--why {shlex.quote(str(result.get('why') or ''))} --force"
-                 if args.cmd == "set" else
-                 f"main's mirror of {where} in {wt} still lacks the acceptance; set it from the "
-                 f"worktree once the reason on stderr above is fixed")
+                 if args.cmd == "set" else None)
+        if rerun is None:
+            # accept (Fable 2304089870 F1): no command re-mirrors an acceptance, and `set`
+            # pops ACCEPT_FIELDS, so a set "rerun" would delete the acceptance here too.
+            row = result.get("row") or {}
+            main_row = (args.addr if result.get("ran_in_worktree") else
+                        f"the main-ledger mirror of report={row.get('report')!r} "
+                        f"model={row.get('model')!r} recorded={row.get('recorded')!r}, "
+                        f"finding {parse_addr(where)[1]}")
+            result["code"] = "written_not_mirrored"
+            result["warning"] = (f"the acceptance in {wt} ({where}) stands, but main's mirror was "
+                                 f"NOT updated. No command re-mirrors an acceptance: do NOT run "
+                                 f"set (it clears the acceptance). For Nick: main's row "
+                                 f"{main_row} still lacks the acceptance.")
+            print(json.dumps(result, indent=2))
+            print(json.dumps({"code": "written_not_mirrored", "warning": result["warning"]}),
+                  file=sys.stderr)
+            return 3
         result["code"] = "written_not_mirrored"
         result["warning"] = (f"the write in {wt} stands, but main's mirror was NOT updated; the "
                              f"mirror must be rerun: {rerun}")

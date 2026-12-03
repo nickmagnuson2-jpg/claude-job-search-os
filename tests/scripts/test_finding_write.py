@@ -1299,3 +1299,45 @@ def test_a_rerun_from_main_whose_mirror_fails_exits_3(l2, capsys, monkeypatch):
     assert out["ran_in_worktree"] == str(wt) and f"cd {wt} && " in out["warning"]
     assert "set 1.F1" in out["warning"]
     assert _rows(wt)[0]["findings"][0]["disposition"] == "fixed"
+
+
+# --- an acceptance whose mirror failed gives no set command (Fable 2304089870 F1) ------------
+
+def _boom(monkeypatch):
+    monkeypatch.setattr(cv, "_main_checkout",
+                        lambda root: (_ for _ in ()).throw(RuntimeError("x")))
+
+
+def test_an_accept_whose_mirror_fails_names_mains_row_and_never_a_set(mirrored, capsys, monkeypatch):
+    main, wt = mirrored
+    _boom(monkeypatch)
+    rc, out, err = _cli(capsys, wt, "accept", "1.F1", "--why", "ship it")
+    assert rc == 3 and out["mirrored"] is False and out["code"] == "written_not_mirrored"
+    w = out["warning"]
+    assert "No command re-mirrors an acceptance" in w and "do NOT run set" in w
+    assert "finding_write.py set" not in w and "--force" not in w
+    assert f"recorded={W_ROW['recorded']!r}" in w and "finding F1" in w
+    assert json.loads(err.strip().splitlines()[-1]) == {"code": "written_not_mirrored",
+                                                        "warning": w}
+    assert _rows(wt)[0]["findings"][0]["accepted_why"] == "ship it"     # the acceptance stands
+
+
+def test_an_accept_from_main_whose_mirror_fails_names_the_main_address(l2, capsys, monkeypatch):
+    main, wt = l2
+    _cli(capsys, wt, "set", "1.F1", "--disposition", "parked", "--why", "later")
+    _boom(monkeypatch)
+    rc, out, _ = _cli(capsys, main, "accept", "2.F1", "--why", "ship")
+    assert rc == 3 and "main's row 2.F1 still lacks the acceptance" in out["warning"]
+    assert "finding_write.py set" not in out["warning"]
+
+
+def test_the_already_dispositioned_refusal_says_force_clears_an_acceptance(mirrored, capsys):
+    main, wt = mirrored
+    _cli(capsys, wt, "accept", "1.F1", "--why", "ship it")
+    rc, out, _ = _cli(capsys, wt, "set", "1.F1", "--disposition", "fixed", "--why", "w")
+    assert rc == 2 and "--force also clears that acceptance" in out["error"]
+    # An unaccepted, dispositioned finding: the refusal says nothing about an acceptance.
+    _cli(capsys, wt, "set", "1.F2", "--disposition", "parked", "--why", "p")
+    rc, out, _ = _cli(capsys, wt, "set", "1.F2", "--disposition", "fixed", "--why", "w")
+    assert rc == 2 and "already dispositioned" in out["error"]
+    assert "acceptance" not in out["error"]
