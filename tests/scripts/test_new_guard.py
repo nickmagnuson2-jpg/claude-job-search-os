@@ -644,3 +644,20 @@ def test_the_default_sweep_root_is_the_repo():
         sys.path.pop(0)
     import inspect
     assert inspect.signature(ng.scaffold).parameters["sweep_root"].default == ng.REPO_ROOT
+
+
+def test_scaffold_reports_a_failed_sweep_on_stderr(tmp_path, monkeypatch, capsys):
+    """Mutation of wiring-1202 at b0e35f60: no test read scaffold's stderr report when the
+    sweep fails (new_guard.py:386 IF_TRUE and :391 DROP_CALL survived). The failure must reach
+    the person running the scaffold, not only the JSON."""
+    ng = _import_tool()
+    runs = iter([{"exit": 1, "passed": 0, "failed": 4, "summary": "4 failed"},
+                 {"exit": 0, "passed": 4, "failed": 0, "summary": "4 passed"}])
+    monkeypatch.setattr(ng, "_run_tests", lambda f: next(runs))
+    monkeypatch.setattr(ng, "back_propagate", lambda *a, **k: {
+        "status": "error", "command": "audit_rule_violations.py --pattern x",
+        "error": "sweep exploded"})
+    res = ng.scaffold("no_x", "content", r"\bxyz\b", "m", ["xyz"], ["abc"], tmp_path / "s")
+    err = capsys.readouterr().err
+    assert res["back_propagation"]["status"] == "error"
+    assert "back-propagation FAILED" in err and "sweep exploded" in err, err

@@ -154,6 +154,10 @@ def test_a_missing_template_fails_closed(tmp_path):
     assert _status(out, "goals.md") == "template_missing"
     assert _status(out, "profile.md") == "ready"
     assert "framework/templates/goals.md" in out["message"]
+    # The message names the restore command, not the generic fix for a missing data file
+    # (mutation of b0e35f60: profile_ready.py:89 IF_FALSE survived without this).
+    assert "git checkout -- framework/templates/goals.md" in out["message"]
+    assert "copy framework/templates/goals.md to data/goals.md" not in out["message"]
 
 
 def test_a_missing_example_profile_fails_closed(tmp_path):
