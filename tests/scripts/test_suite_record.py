@@ -1045,6 +1045,9 @@ def test_a_full_writer_row_counts(sr, tmp_path):
     {"duration_s": _DROP}, {"branch": _DROP}, {"base": _DROP},
     {"collected": 0}, {"collected": "3"}, {"collected": True}, {"failed": 1}, {"errors": 2},
     {"skipped": 3}, {"branch_tip": ""}, {"recorded_at": ""}, {"tool_version": None},
+    # Writer-shaped in every other field, so only the kind/verdict check can refuse them
+    # (mutation 5c665fa1: is_pass_row's first `if` set to False survived without these).
+    {"kind": "other"}, {"verdict": "fail"},
 ], ids=lambda o: "-".join(f"{k}={'drop' if v is _DROP else v!r}" for k, v in o.items()))
 def test_a_row_missing_a_writer_field_is_not_a_pass(sr, tmp_path, over):
     p = tmp_path / "l.jsonl"
