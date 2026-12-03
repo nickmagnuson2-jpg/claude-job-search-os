@@ -1,8 +1,10 @@
 """Tests for tools/morning_page_open.py, the job that puts the morning page on the laptop
 screen (dash-1202, unit 1).
 
-No test runs osascript or opens a window: the window list, the screen list and the
-opener are passed in as stubs.
+No test opens a window. The window list, the screen list and the opener are passed in as
+stubs, and every subprocess of the real script runs with osascript and open replaced on PATH
+by stubs (_stub_bin). Two tests do run the system osascript on purpose, gated on its
+presence, against a browser name that does not exist; nothing there can open a window.
 """
 import json
 import os
@@ -412,14 +414,15 @@ def test_the_script_runs_main_when_executed(tmp_path):
     assert json.loads(p.stdout) == {"opened": False, "first": None}
 
 
-def test_the_stub_bin_catches_a_real_tick(tmp_path):
-    # The guard above must be able to fail: a tick run through the stub PATH, inside the
-    # open hours, reaches the stub osascript and leaves the marker.
+def test_the_stub_bin_catches_an_osascript_call(tmp_path):
+    # The guard above must be able to fail. The script's only way out to the system is
+    # _osa, so call _osa alone through the stub PATH and check the stub saw it. No tick, no
+    # opener: if the stub were bypassed, the system osascript would get the inert script
+    # "1" and this test would fail on the missing marker, with nothing opened (Fable 6.F1).
     env, marker = _stub_bin(tmp_path)
     code = ("import sys; sys.path.insert(0, sys.argv[1]); import morning_page_open as m; "
-            "from datetime import datetime; "
-            "print(m.run(sys.argv[2], datetime(2026, 1, 7, 9, 0).astimezone()))")
-    p = subprocess.run([sys.executable, "-c", code, str(TOOLS), str(tmp_path / "repo")],
+            "print(repr(m._osa('1')))")
+    p = subprocess.run([sys.executable, "-c", code, str(TOOLS)],
                        capture_output=True, text=True, timeout=60, env=env)
     assert p.returncode == 0, p.stderr
-    assert marker.exists() and marker.read_text().startswith("osascript ")
+    assert marker.exists() and marker.read_text().startswith("osascript -l JavaScript -e 1")
