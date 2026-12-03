@@ -1058,3 +1058,128 @@ def test_a_markdown_bump_disposition_with_the_fire_recorded_is_written(tmp_path)
                                        encoding="utf-8")
     code, out = _cli(_LL, *_md_bump_args(tmp_path, mem))
     assert code == 0, out
+
+
+# --- Mutation survivors (learning_ledger at 32b38507, 2026-12-02): 25 killed here, 3 allowlisted
+# as equivalent. dispose_main is called in-process, so its own return value counts: through the
+# CLI, sys.exit(None) reads as exit 0 and hid every RETURN_NONE mutant. ---
+
+def _md_lessons(root, text="1. First lesson about logs.\n2. Second lesson about counts.\n"):
+    d = root / "output" / "lessons-1129b"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "proj-a1.md").write_text(text, encoding="utf-8")
+
+
+def _dispose(root, capsys, **over):
+    args = {"--lane": "swarm-lessons", "--ref": "output/lessons-1129b/proj-a1.md#2",
+            "--session": "proj-a1-abc123", "--disposition": "drop",
+            "--detail": "a recurrence of an existing rule"}
+    args.update(over)
+    argv = ["--repo-root", str(root)]
+    for k, v in args.items():
+        argv += [k] if v is True else [k, v]
+    code = ll.dispose_main(argv)
+    lines = capsys.readouterr().out.strip().splitlines()
+    return code, (_json.loads(lines[-1]) if lines else None)
+
+
+def _sidecar(root):
+    return root / "output" / "learning-dispositions.jsonl"
+
+
+@pytest.mark.parametrize("over,reason", [
+    ({"--lane": "nonsense"}, "unknown lane 'nonsense'"),
+    ({"--disposition": "closed"}, "disposition: 'closed' is not one of"),
+    ({"--session": "Not A Session"}, "session: 'Not A Session' is not name-ref"),
+    ({"--ref": "output/lessons-1129b/proj-a1.txt#2"}, "is not output/lessons-S/lessons.jsonl:N"),
+    ({"--ref": "output/lessons-1129b/proj-a1.md#3"}, "no lesson item 3 in that file"),
+    ({"--ref": "output/lessons-1129b/proj-a1.md#0"}, "no lesson item 0 in that file"),
+])
+def test_dispose_refuses_each_bad_argument_by_name_and_writes_nothing(tmp_path, capsys, over,
+                                                                      reason):
+    _md_lessons(tmp_path)
+    code, out = _dispose(tmp_path, capsys, **over)
+    assert code == 1 and out["action"] == "refused", out
+    assert any(reason in r for r in out["reasons"]), out
+    assert not _sidecar(tmp_path).exists()
+
+
+def test_dispose_prints_what_it_wrote_and_returns_zero(tmp_path, capsys):
+    _md_lessons(tmp_path)
+    code, out = _dispose(tmp_path, capsys)
+    assert code == 0
+    sha = ll.item_sha("2. Second lesson about counts.")
+    assert out == {"action": "disposed", "ref": "output/lessons-1129b/proj-a1.md#2", "sha": sha,
+                   "reads_as": ll.DISPOSITION_KINDS["drop"], "file": str(_sidecar(tmp_path))}
+
+
+def test_a_second_dispose_needs_replace(tmp_path, capsys):
+    _md_lessons(tmp_path)
+    assert _dispose(tmp_path, capsys)[0] == 0
+    code, out = _dispose(tmp_path, capsys, **{"--detail": "a different reason for dropping"})
+    assert code == 1 and "already has a disposition" in out["reasons"][0]
+    assert len(_sidecar(tmp_path).read_text(encoding="utf-8").splitlines()) == 1
+    code, out = _dispose(tmp_path, capsys, **{"--detail": "a different reason for dropping",
+                                              "--replace": True})
+    assert code == 0 and len(_sidecar(tmp_path).read_text(encoding="utf-8").splitlines()) == 2
+
+
+def test_dispose_refuses_when_the_sidecar_lock_times_out(tmp_path, capsys, monkeypatch):
+    import contextlib
+    import inbox_lock
+    _md_lessons(tmp_path)
+
+    @contextlib.contextmanager
+    def busy(*a, **k):
+        raise inbox_lock.LockTimeout("held by a test")
+        yield
+
+    monkeypatch.setattr(inbox_lock, "file_lock", busy)
+    code, out = _dispose(tmp_path, capsys)
+    assert code == 1 and out["reasons"] == ["locked by another writer: held by a test"]
+    assert not _sidecar(tmp_path).exists()
+
+
+def test_disposition_defects_names_the_problem():
+    assert ll.disposition_defects("closed", "x") == [
+        f"disposition: 'closed' is not one of {'|'.join(ll.DISPOSITION_KINDS)}"]
+    assert ll.disposition_defects("skill", "  ") == ["disposition skill: detail missing"]
+    assert ll.disposition_defects("bump", "x") == [
+        "disposition bump: 'x' is not a rule file name like feedback_x.md"]
+
+
+def test_a_sealed_disposition_with_an_invalid_kind_is_still_refused():
+    d = {"kind": "closed", "detail": "a reason long enough", "session": "proj-a1-abc123",
+         "at": "2026-12-02T10:00:00+00:00"}
+    d["seal"] = ll.seal(d)          # a correct seal does not make a bad kind valid
+    assert ll.sealed_disposition(d) is None
+
+
+def test_lesson_cited_accepts_the_swarm_folder_alone():
+    ref = "output/lessons-1129b/proj-a1.md#1"
+    assert ll.lesson_cited("fires: lessons-1129b (two lessons)", ref)
+    assert not ll.lesson_cited("fires: lessons-1129 only", ref)
+
+
+@pytest.mark.parametrize("swarm,at", [
+    ("12x2", "2026-12-02T10:00:00+00:00"),   # not a swarm id
+    ("1202", ""),                            # no date on the row
+    ("1332", "2026-12-02T10:00:00+00:00"),   # month 13: no such date
+])
+def test_swarm_date_is_empty_when_it_cannot_date_the_row(swarm, at):
+    assert ll.swarm_date(swarm, at) == ""
+
+
+def test_read_sidecar_skips_a_line_that_is_not_json(tmp_path):
+    d = ll.make_disposition("drop", "a recurrence of an existing rule", "proj-a1-abc123",
+                            "2026-12-02T10:00:00+00:00", lane="swarm-lessons",
+                            ref="output/lessons-1129b/a.md#1", sha="abc")
+    _sidecar(tmp_path).parent.mkdir(parents=True)
+    _sidecar(tmp_path).write_text("not json\n" + _json.dumps(d) + "\n", encoding="utf-8")
+    assert ll.read_sidecar(tmp_path) == {("swarm-lessons", "output/lessons-1129b/a.md#1", "abc"): d}
+
+
+def test_a_present_detector_dir_is_not_absent(tmp_path):
+    mem = tmp_path / "mem"; mem.mkdir()
+    (tmp_path / ll.DETECTOR_DIR_REL).mkdir(parents=True)
+    assert "detector" not in ll.absent_lanes(tmp_path, mem)

@@ -408,3 +408,102 @@ def test_read_rows_skips_blank_lines_and_keeps_physical_numbers(tmp_path):
     f = tmp_path / "lessons.jsonl"
     f.write_text('{"a": 1}\n\n   \nnot json\n{"b": 2}\n', encoding="utf-8")
     assert sw.read_rows(f) == [(1, {"a": 1}), (4, None), (5, {"b": 2})]
+
+
+# --- Mutation survivors (swarm_lessons_write at 32b38507, 2026-12-02): dispose() and the bump
+# evidence check called directly, each refusal asserted by its reason and an unchanged file. ---
+
+def _seeded(tmp_path):
+    assert run(GOOD, tmp_path)[0] == 0
+    return tmp_path / "output" / "lessons-1129b" / "lessons.jsonl"
+
+
+def _dispose_direct(root, **over):
+    import swarm_lessons_write as sw
+    args = dict(swarm="1129b", line=1, session="proj-a1-abc123", kind="drop",
+                detail="a recurrence of an existing rule")
+    args.update(over)
+    return sw.dispose(root, **args)
+
+
+@pytest.mark.parametrize("over,reason", [
+    ({"session": "Not A Session"}, "session: 'Not A Session' is not name-ref"),
+    ({"swarm": "bad swarm"}, "swarm: 'bad swarm' is not a folder suffix like 1129b"),
+    ({"kind": "closed"}, "disposition: 'closed' is not one of"),
+])
+def test_dispose_refuses_a_bad_argument_by_name(tmp_path, over, reason):
+    f = _seeded(tmp_path)
+    before = f.read_bytes()
+    out = _dispose_direct(tmp_path, **over)
+    assert out["action"] == "refused" and any(reason in r for r in out["reasons"]), out
+    assert f.read_bytes() == before
+
+
+def test_dispose_refuses_a_swarm_with_no_lessons_file(tmp_path):
+    out = _dispose_direct(tmp_path, swarm="1201")
+    assert out == {"action": "refused", "reasons": [
+        f"no lessons file: {tmp_path / 'output' / 'lessons-1201' / 'lessons.jsonl'}"]}
+
+
+def test_dispose_refuses_a_line_that_is_an_event_or_missing(tmp_path):
+    f = _seeded(tmp_path)
+    assert _dispose_direct(tmp_path)["action"] == "disposed"       # line 2 is now an event
+    for line in (2, 9):
+        before = f.read_bytes()
+        assert _dispose_direct(tmp_path, line=line) == {
+            "action": "refused", "reasons": [f"line {line} is not a valid lesson row"]}
+        assert f.read_bytes() == before
+
+
+def test_dispose_twice_without_replace_is_refused_by_reason(tmp_path):
+    f = _seeded(tmp_path)
+    assert _dispose_direct(tmp_path)["action"] == "disposed"
+    before = f.read_bytes()
+    assert _dispose_direct(tmp_path, detail="another reason for dropping it") == {
+        "action": "refused",
+        "reasons": ["line 1 already has a disposition; pass --replace to supersede"]}
+    assert f.read_bytes() == before
+
+
+def test_dispose_refuses_when_the_lessons_lock_times_out(tmp_path, monkeypatch):
+    import contextlib
+    import inbox_lock
+    f = _seeded(tmp_path)
+    before = f.read_bytes()
+
+    @contextlib.contextmanager
+    def busy(*a, **k):
+        raise inbox_lock.LockTimeout("held by a test")
+        yield
+
+    monkeypatch.setattr(inbox_lock, "file_lock", busy)
+    assert _dispose_direct(tmp_path) == {
+        "action": "refused", "reasons": ["locked by another writer: held by a test"]}
+    assert f.read_bytes() == before
+
+
+def test_a_bump_on_a_missing_rule_file_is_refused(tmp_path):
+    import swarm_lessons_write as sw
+    why = sw.bump_evidence_defect(tmp_path, "feedback_missing.md",
+                                  "output/lessons-1129b/lessons.jsonl:1")
+    assert why == f"disposition bump: rule file {tmp_path / 'feedback_missing.md'} is missing"
+
+
+def test_the_default_memory_dir_is_memory_writes(monkeypatch, tmp_path):
+    import memory_write
+    import swarm_lessons_write as sw
+    monkeypatch.setattr(memory_write, "default_memory_dir", lambda: tmp_path / "live")
+    assert sw._default_memory_dir() == tmp_path / "live"
+
+
+def test_add_accepts_a_bump_whose_fire_is_recorded(tmp_path):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    (mem / "feedback_x.md").write_text("fire: output/lessons-1129b/lessons.jsonl:1\n",
+                                       encoding="utf-8")
+    code, out, p = run(["--memory-dir", str(mem)] + GOOD + ["--disposition", "bump",
+                                                            "--detail", "feedback_x.md"],
+                       tmp_path)
+    assert code == 0 and out["action"] == "added", p.stdout + p.stderr
+    (r,) = rows(tmp_path)
+    assert r["disposition"]["kind"] == "bump"
