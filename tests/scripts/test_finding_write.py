@@ -1191,3 +1191,73 @@ def test_the_cli_error_parses_from_stdout_in_a_subprocess(repo):
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 2
     assert json.loads(r.stdout)["error"].startswith("no run 9")
+
+
+# --- the rerun's two preconditions (Codex 2336.F1; Fable 2251497cb6 F1, F5) ------------------
+
+def _refusal(capsys, main, *argv):
+    rc, out, err = _cli(capsys, main, *argv)
+    assert rc == 2 and out == json.loads(err), (rc, out, err)
+    return out
+
+
+def test_rerun_refuses_a_directory_with_a_git_file_that_is_no_worktree(l2, capsys, tmp_path):
+    """Codex's repro: a directory holding a regular .git file and a ledger with the finding."""
+    main, _wt = l2
+    other = tmp_path / "other"
+    (other / "tools").mkdir(parents=True)
+    (other / ".git").write_text("gitdir: /nonexistent/x\n", encoding="utf-8")
+    _write_ledger(other, [W_OPEN])
+    _write_ledger(main, [MAIN_OWN, {**W_OPEN, "worktree": str(other), "worktree_run": 1}])
+    before = (_bytes(main), _bytes(other))
+    out = _refusal(capsys, main, "set", "2.F1", "--disposition", "fixed", "--why", "w")
+    assert out["code"] == "worktree_not_this_repo" and "nothing was written" in out["error"]
+    assert (_bytes(main), _bytes(other)) == before
+
+
+def test_rerun_refuses_a_worktree_of_another_repository(l2, capsys, tmp_path):
+    main, _wt = l2
+    repo2 = tmp_path / "repo2"
+    (repo2 / "tools").mkdir(parents=True)
+    (repo2 / "tools" / "y.py").write_text("y = 1\n", encoding="utf-8")
+    _git(tmp_path, "init", "-q", "-b", "main", str(repo2))
+    _git(repo2, "add", "-A")
+    _git(repo2, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "one")
+    wt2 = tmp_path / "wt2"
+    _git(repo2, "worktree", "add", "-q", "-b", "f2", str(wt2))
+    _write_ledger(wt2, [W_OPEN])
+    _write_ledger(main, [MAIN_OWN, {**W_OPEN, "worktree": str(wt2.resolve()), "worktree_run": 1}])
+    before = (_bytes(main), _bytes(wt2))
+    out = _refusal(capsys, main, "accept", "2.F1", "--why", "ship")
+    assert out["code"] == "worktree_not_this_repo"
+    assert (_bytes(main), _bytes(wt2)) == before
+
+
+def test_rerun_refuses_when_the_worktree_run_is_another_run(l2, capsys):
+    """A reused worktree path whose ledger holds a different run at that number."""
+    main, wt = l2
+    _write_ledger(wt, [{**W_OPEN, "report": "output/analysis/other-run.md"}])
+    before = (_bytes(main), _bytes(wt))
+    out = _refusal(capsys, main, "set", "2.F1", "--disposition", "fixed", "--why", "w")
+    assert out["code"] == "worktree_row_mismatch" and f"cd {wt}" in out["error"]
+    assert (_bytes(main), _bytes(wt)) == before
+
+
+def test_rerun_refuses_when_the_recorded_number_is_past_the_worktree_ledger(l2, capsys):
+    main, wt = l2
+    _write_ledger(main, [MAIN_OWN, {**W_OPEN, "worktree": str(wt), "worktree_run": 5}])
+    before = (_bytes(main), _bytes(wt))
+    out = _refusal(capsys, main, "set", "2.F1", "--disposition", "fixed", "--why", "w")
+    assert out["code"] == "worktree_row_mismatch"
+    assert (_bytes(main), _bytes(wt)) == before
+
+
+def test_the_positioned_set_refusal_text_starts_with_the_cd(l2):
+    """Fable 2251497cb6 F5: the set form of the positioned text, as accept's above."""
+    main, wt = l2
+    with pytest.raises(fw.WorktreeRun) as exc:
+        fw.set_disposition(main, "2.F1", "fixed", "w", force=True)
+    msg = str(exc.value)
+    starts = _printed_commands(msg)
+    assert len(starts) == 1 and msg[:starts[0]].endswith(f"cd {wt} && ")
+    assert msg.endswith(f"cd {wt} && {TOOL} set 1.F1 --disposition fixed --why w --force")

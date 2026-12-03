@@ -2,6 +2,7 @@
 (2026-12-02: two suites failed in main-checkout runs on gitignored tools/*.py)."""
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -82,10 +83,11 @@ def test_real_repo_excludes_every_ignored_tool():
     (Codex 2329: a clean worktree would pass it vacuously). -z, so a gitignored
     'name 2.py' conflict copy is one path (Fable 2334.F7)."""
     root = Path(__file__).resolve().parents[2]
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}   # Fable F4
     ignored = subprocess.run(
         ["git", "-C", str(root), "ls-files", "-z", "--others", "--ignored",
          "--exclude-standard", "--", "tools/"],
-        capture_output=True, text=True, check=True).stdout.split("\0")
+        capture_output=True, text=True, check=True, env=env).stdout.split("\0")
     ignored_py = {p for p in ignored if p.endswith(".py")}
     if not ignored_py:
         pytest.skip("this checkout holds no gitignored tools/*.py; nothing to exclude")

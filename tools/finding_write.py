@@ -69,6 +69,7 @@ refusal, as WorktreeRun (a ValueError).
 import argparse
 import json
 import os
+import subprocess
 import shlex
 import sys
 from datetime import datetime, timezone
@@ -241,10 +242,53 @@ class WorktreeRun(ValueError):
     write goes through the worktree's own ledger path, exactly as the pasted command does.
     A library caller still gets the ValueError."""
 
-    def __init__(self, message: str, worktree: Path, addr: str):
+    def __init__(self, message: str, worktree: Path, addr: str, run: int = 0,
+                 identity: tuple = ()):
         super().__init__(message)
         self.worktree = worktree
         self.addr = addr
+        self.run = run                  # the run's number in the worktree's ledger
+        self.identity = identity        # codex_verify.row_identity of main's row
+
+
+def _git_common_dir(path: Path) -> Path | None:
+    """The repository's shared git dir as seen from `path`, or None when git cannot say.
+    GIT_* stripped so an exported GIT_DIR cannot answer for another repository."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    try:
+        r = subprocess.run(["git", "-C", str(path), "rev-parse", "--path-format=absolute",
+                            "--git-common-dir"], capture_output=True, text=True,
+                           timeout=30, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = r.stdout.strip()
+    return Path(out).resolve() if r.returncode == 0 and out else None
+
+
+def same_repository(a: Path, b: Path) -> bool:
+    """True when both paths are checkouts of one repository (same git common dir)."""
+    ca, cb = _git_common_dir(a), _git_common_dir(b)
+    return ca is not None and ca == cb
+
+
+def rerun_refusal(root: Path, moved: "WorktreeRun") -> dict | None:
+    """Why main must not rerun this write in the worktree, or None when it may.
+    (1) The directory must be a worktree of THIS repository (Codex 2336.F1): a row can name
+    any directory holding a .git file. (2) The worktree's run at the recorded number must be
+    the run main's row mirrors (Fable 2251497cb6 F1): a stale row whose worktree path was
+    reused would otherwise disposition a different run's finding there."""
+    import codex_verify as cv
+    if not same_repository(root, moved.worktree):
+        return {"error": f"{moved.worktree} is not a worktree of this repository (its git "
+                         f"common dir differs); nothing was written.",
+                "code": "worktree_not_this_repo"}
+    if cv.worktree_runs(moved.worktree).get(moved.run) != moved.identity:
+        return {"error": f"run {moved.run} in {moved.worktree} is not the run main's row "
+                         f"mirrors (different report, model, time or findings); nothing was "
+                         f"written. Find the run with: cd {shlex.quote(str(moved.worktree))} "
+                         f"&& PYTHONIOENCODING=utf-8 python3 tools/finding_write.py list",
+                "code": "worktree_row_mismatch"}
+    return None
 
 
 def worktree_command(row: dict, fid: str, verb_args: list[str]) -> str:
@@ -321,7 +365,8 @@ def _edit_finding(repo_root: Path, addr: str, apply, verb_args: list[str] | None
             msg = worktree_command(row, fid, verb_args)
             run = row.get("worktree_run")
             if isinstance(run, int) and not isinstance(run, bool):
-                raise WorktreeRun(msg, live_worktree(row), f"{run}.{fid}")
+                raise WorktreeRun(msg, live_worktree(row), f"{run}.{fid}", run,
+                                  cv.row_identity(row))
             raise ValueError(msg)
 
         # EXACTLY ONE match, never "the first". (F2, P1.) Nothing rejects duplicate ids at
@@ -597,7 +642,14 @@ def main(argv=None) -> int:
             result = _write(root, args.addr)
         except WorktreeRun as moved:
             # The command the refusal printed, run here: the worktree's ledger at the
-            # worktree's own run number, which mirrors to main.
+            # worktree's own run number, which mirrors to main. Only for a worktree of THIS
+            # repository (Codex 2336.F1): a row can name any directory with a .git file.
+            refusal = rerun_refusal(root, moved)
+            if refusal:
+                err = json.dumps(refusal)
+                print(err)
+                print(err, file=sys.stderr)
+                return 2
             result = _write(moved.worktree.resolve(), moved.addr)
             result["ran_in_worktree"] = str(moved.worktree)
             result["worktree_addr"] = moved.addr

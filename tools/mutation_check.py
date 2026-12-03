@@ -2615,7 +2615,9 @@ def main() -> int:
     # A target outside this checkout has no repo-relative name, no mapped tests and no git
     # history here; relative_to(REPO_ROOT) below raised a bare ValueError on it (friction
     # row 2026-08-31..2026-10-23, 5 fires on a skill script under the home directory).
-    if not target.is_relative_to(REPO_ROOT):
+    # Resolved too (Codex 2336.F2): an in-checkout symlink to an outside file passed the
+    # lexical check, and the backup and mutant writes follow the link.
+    if not (target.is_relative_to(REPO_ROOT) and target.resolve().is_relative_to(REPO_ROOT)):
         print(json.dumps({"status": "error", "code": "target_outside_repo",
                           "message": f"{target} is not under {REPO_ROOT}. mutation_check "
                                      f"mutates files of the checkout it runs from: run the "
