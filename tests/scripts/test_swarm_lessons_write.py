@@ -355,3 +355,56 @@ def test_an_impossible_at_date_fails_validation():
     row = {"at": "2026-13-45T00:00:00+00:00", "swarm": "1202", "session": "proj-a1-abc123",
            "kind": "mistake", "lesson": "An example lesson long enough to pass."}
     assert any(r.startswith("at:") for r in sw.validate(row))
+
+
+# --- Mutation survivors (batch A, 2026-12-02): direct checks of the schema and reader. ---
+
+def _event(**over):
+    import learning_ledger as ll
+    at = "2026-12-02T10:00:00+00:00"
+    ev = {"type": "dispose", "at": at, "swarm": "1202", "session": "proj-a1-abc123",
+          "line": 1, "lesson_sha": "abc123",
+          "disposition": ll.make_disposition("drop", "a recurrence of an existing rule",
+                                             "proj-a1-abc123", at)}
+    ev.update(over)
+    return ev
+
+
+def test_a_valid_dispose_event_validates_clean_through_validate():
+    import swarm_lessons_write as sw
+    assert sw.validate(_event()) == []
+
+
+@pytest.mark.parametrize("line", [0, -1, "1", None, 1.0])
+def test_a_dispose_event_line_must_be_a_positive_integer(line):
+    import swarm_lessons_write as sw
+    assert sw.validate(_event(line=line)) == ["line: not a positive integer"]
+
+
+def test_a_dispose_event_with_a_broken_seal_is_invalid():
+    import swarm_lessons_write as sw
+    ev = _event()
+    ev["disposition"] = dict(ev["disposition"], detail="edited after sealing")
+    assert sw.validate(ev) == ["disposition: missing, invalid, or its seal does not match"]
+    assert sw.validate(_event(disposition=None)) == [
+        "disposition: missing, invalid, or its seal does not match"]
+
+
+@pytest.mark.parametrize("at", ["2026-12-02", "20261202T100000", "2026-13-45T00:00:00"])
+def test_a_lesson_at_needs_a_dated_iso_timestamp_with_a_time(at):
+    import swarm_lessons_write as sw
+    row = {"at": at, "swarm": "1202", "session": "proj-a1-abc123", "kind": "mistake",
+           "lesson": "Reported a count without its denominator in a log entry."}
+    assert "at: not an ISO timestamp" in sw.validate(row)
+
+
+def test_read_rows_on_a_missing_file_is_an_empty_list(tmp_path):
+    import swarm_lessons_write as sw
+    assert sw.read_rows(tmp_path / "nope" / "lessons.jsonl") == []
+
+
+def test_read_rows_skips_blank_lines_and_keeps_physical_numbers(tmp_path):
+    import swarm_lessons_write as sw
+    f = tmp_path / "lessons.jsonl"
+    f.write_text('{"a": 1}\n\n   \nnot json\n{"b": 2}\n', encoding="utf-8")
+    assert sw.read_rows(f) == [(1, {"a": 1}), (4, None), (5, {"b": 2})]
