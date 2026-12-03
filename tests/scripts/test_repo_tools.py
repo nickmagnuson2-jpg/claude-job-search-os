@@ -78,8 +78,8 @@ def test_an_exported_git_dir_does_not_redirect_the_listing(tmp_path, monkeypatch
 
 
 def test_real_repo_excludes_every_ignored_tool():
-    """Real data: whatever gitignored tools/*.py this checkout holds (three in the owner's main
-    checkout on 2026-12-02) are not listed. Skipped, not passed, where there are none
+    """Real data: whatever gitignored tools/*.py this checkout holds (the owner's main
+    checkout holds some) are not listed. Skipped, not passed, where there are none
     (Codex 2329: a clean worktree would pass it vacuously). -z, so a gitignored
     'name 2.py' conflict copy is one path (Fable 2334.F7)."""
     root = Path(__file__).resolve().parents[2]

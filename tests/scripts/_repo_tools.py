@@ -3,8 +3,8 @@
 A test that globs tools/ on disk also sees files .gitignore keeps out of the public repo
 (private local tools in the main checkout). Their content is not this repo's code, so a scan
 of them fails in a main-checkout run and passes in a clean worktree: on 2026-12-02 two
-suites failed this way (test_every_tool_imports_as_part_of_the_tools_package on a private
-pitch generator, test_detector_finds_todays_known_sites on a private granola tool).
+suites failed this way (test_every_tool_imports_as_part_of_the_tools_package and
+test_detector_finds_todays_known_sites, each on a gitignored private tool).
 
 This lists what git lists: tracked files plus untracked files that are not ignored, so a
 tool a session has written but not yet added is still scanned. A git failure raises rather
