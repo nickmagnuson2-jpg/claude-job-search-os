@@ -375,7 +375,7 @@ def test_a_valid_dispose_event_validates_clean_through_validate():
     assert sw.validate(_event()) == []
 
 
-@pytest.mark.parametrize("line", [0, -1, "1", None, 1.0])
+@pytest.mark.parametrize("line", [0, -1, "1", None, 1.0, True, False])
 def test_a_dispose_event_line_must_be_a_positive_integer(line):
     import swarm_lessons_write as sw
     assert sw.validate(_event(line=line)) == ["line: not a positive integer"]

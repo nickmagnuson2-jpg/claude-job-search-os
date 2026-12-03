@@ -73,7 +73,7 @@ def validate_event(row: dict) -> list[str]:
     """Every reason a dispose event breaks the schema; [] when it holds."""
     reasons = [f"{k}: missing" for k in ("at", "swarm", "session", "lesson_sha")
                if not str(row.get(k) or "").strip()]
-    if not isinstance(row.get("line"), int) or row["line"] < 1:
+    if type(row.get("line")) is not int or row["line"] < 1:  # bool is an int subclass; JSON true is not line 1
         reasons.append("line: not a positive integer")
     if ll.sealed_disposition(row.get("disposition")) is None:
         reasons.append("disposition: missing, invalid, or its seal does not match")

@@ -274,7 +274,13 @@ def test_main_returns_zero_and_prints_each_unlinked_ruling(tmp_path, capsys):
     root = make_root(tmp_path)
     assert rap.main(["--repo-root", str(root), "--now", NOW.isoformat()]) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert lines[1].startswith("  example@2026-12-01 12:00 | data/workstreams/example.md:")
+    # The whole block: the summary, then every unlinked ruling, newest first, and nothing else
+    # (Codex 2296.F1: checking lines[1] alone let a loop that printed one row pass).
+    assert lines[0] == "rulings without action: 2 (last 14 days: 2; linked 2; fresh 1)"
+    assert [ln.split(" | ")[:2] for ln in lines[1:]] == [
+        ["  example@2026-12-01 12:00", "data/workstreams/example.md:14"],
+        ["  example@2026-12-01 09:00", "data/workstreams/example.md:3"],
+    ]
     assert rap.main(["--repo-root", str(root), "--json", "--now", NOW.isoformat()]) == 0
 
 
