@@ -305,11 +305,16 @@ def last_assistant_text(transcript_path: str) -> str:
     contributes its text blocks, and a message with no text (only tool calls) leaves
     the previous answer in place. A line that is not a
     JSON object is skipped (both copies used to crash on one). A missing or unreadable
-    file, or no assistant message, returns "".
+    file, or no assistant message, returns "". Bytes that are not UTF-8 are replaced, not
+    raised, and a text block that is not a string is skipped (P15, 2026-12-02: a non-UTF-8
+    byte crashed every Stop hook calling this with exit 1). A transcript_path that is not
+    a non-empty string returns "" (open(0) would read the hook's own stdin).
     """
     last = ""
+    if not isinstance(transcript_path, str) or not transcript_path:
+        return ""
     try:
-        with open(transcript_path, encoding="utf-8") as fh:
+        with open(transcript_path, encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 try:
                     rec = json.loads(line)
@@ -326,8 +331,9 @@ def last_assistant_text(transcript_path: str) -> str:
                 if isinstance(content, str):
                     last = content
                 elif isinstance(content, list):
-                    parts = [b.get("text", "") for b in content
-                             if isinstance(b, dict) and b.get("type") == "text"]
+                    parts = [b["text"] for b in content
+                             if isinstance(b, dict) and b.get("type") == "text"
+                             and isinstance(b.get("text"), str)]
                     if any(parts):
                         last = "\n".join(parts)
     except OSError:

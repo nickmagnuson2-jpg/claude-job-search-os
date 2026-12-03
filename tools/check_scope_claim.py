@@ -156,7 +156,7 @@ def evidence_sets(transcript_path: str) -> list[set[float]]:
     """One set of printed numbers per evidence text, kept per text (see `vouched`)."""
     sets: list[set[float]] = []
     try:
-        with open(transcript_path, encoding="utf-8") as fh:
+        with open(transcript_path, encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 try:
                     rec = json.loads(line)
