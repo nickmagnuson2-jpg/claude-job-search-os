@@ -49,6 +49,10 @@ worktree: never the run number,
 which differs per ledger, and never main's own review. No match, an ambiguous match or any
 error warns on stderr and leaves the worktree write standing; the result carries
 "mirrored": true, false, or null outside a linked worktree.
+EXIT CODES (2026-12-02): 0 written (and mirrored where there is a mirror); 2 nothing written;
+3 written in the worktree but main's mirror NOT updated, code "written_not_mirrored", with the
+command that reruns the mirror on stdout and stderr. Before, case 3 exited 0 with
+mirrored:false, which read as success.
 
 A DISPOSITION OF A WORKTREE'S RUN IS WRITTEN FROM THAT WORKTREE (2026-11-24, S4b). Run from
 the main checkout on a mirrored row whose worktree still exists, `set` and `accept` refuse,
@@ -664,6 +668,25 @@ def main(argv=None) -> int:
         print(err)
         print(err, file=sys.stderr)
         return 2
+    if result.get("mirrored") is False:
+        # Not silent (Fable 2251497cb6 F2, unparked by the org 2026-12-02): exit 0 with
+        # mirrored:false read as success while main kept the old disposition. Exit 3 is not
+        # exit 2: the worktree write HAPPENED and stands; only main's copy is behind.
+        where = result.get("worktree_addr") or args.addr
+        wt = result.get("ran_in_worktree") or str(root)
+        rerun = (f"cd {shlex.quote(wt)} && PYTHONIOENCODING=utf-8 python3 tools/finding_write.py "
+                 f"set {where} --disposition {shlex.quote(str(result.get('disposition')))} "
+                 f"--why {shlex.quote(str(result.get('why') or ''))} --force"
+                 if args.cmd == "set" else
+                 f"main's mirror of {where} in {wt} still lacks the acceptance; set it from the "
+                 f"worktree once the reason on stderr above is fixed")
+        result["code"] = "written_not_mirrored"
+        result["warning"] = (f"the write in {wt} stands, but main's mirror was NOT updated; the "
+                             f"mirror must be rerun: {rerun}")
+        print(json.dumps(result, indent=2))
+        print(json.dumps({"code": "written_not_mirrored", "warning": result["warning"]}),
+              file=sys.stderr)
+        return 3
     print(json.dumps(result, indent=2))
     return 0
 

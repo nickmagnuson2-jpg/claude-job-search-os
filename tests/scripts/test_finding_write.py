@@ -606,10 +606,19 @@ def test_accept_in_a_worktree_reaches_main_and_a_later_set_clears_it_there(mirro
     assert m["disposition"] == "fixed" and not any(k in m for k in fw.ACCEPT_FIELDS)
 
 
+def _assert_written_not_mirrored(rc, out, err):
+    """A worktree write whose mirror failed: exit 3 (not 0, not 2), the code on stdout and
+    stderr, and the instruction to rerun the mirror (Fable 2251497cb6 F2, org 2026-12-02)."""
+    assert rc == 3 and out["mirrored"] is False and out["code"] == "written_not_mirrored"
+    assert "stands" in out["warning"] and "mirror must be rerun" in out["warning"]
+    tail = json.loads(err.strip().splitlines()[-1])
+    assert tail == {"code": "written_not_mirrored", "warning": out["warning"]}
+
+
 def _main_unchanged_after_set(capsys, main, wt, expect_in_err):
     before = fw.ledger_path(main).read_bytes() if fw.ledger_path(main).exists() else None
     rc, out, err = _cli(capsys, wt, "set", "1.F2", "--disposition", "parked", "--why", "w")
-    assert rc == 0 and out["mirrored"] is False
+    _assert_written_not_mirrored(rc, out, err)
     assert _rows(wt)[0]["findings"][1]["disposition"] == "parked"          # the worktree write stands
     after = fw.ledger_path(main).read_bytes() if fw.ledger_path(main).exists() else None
     assert after == before
@@ -811,7 +820,7 @@ def test_a_disposition_on_one_run_leaves_the_other_runs_match_intact(mirrored, c
 def _main_unchanged_after_set_addr(capsys, main, wt, addr, expect_in_err):
     before = fw.ledger_path(main).read_bytes()
     rc, out, err = _cli(capsys, wt, "set", addr, "--disposition", "parked", "--why", "w")
-    assert rc == 0 and out["mirrored"] is False
+    _assert_written_not_mirrored(rc, out, err)
     assert fw.ledger_path(main).read_bytes() == before
     for s in expect_in_err:
         assert s in err
@@ -1261,3 +1270,32 @@ def test_the_positioned_set_refusal_text_starts_with_the_cd(l2):
     starts = _printed_commands(msg)
     assert len(starts) == 1 and msg[:starts[0]].endswith(f"cd {wt} && ")
     assert msg.endswith(f"cd {wt} && {TOOL} set 1.F1 --disposition fixed --why w --force")
+
+
+def test_the_printed_mirror_rerun_command_brings_main_up_to_date(mirrored, capsys, monkeypatch):
+    """The command in the written_not_mirrored warning, run once the cause is gone, mirrors."""
+    import shlex
+    main, wt = mirrored
+    real = cv._main_checkout
+    monkeypatch.setattr(cv, "_main_checkout", lambda root: (_ for _ in ()).throw(RuntimeError("x")))
+    rc, out, err = _cli(capsys, wt, "set", "1.F2", "--disposition", "parked", "--why", "w y")
+    _assert_written_not_mirrored(rc, out, err)
+    monkeypatch.setattr(cv, "_main_checkout", real)
+    cmd = out["warning"].split("the mirror must be rerun: ", 1)[1]
+    cd_part, tool_part = cmd.split(" && ", 1)
+    argv = shlex.split(tool_part)
+    assert shlex.split(cd_part) == ["cd", str(wt)] and argv[2] == "tools/finding_write.py"
+    rc, out, _ = _cli(capsys, wt, *argv[3:])
+    assert rc == 0 and out["mirrored"] is True
+    m = _rows(main)[1]["findings"][1]
+    assert (m["disposition"], m["why"]) == ("parked", "w y")
+
+
+def test_a_rerun_from_main_whose_mirror_fails_exits_3(l2, capsys, monkeypatch):
+    main, wt = l2
+    monkeypatch.setattr(cv, "_main_checkout", lambda root: (_ for _ in ()).throw(RuntimeError("x")))
+    rc, out, err = _cli(capsys, main, "set", "2.F1", "--disposition", "fixed", "--why", "done")
+    _assert_written_not_mirrored(rc, out, err)
+    assert out["ran_in_worktree"] == str(wt) and f"cd {wt} && " in out["warning"]
+    assert "set 1.F1" in out["warning"]
+    assert _rows(wt)[0]["findings"][0]["disposition"] == "fixed"
