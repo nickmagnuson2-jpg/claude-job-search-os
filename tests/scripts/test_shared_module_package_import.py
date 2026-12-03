@@ -273,7 +273,10 @@ def test_no_tool_name_shadows_a_stdlib_or_installed_module():
     tools_dir = os.path.realpath(REPO / "tools")
     repo_dir = os.path.realpath(REPO)
     entries = [e for e in sys.path if e and os.path.realpath(e) not in (tools_dir, repo_dir)]
-    ours = set(ALL_TOOLS) | {p.name for p in (REPO / "tools").iterdir()
+    # Every tools/*.py ON DISK, private ones included (Fable 2334.F1): a gitignored file in
+    # tools/ is on sys.path[0] for every tool that runs from this checkout, so it shadows.
+    on_disk = {p.stem for p in (REPO / "tools").glob("*.py")}
+    ours = on_disk | {p.name for p in (REPO / "tools").iterdir()
                               if p.is_dir() and (p / "__init__.py").exists()}
     clash = sorted(ours & (set(sys.stdlib_module_names) | _importable_top_level(entries)))
     assert clash == [], f"tools/ names that shadow another module: {clash}"

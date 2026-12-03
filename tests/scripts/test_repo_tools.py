@@ -65,12 +65,36 @@ def test_not_a_repo_raises_instead_of_globbing(tmp_path):
         repo_tool_files(tmp_path)
 
 
+def test_an_exported_git_dir_does_not_redirect_the_listing(tmp_path, monkeypatch):
+    """The redirected repo tracks a file that root ignores, and that file exists under root,
+    so a listing answered by the other repo would include it."""
+    root = make_repo(tmp_path / "a")
+    other = make_repo(tmp_path / "b")
+    _git(other, "add", "-f", "tools/private.py")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    assert _names(repo_tool_files(root), root) == ["tools/new_one.py", "tools/tracked.py"]
+
+
 def test_real_repo_excludes_every_ignored_tool():
-    """Real data: whatever gitignored tools/*.py this checkout holds (none in a clean
-    worktree, three in the owner's main checkout on 2026-12-02) are not listed."""
+    """Real data: whatever gitignored tools/*.py this checkout holds (three in the owner's main
+    checkout on 2026-12-02) are not listed. Skipped, not passed, where there are none
+    (Codex 2329: a clean worktree would pass it vacuously). -z, so a gitignored
+    'name 2.py' conflict copy is one path (Fable 2334.F7)."""
     root = Path(__file__).resolve().parents[2]
     ignored = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "--others", "--ignored", "--exclude-standard",
-         "--", "tools/"], capture_output=True, text=True, check=True).stdout.split()
+        ["git", "-C", str(root), "ls-files", "-z", "--others", "--ignored",
+         "--exclude-standard", "--", "tools/"],
+        capture_output=True, text=True, check=True).stdout.split("\0")
+    ignored_py = {p for p in ignored if p.endswith(".py")}
+    if not ignored_py:
+        pytest.skip("this checkout holds no gitignored tools/*.py; nothing to exclude")
     listed = set(_names(repo_tool_files(root, recursive=True), root))
-    assert listed and not (listed & {p for p in ignored if p.endswith(".py")})
+    assert listed and not (listed & ignored_py)
+
+
+def test_a_name_with_a_space_is_one_path(tmp_path):
+    root = make_repo(tmp_path)
+    (root / "tools" / "tracked 2.py").write_text("x = 7\n", encoding="utf-8")
+    _git(root, "add", "tools/tracked 2.py")
+    assert "tools/tracked 2.py" in _names(repo_tool_files(root), root)

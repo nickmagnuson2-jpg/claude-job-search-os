@@ -1443,6 +1443,25 @@ def test_prefix_never_selects_the_row(tmp_path):
     """The near match is a suggestion only: an exact-name command still writes, a prefix
     command never does."""
     path = _near_fixture(tmp_path)
+    before = path.read_text(encoding="utf-8")
+    for cmd in (["update", "Example", "Interview"], ["remove", "Example"]):
+        result, code = run_pipe_write("--repo-root", tmp_path, *cmd)
+        assert code != 0 and result["code"] == "not_found"
+        assert path.read_text(encoding="utf-8") == before        # a prefix wrote nothing
     result, code = run_pipe_write("--repo-root", tmp_path, "update", "Example Agents", "Interview")
     assert code == 0 and result["status"] == "ok"
     assert "| Example Agents | PM | Interview |" in path.read_text(encoding="utf-8")
+
+
+def test_hint_names_only_the_case_that_applies(tmp_path):
+    """Fable 2334.F5: the origin case is a prefix of an ARCHIVED row only; the hint must not
+    send the caller to an empty active_candidates."""
+    write_fixture(tmp_path, "data/job-pipeline.md", PIPELINE_NEAR.replace(
+        "| Example Agents | PM | Applied | 2026-01-01 | — | — | — | — |\n", ""))
+    result, _ = run_pipe_write("--repo-root", tmp_path, "update", "Example", "Interview")
+    assert result["active_candidates"] == [] and result["archived_matches"]
+    assert "restage" in result["hint"] and "active_candidates" not in result["hint"]
+    _near_fixture(tmp_path)
+    result, _ = run_pipe_write("--repo-root", tmp_path, "update", "Exampl Labs", "Interview")
+    assert result["active_candidates"] and result["archived_matches"] == []
+    assert "active_candidates" in result["hint"] and "restage" not in result["hint"]

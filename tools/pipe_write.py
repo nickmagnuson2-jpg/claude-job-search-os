@@ -225,9 +225,10 @@ def cmd_add(args, pipeline_path: Path, dry_run: bool) -> None:
            applied_stamped=stamped)
 
 
-NOT_FOUND_HINT = ("The company name must equal the Company cell. Retry with a name from "
-                   "active_candidates; a row in archived_matches is already closed (use "
-                   "restage to correct its stage).")
+NOT_FOUND_HINT_ACTIVE = ("The company name must equal the Company cell: retry with a name "
+                          "from active_candidates.")
+NOT_FOUND_HINT_ARCHIVED = ("A row in archived_matches is already closed: update and remove read "
+                           "## Active only. To correct a closed row's stage, use restage.")
 NEAR_MAX = 5
 
 
@@ -281,8 +282,10 @@ def select_active_row(args, lines: list, ambiguous_msg: str, with_stage: bool) -
 
     if not matches:
         near = near_company_rows(lines, args.company)
-        if any(near.values()):
-            near["hint"] = NOT_FOUND_HINT
+        hints = ([NOT_FOUND_HINT_ACTIVE] if near["active_candidates"] else []) + \
+                ([NOT_FOUND_HINT_ARCHIVED] if near["archived_matches"] else [])
+        if hints:
+            near["hint"] = " ".join(hints)
         out_error(f"No active entry found for: {args.company}", "not_found", **near)
 
     if len(matches) > 1 and not args.role:
