@@ -67,6 +67,9 @@ ALLOWLIST = {
     "tools/launch_swarm.py": "parse_brief matches the run-level `Job-search output:` field "
                              "line of a swarm brief, not a frontmatter block and not a memory "
                              "rule; reads no state key",
+    "tools/check_email_block_in_chat.py": "matches the `--- source-read: <path> ---` marker line "
+                                          "that tools print around a file they read, not a "
+                                          "frontmatter block; reads no state key",
     "tools/check_voice_pure.py": "checks the `voice:` label of dated reflection files; reads "
                                  "no state key",
     "tools/voice_corpus_audit.py": "reads the `voice:` label of voice-corpus files; reads no "
