@@ -359,3 +359,15 @@ def test_a_third_party_import_still_names_the_module():
     tb = ("Traceback (most recent call last):\n  File \"<string>\", line 1, in <module>\n"
           "TypeError: bad\n")
     assert fs.derive_surface("Bash", cmd, tb) == "openpyxl.py"
+
+
+def test_c2_a_user_frame_in_the_traceback_beats_the_bodys_imports():
+    """Rule 1 of _attribute_from_body: a real .py in the traceback wins over the first
+    non-stdlib import (mutation survivor, batch B 2026-12-02, line 222)."""
+    tb = ("Traceback (most recent call last):\n"
+          '  File "/repo/tools/pipe_write.py", line 40, in main\n'
+          "ValueError: bad row\n")
+    cmd = "python3 - <<'EOF'\nimport yaml\nimport pipe_write\npipe_write.main()\nEOF"
+    assert fs.derive_surface("Bash", cmd, tb) == "pipe_write.py"
+    cmd_c = 'python3 -c "import yaml, pipe_write; pipe_write.main()"'
+    assert fs.derive_surface("Bash", cmd_c, tb) == "pipe_write.py"
