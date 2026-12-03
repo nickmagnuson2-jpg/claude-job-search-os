@@ -278,8 +278,13 @@ def test_dispose_closes_the_row_and_open_goes_clean(tmp_path):
 
 def test_dispose_refuses_a_second_time_without_replace(tmp_path):
     run(NEW, tmp_path)
-    args = ["dispose", "--swarm", "1202", "--line", "1", "--session", "proj-a1-abc123",
-            "--disposition", "bump", "--detail", "feedback_x.md"]
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    # A bump disposition needs the rule body to record the fire (2244.F1, org ruling 2026-12-02).
+    (mem / "feedback_x.md").write_text("fire: output/lessons-1202/lessons.jsonl:1\n",
+                                       encoding="utf-8")
+    args = ["--memory-dir", str(mem), "dispose", "--swarm", "1202", "--line", "1",
+            "--session", "proj-a1-abc123", "--disposition", "bump", "--detail", "feedback_x.md"]
     assert run(args, tmp_path)[0] == 0
     assert run(args, tmp_path)[0] == 1
     assert run(args + ["--replace"], tmp_path)[0] == 0

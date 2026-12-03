@@ -497,15 +497,51 @@ def _bump_disposed_repo(tmp_path, mem):
     return repo
 
 
-def test_a_session_written_bump_disposition_without_evidence_still_bumps(tmp_path, mem):
-    repo = _bump_disposed_repo(tmp_path, mem)
-    code, out, p = run(["bump-from-lessons", "--repo-root", str(repo), "--dry-run"], mem)
+def _sw():
+    sys.path.insert(0, str(REPO / "tools"))
+    import swarm_lessons_write as sw
+    return sw
+
+
+def test_2229_direction_an_unbacked_bump_disposition_is_refused_and_the_bump_is_not_lost(tmp_path, mem):
+    """Fable 2229.F1 + 2244.F1, org ruling 2026-12-02: the writer refuses a `bump`
+    disposition the rule body does not back, so the lesson stays open and the automatic
+    bump still counts it."""
+    repo = _jsonl_repo(tmp_path, mem)
+    out = _sw().dispose(repo, "1202", 1, "proj-a1-abc123", "bump", "feedback_example_rule.md",
+                        memory_dir=mem)
+    assert out["action"] == "refused"
+    why = " ".join(out["reasons"])
+    assert "memory_write.py bump" in why and "bump-from-lessons" in why
+    code, res, p = run(["bump-from-lessons", "--repo-root", str(repo)], mem)
     assert code == 0, p.stdout + p.stderr
-    assert [b["ref"] for b in out["bump"]] == ["output/lessons-1202/lessons.jsonl:1"]
-    assert "dispose_command" not in out["bump"][0]   # it is already disposed; only the bump is owed
-    code, out, _ = run(["bump-from-lessons", "--repo-root", str(repo)], mem)
-    assert [b["occurrences"] for b in out["bumped"]] == [3]
-    assert out["bumped"][0]["disposition"] is None
+    assert [b["occurrences"] for b in res["bumped"]] == [3]
+    assert res["bumped"][0]["disposition"] == "disposed"
+
+
+def test_2244_direction_a_session_bump_named_in_the_fire_then_disposed_is_never_bumped_again(tmp_path, mem):
+    repo = _jsonl_repo(tmp_path, mem)
+    ref = "output/lessons-1202/lessons.jsonl:1"
+    code, res, p = run(["bump", "feedback_example_rule.md", "--fire",
+                        f"2026-12-02: my own words for the fire, lesson {ref}"], mem)
+    assert code == 0, p.stdout + p.stderr
+    out = _sw().dispose(repo, "1202", 1, "proj-a1-abc123", "bump", "feedback_example_rule.md",
+                        memory_dir=mem)
+    assert out["action"] == "disposed", out
+    code, res, _ = run(["bump-from-lessons", "--repo-root", str(repo)], mem)
+    assert res["bumped"] == [] and "occurrences: 3" in text(mem)
+
+
+def test_add_with_an_unbacked_bump_disposition_is_refused(tmp_path, mem):
+    repo = tmp_path / "repo"
+    sw = _sw()
+    code = sw.main(["--root", str(repo), "--memory-dir", str(mem), "add", "--swarm", "1202",
+                    "--session", "proj-a1-abc123", "--kind", "mistake",
+                    "--lesson", "Same shape again, a fire of the example rule.",
+                    "--rule", "feedback_example_rule.md", "--disposition", "bump",
+                    "--detail", "feedback_example_rule.md"])
+    assert code == 1
+    assert not (repo / "output" / "lessons-1202" / "lessons.jsonl").exists()
 
 
 def test_a_bump_disposition_whose_rule_cites_the_folder_is_recorded(tmp_path, mem):

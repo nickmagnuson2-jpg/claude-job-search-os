@@ -75,6 +75,9 @@ DISPOSITION_KINDS = {
     "drop": DISPOSITION_TERMINAL,
     "fixed": DISPOSITION_TERMINAL,
 }
+# The one kind that claims a fire was counted; writers check its evidence (lesson_cited).
+DISPOSITION_BUMP = "bump"
+assert DISPOSITION_BUMP in DISPOSITION_KINDS
 _RULE_FILE_RE = re.compile(r"^(?:feedback|reference|project|user)_[a-z0-9_]+\.md$")
 _EVIDENCE_RE = re.compile(r"\b[0-9a-f]{7,40}\b|\S+:\d+")
 MIN_DROP_REASON = 12
@@ -129,6 +132,16 @@ def make_disposition(kind: str, detail: str, session: str, at: str, **extra) -> 
     d = {"kind": kind, "detail": detail.strip(), "session": session, "at": at, **extra}
     d["seal"] = seal(d)
     return d
+
+
+def lesson_cited(body: str, ref: str) -> bool:
+    """True when a rule body records a fire of this swarm lesson: its ref, or its swarm folder
+    as a whole name (lessons-1129 never matches lessons-1129b). The ONE evidence test:
+    memory_write's planner and swarm_lessons_write's bump refusal both call it, so what the
+    writer accepts as evidence is exactly what the planner treats as already counted
+    (Fable 2229.F1 and 2244.F1, org ruling 2026-12-02)."""
+    folder = ref.split("/")[1] if ref.count("/") >= 2 else ref
+    return ref in body or bool(re.search(rf"{re.escape(folder)}(?![A-Za-z0-9])", body))
 
 
 def item_sha(text: str) -> str:

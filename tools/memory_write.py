@@ -62,7 +62,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import memory_frontmatter as mf  # noqa: E402
-from learning_ledger import DISPOSITION_OPEN, exact_rule_match, read_swarm_lessons  # noqa: E402,F401
+from learning_ledger import (DISPOSITION_OPEN, exact_rule_match, lesson_cited,  # noqa: E402,F401
+                             read_swarm_lessons)
 from hook_runtime import claude_project_dir  # noqa: E402
 from vault_paths import main_checkout  # noqa: E402
 
@@ -190,12 +191,12 @@ def plan_lesson_bumps(repo_root: Path, memory_dir: Path) -> dict:
         if r["match"] == "none":
             continue
         item = {"ref": r["ref"], "rule": r["rule"], "when": r["when"]}
-        disposed = r.get("disposition", DISPOSITION_OPEN) != DISPOSITION_OPEN
-        # A `bump` disposition a session wrote is a claim that the fire was counted; it counts
-        # as recorded only when the rule body carries the evidence record_fire writes (checked
-        # below). Without it the bump is still owed (Fable 2229.F1, P0, org ruling 2026-12-02).
-        if disposed and r.get("disposition_kind") != "bump":
-            plan["already_recorded"].append(item)   # someone already decided this lesson
+        # A disposed lesson is decided. A `bump` disposition is accepted by the writer only
+        # when the rule body already records the fire (swarm_lessons_write.bump_evidence_defect,
+        # learning_ledger.lesson_cited), so it is never a bump still owed and never counted
+        # twice (Fable 2229.F1 and 2244.F1, org ruling 2026-12-02).
+        if r.get("disposition", DISPOSITION_OPEN) != DISPOSITION_OPEN:
+            plan["already_recorded"].append(item)
             continue
         if r["match"] != "exact":
             plan["to_nick"].append(dict(item, why="names more than one rule"))
@@ -213,20 +214,18 @@ def plan_lesson_bumps(repo_root: Path, memory_dir: Path) -> dict:
             continue
         body = (memory_dir / r["rule"]).read_text(encoding="utf-8", errors="replace")
         folder = r["ref"].split("/")[1] if r["ref"].count("/") >= 2 else r["ref"]
-        # Whole-name match: lessons-1129 must not match lessons-1129b (Fable r1 F3).
-        cited = re.search(rf"{re.escape(folder)}(?![A-Za-z0-9])", body)
         # One fire per (rule, swarm folder), decided here so the dry run prints exactly what the
-        # enabled path writes (Fable r1 F2).
-        if r["ref"] in body or cited or (r["rule"], folder) in planned:
-            extra = {} if disposed else _dispose_fields(r["ref"], r["rule"])
+        # enabled path writes (Fable r1 F2). The evidence test is learning_ledger.lesson_cited,
+        # the same one the writer's bump refusal uses.
+        if lesson_cited(body, r["ref"]) or (r["rule"], folder) in planned:
+            extra = _dispose_fields(r["ref"], r["rule"])
             (plan["dispose_only"] if extra else plan["already_recorded"]).append(dict(item, **extra))
             continue
         planned.add((r["rule"], folder))
         fire = f"{r['when']}: swarm lesson {r['ref']} names this rule (exact match)"
         plan["bump"].append(dict(item, fire=fire, command=(
             "PYTHONIOENCODING=utf-8 python3 tools/memory_write.py bump "
-            f"{r['rule']} --fire {shlex.quote(fire)}"),
-            **({} if disposed else _dispose_fields(r["ref"], r["rule"]))))
+            f"{r['rule']} --fire {shlex.quote(fire)}"), **_dispose_fields(r["ref"], r["rule"])))
     return plan
 
 
@@ -244,7 +243,7 @@ def cmd_bump_from_lessons(args, memory_dir: Path) -> int:
         if "swarm" not in b:
             return None
         out = sw.dispose(args.repo_root, b["swarm"], b["line"], auto_session(b["ref"]), "bump",
-                         b["rule"], by=AUTO_BY)
+                         b["rule"], memory_dir=memory_dir, by=AUTO_BY)
         return out["action"] if out["action"] == "disposed" else "; ".join(out["reasons"])
 
     bumped, refused = [], []

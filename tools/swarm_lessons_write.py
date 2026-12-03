@@ -232,6 +232,13 @@ def cmd_add(a, root: Path) -> int:
         with inbox_lock.file_lock(f):
             n = (sum(1 for line in f.read_text(encoding="utf-8").splitlines() if line.strip())
                  if f.is_file() else 0)
+            if a.disposition == ll.DISPOSITION_BUMP:
+                # The new row's ref uses the physical line, as every reader numbers rows.
+                phys = len(f.read_text(encoding="utf-8").splitlines()) if f.is_file() else 0
+                why = bump_evidence_defect(a.memory_dir, row["disposition"]["detail"],
+                                           f"output/lessons-{a.swarm}/lessons.jsonl:{phys + 1}")
+                if why:
+                    return emit({"action": "refused", "reasons": [why]}, 1)
             with f.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")
     except inbox_lock.LockTimeout as exc:
@@ -239,8 +246,34 @@ def cmd_add(a, root: Path) -> int:
     return emit({"action": "added", "file": str(f), "line": n + 1}, 0)
 
 
+def _default_memory_dir() -> Path:
+    import memory_write
+    return memory_write.default_memory_dir()
+
+
+def bump_evidence_defect(memory_dir: Path | None, rule: str, ref: str) -> str | None:
+    """Why a `bump` disposition for lesson `ref` is not backed, or None. A bump disposition
+    says the fire was counted; it is accepted only when the rule body already records it
+    (learning_ledger.lesson_cited), so it can never stand for a bump that did not happen
+    (2229.F1) and the planner never counts it twice (2244.F1). Org ruling 2026-12-02."""
+    md = memory_dir or _default_memory_dir()
+    f = md / rule
+    try:
+        body = f.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return f"disposition bump: rule file {f} is missing"
+    if ll.lesson_cited(body, ref):
+        return None
+    return (f"disposition bump: {rule} does not record a fire of {ref}. Either run "
+            f"PYTHONIOENCODING=utf-8 python3 tools/memory_write.py bump {rule} --fire "
+            f"'<YYYY-MM-DD>: swarm lesson {ref} ...' first (the fire line must name the lesson), "
+            f"or leave the lesson open: memory_write.py bump-from-lessons bumps the rule and writes "
+            f"the disposition. If you already bumped without naming the lesson, tell the org; "
+            f"do not dispose it")
+
+
 def dispose(root: Path, swarm: str, line: int, session: str, kind: str, detail: str,
-            replace: bool = False, **extra) -> dict:
+            replace: bool = False, memory_dir: Path | None = None, **extra) -> dict:
     """Append one dispose event for lesson `line` of swarm `swarm`. Returns
     {"action": "disposed", ...} or {"action": "refused", "reasons": [...]}. The one dispose path:
     the CLI and memory_write's automatic bump both call it."""
@@ -253,6 +286,11 @@ def dispose(root: Path, swarm: str, line: int, session: str, kind: str, detail: 
         reasons.append(f"swarm: {swarm!r} is not a folder suffix like 1129b")
     if reasons:
         return {"action": "refused", "reasons": reasons}
+    if kind == ll.DISPOSITION_BUMP:
+        why = bump_evidence_defect(memory_dir, detail.strip(),
+                                   f"output/lessons-{swarm}/lessons.jsonl:{line}")
+        if why:
+            return {"action": "refused", "reasons": [why]}
     f = path_for(root, swarm)
     if not f.is_file():
         return {"action": "refused", "reasons": [f"no lessons file: {f}"]}
@@ -281,7 +319,8 @@ def dispose(root: Path, swarm: str, line: int, session: str, kind: str, detail: 
 
 
 def cmd_dispose(a, root: Path) -> int:
-    out = dispose(root, a.swarm, a.line, a.session, a.disposition, a.detail, a.replace)
+    out = dispose(root, a.swarm, a.line, a.session, a.disposition, a.detail, a.replace,
+                  memory_dir=a.memory_dir)
     return emit(out, 0 if out["action"] == "disposed" else 1)
 
 
@@ -319,6 +358,8 @@ def cmd_check(a, root: Path) -> int:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="swarm_lessons_write.py", description=__doc__.split("\n")[0])
     p.add_argument("--root", type=Path, default=None, help="default: the main checkout")
+    p.add_argument("--memory-dir", type=Path, default=None,
+                   help="where a bump disposition's rule file is read (default: the live tier)")
     sub = p.add_subparsers(dest="cmd", required=True)
     pa = sub.add_parser("add", help="append one lesson row")
     pa.add_argument("--swarm", required=True)
