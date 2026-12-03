@@ -1,0 +1,203 @@
+"""Tests for tools/morning_page_open.py, the job that puts the morning page on the laptop
+screen (dash-1202, unit 1).
+
+No test runs osascript or opens a window: the window list, the screen list and the
+opener are passed in as stubs.
+"""
+import json
+import plistlib
+import sys
+from datetime import date, datetime
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+TOOLS = REPO / "tools"
+sys.path.insert(0, str(TOOLS))
+import morning_page_open as mpo  # noqa: E402
+
+PLIST = TOOLS / "launchd" / "com.nickmagnuson.jobsearch.morning-page-open.plist"
+PAGE = "file:///repo/output/morning-page/index.html"
+NINE = datetime(2026, 1, 7, 9, 0)
+
+
+# --- the open-or-skip decision ----------------------------------------------------------
+
+def test_no_window_shows_the_page_so_it_opens():
+    assert mpo.decide(["https://example.com/"], PAGE, opened_before=False, now=NINE) == "open"
+
+
+def test_a_window_showing_the_page_is_found_open_and_not_opened_again():
+    assert mpo.decide(["https://example.com/", PAGE], PAGE, False, NINE) == "found_open"
+
+
+def test_the_page_after_a_meta_refresh_or_with_a_fragment_still_counts_as_open():
+    assert mpo.decide([PAGE + "#drift"], PAGE, False, NINE) == "found_open"
+    assert mpo.decide([PAGE + "?r=1"], PAGE, False, NINE) == "found_open"
+
+
+def test_a_different_file_in_the_same_folder_is_not_the_page():
+    other = "file:///repo/output/morning-page/2026-01-06.html"
+    assert mpo.decide([other], PAGE, False, NINE) == "open"
+
+
+def test_no_browser_running_means_an_empty_list_and_an_open():
+    assert mpo.decide([], PAGE, False, NINE) == "open"
+
+
+def test_a_failed_window_query_never_opens_a_second_copy():
+    # None = osascript failed (permission not granted, browser hung). Opening blind would
+    # stack a new window every 15 minutes.
+    assert mpo.decide(None, PAGE, False, NINE) == "query_failed"
+
+
+def test_closed_after_an_open_today_is_left_closed():
+    assert mpo.REOPEN_AFTER_CLOSE is False
+    assert mpo.decide([], PAGE, opened_before=True, now=NINE) == "closed_by_user"
+
+
+def test_reopen_after_close_is_one_constant(monkeypatch):
+    monkeypatch.setattr(mpo, "REOPEN_AFTER_CLOSE", True)
+    assert mpo.decide([], PAGE, opened_before=True, now=NINE) == "open"
+
+
+@pytest.mark.parametrize("hm,inside", [((6, 59), False), ((7, 0), True), ((18, 59), True),
+                                       ((19, 0), True), ((19, 1), False), ((23, 0), False)])
+def test_hours_are_0700_to_1900(hm, inside):
+    now = datetime(2026, 1, 7, *hm)
+    got = mpo.decide([], PAGE, False, now)
+    assert (got == "open") is inside
+    if not inside:
+        assert got == "outside_hours"
+
+
+# --- the laptop display ------------------------------------------------------------------
+
+SCREENS = [
+    {"builtin": False, "x": 0, "y": 93, "w": 1920, "h": 957, "mainH": 1080},
+    {"builtin": True, "x": -1512, "y": 98, "w": 1512, "h": 950, "mainH": 1080},
+    {"builtin": False, "x": 1920, "y": 0, "w": 1920, "h": 1080, "mainH": 1080},
+]
+
+
+def test_bounds_are_the_built_in_screen_in_top_left_coordinates():
+    # AppKit frames have a bottom-left origin; AppleScript bounds are top-left from the
+    # main screen. top = mainH - (y + h) = 1080 - 1048 = 32.
+    assert mpo.laptop_bounds(SCREENS) == [-1512, 32, 0, 982]
+
+
+def test_no_built_in_screen_gives_no_bounds():
+    assert mpo.laptop_bounds([s for s in SCREENS if not s["builtin"]]) is None
+    assert mpo.laptop_bounds(None) is None
+
+
+# --- the log and opened_today --------------------------------------------------------------
+
+def test_every_action_is_logged_with_the_writer_shape(tmp_path):
+    log = tmp_path / "open-log.jsonl"
+    mpo.record(log, "opened", NINE)
+    mpo.record(log, "found_open", datetime(2026, 1, 7, 9, 15))
+    rows = [json.loads(x) for x in log.read_text().splitlines()]
+    assert [r["action"] for r in rows] == ["opened", "found_open"]
+    assert all(r["writer"] == mpo.WRITER and r["v"] == mpo.SCHEMA_V for r in rows)
+    assert rows[0]["ts"].startswith("2026-01-07T09:00")
+
+
+def test_opened_today_reports_the_first_open_or_found_open(tmp_path):
+    log = tmp_path / "open-log.jsonl"
+    mpo.record(log, "outside_hours", datetime(2026, 1, 7, 6, 0))
+    mpo.record(log, "found_open", datetime(2026, 1, 7, 7, 0))
+    mpo.record(log, "opened", datetime(2026, 1, 7, 9, 30))
+    mpo.record(log, "opened", datetime(2026, 1, 6, 8, 0))
+    assert mpo.opened_today(log, date(2026, 1, 7)) == {"opened": True, "first": "07:00"}
+    assert mpo.opened_today(log, date(2026, 1, 8)) == {"opened": False, "first": None}
+
+
+def test_opened_today_ignores_lines_not_in_the_writer_shape(tmp_path):
+    log = tmp_path / "open-log.jsonl"
+    bad = [
+        "not json",
+        json.dumps({"ts": "2026-01-07T08:00:00", "action": "opened"}),  # no writer
+        json.dumps({"v": 1, "writer": "someone_else", "ts": "2026-01-07T08:00:00",
+                    "action": "opened"}),
+        json.dumps({"v": 2, "writer": mpo.WRITER, "ts": "2026-01-07T08:00:00",
+                    "action": "opened"}),
+        json.dumps({"v": 1, "writer": mpo.WRITER, "ts": "garbage", "action": "opened"}),
+        json.dumps({"v": 1, "writer": mpo.WRITER, "ts": "2026-01-07T08:00:00",
+                    "action": "closed_by_user"}),
+        json.dumps([1, 2]),
+    ]
+    log.write_text("\n".join(bad) + "\n")
+    assert mpo.opened_today(log, date(2026, 1, 7)) == {"opened": False, "first": None}
+
+
+def test_opened_today_on_a_missing_log_is_no():
+    assert mpo.opened_today(Path("/nonexistent/open-log.jsonl"), date(2026, 1, 7)) == {
+        "opened": False, "first": None}
+
+
+# --- run(): the whole tick with stubs --------------------------------------------------------
+
+def _run(tmp_path, urls, now=NINE, screens=SCREENS, opener_ok=True):
+    calls = []
+
+    def opener(uri, bounds):
+        calls.append((uri, bounds))
+        return opener_ok
+
+    action = mpo.run(tmp_path, now, windows=lambda: urls, screens=lambda: screens,
+                     opener=opener)
+    return action, calls
+
+
+def test_run_opens_on_the_laptop_and_logs_opened(tmp_path):
+    action, calls = _run(tmp_path, [])
+    page = (tmp_path / "output" / "morning-page" / "index.html").resolve().as_uri()
+    assert action == "opened"
+    assert calls == [(page, [-1512, 32, 0, 982])]
+    assert mpo.opened_today(mpo.log_path(tmp_path), NINE.date())["opened"] is True
+
+
+def test_run_with_the_page_open_does_not_call_the_opener(tmp_path):
+    page = (tmp_path / "output" / "morning-page" / "index.html").resolve().as_uri()
+    action, calls = _run(tmp_path, [page])
+    assert action == "found_open" and calls == []
+
+
+def test_run_after_an_open_today_and_a_close_leaves_it_closed(tmp_path):
+    _run(tmp_path, [])
+    action, calls = _run(tmp_path, [], now=datetime(2026, 1, 7, 9, 15))
+    assert action == "closed_by_user" and calls == []
+
+
+def test_run_logs_an_open_that_failed(tmp_path):
+    action, _ = _run(tmp_path, [], opener_ok=False)
+    assert action == "open_failed"
+    assert mpo.opened_today(mpo.log_path(tmp_path), NINE.date())["opened"] is False
+
+
+def test_run_outside_hours_writes_nothing(tmp_path):
+    action, calls = _run(tmp_path, [], now=datetime(2026, 1, 7, 22, 0))
+    assert action == "outside_hours" and calls == []
+    assert not mpo.log_path(tmp_path).exists()
+
+
+# --- the plist -------------------------------------------------------------------------------
+
+def test_plist_runs_at_login_and_every_15_minutes_0700_to_1900():
+    data = plistlib.loads(PLIST.read_bytes())
+    assert data["RunAtLoad"] is True
+    slots = [(e["Hour"], e["Minute"]) for e in data["StartCalendarInterval"]]
+    want = [(h, m) for h in range(7, 19) for m in (0, 15, 30, 45)] + [(19, 0)]
+    assert slots == want
+    for e in data["StartCalendarInterval"]:
+        assert set(e) == {"Hour", "Minute"}, e
+    assert data["ProgramArguments"][1].endswith("tools/morning_page_open.py")
+
+
+def test_plist_is_optional_and_its_logs_are_left_to_launchd():
+    text = PLIST.read_text()
+    assert "<!-- install: default" not in text
+    data = plistlib.loads(PLIST.read_bytes())
+    assert data["StandardOutPath"].endswith("tools/launchd/logs/morning-page-open.log")
