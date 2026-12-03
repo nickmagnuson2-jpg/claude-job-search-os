@@ -1704,3 +1704,48 @@ def test_launch_swarm_takes_the_vocabulary_from_learning_ledger():
     assert "swarm_lessons_write" in text
     for word in ('"bump"', '"new-rule"', '"drop"', '"fixed"'):
         assert word not in text
+
+
+# --- Codex 2207.F1 (org ruling 2026-12-02): the refusal fails CLOSED on a corrupt row. ---
+
+def _corrupt(root: Path, swarm: str, text: str) -> Path:
+    f = root / "output" / f"lessons-{swarm}" / "lessons.jsonl"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    with f.open("a") as fh:
+        fh.write(text + "\n")
+    return f
+
+
+def test_an_unparseable_lesson_line_of_an_earlier_swarm_refuses_the_launch(tmp_path):
+    _corrupt(tmp_path, "1202", "{not json")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326"), filled_template())
+    hits = [x for x in ls.brief_check(p, org="proj-org") if "unreadable or invalid" in x]
+    assert len(hits) == 1 and "lessons-1202/lessons.jsonl:1" in hits[0]
+
+
+def test_a_schema_invalid_lesson_row_refuses_the_launch(tmp_path):
+    _lesson_row(tmp_path, "1202", "2026-12-02T23:00:00+00:00", disposed=True)
+    _corrupt(tmp_path, "1202", '{"swarm": "1202", "lesson": "no at, no session, no kind"}')
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326"), filled_template())
+    hits = [x for x in ls.brief_check(p, org="proj-org") if "unreadable or invalid" in x]
+    assert len(hits) == 1 and "lessons-1202/lessons.jsonl:2" in hits[0]
+
+
+def test_a_corrupt_row_in_the_launching_swarms_own_folder_does_not_refuse_run_2(tmp_path):
+    _corrupt(tmp_path, "1202", "{not json")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120226"), filled_template())
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_a_corrupt_row_of_a_swarm_before_1202_does_not_refuse(tmp_path):
+    _corrupt(tmp_path, "1201", "{not json")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326"), filled_template())
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_invalid_rows_lists_file_line_and_reason(tmp_path):
+    import swarm_lessons_write as sw
+    _corrupt(tmp_path, "1202", "{not json")
+    rows = sw.invalid_rows(tmp_path)
+    assert [(Path(r["file"]).parent.name, r["line"]) for r in rows] == [("lessons-1202", 1)]
+    assert rows[0]["reason"]

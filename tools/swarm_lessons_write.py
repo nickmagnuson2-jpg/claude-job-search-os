@@ -171,6 +171,23 @@ def undisposed(root: Path, swarm: str | None = None) -> list[dict]:
     return out
 
 
+def invalid_rows(root: Path, swarm: str | None = None) -> list[dict]:
+    """Rows of output/lessons-*/lessons.jsonl that do not parse or fail the schema, as
+    {file, line, swarm (from the folder name), reason}. undisposed() cannot judge these, so a
+    check that must fail closed (launch_swarm) reads this beside it (Codex 2207.F1)."""
+    files = ([path_for(root, swarm)] if swarm
+             else sorted((root / "output").glob("lessons-*/lessons.jsonl")))
+    out = []
+    for f in files:
+        folder = f.parent.name[len("lessons-"):]
+        for n, r in read_rows(f):
+            reasons = ["not a JSON object"] if r is None else validate(r)
+            if reasons:
+                out.append({"file": str(f), "line": n, "swarm": folder,
+                            "reason": "; ".join(reasons)})
+    return out
+
+
 def emit(obj: dict, code: int) -> int:
     print(json.dumps(obj, ensure_ascii=False))
     return code

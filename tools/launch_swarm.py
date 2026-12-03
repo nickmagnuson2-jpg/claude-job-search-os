@@ -565,15 +565,33 @@ def lesson_problems(brief: Path, root: Path) -> list:
     when = launch_date(brief)
     rows = [r for r in sw.undisposed(root)
             if when is None or ll.swarm_date(r["swarm"], r["at"]) < when]
+    problems = []
+    # Fail closed (Codex 2207.F1, org ruling 2026-12-02): a row nobody can read cannot show a
+    # disposition, so an earlier swarm's corrupt row refuses the launch like an undisposed one.
+    # The swarm is the FOLDER's id, dated against the launch (or today, for an undated brief).
+    import datetime as _dt
+    ref_day = when or _dt.date.today().isoformat()
+    bad = []
+    for r in sw.invalid_rows(root):
+        d = ll.swarm_date(r["swarm"], ref_day)
+        if d and d >= ll.DISPOSITION_REQUIRED_FROM and (when is None or d < when):
+            bad.append(r)
+    if bad:
+        where = "; ".join(f"lessons-{r['swarm']}/lessons.jsonl:{r['line']} ({r['reason'][:80]})"
+                          for r in bad[:5])
+        problems.append(f"{len(bad)} lesson row(s) are unreadable or invalid, so their "
+                        f"disposition cannot be read: {where}. Repair each line by hand from "
+                        f"its session's report, then run PYTHONIOENCODING=utf-8 python3 "
+                        f"tools/swarm_lessons_write.py check")
     if not rows:
-        return []
+        return problems
     swarms = sorted({r["swarm"] for r in rows})
     first = "; ".join(f"lessons-{r['swarm']}/lessons.jsonl:{r['line']} ({r['session']})"
                       for r in rows[:5])
     scope = ("the brief folder has no date (swarm-MMDDYY), so every swarm since "
              f"{ll.DISPOSITION_REQUIRED_FROM} is checked" if when is None
              else f"swarms before {when}")
-    return [f"{len(rows)} lesson row(s) of {', '.join(swarms)} have no disposition ({scope}): "
+    return problems + [f"{len(rows)} lesson row(s) of {', '.join(swarms)} have no disposition ({scope}): "
             f"{first}. Dispose each: PYTHONIOENCODING=utf-8 python3 tools/swarm_lessons_write.py "
             f"dispose --swarm <S> --line <N> --session <name-ref> --disposition "
             f"<{'|'.join(ll.DISPOSITION_KINDS)}> --detail '<rule file, reason or evidence>' "
