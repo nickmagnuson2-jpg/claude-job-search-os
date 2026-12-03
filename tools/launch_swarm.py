@@ -543,12 +543,13 @@ def section_field_problems(s: "Section", root: Path) -> list:
 # never blocked by its own Run 1 lessons (org job-search-70, 2026-12-02). Rows of swarms dated before
 # learning_ledger.DISPOSITION_REQUIRED_FROM are exempt by id (org note 2199.F12). The vocabulary
 # and the reader are imported, never copied.
-_BRIEF_FOLDER_RE = re.compile(r"^(?:swarm|overnight)-(\d{2})(\d{2})(\d{2})$")
+# A same-day second swarm takes a letter (swarm-112926b, lessons-1129b): Fable diff F1.
+_BRIEF_FOLDER_RE = re.compile(r"^(?:swarm|overnight)-(\d{2})(\d{2})(\d{2})[a-z]?$")
 
 
 def launch_date(brief: Path) -> str | None:
     """ISO date of the brief's folder (output/swarm-MMDDYY/ or output/overnight-MMDDYY/), else None."""
-    m = _BRIEF_FOLDER_RE.match(Path(brief).parent.name)
+    m = _BRIEF_FOLDER_RE.match(Path(brief).resolve().parent.name)   # a relative brief.md: F2
     if not m:
         return None
     import datetime as _dt
@@ -574,15 +575,18 @@ def lesson_problems(brief: Path, root: Path) -> list:
     bad = []
     for r in sw.invalid_rows(root):
         d = ll.swarm_date(r["swarm"], ref_day)
-        if d and d >= ll.DISPOSITION_REQUIRED_FROM and (when is None or d < when):
+        # A folder id nobody can date (lessons-1302) cannot be shown to be exempt, so it
+        # refuses too (Fable diff F4): fail closed, as for the row itself.
+        if not d or (d >= ll.DISPOSITION_REQUIRED_FROM and (when is None or d < when)):
             bad.append(r)
     if bad:
         where = "; ".join(f"lessons-{r['swarm']}/lessons.jsonl:{r['line']} ({r['reason'][:80]})"
                           for r in bad[:5])
         problems.append(f"{len(bad)} lesson row(s) are unreadable or invalid, so their "
-                        f"disposition cannot be read: {where}. Repair each line by hand from "
-                        f"its session's report, then run PYTHONIOENCODING=utf-8 python3 "
-                        f"tools/swarm_lessons_write.py check")
+                        f"disposition cannot be read: {where}. The file is append-only: do not "
+                        f"edit it (a changed lesson line also detaches its dispose events). "
+                        f"Run PYTHONIOENCODING=utf-8 python3 tools/swarm_lessons_write.py "
+                        f"check and take each line to the swarm's org or to Nick")
     if not rows:
         return problems
     swarms = sorted({r["swarm"] for r in rows})

@@ -466,3 +466,18 @@ def test_an_already_disposed_lesson_is_never_bumped(tmp_path, mem):
     code, out, _ = run(["bump-from-lessons", "--repo-root", str(repo)], mem)
     assert code == 0 and out["bumped"] == [] and len(out["already_recorded"]) == 1
     assert text(mem) == before
+
+
+def test_a_validated_lesson_naming_a_rule_is_never_bumped(tmp_path, mem):
+    """Fable full-tip F4 (org ruling 2026-12-02): a validated lesson confirms an approach; it is
+    not a fire of the rule, so it goes to Nick and occurrences stay put."""
+    repo = _jsonl_repo(tmp_path, mem)
+    f = repo / "output" / "lessons-1202" / "lessons.jsonl"
+    row = json.loads(f.read_text(encoding="utf-8").splitlines()[0])
+    row["kind"] = "validated"
+    f.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    before = text(mem)
+    code, out, _ = run(["bump-from-lessons", "--repo-root", str(repo)], mem)
+    assert code == 0 and out["bumped"] == []
+    assert [x["ref"] for x in out["to_nick"]] == ["output/lessons-1202/lessons.jsonl:1"]
+    assert text(mem) == before

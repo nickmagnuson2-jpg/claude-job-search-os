@@ -328,6 +328,7 @@ def read_swarm_lessons(repo_root: Path, memory_dir: Path) -> list[dict]:
             dm = DATE_RE.search(str(row.get("at") or ""))
             disp = done.get(n)
             out.append({"lane": "swarm-lessons", "ref": f"{rel}:{n}", "what": str(row["lesson"])[:400],
+                        "kind": row.get("kind"),
                         "when": dm.group(1) if dm else "", "occurrences": 1,
                         "disposition": DISPOSITION_KINDS[disp["kind"]] if disp
                         else DISPOSITION_OPEN,
@@ -726,7 +727,7 @@ def dispose_main(argv: list[str]) -> int:
     items = _lesson_items(f.read_text(encoding="utf-8", errors="replace")) if f.is_file() else []
     n = int(mm.group(2))
     if not 1 <= n <= len(items):
-        return refuse(f"{a.ref}: no lesson item {n} (the file has {len(items)})")
+        return refuse(f"{a.ref}: no lesson item {n} in that file")
     sha = item_sha(items[n - 1])
     side_f = root / SIDECAR_REL
     side_f.parent.mkdir(parents=True, exist_ok=True)

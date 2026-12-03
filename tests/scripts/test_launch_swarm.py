@@ -1749,3 +1749,42 @@ def test_invalid_rows_lists_file_line_and_reason(tmp_path):
     rows = sw.invalid_rows(tmp_path)
     assert [(Path(r["file"]).parent.name, r["line"]) for r in rows] == [("lessons-1202", 1)]
     assert rows[0]["reason"]
+
+
+# --- Fable diff round (934ab801) F1 F2 F4 F7 F9, org ruling 2026-12-02: last fix round. ---
+
+def test_launch_date_reads_a_lettered_folder():
+    assert ls.launch_date(Path("output/swarm-120326b/brief.md")) == "2026-12-03"
+
+
+def test_run_2_of_a_lettered_swarm_is_not_refused_by_its_own_lessons(tmp_path):
+    _lesson_row(tmp_path, "1203b", "2026-12-03T23:00:00+00:00")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326b"), filled_template())
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_a_relative_brief_path_still_reads_its_folder_date(tmp_path, monkeypatch):
+    d = _swarm_dir(tmp_path, "swarm-120226")
+    monkeypatch.chdir(d)
+    assert ls.launch_date(Path("brief.md")) == "2026-12-02"
+
+
+def test_a_corrupt_row_in_an_undatable_folder_refuses(tmp_path):
+    _corrupt(tmp_path, "1302", "{not json")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326"), filled_template())
+    hits = [x for x in ls.brief_check(p, org="proj-org") if "unreadable or invalid" in x]
+    assert len(hits) == 1 and "lessons-1302/lessons.jsonl:1" in hits[0]
+
+
+def test_a_december_corrupt_row_refuses_a_january_launch(tmp_path):
+    _corrupt(tmp_path, "1231", "{not json")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-010227"), filled_template())
+    hits = [x for x in ls.brief_check(p, org="proj-org") if "unreadable or invalid" in x]
+    assert len(hits) == 1 and "lessons-1231" in hits[0]
+
+
+def test_the_corrupt_row_message_does_not_send_anyone_to_hand_edit(tmp_path):
+    _corrupt(tmp_path, "1202", "{not json")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326"), filled_template())
+    hit = [x for x in ls.brief_check(p, org="proj-org") if "unreadable or invalid" in x][0]
+    assert "by hand" not in hit and "append-only" in hit and "check" in hit

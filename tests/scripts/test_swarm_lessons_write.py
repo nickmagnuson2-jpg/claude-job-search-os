@@ -341,3 +341,12 @@ def test_dispose_refuses_an_empty_session_instead_of_writing_an_unreadable_event
     out = sw.dispose(tmp_path, "1202", 1, "", "drop", "x" * ll.MIN_DROP_REASON)
     assert out["action"] == "refused" and any("session" in r for r in out["reasons"])
     assert f.read_text(encoding="utf-8") == before
+
+
+def test_an_impossible_at_date_fails_validation():
+    """Fable diff F6 (2026-12-02): '2026-13-45T...' passed the regex, so swarm_date returned ''
+    and the row was exempt from the disposition gate instead of refused as invalid."""
+    import swarm_lessons_write as sw
+    row = {"at": "2026-13-45T00:00:00+00:00", "swarm": "1202", "session": "proj-a1-abc123",
+           "kind": "mistake", "lesson": "An example lesson long enough to pass."}
+    assert any(r.startswith("at:") for r in sw.validate(row))

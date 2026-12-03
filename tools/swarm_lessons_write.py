@@ -102,8 +102,15 @@ def validate(row) -> list[str]:
         reasons.append(f"rule: {row['rule']!r} is not a rule file name like feedback_x.md")
     if row.get("new_rule") and not RULE_RE.match(str(row["new_rule"])):
         reasons.append(f"new_rule: {row['new_rule']!r} is not a rule file name like feedback_x.md")
-    if row.get("at") and not re.match(r"^\d{4}-\d{2}-\d{2}T", str(row["at"])):
-        reasons.append("at: not an ISO timestamp")
+    if row.get("at"):
+        # Parsed, not only matched: '2026-13-45T..' passed the regex, then swarm_date could
+        # not date the row and it fell out of the disposition gate (Fable diff F6).
+        try:
+            if not re.match(r"^\d{4}-\d{2}-\d{2}T", str(row["at"])):
+                raise ValueError
+            datetime.fromisoformat(str(row["at"]))
+        except ValueError:
+            reasons.append("at: not an ISO timestamp")
     return reasons
 
 

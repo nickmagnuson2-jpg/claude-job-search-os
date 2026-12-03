@@ -78,7 +78,7 @@ def workstream_rulings(root: Path) -> list[dict]:
         return found
     for path in sorted(folder.glob("*.md")):
         stem = path.stem
-        rel = f"{WORKSTREAMS_REL}/{path.name}"
+        rel = (WORKSTREAMS_REL / path.name).as_posix()
         stamp = None
         section_seen: set[str] = set()
         fenced = False

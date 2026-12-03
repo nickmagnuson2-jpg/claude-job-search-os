@@ -196,6 +196,10 @@ def plan_lesson_bumps(repo_root: Path, memory_dir: Path) -> dict:
         if r["match"] != "exact":
             plan["to_nick"].append(dict(item, why="names more than one rule"))
             continue
+        if r.get("kind") == "validated":   # Fable full-tip F4, org ruling 2026-12-02
+            plan["to_nick"].append(dict(item, why="a validated lesson confirms the rule; "
+                                                  "it is not a fire of it"))
+            continue
         if NOT_A_FIRE_RE.search(r["what"]):
             plan["to_nick"].append(dict(item, why="the lesson proposes or creates the rule, "
                                                   "or says not to bump"))
