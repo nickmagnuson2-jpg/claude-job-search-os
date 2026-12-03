@@ -5,6 +5,7 @@ No test runs osascript or opens a window: the window list, the screen list and t
 opener are passed in as stubs.
 """
 import json
+import os
 import plistlib
 import shutil
 import subprocess
@@ -385,10 +386,40 @@ def test_main_runs_one_tick_and_prints_its_action(tmp_path, monkeypatch, capsys)
     assert datetime.fromisoformat(line.split(" ")[0]).tzinfo is not None
 
 
+def _stub_bin(tmp_path):
+    """A PATH dir whose osascript and open only append to a marker file. A subprocess of
+    the real script then cannot reach the system's osascript or open a browser, even under
+    a mutant that skips --status and runs a real tick (Codex 2270 P0, 2026-12-02)."""
+    bin_dir, marker = tmp_path / "stub-bin", tmp_path / "REAL-RUN-MARKER"
+    bin_dir.mkdir()
+    for name in ("osascript", "open"):
+        f = bin_dir / name
+        f.write_text(f'#!/bin/sh\necho "{name} $*" >> "{marker}"\nexit 0\n')
+        f.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}:/usr/bin:/bin"}
+    return env, marker
+
+
 def test_the_script_runs_main_when_executed(tmp_path):
-    # --status touches no browser, so running the file for real is safe here.
+    env, marker = _stub_bin(tmp_path)
+    root = tmp_path / "repo"
+    root.mkdir()
     p = subprocess.run([sys.executable, str(TOOLS / "morning_page_open.py"),
-                        "--repo-root", str(tmp_path), "--status"],
-                       capture_output=True, text=True, timeout=60)
+                        "--repo-root", str(root), "--status"],
+                       capture_output=True, text=True, timeout=60, env=env)
+    assert not marker.exists(), f"the script reached osascript or open: {marker.read_text()}"
     assert p.returncode == 0
     assert json.loads(p.stdout) == {"opened": False, "first": None}
+
+
+def test_the_stub_bin_catches_a_real_tick(tmp_path):
+    # The guard above must be able to fail: a tick run through the stub PATH, inside the
+    # open hours, reaches the stub osascript and leaves the marker.
+    env, marker = _stub_bin(tmp_path)
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import morning_page_open as m; "
+            "from datetime import datetime; "
+            "print(m.run(sys.argv[2], datetime(2026, 1, 7, 9, 0).astimezone()))")
+    p = subprocess.run([sys.executable, "-c", code, str(TOOLS), str(tmp_path / "repo")],
+                       capture_output=True, text=True, timeout=60, env=env)
+    assert p.returncode == 0, p.stderr
+    assert marker.exists() and marker.read_text().startswith("osascript ")
