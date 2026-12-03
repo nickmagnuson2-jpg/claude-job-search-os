@@ -24,6 +24,7 @@ feedback_verify_auto_capture_actually_fires (the capture fired; quality was the 
 Pure functions, stdlib only. No I/O.
 """
 import re
+import sys
 
 # tools/*.py actually invoked by python (not embedded in echo'd JSON/strings).
 SCRIPT_RE = re.compile(
@@ -60,6 +61,9 @@ _STDLIB_NOISE = {
     "pathlib", "time", "math", "collections", "itertools", "functools",
     "argparse", "typing", "io", "csv", "random", "string", "hashlib",
 }
+# L3 1202 (replay-38: #89 ast, #327 zipfile, #97 importlib): any standard-library module is
+# noise for the import rule, not only the 21 above. sys.stdlib_module_names exists from 3.10.
+_STDLIB_NOISE = _STDLIB_NOISE | set(getattr(sys, "stdlib_module_names", ()))
 
 # Recognizable error signal in free text. Used to gate the PostToolUseFailure
 # exit-code-unknown fallback (see looks_like_real_error): a chained/piped bash
@@ -183,6 +187,30 @@ def _inline_c_body(command: str) -> str:
     return rest
 
 
+# L3 1202 C2: a frame inside the interpreter's own library is never the surface. Matched by
+# path shape, not by this interpreter's sysconfig, because the traceback may come from another
+# Python (Homebrew 3.13 frames read by a 3.12 hook).
+_STDLIB_FRAME_RE = re.compile(r"/lib/python\d+(?:\.\d+)?/|/site-packages/|/dist-packages/")
+
+
+def user_frame(files: list) -> "str | None":
+    """Deepest traceback frame that is the user's code, as a lowercased basename, else None.
+
+    Drops frames under a Python lib directory (stdlib), any site-packages/dist-packages, a
+    <frozen ...> or <string>/<stdin> pseudo-file, and the capture scripts in EXCLUDE_SCRIPTS.
+    Before this, the deepest frame won with no filter, so json/decoder.py and
+    log_tool_failure.py became surfaces (15 records, 117 occurrences, inventory C2)."""
+    for f in reversed(files or []):
+        path = f.replace("\\", "/")
+        if path.startswith("<") or _STDLIB_FRAME_RE.search(path):
+            continue
+        name = path.rsplit("/", 1)[-1].lower()
+        if name in EXCLUDE_SCRIPTS:
+            continue
+        return name
+    return None
+
+
 def _attribute_from_body(error_text: str, body: str, fallback: str) -> str:
     """Shared attribution logic for any inline-python invocation shape once its
     script BODY has been extracted (whether from `-c '...'` or a heredoc):
@@ -190,9 +218,9 @@ def _attribute_from_body(error_text: str, body: str, fallback: str) -> str:
     2. Else the first NON-stdlib imported module in the body.
     3. Else `fallback` (a shape-specific label, so a -c failure and a heredoc
        failure with no imports don't collide into one indistinguishable row)."""
-    files = _TRACEBACK_PYFILE_RE.findall(error_text or "")
-    if files:
-        return files[-1].rsplit("/", 1)[-1].lower()
+    frame = user_frame(_TRACEBACK_PYFILE_RE.findall(error_text or ""))
+    if frame:
+        return frame
     mods = _imported_modules(body)
     non_std = [m for m in mods if m.lower() not in _STDLIB_NOISE]
     if non_std:
@@ -296,7 +324,9 @@ _HARNESS_KINDS = (
                               r"verdict|temporarily unavailable, so auto mode", re.IGNORECASE)),
     ("permission", re.compile(r"\bPermission to use \S+.*\bhas been denied|requires approval|"
                               r"can't be checked before it runs|was blocked\. For security|"
-                              r"Contains brace with quote character|<tool_use_error>Blocked:",
+                              r"Contains brace with quote character|<tool_use_error>Blocked:|"
+                              # L3 1202 C1: 41 occurrences filed on the script before this.
+                              r"denied by a built-in Claude Code safety check",
                               re.IGNORECASE | re.DOTALL)),
     ("user", re.compile(r"user (?:doesn't|does not) want to proceed|tool use was rejected|"
                         r"Request interrupted by user", re.IGNORECASE)),
@@ -469,13 +499,19 @@ def derive_nature(error_text: str, tag: str = "auto") -> str:
             lines.pop()
         nature = lines[-1] if lines else error_text[:200]
     else:
-        nature = ""
-        for line in error_text.splitlines():
-            line = line.strip()
-            if not line or line.startswith("Exit code "):
-                continue
-            nature = line
-            break
+        # L3 1202 C4: the first line is often benign output (`date; cmd` puts the date
+        # first). Take the first line with an error signal; else the first content line.
+        candidates = [ln.strip() for ln in error_text.splitlines()
+                      if ln.strip() and not ln.strip().startswith("Exit code ")
+                      and not re.match(r"^(Shell cwd was reset|</?error>)", ln.strip(),
+                                       re.IGNORECASE)]
+        signal = [ln for ln in candidates if _ERROR_SIGNAL_RE.search(ln)]
+        nature = signal[0] if signal else (candidates[0] if candidates else "")
+        if not nature:
+            # Only an exit line and harness footers: the exit line says more than the footer.
+            exits = [ln.strip() for ln in error_text.splitlines()
+                     if ln.strip().startswith("Exit code ")]
+            nature = exits[0] if exits else ""
         if not nature:
             nature = error_text[:200]
     nature = nature[:200].replace("|", "/").replace("\n", " ").replace("\r", " ")

@@ -57,6 +57,143 @@ DISPOSITION_OPEN = "open"
 DISPOSITION_DONE = "promoted"
 DISPOSITION_TERMINAL = "terminal"
 
+# ---------------------------------------------------------------- disposition vocabulary
+# THE ONE DEFINITION (L3, swarm 120226; Nick 2026-12-02 14:22 item 5: "disposition required for
+# every lesson at swarm close-out"; item 7: "fix the structural causes that cause lessons to be
+# captured but never closed"). swarm_lessons_write and launch_swarm import these names; a
+# single-source test pins that neither defines its own copy.
+#   kind      detail it requires                      the record then reads as
+#   bump      the rule file it is a fire of           promoted (memory_write bumps the count)
+#   new-rule  the rule file name it should become     promoted (a rule to write)
+#   skill     the skill or backlog row it routes to   promoted (a step to add)
+#   drop      the reason it needs no action           terminal
+#   fixed     a commit sha or file:line that fixed it terminal
+DISPOSITION_KINDS = {
+    "bump": DISPOSITION_DONE,
+    "new-rule": DISPOSITION_DONE,
+    "skill": DISPOSITION_DONE,
+    "drop": DISPOSITION_TERMINAL,
+    "fixed": DISPOSITION_TERMINAL,
+}
+# The one kind that claims a fire was counted; writers check its evidence (lesson_cited).
+DISPOSITION_BUMP = "bump"
+assert DISPOSITION_BUMP in DISPOSITION_KINDS
+_RULE_FILE_RE = re.compile(r"^(?:feedback|reference|project|user)_[a-z0-9_]+\.md$")
+_EVIDENCE_RE = re.compile(r"\b[0-9a-f]{7,40}\b|\S+:\d+")
+MIN_DROP_REASON = 12
+# Lessons of swarms dated on or after this day need a disposition before the next launch
+# (org note 2199.F12: old rows are defined by swarm id, never by the field being absent).
+DISPOSITION_REQUIRED_FROM = "2026-12-02"
+SEAL_TAG = "learning_ledger.disposition.v1"
+
+
+def disposition_defects(kind: str, detail: str) -> list[str]:
+    """Every reason a (kind, detail) pair is not a valid disposition; [] when it is."""
+    detail = (detail or "").strip()
+    if kind not in DISPOSITION_KINDS:
+        return [f"disposition: {kind!r} is not one of {'|'.join(DISPOSITION_KINDS)}"]
+    if not detail:
+        return [f"disposition {kind}: detail missing"]
+    if kind in ("bump", "new-rule") and not _RULE_FILE_RE.match(detail):
+        return [f"disposition {kind}: {detail!r} is not a rule file name like feedback_x.md"]
+    if kind == "drop" and len(detail) < MIN_DROP_REASON:
+        return [f"disposition drop: reason under {MIN_DROP_REASON} characters"]
+    if kind == "fixed" and not _EVIDENCE_RE.search(detail):
+        return ["disposition fixed: evidence must name a commit sha or file:line"]
+    return []
+
+
+def _canonical(obj) -> bytes:
+    return json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def seal(fields: dict) -> str:
+    """The seal a writer stamps on a disposition: sha256 over the tag and the canonical fields
+    (every key but `seal`). A hand edit that adds or changes a disposition without going through
+    a writer does not carry a matching seal, so the record still reads as open."""
+    import hashlib
+    body = {k: v for k, v in fields.items() if k != "seal"}
+    return hashlib.sha256(SEAL_TAG.encode() + b"\0" + _canonical(body)).hexdigest()
+
+
+def sealed_disposition(d) -> dict | None:
+    """The disposition dict if it is well formed and its seal matches, else None."""
+    if not isinstance(d, dict):
+        return None
+    if disposition_defects(str(d.get("kind") or ""), str(d.get("detail") or "")):
+        return None
+    if d.get("seal") != seal(d):
+        return None
+    return d
+
+
+def make_disposition(kind: str, detail: str, session: str, at: str, **extra) -> dict:
+    """A sealed disposition. Callers check disposition_defects first."""
+    d = {"kind": kind, "detail": detail.strip(), "session": session, "at": at, **extra}
+    d["seal"] = seal(d)
+    return d
+
+
+def lesson_cited(body: str, ref: str) -> bool:
+    """True when a rule body records a fire of this swarm lesson: its ref, or its swarm folder
+    as a whole name (lessons-1129 never matches lessons-1129b). The ONE evidence test:
+    memory_write's planner and swarm_lessons_write's bump refusal both call it, so what the
+    writer accepts as evidence is exactly what the planner treats as already counted
+    (Fable 2229.F1 and 2244.F1, org ruling 2026-12-02)."""
+    folder = ref.split("/")[1] if ref.count("/") >= 2 else ref
+    return ref in body or bool(re.search(rf"{re.escape(folder)}(?![A-Za-z0-9])", body))
+
+
+def item_sha(text: str) -> str:
+    import hashlib
+    return hashlib.sha256((text or "").strip().encode("utf-8")).hexdigest()[:16]
+
+
+def swarm_date(swarm: str, at: str) -> str:
+    """The ISO date of swarm id MMDD[x], year taken from the row's `at` (a swarm dated after its
+    own row, as 1231 read from a January row, is last year's)."""
+    import datetime as _dt
+    m = re.fullmatch(r"(\d{2})(\d{2})[a-z]?", str(swarm or ""))
+    am = re.match(r"(\d{4})-(\d{2})-(\d{2})", str(at or ""))
+    if not m or not am:
+        return ""
+    year = int(am.group(1))
+    try:
+        d = _dt.date(year, int(m.group(1)), int(m.group(2)))
+        if d > _dt.date(year, int(am.group(2)), int(am.group(3))) + _dt.timedelta(days=1):
+            d = _dt.date(year - 1, int(m.group(1)), int(m.group(2)))
+    except ValueError:
+        return ""
+    return d.isoformat()
+
+
+def requires_disposition(swarm: str, at: str) -> bool:
+    d = swarm_date(swarm, at)
+    return bool(d) and d >= DISPOSITION_REQUIRED_FROM
+
+
+# The sidecar for records whose own store has no disposition field (the hand-written markdown
+# lessons under output/lessons-*/). Keyed by lane, ref and the item's sha: if the item's text
+# changes, the old disposition no longer applies and the item reads open again.
+SIDECAR_REL = Path("output") / "learning-dispositions.jsonl"
+
+
+def read_sidecar(repo_root: Path) -> dict:
+    """{(lane, ref, sha): sealed disposition}; a row with a bad seal is ignored."""
+    f = repo_root / SIDECAR_REL
+    out: dict = {}
+    if not f.is_file():
+        return out
+    for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        d = sealed_disposition(row) if isinstance(row, dict) else None
+        if d and d.get("lane") and d.get("ref") and d.get("sha"):
+            out[(d["lane"], d["ref"], d["sha"])] = d
+    return out
+
 
 def _row_cells(line: str) -> list[str]:
     """Split a markdown table row into cells. Returns [] for separators and non-rows."""
@@ -153,6 +290,7 @@ def read_swarm_lessons(repo_root: Path, memory_dir: Path) -> list[dict]:
     and due stays learning_state's verdict on that rule. `rule`/`match` carry exact_rule_match."""
     import swarm_lessons_write as sw
     out = []
+    side = read_sidecar(repo_root)
     for d in sorted((repo_root / "output").glob("lessons-*")):
         if not d.is_dir():
             continue
@@ -166,19 +304,30 @@ def read_swarm_lessons(repo_root: Path, memory_dir: Path) -> list[dict]:
             rel = f.relative_to(repo_root).as_posix()
             for n, item in enumerate(_lesson_items(text), 1):
                 match, rule = exact_rule_match(item, memory_dir)
-                out.append({"lane": "swarm-lessons", "ref": f"{rel}#{n}", "what": item[:400],
-                            "when": when, "occurrences": 1, "disposition": DISPOSITION_OPEN,
+                ref = f"{rel}#{n}"
+                disp = side.get(("swarm-lessons", ref, item_sha(item)))
+                out.append({"lane": "swarm-lessons", "ref": ref, "what": item[:400],
+                            "when": when, "occurrences": 1,
+                            "disposition_kind": disp["kind"] if disp else None,
+                        "disposition": DISPOSITION_KINDS[disp["kind"]] if disp
+                            else DISPOSITION_OPEN,
                             "due": False, "rule": rule, "match": match,
-                            "evidence": f"exact: {rule}" if rule else f"rule match: {match}"})
+                            "evidence": (f"disposed {disp['kind']}: {disp['detail']}" if disp
+                                         else f"exact: {rule}" if rule
+                                         else f"rule match: {match}")})
         j = d / "lessons.jsonl"
         if not j.is_file():
             continue
         rel = j.relative_to(repo_root).as_posix()
+        rows = sw.read_rows(j)
+        done = sw.dispositions(rows)
         for n, line in enumerate(j.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
             if not line.strip():
                 continue
             try:
                 row = json.loads(line)
+                if sw.is_event(row) and not sw.validate(row):
+                    continue   # a dispose event is joined onto its lesson, not a record
                 bad = sw.validate(row)   # the writer's own schema check, not a second one
                 if bad:
                     raise ValueError("; ".join(bad))
@@ -191,11 +340,17 @@ def read_swarm_lessons(repo_root: Path, memory_dir: Path) -> list[dict]:
             named = row.get("rule") or ""
             match, rule = exact_rule_match(f"{named} {'' if named else row['lesson']}", memory_dir)
             dm = DATE_RE.search(str(row.get("at") or ""))
+            disp = done.get(n)
             out.append({"lane": "swarm-lessons", "ref": f"{rel}:{n}", "what": str(row["lesson"])[:400],
+                        "kind": row.get("kind"),
                         "when": dm.group(1) if dm else "", "occurrences": 1,
-                        "disposition": DISPOSITION_OPEN, "due": False, "rule": rule,
-                        "match": match,
-                        "evidence": f"exact: {rule}" if rule else f"rule match: {match}"})
+                        "disposition_kind": disp["kind"] if disp else None,
+                        "disposition": DISPOSITION_KINDS[disp["kind"]] if disp
+                        else DISPOSITION_OPEN,
+                        "due": False, "rule": rule, "match": match,
+                        "evidence": (f"disposed {disp['kind']}: {disp['detail']}" if disp
+                                     else f"exact: {rule}" if rule
+                                     else f"rule match: {match}")})
     return out
 
 
@@ -378,7 +533,38 @@ def read_rulings(repo_root: Path) -> list[dict]:
 
 
 ALL_LANES = ("memory", "lessons-1", "lessons-2", "friction", "anti-pattern", "rulings",
-             "swarm-lessons")
+             "swarm-lessons", "detector")
+
+# The detector lane (L3 unit 9; kb-deep-dive F7, K4 unit 3): the nightly detector_run writes its
+# full report to output/detector-runs/<date>.json; this reads the NEWEST file, one record per
+# proposed fire. Read-only and never due: a fire is a proposed bump, and any bump stays Nick's
+# (kb-deep-dive decision 3).
+DETECTOR_DIR_REL = Path("output") / "detector-runs"
+
+
+def read_detector(repo_root: Path) -> list[dict]:
+    folder = repo_root / DETECTOR_DIR_REL
+    files = sorted(f for f in folder.glob("*.json")
+                   if re.fullmatch(r"\d{4}-\d{2}-\d{2}", f.stem)) if folder.is_dir() else []
+    if not files:
+        return []
+    newest = files[-1]
+    rel = newest.relative_to(repo_root).as_posix()
+    try:
+        report = json.loads(newest.read_text(encoding="utf-8"))
+        fires = report["fires"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return [{"lane": "detector", "ref": rel, "what": "", "when": newest.stem,
+                 "occurrences": 0, "disposition": DISPOSITION_OPEN, "due": False,
+                 "evidence": f"defect: {rel} unreadable ({type(exc).__name__})"}]
+    out = []
+    for f in fires:
+        out.append({"lane": "detector", "ref": f"{f.get('rule')}:{f.get('key') or f.get('session')}",
+                    "what": str(f.get("match") or f.get("line") or "")[:200],
+                    "when": newest.stem, "occurrences": 1, "disposition": DISPOSITION_OPEN,
+                    "due": False, "rule": f.get("rule"),
+                    "evidence": f"proposed fire of {f.get('rule')} in {f.get('session')} ({rel})"})
+    return out
 
 
 def absent_lanes(repo_root: Path, memory_dir: Path) -> list[str]:
@@ -395,6 +581,8 @@ def absent_lanes(repo_root: Path, memory_dir: Path) -> list[str]:
         out.append("anti-pattern")
     if not any(d.is_dir() for d in (repo_root / "output").glob("lessons-*")):
         out.append("swarm-lessons")
+    if not (repo_root / DETECTOR_DIR_REL).is_dir():
+        out.append("detector")
     try:
         if not dw.paths(dw.resolve_main(repo_root))["questions"].is_file():
             out.append("rulings")
@@ -409,7 +597,8 @@ def collect(repo_root: Path, memory_dir: Path) -> dict:
                + read_friction(repo_root / "memory" / "friction-log.md")
                + read_antipatterns(repo_root / "coaching" / "anti-pattern-tracker.md")
                + read_rulings(repo_root)
-               + read_swarm_lessons(repo_root, memory_dir))
+               + read_swarm_lessons(repo_root, memory_dir)
+               + read_detector(repo_root))
     lanes: dict[str, dict] = {}
     for r in records:
         s = lanes.setdefault(r["lane"], {"records": 0, "open": 0, "due": 0, "promoted": 0,
@@ -430,7 +619,165 @@ def collect(repo_root: Path, memory_dir: Path) -> dict:
             "due_total": sum(v["due"] for v in lanes.values()), "absent": absent}
 
 
+# ---------------------------------------------------------------- snapshot and flow
+# due_total is a stock. A loop that captures faster than it closes shows nothing until the stock
+# is large (promotions 60 in October, 8 in November: kb-deep-dive.md section 2). The flow is
+# per lane: captured_7d (refs present now and absent from the baseline) and closed_7d (refs open
+# in the baseline and closed now, or new and already closed). L3 unit 5, swarm 120226.
+SNAPSHOT_DIR_REL = Path("output") / "learning-snapshots"
+FLOW_DAYS = 7
+
+
+def snapshot_payload(report: dict, today: str) -> dict:
+    lanes: dict = {}
+    for r in report["records"]:
+        side = "open" if r["disposition"] == DISPOSITION_OPEN else "closed"
+        lanes.setdefault(r["lane"], {"open": set(), "closed": set()})[side].add(r["ref"])
+    return {"date": today, "due_total": report.get("due_total", 0),
+            "lanes": {k: {"open": sorted(v["open"]), "closed": sorted(v["closed"])}
+                      for k, v in sorted(lanes.items())}}
+
+
+def flow(now: dict, old: dict) -> dict:
+    out = {}
+    for lane, cur in now["lanes"].items():
+        base = old["lanes"].get(lane, {"open": [], "closed": []})
+        before = set(base["open"]) | set(base["closed"])
+        was_open = set(base["open"])
+        closed_now = set(cur["closed"])
+        captured = (set(cur["open"]) | closed_now) - before
+        closed = (closed_now & was_open) | (closed_now & captured)
+        out[lane] = {"captured_7d": len(captured), "closed_7d": len(closed)}
+    return {"baseline": old["date"], "lanes": out}
+
+
+def _baseline(folder: Path, today: str) -> dict | None:
+    """The newest snapshot dated at least FLOW_DAYS before today, or None."""
+    import datetime as _dt
+    cutoff = (_dt.date.fromisoformat(today) - _dt.timedelta(days=FLOW_DAYS)).isoformat()
+    if not folder.is_dir():
+        return None
+    dated = sorted(f for f in folder.glob("*.json")
+                   if re.fullmatch(r"\d{4}-\d{2}-\d{2}", f.stem) and f.stem <= cutoff)
+    for f in reversed(dated):
+        try:
+            return json.loads(f.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            continue
+    return None
+
+
+def flow_report(repo_root: Path, now: dict) -> dict:
+    old = _baseline(repo_root / SNAPSHOT_DIR_REL, now["date"])
+    if old is None:
+        return {"date": now["date"], "baseline": None, "lanes": None,
+                "reason": f"no snapshot {FLOW_DAYS}+ days old in {SNAPSHOT_DIR_REL}"}
+    return {"date": now["date"], **flow(now, old)}
+
+
+def write_snapshot(repo_root: Path, now: dict) -> dict:
+    """Write today's snapshot (same day overwrites) and return the flow against the baseline."""
+    folder = repo_root / SNAPSHOT_DIR_REL
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"{now['date']}.json"
+    tmp = target.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(now, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(target)
+    return {"snapshot": str(target), **flow_report(repo_root, now)}
+
+
+# Lanes whose own store has a writer that closes a record; dispose names it and refuses.
+OTHER_WRITERS = {
+    "friction": "tools/friction_log.py resolve",
+    "memory": "tools/memory_write.py",
+    "rulings": "tools/decision_write.py close-candidate",
+    "lessons-1": "memory/lessons.md Section 2 Promoted cell",
+    "lessons-2": "memory/lessons.md Section 2 Promoted cell",
+    "anti-pattern": "coaching/anti-pattern-tracker.md **Status:** line",
+}
+
+
+def dispose_main(argv: list[str]) -> int:
+    """learning_ledger.py dispose --lane swarm-lessons --ref REF --disposition K --detail D
+    --session X [--repo-root R]. A jsonl ref (`output/lessons-S/lessons.jsonl:N`) goes through
+    swarm_lessons_write's dispose; a markdown ref (`output/lessons-S/<file>.md#N`) is written to
+    the sidecar, keyed by lane, ref and the item's current sha. Prints one JSON object."""
+    import swarm_lessons_write as sw
+    from vault_paths import main_checkout
+    ap = argparse.ArgumentParser(prog="learning_ledger.py dispose")
+    ap.add_argument("--lane", required=True)
+    ap.add_argument("--ref", required=True)
+    ap.add_argument("--disposition", required=True)
+    ap.add_argument("--detail", required=True)
+    ap.add_argument("--session", required=True)
+    ap.add_argument("--repo-root", type=Path, default=None)
+    ap.add_argument("--memory-dir", type=Path, default=None,
+                    help="where a bump disposition's rule file is read (default: the live tier)")
+    ap.add_argument("--replace", action="store_true")
+    a = ap.parse_args(argv)
+    root = a.repo_root or main_checkout(REPO_ROOT)
+
+    def refuse(*reasons):
+        print(json.dumps({"action": "refused", "reasons": list(reasons)}))
+        return 1
+
+    if a.lane in OTHER_WRITERS:
+        return refuse(f"lane {a.lane} has its own writer: {OTHER_WRITERS[a.lane]}")
+    if a.lane != "swarm-lessons":
+        return refuse(f"unknown lane {a.lane!r}")
+    bad = disposition_defects(a.disposition, a.detail)
+    if bad:
+        return refuse(*bad)
+    form = sw.session_form_defect({"session": a.session})
+    if form:
+        return refuse(form)
+    jm = re.fullmatch(r"output/lessons-([0-9a-z]+)/lessons\.jsonl:(\d+)", a.ref)
+    if jm:
+        argv2 = ["--root", str(root)] + (["--memory-dir", str(a.memory_dir)] if a.memory_dir
+                                          else [])
+        argv2 += ["dispose", "--swarm", jm.group(1), "--line", jm.group(2),
+                 "--session", a.session, "--disposition", a.disposition, "--detail", a.detail]
+        return sw.main(argv2 + (["--replace"] if a.replace else []))
+    mm = re.fullmatch(r"(output/lessons-[0-9a-z]+/[^/#]+\.md)#(\d+)", a.ref)
+    if not mm:
+        return refuse(f"ref {a.ref!r} is not output/lessons-S/lessons.jsonl:N or "
+                      "output/lessons-S/<file>.md#N")
+    f = root / mm.group(1)
+    items = _lesson_items(f.read_text(encoding="utf-8", errors="replace")) if f.is_file() else []
+    n = int(mm.group(2))
+    if not 1 <= n <= len(items):
+        return refuse(f"{a.ref}: no lesson item {n} in that file")
+    sha = item_sha(items[n - 1])
+    if a.disposition == DISPOSITION_BUMP:
+        # The same evidence check as swarm_lessons_write's writer: the planner reads any
+        # disposed lesson as recorded, so an unbacked bump here would lose the bump
+        # (Fable 2260.F1, regression of 291092bb, org ruling 2026-12-02).
+        why = sw.bump_evidence_defect(a.memory_dir, a.detail.strip(), a.ref)
+        if why:
+            return refuse(why)
+    side_f = root / SIDECAR_REL
+    side_f.parent.mkdir(parents=True, exist_ok=True)
+    import inbox_lock
+    from datetime import datetime, timezone
+    try:
+        with inbox_lock.file_lock(side_f):
+            if ("swarm-lessons", a.ref, sha) in read_sidecar(root) and not a.replace:
+                return refuse(f"{a.ref} already has a disposition; pass --replace to supersede")
+            at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            row = make_disposition(a.disposition, a.detail, a.session, at,
+                                   lane="swarm-lessons", ref=a.ref, sha=sha)
+            with side_f.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except inbox_lock.LockTimeout as exc:
+        return refuse(f"locked by another writer: {exc}")
+    print(json.dumps({"action": "disposed", "ref": a.ref, "sha": sha,
+                      "reads_as": DISPOSITION_KINDS[a.disposition], "file": str(side_f)}))
+    return 0
+
+
 def main(argv: list[str]) -> int:
+    if argv and argv[0] == "dispose":
+        return dispose_main(argv[1:])
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--memory-dir", required=True, type=Path)
     ap.add_argument("--repo-root", type=Path, default=REPO_ROOT)
@@ -439,9 +786,22 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--summary", action="store_true",
                     help="with --json: the per-lane counts and due_total only, no records "
                          "(what standup_collect reads)")
+    ap.add_argument("--snapshot", action="store_true",
+                    help="write output/learning-snapshots/<today>.json and print the 7-day flow")
+    ap.add_argument("--flow", action="store_true",
+                    help="print the 7-day flow against the newest snapshot 7+ days old; writes nothing")
+    ap.add_argument("--today", default=None, help="YYYY-MM-DD (tests); default: today")
     args = ap.parse_args(argv)
 
     report = collect(args.repo_root, args.memory_dir)
+    if args.snapshot or args.flow:
+        import datetime as _dt
+        today = args.today or _dt.date.today().isoformat()
+        now = snapshot_payload(report, today)
+        out = write_snapshot(args.repo_root, now) if args.snapshot \
+            else flow_report(args.repo_root, now)
+        print(json.dumps(out, indent=2))
+        return 0
 
     if args.json and args.summary:
         print(json.dumps({k: report[k] for k in ("total", "lanes", "due_total", "absent")},

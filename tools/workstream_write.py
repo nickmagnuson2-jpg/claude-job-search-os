@@ -4,6 +4,7 @@ the clock by this script, never typed.
 
     add-section FILE --title TITLE (--body-file PATH | --body TEXT | --body-file -)
     add-next    FILE --action TEXT --done-when TEXT
+    set-field   FILE --field NAME --value TEXT
 
 Writes, at the end of FILE:
 
@@ -32,6 +33,15 @@ refused rather than appended to. The item is inserted as text just before the li
 checked to equal the old items plus the new one, with every original byte still in place. The
 read-modify-write runs under inbox_lock.atomic_update, which retries when a lock-unaware writer
 (a `cat >>`) changes the file mid-transform.
+
+SET-FIELD (L3, swarm 120226) replaces the value of ONE existing row of the header table (the
+first `| Field | Value |` table, read by workstream_state.read_header, imported). Header rows had
+no writer: on 2026-12-02 the org applied the knowledge-base header's Probe row by hand. It
+refuses a field the table does not already have (creating a row is a registry decision), a
+field with two rows, and a value with a line break; a pipe in the value is written as a backslash-escaped pipe. Only
+that one line changes: the result is re-parsed and checked to differ from the old text in that
+line alone, with the row reading back as the value given. A row inside the STATE-BLOCK is never
+read or touched (read_header blanks it). Runs under inbox_lock.atomic_update.
 
 Scope: FILE must already exist, end in .md, and sit in a directory named data/workstreams.
 Creating a workstream is a registry decision, not a log entry.
@@ -261,6 +271,61 @@ def add_next(path: Path, action: str, done_when: str) -> dict:
             "attempts": res["attempts"]}
 
 
+def _set_row(text: str, field: str, value: str) -> tuple[str, str]:
+    """(new text, old value) with header row `field` set to `value`, or WriteError. Pure."""
+    header = _ws.read_header(text)
+    if not header["table"]:
+        raise WriteError("no_header", "the file has no | Field | Value | header table")
+    if field in header["duplicates"]:
+        raise WriteError("duplicate_field", f"the header has more than one {field!r} row; "
+                         "fix the table by hand first")
+    if field not in header["rows"]:
+        raise WriteError("unknown_field", f"the header has no {field!r} row (rows: "
+                         f"{', '.join(header['rows'])}); adding a row is a registry decision")
+    raw = text.splitlines(keepends=True)
+    i = header["line"][field] - 1
+    eol = "\n" if raw[i].endswith("\n") else ""
+    cell = value.replace("|", "\\|")
+    raw[i] = f"| **{field}** | {cell} |{eol}"
+    new = "".join(raw)
+    old_lines, new_lines = text.splitlines(), new.splitlines()
+    changed = [k for k, (a, b) in enumerate(zip(old_lines, new_lines)) if a != b]
+    after = _ws.read_header(new)
+    if (len(old_lines) != len(new_lines) or changed not in ([], [i])
+            or after["rows"].get(field) != value or after["duplicates"]
+            or set(after["rows"]) != set(header["rows"])):
+        raise WriteError("set_unverified", "the edited table did not re-parse to the old rows "
+                         "with only this value changed; nothing was written")
+    return new, header["rows"][field]
+
+
+def set_field(path: Path, field: str, value: str) -> dict:
+    target = check_target(path)
+    field = (field or "").strip()
+    value = (value or "").strip()
+    if not field:
+        raise WriteError("empty_field", "--field is empty")
+    if not value:
+        raise WriteError("empty_value", "--value is empty")
+    if "\n" in value or "\r" in value:
+        raise WriteError("multiline_value", "a header value is one line")
+    seen = {}
+
+    def transform(text: str) -> str:
+        new, old = _set_row(text, field, value)
+        seen["old"] = old
+        return new
+
+    try:
+        res = atomic_update(target, transform, timeout=LOCK_TIMEOUT_S)
+    except LockTimeout as e:
+        raise WriteError("lock_timeout", str(e)) from None
+    except ConcurrentModification as e:
+        raise WriteError("concurrent_modification", str(e)) from None
+    return {"status": "ok", "file": str(target), "field": field, "old": seen["old"],
+            "new": value, "attempts": res["attempts"]}
+
+
 def _ends_with_newline(path: Path) -> bool:
     with path.open("rb") as f:
         f.seek(-1, os.SEEK_END)
@@ -291,9 +356,15 @@ def main(argv: list[str] | None = None) -> int:
     nxt.add_argument("file")
     nxt.add_argument("--action", required=True)
     nxt.add_argument("--done-when", required=True)
+    sf = sub.add_parser("set-field")
+    sf.add_argument("file")
+    sf.add_argument("--field", required=True)
+    sf.add_argument("--value", required=True)
     args = ap.parse_args(argv)
     try:
-        if args.command == "add-next":
+        if args.command == "set-field":
+            result = set_field(Path(args.file), args.field, args.value)
+        elif args.command == "add-next":
             result = add_next(Path(args.file), args.action, args.done_when)
         else:
             result = add_section(Path(args.file), args.title, _read_body(args))

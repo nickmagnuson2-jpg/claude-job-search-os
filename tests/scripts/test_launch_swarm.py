@@ -1611,3 +1611,215 @@ def test_write_org_cron_says_what_it_did(tmp_path):
     assert first == f"wrote {prompts / ls.ORG_CRON_FILE}"
     assert ls.write_org_cron(prompts, "proj-org", tmp_path, brief, "output/swarm-010126/brief.md") \
         == f"kept existing {prompts / ls.ORG_CRON_FILE}"
+
+
+# ---------------------------------------------------------------- L3 unit 7 (swarm 120226)
+# Nick 2026-12-02 14:22 item 5: a disposition for every lesson at swarm close-out, and the next
+# swarm cannot launch while the previous one left a lesson without one. Old rows are exempt by
+# swarm id (before 1202), never by the field being absent (org note 2199.F12).
+
+def _lesson_row(root: Path, swarm: str, at: str, disposed: bool = False) -> None:
+    import json
+    sys.path.insert(0, str(ROOT / "tools"))
+    import learning_ledger as ll
+    row = {"at": at, "swarm": swarm, "session": "proj-a1-abc123", "kind": "mistake",
+           "lesson": "Reported a count without naming its denominator."}
+    if disposed:
+        row["disposition"] = ll.make_disposition("drop", "a recurrence of an existing rule",
+                                                 "proj-a1-abc123", at)
+    f = root / "output" / f"lessons-{swarm}" / "lessons.jsonl"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    with f.open("a") as fh:
+        fh.write(json.dumps(row) + "\n")
+
+
+def _swarm_dir(root: Path, name: str) -> Path:
+    d = root / "output" / name
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "NEEDS-OWNER.md").write_text("# Needs owner\n")
+    ws = root / "data" / "workstreams"
+    ws.mkdir(parents=True, exist_ok=True)
+    (ws / "filled.md").write_text("# filled\n")
+    return d
+
+
+def test_a_later_swarm_is_refused_while_an_earlier_1202_lesson_is_undisposed(tmp_path):
+    _lesson_row(tmp_path, "1202", "2026-12-02T23:00:00+00:00")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326"), filled_template())
+    hits = [x for x in ls.brief_check(p, org="proj-org") if "disposition" in x]
+    assert len(hits) == 1
+    assert "lessons-1202" in hits[0] and "swarm_lessons_write.py" in hits[0] and "dispose" in hits[0]
+
+
+def test_run_2_of_the_same_swarm_is_not_blocked_by_its_own_run_1_lessons(tmp_path):
+    _lesson_row(tmp_path, "1202", "2026-12-02T23:00:00+00:00")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120226"), filled_template())
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_a_disposed_1202_lesson_lets_a_later_launch_through(tmp_path):
+    _lesson_row(tmp_path, "1202", "2026-12-02T23:00:00+00:00", disposed=True)
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326"), filled_template())
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_an_older_swarm_without_dispositions_does_not_refuse(tmp_path):
+    _lesson_row(tmp_path, "1129b", "2026-11-29T10:00:00+00:00")
+    _lesson_row(tmp_path, "1201", "2026-12-01T23:00:00+00:00")
+    p = write_brief(_swarm_dir(tmp_path, "overnight-120326"), filled_template())
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_a_brief_folder_with_no_date_checks_every_swarm_and_says_so(tmp_path):
+    _lesson_row(tmp_path, "1202", "2026-12-02T23:00:00+00:00")
+    p = write_brief(_swarm_dir(tmp_path, "adhoc-run"), filled_template())
+    hits = [x for x in ls.brief_check(p, org="proj-org") if "disposition" in x]
+    assert len(hits) == 1 and "no date" in hits[0]
+
+
+def test_dry_run_refuses_while_an_earlier_lesson_is_undisposed(tmp_path, capsys):
+    _lesson_row(tmp_path, "1202", "2026-12-02T23:00:00+00:00")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326"), filled_template())
+    assert ls.main([str(p), "--org", "proj-org", "--dry-run", "--repo", str(tmp_path)]) == 2
+    assert "disposition" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("folder,date", [("swarm-120226", "2026-12-02"),
+                                         ("overnight-010327", "2027-01-03"),
+                                         ("adhoc-run", None)])
+def test_launch_date_from_the_brief_folder(tmp_path, folder, date):
+    assert ls.launch_date(tmp_path / "output" / folder / "brief.md") == date
+
+
+def test_template_rules_6_and_18_name_the_lessons_writer_with_rule_and_disposition():
+    rules = ls._rule_lines(TEMPLATE.read_text())
+    for n in (6, 18):
+        assert "swarm_lessons_write.py" in rules[n], n
+        assert "--disposition" in rules[n], n
+    assert "--rule" in rules[6] and "--new-rule" in rules[6]
+
+
+def test_launch_swarm_takes_the_vocabulary_from_learning_ledger():
+    text = (ROOT / "tools" / "launch_swarm.py").read_text()
+    assert "swarm_lessons_write" in text
+    for word in ('"bump"', '"new-rule"', '"drop"', '"fixed"'):
+        assert word not in text
+
+
+# --- Codex 2207.F1 (org ruling 2026-12-02): the refusal fails CLOSED on a corrupt row. ---
+
+def _corrupt(root: Path, swarm: str, text: str) -> Path:
+    f = root / "output" / f"lessons-{swarm}" / "lessons.jsonl"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    with f.open("a") as fh:
+        fh.write(text + "\n")
+    return f
+
+
+def test_an_unparseable_lesson_line_of_an_earlier_swarm_refuses_the_launch(tmp_path):
+    _corrupt(tmp_path, "1202", "{not json")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326"), filled_template())
+    hits = [x for x in ls.brief_check(p, org="proj-org") if "unreadable or invalid" in x]
+    assert len(hits) == 1 and "lessons-1202/lessons.jsonl:1" in hits[0]
+
+
+def test_a_schema_invalid_lesson_row_refuses_the_launch(tmp_path):
+    _lesson_row(tmp_path, "1202", "2026-12-02T23:00:00+00:00", disposed=True)
+    _corrupt(tmp_path, "1202", '{"swarm": "1202", "lesson": "no at, no session, no kind"}')
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326"), filled_template())
+    hits = [x for x in ls.brief_check(p, org="proj-org") if "unreadable or invalid" in x]
+    assert len(hits) == 1 and "lessons-1202/lessons.jsonl:2" in hits[0]
+
+
+def test_a_corrupt_row_in_the_launching_swarms_own_folder_does_not_refuse_run_2(tmp_path):
+    _corrupt(tmp_path, "1202", "{not json")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120226"), filled_template())
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_a_corrupt_row_of_a_swarm_before_1202_does_not_refuse(tmp_path):
+    _corrupt(tmp_path, "1201", "{not json")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326"), filled_template())
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_invalid_rows_lists_file_line_and_reason(tmp_path):
+    import swarm_lessons_write as sw
+    _corrupt(tmp_path, "1202", "{not json")
+    rows = sw.invalid_rows(tmp_path)
+    assert [(Path(r["file"]).parent.name, r["line"]) for r in rows] == [("lessons-1202", 1)]
+    assert rows[0]["reason"]
+
+
+# --- Fable diff round (934ab801) F1 F2 F4 F7 F9, org ruling 2026-12-02: last fix round. ---
+
+def test_launch_date_reads_a_lettered_folder():
+    assert ls.launch_date(Path("output/swarm-120326b/brief.md")) == "2026-12-03"
+
+
+def test_run_2_of_a_lettered_swarm_is_not_refused_by_its_own_lessons(tmp_path):
+    _lesson_row(tmp_path, "1203b", "2026-12-03T23:00:00+00:00")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326b"), filled_template())
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_a_relative_brief_path_still_reads_its_folder_date(tmp_path, monkeypatch):
+    d = _swarm_dir(tmp_path, "swarm-120226")
+    monkeypatch.chdir(d)
+    assert ls.launch_date(Path("brief.md")) == "2026-12-02"
+
+
+def test_a_corrupt_row_in_an_undatable_folder_refuses(tmp_path):
+    _corrupt(tmp_path, "1302", "{not json")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326"), filled_template())
+    hits = [x for x in ls.brief_check(p, org="proj-org") if "unreadable or invalid" in x]
+    assert len(hits) == 1 and "lessons-1302/lessons.jsonl:1" in hits[0]
+
+
+def test_a_december_corrupt_row_refuses_a_january_launch(tmp_path):
+    _corrupt(tmp_path, "1231", "{not json")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-010227"), filled_template())
+    hits = [x for x in ls.brief_check(p, org="proj-org") if "unreadable or invalid" in x]
+    assert len(hits) == 1 and "lessons-1231" in hits[0]
+
+
+def test_the_corrupt_row_message_does_not_send_anyone_to_hand_edit(tmp_path):
+    _corrupt(tmp_path, "1202", "{not json")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326"), filled_template())
+    hit = [x for x in ls.brief_check(p, org="proj-org") if "unreadable or invalid" in x][0]
+    assert "by hand" not in hit and "append-only" in hit and "check" in hit
+
+
+# --- Fable 2222.F1 (P0, org ruling 2026-12-02): order swarms by (date, letter). ---
+
+def test_a_same_day_lettered_launch_is_refused_by_the_unlettered_swarms_undisposed_row(tmp_path):
+    _lesson_row(tmp_path, "1203", "2026-12-03T20:00:00+00:00")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326b"), filled_template())
+    hits = [x for x in ls.brief_check(p, org="proj-org") if "disposition" in x]
+    assert len(hits) == 1 and "lessons-1203/" in hits[0]
+
+
+def test_a_same_day_lettered_launch_is_refused_by_the_unlettered_swarms_corrupt_row(tmp_path):
+    _corrupt(tmp_path, "1203", "{not json")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326b"), filled_template())
+    assert [x for x in ls.brief_check(p, org="proj-org") if "unreadable or invalid" in x]
+
+
+def test_run_2_of_the_same_lettered_swarm_has_an_equal_key_and_passes(tmp_path):
+    _lesson_row(tmp_path, "1203b", "2026-12-03T23:00:00+00:00")
+    _corrupt(tmp_path, "1203b", "{not json")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326b"), filled_template())
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_an_unlettered_launch_is_not_refused_by_a_later_lettered_same_day_swarm(tmp_path):
+    _lesson_row(tmp_path, "1203b", "2026-12-03T23:00:00+00:00")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326"), filled_template())
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+@pytest.mark.parametrize("a,b", [(("2026-12-03", ""), ("2026-12-03", "b")),
+                                 (("2026-12-03", "b"), ("2026-12-03", "c")),
+                                 (("2026-12-02", "z"), ("2026-12-03", ""))])
+def test_swarm_keys_order_no_letter_first(a, b):
+    assert ls.swarm_key(*a) < ls.swarm_key(*b)

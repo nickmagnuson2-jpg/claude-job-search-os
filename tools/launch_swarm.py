@@ -536,6 +536,95 @@ def section_field_problems(s: "Section", root: Path) -> list:
     return out
 
 
+# ---------------------------------------------------------------- lesson dispositions
+# L3 unit 7 (swarm 120226; Nick 2026-12-02 14:22 item 5): the next swarm cannot launch while an
+# EARLIER swarm left a lesson with no disposition. "Earlier" is by date: the lesson's swarm id
+# (learning_ledger.swarm_date) against the launching brief's folder date, so Run 2 of a swarm is
+# never blocked by its own Run 1 lessons (org job-search-70, 2026-12-02). Rows of swarms dated before
+# learning_ledger.DISPOSITION_REQUIRED_FROM are exempt by id (org note 2199.F12). The vocabulary
+# and the reader are imported, never copied.
+# A same-day second swarm takes a letter (swarm-112926b, lessons-1129b): Fable diff F1.
+_BRIEF_FOLDER_RE = re.compile(r"^(?:swarm|overnight)-(\d{2})(\d{2})(\d{2})([a-z]?)$")
+
+
+def swarm_key(date: str, letter: str = "") -> tuple:
+    """The order of swarms: by date, then by letter, with no letter first (1203 < 1203b <
+    1203c). Comparing dates alone let a same-day lettered swarm launch past the unlettered
+    swarm's undisposed rows (Fable 2222.F1, P0, org ruling 2026-12-02)."""
+    return (date, letter)
+
+
+def _id_letter(swarm_id: str) -> str:
+    m = re.fullmatch(r"\d{4}([a-z]?)", str(swarm_id or ""))
+    return m.group(1) if m else ""
+
+
+def launch_key(brief: Path) -> tuple | None:
+    """swarm_key of the brief's folder (output/swarm-MMDDYY[x]/ or output/overnight-MMDDYY[x]/),
+    else None. The path is resolved, so a relative brief.md still reads its folder (F2)."""
+    m = _BRIEF_FOLDER_RE.match(Path(brief).resolve().parent.name)
+    if not m:
+        return None
+    import datetime as _dt
+    try:
+        d = _dt.date(2000 + int(m.group(3)), int(m.group(1)), int(m.group(2))).isoformat()
+    except ValueError:
+        return None
+    return swarm_key(d, m.group(4))
+
+
+def launch_date(brief: Path) -> str | None:
+    """ISO date of the brief's folder, else None."""
+    k = launch_key(brief)
+    return k[0] if k else None
+
+
+def lesson_problems(brief: Path, root: Path) -> list:
+    """One problem naming every undisposed lesson of an earlier swarm, or []."""
+    import learning_ledger as ll
+    import swarm_lessons_write as sw
+    key = launch_key(brief)
+    when = key[0] if key else None
+    rows = [r for r in sw.undisposed(root)
+            if key is None
+            or swarm_key(ll.swarm_date(r["swarm"], r["at"]), _id_letter(r["swarm"])) < key]
+    problems = []
+    # Fail closed (Codex 2207.F1, org ruling 2026-12-02): a row nobody can read cannot show a
+    # disposition, so an earlier swarm's corrupt row refuses the launch like an undisposed one.
+    # The swarm is the FOLDER's id, dated against the launch (or today, for an undated brief).
+    import datetime as _dt
+    ref_day = when or _dt.date.today().isoformat()
+    bad = []
+    for r in sw.invalid_rows(root):
+        d = ll.swarm_date(r["swarm"], ref_day)
+        # A folder id nobody can date (lessons-1302) cannot be shown to be exempt, so it
+        # refuses too (Fable diff F4): fail closed, as for the row itself.
+        if not d or (d >= ll.DISPOSITION_REQUIRED_FROM
+                      and (key is None or swarm_key(d, _id_letter(r["swarm"])) < key)):
+            bad.append(r)
+    if bad:
+        where = "; ".join(f"lessons-{r['swarm']}/lessons.jsonl:{r['line']} ({r['reason'][:80]})"
+                          for r in bad[:5])
+        problems.append(f"{len(bad)} lesson row(s) are unreadable or invalid, so their "
+                        f"disposition cannot be read: {where}. The file is append-only: do not "
+                        f"edit it (a changed lesson line also detaches its dispose events). "
+                        f"Run PYTHONIOENCODING=utf-8 python3 tools/swarm_lessons_write.py "
+                        f"check and take each line to the swarm's org or to Nick")
+    if not rows:
+        return problems
+    swarms = sorted({r["swarm"] for r in rows})
+    first = "; ".join(f"lessons-{r['swarm']}/lessons.jsonl:{r['line']} ({r['session']})"
+                      for r in rows[:5])
+    scope = ("the brief folder has no date (swarm-MMDDYY), so every swarm since "
+             f"{ll.DISPOSITION_REQUIRED_FROM} is checked" if when is None
+             else f"swarms before {when}{key[1]}")
+    return problems + [f"{len(rows)} lesson row(s) of {', '.join(swarms)} have no disposition ({scope}): "
+            f"{first}. Dispose each: PYTHONIOENCODING=utf-8 python3 tools/swarm_lessons_write.py "
+            f"dispose --swarm <S> --line <N> --session <name-ref> --disposition "
+            f"<{'|'.join(ll.DISPOSITION_KINDS)}> --detail '<rule file, reason or evidence>' "
+            f"(or tools/learning_ledger.py dispose for a markdown lesson)"]
+
+
 def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Path | None = None) -> list:
     """Every reason this brief may not launch; [] means it may."""
     path = Path(path)
@@ -642,6 +731,7 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
     if found:
         problems.append(f"unfilled placeholder(s): {', '.join(found[:8])}")
     problems += review_check(raw, LEDGER_ROOT if ledger_root is None else ledger_root, path.resolve())
+    problems += lesson_problems(path, root)
     return problems
 
 

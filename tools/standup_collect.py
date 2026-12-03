@@ -92,6 +92,9 @@ def commands(target_date: str, read_only: bool = False,
         # whose next item no workstream accepted, and rule_candidates_open a correction whose
         # why has not become a rule; nothing else reads either. `check` writes nothing.
         "decision_check": ["tools/decision_write.py", *r, "check"],
+        # L3 unit 0 (swarm 120226; Nick 2026-12-02 14:30, item 4): owner rulings older than
+        # 24 hours that no to-do or pipeline row cites. Read-only, exit 0.
+        "ruling_action": ["tools/ruling_action_probe.py", *r, "--json"],
         # B4 (2026-11-22): the nightly memory_usage scan's one-line freshness summary. Reads
         # the file the scan wrote; never runs the scan itself.
         "memory_freshness": ["tools/memory_usage.py", "--project-dir",

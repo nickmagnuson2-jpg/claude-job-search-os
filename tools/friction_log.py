@@ -12,6 +12,7 @@ Promotion ladder:
   1st fire  → row logged, no promotion
   2nd fire  → promotion_action="memory" (create feedback_<slug>.md)
   3rd fire  → promotion_action="script-patch" (mandatory structural fix)
+              (a block:, tool: or bash: surface gets "model-habit" instead: no script to patch)
 
 Usage:
   friction_log.py append <surface> <nature> [--fix <description>] [--kind <kind>]
@@ -354,6 +355,17 @@ def date_cell(first: str, last: str) -> str:
 
 MODEL_HABIT_RUNG = "model-habit (rewrite or teach; not a hook patch)"
 
+# Surfaces with no script to patch, so they top out at the model-habit rung: a hook that
+# blocked as designed (`block:`, RULING Q9), a harness validation error on the model's own
+# tool call (`tool:`), and a shell word misused (`bash:`). The last two: Nick, 2026-12-02
+# 14:22, item 3 (data/workstreams/orchestration.md); 12 tool:* records with 496 occurrences
+# sat on a script-patch rung nothing could satisfy (learning-friction-due.md C3).
+MODEL_HABIT_PREFIXES = ("block:", "tool:", "bash:")
+
+
+def is_model_habit_surface(surface: str) -> bool:
+    return (surface or "").startswith(MODEL_HABIT_PREFIXES)
+
 
 def promotion_for(occurrences: int, surface: str = "", kind: str = "") -> str:
     """The ladder rung for a row. A `block:<hook>` row is a hook that blocked AS DESIGNED, so
@@ -365,7 +377,7 @@ def promotion_for(occurrences: int, surface: str = "", kind: str = "") -> str:
         return "—"
     if occurrences == 2:
         return "memory (do now)"
-    if (surface or "").startswith("block:"):
+    if is_model_habit_surface(surface):
         return MODEL_HABIT_RUNG
     return "script-patch (mandatory)"
 
@@ -441,7 +453,8 @@ def cmd_append(args: argparse.Namespace) -> None:
         # extend its date range, instead of prepending a duplicate row. This
         # keeps the ledger at one row per logical friction.
         best = matches[0][1]
-        occurrences = int(best.get("occurrences", "1") or 1) + 1
+        # FL1 (L3 1202): the reader's parser, so a free-text count cell cannot stop appends.
+        occurrences = _occ_int(best.get("occurrences", "1")) + 1
         new_row = {
             "date": date_cell(first_seen(best["date"]), today),
             "surface": best["surface"],
@@ -481,7 +494,7 @@ def cmd_append(args: argparse.Namespace) -> None:
     promotion_action = (
         "none" if occurrences == 1 or not ls.counts(kind)
         else "memory" if occurrences == 2
-        else "model-habit" if new_row["surface"].startswith("block:")
+        else "model-habit" if is_model_habit_surface(new_row["surface"])
         else "script-patch"
     )
     ok({

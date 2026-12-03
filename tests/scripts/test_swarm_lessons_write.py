@@ -219,3 +219,291 @@ def test_learning_ledger_reads_an_old_form_key_row_as_a_lesson(tmp_path):
     (rec,) = [r for r in ll.read_swarm_lessons(tmp_path, mem) if r["ref"].endswith("lessons.jsonl:1")]
     assert rec["occurrences"] == 1 and "row defect" not in rec["evidence"]
     assert rec["what"].startswith("An old-form key")
+
+
+# --- L3 unit 3 (swarm 120226): new_rule, disposition, dispose, open. Nick 2026-12-02 14:22
+# item 5: a disposition for every lesson at swarm close-out. Old rows are defined by swarm id
+# (before 1202), never by the field being absent (org note 2199.F12). ---
+
+NEW = ["add", "--swarm", "1202", "--session", "proj-a1-abc123", "--kind", "mistake",
+       "--lesson", "Reported a count without its denominator in a log entry."]
+
+
+def test_add_carries_new_rule(tmp_path):
+    code, out, _ = run(NEW + ["--new-rule", "feedback_count_needs_denominator"], tmp_path)
+    assert code == 0, out
+    assert rows(tmp_path, "1202")[0]["new_rule"] == "feedback_count_needs_denominator.md"
+
+
+def test_add_refuses_a_bad_new_rule(tmp_path):
+    code, out, _ = run(NEW + ["--new-rule", "Not A Rule"], tmp_path)
+    assert code == 1 and any("new_rule" in r for r in out["reasons"])
+
+
+def test_add_with_a_disposition_seals_it(tmp_path):
+    import learning_ledger as ll
+    code, out, _ = run(NEW + ["--disposition", "drop", "--detail",
+                              "one-off: the branch it named was deleted"], tmp_path)
+    assert code == 0, out
+    d = rows(tmp_path, "1202")[0]["disposition"]
+    assert ll.sealed_disposition(d) is not None
+
+
+@pytest.mark.parametrize("disp,detail", [("bump", "not a rule"), ("fixed", "it got fixed"),
+                                         ("drop", "short"), ("nope", "whatever detail")])
+def test_add_refuses_an_invalid_disposition(tmp_path, disp, detail):
+    code, out, p = run(NEW + ["--disposition", disp, "--detail", detail], tmp_path)
+    assert code != 0
+
+
+def test_open_lists_a_1202_row_without_a_disposition_and_not_an_older_swarm(tmp_path):
+    assert run(GOOD, tmp_path)[0] == 0          # swarm 1129b: exempt by swarm id
+    assert run(NEW, tmp_path)[0] == 0           # swarm 1202: needs one
+    code, out, _ = run(["open"], tmp_path)
+    assert code == 1
+    assert out["undisposed"] == 1 and out["rows"][0]["swarm"] == "1202"
+
+
+def test_dispose_closes_the_row_and_open_goes_clean(tmp_path):
+    run(NEW, tmp_path)
+    code, out, _ = run(["dispose", "--swarm", "1202", "--line", "1", "--session",
+                        "proj-a1-abc123", "--disposition", "fixed", "--detail",
+                        "fixed by 4d59c267 in tools/friction_surface.py:200"], tmp_path)
+    assert code == 0, out
+    assert out["reads_as"] == "terminal"
+    assert rows(tmp_path, "1202")[1]["type"] == "dispose"      # appended, never rewritten
+    assert run(["open"], tmp_path)[0] == 0
+    assert run(["check"], tmp_path)[0] == 0
+
+
+def test_dispose_refuses_a_second_time_without_replace(tmp_path):
+    run(NEW, tmp_path)
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    # A bump disposition needs the rule body to record the fire (2244.F1, org ruling 2026-12-02).
+    (mem / "feedback_x.md").write_text("fire: output/lessons-1202/lessons.jsonl:1\n",
+                                       encoding="utf-8")
+    args = ["--memory-dir", str(mem), "dispose", "--swarm", "1202", "--line", "1",
+            "--session", "proj-a1-abc123", "--disposition", "bump", "--detail", "feedback_x.md"]
+    assert run(args, tmp_path)[0] == 0
+    assert run(args, tmp_path)[0] == 1
+    assert run(args + ["--replace"], tmp_path)[0] == 0
+
+
+def test_dispose_refuses_a_line_that_is_not_a_lesson(tmp_path):
+    run(NEW, tmp_path)
+    code, out, _ = run(["dispose", "--swarm", "1202", "--line", "7", "--session",
+                        "proj-a1-abc123", "--disposition", "drop", "--detail",
+                        "no such line exists here"], tmp_path)
+    assert code == 1
+
+
+def test_a_hand_edited_disposition_reads_open(tmp_path):
+    """Writer guard: a disposition added by hand (no seal, or a forged seal) is ignored."""
+    run(NEW, tmp_path)
+    f = tmp_path / "output" / "lessons-1202" / "lessons.jsonl"
+    row = json.loads(f.read_text(encoding="utf-8").splitlines()[0])
+    row["disposition"] = {"kind": "drop", "detail": "closed by hand without the writer",
+                          "session": "x", "at": "2026-12-02T00:00:00+00:00", "seal": "0" * 64}
+    f.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    code, out, _ = run(["open"], tmp_path)
+    assert code == 1 and out["undisposed"] == 1
+
+
+def test_an_event_whose_lesson_text_changed_does_not_apply(tmp_path):
+    run(NEW, tmp_path)
+    run(["dispose", "--swarm", "1202", "--line", "1", "--session", "proj-a1-abc123",
+         "--disposition", "drop", "--detail", "duplicate of an earlier lesson row"], tmp_path)
+    f = tmp_path / "output" / "lessons-1202" / "lessons.jsonl"
+    lines = f.read_text(encoding="utf-8").splitlines()
+    row = json.loads(lines[0])
+    row["lesson"] = "A different lesson text written over the old one."
+    f.write_text(json.dumps(row) + "\n" + lines[1] + "\n", encoding="utf-8")
+    assert run(["open"], tmp_path)[0] == 1
+
+
+def test_the_vocabulary_is_imported_not_redefined():
+    """One definition: swarm_lessons_write takes DISPOSITION_KINDS from learning_ledger."""
+    import learning_ledger as ll
+    import swarm_lessons_write as sw
+    assert sw.ll.DISPOSITION_KINDS is ll.DISPOSITION_KINDS
+    text = SCRIPT.read_text(encoding="utf-8")
+    for word in ('"bump"', '"new-rule"', '"drop"', '"fixed"'):
+        assert word not in text, f"{word} redefined in swarm_lessons_write"
+
+
+def test_dispose_refuses_an_empty_session_instead_of_writing_an_unreadable_event(tmp_path):
+    """L3 (b), 2026-12-02: dispose() with session '' appended an event validate_event rejects,
+    so every reader skipped it and the lesson stayed undisposed with no error."""
+    import swarm_lessons_write as sw
+    import learning_ledger as ll
+    f = tmp_path / "output" / "lessons-1202" / "lessons.jsonl"
+    f.parent.mkdir(parents=True)
+    f.write_text(json.dumps({"at": "2026-12-02T22:00:00+00:00", "swarm": "1202",
+                             "session": "proj-a1-abc123", "kind": "mistake",
+                             "lesson": "An example lesson."}) + "\n", encoding="utf-8")
+    before = f.read_text(encoding="utf-8")
+    out = sw.dispose(tmp_path, "1202", 1, "", "drop", "x" * ll.MIN_DROP_REASON)
+    assert out["action"] == "refused" and any("session" in r for r in out["reasons"])
+    assert f.read_text(encoding="utf-8") == before
+
+
+def test_an_impossible_at_date_fails_validation():
+    """Fable diff F6 (2026-12-02): '2026-13-45T...' passed the regex, so swarm_date returned ''
+    and the row was exempt from the disposition gate instead of refused as invalid."""
+    import swarm_lessons_write as sw
+    row = {"at": "2026-13-45T00:00:00+00:00", "swarm": "1202", "session": "proj-a1-abc123",
+           "kind": "mistake", "lesson": "An example lesson long enough to pass."}
+    assert any(r.startswith("at:") for r in sw.validate(row))
+
+
+# --- Mutation survivors (batch A, 2026-12-02): direct checks of the schema and reader. ---
+
+def _event(**over):
+    import learning_ledger as ll
+    at = "2026-12-02T10:00:00+00:00"
+    ev = {"type": "dispose", "at": at, "swarm": "1202", "session": "proj-a1-abc123",
+          "line": 1, "lesson_sha": "abc123",
+          "disposition": ll.make_disposition("drop", "a recurrence of an existing rule",
+                                             "proj-a1-abc123", at)}
+    ev.update(over)
+    return ev
+
+
+def test_a_valid_dispose_event_validates_clean_through_validate():
+    import swarm_lessons_write as sw
+    assert sw.validate(_event()) == []
+
+
+@pytest.mark.parametrize("line", [0, -1, "1", None, 1.0, True, False])
+def test_a_dispose_event_line_must_be_a_positive_integer(line):
+    import swarm_lessons_write as sw
+    assert sw.validate(_event(line=line)) == ["line: not a positive integer"]
+
+
+def test_a_dispose_event_with_a_broken_seal_is_invalid():
+    import swarm_lessons_write as sw
+    ev = _event()
+    ev["disposition"] = dict(ev["disposition"], detail="edited after sealing")
+    assert sw.validate(ev) == ["disposition: missing, invalid, or its seal does not match"]
+    assert sw.validate(_event(disposition=None)) == [
+        "disposition: missing, invalid, or its seal does not match"]
+
+
+@pytest.mark.parametrize("at", ["2026-12-02", "20261202T100000", "2026-13-45T00:00:00"])
+def test_a_lesson_at_needs_a_dated_iso_timestamp_with_a_time(at):
+    import swarm_lessons_write as sw
+    row = {"at": at, "swarm": "1202", "session": "proj-a1-abc123", "kind": "mistake",
+           "lesson": "Reported a count without its denominator in a log entry."}
+    assert "at: not an ISO timestamp" in sw.validate(row)
+
+
+def test_read_rows_on_a_missing_file_is_an_empty_list(tmp_path):
+    import swarm_lessons_write as sw
+    assert sw.read_rows(tmp_path / "nope" / "lessons.jsonl") == []
+
+
+def test_read_rows_skips_blank_lines_and_keeps_physical_numbers(tmp_path):
+    import swarm_lessons_write as sw
+    f = tmp_path / "lessons.jsonl"
+    f.write_text('{"a": 1}\n\n   \nnot json\n{"b": 2}\n', encoding="utf-8")
+    assert sw.read_rows(f) == [(1, {"a": 1}), (4, None), (5, {"b": 2})]
+
+
+# --- Mutation survivors (swarm_lessons_write at 32b38507, 2026-12-02): dispose() and the bump
+# evidence check called directly, each refusal asserted by its reason and an unchanged file. ---
+
+def _seeded(tmp_path):
+    assert run(GOOD, tmp_path)[0] == 0
+    return tmp_path / "output" / "lessons-1129b" / "lessons.jsonl"
+
+
+def _dispose_direct(root, **over):
+    import swarm_lessons_write as sw
+    args = dict(swarm="1129b", line=1, session="proj-a1-abc123", kind="drop",
+                detail="a recurrence of an existing rule")
+    args.update(over)
+    return sw.dispose(root, **args)
+
+
+@pytest.mark.parametrize("over,reason", [
+    ({"session": "Not A Session"}, "session: 'Not A Session' is not name-ref"),
+    ({"swarm": "bad swarm"}, "swarm: 'bad swarm' is not a folder suffix like 1129b"),
+    ({"kind": "closed"}, "disposition: 'closed' is not one of"),
+])
+def test_dispose_refuses_a_bad_argument_by_name(tmp_path, over, reason):
+    f = _seeded(tmp_path)
+    before = f.read_bytes()
+    out = _dispose_direct(tmp_path, **over)
+    assert out["action"] == "refused" and any(reason in r for r in out["reasons"]), out
+    assert f.read_bytes() == before
+
+
+def test_dispose_refuses_a_swarm_with_no_lessons_file(tmp_path):
+    out = _dispose_direct(tmp_path, swarm="1201")
+    assert out == {"action": "refused", "reasons": [
+        f"no lessons file: {tmp_path / 'output' / 'lessons-1201' / 'lessons.jsonl'}"]}
+
+
+def test_dispose_refuses_a_line_that_is_an_event_or_missing(tmp_path):
+    f = _seeded(tmp_path)
+    assert _dispose_direct(tmp_path)["action"] == "disposed"       # line 2 is now an event
+    for line in (2, 9):
+        before = f.read_bytes()
+        assert _dispose_direct(tmp_path, line=line) == {
+            "action": "refused", "reasons": [f"line {line} is not a valid lesson row"]}
+        assert f.read_bytes() == before
+
+
+def test_dispose_twice_without_replace_is_refused_by_reason(tmp_path):
+    f = _seeded(tmp_path)
+    assert _dispose_direct(tmp_path)["action"] == "disposed"
+    before = f.read_bytes()
+    assert _dispose_direct(tmp_path, detail="another reason for dropping it") == {
+        "action": "refused",
+        "reasons": ["line 1 already has a disposition; pass --replace to supersede"]}
+    assert f.read_bytes() == before
+
+
+def test_dispose_refuses_when_the_lessons_lock_times_out(tmp_path, monkeypatch):
+    import contextlib
+    import inbox_lock
+    f = _seeded(tmp_path)
+    before = f.read_bytes()
+
+    @contextlib.contextmanager
+    def busy(*a, **k):
+        raise inbox_lock.LockTimeout("held by a test")
+        yield
+
+    monkeypatch.setattr(inbox_lock, "file_lock", busy)
+    assert _dispose_direct(tmp_path) == {
+        "action": "refused", "reasons": ["locked by another writer: held by a test"]}
+    assert f.read_bytes() == before
+
+
+def test_a_bump_on_a_missing_rule_file_is_refused(tmp_path):
+    import swarm_lessons_write as sw
+    why = sw.bump_evidence_defect(tmp_path, "feedback_missing.md",
+                                  "output/lessons-1129b/lessons.jsonl:1")
+    assert why == f"disposition bump: rule file {tmp_path / 'feedback_missing.md'} is missing"
+
+
+def test_the_default_memory_dir_is_memory_writes(monkeypatch, tmp_path):
+    import memory_write
+    import swarm_lessons_write as sw
+    monkeypatch.setattr(memory_write, "default_memory_dir", lambda: tmp_path / "live")
+    assert sw._default_memory_dir() == tmp_path / "live"
+
+
+def test_add_accepts_a_bump_whose_fire_is_recorded(tmp_path):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    (mem / "feedback_x.md").write_text("fire: output/lessons-1129b/lessons.jsonl:1\n",
+                                       encoding="utf-8")
+    code, out, p = run(["--memory-dir", str(mem)] + GOOD + ["--disposition", "bump",
+                                                            "--detail", "feedback_x.md"],
+                       tmp_path)
+    assert code == 0 and out["action"] == "added", p.stdout + p.stderr
+    (r,) = rows(tmp_path)
+    assert r["disposition"]["kind"] == "bump"

@@ -793,3 +793,393 @@ def test_a_present_lessons_file_and_tracker_are_not_absent(tmp_path):
     (repo / "coaching" / "anti-pattern-tracker.md").write_text("# empty\n", encoding="utf-8")
     absent = ll.absent_lanes(repo, mem)
     assert "lessons-1" not in absent and "lessons-2" not in absent and "anti-pattern" not in absent
+
+
+# --- L3 units 3-4 (swarm 120226): dispositions in the swarm-lessons lane. ---
+
+import json as _json  # noqa: E402
+import subprocess as _sp  # noqa: E402
+
+_LL = Path(__file__).resolve().parents[2] / "tools" / "learning_ledger.py"
+_SW = Path(__file__).resolve().parents[2] / "tools" / "swarm_lessons_write.py"
+
+
+def _cli(*args):
+    import os
+    p = _sp.run([sys.executable, *map(str, args)], capture_output=True, text=True,
+                env=dict(os.environ, PYTHONIOENCODING="utf-8"), timeout=60)
+    return p.returncode, (_json.loads(p.stdout.strip().splitlines()[-1]) if p.stdout.strip()
+                          else None)
+
+
+def _summary(root, mem):
+    report = ll.collect(root, mem)
+    return report["lanes"]["swarm-lessons"]
+
+
+def _seed_jsonl(root):
+    assert _cli(_SW, "--root", root, "add", "--swarm", "1202", "--session", "proj-a1-abc123",
+                "--kind", "mistake", "--lesson", "Reported a count without its denominator.")[0] == 0
+
+
+def test_a_disposed_jsonl_row_reads_closed_in_summary(tmp_path):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    _seed_jsonl(tmp_path)
+    assert _summary(tmp_path, mem)["open"] == 1
+    code, out = _cli(_LL, "dispose", "--repo-root", tmp_path, "--lane", "swarm-lessons",
+                     "--ref", "output/lessons-1202/lessons.jsonl:1", "--session",
+                     "proj-a1-abc123", "--disposition", "new-rule", "--detail",
+                     "feedback_count_needs_denominator.md")
+    assert code == 0, out
+    s = _summary(tmp_path, mem)
+    assert s["open"] == 0 and s["promoted"] == 1 and s["records"] == 1
+
+
+def test_a_hand_edited_jsonl_disposition_reads_open_in_summary(tmp_path):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    _seed_jsonl(tmp_path)
+    f = tmp_path / "output" / "lessons-1202" / "lessons.jsonl"
+    row = _json.loads(f.read_text(encoding="utf-8").splitlines()[0])
+    row["disposition"] = {"kind": "drop", "detail": "closed by hand, no writer", "seal": "x"}
+    f.write_text(_json.dumps(row) + "\n", encoding="utf-8")
+    assert _summary(tmp_path, mem)["open"] == 1
+
+
+def test_a_markdown_item_disposes_through_the_sidecar_and_a_text_change_reopens_it(tmp_path):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    d = tmp_path / "output" / "lessons-1129b"
+    d.mkdir(parents=True)
+    (d / "proj-a1.md").write_text("Last updated: 2026-11-29\n\n1. First lesson about logs.\n"
+                                  "2. Second lesson about counts.\n", encoding="utf-8")
+    assert _summary(tmp_path, mem)["open"] == 2
+    code, out = _cli(_LL, "dispose", "--repo-root", tmp_path, "--lane", "swarm-lessons",
+                     "--ref", "output/lessons-1129b/proj-a1.md#2", "--session", "proj-a1-abc123",
+                     "--disposition", "drop", "--detail", "a recurrence of an existing rule")
+    assert code == 0, out
+    s = _summary(tmp_path, mem)
+    assert s["open"] == 1 and s["terminal"] == 1
+    (d / "proj-a1.md").write_text("Last updated: 2026-11-29\n\n1. First lesson about logs.\n"
+                                  "2. Second lesson, rewritten.\n", encoding="utf-8")
+    assert _summary(tmp_path, mem)["open"] == 2
+
+
+def test_a_hand_written_sidecar_row_without_a_seal_is_ignored(tmp_path):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    d = tmp_path / "output" / "lessons-1129b"
+    d.mkdir(parents=True)
+    (d / "a.md").write_text("1. Only lesson here.\n", encoding="utf-8")
+    (tmp_path / "output" / "learning-dispositions.jsonl").write_text(_json.dumps(
+        {"lane": "swarm-lessons", "ref": "output/lessons-1129b/a.md#1",
+         "sha": ll.item_sha("1. Only lesson here."), "kind": "drop",
+         "detail": "closed by hand, no writer"}) + "\n", encoding="utf-8")
+    assert _summary(tmp_path, mem)["open"] == 1
+
+
+def test_dispose_refuses_a_lane_with_its_own_writer(tmp_path):
+    code, out = _cli(_LL, "dispose", "--repo-root", tmp_path, "--lane", "friction", "--ref",
+                     "x", "--session", "proj-a1-abc123", "--disposition", "drop", "--detail",
+                     "not this writer's lane")
+    assert code == 1 and "friction_log.py resolve" in out["reasons"][0]
+
+
+@pytest.mark.parametrize("kind,detail,ok", [
+    ("bump", "feedback_x.md", True), ("bump", "x", False),
+    ("new-rule", "feedback_new_rule.md", True), ("skill", "standup step 4", True),
+    ("skill", "", False), ("drop", "duplicate of row 3", True), ("drop", "dup", False),
+    ("fixed", "4d59c267", True), ("fixed", "tools/x.py:12", True), ("fixed", "done", False),
+    ("closed", "anything at all here", False)])
+def test_disposition_vocabulary(kind, detail, ok):
+    assert (ll.disposition_defects(kind, detail) == []) is ok
+
+
+@pytest.mark.parametrize("swarm,at,need", [
+    ("1202", "2026-12-02T23:00:00+00:00", True), ("1203", "2026-12-03T01:00:00+00:00", True),
+    ("1201", "2026-12-01T23:00:00+00:00", False), ("1129b", "2026-11-29T10:00:00+00:00", False),
+    ("1231", "2027-01-01T01:00:00+00:00", True), ("0105", "2027-01-05T01:00:00+00:00", True),
+    ("1201", "2027-12-01T01:00:00+00:00", True)])
+def test_requires_disposition_by_swarm_id(swarm, at, need):
+    assert ll.requires_disposition(swarm, at) is need
+
+
+def test_seal_changes_with_any_field():
+    d = ll.make_disposition("drop", "a reason long enough", "proj-a1-abc123",
+                            "2026-12-02T00:00:00+00:00")
+    assert ll.sealed_disposition(d) is not None
+    assert ll.sealed_disposition({**d, "detail": "another reason here"}) is None
+
+
+# --- L3 unit 5 (swarm 120226): --snapshot and the flow count. Promotions fell from 60 in
+# October to 8 in November (kb-deep-dive.md section 2) and no number showed it: due_total is a
+# stock, not a flow. captured_7d and closed_7d per lane are the flow. ---
+
+def _report(lanes_refs):
+    """A fake collect() report: {lane: [(ref, disposition), ...]}."""
+    recs = [{"lane": lane, "ref": ref, "disposition": disp, "due": False}
+            for lane, items in lanes_refs.items() for ref, disp in items]
+    return {"records": recs, "lanes": {}, "due_total": 0, "total": len(recs), "absent": []}
+
+
+def test_two_snapshots_compute_closed_7d_and_captured_7d(tmp_path):
+    old = ll.snapshot_payload(_report({"friction": [("a", "open"), ("b", "open"),
+                                                    ("c", "terminal")],
+                                       "memory": [("m1", "open")]}), "2026-11-25")
+    now = ll.snapshot_payload(_report({"friction": [("a", "terminal"), ("b", "open"),
+                                                    ("c", "terminal"), ("d", "open")],
+                                       "memory": [("m1", "promoted"), ("m2", "open"),
+                                                  ("m3", "promoted")]}), "2026-12-02")
+    f = ll.flow(now, old)
+    assert f["baseline"] == "2026-11-25"
+    assert f["lanes"]["friction"] == {"captured_7d": 1, "closed_7d": 1}
+    # m3 was captured AND closed inside the window: it counts in both.
+    assert f["lanes"]["memory"] == {"captured_7d": 2, "closed_7d": 2}
+
+
+def test_snapshot_writes_a_dated_file_and_uses_a_baseline_at_least_7_days_old(tmp_path):
+    d = tmp_path / "output" / "learning-snapshots"
+    d.mkdir(parents=True)
+    for day, refs in (("2026-11-20", [("x", "open")]), ("2026-11-25", [("x", "open"),
+                                                                     ("y", "open")]),
+                      ("2026-11-30", [("x", "terminal"), ("y", "open")])):
+        (d / f"{day}.json").write_text(_json.dumps(ll.snapshot_payload(
+            _report({"friction": refs}), day)), encoding="utf-8")
+    now = ll.snapshot_payload(_report({"friction": [("x", "terminal"), ("y", "terminal")]}),
+                              "2026-12-02")
+    out = ll.write_snapshot(tmp_path, now)
+    assert (d / "2026-12-02.json").is_file()
+    assert out["baseline"] == "2026-11-25"        # newest on or before 12-02 minus 7 days
+    assert out["lanes"]["friction"]["closed_7d"] == 2
+
+
+def test_no_baseline_old_enough_reports_null_not_zero(tmp_path):
+    now = ll.snapshot_payload(_report({"friction": [("x", "open")]}), "2026-12-02")
+    out = ll.write_snapshot(tmp_path, now)
+    assert out["baseline"] is None and out["lanes"] is None
+    assert "no snapshot" in out["reason"]
+
+
+def test_snapshot_cli_writes_into_the_repo_root(tmp_path):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    code = ll.main(["--memory-dir", str(mem), "--repo-root", str(tmp_path), "--snapshot",
+                    "--today", "2026-12-02"])
+    assert code == 0
+    assert (tmp_path / "output" / "learning-snapshots" / "2026-12-02.json").is_file()
+
+
+def test_flow_flag_writes_nothing(tmp_path, capsys):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    assert ll.main(["--memory-dir", str(mem), "--repo-root", str(tmp_path), "--flow",
+                    "--today", "2026-12-02"]) == 0
+    assert not (tmp_path / "output" / "learning-snapshots").exists()
+    assert "baseline" in _json.loads(capsys.readouterr().out)
+
+
+def test_the_snapshot_plist_runs_snapshot_and_is_optional():
+    p = Path(__file__).resolve().parents[2] / "tools" / "launchd" / \
+        "com.nickmagnuson.jobsearch.learning-snapshot.plist"
+    text = p.read_text(encoding="utf-8")
+    assert "tools/learning_ledger.py" in text and "--snapshot" in text
+    assert "install: default" not in text      # optional: Nick arms it
+    import plistlib
+    assert plistlib.loads(text.encode())["Label"] == "com.nickmagnuson.jobsearch.learning-snapshot"
+
+
+# --- L3 unit 9 (swarm 120226): the detector lane, read-only, from the newest dated file. ---
+
+def _detector_file(root, day, fires):
+    d = root / "output" / "detector-runs"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{day}.json").write_text(_json.dumps({"date": day, "fires": fires}), encoding="utf-8")
+
+
+def test_the_detector_lane_reads_the_newest_file_and_is_never_due(tmp_path):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    fire = {"rule": "feedback_a.md", "session": "s1", "line": "x", "match": "x",
+            "occurrences_before": 1, "key": "k1"}
+    _detector_file(tmp_path, "2026-11-30", [fire])
+    _detector_file(tmp_path, "2026-12-01", [fire, dict(fire, key="k2")])
+    report = ll.collect(tmp_path, mem)
+    lane = report["lanes"]["detector"]
+    assert lane["records"] == 2 and lane["due"] == 0 and lane["open"] == 2
+    rec = [r for r in report["records"] if r["lane"] == "detector"][0]
+    assert rec["when"] == "2026-12-01" and "proposed" in rec["evidence"]
+    assert rec["ref"].startswith("feedback_a.md:")
+
+
+def test_no_detector_folder_is_an_absent_lane(tmp_path):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    assert "detector" in ll.collect(tmp_path, mem)["absent"]
+
+
+def test_an_unreadable_newest_detector_file_is_a_defect_record_not_a_crash(tmp_path):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    d = tmp_path / "output" / "detector-runs"
+    d.mkdir(parents=True)
+    (d / "2026-12-01.json").write_text("{not json", encoding="utf-8")
+    recs = [r for r in ll.collect(tmp_path, mem)["records"] if r["lane"] == "detector"]
+    assert len(recs) == 1 and "defect" in recs[0]["evidence"] and recs[0]["due"] is False
+
+
+# --- Fable 2260.F1 (P0, regression of 291092bb): the markdown dispose path writes the
+# sidecar directly, so it must run the same bump evidence check as swarm_lessons_write. ---
+
+def _md_bump_args(tmp_path, mem):
+    d = tmp_path / "output" / "lessons-1129b"
+    d.mkdir(parents=True)
+    (d / "proj-a1.md").write_text("1. Same shape again, feedback_x.md.\n", encoding="utf-8")
+    return ["dispose", "--repo-root", tmp_path, "--memory-dir", mem, "--lane", "swarm-lessons",
+            "--ref", "output/lessons-1129b/proj-a1.md#1", "--session", "proj-a1-abc123",
+            "--disposition", "bump", "--detail", "feedback_x.md"]
+
+
+def test_a_markdown_bump_disposition_without_the_fire_recorded_is_refused(tmp_path):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    (mem / "feedback_x.md").write_text("no fire of that lesson here\n", encoding="utf-8")
+    code, out = _cli(_LL, *_md_bump_args(tmp_path, mem))
+    assert code == 1, out
+    assert not (tmp_path / "output" / "learning-dispositions.jsonl").exists()
+    assert "memory_write.py bump" in " ".join(out["reasons"])
+    assert _summary(tmp_path, mem)["open"] == 1   # still open, so bump-from-lessons counts it
+
+
+def test_a_markdown_bump_disposition_with_the_fire_recorded_is_written(tmp_path):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    (mem / "feedback_x.md").write_text("fire: swarm lesson output/lessons-1129b/proj-a1.md#1\n",
+                                       encoding="utf-8")
+    code, out = _cli(_LL, *_md_bump_args(tmp_path, mem))
+    assert code == 0, out
+
+
+# --- Mutation survivors (learning_ledger at 32b38507, 2026-12-02): 25 killed here, 3 allowlisted
+# as equivalent. dispose_main is called in-process, so its own return value counts: through the
+# CLI, sys.exit(None) reads as exit 0 and hid every RETURN_NONE mutant. ---
+
+def _md_lessons(root, text="1. First lesson about logs.\n2. Second lesson about counts.\n"):
+    d = root / "output" / "lessons-1129b"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "proj-a1.md").write_text(text, encoding="utf-8")
+
+
+def _dispose(root, capsys, **over):
+    args = {"--lane": "swarm-lessons", "--ref": "output/lessons-1129b/proj-a1.md#2",
+            "--session": "proj-a1-abc123", "--disposition": "drop",
+            "--detail": "a recurrence of an existing rule"}
+    args.update(over)
+    argv = ["--repo-root", str(root)]
+    for k, v in args.items():
+        argv += [k] if v is True else [k, v]
+    code = ll.dispose_main(argv)
+    lines = capsys.readouterr().out.strip().splitlines()
+    return code, (_json.loads(lines[-1]) if lines else None)
+
+
+def _sidecar(root):
+    return root / "output" / "learning-dispositions.jsonl"
+
+
+@pytest.mark.parametrize("over,reason", [
+    ({"--lane": "nonsense"}, "unknown lane 'nonsense'"),
+    ({"--disposition": "closed"}, "disposition: 'closed' is not one of"),
+    ({"--session": "Not A Session"}, "session: 'Not A Session' is not name-ref"),
+    ({"--ref": "output/lessons-1129b/proj-a1.txt#2"}, "is not output/lessons-S/lessons.jsonl:N"),
+    ({"--ref": "output/lessons-1129b/proj-a1.md#3"}, "no lesson item 3 in that file"),
+    ({"--ref": "output/lessons-1129b/proj-a1.md#0"}, "no lesson item 0 in that file"),
+])
+def test_dispose_refuses_each_bad_argument_by_name_and_writes_nothing(tmp_path, capsys, over,
+                                                                      reason):
+    _md_lessons(tmp_path)
+    code, out = _dispose(tmp_path, capsys, **over)
+    assert code == 1 and out["action"] == "refused", out
+    assert any(reason in r for r in out["reasons"]), out
+    assert not _sidecar(tmp_path).exists()
+
+
+def test_dispose_prints_what_it_wrote_and_returns_zero(tmp_path, capsys):
+    _md_lessons(tmp_path)
+    code, out = _dispose(tmp_path, capsys)
+    assert code == 0
+    sha = ll.item_sha("2. Second lesson about counts.")
+    assert out == {"action": "disposed", "ref": "output/lessons-1129b/proj-a1.md#2", "sha": sha,
+                   "reads_as": ll.DISPOSITION_KINDS["drop"], "file": str(_sidecar(tmp_path))}
+
+
+def test_a_second_dispose_needs_replace(tmp_path, capsys):
+    _md_lessons(tmp_path)
+    assert _dispose(tmp_path, capsys)[0] == 0
+    code, out = _dispose(tmp_path, capsys, **{"--detail": "a different reason for dropping"})
+    assert code == 1 and "already has a disposition" in out["reasons"][0]
+    assert len(_sidecar(tmp_path).read_text(encoding="utf-8").splitlines()) == 1
+    code, out = _dispose(tmp_path, capsys, **{"--detail": "a different reason for dropping",
+                                              "--replace": True})
+    assert code == 0 and len(_sidecar(tmp_path).read_text(encoding="utf-8").splitlines()) == 2
+
+
+def test_dispose_refuses_when_the_sidecar_lock_times_out(tmp_path, capsys, monkeypatch):
+    import contextlib
+    import inbox_lock
+    _md_lessons(tmp_path)
+
+    @contextlib.contextmanager
+    def busy(*a, **k):
+        raise inbox_lock.LockTimeout("held by a test")
+        yield
+
+    monkeypatch.setattr(inbox_lock, "file_lock", busy)
+    code, out = _dispose(tmp_path, capsys)
+    assert code == 1 and out["reasons"] == ["locked by another writer: held by a test"]
+    assert not _sidecar(tmp_path).exists()
+
+
+def test_disposition_defects_names_the_problem():
+    assert ll.disposition_defects("closed", "x") == [
+        f"disposition: 'closed' is not one of {'|'.join(ll.DISPOSITION_KINDS)}"]
+    assert ll.disposition_defects("skill", "  ") == ["disposition skill: detail missing"]
+    assert ll.disposition_defects("bump", "x") == [
+        "disposition bump: 'x' is not a rule file name like feedback_x.md"]
+
+
+def test_a_sealed_disposition_with_an_invalid_kind_is_still_refused():
+    d = {"kind": "closed", "detail": "a reason long enough", "session": "proj-a1-abc123",
+         "at": "2026-12-02T10:00:00+00:00"}
+    d["seal"] = ll.seal(d)          # a correct seal does not make a bad kind valid
+    assert ll.sealed_disposition(d) is None
+
+
+def test_lesson_cited_accepts_the_swarm_folder_alone():
+    ref = "output/lessons-1129b/proj-a1.md#1"
+    assert ll.lesson_cited("fires: lessons-1129b (two lessons)", ref)
+    assert not ll.lesson_cited("fires: lessons-1129 only", ref)
+
+
+@pytest.mark.parametrize("swarm,at", [
+    ("12x2", "2026-12-02T10:00:00+00:00"),   # not a swarm id
+    ("1202", ""),                            # no date on the row
+    ("1332", "2026-12-02T10:00:00+00:00"),   # month 13: no such date
+])
+def test_swarm_date_is_empty_when_it_cannot_date_the_row(swarm, at):
+    assert ll.swarm_date(swarm, at) == ""
+
+
+def test_read_sidecar_skips_a_line_that_is_not_json(tmp_path):
+    d = ll.make_disposition("drop", "a recurrence of an existing rule", "proj-a1-abc123",
+                            "2026-12-02T10:00:00+00:00", lane="swarm-lessons",
+                            ref="output/lessons-1129b/a.md#1", sha="abc")
+    _sidecar(tmp_path).parent.mkdir(parents=True)
+    _sidecar(tmp_path).write_text("not json\n" + _json.dumps(d) + "\n", encoding="utf-8")
+    assert ll.read_sidecar(tmp_path) == {("swarm-lessons", "output/lessons-1129b/a.md#1", "abc"): d}
+
+
+def test_a_present_detector_dir_is_not_absent(tmp_path):
+    mem = tmp_path / "mem"; mem.mkdir()
+    (tmp_path / ll.DETECTOR_DIR_REL).mkdir(parents=True)
+    assert "detector" not in ll.absent_lanes(tmp_path, mem)

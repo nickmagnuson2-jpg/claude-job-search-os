@@ -295,7 +295,7 @@ def scan_text(text: str, session: str, proven: list[dict], seen: set) -> dict:
                     if key in seen:
                         continue
                     seen.add(key)
-                    fires.append({"rule": d["name"], "session": session,
+                    fires.append({"rule": d["name"], "session": session, "key": key,
                                   "line": line[:300], "match": m.group(0)[:200],
                                   "occurrences_before": d["occurrences"]})
     return {"fires": fires, "lines_scanned": lines_scanned,
@@ -369,6 +369,12 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--apply", action="store_true",
                     help="emit the verdict rows to stdout for apply_memory_verdicts.py")
     ap.add_argument("--json", action="store_true")
+    # L3 unit 9 (swarm 120226; kb-deep-dive F7, wiring gap 17): the full report goes to
+    # <out-dir>/<date>.json and stdout gets one summary line, so the launchd log stops growing
+    # by full JSON and learning_ledger reads the newest file as its detector lane.
+    ap.add_argument("--out-dir", type=Path, default=None,
+                    help="write the full JSON report to OUT_DIR/<date>.json; print one line")
+    ap.add_argument("--today", default=None, help="YYYY-MM-DD for the file name (tests)")
     args = ap.parse_args(argv)
 
     if not args.memory_dir.is_dir():
@@ -377,7 +383,19 @@ def main(argv: list[str]) -> int:
     files = sorted(args.transcripts.glob("*.jsonl")) if args.transcripts and args.transcripts.is_dir() else []
     report = scan(args.memory_dir, files)
 
-    if args.json:
+    if args.out_dir is not None:
+        import datetime as _dt
+        day = args.today or _dt.date.today().isoformat()
+        args.out_dir.mkdir(parents=True, exist_ok=True)
+        target = args.out_dir / f"{day}.json"
+        tmp = target.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(dict(report, date=day), ensure_ascii=False), encoding="utf-8")
+        tmp.replace(target)
+        print(f"registered {report['registered']} | proven {report['proven']} | "
+              f"refused {len(report['refused'])} | "
+              f"transcripts scanned {report['transcripts_scanned']} | "
+              f"fires {len(report['fires'])} | full report: {target}")
+    elif args.json:
         print(json.dumps(report, indent=2))
     elif args.apply:
         for row in verdict_rows(report["fires"]):

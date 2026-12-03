@@ -19,7 +19,7 @@ import standup_collect as sc  # noqa: E402
 
 def test_every_command_is_an_argv_list_naming_a_script_that_exists():
     cmds = sc.commands("2026-01-02")
-    assert len(cmds) == 17          # a literal: a dropped source must fail here (S6 added decision_check, S12 doc_probe)
+    assert len(cmds) == 18          # a literal: a dropped source must fail here (S6 added decision_check, S12 doc_probe, L3 1202 ruling_action)
     for name, argv in cmds.items():
         assert isinstance(argv, list) and all(isinstance(a, str) and " " not in a for a in argv), name
         assert (REPO_ROOT / argv[0]).is_file(), f"{name}: {argv[0]} does not exist"
