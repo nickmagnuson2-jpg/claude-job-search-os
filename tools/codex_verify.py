@@ -764,16 +764,33 @@ def _base_line(line: str) -> bool:
     return line.startswith((" ", "-", "@@"))
 
 
+def pii_hits(text: str, tokens: list[str], words: list[str]) -> list[str]:
+    """Denylist tokens and pipeline company words in `text`: check_public_pii's own
+    matching. The one definition gate_prompt and the --prior scan share."""
+    from check_public_pii import find_pii, find_target_words
+    return find_pii(text, tokens) + find_target_words(text, words)
+
+
+def gate_prior(prior_path: Path, tokens: list[str], words: list[str]) -> list[str]:
+    """Hits in a --prior file a PII-gated model is allowed to read (2203.F1, L10 Codex
+    2026-12-02). The model opens the file itself through the jail's read_allow, so nothing
+    in it is redacted on the way: every hit blocks, base text included. A prior that
+    cannot be read cannot be scanned, so it raises (fails closed)."""
+    try:
+        text = Path(prior_path).read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        raise RuntimeError(f"cannot read --prior {prior_path} to scan it for PII: {e}")
+    return pii_hits(text, tokens, words)
+
+
 def gate_prompt(prompt: str, tokens: list[str], words: list[str]) -> tuple[str, list[str]]:
     """(the prompt to send, the hits that must block). New text (target, claims,
     questions, every non-base diff line) BLOCKS on a denylist token or a target word.
     Base lines (removed, unchanged) are REDACTED in the prompt that is sent, never
     excused: owner ruling, 2026-11-28, no personal PII passed to Grok (Grok r1 F1). Matching is
     check_public_pii's own."""
-    from check_public_pii import find_pii, find_target_words
-
     def hits(text: str) -> list[str]:
-        return find_pii(text, tokens) + find_target_words(text, words)
+        return pii_hits(text, tokens, words)
 
     def redact(text: str) -> str:
         # Longest first, so a token that overlaps a longer one cannot leave part of the
@@ -1165,13 +1182,25 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
             tokens = review_pii_tokens(repo_root)
         except RuntimeError as e:
             raise SystemExit(f"codex_verify: {e}")
-        prompt, hits = gate_prompt(prompt, tokens, review_target_words(repo_root))
+        words = review_target_words(repo_root)
+        prompt, hits = gate_prompt(prompt, tokens, words)
         if hits:
             raise SystemExit(
                 f"codex_verify: BLOCKED, nothing sent: the {model} prompt carries {len(hits)} "
                 f"PII denylist token(s) or pipeline company word(s) in new text (target, "
                 f"claims, questions or new diff lines). Remove them, or review with a model "
                 f"that has no pii_gate.")
+        if gated_prior is not None:
+            try:
+                prior_hits = gate_prior(gated_prior, tokens, words)
+            except RuntimeError as e:
+                raise SystemExit(f"codex_verify: BLOCKED, nothing sent: {e}")
+            if prior_hits:
+                raise SystemExit(
+                    f"codex_verify: BLOCKED, nothing sent: the --prior file {prior} carries "
+                    f"{len(prior_hits)} PII denylist token(s) or pipeline company word(s), "
+                    f"and the {model} jail would let the model read it. Review with a model "
+                    f"that has no pii_gate, or drop --prior.")
 
     report.parent.mkdir(parents=True, exist_ok=True)
     # Taken BEFORE the run so a report left behind by an EARLIER run cannot be mistaken

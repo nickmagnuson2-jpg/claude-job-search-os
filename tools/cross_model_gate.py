@@ -1275,7 +1275,13 @@ def main(argv=None) -> int:
     import argparse
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--repo-root", default=str(REPO_ROOT))
-    ap.add_argument("--since", type=float, default=0.0)
+    # No default. A missing --since used to mean 0.0, which made every legacy (tree-less)
+    # ledger row "fresh" and let a direct gate call clear an unreviewed change silently
+    # (ws-rest codex-verify rank 1, 11-28; ruled a guard file 2026-12-02 14:22). The
+    # refusal sits below, where check() would otherwise run without it.
+    ap.add_argument("--since", type=float, default=None,
+                    help="epoch time of the newest commit being pushed (required, with or "
+                         "without --base; only CODEX_VERIFY_WAIVE runs without it)")
     ap.add_argument("--tip", default=None,
                     help="the pushed commit; tree-keyed rows match its tree")
     ap.add_argument("--base", default=None,
@@ -1313,6 +1319,17 @@ def main(argv=None) -> int:
     # the hook as a preview (PREVIEW_ENV). suite_record's pre-check calls check_chain
     # directly and never records. The env var changes nothing about the verdict.
     record = not os.environ.get(PREVIEW_ENV, "").strip()
+    # Refused BEFORE check_chain too (Codex P2 r1 F1, P0): a --base call without --since
+    # returned 0 on a covered merge chain. Every CLI caller (tools/hooks/pre-push, and
+    # land_branch's preview through it) passes --since; suite_record calls check_chain
+    # directly and never reaches main().
+    if args.since is None:
+        print("\nBLOCKED: cross-model verification\n\n"
+              "cross_model_gate.py was called without --since, so it cannot tell a "
+              "review of this work from a review that predates it. Pass the epoch "
+              "time of the newest commit being pushed, as tools/hooks/pre-push does:\n"
+              "  --since \"$(git log -1 --format=%ct <tip>)\"\n", file=sys.stderr)
+        return 2
     v = check_chain(root, args.base, args.tip, record=record) if args.base else None
     if v is None:
         v = check(root, changes, since=args.since, tip=args.tip, record=record)

@@ -196,10 +196,33 @@ def bash_write_targets(command: str, cwd: str, root) -> list[str]:
         # _plain: a write that opens an if/for/else body (`then cp a b`) is still a write
         # (Fable r5 F1).
         segment = _plain(segment)
-        cands = (list(_pii.extract_write_targets(segment, env)) + copy_destinations(segment)
-                 + _wrapped_copies(segment, copy_destinations))
+        cands = list(_pii.extract_write_targets(segment, env))
+        # The copy parser takes no env and skips a destination holding `$`, so
+        # `D=output/x; cp a.py $D/` reported no target while `echo x > $D/a.py` did (H33,
+        # 2026-11-28). Each variant with the segment's variables expanded is parsed as well.
+        for variant in dict.fromkeys([segment] + expand_known_vars(segment, env)):
+            cands += copy_destinations(variant) + _wrapped_copies(variant, copy_destinations)
         out.extend(resolve(cands, cwds))
     return list(dict.fromkeys(out))
+
+
+def expand_known_vars(text: str, env: dict) -> list[str]:
+    """`text` with every variable reference the command or the environment can resolve
+    replaced by each value it may hold (check_public_pii._expand_vars, the redirect path's
+    expander); a reference it cannot resolve (`$1`, `${X%.md}`) stays as written. [] when
+    `text` holds no resolvable reference. Over-approximates as _expand_vars does: a name keeps
+    every value it is assigned, which can only add a target, never drop one."""
+    results, pos, changed = [""], 0, False
+    for m in _pii._VAR_REF.finditer(text):
+        literal, pos = text[pos:m.start()], m.end()
+        values = _pii._expand_vars(m.group(0), env)
+        if values:
+            changed = True
+        else:
+            values = [m.group(0)]
+        results = [r + literal + v for r in results for v in dict.fromkeys(values)]
+        results = results[:_pii._MAX_CANDIDATES]
+    return [r + text[pos:] for r in results] if changed else []
 
 
 def simple_command_write_targets(cmd, env) -> list[str]:

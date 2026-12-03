@@ -1603,7 +1603,8 @@ def test_main_records_a_sole_clearing_push(tmp_path, monkeypatch):
     _row(tmp_path, paths=["CLAUDE.md"], model="fable")
     numstat = tmp_path / "numstat.txt"
     numstat.write_text("3\t1\tCLAUDE.md\n")
-    assert g.main(["--repo-root", str(tmp_path), "--numstat", str(numstat)]) == 0
+    assert g.main(["--repo-root", str(tmp_path), "--numstat", str(numstat),
+                   "--since", "0"]) == 0
     rows = (tmp_path / g.SOLE_LEDGER).read_text().splitlines()
     assert len(rows) == 1 and json.loads(rows[0])["kind"] == "check"
 
@@ -1618,7 +1619,8 @@ def test_a_preview_run_of_the_hook_records_nothing(tmp_path, monkeypatch):
     _row(tmp_path, paths=["CLAUDE.md"], model="fable")
     numstat = tmp_path / "numstat.txt"
     numstat.write_text("3\t1\tCLAUDE.md\n")
-    assert g.main(["--repo-root", str(tmp_path), "--numstat", str(numstat)]) == 0
+    assert g.main(["--repo-root", str(tmp_path), "--numstat", str(numstat),
+                   "--since", "0"]) == 0
     assert not (tmp_path / g.SOLE_LEDGER).exists()
 
 
@@ -2331,7 +2333,7 @@ def test_main_blocks_a_merge_chain_git_failure_with_a_message(tmp_path, monkeypa
     _fail_merge_tree(monkeypatch)
     monkeypatch.delenv("CODEX_VERIFY_WAIVE", raising=False)
     monkeypatch.setattr(sys, "stdin", __import__("io").StringIO(""))
-    rc = g.main(["--repo-root", str(tmp_path), "--base", base, "--tip", m2])
+    rc = g.main(["--repo-root", str(tmp_path), "--base", base, "--tip", m2, "--since", "0"])
     assert rc == 2
     assert "merge chain could not be read" in capsys.readouterr().err
 

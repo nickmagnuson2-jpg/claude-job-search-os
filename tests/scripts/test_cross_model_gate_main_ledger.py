@@ -74,7 +74,7 @@ def test_the_cli_from_a_worktree_with_the_default_repo_root_reads_main(repos, tm
     ns.write_text(f"200\t40\t{PATH}\n", encoding="utf-8")
     monkeypatch.setattr(g, "REPO_ROOT", wt)              # the gate file's own checkout
     monkeypatch.delenv("CODEX_VERIFY_WAIVE", raising=False)
-    rc = g.main(["--numstat", str(ns)])
+    rc = g.main(["--numstat", str(ns), "--since", "0"])
     assert rc == 0, capsys.readouterr()
 
 

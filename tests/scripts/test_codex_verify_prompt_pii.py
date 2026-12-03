@@ -198,6 +198,9 @@ def test_a_gated_prior_is_resolved_against_the_repo_and_its_folders_traversable(
     monkeypatch.setattr(cv, "review_pii_tokens", lambda root: TOKENS)
     monkeypatch.setattr(cv, "review_target_words", lambda root: WORDS)
     monkeypatch.setattr(cv, "sandbox_policy", capture)
+    # P14 (2203.F1): the prior is now read and scanned, so it must exist and be clean.
+    (tmp_path / "output" / "analysis").mkdir(parents=True)
+    (tmp_path / "output" / "analysis" / "p.md").write_text("a clean prior review\n")
     with pytest.raises(SystemExit):
         cv.run(tmp_path, "t", [], "", tmp_path / "r.md", "output/analysis/p.md", False, model="grok")
     assert seen["read_allow"] == [(tmp_path / "output" / "analysis" / "p.md").resolve()]
@@ -215,3 +218,88 @@ def test_without_a_prior_the_gated_jail_opens_nothing_in_output(tmp_path):
     pol = cv.sandbox_policy(tmp_path, deny_output=True)
     assert "file-read-metadata" not in pol
     assert f'(deny file-read* (subpath "{tmp_path.resolve()}/output"))' in pol
+
+
+# --- P14: the --prior file a gated model may read is scanned (2203.F1, 2026-12-02) ---
+
+def _gated_run(tmp_path, monkeypatch, prior_text=None, prior="output/analysis/p.md"):
+    """Run up to the jail. Reaching sandbox_policy means the gate let the run through."""
+    reached = {}
+
+    def capture(root, extra_writable=(), **kw):
+        reached["policy"] = kw
+        raise SystemExit("REACHED THE JAIL")
+
+    monkeypatch.setattr(cv, "build_prompt", lambda *a, **k: "WHAT TO VERIFY: x")
+    monkeypatch.setattr(cv, "review_pii_tokens", lambda root: TOKENS)
+    monkeypatch.setattr(cv, "review_target_words", lambda root: WORDS)
+    monkeypatch.setattr(cv, "sandbox_policy", capture)
+    if prior_text is not None:
+        (tmp_path / "output" / "analysis").mkdir(parents=True, exist_ok=True)
+        (tmp_path / prior).write_text(prior_text, encoding="utf-8")
+    with pytest.raises(SystemExit) as e:
+        cv.run(tmp_path, "t", [], "", tmp_path / "r.md", prior, False, model="grok")
+    return str(e.value), reached
+
+
+def test_a_denylist_token_in_the_prior_blocks_before_the_jail(tmp_path, monkeypatch):
+    """RED on main: the prior is never read, so the run reaches the jail with it allowed."""
+    msg, reached = _gated_run(tmp_path, monkeypatch, "F1: the owner emailed Blimfield\n")
+    assert "BLOCKED, nothing sent" in msg and "--prior" in msg
+    assert reached == {}
+    assert "Blimfield" not in msg          # the block names no token
+
+
+def test_a_target_word_in_the_prior_blocks(tmp_path, monkeypatch):
+    msg, reached = _gated_run(tmp_path, monkeypatch, "see the Lantern dossier\n")
+    assert "BLOCKED" in msg and reached == {}
+
+
+def test_a_token_inside_a_diff_shaped_prior_is_not_excused(tmp_path, monkeypatch):
+    """gate_prompt excuses base diff lines because it redacts them in the SENT prompt. The
+    prior reaches the model from disk, unredacted, so base-shaped lines block too."""
+    text = cv.DIFF_HEADER + " owner = 'Blimfield'\n-x = 'Zorpex Quandary'\n```\n"
+    msg, reached = _gated_run(tmp_path, monkeypatch, text)
+    assert "BLOCKED" in msg and reached == {}
+
+
+def test_a_missing_prior_fails_closed(tmp_path, monkeypatch):
+    msg, reached = _gated_run(tmp_path, monkeypatch, None)
+    assert "BLOCKED" in msg and "cannot read --prior" in msg and reached == {}
+
+
+def test_a_clean_prior_reaches_the_jail_with_read_allow(tmp_path, monkeypatch):
+    msg, reached = _gated_run(tmp_path, monkeypatch, "a clean prior review\n")
+    assert msg == "REACHED THE JAIL"
+    assert reached["policy"]["read_allow"] == [(tmp_path / "output/analysis/p.md").resolve()]
+
+
+def test_an_ungated_model_does_not_scan_the_prior(tmp_path, monkeypatch):
+    monkeypatch.setattr(cv, "build_prompt", lambda *a, **k: "WHAT TO VERIFY: x")
+    monkeypatch.setattr(cv, "gate_prior", lambda *a, **k: pytest.fail("scanned for codex"))
+
+    def stop(*a, **k):
+        raise SystemExit("REACHED THE JAIL")
+
+    monkeypatch.setattr(cv, "sandbox_policy", stop)
+    with pytest.raises(SystemExit) as e:
+        cv.run(tmp_path, "t", [], "", tmp_path / "r.md", "output/analysis/p.md", False,
+               model="codex")
+    assert str(e.value) == "REACHED THE JAIL"
+
+
+def test_pii_hits_is_the_one_matcher_gate_prompt_uses(monkeypatch, tmp_path):
+    calls = []
+    real = cv.pii_hits
+    monkeypatch.setattr(cv, "pii_hits", lambda *a: calls.append(a) or real(*a))
+    cv.gate_prompt("WHAT TO VERIFY: Blimfield", TOKENS, WORDS)
+    assert calls
+
+
+def test_a_gated_run_without_a_prior_reaches_the_jail_and_reads_nothing(tmp_path, monkeypatch):
+    """Batch-2 mutation m004 (`if gated_prior is not None` forced true), org rule
+    2026-12-02: with no --prior there is nothing to scan, so the gated run must reach the
+    jail with an empty read_allow, not crash scanning a prior that was never given."""
+    msg, reached = _gated_run(tmp_path, monkeypatch, None, prior=None)
+    assert msg == "REACHED THE JAIL"
+    assert reached["policy"]["read_allow"] == []

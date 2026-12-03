@@ -489,3 +489,42 @@ def test_command_write_targets_still_skip_descriptor_dups_and_reads():
     for c in ("echo x >&2", "echo x 2>&1", "cmd >&-", "cmd 1>&2-", "cat <&0",
               "cat < in.md", "cat <<< word", "cat 9< f", "cat <<EOF\nbody\nEOF"):
         assert _one(c) == [], c
+
+
+# H33 (2026-11-28): a copy into a destination held in a shell variable reported no target,
+# while the same variable in a redirect did, so check_build_log_present let
+# `D=output/x/sub; cp a.py $D/` through and blocked the literal form. The copy path now
+# gets the segment with its variables expanded, as the redirect path already does.
+
+def test_a_copy_to_a_variable_destination_is_resolved(tmp_path):
+    for cmd in ("D=out/sub; cp /tmp/a.py $D/", 'D=out/sub; cp /tmp/a.py "$D/a.py"',
+                "D=out/sub; mv /tmp/a.py ${D}/a.py", "cp /tmp/a.py ${D:-out/sub}/a.py",
+                "D=out/sub; rsync /tmp/a.py $D/a.py", "D=out/sub; install /tmp/a.py $D/a.py"):
+        got = sw.bash_write_targets(cmd, "", tmp_path)
+        assert str(tmp_path / "out" / "sub" / "a.py") in got, cmd
+
+
+def test_a_copy_and_a_redirect_to_the_same_variable_agree(tmp_path):
+    cp = sw.bash_write_targets("D=out/sub; cp /tmp/a.py $D/a.py", "", tmp_path)
+    redirect = sw.bash_write_targets("D=out/sub; echo x > $D/a.py", "", tmp_path)
+    assert str(tmp_path / "out" / "sub" / "a.py") in cp and set(redirect) <= set(cp)
+
+
+def test_every_value_a_copy_variable_may_hold_is_a_target(tmp_path):
+    got = sw.bash_write_targets("D=docs; D=out/sub; cp /tmp/a.py $D/a.py", "", tmp_path)
+    assert {str(tmp_path / "docs" / "a.py"), str(tmp_path / "out" / "sub" / "a.py")} <= set(got)
+
+
+def test_an_unresolvable_copy_destination_still_reports_no_invented_path(tmp_path):
+    got = sw.bash_write_targets("cp /tmp/a.py $(pick)/a.py", "", tmp_path)
+    assert not any("pick" in g or "$" in g for g in got)
+
+
+def test_a_known_variable_beside_an_unresolvable_one_still_expands():
+    """Batch-2 mutation m001 (expand_known_vars `if values:` forced true), org rule
+    2026-12-02: a reference the hook cannot resolve ($1) must stay as written, and must not
+    erase the expansion of a known one beside it. Without the expansion, a write under
+    $ROOT/$1 is judged only as the literal text, and the target under ROOT is not seen."""
+    assert sw.expand_known_vars("$ROOT/$1/x", {"ROOT": ["/r"]}) == ["/r/$1/x"]
+    assert sw.expand_known_vars("$1/$ROOT", {"ROOT": ["/r"]}) == ["$1//r"]
+    assert sw.expand_known_vars("$1/x", {"ROOT": ["/r"]}) == []
