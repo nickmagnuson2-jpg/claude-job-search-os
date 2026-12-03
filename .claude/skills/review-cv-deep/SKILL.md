@@ -57,6 +57,13 @@ From the job posting, extract:
 
 Use the Task tool to launch **six parallel subagents** (subagent_type: `general-purpose`, model: `sonnet`), each adopting a different perspective.
 
+**Review the shipped CV, not the export (mandatory, SM-20).** The `.md` is an export of a typeset page: it adds things the PDF does not have (a title line, a different phone format, blank-line spacing, heading levels) and has no page breaks, so agents reading it report defects of the copy. Before launching:
+1. Find the rendered PDF for this CV (same stem as the `.md`, or under `output/<company-slug>/rendercv_output/`). Extract it: `pdftotext -layout <cv>.pdf <scratchpad>/<cv-stem>-shipped.txt`. That text file is **the CV file** for Perspectives 1-5. Perspective 6 gets it too, plus the `.md` for line references against the source files.
+2. Count pages with `pypdf` and check layout on the PNG yourself. Never take a page count or layout judgment from an agent's estimate.
+3. If no PDF exists, say so in the report header, and put this sentence in all six prompts: "This Markdown is an export of a typeset page; its title line, phone format, spacing and heading levels are export artifacts and there are no page breaks, so do not report format, header, contact-line or page-length findings from it." In Step 5a, check every format, header, contact-line or page-length finding against the PDF or PNG before it enters the report.
+
+Origin: skills-maintenance row SM-20 (2026-10-07 and 2026-10-28: three of six and then five of twenty findings existed only in the Markdown, and a one-page PDF was called about two pages; all were rejected in the ledger at the cost of verification time).
+
 **Context strategy — differentiated by perspective:**
 
 Perspectives 1-5 simulate external readers who only see the CV. Perspective 6 is an internal quality check with backstage access.
@@ -70,7 +77,7 @@ Perspectives 1-5 simulate external readers who only see the CV. Perspective 6 is
 | 5. Copy Editor | Job posting text, target market | CV file only |
 | 6. Source Data Auditor | Job posting text, list of source file paths | CV + source project files + `data/certifications.md` |
 
-- Tell each agent to read the CV file using its **absolute path** (the same absolute path the orchestrator used in Step 1, e.g., `output/20260209-draft.md`). The Read tool requires absolute paths — relative paths will fail silently and cause agents to return empty results.
+- Tell each agent to read the CV file using its **absolute path**: the extracted shipped text from the step above, or the `.md` only when no PDF exists (the same absolute path the orchestrator used in Step 1, e.g., `output/20260209-draft.md`). The Read tool requires absolute paths — relative paths will fail silently and cause agents to return empty results.
 - **Do include** in the prompt: the extracted job posting text and the role profile from Step 2
 - **Do NOT include** any internal documents (cheat sheets, coaching notes, rate scripts) in any agent prompt
 - **Do NOT include** professional-identity data, underselling patterns, or pre-digested findings in any agent prompt — the review is a pure external-eyes assessment

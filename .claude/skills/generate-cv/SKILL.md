@@ -3,7 +3,7 @@ name: generate-cv
 description: Generate a tailored CV + interview cheat sheet for a specific role — follows the 11-step resume workflow, saves to output/, and updates the pipeline
 argument-hint: <job-url-or-jd> [context]
 user-invocable: true
-allowed-tools: AskUserQuestion, Read(*), Glob(data/*), Glob(plugins/*), Glob(framework/*), Write(output/**), Write(data/job-pipeline.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(python3 tools/projects_to_yaml.py:*), Bash(python3 tools/cv_merge_theme.py:*), Bash(~/.local/bin/rendercv render:*), Bash(rendercv render:*), Bash(rm -rf output/**/rendercv_output), Bash(rm -f output/**/*.pdf), Bash(PYTHONIOENCODING=utf-8 python3 tools/facts.py owner)
+allowed-tools: AskUserQuestion, Read(*), Glob(data/*), Glob(plugins/*), Glob(framework/*), Write(output/**), Write(data/job-pipeline.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(python3 tools/projects_to_yaml.py:*), Bash(python3 tools/cv_merge_theme.py:*), Bash(~/.local/bin/rendercv render:*), Bash(rendercv render:*), Bash(rm -rf output/**/rendercv_output), Bash(rm -f output/**/*.pdf), Bash(PYTHONIOENCODING=utf-8 python3 tools/facts.py owner), Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*)
 ---
 
 # Generate CV — Tailored Resume + Cheat Sheet
@@ -32,6 +32,16 @@ Examples:
 ```
 
 ## Instructions
+
+### Entry: Profile Guard (mandatory, runs first)
+
+Before anything else in this skill, run:
+
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py
+```
+
+Exit 0: continue. Exit 2: stop, show the user the `message` field of its JSON, and do nothing else in this skill. Any other exit: stop and show the error. Never fall back to a generic candidate. This check has one definition, `tools/profile_ready.py`; do not restate or re-implement it here (`tests/scripts/test_skill_profile_ready_calls.py`).
 
 ### Step 1: Parse Arguments
 
@@ -123,7 +133,9 @@ settings:
 Apply all **Tailoring Rules** and **CV Quality Standards** from `framework/application-workflow.md`. Key requirements:
 
 - **Professional summary** — 3–4 lines tailored to this specific role. Opens with a hook tied to the company's mission or the role's core challenge. **Voice:** if `data/profile.md` has `## CV defaults: Summary voice`, follow it as written. Otherwise lead with the user's strongest results for this role, not a credential. First-person ("I ...") is acceptable for the summary.
+  - **The summary names the most recent role (mandatory, SM-11).** One sentence names the most recent employer and title, whatever the positioning for this role. Leaving it out to steer how the CV reads is the user's call, never the draft's: if you think it hurts, keep it and raise it as a Step 11 decision. Origin: skills-maintenance row SM-11 (2026-10-08: a draft left the most recent role out of the summary on purpose and the user restored it on review).
 - **Experience entries** — start from the Step 5 stubs verbatim. Tailor bullet PHRASING for JD relevance (emphasize keywords, lead with most-relevant impact). Do NOT invent quantified claims not present in the stubs or in `data/projects/<slug>.md`. Lesson #54: prior-CV numbers are hypotheses, source files are tests.
+- **Dates follow the profile's locked CV decisions first (mandatory, SM-12).** Before setting any date, read the CV-decision lines in `data/profile.md` (date format, how a gap is handled). A locked profile decision outranks the generic checks in `framework/application-workflow.md`, including #10 (month-level dates) and #17 (gap framing): apply the profile's format to the entries it names, and record in the QC summary which check yielded and to which profile line. Origin: skills-maintenance row SM-12 (a generic date check was applied literally and overrode a locked profile decision about date format).
 - **Experience ordering** — strict reverse-chronological (most recent first). Do NOT reorder by relevance — non-chronological CVs are flagged by ATS systems and confuse recruiters. Tailor through bullet selection and emphasis, not ordering.
 - **Skills section.** If `data/profile.md` has `## CV defaults: Skills line`, the Skills details EQUAL the one backticked line there, and the notes under that heading bind (`tools/cv_fixed_sections.py` blocks the render otherwise). With no such section, write one Skills line tailored to the JD from `data/skills.md`.
   - Hedge words (`-adjacent`, `exposure`, `familiarity`) stay forbidden. Keep the evidence rule: every tool must trace to `data/skills.md` or a project file.
@@ -351,6 +363,7 @@ the decisions instead of the artifact.
   as the record. Do this before moving to any other task in the session. **Why:** a prose decisions
   list inside a message that carries anything else goes unanswered, while the same decisions
   offered as options are answered in one reply. See `memory/feedback_blocking_decisions_go_through_the_question_tool.md`.
+- **List every bullet cut for space (mandatory, SM-11).** After the decisions, one line per bullet removed from a role during trimming: the role, the bullet's first words, and that role's bullet count before and after. "None cut" when none were. The user should not have to count bullets to find out a role lost one. Origin: skills-maintenance row SM-11 (2026-10-08: a role went to three bullets in a trim and the user found it on review).
 - Then, and only then, print the file paths and the rest of the summary below.
 
 ```markdown
@@ -404,7 +417,7 @@ the decisions instead of the artifact.
 
 - **URL fetch fails**: Ask user to paste the JD text directly. Do not attempt to reconstruct the JD from partial content.
 - **Too few projects**: If fewer than 3 relevant projects exist, use all available. Note in summary: "Only N projects available — consider adding more to `data/projects/`."
-- **Missing profile.md**: Proceed without personal details. Omit compensation/availability from cheat sheet. Flag in summary.
+- **Missing or placeholder profile.md or goals.md**: the entry profile guard stops the skill; show `tools/profile_ready.py`'s message.
 - **Missing `coaching/coached-answers/`**: Skip that section of cheat sheet silently. Read the whole directory when present, not a single file.
 - **Keywords not coverable**: If a keyword can't be added naturally to the CV (e.g. a technology the candidate genuinely doesn't have), flag it in the ATS coverage table as `⚠️ Gap — omit` and note it in the summary as a genuine skill gap.
 - **Multiple roles at same company in pipeline**: Update the most recently active matching entry.

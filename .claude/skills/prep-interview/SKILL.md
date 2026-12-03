@@ -3,7 +3,7 @@ name: prep-interview
 description: One-command interview prep package — question mapping, company context digest, and tactics/logistics — saved as a single output document
 argument-hint: <company> [role] [context]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Glob(output/**), Glob(coaching/**), Write(output/**), Write(data/job-todos.md), Bash(python3 tools/pipe_write.py:*), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch
+allowed-tools: Read(*), Glob(data/*), Glob(output/**), Glob(coaching/**), Write(output/**), Write(data/job-todos.md), Bash(python3 tools/pipe_write.py:*), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(ls:*), Skill(granola-pull)
 ---
 
 # Prep Interview — One-Command Interview Prep Package
@@ -35,6 +35,16 @@ Examples:
 
 ## Instructions
 
+### Entry: Profile Guard (mandatory, runs first)
+
+Before anything else in this skill, run:
+
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py
+```
+
+Exit 0: continue. Exit 2: stop, show the user the `message` field of its JSON, and do nothing else in this skill. Any other exit: stop and show the error. Never fall back to a generic candidate. This check has one definition, `tools/profile_ready.py`; do not restate or re-implement it here (`tests/scripts/test_skill_profile_ready_calls.py`).
+
 ### Step 1: Parse Arguments and Look Up Pipeline
 
 1. Parse `$ARGUMENTS` into company name, optional role, optional context string.
@@ -55,6 +65,17 @@ Set these before loading context; they gate which sections the prep produces. Ca
 1. **Comp pre-flight (E1/E2).** Is compensation on THIS call's agenda? Default **No** for `recruiter`, `hiring-manager`, `panel`, and `general` screens unless the context string says "comp", "offer", or "salary", or the pipeline stage is offer. If **No**: produce NO comp script, floor, walk-away, or structure probe; if comp surfaces live, the one-line deferral is "comp lives at offer stage for me; happy to use this time on the seat itself." If **Yes** (comp-agenda call or offer stage): Agent 2 includes a comp-structure question set (base/bonus/equity/vesting; for startups, percent ownership + 409A + cliff), and do not volunteer the user's floor when their quote sits above it.
 2. **Round-type branch.** If the context signals a detail/PEI-style round (deep behavioral drilling, "go deep on one story", McKinsey-style) set `pei-round = true` (drives Agent 1 PEI Deep-N and the Drill Plan in Step 4d). If the call is a discovery / first-call / recruiter screen set `discovery = true` (drives the "What I'm Testing About Me" block in Step 4e).
 3. **Audience-fluency (C1).** If the interviewer's professional background is known (company-notes, pipeline, or research, e.g. ex-MBB/consulting), flag their fluency and pass it to Agent 2. MBB/consulting-fluent means the prep deploys structure AND updates it (never "drop the consulting voice"); operator/founder without that background keeps the "don't perform structure" guidance.
+
+### Step 1c: Prior Calls and Governing Instructions (mandatory, before any drill content)
+
+Research about the company is not evidence about the interview. The recruiter or logistics call usually states the format, and that recording is the one nobody re-opens. Before Step 2:
+
+1. **List every call already held with this company.** Check, in this order: `ls data/voice-corpus/granola/*<slug>*.md` (raw transcripts, the `/granola-pull` path), `ls coaching/progress/*<slug>*.md` (debriefs), the `## YYYY-MM-DD` entries in `data/company-notes/<slug>.md`, and this company's rows in `data/networking.md`. If a call is known but no transcript is on disk, pull it with `/granola-pull` before going on. If `/granola-pull` is not installed, ask the user to paste the transcript (or point to it) and save it as `/debrief` Step 1 does; never skip the call. Print the list, one line per call: date, who, file read (or "no transcript, <reason>").
+2. **Read each transcript or email that describes the process**: format, number and order of rounds, interviewer roles, case or no case, what is being evaluated. Quote the lines verbatim.
+3. **Instructions that live only in Gmail, a DM or a screenshot are saved to `output/<slug>/MMDDYY-process-instructions.md` first, as quoted process lines only:** each line verbatim as a `>` quote, with its sender and date above it. Leave out the greeting, `Subject:` line and sign-off; the file is a record of the process, not a copy of the email (`check_email_via_skill.py` blocks email-shaped writes outside the draft archives). If none are on disk or findable, ask the user where the process was described before choosing any drill content. Do not build a drill plan from company research alone.
+4. **Carry it forward.** The verbatim process lines go into the prep doc's first section (the `Process source` row and `### Governing Instructions` block under At a Glance), and into the Agent 1 and Agent 3 prompts as fixed facts. When the process lines and the research disagree on what will be asked, the process lines win, and the doc says so.
+
+Origin: skills-maintenance row SM-16 (a recruiter's description of the round format was not read before the drill plan was built; separately, a take-home brief existed only in email).
 
 ### Step 2: Load Context (parallel)
 
@@ -116,6 +137,7 @@ Use the Task tool to launch **3 parallel subagents** (`subagent_type: "general-p
 
 Pass to each agent:
 - The company name, role, interview type, and interview date (if known)
+- **The governing instructions from Step 1c**, verbatim with their source files, tagged `[SUPPLIED: Step 1c, <file>]` as fixed facts. Agent 1 chooses question types from them before company research; Agent 3 builds format and logistics from them. "None found, the user confirmed" when Step 1c found none.
 - The candidate's key background points (from professional-identity.md and profile.md)
 - The CV used (if available)
 - The coached answers text (if available)
@@ -143,6 +165,7 @@ Context provided:
 - Projects/experience: [from CV if available, otherwise project summaries]
 
 Step 1: Generate 10–12 likely questions for this specific role and interview type.
+The governing instructions from Step 1c, when present, decide the question types and their weight; use the interview type and company signals below only where those instructions are silent.
 For a recruiter screen: focus on background, motivation, logistics, fit.
 For a hiring manager: focus on behavioral STAR questions, strategic thinking, specific experience.
 For a panel: mix of above plus role-specific technical/functional questions.
@@ -379,7 +402,8 @@ The scan is exactly three things, and the prep doc must be structured so all thr
 
 ## Closing Strategy
 [How to close the call — what to ask, what to confirm, how to leave a strong impression]
-[Specific suggested closing move for [interview type] at [Company]]
+[Specific suggested closing move for [interview type] at [Company]: a question about timing and next steps is fine]
+[Never prescribe an in-room statement of interest ("say you want to move forward", "verdict first"). The user states interest in the follow-up note, not in the room; that is their call. Origin: skills-maintenance row SM-17, 2026-10-02.]
 
 ## Questions to Ask — [Interview Type] at [Company]
 [5–7 strong questions tailored to this interview type and company. For each: the question + one-line note on what it signals.]
@@ -393,6 +417,7 @@ For panel: mix — some technical/functional, some culture, some about the panel
 ...
 
 ## Format & Logistics Reminders
+- Source: the Step 1c governing instructions first; pipeline notes and research only where they are silent.
 - Interview type: [recruiter/hiring manager/panel]
 - Platform: [if known from context, otherwise "confirm platform before the call"]
 - Duration: [if known, otherwise "typically N minutes for [type]"]
@@ -610,6 +635,10 @@ After the interview: `/debrief` to log session and update coached answers
 | Date | [date or "TBD"] |
 | Key contact | [if known from pipeline or research] |
 | CV used | [filename or "not specified"] |
+| Process source | [each call or email from Step 1c that describes the format: date + file, or "none found, asked the user"] |
+
+### Governing Instructions
+[The verbatim lines from Step 1c about format, rounds, interviewer roles and what is evaluated, each with its source file. Empty only when Step 1c found none and the user confirmed there are none.]
 
 [IF INCONSISTENCIES FOUND IN STEP 3b]:
 ## ⚠️ Consistency Warnings

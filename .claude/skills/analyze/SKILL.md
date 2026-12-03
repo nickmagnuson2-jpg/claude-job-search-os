@@ -93,6 +93,14 @@ If a fetch fails or is paywalled: report it, try WebFetch as a fallback, then as
 
 ## Step 3: Applicability pass (THE CORE - judgment, stays prose)
 
+**Step 3.0: Name the lens first (mandatory, before the three reads).** Do not assume the job search is the frame: the user shares artifacts as a builder, an operator of their own ventures and a thinker, not only as a candidate. Before the applicability pass:
+1. Look at what the user is working on now: the High-priority Pending rows in `data/job-todos.md` and the most recently modified `output/<slug>/` directories. The lens is often work already in flight.
+2. State the lens in one line ("Lens: <which, and why>"). If `[focus]` names one, use it; classify its framing (see Calibrate, do not agree), but never replace an explicit framing with an inferred one.
+3. If no `[focus]` was given and nothing on the to-do list or in recent work clearly fits, ask the user which lens before running the pass.
+4. The lens decides which read LEADS, never which reads RUN. Run all three reads below; lead with the named lens, and put an off-lens finding at the end rather than dropping it.
+
+Origin: skills-maintenance row SM-3 (three fires, 2026-08-18 to 2026-09-16: an operator-shaped artifact read as a job-search interview opportunity; an artifact pulled for active take-home work read as a search pitch while that work sat in the High-priority to-dos).
+
 Read the user's context first: `CLAUDE.md` always (the architecture: skills, hooks, scripts, memory tiers, data model), plus as relevant `data/goals.md`, `data/professional-identity.md`, and `MEMORY.md`. MEMORY.md itself now holds only Critical Context + a Topic Shards router (11 shards since the 2026-08-13 split) — for systems-fit judgment specifically, also skim the router table and read whichever `memory/index-<topic>.md` shard(s) look most relevant (`index-tools.md`, `index-agents.md`, and `index-verification.md` are the most likely to matter for "does this map to something in the OS"). Then produce, from the `ExtractionBlock`, three co-equal reads:
 
 - **Systems fit:** does this map to something he could build or change in his OS - a skill, a hook, a script, the memory/context architecture, a research/CV/interview workflow? Name the specific file or skill it would touch and a rough effort. Confidence-tag it.
@@ -121,6 +129,7 @@ Before saving, grep the drafted text for em dashes and replace them (hard rule a
 **Route** (never auto-write to data files):
 - If a concrete build emerged and is in-session tractable, propose building it directly. Do NOT offer a park/leave-it menu for a fix the user would clearly want, per `feedback_dont_offer_deferral_for_user_flagged_pain`. If it is not in-session tractable, propose a `data/job-todos.md` entry (added via `tools/todo_write.py`, the atomic write path - do not hand-edit that file).
 - If the analysis produced a durable strategic insight (not a build), offer to capture it via `/remember` to `data/decisions.md`. Do not auto-write.
+- **Offer the commonplace entry (mandatory on a wisdom-tier artifact, SM-4).** When the wisdom read leads, or the artifact is an essay or reflection with no technique to adopt, end by offering: `Save this as an interesting thought in data/source-articles/?` `data/commonplace-book.md` names `/analyze` as the door for URLs into that archive, so the offer is this skill's job, not the user's to remember. On yes, route it through `/remember "interesting: <title> <url>"` (`remember_classify.py` returns `source_article`; `remember_apply.py` scaffolds `data/source-articles/YYYYMMDD-<slug>.md`), with the `My take` section left empty for the user's own words. For such an artifact this offer is the terminal action, ahead of any build proposal; do not manufacture a build. Origin: skills-maintenance row SM-4 (2026-08-31: a run on a personal essay proposed two builds and never offered the entry; the user had to ask for it).
 - Offer a PDF only if the user asks for paper output.
 
 ## Evolvability seams (keep re-architecture cheap)

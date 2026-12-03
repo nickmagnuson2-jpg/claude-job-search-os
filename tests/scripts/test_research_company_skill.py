@@ -20,8 +20,10 @@ def test_it_reads_the_users_goals():
 def test_the_profile_guard_stops_instead_of_using_a_generic_candidate():
     assert "proceed with a generic candidate" not in SKILL.lower()
     assert "proceed with generic candidate" not in SKILL.lower()
-    step2 = BODY.split("### Step 2:", 1)[1].split("\n### ", 1)[0]
-    assert re.search(r"(?i)stop", step2) and "/import-cv" in step2 and "/setup-goals" in step2
+    # The guard is the entry call to tools/profile_ready.py (one definition; its message names
+    # the fix). tests/scripts/test_skill_profile_ready_calls.py pins the call and its position.
+    entry = BODY.split("### Entry: Profile Guard", 1)[1].split("\n### ", 1)[0]
+    assert "python3 tools/profile_ready.py" in entry and re.search(r"(?i)exit 2: stop", entry)
 
 
 def test_it_writes_only_under_output():

@@ -71,7 +71,7 @@ def test_concrete_times_rule_comes_from_the_users_reference():
     assert "voice-reference.md" in item5
     assert "concrete times by default" not in item5.lower()
     assert "Structure" not in item5  # no such section in the starter or /setup-voice output
-    ask = step6.split("4. **Low-pressure ask**")[1].split("\n")[0]
+    ask = step6.split(". **Low-pressure ask**")[1].split("\n")[0]
     assert "coffee" not in ask and "15" not in ask
 
 

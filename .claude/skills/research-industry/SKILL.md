@@ -3,7 +3,7 @@ name: research-industry
 description: Deep industry research with parallel agents — market overview, key players, talent demand, trends & regulation, entry strategy, Exa primary + web cross-check — with target companies and positioning advice
 argument-hint: <industry-name> [context]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Glob(output/**), Grep(data/*), Write(output/**), Edit(output/**), Write(data/job-todos.md), Read(data/job-todos.md), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch
+allowed-tools: Read(*), Glob(data/*), Glob(output/**), Grep(data/*), Write(output/**), Edit(output/**), Write(data/job-todos.md), Read(data/job-todos.md), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*)
 ---
 
 # Research Industry — Deep Landscape Analysis with Parallel Agents
@@ -25,6 +25,16 @@ Examples:
 - `/research-industry fintech` — general landscape research, no specific context
 
 ## Instructions
+
+### Entry: Profile Guard (mandatory, runs first)
+
+Before anything else in this skill, run:
+
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py
+```
+
+Exit 0: continue. Exit 2: stop, show the user the `message` field of its JSON, and do nothing else in this skill. Any other exit: stop and show the error. Never fall back to a generic candidate. This check has one definition, `tools/profile_ready.py`; do not restate or re-implement it here (`tests/scripts/test_skill_profile_ready_calls.py`).
 
 ### Step 1: Parse Arguments
 
@@ -78,7 +88,7 @@ Also check for an existing dossier (for refresh logic) in this order:
 - Education details relevant for networking leverage
 - Why the candidate is researching this industry (from context string)
 
-**If no `data/profile.md` exists**, proceed with a generic candidate context and suggest the user run `/import-cv` first.
+**No generic candidate context.** A missing or placeholder `data/profile.md` or `data/goals.md` already stopped the skill at the entry profile guard.
 
 ### Step 2b: Refresh Logic
 
@@ -979,7 +989,7 @@ Display 2-3 of the most relevant suggestions based on context type and findings 
 - **Industry too broad** (e.g., "technology"): If initial searches return overly generic results, ask the user to narrow: "Technology is very broad — could you specify a segment? E.g., 'health tech', 'climate tech', 'defense tech', 'fintech'."
 - **Industry too niche**: If search results are very thin, broaden to the parent industry and note the niche focus. E.g., "precision fermentation" → research within "alternative proteins" / "food tech" while keeping the niche lens.
 - **Anchor company extracted**: Include it in the target list and use it as a reference point ("companies like [Anchor]"). Suggest running `/research-company` for a deep dive on the anchor.
-- **No profile data**: Proceed with generic candidate context. Note in output: "Candidate context was limited — run `/import-cv` for better personalization."
+- **No profile data**: the entry profile guard already stopped the skill and showed its message, which points the user to `/import-cv`. Never research against a generic candidate.
 - **Agent returns thin results**: Proceed with remaining agents' data. Note which research dimension was thin in the output. Do NOT fail the entire operation because one agent struggled.
 - **Agent failure / timeout**: If an agent fails to return, proceed with the remaining agents. Note the gap in the output and what section is affected.
 - **Existing company research found**: If `output/` contains company subfolders with dossiers for companies in this industry, reference them in the "Connection to You" section and note them in the target list.

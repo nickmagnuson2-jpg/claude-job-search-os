@@ -3,7 +3,7 @@ name: scan-contacts
 description: Find contacts at a target company and rank them for outreach — uses Exa search (no LinkedIn login) + a session-side evidence gate and ranking by role proximity, warm-tie, reachability, and personalization surface
 argument-hint: "<company-name> [count]"
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Write(data/networking.md), Bash(*)
+allowed-tools: Read(*), Glob(data/*), Bash(*)
 ---
 
 # Scan Contacts — Exa-based Outreach Target Finder
@@ -130,17 +130,29 @@ Rank | Name | Role | Prox | Warm | Reach | Pers | **Total** | LinkedIn
 Then the **Top 3**, each with one line on *why* they rank high AND their
 `evidence` quote (proof of current employment). Note the top `overall`.
 
-### Step 6: Offer to add contacts to networking
+### Step 6: Record the options in the company note (not networking)
 
-Ask: `Add any of these to data/networking.md? (names/numbers, or Enter to skip)`
+Scan results are strangers found by search, so they go to `data/company-notes/<slug>.md` as a dated
+"possible outreach options" entry. `data/networking.md` is the roster of real contacts: a person moves
+there only when an interaction happens (a message sent, a reply, a call), through
+`tools/networking_write.py`. Never offer to add scan results to `data/networking.md`.
 
-On selection, read `data/networking.md` and add a row per contact:
-- **Name**, **Company** (the scanned company), **Role/Title** (from headline)
-- **Relationship**: `target` · **Source**: `exa-scan`
-- **Last Interaction**: `—`
-- **Notes**: `[LinkedIn](url) | Warm: X | Reach: Y/10 | Total: Z/40 | evidence: "<quote>"`
+Ask: `Save these as outreach options in data/company-notes/<slug>.md? (all / names or numbers / Enter to skip)`
 
-Write the file and confirm: "Added N contact(s) to data/networking.md."
+On selection, write one entry with the atomic writer:
+
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . company-note-add <slug> \
+  --context "possible outreach options (scan-contacts)" --content "<one line per person>"
+```
+
+One line per person: **Name**, **Role/Title** (from headline), tie (warm path, if any), `[LinkedIn](url)`,
+`Warm: X | Reach: Y/10 | Total: Z/40`, `evidence: "<quote>"`, found by `exa-scan`. A warm contact who
+is not at the company (the referrer) is named in the line as the warm path and stays in the roster
+where they already are. Confirm: "Saved N option(s) to data/company-notes/<slug>.md."
+
+Origin: skills-maintenance row SM-21 (2026-10-06: the user redirected all 14 scanned people from
+networking.md to the company note).
 
 Do NOT write `Deg:`/`Mut:` fields — that login-gated network data no longer
 exists.
