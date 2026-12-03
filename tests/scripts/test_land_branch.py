@@ -2709,7 +2709,9 @@ def test_mp_dry_run_without_suite_prints_no_push_command(mp):
     rep = run_mp(mp, ["one"], want_suite=False)
     assert rep["commands"] == [], rep["commands"]
     assert not rep["ok"]
-    assert rep["chain_tip"] and rep["gate"]["ok"] is True      # chain and gate still judged
+    # The chain is still built; the push-gate preview now runs only after a suite (org,
+    # 2026-12-02), since the pre-push gate needs the suite's PASS row for the chain tree.
+    assert rep["chain_tip"] and rep["gate"] is None
     assert any("--suite" in r and "merged tree" in r for r in rep["refusals"]), rep["refusals"]
     text = lb.render_merge_push(rep)
     assert "push origin" not in text and "One push lands" not in text
@@ -2737,3 +2739,268 @@ def test_cli_dry_run_without_suite_prints_no_push_command(mp, monkeypatch, capsy
     lb.main(["one", "--merge-push", "--dry-run", "--json"])
     out = json.loads(capsys.readouterr().out)
     assert seen["want_suite"] is False and out["commands"] == []
+
+
+# ---- suite-reuse-1202: merge-push passes --reuse to a checker that accepts it -----------
+
+SUITE_STUB_REUSE = ("import json, os, sys\n"
+                    "if sys.argv[1:] == ['run', '--help']:\n"
+                    "    print('options:\\n  --wait WAIT\\n  --reuse'); sys.exit(0)\n"
+                    "open(os.environ['LB_ARGV_LOG'], 'a').write(json.dumps(['suite', *sys.argv[1:]]) + '\\n')\n"
+                    "print(json.dumps({'status': 'ok', 'reused': os.environ.get('LB_REUSED') == '1'}))\n"
+                    "sys.exit(int(os.environ.get('LB_SUITE_RC', '0')))\n")
+
+
+def _install_reuse_stub(mp):
+    (mp["root"] / "tools" / "suite_record.py").write_text(SUITE_STUB_REUSE)
+    sh(mp["root"], "commit", "-qam", "checkers accept --reuse")
+    sh(mp["root"], "update-ref", "refs/remotes/origin/main", sh(mp["root"], "rev-parse", "HEAD"))
+    mp["base"] = sh(mp["root"], "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("reused", ["1", "0"])
+def test_mp_passes_reuse_and_reports_it(mp, monkeypatch, reused):
+    _install_reuse_stub(mp)
+    monkeypatch.setenv("LB_REUSED", reused)
+    wt, tip = ready_branch(mp, "one", {"one.py": "x = 1\n"})
+    seed_branch_ledgers(wt, tip)
+    rep = run_mp(mp, ["one"], dry_run=False)
+    assert rep["ok"], rep
+    argv = [json.loads(x) for x in Path(os.environ["LB_ARGV_LOG"]).read_text().splitlines()]
+    suite = [a for a in argv if a[:2] == ["suite", "run"]]
+    assert suite and all("--reuse" in a for a in suite)
+    assert rep["suite"]["reused"] is (reused == "1")
+
+
+def test_mp_does_not_pass_reuse_to_a_checker_that_lacks_it(mp):
+    wt, tip = ready_branch(mp, "one", {"one.py": "x = 1\n"})     # SUITE_STUB: --wait only
+    seed_branch_ledgers(wt, tip)
+    rep = run_mp(mp, ["one"], dry_run=False)
+    assert rep["ok"], rep
+    argv = [json.loads(x) for x in Path(os.environ["LB_ARGV_LOG"]).read_text().splitlines()]
+    suite = [a for a in argv if a[:2] == ["suite", "run"]]
+    assert suite and all("--reuse" not in a for a in suite)
+    assert rep["suite"]["reused"] is False
+
+
+def test_a_failed_suite_is_never_reported_reused(mp, monkeypatch):
+    _install_reuse_stub(mp)
+    monkeypatch.setenv("LB_REUSED", "1")
+    monkeypatch.setenv("LB_SUITE_RC", "1")
+    ready_branch(mp, "one", {"one.py": "x = 1\n"})
+    rep = run_mp(mp, ["one"], dry_run=False)
+    assert not rep["ok"] and rep["suite"]["reused"] is False
+
+
+def test_suite_supports_reuse_asks_the_parser(tmp_path):
+    parser = ("import argparse\n"
+              "ap = argparse.ArgumentParser()\nsub = ap.add_subparsers(dest='c')\n"
+              "run = sub.add_parser('run')\n{extra}\nap.parse_args()\n")
+    real = tmp_path / "real.py"
+    real.write_text(parser.format(extra="run.add_argument('--reuse', action='store_true')"))
+    other = tmp_path / "other.py"
+    other.write_text('# "--reuse" one day\n' + parser.format(extra="run.add_argument('--wait')"))
+    assert lb.suite_supports_reuse(real) is True
+    assert lb.suite_supports_reuse(other) is False
+    assert lb.suite_supports_wait(other) is True and lb.suite_supports_wait(real) is False
+    assert lb.suite_supports_reuse(tmp_path / "missing.py") is False
+
+
+def test_the_real_suite_record_accepts_reuse():
+    assert lb.suite_supports_reuse(Path(lb.__file__).resolve().parent / "suite_record.py")
+
+
+@pytest.mark.parametrize("out,want", [
+    ('{"status": "ok", "reused": true}\n', True),
+    ('noise\n{"status": "ok", "reused": true}\n', True),
+    ('{"status": "ok", "reused": false}\n', False),
+    ('{"status": "ok", "recorded": true}\n', False),
+    ('{"reused": "true"}\n', False),
+    ('[1]\n', False),
+    ('not json\n', False),
+    ('', False),
+])
+def test_suite_reused_reads_the_last_json_line(out, want):
+    assert lb.suite_reused(out) is want
+
+
+def test_land_branch_never_builds_the_reuse_key():
+    """One definition (brief L1): the key is suite_record.reuse_key; land_branch only passes
+    --reuse to the main checkout's suite_record and must not compute or read a key itself."""
+    import ast
+    src = Path(lb.__file__).read_text(encoding="utf-8")
+    called = {n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", None)
+              for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Call)}
+    assert not called & {"reuse_key", "find_pass", "has_pass", "is_pass_row", "merged_tree"}
+    assert '"--reuse"' in src
+
+
+# ---- org 2026-12-02: L5's pre-push gate refuses a tree with no suite PASS row, so merge_push
+# must run the push-gate preview AFTER the suite run writes that row, not before it.
+
+PASS_ROW_HOOK = """#!/bin/bash
+in="$(cat)"
+case "$in" in
+  *refs/heads/main*)
+    tip="${in%% *}"
+    tree="$(git rev-parse "$tip^{tree}")"
+    ledger="$(git rev-parse --path-format=absolute --git-common-dir)/../tools/.suite-ledger.jsonl"
+    if ! grep -q "$tree" "$ledger" 2>/dev/null; then
+      echo "BLOCKED: no suite PASS row for tree $tree" >&2; exit 1
+    fi
+    echo "PREVIEW_SAW_ROW $tree" >> "$LB_PUSH_LOG"
+    exit 0;;
+esac
+exit 0
+"""
+SUITE_STUB_WRITES_ROW = (
+    "import json, os, subprocess, sys\n"
+    "if sys.argv[1:] == ['run', '--help']:\n"
+    "    print('options:\\n  --wait WAIT'); sys.exit(0)\n"
+    "a = sys.argv[1:]\n"
+    "open(os.environ['LB_ARGV_LOG'], 'a').write(json.dumps(['suite', *a]) + '\\n')\n"
+    "rc = int(os.environ.get('LB_SUITE_RC', '0'))\n"
+    "if rc == 0 and os.environ.get('LB_SUITE_NO_ROW') != '1':\n"
+    "    root = a[a.index('--repo-root') + 1]\n"
+    "    tip = a[a.index('--branch') + 1]\n"
+    "    tree = subprocess.run(['git', '-C', root, 'rev-parse', tip + '^{tree}'],\n"
+    "                          capture_output=True, text=True).stdout.strip()\n"
+    "    open(os.path.join(root, 'tools', '.suite-ledger.jsonl'), 'a').write(\n"
+    "        json.dumps({'kind': 'suite', 'verdict': 'pass', 'tree': tree}) + '\\n')\n"
+    "print(json.dumps({'status': 'ok' if rc == 0 else 'error'}))\n"
+    "sys.exit(rc)\n")
+
+
+def _install_pass_row_gate(mp):
+    root = mp["root"]
+    (root / "tools" / "hooks" / "pre-push").write_text(PASS_ROW_HOOK)
+    (root / "tools" / "suite_record.py").write_text(SUITE_STUB_WRITES_ROW)
+    sh(root, "commit", "-qam", "checkers: PASS-row push gate")
+    sh(root, "update-ref", "refs/remotes/origin/main", sh(root, "rev-parse", "HEAD"))
+    mp["base"] = sh(root, "rev-parse", "HEAD")
+    installed = Path(sh(root, "rev-parse", "--path-format=absolute", "--git-path",
+                        "hooks")) / "pre-push"
+    installed.write_text(PASS_ROW_HOOK)
+
+
+def _two_built_branches(mp):
+    """Two READY branches, each with the builder's PASS row for its own one-branch merge onto
+    main (rule 10), so check()'s per-branch gate clears both. The two-branch chain's tree is
+    new: no row exists for it until merge_push's own suite run writes one."""
+    root = mp["root"]
+    for name in ("one", "two"):
+        wt, tip = ready_branch(mp, name, {f"{name}.py": f"{name} = 1\n"})
+        seed_branch_ledgers(wt, tip)
+        tree = sh(root, "merge-tree", "--write-tree", mp["base"], tip).splitlines()[0]
+        with (root / "tools" / ".suite-ledger.jsonl").open("a") as fh:
+            fh.write(json.dumps({"kind": "suite", "verdict": "pass", "tree": tree}) + "\n")
+
+
+def test_mp_previews_the_push_gate_after_the_suite_writes_its_row(mp):
+    _install_pass_row_gate(mp)
+    _two_built_branches(mp)
+    rep = run_mp(mp, ["one", "two"], dry_run=False)
+    assert rep["ok"], rep["refusals"]
+    assert [b["branch"] for b in rep["built"]] == ["one", "two"]
+    assert rep["gate"]["ok"] and rep["suite"]["ok"]
+    tree = sh(mp["root"], "rev-parse", rep["chain_tip"] + "^{tree}")
+    assert f"PREVIEW_SAW_ROW {tree}" in Path(os.environ["LB_PUSH_LOG"]).read_text()
+
+
+def test_a_suite_failure_refuses_before_the_preview_runs(mp, monkeypatch):
+    _install_pass_row_gate(mp)
+    _two_built_branches(mp)
+    monkeypatch.setenv("LB_SUITE_RC", "1")
+    rep = run_mp(mp, ["one", "two"], dry_run=False)
+    assert not rep["ok"] and rep["suite"]["ok"] is False
+    assert rep["gate"] is None                           # never previewed: the suite refused
+    assert any("full suite" in r for r in rep["refusals"])
+
+
+def test_a_gate_refusal_after_a_passing_suite_still_refuses(mp, monkeypatch):
+    _install_pass_row_gate(mp)
+    _two_built_branches(mp)
+    monkeypatch.setenv("LB_SUITE_NO_ROW", "1")           # suite passes, writes no row
+    rep = run_mp(mp, ["one", "two"], dry_run=False)
+    assert not rep["ok"] and rep["commands"] == []
+    assert rep["suite"]["ok"] is True and rep["gate"]["ok"] is False
+    assert any(r.startswith("push gate rc 1") for r in rep["refusals"])
+
+
+# ---- org 2026-12-02: the landing-order constraint, executable. merge_push driven through a
+# copy of L5's real pre-push hook (wiring-1202 f1b8f04c: gate 3 refuses a pushed tip with no
+# suite PASS row, via the real `suite_record.py check`), with the real suite_record and gate.
+
+REAL_GATE_HOOK = Path(__file__).resolve().parents[1] / "fixtures" / "land_branch" / \
+    "pre-push-pass-row-gate"
+STUBBED = {"audit_pii_record.py", "check_public_pii.py"}     # mp's stubs stay
+
+
+def _real_gate_checkout(mp):
+    """mp, with the real tools (bar mp's audit and PII stubs), L5's hook installed and
+    tracked, and one passing test so suite_record's pytest collects something."""
+    root = mp["root"]
+    for f in TOOLS_DIR.glob("*.py"):
+        if f.name not in STUBBED:
+            shutil.copy2(f, root / "tools" / f.name)
+    hook = REAL_GATE_HOOK.read_text()
+    (root / "tools" / "hooks" / "pre-push").write_text(hook)
+    (root / "tests").mkdir(exist_ok=True)
+    (root / "tests" / "test_ok.py").write_text("def test_ok():\n    assert True\n")
+    with (root / ".gitignore").open("a") as fh:
+        fh.write("__pycache__/\n.pytest_cache/\n")
+    sh(root, "add", "-A")
+    sh(root, "commit", "-qm", "real checkers + PASS-row gate")
+    mp["base"] = sh(root, "rev-parse", "HEAD")
+    sh(root, "update-ref", "refs/remotes/origin/main", mp["base"])
+    installed = Path(sh(root, "rev-parse", "--path-format=absolute", "--git-path",
+                        "hooks")) / "pre-push"
+    installed.write_text(hook)
+    installed.chmod(0o755)
+    for name in (".cross-model-ledger.jsonl", ".audit-pii-ledger.jsonl"):
+        (root / "tools" / name).touch()                 # the real gate reads main's ledgers
+
+
+def _builder_suite(mp, name):
+    """Rule 10: the builder records a PASS row for its branch merged onto main."""
+    r = subprocess.run([sys.executable, str(mp["root"] / "tools" / "suite_record.py"),
+                        "--repo-root", str(mp["root"]), "run", "--branch", name,
+                        "--base", "main"], capture_output=True, text=True, timeout=600,
+                       env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+
+
+def _old_order_land_branch():
+    """land_branch as it was before this change (gate preview BEFORE the suite), loaded
+    from the commit this branch started from, under its own module name."""
+    import importlib.util
+    src = subprocess.run(["git", "-C", str(TOOLS_DIR.parent), "show",
+                          "91cd3f54:tools/land_branch.py"], capture_output=True, text=True,
+                         check=True).stdout
+    path = Path(tempfile.mkdtemp()) / "land_branch_old.py"
+    path.write_text(src)
+    spec = importlib.util.spec_from_file_location("land_branch_old", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.parametrize("order", ["new", "old"])
+def test_two_branches_land_through_the_real_pass_row_gate_only_in_the_new_order(mp, order):
+    _real_gate_checkout(mp)
+    for name in ("one", "two"):
+        wt, tip = ready_branch(mp, name, {f"notes/{name}.md": f"{name}\n"})
+        seed_branch_ledgers(wt, tip)
+        _builder_suite(mp, name)
+    mod = lb if order == "new" else _old_order_land_branch()
+    rep = mod.merge_push(mp["root"], ["one", "two"], dry_run=False, busy=lambda: [],
+                         run_preflight=lambda main: PF_OK, gh=gh_local_main(mp),
+                         want_suite=True)
+    if order == "new":
+        assert rep["ok"], (rep["refusals"], rep["held"])
+        assert [b["branch"] for b in rep["built"]] == ["one", "two"]
+        assert rep["suite"]["ok"] and rep["gate"]["ok"]
+    else:
+        assert not rep["ok"]
+        assert any("push gate" in r for r in rep["refusals"]), rep["refusals"]
+        assert "no suite PASS row" in json.dumps(rep["gate"])
