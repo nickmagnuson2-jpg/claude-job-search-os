@@ -550,7 +550,7 @@ body{background:var(--bg);color:var(--ink);font:20px/1.35 -apple-system,"Helveti
 Helvetica,Arial,sans-serif}
 .band{font-weight:700;letter-spacing:.08em;text-align:center;padding:4px;color:#fff}
 .band.live{background:var(--live)}.band.demo{background:var(--demo)}
-#stale{display:none;position:sticky;top:0;z-index:10;width:100%;background:var(--stale);
+#stale{display:none;position:fixed;top:0;left:0;right:0;z-index:10;width:100%;background:var(--stale);
 color:#000;text-align:center;font-weight:800;font-size:28px;padding:16px 12px}
 #record-missing{margin:0 32px 8px}
 header{display:flex;justify-content:space-between;align-items:baseline;padding:14px 32px 6px}
@@ -585,7 +585,9 @@ STALE_JS = """
 function chk(){var el=document.getElementById('stale');if(isNaN(g)||Date.now()-g>lim){
 el.style.display='block';el.textContent='STALE: this page was generated at '+
 document.body.dataset.generatedAt+' and has not updated since.';}else{el.style.display='none';}}
-chk();setInterval(chk,60000);})();
+chk();setInterval(chk,60000);
+['visibilitychange','pageshow','focus','resume'].forEach(function(n){
+(n==='visibilitychange'||n==='resume'?document:window).addEventListener(n,chk);});})();
 """ % STALE_MINUTES
 
 

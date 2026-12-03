@@ -74,7 +74,8 @@ def _stale_state(generated_at: str) -> str:
     harness = (
         "var el={style:{display:'none'},textContent:''};"
         f"var document={{body:{{dataset:{{generatedAt:{json.dumps(generated_at)}}}}},"
-        "getElementById:function(){return el;}};"
+        "getElementById:function(){return el;},addEventListener:function(){}};"
+        "var window={addEventListener:function(){}};"
         "function setInterval(){}" + js + "\nprocess.stdout.write(el.style.display);")
     r = subprocess.run([NODE, "-e", harness], capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
@@ -93,9 +94,38 @@ def test_an_old_generated_at_shows_the_stale_band_and_a_fresh_one_does_not():
 
 
 def test_the_stale_band_is_full_width_large_and_stays_on_screen():
+    # Fable r1 F1: sticky inside a body of height:100% scrolled off after one viewport.
+    # Fixed is pinned to the viewport whatever the body's height.
     rule = re.search(r"#stale\{([^}]*)\}", mp.CSS).group(1)
-    for part in ("position:sticky", "top:0", "width:100%", "font-size:28px"):
+    for part in ("position:fixed", "top:0", "left:0", "right:0", "width:100%",
+                 "font-size:28px"):
         assert part in rule, part
+    assert "sticky" not in rule
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_the_stale_check_reruns_when_the_page_is_shown_again():
+    # Browser timers pause in sleep and are throttled in hidden tabs, so the check also
+    # runs on visibilitychange, pageshow, focus and resume (D9 research, static section 5).
+    page = demo_html()
+    js = re.search(r"<script>(.*?)</script>", page, re.S).group(1)
+    harness = (
+        "var el={style:{display:'none'},textContent:''},h={};"
+        "var t0=Date.now(),gen=new Date(t0-60000).toISOString();"
+        "var document={body:{dataset:{generatedAt:gen}},getElementById:function(){return el;},"
+        "addEventListener:function(n,f){h[n]=f;}};"
+        "var window={addEventListener:function(n,f){h[n]=f;}};"
+        "function setInterval(){}" + js +
+        "\nvar first=el.style.display;"
+        # The laptop sleeps past the limit: only the clock moves, no timer fires.
+        "Date.now=function(){return t0+(%d+5)*60000;};" % mp.STALE_MINUTES +
+        "var out=[first];['visibilitychange','pageshow','focus','resume'].forEach(function(n){"
+        "el.style.display='none';h[n]();out.push(n+'='+el.style.display);});"
+        "process.stdout.write(out.join(','));")
+    r = subprocess.run([NODE, "-e", harness], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == ("none,visibilitychange=block,pageshow=block,focus=block,"
+                        "resume=block"), r.stdout
 
 
 # --- content, in Nick's order -----------------------------------------------------------
@@ -920,7 +950,7 @@ def test_owner_name_is_empty_text_without_a_profile(tmp_path):
 def test_drift_lines_are_never_clamped_to_two_lines():
     # KB item [16]: the generic li rule clamps to two lines; #drift li must override it,
     # after it, so a long drift line is shown whole.
-    css = mp.CSS
-    generic = css.index("-webkit-line-clamp:2")
-    assert "#drift li{display:block}" in css
-    assert css.index("#drift li{display:block}") > generic
+    # The clamp needs display:-webkit-box; an ID rule setting display:block defeats it by
+    # specificity, wherever it sits (Fable r1 F8: the old order assertion guarded nothing).
+    rule = re.search(r"#drift li\{([^}]*)\}", mp.CSS)
+    assert rule and "display:block" in rule.group(1)

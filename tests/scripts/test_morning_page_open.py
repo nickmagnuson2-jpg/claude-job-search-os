@@ -6,6 +6,8 @@ opener are passed in as stubs.
 """
 import json
 import plistlib
+import shutil
+import subprocess
 import sys
 from datetime import date, datetime
 from pathlib import Path
@@ -201,3 +203,57 @@ def test_plist_is_optional_and_its_logs_are_left_to_launchd():
     assert "<!-- install: default" not in text
     data = plistlib.loads(PLIST.read_bytes())
     assert data["StandardOutPath"].endswith("tools/launchd/logs/morning-page-open.log")
+
+
+# --- Fable r1 fixes (F2, F4, F5) ------------------------------------------------------------
+
+def test_a_timed_out_query_is_permission_pending_and_opens_nothing(tmp_path):
+    assert mpo.decide(mpo.PENDING, PAGE, False, NINE) == "permission_pending"
+    action, calls = _run(tmp_path, mpo.PENDING)
+    assert action == "permission_pending" and calls == []
+    rows = [json.loads(x) for x in mpo.log_path(tmp_path).read_text().splitlines()]
+    assert rows[-1]["action"] == "permission_pending"
+
+
+def test_osascript_is_capped_so_an_unanswered_prompt_cannot_hang_the_job(monkeypatch):
+    assert 60 <= mpo.OSA_TIMEOUT <= 120
+    seen = {}
+
+    def fake_run(argv, **kw):
+        seen.update(kw)
+        raise subprocess.TimeoutExpired(argv, kw["timeout"])
+
+    monkeypatch.setattr(mpo.subprocess, "run", fake_run)
+    assert mpo.window_urls() == mpo.PENDING
+    assert seen["timeout"] == mpo.OSA_TIMEOUT
+    assert mpo.screen_list() is None
+
+
+def test_a_failed_osascript_is_query_failed_not_pending(monkeypatch):
+    monkeypatch.setattr(mpo.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(
+        argv, 1, "", "execution error: Not authorized to send Apple events (-1743)"))
+    assert mpo.window_urls() is None
+
+
+def test_percent_encoding_differences_still_match():
+    # Python's as_uri() escapes "+"; Chrome and Safari show it as typed.
+    ours = "file:///Users/x/My%2BRepo/output/morning-page/index.html"
+    browser = "file:///Users/x/My+Repo/output/morning-page/index.html"
+    assert mpo.decide([browser], ours, False, NINE) == "found_open"
+
+
+OSA = shutil.which("osascript")
+
+
+@pytest.mark.skipif(OSA is None, reason="macOS only")
+def test_a_browser_that_is_not_installed_is_skipped_not_a_failure(monkeypatch):
+    # Real osascript, no browser touched: Application(name).running() throws -2700 for an
+    # app that does not exist. Before the fix that failed every tick (Fable r1 F2).
+    monkeypatch.setattr(mpo, "BROWSERS", ("NoSuchBrowserForTests",))
+    assert mpo.window_urls() == []
+
+
+@pytest.mark.skipif(OSA is None, reason="macOS only")
+def test_opening_with_no_supported_browser_installed_fails_cleanly(monkeypatch):
+    monkeypatch.setattr(mpo, "BROWSERS", ("NoSuchBrowserForTests",))
+    assert mpo.open_window(PAGE, None) is False

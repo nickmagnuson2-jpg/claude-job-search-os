@@ -14,11 +14,17 @@ minutes from 07:00 to 19:00. Each tick:
 
 What it writes: one JSON line per tick in output/morning-page/open-log.jsonl, shape
 {"v": 1, "writer": "morning_page_open", "ts": <ISO with offset>, "action": <str>}.
-opened_today() reads only lines in that shape; /standup is its reader.
+opened_today() reads only lines in that shape. Reader: `--status` prints it for today. No
+skill reads it yet: wiring it into /standup is knowledge-base swarm 120226 L3 Run 2
+unit 14, so until that lands a query_failed or open_failed streak is seen only here.
 
-A failed window query (osascript error, e.g. the Automation permission not yet granted)
-logs query_failed and opens nothing: opening blind would stack a window every tick.
-The first real run triggers macOS Automation prompts for the browsers (see INSTALL).
+A browser that is not installed is skipped. A RUNNING browser whose window query fails
+(e.g. its Automation permission denied) makes the tick query_failed and opens nothing:
+the page might be in that browser, and opening blind would stack a window every tick.
+The first real run raises the macOS Automation prompt once per running browser; macOS
+asks on behalf of the process launchd runs, so answer it from a launchd run (the plist
+comment says how). OSA_TIMEOUT (120 s) waits for that answer; a tick that times out logs
+permission_pending and opens nothing.
 """
 from __future__ import annotations
 
@@ -28,7 +34,7 @@ import subprocess
 import sys
 from datetime import date, datetime, time
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 sys.dont_write_bytecode = True
 
@@ -42,21 +48,31 @@ OPEN_UNTIL = time(19, 0)
 REOPEN_AFTER_CLOSE = False
 BROWSERS = ("Google Chrome", "Safari")
 SEEN = ("opened", "found_open")
-OSA_TIMEOUT = 20
+# Long enough for Nick to answer a first-run Automation prompt, capped so a prompt
+# nobody answers cannot hang the launchd job: on expiry the tick logs
+# permission_pending (Fable r1 F4, org ruling 2026-12-02).
+OSA_TIMEOUT = 120
+PENDING = "permission_pending"
 
 
 # --------------------------------------------------------------------------- pure logic
 
 def _bare(url: str) -> str:
-    """The URL without query or fragment, so a reload or an anchor still matches."""
+    """The URL without query or fragment, so a reload or an anchor still matches, and
+    with its path unquoted: Python's as_uri() escapes + ( ) @ , = ! where the browsers
+    leave them as typed (Fable r1 F5)."""
     p = urlsplit(url)
-    return urlunsplit((p.scheme, p.netloc, p.path, "", ""))
+    return urlunsplit((p.scheme, p.netloc, unquote(p.path), "", ""))
 
 
 def decide(urls, page_uri: str, opened_before: bool, now: datetime) -> str:
-    """One of outside_hours, query_failed, found_open, closed_by_user, open."""
+    """One of outside_hours, permission_pending, query_failed, found_open,
+    closed_by_user, open. `urls` is the tab list, None (query failed) or PENDING
+    (osascript timed out, most likely an unanswered Automation prompt)."""
     if not (OPEN_FROM <= now.time().replace(second=0, microsecond=0) <= OPEN_UNTIL):
         return "outside_hours"
+    if urls == PENDING:
+        return PENDING
     if urls is None:
         return "query_failed"
     want = _bare(page_uri)
@@ -120,18 +136,24 @@ def opened_today(log: Path, today: date) -> dict:
 
 # --------------------------------------------------------------------------- macOS side
 
+# Per browser (Fable r1 F2): Application(name).running() throws -2700 for an app that is
+# not installed, which is skipped; a running browser whose query throws makes the whole
+# answer null (query_failed), because the page could be in it.
 _WINDOWS_JXA = """
-var names = %s, out = [];
+var names = %s, out = [], failed = false;
 for (var i = 0; i < names.length; i++) {
-  var app = Application(names[i]);
-  if (!app.running()) continue;
-  var ws = app.windows();
-  for (var w = 0; w < ws.length; w++) {
-    var tabs = ws[w].tabs();
-    for (var t = 0; t < tabs.length; t++) out.push(tabs[t].url() || "");
-  }
+  var app, running;
+  try { app = Application(names[i]); running = app.running(); } catch (e) { continue; }
+  if (!running) continue;
+  try {
+    var ws = app.windows();
+    for (var w = 0; w < ws.length; w++) {
+      var tabs = ws[w].tabs();
+      for (var t = 0; t < tabs.length; t++) out.push(tabs[t].url() || "");
+    }
+  } catch (e) { failed = true; }
 }
-JSON.stringify(out);
+JSON.stringify(failed ? null : out);
 """
 
 _SCREENS_JXA = """
@@ -147,11 +169,17 @@ JSON.stringify(out);
 """
 
 _OPEN_JXA = """
-var names = %s, uri = %s, b = %s, app = null;
+var names = %s, uri = %s, b = %s, app = null, installed = null;
 for (var i = 0; i < names.length; i++) {
-  if (Application(names[i]).running()) { app = Application(names[i]); break; }
+  var a, r;
+  try { a = Application(names[i]); r = a.running(); } catch (e) { continue; }
+  if (installed === null) installed = a;
+  if (r) { app = a; break; }
 }
-if (app === null) { app = Application(names[0]); app.activate(); delay(2); }
+if (app === null) {
+  if (installed === null) throw new Error("no supported browser installed");
+  app = installed; app.activate(); delay(2);
+}
 var w;
 if (app.name() === "Safari") {
   app.Document().make(); w = app.windows[0]; w.currentTab.url = uri;
@@ -167,7 +195,10 @@ def _osa(script: str):
     try:
         p = subprocess.run(["osascript", "-l", "JavaScript", "-e", script],
                            capture_output=True, text=True, timeout=OSA_TIMEOUT)
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
+        print(f"osascript timed out after {OSA_TIMEOUT} s", file=sys.stderr)
+        return PENDING
+    except OSError:
         return None
     if p.returncode != 0:
         print(f"osascript failed: {p.stderr.strip()[:300]}", file=sys.stderr)
@@ -177,8 +208,10 @@ def _osa(script: str):
 
 def window_urls():
     """URLs of every tab in running Chrome and Safari windows; [] when neither runs;
-    None when the query failed."""
+    None when the query failed; PENDING when osascript timed out."""
     out = _osa(_WINDOWS_JXA % json.dumps(list(BROWSERS)))
+    if out == PENDING:
+        return PENDING
     try:
         urls = json.loads(out) if out is not None else None
     except ValueError:
@@ -188,6 +221,8 @@ def window_urls():
 
 def screen_list():
     out = _osa(_SCREENS_JXA)
+    if out == PENDING:
+        return None
     try:
         return json.loads(out) if out else None
     except ValueError:
