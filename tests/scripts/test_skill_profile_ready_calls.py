@@ -31,10 +31,26 @@ GUARDED = [
     "research-company", "research-industry", "prep-interview",
 ]
 
-# A prose restatement of the guard: a line naming profile.md or goals.md together with
-# the TODO test ("missing or all TODOs", "real content, not TODOs").
+# A prose restatement of the guard: a PARAGRAPH (wrapped lines joined) naming profile.md or
+# goals.md together with the TODO test ("missing or all TODOs", "real content, not TODOs").
+# Paragraph scope, not line scope: a restatement wrapped across two lines must still match.
 RESTATEMENT = re.compile(
-    r"(?i)(?=.*\b(?:profile|goals)\.md\b)(?=.*(?:all\s+TODOs?|real content|not\s+(?:only\s+)?TODOs?))")
+    r"(?is)(?=.*\b(?:profile|goals)\.md\b)(?=.*(?:all\s+TODOs?|real\s+content|not\s+(?:only\s+)?TODOs?))")
+
+
+def _paragraphs(text: str):
+    """(first line number, paragraph text) for each blank-line-separated block."""
+    start, buf = None, []
+    for n, line in enumerate(text.splitlines(), 1):
+        if line.strip():
+            if start is None:
+                start = n
+            buf.append(line.strip())
+        elif buf:
+            yield start, " ".join(buf)
+            start, buf = None, []
+    if buf:
+        yield start, " ".join(buf)
 
 # Skills that mention the TODO test for a different job than the guard. Each needs a reason.
 RESTATEMENT_ALLOWED = {
@@ -50,6 +66,7 @@ RESTATEMENT_ALLOWED = {
     "discover-companies": "not L6-owned; restates the guard; reported to the org 2026-12-02",
     "outreach-batch": "not L6-owned; restates the guard; reported to the org 2026-12-02",
     "setup-voice": "not L6-owned; restates the profile half; reported to the org 2026-12-02",
+    "scan-contacts": "restates the guard across two lines (Fable 1.F4); reported to the org 2026-12-02",
 }
 
 
@@ -98,9 +115,9 @@ def test_no_skill_restates_the_todo_check():
         skill = path.parent.name
         if skill in RESTATEMENT_ALLOWED:
             continue
-        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            if RESTATEMENT.search(line):
-                offenders.append(f"{skill}/SKILL.md:{n}: {line.strip()[:120]}")
+        for n, para in _paragraphs(path.read_text(encoding="utf-8")):
+            if RESTATEMENT.search(para):
+                offenders.append(f"{skill}/SKILL.md:{n}: {para[:120]}")
     assert not offenders, "restates the profile guard instead of calling tools/profile_ready.py:\n" + "\n".join(offenders)
 
 
@@ -119,4 +136,6 @@ def test_restatement_signature_catches_the_old_prose():
     ]
     for line in old:
         assert RESTATEMENT.search(line), line
+    wrapped = "The tool enforces this itself, but confirm `data/profile.md` and `data/goals.md`\nexist with real content."
+    assert any(RESTATEMENT.search(p) for _, p in _paragraphs(wrapped)), "two-line restatement missed"
     assert not RESTATEMENT.search(f"Run `{CALL}`; exit 2 means data/profile.md is not ready.")

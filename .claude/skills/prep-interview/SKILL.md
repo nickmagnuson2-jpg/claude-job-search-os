@@ -137,6 +137,7 @@ Use the Task tool to launch **3 parallel subagents** (`subagent_type: "general-p
 
 Pass to each agent:
 - The company name, role, interview type, and interview date (if known)
+- **The governing instructions from Step 1c**, verbatim with their source files, tagged `[SUPPLIED: Step 1c, <file>]` as fixed facts. Agent 1 chooses question types from them before company research; Agent 3 builds format and logistics from them. "None found, the user confirmed" when Step 1c found none.
 - The candidate's key background points (from professional-identity.md and profile.md)
 - The CV used (if available)
 - The coached answers text (if available)

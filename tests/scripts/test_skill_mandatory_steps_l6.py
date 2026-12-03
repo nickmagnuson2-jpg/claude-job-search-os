@@ -165,3 +165,14 @@ def test_sm20_reviewers_read_the_pdftotext_of_the_shipped_pdf():
     assert "pdftotext -layout <cv>.pdf" in step3
     assert "pypdf" in step3
     assert "the extracted shipped text from the step above" in step3
+
+
+def test_sm10_resonance_guardrail_does_not_contradict_ask_first():
+    guard = _between(_skill("cold-outreach"), "**Flow-gap guardrails", "### Step 6b")
+    assert "then the ask" not in guard
+    assert "place it after the ask" in guard
+
+
+def test_sm16_process_lines_reach_the_agent_prompts():
+    passed = _between(_skill("prep-interview"), "Pass to each agent:\n", "\n\n")
+    assert "**The governing instructions from Step 1c**" in passed
