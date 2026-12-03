@@ -13,9 +13,13 @@ WHAT IT DOES. Renders one HTML file from sources that only read:
     {"text": "..."}. The two never share a file. Not written by /standup yet, so the block
     says so until it is.
 
-What it writes: the page (default output/morning-page/index.html), and at 19:00 or later
-also a dated copy (output/morning-page/<date>.html) as the day's record. calendar_fetch
-may refresh its own token file; nothing else is written.
+What it writes: the page (default output/morning-page/index.html) and, on every live
+render, the dated copy (output/morning-page/<date>.html) as the day's record: the last
+render of the day wins, so a day with any render has a record whatever time the laptop
+slept (dash-1202: 12-01 had none because the copy was written only at 19:00 or later).
+The page says so when yesterday's record is missing. calendar_fetch may refresh its own
+token file; nothing else is written. Each run prints one line, "<ISO time> <path>", so
+the launchd log shows when each render happened.
 
 Content, in the owner's order: 3 the funnel FIRST, full width (funnel-intake.md step 1,
 owner 2026-11-17: "I haven't been getting shown the roles that are coming in"): this week's
@@ -27,8 +31,9 @@ on me, "Waiting on them" (the processes whose next move is theirs), 5 done so fa
 Plus "Claude's read" and the First chair prompt.
 
 Rules the tests hold it to:
-  * The page embeds generated_at and shows a STALE banner when it is older than 30 minutes
-    (checked in the browser, so a page the job stopped updating says so).
+  * The page embeds generated_at (with its UTC offset) and shows a full-width STALE band
+    when it is older than STALE_MINUTES, twice the render interval (checked in the
+    browser, so a page the job stopped updating says so).
   * Live mode carries a fixed "LIVE, PRIVATE" band. Demo mode (--demo) reads only the
     files in tests/fixtures/morning_page/ and carries a "DEMO DATA" band instead.
   * Numbers come only from script output. "Claude's read" may hold no digit: a read that
@@ -41,7 +46,8 @@ Usage:
       [--now YYYY-MM-DDTHH:MM]
 
 The launchd job (tools/launchd/com.nickmagnuson.jobsearch.morning-page.plist) runs it at
-07:00 and every 15 minutes until 19:00.
+07:00 and every RENDER_INTERVAL_MINUTES (5) until 19:00. A render measured 30-45 s on
+2026-12-02 (dash-1202, 3 runs), so 5 minutes fits.
 """
 from __future__ import annotations
 
@@ -67,8 +73,10 @@ from stage_vocab import is_terminal_stage  # noqa: E402
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = REPO_ROOT / "tests" / "fixtures" / "morning_page"
 OUT_REL = Path("output") / "morning-page"
-STALE_MINUTES = 30
-ARCHIVE_HOUR = 19
+# One definition (dash-1202): the plist's slot spacing is tested against
+# RENDER_INTERVAL_MINUTES, and the STALE threshold derives from it.
+RENDER_INTERVAL_MINUTES = 5
+STALE_MINUTES = 2 * RENDER_INTERVAL_MINUTES
 MAX_ITEMS = 4
 TAKE_DIRS = ("data/source-articles", "data/source-emails")
 LIVE_BAND = "LIVE, PRIVATE"
@@ -542,7 +550,9 @@ body{background:var(--bg);color:var(--ink);font:20px/1.35 -apple-system,"Helveti
 Helvetica,Arial,sans-serif}
 .band{font-weight:700;letter-spacing:.08em;text-align:center;padding:4px;color:#fff}
 .band.live{background:var(--live)}.band.demo{background:var(--demo)}
-#stale{display:none;background:var(--stale);color:#000;text-align:center;font-weight:700;padding:6px}
+#stale{display:none;position:fixed;top:0;left:0;right:0;z-index:10;width:100%;background:var(--stale);
+color:#000;text-align:center;font-weight:800;font-size:28px;padding:16px 12px}
+#record-missing{margin:0 32px 8px}
 header{display:flex;justify-content:space-between;align-items:baseline;padding:14px 32px 6px}
 header h1{font-size:30px;margin:0;font-weight:700}header .gen{color:var(--muted);font-size:16px}
 .read{margin:0 32px 10px;font-size:19px}
@@ -563,7 +573,7 @@ ul{list-style:none;padding-left:0}li{padding-left:14px;text-indent:-14px}li::bef
 .funnel{grid-column:1/-1}.fgrid2{display:grid;grid-template-columns:3fr 2fr;column-gap:40px}
 ul.cuts{columns:2;column-gap:40px}ul.cuts li{break-inside:avoid}
 code{font:15px/1.3 ui-monospace,Menlo,monospace}summary{cursor:pointer;font-weight:600;margin-top:6px}
-.ruled{color:var(--ok);font-weight:700}.funnel li{display:block}ul.decisions li{display:block;margin:6px 0}ul.ladder li{display:block;margin:6px 0}
+.ruled{color:var(--ok);font-weight:700}.funnel li{display:block}#drift li{display:block}ul.decisions li{display:block;margin:6px 0}ul.ladder li{display:block;margin:6px 0}
 #sources-failed{margin:0 32px 20px}
 @media (max-width:900px){main{grid-template-columns:1fr;padding:0 16px 16px}
 .fgrid2{grid-template-columns:1fr}ul.cuts{columns:1}#sources-failed{margin:0 16px 16px}
@@ -574,7 +584,10 @@ STALE_JS = """
 (function(){var g=Date.parse(document.body.dataset.generatedAt);var lim=%d*60*1000;
 function chk(){var el=document.getElementById('stale');if(isNaN(g)||Date.now()-g>lim){
 el.style.display='block';el.textContent='STALE: this page was generated at '+
-document.body.dataset.generatedAt+' and has not updated since.';}}chk();setInterval(chk,60000);})();
+document.body.dataset.generatedAt+' and has not updated since.';}else{el.style.display='none';}}
+chk();setInterval(chk,60000);
+['visibilitychange','pageshow','focus','resume'].forEach(function(n){
+(n==='visibilitychange'||n==='resume'?document:window).addEventListener(n,chk);});})();
 """ % STALE_MINUTES
 
 
@@ -801,10 +814,20 @@ def render_funnel(f: dict) -> str:
     return out
 
 
+def _stamp(now: datetime) -> str:
+    """ISO time with its UTC offset, so the browser's STALE check and the run log stay
+    right across a time-zone change (the laptop was on Eastern 11-25 to 12-01)."""
+    return (now if now.tzinfo else now.astimezone()).isoformat(timespec="seconds")
+
+
+def record_name(day: date) -> str:
+    return f"{day.isoformat()}.html"
+
+
 def render(view: dict, now: datetime, demo: bool) -> str:
     band = (f'<div class="band demo">{DEMO_BAND}</div>' if demo
             else f'<div class="band live">{LIVE_BAND}</div>')
-    gen = now.isoformat(timespec="seconds")
+    gen = _stamp(now)
 
     must = "<h3>Calendar today</h3>"
     if view["cal_today"] is None:
@@ -875,6 +898,10 @@ def render(view: dict, now: datetime, demo: bool) -> str:
     except (TypeError, ValueError):
         heading = f"{view['weekday']} {view['date']}"
     updated = now.strftime("%I:%M %p").lstrip("0")
+    gone = view.get("record_missing")
+    missing = (f'<p class="warn" id="record-missing">Yesterday\'s record missing: no '
+               f'{_e(record_name(gone))} was written ({_e(gone.isoformat())}).</p>'
+               if gone else "")
 
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -884,7 +911,7 @@ def render(view: dict, now: datetime, demo: bool) -> str:
 <body data-generated-at="{_e(gen)}">
 {band}<div id="stale"></div>
 <header><h1>{_e(heading)}</h1><span class="gen">updated {_e(updated)}</span></header>
-<div class="read" id="claude-read"><strong>Claude's read:</strong> {read_html}</div>
+{missing}<div class="read" id="claude-read"><strong>Claude's read:</strong> {read_html}</div>
 <main>
 <section id="b3" class="funnel"><h2>Funnel</h2>{funnel}</section>
 <section id="drift"><h2>Drift</h2>{drift}</section>
@@ -922,12 +949,18 @@ def main(argv=None) -> int:
         print(f"ERROR: --now must be YYYY-MM-DDTHH:MM, got {a.now!r}", file=sys.stderr)
         return 2
     src = gather_demo(today=now.date()) if a.demo else gather_live(root, now)
-    page = render(build_view(src, now), now, demo=a.demo)
     out = Path(a.out) if a.out else root / OUT_REL / ("demo.html" if a.demo else "index.html")
+    view = build_view(src, now)
+    if not a.demo:
+        yesterday = now.date() - timedelta(days=1)
+        if not (out.parent / record_name(yesterday)).exists():
+            view["record_missing"] = yesterday
+    page = render(view, now, demo=a.demo)
     write_page(page, out)
-    if not a.demo and now.hour >= ARCHIVE_HOUR:
-        write_page(page, out.parent / f"{now.date().isoformat()}.html")
-    print(str(out))
+    if not a.demo:
+        # Every live render writes the day's record; the last one of the day wins.
+        write_page(page, out.parent / record_name(now.date()))
+    print(f"{_stamp(now)} {out}")
     return 0
 
 
