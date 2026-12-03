@@ -181,3 +181,98 @@ def test_standup_collector_runs_the_probe():
 def test_standup_skill_names_the_ruling_line():
     text = (REPO_ROOT / ".claude" / "skills" / "standup" / "SKILL.md").read_text(encoding="utf-8")
     assert "ruling_action" in text
+
+
+# --- Mutation survivors (batch B, 2026-12-02): each test below pins one behaviour the
+# first suite left unchecked. Fixtures stay synthetic. ---
+
+def _ws(body):
+    return "# Example workstream\n\n" + body
+
+
+def test_a_ruling_inside_a_code_fence_is_not_counted(tmp_path):
+    ws = _ws("## 2026-12-01 09:00 by `date` | notes\n```\n- RULING (Nick): quoted in a fence\n```\n")
+    out = rap.probe(make_root(tmp_path, workstream=ws), now=NOW)
+    assert out["unlinked_count"] == 0 and out["fresh_count"] == 0
+
+
+def test_two_nick_marker_lines_in_one_section_count_once(tmp_path):
+    ws = _ws("## 2026-12-01 09:00 by `date` | progress\n- RULING (Nick): first.\n"
+             "- RULING (Nick): second.\n")
+    out = rap.probe(make_root(tmp_path, workstream=ws), now=NOW)
+    assert keys(out["unlinked"]) == ["example@2026-12-01 09:00"]
+
+
+def test_a_nick_marker_under_a_nick_ruling_heading_counts_once(tmp_path):
+    ws = _ws("## 2026-12-01 09:00 by `date` | RULING (Nick): heading\n- RULING (Nick): line.\n")
+    out = rap.probe(make_root(tmp_path, workstream=ws), now=NOW)
+    assert [r["key"] for r in out["unlinked"]] == ["example@2026-12-01 09:00"]
+
+
+def test_a_q_line_naming_nick_is_only_its_q_key(tmp_path):
+    ws = _ws("## 2026-12-01 09:00 by `date` | queue\nRULING Q3 | option: a | reason: Nick chose a\n")
+    out = rap.probe(make_root(tmp_path, workstream=ws), now=NOW)
+    assert keys(out["unlinked"]) == ["Q3"]
+
+
+def test_bad_and_non_resolved_queue_lines_are_skipped(tmp_path):
+    q = ("not json\n"
+         + json.dumps({"type": "asked", "id": "Q4", "at": "2026-12-01T20:00:00+00:00"}) + "\n"
+         + json.dumps({"type": "resolved", "at": "2026-12-01T20:00:00+00:00"}) + "\n"
+         + json.dumps(["a list"]) + "\n"
+         + json.dumps({"type": "resolved", "id": "Q5"}) + "\n")
+    out = rap.probe(make_root(tmp_path, workstream=_ws(""), questions=q), now=NOW)
+    every = out["unlinked"] + out["linked"] + out["fresh"]
+    assert [r["key"] for r in every] == ["Q5"] and every[0]["at"] is None
+
+
+def test_the_queue_answer_time_wins_over_the_heading_stamp(tmp_path):
+    ws = _ws("## 2026-12-01 09:00 by `date` | queue\nRULING Q6 | option: a\n")
+    q = json.dumps({"type": "resolved", "id": "Q6", "at": "2026-12-05T11:00:00+00:00"}) + "\n"
+    out = rap.probe(make_root(tmp_path, workstream=ws, questions=q), now=NOW)
+    assert keys(out["fresh"]) == ["Q6"]
+
+
+def test_a_queue_event_without_a_time_keeps_the_heading_stamp(tmp_path):
+    ws = _ws("## 2026-12-01 09:00 by `date` | queue\nRULING Q6 | option: a\n")
+    q = json.dumps({"type": "resolved", "id": "Q6"}) + "\n"
+    out = rap.probe(make_root(tmp_path, workstream=ws, questions=q), now=NOW)
+    assert [r["at"] for r in out["unlinked"]] == ["2026-12-01T09:00:00-08:00"]
+
+
+def test_an_undated_q_line_takes_the_date_of_a_later_dated_sighting(tmp_path):
+    ws = _ws("RULING Q8 | option: a\n")
+    root = make_root(tmp_path, workstream=ws)
+    (root / "data" / "workstreams" / "zeta.md").write_text(
+        _ws("## 2026-12-01 09:00 by `date` | queue\nRULING Q8 | option: a\n"), encoding="utf-8")
+    out = rap.probe(root, now=NOW)
+    assert [(r["key"], r["at"]) for r in out["unlinked"]] == [("Q8", "2026-12-01T09:00:00-08:00")]
+    # A second undated sighting does not erase a dated one.
+    (root / "data" / "workstreams" / "zz.md").write_text(_ws("RULING Q8 | option: b\n"),
+                                                         encoding="utf-8")
+    out = rap.probe(root, now=NOW)
+    assert [r["at"] for r in out["unlinked"]] == ["2026-12-01T09:00:00-08:00"]
+
+
+def test_recent_is_fourteen_days_and_unlinked_is_newest_first(tmp_path):
+    ws = _ws("## 2026-11-01 09:00 by `date` | RULING (Nick): old\n1. yes.\n\n"
+             "## 2026-12-01 09:00 by `date` | RULING (Nick): new\n1. yes.\n\n"
+             "## 2026-11-25 09:00 by `date` | RULING (Nick): middle\n1. yes.\n")
+    out = rap.probe(make_root(tmp_path, workstream=ws), now=NOW)
+    assert [r["key"] for r in out["unlinked"]] == ["example@2026-12-01 09:00",
+                                                   "example@2026-11-25 09:00",
+                                                   "example@2026-11-01 09:00"]
+    assert [r["recent"] for r in out["unlinked"]] == [True, True, False]
+    assert out["unlinked_recent_count"] == 2
+    # Exactly 14 days old is still recent.
+    edge = rap.probe(make_root(tmp_path / "b", workstream=ws),
+                     now=datetime(2026, 11, 15, 9, 0, tzinfo=rap.LOCAL_TZ))
+    assert [r["recent"] for r in edge["unlinked"] if r["key"].endswith("11-01 09:00")] == [True]
+
+
+def test_main_returns_zero_and_prints_each_unlinked_ruling(tmp_path, capsys):
+    root = make_root(tmp_path)
+    assert rap.main(["--repo-root", str(root), "--now", NOW.isoformat()]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1].startswith("  example@2026-12-01 12:00 | data/workstreams/example.md:")
+    assert rap.main(["--repo-root", str(root), "--json", "--now", NOW.isoformat()]) == 0
