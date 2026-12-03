@@ -1788,3 +1788,38 @@ def test_the_corrupt_row_message_does_not_send_anyone_to_hand_edit(tmp_path):
     p = write_brief(_swarm_dir(tmp_path, "swarm-120326"), filled_template())
     hit = [x for x in ls.brief_check(p, org="proj-org") if "unreadable or invalid" in x][0]
     assert "by hand" not in hit and "append-only" in hit and "check" in hit
+
+
+# --- Fable 2222.F1 (P0, org ruling 2026-12-02): order swarms by (date, letter). ---
+
+def test_a_same_day_lettered_launch_is_refused_by_the_unlettered_swarms_undisposed_row(tmp_path):
+    _lesson_row(tmp_path, "1203", "2026-12-03T20:00:00+00:00")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326b"), filled_template())
+    hits = [x for x in ls.brief_check(p, org="proj-org") if "disposition" in x]
+    assert len(hits) == 1 and "lessons-1203/" in hits[0]
+
+
+def test_a_same_day_lettered_launch_is_refused_by_the_unlettered_swarms_corrupt_row(tmp_path):
+    _corrupt(tmp_path, "1203", "{not json")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326b"), filled_template())
+    assert [x for x in ls.brief_check(p, org="proj-org") if "unreadable or invalid" in x]
+
+
+def test_run_2_of_the_same_lettered_swarm_has_an_equal_key_and_passes(tmp_path):
+    _lesson_row(tmp_path, "1203b", "2026-12-03T23:00:00+00:00")
+    _corrupt(tmp_path, "1203b", "{not json")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326b"), filled_template())
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_an_unlettered_launch_is_not_refused_by_a_later_lettered_same_day_swarm(tmp_path):
+    _lesson_row(tmp_path, "1203b", "2026-12-03T23:00:00+00:00")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326"), filled_template())
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+@pytest.mark.parametrize("a,b", [(("2026-12-03", ""), ("2026-12-03", "b")),
+                                 (("2026-12-03", "b"), ("2026-12-03", "c")),
+                                 (("2026-12-02", "z"), ("2026-12-03", ""))])
+def test_swarm_keys_order_no_letter_first(a, b):
+    assert ls.swarm_key(*a) < ls.swarm_key(*b)
