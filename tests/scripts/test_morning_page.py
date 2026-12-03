@@ -314,6 +314,14 @@ def test_demo_never_claims_a_record_is_missing():
     assert 'id="record-missing"' not in demo_html()
 
 
+def test_a_demo_run_never_claims_a_record_is_missing(tmp_path):
+    # Through main(), where the decision is made: yesterday's record is absent here, and
+    # only the demo guard keeps the warning off the demo page.
+    out = tmp_path / "demo.html"
+    assert mp.main(["--demo", "--out", str(out), "--now", "2026-01-07T09:00"]) == 0
+    assert 'id="record-missing"' not in out.read_text()
+
+
 def test_bad_now_exits_2(capsys):
     assert mp.main(["--demo", "--now", "nope"]) == 2
     assert "--now must be" in capsys.readouterr().err

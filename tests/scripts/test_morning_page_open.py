@@ -326,3 +326,69 @@ def test_the_opener_refuses_when_an_installed_browser_cannot_be_asked():
     assert _jxa_in_node(script, {"Google Chrome": "off", "Safari": "denied"}).startswith("THREW")
     assert _jxa_in_node(script, {"Google Chrome": "missing", "Safari": "missing"}).startswith("THREW")
     assert _jxa_in_node(script, {"Google Chrome": "off", "Safari": "missing"}) == "ok"
+
+
+# --- mutation run on 640da380 (org GO 17:12, 2026-12-02): the survivors, tested ------
+
+def test_a_nonzero_osascript_exit_is_none_even_with_output_and_says_why(monkeypatch, capsys):
+    # A failing osascript can still print something. The exit code decides, never stdout:
+    # "[]" from a failed run must not read as "no browser windows" (an open would follow).
+    monkeypatch.setattr(mpo.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(
+        argv, 1, "[]", "execution error: Not authorized (-1743)"))
+    assert mpo._osa("x") is None
+    assert mpo.window_urls() is None
+    assert "osascript failed: execution error: Not authorized (-1743)" in capsys.readouterr().err
+
+
+def test_a_timed_out_osascript_says_so_on_stderr(monkeypatch, capsys):
+    def fake_run(argv, **kw):
+        raise subprocess.TimeoutExpired(argv, kw["timeout"])
+
+    monkeypatch.setattr(mpo.subprocess, "run", fake_run)
+    assert mpo._osa("x") == mpo.PENDING
+    assert f"osascript timed out after {mpo.OSA_TIMEOUT} s" in capsys.readouterr().err
+
+
+def test_the_screen_query_returns_the_screens_it_was_given(monkeypatch):
+    screens = [{"x": 0, "y": 0, "w": 1512, "h": 982, "builtin": True}]
+    monkeypatch.setattr(mpo, "_osa", lambda script: json.dumps(screens))
+    assert mpo.screen_list() == screens
+    for out in (mpo.PENDING, None, "", "not json"):
+        monkeypatch.setattr(mpo, "_osa", lambda script, out=out: out)
+        assert mpo.screen_list() is None
+
+
+def _no_tick(monkeypatch):
+    """main() must never reach a real tick in a test: a mutant that skips --status would
+    otherwise run osascript and could open a real browser window."""
+    calls = []
+    monkeypatch.setattr(mpo, "run", lambda root, now: calls.append((root, now)) or "outside_hours")
+    return calls
+
+
+def test_status_prints_today_and_never_ticks(tmp_path, monkeypatch, capsys):
+    calls = _no_tick(monkeypatch)
+    now = datetime.now().astimezone()
+    mpo.record(mpo.log_path(tmp_path), "found_open", now)
+    assert mpo.main(["--repo-root", str(tmp_path), "--status"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["opened"] is True and out["first"] == now.strftime("%H:%M")
+    assert calls == []
+
+
+def test_main_runs_one_tick_and_prints_its_action(tmp_path, monkeypatch, capsys):
+    calls = _no_tick(monkeypatch)
+    assert mpo.main(["--repo-root", str(tmp_path)]) == 0
+    assert len(calls) == 1 and calls[0][0] == tmp_path.resolve()
+    line = capsys.readouterr().out.strip()
+    assert line.endswith(" outside_hours")
+    assert datetime.fromisoformat(line.split(" ")[0]).tzinfo is not None
+
+
+def test_the_script_runs_main_when_executed(tmp_path):
+    # --status touches no browser, so running the file for real is safe here.
+    p = subprocess.run([sys.executable, str(TOOLS / "morning_page_open.py"),
+                        "--repo-root", str(tmp_path), "--status"],
+                       capture_output=True, text=True, timeout=60)
+    assert p.returncode == 0
+    assert json.loads(p.stdout) == {"opened": False, "first": None}
