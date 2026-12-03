@@ -73,7 +73,6 @@ refusal, as WorktreeRun (a ValueError).
 import argparse
 import json
 import os
-import subprocess
 import shlex
 import sys
 from datetime import datetime, timezone
@@ -255,24 +254,16 @@ class WorktreeRun(ValueError):
         self.identity = identity        # codex_verify.row_identity of main's row
 
 
-def _git_common_dir(path: Path) -> Path | None:
-    """The repository's shared git dir as seen from `path`, or None when git cannot say.
-    GIT_* stripped so an exported GIT_DIR cannot answer for another repository."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    try:
-        r = subprocess.run(["git", "-C", str(path), "rev-parse", "--path-format=absolute",
-                            "--git-common-dir"], capture_output=True, text=True,
-                           timeout=30, env=env)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    out = r.stdout.strip()
-    return Path(out).resolve() if r.returncode == 0 and out else None
-
-
 def same_repository(a: Path, b: Path) -> bool:
-    """True when both paths are checkouts of one repository (same git common dir)."""
-    ca, cb = _git_common_dir(a), _git_common_dir(b)
-    return ca is not None and ca == cb
+    """True when both paths are checkouts of one repository: they resolve to the same main
+    checkout through vault_paths.main_checkout, the one definition of that lookup. A
+    directory whose .git file points nowhere valid resolves to itself, so it never matches
+    another checkout (Codex 2336.F1)."""
+    from vault_paths import main_checkout
+    try:
+        return main_checkout(Path(a)).resolve() == main_checkout(Path(b)).resolve()
+    except OSError:
+        return False
 
 
 def rerun_refusal(root: Path, moved: "WorktreeRun") -> dict | None:
