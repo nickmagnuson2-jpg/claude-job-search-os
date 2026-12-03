@@ -324,6 +324,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `pipeline_history.py` | one pipeline-history check for both role scanners. |
 | `population_probe.py` | The FOUNDATION PROBE: is a comparison's denominator commensurable on both sides? |
 | `prepush_pii_guard.py` | public-repo pre-push PII gate. |
+| `profile_ready.py` | the profile guard, executable: exit 0 when `data/profile.md` and `data/goals.md` each hold a real line, 2 when either is missing, a placeholder (TODO-only or an unedited template copy) or its template is missing. Skills call it at entry instead of restating the check. |
 | `promotion_schema.py` | make a promotion an OBSERVABLE EVENT, and make exit 2 cost something. |
 | `provenance_probe.py` | THE PROVENANCE PROBE: which printed numbers have no formula behind them? |
 | `reader_review.py` | three-question cross-model review of a finished document for a named reader. |
