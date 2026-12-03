@@ -10,6 +10,8 @@ Most hooks block the tool call outright (exit code 2), and Claude sees the reaso
 |---|---|---|
 | `check_voice_pure.py` | PreToolUse on Write/Edit/MultiEdit/NotebookEdit | Blocks model-written prose in dated reflection files, which hold only the user's own words, including a `## Notes` or `## Analysis` section of Claude synthesis. Reads Write, Edit and MultiEdit text; a NotebookEdit is not read |
 | `check_email_via_skill.py` | PreToolUse on Write/Edit/MultiEdit/NotebookEdit | Blocks email-shaped content written outside the skill flow |
+| `check_email_block_in_chat.py` | Stop | Blocks an email body drafted inline in any chat message since the last user prompt (an opener line, a body and a signoff); the email shape is imported from `check_email_via_skill.py`. A turn in which another Stop hook already blocked is not judged again (`stop_hook_active`, accepted gap 16.F1) |
+| `check_scope_claim.py` | Stop | Blocks a count ratio stated in chat ("N of M", "N/M files", "all of M") unless one tool result or message in the session prints every number in it; sibling of `check_derived_ratio.py`, whose helpers it imports |
 | `check_no_confabulation.py` | PreToolUse on Write/Edit/MultiEdit/NotebookEdit | Blocks placeholder tokens in shippable artifacts |
 | `check_data_projects.py` | PreToolUse on Write/Edit/MultiEdit/NotebookEdit to `data/projects/` | Warn-only (the warning is not shown to Claude): flags a Key Achievements bullet in a project file that opens with a solo-credit verb (Built, Led, Founded, Spearheaded, and similar) |
 | `check_living_log_purity.py` | PreToolUse on Write/Edit/MultiEdit | Blocks direct writes to append-only log files; only the dedicated append script may write them |

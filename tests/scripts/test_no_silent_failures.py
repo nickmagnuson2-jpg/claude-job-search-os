@@ -195,12 +195,6 @@ NON_HOOK_CHECKERS = {
     # entry then. Also declared in tools/hook-unwired-allow.json (the two registries).
     "check_heavy_grant.py",
     "check_review_in_progress.py",
-    # UNWIRED UNTIL THE OWNER INSTALLS ITS settings.json FRAGMENT (S12, 2026-11-29). A Stop
-    # hook built for feedback_name_the_scope_before_stating_the_conclusion; the fragment
-    # is staged in output/overnight-112926b/S12-staging/p5/settings-fragment.json. Also
-    # declared in tools/hook-unwired-allow.json (the two registries are read separately).
-    # Remove both entries in the commit that wires it.
-    "check_scope_claim.py",
 }
 
 
@@ -318,6 +312,24 @@ def test_a_representative_hook_runs_end_to_end():
 # --------------------------------------------------------------------------
 # built-but-never-wired
 # --------------------------------------------------------------------------
+
+UNWIRED_ALLOW = REPO / "tools" / "hook-unwired-allow.json"
+
+
+def test_no_wired_tool_is_still_declared_unwired():
+    """A tool wired in settings.json must leave BOTH unwired registries in the same commit.
+
+    The test below flags only UNWIRED tools missing from NON_HOOK_CHECKERS, so a stale
+    entry for a tool that IS wired passed every check (P5 hand mutation, 2026-12-02:
+    restoring check_scope_claim's entry in either registry after wiring it survived).
+    """
+    registered = SETTINGS.read_text(encoding="utf-8")
+    declared = set(NON_HOOK_CHECKERS) | set(json.loads(UNWIRED_ALLOW.read_text(encoding="utf-8")))
+    stale = sorted(n for n in declared if f"tools/{n}" in registered)
+    assert not stale, ("wired in settings.json but still declared unwired; remove the entry "
+                       "from NON_HOOK_CHECKERS and tools/hook-unwired-allow.json:\n  "
+                       + "\n  ".join(stale))
+
 
 def test_every_checker_is_registered_or_explicitly_exempt():
     """A tools/check_*.py that nothing invokes protects nothing.

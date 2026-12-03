@@ -40,6 +40,7 @@ TOOLS = (
     "check_draft_voice",
     "check_edit_safety",
     "check_eic_review",
+    "check_email_block_in_chat",
     "check_email_via_skill",
     "check_frozen_file",
     "check_gmail_read_mcp",
