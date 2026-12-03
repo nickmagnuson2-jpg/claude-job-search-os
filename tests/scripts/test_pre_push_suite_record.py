@@ -164,3 +164,33 @@ def test_deleting_a_ref_needs_no_suite(repo):
 def test_the_installed_hook_text_names_the_gate():
     text = (SRC / "tools" / "hooks" / "pre-push").read_text(encoding="utf-8")
     assert "suite_record.py" in text and " check " in text
+
+
+def test_a_branch_behind_origin_main_passes_on_the_row_suite_record_writes(repo):
+    """Fable 6db8acf2 F3: suite_record run keys its row to the tip merged onto origin/main
+    (DEFAULT_BASE), and land_branch prints per-branch push commands. When origin/main has
+    moved past the branch's fork point, the hook must check that same merged tree, not the
+    tip merged onto the remote branch's old tip."""
+    fork = repo.git("rev-parse", "HEAD")
+    tip = repo.commit(fork, "work", "one line\n")
+    (repo.root / "other.md").write_text("main moved on\n")
+    repo.git("add", "-A")
+    repo.git("commit", "-qm", "main moves")
+    moved = repo.git("rev-parse", "HEAD")
+    repo.git("update-ref", "refs/remotes/origin/main", moved)
+    assert repo.merged(moved, tip) != repo.merged(fork, tip)
+    repo.suite_row(moved, tip)                     # what `suite_record.py run` records
+    rc, out = repo.push([line(tip, fork, "work")])  # the remote branch's old tip is the fork
+    assert rc == 0, out
+
+
+def test_with_origin_main_a_row_for_the_old_base_does_not_count(repo):
+    fork = repo.git("rev-parse", "HEAD")
+    tip = repo.commit(fork, "work", "one line\n")
+    (repo.root / "other.md").write_text("main moved on\n")
+    repo.git("add", "-A")
+    repo.git("commit", "-qm", "main moves")
+    repo.git("update-ref", "refs/remotes/origin/main", repo.git("rev-parse", "HEAD"))
+    repo.suite_row(fork, tip)
+    rc, out = repo.push([line(tip, fork, "work")])
+    assert rc != 0 and "no suite PASS row" in out, out
