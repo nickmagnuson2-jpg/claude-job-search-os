@@ -8,7 +8,7 @@ Skills call this instead of restating that test, so there is one definition of "
 
 A file is ready when it has at least one REAL line. A line is not real when it is:
   - blank, a heading, a blockquote, an unchecked box, or a table rule;
-  - inside an HTML comment;
+  - inside an HTML comment (a comment holding TODO marks its line as TODO);
   - a "Last reviewed:" date line;
   - carrying the word TODO (any case);
   - verbatim a line of the file's template (framework/templates/goals.md for goals,
@@ -43,9 +43,15 @@ _TODO = re.compile(r"\btodo\b", re.IGNORECASE)
 
 
 def _uncommented(text: str) -> list[str]:
-    """The text's lines with every <!-- ... --> span removed (spans may cross lines)."""
-    text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
-    text = re.sub(r"<!--.*\Z", "", text, flags=re.DOTALL)   # an unclosed comment runs to EOF
+    """The text's lines with every <!-- ... --> span removed (spans may cross lines).
+
+    A comment holding TODO becomes the word TODO on its first line instead of vanishing:
+    import-cv writes a missing field as `- **Mobile:** <!-- TODO: Add phone number -->`,
+    and dropping the comment left a bare label that read as content (Fable 19f559ca F2)."""
+    def _drop(m: re.Match) -> str:
+        return " TODO " if _TODO.search(m.group(0)) else ""
+    text = re.sub(r"<!--.*?-->", _drop, text, flags=re.DOTALL)
+    text = re.sub(r"<!--.*\Z", _drop, text, flags=re.DOTALL)   # an unclosed comment runs to EOF
     return [ln.strip() for ln in text.splitlines()]
 
 

@@ -6,7 +6,7 @@ Last updated: 2026-06-11
 
 ## Candidate Context Loading
 
-Read the following files in parallel — skip any that don't exist, never fail. Not every output type needs every file; the table below shows which are required per skill.
+Read the following files in parallel. Skip an optional file that doesn't exist; `data/profile.md` and `data/goals.md` are not optional (the stop rule below). Not every output type needs every file; the table below shows which are required per skill.
 
 | # | File | CV | Cover Letter | Notes |
 |---|------|----|-------------|-------|

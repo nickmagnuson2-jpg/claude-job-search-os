@@ -199,3 +199,28 @@ def test_import_api_matches_cli(tmp_path):
     assert result["ready"] is False
     rc, out = _run(root)
     assert out == result
+
+
+def test_import_cv_placeholder_comments_are_not_content(tmp_path):
+    """Fable 19f559ca F2: import-cv writes a missing field as a label plus a TODO comment
+    (.claude/skills/import-cv/SKILL.md:72-75). Stripping the comment left a bare label that
+    counted as real, so a profile of placeholders read ready."""
+    profile = ("# Profile\n\n"
+               "- **Location:** <!-- TODO: Add City, ST -->\n"
+               "- **Mobile:** <!-- TODO: Add phone number -->\n"
+               "- **E-Mail:** <!-- TODO: Add email -->\n")
+    rc, out = _run(_repo(tmp_path, profile, FILLED_GOALS))
+    assert rc == 2
+    assert _status(out, "profile.md") == "placeholder"
+
+
+def test_a_multiline_todo_comment_marks_its_line(tmp_path):
+    rc, out = _run(_repo(tmp_path, "# Profile\n\n- **Mobile:** <!--\nTODO: Add phone\n-->\n",
+                         FILLED_GOALS))
+    assert rc == 2
+
+
+def test_a_filled_field_beside_a_plain_comment_still_counts(tmp_path):
+    rc, out = _run(_repo(tmp_path, "# Profile\n\n- **Mobile:** 555-0100 <!-- work -->\n",
+                         FILLED_GOALS))
+    assert rc == 0
