@@ -169,7 +169,7 @@ It returns `found`, `cached` (already evaluated, skipped), `new` (each with `sco
 
 (`/usr/bin/grep`, because the shell's `grep` skips these gitignored files.) Read the latest dated entries. If outreach about this company exists, the role is not presented as a fresh find: append `(outreach: <date> <who>, from <file>)` to its Reason in Step 7 and say it first in its Step 9 proposal. Quote the date and name from the row, never from recall. A missing file is skipped and named in the Step 10 summary.
 
-Origin: skills-maintenance row SM-22 (2026-10-15: a role the user had re-engaged a contact about on 2026-09-23, logged only in networking.md, was listed as new).
+Origin: skills-maintenance row SM-22 (a role the user had already re-engaged a contact about, logged only in networking.md, was listed as new).
 
 ### Step 7: Output
 
