@@ -3,7 +3,7 @@ name: prep-interview
 description: One-command interview prep package — question mapping, company context digest, and tactics/logistics — saved as a single output document
 argument-hint: <company> [role] [context]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Glob(output/**), Glob(coaching/**), Write(output/**), Write(data/job-todos.md), Bash(python3 tools/pipe_write.py:*), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*)
+allowed-tools: Read(*), Glob(data/*), Glob(output/**), Glob(coaching/**), Write(output/**), Write(data/job-todos.md), Bash(python3 tools/pipe_write.py:*), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(ls:*), Skill(granola-pull)
 ---
 
 # Prep Interview — One-Command Interview Prep Package

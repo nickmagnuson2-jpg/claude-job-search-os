@@ -3,7 +3,7 @@ name: cold-outreach
 description: Research a contact and produce an Outreach Brief (why-now, sourced proofs, positioning, hard don'ts), stop for the user to propose the spine, then draft the email/LinkedIn message from their spine under the voice and quality gates. Auto-logs either way.
 argument-hint: <name> <company> [role] [channel:email|linkedin] [context]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Grep(data/*), Edit(data/networking.md), Write(data/networking.md), Write(data/job-todos.md), Write(tools/.pending-draft.txt), Write(tools/.pending-draft.source), Edit(data/outreach-log.md), Write(data/outreach-log.md), Write(output/**), Edit(framework/style-guidelines.md), Write(memory/lessons.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*)
+allowed-tools: Read(*), Glob(data/*), Grep(data/*), Edit(data/networking.md), Write(data/networking.md), Write(data/job-todos.md), Write(tools/.pending-draft.txt), Write(tools/.pending-draft.source), Edit(data/outreach-log.md), Write(data/outreach-log.md), Write(output/**), Edit(framework/style-guidelines.md), Write(memory/lessons.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(python3 tools/open_draft.py:*)
 ---
 
 # Cold Outreach — First-Contact Messages

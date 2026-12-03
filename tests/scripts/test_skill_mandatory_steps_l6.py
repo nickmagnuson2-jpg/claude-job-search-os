@@ -12,6 +12,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 SKILLS = ROOT / ".claude" / "skills"
 
@@ -176,3 +178,26 @@ def test_sm10_resonance_guardrail_does_not_contradict_ask_first():
 def test_sm16_process_lines_reach_the_agent_prompts():
     passed = _between(_skill("prep-interview"), "Pass to each agent:\n", "\n\n")
     assert "**The governing instructions from Step 1c**" in passed
+
+
+# --- Codex review 7 F2-F4: each new step's command is pre-approved in its skill ---
+
+STEP_PERMISSIONS = [
+    ("prep-interview", "`ls data/voice-corpus/granola/*<slug>*.md`", "Bash(ls:*)"),
+    ("prep-interview", "pull it with `/granola-pull`", "Skill(granola-pull)"),
+    ("research-company", "**Any other board (SM-18):** `curl`", "Bash(curl:*)"),
+    ("research-company", "python3 tools/ats_board.py ashby", "Bash(PYTHONIOENCODING=utf-8 python3 tools/ats_board.py:*)"),
+    ("draft-email", "run `python3 tools/open_draft.py`", "Bash(python3 tools/open_draft.py:*)"),
+    ("follow-up", "run `python3 tools/open_draft.py`", "Bash(python3 tools/open_draft.py:*)"),
+    ("cold-outreach", "run `python3 tools/open_draft.py`", "Bash(python3 tools/open_draft.py:*)"),
+]
+
+
+
+@pytest.mark.parametrize("skill,command,perm", STEP_PERMISSIONS)
+def test_step_command_is_in_allowed_tools(skill, command, perm):
+    text = _skill(skill)
+    body = text.split("---", 2)[2]
+    assert command in body, f"{skill}: step command moved: {command!r}"
+    allowed = next(l for l in text.split("---", 2)[1].splitlines() if l.startswith("allowed-tools:"))
+    assert perm in allowed, f"{skill}: allowed-tools lacks {perm}"
