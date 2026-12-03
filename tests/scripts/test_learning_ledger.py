@@ -1026,3 +1026,35 @@ def test_an_unreadable_newest_detector_file_is_a_defect_record_not_a_crash(tmp_p
     (d / "2026-12-01.json").write_text("{not json", encoding="utf-8")
     recs = [r for r in ll.collect(tmp_path, mem)["records"] if r["lane"] == "detector"]
     assert len(recs) == 1 and "defect" in recs[0]["evidence"] and recs[0]["due"] is False
+
+
+# --- Fable 2260.F1 (P0, regression of 291092bb): the markdown dispose path writes the
+# sidecar directly, so it must run the same bump evidence check as swarm_lessons_write. ---
+
+def _md_bump_args(tmp_path, mem):
+    d = tmp_path / "output" / "lessons-1129b"
+    d.mkdir(parents=True)
+    (d / "proj-a1.md").write_text("1. Same shape again, feedback_x.md.\n", encoding="utf-8")
+    return ["dispose", "--repo-root", tmp_path, "--memory-dir", mem, "--lane", "swarm-lessons",
+            "--ref", "output/lessons-1129b/proj-a1.md#1", "--session", "proj-a1-abc123",
+            "--disposition", "bump", "--detail", "feedback_x.md"]
+
+
+def test_a_markdown_bump_disposition_without_the_fire_recorded_is_refused(tmp_path):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    (mem / "feedback_x.md").write_text("no fire of that lesson here\n", encoding="utf-8")
+    code, out = _cli(_LL, *_md_bump_args(tmp_path, mem))
+    assert code == 1, out
+    assert not (tmp_path / "output" / "learning-dispositions.jsonl").exists()
+    assert "memory_write.py bump" in " ".join(out["reasons"])
+    assert _summary(tmp_path, mem)["open"] == 1   # still open, so bump-from-lessons counts it
+
+
+def test_a_markdown_bump_disposition_with_the_fire_recorded_is_written(tmp_path):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    (mem / "feedback_x.md").write_text("fire: swarm lesson output/lessons-1129b/proj-a1.md#1\n",
+                                       encoding="utf-8")
+    code, out = _cli(_LL, *_md_bump_args(tmp_path, mem))
+    assert code == 0, out

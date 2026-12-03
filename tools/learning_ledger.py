@@ -711,6 +711,8 @@ def dispose_main(argv: list[str]) -> int:
     ap.add_argument("--detail", required=True)
     ap.add_argument("--session", required=True)
     ap.add_argument("--repo-root", type=Path, default=None)
+    ap.add_argument("--memory-dir", type=Path, default=None,
+                    help="where a bump disposition's rule file is read (default: the live tier)")
     ap.add_argument("--replace", action="store_true")
     a = ap.parse_args(argv)
     root = a.repo_root or main_checkout(REPO_ROOT)
@@ -731,7 +733,9 @@ def dispose_main(argv: list[str]) -> int:
         return refuse(form)
     jm = re.fullmatch(r"output/lessons-([0-9a-z]+)/lessons\.jsonl:(\d+)", a.ref)
     if jm:
-        argv2 = ["--root", str(root), "dispose", "--swarm", jm.group(1), "--line", jm.group(2),
+        argv2 = ["--root", str(root)] + (["--memory-dir", str(a.memory_dir)] if a.memory_dir
+                                          else [])
+        argv2 += ["dispose", "--swarm", jm.group(1), "--line", jm.group(2),
                  "--session", a.session, "--disposition", a.disposition, "--detail", a.detail]
         return sw.main(argv2 + (["--replace"] if a.replace else []))
     mm = re.fullmatch(r"(output/lessons-[0-9a-z]+/[^/#]+\.md)#(\d+)", a.ref)
@@ -744,6 +748,13 @@ def dispose_main(argv: list[str]) -> int:
     if not 1 <= n <= len(items):
         return refuse(f"{a.ref}: no lesson item {n} in that file")
     sha = item_sha(items[n - 1])
+    if a.disposition == DISPOSITION_BUMP:
+        # The same evidence check as swarm_lessons_write's writer: the planner reads any
+        # disposed lesson as recorded, so an unbacked bump here would lose the bump
+        # (Fable 2260.F1, regression of 291092bb, org ruling 2026-12-02).
+        why = sw.bump_evidence_defect(a.memory_dir, a.detail.strip(), a.ref)
+        if why:
+            return refuse(why)
     side_f = root / SIDECAR_REL
     side_f.parent.mkdir(parents=True, exist_ok=True)
     import inbox_lock
