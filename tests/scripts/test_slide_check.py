@@ -312,6 +312,38 @@ def test_deck_pages_keeps_the_page_boundary(two_pages):
     assert "88.8%" in pages[1] and "88.8%" not in pages[0]
 
 
+# exclude_classes (added 2026-12-03, swarm-120326 L6). The first whole-file mutation run
+# left the exclusion path untested: forcing `if not exclude_classes` either way, never
+# dropping a matched class, and returning None from keep() all survived.
+SOURCED_DECK = """<html><body>
+<div class="slide"><h1>Acme ships 8 of 10</h1>
+<p class="note source">Source: Acme survey, n=3,142</p><p>body text</p></div>
+<div class="slide"><h1>Second page</h1><div class="source"><span>nested 13.7%</span></div></div>
+</body></html>"""
+
+
+@pytest.fixture
+def sourced(tmp_path):
+    p = tmp_path / "sourced.html"
+    p.write_text(SOURCED_DECK, encoding="utf-8")
+    return p
+
+
+def test_deck_pages_keeps_every_class_by_default(sourced):
+    pages = deck_pages(sourced)
+    assert "Source: Acme survey" in pages[0]
+    assert "nested 13.7%" in pages[1]
+
+
+def test_deck_pages_drops_an_excluded_class_and_its_subtree(sourced):
+    pages = deck_pages(sourced, exclude_classes=("source",))
+    assert pages == ["Acme ships 8 of 10 body text", "Second page"]
+
+
+def test_deck_pages_excluding_the_slide_class_leaves_empty_pages(sourced):
+    assert deck_pages(sourced, exclude_classes=("slide",)) == ["", ""]
+
+
 def test_deck_text_page_selects_one_page(two_pages):
     assert "88.8%" not in deck_text(two_pages, page=1)
     assert "88.8%" in deck_text(two_pages, page=2)
