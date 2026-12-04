@@ -253,6 +253,16 @@ it. This section holds only what the gate cannot know.
    skills-maintenance row SM-26 (three sessions on 2026-11-25 each closed one spelling per
    round for 3 to 4 rounds; occurrences 4).
 
+0d. **Before committing a file this session did not write, check who owns it (mandatory).** A
+   fix to clear the gate can sweep in pre-existing uncommitted or untracked files. For each
+   one, run `/usr/bin/grep -rln "<path>" output/ data/` (name both trees: the shell's `grep`
+   skips them) and read any brief, run log or todo that names it, including the ownership
+   lists in `output/swarm-*/brief.md` and `output/*/overnight-run-brief.md`. Put the result in
+   the commit proposal to the user: "listed as owned by <session or brief>" or "no ownership
+   claim found in output/ data/". Do this before asking "commit it?", not after. Origin:
+   skills-maintenance row SM-30 (2026-10-29: two files were committed with the user's approval,
+   and only afterwards a grep found a brief listing both as another session's).
+
 1. **Run `/audit-pii` before the last verification round, not after.** The audit commits
    nothing, but a scrub it finds needs a commit, and a commit makes the earlier reviews
    stale: the gate counts a review only if it was recorded at or after the newest commit

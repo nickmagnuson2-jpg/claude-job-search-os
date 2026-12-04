@@ -1,0 +1,37 @@
+"""Mandatory skill steps for the skills-maintenance rows fixed on branch skills-maint-1203.
+
+Each test reads the step text from the SKILL.md (or framework doc) that must carry it.
+This is a PRESENCE check: it proves the step is in the file a session loads, not that a
+session follows it. Each test failed on main 8c86c086 text before its row's commit
+(red-first), and restoring the pre-commit text makes it fail again (hand mutation).
+
+Source rows: output/skills-maintenance/backlog.md.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SKILLS = ROOT / ".claude" / "skills"
+
+
+def _skill(name: str) -> str:
+    return (SKILLS / name / "SKILL.md").read_text(encoding="utf-8")
+
+
+def _between(text: str, start: str, end: str) -> str:
+    assert start in text, f"anchor missing: {start!r}"
+    tail = text.split(start, 1)[1]
+    assert end in tail, f"anchor missing after start: {end!r}"
+    return tail.split(end, 1)[0]
+
+
+# --- SM-30: ownership check before committing files this session did not write (/verify) ---
+
+def test_sm30_blocked_push_checks_ownership_before_committing_unauthored_files():
+    section = _between(_skill("verify"), "## Ending a blocked push", "## Before relaying anything it says")
+    step = _between(section, "0d. **Before committing a file this session did not write", "1. **Run `/audit-pii`")
+    assert '/usr/bin/grep -rln "<path>" output/ data/' in step
+    assert "output/swarm-*/brief.md" in step
+    assert "no ownership\n   claim found in output/ data/" in step
+    assert 'before asking "commit it?"' in step
