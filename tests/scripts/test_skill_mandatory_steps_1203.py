@@ -85,3 +85,17 @@ def test_sm12_application_workflow_checks_10_and_17_name_the_profile_exception()
     assert "#10 yielded" in check10
     check17 = _between(text, "**17. Employment gap detection:**", "**18. ")
     assert "#17 yielded" in check17
+
+
+# --- SM-7: outreach-paired todos surfaced at checkout, never auto-closed (/checkout) ---
+
+def test_sm7_checkout_surfaces_todos_paired_with_todays_outreach():
+    text = _skill("checkout")
+    step4c = _between(text, "### Step 4c: Audit unexpected state", "### Step 4d:")
+    surface = _between(step4c, "6. **Pending todos paired with today's outreach (mandatory; propose, never close).**", "**Display under")
+    assert "`outreach_sent_today`" in surface
+    assert "`active_remaining`" in surface
+    assert "likely duplicates" in surface
+    assert "Never close on a name match alone" in surface
+    step4b = _between(text, "### Step 4b: Auto-close prep todos", "### Step 4c:")
+    assert "Outreach has no auto-close pattern on purpose" in step4b
