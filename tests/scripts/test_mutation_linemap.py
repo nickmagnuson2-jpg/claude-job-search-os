@@ -232,7 +232,10 @@ def test_recording_attributes_target_lines_to_the_running_test(tmp_path):
     target.write_text("def f(x):\n    if x:\n        return 1\n    return 2\n",
                       encoding="utf-8")
     other = tmp_path / "other_mod.py"
-    other.write_text("def g():\n    return 3\n", encoding="utf-8")
+    # other_mod's code sits on lines 11-12, which target_mod (lines 1-4) does not have, so a
+    # recorder that also recorded other_mod would add 11 or 12 to a record. With both files
+    # on lines 1-2 a record of other_mod was indistinguishable from the right one.
+    other.write_text("\n" * 10 + "def g():\n    return 3\n", encoding="utf-8")
     out = tmp_path / "rec"
     script = textwrap.dedent(f"""
         import os, sys
@@ -259,7 +262,7 @@ def test_recording_attributes_target_lines_to_the_running_test(tmp_path):
     assert rec["/r/t.py::two"] == {2, 4}
     assert rec[ml.OUTSIDE] == {1}, "the def runs at import, outside any test"
     assert set(rec) == {"/r/t.py::one", "/r/t.py::two", ml.OUTSIDE}
-    assert all(lines <= {1, 2, 3, 4} for lines in rec.values()), "other_mod is not recorded"
+    assert not any(lines & {11, 12} for lines in rec.values()), "other_mod is not recorded"
 
 
 @pytest.mark.skipif(not hasattr(sys, "monitoring"), reason="needs Python 3.12+")

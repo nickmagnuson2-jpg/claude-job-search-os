@@ -200,8 +200,8 @@ def test_a_second_thread_waits_for_the_in_process_lock_instead_of_failing(tmp_pa
 
     t = threading.Thread(target=holder)
     t.start()
-    held.wait(5)
     try:
+        assert held.wait(5), "the holder thread never acquired the lock"
         with file_lock(target, timeout=5):
             result["got"] = True
     finally:
