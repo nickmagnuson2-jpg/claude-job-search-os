@@ -50,7 +50,13 @@ STATED SCOPE (what this does not cover, red team 2026-12-04):
     `gate`. A swarm started another way (Agent tool fan-out, headless `claude -p`, Terminal windows
     opened by hand) is not seen at launch; it is seen only if it leaves a swarm- folder or a ledger
     row. The hook is wired only where .claude/settings.json carries it (owner applies
-    settings.patch; existing worktrees keep their own settings until rebased).
+    settings.patch; existing worktrees keep their own settings until rebased). A Workflow
+    launched by its saved name (`Workflow({name: ...})` with no script or scriptPath) is not read
+    by the hook and passes it as not a swarm (Fable fix-round F1, parked 2026-12-04: the hook edit
+    was not permitted in the landing session). The hook reads `name:` keys anywhere in the script,
+    not only inside `meta`, so a prompt that quotes a swarm name is classified as that swarm, and
+    an object literal like {name: lane.key} blocks a non-swarm workflow that says "swarm"
+    (Fable fix-round F3, F4, parked the same way).
   - Same-stem reuse. A second swarm named with the stem of today's first swarm is treated as part
     of it; name a second swarm with a letter (swarm-120426b). Before noon, yesterday's stem is
     also accepted (a swarm runs past midnight), so until noon the swarm that owes a retro can be
@@ -59,6 +65,8 @@ STATED SCOPE (what this does not cover, red team 2026-12-04):
     then fails is still recorded and owes a retro (Fable fix-round F2).
   - Provenance. An org transcript must sit under ~/.claude/projects, be named <uuid>.jsonl and
     carry only that sessionId; a file written there by hand to look like a session is not caught.
+    Nor is a real session that is not the swarm's org session (the retro author's own, or a
+    one-hour slice) when its window starts within a day of the swarm date (Fable fix-round F6).
   - Truth of the analysis. `check` verifies that the evidence is a recount of real transcripts,
     that every rule, file and lesson it cites exists and agrees, and that counts carry a
     denominator; it cannot verify that the findings are right or complete.
