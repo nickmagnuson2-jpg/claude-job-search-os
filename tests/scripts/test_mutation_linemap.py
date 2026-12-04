@@ -288,3 +288,85 @@ def test_sitecustomize_shim_is_valid_python_and_starts_the_recorder():
     compile(ml.SITECUSTOMIZE, "sitecustomize.py", "exec")
     assert "start_from_env()" in ml.SITECUSTOMIZE
     assert "_mutation_linemap.py" in ml.SITECUSTOMIZE
+
+
+# --- second pass (2026-12-03): survivors of the own-suite mutation run ---------------------
+
+def test_a_record_that_does_not_parse_is_skipped_even_when_it_sorts_first(tmp_path):
+    (tmp_path / "0-broken.json").write_text("{not json", encoding="utf-8")
+    (tmp_path / "1-good.json").write_text(json.dumps({"t": [1]}), encoding="utf-8")
+    assert ml.read_records(str(tmp_path)) == {"t": {1}}
+    (tmp_path / "1-good.json").unlink()
+    assert ml.read_records(str(tmp_path)) == {}
+
+
+@pytest.mark.skipif(not hasattr(sys, "monitoring"), reason="needs Python 3.12+")
+def test_each_callback_disables_itself_so_a_line_costs_one_call(fresh_state, monkeypatch):
+    """The docstring's cost model: PY_START returns DISABLE everywhere, and each LINE event
+    returns DISABLE until the next restart_events()."""
+    monkeypatch.delenv(ml.ENV_TEST, raising=False)
+    fresh_state["target"] = "/no/such/target.py"
+    code = test_each_callback_disables_itself_so_a_line_costs_one_call.__code__
+    assert ml._on_start(code, 0) is sys.monitoring.DISABLE
+    assert ml._on_line(code, 7) is sys.monitoring.DISABLE
+    assert fresh_state["hits"] == {ml.OUTSIDE: {7}}
+
+
+class _FakeMonitoring:
+    """Stands in for sys.monitoring so start() can be driven without a real tool id."""
+
+    def __init__(self, taken=(), refuse=()):
+        self.events = sys.monitoring.events if hasattr(sys, "monitoring") else None
+        self.DISABLE = object()
+        self.taken = set(taken)
+        self.refuse = set(refuse)
+        self.used, self.registered, self.restarts = [], [], 0
+
+    def get_tool(self, i):
+        return "someone-else" if i in self.taken else None
+
+    def use_tool_id(self, i, name):
+        if i in self.taken or i in self.refuse:
+            raise ValueError(f"tool {i} is already in use")
+        self.used.append(i)
+
+    def register_callback(self, tool, event, fn):
+        self.registered.append((tool, event))
+
+    def set_events(self, tool, events):
+        self.registered.append((tool, "set_events"))
+
+    def restart_events(self):
+        self.restarts += 1
+
+
+@pytest.mark.skipif(not hasattr(sys, "monitoring"), reason="needs Python 3.12+")
+def test_start_returns_false_when_every_tool_id_is_taken(monkeypatch, fresh_state):
+    fake = _FakeMonitoring(taken=range(1, 6))
+    monkeypatch.setattr(sys, "monitoring", fake)
+    assert ml.start("/x.py", "/out") is False
+    assert fresh_state["tool"] is None
+    assert fake.registered == [] and fake.used == []
+
+
+@pytest.mark.skipif(not hasattr(sys, "monitoring"), reason="needs Python 3.12+")
+def test_start_skips_an_id_lost_to_a_race_and_takes_the_next(monkeypatch, fresh_state):
+    """get_tool said free, use_tool_id refused: someone took it in between."""
+    fake = _FakeMonitoring(refuse={1})
+    monkeypatch.setattr(sys, "monitoring", fake)
+    assert ml.start("/x.py", "/out") is True
+    assert fresh_state["tool"] == 2
+    assert fake.used == [2]
+    assert {t for t, _ in fake.registered} == {2}
+
+
+@pytest.mark.skipif(not hasattr(sys, "monitoring"), reason="needs Python 3.12+")
+def test_logstart_restarts_events_only_while_recording(monkeypatch, fresh_state):
+    fake = _FakeMonitoring()
+    monkeypatch.setattr(sys, "monitoring", fake)
+    monkeypatch.setenv(ml.ENV_TEST, "")
+    ml.pytest_runtest_logstart("t.py::a", None)
+    assert fake.restarts == 0, "not recording: nothing to restart"
+    fresh_state["tool"] = 3
+    ml.pytest_runtest_logstart("t.py::b", None)
+    assert fake.restarts == 1
