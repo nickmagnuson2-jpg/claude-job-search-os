@@ -165,17 +165,18 @@ def test_summarise_counts_only_rows_with_a_real_measurement(ms):
         {"tool": "d", "mutants": -1, "survived": 0, "own": True},       # self-excluded
         {"tool": "e", "mutants": 7, "survived": None, "status": "error"},
         {"tool": "f", "mutants": "7", "survived": 1},                   # not an int
+        {"tool": "g", "mutants": 3, "survived": 0},
     ]
     assert ms.summarise(rows) == {
-        "tools_total": 6,
-        "tools_scored": 2,
+        "tools_total": 7,
+        "tools_scored": 3,
         "tools_no_verdict": 4,
-        "tools_clean": 1,
-        "mutants": 30,
+        "tools_clean": 2,
+        "mutants": 33,
         "survived": 5,
-        "survival_pct": 16.67,
+        "survival_pct": 15.15,
         "own_suite": 2,
-        "own_suite_unknown": 3,
+        "own_suite_unknown": 4,
     }
 
 
