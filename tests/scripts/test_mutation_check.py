@@ -2901,3 +2901,47 @@ def test_an_occurrence_suffixed_key_meets_its_unsuffixed_precedent():
 def test_an_unsuffixed_claim_meets_an_occurrence_suffixed_precedent():
     data = {_PRECEDENT + ".2": "NOT EQUIVALENT: real survivor (placeholder)."}
     assert _aw().not_equivalent_precedents(data, _SAME_SHAPE) == [_PRECEDENT + ".2"]
+
+
+# --- a target outside the checkout (drain-1203) -------------------------------------------
+# Friction row 2026-08-31..2026-10-23 (5 fires): a skill script under the home directory
+# crashed the tool with a bare ValueError from relative_to(REPO_ROOT), so a caller parsing
+# stdout got a traceback instead of the JSON error contract.
+
+@pytest.mark.parametrize("extra", [["--list"], []])
+def test_target_outside_repo_is_a_json_refusal(tmp_path, extra):
+    outside = tmp_path / "outside_tool.py"
+    outside.write_text("def f(x):\n    return x + 1\n", encoding="utf-8")
+    r = _run([str(outside), *extra])
+    assert r.returncode == 1, r.stderr[-600:]
+    d = json.loads(r.stdout)
+    assert d["status"] == "error" and d["code"] == "target_outside_repo"
+    assert str(outside.resolve()) in d["message"] or str(outside) in d["message"]
+    assert "Traceback" not in r.stderr
+    assert outside.read_text(encoding="utf-8") == "def f(x):\n    return x + 1\n"
+
+
+def test_target_inside_repo_is_not_refused_as_outside():
+    r = _run([str(REPO_ROOT / "tools" / "slug.py"), "--list"])
+    assert r.returncode == 0, r.stdout[-600:]
+    assert json.loads(r.stdout)["status"] == "ok"
+
+
+def test_an_in_checkout_symlink_to_an_outside_file_is_refused(tmp_path):
+    """Codex 2336.F2: the lexical path is under the root; the file it reaches is not. The
+    root is a throwaway (MUTATION_REPO_ROOT), so the real tree never holds the link."""
+    root = tmp_path / "root"
+    (root / "tools").mkdir(parents=True)
+    outside = tmp_path / "outside_target.py"
+    outside.write_text("def f(x):\n    return x + 1\n", encoding="utf-8")
+    (root / "tools" / "link.py").symlink_to(outside)
+    (root / "tools" / "inside.py").write_text("def g(x):\n    return x - 1\n", encoding="utf-8")
+    (root / "tools" / "inside_link.py").symlink_to(root / "tools" / "inside.py")
+    env = {"MUTATION_REPO_ROOT": str(root)}
+    r = _run([str(root / "tools" / "link.py"), "--list"], env_extra=env)
+    assert r.returncode == 1, r.stdout[-600:]
+    assert json.loads(r.stdout)["code"] == "target_outside_repo"
+    assert outside.read_text(encoding="utf-8") == "def f(x):\n    return x + 1\n"
+    # A link that stays inside the root is not refused as outside.
+    r = _run([str(root / "tools" / "inside_link.py"), "--list"], env_extra=env)
+    assert "target_outside_repo" not in r.stdout, r.stdout[-600:]

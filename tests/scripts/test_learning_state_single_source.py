@@ -39,6 +39,8 @@ from pathlib import Path
 
 import pytest
 
+from _repo_tools import repo_tool_files
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TOOLS = REPO_ROOT / "tools"
 OWNERS = {"memory_frontmatter.py", "learning_state.py"}
@@ -187,7 +189,8 @@ def findings_in_source(src: str) -> list[tuple[int, str]]:
 
 def tree_findings(root: Path = REPO_ROOT) -> dict[str, list]:
     out = {}
-    for p in sorted((root / "tools").rglob("*.py")):
+    # Repo files only: a gitignored private tool is not this repo's parser (2026-12-02).
+    for p in repo_tool_files(root, recursive=True):
         if p.name in OWNERS:
             continue
         found = findings_in_source(p.read_text(encoding="utf-8"))
@@ -236,6 +239,20 @@ def test_detector_finds_each_signature(src, sig):
 ])
 def test_detector_ignores_lookalikes(src):
     assert findings_in_source(src) == []
+
+
+def test_tree_scan_skips_gitignored_tools(tmp_path):
+    """A gitignored tools/*.py holding a parser site is not a finding (2026-12-02: a
+    private granola tool in the main checkout failed the file-set equality below)."""
+    import subprocess
+    site = 'parts = text.split("---", 2)\n'
+    (tmp_path / "tools" / "sub").mkdir(parents=True)
+    for rel in ("tools/repo_tool.py", "tools/sub/nested_tool.py", "tools/private_tool.py"):
+        (tmp_path / rel).write_text(site, encoding="utf-8")
+    (tmp_path / ".gitignore").write_text("/tools/private_tool.py\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=True)
+    assert sorted(tree_findings(tmp_path)) == ["tools/repo_tool.py", "tools/sub/nested_tool.py"]
 
 
 # ------------------------------------------------------------------ the real tree

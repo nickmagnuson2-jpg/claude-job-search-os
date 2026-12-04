@@ -1360,3 +1360,116 @@ def test_every_flag_the_pipe_skill_documents_for_remove_is_accepted():
     assert code == 0
     missing = sorted(f for f in documented if f not in out)
     assert not missing, f"SKILL.md documents remove flags the tool rejects: {missing}"
+
+
+# ---------------------------------------------------------------------------
+# not_found names the rows the caller probably meant (drain-1203 B2). Friction row
+# "No active entry found for: <prefix>" fired 16 times 2026-06-16..2026-12-02; the one named
+# was a prefix of a Company cell whose row was already archived. The payload only reports:
+# the row a command writes is still chosen by exact Company match.
+# ---------------------------------------------------------------------------
+
+PIPELINE_NEAR = """\
+# Job Pipeline
+
+## Active
+
+| Company | Role | Stage | Date Updated | Next Action | CV Used | Notes | URL |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Example Agents | PM | Applied | 2026-01-01 | — | — | — | — |
+| Exampel Labs | Ops | Researching | 2026-01-01 | — | — | — | — |
+| Unrelated Co | PM | Researching | 2026-01-01 | — | — | — | — |
+
+## Archived
+
+| Company | Role | Stage | Date Updated | Next Action | CV Used | Notes | URL |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Example Agents | Strategist | Rejected | 2026-01-02 | — | — | — | — |
+| Other Co | PM | Withdrawn | 2026-01-02 | — | — | — | — |
+"""
+
+
+def _near_fixture(tmp_path):
+    write_fixture(tmp_path, "data/job-pipeline.md", PIPELINE_NEAR)
+    return tmp_path / "data" / "job-pipeline.md"
+
+
+@pytest.mark.parametrize("cmd", [["update", "Example", "Interview"], ["remove", "Example"]])
+def test_not_found_lists_prefix_and_archived_rows(tmp_path, cmd):
+    path = _near_fixture(tmp_path)
+    before = path.read_text(encoding="utf-8")
+    result, code = run_pipe_write("--repo-root", tmp_path, *cmd)
+    assert code != 0 and result["code"] == "not_found"
+    assert result["active_candidates"] == [{"company": "Example Agents", "role": "PM"}]
+    assert result["archived_matches"] == [
+        {"company": "Example Agents", "role": "Strategist", "stage": "Rejected"}]
+    assert "restage" in result["hint"]
+    assert path.read_text(encoding="utf-8") == before
+
+
+def test_not_found_lists_close_spelling(tmp_path):
+    _near_fixture(tmp_path)
+    result, _ = run_pipe_write("--repo-root", tmp_path, "update", "Exampl Labs", "Interview")
+    assert {"company": "Exampel Labs", "role": "Ops"} in result["active_candidates"]
+    assert all(r["company"] != "Unrelated Co" for r in result["active_candidates"])
+
+
+def test_not_found_longer_name_matches_shorter_cell(tmp_path):
+    _near_fixture(tmp_path)
+    result, _ = run_pipe_write("--repo-root", tmp_path, "update", "Unrelated Co Inc", "Interview")
+    assert result["active_candidates"] == [{"company": "Unrelated Co", "role": "PM"}]
+
+
+def test_not_found_with_nothing_near_has_empty_lists_and_no_hint(tmp_path):
+    _near_fixture(tmp_path)
+    result, code = run_pipe_write("--repo-root", tmp_path, "update", "Zzyzx", "Interview")
+    assert code != 0 and result["code"] == "not_found"
+    assert result["active_candidates"] == [] and result["archived_matches"] == []
+    assert "hint" not in result
+
+
+def test_not_found_caps_each_list(tmp_path):
+    rows = "".join(f"| Example {i} | PM | Applied | 2026-01-01 | — | — | — | — |\n"
+                   for i in range(8))
+    write_fixture(tmp_path, "data/job-pipeline.md",
+                  PIPELINE_MD.replace("| --- | --- | --- | --- | --- | --- | --- | --- |\n",
+                                      "| --- | --- | --- | --- | --- | --- | --- | --- |\n" + rows, 1))
+    result, _ = run_pipe_write("--repo-root", tmp_path, "update", "Example", "Interview")
+    assert len(result["active_candidates"]) == 5
+    assert result["active_candidates"][0] == {"company": "Example 0", "role": "PM"}
+
+
+def test_prefix_never_selects_the_row(tmp_path):
+    """The near match is a suggestion only: an exact-name command still writes, a prefix
+    command never does."""
+    path = _near_fixture(tmp_path)
+    before = path.read_text(encoding="utf-8")
+    for cmd in (["update", "Example", "Interview"], ["remove", "Example"]):
+        result, code = run_pipe_write("--repo-root", tmp_path, *cmd)
+        assert code != 0 and result["code"] == "not_found"
+        assert path.read_text(encoding="utf-8") == before        # a prefix wrote nothing
+    result, code = run_pipe_write("--repo-root", tmp_path, "update", "Example Agents", "Interview")
+    assert code == 0 and result["status"] == "ok"
+    assert "| Example Agents | PM | Interview |" in path.read_text(encoding="utf-8")
+
+
+def test_hint_names_only_the_case_that_applies(tmp_path):
+    """Fable 2334.F5: the origin case is a prefix of an ARCHIVED row only; the hint must not
+    send the caller to an empty active_candidates."""
+    write_fixture(tmp_path, "data/job-pipeline.md", PIPELINE_NEAR.replace(
+        "| Example Agents | PM | Applied | 2026-01-01 | — | — | — | — |\n", ""))
+    result, _ = run_pipe_write("--repo-root", tmp_path, "update", "Example", "Interview")
+    assert result["active_candidates"] == [] and result["archived_matches"]
+    assert "restage" in result["hint"] and "active_candidates" not in result["hint"]
+    _near_fixture(tmp_path)
+    result, _ = run_pipe_write("--repo-root", tmp_path, "update", "Exampl Labs", "Interview")
+    assert result["active_candidates"] and result["archived_matches"] == []
+    assert "active_candidates" in result["hint"] and "restage" not in result["hint"]
+
+
+@pytest.mark.parametrize("name,company", [("", "Acme"), ("Acme", ""), ("  ", "Acme"), ("Acme", "   ")])
+def test_an_empty_name_or_company_cell_is_never_near(name, company):
+    """A blank side would be a prefix of everything ("acme".startswith("") is True), so every
+    row with an empty Company cell would be suggested. False exactly, not merely falsy."""
+    import pipe_write as pw
+    assert pw._near(name, company) is False

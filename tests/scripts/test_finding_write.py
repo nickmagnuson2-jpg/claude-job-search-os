@@ -606,10 +606,19 @@ def test_accept_in_a_worktree_reaches_main_and_a_later_set_clears_it_there(mirro
     assert m["disposition"] == "fixed" and not any(k in m for k in fw.ACCEPT_FIELDS)
 
 
+def _assert_written_not_mirrored(rc, out, err):
+    """A worktree write whose mirror failed: exit 3 (not 0, not 2), the code on stdout and
+    stderr, and the instruction to rerun the mirror (Fable 2251497cb6 F2, org 2026-12-02)."""
+    assert rc == 3 and out["mirrored"] is False and out["code"] == "written_not_mirrored"
+    assert "stands" in out["warning"] and "mirror must be rerun" in out["warning"]
+    tail = json.loads(err.strip().splitlines()[-1])
+    assert tail == {"code": "written_not_mirrored", "warning": out["warning"]}
+
+
 def _main_unchanged_after_set(capsys, main, wt, expect_in_err):
     before = fw.ledger_path(main).read_bytes() if fw.ledger_path(main).exists() else None
     rc, out, err = _cli(capsys, wt, "set", "1.F2", "--disposition", "parked", "--why", "w")
-    assert rc == 0 and out["mirrored"] is False
+    _assert_written_not_mirrored(rc, out, err)
     assert _rows(wt)[0]["findings"][1]["disposition"] == "parked"          # the worktree write stands
     after = fw.ledger_path(main).read_bytes() if fw.ledger_path(main).exists() else None
     assert after == before
@@ -693,7 +702,7 @@ def test_a_failed_worktree_write_never_reaches_main(mirrored, capsys):
     main, wt = mirrored
     before = fw.ledger_path(main).read_bytes()
     rc, out, err = _cli(capsys, wt, "set", "1.F9", "--disposition", "parked", "--why", "w")
-    assert rc == 2 and out is None
+    assert rc == 2 and out == json.loads(err)
     assert fw.ledger_path(main).read_bytes() == before
 
 
@@ -811,7 +820,7 @@ def test_a_disposition_on_one_run_leaves_the_other_runs_match_intact(mirrored, c
 def _main_unchanged_after_set_addr(capsys, main, wt, addr, expect_in_err):
     before = fw.ledger_path(main).read_bytes()
     rc, out, err = _cli(capsys, wt, "set", addr, "--disposition", "parked", "--why", "w")
-    assert rc == 0 and out["mirrored"] is False
+    _assert_written_not_mirrored(rc, out, err)
     assert fw.ledger_path(main).read_bytes() == before
     for s in expect_in_err:
         assert s in err
@@ -896,41 +905,88 @@ def _bytes(root):
     return fw.ledger_path(root).read_bytes()
 
 
-def test_l2_set_from_main_on_a_worktree_run_refuses_and_writes_nothing(l2, capsys):
+def _normalized(rows):
+    """Ledger rows with the write's clock fields blanked, so two writes a second apart compare."""
+    out = json.loads(json.dumps(rows))
+    for r in out:
+        for f in r.get("findings") or []:
+            for k in ("dispositioned", "accepted_at", "mirrored_at"):
+                if k in f:
+                    f[k] = "<time>"
+    return out
+
+
+# drain-1203 (friction row 2026-11-25..2026-12-02, 28 fires): from main, a run whose worktree
+# is live AND whose position there is recorded is written by running the command the S4b
+# refusal printed, in that worktree. The S4b reason (no second row matcher writing the
+# worktree copy from main) still holds: the write goes through the worktree's own path.
+
+def test_l2_set_from_main_runs_the_printed_command_in_the_worktree(l2, capsys):
+    main, wt = l2
+    assert cmg.open_p0_against(wt, {"tools/x.py"})             # the gate refuses today
+    rc, out, err = _cli(capsys, main, "set", "2.F1", "--disposition", "fixed", "--why", "done")
+    assert rc == 0, err
+    assert out["ran_in_worktree"] == str(wt) and out["worktree_addr"] == "1.F1"
+    assert out["mirrored"] is True and out["disposition"] == "fixed"
+    assert not cmg.open_p0_against(wt, {"tools/x.py"})         # the worktree's gate now passes
+    assert _rows(wt)[0]["findings"][0]["disposition"] == "fixed"
+    assert _rows(main)[1]["findings"][0]["disposition"] == "fixed"
+    assert _rows(main)[0] == MAIN_OWN                             # main's own row untouched
+
+
+@pytest.mark.parametrize("verb", [
+    ["set", "{a}", "--disposition", "fixed", "--why", "done"],
+    ["set", "{a}", "--disposition", "fixed", "--why", "w", "--force"],
+])
+def test_the_rerun_writes_exactly_what_the_pasted_command_writes(mirrored, capsys, tmp_path, verb):
+    """Two identical pairs: one written from main, one by the pasted command in the
+    worktree. Both ledgers, in both checkouts, end equal (clock fields aside)."""
+    import shutil
+    main, wt = mirrored
+    _write_ledger(wt, [W_OPEN])
+    _write_ledger(main, [MAIN_OWN, {**W_OPEN, "worktree": str(wt), "worktree_run": 1}])
+    snap = {r: _rows(r) for r in (main, wt)}
+    rc_a, _, err_a = _cli(capsys, main, *[v.format(a="2.F1") for v in verb])
+    after_main = {r: _rows(r) for r in (main, wt)}
+    for r, rows in snap.items():                                   # reset, then paste
+        _write_ledger(r, rows)
+    rc_b, _, err_b = _cli(capsys, wt, *[v.format(a="1.F1") for v in verb])
+    after_paste = {r: _rows(r) for r in (main, wt)}
+    assert rc_a == rc_b == 0, (err_a, err_b)
+    assert {r: _normalized(v) for r, v in after_main.items()} == \
+        {r: _normalized(v) for r, v in after_paste.items()}
+    assert after_main[wt] != snap[wt]                              # something was written
+
+
+def test_accept_from_main_runs_in_the_worktree(l2, capsys):
+    main, wt = l2
+    _cli(capsys, wt, "set", "1.F1", "--disposition", "parked", "--why", "later")
+    rc, out, err = _cli(capsys, main, "accept", "2.F1", "--why", "ship")
+    assert rc == 0, err
+    assert out["ran_in_worktree"] == str(wt) and out["worktree_addr"] == "1.F1"
+    assert _rows(wt)[0]["findings"][0]["accepted_why"] == "ship"
+    assert _rows(main)[1]["findings"][0]["accepted_why"] == "ship"
+
+
+def test_an_error_in_the_worktree_is_reported_and_writes_nothing(l2, capsys):
+    """The worktree write refuses (already dispositioned, no --force): rc 2, nothing changes
+    in either checkout."""
+    main, wt = l2
+    _cli(capsys, wt, "set", "1.F1", "--disposition", "parked", "--why", "later")
+    before = (_bytes(main), _bytes(wt))
+    rc, out, err = _cli(capsys, main, "set", "2.F1", "--disposition", "fixed", "--why", "w")
+    assert rc == 2 and out == json.loads(err) and "already dispositioned" in json.loads(err)["error"]
+    assert (_bytes(main), _bytes(wt)) == before
+
+
+def test_a_library_caller_still_gets_the_refusal(l2):
     main, wt = l2
     before = (_bytes(main), _bytes(wt))
-    assert cmg.open_p0_against(wt, {"tools/x.py"})             # the gate refuses today
-    rc, out, err = _cli(capsys, main, "set", "2.F1", "--disposition", "parked", "--why", "later on")
-    assert rc == 2 and out is None
-    assert cmg.open_p0_against(wt, {"tools/x.py"})             # still refused: nothing written
+    with pytest.raises(ValueError) as exc:
+        fw.set_disposition(main, "2.F1", "parked", "w")
+    assert isinstance(exc.value, fw.WorktreeRun) and exc.value.addr == "1.F1"
+    assert "nothing was written" in str(exc.value)
     assert (_bytes(main), _bytes(wt)) == before
-    msg = json.loads(err)["error"]
-    assert msg.endswith(f"cd {wt} && {TOOL} set 1.F1 --disposition parked --why 'later on'")
-    assert "nothing was written" in msg
-
-
-def test_l2_the_printed_command_clears_the_worktree_gate_and_main(l2, capsys):
-    main, wt = l2
-    _cli(capsys, main, "set", "2.F1", "--disposition", "fixed", "--why", "done")
-    rc, out, _ = _cli(capsys, wt, "set", "1.F1", "--disposition", "fixed", "--why", "done")
-    assert rc == 0 and out["mirrored"] is True
-    assert not cmg.open_p0_against(wt, {"tools/x.py"})
-    assert _rows(main)[1]["findings"][0]["disposition"] == "fixed"
-
-
-def test_set_from_main_with_force_names_force_in_the_command(l2, capsys):
-    main, wt = l2
-    rc, _, err = _cli(capsys, main, "set", "2.F2", "--disposition", "fixed", "--why", "w", "--force")
-    assert rc == 2
-    assert json.loads(err)["error"].endswith(f"{TOOL} set 1.F2 --disposition fixed --why w --force")
-
-
-def test_accept_from_main_on_a_worktree_run_refuses_with_the_accept_command(l2, capsys):
-    main, wt = l2
-    before = _bytes(main)
-    rc, _, err = _cli(capsys, main, "accept", "2.F1", "--why", "ship")
-    assert rc == 2 and _bytes(main) == before
-    assert json.loads(err)["error"].endswith(f"cd {wt} && {TOOL} accept 1.F1 --why ship")
 
 
 def test_set_from_main_without_a_recorded_position_points_to_list(mirrored, capsys):
@@ -990,7 +1046,7 @@ def _printed_commands(msg):
     return [m.start() for m in re.finditer(re.escape(TOOL), msg)]
 
 
-@pytest.mark.parametrize("positioned", [True, False])
+@pytest.mark.parametrize("positioned", [False])
 @pytest.mark.parametrize("verb", [["set", "2.F1", "--disposition", "fixed", "--why", "w"],
                                   ["accept", "2.F1", "--why", "w"]])
 def test_every_command_the_refusal_prints_starts_with_the_cd(l2, capsys, positioned, verb):
@@ -1009,6 +1065,17 @@ def test_every_command_the_refusal_prints_starts_with_the_cd(l2, capsys, positio
     prefix = f"cd {wt} && "
     for at in starts:
         assert msg[:at].endswith(prefix), msg
+
+
+def test_the_positioned_refusal_text_still_starts_every_command_with_the_cd(l2):
+    """b7 on the positioned refusal, now carried by WorktreeRun for library callers."""
+    main, wt = l2
+    with pytest.raises(fw.WorktreeRun) as exc:
+        fw.accept(main, "2.F1", "w")
+    msg = str(exc.value)
+    starts = _printed_commands(msg)
+    assert len(starts) == 1 and msg[:starts[0]].endswith(f"cd {wt} && ")
+    assert msg.endswith(f"cd {wt} && {TOOL} accept 1.F1 --why w")
 
 
 # --- parked-debt: how many parked P0s rest on which acceptance (N7, 2026-11-29) ------------
@@ -1108,3 +1175,169 @@ def test_parked_debt_agrees_with_list_parked_before_dedup(debt_repo):
     listed = [f for f in fw.collect(debt_repo, parked_only=True, severity="P0")]
     out = fw.parked_debt(debt_repo)
     assert len(listed) == out["total"] + out["duplicates_skipped"]
+
+
+# --- B6 (drain-1203): an error prints its JSON on stdout too, exit stays 2 -------------------
+# Friction row 2026-11-26..2026-12-01 (20 fires): callers parsing stdout of a refused set got
+# an empty string. pipe_write's contract since 5f22a203.
+
+@pytest.mark.parametrize("argv", [
+    ["set", "9.F1", "--disposition", "fixed", "--why", "w"],
+    ["set", "1.F1", "--disposition", "fixed", "--why", " "],
+    ["accept", "9.F1", "--why", "w"],
+])
+def test_an_error_prints_the_same_json_on_stdout_and_stderr_with_exit_2(repo, capsys, argv):
+    rc, out, err = _cli(capsys, repo, *argv)
+    assert rc == 2
+    assert out is not None and set(out) == {"error"} and out["error"]
+    assert out == json.loads(err)
+
+
+def test_the_cli_error_parses_from_stdout_in_a_subprocess(repo):
+    """The failing shape itself: a separate process, stdout read alone."""
+    r = subprocess.run([sys.executable, str(Path(fw.__file__)), "--repo-root", str(repo),
+                        "set", "9.F1", "--disposition", "fixed", "--why", "w"],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 2
+    assert json.loads(r.stdout)["error"].startswith("no run 9")
+
+
+# --- the rerun's two preconditions (Codex 2336.F1; Fable 2251497cb6 F1, F5) ------------------
+
+def _refusal(capsys, main, *argv):
+    rc, out, err = _cli(capsys, main, *argv)
+    assert rc == 2 and out == json.loads(err), (rc, out, err)
+    return out
+
+
+def test_rerun_refuses_a_directory_with_a_git_file_that_is_no_worktree(l2, capsys, tmp_path):
+    """Codex's repro: a directory holding a regular .git file and a ledger with the finding."""
+    main, _wt = l2
+    other = tmp_path / "other"
+    (other / "tools").mkdir(parents=True)
+    (other / ".git").write_text("gitdir: /nonexistent/x\n", encoding="utf-8")
+    _write_ledger(other, [W_OPEN])
+    _write_ledger(main, [MAIN_OWN, {**W_OPEN, "worktree": str(other), "worktree_run": 1}])
+    before = (_bytes(main), _bytes(other))
+    out = _refusal(capsys, main, "set", "2.F1", "--disposition", "fixed", "--why", "w")
+    assert out["code"] == "worktree_not_this_repo" and "nothing was written" in out["error"]
+    assert (_bytes(main), _bytes(other)) == before
+
+
+def test_rerun_refuses_a_worktree_of_another_repository(l2, capsys, tmp_path):
+    main, _wt = l2
+    repo2 = tmp_path / "repo2"
+    (repo2 / "tools").mkdir(parents=True)
+    (repo2 / "tools" / "y.py").write_text("y = 1\n", encoding="utf-8")
+    _git(tmp_path, "init", "-q", "-b", "main", str(repo2))
+    _git(repo2, "add", "-A")
+    _git(repo2, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "one")
+    wt2 = tmp_path / "wt2"
+    _git(repo2, "worktree", "add", "-q", "-b", "f2", str(wt2))
+    _write_ledger(wt2, [W_OPEN])
+    _write_ledger(main, [MAIN_OWN, {**W_OPEN, "worktree": str(wt2.resolve()), "worktree_run": 1}])
+    before = (_bytes(main), _bytes(wt2))
+    out = _refusal(capsys, main, "accept", "2.F1", "--why", "ship")
+    assert out["code"] == "worktree_not_this_repo"
+    assert (_bytes(main), _bytes(wt2)) == before
+
+
+def test_rerun_refuses_when_the_worktree_run_is_another_run(l2, capsys):
+    """A reused worktree path whose ledger holds a different run at that number."""
+    main, wt = l2
+    _write_ledger(wt, [{**W_OPEN, "report": "output/analysis/other-run.md"}])
+    before = (_bytes(main), _bytes(wt))
+    out = _refusal(capsys, main, "set", "2.F1", "--disposition", "fixed", "--why", "w")
+    assert out["code"] == "worktree_row_mismatch" and f"cd {wt}" in out["error"]
+    assert (_bytes(main), _bytes(wt)) == before
+
+
+def test_rerun_refuses_when_the_recorded_number_is_past_the_worktree_ledger(l2, capsys):
+    main, wt = l2
+    _write_ledger(main, [MAIN_OWN, {**W_OPEN, "worktree": str(wt), "worktree_run": 5}])
+    before = (_bytes(main), _bytes(wt))
+    out = _refusal(capsys, main, "set", "2.F1", "--disposition", "fixed", "--why", "w")
+    assert out["code"] == "worktree_row_mismatch"
+    assert (_bytes(main), _bytes(wt)) == before
+
+
+def test_the_positioned_set_refusal_text_starts_with_the_cd(l2):
+    """Fable 2251497cb6 F5: the set form of the positioned text, as accept's above."""
+    main, wt = l2
+    with pytest.raises(fw.WorktreeRun) as exc:
+        fw.set_disposition(main, "2.F1", "fixed", "w", force=True)
+    msg = str(exc.value)
+    starts = _printed_commands(msg)
+    assert len(starts) == 1 and msg[:starts[0]].endswith(f"cd {wt} && ")
+    assert msg.endswith(f"cd {wt} && {TOOL} set 1.F1 --disposition fixed --why w --force")
+
+
+def test_the_printed_mirror_rerun_command_brings_main_up_to_date(mirrored, capsys, monkeypatch):
+    """The command in the written_not_mirrored warning, run once the cause is gone, mirrors."""
+    import shlex
+    main, wt = mirrored
+    real = cv._main_checkout
+    monkeypatch.setattr(cv, "_main_checkout", lambda root: (_ for _ in ()).throw(RuntimeError("x")))
+    rc, out, err = _cli(capsys, wt, "set", "1.F2", "--disposition", "parked", "--why", "w y")
+    _assert_written_not_mirrored(rc, out, err)
+    monkeypatch.setattr(cv, "_main_checkout", real)
+    cmd = out["warning"].split("the mirror must be rerun: ", 1)[1]
+    cd_part, tool_part = cmd.split(" && ", 1)
+    argv = shlex.split(tool_part)
+    assert shlex.split(cd_part) == ["cd", str(wt)] and argv[2] == "tools/finding_write.py"
+    rc, out, _ = _cli(capsys, wt, *argv[3:])
+    assert rc == 0 and out["mirrored"] is True
+    m = _rows(main)[1]["findings"][1]
+    assert (m["disposition"], m["why"]) == ("parked", "w y")
+
+
+def test_a_rerun_from_main_whose_mirror_fails_exits_3(l2, capsys, monkeypatch):
+    main, wt = l2
+    monkeypatch.setattr(cv, "_main_checkout", lambda root: (_ for _ in ()).throw(RuntimeError("x")))
+    rc, out, err = _cli(capsys, main, "set", "2.F1", "--disposition", "fixed", "--why", "done")
+    _assert_written_not_mirrored(rc, out, err)
+    assert out["ran_in_worktree"] == str(wt) and f"cd {wt} && " in out["warning"]
+    assert "set 1.F1" in out["warning"]
+    assert _rows(wt)[0]["findings"][0]["disposition"] == "fixed"
+
+
+# --- an acceptance whose mirror failed gives no set command (Fable 2304089870 F1) ------------
+
+def _boom(monkeypatch):
+    monkeypatch.setattr(cv, "_main_checkout",
+                        lambda root: (_ for _ in ()).throw(RuntimeError("x")))
+
+
+def test_an_accept_whose_mirror_fails_names_mains_row_and_never_a_set(mirrored, capsys, monkeypatch):
+    main, wt = mirrored
+    _boom(monkeypatch)
+    rc, out, err = _cli(capsys, wt, "accept", "1.F1", "--why", "ship it")
+    assert rc == 3 and out["mirrored"] is False and out["code"] == "written_not_mirrored"
+    w = out["warning"]
+    assert "No command re-mirrors an acceptance" in w and "do NOT run set" in w
+    assert "finding_write.py set" not in w and "--force" not in w
+    assert f"recorded={W_ROW['recorded']!r}" in w and "finding F1" in w
+    assert json.loads(err.strip().splitlines()[-1]) == {"code": "written_not_mirrored",
+                                                        "warning": w}
+    assert _rows(wt)[0]["findings"][0]["accepted_why"] == "ship it"     # the acceptance stands
+
+
+def test_an_accept_from_main_whose_mirror_fails_names_the_main_address(l2, capsys, monkeypatch):
+    main, wt = l2
+    _cli(capsys, wt, "set", "1.F1", "--disposition", "parked", "--why", "later")
+    _boom(monkeypatch)
+    rc, out, _ = _cli(capsys, main, "accept", "2.F1", "--why", "ship")
+    assert rc == 3 and "main's row 2.F1 still lacks the acceptance" in out["warning"]
+    assert "finding_write.py set" not in out["warning"]
+
+
+def test_the_already_dispositioned_refusal_says_force_clears_an_acceptance(mirrored, capsys):
+    main, wt = mirrored
+    _cli(capsys, wt, "accept", "1.F1", "--why", "ship it")
+    rc, out, _ = _cli(capsys, wt, "set", "1.F1", "--disposition", "fixed", "--why", "w")
+    assert rc == 2 and "--force also clears that acceptance" in out["error"]
+    # An unaccepted, dispositioned finding: the refusal says nothing about an acceptance.
+    _cli(capsys, wt, "set", "1.F2", "--disposition", "parked", "--why", "p")
+    rc, out, _ = _cli(capsys, wt, "set", "1.F2", "--disposition", "fixed", "--why", "w")
+    assert rc == 2 and "already dispositioned" in out["error"]
+    assert "acceptance" not in out["error"]

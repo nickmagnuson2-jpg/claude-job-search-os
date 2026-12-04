@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+from _repo_tools import repo_tool_files
+
 REPO = Path(__file__).resolve().parents[2]
 SHARED = re.compile(r"^from (?:tools\.)?(md_table|hook_runtime|slug) import ", re.M)
 
@@ -126,7 +128,7 @@ TOOLS = (
 
 
 def test_every_shared_module_user_is_listed():
-    found = sorted(p.stem for p in (REPO / "tools").glob("*.py")
+    found = sorted(p.stem for p in repo_tool_files(REPO)
                    if SHARED.search(p.read_text(encoding="utf-8")))
     assert sorted(TOOLS) == found, "add or remove names in TOOLS to match"
 
@@ -159,7 +161,25 @@ KNOWN_UNIMPORTABLE = {
     # fix is a staged install under Nick's approval, not an ordinary edit (S2b, 2026-11-25).
     "calendar_approval": _sibling("approval_signing"),
 }
-ALL_TOOLS = sorted(p.stem for p in (REPO / "tools").glob("*.py"))
+
+
+def tool_stems(root: Path) -> list[str]:
+    """The repo's tools/*.py names. Gitignored private tools are not imported: on 2026-12-02
+    one in the main checkout failed this file there and passed in every worktree."""
+    return [p.stem for p in repo_tool_files(root)]
+
+
+ALL_TOOLS = tool_stems(REPO)
+
+
+def test_tool_stems_skip_gitignored_tools(tmp_path):
+    (tmp_path / "tools").mkdir()
+    for name in ("kept", "private_one", "new_one"):
+        (tmp_path / "tools" / f"{name}.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / ".gitignore").write_text("/tools/private_one.py\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", ".gitignore", "tools/kept.py"], check=True)
+    assert tool_stems(tmp_path) == ["kept", "new_one"]
 
 
 def _imports(name: str) -> subprocess.CompletedProcess:
@@ -253,7 +273,10 @@ def test_no_tool_name_shadows_a_stdlib_or_installed_module():
     tools_dir = os.path.realpath(REPO / "tools")
     repo_dir = os.path.realpath(REPO)
     entries = [e for e in sys.path if e and os.path.realpath(e) not in (tools_dir, repo_dir)]
-    ours = set(ALL_TOOLS) | {p.name for p in (REPO / "tools").iterdir()
+    # Every tools/*.py ON DISK, private ones included (Fable 2334.F1): a gitignored file in
+    # tools/ is on sys.path[0] for every tool that runs from this checkout, so it shadows.
+    on_disk = {p.stem for p in (REPO / "tools").glob("*.py")}
+    ours = on_disk | {p.name for p in (REPO / "tools").iterdir()
                               if p.is_dir() and (p / "__init__.py").exists()}
     clash = sorted(ours & (set(sys.stdlib_module_names) | _importable_top_level(entries)))
     assert clash == [], f"tools/ names that shadow another module: {clash}"

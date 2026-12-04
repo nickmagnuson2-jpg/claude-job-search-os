@@ -49,6 +49,10 @@ worktree: never the run number,
 which differs per ledger, and never main's own review. No match, an ambiguous match or any
 error warns on stderr and leaves the worktree write standing; the result carries
 "mirrored": true, false, or null outside a linked worktree.
+EXIT CODES (2026-12-02): 0 written (and mirrored where there is a mirror); 2 nothing written;
+3 written in the worktree but main's mirror NOT updated, code "written_not_mirrored", with the
+command that reruns the mirror on stdout and stderr. Before, case 3 exited 0 with
+mirrored:false, which read as success.
 
 A DISPOSITION OF A WORKTREE'S RUN IS WRITTEN FROM THAT WORKTREE (2026-11-24, S4b). Run from
 the main checkout on a mirrored row whose worktree still exists, `set` and `accept` refuse,
@@ -58,6 +62,13 @@ set from main changed main's mirror only, and the worktree's gate kept refusing 
 P0 (L2, overnight 2026-11-24). It refuses instead of writing the worktree's copy from main,
 because that would be a second row matcher, run in reverse, that has to agree with
 mirror_to_main. A row whose worktree is gone is written in main as before.
+
+THE CLI RUNS THAT COMMAND ITSELF (drain-1203, 2026-12-02). When main records the run's number
+in the worktree (worktree_run), `set` and `accept` from main write through the worktree's own
+path at that number, as the printed command does, and report "ran_in_worktree" and
+"worktree_addr"; 28 refusals were pasted back by hand before this. With no recorded number the
+refusal stands (the address in the worktree is unknown). A library caller still gets the
+refusal, as WorktreeRun (a ValueError).
 """
 import argparse
 import json
@@ -226,6 +237,52 @@ def live_worktree(row: dict) -> Path | None:
     return path if (path / ".git").is_file() else None
 
 
+class WorktreeRun(ValueError):
+    """The refusal for a run whose worktree is live and whose position there is recorded.
+    Its message is the paste-ready command; main() runs that command's write itself
+    (drain-1203, friction row 2026-11-25..2026-12-02, 28 fires). The S4b reason for
+    refusing still holds: nothing here writes the worktree's copy from main's row; the
+    write goes through the worktree's own ledger path, exactly as the pasted command does.
+    A library caller still gets the ValueError."""
+
+    def __init__(self, message: str, worktree: Path, addr: str, run: int = 0,
+                 identity: tuple = ()):
+        super().__init__(message)
+        self.worktree = worktree
+        self.addr = addr
+        self.run = run                  # the run's number in the worktree's ledger
+        self.identity = identity        # codex_verify.row_identity of main's row
+
+
+def same_repository(a: Path, b: Path) -> bool:
+    """True when both paths are checkouts of one repository: they resolve to the same main
+    checkout through vault_paths.main_checkout, the one definition of that lookup. A
+    directory whose .git file points nowhere valid resolves to itself, so it never matches
+    another checkout (Codex 2336.F1)."""
+    from vault_paths import main_checkout
+    return main_checkout(Path(a)).resolve() == main_checkout(Path(b)).resolve()
+
+
+def rerun_refusal(root: Path, moved: "WorktreeRun") -> dict | None:
+    """Why main must not rerun this write in the worktree, or None when it may.
+    (1) The directory must be a worktree of THIS repository (Codex 2336.F1): a row can name
+    any directory holding a .git file. (2) The worktree's run at the recorded number must be
+    the run main's row mirrors (Fable 2251497cb6 F1): a stale row whose worktree path was
+    reused would otherwise disposition a different run's finding there."""
+    import codex_verify as cv
+    if not same_repository(root, moved.worktree):
+        return {"error": f"{moved.worktree} is not a worktree of this repository (its git "
+                         f"common dir differs); nothing was written.",
+                "code": "worktree_not_this_repo"}
+    if cv.worktree_runs(moved.worktree).get(moved.run) != moved.identity:
+        return {"error": f"run {moved.run} in {moved.worktree} is not the run main's row "
+                         f"mirrors (different report, model, time or findings); nothing was "
+                         f"written. Find the run with: cd {shlex.quote(str(moved.worktree))} "
+                         f"&& PYTHONIOENCODING=utf-8 python3 tools/finding_write.py list",
+                "code": "worktree_row_mismatch"}
+    return None
+
+
 def worktree_command(row: dict, fid: str, verb_args: list[str]) -> str:
     """The refusal text: where to run this write instead, as a command to paste."""
     wt = live_worktree(row)
@@ -297,7 +354,12 @@ def _edit_finding(repo_root: Path, addr: str, apply, verb_args: list[str] | None
         if not isinstance(row, dict):
             raise KeyError(f"run {run_no} is not an object")
         if verb_args is not None and from_main and live_worktree(row) is not None:
-            raise ValueError(worktree_command(row, fid, verb_args))
+            msg = worktree_command(row, fid, verb_args)
+            run = row.get("worktree_run")
+            if isinstance(run, int) and not isinstance(run, bool):
+                raise WorktreeRun(msg, live_worktree(row), f"{run}.{fid}", run,
+                                  cv.row_identity(row))
+            raise ValueError(msg)
 
         # EXACTLY ONE match, never "the first". (F2, P1.) Nothing rejects duplicate ids at
         # ingest, so a model emitting two findings called F1 makes `collect()` advertise
@@ -344,8 +406,11 @@ def set_disposition(repo_root: Path, addr: str, disposition: str, why: str,
     def _apply(target: dict) -> None:
         existing = (target.get("disposition") or "").strip()
         if existing and not force:
+            accepted = (f" It is ACCEPTED by {target.get('accepted_by')}: --force also "
+                        f"clears that acceptance." if target.get("accepted_by") else "")
             raise ValueError(
-                f"{addr} is already dispositioned {existing!r}; pass --force to change it. "
+                f"{addr} is already dispositioned {existing!r}; pass --force to change it."
+                f"{accepted} "
                 "Silently flipping a recorded decision is how the record stops meaning "
                 "anything.")
 
@@ -562,18 +627,72 @@ def main(argv=None) -> int:
         print(json.dumps(parked_debt(root, with_list=args.with_list), indent=2))
         return 0
 
-    try:
+    def _write(at: Path, addr: str) -> dict:
         if args.cmd == "accept":
-            result = accept(root, args.addr, args.why)
-        else:
-            result = set_disposition(root, args.addr, args.disposition, args.why,
-                                     force=args.force)
+            return accept(at, addr, args.why)
+        return set_disposition(at, addr, args.disposition, args.why, force=args.force)
+
+    try:
+        try:
+            result = _write(root, args.addr)
+        except WorktreeRun as moved:
+            # The command the refusal printed, run here: the worktree's ledger at the
+            # worktree's own run number, which mirrors to main. Only for a worktree of THIS
+            # repository (Codex 2336.F1): a row can name any directory with a .git file.
+            refusal = rerun_refusal(root, moved)
+            if refusal:
+                err = json.dumps(refusal)
+                print(err)
+                print(err, file=sys.stderr)
+                return 2
+            result = _write(moved.worktree.resolve(), moved.addr)
+            result["ran_in_worktree"] = str(moved.worktree)
+            result["worktree_addr"] = moved.addr
     except (KeyError, ValueError) as exc:
         # args[0], not str(exc): str() of a KeyError wraps it in quotes, and stripping them
         # also cut the closing quote off a refusal's command (S4b).
-        print(json.dumps({"error": str(exc.args[0]) if exc.args else str(exc)}),
-              file=sys.stderr)
+        # On stdout AND stderr, exit 2 (drain-1203 B6). stderr alone left stdout empty, and a
+        # caller parsing stdout got "Expecting value: line 1 column 1" instead of the reason
+        # (friction row 2026-11-26..2026-12-01, 20 fires). pipe_write's contract since
+        # 5f22a203. The exit code, not the stream, says it failed.
+        err = json.dumps({"error": str(exc.args[0]) if exc.args else str(exc)})
+        print(err)
+        print(err, file=sys.stderr)
         return 2
+    if result.get("mirrored") is False:
+        # Not silent (Fable 2251497cb6 F2, unparked by the org 2026-12-02): exit 0 with
+        # mirrored:false read as success while main kept the old disposition. Exit 3 is not
+        # exit 2: the worktree write HAPPENED and stands; only main's copy is behind.
+        where = result.get("worktree_addr") or args.addr
+        wt = result.get("ran_in_worktree") or str(root)
+        rerun = (f"cd {shlex.quote(wt)} && PYTHONIOENCODING=utf-8 python3 tools/finding_write.py "
+                 f"set {where} --disposition {shlex.quote(str(result.get('disposition')))} "
+                 f"--why {shlex.quote(str(result.get('why') or ''))} --force"
+                 if args.cmd == "set" else None)
+        if rerun is None:
+            # accept (Fable 2304089870 F1): no command re-mirrors an acceptance, and `set`
+            # pops ACCEPT_FIELDS, so a set "rerun" would delete the acceptance here too.
+            row = result.get("row") or {}
+            main_row = (args.addr if result.get("ran_in_worktree") else
+                        f"the main-ledger mirror of report={row.get('report')!r} "
+                        f"model={row.get('model')!r} recorded={row.get('recorded')!r}, "
+                        f"finding {parse_addr(where)[1]}")
+            result["code"] = "written_not_mirrored"
+            result["warning"] = (f"the acceptance in {wt} ({where}) stands, but main's mirror was "
+                                 f"NOT updated. No command re-mirrors an acceptance: do NOT run "
+                                 f"set (it clears the acceptance). For Nick: main's row "
+                                 f"{main_row} still lacks the acceptance.")
+            print(json.dumps(result, indent=2))
+            print(json.dumps({"code": "written_not_mirrored", "warning": result["warning"]}),
+                  file=sys.stderr)
+            return 3
+        result["code"] = "written_not_mirrored"
+        result["warning"] = (f"the write in {wt} stands, but main's mirror was NOT updated; the "
+                             f"mirror must be rerun: {rerun}")
+        print(json.dumps(result, indent=2))
+        print(json.dumps({"code": "written_not_mirrored", "warning": result["warning"]}),
+              file=sys.stderr)
+        return 3
     print(json.dumps(result, indent=2))
     return 0
 

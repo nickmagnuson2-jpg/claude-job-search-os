@@ -22,6 +22,10 @@ Options (all subcommands):
 Output: JSON to stdout
   Success: {"status": "ok", "action": "...", "summary": "..."}
   Failure: {"status": "error", "message": "...", "code": "..."}
+  not_found from update/remove also carries active_candidates (Active rows whose Company
+  is a prefix or close spelling of the name given) and archived_matches (the same over
+  ## Archived, with stage), plus a hint when either is non-empty. Suggestions only: the
+  row a command writes is still chosen by exact Company match.
 
 Usage (--repo-root/--dry-run are top-level flags — they MUST come BEFORE the
 subcommand; argparse rejects them after it with "unrecognized arguments"):
@@ -37,6 +41,7 @@ update of a row that is already Applied stamps nothing, so a follow-up is not co
 second application. The rule is shared through stage_vocab.py.
 """
 import argparse
+import difflib
 import re
 import sys
 from datetime import date
@@ -220,6 +225,43 @@ def cmd_add(args, pipeline_path: Path, dry_run: bool) -> None:
            applied_stamped=stamped)
 
 
+NOT_FOUND_HINT_ACTIVE = ("The company name must equal the Company cell: retry with a name "
+                          "from active_candidates.")
+NOT_FOUND_HINT_ARCHIVED = ("A row in archived_matches is already closed: update and remove read "
+                           "## Active only. To correct a closed row's stage, use restage.")
+NEAR_MAX = 5
+
+
+def _near(name: str, company: str) -> bool:
+    """A Company cell the caller probably meant: a prefix either way ("Acme" for "Acme
+    Labs", friction row 2026-06-16..2026-12-02) or a close spelling."""
+    a, b = name.strip().lower(), company.strip().lower()
+    if not a or not b:
+        return False
+    if a == b or b.startswith(a) or a.startswith(b):
+        return True
+    return difflib.SequenceMatcher(None, a, b).ratio() >= 0.8
+
+
+def near_company_rows(lines: list, name: str) -> dict:
+    """For a not_found error only: Active rows whose Company is near `name`, and Archived
+    rows near it with their stage. Never used to choose the row a command writes."""
+    out = {"active_candidates": [], "archived_matches": []}
+    for heading, key in ((r"^##\s+Active", "active_candidates"),
+                         (r"^##\s+Archived", "archived_matches")):
+        start, end = find_section(lines, heading)   # missing section: (-1, -1), no rows
+        for i in range(start, end):
+            cols = parse_cols(lines[i]) if is_data_row(lines[i]) else None
+            if not cols or not _near(name, cols[0]):
+                continue
+            row = {"company": cols[0], "role": cols[1] if len(cols) > 1 else ""}
+            if key == "archived_matches":
+                row["stage"] = cols[2] if len(cols) > 2 else ""
+            if len(out[key]) < NEAR_MAX:
+                out[key].append(row)
+    return out
+
+
 def select_active_row(args, lines: list, ambiguous_msg: str, with_stage: bool) -> tuple:
     """Resolve the one Active row a command targets, or exit with the error.
 
@@ -239,7 +281,12 @@ def select_active_row(args, lines: list, ambiguous_msg: str, with_stage: bool) -
                 matches.append((i, cols))
 
     if not matches:
-        out_error(f"No active entry found for: {args.company}", "not_found")
+        near = near_company_rows(lines, args.company)
+        hints = ([NOT_FOUND_HINT_ACTIVE] if near["active_candidates"] else []) + \
+                ([NOT_FOUND_HINT_ARCHIVED] if near["archived_matches"] else [])
+        if hints:
+            near["hint"] = " ".join(hints)
+        out_error(f"No active entry found for: {args.company}", "not_found", **near)
 
     if len(matches) > 1 and not args.role:
         match_list = [
