@@ -132,10 +132,12 @@ def test_blind_works_on_any_class(main, capsys, cls):
     assert q["class"] == cls and q["lean_shown"] is False and q["lean"] is None
 
 
-def test_without_the_flag_the_lean_is_still_required(main, capsys):
-    code, data, _ = add(main, capsys)
-    assert code == 1 and data["code"] == "lean_required"
-    assert not (main / "data" / "run-manifest" / "questions.jsonl").exists()
+def test_without_the_flag_or_a_lean_the_question_is_blind_by_default(main, capsys):
+    # Was lean_required until 2026-12-03 (blind by default, swarm-120326 L3).
+    code, _, out = add(main, capsys)
+    assert code == 0, out
+    q = asked(main, "Q1")
+    assert q["class"] == "design-shape" and q["lean"] is None and q["lean_shown"] is False
 
 
 def test_the_flag_with_a_lean_is_refused(main, capsys):
