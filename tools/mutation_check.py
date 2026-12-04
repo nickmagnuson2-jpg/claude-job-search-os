@@ -44,7 +44,8 @@ USAGE
 
 EXIT CODES
     0  every mutant killed (or allowlisted with a reason)
-    2  at least one mutant SURVIVED or TIMED OUT, or an isolation run failed
+    2  at least one mutant SURVIVED or TIMED OUT, or an isolation run failed, or a test
+       file never ran alone (isolation timed out or was refused: isolation_unmeasured)
     1  usage / setup error (no tests mapped, unparseable target, ...), or the target
        could not be put back: `code` is target_diverged (another process edited it
        during the run, and it was left as found) or target_not_restored
@@ -3202,7 +3203,7 @@ def main() -> int:
     # An unfinished run is not a pass: exit 2 so nothing reads it as green. Nor is a run
     # with a timed-out mutant (org 67 ruling, 11-28): it exited 0 with status
     # mutants_timed_out, which a caller reading only the exit code took as a pass.
-    hard_fail = (bool(survived) or bool(result.get("isolation_failures")) or bool(unfinished)
+    hard_fail = (bool(survived) or isolation_hard_fail(result) or bool(unfinished)
                  or bool(timed_out))
     if args.strict:
         hard_fail = hard_fail or bool(weak) or bool(audit["assertion_free"]) \
@@ -3213,6 +3214,15 @@ def main() -> int:
             result["status"] = "strict_failed"
     print(json.dumps(result, indent=2))
     return 2 if hard_fail else 0
+
+
+def isolation_hard_fail(result: dict) -> bool:
+    """Does the isolation pass fail the run? A file that fails alone does, and so does one
+    that was never run alone: timed out or refused (C3, 120426 ready-by-morning design R2,
+    Codex r1 F2). The status still says `isolation_unmeasured`, not `isolation_failed`; only
+    the exit code changes, so a caller reading the exit code no longer takes it as a pass."""
+    return bool(result.get("isolation_failures") or result.get("isolation_timed_out")
+                or result.get("isolation_refused"))
 
 
 if __name__ == "__main__":

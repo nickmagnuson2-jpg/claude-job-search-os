@@ -572,6 +572,8 @@ def test_a_conftest_refusal_is_not_reported_as_an_isolation_failure(tmp_path):
     assert d.get("isolation_refused"), "the refusal must be recorded, not dropped"
     assert d["status"] == "isolation_unmeasured", \
         "unmeasured is its own status; it must not read as either clean or failed"
+    # C3 (ready-by-morning design R2): a file never run alone fails the run.
+    assert r.returncode == 2, "a refused isolation pass must not exit 0"
 
 
 def test_a_genuine_isolation_failure_is_still_reported(tmp_path):
@@ -609,6 +611,7 @@ def test_a_genuine_isolation_failure_is_still_reported(tmp_path):
         "a test file that genuinely fails alone must still be named"
     assert d["status"] == "isolation_failed"
     assert not d.get("isolation_refused"), "nothing refused here; only a real failure"
+    assert r.returncode == 2, "a file that fails alone fails the run"
 
 
 class TestBytecodeCachingCannotFakeAKill:
@@ -1351,6 +1354,8 @@ def test_a_test_file_that_hangs_when_run_alone_is_bounded_and_named(tmp_path):
     assert [Path(p).name for p in result.get("isolation_timed_out", [])] == ["test_sample_tool.py"]
     assert result["isolation_failures"] == [], "a timeout is not evidence the file fails alone"
     assert result["status"] == "isolation_unmeasured"
+    # C3 (ready-by-morning design R2): unmeasured is not failed, but it is not a pass.
+    assert r.returncode == 2, "a timed-out isolation pass must not exit 0"
 
 
 
@@ -2945,3 +2950,73 @@ def test_an_in_checkout_symlink_to_an_outside_file_is_refused(tmp_path):
     # A link that stays inside the root is not refused as outside.
     r = _run([str(root / "tools" / "inside_link.py"), "--list"], env_extra=env)
     assert "target_outside_repo" not in r.stdout, r.stdout[-600:]
+
+
+# --- C3 (120426 ready-by-morning design, R2): a test file never run alone fails the run ---
+# One row per spelling of the isolation result. Before C3 only isolation_failures counted,
+# so a run whose isolation pass timed out or was refused exited 0.
+
+@pytest.mark.parametrize("result,fails", [
+    ({}, False),                                            # --isolation not given
+    ({"isolation_failures": []}, False),                    # measured, all pass alone
+    ({"isolation_failures": ["t.py"]}, True),               # fails alone
+    ({"isolation_failures": [], "isolation_timed_out": ["t.py"]}, True),
+    ({"isolation_failures": [], "isolation_refused": ["t.py"]}, True),
+    ({"isolation_failures": [], "isolation_timed_out": [], "isolation_refused": []}, False),
+    ({"isolation_failures": [], "isolation_timed_out": ["a.py"],
+      "isolation_refused": ["b.py"]}, True),
+    ({"isolation_failures": ["a.py"], "isolation_refused": ["b.py"]}, True),
+])
+def test_isolation_hard_fail_table(result, fails):
+    assert mc.isolation_hard_fail(result) is fails
+
+
+def _killing_tiny_repo(tmp_path, hang_alone=False):
+    """_tiny_repo whose test kills every mutant, with the real conftest, so the only thing
+    that can make the run exit 2 is the isolation pass."""
+    tool = _tiny_repo(tmp_path)
+    body = ("import os, time\nimport sample_tool\n\n\ndef test_f():\n"
+            + ("    if not os.environ.get('MUTATION_CHECK_ACTIVE'):\n        time.sleep(40)\n"
+               if hang_alone else "")
+            + "    assert sample_tool.f(2) is True\n    assert sample_tool.f(1) is False\n"
+            "    assert sample_tool.f(0) is False\n")
+    (tmp_path / "tests" / "scripts" / "test_sample_tool.py").write_text(body, encoding="utf-8")
+    (tmp_path / "tests" / "conftest.py").write_bytes(
+        (REPO_ROOT / "tests" / "conftest.py").read_bytes())
+    (tmp_path / "tools" / "conftest_guard.py").write_bytes(
+        (REPO_ROOT / "tools" / "conftest_guard.py").read_bytes())
+    return tool
+
+
+@pytest.mark.parametrize("mode,rc,status", [
+    ("clean", 0, "ok"),                        # control: no survivor, isolation measured
+    ("timed_out", 2, "isolation_unmeasured"),  # the file hangs when run alone
+    ("refused", 2, "isolation_unmeasured"),    # conftest refused to run the file alone
+])
+def test_an_unmeasured_isolation_pass_fails_the_run(tmp_path, mode, rc, status):
+    tool = _killing_tiny_repo(tmp_path, hang_alone=(mode == "timed_out"))
+    store = tmp_path / "_bakstore"
+    if mode == "refused":
+        # A sibling's stranded backup in the shared store: conftest refuses (exit 3) for
+        # every run without MUTATION_CHECK_ACTIVE, i.e. only the isolation pass.
+        other = tmp_path / "tools" / "other.py"
+        other.write_text("X = 1\n", encoding="utf-8")
+        import conftest_guard as _g
+        old = os.environ.get("MUTATION_BACKUP_DIR")
+        os.environ["MUTATION_BACKUP_DIR"] = str(store)
+        try:
+            bak = _g.backup_path(other)
+        finally:
+            if old is None:
+                os.environ.pop("MUTATION_BACKUP_DIR", None)
+            else:
+                os.environ["MUTATION_BACKUP_DIR"] = old
+        bak.parent.mkdir(parents=True, exist_ok=True)
+        bak.write_text("X = 1\n", encoding="utf-8")
+    r = _run([str(tool), "--isolation", "--json", "--timeout", "4"], cwd=tmp_path,
+             env_extra={"MUTATION_BACKUP_DIR": str(store)})
+    d = json.loads(r.stdout)
+    assert d["survived"] == 0 and not d.get("timed_out"), d
+    assert d["isolation_failures"] == []
+    assert d["status"] == status
+    assert r.returncode == rc, d
