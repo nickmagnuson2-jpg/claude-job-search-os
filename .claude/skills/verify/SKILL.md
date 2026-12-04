@@ -290,3 +290,16 @@ finding in its own section for as long as it stays parked.
 Cross-model output is where relaying is most tempting and least safe: you cannot inspect
 its reasoning, see what it read, or assume its severity vocabulary matches yours. Run
 every finding through `framework/review-findings-protocol.md` before it touches anything.
+
+**Tag every model-derived claim carried into a deliverable with its evidence access
+(mandatory).** A prep doc, brief, report or message to the user that carries a claim from a
+model run marks it `[read: <what it read>]` when the run's report shows it read the sources
+for that claim, or `[blind]` when it did not (no file access, a refused read, a `diverge`
+run given only the goal). Agreement between models is not corroboration: models trained
+alike share priors and fail together, so two or three agreeing runs are one instrument
+sampled more than once. Do not write "independent models agree" as evidence; when runs
+agree, name the shared assumption that would make them all wrong, and re-derive any number
+a finding carries from the source data before acting on it. Origin: skills-maintenance row
+SM-27 (2026-09-17, three models agreed on a count of about 75 that measured 12; 2026-09-28,
+two `diverge` runs were headed "from two independent models" in a prep doc while one report
+said it had been refused every file read; occurrences 3).

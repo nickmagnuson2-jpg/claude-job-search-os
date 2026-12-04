@@ -43,3 +43,14 @@ def test_sm28_all_required_families_run_in_round_one():
     step0 = _between(_skill("verify"), "0. **Choose reviewers against the `GATE:` line", "0b. **State the stopping rule")
     assert "**Run every family the gate names in\n   round 1, on the same target (mandatory).**" in step0
     assert "Do not run one model until it converges and add\n   the second at the end" in step0
+
+
+# --- SM-27: model-derived claims carry their evidence access; agreement is not corroboration (/verify) ---
+
+def test_sm27_model_claims_tagged_with_evidence_access():
+    tail = _skill("verify").split("## Before relaying anything it says", 1)[1]
+    assert "**Tag every model-derived claim carried into a deliverable with its evidence access\n(mandatory).**" in tail
+    assert "`[read: <what it read>]`" in tail
+    assert "`[blind]`" in tail
+    assert "Agreement between models is not corroboration" in tail
+    assert "re-derive any number\na finding carries from the source data" in tail
