@@ -803,6 +803,9 @@ def test_staged_tree_copies_the_test_helper_modules(tmp_path):
     subprocess.run(["git", "-C", str(src), "add", "tools"], check=True)
     (src / "tests" / "scripts" / "_helper_mod.py").write_text("X = 1\n")
     (src / "tests" / "scripts" / "not_a_helper.py").write_text("Y = 1\n")
+    subprocess.run(["git", "-C", str(src), "add", "tests"], check=True)
+    # Codex 2400.F1: an untracked helper (a private file) is not copied.
+    (src / "tests" / "scripts" / "_private_mod.py").write_text("SECRET = 1\n")
     staged = tmp_path / "staged"
     staged.mkdir()
     ng = _import_tool()
@@ -811,5 +814,28 @@ def test_staged_tree_copies_the_test_helper_modules(tmp_path):
         scripts = hook.parent.parent / "tests" / "scripts"
         assert (scripts / "_helper_mod.py").read_text() == "X = 1\n"
         assert not (scripts / "not_a_helper.py").exists()
+        assert not (scripts / "_private_mod.py").exists()
+    finally:
+        ng._remove_staged_tree(hook)
+
+
+def test_staged_tree_skips_a_staged_file_the_checkout_ignores(tmp_path):
+    """Codex 2400.F2: a staged file at a gitignored repo path (a token, a ledger) is not
+    overlaid into the temp tree; an ordinary staged hook still is."""
+    src = tmp_path / "repo"
+    (src / "tools").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(src)], check=True)
+    (src / ".gitignore").write_text("tools/gmail_token.json\n")
+    (src / "tools" / "check_x.py").write_text("print(1)\n")
+    subprocess.run(["git", "-C", str(src), "add", "tools", ".gitignore"], check=True)
+    staged = tmp_path / "staged"
+    (staged / "tools").mkdir(parents=True)
+    (staged / "check_x.py").write_text("print(2)\n")
+    (staged / "tools" / "gmail_token.json").write_text("{}")
+    ng = _import_tool()
+    hook = ng._staged_tree(src / "tools" / "check_x.py", staged)
+    try:
+        assert hook.read_text() == "print(2)\n"
+        assert not (hook.parent / "gmail_token.json").exists()
     finally:
         ng._remove_staged_tree(hook)

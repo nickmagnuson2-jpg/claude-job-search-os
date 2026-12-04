@@ -531,15 +531,25 @@ def _build_tree(tools_src: Path, staged_dir: Path | None) -> tuple[Path, list[li
             shutil.copyfile(checkout / rel, root / rel)
     # The STAGE_TESTS files may import helper modules beside them (tests/scripts/_*.py, e.g.
     # _repo_tools); without them every staging check errors on import (L1, 2026-12-03).
-    for helper in sorted((checkout / "tests" / "scripts").glob("_*.py")):
-        dest = root / "tests" / "scripts" / helper.name
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(helper, dest)
+    # Tracked helpers only, as copy_tracked_tools (Codex 2400.F1).
+    r = subprocess.run(["git", "-C", str(checkout), "ls-files", "-z", "--", "tests/scripts"],
+                       capture_output=True, text=True)
+    helpers = [x for x in r.stdout.split("\0") if x] if r.returncode == 0 else []
+    for rel in helpers:
+        p = Path(rel)
+        if p.parent.as_posix() == "tests/scripts" and p.name.startswith("_") \
+                and p.suffix == ".py" and (checkout / p).is_file():
+            (root / p).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(checkout / p, root / p)
     overlaid = []
     if staged_dir is not None:
         for src in sorted(p for p in staged_dir.rglob("*") if p.is_file()):
             rel = src.relative_to(staged_dir)
             dest = _stage_dest(rel, root)
+            if dest is not None and subprocess.run(
+                    ["git", "-C", str(checkout), "check-ignore", "-q", "--", dest.as_posix()],
+                    capture_output=True).returncode == 0:
+                dest = None     # a path the checkout ignores: a token or ledger (Codex 2400.F2)
             if dest is not None:
                 (root / dest).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(src, root / dest)
