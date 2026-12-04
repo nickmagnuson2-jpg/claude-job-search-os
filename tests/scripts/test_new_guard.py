@@ -49,12 +49,138 @@ def _sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
 
 
+def _stage_meta(out, *modules):
+    """Stage, at their repo paths under `out`, the two repo edits a new hook needs to pass
+    new_guard's staging check: a docs/hooks.md row per module, and each module that
+    imports hook_runtime added to the shared-module test's TOOLS list."""
+    (out / "docs").mkdir(parents=True, exist_ok=True)
+    rows = "".join(f"\n- `{m}.py`: placeholder row staged by a test.\n" for m in modules)
+    (out / "docs" / "hooks.md").write_text(
+        (REPO / "docs" / "hooks.md").read_text(encoding="utf-8") + rows, encoding="utf-8")
+    shared = "tests/scripts/test_shared_module_package_import.py"
+    (out / "tests" / "scripts").mkdir(parents=True, exist_ok=True)
+    listed = "".join(f'    "{m}",\n' for m in modules if m.startswith("check_"))
+    (out / shared).write_text((REPO / shared).read_text(encoding="utf-8").replace(
+        "TOOLS = (\n", "TOOLS = (\n" + listed, 1), encoding="utf-8")
+
+
+def _scaffold(*args):
+    """scaffold, with the repo edits the staging check needs staged into --out first."""
+    a = [str(x) for x in args]
+    _stage_meta(Path(a[a.index("--out") + 1]), "check_" + a[a.index("--name") + 1])
+    return _tool("scaffold", *args)
+
+
+# --- staging check (Nick, Q80 option A, 2026-12-03) ------------------------------------
+# On 2026-12-02 a staged hook passed its own tests and got an INSTALL.md, then failed three
+# repo-wide tests at suite time, after install: an unclassified import, no TOOLS row, no
+# docs row. new_guard now runs those three against the staged tree before INSTALL.md.
+
+STAGE_NODES = (
+    "tests/scripts/test_check_guard_edit_approval.py::"
+    "test_every_tools_module_a_guard_imports_is_classified",
+    "tests/scripts/test_shared_module_package_import.py::test_every_shared_module_user_is_listed",
+    "tests/scripts/test_tools_documented.py::"
+    "test_live_every_tracked_tool_is_documented_or_allowlisted",
+)
+
+
+def _stage_unclassified_import(out):
+    """A staged hook_runtime.py that imports a new, unclassified tools module. Only the
+    staged tree has it, so a check run against the live tree would pass."""
+    (out / "tools").mkdir(parents=True, exist_ok=True)
+    (out / "tools" / "hook_runtime.py").write_text(
+        (REPO / "tools" / "hook_runtime.py").read_text(encoding="utf-8")
+        + "\nimport placeholder_helper  # noqa: E402,F401\n", encoding="utf-8")
+    (out / "tools" / "placeholder_helper.py").write_text("VALUE = 1\n", encoding="utf-8")
+
+
+def test_the_staging_check_names_the_three_repo_tests():
+    assert _import_tool().STAGE_TESTS == STAGE_NODES
+    for node in STAGE_NODES:
+        path, name = node.split("::")
+        assert f"def {name}(" in (REPO / path).read_text(encoding="utf-8"), node
+
+
+def test_scaffold_refuses_a_hook_whose_imports_reach_an_unclassified_module(tmp_path):
+    out = tmp_path / "stage"
+    _stage_meta(out, "check_no_i_read_how", "placeholder_helper")
+    _stage_unclassified_import(out)
+    code, res, err = _tool("scaffold", *CONTENT_ARGS, "--out", out)
+    assert code == 1 and res.get("status") == "refused", (res, err)
+    joined = "\n".join(res["reasons"])
+    assert STAGE_NODES[0] in joined and "placeholder_helper" in joined, joined
+    assert STAGE_NODES[1] not in joined and STAGE_NODES[2] not in joined, joined
+    assert res["staging"]["failed"] == [STAGE_NODES[0]], res["staging"]
+    assert not (out / "INSTALL.md").exists()
+    assert not (out / "settings-fragment.json").exists()
+    assert not (out / "check_no_i_read_how.py").exists(), "a refused scaffold can be re-run"
+
+
+def test_scaffold_refuses_a_hook_with_no_docs_row_and_no_tools_row(tmp_path):
+    out = tmp_path / "stage"
+    code, res, err = _tool("scaffold", *CONTENT_ARGS, "--out", out)
+    assert code == 1 and res.get("status") == "refused", (res, err)
+    assert res["staging"]["failed"] == [STAGE_NODES[1], STAGE_NODES[2]], res["staging"]
+    joined = "\n".join(res["reasons"])
+    assert "check_no_i_read_how.py" in joined and "docs/hooks.md" in joined, joined
+    assert not (out / "INSTALL.md").exists()
+
+
+def test_a_clean_staged_hook_still_gets_install_md(tmp_path):
+    out = tmp_path / "stage"
+    code, res, err = _scaffold(*CONTENT_ARGS, "--out", out)
+    assert code == 0, (res, err)
+    assert res["staging"]["status"] == "passed" and res["staging"]["failed"] == [], res
+    install = (out / "INSTALL.md").read_text()
+    assert f"cp {out}/docs/hooks.md docs/hooks.md" in install, install
+    assert "test_shared_module_package_import.py" in install
+
+
+def _hand_staged(tmp_path, meta):
+    staged = tmp_path / "hand"
+    staged.mkdir()
+    (staged / "check_placeholder_gate.py").write_text(
+        "import sys\nfrom hook_runtime import read_payload  # noqa: F401\n"
+        "import placeholder_helper  # noqa: F401\nsys.exit(0)\n", encoding="utf-8")
+    (staged / "tools").mkdir()
+    (staged / "tools" / "placeholder_helper.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (staged / "notes.txt").write_text("not a repo file\n", encoding="utf-8")
+    if meta:
+        _stage_meta(staged, "check_placeholder_gate", "placeholder_helper")
+        cga = "tools/check_guard_edit_approval.py"
+        (staged / "tools" / "check_guard_edit_approval.py").write_text(
+            (REPO / cga).read_text(encoding="utf-8").replace(
+                "NOT_HOOK_LIBRARIES = {\n",
+                'NOT_HOOK_LIBRARIES = {\n    "placeholder_helper": "test placeholder",\n', 1),
+            encoding="utf-8")
+    return staged
+
+
+def test_stage_check_refuses_a_hand_staged_hook_on_all_three(tmp_path):
+    staged = _hand_staged(tmp_path, meta=False)
+    code, res, err = _tool("stage-check", "--staged-dir", staged)
+    assert code == 1 and res.get("status") == "refused", (res, err)
+    assert res["staging"]["failed"] == list(STAGE_NODES), res["staging"]
+    assert not (staged / "INSTALL.md").exists()
+
+
+def test_stage_check_passes_once_the_repo_edits_are_staged(tmp_path):
+    staged = _hand_staged(tmp_path, meta=True)
+    code, res, err = _tool("stage-check", "--staged-dir", staged)
+    assert code == 0 and res["status"] == "passed", (res, err)
+    placed = dict(res["overlaid"])
+    assert placed["check_placeholder_gate.py"] == "tools/check_placeholder_gate.py"
+    assert placed["tools/check_guard_edit_approval.py"] == "tools/check_guard_edit_approval.py"
+    assert "notes.txt" not in placed
+
+
 # --- scaffold --------------------------------------------------------------------------
 
 def test_scaffold_runs_red_then_green_and_writes_four_files(tmp_path):
     before = _sha(SETTINGS)
     out = tmp_path / "stage"
-    code, res, err = _tool("scaffold", *CONTENT_ARGS, "--out", out)
+    code, res, err = _scaffold(*CONTENT_ARGS, "--out", out)
     assert code == 0, (res, err)
     assert res["red"]["passed"] == 0 and res["red"]["failed"] >= 3, res["red"]
     assert res["green"]["failed"] == 0 and res["green"]["passed"] == 4, res["green"]
@@ -67,7 +193,7 @@ def test_scaffold_runs_red_then_green_and_writes_four_files(tmp_path):
 
 def test_the_scaffolded_content_hook_blocks_and_allows(tmp_path):
     out = tmp_path / "stage"
-    assert _tool("scaffold", *CONTENT_ARGS, "--out", out)[0] == 0
+    assert _scaffold(*CONTENT_ARGS, "--out", out)[0] == 0
     hook = out / "check_no_i_read_how.py"
     code, err = _hook(hook, {"tool_name": "Write", "tool_input": {
         "file_path": "output/a.md", "content": "Hello.\nI read how you scaled."}})
@@ -83,7 +209,7 @@ def test_the_scaffolded_content_hook_blocks_and_allows(tmp_path):
 
 def test_path_scope_limits_a_content_hook(tmp_path):
     out = tmp_path / "stage"
-    assert _tool("scaffold", *CONTENT_ARGS, "--path-scope", r"(?:^|/)output/",
+    assert _scaffold(*CONTENT_ARGS, "--path-scope", r"(?:^|/)output/",
                  "--sample-path", "output/sample.md", "--out", out)[0] == 0
     hook = out / "check_no_i_read_how.py"
     payload = {"file_path": "notes/a.md", "content": "I read how"}
@@ -94,7 +220,7 @@ def test_path_scope_limits_a_content_hook(tmp_path):
 
 def test_scaffold_a_command_hook_ignores_quoted_text(tmp_path):
     out = tmp_path / "stage"
-    code, res, err = _tool("scaffold", "--name", "no_force_push", "--kind", "command",
+    code, res, err = _scaffold("--name", "no_force_push", "--kind", "command",
                            "--pattern", r"git\s+push\s+(?:-f|--force)\b",
                            "--message", "Never force-push.",
                            "--block", "git push --force origin main",
@@ -111,7 +237,7 @@ def test_scaffold_a_command_hook_ignores_quoted_text(tmp_path):
 
 def test_settings_fragment_and_install_name_the_real_paths(tmp_path):
     out = tmp_path / "stage"
-    assert _tool("scaffold", *CONTENT_ARGS, "--out", out)[0] == 0
+    assert _scaffold(*CONTENT_ARGS, "--out", out)[0] == 0
     entry = json.loads((out / "settings-fragment.json").read_text())["hooks"]["PreToolUse"][0]
     assert entry["matcher"] == "Write|Edit|MultiEdit"
     assert entry["hooks"] == [{"type": "command", "command":
@@ -125,7 +251,7 @@ def test_settings_fragment_and_install_name_the_real_paths(tmp_path):
 def test_the_scaffolded_test_finds_the_hook_once_installed(tmp_path):
     """After install the test lives in tests/scripts/ and the hook in tools/."""
     out = tmp_path / "stage"
-    assert _tool("scaffold", *CONTENT_ARGS, "--out", out)[0] == 0
+    assert _scaffold(*CONTENT_ARGS, "--out", out)[0] == 0
     clone = tmp_path / "clone"
     (clone / "tools").mkdir(parents=True)
     (clone / "tests" / "scripts").mkdir(parents=True)
@@ -213,7 +339,7 @@ CONTROL = json.dumps({"tool_name": "Write", "tool_input": {"file_path": "output/
 @pytest.fixture
 def scaffolded(tmp_path):
     out = tmp_path / "stage"
-    assert _tool("scaffold", *CONTENT_ARGS, "--out", out)[0] == 0
+    assert _scaffold(*CONTENT_ARGS, "--out", out)[0] == 0
     return out / "check_no_i_read_how.py"
 
 
@@ -317,7 +443,7 @@ def test_the_skill_names_only_flags_the_tool_accepts():
 def test_path_scope_with_a_matching_sample_path_scaffolds(tmp_path):
     """1.F4: the sample path was fixed at output/sample.md, so any other scope failed green."""
     out = tmp_path / "stage"
-    code, res, err = _tool("scaffold", *CONTENT_ARGS, "--path-scope", r"(?:^|/)data/people/",
+    code, res, err = _scaffold(*CONTENT_ARGS, "--path-scope", r"(?:^|/)data/people/",
                            "--sample-path", "data/people/sam.md", "--out", out)
     assert code == 0, (res, err)
     assert res["green"]["failed"] == 0
@@ -336,13 +462,13 @@ def test_a_sample_path_outside_the_path_scope_is_refused(tmp_path):
 def test_install_step_names_what_a_command_hook_blocks(tmp_path):
     """1.F12: a command hook blocks a command, not a write."""
     out = tmp_path / "cmd"
-    assert _tool("scaffold", "--name", "no_force_push", "--kind", "command",
+    assert _scaffold("--name", "no_force_push", "--kind", "command",
                  "--pattern", r"git\s+push\s+--force\b", "--message", "No.",
                  "--block", "git push --force", "--allow", "git push", "--out", out)[0] == 0
     text = (out / "INSTALL.md").read_text()
     assert "The command should be blocked" in text and "The write should be blocked" not in text
     out2 = tmp_path / "content"
-    assert _tool("scaffold", *CONTENT_ARGS, "--out", out2)[0] == 0
+    assert _scaffold(*CONTENT_ARGS, "--out", out2)[0] == 0
     assert "The write should be blocked" in (out2 / "INSTALL.md").read_text()
 
 
@@ -438,7 +564,7 @@ def test_a_bad_path_scope_with_a_sample_path_is_one_clean_refusal(tmp_path):
 
 
 def test_a_command_hook_ignores_path_scope_and_needs_no_sample_path(tmp_path):
-    code, res, err = _tool("scaffold", "--name", "no_force_push", "--kind", "command",
+    code, res, err = _scaffold("--name", "no_force_push", "--kind", "command",
                            "--pattern", r"git\s+push\s+--force\b", "--message", "No.",
                            "--block", "git push --force", "--allow", "git push",
                            "--path-scope", r"(?:^|/)output/", "--out", tmp_path / "s")
@@ -476,9 +602,9 @@ def test_scaffold_refuses_when_the_tests_fail_with_the_check(tmp_path, monkeypat
 
 
 def test_install_replay_step_names_the_hooks_own_tools(tmp_path):
-    assert _tool("scaffold", *CONTENT_ARGS, "--out", tmp_path / "c")[0] == 0
+    assert _scaffold(*CONTENT_ARGS, "--out", tmp_path / "c")[0] == 0
     assert "--tools Write,Edit,MultiEdit" in (tmp_path / "c" / "INSTALL.md").read_text()
-    assert _tool("scaffold", "--name", "no_force_push", "--kind", "command",
+    assert _scaffold("--name", "no_force_push", "--kind", "command",
                  "--pattern", r"git\s+push\s+--force\b", "--message", "No.",
                  "--block", "git push --force", "--allow", "git push",
                  "--out", tmp_path / "b")[0] == 0
@@ -591,7 +717,7 @@ def _sweep_root(tmp_path):
 
 def test_scaffold_runs_the_back_propagation_sweep(tmp_path):
     out = tmp_path / "stage"
-    code, res, err = _tool("scaffold", *CONTENT_ARGS, "--out", out,
+    code, res, err = _scaffold(*CONTENT_ARGS, "--out", out,
                            "--sweep-root", _sweep_root(tmp_path))
     assert code == 0, (res, err)
     bp = res["back_propagation"]
@@ -606,7 +732,7 @@ def test_scaffold_runs_the_back_propagation_sweep(tmp_path):
 def test_the_sweep_skips_the_staged_hook_itself(tmp_path):
     root = _sweep_root(tmp_path)
     out = root / "output" / "new-guard" / "no_i_read_how"
-    code, res, err = _tool("scaffold", *CONTENT_ARGS, "--out", out, "--sweep-root", root)
+    code, res, err = _scaffold(*CONTENT_ARGS, "--out", out, "--sweep-root", root)
     assert code == 0, (res, err)
     assert res["back_propagation"]["file_list"] == ["docs/old-draft.md"], res
 
@@ -615,7 +741,7 @@ def test_a_clean_corpus_reports_zero_hits(tmp_path):
     root = tmp_path / "empty"
     (root / "docs").mkdir(parents=True)
     (root / "docs" / "a.md").write_text("nothing here\n", encoding="utf-8")
-    code, res, err = _tool("scaffold", *CONTENT_ARGS, "--out", tmp_path / "s",
+    code, res, err = _scaffold(*CONTENT_ARGS, "--out", tmp_path / "s",
                            "--sweep-root", root)
     assert code == 0, (res, err)
     assert res["back_propagation"]["count"] == 0
@@ -657,7 +783,104 @@ def test_scaffold_reports_a_failed_sweep_on_stderr(tmp_path, monkeypatch, capsys
     monkeypatch.setattr(ng, "back_propagate", lambda *a, **k: {
         "status": "error", "command": "audit_rule_violations.py --pattern x",
         "error": "sweep exploded"})
+    _stage_meta(tmp_path / "s", "check_no_x")
     res = ng.scaffold("no_x", "content", r"\bxyz\b", "m", ["xyz"], ["abc"], tmp_path / "s")
     err = capsys.readouterr().err
     assert res["back_propagation"]["status"] == "error"
     assert "back-propagation FAILED" in err and "sweep exploded" in err, err
+
+
+def test_staged_tree_copies_the_test_helper_modules(tmp_path):
+    """A STAGE_TESTS file that imports a tests/scripts/_*.py helper must find it in the staged
+    tree. drain-1203's test_shared_module_package_import.py imports _repo_tools; without the
+    helper every staging check errored and 29 test_new_guard tests failed on the merged chain
+    (L1, 2026-12-03)."""
+    src = tmp_path / "repo"
+    (src / "tools").mkdir(parents=True)
+    (src / "tests" / "scripts").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(src)], check=True)
+    (src / "tools" / "check_x.py").write_text("print(1)\n")
+    subprocess.run(["git", "-C", str(src), "add", "tools"], check=True)
+    (src / "tests" / "scripts" / "_helper_mod.py").write_text("X = 1\n")
+    (src / "tests" / "scripts" / "not_a_helper.py").write_text("Y = 1\n")
+    subprocess.run(["git", "-C", str(src), "add", "tests"], check=True)
+    # Codex 2400.F1: an untracked helper (a private file) is not copied.
+    (src / "tests" / "scripts" / "_private_mod.py").write_text("SECRET = 1\n")
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    ng = _import_tool()
+    hook = ng._staged_tree(src / "tools" / "check_x.py", staged)
+    try:
+        scripts = hook.parent.parent / "tests" / "scripts"
+        assert (scripts / "_helper_mod.py").read_text() == "X = 1\n"
+        assert not (scripts / "not_a_helper.py").exists()
+        assert not (scripts / "_private_mod.py").exists()
+    finally:
+        ng._remove_staged_tree(hook)
+
+
+def test_staged_tree_skips_a_staged_file_the_checkout_ignores(tmp_path):
+    """Codex 2400.F2: a staged file at a gitignored repo path (a token, a ledger) is not
+    overlaid into the temp tree; an ordinary staged hook still is."""
+    src = tmp_path / "repo"
+    (src / "tools").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(src)], check=True)
+    (src / ".gitignore").write_text("tools/gmail_token.json\n")
+    (src / "tools" / "check_x.py").write_text("print(1)\n")
+    subprocess.run(["git", "-C", str(src), "add", "tools", ".gitignore"], check=True)
+    staged = tmp_path / "staged"
+    (staged / "tools").mkdir(parents=True)
+    (staged / "check_x.py").write_text("print(2)\n")
+    (staged / "tools" / "gmail_token.json").write_text("{}")
+    ng = _import_tool()
+    hook = ng._staged_tree(src / "tools" / "check_x.py", staged)
+    try:
+        assert hook.read_text() == "print(2)\n"
+        assert not (hook.parent / "gmail_token.json").exists()
+    finally:
+        ng._remove_staged_tree(hook)
+
+
+def test_a_hook_staged_under_an_ignored_folder_is_still_overlaid(tmp_path):
+    """Fable 2404.F1: a hook staged in a gitignored folder (output/...) is the usual shape.
+    Its checkout is that folder's parent, which ignores everything in it; the staged hook
+    must still land in the temp tree, while an ignored token beside it does not."""
+    src = tmp_path / "repo"
+    (src / "tools").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(src)], check=True)
+    (src / ".gitignore").write_text("output/\ntools/gmail_token.json\n")
+    (src / "tools" / "check_x.py").write_text("print(1)\n")
+    subprocess.run(["git", "-C", str(src), "add", "tools", ".gitignore"], check=True)
+    stage = src / "output" / "stage"
+    (stage / "tools").mkdir(parents=True)
+    (stage / "check_x.py").write_text("print(2)\n")
+    (stage / "tools" / "gmail_token.json").write_text("{}")
+    ng = _import_tool()
+    hook = ng._staged_tree(stage / "check_x.py", stage)
+    try:
+        assert hook.is_file() and hook.read_text() == "print(2)\n"
+        assert not (hook.parent / "gmail_token.json").exists()
+    finally:
+        ng._remove_staged_tree(hook)
+
+
+def test_a_staged_symlink_is_not_followed(tmp_path):
+    """Codex 2401.F1 / 6.F1: a staged symlink to a private file is not copied into the tree."""
+    src = tmp_path / "repo"
+    (src / "tools").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(src)], check=True)
+    (src / "tools" / "check_x.py").write_text("print(1)\n")
+    subprocess.run(["git", "-C", str(src), "add", "tools"], check=True)
+    secret = tmp_path / "secret.txt"
+    secret.write_text("TOKEN")
+    staged = tmp_path / "staged"
+    (staged / "tools").mkdir(parents=True)
+    (staged / "check_x.py").write_text("print(2)\n")
+    (staged / "tools" / "notes.txt").symlink_to(secret)
+    ng = _import_tool()
+    hook = ng._staged_tree(src / "tools" / "check_x.py", staged)
+    try:
+        assert hook.read_text() == "print(2)\n"
+        assert not (hook.parent / "notes.txt").exists()
+    finally:
+        ng._remove_staged_tree(hook)

@@ -44,7 +44,7 @@ PYTHONIOENCODING=utf-8 python3 tools/new_guard.py scaffold --name <name> --kind 
     --why '<date: what happened>' --out output/new-guard/<name>
 ```
 
-It writes the tests first and runs them: all must fail, because the check does not exist yet. Then it writes the check and runs them again: all must pass. Report both counts from the JSON (`red`, `green`). A refusal lists its reasons; fix the input, never the tool. If a `--block` example is missed or an `--allow` example is hit, the pattern is wrong: rework it with the user.
+It writes the tests first and runs them: all must fail, because the check does not exist yet. Then it writes the check and runs them again: all must pass. Report both counts from the JSON (`red`, `green`). Then it runs the staging check: three repo-wide tests against a copy of the repo with the staged folder on top. A new hook needs a row in `docs/hooks.md` and its name in the TOOLS list of `tests/scripts/test_shared_module_package_import.py`; stage those edits in `--out` at their repo paths before scaffolding, or the scaffold refuses, names the failing test, and writes no INSTALL.md. A refusal lists its reasons; fix the input, never the tool. If a `--block` example is missed or an `--allow` example is hit, the pattern is wrong: rework it with the user.
 
 ## Step 4: Replay it over their past sessions
 
