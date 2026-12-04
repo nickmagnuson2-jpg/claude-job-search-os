@@ -63,3 +63,14 @@ def test_sm23_newsletter_listings_take_their_own_url_or_empty():
     assert "**Newsletter or digest input (mandatory" in step5
     assert "Never put the edition's URL on every ad" in step5
     assert "check that no two ads share a non-empty `url`" in step5
+
+
+# --- SM-17 (/debrief half): no in-room interest statement scored as a miss ---
+
+def test_sm17_debrief_never_scores_a_missing_in_room_interest_statement():
+    text = _skill("debrief")
+    step6 = _between(text, "### Step 6: Anti-pattern check", "### Step 6b:")
+    assert "**A call that ends without an in-room statement of interest is not a miss (mandatory).**" in step6
+    assert "lowered score" in step6
+    step12 = _between(text, "### Step 12: Hand off to /follow-up", "## Anti-patterns this skill is designed against")
+    assert "the follow-up note is where that statement goes" in step12

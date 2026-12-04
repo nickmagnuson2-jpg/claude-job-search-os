@@ -269,6 +269,14 @@ Scan transcript and the user's evidence for any patterns from
 For new patterns the user names: add as `NEW (candidate)` row in `_summary.md`
 Anti-Pattern Scorecard, and a new section in `anti-pattern-tracker.md`.
 
+**A call that ends without an in-room statement of interest is not a miss (mandatory).**
+Do not log a missing "I want to move forward" close as an anti-pattern, a miss, or a
+lowered score. The user states interest in the follow-up note, not in the room. If the
+call ended without it, say so once in the Step 12 hand-off so the follow-up carries it.
+Asking about timing before hanging up is a separate item and may be noted. Origin:
+skills-maintenance row SM-17, /debrief half (2026-10-02, a debrief listed "There was no
+close" as a miss; the user ruled that the interest statement belongs in the follow-up).
+
 ### Step 6b: Signal Analysis — Tier-1 Non-Negotiables screen (MANDATORY)
 
 The rubric scores **how the user delivered**. Step 6b scores **what the call REVEALED about role fit** against the user's Tier-1 non-negotiables. Distinct dimension; do not collapse with rubric scoring.
@@ -402,6 +410,8 @@ Origin: an audit after a recruiter screen found the prep todo orphaned → added
 A debrief means a real conversation just happened and its transcript is on disk (`data/voice-corpus/granola/`). That transcript is the richest possible source for the post-interview thank-you / momentum note — the verbatim callback, the moment that resonated, the feedback the user can now answer. Close the loop by offering it:
 
 > "Want me to draft the follow-up? `/follow-up \"<Name>\"` will pull this transcript for the specific callback (content only — your email voice still comes from the corpus)."
+
+If the call ended without the user stating interest (Step 6), add one line to the offer: the follow-up note is where that statement goes, in the user's wording.
 
 Do NOT auto-invoke — offer and let the user choose. The transcript-aware branch lives in `/follow-up` Step 3b (content-not-tone, auto-detect from granola, graceful degradation); this hand-off is the link in the chain `saved transcript → /debrief → /follow-up`. Skip for drills (no real counterpart to follow up with). Origin: the user asked to ground post-interview follow-ups in the actual transcript and to link the two skills.
 
