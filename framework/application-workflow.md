@@ -207,6 +207,7 @@ Run all 20 checks against the CV. Fix any issues found **in place** — rewrite 
 
 **10. Month-level dates for short/recent tenures:**
 - Roles under 2 years duration OR within the last 3 years must include month-level dates (e.g., "Jan 2024-Dec 2024"), not just year ranges. Current roles must show month + "Present" (e.g., "Jan 2025-Present"). Year-only dates on short recent roles create ambiguity that hurts recruiter screening.
+- **Exception: a locked CV decision in `data/profile.md` outranks this check.** Before setting any date, read the profile's CV-decision lines (date format, how a gap is shown). For an entry a locked line names, use the profile's format, and record in the QC summary that #10 yielded and to which profile line. Origin: skills-maintenance row SM-12 (this check, applied literally, overrode a locked profile decision about date format and exposed a gap the profile had ruled to leave silent).
 
 **11. Causal attribution check:**
 - Large-scale outcome metrics (e.g., "400% growth", "$2M revenue improvement") must use appropriately scoped language. At IC/analyst level, use "supported", "contributed to", "informed strategies behind". At manager/lead level, "led initiatives that drove" is acceptable. Never claim sole credit for org-wide outcomes unless the candidate was demonstrably the sole driver. Watch for "enabling", "driving", "delivering" applied to outcomes far above the candidate's scope.
@@ -231,6 +232,7 @@ Run all 20 checks against the CV. Fix any issues found **in place** — rewrite 
 **17. Employment gap detection:**
 - List each role's start and end date in chronological order. Compute the delta between each role's end date and the next role's start date.
 - Any gap greater than 3 months that is not covered by an Education entry in that window must be addressed on the CV or cover letter. Add a one-line framing (e.g., "Sabbatical", "Independent consulting", "Career transition") on the CV, or pre-empt in the cover letter.
+- **Exception:** when a locked CV decision in `data/profile.md` says how a gap is handled (for example, silent on the CV and framed only in a cover letter), follow it and record in the QC summary that #17 yielded and to which profile line (same rule as #10).
 - Also flag: any role under 6 months with a single bullet. This reads as a layoff signal. Either expand to 2–3 source-backed bullets or add a one-line framing of why it was short.
 
 **18. JD-keyword-to-source contradiction check (anti-hallucination):**

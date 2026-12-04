@@ -74,3 +74,14 @@ def test_sm17_debrief_never_scores_a_missing_in_room_interest_statement():
     assert "lowered score" in step6
     step12 = _between(text, "### Step 12: Hand off to /follow-up", "## Anti-patterns this skill is designed against")
     assert "the follow-up note is where that statement goes" in step12
+
+
+# --- SM-12 (framework half): checks #10 and #17 yield to a locked profile CV decision ---
+
+def test_sm12_application_workflow_checks_10_and_17_name_the_profile_exception():
+    text = (ROOT / "framework" / "application-workflow.md").read_text(encoding="utf-8")
+    check10 = _between(text, "**10. Month-level dates for short/recent tenures:**", "**11. Causal attribution check:**")
+    assert "**Exception: a locked CV decision in `data/profile.md` outranks this check.**" in check10
+    assert "#10 yielded" in check10
+    check17 = _between(text, "**17. Employment gap detection:**", "**18. ")
+    assert "#17 yielded" in check17
