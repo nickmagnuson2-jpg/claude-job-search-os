@@ -682,3 +682,85 @@ def test_run_metrics_keeps_the_project_wide_totals(tmp_path, monkeypatch):
         raise RuntimeError("no folder")
     monkeypatch.setattr(rm, "build_report", boom)
     assert sr._run_metrics([str(org)], tmp_path, SINCE, UNTIL, "1204") == {"error": "RuntimeError: no folder"}
+
+
+# ------------------------------------------------------------------ landing round, ab8e012e reviews
+def _claims_doc(**kw):
+    d = {"ref": "main", "ref_sha": "a" * 40,
+         "shas": [{"sha": "deadbeef", "object": "missing"},
+                  {"sha": "abc12345", "object": "commit", "reachable_from_main": False},
+                  {"sha": "fed54321", "object": "commit", "reachable_from_main": True}],
+         "paths": [{"path": "tools/gone.py", "exists": False}, {"path": "tools/here.py", "exists": True}]}
+    d.update(kw)
+    return d
+
+
+def test_a_missing_claim_must_be_named_in_the_retro():
+    """Codex ab8e012e F1: a claims run that found a missing sha or path passed check silently.
+    Off-ref commits are ordinary (READY tips) and need no mention; the Claims line does not count."""
+    text = "Claims: `deadbeef tools/gone.py` sha256:x\n## Failures\n| F1 | ... |\n"
+    probs = sr.unnamed_claim_problems(_claims_doc(), text)
+    assert probs == ["claims found deadbeef missing; name it in the retro",
+                     "claims found tools/gone.py missing; name it in the retro"]
+    named = text + "Where the morning package points: deadbeef and tools/gone.py are wrong.\n"
+    assert sr.unnamed_claim_problems(_claims_doc(), named) == []
+    clean = _claims_doc(shas=[{"sha": "abc12345", "object": "commit", "reachable_from_main": False}],
+                        paths=[])
+    assert sr.unnamed_claim_problems(clean, "") == []
+    assert sr.unnamed_claim_problems(_claims_doc(ref_sha="", shas=[], paths=[]), "") == [
+        "claims ref 'main' did not resolve; rerun claims"]
+    assert sr.unnamed_claim_problems(_claims_doc(ref=None, ref_sha=None, shas=[], paths=[]), "") == [
+        "claims ref 'main' did not resolve; rerun claims"]
+
+
+def test_check_runs_the_unnamed_claim_rule(tmp_path, monkeypatch):
+    root, mem = _repo(tmp_path)
+    assert sr.check("1203", root, mem) == []
+    monkeypatch.setattr(sr, "unnamed_claim_problems", lambda d, t: ["claims found x missing"])
+    assert any(p.endswith("claims found x missing") for p in sr.check("1203", root, mem))
+
+
+def _linked_worktree(tmp_path):
+    """A main checkout with a .git dir and a linked worktree whose .git file points into it."""
+    main = tmp_path / "main"
+    (main / ".git" / "worktrees" / "wt").mkdir(parents=True)
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    (wt / ".git").write_text(f"gitdir: {main / '.git' / 'worktrees' / 'wt'}\n")
+    return main, wt
+
+
+def test_brief_check_from_a_worktree_reads_the_main_checkouts_output(tmp_path, monkeypatch):
+    """Grok ab8e012e F1: a brief in a linked worktree scanned the worktree's output/, saw no swarm
+    owing a retro, and passed. The retro scan and the launch ledger use the main checkout."""
+    main, wt = _linked_worktree(tmp_path)
+    seen = []
+    monkeypatch.setattr(sr, "launch_problems", lambda key, root: seen.append(Path(root)) or [])
+    brief = wt / "output" / "overnight-120526" / "brief.md"
+    brief.parent.mkdir(parents=True)
+    brief.write_text("# brief\n")
+    assert launch_swarm.retro_problems(brief, wt) == [] and seen == [main]
+    monkeypatch.setattr(launch_swarm, "brief_check", lambda *a, **k: [])
+    monkeypatch.setattr(launch_swarm, "review_warnings", lambda *a, **k: [])
+    monkeypatch.setattr(launch_swarm, "parse_brief", lambda t: type("B", (), {"sections": []})())
+    monkeypatch.setattr(launch_swarm, "write_org_cron", lambda *a, **k: "cron")
+    assert launch_swarm.main([str(brief), "--org", "org", "--repo", str(wt)]) == 0
+    assert [r["stem"] for r in sr.read_launches(main)] == ["120526"] and sr.read_launches(wt) == []
+
+
+def test_a_relative_out_lands_in_the_main_checkout(tmp_path, monkeypatch):
+    """Grok ab8e012e F1, other half: evidence and claims wrote a relative --out under the cwd (a
+    worktree) while check reads the main checkout."""
+    main, wt = _linked_worktree(tmp_path)
+    monkeypatch.setattr(sr, "REPO_ROOT", wt)
+    monkeypatch.chdir(wt)
+    got = {}
+    monkeypatch.setattr(sr, "claims", lambda swarm, pk, repo, ref, out: got.setdefault("out", out) and {
+        "summary": {}})
+    assert sr.main(["claims", "--swarm", "1203", "--package", "p.md", "--repo", str(main),
+                    "--out", "output/x"]) == 0
+    assert got["out"] == main.resolve() / "output" / "x"
+    got.clear()
+    absolute = tmp_path / "abs"
+    sr.main(["claims", "--swarm", "1203", "--package", "p.md", "--repo", str(main), "--out", str(absolute)])
+    assert got["out"] == absolute

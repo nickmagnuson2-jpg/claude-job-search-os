@@ -753,7 +753,9 @@ def retro_problems(brief: Path, root: Path) -> list:
     in correctly"). The check lives in swarm_retro, imported, so the Workflow hook
     (check_swarm_retro.py, via `swarm_retro.py gate`) and this launcher read one definition."""
     import swarm_retro
-    return swarm_retro.launch_problems(launch_key(brief), Path(root))
+    # Swarm folders, retros and the launch ledger are gitignored output/ of the MAIN checkout;
+    # a brief launched from a linked worktree must still see them (Grok retro-1204 ab8e012e F1).
+    return swarm_retro.launch_problems(launch_key(brief), main_checkout(Path(root)))
 
 
 def section_prompt(section: Section, org: str, brief_rel: str) -> str:
@@ -886,7 +888,7 @@ def main(argv=None) -> int:
         key = launch_key(brief_abs)
         if key:
             import swarm_retro
-            swarm_retro.record_launch(repo, swarm_retro.stem_of(key), "launch_swarm")
+            swarm_retro.record_launch(main_checkout(repo), swarm_retro.stem_of(key), "launch_swarm")
     prompts = brief_abs.parent / "prompts"
     prompts.mkdir(exist_ok=True)
     print(write_org_cron(prompts, a.org, repo, brief_abs, brief_rel))

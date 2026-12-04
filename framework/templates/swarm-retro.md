@@ -43,7 +43,10 @@ is where the package's claims meet the code.
 Record the two files with their hashes (`shasum -a 256 <file>`). `check` requires: the Swarm line
 equals the id; each file exists, matches its hash and is swarm_retro output for this swarm; the
 evidence window is within a day of the swarm date and a recount of its transcripts gives the same
-totals; the claims packages are unchanged since claims ran.
+totals; the claims packages are unchanged since claims ran; claims' ref resolved; and every sha
+claims found to be no git object and every path it found missing is named somewhere in the retro
+besides the Claims line (a commit off main needs no mention: READY tips are off main until they
+land). A relative `--out` is under the main checkout, where `check` reads it.
 
 ```
 Swarm: <MMDD>[x]

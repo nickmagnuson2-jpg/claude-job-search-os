@@ -922,6 +922,22 @@ def claims_problems(d: dict) -> list:
     return probs
 
 
+def unnamed_claim_problems(d: dict, text: str) -> list:
+    """Every sha the claims run found to be no git object, and every path it found missing, must
+    be named somewhere in the RETRO.md besides its Claims line (a failure row, or 'Where the
+    morning package points'). A wrong package is a finding the retro records, not a reason to
+    refuse the retro (Codex retro-1204 ab8e012e F1). A commit off the ref is not required: a
+    morning package names READY branch tips and land-gate commits, which are off main until
+    they land (the 1203 package: 9 of 16 commits). A ref that did not resolve is a problem."""
+    ref = d.get("ref") or "main"
+    probs = [] if d.get("ref_sha") else [f"claims ref {ref!r} did not resolve; rerun claims"]
+    bad = [r.get("sha", "") for r in d.get("shas") or []
+           if isinstance(r, dict) and r.get("object") == "missing"]
+    bad += [r.get("path", "") for r in d.get("paths") or [] if isinstance(r, dict) and not r.get("exists")]
+    body = "\n".join(ln for ln in text.splitlines() if not ln.startswith("Claims:"))
+    return probs + [f"claims found {x} missing; name it in the retro" for x in bad if x and x not in body]
+
+
 def _rule_ok(cell: str, root: Path, memory_dir: Path) -> str | None:
     """'memory' or 'repo' when the cell names one existing rule file, else None."""
     c = cell.strip().strip("`").strip()
@@ -986,6 +1002,7 @@ def check_text(text: str, sid: str, root: Path, memory_dir: Path, key: tuple | N
     problems += p
     if cl is not None:
         problems += claims_problems(cl)
+        problems += unnamed_claim_problems(cl, text)
     for h in ("Timeline", "Promised vs true", "Failures", "Corrections not built"):
         if not re.search(rf"^## {re.escape(h)}\s*$", text, re.M):
             problems.append(f"missing heading '## {h}'")
@@ -1181,6 +1198,9 @@ def main(argv=None) -> int:
 
     from vault_paths import main_checkout
     main_root = main_checkout(REPO_ROOT).resolve()
+    if getattr(a, "out", None) is not None and not a.out.is_absolute():
+        # output/ is the main checkout's; check reads it there (Grok retro-1204 ab8e012e F1).
+        a.out = main_root / a.out
     try:
         if a.cmd == "evidence":
             res = evidence(a.swarm, to_utc(a.since), to_utc(a.until), a.transcript, a.workflow,
