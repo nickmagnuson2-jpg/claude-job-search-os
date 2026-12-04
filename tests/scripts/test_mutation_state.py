@@ -152,3 +152,34 @@ def test_any_other_argument_is_a_usage_error(tmp_path):
         r = _cli(tmp_path, *args)
         assert r.returncode == 2 and "usage: mutation_state.py hooks" in r.stderr
         assert r.stdout == "", "a usage error prints no status"
+
+
+# summarise (added 2026-12-03, swarm-120326 L6). An own-suite mutation run left 5 survivors
+# here: summarise was reached only through other tools' tests.
+
+def test_summarise_counts_only_rows_with_a_real_measurement(ms):
+    rows = [
+        {"tool": "a", "mutants": 10, "survived": 0, "own": True},
+        {"tool": "b", "mutants": 20, "survived": 5, "own": False},
+        {"tool": "c", "mutants": 0, "survived": 0},                     # nothing measured
+        {"tool": "d", "mutants": -1, "survived": 0, "own": True},       # self-excluded
+        {"tool": "e", "mutants": 7, "survived": None, "status": "error"},
+        {"tool": "f", "mutants": "7", "survived": 1},                   # not an int
+    ]
+    assert ms.summarise(rows) == {
+        "tools_total": 6,
+        "tools_scored": 2,
+        "tools_no_verdict": 4,
+        "tools_clean": 1,
+        "mutants": 30,
+        "survived": 5,
+        "survival_pct": 16.67,
+        "own_suite": 2,
+        "own_suite_unknown": 3,
+    }
+
+
+def test_summarise_of_nothing_has_no_survival_rate(ms):
+    out = ms.summarise([])
+    assert out["survival_pct"] is None
+    assert out["tools_total"] == 0 and out["mutants"] == 0
