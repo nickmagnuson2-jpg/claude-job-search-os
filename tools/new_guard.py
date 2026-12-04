@@ -538,7 +538,8 @@ def _build_tree(tools_src: Path, staged_dir: Path | None) -> tuple[Path, list[li
     for rel in helpers:
         p = Path(rel)
         if p.parent.as_posix() == "tests/scripts" and p.name.startswith("_") \
-                and p.suffix == ".py" and (checkout / p).is_file():
+                and p.suffix == ".py" and (checkout / p).is_file() \
+                and not (checkout / p).is_symlink():
             (root / p).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(checkout / p, root / p)
     overlaid = []
@@ -550,7 +551,9 @@ def _build_tree(tools_src: Path, staged_dir: Path | None) -> tuple[Path, list[li
                        capture_output=True, text=True)
     top = r.stdout.strip() if r.returncode == 0 else ""
     if staged_dir is not None:
-        for src in sorted(p for p in staged_dir.rglob("*") if p.is_file()):
+        # A symlink is not followed: its target may be a private file (Codex 2401.F1, 6.F1).
+        for src in sorted(p for p in staged_dir.rglob("*")
+                          if p.is_file() and not p.is_symlink()):
             rel = src.relative_to(staged_dir)
             dest = _stage_dest(rel, root)
             if dest is not None and top and subprocess.run(

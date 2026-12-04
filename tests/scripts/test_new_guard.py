@@ -862,3 +862,25 @@ def test_a_hook_staged_under_an_ignored_folder_is_still_overlaid(tmp_path):
         assert not (hook.parent / "gmail_token.json").exists()
     finally:
         ng._remove_staged_tree(hook)
+
+
+def test_a_staged_symlink_is_not_followed(tmp_path):
+    """Codex 2401.F1 / 6.F1: a staged symlink to a private file is not copied into the tree."""
+    src = tmp_path / "repo"
+    (src / "tools").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(src)], check=True)
+    (src / "tools" / "check_x.py").write_text("print(1)\n")
+    subprocess.run(["git", "-C", str(src), "add", "tools"], check=True)
+    secret = tmp_path / "secret.txt"
+    secret.write_text("TOKEN")
+    staged = tmp_path / "staged"
+    (staged / "tools").mkdir(parents=True)
+    (staged / "check_x.py").write_text("print(2)\n")
+    (staged / "tools" / "notes.txt").symlink_to(secret)
+    ng = _import_tool()
+    hook = ng._staged_tree(src / "tools" / "check_x.py", staged)
+    try:
+        assert hook.read_text() == "print(2)\n"
+        assert not (hook.parent / "notes.txt").exists()
+    finally:
+        ng._remove_staged_tree(hook)
