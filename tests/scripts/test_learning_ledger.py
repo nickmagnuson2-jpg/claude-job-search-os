@@ -1147,6 +1147,20 @@ def test_disposition_defects_names_the_problem():
     assert ll.disposition_defects("skill", "  ") == ["disposition skill: detail missing"]
     assert ll.disposition_defects("bump", "x") == [
         "disposition bump: 'x' is not a rule file name like feedback_x.md"]
+    # retro-1204 landing mutation: these two messages were only observed from other files.
+    assert ll.disposition_defects("drop", "short") == [
+        f"disposition drop: reason under {ll.MIN_DROP_REASON} characters"]
+    assert ll.disposition_defects("fixed", "it works now") == [
+        "disposition fixed: evidence must name a commit sha or file:line"]
+    assert ll.disposition_defects("fixed", "tools/x.py:12") == []
+
+
+def test_swarm_date_reads_a_december_swarm_on_a_january_row_as_last_year():
+    """A swarm dated after its row (plus one day) is last year's; within a day it is this year's."""
+    assert ll.swarm_date("1231", "2027-01-02T10:00:00+00:00") == "2026-12-31"
+    assert ll.swarm_date("0103", "2027-01-02T10:00:00+00:00") == "2027-01-03"   # one day later
+    assert ll.swarm_date("0104", "2027-01-02T10:00:00+00:00") == "2026-01-04"
+    assert ll.swarm_date("1202b", "2026-12-02T10:00:00+00:00") == "2026-12-02"
 
 
 def test_a_sealed_disposition_with_an_invalid_kind_is_still_refused():
