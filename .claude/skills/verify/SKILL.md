@@ -224,7 +224,13 @@ it. This section holds only what the gate cannot know.
    to stderr what the gate will demand for `--paths`: the tier, how many families outside
    Anthropic it needs, and whether this run counts. Enforcement machinery needs both
    `codex` and `grok`; `fable` counts toward the total only inside an active review
-   exception (see "Active review exceptions" above). A review row records
+   exception (see "Active review exceptions" above). **Run every family the gate names in
+   round 1, on the same target (mandatory).** Do not run one model until it converges and add
+   the second at the end: each round anchors on its own prior report, so a second family's
+   first pass finds what the first family's later rounds never raise, and a family added after
+   the last commit forces one more round. Origin: skills-maintenance row SM-28 (2026-10-01, a
+   first Grok pass after about 16 Codex rounds found two P0s; 2026-10-19, Grok's first pass
+   after 8 Codex rounds found a routing gap). A review row records
    the tree it read (`tree`); it covers a push only when that equals the pushed tip's
    tree, so a commit after a review voids it unless the tree is unchanged (a message
    amend or same-tree re-commit keeps it). Rows with no `tree` predate 2026-11-16 and
@@ -253,6 +259,16 @@ it. This section holds only what the gate cannot know.
    skills-maintenance row SM-26 (three sessions on 2026-11-25 each closed one spelling per
    round for 3 to 4 rounds; occurrences 4).
 
+0d. **Before committing a file this session did not write, check who owns it (mandatory).** A
+   fix to clear the gate can sweep in pre-existing uncommitted or untracked files. For each
+   one, run `/usr/bin/grep -rln "<path>" output/ data/` (name both trees: the shell's `grep`
+   skips them) and read any brief, run log or todo that names it, including the ownership
+   lists in `output/swarm-*/brief.md` and `output/*/overnight-run-brief.md`. Put the result in
+   the commit proposal to the user: "listed as owned by <session or brief>" or "no ownership
+   claim found in output/ data/". Do this before asking "commit it?", not after. Origin:
+   skills-maintenance row SM-30 (2026-10-29: two files were committed with the user's approval,
+   and only afterwards a grep found a brief listing both as another session's).
+
 1. **Run `/audit-pii` before the last verification round, not after.** The audit commits
    nothing, but a scrub it finds needs a commit, and a commit makes the earlier reviews
    stale: the gate counts a review only if it was recorded at or after the newest commit
@@ -274,3 +290,16 @@ finding in its own section for as long as it stays parked.
 Cross-model output is where relaying is most tempting and least safe: you cannot inspect
 its reasoning, see what it read, or assume its severity vocabulary matches yours. Run
 every finding through `framework/review-findings-protocol.md` before it touches anything.
+
+**Tag every model-derived claim carried into a deliverable with its evidence access
+(mandatory).** A prep doc, brief, report or message to the user that carries a claim from a
+model run marks it `[read: <what it read>]` when the run's report shows it read the sources
+for that claim, or `[blind]` when it did not (no file access, a refused read, a `diverge`
+run given only the goal). Agreement between models is not corroboration: models trained
+alike share priors and fail together, so two or three agreeing runs are one instrument
+sampled more than once. Do not write "independent models agree" as evidence; when runs
+agree, name the shared assumption that would make them all wrong, and re-derive any number
+a finding carries from the source data before acting on it. Origin: skills-maintenance row
+SM-27 (2026-09-17, three models agreed on a count of about 75 that measured 12; 2026-09-28,
+two `diverge` runs were headed "from two independent models" in a prep doc while one report
+said it had been refused every file read; occurrences 3).

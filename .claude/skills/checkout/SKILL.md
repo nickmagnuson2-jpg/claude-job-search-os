@@ -162,6 +162,8 @@ If `status: error, "Multiple matches"` is returned by any sweep, surface the mat
 
 Origin: an audit that found a phantom-overdue prep todo. Skill workflows can fail to close their trigger todos; `/checkout` is the daily safety net.
 
+All three patterns key on a call. **Outreach has no auto-close pattern on purpose:** a todo paired with an outreach send today is surfaced for the user's decision in Step 4c surface 6, never closed here, because a name match cannot tell whether the user still means to act on that thread.
+
 ### Step 4c: Audit unexpected state — diagnose, don't close (mandatory)
 
 Before declaring checkout complete, audit any tracked items in unexpected state. **Don't reflexively close anything in this step.** The point is to surface gaps, name causes, and let the user decide.
@@ -170,7 +172,7 @@ Origin: 2026-05-27 task #4 reflexive close — see `memory/feedback_diagnose_une
 
 **Audit surfaces (run each):**
 
-1. **Claude Code session task state.** Call `TaskList` **if it is available in this session** — it is not present in every harness build. If the tool does not exist, do NOT silently skip: state one line in the State Audit section ("`TaskList` unavailable this session — stuck-task surface not audited") and continue with the other four surfaces. An unaudited surface reported as clean is the failure this whole step exists to prevent. When available, for each task with `status: in_progress`:
+1. **Claude Code session task state.** Call `TaskList` **if it is available in this session** — it is not present in every harness build. If the tool does not exist, do NOT silently skip: state one line in the State Audit section ("`TaskList` unavailable this session — stuck-task surface not audited") and continue with the other surfaces. An unaudited surface reported as clean is the failure this whole step exists to prevent. When available, for each task with `status: in_progress`:
    - Note when it was last updated (from the task data).
    - State your best guess at root cause: "work completed but never closed," "work blocked," "abandoned," "actively in progress."
    - Surface the task + cause to the user. Do NOT close it without explicit confirmation.
@@ -185,6 +187,8 @@ Origin: 2026-05-27 task #4 reflexive close — see `memory/feedback_diagnose_une
 
 5. **Overdue todos that read as already-done.** For each `Pending` todo in `active_remaining` overdue by 7+ days (same set as audit #2), fuzzy-match its text against the top 5 entries of `data/accomplishments.md` and `data/decisions.md`, plus today's `substantive_work` output paths — not just today's Done list, since this catches work completed on an earlier day whose todo was never closed (e.g. a "ship N projects" todo left open for weeks after the last of N shipped). A match is a strong keyword/entity overlap (same project name, same deliverable noun), not a topic-level resemblance. Surface each candidate match for the user's confirm; on "yes, close it," run `todo_write.py done`. Never auto-close — this is a fuzzy match, more error-prone than the exact-slug patterns in Step 4b. Origin: 2026-07-09 — two High-priority todos (a shipped-project todo and a completed voice-pass todo) sat open for weeks/a day respectively and surfaced as false "Today's Top 3" items in `/standup` before the user caught it.
 
+6. **Pending todos paired with today's outreach (mandatory; propose, never close).** For each entry in `outreach_sent_today` (Step 1 output), take its `name` and `company` and list every `Pending` todo in `active_remaining` whose text names that person or company. Surface each match as a candidate to close, with the outreach entry it matches. When two or more Pending todos name the same thread, say so: they are likely duplicates. On "yes, close it," run `todo_write.py done`. Never close on a name match alone: the user may keep a row open because they still intend to act on that thread. If `completed_today` looks low against `outreach_sent_today` and `substantive_work`, report this surface's result; do not explain the number. Origin: skills-maintenance row SM-7 (2026-09-15, checkout reported 1 todo completed on a day with 3 outreach touches logged; 5 Pending rows matched those touches, 2 pairs of them duplicates of one thread each).
+
 **Display under a new section `#### State Audit (diagnose, don't close)`** in the checkout summary. Format:
 
 ```
@@ -192,7 +196,7 @@ Origin: 2026-05-27 task #4 reflexive close — see `memory/feedback_diagnose_une
 - **Stuck Claude task #N** ([subject]) — in_progress since [time]. Likely cause: [diagnosis]. Action: [proposed; awaiting decision].
 - **Long-overdue todo:** "[task]" — [N days overdue]. Cause: [diagnosis].
 - **Stalled pipeline:** [Company] at [Stage] since [date] — [normal/unexpected].
-(omit section entirely if all four audits return clean)
+(omit section entirely if every audit returns clean)
 ```
 
 **The discipline: name the cause before naming the action.** If you can't diagnose, say so explicitly ("I don't know why this is stuck — need your input"). Reflexive closure is the failure mode this step exists to prevent.
