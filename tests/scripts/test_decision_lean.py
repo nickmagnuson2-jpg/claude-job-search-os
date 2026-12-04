@@ -148,11 +148,11 @@ def test_each_field_is_required_on_add(main, capsys, flag):
     assert not (main / "data" / "run-manifest" / "questions.jsonl").exists()
 
 
-def test_the_lean_is_required_on_a_class_that_is_not_blind(main, capsys):
-    # Optional in argparse since BLIND_CLASSES (2026-11-24); refused in lean_fields instead.
+def test_without_a_lean_a_class_that_is_not_blind_is_asked_blind(main, capsys):
+    # Was lean_required until 2026-12-03; a question is now blind by default (swarm-120326 L3).
     code, data, _ = add(main, capsys, lean=_without("--lean"))
-    assert code == 1 and data["code"] == "lean_required"
-    assert not (main / "data" / "run-manifest" / "questions.jsonl").exists()
+    assert code == 0, data
+    assert data["question"]["lean_shown"] is False
 
 
 @pytest.mark.parametrize("flag,value", [("--lean", "  "), ("--if-nothing", " ")])

@@ -56,7 +56,7 @@ Usage:
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py add --owner <workstream|org> \
       --class <class> --question "..." --option "a: ..." --option "b: ..." --acts "..." \
       --predict a --predict-reason "..." [--usd N|unknown] [--commitment] [--by <session>] \
-      (--lean "a: <why>" | --blind) --rests-on <path>:<line> [--rests-on ...] --if-nothing "..." \
+      [--lean "a: <why>" (shown) | --blind (the default)] --rests-on <path>:<line> [--rests-on ...] --if-nothing "..." \
       --group time-bound|role|policy [--by-date YYYY-MM-DD (time-bound only)]
       [--why-not-answered "<why the cited ruling does not cover this>"]
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py topic-add --key <slug> --pattern <regex> \
@@ -114,6 +114,13 @@ a lean that was shown: stamped lean_shown True, shown by a chat-box capture, or 
 (a lean or lean_label stored, or a record hash that no longer matches: fail closed). A reworded
 re-ask passes that check; a chat-box capture that showed a lean still makes the ruling count shown
 (seen_stamps), and the sealed record hash catches a hand-edited stamp.
+
+Blind by default (2026-12-03, the org's 07:45 note in orchestration.md, "From now on the org
+registers a question (add --blind --predict) before asking it in chat", and G2, which names "blind
+by default in decision_write add" as the forward fix). `add` with no --lean registers the question
+blind on any class, exactly as --blind does (lean_required is gone); --lean is the flag that says
+otherwise. --blind stays as an explicit, accepted spelling, and every check above applies to the
+default path: a blank --lean is refused, and a question whose lean was shown is not re-asked blind.
 """
 import argparse
 import hashlib
@@ -184,9 +191,10 @@ ORG_FILE_RELS = {(WORKSTREAMS_REL / f"{n}.md").as_posix() for n in (ORG_FILE, LE
 OPTION_RE = re.compile(r"^([A-Za-z0-9]+):\s*(\S.*)$")
 REST_RE = re.compile(r"^([^\s:][^:]*):([1-9]\d*)$")
 GROUPS = ("time-bound", "role", "policy")  # how the morning page orders what is waiting on Nick
-# Org c0, 2026-11-21: every new question shows Nick a lean. A shown lean anchors him, so the
+# Org c0, 2026-11-21: every new question showed Nick a lean. A shown lean anchors him, so the
 # asked event says so (lean_shown) and resolve copies the stamp onto the resolved event; R1's
-# blind measure reads only questions with lean_shown false (rows asked before the lean existed).
+# blind measure reads only questions with lean_shown false. Since 2026-12-03 a question is blind
+# by default and only --lean stores a shown lean (lean_fields).
 LEAN_FIELDS = ("lean", "lean_label", "lean_shown", "rests_on", "if_nothing", "group", "by_date")
 RULING_RE = re.compile(r"^RULING (Q\d+) \| option: *(\S+) *\| reason: *(.*?) *\| window: *(.*?) *$")
 NONE_OPTION = "none"          # a ruling that rejects every option (S6); reserved as a label
@@ -698,18 +706,18 @@ def shown_before(events: list, question: str, captures: list | None = None):
 
 
 def lean_fields(p: dict, a, labels: list) -> dict:
-    """The fields rule 8 requires on every new question: the lean (an option label and why), the
-    data lines it rests on (each must exist in the main checkout), what happens if Nick does
-    nothing, and the group (time-bound needs a date; no other group takes one).
-    A class in BLIND_CLASSES, or any class with --blind, takes NO lean: one given is refused, so a
-    shown lean can never be stored on a question the ladder counts as blind. Its other fields are
-    context and stay."""
-    blind = a.cls in BLIND_CLASSES or bool(getattr(a, "blind", False))
-    if blind and a.lean is not None:
+    """The fields rule 8 requires on every new question: the data lines it rests on (each must
+    exist in the main checkout), what happens if Nick does nothing, and the group (time-bound
+    needs a date; no other group takes one), plus the lean (an option label and why) when one is
+    given. A question is blind by default (2026-12-03, the org's 07:45 note and G2 in
+    orchestration.md): with no --lean it stores no lean and lean_shown False, on any class; --lean
+    is the only way to store a shown lean. A class in BLIND_CLASSES, or any class with --blind,
+    refuses a lean, so a shown lean can never be stored on a question asked as blind. A blank
+    --lean is refused, never read as blind. The other fields are context and stay."""
+    if (a.cls in BLIND_CLASSES or getattr(a, "blind", False)) and a.lean is not None:
         why = "BLIND_CLASSES" if a.cls in BLIND_CLASSES else "--blind"
         raise Refusal("lean_on_blind_class", f"{a.cls} is asked blind here ({why}): drop --lean")
-    if not blind and a.lean is None:
-        raise Refusal("lean_required", f"--lean is required for class {a.cls} (rule 8)")
+    blind = a.lean is None   # blind by default (2026-12-03): only --lean makes a question shown
     for name, val in (("lean", a.lean), ("if-nothing", a.if_nothing)):
         if val is not None and not val.strip():
             raise Refusal("blank_field", f"--{name} is blank")
@@ -1439,11 +1447,13 @@ def parser() -> argparse.ArgumentParser:
     add.add_argument("--by", default="unknown", help="the session adding the question")
     add.add_argument("--dry-run", action="store_true")
     add.add_argument("--lean", default=None,
-                     help="'<option label>: <why>', shown to Nick (rule 8); refused with --blind or on a "
+                     help="'<option label>: <why>', shown to Nick; without it the question is blind "
+                          "(no lean stored, lean_shown false); refused with --blind or on a "
                           "BLIND_CLASSES class")
     add.add_argument("--blind", action="store_true",
-                     help="ask with NO lean, any class (the class is kept); refused with --lean, and "
-                          "for a question already asked with a shown lean")
+                     help="ask with NO lean, any class (the class is kept); the default since "
+                          "2026-12-03, kept so existing callers work; refused with --lean. Any blind "
+                          "add refuses a question already asked with a shown lean")
     add.add_argument("--rests-on", action="append", required=True,
                      help="'<repo-relative path>:<line>' the lean rests on; repeatable")
     add.add_argument("--if-nothing", required=True, help="what happens if Nick does nothing")
