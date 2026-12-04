@@ -185,3 +185,28 @@ def test_a_tie_between_positive_and_negative_is_not_a_send():
 
 def test_no_positive_marker_is_not_a_send():
     assert av.find_transmitted_in_text("the resume thread") == []
+
+
+# ------------------------------------------------------------ main() return codes in process
+#
+# Added 2026-12-03 (swarm-120326 L6). The first whole-file mutation run left main()'s
+# second, third and fourth `return 0` alive (keys RETURN_NONE::06d3d9b2.2/.3/.4): at the
+# process boundary SystemExit(None) and SystemExit(0) both exit 0. main() is also called
+# in process, where None is not 0, so each success path is pinned here by its return value.
+
+@pytest.mark.parametrize("argv", [
+    ["--list"],
+    ["--find-in-text", "deck attached"],
+    ["--canonicalize", "cv"],
+    [],
+])
+def test_main_returns_int_zero_on_every_success_path(monkeypatch, capsys, argv):
+    monkeypatch.setattr(sys, "argv", ["artifact_vocab.py", *argv])
+    assert av.main() == 0
+    assert capsys.readouterr().out
+
+
+def test_main_returns_4_for_an_unknown_token(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["artifact_vocab.py", "--canonicalize", "zzz-not-a-token"])
+    assert av.main() == 4
+    assert "unknown artifact token" in capsys.readouterr().out
