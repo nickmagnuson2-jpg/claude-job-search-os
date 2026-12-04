@@ -529,6 +529,12 @@ def _build_tree(tools_src: Path, staged_dir: Path | None) -> tuple[Path, list[li
         if (checkout / rel).is_file():
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(checkout / rel, root / rel)
+    # The STAGE_TESTS files may import helper modules beside them (tests/scripts/_*.py, e.g.
+    # _repo_tools); without them every staging check errors on import (L1, 2026-12-03).
+    for helper in sorted((checkout / "tests" / "scripts").glob("_*.py")):
+        dest = root / "tests" / "scripts" / helper.name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(helper, dest)
     overlaid = []
     if staged_dir is not None:
         for src in sorted(p for p in staged_dir.rglob("*") if p.is_file()):

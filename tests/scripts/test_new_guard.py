@@ -788,3 +788,28 @@ def test_scaffold_reports_a_failed_sweep_on_stderr(tmp_path, monkeypatch, capsys
     err = capsys.readouterr().err
     assert res["back_propagation"]["status"] == "error"
     assert "back-propagation FAILED" in err and "sweep exploded" in err, err
+
+
+def test_staged_tree_copies_the_test_helper_modules(tmp_path):
+    """A STAGE_TESTS file that imports a tests/scripts/_*.py helper must find it in the staged
+    tree. drain-1203's test_shared_module_package_import.py imports _repo_tools; without the
+    helper every staging check errored and 29 test_new_guard tests failed on the merged chain
+    (L1, 2026-12-03)."""
+    src = tmp_path / "repo"
+    (src / "tools").mkdir(parents=True)
+    (src / "tests" / "scripts").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(src)], check=True)
+    (src / "tools" / "check_x.py").write_text("print(1)\n")
+    subprocess.run(["git", "-C", str(src), "add", "tools"], check=True)
+    (src / "tests" / "scripts" / "_helper_mod.py").write_text("X = 1\n")
+    (src / "tests" / "scripts" / "not_a_helper.py").write_text("Y = 1\n")
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    ng = _import_tool()
+    hook = ng._staged_tree(src / "tools" / "check_x.py", staged)
+    try:
+        scripts = hook.parent.parent / "tests" / "scripts"
+        assert (scripts / "_helper_mod.py").read_text() == "X = 1\n"
+        assert not (scripts / "not_a_helper.py").exists()
+    finally:
+        ng._remove_staged_tree(hook)
