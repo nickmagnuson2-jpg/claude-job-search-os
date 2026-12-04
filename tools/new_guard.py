@@ -542,14 +542,21 @@ def _build_tree(tools_src: Path, staged_dir: Path | None) -> tuple[Path, list[li
             (root / p).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(checkout / p, root / p)
     overlaid = []
+    # A staged file whose repo path is ignored (a token, a ledger) is not overlaid (Codex
+    # 2400.F2). The path is asked of the repo's top level, not of `checkout`: for a hook
+    # staged under a gitignored folder, `checkout` is that folder and ignores everything
+    # in it, the hook included (Fable 2404.F1).
+    r = subprocess.run(["git", "-C", str(checkout), "rev-parse", "--show-toplevel"],
+                       capture_output=True, text=True)
+    top = r.stdout.strip() if r.returncode == 0 else ""
     if staged_dir is not None:
         for src in sorted(p for p in staged_dir.rglob("*") if p.is_file()):
             rel = src.relative_to(staged_dir)
             dest = _stage_dest(rel, root)
-            if dest is not None and subprocess.run(
-                    ["git", "-C", str(checkout), "check-ignore", "-q", "--", dest.as_posix()],
+            if dest is not None and top and subprocess.run(
+                    ["git", "-C", top, "check-ignore", "-q", "--", dest.as_posix()],
                     capture_output=True).returncode == 0:
-                dest = None     # a path the checkout ignores: a token or ledger (Codex 2400.F2)
+                dest = None
             if dest is not None:
                 (root / dest).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(src, root / dest)

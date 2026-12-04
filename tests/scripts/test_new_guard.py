@@ -839,3 +839,26 @@ def test_staged_tree_skips_a_staged_file_the_checkout_ignores(tmp_path):
         assert not (hook.parent / "gmail_token.json").exists()
     finally:
         ng._remove_staged_tree(hook)
+
+
+def test_a_hook_staged_under_an_ignored_folder_is_still_overlaid(tmp_path):
+    """Fable 2404.F1: a hook staged in a gitignored folder (output/...) is the usual shape.
+    Its checkout is that folder's parent, which ignores everything in it; the staged hook
+    must still land in the temp tree, while an ignored token beside it does not."""
+    src = tmp_path / "repo"
+    (src / "tools").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(src)], check=True)
+    (src / ".gitignore").write_text("output/\ntools/gmail_token.json\n")
+    (src / "tools" / "check_x.py").write_text("print(1)\n")
+    subprocess.run(["git", "-C", str(src), "add", "tools", ".gitignore"], check=True)
+    stage = src / "output" / "stage"
+    (stage / "tools").mkdir(parents=True)
+    (stage / "check_x.py").write_text("print(2)\n")
+    (stage / "tools" / "gmail_token.json").write_text("{}")
+    ng = _import_tool()
+    hook = ng._staged_tree(stage / "check_x.py", stage)
+    try:
+        assert hook.is_file() and hook.read_text() == "print(2)\n"
+        assert not (hook.parent / "gmail_token.json").exists()
+    finally:
+        ng._remove_staged_tree(hook)
