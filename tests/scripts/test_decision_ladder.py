@@ -103,10 +103,11 @@ def test_a_blind_class_refuses_a_lean(main, capsys):
 
 
 @pytest.mark.parametrize("cls", sorted(set(dw.CLASSES) - dw.BLIND_CLASSES - {"spend"}))
-def test_every_other_class_still_requires_a_lean(main, capsys, cls):
+def test_every_other_class_is_asked_blind_without_a_lean(main, capsys, cls):
+    # Was lean_required until 2026-12-03; a question is now blind by default (swarm-120326 L3).
     code, data = add(main, capsys, cls, "Ship it?", CONTEXT)
-    assert code == 1 and data["code"] == "lean_required"
-    assert not (main / "data" / "run-manifest" / "questions.jsonl").exists()
+    assert code == 0, data
+    assert data["question"]["lean_shown"] is False
 
 
 def test_a_blind_question_still_needs_its_context_fields(main, capsys):
