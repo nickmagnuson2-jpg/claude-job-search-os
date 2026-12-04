@@ -149,6 +149,8 @@ One JSON object per listing. **Copy, never summarize or judge**: `description` i
 
 `title` and `company` are required; leave any other field `""` if the page does not show it (the ATS parsers return `department` and `team`; copy them). Write the array to `output/scan-jobs/ads.json` (gitignored).
 
+**Newsletter or digest input (mandatory when the source lists many roles on one page).** `url` is the listing's own posting URL when the newsletter links one, else `""`. Never put the edition's URL on every ad: `assess` treats a URL as the role's identity, so ads sharing one URL all come back `cached` against the first. Before `assess`, check that no two ads share a non-empty `url`. If `assess` returns a near-total `cached` count, or excludes every role in one city, suspect the input before reporting the result. Origin: skills-maintenance row SM-23 (2026-10-23, a newsletter edition: 40 of 41 roles came back cached on the shared edition URL; with `url` emptied, 37 were new).
+
 ### Step 6: Assess (deterministic)
 
 ```bash

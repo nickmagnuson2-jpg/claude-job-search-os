@@ -54,3 +54,12 @@ def test_sm27_model_claims_tagged_with_evidence_access():
     assert "`[blind]`" in tail
     assert "Agreement between models is not corroboration" in tail
     assert "re-derive any number\na finding carries from the source data" in tail
+
+
+# --- SM-23: newsletter listings never share the edition URL (/scan-jobs) ---
+
+def test_sm23_newsletter_listings_take_their_own_url_or_empty():
+    step5 = _between(_skill("scan-jobs"), "### Step 5: Copy each listing into the ad schema", "### Step 6: Assess")
+    assert "**Newsletter or digest input (mandatory" in step5
+    assert "Never put the edition's URL on every ad" in step5
+    assert "check that no two ads share a non-empty `url`" in step5
