@@ -150,21 +150,29 @@ def item_sha(text: str) -> str:
 
 
 def swarm_date(swarm: str, at: str) -> str:
-    """The ISO date of swarm id MMDD[x], year taken from the row's `at` (a swarm dated after its
-    own row, as 1231 read from a January row, is last year's)."""
+    """The ISO date of swarm id MMDD[x]: of the three candidate years around the row's `at`, the
+    one that puts the swarm nearest the row (1231 read from a January row is last year's; 0101
+    read from a December row is next year's). Review r2 (Codex F1, Grok F1, 2026-12-04): the old
+    rule moved any swarm more than a day after its row back a year, so a 1202 row dated 11-30
+    read as 2025-12-02 and fell out of the disposition gate and the due count."""
     import datetime as _dt
     m = re.fullmatch(r"(\d{2})(\d{2})[a-z]?", str(swarm or ""))
     am = re.match(r"(\d{4})-(\d{2})-(\d{2})", str(at or ""))
     if not m or not am:
         return ""
-    year = int(am.group(1))
     try:
-        d = _dt.date(year, int(m.group(1)), int(m.group(2)))
-        if d > _dt.date(year, int(am.group(2)), int(am.group(3))) + _dt.timedelta(days=1):
-            d = _dt.date(year - 1, int(m.group(1)), int(m.group(2)))
+        row = _dt.date(int(am.group(1)), int(am.group(2)), int(am.group(3)))
     except ValueError:
         return ""
-    return d.isoformat()
+    cands = []
+    for year in (row.year - 1, row.year, row.year + 1):
+        try:
+            cands.append(_dt.date(year, int(m.group(1)), int(m.group(2))))
+        except ValueError:
+            continue
+    if not cands:
+        return ""
+    return min(cands, key=lambda d: abs((d - row).days)).isoformat()
 
 
 def requires_disposition(swarm: str, at: str) -> bool:

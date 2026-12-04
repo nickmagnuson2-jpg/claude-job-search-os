@@ -463,3 +463,48 @@ def test_r1_an_unbacked_bump_disposition_is_to_nick_not_disposed(tmp_path, mem):
     a = s["output/lessons-1202/lessons.jsonl:1"]
     assert (a["state"], a["due"]) == ("to_nick", True) and "does not record a fire" in a["reason"]
     assert s["output/lessons-1202/lessons.jsonl:2"]["state"] == "disposed"
+
+
+# --- review round 2 (Codex F1, Grok F1), 2026-12-04: swarm_date year wrap ---
+
+@pytest.mark.parametrize("swarm,at,want", [
+    ("1202", "2026-11-30T00:00:00+00:00", "2026-12-02"),   # a row dated before its swarm id
+    ("1202", "2026-11-28", "2026-12-02"),
+    ("1231", "2027-01-02", "2026-12-31"),                  # the wrap the old rule existed for
+    ("0101", "2026-12-31", "2027-01-01"),
+    ("1202", "2026-12-04", "2026-12-02"),
+    ("0229", "2028-03-01", "2028-02-29"),
+    ("0229", "2026-03-01", ""),                             # no Feb 29 near this row
+    ("1302", "2026-12-04", ""),
+])
+def test_r2_swarm_date_picks_the_nearest_year(swarm, at, want):
+    assert ll.swarm_date(swarm, at) == want
+
+
+def test_r2_a_new_swarm_row_dated_before_its_swarm_is_still_due(tmp_path, mem):
+    repo = tmp_path / "repo"
+    jsonl(repo, "1202", [row("1202", "Written early for swarm 1202.", at="2026-11-30T00:00:00+00:00")])
+    md(repo, "lessons-1202", "a.md", "Last updated: 2026-11-28\n\n1. **Early.** no rule named.\n")
+    s = states(repo, mem)
+    assert s["output/lessons-1202/lessons.jsonl:1"]["due"] is True
+    assert s["output/lessons-1202/a.md#1"]["due"] is True
+    import swarm_lessons_write as sw
+    assert [u["line"] for u in sw.undisposed(repo)] == [1]   # the launch gate agrees
+
+
+def test_r2_a_duplicate_same_swarm_row_disposes_after_the_first_bump(tmp_path, mem):
+    """Codex r2 F2 did not reproduce: after the first bump the rule body names the swarm folder,
+    lesson_cited accepts it, and the second row's bump disposition is written."""
+    import subprocess
+    rule(mem, "feedback_ok.md", occ="1", reopen_at="5")
+    repo = tmp_path / "repo"
+    jsonl(repo, "1202", [row("1202", "First fire of the ok rule here.", "feedback_ok.md"),
+                         row("1202", "Second fire of the ok rule here.", "feedback_ok.md")])
+    p = subprocess.run([sys.executable, str(REPO / "tools" / "memory_write.py"), "--memory-dir",
+                        str(mem), "bump-from-lessons", "--repo-root", str(repo)],
+                       capture_output=True, text=True, timeout=60,
+                       env=dict(os.environ, CLAUDECODE="1", PYTHONIOENCODING="utf-8"))
+    out = json.loads(p.stdout)
+    assert [b["disposition"] for b in out["bumped"]] == ["disposed"]
+    assert [d["disposition"] for d in out["disposed"]] == ["disposed"]
+    assert out["refused"] == []
