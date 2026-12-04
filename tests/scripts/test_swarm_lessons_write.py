@@ -533,3 +533,63 @@ def test_add_with_a_new_rule_disposition_needs_the_rule_file(tmp_path):
     assert code == 1 and any("does not exist" in r for r in out["reasons"])
     (mem / "feedback_new_thing.md").write_text("rule\n", encoding="utf-8")
     assert run(args, tmp_path)[0] == 0
+
+
+# --- retro-1204 landing round: mutation survivors of swarm_lessons_write against its own tests
+# (740f2c62): the uncited-bump refusals on both write paths, a lesson's own sealed disposition,
+# and invalid_rows. ---
+def _uncited_rule(tmp_path):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    (mem / "feedback_x.md").write_text("fire: some other lesson\n", encoding="utf-8")
+    return mem
+
+
+def test_add_refuses_a_bump_whose_fire_is_not_recorded(tmp_path):
+    mem = _uncited_rule(tmp_path)
+    code, out, p = run(["--memory-dir", str(mem)] + GOOD + ["--disposition", "bump",
+                                                            "--detail", "feedback_x.md"], tmp_path)
+    assert code == 1 and out["action"] == "refused", p.stdout + p.stderr
+    (why,) = out["reasons"]
+    assert why.startswith("disposition bump: feedback_x.md does not record a fire of "
+                          "output/lessons-1129b/lessons.jsonl:1")
+    assert not (tmp_path / "output" / "lessons-1129b" / "lessons.jsonl").exists() or rows(tmp_path) == []
+
+
+def test_dispose_refuses_a_bump_whose_fire_is_not_recorded(tmp_path):
+    import swarm_lessons_write as sw
+    f = _seeded(tmp_path)
+    before = f.read_bytes()
+    out = _dispose_direct(tmp_path, kind="bump", detail="feedback_x.md",
+                          memory_dir=_uncited_rule(tmp_path))
+    assert out["action"] == "refused" and len(out["reasons"]) == 1
+    assert out["reasons"][0].startswith("disposition bump: feedback_x.md does not record a fire "
+                                        "of output/lessons-1129b/lessons.jsonl:1")
+    assert f.read_bytes() == before
+    assert sw.bump_evidence_defect(tmp_path / "mem", "feedback_x.md",
+                                   "output/lessons-1129b/lessons.jsonl:1") == out["reasons"][0]
+
+
+def test_a_lessons_own_sealed_disposition_counts(tmp_path):
+    import swarm_lessons_write as sw
+    assert run(NEW + ["--disposition", "drop", "--detail",
+                      "one-off: the branch it named was deleted"], tmp_path)[0] == 0
+    f = tmp_path / "output" / "lessons-1202" / "lessons.jsonl"
+    done = sw.dispositions(sw.read_rows(f))
+    assert list(done) == [1] and done[1]["kind"] == "drop"
+    assert sw.undisposed(tmp_path) == []
+
+
+def test_invalid_rows_names_each_bad_line_and_skips_good_ones(tmp_path):
+    import swarm_lessons_write as sw
+    f = _seeded(tmp_path)
+    with f.open("a", encoding="utf-8") as fh:
+        fh.write("not json\n")
+        fh.write(json.dumps({"swarm": "1129b"}) + "\n")
+    got = sw.invalid_rows(tmp_path)
+    assert [(r["line"], r["swarm"], r["file"]) for r in got] == [(2, "1129b", str(f)),
+                                                                 (3, "1129b", str(f))]
+    assert got[0]["reason"] == "not a JSON object"
+    assert got[1]["reason"] == "; ".join(sw.validate({"swarm": "1129b"}))
+    assert sw.invalid_rows(tmp_path, "1129b") == got
+    assert sw.invalid_rows(tmp_path, "1201") == []
