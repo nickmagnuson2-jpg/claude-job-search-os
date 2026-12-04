@@ -1,0 +1,22 @@
+# Where you will work. Copy to data/location.yaml (gitignored) and edit. The career scan
+# and /discover-companies read it; with no data/location.yaml every location passes and
+# the scan prints "no location filter set".
+#
+# How a job's location string is judged, in this order:
+#   1. home    a home term anywhere in the string passes ("NYC / SF" is home for SF).
+#              A term is a whole word; `not_after` words stop a match ("South San
+#              Francisco" is not San Francisco). `aliases` rewrite spellings first.
+#   2. nearby  a commute town: companies are kept with a penalty and a flag; roles are dropped.
+#   3. region  the wider area: kept, flagged.
+#   4. remote-only ("Remote", "Anywhere"): `remote: drop` drops it (the default);
+#              `remote: pass` keeps remote-only roles, and remote companies flagged.
+#   5. anything else: dropped. An empty location is kept (unknown is not disqualifying).
+#
+# This example is the sample persona's (examples/data/profile.md: San Francisco).
+home:
+  terms: ["san francisco", "sf"]
+  aliases: {"s.f.": "san francisco"}
+  not_after: ["south"]
+nearby: ["south san francisco", "san mateo", "redwood city", "palo alto", "menlo park"]
+region: ["bay area", "oakland", "berkeley"]
+remote: drop

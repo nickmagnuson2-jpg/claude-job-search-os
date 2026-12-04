@@ -3,7 +3,7 @@ name: scan-jobs
 description: Scan a job portal for matching roles. The model fetches and copies listings; tools/scan_jobs.py dedupes, gates, scores and records them deterministically
 argument-hint: <portal-url-or-name> [search query]
 user-invocable: true
-allowed-tools: WebFetch(*), mcp__exa__web_fetch_exa, mcp__exa__web_search_exa, Read(*), Edit(.claude/skills/scan-jobs/cache.md), Write(.claude/skills/scan-jobs/cache.md), Read(data/job-pipeline.md), Write(output/scan-jobs/**), Bash(PYTHONIOENCODING=utf-8 python3 tools/scan_jobs.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/ats_board.py:*)
+allowed-tools: WebFetch(*), mcp__exa__web_fetch_exa, mcp__exa__web_search_exa, Read(*), Edit(.claude/skills/scan-jobs/cache.md), Write(.claude/skills/scan-jobs/cache.md), Read(data/job-pipeline.md), Bash(/usr/bin/grep -i:*), Write(output/scan-jobs/**), Bash(PYTHONIOENCODING=utf-8 python3 tools/scan_jobs.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/ats_board.py:*)
 ---
 
 # Scan Job Portal
@@ -26,7 +26,7 @@ Examples:
 
 ## Who decides what
 
-**You fetch and copy. `tools/scan_jobs.py` decides.** Dedupe, the location gate, the fit score, the status, the cache write and the pipeline proposals are all in that script, so the same listings always get the same verdict. Do not score, rank, or re-label a role yourself, and do not edit the cache by hand during a scan. The score is the career scanner's own scorer (`tools/career_scanner/scorer.py`), the same one the nightly scan uses. Origin: finding 45.F1 (2026-09-14) and Nick's 2026-10-22 decision to make this skill as deterministic as possible.
+**You fetch and copy. `tools/scan_jobs.py` decides.** Dedupe, the location gate, the fit score, the status, the cache write and the pipeline proposals are all in that script, so the same listings always get the same verdict. Do not score, rank, or re-label a role yourself, and do not edit the cache by hand during a scan. The score is the career scanner's own scorer (`tools/career_scanner/scorer.py`), the same one the nightly scan uses. Origin: finding 45.F1 (2026-09-14) and the user's 2026-10-22 decision to make this skill as deterministic as possible.
 
 ### Step 1: Query
 
@@ -34,7 +34,7 @@ If no search query was given, build one from the target titles in `data/scan-tar
 
 ### Step 2: Lookback window
 
-Read `Last updated:` at the top of `.claude/skills/scan-jobs/cache.md`. Lookback = days since then + 1, clamped to 1-14; 7 if missing. Use it for any date filter the portal supports. (Reading the cache for dedupe is the script's job, not yours.)
+Read `Last updated:` at the top of `.claude/skills/scan-jobs/cache.md`. Lookback = days since then + 1, clamped to 1-14; 7 if missing, `never`, or the file does not exist yet (a first scan: `record` creates it). Use it for any date filter the portal supports. (Reading the cache for dedupe is the script's job, not yours.)
 
 ### Step 3: Navigate the Portal
 
@@ -155,9 +155,21 @@ One JSON object per listing. **Copy, never summarize or judge**: `description` i
 PYTHONIOENCODING=utf-8 python3 tools/scan_jobs.py assess < output/scan-jobs/ads.json
 ```
 
-It returns `found`, `cached` (already evaluated, skipped), `new` (each with `score` 1-10, `status`, `reason`), `propose_for_pipeline`, `skipped_repeats`, `rechecked_unchanged`, `rules_version`, and `goals_stale` / `goals_last_reviewed` / `goals_age_days`. **The score only ranks (Nick, 2026-11-06).** It failed the back-test that day (AUC 0.60 separating roles Nick wanted from roles he passed on), so it never sets a status and never holds a role back. `status` is `listed` for every role that passes the location rule and `excluded` for one that fails it: outside the Bay, Peninsula / South Bay only, or remote-only. An unknown location passes, and an SF office anywhere in a multi-office string passes. **If `goals_stale` is true, say so first:** `goals.md last reviewed <goals_last_reviewed> (<goals_age_days> days; limit 14): nothing is ranked until it is reviewed.` Every role is still returned in `new` with `score: null`. A role that passes the location rule is `listed` with an `unranked:` reason; a role that fails it stays `excluded` with `location excluded`, exactly as on fresh goals. Proposals come in the order found (target-drift-1106). Report the numbers exactly as returned. If `new` and `skipped_repeats` are both empty, say so and stop; a scan whose only hits are held-back repeats still lists them (Step 9).
+It returns `found`, `cached` (already evaluated, skipped), `new` (each with `score` 1-10, `status`, `reason`), `propose_for_pipeline`, `skipped_repeats`, `rechecked_unchanged`, `rules_version`, `goals_stale` / `goals_last_reviewed` / `goals_age_days`, and `titles_warning`. **The score only ranks (owner ruling, 2026-11-06).** It failed the back-test that day (AUC 0.60 separating roles the user wanted from roles they passed on), so it never sets a status and never holds a role back. `status` is `listed` for every role that passes the location rule and `excluded` for one that fails it. The rule is the user's own `data/location.yaml` (its header explains it); with no such file every location passes. An unknown location passes, and a home office anywhere in a multi-office string passes. **If `titles_warning` is not null, show it first, word for word:** the scores are then all alike on the title dimension and rank nothing the user asked for. **If `goals_stale` is true, say so first:** `goals.md last reviewed <goals_last_reviewed> (<goals_age_days> days; limit 14): nothing is ranked until it is reviewed.` Every role is still returned in `new` with `score: null`. A role that passes the location rule is `listed` with an `unranked:` reason; a role that fails it stays `excluded` with `location excluded`, exactly as on fresh goals. Proposals come in the order found (target-drift-1106). Report the numbers exactly as returned. If `new` and `skipped_repeats` are both empty, say so and stop; a scan whose only hits are held-back repeats still lists them (Step 9).
 
 `(re-checked under new rules; was <status>)` in a `reason` marks a cached verdict this script wrote under older rules (`rules_version`) whose status has changed. `rechecked_unchanged` counts the ones whose status held. Rows written by hand in the cache are never re-judged. `record` writes a re-checked row over its old one, never as a second row.
+
+### Step 6b: Check outreach already in flight (mandatory, before Output)
+
+`scan_jobs.py` dedupes against the cache and the pipeline only. Outreach about a role can live only in `data/networking.md` or `data/outreach-log.md`, and a pipeline row for a different, closed role does not mean this role is untouched. For each distinct company in `new`:
+
+```bash
+/usr/bin/grep -i "<Company>" data/networking.md data/outreach-log.md
+```
+
+(`/usr/bin/grep`, because the shell's `grep` skips these gitignored files.) Read the latest dated entries. If outreach about this company exists, the role is not presented as a fresh find: append `(outreach: <date> <who>, from <file>)` to its Reason in Step 7 and say it first in its Step 9 proposal. Quote the date and name from the row, never from recall. A missing file is skipped and named in the Step 10 summary.
+
+Origin: skills-maintenance row SM-22 (a role the user had already re-engaged a contact about, logged only in networking.md, was listed as new).
 
 ### Step 7: Output
 
@@ -178,11 +190,11 @@ One row per `new` entry, sorted by score, highest first; when `goals_stale`, in 
 PYTHONIOENCODING=utf-8 python3 tools/scan_jobs.py record < output/scan-jobs/new.json
 ```
 
-where `output/scan-jobs/new.json` holds the `new` array from Step 6. It appends the rows and stamps `Last updated`; it refuses an ad that is already cached. A status change Nick asks for later ("mark X as applied") is the one hand edit of the cache this skill makes.
+where `output/scan-jobs/new.json` holds the `new` array from Step 6. It appends the rows and stamps `Last updated`; it refuses an ad that is already cached. On a first scan there is no cache yet (it is gitignored): `record` creates it and returns `"created_file": true`. An existing but empty cache is refused, not overwritten. A status change the user asks for later ("mark X as applied") is the one hand edit of the cache this skill makes.
 
 ### Step 9: Pipeline proposals
 
-`propose_for_pipeline` is every listed role, highest score first (in the order found when `goals_stale`), except a title-only ad and a role already in the pipeline. For each entry, ask: `[Company] — [Role] (score N/10) — add to pipeline? (Y/N)`, with `(unranked)` in place of the score when it is null. If the entry has a non-empty `history`, say it first: `(history: [history])`, e.g. "they declined you 10/03 (Ops Lead)"; a role at a company with history is proposed with its label, never hidden (Nick, 2026-11-06), except a role at a company that declined him, which is held back (below). If it has `possible_match`, say so: `([Company] may be [possible_match], already in the pipeline)`. A `new` row with `already_in_pipeline` is the same role already being pursued and is not proposed. List each `skipped_repeats` entry with its `history`: an exact repeat of a posting Nick passed on, or (R9, Nick 2026-11-18: "Move any company that's rejected me to a skipped list.") a role at a company that declined him where he has no active process, held back, never silently. On Y:
+`propose_for_pipeline` is every listed role, highest score first (in the order found when `goals_stale`), except a title-only ad and a role already in the pipeline. For each entry, ask: `[Company] — [Role] (score N/10) — add to pipeline? (Y/N)`, with `(unranked)` in place of the score when it is null. If the entry has a non-empty `history`, say it first: `(history: [history])`, e.g. "they declined you 10/03 (Ops Lead)"; a role at a company with history is proposed with its label, never hidden (owner ruling, 2026-11-06), except a role at a company that declined the user, which is held back (below). If it has `possible_match`, say so: `([Company] may be [possible_match], already in the pipeline)`. A `new` row with `already_in_pipeline` is the same role already being pursued and is not proposed. List each `skipped_repeats` entry with its `history`: an exact repeat of a posting the user passed on, or (R9, owner ruling, 2026-11-18: "Move any company that's rejected me to a skipped list.") a role at a company that declined the user where they have no active process, held back, never silently. On Y:
 
 ```bash
 PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py --repo-root . add "<Company>" "<Role>" --url "<url>" --stage Researching

@@ -31,7 +31,7 @@ Examples:
 ## Data Files
 
 - Contact and interaction data: `data/networking.md` (the roster + raw interaction log, all contacts)
-- Per-person relationship dossiers: `data/people/<slug>.md` (the synthesized judgment layer for ~active relationships only — commitments, what Nick owes them, pressure points, next move). NOT a duplicate of the log. Pulled into existence on demand via `promote`, never auto-created for every contact.
+- Per-person relationship dossiers: `data/people/<slug>.md` (the synthesized judgment layer for ~active relationships only — commitments, what the user owes them, pressure points, next move). NOT a duplicate of the log. Pulled into existence on demand via `promote`, never auto-created for every contact.
 - Follow-up to-dos written to: `data/job-todos.md`
 - Pipeline cross-reference: `data/job-pipeline.md`
 
@@ -122,9 +122,9 @@ Create a per-person relationship dossier for an active relationship. The roster 
    - If found, extract the follow-up action text
    - If none detected, ask: "Any follow-up actions from this interaction?"
 8. Decide the **direction** (required; the script refuses to log without it, and never reads it from the summary):
-   - `in`: the contact reached Nick (they replied, wrote, called, texted). The type is written as `<type> (inbound)` and the contact's newest open `outreach-log.md` row flips to `Replied`.
-   - `out`: Nick reached the contact (he sent, replied, followed up). The type is written as `<type> (outbound)`. No flip.
-   - `both`: one entry records a message each way (Nick sent, and the contact replied). The type is written as `<type> (two-way)`; it counts as a reply and a send, and the outreach row flips to `Replied`.
+   - `in`: the contact reached the user (they replied, wrote, called, texted). The type is written as `<type> (inbound)` and the contact's newest open `outreach-log.md` row flips to `Replied`.
+   - `out`: the user reached the contact (he sent, replied, followed up). The type is written as `<type> (outbound)`. No flip.
+   - `both`: one entry records a message each way (the user sent, and the contact replied). The type is written as `<type> (two-way)`; it counts as a reply and a send, and the outreach row flips to `Replied`.
    - `none`: neither, such as a meeting, a call both joined, or a note about the contact. The type stays plain. No flip.
    - If the content does not make it clear who reached whom, ask once: "Did they reach you, or did you reach them?" Do not guess.
 9. Call `networking_write.py log`:
@@ -135,7 +135,7 @@ Create a per-person relationship dossier for an active relationship. The roster 
    ```
    The script writes the interaction entry (newest-first), updates Last Interaction in Contacts table, and shells out to `todo_write.py` for follow-up todos automatically.
 10. If `code == "not_found"`: ask if user wants to add the contact first.
-    If `code == "possible_duplicate_reply"` (on `in` or `both`): nothing was written. The contact's newest entry is already a reply with no message from Nick after it (`existing`), most often the same reply logged by `/follow-up` or `/remember`. Show it to Nick. Rerun with `--new-reply` only if he says this is a new message from them. Otherwise the reply is already counted; if the refused direction was `both`, rerun with `--direction out` so Nick's message is still logged.
+    If `code == "possible_duplicate_reply"` (on `in` or `both`): nothing was written. The contact's newest entry is already a reply with no message from the user after it (`existing`), most often the same reply logged by `/follow-up` or `/remember`. Show it to the user. Rerun with `--new-reply` only if he says this is a new message from them. Otherwise the reply is already counted; if the refused direction was `both`, rerun with `--direction out` so the user's message is still logged.
 11. **Auto-generate follow-up to-dos** — if follow-up actions were identified AND the script didn't already create them (it does this when `--followup` is passed; the JSON reports `todo_added`), create manually via the command below. **Exception: if the JSON has `"backdated": true`, create nothing.** The log was older than the contact's newest interaction, so it records history; the live follow-up belongs to the newer interaction, and the writer skipped its to-do on purpose (`skipped` names it).
     ```bash
     PYTHONIOENCODING=utf-8 python3 tools/todo_write.py add "Follow up: <name> @ <company> — <action>" Med <due-date> "From networking interaction on <date>"
@@ -243,7 +243,7 @@ Each contact gets a section with entries in reverse chronological order (newest 
 >
 > Would you have 20 minutes for coffee in the next couple weeks?
 >
-> Nick
+> The user
 
 **Follow-up:** Wait for response, schedule coffee chat
 

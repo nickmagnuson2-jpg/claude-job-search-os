@@ -151,7 +151,7 @@ def test_a_known_non_sf_bay_location_is_not_labelled_unverified():
     low = block.lower()
     assert "unverified" not in low, (
         f"a KNOWN Bay-Area location must not be reported as unverified. Got: {block!r}")
-    assert "bay" in low, "the band the reader needs is which geography, not that a flag fired"
+    assert "region" in low, "the band the reader needs is which geography, not that a flag fired"
 
 
 def test_unknown_band_still_says_unverified():
@@ -304,3 +304,161 @@ def test_the_script_imports_and_runs_main_only_as_a_script(tmp_path):
     as_script = subprocess.run([sys.executable, str(script), "--no-such-flag"],
                                cwd=str(tmp_path), capture_output=True, text=True)
     assert as_script.returncode != 0, "run as a script, main() must parse its arguments"
+
+
+def test_collect_main_applies_each_presets_own_weight_override(tmp_path, monkeypatch):
+    """A preset's scoring_weights override reaches the scorer (MERGED item 9, P0 363.F2).
+
+    Lane B's override retires stage as a criterion (2026-08-06 decision). The collector
+    used to pass only the global block, so Lane B was scored with stage 0.5 every week.
+    A preset with no override must still get the global weights unchanged.
+    """
+    import tools.agent_collect as ac
+
+    presets = tmp_path / "presets.yaml"
+    presets.write_text(
+        "scoring_weights: {stage: 0.5, sector: 0.3, keyword: 0.2}\n"
+        "presets:\n"
+        "  lane-plain:\n"
+        "    entity_type: company\n"
+        "    query: q1\n"
+        "    monitor: {cadence: weekly}\n"
+        "  lane-override:\n"
+        "    entity_type: company\n"
+        "    query: q2\n"
+        "    monitor: {cadence: weekly}\n"
+        "    scoring_weights: {stage: 0.0, sector: 0.55, keyword: 0.45}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(ac, "SEEN_PATH", tmp_path / ".agent_seen.json")
+    monkeypatch.setattr(ac, "INBOX", tmp_path / "inbox.md")
+    monkeypatch.setattr(ac, "QUEUE_ROOT", tmp_path)
+    monkeypatch.setattr(ac, "PIPELINE", tmp_path / "no-pipeline.md")
+    monkeypatch.setattr(ac, "load_dotenv", lambda: None)
+    monkeypatch.setattr(ac, "make_client", lambda: object())
+    monkeypatch.setattr(ac, "load_known_names", lambda paths: set())
+    monkeypatch.setattr(ac, "run_agent", lambda client, query, *a, **k: {
+        "status": "completed",
+        "structured": {"companies": [{"name": f"Co-{query}", "hq": "San Francisco",
+                                      "funding_stage": "Seed", "description": "d"}]}})
+    seen_weights = {}
+
+    def fake_score(cands, weights, keywords):
+        seen_weights[cands[0]["name"]] = dict(weights)
+        return [{**c, "score": 1} for c in cands]
+
+    monkeypatch.setattr(ac, "score_company_candidates", fake_score)
+    monkeypatch.setattr("sys.argv", ["agent_collect.py", "--today", "2026-11-27",
+                                     "--presets-file", str(presets)])
+    ac.main()
+
+    assert seen_weights == {
+        "Co-q1": {"stage": 0.5, "sector": 0.3, "keyword": 0.2},
+        "Co-q2": {"stage": 0.0, "sector": 0.55, "keyword": 0.45},
+    }
+
+
+# --- gap 14: one network failure must not lose a week of collection ---------------------
+# The 2026-11-30 run died on a DNS failure resolving the Exa API (requests ConnectionError,
+# a full traceback in the launchd .err log) and the next run is a week later.
+
+def _two_presets(tmp_path, monkeypatch):
+    import tools.agent_collect as ac
+    presets = tmp_path / "presets.yaml"
+    presets.write_text(
+        "presets:\n"
+        "  lane-x: {entity_type: company, query: qx, monitor: {cadence: weekly}}\n"
+        "  lane-y: {entity_type: company, query: qy, monitor: {cadence: weekly}}\n",
+        encoding="utf-8")
+    monkeypatch.setattr(ac, "SEEN_PATH", tmp_path / ".agent_seen.json")
+    monkeypatch.setattr(ac, "INBOX", tmp_path / "inbox.md")
+    monkeypatch.setattr(ac, "QUEUE_ROOT", tmp_path)
+    monkeypatch.setattr(ac, "PIPELINE", tmp_path / "no-pipeline.md")
+    monkeypatch.setattr(ac, "load_dotenv", lambda: None)
+    monkeypatch.setattr(ac, "make_client", lambda: object())
+    monkeypatch.setattr(ac, "load_known_names", lambda paths: set())
+    monkeypatch.setattr(ac, "score_company_candidates",
+                        lambda cands, weights, keywords: [{**c, "score": 7} for c in cands])
+    monkeypatch.setattr("sys.argv", ["agent_collect.py", "--today", "2026-12-07",
+                                     "--presets-file", str(presets)])
+    sleeps = []
+    monkeypatch.setattr(ac, "_sleep", sleeps.append)
+    return ac, sleeps
+
+
+def _found(name):
+    return {"status": "completed",
+            "structured": {"companies": [{"name": name, "hq": "San Francisco",
+                                          "funding_stage": "Series A", "description": "d"}]},
+            "costDollars": {"total": 0.02}}
+
+
+def _dns_error():
+    import requests
+    return requests.exceptions.ConnectionError(
+        "HTTPSConnectionPool(host='api.example.test', port=443): Failed to resolve")
+
+
+def test_one_connection_error_is_retried_once_after_ten_minutes(tmp_path, monkeypatch, capsys):
+    ac, sleeps = _two_presets(tmp_path, monkeypatch)
+    calls = []
+
+    def agent(client, query, *a, **k):
+        calls.append(query)
+        if len(calls) == 1:
+            raise _dns_error()
+        return _found("Acme" if query == "qx" else "Beta Co")
+    monkeypatch.setattr(ac, "run_agent", agent)
+
+    ac.main()
+
+    assert sleeps == [600]
+    assert calls == ["qx", "qx", "qy"]
+    import json
+    seen = json.loads((tmp_path / ".agent_seen.json").read_text(encoding="utf-8"))
+    assert "acme" in seen["lane-x"] and "beta co" in seen["lane-y"]
+
+
+def test_a_second_connection_error_exits_1_with_one_line(tmp_path, monkeypatch, capsys):
+    ac, sleeps = _two_presets(tmp_path, monkeypatch)
+    calls = []
+
+    def agent(client, query, *a, **k):
+        calls.append(query)
+        if query == "qy":
+            raise _dns_error()
+        return _found("Acme")
+    monkeypatch.setattr(ac, "run_agent", agent)
+
+    import pytest
+    with pytest.raises(SystemExit) as exc:
+        ac.main()
+    assert exc.value.code == 1
+    assert calls == ["qx", "qy", "qy"]
+    assert sleeps == [600]
+    err = capsys.readouterr().err
+    lines = [ln for ln in err.splitlines() if ln.strip()]
+    assert len(lines) == 1, err
+    assert "lane-y" in lines[0] and "ConnectionError" in lines[0] and "Traceback" not in err
+    # The preset that finished before the failure keeps its work.
+    import json
+    seen = json.loads((tmp_path / ".agent_seen.json").read_text(encoding="utf-8"))
+    assert "acme" in seen["lane-x"]
+    assert "lane-y" not in seen
+
+
+def test_other_errors_are_not_swallowed(tmp_path, monkeypatch):
+    ac, sleeps = _two_presets(tmp_path, monkeypatch)
+
+    def agent(*a, **k):
+        raise ValueError("a bug, not the network")
+    monkeypatch.setattr(ac, "run_agent", agent)
+    import pytest
+    with pytest.raises(ValueError):
+        ac.main()
+    assert sleeps == []
+
+
+def test_the_retry_wait_is_ten_minutes():
+    import tools.agent_collect as ac
+    assert ac.RETRY_WAIT_S == 600

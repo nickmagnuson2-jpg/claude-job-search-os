@@ -11,7 +11,7 @@ session, never that the rule was applied. Four channels count:
   less, more, bat, awk, nl, grep, rg) naming the rule's own .md file, whose stdout reaches the
   result (no redirect, and only pass-through filters after it), with non-empty output. A grep
   or rg inside a compound command also needs a result line that matches its own pattern
-  (Nick, 2026-11-22);
+  (owner ruling, 2026-11-22);
 - grep_line: a grep output line `<path>/<stem>.md:<line>:<text>` (or `-` separators), whose
   path opens the line and leads to a memory file, in the result of the Grep tool or of a Bash
   command with a grep/rg that prints lines (also via xargs or inside $( ));
@@ -458,7 +458,7 @@ def _line_matcher(stages: list, i: int, toks: list[str]):
 
 
 def evidenced_search_prints(command: str, text: str, stems: set[str]) -> set[str]:
-    """Rules a grep/rg in a compound command printed (Nick, 2026-11-22: "yeah I want to fix
+    """Rules a grep/rg in a compound command printed (owner ruling, 2026-11-22: "yeah I want to fix
     that", then "measure it where you need to to make the better decision"). Another command's
     output can make the result non-empty when the grep matched nothing, so a grep there counts
     only when some result line matches the grep's own pattern. Measured on one snapshot of 406
@@ -730,13 +730,19 @@ def summarize(events: list[Event], reconfirms: Callable[[int], bool]) -> dict[st
 # Every rule below (kind, half-life, breadth, state) is learning_state's; this layer only
 # applies it to the observed entries and writes the result.
 
-LIVE_MEMORY_DIR = Path.home() / ".claude" / "projects" / "-Users-mag-Documents-Obsidian-30-projects-job-search" / "memory"
+# tools/ is on sys.path from the insert at the top of this module (S2b), so the sibling
+# imports below resolve both as a script and as tools.memory_usage.
+from hook_runtime import claude_project_dir  # noqa: E402
+from vault_paths import main_checkout  # noqa: E402
+
+# Derived, never one machine's folder name (S1, 2026-11-25): the main checkout's live tier.
+LIVE_MEMORY_DIR = claude_project_dir(main_checkout(Path(__file__).resolve().parents[1])) / "memory"
 USAGE_FILE = "memory-usage.jsonl"
 CLASS_MAP_FILE = "memory-classes.jsonl"
 KIND_ORDER = ("MACHINERY", "FACT", "LESSON")
 NO_KIND = "no kind"
 # Gaps between uses measure reuse, not how long a rule stays valid, and the window cuts off
-# long gaps. The distribution is recorded; no half-life is proposed until Nick rules on an
+# long gaps. The distribution is recorded; no half-life is proposed until the user rules on an
 # estimator (org 68, 2026-11-22).
 NO_PROPOSAL = "no proposal: estimator under review"
 GAPS_NOTE = ("Observation has known gaps (Python heredocs that open a file, sibling-folder "

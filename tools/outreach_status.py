@@ -7,7 +7,7 @@ WHY THIS EXISTS (read before changing the semantics)
 An interview prep doc's Logistics block once asserted: "CV already sent, do not
 re-offer it." The sole basis was that a draft file existed under output/. The CV had
 never been delivered: the address bounced and the recipient later asked for it
-again. Three false facts, and the damaging one was SUPPRESSIVE: it instructed Nick not
+again. Three false facts, and the damaging one was SUPPRESSIVE: it instructed the user not
 to take the corrective action.
 
 Two corrections to the naive fix are load-bearing, and both are easy to undo by
@@ -72,7 +72,7 @@ KNOWN_STATUSES = {
     # /standup's awaiting list and outreach_pending's overdue list forever.
     "Closed",
 }
-# A bounce is still a transmission — it left Nick's outbox. That is exactly why `sent`
+# A bounce is still a transmission — it left the user's outbox. That is exactly why `sent`
 # alone must never license a suppressive claim.
 #
 # `No reply` is here deliberately: it means "sent, and nobody wrote back", which is a
@@ -129,7 +129,15 @@ def _read(path: Path) -> str:
         raise LogError(f"cannot read log: {exc}") from exc
 
 
-def parse_text(text: str) -> list[dict]:
+def _is_separator(line: str) -> bool:
+    """A table separator row: a '|' line whose cells hold only '-' and spaces (parse_text's test)."""
+    if not line.lstrip().startswith("|"):
+        return False
+    cells = [c.strip() for c in line.strip().split("|")][1:-1]
+    return bool(cells) and set("".join(cells)) <= set("- ") and "-" in "".join(cells)
+
+
+def parse_text(text: str, allow_empty: bool = False) -> list[dict]:
     rows = []
     width = None
     for lineno, line in enumerate(text.splitlines(), start=1):
@@ -160,7 +168,7 @@ def parse_text(text: str) -> list[dict]:
             raise LogError(f"bad Artifact cell at line {lineno}: {problem}")
         row["_line"] = lineno
         rows.append(row)
-    if not rows:
+    if not rows and not allow_empty:   # only the appender starts from a header-only log
         raise LogError("no data rows found in log")
     return rows
 
@@ -316,7 +324,14 @@ def _public(row: dict) -> dict:
 # ---------------------------------------------------------------- writer
 
 
-OPEN_STATUSES = {"Drafted", "Sent"}
+# Open = sent or drafted, with no reply recorded. Delivered is open: a receipt says the
+# message arrived, not that anyone answered, so a reply must still be able to close it
+# and the readers must still list it as awaiting (MERGED item 4, 2026-11-27).
+OPEN_STATUSES = {"Drafted", "Sent", "Delivered"}
+# The readers' view of the same set: lower-cased, plus the legacy "pending" spelling that
+# old rows carry. outreach_pending and outreach_metrics read this instead of keeping
+# their own tuples, so the three tools hold one vocabulary.
+UNRESOLVED_READ_STATUSES = frozenset({s.lower() for s in OPEN_STATUSES} | {"pending"})
 
 
 def set_status(path: Path, recipient: str, date: str, artifact: str | None,
@@ -345,7 +360,7 @@ def set_status(path: Path, recipient: str, date: str, artifact: str | None,
 
 
 def set_latest_open(path: Path, recipient: str, new_status: str) -> tuple[int, dict]:
-    """Set the status of the recipient's newest open (Drafted/Sent) row.
+    """Set the status of the recipient's newest open (Drafted/Sent/Delivered) row.
 
     The log is chronological, so on a same-date tie the later row is the later message.
     This is the one entry point for "they replied" from other tools.
@@ -457,16 +472,33 @@ def insert_row(text: str, values: dict) -> tuple[str, int]:
     after the day's earlier ones and a backdated send lands among its own dates. Raises
     LogError on a malformed log, or on a 7-column log (run the Artifact migration first).
     """
-    rows = parse_text(text)
+    rows = parse_text(text, allow_empty=True)
     if _table_width(text) != WIDE_LOG_PARTS:
         raise LogError("the log has no Artifact column; run the Artifact migration first")
     lines = text.splitlines(keepends=True)
     earlier = [r["_line"] for r in rows if r["date"] <= values["date"]]
-    idx = max(earlier) if earlier else rows[0]["_line"] - 1
+    if earlier:
+        idx = max(earlier)
+    elif rows:
+        idx = rows[0]["_line"] - 1
+    else:   # a header-only log (a new user's first send): the row goes under the separator,
+        # found with parse_text's own separator test, whatever its spacing (`| --- |` or `|---|`)
+        idx = max(i for i, ln in enumerate(lines, start=1) if _is_separator(ln))
     if not lines[idx - 1].endswith("\n"):
         lines[idx - 1] += "\n"
     lines.insert(idx, "| " + " | ".join(_clean(values[f]) for f in APPEND_FIELDS) + " |\n")
     return "".join(lines), idx + 1
+
+
+NEW_LOG_TEXT = """# Outreach Log
+
+> Auto-appended by `/cold-outreach`, `/follow-up`, and `/draft-email` when a draft is approved for logging.
+> Chronological order — newest entries at the bottom.
+> Manual edits are fine. Status values: `Drafted` | `Sent` | `Replied` | `No reply` | `Bounced` | `Delivered` | `Delivery unknown`
+
+| Date | Skill | Channel | Recipient | Company | Subject / Summary | Status | Artifact |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+"""
 
 
 def append_row(path: Path, values: dict) -> tuple[int, dict]:
@@ -478,6 +510,11 @@ def append_row(path: Path, values: dict) -> tuple[int, dict]:
     refusal = check_append(values)
     if refusal:
         return refusal
+    # A new user's first send (SU-8, 2026-11-29): there is no log yet, so start it with its
+    # header. Only --append creates it; every reader still treats it as absent.
+    created = not path.exists()
+    if created:
+        md_table.write_atomic(path, NEW_LOG_TEXT)   # makes data/ too (md_table.py:54)
     for _ in range(WRITE_ATTEMPTS):
         text = _read(path)
         new_text, line = insert_row(text, values)
@@ -486,7 +523,7 @@ def append_row(path: Path, values: dict) -> tuple[int, dict]:
         md_table.write_atomic(path, new_text)
         row = {f: _clean(values[f]) for f in APPEND_FIELDS}
         return 0, {"action": "append", "ok": True, "row": row, "line": line,
-                   "pointer": f"{path}:{line}"}
+                   "pointer": f"{path}:{line}", "created_file": created}
     return 1, {"action": "append", "ok": False,
                "reason": f"the log changed during each of {WRITE_ATTEMPTS} attempts; re-run"}
 

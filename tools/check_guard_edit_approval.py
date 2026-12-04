@@ -88,9 +88,13 @@ from hook_runtime import read_payload  # noqa: E402
 # check_memory_frontmatter_write and check_lessons_write decide with their reader, validator
 # and vocabulary, so an unguarded edit to either changes what those guards block (the
 # 2026-08-14 self-unblocking shape). stage_vocab stays NOT because no guard decides with it.
+# facts and source_corrections: a library feeding a CV verdict (check_draft_artifact reads
+# the owner's CV stem through sent_artifact_check -> facts) is guarded (Nick, N25,
+# 2026-11-28; NEEDS-NICK N25 from review 1841.F2 on repo-anon-1129).
 HOOK_LIBRARIES = ("shell_tokens", "hook_runtime", "hook_command_lint", "approval_signing",
                   "calendar_approval", "vault_paths", "eic_review", "shell_writes",
-                  "memory_frontmatter", "learning_state")
+                  "memory_frontmatter", "learning_state", "facts", "source_corrections",
+                  "heavy_grant")
 # Imported by a guard but deliberately NOT guarded (Nick's call, 2026-10-01: "just the
 # hook libraries"). Each is domain logic or tooling that ordinary work edits.
 NOT_HOOK_LIBRARIES = {
@@ -134,6 +138,12 @@ GUARD_PATTERNS = (
     re.compile(r"(^|/)tools/(" + "|".join(HOOK_LIBRARIES) + r")\.py$"),
     re.compile(r"(^|/)\.claude/settings(\.local)?\.json$"),
 )
+# The same, anchored at a checkout's root: the Write/Edit branch judges the path relative
+# to the checkout of this repo that holds it (D6, Nick 2026-11-29), so a copy nested deeper
+# (`output/x-staging/tools/check_y.py`) is not the guard.
+# Case-insensitive: on a case-insensitive disk TOOLS/CHECK_X.PY is the guard (Fable r2 F3).
+_GUARD_AT_ROOT = tuple(re.compile("^" + g.pattern[len("(^|/)"):], re.IGNORECASE)
+                       for g in GUARD_PATTERNS)
 # A bare file name, after `cd tools` (`sed -i ... shell_tokens.py`).
 _GUARD_BASENAME = re.compile(r"^(check_[A-Za-z0-9_]+|" + "|".join(HOOK_LIBRARIES) + r")\.py$")
 # A guard path as a whole string literal in a script ('tools/check_x.py', also with a
@@ -142,12 +152,27 @@ _GUARD_BASENAME = re.compile(r"^(check_[A-Za-z0-9_]+|" + "|".join(HOOK_LIBRARIES
 _GUARD_IN_TEXT = re.compile(r"""['"](?:[^'"\s]*/)?(?:tools/(?:check_[A-Za-z0-9_]+|"""
                             + "|".join(HOOK_LIBRARIES)
                             + r""")\.py|\.claude/settings(?:\.local)?\.json)['"]""")
+# G2 switch (Nick's call, NEEDS-NICK N1). True: N1 closed; the 2026-11-28 restraint
+# replay measured about 76 wrong blocks and 0 right ones in its window. False: N1 open
+# as on main; the rest of this revision (N8, G3) is unchanged.
+G2_BARE_NAMES = True
+# The same, plus a bare guard file name as a whole literal ('check_x.py', './check_x.py'):
+# after `cd tools` that literal IS the guard (NEEDS-NICK N1/N12, 2026-11-28: `cd tools &&
+# python3 - <<'PY' open('check_x.py', 'w')` passed). Used only by the wide checks, which
+# can add a block and never remove one (main()).
+_GUARD_IN_TEXT_WIDE = re.compile(r"""['"](?:(?:[^'"\s]*/)?(?:tools/(?:check_[A-Za-z0-9_]+|"""
+                                 + "|".join(HOOK_LIBRARIES)
+                                 + r""")\.py|\.claude/settings(?:\.local)?\.json)|(?:\./)*(?:check_[A-Za-z0-9_]+|"""
+                                 + "|".join(HOOK_LIBRARIES) + r""")\.py)['"]""")
 # A call that writes, renames or deletes a file, in Python, Perl, Ruby or Node.
 _WRITE_CALL = re.compile(
     r"write_text|write_bytes|\.write\(|writeFileSync|writeFile\(|"
     r"open\([^)]*['\"][wa]b?\+?['\"]|shutil\.(?:copy\w*|move)|"
     r"os\.(?:replace|rename|remove|unlink|truncate)|\.unlink\(|\.rename\(|"
-    r"File\.write|unlinkSync|renameSync")
+    r"File\.write|unlinkSync|renameSync|"
+    # tempfile's file creators (D5, 2026-11-29): `mkstemp(prefix='check_', suffix='.py',
+    # dir='tools')` creates a guard-named file and has no other write token.
+    r"mkstemp|NamedTemporaryFile")
 _INTERPRETER = re.compile(r"^(?:python[0-9.]*|perl|ruby|node)$")
 _APPROVAL_WORD = "GUARD_EDIT_APPROVED=1"
 _TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -201,13 +226,37 @@ def is_guarded(path: str) -> bool:
 _REPO_ROOT = os.path.dirname(_TOOLS_DIR)
 
 
+def is_repo_guard(path: str, cwd: str = "") -> bool:
+    """D6 (Nick 2026-11-29, NEEDS-NICK D6 (a)): `path` is a guard file of THIS repo: inside
+    the main checkout or a linked worktree of it (shell_writes.checkout_root_of), at a guard
+    path relative to that checkout's root, and not a test or fixture. A relative path is
+    resolved against the payload's cwd. Staging and scratch copies, in the repo or outside
+    it, are not guards; the copy into tools/ still is. The user-level Claude Code settings
+    (~/.claude/settings.json, settings.local.json) stay guarded too: they are live hook
+    wiring, not a copy (replay 1, 2026-11-29: 7 edits to them would have newly passed)."""
+    if not path:
+        return False
+    from shell_writes import checkout_root_of
+    full = os.path.join(cwd or os.getcwd(), os.path.expanduser(path))
+    if _is_user_settings(full):
+        return True
+    root = checkout_root_of(full, _TOOLS_DIR)
+    if root is None:
+        return False
+    rel = os.path.relpath(os.path.realpath(os.path.abspath(full)), root).replace("\\", "/")
+    if any(x.search(rel) for x in EXCLUDE_PATTERNS):
+        return False
+    return any(g.search(rel) for g in _GUARD_AT_ROOT)
+
+
 def _guard_files() -> list[str]:
     """Repo-relative paths of the guard files that exist."""
     return ([f"tools/{n}" for n in sorted(os.listdir(_TOOLS_DIR)) if _GUARD_BASENAME.match(n)]
             + [".claude/settings.json", ".claude/settings.local.json"])
 
 
-def _guarded_target(path: str, cwd: str = "", env: dict | None = None) -> bool:
+def _guarded_target(path: str, cwd: str = "", env: dict | None = None,
+                    wide: bool = False) -> bool:
     """A path that reaches a guard file of THIS repo: the file itself, a glob that
     matches one (`rm tools/check_*.py`), a directory holding one (`rm -rf tools`,
     `git restore .`), or a brace form (`mv tools/shell_tokens.py{,.bak}`): Codex and
@@ -215,8 +264,15 @@ def _guarded_target(path: str, cwd: str = "", env: dict | None = None) -> bool:
 
     Copies into another checkout (a scratchpad worktree for a mutation run,
     `cp x $W/tools/check_y.py`) are not guard edits: the replay of 88db514's review
-    fixes flagged exactly that. A path that cannot be resolved (an unknown $VAR) is
-    judged as written, which blocks."""
+    fixes flagged exactly that. A path that cannot be resolved (an unknown $VAR) and
+    reaches THIS function is judged as written, which blocks when its spelling matches a
+    guard pattern. Not every unresolvable path reaches it: extract_write_targets drops a
+    redirect, tee, sed -i or dd target it cannot expand, so `echo x > $UNSET/tools/
+    check_y.py` passes while `cp x $UNSET/tools/check_y.py` blocks (Fable r2 F9,
+    2026-11-29; the same on main 71807344).
+
+    `wide` (2026-11-28, N8): a bare name behind `./` counts as a bare name too, and the
+    user-level settings count (F2). Off, the bare-name rule is main's."""
     from check_public_pii import _expand_vars
     candidates = (_expand_vars(path, env or {}) or [path]) if "$" in path else [path]
     for c in candidates:
@@ -224,15 +280,28 @@ def _guarded_target(path: str, cwd: str = "", env: dict | None = None) -> bool:
         # without it, among others. `{}` is not one: it is find's placeholder, and
         # stripping it named the repo root (replay of this change, 2026-10-01).
         for form in dict.fromkeys([c, re.sub(r"\{[^{}]*,[^{}]*\}", "", c)]):
-            if form and _names_a_guard(form, cwd):
+            if form and _names_a_guard(form, cwd, wide):
                 return True
     return False
 
 
-def _names_a_guard(c: str, cwd: str) -> bool:
+def _is_user_settings(path: str) -> bool:
+    """The user-level Claude Code settings (~/.claude/settings.json, settings.local.json):
+    live hook wiring outside every checkout. Guarded on Write/Edit (D6) and, in the wide
+    pass, on Bash (Fable r1 F2, ruled in by ORG 11, 2026-11-29: `echo x >
+    ~/.claude/settings.json` passed main 71807344, the path lying outside the repo)."""
+    from shell_writes import _same                 # identity, not spelling (Fable r2 F3)
+    user = os.path.expanduser("~/.claude")
+    return any(_same(path, os.path.join(user, n))
+               for n in ("settings.json", "settings.local.json"))
+
+
+def _names_a_guard(c: str, cwd: str, wide: bool = False) -> bool:
     if "$" in c:                                  # unresolved: judged as written
         return is_guarded(c)
     full = os.path.abspath(os.path.join(cwd or os.getcwd(), os.path.expanduser(c)))
+    if wide and _is_user_settings(full):
+        return True                               # Fable r1 F2, ruled in 2026-11-29
     if full != _REPO_ROOT and not full.startswith(_REPO_ROOT + os.sep):
         return False                              # another checkout's copy
     rel = os.path.relpath(full, _REPO_ROOT)
@@ -240,6 +309,10 @@ def _names_a_guard(c: str, cwd: str) -> bool:
         return any(fnmatch.fnmatchcase(f, rel) for f in _guard_files())
     if os.path.isdir(full):
         return rel == "." or any(f.startswith(rel + "/") for f in _guard_files())
+    if wide:
+        # A bare name also behind `./` (`cd tools && echo x > ./shell_tokens.py`, and the
+        # `./name` a `cp x .` destination becomes): NEEDS-NICK N8, 2026-11-28.
+        c = re.sub(r"^(?:\./)+", "", c)
     return is_guarded(rel) or ("/" not in c and bool(_GUARD_BASENAME.match(c)))
 
 
@@ -311,14 +384,20 @@ def _shell_script_files(rest: list[str]) -> list[str]:
     return [a for a in rest if not a.startswith(("-", "+"))]
 
 
-def _script_rewrites_a_guard(text: str, cwd: str = ".", argv: list[str] | None = None) -> bool:
+def _script_rewrites_a_guard(text: str, cwd: str = ".", argv: list[str] | None = None,
+                             wide: bool = False) -> bool:
     """An interpreter script that names a guard path and calls a write. A heuristic:
     it cannot see a path built from parts (`Path("tools") / name`). For a Python script
     (argv given) the write targets are then resolved, and a script whose writes all
-    land outside the guards passes (`_python_rewrites_a_guard`)."""
-    if not (_GUARD_IN_TEXT.search(text) and _WRITE_CALL.search(text)):
+    land outside the guards passes (`_python_rewrites_a_guard`). `wide` (2026-11-28,
+    N1): a bare guard file name also triggers the analysis, and a bare target behind
+    `./` counts as bare. Off, the pre-filter is main's; the analysis behind it is not
+    main's in either mode (D5's shared _PyWrites folds f-strings and tempfile; Fable r2
+    F7, 2026-11-29)."""
+    pattern = _GUARD_IN_TEXT_WIDE if wide and G2_BARE_NAMES else _GUARD_IN_TEXT
+    if not (pattern.search(text) and _WRITE_CALL.search(text)):
         return False
-    return argv is None or _python_rewrites_a_guard(text, cwd, argv)
+    return argv is None or _python_rewrites_a_guard(text, cwd, argv, wide)
 
 
 # --- Python scripts: where do the writes go? ----------------------------------------
@@ -331,7 +410,10 @@ def _script_rewrites_a_guard(text: str, cwd: str = ".", argv: list[str] | None =
 # the 15 replayed false positives this change clears needed: f-strings, `+`, .parent,
 # joinpath and function parameters were switched off one at a time, cleared none of the
 # 15 by themselves, and were removed (each was a way to mis-fold a path, and an unfolded
-# path just blocks; scripts using them stay blocked, as before). The script still blocks when any target may be a
+# path just blocks; scripts using them stay blocked, as before). D5 (Nick 2026-11-29) added
+# back f-strings whose every part folds (no format spec, no conversion but !s) and made
+# tempfile analysable (N2, N30); the analysis itself now lives in shell_writes._PyWrites,
+# shared with check_memory_frontmatter_write. The script still blocks when any target may be a
 # guard: it resolves to one, or its last component is unknown or guard-shaped (an
 # unknown part may be absolute or hold '..', so a known directory proves nothing). It also blocks when it
 # cannot be analysed: it does not parse; it imports a module outside _PY_SAFE_MODULES
@@ -358,257 +440,52 @@ def _script_rewrites_a_guard(text: str, cwd: str = ".", argv: list[str] | None =
 # replayed commands (2026-10-21): 63 newly blocked, none of which wrote a guard. That
 # trade is a separate decision, parked as a todo.
 
-_UNKNOWN = "\0"
-_GUARD_HIT = "\0guard"            # a command that edits a guard; never a real path
-_READ_ONLY_COMMANDS = {"ls", "cat", "grep", "rg", "head", "tail", "wc", "echo", "printf",
-                       "diff", "stat", "du", "file", "which", "pwd", "date", "true"}
-_READ_ONLY_GIT = {"status", "diff", "log", "show", "rev-parse", "ls-files", "ls-remote",
-                  "branch", "remote", "blame", "grep"}
-# Modules whose every file-writing call the analysis below knows. Anything else imported
-# leaves the script to the heuristic, which blocks.
-_PY_SAFE_MODULES = {
-    "os", "os.path", "posixpath", "shutil", "pathlib", "subprocess", "sys", "json", "re",
-    "hashlib", "datetime", "time", "collections", "itertools", "functools", "math",
-    "textwrap", "difflib", "csv", "glob", "fnmatch", "string", "typing",
-    "statistics", "base64", "uuid", "random", "copy", "enum", "ast", "tokenize", "shlex",
-    "dataclasses", "pprint", "traceback", "__future__", "warnings", "stat", "errno",
-    "tomllib"}
-# An attribute with one of these names is a module reached through another module
-# (shutil.os, os.path.os), which the qualified-name tables would not recognise.
-_PY_MODULE_ATTRS = {"os", "sys", "shutil", "subprocess", "pathlib", "io", "builtins",
-                    "posix", "nt", "importlib"}
-_PY_MAX_VALUES = 64
-# Write functions by qualified name, and which positional arguments are paths they change.
-_PY_WRITE_FUNCS = {
-    "os.replace": (0, 1), "os.rename": (0, 1), "os.renames": (0, 1), "os.remove": (0,),
-    "os.unlink": (0,), "os.truncate": (0,), "os.rmdir": (0,), "os.removedirs": (0,),
-    # A link makes a later write to either end reach the other.
-    "os.link": (0, 1), "os.symlink": (0, 1), "os.open": (0,), "os.chmod": (0,),
-    "shutil.copy": (1,), "shutil.copy2": (1,), "shutil.copyfile": (1,),
-    "shutil.copytree": (1,), "shutil.copymode": (1,), "shutil.copystat": (1,),
-    "shutil.move": (0, 1), "shutil.rmtree": (0,), "shutil.unpack_archive": (1,),
-    "shutil.make_archive": (0,),
-}
-_PY_OPENERS = {"open"}
-_PY_RUNNERS = {"subprocess.run", "subprocess.call", "subprocess.check_call",
-               "subprocess.check_output", "subprocess.Popen", "subprocess.getoutput",
-               "subprocess.getstatusoutput", "os.system", "os.popen"}
-_PY_DYNAMIC = {"exec", "eval", "compile", "getattr", "setattr", "delattr", "__import__",
-               "globals", "locals", "vars", "breakpoint", "sys.modules", "os.chdir",
-               "os.fchdir", "os.chroot"}
-_PY_DYNAMIC_PREFIXES = ("os.exec", "os.spawn", "os.posix_spawn", "os.fork")
-# Path methods: those that change the receiver, and those that move it to an argument.
-_PY_PATH_WRITES = {"write_text", "write_bytes", "touch", "unlink", "rmdir", "chmod"}
-# The receiver and the single argument: a move, a copy, or a link between the two.
-_PY_PATH_MOVES = {"rename", "replace", "copy", "copy_into", "move", "move_into",
-                  "symlink_to", "hardlink_to"}
-_PY_PATH_CTORS = {"pathlib.Path", "pathlib.PurePath", "pathlib.PosixPath",
-                  "os.path.join", "posixpath.join"}
+# The Python write-target analysis lives in shell_writes (D5, one definition); these
+# names are re-exported for this hook and its tests.
+from shell_writes import _GUARD_HIT, _UNKNOWN, _PyWrites  # noqa: E402,F401
 
 
-def _join(parts: list[set]) -> set:
-    """Every way to join one value from each part, os.path.join style."""
-    import itertools
-    import posixpath
-    count = 1
-    for p in parts:
-        count *= len(p)
-    if not parts or count > _PY_MAX_VALUES:
-        return {_UNKNOWN}
-    return {posixpath.join(*c) for c in itertools.product(*parts)}
-
-
-class _PyWrites:
-    def __init__(self, tree, argv: list[str]):
-        import ast
-        self.ast, self.argv, self.tree = ast, argv, tree
-        self.parent = {c: p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
-        self.imports: dict[str, str] = {}
-        self.values: dict[str, list] = {}
-        self.modules: set[str] = set()                 # local names bound to a module
-        self.unsafe = False
-        for n in ast.walk(tree):
-            if isinstance(n, ast.Import):
-                for a in n.names:
-                    self.unsafe |= a.name not in _PY_SAFE_MODULES
-                    local = a.asname or a.name.split(".")[0]
-                    self.imports[local] = a.name if a.asname else a.name.split(".")[0]
-                    self.modules.add(local)
-            elif isinstance(n, ast.ImportFrom):
-                self.unsafe |= n.level != 0 or n.module not in _PY_SAFE_MODULES
-                for a in n.names:
-                    self.unsafe |= a.name == "*"
-                    self.imports[a.asname or a.name] = f"{n.module}.{a.name}"
-            elif isinstance(n, ast.Assign):
-                for t in n.targets:
-                    if isinstance(t, ast.Name):
-                        self.values.setdefault(t.id, []).append(n.value)
-            elif isinstance(n, ast.arg):
-                self.values.setdefault(n.arg, []).append(None)    # a parameter: unknown
-            elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and not isinstance(
-                    self.parent.get(n), ast.Assign):
-                self.values.setdefault(n.id, []).append(None)     # a loop, a with: unknown
-
-    def qual(self, e) -> str:
-        """`os.path.join`, `shutil.copy` (also through `from shutil import copy`), or ''."""
-        ast = self.ast
-        if isinstance(e, ast.Name):
-            return self.imports.get(e.id, e.id)
-        if isinstance(e, ast.Attribute):
-            base = self.qual(e.value)
-            return f"{base}.{e.attr}" if base else ""
-        return ""
-
-    def fold(self, e, depth: int = 0) -> set:
-        """The possible string values of a path expression; _UNKNOWN marks unknown parts."""
-        ast = self.ast
-        if e is None or depth > 12:
-            return {_UNKNOWN}
-        d = depth + 1
-        if isinstance(e, ast.Constant):
-            return {e.value} if isinstance(e.value, str) else {_UNKNOWN}
-        if isinstance(e, ast.Name):
-            return self._fold_name(e.id, d)
-        if isinstance(e, ast.Subscript) and self.qual(e.value) == "sys.argv" \
-                and isinstance(e.slice, ast.Constant) and isinstance(e.slice.value, int):
-            i = e.slice.value
-            return {self.argv[i]} if 0 <= i < len(self.argv) else {_UNKNOWN}
-        if isinstance(e, ast.Call) and self.qual(e.func) in _PY_PATH_CTORS and e.args \
-                and not e.keywords:
-            return _join([self.fold(a, d) for a in e.args])
-        return {_UNKNOWN}
-
-    def _fold_name(self, name: str, d: int) -> set:
-        """Every value a name can hold: the union over its plain assignments. A name
-        bound any other way (a parameter, a loop, `with`) is unknown."""
-        sources = self.values.get(name, [])
-        if not sources or None in sources:
-            return {_UNKNOWN}
-        out = set().union(*(self.fold(v, d) for v in sources))
-        return out if len(out) <= _PY_MAX_VALUES else {_UNKNOWN}
-
-    def _write_mode(self, mode) -> bool:
-        ast = self.ast
-        return not (isinstance(mode, ast.Constant) and isinstance(mode.value, str)
-                    and not set(mode.value) & set("wax+"))
-
-    def targets(self, cwd: str):
-        """The folded path of every write, or None when the script cannot be analysed."""
-        ast = self.ast
-        out: list[str] = []
-        if self.unsafe:
-            return None
-        for n in ast.walk(self.tree):
-            name = n.attr if isinstance(n, ast.Attribute) else getattr(n, "id", "")
-            if name.startswith("__") and name not in ("__name__", "__file__"):
-                return None                           # __builtins__, os.__dict__[...]
-            if isinstance(n, ast.Attribute) and n.attr in _PY_MODULE_ATTRS \
-                    and self.qual(n) not in ("os.path",):
-                return None                           # shutil.os.replace(...)
-            if isinstance(n, ast.Name) and n.id in self.modules and not (
-                    isinstance(self.parent.get(n), ast.Attribute)
-                    and self.parent[n].value is n):
-                return None                           # `o = os`: a module as a value
-            q = self.qual(n)                          # "" for anything but a name or attribute
-            if q in _PY_DYNAMIC or q.startswith(_PY_DYNAMIC_PREFIXES):
-                return None
-            p = self.parent.get(n)
-            if q == "sys.argv" and not (
-                    isinstance(p, ast.Subscript) and p.value is n
-                    and isinstance(p.ctx, ast.Load) and isinstance(p.slice, ast.Constant)):
-                return None                           # sys.argv changed or passed around
-            called = isinstance(p, ast.Call) and p.func is n
-            writes = q in _PY_WRITE_FUNCS or q in _PY_OPENERS or q in _PY_RUNNERS or (
-                isinstance(n, ast.Attribute)
-                and n.attr in _PY_PATH_WRITES | _PY_PATH_MOVES | {"open"})
-            if writes and not called:
-                return None                           # `w = os.replace`: not followed
-            if not isinstance(n, ast.Call):
-                continue
-            q, f = self.qual(n.func), n.func
-            kw = {k.arg: k.value for k in n.keywords}
-            method = f.attr if isinstance(f, ast.Attribute) else ""
-            if (q in _PY_OPENERS or q in _PY_WRITE_FUNCS or q in _PY_RUNNERS
-                    or method in _PY_PATH_WRITES | _PY_PATH_MOVES | {"open"}) and (
-                    None in kw or any(isinstance(a, ast.Starred) for a in n.args)):
-                return None                           # open(*a), open(p, **kw): unseen
-            if q in _PY_OPENERS:
-                mode = n.args[1] if len(n.args) > 1 else kw.get("mode")
-                if mode is not None and self._write_mode(mode):    # no mode: read
-                    out += self.fold(n.args[0] if n.args else kw.get("file"))
-            elif q in _PY_WRITE_FUNCS:
-                for i in _PY_WRITE_FUNCS[q]:
-                    out += self.fold(n.args[i] if i < len(n.args) else None)
-            elif q in _PY_RUNNERS:
-                # cwd= moves relative paths, executable= replaces the program.
-                out += [_UNKNOWN] if kw.keys() & {"cwd", "executable"} else self._run_targets(
-                    n.args[0] if n.args else kw.get("args"), cwd,
-                    fed=bool(kw.keys() & {"input", "stdin", "shell"}))
-            elif not method or isinstance(f.value, ast.Name) and f.value.id in self.modules:
-                pass                                  # a module function: the tables above
-            elif method in _PY_PATH_WRITES:
-                out += self.fold(f.value)
-            elif method in _PY_PATH_MOVES and (method != "replace"      # str.replace takes two
-                                               or len(n.args) + len(n.keywords) == 1):
-                dest = n.args[:1] or [k.value for k in n.keywords
-                                      if k.arg in ("target", "target_dir")]
-                if dest:                              # d.copy(): a dict, not a path
-                    out += self.fold(f.value) | self.fold(dest[0])
-            elif method == "open":
-                mode = n.args[0] if n.args else kw.get("mode")
-                if mode is not None and self._write_mode(mode):
-                    out += self.fold(f.value)
-        return out
-
-    def _run_targets(self, cmd, cwd: str, fed: bool = False) -> list[str]:
-        """A command the script runs: the guards its shell form writes, a guard it only
-        runs (`python3 tools/check_x.py`), or _UNKNOWN when it cannot be read. A child
-        fed on stdin (input=, stdin=) may be fed a program, so only this repo's own
-        guard may take input."""
-        ast = self.ast
-        if isinstance(cmd, (ast.List, ast.Tuple)):
-            parts = [self.fold(x) for x in cmd.elts]
-            if len(parts) >= 2 and all(re.match(r"(?:.*/)?python[0-9.]*$", v) for v in parts[0]) \
-                    and all(_UNKNOWN not in v and _guarded_target(v, cwd) for v in parts[1]):
-                return []                             # running this repo's guard is not editing it
-            # Any other command passes only if its program is on a read-only list: a
-            # formatter, `git apply` or `patch` rewrites files the Bash scan cannot see
-            # (pre-push review 2026-10-21), so an allow-list, not more writer names.
-            if fed or not all(len(p) == 1 for p in parts):
-                return [_UNKNOWN]
-            words = [next(iter(p)) for p in parts]
-            head = os.path.basename(words[0])
-            sub = words[1] if len(words) > 1 else ""
-            read_only = head in _READ_ONLY_COMMANDS or (head == "git" and sub in _READ_ONLY_GIT)
-            return [""] if read_only and _UNKNOWN not in "".join(words) else [_UNKNOWN]
-        return [_UNKNOWN]          # a shell string (os.system, shell=True): not followed
-
-
-def _may_be_guard(value: str, cwd: str) -> bool:
+def _may_be_guard(value: str, cwd: str, wide: bool = False) -> bool:
     """Could this folded write target be a guard file of this repo? (_GUARD_HIT holds
     _UNKNOWN in its name, so it is caught below.)"""
     if _UNKNOWN not in value:
-        return _guarded_target(value, cwd)
+        return _guarded_target(value, cwd, wide=wide)
     base = value.rsplit("/", 1)[-1]
     return _UNKNOWN in base or bool(_GUARD_BASENAME.match(base)) or base in (
         "settings.json", "settings.local.json", "tools", ".claude", ".", "..", "")
 
 
-def _python_rewrites_a_guard(text: str, cwd: str, argv: list[str]) -> bool:
+def _python_rewrites_a_guard(text: str, cwd: str, argv: list[str], wide: bool = False) -> bool:
     import ast
     try:
         tree = ast.parse(text)
-        targets = _PyWrites(tree, argv).targets(cwd)
+        w = _PyWrites(tree, argv, own_guard=_guarded_target)
+        targets = w.targets(cwd)
     except (SyntaxError, ValueError, RecursionError):
         return True
-    return targets is None or any(_may_be_guard(t, cwd) for t in targets)
+    if targets is None:
+        return True
+    if w.strict and any(_UNKNOWN in t for t in targets):
+        return True                                   # newly analysable: every target known
+    return any(_may_be_guard(t, c, wide) for i, t in enumerate(targets)
+               for c in w.dirs_for(i, cwd))
 
 
-def _read_script(path: str, cwd: str) -> str:
+def _read_script(path: str, cwd: str, written: dict | None = None) -> str:
     """A script file an interpreter runs, unless it is a repo tool (mutation_check.py
-    rewrites guards by design, and tools/ is reviewed code)."""
+    rewrites guards by design, and tools/ is reviewed code), in the main checkout or in a
+    linked worktree of it (shell_writes.is_repo_tools_dir).
+
+    `written`: files an earlier command of the same call fills from a heredoc
+    (`cat > p.py <<'PY' ... PY` then `python3 p.py`). The file does not exist yet when
+    this hook runs, so its text is the heredoc's, wherever it lands (G3, 2026-11-28)."""
     full = os.path.abspath(os.path.join(cwd, os.path.expanduser(path)))
-    if os.path.dirname(full) == _TOOLS_DIR or not os.path.isfile(full):
+    if written and full in written:
+        return written[full]
+    # D4 (Nick 2026-11-29): this repo's tools/ in a linked worktree is the repo's own code,
+    # like main's (N11b, and the 608 file-source blocks in N13's replay).
+    from shell_writes import is_repo_tools_dir
+    if is_repo_tools_dir(os.path.dirname(full), _TOOLS_DIR) or not os.path.isfile(full):
         return ""
     try:
         with open(full, encoding="utf-8", errors="replace") as fh:
@@ -668,7 +545,48 @@ def _following_ops(command: str) -> list:
     return ops
 
 
-def bash_guard_writes(command: str, cwd: str = ".", _depth: int = 0) -> list[str]:
+def _heredoc_files(cmd, dirs: list, words: list, written: dict | None = None) -> dict:
+    """Files this command fills from a heredoc, by absolute path: `cat > f <<'X'`,
+    `cat >> f`, `tee [-a] f <<'X'`. An append is judged as the file's current text plus
+    the body. A target holding `$` or a backtick is keyed as spelled: the run that
+    follows usually spells it the same way (`cat > $T <<X` then `python3 $T`), and
+    _read_script looks it up by the same spelling (Fable round-2 P2: skipping it let
+    that pair pass)."""
+    bodies = [r.body for r in cmd.redirections
+              if r.op.lstrip("0123456789") in ("<<", "<<-") and r.body is not None]
+    lead = [w for w in words if not re.match(r"[A-Za-z_]\w*=", w)]
+    head = os.path.basename(lead[0]) if lead else ""
+    feeder = getattr(cmd, "fed_by", None)
+    if not bodies and head == "tee" and feeder is not None:
+        # `cat <<'X' | tee p.py`: the heredoc belongs to the cat that feeds tee (round-1
+        # review, Grok P1).
+        flead = [w for w in feeder.words if not re.match(r"[A-Za-z_]\w*=", w)]
+        if flead and os.path.basename(flead[0]) == "cat" \
+                and not [w for w in flead[1:] if not w.startswith("-")]:
+            bodies = [r.body for r in feeder.redirections
+                      if r.op.lstrip("0123456789") in ("<<", "<<-") and r.body is not None]
+    if not bodies:
+        return {}
+    outs: list[tuple[str, bool]] = []
+    if head in ("cat", "tee"):
+        outs += [(r.target, r.op.lstrip("0123456789") == ">>") for r in cmd.redirections
+                 if r.op.lstrip("0123456789") in (">", ">|", ">>") and r.target]
+    if head == "tee":
+        append = any(w in ("-a", "--append") for w in lead[1:])
+        outs += [(w, append) for w in lead[1:] if not w.startswith("-")]
+    body = "".join(bodies)
+    files: dict = {}
+    for target, append in outs:
+        for d in dirs:
+            full = os.path.abspath(os.path.join(d, os.path.expanduser(target)))
+            # An append adds to what an earlier heredoc of this call wrote (round-1
+            # review, Grok P1), else to what is on disk.
+            files[full] = (_read_script(full, d, written) if append else "") + body
+    return files
+
+
+def bash_guard_writes(command: str, cwd: str = ".", _depth: int = 0,
+                      _wide: bool = False) -> list[str]:
     """Guard files a Bash command would write, rename, delete or restore.
 
     Covers redirects, tee, sed -i, dd (via check_public_pii.extract_write_targets),
@@ -677,6 +595,23 @@ def bash_guard_writes(command: str, cwd: str = ".", _depth: int = 0) -> list[str
     tools/) that names a guard path and calls a write. Command strings a shell runs
     (`sh -c`, stdin, `$( )`) are followed. Added 2026-10-01: Bash was outside this
     hook entirely, and a scratchpad patch script rewrote shell_tokens.py unapproved.
+
+    `_wide` (2026-11-28, S9 package G). Off, each wide check below is skipped, but the
+    pass is NOT main's code line for line: the ruled reliefs run in it too (D4: a tools/
+    script of this repo's worktree is not read; D5: the shared _PyWrites folds f-strings
+    and tempfile). Fable r2 F7, 2026-11-29, corrected the earlier "every line it runs is
+    main's". On, it adds checks that can only find MORE guard writes; main() blocks when
+    either pass finds one, so the hook's decision is this pass OR the wide checks:
+      - N1/N12: a quoted bare guard name ('check_x.py', './check_x.py') in an INLINE
+        program (heredoc, -c, stdin) or a heredoc-written script triggers the Python
+        analysis. A script read from disk keeps main's pre-filter (restraint replay,
+        2026-11-28: widening it for disk files blocked 608 runs of repo tools from
+        linked worktrees).
+      - N8: a bare guard name behind `./` is a bare name.
+      - G3: a file filled from a heredoc earlier in the call (cat/tee, appends, a cat
+        feeding tee) is judged from that text AND from the disk, a union.
+      - Nested text ($( ), sh -c) is judged from every directory the walk resolved, as
+        well as from the start.
     """
     from check_public_pii import (_SHELLS, _all_command_positions, _stdin_texts,
                                   command_assignments, extract_write_targets,
@@ -686,10 +621,13 @@ def bash_guard_writes(command: str, cwd: str = ".", _depth: int = 0) -> list[str
         return []
     from shell_tokens import tokenize as sh_tokenize
     env = command_assignments(command)
-    hits = [t for t in extract_write_targets(command, env) if _guarded_target(t, cwd, env)]
+    hits = [t for t in extract_write_targets(command, env)
+            if _guarded_target(t, cwd, env, wide=_wide)]
     # Every directory a later Python program may run in: the start, plus each `cd` seen
     # (kept alongside the old ones, since a cd can fail). None: a cd we cannot resolve.
     cwds: list[str] | None = [cwd]
+    written: dict = {}                                # wide only: heredoc-filled files (G3)
+    expanded: set = set()                             # wide only: texts the shell expands
     try:
         literal = {t.text for t in sh_tokenize(command) if t.kind == "heredoc" and t.quoted}
     except Exception:
@@ -717,15 +655,43 @@ def bash_guard_writes(command: str, cwd: str = ".", _depth: int = 0) -> list[str
             moves = {os.path.basename(cmd.words[i]) for i in _all_command_positions(cmd.words)}
             chain = (chain if chain is not None and op in _CHAIN_OPS
                      and not moves & _MOVES_SHELL else None)
+        # Wide only: nested text is also judged from each directory a cd moved to (main
+        # judges it from the start cwd only); a union, so it can only add blocks.
+        runs_in = list(dict.fromkeys([cwd] + (here or []))) if _wide else [cwd]
+        # D7 / N19 (Nick 2026-11-29): a write is judged from the directories THIS command runs
+        # in (a certain `cd X &&` chain, else every directory seen), not only the start:
+        # `cd output && cp /tmp/x ../tools/check_y.py` passed main. Main's pass keeps the start
+        # cwd, and the decision is the OR of both. Not runs_in: after a certain `cd W &&` the
+        # start is not where the command runs (replay 1: `cd <worktree> && cp x tools/` read
+        # as main's tools/).
+        op_dirs = (here or [cwd]) if _wide else [cwd]
+        if _wide:
+            from shell_writes import simple_command_write_targets
+            hits += [t for t in simple_command_write_targets(cmd, env)
+                     if any(_guarded_target(t, c, env, wide=True) for c in op_dirs)]
         for inner in cmd.subs:
-            hits += bash_guard_writes(inner, cwd, _depth + 1)
+            for c in runs_in:
+                hits += bash_guard_writes(inner, c, _depth + 1, _wide)
         words = cmd.words
+        filled = _heredoc_files(cmd, here or [cwd], words, written) if _wide else {}
+        if filled:
+            written.update(filled)
+            if any(r.body is not None and r.body not in literal and re.search(r"[$`]", r.body)
+                   for r in cmd.redirections):
+                expanded.update(filled.values())      # the shell rewrites $ and ` first
         for i in sorted(_all_command_positions(words)):
             name = os.path.basename(words[i])
             rest = words[i + 1:]
             paths: list[str] = []
+            # (path, directory) pairs: a copy's destination depends on whether it is a
+            # directory WHERE the command runs, so each path is judged only from the directory
+            # it was read in (replay 2: `cp a b .` in a scratch dir since deleted kept '.' as a
+            # file name, which then read as the main checkout's root).
+            pairs: list[tuple[str, str]] = []
             if name in ("cp", "mv", "install", "ln", "gcp", "gmv"):
-                paths = _copy_like_paths(name, rest, cwd)
+                # D7 / N19: a copy's destination directory is read where the command runs
+                # (op_dirs; [cwd] in main's pass, so main is unchanged).
+                pairs = [(q, c) for c in op_dirs for q in _copy_like_paths(name, rest, c)]
             elif name in ("rm", "unlink", "truncate", "shred"):
                 paths = _non_options(rest)
             elif name == "git":
@@ -739,20 +705,29 @@ def bash_guard_writes(command: str, cwd: str = ".", _depth: int = 0) -> list[str
             elif name in ("perl", "ruby") and any(a.startswith("-i") or a.startswith("-pi")
                                                   for a in rest):
                 paths = _non_options(rest)
-            hits += [p for p in paths if _guarded_target(p, cwd, env)]
+            # D7 / N19: each operand from the directories this command runs in.
+            pairs += [(p, c) for c in op_dirs for p in paths]
+            hits += [p for p, c in dict.fromkeys(pairs)
+                     if _guarded_target(p, c, env, wide=_wide)]
             # env: a variable-held string runs too (`c='rm ...'; eval "$c"`, Grok
             # review of 2ffecb1, F3).
             for text in scripts_run_by(cmd, i, env):
-                hits += bash_guard_writes(text, cwd, _depth + 1)
+                for c in runs_in:
+                    hits += bash_guard_writes(text, c, _depth + 1, _wide)
             # `bash patch.sh` and `source patch.sh`: the file's commands run too
             # (Grok reviews of 88db514 F3 and 2ffecb1 F4).
             scripts = (_shell_script_files(rest) if name in _SHELLS
                        else rest[:1] if name in ("source", ".") else [])
             for script in scripts:
                 for c in here or [cwd]:               # the directory a cd moved to
-                    hits += bash_guard_writes(_read_script(script, c), c, _depth + 1)
+                    hits += bash_guard_writes(_read_script(script, c), c, _depth + 1, _wide)
+                    if _wide:                         # G3: the heredoc text too (a union)
+                        text = _read_script(script, c, written)
+                        if text != _read_script(script, c):
+                            hits += bash_guard_writes(text, c, _depth + 1, _wide)
             if _INTERPRETER.match(name):
                 texts = list(_stdin_texts(cmd))
+                disk: list = []                       # script sources read from disk
                 # Bash expands $ and backticks in an unquoted heredoc, a here-string and
                 # -c, so a program from there is analysed only if it has none. A heredoc
                 # whose delimiter was quoted is literal (the tokenizer's own flag).
@@ -781,15 +756,21 @@ def bash_guard_writes(command: str, cwd: str = ".", _depth: int = 0) -> list[str
                         argv = rest[k:]
                         break
                     if not a.startswith("-"):
-                        texts += [_read_script(a, c) for c in here or [cwd]]
+                        disk += [_read_script(a, c) for c in here or [cwd]]
+                        if _wide:                     # G3: the heredoc text too (a union)
+                            texts += [_read_script(a, c, written) for c in here or [cwd]
+                                      if _read_script(a, c, written) != _read_script(a, c)]
                         argv = rest[k:]
                         break
                 py_argv = [_one_value(w, env) for w in argv] if name.startswith("python") \
                     else None
+                # Inline programs and heredoc-written scripts get the wide pre-filter; a
+                # script read from disk keeps main's (texts vs disk).
                 if any(_script_rewrites_a_guard(
-                        t, c, None if here is None or t in expandable and re.search(r"[$`]", t)
-                        else py_argv)
-                        for t in texts for c in (here or [cwd])):
+                        t, c, None if here is None or t in expanded
+                        or t in expandable and re.search(r"[$`]", t) else py_argv,
+                        wide=_wide and t not in disk)
+                        for t in texts + disk for c in (here or [cwd])):
                     hits.append(f"{name} script naming a guard path")
     return list(dict.fromkeys(hits))
 
@@ -812,11 +793,19 @@ def main() -> None:
         if approved_in_command(command):
             sys.exit(0)
         cwd = p.data.get("cwd") or os.getcwd()
+        cwd = cwd if isinstance(cwd, str) else "."
         try:
-            hits = bash_guard_writes(command, cwd if isinstance(cwd, str) else ".")
+            hits = bash_guard_writes(command, cwd)          # main's judgement, unchanged
         except Exception as e:                    # fail open, like every other path
             print(f"check_guard_edit_approval.py error (allowing): {e}", file=sys.stderr)
-            sys.exit(0)
+            hits = []
+        # The wide checks (2026-11-28, S9) can only ADD a block: the decision is main's
+        # decision OR theirs. An error in them leaves main's decision standing.
+        try:
+            hits = list(dict.fromkeys(hits + bash_guard_writes(command, cwd, _wide=True)))
+        except Exception as e:
+            print(f"check_guard_edit_approval.py wide check error (main's verdict "
+                  f"stands): {e}", file=sys.stderr)
         if hits:
             print(MESSAGE.format(path=", ".join(hits), env=OVERRIDE_ENV), file=sys.stderr)
         sys.exit(2 if hits else 0)
@@ -825,8 +814,14 @@ def main() -> None:
         sys.exit(0)
 
     path = p.file_path
+    cwd = p.data.get("cwd") if isinstance(p.data, dict) else None
 
-    if not is_guarded(path):
+    try:
+        guarded = is_repo_guard(path, cwd if isinstance(cwd, str) else "")
+    except Exception as e:                        # fail open, like every other path
+        print(f"check_guard_edit_approval.py error (allowing): {e}", file=sys.stderr)
+        sys.exit(0)
+    if not guarded:
         sys.exit(0)
 
     print(MESSAGE.format(path=path, env=OVERRIDE_ENV), file=sys.stderr)

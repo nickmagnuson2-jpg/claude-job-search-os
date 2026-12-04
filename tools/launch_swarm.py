@@ -13,7 +13,10 @@ requirements are checked here, before any window opens.
 
 WHAT brief_check REQUIRES (framework/templates/overnight-brief.md is the shape):
   * an `Organizer: **<name>**` line equal to --org, a `Standby org: **<name>**` line and a
-    `Needs Nick:` line, and output/<run>/NEEDS-NICK.md existing next to the brief;
+    `Needs owner:` line (or the legacy label built from the owner's first name, see
+    needs_legacy), and output/<run>/NEEDS-OWNER.md (or the legacy file) next to the brief;
+  * a `Job-search output: <what the run produces that the search uses>` line above the first
+    heading, not none and not a placeholder (owner ruling, 2026-11-29);
   * the headings Ranked backlog, Rules for every session, Sections and Close-out: run
     metrics, with the backlog before the sections;
   * rules numbered 1 to 18 under Rules for every session;
@@ -25,7 +28,11 @@ WHAT brief_check REQUIRES (framework/templates/overnight-brief.md is the shape):
 
   * a Codex (family openai) AND a Grok (family xai) review of the brief's CURRENT text in
     tools/.cross-model-ledger.jsonl, with every finding on those rows dispositioned
-    (review_check, below).
+    (review_check, below). While the gate's Grok-outage stand-in is active
+    (cross_model_gate.FABLE_STANDIN_UNTIL), a Fable row fills the one missing slot, Grok's or
+    Codex's (with_standin). While the sole-reviewer window is active
+    (cross_model_gate.FABLE_SOLE_UNTIL, owner ruling 2026-11-29, until 2026-12-05), a Fable row
+    fills both slots.
 
 THE REVIEW CHECK. On 2026-11-24 a brief passed every check above while Codex and Grok had
 both found the same P0 in it (ledger 1323/1324 F1); the checks read form, not substance.
@@ -56,17 +63,21 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shlex
 import subprocess
 import sys
 import time
+from datetime import datetime
 from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # so `import tools.<name>` finds siblings too (S2b, 2026-11-25)
 import cross_model_gate as cmg  # tools/ is sys.path[0] when this runs as a script
 from finding_write import read_lines
+from vault_paths import main_checkout
+import design_checklist  # the 13 items: one definition, read at launch and at landing
 
 REQUIRED_HEADINGS = ("Ranked backlog", "Rules for every session", "Sections", "Close-out: run metrics")
 RULE_COUNT = 18
@@ -74,6 +85,67 @@ LOGGING_BLOCK_MARK = "LOGGING IS MANDATORY"
 SECTION_RE = re.compile(r"^### ([SL]\d+): (.*?)\s*$", re.M)
 PLACEHOLDER_RE = re.compile(r"<[^<>\n]+>")
 MOVES = {"conversations", "applications", "speed"}
+# Outcome-first (owner ruling, 2026-11-27, knowledge-base.md next item; S5 2026-11-28). A section must
+# say what it moves, how that was measured before, and what it must reach. These are fields a
+# schema demands: brief_check refuses the launch without them.
+# The owner label (ORG 11, 2026-11-29: owner tokens leave the public template). NEEDS_FIELD and
+# NEEDS_FILE are the one definition. Briefs written before the rename used a label built from
+# the owner's first name; needs_legacy() builds that spelling at run time from the gitignored
+# profile (facts.owner_first, as calibration and run_metrics do), so this file names no owner.
+# With no profile (a fresh clone) there is no legacy label. A later run removes the alias.
+NEEDS_FIELD = "Needs owner"
+NEEDS_FILE = "NEEDS-OWNER.md"
+
+
+def needs_legacy(root: Path | None = None) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(legacy labels, legacy file names), built from the profile under `root` (default: this
+    repo). Both empty when the profile or its Name line is missing."""
+    import facts  # noqa: PLC0415 (read at call time; facts reads the gitignored profile)
+    first = facts.owner_first(Path(LEDGER_ROOT if root is None else root))
+    if not first:
+        return (), ()
+    return (f"Needs {first.capitalize()}",), (f"NEEDS-{first.upper()}.md",)
+
+
+def needs_labels_re(root: Path | None = None) -> str:
+    """The Needs header labels a brief may use, as a regex alternation."""
+    return "|".join(re.escape(x) for x in (NEEDS_FIELD,) + needs_legacy(root)[0])
+
+
+SECTION_FIELDS = ("Outcome", "Baseline", "Target", NEEDS_FIELD, "Governing workstream", "Requires")
+# Every brief names the job-search output its run produces (owner ruling, 2026-11-29). One
+# run-level line above the first
+# heading; brief_check refuses it missing, empty, a placeholder, or none.
+JOB_OUTPUT_FIELD = "Job-search output"
+JOB_OUTPUT_NONE_RE = re.compile(r"^\s*(?:none|n/?a|nothing|-+)(?![\w/])", re.I)
+# The value may not start with "(": "`cmd` = (run 2026-01-01)" has a date and no value (Codex S5 r1 1.F2).
+# Any command whose value starts with "(" is refused, so a later well-formed fragment cannot
+# carry a malformed one (Codex S5 r2 F2). Not anchored to the first command: a real Baseline
+# may open with a command and prose ("`cmd`, run from the main checkout: lists 10 of 12").
+BASELINE_RE = re.compile(r"`[^`]+`\s*=\s*[^\s(]")
+BASELINE_BAD_RE = re.compile(r"`[^`]+`\s*=\s*\(")
+DATE_RE = re.compile(r"\b\d{4}-\d\d-\d\d\b")
+WORKSTREAM_RE = re.compile(r"`(data/workstreams/[^`]+\.md)`")
+PREMISE_RE = re.compile(r"^`([^`]+)`\s*=\s*(.+?)\s*$")
+# Absolute program paths a Premise may call: /usr/bin/grep is how this repo bypasses the
+# gitignore-blind grep wrapper (CLAUDE.md), so programs are allowed and data paths are not.
+PROGRAM_DIRS = ("/bin/", "/usr/bin/", "/usr/local/bin/", "/opt/homebrew/bin/")
+PREMISE_TIMEOUT = 30          # seconds; a Premise is a quick count, not a job
+PREMISE_OUTPUT_CAP = 2000     # characters of output kept for the comparison and the message
+# The token scan is lexical; /bin/sh follows symlinks, $(...), $HOME and cd at run time, so the
+# Premise runs under a kernel profile, and no Premise runs without one (Codex S5 r1 1.F1).
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+# Reads of file DATA are denied by default and allowed only here, plus the root and its git
+# common dir (Codex S5 r2 F1: a deny list of four trees left /etc readable). Metadata stays
+# readable so paths resolve. /bin/sh aborts (rc 134) without "/" and /private/var/select.
+SANDBOX_READ_DATA = (("literal", "/"), ("subpath", "/usr"), ("subpath", "/bin"),
+                     ("subpath", "/sbin"), ("subpath", "/System"), ("subpath", "/Library"),
+                     ("subpath", "/opt/homebrew"), ("subpath", "/dev"),
+                     ("subpath", "/private/var/db/dyld"), ("subpath", "/private/var/select"),
+                     ("subpath", "/private/var/db/timezone"),
+                     ("literal", "/private/etc/localtime"))
+# A Done when that writes these needs the owner (rule 3, hard limits): it must name a Needs owner row.
+OWNER_ONLY_RE = re.compile(r"(?<![\w/])(?:data|memory)/|\binstall", re.I)
 TEMPLATE = Path(__file__).resolve().parents[1] / "framework" / "templates" / "overnight-brief.md"
 LEDGER_ROOT = Path(__file__).resolve().parents[1]
 REVIEW_FAMILIES = {"openai": "codex", "xai": "grok"}  # family -> the /verify model that supplies it
@@ -113,10 +185,12 @@ class Section:
 class Brief:
     org: str | None
     standby: str | None
-    needs_nick: str | None
+    needs_owner: str | None
+    job_output: str | None
     headings: list
     sections: list
     text: str
+    needs_label: str = NEEDS_FIELD   # the label this brief used (new, or a legacy one)
 
 
 def _strip_comments(text: str) -> str:
@@ -124,7 +198,8 @@ def _strip_comments(text: str) -> str:
 
 
 def _field(body: str, name: str) -> str | None:
-    m = re.search(rf"^- \*\*{re.escape(name)}:\*\*\s*(.*)$", body, re.M)
+    # [ \t]*, not \s*: \s crossed the newline, so an empty field read the next line (Fable r2 F1).
+    m = re.search(rf"^- \*\*{re.escape(name)}:\*\*[ \t]*(.*)$", body, re.M)
     return m.group(1).strip() if m and m.group(1).strip() else None
 
 
@@ -141,7 +216,9 @@ def parse_brief(text: str) -> Brief:
     text = _strip_comments(text)
     org = re.search(r"^Organizer: \*\*([^*]+)\*\*", text, re.M)
     standby = re.search(r"^Standby org: \*\*([^*]+)\*\*", text, re.M)
-    needs = re.search(r"^Needs Nick: `([^`]+)`", text, re.M)
+    needs = re.search(rf"^({needs_labels_re()}): `([^`]+)`", text, re.M)
+    head = text.split("\n## ", 1)[0]   # run-level lines sit above the first heading
+    job = re.search(rf"^{re.escape(JOB_OUTPUT_FIELD)}:[ \t]*(.*)$", head, re.M)
     headings = re.findall(r"^## (.+?)\s*$", text, re.M)
     sections_block = _h2_block(text, "Sections")
     sections = []
@@ -159,7 +236,9 @@ def parse_brief(text: str) -> Brief:
             workarounds=_field(body, "Workarounds")))
     return Brief(org=org.group(1).strip() if org else None,
                  standby=standby.group(1).strip() if standby else None,
-                 needs_nick=needs.group(1) if needs else None,
+                 needs_owner=needs.group(2) if needs else None,
+                 needs_label=needs.group(1) if needs else NEEDS_FIELD,
+                 job_output=job.group(1).strip() if job else None,
                  headings=headings, sections=sections, text=text)
 
 
@@ -204,15 +283,66 @@ def _open(row: dict) -> list:
             if isinstance(f, dict) and not (f.get("disposition") or "").strip()]
 
 
+# The lines an org change rewrites. A review of the brief still covers it when only these
+# differ, since brief_check checks the Organizer line against --org on its own (evidence report
+# 112826, friction: every org change voided the reviews and L6 was opened by hand). Standby is
+# NOT here: a standby line can carry handover content (org 9f ruling, 2026-11-28).
+# Only the org's NAME is exempt, never the rest of the line: deleting the whole line let text
+# appended to it, or a new Org address line, launch unreviewed (Grok r1 F3, 2026-11-28).
+ORGANIZER_NAME_RE = re.compile(r"^(Organizer: \*\*)[^*\n]+(\*\*)", re.M)
+ORG_ADDRESS_LINE_RE = re.compile(r"^Org address:.*$", re.M)
+ORG_TOKEN_RE = re.compile(r"(?:\S+ )?\[[0-9a-f]{6}\]")
+
+
+def review_text(text: str) -> str:
+    """The brief text a review is matched on: stripped, with the org's name on the Organizer
+    line and its session tokens on an Org address line replaced by ORG. Everything else on
+    those lines, and any added line, is still compared."""
+    t = ORGANIZER_NAME_RE.sub(r"\1ORG\2", text.strip())
+    t = ORG_ADDRESS_LINE_RE.sub(lambda m: ORG_TOKEN_RE.sub("ORG", m.group(0)), t)
+    return t.strip()
+
+
 def framed_briefs(row: dict) -> list:
-    """The stripped brief text a review row carries between its START/END markers, if any."""
+    """The brief text a review row carries between its START/END markers, if any, as review_text."""
     m = BRIEF_FRAME_RE.search(row.get("target") or "")
-    return [m.group(1).strip()] if m else []
+    return [review_text(m.group(1))] if m else []
+
+
+def with_standin(have: set) -> set:
+    """The families a brief's reviews count as, with the gate's outage stand-in applied.
+
+    One rule for briefs and pushes (cross_model_gate.families_cover): while
+    cmg.fable_standin_active() (the owner's dated ruling), a Fable (author-family) row fills ONE
+    missing review slot, Grok's (11-26) or Codex's (11-28, "let fable fill in for codex as
+    well"), and only when the other review family is present. While cmg.fable_sole_active()
+    (owner ruling 2026-11-29, L1 c: Codex and Grok both out, until 2026-12-05), a Fable row fills
+    every missing slot, so Fable alone clears a brief; on 2026-12-06 the one-slot rule
+    returns."""
+    if cmg.AUTHOR_FAMILY not in have:
+        return have
+    missing = set(REVIEW_FAMILIES) - have
+    # Sole-reviewer window (cmg.FABLE_SOLE_UNTIL, owner ruling 2026-11-29: Codex and Grok out):
+    # Fable fills every missing slot. Off on 2026-12-06, when the one-slot rule below holds.
+    if cmg.fable_sole_active():
+        return have | missing
+    if not cmg.fable_standin_active():
+        return have
+    if len(missing) == 1:
+        return have | missing
+    return have
+
+
+def standin_slot(have: set) -> str | None:
+    """The model(s) whose slot Fable filled for this set of families, or None. Two filled
+    slots (sole window) name both, in a fixed order (Fable standin-1205 F5)."""
+    filled = with_standin(have) - have
+    return " and ".join(REVIEW_FAMILIES[f] for f in sorted(filled)) if filled else None
 
 
 def review_check(text: str, ledger_root: Path, brief_path: Path | None = None) -> list:
     """Every reason the ledger does not show this brief text reviewed and dispositioned."""
-    body = text.strip()
+    body = review_text(text)
     rows, corrupt = _ledger_rows(ledger_root)
     if corrupt:
         return [f"{cmg.ledger_path(ledger_root)} has {corrupt} unreadable line(s); "
@@ -221,7 +351,7 @@ def review_check(text: str, ledger_root: Path, brief_path: Path | None = None) -
                 if body and body in framed_briefs(r)
                 and not r.get("waived") and cmg.row_is_usable(r)]
     problems = []
-    have = {cmg.row_model(r) for _, r in covering}
+    have = with_standin({cmg.row_model(r) for _, r in covering})
     for fam, model in REVIEW_FAMILIES.items():
         if fam not in have:
             problems.append(f"no {model} review (family {fam}) in the cross-model ledger covers this brief's "
@@ -236,7 +366,7 @@ def review_check(text: str, ledger_root: Path, brief_path: Path | None = None) -
 
 def review_warnings(text: str, ledger_root: Path) -> list:
     """Open P0s on reviews of an EARLIER text of this brief (same title line). Not blocking."""
-    body = text.strip()
+    body = review_text(text)
     title = next((ln for ln in body.splitlines() if ln.startswith("# ")), None)  # None matches no line
     out = []
     for n, r in _ledger_rows(ledger_root)[0]:
@@ -246,7 +376,253 @@ def review_warnings(text: str, ledger_root: Path) -> list:
                 if f.get("severity") == "P0":
                     out.append(f"open P0 {n}.{f.get('id')} ({r.get('model', '?')}) on a review of an earlier "
                                f"text of this brief: {f.get('summary', '')[:160]}")
+    have = {cmg.row_model(r) for _, r in _ledger_rows(ledger_root)[0]
+            if body and body in framed_briefs(r) and not r.get("waived") and cmg.row_is_usable(r)}
+    slot = standin_slot(have)
+    if slot and " and " in slot:
+        out.append(f"Fable filled both review slots on this brief (Codex and Grok out; sole-reviewer "
+                   f"ruling, cross_model_gate.FABLE_SOLE_UNTIL = {cmg.FABLE_SOLE_UNTIL})")
+    elif slot:
+        out.append(f"Fable stood in for {slot.capitalize()} on this brief ({slot.capitalize()}-outage ruling, "
+                   f"cross_model_gate.FABLE_STANDIN_UNTIL = {cmg.FABLE_STANDIN_UNTIL})")
     return out
+
+
+def repo_root_of(brief: Path, fallback: Path) -> Path:
+    """The checkout the brief lives in: the nearest ancestor holding a .git entry (a linked
+    worktree has a .git FILE). A worktree copy of this tool then still checks the main
+    checkout's data/ and branches, where the brief is. `fallback` when none is found."""
+    for d in Path(brief).resolve().parents:
+        if (d / ".git").exists():
+            return d
+    return Path(fallback)
+
+
+def _branches(root: Path) -> set:
+    r = subprocess.run(["git", "-C", str(root), "for-each-ref", "--format=%(refname:short)",
+                        "refs/heads"], capture_output=True, text=True, env=_git_env())
+    return set(r.stdout.split()) if r.returncode == 0 else set()
+
+
+def _git_env() -> dict:
+    # Every GIT_* of the caller removed, so an exported GIT_DIR cannot point the check at
+    # another repository.
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
+def _requires_problems(sid: str, requires: str, root: Path) -> list:
+    """Requires: 'none', or a first clause naming branches that must already be on main.
+    Clauses after a ';' are in-run dependencies (another section's branch READY) and are
+    not checked here (Fable 1665 F4)."""
+    first = requires.split(";", 1)[0]
+    if re.fullmatch(r"\s*none\.?\s*", first, re.I):
+        return []
+    known = _branches(root)
+    # Trailing sentence punctuation is not part of a branch name ("a and b." checks b; Fable
+    # S5 r1 F1). A misspelled name is still dropped (parked: name branches in backticks).
+    words = [w.rstrip(".,;:") for w in re.findall(r"[A-Za-z0-9][\w./-]*", first)]
+    named = [w for w in words if w in known and w != "main"]
+    if not named:
+        return [f"{sid}: Requires names no local branch and is not 'none' ({first.strip()!r}); "
+                f"name the branches that must be on main, or write none"]
+    out = []
+    for b in named:
+        r = subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", b, "main"],
+                           capture_output=True, env=_git_env())
+        if r.returncode != 0:
+            out.append(f"{sid}: Requires names {b}, which is not an ancestor of main")
+    return out
+
+
+def _premise_refusal(cmd: str, root: Path) -> str | None:
+    """Why a Premise command may not run, or None. It runs through a subprocess, where no
+    PreToolUse guard sees it (org 2f, 2026-11-27), so the guards' boundaries are applied
+    here: never the sealed sibling, never an env file, never a path outside the repo."""
+    if re.search(r"sealed", cmd, re.I):
+        return "names the sealed directory"
+    if re.search(r"(^|[\s/'\"=])\.env", cmd):
+        return "names an env file"
+    for tok in re.findall(r"[^\s'\";|&<>()]+", cmd):
+        if tok.startswith("~") or ".." in tok.split("/"):
+            return f"names a path outside the repo ({tok})"
+        if tok.startswith("/") and not tok.startswith(PROGRAM_DIRS):
+            try:
+                Path(tok).resolve().relative_to(root.resolve())
+            except ValueError:
+                return f"names a path outside the repo ({tok})"
+    return None
+
+
+def _sandbox_profile(root: Path) -> str:
+    """File data readable only in system program trees, the root and its git common dir;
+    never an env file; no writes except /dev/null. A rule on a specific operation beats a
+    file-read* rule whatever the order, so every read rule here names file-read-data."""
+    real = root.resolve()
+    allow = [real]
+    # The common git dir, from the one main-checkout resolver (test_main_checkout_single_source).
+    common = main_checkout(real) / ".git"
+    if common.is_dir():
+        allow.append(common.resolve())
+    q = lambda s: '"' + str(s).replace("\\", "\\\\").replace('"', '\\"') + '"'
+    reads = [f"({kind} {q(path)})" for kind, path in SANDBOX_READ_DATA]
+    reads += [f"(subpath {q(a)})" for a in allow]
+    return ("(version 1)(allow default)"
+            "(deny file-read-data)"
+            f"(allow file-read-data {' '.join(reads)})"
+            '(deny file-read-data (regex #"/\\.env[^/]*$"))'
+            "(deny file-write*)"
+            '(allow file-write* (literal "/dev/null"))')
+
+
+def _premise_problems(sid: str, premise: str, root: Path) -> list:
+    m = PREMISE_RE.match(premise)
+    if not m:
+        return [f"{sid}: Premise must read '`<command>` = <value>' ({premise!r})"]
+    cmd, want = m.group(1), m.group(2).strip()
+    why = _premise_refusal(cmd, root)
+    if why:
+        return [f"{sid}: Premise not run: the command {why}"]
+    if not os.access(SANDBOX_EXEC, os.X_OK):
+        return [f"{sid}: Premise not run: {SANDBOX_EXEC} is missing, and a Premise runs only "
+                f"inside the sandbox"]
+    env = dict(_git_env(), GIT_CONFIG_GLOBAL="/dev/null")
+    try:
+        r = subprocess.run([SANDBOX_EXEC, "-p", _sandbox_profile(root), "/bin/sh", "-c", cmd],
+                           cwd=str(root.resolve()), capture_output=True, text=True,
+                           timeout=PREMISE_TIMEOUT, env=env)
+    except subprocess.TimeoutExpired:
+        return [f"{sid}: Premise command timed out after {PREMISE_TIMEOUT}s: {cmd}"]
+    got = (r.stdout or "")[:PREMISE_OUTPUT_CAP].strip()
+    if got != want:
+        return [f"{sid}: Premise claims {want!r} but the command prints {got[:200]!r}: {cmd}"]
+    return []
+
+
+def section_field_problems(s: "Section", root: Path) -> list:
+    """The Outcome-first fields of one section (S5, 2026-11-28)."""
+    out = []
+    values = {name: _field(s.body, name) for name in SECTION_FIELDS}
+    for old in needs_legacy()[0]:
+        values[NEEDS_FIELD] = values[NEEDS_FIELD] or _field(s.body, old)
+    for name, v in values.items():
+        if not v:
+            out.append(f"{s.id}: no '- **{name}:**' line")
+    base = values["Baseline"]
+    if base and (BASELINE_BAD_RE.search(base) or not (BASELINE_RE.search(base)
+                                                   and DATE_RE.search(base))):
+        out.append(f"{s.id}: Baseline needs a backticked command, the value it printed and the "
+                   f"date it ran ('`<cmd>` = <value> (run YYYY-MM-DD ...)')")
+    ws = values["Governing workstream"]
+    if ws:
+        paths = WORKSTREAM_RE.findall(ws)
+        if not paths:
+            out.append(f"{s.id}: Governing workstream names no `data/workstreams/<file>.md`")
+        for rel in paths:
+            if not (root / rel).is_file():
+                out.append(f"{s.id}: Governing workstream {rel} does not exist")
+    if values["Requires"]:
+        out += _requires_problems(s.id, values["Requires"], root)
+    owner = values[NEEDS_FIELD]
+    if s.done_when and owner and re.fullmatch(r"\s*none\.?\s*", owner, re.I) \
+            and OWNER_ONLY_RE.search(s.done_when):
+        out.append(f"{s.id}: Done when names data/, memory/ or an install, which needs the "
+                   f"owner, but {NEEDS_FIELD} is none")
+    premise = _field(s.body, "Premise")
+    if len(re.findall(r"^- \*\*Premise:\*\*", s.body, re.M)) > 1:
+        # _field reads the first line only, so a second claim would go unchecked (Fable S5 r1 F2).
+        out.append(f"{s.id}: more than one Premise line; one Premise per section")
+    elif premise:
+        out += _premise_problems(s.id, premise, root)
+    return out
+
+
+# ---------------------------------------------------------------- lesson dispositions
+# L3 unit 7 (swarm 120226; Nick 2026-12-02 14:22 item 5): the next swarm cannot launch while an
+# EARLIER swarm left a lesson with no disposition. "Earlier" is by date: the lesson's swarm id
+# (learning_ledger.swarm_date) against the launching brief's folder date, so Run 2 of a swarm is
+# never blocked by its own Run 1 lessons (org job-search-70, 2026-12-02). Rows of swarms dated before
+# learning_ledger.DISPOSITION_REQUIRED_FROM are exempt by id (org note 2199.F12). The vocabulary
+# and the reader are imported, never copied.
+# A same-day second swarm takes a letter (swarm-112926b, lessons-1129b): Fable diff F1.
+_BRIEF_FOLDER_RE = re.compile(r"^(?:swarm|overnight)-(\d{2})(\d{2})(\d{2})([a-z]?)$")
+
+
+def swarm_key(date: str, letter: str = "") -> tuple:
+    """The order of swarms: by date, then by letter, with no letter first (1203 < 1203b <
+    1203c). Comparing dates alone let a same-day lettered swarm launch past the unlettered
+    swarm's undisposed rows (Fable 2222.F1, P0, org ruling 2026-12-02)."""
+    return (date, letter)
+
+
+def _id_letter(swarm_id: str) -> str:
+    m = re.fullmatch(r"\d{4}([a-z]?)", str(swarm_id or ""))
+    return m.group(1) if m else ""
+
+
+def launch_key(brief: Path) -> tuple | None:
+    """swarm_key of the brief's folder (output/swarm-MMDDYY[x]/ or output/overnight-MMDDYY[x]/),
+    else None. The path is resolved, so a relative brief.md still reads its folder (F2)."""
+    m = _BRIEF_FOLDER_RE.match(Path(brief).resolve().parent.name)
+    if not m:
+        return None
+    import datetime as _dt
+    try:
+        d = _dt.date(2000 + int(m.group(3)), int(m.group(1)), int(m.group(2))).isoformat()
+    except ValueError:
+        return None
+    return swarm_key(d, m.group(4))
+
+
+def launch_date(brief: Path) -> str | None:
+    """ISO date of the brief's folder, else None."""
+    k = launch_key(brief)
+    return k[0] if k else None
+
+
+def lesson_problems(brief: Path, root: Path) -> list:
+    """One problem naming every undisposed lesson of an earlier swarm, or []."""
+    import learning_ledger as ll
+    import swarm_lessons_write as sw
+    key = launch_key(brief)
+    when = key[0] if key else None
+    rows = [r for r in sw.undisposed(root)
+            if key is None
+            or swarm_key(ll.swarm_date(r["swarm"], r["at"]), _id_letter(r["swarm"])) < key]
+    problems = []
+    # Fail closed (Codex 2207.F1, org ruling 2026-12-02): a row nobody can read cannot show a
+    # disposition, so an earlier swarm's corrupt row refuses the launch like an undisposed one.
+    # The swarm is the FOLDER's id, dated against the launch (or today, for an undated brief).
+    import datetime as _dt
+    ref_day = when or _dt.date.today().isoformat()
+    bad = []
+    for r in sw.invalid_rows(root):
+        d = ll.swarm_date(r["swarm"], ref_day)
+        # A folder id nobody can date (lessons-1302) cannot be shown to be exempt, so it
+        # refuses too (Fable diff F4): fail closed, as for the row itself.
+        if not d or (d >= ll.DISPOSITION_REQUIRED_FROM
+                      and (key is None or swarm_key(d, _id_letter(r["swarm"])) < key)):
+            bad.append(r)
+    if bad:
+        where = "; ".join(f"lessons-{r['swarm']}/lessons.jsonl:{r['line']} ({r['reason'][:80]})"
+                          for r in bad[:5])
+        problems.append(f"{len(bad)} lesson row(s) are unreadable or invalid, so their "
+                        f"disposition cannot be read: {where}. The file is append-only: do not "
+                        f"edit it (a changed lesson line also detaches its dispose events). "
+                        f"Run PYTHONIOENCODING=utf-8 python3 tools/swarm_lessons_write.py "
+                        f"check and take each line to the swarm's org or to Nick")
+    if not rows:
+        return problems
+    swarms = sorted({r["swarm"] for r in rows})
+    first = "; ".join(f"lessons-{r['swarm']}/lessons.jsonl:{r['line']} ({r['session']})"
+                      for r in rows[:5])
+    scope = ("the brief folder has no date (swarm-MMDDYY), so every swarm since "
+             f"{ll.DISPOSITION_REQUIRED_FROM} is checked" if when is None
+             else f"swarms before {when}{key[1]}")
+    return problems + [f"{len(rows)} lesson row(s) of {', '.join(swarms)} have no disposition ({scope}): "
+            f"{first}. Dispose each: PYTHONIOENCODING=utf-8 python3 tools/swarm_lessons_write.py "
+            f"dispose --swarm <S> --line <N> --session <name-ref> --disposition "
+            f"<{'|'.join(ll.DISPOSITION_KINDS)}> --detail '<rule file, reason or evidence>' "
+            f"(or tools/learning_ledger.py dispose for a markdown lesson)"]
 
 
 def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Path | None = None) -> list:
@@ -255,6 +631,7 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
     raw = path.read_text()
     b = parse_brief(raw)
     problems = []
+    root = repo_root_of(path, LEDGER_ROOT if ledger_root is None else ledger_root)
 
     if b.org is None:
         problems.append("no 'Organizer: **<name>**' line")
@@ -262,10 +639,21 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
         problems.append(f"Organizer line names {b.org!r} but the launch names --org {org!r}")
     if b.standby is None:
         problems.append("no 'Standby org: **<name>**' line")
-    if b.needs_nick is None:
-        problems.append("no 'Needs Nick: `<path>`' line")
-    if not (path.parent / "NEEDS-NICK.md").is_file():
-        problems.append(f"{path.parent / 'NEEDS-NICK.md'} does not exist; create it before any window opens")
+    if b.needs_owner is None:
+        problems.append(f"no '{NEEDS_FIELD}: `<path>`' line")
+    legacy_labels, legacy_files = needs_legacy()
+    if not any((path.parent / f).is_file() for f in (NEEDS_FILE,) + legacy_files):
+        # Named in the brief's own vocabulary: a legacy-label brief is told its legacy file.
+        legacy = b.needs_label in legacy_labels
+        want = legacy_files[legacy_labels.index(b.needs_label)] if legacy else NEEDS_FILE
+        problems.append(f"{path.parent / want} does not exist; create it before any window opens")
+    if b.job_output is None:
+        problems.append(f"no '{JOB_OUTPUT_FIELD}: <what this run produces that the search "
+                        f"uses>' line above the first heading")
+    elif not b.job_output or JOB_OUTPUT_NONE_RE.match(b.job_output) \
+            or PLACEHOLDER_RE.search(b.job_output):
+        problems.append(f"{JOB_OUTPUT_FIELD} is {b.job_output!r}: name what this run produces "
+                        f"that the job search uses (none is refused, owner ruling 2026-11-29)")
 
     for h in REQUIRED_HEADINGS:
         if h not in b.headings:
@@ -321,23 +709,29 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
             problems.append(f"{s.id}: no '- **Log file:**' line with a backticked path")
         if not s.done_when:
             problems.append(f"{s.id}: no '- **Done when:**' line")
-        # A workaround needs a filed source fix in the same report (Nick, 2026-11-25: "always
+        # A workaround needs a filed source fix in the same report (owner, 2026-11-25: "always
         # fix at the source"). Required here so the line is a gate, not template prose.
         if not s.workarounds:
             problems.append(f"{s.id}: no '- **Workarounds:**' line")
         for p in re.findall(r"`([^`]+)`", s.owns or ""):
             owners.setdefault(p, []).append(s.id)
+        problems += section_field_problems(s, root)
+        problems += design_checklist.section_problems(s.id, s.body, s.done_when)
     for p, ids in owners.items():
         if len(ids) > 1:
             problems.append(f"{p} is owned by more than one section: {', '.join(ids)}")
 
+    head = b.text.split("\n## ", 1)[0]   # the run-level lines sit above the first heading
+    problems += design_checklist.run_problems(head)
+
     checked = "\n".join(
-        [ln for ln in b.text.splitlines() if re.match(r"^(# |Organizer:|Standby org:|Needs Nick:)", ln)]
+        [ln for ln in b.text.splitlines() if re.match(rf"^(# |Organizer:|Standby org:|Handover:|{needs_labels_re()}:|{re.escape(JOB_OUTPUT_FIELD)}:)", ln)]
         + [_h2_block(b.text, h) for h in ("Ranked backlog", "Rules checked against this plan", "Sections")])
     found = sorted(set(PLACEHOLDER_RE.findall(checked)))
     if found:
         problems.append(f"unfilled placeholder(s): {', '.join(found[:8])}")
     problems += review_check(raw, LEDGER_ROOT if ledger_root is None else ledger_root, path.resolve())
+    problems += lesson_problems(path, root)
     return problems
 
 
@@ -347,8 +741,16 @@ def section_prompt(section: Section, org: str, brief_rel: str) -> str:
         f"You are {x} in the swarm. Org is {org}. Read {brief_rel}: the rules, then section {x}. "
         f"Check in with {org} now.\n\n"
         f"{LOGGING_BLOCK_MARK}. Keep your log current the whole run:\n"
-        f"- Log file: {section.log_file} (append only, with cat >>; other sessions share it).\n"
-        f"- Write a dated section headed '## YYYY-MM-DD HH:MM by `date` | {x}: <what>' at start, at every commit, "
+        f"- Log file: {section.log_file} (other sessions share it). Write to it only through the writer, "
+        f"never by hand. Run this from the repo root, with the entry's lines between the two EOF lines "
+        f"(the closing EOF must start the line; the quoted <<'EOF' keeps $ and backticks as typed):\n"
+        f"PYTHONIOENCODING=utf-8 python3 tools/workstream_write.py add-section {section.log_file} "
+        f"--title '{x}: <what>' --body-file - <<'EOF'\n"
+        f"<entry lines>\n"
+        f"EOF\n"
+        f"  It stamps the heading '## YYYY-MM-DD HH:MM by `date` | {x}: <what>' from the clock and "
+        f"appends under the file's lock.\n"
+        f"- Write a dated section at start, at every commit, "
         f"at every review result, when blocked, when you change plan, and when done. Never longer than 30 minutes "
         f"between entries while you work.\n"
         f"- Time comes from running `date`, never an estimate. Each entry states what changed, the evidence "
@@ -357,6 +759,53 @@ def section_prompt(section: Section, org: str, brief_rel: str) -> str:
         f"'| {x}:' heading and chases a gap over 30 minutes.\n\n"
         f"Workarounds: {section.workarounds}\n"
     )
+
+
+# The org's tick (swarm-120126 L7c). Usage budget (Nick, 2026-12-01): the coordination cron runs
+# every 30 minutes and logs only on change. Minutes avoid :00/:30 and the standby's :12/:42.
+ORG_CRON_MINUTES = (7, 37)
+ORG_CRON_FILE = "ORG-cron-current.txt"
+
+
+def org_cron_prompt(org: str, run: str, run_rel: str, brief_rel: str, since: str) -> str:
+    """The org's cron prompt: step 1 is one swarm_watch call that writes the heartbeat the standby
+    reads, the generated org-watch.md, and the per-section log ages; the rest is judgment."""
+    a, b = ORG_CRON_MINUTES
+    call = (f"PYTHONIOENCODING=utf-8 python3 tools/swarm_watch.py --brief {brief_rel} --since '{since}' "
+            f"--org-id '{org} {run}' --heartbeat {run_rel}/org-heartbeat.txt "
+            f"--write-state {run_rel}/org-watch.md --processes")
+    return (
+        f"ORG {run} tick ({org}), every 30 minutes, log only on change. Register with CronCreate cron "
+        f"'{a},{b} * * * *'. Generated by tools/launch_swarm.py; regenerate, do not hand-edit.\n"
+        f"(1) From the repo root, run this one call (it writes the heartbeat first, then the watch):\n"
+        f"{call}\n"
+        f"    Exit 0: nothing live is stale. Exit 1: a live section is STALE; chase it (over 30 minutes), "
+        f"flag it (over 60). Exit 2: usage error or the heartbeat or state file was not written; fix "
+        f"that first, since the standby takes over on a stale heartbeat.\n"
+        f"(2) Suite slot: `PYTHONIOENCODING=utf-8 python3 tools/suite_record.py status` is the authority "
+        f"(the proc lines are display only); memory gate: 3 memory_pressure readings, use the minimum.\n"
+        f"(3) Read queued peer messages and answer them.\n"
+        f"(4) On any usage or limit error: log it with `date`, put it at the top of {run_rel}/MORNING.md, "
+        f"PushNotification Nick, stop heavy jobs, open no new windows.\n"
+        f"(5) Update {run_rel}/org-state.md only when something changed (org-watch.md is regenerated "
+        f"by step 1; never edit it).\n"
+    )
+
+
+def write_org_cron(prompts: Path, org: str, repo: Path, brief_abs: Path, brief_rel: str) -> str:
+    """Write prompts/ORG-cron-current.txt unless it exists: a later launch of one window must not
+    reset the org's tick (its --since would move past the run's earlier headings)."""
+    path = prompts / ORG_CRON_FILE
+    if path.exists():
+        return f"kept existing {path}"
+    run_dir = brief_abs.parent
+    try:
+        run_rel = str(run_dir.relative_to(repo))
+    except ValueError:
+        run_rel = str(run_dir)
+    since = datetime.now().strftime("%Y-%m-%d %H:%M")
+    path.write_text(org_cron_prompt(org, run_dir.name, run_rel, brief_rel, since), encoding="utf-8")
+    return f"wrote {path}"
 
 
 # A Terminal window opened from inside a Claude session inherits that session's env
@@ -412,6 +861,7 @@ def main(argv=None) -> int:
         brief_rel = str(brief_abs)
     prompts = brief_abs.parent / "prompts"
     prompts.mkdir(exist_ok=True)
+    print(write_org_cron(prompts, a.org, repo, brief_abs, brief_rel))
     for x in wanted:
         p = prompts / f"{x}.txt"
         p.write_text(section_prompt(by_id[x], a.org, brief_rel))

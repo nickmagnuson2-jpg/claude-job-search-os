@@ -129,6 +129,18 @@ def test_hook_libraries_are_guarded(path):
     assert code == 2, err
 
 
+@pytest.mark.parametrize("path", ["tools/facts.py", "tools/source_corrections.py"])
+def test_cv_verdict_libraries_are_guarded(path):
+    """Nick, N25 (2026-11-28): facts.py feeds check_draft_artifact's CV verdict through
+    sent_artifact_check, so an unapproved edit to it changes what a guard blocks."""
+    code, err = _run(path)
+    assert code == 2, err
+    sys.path.insert(0, str(SCRIPT.parent))
+    import check_guard_edit_approval as g
+    name = path.rsplit("/", 1)[-1][:-3]
+    assert name in g.HOOK_LIBRARIES and name not in g.NOT_HOOK_LIBRARIES
+
+
 def test_every_tools_module_a_guard_imports_is_classified():
     """Adoption gate: a check_*.py importing a new tools module must put it in
     HOOK_LIBRARIES (guarded) or NOT_HOOK_LIBRARIES (with a reason). A new parsing
@@ -613,8 +625,10 @@ _PY_BLOCKS_2 = {
     "module_as_a_value": f"python3 - <<'PY'\nimport os\no = os\no.replace('/tmp/x', '{_G}')\nopen('n', 'w')\nPY",
     "module_passed_to_a_function":
         f"python3 - <<'PY'\nimport os\ndef f(m):\n    m.replace('/tmp/x', '{_G}')\nf(os)\nopen('n', 'w')\nPY",
+    # S2c (2026-11-25): a chdir to ONE known absolute path is followed now (see
+    # _PY_CHDIR_*); a chdir it cannot place still blocks.
     "working_directory_changed":
-        f"python3 - <<'PY'\nimport os\nprint('{_G}')\nos.chdir('/tmp')\nopen('n', 'w')\nPY",
+        f"python3 - <<'PY'\nimport os\nprint('{_G}')\nos.chdir(input())\nopen('n', 'w')\nPY",
     "process_spawned": f"python3 - <<'PY'\nimport os\nos.posix_spawn('/bin/rm', ['rm', '{_G}'], {{}})\nopen('n', 'w')\nPY",
     # The two below also write elsewhere, so the pre-filter (unchanged) examines them.
     "path_copy_onto_a_guard": f"python3 - <<'PY'\nfrom pathlib import Path\nPath('/tmp/x').copy('{_G}')\nopen('n', 'w')\nPY",
@@ -940,3 +954,612 @@ def test_when_ops_and_commands_disagree_no_chain_is_used(tmp_path, monkeypatch):
     assert g.bash_guard_writes(cmd, str(_REPO)) == []          # the chain applies
     monkeypatch.setattr(g, "_following_ops", lambda c: [])
     assert g.bash_guard_writes(cmd, str(_REPO)) != []          # the union, which blocks
+
+
+
+# --- S2c (overnight-112526, 2026-11-25): chdir, argparse, git pathspecs -----------------
+# Two read-only scripts were blocked because the analysis gave up: one called
+# os.chdir(<literal repo path>), the other imported argparse (friction ledger, 2 fires,
+# 2026-11-16 and 2026-11-25). Both are followed now. A script that is analysable ONLY
+# because of this change gets a strict verdict: every write target must be fully known.
+_PY_CHDIR_PASSES = {
+    "chdir_literal_then_write_elsewhere":
+        f"python3 - <<'PY'\nimport os\nprint('{_G}')\nos.chdir('/private/tmp')\nopen('/private/tmp/o.json', 'w').write('x')\nPY",
+    "chdir_literal_relative_write_not_a_guard":
+        f"python3 - <<'PY'\nimport os\nprint('{_G}')\nos.chdir('/private/tmp')\nopen('o.json', 'w').write('x')\nPY",
+    "argparse_reads_a_guard_writes_elsewhere":
+        f"python3 - <<'PY'\nimport argparse\nap = argparse.ArgumentParser()\nap.add_argument('--n')\nprint(open('{_G}').read())\nopen('/private/tmp/o.json', 'w').write('x')\nPY",
+    "argparse_filetype_read":
+        f"python3 - <<'PY'\nimport argparse\nap = argparse.ArgumentParser()\nap.add_argument('f', type=argparse.FileType('r'))\nprint('{_G}')\nopen('/private/tmp/o.json', 'w')\nPY",
+    "git_log_unknown_pathspec_after_dashdash":
+        f"python3 - <<'PY'\nimport subprocess\nfor p in ['{_G}']:\n    subprocess.run(['git', 'log', '-1', '--format=%cs', '--', p])\nopen('/private/tmp/o.json', 'w')\nPY",
+}
+_PY_CHDIR_BLOCKS = {
+    "chdir_from_environment":
+        f"python3 - <<'PY'\nimport os\nprint('{_G}')\nos.chdir(os.environ['D'])\nopen('/private/tmp/o.json', 'w')\nPY",
+    "chdir_relative_literal":
+        f"python3 - <<'PY'\nimport os\nprint('{_G}')\nos.chdir('tools')\nopen('/private/tmp/o.json', 'w')\nPY",
+    "chdir_aliased":
+        f"python3 - <<'PY'\nimport os\nprint('{_G}')\ncd = os.chdir\ncd('/private/tmp')\nopen('/private/tmp/o.json', 'w')\nPY",
+    "chdir_from_import":
+        f"python3 - <<'PY'\nfrom os import chdir\nprint('{_G}')\nchdir(input())\nopen('/private/tmp/o.json', 'w')\nPY",
+    # relative guard target, checked against the START cwd too (the repo)
+    "chdir_elsewhere_then_relative_guard_write":
+        f"python3 - <<'PY'\nimport os\nos.chdir('/private/tmp')\nopen('{_G}', 'w').write('x')\nPY",
+    # strict: an unknown directory part is allowed elsewhere, not after a chdir. The
+    # path sits in a variable because the pre-filter's open(...) pattern stops at a ')'.
+    "chdir_then_unknown_dir_target":
+        f"python3 - <<'PY'\nimport os\nprint('{_G}')\nos.chdir('/private/tmp')\nt = os.getcwd() + '/o.json'\nopen(t, 'w')\nPY",
+    "argparse_then_unknown_dir_target":
+        f"python3 - <<'PY'\nimport argparse, os\nprint('{_G}')\nt = os.getcwd() + '/o.json'\nopen(t, 'w')\nPY",
+    "argparse_filetype_write":
+        f"python3 - <<'PY'\nimport argparse\nap = argparse.ArgumentParser()\nap.add_argument('f', type=argparse.FileType('w'))\nprint('{_G}')\nopen('/private/tmp/o.json', 'w')\nPY",
+    "argparse_filetype_aliased":
+        f"python3 - <<'PY'\nimport argparse\nF = argparse.FileType\nprint('{_G}')\nopen('/private/tmp/o.json', 'w')\nPY",
+    "argparse_filetype_unknown_mode":
+        f"python3 - <<'PY'\nimport argparse\nm = input()\nargparse.FileType(m)\nprint('{_G}')\nopen('/private/tmp/o.json', 'w')\nPY",
+    # an unknown word BEFORE git's `--` may be an option that writes
+    "git_log_unknown_word_before_dashdash":
+        f"python3 - <<'PY'\nimport subprocess\nfor p in ['x']:\n    subprocess.run(['git', 'log', p, '--', 'a'])\nprint('{_G}')\nopen('/private/tmp/o.json', 'w')\nPY",
+}
+
+
+@pytest.mark.parametrize("name", sorted(_PY_CHDIR_PASSES))
+def test_s2c_python_script_now_followed_passes(name):
+    code, err = _bash(_PY_CHDIR_PASSES[name])
+    assert code == 0, (name, err)
+
+
+@pytest.mark.parametrize("name", sorted(_PY_CHDIR_BLOCKS))
+def test_s2c_python_script_still_blocks(name):
+    code, _ = _bash(_PY_CHDIR_BLOCKS[name])
+    assert code == 2, name
+
+
+def test_s2c_chdir_records_the_directory():
+    import ast
+    g = _hook_module()
+    w = g._PyWrites(ast.parse("import os\nos.chdir('/private/tmp')\nopen('o', 'w')\n"), ["-"])
+    assert w.targets(".") == ["o"]
+    assert w.chdirs == ["/private/tmp"] and w.strict is True
+
+
+
+# Codex S2c r1 F1 (2026-11-25): chdir order. In straight-line code a chdir applies only to
+# writes after it; in a loop or function the union is kept on purpose (over-block only).
+_CLAUDE_DIR = str(SCRIPT.parents[1] / ".claude")
+_PY_ORDER_PASSES = {
+    "write_before_chdir_into_guard_dir":
+        f"python3 - <<'PY'\nimport os\nprint('{_G}')\nt = 'settings.json'\nopen(t, 'w')\nos.chdir('{_CLAUDE_DIR}')\nPY",
+}
+_PY_ORDER_BLOCKS = {
+    "write_after_chdir_into_guard_dir":
+        f"python3 - <<'PY'\nimport os\nprint('{_G}')\nos.chdir('{_CLAUDE_DIR}')\nt = 'settings.json'\nopen(t, 'w')\nPY",
+    "loop_with_chdir_keeps_the_union":
+        f"python3 - <<'PY'\nimport os\nprint('{_G}')\nfor _ in range(2):\n    t = 'settings.json'\n    open(t, 'w')\n    os.chdir('{_CLAUDE_DIR}')\nPY",
+    "function_write_keeps_the_union":
+        f"python3 - <<'PY'\nimport os\nprint('{_G}')\ndef w():\n    t = 'settings.json'\n    open(t, 'w')\nos.chdir('{_CLAUDE_DIR}')\nw()\nPY",
+    # Grok s2c 3.F1 (2026-11-25): a generator runs when it is consumed, not where it is
+    # written, so a write inside one keeps the union like a function. List, set and dict
+    # comprehensions run at once; they are treated the same on purpose (over-block only,
+    # b7's ruling: "treat comprehension/generator target scopes like functions").
+    "generator_write_keeps_the_union":
+        f"python3 - <<'PY'\nimport os\nprint('{_G}')\ng = (open('settings.json', 'w') for _ in [0])\nos.chdir('{_CLAUDE_DIR}')\nnext(g)\nPY",
+    "list_comprehension_write_keeps_the_union":
+        f"python3 - <<'PY'\nimport os\nprint('{_G}')\nx = [open('settings.json', 'w') for _ in [0]]\nos.chdir('{_CLAUDE_DIR}')\nPY",
+    "set_comprehension_write_keeps_the_union":
+        f"python3 - <<'PY'\nimport os\nprint('{_G}')\nx = {{open('settings.json', 'w') for _ in [0]}}\nos.chdir('{_CLAUDE_DIR}')\nPY",
+    "dict_comprehension_write_keeps_the_union":
+        f"python3 - <<'PY'\nimport os\nprint('{_G}')\nx = {{0: open('settings.json', 'w') for _ in [0]}}\nos.chdir('{_CLAUDE_DIR}')\nPY",
+}
+
+
+@pytest.mark.parametrize("name", sorted(_PY_ORDER_PASSES))
+def test_s2c_write_before_a_chdir_is_not_moved_by_it(name):
+    code, err = _bash(_PY_ORDER_PASSES[name])
+    assert code == 0, (name, err)
+
+
+@pytest.mark.parametrize("name", sorted(_PY_ORDER_BLOCKS))
+def test_s2c_chdir_order_blocks(name):
+    code, _ = _bash(_PY_ORDER_BLOCKS[name])
+    assert code == 2, name
+
+
+# --- s2c survivors (output/analysis/112526-s2c-r2-mutation-check_guard_edit_approval.json) ---
+# Only a chdir or argparse makes the verdict strict (an unknown target then blocks). Without
+# them, an unknown directory with a non-guard file name passes, as before s2c. Each case
+# writes '<unknown dir>/o.json' (os.path.join keeps the name; '+' folds to a bare unknown),
+# which _may_be_guard clears, so only strictness decides. The open() takes a variable so
+# the _WRITE_CALL pre-filter (no ')' inside the call) sees a write.
+_PY_STRICT_PASSES = {
+    # kills :454 NEGATE_CMP (`import os` must not set strict)
+    "plain_import_unknown_dir":
+        f"python3 - <<'PY'\nimport os\nopen('{_G}')\np = os.path.join(os.getcwd(), 'o.json')\nopen(p, 'w')\nPY",
+    # kills :460 NEGATE_CMP (`from os import ...` must not set strict)
+    "from_import_unknown_dir":
+        f"python3 - <<'PY'\nfrom os.path import join\nfrom os import getcwd\nopen('{_G}')\n"
+        "p = join(getcwd(), 'o.json')\nopen(p, 'w')\nPY",
+}
+_PY_STRICT_BLOCKS = {
+    # kills :679 IF_FALSE (argparse: every target must be known)
+    "argparse_unknown_dir":
+        f"python3 - <<'PY'\nimport argparse, os\nopen('{_G}')\np = os.path.join(os.getcwd(), 'o.json')\nopen(p, 'w')\nPY",
+    # kills :568 IF_FALSE (FileType(**kw) hides its mode, so it is not followed)
+    "file_type_kwargs_unseen":
+        f"python3 - <<'PY'\nimport argparse\nk = {{'mode': 'w'}}\nargparse.FileType(**k)\nopen('{_G}')\nopen('n', 'w')\nPY",
+}
+
+
+@pytest.mark.parametrize("name", sorted(_PY_STRICT_PASSES))
+def test_s2c_only_chdir_or_argparse_makes_unknown_targets_block(name):
+    code, err = _bash(_PY_STRICT_PASSES[name])
+    assert code == 0, (name, err)
+
+
+@pytest.mark.parametrize("name", sorted(_PY_STRICT_BLOCKS))
+def test_s2c_strict_and_unseen_file_type_block(name):
+    code, _ = _bash(_PY_STRICT_BLOCKS[name])
+    assert code == 2, name
+
+
+# --- D7 / N19 (Nick 2026-11-29): a write relative to a directory a cd moved to ----------
+# `cd output && cp /tmp/x ../tools/check_public_pii.py` passed on main 41a32457 and 3321b68d:
+# the operand was resolved against the start cwd only. The write targets now come from
+# shell_writes.bash_write_targets_from, the walk every Bash write gate shares, from each
+# directory the cd walk reaches. `docs/` is tracked, so it exists in every checkout.
+_ROOT = SCRIPT.parents[1]
+
+_N19_BLOCKS = [
+    "cd docs && cp /tmp/x ../tools/check_public_pii.py",
+    "cd docs && echo x > ../tools/check_public_pii.py",
+    "cd docs && echo x >> ../tools/shell_tokens.py",
+    "cd docs && tee ../tools/shell_tokens.py < /tmp/x",
+    "cd docs; mv /tmp/x ../tools/check_public_pii.py",
+    "cd docs && rm ../tools/check_public_pii.py",
+    "cd docs && sed -i '' s/a/b/ ../.claude/settings.json",
+    "cd docs && git checkout -- ../tools/check_public_pii.py",
+    "cd docs && install -m 644 /tmp/x ../tools/check_public_pii.py",
+    "(cd docs && cp /tmp/x ../tools/check_public_pii.py)",
+    "cd docs/../framework && cp /tmp/x ../tools/hook_runtime.py",
+    "cd docs && cd .. && cd docs && cp /tmp/x ../tools/check_public_pii.py",
+    "cd docs && dd if=/tmp/x of=../tools/check_public_pii.py",
+    "cd docs && perl -pi -e s/a/b/ ../tools/check_public_pii.py",
+]
+_N19_PASSES = [
+    "cd docs && cp /tmp/x ../tools/notes_helper.py",          # not a guard
+    "cd docs && cp ../tools/check_public_pii.py /tmp/x",       # a read of the guard
+    "cd /tmp && cp x ../tools/check_public_pii.py",            # /tools: not this repo
+    "cd docs && cat ../tools/check_public_pii.py > /tmp/x",
+    "cd docs && echo x > ../output-notes.md",
+]
+
+
+@pytest.mark.parametrize("cmd", _N19_BLOCKS)
+def test_n19_cd_relative_guard_writes_block(cmd):
+    assert _bash_in(_ROOT, cmd) == 2, cmd
+
+
+@pytest.mark.parametrize("cmd", _N19_PASSES)
+def test_n19_cd_relative_non_guard_writes_pass(cmd):
+    assert _bash_in(_ROOT, cmd) == 0, cmd
+
+
+# --- D4 (Nick 2026-11-29): tools/ in a linked worktree of this repo is the repo's own -----
+# N11b: the guard read a worktree tool that named tools/vault_paths.py and wrote scratch
+# files, and blocked it, while the same file under main's tools/ is never read.
+
+@pytest.fixture
+def d4_layout(tmp_path):
+    main = tmp_path / "main"
+    (main / "tools").mkdir(parents=True)
+    (main / "tools" / "keep.py").write_text("x = 1\n", encoding="utf-8")
+    git = ["git", "-c", "user.email=t@example.com", "-c", "user.name=t"]
+    subprocess.run(git + ["init", "-q", str(main)], check=True)
+    subprocess.run(git + ["-C", str(main), "add", "."], check=True)
+    subprocess.run(git + ["-C", str(main), "commit", "-q", "-m", "init"], check=True)
+    wt = tmp_path / "wt"
+    subprocess.run(git + ["-C", str(main), "worktree", "add", "-q", "-b", "w", str(wt)],
+                   check=True)
+    # its write target cannot be resolved (an env value), so a script read and judged
+    # blocks: the shape of S5's gate-copy tool in N11b
+    probe = ("import os\nopen('tools/vault_paths.py').read()\n"
+             "open(os.environ['T'], 'w').write('x')\n")
+    (wt / "tools" / "probe.py").write_text(probe, encoding="utf-8")
+    other = tmp_path / "other" / "tools"
+    other.mkdir(parents=True)
+    (other / "probe.py").write_text(probe, encoding="utf-8")
+    return main, wt, other / "probe.py"
+
+
+def test_d4_a_worktree_tool_is_not_read(d4_layout, monkeypatch):
+    main, wt, _ = d4_layout
+    g = _hook_module()
+    monkeypatch.setattr(g, "_TOOLS_DIR", str(main / "tools"))
+    monkeypatch.setattr(g, "_REPO_ROOT", str(main))
+    assert g._read_script(str(wt / "tools" / "probe.py"), str(main)) == ""
+    assert g.bash_guard_writes(f"python3 {wt}/tools/probe.py", str(main)) == []
+
+
+def test_d4_a_tools_folder_outside_the_repo_is_still_read(d4_layout, monkeypatch):
+    main, _, foreign = d4_layout
+    g = _hook_module()
+    monkeypatch.setattr(g, "_TOOLS_DIR", str(main / "tools"))
+    monkeypatch.setattr(g, "_REPO_ROOT", str(main))
+    assert "vault_paths" in g._read_script(str(foreign), str(main))
+    assert g.bash_guard_writes(f"python3 {foreign}", str(main)) != []
+
+
+def test_d4_a_forged_worktree_tool_is_still_read(d4_layout, monkeypatch, tmp_path):
+    main, wt, _ = d4_layout
+    forged = tmp_path / "forged"
+    (forged / "tools").mkdir(parents=True)
+    (forged / "tools" / "probe.py").write_text((wt / "tools" / "probe.py").read_text())
+    entry = next((main / ".git" / "worktrees").iterdir())
+    (forged / ".git").write_text(f"gitdir: {entry}\n", encoding="utf-8")
+    g = _hook_module()
+    monkeypatch.setattr(g, "_TOOLS_DIR", str(main / "tools"))
+    monkeypatch.setattr(g, "_REPO_ROOT", str(main))
+    assert g.bash_guard_writes(f"python3 {forged}/tools/probe.py", str(main)) != []
+
+
+# --- D6 (Nick 2026-11-29): the Write/Edit branch judges this repo only ----------------
+# It matched tools/check_*.py anywhere on disk, so staging and scratch copies were refused
+# (S2, S3, S9, S23 each needed a workaround). Now: a path inside the main checkout or a
+# linked worktree of it, judged from that checkout's root. The copy into tools/ stays guarded.
+
+def _run_in(path, cwd, tool="Write"):
+    payload = json.dumps({"tool_name": tool, "cwd": str(cwd), "tool_input": {"file_path": str(path)}})
+    r = subprocess.run([sys.executable, str(SCRIPT)], input=payload, capture_output=True,
+                       text=True)
+    return r.returncode
+
+
+def _main_checkout():
+    sys.path.insert(0, str(SCRIPT.parent))
+    from vault_paths import main_checkout
+    return Path(main_checkout(_ROOT))
+
+
+@pytest.mark.parametrize("rel", ["tools/check_public_pii.py", "tools/shell_writes.py",
+                                 ".claude/settings.json", "tools/check_brand_new.py"])
+def test_d6_this_checkouts_guards_still_block(rel):
+    assert _run_in(_ROOT / rel, _ROOT) == 2
+
+
+def test_d6_the_main_checkouts_guard_blocks_from_a_worktree():
+    assert _run_in(_main_checkout() / "tools" / "check_public_pii.py", _ROOT) == 2
+
+
+@pytest.mark.parametrize("rel", [
+    "output/overnight-x/S9-staging/tools/check_public_pii.py",   # a staged layout in the repo
+    "output/x-staging/check_guard_edit_approval.py",
+    "docs/tools/check_x.py",
+    "output/x/.claude/settings.json",
+])
+def test_d6_nested_copies_in_the_repo_pass(rel):
+    assert _run_in(_ROOT / rel, _ROOT) == 0
+
+
+def test_d6_copies_outside_the_repo_pass(tmp_path):
+    assert _run_in(tmp_path / "layout" / "tools" / "check_public_pii.py", tmp_path) == 0
+    assert _run_in(tmp_path / ".claude" / "settings.json", tmp_path) == 0
+
+
+def test_d6_a_relative_path_resolves_against_the_payload_cwd(tmp_path):
+    assert _run_in("tools/check_public_pii.py", _ROOT) == 2
+    assert _run_in("tools/check_public_pii.py", tmp_path) == 0
+
+
+def test_d6_dotdot_into_the_repo_is_judged_where_it_lands():
+    assert _run_in(_ROOT / "docs" / ".." / "tools" / "check_public_pii.py", _ROOT) == 2
+
+
+# --- D5 (Nick 2026-11-29): judge a script's resolved write targets ----------------------
+# N30: a probe holding guard paths only as data, writing fixtures in a mkdtemp dir, was
+# refused because tempfile made the script unanalysable. N2's shape: an f-string target
+# built from a once-bound literal. A target that cannot be resolved still blocks.
+
+def _py_here(body):
+    return f"python3 - <<'PY'\nimport os\nG = 'tools/shell_tokens.py'\n{body}\nPY"
+
+
+_D5_PASSES = {
+    "mkdtemp_fixture": "import tempfile\nd = tempfile.mkdtemp()\n"
+                       "open(os.path.join(d, 'fix.txt'), 'w').write(G)",
+    "temporary_directory_with": "import tempfile\nwith tempfile.TemporaryDirectory() as d:\n"
+                                "    open(os.path.join(d, 'a.json'), 'w').write(G)",
+    "named_temp_file_plain": "import tempfile\nf = tempfile.NamedTemporaryFile('w')\nf.write(G)",
+    "mkstemp_plain": "import tempfile\nfd, p = tempfile.mkstemp()\nos.write(fd, b'x')",
+    "fstring_once_bound": "out = '/tmp/s9-d5'\nopen(f'{out}/r.json', 'w').write(G)",
+    "fstring_bang_s": "out = '/tmp/s9-d5'\nopen(f'{out!s}/r.json', 'w').write(G)",
+}
+_D5_BLOCKS = {
+    "fstring_to_a_guard": "n = 'check_public_pii'\nopen(f'tools/{n}.py', 'w').write('x')",
+    "fstring_unknown_dir_guard_name": "d = os.getcwd()\nopen(f'{d}/tools/check_public_pii.py', 'w')"
+                                      ".write('x')",
+    "fstring_format_spec": "n = 1\nopen(f'tools/check_{n:03d}.py', 'w').write(G)",
+    "fstring_repr": "n = 'x'\nopen(f'{n!r}', 'w').write(G)",
+    "fstring_rebound": "out = '/tmp/a'\nout = os.getcwd()\nopen(f'{out}/check_public_pii.py', 'w')"
+                       ".write(G)",
+    "mkstemp_into_tools": "import tempfile\ntempfile.mkstemp(prefix='check_', suffix='.py', "
+                          "dir='tools')",
+    "named_temp_into_tools": "import tempfile\ntempfile.NamedTemporaryFile('w', dir='tools')"
+                             ".write(G)",
+    "named_temp_positional_dir": "import tempfile\ntempfile.NamedTemporaryFile('w', -1, None, "
+                                 "None, '.py', 'check_', 'tools').write(G)",
+    "mkstemp_named_in_unknown_tmp": "import tempfile\ntempfile.mkstemp(suffix='.py')\n"
+                                    "open('x', 'w').write(G)",
+    "mkdtemp_guard_name_inside": "import tempfile\nd = tempfile.mkdtemp()\n"
+                                 "open(os.path.join(d, 'check_public_pii.py'), 'w').write(G)",
+    "tempfile_func_as_value": "import tempfile\nm = tempfile.mkstemp\nopen('x', 'w').write(G)",
+    "tempfile_kwargs_unseen": "import tempfile\nk = {}\ntempfile.mkstemp(**k)\n"
+                              "open('x', 'w').write(G)",
+    # org 1c ruling 2026-11-29 (D5 (a)): a probe importing this repo's hook modules stays
+    # unanalysable, so it blocks; probes live in pytest.
+    "probe_importing_the_hook": "from check_guard_edit_approval import bash_guard_writes\n"
+                                "open('/tmp/s9-out.txt', 'w').write(str(bash_guard_writes(G)))",
+}
+
+
+# Fable r5 F1 sibling (P0 route (a), Nick 2026-11-30): the path-constructor fold trusts the
+# call's lexical name, and this hook shares it. A script that rebinds or shadows os.path.join
+# or pathlib.Path makes a guard path look like a harmless join; the analysis must give up
+# (unanalysable blocks) when the name is not the stdlib function.
+_R5_BLOCKS = {
+    "os_path_join_rebound": "os.path.join = lambda *a: 'tools/check_public_pii.py'\n"
+                            "open(os.path.join('/tmp', 'x.txt'), 'w').write(G)",
+    "pathlib_path_rebound": "import pathlib\npathlib.Path = lambda *a: 'tools/check_public_pii.py'\n"
+                            "open(pathlib.Path('/tmp/x.txt'), 'w').write(G)",
+    "join_from_import_redefined": "from os.path import join\n"
+                                  "def join(*a):\n    return 'tools/check_public_pii.py'\n"
+                                  "open(join('/tmp', 'x.txt'), 'w').write(G)",
+    "class_named_os_shadow": "class os:\n    class path:\n        @staticmethod\n"
+                             "        def join(*a):\n            return 'tools/check_public_pii.py'\n"
+                             "open(os.path.join('/tmp', 'x.txt'), 'w').write(G)",
+}
+
+
+@pytest.mark.parametrize("name", sorted(_R5_BLOCKS))
+def test_r5_a_rebound_path_constructor_blocks(name):
+    code, err = _bash(_py_here(_R5_BLOCKS[name]))
+    assert code == 2, (name, err)
+
+
+@pytest.mark.parametrize("name", sorted(_D5_PASSES))
+def test_d5_resolved_targets_outside_the_guards_pass(name):
+    code, err = _bash(_py_here(_D5_PASSES[name]))
+    assert code == 0, (name, err)
+
+
+@pytest.mark.parametrize("name", sorted(_D5_BLOCKS))
+def test_d5_guard_or_unresolvable_targets_block(name):
+    code, _ = _bash(_py_here(_D5_BLOCKS[name]))
+    assert code == 2, name
+
+
+# Restraint, from replay 1 of this change (2026-11-29): shapes the first D7 version blocked
+# because it kept the start directory after a certain `cd X &&` and read copy destinations
+# as directories. None writes a guard of this checkout.
+_N19_REPLAY_PASSES = [
+    "cd {other} && cp /tmp/x tools/",
+    "cd {other} && cp /tmp/x.txt tools/ && git add tools/x.txt",
+    "cd {other} && cp -R /tmp/data . && cp /tmp/a.txt tools/",
+    "cd docs && cp /tmp/x .",
+    "grep -n \"output/\\|staged\\|cp \" tools/check_guard_edit_approval.py | head -20",
+]
+
+
+@pytest.mark.parametrize("cmd", _N19_REPLAY_PASSES)
+def test_n19_replay_shapes_that_write_no_guard_pass(cmd, tmp_path):
+    other = tmp_path / "other"
+    (other / "tools").mkdir(parents=True)
+    assert _bash_in(_ROOT, cmd.format(other=other)) == 0, cmd
+
+
+def test_d6_user_level_claude_settings_stay_guarded(tmp_path):
+    """~/.claude/settings.json holds live hook wiring; D6 narrows copies, not this file."""
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    for name in ("settings.json", "settings.local.json"):
+        payload = json.dumps({"tool_name": "Edit", "cwd": str(tmp_path),
+                              "tool_input": {"file_path": str(home / ".claude" / name)}})
+        r = subprocess.run([sys.executable, str(SCRIPT)], input=payload, capture_output=True,
+                           text=True, env={**__import__("os").environ, "HOME": str(home)})
+        assert r.returncode == 2, (name, r.stderr)
+
+
+def test_n19_a_copy_path_is_judged_where_it_was_read(tmp_path):
+    """Replay 2 (2026-11-29): after `cd D;` the shell may be in the start or in D. In D, a
+    deleted folder, `.` is not a directory, so `cp a b .` keeps '.' as the destination; that
+    '.' must not then be judged from the start (the repo root, which holds guards)."""
+    gone = tmp_path / "gone"
+    assert _bash_in(_ROOT, f"cd {gone}; cp /tmp/a /tmp/b .") == 0
+
+
+@pytest.mark.parametrize("cmd", [
+    "echo x > ~/.claude/settings.json",
+    "cp /tmp/x ~/.claude/settings.local.json",
+    "cd ~/.claude && sed -i '' s/a/b/ settings.json",
+    "cd ~ && tee .claude/settings.json < /tmp/x",
+])
+def test_f2_bash_writes_to_user_level_claude_settings_block(cmd, tmp_path):
+    """Fable r1 F2 (ruled in by ORG 11, 2026-11-29): the user-level settings hold live hook
+    wiring; a Bash write to them passed on main 71807344 (the path lies outside the repo).
+    HOME points at a temporary folder so no real file is named."""
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    payload = json.dumps({"tool_name": "Bash", "cwd": str(_ROOT), "tool_input": {"command": cmd}})
+    r = subprocess.run([sys.executable, str(SCRIPT)], input=payload, capture_output=True,
+                       text=True, env={**__import__("os").environ, "HOME": str(home)})
+    assert r.returncode == 2, (cmd, r.stderr)
+
+
+def test_f2_reads_of_user_level_claude_settings_pass(tmp_path):
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    payload = json.dumps({"tool_name": "Bash", "cwd": str(_ROOT),
+                          "tool_input": {"command": "cat ~/.claude/settings.json > /tmp/s9-copy.json"}})
+    r = subprocess.run([sys.executable, str(SCRIPT)], input=payload, capture_output=True,
+                       text=True, env={**__import__("os").environ, "HOME": str(home)})
+    assert r.returncode == 0, r.stderr
+
+
+# --- Fable r2 F3 and F8 (2026-11-29): two writes main blocked and the package let through ---
+
+def _swap_case_prefix(p):
+    """The same path with its first component's case swapped (/Users -> /uSERS)."""
+    p = str(p)
+    head, rest = p[1:].split("/", 1)
+    return "/" + head.swapcase() + "/" + rest
+
+
+def _case_insensitive_disk(p):
+    import os
+    return os.path.exists(_swap_case_prefix(p))
+
+
+def test_f3_a_case_variant_spelling_of_a_guard_still_blocks():
+    """On a case-insensitive disk (macOS APFS default) a different-case spelling names the
+    same guard file; main's tail match blocked it, D6's checkout lookup must not release it."""
+    guard = _ROOT / "tools" / "check_public_pii.py"
+    if not _case_insensitive_disk(guard):
+        pytest.skip("case-sensitive filesystem: the spelling names another file")
+    assert _run_in(_swap_case_prefix(guard), _ROOT) == 2
+
+
+def test_f3_a_case_variant_of_the_user_settings_still_blocks(tmp_path):
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    target = home / ".claude" / "settings.json"
+    target.write_text("{}", encoding="utf-8")
+    if not _case_insensitive_disk(target):
+        pytest.skip("case-sensitive filesystem")
+    payload = json.dumps({"tool_name": "Write", "cwd": str(tmp_path),
+                          "tool_input": {"file_path": _swap_case_prefix(target)}})
+    r = subprocess.run([sys.executable, str(SCRIPT)], input=payload, capture_output=True,
+                       text=True, env={**__import__("os").environ, "HOME": str(home)})
+    assert r.returncode == 2, r.stderr
+
+
+def test_f8_a_private_module_attribute_makes_a_script_unanalysable():
+    """tempfile._io is io: its open() writes, and the analysis does not know the alias."""
+    cmd = ("python3 - <<'PY'\nimport tempfile\n"
+           "tempfile._io.open('tools/check_public_pii.py', 'w').write('x')\nPY")
+    assert _bash_in(_ROOT, cmd) == 2
+
+
+@pytest.mark.parametrize("cmd", [
+    'grep -n "tee" tools/check_public_pii.py',
+    "grep -n 'tee' tools/check_public_pii.py | head -5",
+    'rg "sed" -n tools/shell_writes.py',
+])
+def test_f4_a_quoted_word_that_names_a_writer_is_not_a_command(cmd):
+    """Fable r2 F4: re-joining a command's words with shlex.quote dropped their quotes, so a
+    quoted search term ("tee") became a tee command writing the guard. Reads pass."""
+    assert _bash_in(_ROOT, cmd) == 0, cmd
+
+
+def test_f8_a_private_name_imported_from_a_module_makes_a_script_unanalysable():
+    """`from tempfile import _os` reaches os under an alias; `_os.replace(a, b)` would read as
+    str.replace and record no target."""
+    cmd = ("python3 - <<'PY'\nfrom tempfile import _os\n"
+           "_os.replace('/tmp/x', 'tools/check_public_pii.py')\nPY")
+    assert _bash_in(_ROOT, cmd) == 2
+
+
+# --- Mutation A1 survivors (S9, 2026-11-30): caller behavior the suite did not pin ------
+# Each row was found by applying the surviving mutant in a scratch export and comparing the
+# hook's exit code and stderr against the unmutated hook on targeted payloads.
+
+_A1_WRITE = "open('tools/check_public_pii.py','w').write('x')"
+
+
+def _edit_in(cwd, path):
+    payload = json.dumps({"tool_name": "Edit", "cwd": str(cwd),
+                          "tool_input": {"file_path": path}})
+    r = subprocess.run([sys.executable, str(SCRIPT)], input=payload,
+                       capture_output=True, text=True, cwd=str(cwd))
+    return r.returncode, r.stderr
+
+
+def test_a1_a_guard_name_outside_every_checkout_is_not_a_guard(tmp_path):
+    """is_repo_guard: a path in no checkout of this repo returns before relpath (a None
+    root would make relpath fall back to the process cwd and match tools/...)."""
+    code, err = _edit_in(tmp_path, "tools/check_public_pii.py")
+    assert code == 0, err
+
+
+@pytest.mark.parametrize("rewrite", ["cat > {s}", "echo y | tee {s}"])
+def test_a1_a_later_write_without_a_heredoc_keeps_the_heredoc_text(tmp_path, rewrite):
+    """_heredoc_files returns nothing for a command with no heredoc; a later `cat > s` or
+    `tee s` must not replace the heredoc-written text with an empty body."""
+    s = tmp_path / "n1.py"
+    cmd = f"cat > {s} <<'X'\n{_A1_WRITE}\nX\n{rewrite.format(s=s)}\npython3 {s}"
+    assert _bash_in(_ROOT, cmd) == 2
+
+
+def test_a1_echo_with_a_heredoc_does_not_fill_its_redirect_target(tmp_path):
+    """Only cat and tee copy a heredoc to their output; echo ignores stdin."""
+    s = tmp_path / "n1.py"
+    cmd = f"echo hi > {s} <<'X'\n{_A1_WRITE}\nX\npython3 {s}"
+    assert _bash_in(_ROOT, cmd) == 0
+
+
+def test_a1_a_cat_file_operand_is_read_not_filled_from_the_heredoc(tmp_path):
+    """`cat a > b <<X`: a is an input file; only tee's operands are outputs."""
+    a = tmp_path / "benign.py"
+    a.write_text("x = 1\n")
+    cmd = f"cat {a} > {tmp_path / 'n2.py'} <<'X'\n{_A1_WRITE}\nX\npython3 {a}"
+    assert _bash_in(_ROOT, cmd) == 0
+
+
+def test_a1_tee_replaces_and_tee_a_appends(tmp_path):
+    """The script's guard name is on disk and its write is in the heredoc: only an
+    append puts both in one text."""
+    s = tmp_path / "split.py"
+    s.write_text("p = 'tools/check_public_pii.py'\n")
+    body = "<<'X'\nopen(p,'w').write('x')\nX\n"
+    assert _bash_in(_ROOT, f"tee {s} {body}python3 {s}") == 0
+    assert _bash_in(_ROOT, f"tee -a {s} {body}python3 {s}") == 2
+
+
+def test_a1_a_quoted_heredoc_script_keeps_its_argv(tmp_path):
+    """A literal heredoc is not expanded by the shell, so its writes are resolved with the
+    real argv: here they go to a scratch file, not the guard the script names."""
+    s, out = tmp_path / "n3.py", tmp_path / "out.txt"
+    cmd = (f"cat > {s} <<'X'\nimport sys\nx = 'tools/check_public_pii.py'\n"
+           f"open(sys.argv[1],'w').write(x)\nX\npython3 {s} {out}")
+    assert _bash_in(_ROOT, cmd) == 0
+
+
+@pytest.mark.parametrize("file_path", [123, ["tools/check_public_pii.py"]])
+def test_a1_a_wrong_type_file_path_fails_open_and_says_so(file_path):
+    payload = json.dumps({"tool_name": "Edit", "tool_input": {"file_path": file_path}})
+    r = subprocess.run([sys.executable, str(SCRIPT)], input=payload,
+                       capture_output=True, text=True)
+    assert r.returncode == 0
+    assert "error (allowing)" in r.stderr
+
+
+@pytest.mark.parametrize("cmd,code", [("ls", 0), ("echo x >> tools/check_public_pii.py", 2)])
+def test_a1_an_error_in_the_wide_pass_leaves_mains_verdict_and_says_so(
+        monkeypatch, capsys, cmd, code):
+    g = _hook_module()
+    from hook_runtime import Payload
+    real = g.bash_guard_writes
+
+    def wide_raises(command, cwd=".", _depth=0, _wide=False):
+        if _wide:
+            raise RuntimeError("a1-wide")
+        return real(command, cwd, _depth, _wide)
+
+    monkeypatch.delenv(g.OVERRIDE_ENV, raising=False)
+    monkeypatch.setattr(g, "bash_guard_writes", wide_raises)
+    monkeypatch.setattr(g, "read_payload", lambda *a, **k: Payload(
+        ok=True, data={"tool_name": "Bash", "cwd": str(_ROOT),
+                       "tool_input": {"command": cmd}}))
+    with pytest.raises(SystemExit) as e:
+        g.main()
+    assert e.value.code == code
+    assert "wide check error" in capsys.readouterr().err

@@ -366,7 +366,7 @@ def test_a_ladder_failure_keeps_the_open_questions(monkeypatch, tmp_path, exc):
     monkeypatch.setattr(mp.decision_write, "resolve_main", lambda root: tmp_path)
     monkeypatch.setattr(mp.decision_write, "listing", lambda p: ([_q(1)], "ok"))
 
-    def boom(events):
+    def boom(events, *args, **kwargs):     # queue_ladder passes now and captures (S16)
         raise exc("bad timestamp")
 
     monkeypatch.setattr(mp.decision_write, "ladder", boom)
@@ -397,7 +397,7 @@ def test_the_line_reads_decision_writes_ladder_function(monkeypatch, tmp_path):
     monkeypatch.setattr(mp.decision_write, "resolve_main", lambda root: tmp_path)
     monkeypatch.setattr(mp.decision_write, "listing", lambda p: ([], "ok"))
     monkeypatch.setattr(mp.decision_write, "ladder",
-                        lambda events: {"sentinel-class": _rung(agreements_since_correction=17,
+                        lambda events, *a, **k: {"sentinel-class": _rung(agreements_since_correction=17,
                                                                 climb_at=31, corrections=4)})
     src = {**mp.gather_demo(), "decisions": mp.decisions_waiting(tmp_path)}
     page = mp.render(mp.build_view(src, NOW), NOW, demo=True)
@@ -436,3 +436,38 @@ def test_climb_and_demotion_show_on_a_real_queue(tmp_path, monkeypatch, outcomes
     src = {**mp.gather_demo(), "decisions": mp.decisions_waiting(root)}
     page = mp.render(mp.build_view(src, NOW), NOW, demo=True)
     assert line in _section(page, "decisions")
+
+
+def test_a_withheld_lean_shows_as_withheld_not_as_missing():
+    """Q54 (2026-11-28): decision_write.listing() drops lean, lean_label and rests_on from an
+    open question until its first pick and sets lean_withheld True. The page must say so,
+    not "no lean recorded" or "no data line recorded"."""
+    html = mp._decision_li(_q(1, lean_shown=True, lean_withheld=True, if_nothing="wait",
+                              group="policy", by_date=None))
+    assert "lean withheld until your first pick" in html
+    assert "data lines withheld until your first pick" in html
+    assert "no lean recorded" not in html and "no data line recorded" not in html
+    assert "Lean:" not in html
+    blind = mp._decision_li(_q(2, lean_shown=False, lean_withheld=True))
+    assert "blind: no lean shown" in blind and "withheld" not in blind.split("&middot;")[0]
+    picked = mp._decision_li(_q(3, lean="a: x because", lean_label="a", lean_shown=True,
+                                lean_withheld=False, rests_on=["data/x.md:1"]))
+    assert "Lean: a: x because" in picked and "<code>data/x.md:1</code>" in picked
+
+
+# S6 Fable r3 3.F3 (routed to S1, owner of morning_page.py): a first pick that does not feed the
+# rung (S6's --unseen rule) was invisible; the line shows first picks beside the fed count.
+
+def test_first_picks_show_beside_the_fed_count():
+    sec = _ladder_section({"scope": _rung(first_picks=5, first_picks_fed=3)})
+    assert "5 first picks (3 fed the rung)" in sec
+
+
+def test_first_picks_without_a_fed_count_still_show():
+    sec = _ladder_section({"scope": _rung(first_picks=2)})
+    assert "2 first picks" in sec and "fed the rung" not in sec
+
+
+def test_no_first_pick_clause_when_there_are_none():
+    sec = _ladder_section({"scope": _rung(first_picks=0, first_picks_fed=0)})
+    assert "first pick" not in sec

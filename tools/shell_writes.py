@@ -196,7 +196,566 @@ def bash_write_targets(command: str, cwd: str, root) -> list[str]:
         # _plain: a write that opens an if/for/else body (`then cp a b`) is still a write
         # (Fable r5 F1).
         segment = _plain(segment)
-        cands = (list(_pii.extract_write_targets(segment, env)) + copy_destinations(segment)
-                 + _wrapped_copies(segment, copy_destinations))
+        cands = list(_pii.extract_write_targets(segment, env))
+        # The copy parser takes no env and skips a destination holding `$`, so
+        # `D=output/x; cp a.py $D/` reported no target while `echo x > $D/a.py` did (H33,
+        # 2026-11-28). Each variant with the segment's variables expanded is parsed as well.
+        for variant in dict.fromkeys([segment] + expand_known_vars(segment, env)):
+            cands += copy_destinations(variant) + _wrapped_copies(variant, copy_destinations)
         out.extend(resolve(cands, cwds))
     return list(dict.fromkeys(out))
+
+
+def expand_known_vars(text: str, env: dict) -> list[str]:
+    """`text` with every variable reference the command or the environment can resolve
+    replaced by each value it may hold (check_public_pii._expand_vars, the redirect path's
+    expander); a reference it cannot resolve (`$1`, `${X%.md}`) stays as written. [] when
+    `text` holds no resolvable reference. Over-approximates as _expand_vars does: a name keeps
+    every value it is assigned, which can only add a target, never drop one."""
+    results, pos, changed = [""], 0, False
+    for m in _pii._VAR_REF.finditer(text):
+        literal, pos = text[pos:m.start()], m.end()
+        values = _pii._expand_vars(m.group(0), env)
+        if values:
+            changed = True
+        else:
+            values = [m.group(0)]
+        results = [r + literal + v for r in results for v in dict.fromkeys(values)]
+        results = results[:_pii._MAX_CANDIDATES]
+    return [r + text[pos:] for r in results] if changed else []
+
+
+def simple_command_write_targets(cmd, env) -> list[str]:
+    """The paths ONE parsed simple command (shell_tokens.SimpleCommand) may write, NOT joined
+    to any directory: its redirects, tee, sed -i and dd of=, by check_public_pii's
+    extract_write_targets on the command rebuilt from its words and output redirections.
+
+    D7 (Nick 2026-11-29, N19): check_guard_edit_approval tracks the shell's directory per
+    command (a certain `cd X &&` chain moves it; anything else keeps every directory seen),
+    so it needs each command's targets on their own and joins them itself. bash_write_targets
+    instead joins whole segments to every directory the walk may reach, which keeps the start
+    directory after `cd X &&`: replay 1 of this change, 2026-11-29, read
+    `cd <worktree> && cp x tools/` as a write into the main checkout's tools/ 43 times."""
+    # A word that was quoted keeps quotes: shlex.quote leaves a safe word bare, which made a
+    # quoted search term (`grep "tee" f`) read as a tee command (Fable r2 F4, 2026-11-29).
+    quoted = list(getattr(cmd, "quoted", [])) + [False] * len(cmd.words)
+    text = " ".join("'" + w.replace("'", "'\"'\"'") + "'" if q else shlex.quote(w)
+                    for w, q in zip(cmd.words, quoted))
+    for r in cmd.redirections:
+        # `>&word` with a FILE word writes stdout and stderr to it, and `<>` opens a file
+        # read-write, creating it; a descriptor word (`2`, `2-`, `-`) is a dup or a close.
+        base = r.op.lstrip("0123456789&")
+        if r.body is None and r.target and (base in (">", ">>", ">|", "<>") or (
+                base == ">&" and not re.fullmatch(r"\d+-?|-", r.target))):
+            text += f" {r.op} {shlex.quote(r.target)}"
+    return list(_pii.extract_write_targets(text, env)) if text.strip() else []
+
+
+def _real(path) -> str:
+    return os.path.realpath(os.path.abspath(str(path)))
+
+
+def _same(a, b) -> bool:
+    """`a` and `b` are the same file or folder: by identity (device and inode) when both
+    exist, so a different-case spelling on a case-insensitive disk or a symlinked spelling
+    counts; else by real path. Fable r2 F3, 2026-11-29: a string compare let a Write to
+    the guard spelled /users/... (one file with /Users/... on APFS) read as outside the repo."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return _real(a) == _real(b)
+
+
+def _linked_worktree_of(root: str, main: str) -> bool:
+    """`root` is a linked git worktree of the checkout at `main`, checked BOTH ways with plain
+    file reads (no git subprocess, safe in a hook): root/.git is a file reading
+    `gitdir: <main>/.git/worktrees/<name>`, and that entry's own `gitdir` file points back at
+    root/.git. The back-pointer is what git writes for a real worktree; without it any folder
+    could claim to be one by holding a one-line .git file."""
+    try:
+        with open(os.path.join(root, ".git"), encoding="utf-8") as fh:
+            line = fh.read().strip()
+    except (OSError, UnicodeDecodeError, IsADirectoryError):
+        return False
+    if not line.startswith("gitdir:"):
+        return False
+    entry = line[len("gitdir:"):].strip()
+    entry = _real(entry if os.path.isabs(entry) else os.path.join(root, entry))
+    if not _same(os.path.dirname(entry), os.path.join(main, ".git", "worktrees")):
+        return False
+    try:
+        with open(os.path.join(entry, "gitdir"), encoding="utf-8") as fh:
+            back = fh.read().strip()
+    except (OSError, UnicodeDecodeError):
+        return False
+    back = _real(back if os.path.isabs(back) else os.path.join(entry, back))
+    return _same(back, os.path.join(root, ".git"))
+
+
+def is_repo_tools_dir(directory, tools_dir) -> bool:
+    """`directory` is this repo's own tools/ folder: the hook's `tools_dir`, the main
+    checkout's tools/, or tools/ of a linked worktree of that main checkout (D4, Nick
+    2026-11-29: N11, N11b and the 608 file-source blocks of N13 came from guards that exempt
+    main's tools/ but judged the same reviewed code in a worktree as a foreign script).
+    The main checkout is found from `tools_dir` the way vault_paths.main_checkout finds it,
+    so a hook running from a worktree also accepts main and the sibling worktrees."""
+    d, t = _real(directory), _real(tools_dir)
+    if _same(d, t):
+        return True
+    if os.path.basename(d).lower() != "tools":
+        return False
+    from vault_paths import main_checkout
+    main = _real(main_checkout(os.path.dirname(t)))
+    root = os.path.dirname(d)
+    if _same(root, main):
+        return True
+    return _linked_worktree_of(root, main)
+
+
+def checkout_root_of(path, tools_dir) -> str | None:
+    """The root of the checkout of this repo that holds `path` (absolute): the main checkout
+    found from `tools_dir`, or a linked worktree of it (checked both ways, as in
+    is_repo_tools_dir). None when the path is in neither. The nearest enclosing checkout
+    wins, so a worktree placed inside the main checkout's folder is judged as itself. D6,
+    Nick 2026-11-29: the guard's Write/Edit branch judges this repo's checkouts only."""
+    from vault_paths import main_checkout
+    main = _real(main_checkout(os.path.dirname(_real(tools_dir))))
+    d = _real(path)
+    # A bounded walk: the path and each of its parents once, nearest first. No condition
+    # can make it endless (long B 2026-12-01: the old `while True` hung under a mutant).
+    from pathlib import PurePath
+    for c in (d, *map(str, PurePath(d).parents)):
+        if _same(c, main) or _linked_worktree_of(c, main):
+            return c
+    return None
+
+
+# --- Python scripts: where do the writes go? (moved from check_guard_edit_approval) --------
+#
+# D5 (Nick 2026-11-29, NEEDS-NICK D5 (a)): one definition of a Python script's write targets,
+# shared by check_guard_edit_approval and check_memory_frontmatter_write. MECHANISM only:
+# _PyWrites.targets() returns every write target folded as far as it can be, with _UNKNOWN
+# marking the parts it cannot know, or None when the script cannot be analysed at all. What
+# counts as a violation (a guard file, a memory rule file) stays in each hook. The design
+# notes for this analysis (what is folded and why, the CONTRACT, what is NOT COVERED) stay
+# in check_guard_edit_approval's comment block "Python scripts: where do the writes go?".
+
+_UNKNOWN = "\0"
+# The last component of a directory tempfile.mkdtemp() or TemporaryDirectory() makes when no
+# dir= is given: a FRESH directory under the system temp dir, so it is no existing folder and
+# no ancestor of one (ORG f6 ruling (B), 2026-11-29: Nick's D5 relief for N30's mkdtemp copy-out
+# stays a KNOWN target while the memory guard fails closed on every unknown one). With dir=,
+# the fresh directory's parent is that value and its own name stays unknown.
+_FRESH_TEMP_DIR = "\x01fresh-temp-dir"
+_PY_TEMP_DIRS = {"tempfile.mkdtemp": 2, "tempfile.TemporaryDirectory": 2}   # dir= position
+_GUARD_HIT = "\0guard"            # a command that edits a guard; never a real path
+_READ_ONLY_COMMANDS = {"ls", "cat", "grep", "rg", "head", "tail", "wc", "echo", "printf",
+                       "diff", "stat", "du", "file", "which", "pwd", "date", "true"}
+_READ_ONLY_GIT = {"status", "diff", "log", "show", "rev-parse", "ls-files", "ls-remote",
+                  "branch", "remote", "blame", "grep"}
+# Modules whose every file-writing call the analysis below knows. Anything else imported
+# leaves the script to the heuristic, which blocks.
+_PY_SAFE_MODULES = {
+    "os", "os.path", "posixpath", "shutil", "pathlib", "subprocess", "sys", "json", "re",
+    "hashlib", "datetime", "time", "collections", "itertools", "functools", "math",
+    "textwrap", "difflib", "csv", "glob", "fnmatch", "string", "typing",
+    "statistics", "base64", "uuid", "random", "copy", "enum", "ast", "tokenize", "shlex",
+    "dataclasses", "pprint", "traceback", "__future__", "warnings", "stat", "errno",
+    "tomllib",
+    # argparse writes only through FileType, which targets() follows (S2c, 2026-11-25).
+    "argparse",
+    # tempfile (D5, Nick 2026-11-29: N30's probe wrote its fixtures in a mkdtemp dir and was
+    # refused only because tempfile was not on this list). Its only file-creating calls with
+    # a caller-chosen name or place are mkstemp and NamedTemporaryFile, which targets()
+    # follows (_PY_TEMP_FILES); mkdtemp and TemporaryDirectory make a fresh directory, whose
+    # value folds as unknown, so a write into it is judged by its last component.
+    "tempfile"}
+# An attribute with one of these names is a module reached through another module
+# (shutil.os, os.path.os), which the qualified-name tables would not recognise.
+_PY_MODULE_ATTRS = {"os", "sys", "shutil", "subprocess", "pathlib", "io", "builtins",
+                    "posix", "nt", "importlib"}
+_PY_MAX_VALUES = 64
+# Write functions by qualified name, and which positional arguments are paths they change.
+_PY_WRITE_FUNCS = {
+    "os.replace": (0, 1), "os.rename": (0, 1), "os.renames": (0, 1), "os.remove": (0,),
+    "os.unlink": (0,), "os.truncate": (0,), "os.rmdir": (0,), "os.removedirs": (0,),
+    # A link makes a later write to either end reach the other.
+    "os.link": (0, 1), "os.symlink": (0, 1), "os.open": (0,), "os.chmod": (0,),
+    "shutil.copy": (1,), "shutil.copy2": (1,), "shutil.copyfile": (1,),
+    "shutil.copytree": (1,), "shutil.copymode": (1,), "shutil.copystat": (1,),
+    "shutil.move": (0, 1), "shutil.rmtree": (0,), "shutil.unpack_archive": (1,),
+    "shutil.make_archive": (0,),
+}
+_PY_OPENERS = {"open"}
+# tempfile calls that create a FILE, with the positional index of their first name-shaping
+# argument (suffix) and of `dir`. Called with no suffix, prefix or dir, the file is
+# tmpXXXXXXXX in the temp dir, which no guard or rule file can be named; otherwise the
+# target is <dir or unknown>/<unknown>, which blocks wherever an unknown name may be a guard.
+_PY_TEMP_FILES = {"tempfile.mkstemp": (0, 2), "tempfile.NamedTemporaryFile": (4, 6)}
+_PY_RUNNERS = {"subprocess.run", "subprocess.call", "subprocess.check_call",
+               "subprocess.check_output", "subprocess.Popen", "subprocess.getoutput",
+               "subprocess.getstatusoutput", "os.system", "os.popen"}
+_PY_DYNAMIC = {"exec", "eval", "compile", "getattr", "setattr", "delattr", "__import__",
+               "globals", "locals", "vars", "breakpoint", "sys.modules",
+               "os.fchdir", "os.chroot"}
+# os.chdir is followed, not refused (S2c, 2026-11-25): a chdir whose argument folds to ONE
+# known absolute path adds that directory. A relative write target is checked against the
+# start cwd AND every chdir that may have run before it. ORDER (Codex S2c r1 F1): in
+# straight-line code a chdir applies only to writes on later lines, so a write before it
+# is not read as landing in the new directory. DESIGN, not a deferred defect: when the
+# chdir sits inside a loop or a function, or the write sits inside a function, execution
+# order is not tracked and the chdir applies to that write whatever the line order. That
+# can only add directories to check, so it can only over-block, never let a guard write
+# through. Any other chdir cannot be followed and the script blocks.
+# A script that uses chdir or argparse is analysable only since that change, so its
+# verdict is STRICT: every write target must be fully known, or it blocks (org ce ruling:
+# a newly allowed script shows all its write targets resolved).
+_PY_CHDIR = "os.chdir"
+_PY_FILETYPE = "argparse.FileType"
+_PY_DYNAMIC_PREFIXES = ("os.exec", "os.spawn", "os.posix_spawn", "os.fork")
+# Path methods: those that change the receiver, and those that move it to an argument.
+_PY_PATH_WRITES = {"write_text", "write_bytes", "touch", "unlink", "rmdir", "chmod"}
+# The receiver and the single argument: a move, a copy, or a link between the two.
+_PY_PATH_MOVES = {"rename", "replace", "copy", "copy_into", "move", "move_into",
+                  "symlink_to", "hardlink_to"}
+_PY_PATH_CTORS = {"pathlib.Path", "pathlib.PurePath", "pathlib.PosixPath",
+                  "os.path.join", "posixpath.join"}
+
+
+def _join(parts: list[set]) -> set:
+    """Every way to join one value from each part, os.path.join style."""
+    import itertools
+    import posixpath
+    count = 1
+    for p in parts:
+        count *= len(p)
+    if not parts or count > _PY_MAX_VALUES:
+        return {_UNKNOWN}
+    return {posixpath.join(*c) for c in itertools.product(*parts)}
+
+
+def _concat(parts: list[set]) -> set:
+    """Every way to concatenate one value from each part (an f-string)."""
+    import itertools
+    count = 1
+    for p in parts:
+        count *= len(p)
+    if count > _PY_MAX_VALUES:
+        return {_UNKNOWN}
+    return {"".join(c) for c in itertools.product(*parts)}
+
+
+class _PyWrites:
+    def __init__(self, tree, argv: list[str], own_guard=None, fold_temp_dirs=False):
+        # fold_temp_dirs: fold a plain mkdtemp()/TemporaryDirectory() to a fresh directory
+        # under the system temp dir, and follow `with X as d`. Policy, so the CALLER opts in:
+        # the memory guard does (it fails closed on unknown targets, ORG f6 (B)); the guard
+        # hook does not (it judges a write into a temp dir by its last component, D5).
+        self.fold_temp_dirs = fold_temp_dirs
+        import ast
+        self.ast, self.argv, self.tree = ast, argv, tree
+        # own_guard(path, cwd): True for a program the CALLER owns as a guard; the
+        # script running it is not editing it. Policy stays in the hook; the default
+        # trusts no program.
+        self.own_guard = own_guard or (lambda path, cwd: False)
+        self.parent = {c: p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
+        self.imports: dict[str, str] = {}
+        self.values: dict[str, list] = {}
+        self.modules: set[str] = set()                 # local names bound to a module
+        self.chdirs: list[str] = []                    # known absolute dirs from os.chdir
+        self.chdir_nodes: list = []                    # the os.chdir call for each dir
+        self.target_nodes: list = []                   # the call that produced each target
+        self.strict = False                            # chdir or argparse: no unknown targets
+        self.unsafe = False
+        # Local names bound other than by one import: a def, a class, a parameter, a store, or
+        # a second import. fold() trusts a call's NAME (tempfile.mkdtemp, os.path.join), so a
+        # name in this set cannot be trusted to be the stdlib function (Fable r5 F1, Nick
+        # route (a) 2026-11-30).
+        self.rebound: set[str] = set()
+        bound: dict[str, str] = {}
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Import):
+                for a in n.names:
+                    self.unsafe |= a.name not in _PY_SAFE_MODULES
+                    self.strict |= a.name == "argparse"
+                    local = a.asname or a.name.split(".")[0]
+                    self.imports[local] = a.name if a.asname else a.name.split(".")[0]
+                    self.modules.add(local)
+                    if bound.setdefault(local, self.imports[local]) != self.imports[local]:
+                        self.rebound.add(local)
+            elif isinstance(n, ast.ImportFrom):
+                self.unsafe |= n.level != 0 or n.module not in _PY_SAFE_MODULES
+                self.strict |= n.module == "argparse"
+                for a in n.names:
+                    self.unsafe |= a.name == "*"
+                    # `from tempfile import _os`: a private name is the same alias as F8's
+                    # tempfile._io, reached without an attribute (Fable r2 F8, 2026-11-29).
+                    self.unsafe |= a.name.startswith("_")
+                    local = a.asname or a.name
+                    self.imports[local] = f"{n.module}.{a.name}"
+                    if bound.setdefault(local, self.imports[local]) != self.imports[local]:
+                        self.rebound.add(local)
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                self.rebound.add(n.name)
+            elif isinstance(n, ast.arg):
+                self.rebound.add(n.arg)
+            elif isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
+                self.rebound.add(n.id)
+            if isinstance(n, ast.Assign):
+                for t in n.targets:
+                    if isinstance(t, ast.Name):
+                        self.values.setdefault(t.id, []).append(n.value)
+            elif isinstance(n, ast.arg):
+                self.values.setdefault(n.arg, []).append(None)    # a parameter: unknown
+            elif fold_temp_dirs and isinstance(n, ast.withitem) and isinstance(
+                    n.optional_vars, ast.Name):
+                # `with X as d`: d is bound to X's value (a TemporaryDirectory() folds to
+                # its directory; anything else folds as unknown, as before)
+                self.values.setdefault(n.optional_vars.id, []).append(n.context_expr)
+            elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and not isinstance(
+                    self.parent.get(n), ast.Assign) and not (
+                    fold_temp_dirs and isinstance(self.parent.get(n), ast.withitem)
+                    and self.parent.get(n).optional_vars is n):
+                self.values.setdefault(n.id, []).append(None)     # a loop, a tuple: unknown
+
+    def _root(self, e) -> str:
+        """The leftmost name of `a.b.c`, or ''."""
+        ast = self.ast
+        while isinstance(e, ast.Attribute):
+            e = e.value
+        return e.id if isinstance(e, ast.Name) else ""
+
+    def qual(self, e) -> str:
+        """`os.path.join`, `shutil.copy` (also through `from shutil import copy`), or ''."""
+        ast = self.ast
+        if isinstance(e, ast.Name):
+            return self.imports.get(e.id, e.id)
+        if isinstance(e, ast.Attribute):
+            base = self.qual(e.value)
+            return f"{base}.{e.attr}" if base else ""
+        return ""
+
+    def fold(self, e, depth: int = 0) -> set:
+        """The possible string values of a path expression; _UNKNOWN marks unknown parts."""
+        ast = self.ast
+        if e is None or depth > 12:
+            return {_UNKNOWN}
+        d = depth + 1
+        if isinstance(e, ast.Constant):
+            return {e.value} if isinstance(e.value, str) else {_UNKNOWN}
+        if isinstance(e, ast.JoinedStr):
+            return self._fold_fstring(e, d)
+        if isinstance(e, ast.Name):
+            return self._fold_name(e.id, d)
+        if isinstance(e, ast.Subscript) and self.qual(e.value) == "sys.argv" \
+                and isinstance(e.slice, ast.Constant) and isinstance(e.slice.value, int):
+            i = e.slice.value
+            return {self.argv[i]} if 0 <= i < len(self.argv) else {_UNKNOWN}
+        if isinstance(e, ast.Call) and self.qual(e.func) in _PY_PATH_CTORS and e.args \
+                and not e.keywords:
+            return _join([self.fold(a, d) for a in e.args])
+        if self.fold_temp_dirs and isinstance(e, ast.Call) and self.qual(e.func) in _PY_TEMP_DIRS:
+            if any(isinstance(a, ast.Starred) for a in e.args) or any(
+                    k.arg is None for k in e.keywords):
+                return {_UNKNOWN}
+            at = _PY_TEMP_DIRS[self.qual(e.func)]
+            where = e.args[at] if len(e.args) > at else next(
+                (k.value for k in e.keywords if k.arg == "dir"), None)
+            if where is None:
+                import tempfile
+                return {tempfile.gettempdir().rstrip("/") + "/" + _FRESH_TEMP_DIR}
+            return {x.rstrip("/") + "/" + _UNKNOWN for x in self.fold(where, d)}
+        return {_UNKNOWN}
+
+    def _fold_fstring(self, e, d: int) -> set:
+        """An f-string whose every part folds (D5, Nick 2026-11-29; N2's f"{out}/x.json").
+        A conversion other than !s or a format spec (`{n:03d}`, `{p!r}`) is unknown."""
+        ast = self.ast
+        parts: list[set] = []
+        for v in e.values:
+            if isinstance(v, ast.Constant) and isinstance(v.value, str):
+                parts.append({v.value})
+            elif isinstance(v, ast.FormattedValue) and v.conversion in (-1, ord("s")) \
+                    and v.format_spec is None:
+                parts.append(self.fold(v.value, d))
+            else:
+                return {_UNKNOWN}
+        return _concat(parts)
+
+    def _fold_name(self, name: str, d: int) -> set:
+        """Every value a name can hold: the union over its plain assignments. A name
+        bound any other way (a parameter, a loop, `with`) is unknown."""
+        sources = self.values.get(name, [])
+        if not sources or None in sources:
+            return {_UNKNOWN}
+        out = set().union(*(self.fold(v, d) for v in sources))
+        return out if len(out) <= _PY_MAX_VALUES else {_UNKNOWN}
+
+    def _write_mode(self, mode) -> bool:
+        ast = self.ast
+        return not (isinstance(mode, ast.Constant) and isinstance(mode.value, str)
+                    and not set(mode.value) & set("wax+"))
+
+    def targets(self, cwd: str):
+        """The folded path of every write, or None when the script cannot be analysed."""
+        ast = self.ast
+        out: list[str] = []
+        if self.unsafe:
+            return None
+        prev = None
+        for n in ast.walk(self.tree):
+            self.target_nodes += [prev] * (len(out) - len(self.target_nodes))
+            prev = n
+            name = n.attr if isinstance(n, ast.Attribute) else getattr(n, "id", "")
+            if name.startswith("__") and name not in ("__name__", "__file__"):
+                return None                           # __builtins__, os.__dict__[...]
+            if isinstance(n, ast.Attribute) and n.attr in _PY_MODULE_ATTRS \
+                    and self.qual(n) not in ("os.path",):
+                return None                           # shutil.os.replace(...)
+            if isinstance(n, ast.Attribute) and n.attr.startswith("_") \
+                    and self.qual(n.value).split(".")[0] in _PY_SAFE_MODULES:
+                # A private attribute of a known module (tempfile._io, shutil._os, os._exit)
+                # may be another module or a writer under an alias the tables do not name
+                # (Fable r2 F8, 2026-11-29: tempfile._io.open wrote a guard unseen).
+                return None
+            if isinstance(n, ast.Name) and n.id in self.modules and not (
+                    isinstance(self.parent.get(n), ast.Attribute)
+                    and self.parent[n].value is n):
+                return None                           # `o = os`: a module as a value
+            if isinstance(n, ast.Attribute) and not isinstance(n.ctx, ast.Load) \
+                    and self._root(n) in self.imports:
+                return None                           # `tempfile.mkdtemp = f`: monkeypatching
+            q = self.qual(n)                          # "" for anything but a name or attribute
+            if (q in _PY_PATH_CTORS or self.fold_temp_dirs and q in _PY_TEMP_DIRS) and (
+                    self._root(n) not in self.imports or self._root(n) in self.rebound):
+                # fold() trusts this name; trust it only when it is one import, never rebound
+                # (`class tempfile:`, `def mkdtemp()`, `mkdtemp = os.getcwd`; Fable r5 F1)
+                return None
+            if q in _PY_DYNAMIC or q.startswith(_PY_DYNAMIC_PREFIXES):
+                return None
+            p = self.parent.get(n)
+            if q == "sys.argv" and not (
+                    isinstance(p, ast.Subscript) and p.value is n
+                    and isinstance(p.ctx, ast.Load) and isinstance(p.slice, ast.Constant)):
+                return None                           # sys.argv changed or passed around
+            called = isinstance(p, ast.Call) and p.func is n
+            if q in (_PY_CHDIR, _PY_FILETYPE) and not called:
+                return None                           # `cd = os.chdir`: not followed
+            writes = q in _PY_WRITE_FUNCS or q in _PY_OPENERS or q in _PY_RUNNERS \
+                or q in _PY_TEMP_FILES or (
+                isinstance(n, ast.Attribute)
+                and n.attr in _PY_PATH_WRITES | _PY_PATH_MOVES | {"open"})
+            if writes and not called:
+                return None                           # `w = os.replace`: not followed
+            if not isinstance(n, ast.Call):
+                continue
+            q, f = self.qual(n.func), n.func
+            kw = {k.arg: k.value for k in n.keywords}
+            method = f.attr if isinstance(f, ast.Attribute) else ""
+            if q == _PY_CHDIR:
+                self.strict = True
+                dirs = self.fold(n.args[0]) if len(n.args) == 1 and not kw else {_UNKNOWN}
+                d = next(iter(dirs)) if len(dirs) == 1 else _UNKNOWN
+                if _UNKNOWN in d or not os.path.isabs(os.path.expanduser(d)):
+                    return None                       # a chdir it cannot place
+                self.chdirs.append(os.path.expanduser(d))
+                self.chdir_nodes.append(n)
+            if q == _PY_FILETYPE:
+                if None in kw or any(isinstance(a, ast.Starred) for a in n.args):
+                    return None
+                mode = n.args[0] if n.args else kw.get("mode")
+                if mode is not None and self._write_mode(mode):
+                    out.append(_UNKNOWN)              # the path comes from the command line
+            if (q in _PY_OPENERS or q in _PY_WRITE_FUNCS or q in _PY_RUNNERS
+                    or q in _PY_TEMP_FILES
+                    or method in _PY_PATH_WRITES | _PY_PATH_MOVES | {"open"}) and (
+                    None in kw or any(isinstance(a, ast.Starred) for a in n.args)):
+                return None                           # open(*a), open(p, **kw): unseen
+            if q in _PY_TEMP_FILES:
+                first, at = _PY_TEMP_FILES[q]
+                if kw.keys() & {"suffix", "prefix", "dir"} or len(n.args) > first:
+                    where = n.args[at] if len(n.args) > at else kw.get("dir")
+                    out += [x.rstrip("/") + "/" + _UNKNOWN
+                            for x in (self.fold(where) if where is not None else {_UNKNOWN})]
+            if q in _PY_OPENERS:
+                mode = n.args[1] if len(n.args) > 1 else kw.get("mode")
+                if mode is not None and self._write_mode(mode):    # no mode: read
+                    out += self.fold(n.args[0] if n.args else kw.get("file"))
+            elif q in _PY_WRITE_FUNCS:
+                for i in _PY_WRITE_FUNCS[q]:
+                    out += self.fold(n.args[i] if i < len(n.args) else None)
+            elif q in _PY_RUNNERS:
+                # cwd= moves relative paths, executable= replaces the program.
+                out += [_UNKNOWN] if kw.keys() & {"cwd", "executable"} else self._run_targets(
+                    n.args[0] if n.args else kw.get("args"), cwd,
+                    fed=bool(kw.keys() & {"input", "stdin", "shell"}))
+            elif not method or isinstance(f.value, ast.Name) and f.value.id in self.modules:
+                pass                                  # a module function: the tables above
+            elif method in _PY_PATH_WRITES:
+                out += self.fold(f.value)
+            elif method in _PY_PATH_MOVES and (method != "replace"      # str.replace takes two
+                                               or len(n.args) + len(n.keywords) == 1):
+                dest = n.args[:1] or [k.value for k in n.keywords
+                                      if k.arg in ("target", "target_dir")]
+                if dest:                              # d.copy(): a dict, not a path
+                    out += self.fold(f.value) | self.fold(dest[0])
+            elif method == "open":
+                mode = n.args[0] if n.args else kw.get("mode")
+                if mode is not None and self._write_mode(mode):
+                    out += self.fold(f.value)
+        self.target_nodes += [prev] * (len(out) - len(self.target_nodes))
+        return out
+
+    def _inside(self, node, kinds) -> bool:
+        p = self.parent.get(node)
+        while p is not None:
+            if isinstance(p, kinds):
+                return True
+            p = self.parent.get(p)
+        return False
+
+    def dirs_for(self, i: int, cwd: str) -> list[str]:
+        """The directories target i may be relative to: the start cwd, and each chdir that
+        may have run before it (see the ORDER note at _PY_CHDIR)."""
+        ast = self.ast
+        loops = (ast.For, ast.AsyncFor, ast.While, ast.FunctionDef, ast.AsyncFunctionDef,
+                 ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+        # A comprehension or generator runs when it is evaluated or consumed, not
+        # necessarily where it is written (Grok s2c 3.F1): its writes keep the union.
+        funcs = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ListComp,
+                 ast.SetComp, ast.DictComp, ast.GeneratorExp)
+        t = self.target_nodes[i] if i < len(self.target_nodes) else None
+        out = [cwd]
+        for d, c in zip(self.chdirs, self.chdir_nodes):
+            ordered = (t is not None and not self._inside(c, loops)
+                       and not self._inside(t, funcs))
+            if not ordered or (c.lineno, c.col_offset) < (t.lineno, t.col_offset):
+                out.append(d)
+        return out
+
+    def _run_targets(self, cmd, cwd: str, fed: bool = False) -> list[str]:
+        """A command the script runs: the guards its shell form writes, a guard it only
+        runs (`python3 tools/check_x.py`), or _UNKNOWN when it cannot be read. A child
+        fed on stdin (input=, stdin=) may be fed a program, so only this repo's own
+        guard may take input."""
+        ast = self.ast
+        if isinstance(cmd, (ast.List, ast.Tuple)):
+            parts = [self.fold(x) for x in cmd.elts]
+            if len(parts) >= 2 and all(re.match(r"(?:.*/)?python[0-9.]*$", v) for v in parts[0]) \
+                    and all(_UNKNOWN not in v and self.own_guard(v, cwd) for v in parts[1]):
+                return []                             # running this repo's guard is not editing it
+            # Any other command passes only if its program is on a read-only list: a
+            # formatter, `git apply` or `patch` rewrites files the Bash scan cannot see
+            # (pre-push review 2026-10-21), so an allow-list, not more writer names.
+            if fed or not all(len(p) == 1 for p in parts):
+                return [_UNKNOWN]
+            words = [next(iter(p)) for p in parts]
+            head = os.path.basename(words[0])
+            sub = words[1] if len(words) > 1 else ""
+            read_only = head in _READ_ONLY_COMMANDS or (head == "git" and sub in _READ_ONLY_GIT)
+            # An unknown word could be an option that writes (`git log --output=<f>`), so it
+            # blocks, EXCEPT after git's literal `--`, where every word is a pathspec and
+            # cannot be an option (S2c, 2026-11-25: `git log -1 -- <loop variable>`).
+            known = words[:words.index("--")] if head == "git" and "--" in words else words
+            return [""] if read_only and _UNKNOWN not in "".join(known) else [_UNKNOWN]
+        return [_UNKNOWN]          # a shell string (os.system, shell=True): not followed

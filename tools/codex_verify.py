@@ -30,7 +30,7 @@ mattering, and the discount rule becomes structural instead of something to reme
 
 THE OUTPUT HAS A CONSUMER
 -------------------------
-Nick, 2026-09-03: "I want to make sure that we don't fall into the same trap as
+The owner's ruling, 2026-09-03: "I want to make sure that we don't fall into the same trap as
 yesterday, making sure that the output there actually feeds into something else." That
 trap is precise: the career scanner scored ~30 roles a night for three weeks into a file
 nothing read. So this tool does not merely write a report. Every run appends a ledger
@@ -49,13 +49,14 @@ import tempfile
 import time
 import sys
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 from tools import cross_model_gate as gate  # noqa: E402
+import vault_paths  # noqa: E402  (tools/ is on sys.path via cross_model_gate)
 
 # Probes run HERE and pasted in as facts, so the model never needs to ask. Each one is a
 # question a sandboxed model has already answered wrongly, or would.
@@ -214,6 +215,12 @@ class Model:
     # rendered-page review exists to catch. Default is "none": a model added tomorrow is
     # assumed blind until someone checks its help output.
     image_via: str = "none"
+    # PROMPT PII GATE (owner ruling, 2026-11-28: "make sure that no personal PII is passed to
+    # Grok"). The jail stops the model READING private files; this stops us SENDING
+    # private text: run() scans the assembled prompt against the PII denylist before
+    # dispatch and refuses on any hit. Narrow by the user's rule (start narrow, widen only on
+    # new fires): set for grok only.
+    pii_gate: bool = False
 
 
 MODELS: dict[str, Model] = {
@@ -229,7 +236,7 @@ MODELS: dict[str, Model] = {
               "--sandbox", "disabled", "--model", "cursor-grok-4.6-xhigh"],
         # cursor-agent --help lists no image or attachment option (checked 2026-09-18),
     # so grok reviews text only and a run that needs the rendered page must not use it.
-    prompt_via="argv", report_via="stdout", family="xai", image_via="none"),
+    prompt_via="argv", report_via="stdout", family="xai", image_via="none", pii_gate=True),
     # ADDITIVE, NEVER SUFFICIENT. Same family as the author, so cross_model_gate's
     # AUTHOR_FAMILY rule requires at least one non-Anthropic model alongside it before a
     # path counts as covered. Wired 2026-09-16 on evidence rather than principle: a Fable
@@ -284,12 +291,19 @@ SEALED_CONF_NAME = ".sealed-paths.conf"
 SEALED_CONF = Path(__file__).resolve().parent / SEALED_CONF_NAME
 
 
+def _unreadable_seal_conf(conf: Path, exc: Exception) -> RuntimeError:
+    return RuntimeError(f"sealed-path config {conf} exists but cannot be read "
+                        f"({type(exc).__name__}: {exc}); refusing to build a jail "
+                        "without its seals")
+
+
 def seal_rules(repo_root) -> list[str]:
     """Deny-read rules applied LAST, so no carve-out can re-open them.
 
     1. ANYTHING LISTED IN SEALED_CONF (and, from a linked worktree, the main checkout's
        copy, which the worktree lacks because it is gitignored). Private trees whose paths
-       must not appear in a public file. Absent or empty is fine.
+       must not appear in a public file. Absent or empty is fine; present but unreadable
+       raises RuntimeError (64.F1).
     2. PEER REPOS. Everything beside the review root under its parent folder, and, from a
        linked worktree, everything beside the main checkout too (2026-09-16, 2026-10-30).
        None of it is material for reviewing this repo's work.
@@ -306,12 +320,22 @@ def seal_rules(repo_root) -> list[str]:
     rules: list[str] = []
     for conf in [SEALED_CONF] + ([main / "tools" / SEALED_CONF_NAME] if main else []):
         try:
-            for line in conf.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if line and not line.startswith("#"):
-                    rules.append(f'(deny file-read* (subpath "{Path(line).expanduser()}"))')
-        except OSError:
-            pass                  # no conf is a valid state, not an error
+            conf.lstat()          # the path itself, so a dangling symlink is not "absent"
+        except FileNotFoundError:
+            continue              # no conf is a valid state: explicit empty
+        except OSError as exc:
+            raise _unreadable_seal_conf(conf, exc) from exc
+        try:
+            text = conf.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            # Unreadable is NOT absent (64.F1): a permission error, a directory, a dangling
+            # symlink or bad bytes. Swallowing it dropped every configured seal and built the
+            # jail anyway, so the privacy boundary failed OPEN. Refuse instead.
+            raise _unreadable_seal_conf(conf, exc) from exc
+        for line in text.splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                rules.append(f'(deny file-read* (subpath "{Path(line).expanduser()}"))')
     for parent in dict.fromkeys([root.parent] + ([main.parent] if main else [])):
         # The parent itself, the root, and the folders on the way down to the root stay
         # readable (as themselves, so `cd` works). Entries outside the parent never match a
@@ -367,7 +391,8 @@ def _holds_tracked_files(main: Path, root: Path) -> bool:
     return bool(names) and all((main / n).exists() for n in names)
 
 
-def sandbox_policy(repo_root, extra_writable=()) -> str:
+def sandbox_policy(repo_root, extra_writable=(), deny_output: bool = False,
+                   read_allow=()) -> str:
     """A seatbelt profile denying everything private and all repo writes.
 
     Later rules override earlier ones, so the output/analysis carve-outs must follow
@@ -399,6 +424,20 @@ def sandbox_policy(repo_root, extra_writable=()) -> str:
     # is somewhere to write, never a reason to open the private trees.
     for extra in extra_writable:
         lines.append(f'(allow file-write* (subpath "{Path(extra).resolve()}"))')
+    # PII-GATED MODELS READ NO output/ AT ALL (2026-11-28). output/ is readable by design
+    # for reviewers that review deliverables, and measured: a review rooted in the main
+    # checkout could read every company dossier in output/<slug>/. A model under pii_gate
+    # reports on stdout, so it needs no output/ access; only a --prior report it is handed
+    # is re-opened, as that one file.
+    if deny_output:
+        lines.append(f'(deny file-read* (subpath "{root}/output"))')
+        if read_allow:
+            # The folders down to a re-opened report are traversable (metadata only, never
+            # their contents), or the model's reader cannot reach the file (Grok r2).
+            for d in (f"{root}/output", f"{root}/{REVIEW_TREE}"):
+                lines.append(f'(allow file-read-metadata (literal "{d}"))')
+        for p in read_allow:
+            lines.append(f'(allow file-read* (literal "{Path(p).resolve()}"))')
     # SEALED, LAST. Seatbelt applies the last matching rule, so these deny-reads come
     # after every allow above and cannot be re-opened by a carve-out added later in
     # this function. The configured private trees come first.
@@ -409,7 +448,7 @@ def sandbox_policy(repo_root, extra_writable=()) -> str:
 # Directories searched for a model binary when it is not already on PATH. Claude Code's
 # Bash tool does not inherit the login shell's full PATH, so a binary the operator can
 # run interactively is invisible here. cursor-agent installs to ~/.local/bin, which is
-# on Nick's interactive PATH and not on this one -- the grok dispatch therefore died
+# on the user's interactive PATH and not on this one -- the grok dispatch therefore died
 # with "command not found" while codex worked, and the failure read as a normal non-zero
 # run rather than as a missing dependency. 2026-09-16.
 EXTRA_BIN_DIRS = (Path.home() / ".local" / "bin", Path.home() / "bin")
@@ -434,6 +473,24 @@ def resolve_binary(name: str) -> str:
         f"{name!r} not found on PATH or in {[str(d) for d in EXTRA_BIN_DIRS]}. "
         f"The verifier cannot run, and a missing verifier must never be reported as a "
         f"clean review. Install it, or pass --model with one that is present.")
+
+
+# Exit code for a run skipped because the reviewer's CLI is not installed here (S1 item 3):
+# distinct from every refusal and failure code, so a skill can say "skipped" and continue.
+SKIPPED_RC = 6
+
+
+def missing_reviewer(model: str) -> str:
+    """'' when the model's CLI resolves; otherwise the skip line to print. A second user may
+    have no Codex or Grok at all: the review did not run, which is said, and it is never
+    a clean review (no ledger row is written)."""
+    try:
+        resolve_binary(MODELS[model].argv[0])
+        return ""
+    except RuntimeError:
+        return (f"skipped: no key for {MODELS[model].family} ({model}): "
+                f"{MODELS[model].argv[0]!r} is not installed here, so this review did not run. "
+                f"It is not a clean review and no ledger row was written.")
 
 
 def image_argv(model: str, images: list[Path]) -> list[str]:
@@ -498,6 +555,9 @@ def jailed_argv(repo_root, policy_path, model=DEFAULT_MODEL_NAME,
 # A diff larger than this buries the signal it exists to surface. Truncation is LOUD:
 # a silently shortened diff produces a review of something other than the work.
 MAX_DIFF_LINES = 800
+# The one header build_prompt writes above the diff. gate_prompt finds the diff block by
+# this exact text, never by any ```diff fence (a caller's question can carry one).
+DIFF_HEADER = "THE CHANGE UNDER REVIEW (git diff, scoped to the named paths):\n```diff\n"
 
 CLAIMS_HEADER = """\
 CLAIMS TO CHECK. For each, say whether it is WRONG, UNPROVEN, or right for the wrong
@@ -665,8 +725,7 @@ def build_prompt(repo_root: Path, target: str, question: str, report: Path,
         parts.append(f"{KNOWN_ERRORS_HEADER}\n{known_errors}")
     diff = gather_diff(repo_root, paths, MAX_DIFF_LINES)
     if diff:
-        parts.append(f"THE CHANGE UNDER REVIEW (git diff, scoped to the named paths):\n"
-                     f"```diff\n{diff}\n```")
+        parts.append(f"{DIFF_HEADER}{diff}\n```")
     if prior:
         parts.append(
             f"Read {prior} FIRST -- that is your own prior review of this work. Check "
@@ -680,6 +739,104 @@ def build_prompt(repo_root: Path, target: str, question: str, report: Path,
     parts.append(gather_env_facts(repo_root))
     parts.append(REPORT_RULES.format(report=report))
     return "\n\n".join(parts)
+
+
+def _split_diff_block(prompt: str) -> tuple[str, str, str] | None:
+    """(before, diff body, after) for the ONE diff block build_prompt wrote, found by its
+    exact header. None when the header is absent or appears more than once (a caller's
+    text can carry a lookalike fence, Grok and Fable r1): then the whole prompt counts
+    as new text and nothing in it is excused."""
+    if prompt.count(DIFF_HEADER) != 1:
+        return None
+    before, rest = prompt.split(DIFF_HEADER, 1)
+    end = rest.find("\n```")
+    if end < 0:
+        return None
+    return before, rest[:end], rest[end:]
+
+
+def _base_line(line: str) -> bool:
+    """A removed or unchanged diff line: text from the branch base, not new text. File
+    headers (+++/---), new-file and rename lines and hunk headers are NOT base lines, so
+    a new file's name is scanned (Fable r1)."""
+    # Every '-' line (removed content and the old-file header alike) and every hunk header
+    # (it carries base function context) is base text, redacted, not blocked (Fable r2).
+    return line.startswith((" ", "-", "@@"))
+
+
+def pii_hits(text: str, tokens: list[str], words: list[str]) -> list[str]:
+    """Denylist tokens and pipeline company words in `text`: check_public_pii's own
+    matching. The one definition gate_prompt and the --prior scan share."""
+    from check_public_pii import find_pii, find_target_words
+    return find_pii(text, tokens) + find_target_words(text, words)
+
+
+def gate_prior(prior_path: Path, tokens: list[str], words: list[str]) -> list[str]:
+    """Hits in a --prior file a PII-gated model is allowed to read (2203.F1, L10 Codex
+    2026-12-02). The model opens the file itself through the jail's read_allow, so nothing
+    in it is redacted on the way: every hit blocks, base text included. A prior that
+    cannot be read cannot be scanned, so it raises (fails closed)."""
+    try:
+        text = Path(prior_path).read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        raise RuntimeError(f"cannot read --prior {prior_path} to scan it for PII: {e}")
+    return pii_hits(text, tokens, words)
+
+
+def gate_prompt(prompt: str, tokens: list[str], words: list[str]) -> tuple[str, list[str]]:
+    """(the prompt to send, the hits that must block). New text (target, claims,
+    questions, every non-base diff line) BLOCKS on a denylist token or a target word.
+    Base lines (removed, unchanged) are REDACTED in the prompt that is sent, never
+    excused: owner ruling, 2026-11-28, no personal PII passed to Grok (Grok r1 F1). Matching is
+    check_public_pii's own."""
+    def hits(text: str) -> list[str]:
+        return pii_hits(text, tokens, words)
+
+    def redact(text: str) -> str:
+        # Longest first, so a token that overlaps a longer one cannot leave part of the
+        # longer one behind (Fable r2).
+        for tok in sorted({*tokens, *words}, key=len, reverse=True):
+            text = re.sub(r"(?<![\w])" + re.escape(tok) + r"(?![\w])", "[redacted]", text)
+        return text
+
+    parts = _split_diff_block(prompt)
+    if parts is None:
+        return prompt, hits(prompt)
+    before, body, after = parts
+    lines = body.split("\n")
+    new_text = "\n".join(ln for ln in lines if not _base_line(ln))
+    found = hits(before + "\n" + after + "\n" + new_text)
+    body = "\n".join(redact(ln) if _base_line(ln) else ln for ln in lines)
+    return before + DIFF_HEADER + body + after, found
+
+
+def review_target_words(repo_root: Path) -> list[str]:
+    """Pipeline company names that are ordinary words, from the MAIN checkout; the write
+    hook BLOCKs on them (check_public_pii's target-words tier), so the send does too."""
+    from check_public_pii import load_target_words
+    main = vault_paths.main_checkout(Path(repo_root).resolve())
+    words = [w for w in load_target_words(main) if w.strip()]
+    if not words:
+        # Fails closed like the denylist: a missing list would drop this tier silently (Fable r2).
+        raise RuntimeError(f"no pipeline target-words list under {main}/tools; run "
+                           "tools/gen_pii_denylist.py. Refusing to send a prompt unscanned.")
+    return words
+
+
+def review_pii_tokens(repo_root: Path) -> list[str]:
+    """The denylist of the MAIN checkout (a worktree has no gitignored copy) plus the sealed
+    sibling's directory name, derived the way check_sealed_read derives it, never spelled.
+    FAILS CLOSED: no denylist means no scan, and a scan with nothing to match is a false
+    zero, so the dispatch is refused instead."""
+    from check_public_pii import load_denylist
+    from check_sealed_read import SEALED_HOME_SUFFIX
+
+    main = vault_paths.main_checkout(Path(repo_root).resolve())
+    tokens = [t for t in load_denylist(main) if t.strip()]
+    if not tokens:
+        raise RuntimeError(f"no PII denylist at {main}/tools/.pii-denylist.txt; run "
+                           "tools/gen_pii_denylist.py. Refusing to send a prompt unscanned.")
+    return tokens + [main.name + SEALED_HOME_SUFFIX]
 
 
 FINDINGS_MARKER = "## FINDINGS (machine-readable)"
@@ -828,15 +985,9 @@ def _is_linked_worktree(root: Path) -> bool:
 def _real_ledger_roots() -> set[Path]:
     """This checkout and, when it is a linked worktree, its main checkout: the two real
     ledgers a test must never write. Read from the .git file, so no git call is needed."""
-    roots = {REPO_ROOT.resolve()}
-    git = REPO_ROOT / ".git"
-    if git.is_file():
-        text = git.read_text(encoding="utf-8")
-        if "gitdir:" in text:
-            gitdir = Path(text.split("gitdir:", 1)[1].strip()).resolve()
-            if gitdir.parent.name == "worktrees":     # <main>/.git/worktrees/<name>
-                roots.add(gitdir.parents[2])
-    return roots
+    # vault_paths.main_checkout is the one locator (11-26 S4); it returns REPO_ROOT itself
+    # when this is not a linked worktree, which the set absorbs.
+    return {REPO_ROOT.resolve(), Path(vault_paths.main_checkout(REPO_ROOT)).resolve()}
 
 
 # The fields of a finding that no disposition changes. A review row's identity is its
@@ -854,6 +1005,48 @@ def findings_signature(row: dict) -> tuple:
 def row_identity(row: dict) -> tuple:
     """(report, model, recorded, findings signature): what makes two ledger rows one run."""
     return (row.get("report"), row.get("model"), row.get("recorded"), findings_signature(row))
+
+
+def worktree_runs(repo_root: Path) -> dict:
+    """{run number: row_identity} for this checkout's ledger, numbered as finding_write
+    numbers runs and as mirror_to_main records worktree_run. A line that does not parse
+    keeps its number and maps to no run."""
+    from tools import finding_write as _fw
+    runs = {}
+    for i, line in enumerate(_fw.read_lines(gate.ledger_path(Path(repo_root))), start=1):
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(row, dict):
+            runs[i] = row_identity(row)
+    return runs
+
+
+def is_mirror_of(row: dict, repo_root: Path, runs: dict) -> bool:
+    """Is this main-ledger row the mirror of one of this worktree's own runs?
+
+    The reading side of mirror_to_main's match. row_identity alone cannot tell apart two
+    runs with identical content (r2 F1; Codex 11-27 s2d 5.F1, where a distinct main run
+    was taken for a mirror and its open P0 dropped). A mirror names its worktree and,
+    since Part B amendment 2, its run number there. Anything not shown to be ours is
+    another run: the push gate then counts it, so every doubt falls toward a refusal.
+    `runs` is worktree_runs(repo_root)."""
+    wt = row.get("worktree")
+    if not isinstance(wt, str) or not wt:
+        return False
+    try:
+        if Path(wt).resolve() != Path(repo_root).resolve():
+            return False
+    except (OSError, ValueError, RuntimeError):
+        return False
+    ident = row_identity(row)
+    run = row.get("worktree_run")
+    if run is None:                   # mirrored before worktree_run existed
+        return ident in runs.values()
+    if not isinstance(run, int) or isinstance(run, bool):
+        return False                  # a malformed number names no run of ours
+    return runs.get(run) == ident
 
 
 def mirror_to_main(repo_root: Path, report: Path, row: dict,
@@ -970,6 +1163,44 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
     if print_only:
         print(prompt)
         return {"status": "printed", "report": str(report)}
+    gated_prior = None
+    if spec.pii_gate:
+        # A PII-gated model never reviews output/: that tree holds the deliverables and
+        # dossiers that carry the PII the gate exists for. Refused LOUDLY, because a jailed
+        # model that cannot open its target still returns a report (Fable r2 F1).
+        root_r = Path(repo_root).resolve()
+        out_paths = [p for p in paths if (root_r / p).resolve().is_relative_to(root_r / "output")]
+        if out_paths:
+            raise SystemExit(f"codex_verify: {model} does not review output/ (PII); "
+                             f"use codex or fable for {out_paths[:3]}")
+        if prior:
+            gated_prior = (root_r / prior).resolve()
+            if not gated_prior.is_relative_to(root_r / REVIEW_TREE):
+                raise SystemExit(f"codex_verify: a {model} --prior must sit under "
+                                 f"{REVIEW_TREE}/; got {prior}")
+        try:
+            tokens = review_pii_tokens(repo_root)
+        except RuntimeError as e:
+            raise SystemExit(f"codex_verify: {e}")
+        words = review_target_words(repo_root)
+        prompt, hits = gate_prompt(prompt, tokens, words)
+        if hits:
+            raise SystemExit(
+                f"codex_verify: BLOCKED, nothing sent: the {model} prompt carries {len(hits)} "
+                f"PII denylist token(s) or pipeline company word(s) in new text (target, "
+                f"claims, questions or new diff lines). Remove them, or review with a model "
+                f"that has no pii_gate.")
+        if gated_prior is not None:
+            try:
+                prior_hits = gate_prior(gated_prior, tokens, words)
+            except RuntimeError as e:
+                raise SystemExit(f"codex_verify: BLOCKED, nothing sent: {e}")
+            if prior_hits:
+                raise SystemExit(
+                    f"codex_verify: BLOCKED, nothing sent: the --prior file {prior} carries "
+                    f"{len(prior_hits)} PII denylist token(s) or pipeline company word(s), "
+                    f"and the {model} jail would let the model read it. Review with a model "
+                    f"that has no pii_gate, or drop --prior.")
 
     report.parent.mkdir(parents=True, exist_ok=True)
     # Taken BEFORE the run so a report left behind by an EARLIER run cannot be mistaken
@@ -980,7 +1211,9 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
     # to give full read access to the private trees, so the boundary is seatbelt's.
     # Built before the temp file exists, so a refusal leaves nothing behind.
     try:
-        policy = sandbox_policy(repo_root, extra_writable=[report.parent])
+        gated = ({"deny_output": True, "read_allow": [gated_prior] if gated_prior else []}
+                 if spec.pii_gate else {})
+        policy = sandbox_policy(repo_root, extra_writable=[report.parent], **gated)
     except RuntimeError as e:
         raise SystemExit(f"codex_verify: {e}")
     policy_file = Path(tempfile.mkstemp(suffix=".sb", prefix="codex-jail-")[1])
@@ -1038,7 +1271,7 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
         "report_written": report.is_file(),
         "report_fresh": report_fresh,
         "verified": verified,
-        # THE TREE KEY (Nick, 2026-11-16): the gate accepts this row for a push whose
+        # THE TREE KEY (owner ruling, 2026-11-16): the gate accepts this row for a push whose
         # tip has this exact tree, whatever was committed after. Always present; None
         # means "unknown", which covers nothing (see reviewed_tree).
         "tree": tree,
@@ -1172,28 +1405,59 @@ def refuse_guard_review_without_bar(paths, bar: str) -> str:
         "Rule: memory feedback_set_the_bar_before_a_bypass_review.md")
 
 
-def gate_requirement(paths, model: str) -> str:
+# What each review-exception window lets the author family do, by constant name. The
+# dates are never typed here: they are read from cross_model_gate's `*_UNTIL` constants.
+_EXCEPTION_MEANING = {
+    "FABLE_STANDIN_UNTIL": "Fable fills one slot; one family outside the author's is still needed",
+    "FABLE_SOLE_UNTIL": "Fable fills every slot; each push it clears goes to the sole ledger",
+}
+
+
+def active_review_exceptions(today: date | None = None) -> str:
+    """One clause naming every cross_model_gate `*_UNTIL` window still open today, or "".
+
+    Text only (skills-maintenance SM-25: the /verify banner and the gate disagreed). It is
+    appended to the GATE line and feeds no verdict. A new `*_UNTIL` constant is listed
+    without a change here; one missing from _EXCEPTION_MEANING points to the gate file."""
+    day = today or date.today()
+    active = []
+    for name in sorted(vars(gate)):
+        until = getattr(gate, name)
+        if name.endswith("_UNTIL") and isinstance(until, date) and day <= until:
+            meaning = _EXCEPTION_MEANING.get(name, "see tools/cross_model_gate.py")
+            active.append(f"{name} until {until.isoformat()} ({meaning})")
+    return ("\nActive review exceptions: " + "; ".join(active) + ".") if active else ""
+
+
+def gate_requirement(paths, model: str, today: date | None = None) -> str:
     """What the pre-push gate will demand for these paths, and whether this run counts.
 
     Printed before dispatch so the reviewer is chosen against the gate, not discovered
     at push time (2026-10-21: two blocked pushes, one from a same-family review, one
-    from a tier-3 push cleared by a single outside family)."""
+    from a tier-3 push cleared by a single outside family). Every GATE line ends with
+    the active review exceptions, whichever model runs (SM-25)."""
     tier, triggers, reason = gate.classify(paths or [])
     if tier < 2:    # below tier 2 the gate qualifies a push by its size, not its paths
         return "" if not tier else (
             f"GATE: tier 1 for {', '.join(triggers)}: a push needs 1 model family outside "
             f"{gate.AUTHOR_FAMILY} only if it changes >= {gate.LARGE_CHANGE_LINES} code "
-            f"lines or >= {gate.BROAD_CHANGE_FILES} code files.")
+            f"lines or >= {gate.BROAD_CHANGE_FILES} code files."
+            + active_review_exceptions(today))
     need = gate.models_required(tier)
     family = MODELS[model].family
     outside = sorted(f"{name}={m.family}" for name, m in MODELS.items()
                      if m.family != gate.AUTHOR_FAMILY)
-    counts = ("does NOT count (same family as the author)" if family == gate.AUTHOR_FAMILY
-              else "counts as one")
+    # Inside the sole-reviewer window (owner ruling L1 c, 2026-11-29) the gate takes an
+    # author-family row for every slot, so this run counts; outside it, it does not.
+    counts = ("counts as one" if family != gate.AUTHOR_FAMILY
+              else f"counts for every slot until {gate.FABLE_SOLE_UNTIL.isoformat()} "
+                   f"(sole-reviewer window)" if gate.fable_sole_active(today)
+              else "does NOT count (same family as the author)")
     return (f"GATE: tier {tier} ({reason}) for {', '.join(triggers)}.\n"
             f"Push needs {need} distinct model family(ies) outside {gate.AUTHOR_FAMILY} "
             f"({', '.join(outside)}), each recorded after the newest pushed commit. "
-            f"This run ({model}={family}) {counts}.")
+            f"This run ({model}={family}) {counts}."
+            + active_review_exceptions(today))
 
 
 def open_p0_line(repo_root: Path, paths) -> str:
@@ -1203,7 +1467,7 @@ def open_p0_line(repo_root: Path, paths) -> str:
     WHY (feedback_stop_when_findings_shrink_while_cost_stays_flat, built 2026-10-29). Review
     loops kept running after the last P0 closed because nothing on screen said which
     findings block. The count is the gate's own (cross_model_gate.open_p0_against: open,
-    or parked without Nick's acceptance), imported so the two cannot disagree.
+    or parked without the user's acceptance), imported so the two cannot disagree.
 
     From a linked worktree it reads the MAIN checkout's ledger (2026-11-22): that is where
     the gate reads and where finding_write records dispositions, so the worktree's copy
@@ -1277,6 +1541,12 @@ def main(argv=None) -> int:
         # prints nothing (test_main_prints_nothing_for_a_path_the_gate_ignores).
         print(requirement, file=sys.stderr)
         print(open_p0_line(args.repo_root, args.paths), file=sys.stderr)
+
+    if not args.print_only:
+        skipped = missing_reviewer(args.model)
+        if skipped:
+            print(skipped)
+            return SKIPPED_RC
 
     # Before anything else: a verifier pointed at a mutated tree reviews fiction.
     if not args.print_only:

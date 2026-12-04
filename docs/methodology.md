@@ -293,7 +293,7 @@ Framework selection based on contact type and context:
 | 4. BAB (Before → After → Bridge) | Company at an inflection point (post-funding, scaling, pivoting) |
 | 5. AIDA (Attention → Interest → Desire → Action) | General case, no strong signal |
 
-**Channel limits:** email is 200–300 words for a cold first contact, 50–150 for follow-ups and replies, under 50 for logistics; <300 characters for LinkedIn connection requests. The email ranges are the measured lengths of sent emails, not the 75–125 industry benchmark this section used until 2026-10-01.
+**Channel limits:** a cold first-contact email is the user's own cold band, measured from their sent mail in `framework/voice-reference.md` (`/cold-outreach` Step 6 says how it is read; with no voice reference there is no band, and the skill says so). Follow-ups and replies are 50–150 words, logistics under 50; <300 characters for LinkedIn connection requests.
 
 **Brief first.** The skill produces an Outreach Brief and stops; drafting starts only after you state the spine (organizing claim, hook, proofs, ask).
 
@@ -665,7 +665,7 @@ Every data file mutation (pipeline, networking, notes, todos) goes through a ded
 |--------|-------------|------------|
 | `todo_write.py` | `data/job-todos.md` | add, done, withdraw, supersede, clear, sync, rotate |
 | `pipe_write.py` | `data/job-pipeline.md` | add, update, remove |
-| `networking_write.py` | `data/networking.md` + `data/outreach-log.md` | add, log (requires `--direction in|out|both|none`; only `in` and `both`, meaning the contact reached Nick, flip outreach status to Replied, via `outreach_status.py`, the only writer of that cell), remove |
+| `networking_write.py` | `data/networking.md` + `data/outreach-log.md` | add, log (requires `--direction in|out|both|none`; only `in` and `both`, meaning the contact reached the user, flip outreach status to Replied, via `outreach_status.py`, the only writer of that cell), remove |
 | `remember_apply.py` | 11 destinations (pipeline, networking, notes, profile, decisions, accomplishments, personal-vault, etc.) | route-and-write |
 | `act_apply.py` | pipeline, networking, notes, company-notes (via inbox routing) | pipeline-add, contact-add, notes-add, company-note-add |
 

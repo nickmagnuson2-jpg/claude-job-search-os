@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """morning_page.py - the plain morning page (D5): one static local HTML file for the laptop.
 
-Plan: output/codify-ui-102726/03-plan.md section 4. Nick ruled "One plain page first" (D5):
+Plan: output/codify-ui-102726/03-plan.md section 4. the owner ruled "One plain page first" (D5):
 used for a week on the laptop screen, then variants judged against what it lacked.
 
 WHAT IT DOES. Renders one HTML file from sources that only read:
@@ -13,12 +13,16 @@ WHAT IT DOES. Renders one HTML file from sources that only read:
     {"text": "..."}. The two never share a file. Not written by /standup yet, so the block
     says so until it is.
 
-What it writes: the page (default output/morning-page/index.html), and at 19:00 or later
-also a dated copy (output/morning-page/<date>.html) as the day's record. calendar_fetch
-may refresh its own token file; nothing else is written.
+What it writes: the page (default output/morning-page/index.html) and, on every live
+render, the dated copy (output/morning-page/<date>.html) as the day's record: the last
+render of the day wins, so a day with any render has a record whatever time the laptop
+slept (dash-1202: 12-01 had none because the copy was written only at 19:00 or later).
+The page says so when yesterday's record is missing. calendar_fetch may refresh its own
+token file; nothing else is written. Each run prints one line, "<ISO time> <path>", so
+the launchd log shows when each render happened.
 
-Content, in Nick's order: 3 the funnel FIRST, full width (funnel-intake.md step 1, Nick
-2026-11-17: "I haven't been getting shown the roles that are coming in"): this week's
+Content, in the owner's order: 3 the funnel FIRST, full width (funnel-intake.md step 1,
+owner 2026-11-17: "I haven't been getting shown the roles that are coming in"): this week's
 applications against the target, sends, replies, live processes, watched companies, the
 roles the latest scan passed with their scores, and EVERY role it cut, each with the key
 tools/title_cut_ruling.py takes to record "should have shown". Then 1 must-dos, 2 waiting
@@ -27,8 +31,9 @@ on me, "Waiting on them" (the processes whose next move is theirs), 5 done so fa
 Plus "Claude's read" and the First chair prompt.
 
 Rules the tests hold it to:
-  * The page embeds generated_at and shows a STALE banner when it is older than 30 minutes
-    (checked in the browser, so a page the job stopped updating says so).
+  * The page embeds generated_at (with its UTC offset) and shows a full-width STALE band
+    when it is older than STALE_MINUTES, twice the render interval (checked in the
+    browser, so a page the job stopped updating says so).
   * Live mode carries a fixed "LIVE, PRIVATE" band. Demo mode (--demo) reads only the
     files in tests/fixtures/morning_page/ and carries a "DEMO DATA" band instead.
   * Numbers come only from script output. "Claude's read" may hold no digit: a read that
@@ -41,7 +46,8 @@ Usage:
       [--now YYYY-MM-DDTHH:MM]
 
 The launchd job (tools/launchd/com.nickmagnuson.jobsearch.morning-page.plist) runs it at
-07:00 and every 15 minutes until 19:00.
+07:00 and every RENDER_INTERVAL_MINUTES (5) until 19:00. A render measured 30-45 s on
+2026-12-02 (dash-1202, 3 runs), so 5 minutes fits.
 """
 from __future__ import annotations
 
@@ -59,6 +65,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import day_check  # noqa: E402
 import decision_write  # noqa: E402
+import facts  # noqa: E402
 import funnel_state  # noqa: E402
 import standup_collect  # noqa: E402
 from stage_vocab import is_terminal_stage  # noqa: E402
@@ -66,8 +73,10 @@ from stage_vocab import is_terminal_stage  # noqa: E402
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = REPO_ROOT / "tests" / "fixtures" / "morning_page"
 OUT_REL = Path("output") / "morning-page"
-STALE_MINUTES = 30
-ARCHIVE_HOUR = 19
+# One definition (dash-1202): the plist's slot spacing is tested against
+# RENDER_INTERVAL_MINUTES, and the STALE threshold derives from it.
+RENDER_INTERVAL_MINUTES = 5
+STALE_MINUTES = 2 * RENDER_INTERVAL_MINUTES
 MAX_ITEMS = 4
 TAKE_DIRS = ("data/source-articles", "data/source-emails")
 LIVE_BAND = "LIVE, PRIVATE"
@@ -97,7 +106,7 @@ def calendar_events(root: Path, days: int = 4) -> dict:
 
 
 def empty_take(text: str) -> bool:
-    """True when the `## My take` section holds no line of Nick's (a blockquote line)."""
+    """True when the `## My take` section holds no line of the user's (a blockquote line)."""
     m = re.search(r"^## My take.*?\n(.*?)(?=^## |\Z)", text, re.S | re.M)
     if not m:
         return False
@@ -136,29 +145,43 @@ def claude_read(root: Path, today: date) -> dict:
 
 # The next move is the OTHER side's: an awaited reply or read, a call they booked, a wait
 # after an interview. Matched in the Next Action cell, or in Stage when that cell is empty.
-# "scheduled" alone is not theirs: "to be scheduled" is Nick's move, and a booked call is on
-# the calendar block already (D5 review 838.F3, 842.F1).
+# "scheduled" alone is not theirs: "to be scheduled" is the user's move, and a booked call is
+# on the calendar block already (D5 review 838.F3, 842.F1).
 # "<Name> will reply" needs a named other person: "Will follow up Monday" and "I will send"
-# are Nick's own moves (D5 review 836.F1).
+# are the user's own moves (D5 review 836.F1).
 THEIRS_CI = re.compile(
     r"^(await|wait\b|waiting\b|ball (is )?on\b|pending (their|his|her)\b|their move)"
     r"|\bawaiting\b|\bshe calls\b|\bhe calls\b|\bthey call\b",
     re.I)
 # Case-SENSITIVE on purpose: under re.I, [A-Z] matched "team", "they" and "Need" as names
-# (848.F2, 852.F2). A capitalised name other than I/Nick/We/Need, then the verb.
+# (848.F2, 852.F2). A capitalised name other than I/We/Need, then the verb. The user's own
+# name is not in the pattern: it is read from data/profile.md and passed as `owner` (3.F2).
 THEIRS_NAMED = re.compile(
-    r"\b(?!(?:I|Nick|We|Need|Must|Should|Then|Also)\b)[A-Z][\w'-]* "
+    r"\b(?!(?:I|We|Need|Must|Should|Then|Also)\b)([A-Z][\w'-]*) "
     r"(?:will (?:reply|respond|send|call|follow up|let)|to (?:reply|respond) by|is to reply)\b")
 
 
 class _Theirs:
-    """THEIRS.search(text): the other side's move, by either pattern."""
+    """THEIRS.search(text, owner=...): the other side's move, by either pattern. A name
+    that is part of `owner` (the profile's Name line) is the user, not the other side."""
     @staticmethod
-    def search(text):
-        return THEIRS_CI.search(text) or THEIRS_NAMED.search(text)
+    def search(text, owner: str = ""):
+        if THEIRS_CI.search(text):
+            return True
+        mine = {p.lower() for p in re.findall(r"[^\W\d_][\w'-]*", owner or "")}
+        return any(m.group(1).lower() not in mine for m in THEIRS_NAMED.finditer(text))
 
 
 THEIRS = _Theirs()
+
+
+def _owner_name(root: Path) -> str:
+    """The profile's Name line, or '' when there is no readable profile: then every named
+    person reads as the other side, which shows a row rather than hiding one."""
+    try:
+        return facts.owner_name(root)
+    except facts.Unreadable:
+        return ""
 
 
 def waiting_on_them(root: Path) -> dict:
@@ -170,6 +193,7 @@ def waiting_on_them(root: Path) -> dict:
     text, err = day_check._read(root / "data" / "job-pipeline.md")
     if text is None:
         return {"error": err, "rows": None}
+    owner = _owner_name(root)
     rows = []
     for cols in day_check.pipeline_rows(text):
         if len(cols) < 5:  # the header and separator rows match nothing below
@@ -179,8 +203,8 @@ def waiting_on_them(root: Path) -> dict:
             continue
         has_next = nxt not in ("", "—", "-")
         # The Next Action cell decides when there is one: a row whose stage says "awaiting
-        # read" but whose next action is Nick's ("Send deck to ...") is his move.
-        if THEIRS.search(nxt if has_next else stage):
+        # read" but whose next action is the user's ("Send deck to ...") is the user's move.
+        if THEIRS.search(nxt if has_next else stage, owner=owner):
             rows.append({"company": company, "next": (nxt if has_next else stage)[:90],
                          "updated": updated})
     return {"error": None, "rows": rows}
@@ -190,7 +214,7 @@ READ_ERRORS = (decision_write.Refusal, OSError, ValueError, KeyError, TypeError,
 
 
 def decisions_waiting(root: Path) -> dict:
-    """Build M (orchestration.md 2026-11-21 19:05): the open questions for Nick, read through
+    """Build M (orchestration.md 2026-11-21 19:05): the open questions for the user, read through
     decision_write's own listing, so the page and `decision_write.py list --json` cannot
     disagree (one reader, imported, never re-parsed here). The listing reads only; it routes
     each question from the board and never shows the sealed prediction. A failure is stated
@@ -207,7 +231,7 @@ def decisions_waiting(root: Path) -> dict:
         err = f"{type(e).__name__}: {e}"
         return {"error": err, "board": None, "open": None, "ladder": None, "ladder_error": err}
     try:
-        ladder, ladder_error = decision_write.ladder(decision_write.load_events(p["questions"])), None
+        ladder, ladder_error = decision_write.queue_ladder(p, decision_write.load_events(p["questions"])), None
     # Any ordinary exception, not only READ_ERRORS: the questions are already read and must reach
     # the page whatever the ladder does (Codex 1344.F2). KeyboardInterrupt/SystemExit still stop.
     except Exception as e:  # noqa: BLE001
@@ -255,7 +279,8 @@ QUESTION_CHARS = 200  # real questions run past 400 characters; the full text is
 
 
 LADDER_INTS = ("climb_at", "agreements_since_correction", "corrections")
-LADDER_OPTIONAL_INTS = ("shown_rulings", "days_since_sample", "days_since_ruling")
+LADDER_OPTIONAL_INTS = ("shown_rulings", "days_since_sample", "days_since_ruling",
+                        "shown_corrections")
 
 
 def _is_int(v) -> bool:
@@ -326,13 +351,13 @@ def funnel_view(f: dict, day: dict) -> dict:
     week = {k: (counts.get(k) or {}).get("week") for k in ("applications", "sends", "replies")}
 
     rulings = f.get("rulings") or {}
-    # Only Nick's rulings are the R1 log (funnel-intake.md, Autonomy ladder): only they are
+    # Only the owner's rulings are the R1 log (funnel-intake.md, Autonomy ladder): only they are
     # counted, listed, and mark a cut. Entries by anyone else are counted apart, never mixed.
     all_rulings = rulings.get("rulings")
-    nick = None if all_rulings is None else [r for r in all_rulings if _by(r) == ""]
+    owners = None if all_rulings is None else [r for r in all_rulings if _by(r) == ""]
     # Joined on the full posting identity (Fable F4); a role_key that is not text is
     # skipped, never used as a dict key (Codex/Grok F1, round 2).
-    by_key = {r["role_key"]: r for r in (nick or []) if isinstance(r.get("role_key"), str)}
+    by_key = {r["role_key"]: r for r in (owners or []) if isinstance(r.get("role_key"), str)}
     cuts = f.get("cuts") or {}
     rows = None
     if cuts.get("cuts") is not None:
@@ -370,15 +395,66 @@ def funnel_view(f: dict, day: dict) -> dict:
         "scans_error": f.get("scans_error"),
         "fetch_failures": f.get("fetch_failures"),
         "cut_groups": groups,
-        "rulings": list(reversed(nick or []))[:MAX_ITEMS],
-        "ruling_count": None if nick is None else len(nick),
-        "other_entries": 0 if all_rulings is None else len(all_rulings) - len(nick),
+        "rulings": list(reversed(owners or []))[:MAX_ITEMS],
+        "ruling_count": None if owners is None else len(owners),
+        "other_entries": 0 if all_rulings is None else len(all_rulings) - len(owners),
         "rulings_error": rulings.get("error"),
         "rulings_bad_lines": rulings.get("bad_lines") or 0,
         "passed": f.get("passed") or {"error": "not read", "roles": None},
         "watched": f.get("watched") or {"error": "not read"},
         "live": f.get("live") or {"error": "not read", "rows": None},
     }
+
+
+# facts.nightly's message when no record is in any home yet (facts.sweep raises it). Pinned
+# by test_records_missing_is_its_own_line_not_a_stale_fact against the real nightly.
+NO_RECORDS = "no fact records"
+FIRST_FACT_LINES = 3
+
+
+def drift_view(rq) -> dict:
+    """The drift block (kb-drift-1128): the target-drift report and the fact sweep that
+    ride the role queue, shown whatever new_count is. Lines only, every number read from
+    the queue. No queue, or a queue written before target-drift-1106, is 'unknown', never
+    'no drift' (the false-zero defect)."""
+    if not isinstance(rq, dict) or not rq.get("exists"):
+        return {"known": False, "lines": [], "note": "Drift unknown: no role queue to read."}
+    td = rq.get("target_drift")
+    if not isinstance(td, dict):
+        return {"known": False, "lines": [],
+                "note": "Drift unknown: this queue carries no drift report."}
+    lines = [str(p) for p in (td.get("problems") or [])]
+    fd = td.get("fact_drift")
+    if isinstance(fd, dict) and fd.get("drift"):
+        err = fd.get("error")
+        if err and NO_RECORDS in str(err):
+            lines.append("Fact records missing: no fact record is in any home yet, so no "
+                         "copy is checked (owner decision N2).")
+        elif err:
+            lines.append(f"Fact sweep could not run: {err}")
+        else:
+            scopes = fd.get("scopes") or {}
+            n = {k: (scopes.get(k) or {}).get("hits") or 0 for k in ("copies", "artifacts")}
+            total = n["copies"] + n["artifacts"]
+            lines.append(f"Stale facts: {total} line{'' if total == 1 else 's'} "
+                         f"(copies {n['copies']}, artifacts {n['artifacts']})")
+            firsts = [h for k in ("copies", "artifacts")
+                      for h in (scopes.get(k) or {}).get("first_hits") or []]
+            lines += [f"{h.get('path')}:{h.get('line')} {h.get('key')}"
+                      for h in firsts[:FIRST_FACT_LINES]]
+    elif fd is None:
+        lines.append("Fact sweep not in this queue (written before kb-drift-1128).")
+    if td.get("drift") and not lines:
+        lines.append("Drift reported with no detail; run tools/target_drift.py.")
+    return {"known": True, "lines": lines, "note": None if lines else "No drift."}
+
+
+def fit_overlay_warning(rq) -> str | None:
+    """role_queue_read's fit_overlay_warning (115.F3): the scan ranked every role without the
+    revealed-fit overlay because data/calibration/fit-spec.yaml could not be used. Shown in
+    the drift block, whatever new_count is. Anything but a non-empty string is no warning."""
+    w = rq.get("fit_overlay_warning") if isinstance(rq, dict) else None
+    return w if isinstance(w, str) and w else None
 
 
 def build_view(src: dict, now: datetime) -> dict:
@@ -438,6 +514,8 @@ def build_view(src: dict, now: datetime) -> dict:
         "claude_read": read,
         "waiting_on_them": src.get("waiting_on_them") or {"error": "not read", "rows": None},
         "decisions": decisions_view(src.get("decisions") or {}),
+        "drift": drift_view(_data(col, "role_queue")),
+        "fit_overlay_warning": fit_overlay_warning(_data(col, "role_queue")),
     }
 
 
@@ -472,7 +550,9 @@ body{background:var(--bg);color:var(--ink);font:20px/1.35 -apple-system,"Helveti
 Helvetica,Arial,sans-serif}
 .band{font-weight:700;letter-spacing:.08em;text-align:center;padding:4px;color:#fff}
 .band.live{background:var(--live)}.band.demo{background:var(--demo)}
-#stale{display:none;background:var(--stale);color:#000;text-align:center;font-weight:700;padding:6px}
+#stale{display:none;position:fixed;top:0;left:0;right:0;z-index:10;width:100%;background:var(--stale);
+color:#000;text-align:center;font-weight:800;font-size:28px;padding:16px 12px}
+#record-missing{margin:0 32px 8px}
 header{display:flex;justify-content:space-between;align-items:baseline;padding:14px 32px 6px}
 header h1{font-size:30px;margin:0;font-weight:700}header .gen{color:var(--muted);font-size:16px}
 .read{margin:0 32px 10px;font-size:19px}
@@ -493,7 +573,7 @@ ul{list-style:none;padding-left:0}li{padding-left:14px;text-indent:-14px}li::bef
 .funnel{grid-column:1/-1}.fgrid2{display:grid;grid-template-columns:3fr 2fr;column-gap:40px}
 ul.cuts{columns:2;column-gap:40px}ul.cuts li{break-inside:avoid}
 code{font:15px/1.3 ui-monospace,Menlo,monospace}summary{cursor:pointer;font-weight:600;margin-top:6px}
-.ruled{color:var(--ok);font-weight:700}.funnel li{display:block}ul.decisions li{display:block;margin:6px 0}ul.ladder li{display:block;margin:6px 0}
+.ruled{color:var(--ok);font-weight:700}.funnel li{display:block}#drift li{display:block}ul.decisions li{display:block;margin:6px 0}ul.ladder li{display:block;margin:6px 0}
 #sources-failed{margin:0 32px 20px}
 @media (max-width:900px){main{grid-template-columns:1fr;padding:0 16px 16px}
 .fgrid2{grid-template-columns:1fr}ul.cuts{columns:1}#sources-failed{margin:0 16px 16px}
@@ -504,7 +584,10 @@ STALE_JS = """
 (function(){var g=Date.parse(document.body.dataset.generatedAt);var lim=%d*60*1000;
 function chk(){var el=document.getElementById('stale');if(isNaN(g)||Date.now()-g>lim){
 el.style.display='block';el.textContent='STALE: this page was generated at '+
-document.body.dataset.generatedAt+' and has not updated since.';}}chk();setInterval(chk,60000);})();
+document.body.dataset.generatedAt+' and has not updated since.';}else{el.style.display='none';}}
+chk();setInterval(chk,60000);
+['visibilitychange','pageshow','focus','resume'].forEach(function(n){
+(n==='visibilitychange'||n==='resume'?document:window).addEventListener(n,chk);});})();
 """ % STALE_MINUTES
 
 
@@ -525,8 +608,8 @@ def _link(url, text) -> str:
 
 
 def _by(ruling: dict) -> str:
-    """'' for Nick's own ruling; ' (by claude)' otherwise. Only Nick's rulings earn R1
-    (funnel-intake.md, Autonomy ladder), so a ruling Claude made must not read as his."""
+    """'' for the owner's own ruling; ' (by claude)' otherwise. Only the owner's rulings earn R1
+    (funnel-intake.md, Autonomy ladder), so a ruling Claude made must not read as the owner's."""
     by = str(ruling.get("by") or "nick")
     return "" if by == "nick" else f" (by {_e(by)})"
 
@@ -550,13 +633,18 @@ def _decision_li(q: dict) -> str:
     head = _e(text if len(text) <= QUESTION_CHARS else text[:QUESTION_CHARS - 1].rstrip() + "\u2026")
     if q.get("group") == "time-bound" and q.get("by_date"):
         head += f' <span class="muted">by {_e(q["by_date"])}</span>'
+    # Q54 (2026-11-28): listing() withholds the lean and its data lines until the first pick.
+    withheld = q.get("lean_withheld") is True
     lean = (f"Lean: {_e(q['lean'])}" if q.get("lean")
             else '<span class="muted">blind: no lean shown</span>' if q.get("lean_shown") is False
+            else '<span class="muted">lean withheld until your first pick</span>' if withheld
             else '<span class="muted">no lean recorded</span>')
     # A sealed row can still carry a field of the wrong type (a hand edit that check reports
     # later); the page shows what it can rather than aborting the launchd job (Grok r1 F1).
     rests = q.get("rests_on") if isinstance(q.get("rests_on"), list) else []
     rests_html = (" ".join(f"<code>{_e(r)}</code>" for r in rests) if rests
+                  else '<span class="muted">data lines withheld until your first pick</span>'
+                  if withheld
                   else '<span class="muted">no data line recorded</span>')
     nothing = (f"<br>If nothing: {_e(q['if_nothing'])}" if q.get("if_nothing") else "")
     over = q.get("not_answered") if isinstance(q.get("not_answered"), dict) else {}
@@ -584,6 +672,15 @@ def _ladder_line(cls: str, c: dict) -> str:
         parts.append(f"last blind ruling {c['days_since_ruling']} days ago")
     if c.get("shown_rulings"):
         parts.append(f"{c['shown_rulings']} shown-lean rulings not counted")
+    if c.get("shown_corrections"):
+        n_sc = c["shown_corrections"]
+        parts.append(f"{n_sc} shown-lean correction" + ("" if n_sc == 1 else "s"))
+    # A first pick feeds the rung only when attested (S6's --unseen rule); show both counts so
+    # an unattested pick is visible (S6 Fable r3 3.F3).
+    if c.get("first_picks"):
+        fp, fed = c["first_picks"], c.get("first_picks_fed")
+        parts.append(f"{fp} first pick" + ("" if fp == 1 else "s")
+                     + (f" ({fed} fed the rung)" if fed is not None else ""))
     return ", ".join(_e(x) for x in parts)
 
 
@@ -717,10 +814,20 @@ def render_funnel(f: dict) -> str:
     return out
 
 
+def _stamp(now: datetime) -> str:
+    """ISO time with its UTC offset, so the browser's STALE check and the run log stay
+    right across a time-zone change (the laptop was on Eastern 11-25 to 12-01)."""
+    return (now if now.tzinfo else now.astimezone()).isoformat(timespec="seconds")
+
+
+def record_name(day: date) -> str:
+    return f"{day.isoformat()}.html"
+
+
 def render(view: dict, now: datetime, demo: bool) -> str:
     band = (f'<div class="band demo">{DEMO_BAND}</div>' if demo
             else f'<div class="band live">{LIVE_BAND}</div>')
-    gen = now.isoformat(timespec="seconds")
+    gen = _stamp(now)
 
     must = "<h3>Calendar today</h3>"
     if view["cal_today"] is None:
@@ -739,6 +846,13 @@ def render(view: dict, now: datetime, demo: bool) -> str:
                 'confirmations, debrief scores, P0 sign-offs, coaching decisions.</p>')
 
     funnel = render_funnel(view["funnel"])
+    dr = view["drift"]
+    # Every drift line, never capped at MAX_ITEMS: _list drops the tail silently, and the
+    # tail is where the stale-facts count sits (Fable r1 F1, P0).
+    drift = ("<ul>" + "".join(f"<li>{_e(x)}</li>" for x in dr["lines"]) + "</ul>"
+             if dr["lines"] else f'<p class="muted">{_e(dr["note"])}</p>')
+    if view.get("fit_overlay_warning"):
+        drift = f'<p class="warn" id="fit-overlay">{_e(view["fit_overlay_warning"])}</p>' + drift
     dv = view["decisions"]
     decisions = render_decisions(dv)
     total = f" ({dv['total']})" if dv.get("total") is not None else ""
@@ -784,6 +898,10 @@ def render(view: dict, now: datetime, demo: bool) -> str:
     except (TypeError, ValueError):
         heading = f"{view['weekday']} {view['date']}"
     updated = now.strftime("%I:%M %p").lstrip("0")
+    gone = view.get("record_missing")
+    missing = (f'<p class="warn" id="record-missing">Yesterday\'s record missing: no '
+               f'{_e(record_name(gone))} was written ({_e(gone.isoformat())}).</p>'
+               if gone else "")
 
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -793,9 +911,10 @@ def render(view: dict, now: datetime, demo: bool) -> str:
 <body data-generated-at="{_e(gen)}">
 {band}<div id="stale"></div>
 <header><h1>{_e(heading)}</h1><span class="gen">updated {_e(updated)}</span></header>
-<div class="read" id="claude-read"><strong>Claude's read:</strong> {read_html}</div>
+{missing}<div class="read" id="claude-read"><strong>Claude's read:</strong> {read_html}</div>
 <main>
 <section id="b3" class="funnel"><h2>Funnel</h2>{funnel}</section>
+<section id="drift"><h2>Drift</h2>{drift}</section>
 <section id="b1"><h2>Today's must-dos</h2>{must}</section>
 <section id="b2"><h2>Waiting on me</h2>{waiting}</section>
 <section id="decisions"><h2>Decisions waiting{total}</h2>{decisions}</section>
@@ -830,12 +949,18 @@ def main(argv=None) -> int:
         print(f"ERROR: --now must be YYYY-MM-DDTHH:MM, got {a.now!r}", file=sys.stderr)
         return 2
     src = gather_demo(today=now.date()) if a.demo else gather_live(root, now)
-    page = render(build_view(src, now), now, demo=a.demo)
     out = Path(a.out) if a.out else root / OUT_REL / ("demo.html" if a.demo else "index.html")
+    view = build_view(src, now)
+    if not a.demo:
+        yesterday = now.date() - timedelta(days=1)
+        if not (out.parent / record_name(yesterday)).exists():
+            view["record_missing"] = yesterday
+    page = render(view, now, demo=a.demo)
     write_page(page, out)
-    if not a.demo and now.hour >= ARCHIVE_HOUR:
-        write_page(page, out.parent / f"{now.date().isoformat()}.html")
-    print(str(out))
+    if not a.demo:
+        # Every live render writes the day's record; the last one of the day wins.
+        write_page(page, out.parent / record_name(now.date()))
+    print(f"{_stamp(now)} {out}")
     return 0
 
 

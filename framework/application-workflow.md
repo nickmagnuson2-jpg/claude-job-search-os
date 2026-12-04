@@ -6,7 +6,7 @@ Last updated: 2026-06-11
 
 ## Candidate Context Loading
 
-Read the following files in parallel — skip any that don't exist, never fail. Not every output type needs every file; the table below shows which are required per skill.
+Read the following files in parallel. Skip an optional file that doesn't exist; `data/profile.md` and `data/goals.md` are not optional (the stop rule below). Not every output type needs every file; the table below shows which are required per skill.
 
 | # | File | CV | Cover Letter | Notes |
 |---|------|----|-------------|-------|
@@ -18,7 +18,7 @@ Read the following files in parallel — skip any that don't exist, never fail. 
 | 6 | `data/certifications.md` | ✅ | — | Certifications with status |
 | 7 | `data/project-index.md` | ✅ | ✅ | Lightweight project index for relevance scanning |
 | 8 | `data/companies.md` | ✅ | — | Own companies (if applicable) |
-| 9 | `framework/style-guidelines.md` | ✅ | ✅ | Tone conventions, Nick's Voice section |
+| 9 | `framework/style-guidelines.md` | ✅ | ✅ | Tone conventions, the user's Voice section |
 | 9b | `framework/voice-reference.md` | — | ✅ | **EMPIRICAL voice reference (corpus-validated rules + verbatim exemplars).** MUST read both rules AND exemplars sections — research finding: rules alone underperform; rules + 2-3 exemplars beats both. |
 | 10 | `data/company-notes/<company-slug>.md` | ✅ | ✅ | Personal notes, call context, observations |
 | 11 | `data/networking.md` | — | ✅ | Check for contacts at this company (informs hook) |
@@ -26,7 +26,7 @@ Read the following files in parallel — skip any that don't exist, never fail. 
 | 13 | `coaching/anti-pattern-tracker.md` | cheat sheet | — | "Do NOT say" warnings for cheat sheet |
 | 14 | `framework/answering-strategies/anti-patterns.md` | cheat sheet | — | Pre-call warnings for cheat sheet |
 
-**If `data/profile.md` is missing:** warn "Profile not found — run `/import-cv` first for best results. Proceeding with available data."
+**If `data/profile.md` or `data/goals.md` is missing or all TODOs:** stop. `PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py` is the check: exit 2 means stop and tell the user to run `/import-cv` (profile) or fill `data/goals.md` from `framework/templates/goals.md`. Never write a CV from generic candidate context.
 
 **Plugins:** If `data/plugin-activation.md` exists, read it. Glob `plugins/*/plugin.md` and check for any plugin with `scope: cv` or `scope: all`. If found, read those plugin files and apply any instructions they contain for CV generation.
 
@@ -43,23 +43,23 @@ CVs are generated as **YAML, not markdown**, and rendered to PDF by RenderCV (Ty
 
 1. **Source experience entries.** `/generate-cv` and `/apply` call `tools/projects_to_yaml.py --include <slug1>,<slug2>,...` to generate factual EXPERIENCE stubs from `data/projects/*.md`. The stub becomes the source-of-truth baseline for company, position, date, location, highlights. Per lesson #54, every quantified claim on the final CV must trace to this stub or directly to `data/projects/<slug>.md`. Tailored phrasing is fine; invented numbers are not.
 
-2. **Compose content YAML.** Claude tailors the stubs for the JD, writes summary/skills/education sections, emits `output/<slug>/MMDDYY-magnuson.content.yaml`. MUST NOT contain a `design:` block.
+2. **Compose content YAML.** Claude tailors the stubs for the JD, writes summary/skills/education sections, emits `output/<slug>/MMDDYY-<cv_stem>.content.yaml`. MUST NOT contain a `design:` block.
 
-3. **Merge theme.** `tools/cv_merge_theme.py` composes the content YAML with `framework/cv-themes/tuck-mbb.yaml` (the single source of design truth — Times New Roman, ALL CAPS small-caps section titles, COMPANY-over-italic-POSITION experience template, hairline rules, year-only dates) into `output/<slug>/MMDDYY-magnuson.yaml`. This file is design+content baked together — reproducible standalone months later even if the shared theme changes.
+3. **Merge theme.** `tools/cv_merge_theme.py` composes the content YAML with `framework/cv-themes/tuck-mbb.yaml` (the single source of design truth — Times New Roman, ALL CAPS small-caps section titles, COMPANY-over-italic-POSITION experience template, hairline rules, year-only dates) into `output/<slug>/MMDDYY-<cv_stem>.yaml`. This file is design+content baked together — reproducible standalone months later even if the shared theme changes.
 
 4. **Render.** `rendercv render` produces:
-   - `output/<slug>/MMDDYY-magnuson.pdf` — the artifact sent
-   - `output/<slug>/MMDDYY-magnuson.md` — rendercv-emitted markdown, used by `/review-cv` and `/review-cv-deep`
+   - `output/<slug>/MMDDYY-<cv_stem>.pdf` — the artifact sent
+   - `output/<slug>/MMDDYY-<cv_stem>.md` — rendercv-emitted markdown, used by `/review-cv` and `/review-cv-deep`
 
 **Reference visual:** `output/example-ventures/042826-cos-example.pdf` (a sent CV, validated Tuck/MBB aesthetic).
 
-**Filenames** standardise on `MMDDYY-magnuson.*` for all CV artifacts (yaml, content.yaml, pdf, md, DEEP-REVIEW.md). Cheat sheets keep their role-slug since they are role-specific (`MMDDYY-[role-slug]-cheatsheet.md`). Collision on same-day same-company multi-app → `-v2`, `-v3` suffix on the four CV files.
+**Filenames** standardise on `MMDDYY-<cv_stem>.*` for all CV artifacts, where `<cv_stem>` is the user's surname as `PYTHONIOENCODING=utf-8 python3 tools/facts.py owner` prints it from `data/profile.md` (yaml, content.yaml, pdf, md, DEEP-REVIEW.md). Cheat sheets keep their role-slug since they are role-specific (`MMDDYY-[role-slug]-cheatsheet.md`). Collision on same-day same-company multi-app → `-v2`, `-v3` suffix on the four CV files.
 
 **To re-render after edits** (no skill needed):
 ```bash
-rendercv render output/<slug>/MMDDYY-magnuson.yaml \
-  --pdf-path MMDDYY-magnuson.pdf \
-  --markdown-path MMDDYY-magnuson.md \
+rendercv render output/<slug>/MMDDYY-<cv_stem>.yaml \
+  --pdf-path MMDDYY-<cv_stem>.pdf \
+  --markdown-path MMDDYY-<cv_stem>.md \
   --output-folder output/<slug>/rendercv_output \
   --dont-generate-html --dont-generate-png
 rm -rf output/<slug>/rendercv_output/
@@ -70,7 +70,7 @@ rm -rf output/<slug>/rendercv_output/
 Do not reason about layout from the markdown alone — rendercv quirks are only visible in the actual render.
 
 1. **Render a PNG and `Read` it.** Drop `--dont-generate-png`, then open the PNG (`rendercv_output/*_1.png`) with the Read tool to visually confirm italics, line breaks, spacing, and page fill. This catches broken emphasis, stray asterisks, and awkward wraps that the markdown hides.
-2. **Count pages.** `PYTHONIOENCODING=utf-8 python3 -c "from pypdf import PdfReader; print(len(PdfReader('output/<slug>/MMDDYY-magnuson.pdf').pages))"`. For the candidate this must be 1; trim per Length & One-Page Verification if over. **Delete the PDF before each render** (`rm -f output/<slug>/MMDDYY-magnuson.pdf`): a failed render writes no PDF, and a leftover one from the previous run then counts as a pass.
+2. **Count pages.** `PYTHONIOENCODING=utf-8 python3 -c "from pypdf import PdfReader; print(len(PdfReader('output/<slug>/MMDDYY-<cv_stem>.pdf').pages))"`. For the candidate this must be 1; trim per Length & One-Page Verification if over. **Delete the PDF before each render** (`rm -f output/<slug>/MMDDYY-<cv_stem>.pdf`): a failed render writes no PDF, and a leftover one from the previous run then counts as a pass.
 3. **Clean up** `rm -rf rendercv_output/` once verified.
 
 **RenderCV layout gotchas (learned 2026-06-11):**
@@ -92,7 +92,7 @@ See [[reference_rendercv_layout_tricks]].
 - **No parroting company marketing language.** The summary may reference the company's mission or stage, but must not copy distinctive phrases from the company's own marketing or the JD verbatim (e.g. "capital-efficient approach", "frontier AI"). Paraphrase in the candidate's language.
 - **Token de-duplication.** Any distinctive phrase or scale number should appear at most twice across the CV (ideally once in summary and once in the most relevant bullet). Watch for the same headcount, dollar figure, or descriptor repeating three or more times.
 - **One page is the default for the candidate** (US market, ~10 years experience, recruiter-forward). Two pages only with an explicit reason. After rendering, verify the page count and trim to one page *before presenting* (see CV Output Pipeline → Render & verify). DACH/international may run 2-4 pages with extensive project history.
-- **When building from a prior CV as a baseline, re-verify every title, label, and number against `data/projects/<slug>.md` — not the prior CV.** Baselines silently propagate errors forward (an inherited wrong job title, a redundant summary line, stale phrasing). Treat the prior CV as a hypothesis and the source files as truth. Per [[feedback_zuora_principal_title_is_cpto]] + lesson #54. Origin: a CV built from a prior-role baseline inherited a wrong title for a former principal and a redundant location line.
+- **When building from a prior CV as a baseline, re-verify every title, label, and number against `data/projects/<slug>.md` — not the prior CV.** Baselines silently propagate errors forward (an inherited wrong job title, a redundant summary line, stale phrasing). Treat the prior CV as a hypothesis and the source files as truth. Per lesson #54 and a recorded role-title correction (private memory). Origin: a CV built from a prior-role baseline inherited a wrong title for a former principal and a redundant location line.
 - Daily rate and availability are only included if explicitly requested.
 
 ### Keyword Pragmatism
@@ -126,27 +126,27 @@ When the candidate's source data uses accurate but different terminology from a 
 
 ### Summary Discipline
 
-- **The opener must be a line the candidate can stand behind — true and ownable, not abstract assertion.** Avoid hollow consultant-fluff ("turns ambiguous business problems into shipped solutions", "results-driven leader who delivers impact"). Ground it in who the candidate actually is and what they actually do. The test: could the candidate say this sentence out loud, in his own voice, without flinching?
-- **Do NOT stuff the summary with metrics to "prove" the opener.** When the candidate says "back it up," that means *make it true and ownable*, not add a dollar figure. Numbers live in the bullets; the summary establishes identity and positioning. Origin: an abstract opener was over-corrected by jamming in a dollar figure the candidate did not want to lead with. See [[feedback_cv_summary_must_be_standable]] + [[feedback_give_nick_beats_not_a_polished_script]].
+- **The opener must be a line the candidate can stand behind — true and ownable, not abstract assertion.** Avoid hollow consultant-fluff ("turns ambiguous business problems into shipped solutions", "results-driven leader who delivers impact"). Ground it in who the candidate actually is and what they actually do. The test: could the candidate say this sentence out loud, in their own voice, without flinching?
+- **Do NOT stuff the summary with metrics to "prove" the opener.** When the candidate says "back it up," that means *make it true and ownable*, not add a dollar figure. Numbers live in the bullets; the summary establishes identity and positioning. Origin: an abstract opener was over-corrected by jamming in a dollar figure the candidate did not want to lead with. See [[feedback_cv_summary_must_be_standable]] and a recorded correction: give the candidate beats, not a polished script (private memory).
 - **No location in the summary.** Location lives in the header. A trailing "[City], in-person or hybrid" in the summary is redundant — cut it.
 - Keep to ~3 sentences (identity, current role, one differentiator). Watch for a single word ("cross-functional", "operator") repeating across the sentences.
 
 ### Skills Section Discipline
 
-> **The Skills line and the whole ADDITIONAL INFORMATION section are FIXED for the candidate (decided 2026-09-23).** The exact text, order,
-> labels and line limits live in ONE place: `.claude/skills/generate-cv/SKILL.md`, "Skills section" and "Additional Information spec".
-> Use that text; do not re-derive it from the rules below, and do not "correct" it with them. In particular the *Operating* group
-> (cross-functional stakeholder collaboration, change management, executive presentations) is the candidate's deliberate override of the
-> buzzword rule below. The rules below still govern any OTHER skills content and any other use of this framework.
+> **A user's own fixed CV lines win over the rules below.** If `data/profile.md` has `## CV defaults: Skills line`,
+> the Skills details equal that line exactly, and the notes under that heading bind, including any deliberate
+> override of the buzzword rule below (`tools/cv_fixed_sections.py` blocks the render otherwise). The same holds for
+> the ADDITIONAL INFORMATION entries the profile's `## CV defaults: Building bullets` and `Building rules` set.
+> The rules below govern every other skills line, and the whole line for a user with no such section.
 
 - **Sentence case, not Title Case.** Capitalize only proper nouns, tools, and acronyms (Claude API, SQL, Looker, OKRs). Do NOT Title-Case every term ("Structured Problem-Solving, Customer & Stakeholder Management") — it reads as a keyword dump.
 - **Lead with the concrete and differentiated** (domain craft, tools, technical/AI skills actually used). Strongest, least-generic items first.
-- **Cut generic competency buzzwords even when technically evidenced** (except the candidate's fixed *Operating* group, above). "Cross-functional delivery", "structured problem-solving", "stakeholder management", "requirements gathering" are filler — already demonstrated in the bullets, adding nothing in a skills line. Check #12 (skills evidence) is necessary but not sufficient: a skill can be evidenced and still be fluff.
+- **Cut generic competency buzzwords even when technically evidenced** (except a group the user's own `## CV defaults: Skills line` sets, above). "Cross-functional delivery", "structured problem-solving", "stakeholder management", "requirements gathering" are filler — already demonstrated in the bullets, adding nothing in a skills line. Check #12 (skills evidence) is necessary but not sufficient: a skill can be evidenced and still be fluff.
 - Group lightly with a semicolon when there are distinct clusters (e.g. operator-craft; then AI/technical), but only if it does not cost a page line.
 
 ### Length & One-Page Verification
 
-- After rendering, render a PNG and count pages (see CV Output Pipeline → Render & verify). For the candidate the target is exactly **one page**. If it spills over, trim in this order: tighten the summary, merge or cut the weakest/oldest bullets, shorten the side-project line (within the Additional Information spec's limits), drop vague filler — before touching design/margins.
+- After rendering, render a PNG and count pages (see CV Output Pipeline → Render & verify). For the candidate the target is exactly **one page**. If it spills over, trim in this order: tighten the summary, merge or cut the weakest/oldest bullets, shorten the side-project line (within any limits the user's `## CV defaults: Building rules` set), drop vague filler — before touching design/margins.
 - **Cut vague, source-unbacked filler bullets.** An older early-career role may stay as a **header-only entry** (company, title, dates, location) with NO bullet, rather than carry a generic line like "Delivered data-driven analytics and strategy recommendations to enterprise clients." A filler bullet invites doubt and costs a line. Origin: an early-career employer's bullet, whose source file had only TODO placeholders, was retained until the candidate cut it.
 
 ### Structural Consistency
@@ -213,7 +213,7 @@ Run all 20 checks against the CV. Fix any issues found **in place** — rewrite 
 
 **12. Skills evidence + quality check:**
 - Every skill listed in the Skills section must appear substantively in at least one experience bullet. Remove any skill that cannot be evidenced in the experience section. "Substantively" means used as a tool/method in a described activity — not just name-dropped.
-- **Beyond evidence, apply Skills Section Discipline:** sentence case (proper nouns/tools only, no Title Case keyword dump); strongest/most-concrete items first; cut generic competency buzzwords even when evidenced ("cross-functional delivery", "structured problem-solving", "stakeholder management" are filler). A skill can pass the evidence test and still be fluff. **Exception: the candidate's fixed *Operating* group is correct as written; see Skills Section Discipline.**
+- **Beyond evidence, apply Skills Section Discipline:** sentence case (proper nouns/tools only, no Title Case keyword dump); strongest/most-concrete items first; cut generic competency buzzwords even when evidenced ("cross-functional delivery", "structured problem-solving", "stakeholder management" are filler). A skill can pass the evidence test and still be fluff. **Exception: a Skills line set in the user's `## CV defaults: Skills line` is correct as written; see Skills Section Discipline.**
 
 **13. Metric specificity:**
 - Percentage-based claims must include the underlying metric being measured (e.g., "daily active user engagement by 25%" not just "engagement by 25%"). Include a timeframe or baseline where available from source data. Bare percentages without context are vague and invite skepticism.
@@ -244,8 +244,8 @@ Run all 20 checks against the CV. Fix any issues found **in place** — rewrite 
 
 **20. Summary + skills discipline:**
 - **Summary:** opener is a standable, true line (no hollow assertion); no metrics stuffed in to "prove" it; no location (it's in the header); ≤3 sentences; no key word repeated across sentences. Per **Summary Discipline**.
-- **Skills:** matches the fixed line in the generate-cv spec verbatim, renders in exactly two lines, italic group labels. Per **Skills Section Discipline**.
-- **Additional Information:** renders entirely on page 1; AI-app bullet ≤2 lines; agent-system bullet exactly 1 line with recounted numbers; GitHub on the Building line, not the header. Per the generate-cv **Additional Information spec**.
+- **Skills:** when the profile sets `## CV defaults: Skills line`, matches it verbatim and follows the notes under it; otherwise passes **Skills Section Discipline**.
+- **Additional Information:** entries, order, line limits and placement follow the profile's `## CV defaults: Building bullets` and `Building rules` when set; otherwise only the entries the user's own files support.
 
 ### QC Summary Template
 
@@ -300,7 +300,7 @@ The "Avoid Self-Sabotage" rules above apply to answers, and one addition specifi
 - "This was internal to [employer]" reads as *no client experience*.
 - Flagging a target as not-yet-a-result reads as *no result*.
 
-All three are correct and must stay true under a direct question in an interview. **None of them needs to be volunteered in a screening artifact.** Precision about what the candidate did is not the same as narrating what he did not do. Rewriting a negation into a positive assignment ("X owned delivery" instead of "I did not do delivery") does not fix this: it is the same information and a filtering screener reads it the same way.
+All three are correct and must stay true under a direct question in an interview. **None of them needs to be volunteered in a screening artifact.** Precision about what the candidate did is not the same as narrating what they did not do. Rewriting a negation into a positive assignment ("X owned delivery" instead of "I did not do delivery") does not fix this: it is the same information and a filtering screener reads it the same way.
 
 ### Close every application with a loop-log entry (mandatory, at the close of the run)
 
@@ -314,8 +314,8 @@ captured" for exactly this reason, and their absence is what makes Run 1's four-
 a hypothesis rather than a finding.
 
 **Minimum content:** the candidate's touch count split into irreducibly-human vs avoidable-machine-failure; the
-judgments only he could make; every edit he made with word counts where the artifact has them; skills and
-agent counts; machine failures he absorbed; and any recurring pattern that fired, with its occurrence
+judgments only they could make; every edit they made with word counts where the artifact has them; skills and
+agent counts; machine failures they absorbed; and any recurring pattern that fired, with its occurrence
 number.
 
 **Why this is a step and not a suggestion:** the point of the ledger is sample size. A capture that
@@ -368,7 +368,7 @@ at the exact moment the candidate is trying to submit.
 `data/projects/*.md`), or the one detail that answers the JD's stated bar.
 
 **The candidate rewrites these in their own voice regardless.** Drafting to final length is not about producing
-final prose; it is about handing him a piece the right size to work on, so the loop is rewrite-once
+final prose; it is about handing them a piece the right size to work on, so the loop is rewrite-once
 rather than tighten-then-rewrite. Origin: `output/analysis/083126-application-human-loop-log.md` §6.1.
 
 ### Accepted costs get a to-do, not a paragraph
@@ -404,7 +404,7 @@ Generate a pre-interview cheat sheet alongside each CV. Contents:
 
 ```markdown
 # Interview Cheat Sheet — [Role] at [Company]
-> Generated [date] from CV: output/<company-slug>/MMDDYY-magnuson.pdf
+> Generated [date] from CV: output/<company-slug>/MMDDYY-<cv_stem>.pdf
 
 ## 15-Second Pitch
 [Tailored pitch for this role]

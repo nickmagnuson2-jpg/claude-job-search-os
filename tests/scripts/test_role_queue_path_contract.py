@@ -59,6 +59,25 @@ def test_standup_invokes_the_reader_by_name():
     )
 
 
+def test_standup_surfaces_the_fit_overlay_warning():
+    """115.F3: role_queue_read emits fit_overlay_warning when the scan ran without the
+    revealed-fit overlay. /standup renders only the fields its rules name, so a warning
+    the skill does not name reaches nobody, which is the defect restated."""
+    if not STANDUP_SKILL.is_file():
+        pytest.skip("standup SKILL.md not present")
+    text = STANDUP_SKILL.read_text(encoding="utf-8")
+    # Inside the Drift step, which renders whatever new_count is. The new-roles block
+    # renders only on a non-zero night, so naming the field there left a quiet night plus
+    # an unusable spec looking like a clean scan (Grok r1 1893.F2).
+    start = text.index("**Drift (from `results.role_queue.data.target_drift`)")
+    end = text.index("Empty queue with `new_count: 0`", start)
+    drift_step = text[start:end]
+    assert "`results.role_queue.data.fit_overlay_warning`, when non-null, is one item" in drift_step, (
+        "/standup's Drift step does not render fit_overlay_warning, so an unusable "
+        "fit-spec is silent on a quiet night")
+    assert "fit overlay warning\nincluded" in text[end:end + 400]
+
+
 def test_standup_no_longer_globs_the_directory_that_never_had_career_scan_files():
     """The dead branch must be gone, not merely supplemented.
 
@@ -841,3 +860,190 @@ def test_an_unwritable_lock_dir_still_fails_open(tmp_path, monkeypatch):
     monkeypatch.setattr(sc.inbox_lock, "file_lock", unwritable)
     _run_scan(tmp_path, monkeypatch, [_r("https://b/1")])
     assert read_queue(tmp_path)["exists"] is True
+
+
+# ---------------------------------------------------------------- S3 kb-drift-1128
+# Drift reaches the morning page on a zero-new night (overnight 11-28, outcome O2). The
+# target-drift report rode the queue from 2026-11-06 and its only renderer was
+# /scan-companies; /standup renders the queue only when new_count is non-zero, and the
+# morning page had no drift block at all. This drives the real chain: scanner -> queue ->
+# role_queue_read (the collector's own argv) -> morning_page.build_view -> render.
+
+STALE_FACTS = {
+    "drift": True, "today": "2026-11-27", "keys": ["role_title.acme"],
+    "scopes": {
+        "copies": {"files": 3, "hits": 1, "held": 0, "unreadable": 0,
+                   "would_block_on_next_edit": 1,
+                   "first_hits": [{"path": "data/company-notes/acme.md", "line": 4,
+                                   "key": "role_title.acme", "kind": "superseded"}]},
+        "artifacts": {"files": 9, "hits": 2, "held": 1, "unreadable": 0,
+                      "would_block_on_next_edit": 2,
+                      "first_hits": [{"path": "output/acme/112026-acme-prep.md", "line": 18,
+                                      "key": "role_title.acme", "kind": "superseded"}]}}}
+
+
+def _scan_with(tmp_path, monkeypatch, fact_report=None, fact_raises=None, target=None):
+    import tools.facts as facts_mod
+    import tools.target_drift as td
+
+    def fake_nightly(root, today, records_file=None, short=False):
+        if fact_raises is not None:
+            raise fact_raises
+        return dict(fact_report)
+    monkeypatch.setattr(facts_mod, "nightly", fake_nightly)
+    if target is not None:
+        monkeypatch.setattr(td, "nightly", lambda root, today: dict(target))
+    return _run_scan(tmp_path, monkeypatch, [])          # 0 roles: a new_count = 0 night
+
+
+def _collect_role_queue(tmp_path):
+    """The collector's own argv for the role queue, pointed at tmp_path."""
+    import tools.standup_collect as sc_mod
+    argv = list(sc_mod.commands("2026-11-27", read_only=True, root=tmp_path)["role_queue"])
+    argv[0] = str(REPO_ROOT / argv[0])
+    argv[argv.index("--repo-root") + 1] = str(tmp_path)
+    return {"results": {"role_queue": sc_mod.run_one(argv, tmp_path, read_only=True)}}
+
+
+def _page(collector):
+    sys.path.insert(0, str(REPO_ROOT / "tools"))
+    import morning_page as mp
+    from datetime import datetime
+    now = datetime(2026, 11, 27, 7, 0)
+    return mp.render(mp.build_view({"collector": collector}, now), now, demo=True)
+
+
+def _drift_section(page):
+    m = re.search(r'<section id="drift"[^>]*>(.*?)</section>', page, re.S)
+    assert m, "the morning page has no drift section"
+    return re.sub(r"<[^>]+>", " ", m.group(1))
+
+
+def test_fact_drift_reaches_the_morning_page_on_a_zero_new_night(tmp_path, monkeypatch):
+    _scan_with(tmp_path, monkeypatch, fact_report=STALE_FACTS)
+    col = _collect_role_queue(tmp_path)
+    data = col["results"]["role_queue"]["data"]
+    assert data["new_count"] == 0
+    assert data["target_drift"]["fact_drift"]["drift"] is True, "fact_drift did not ride the queue"
+    text = _drift_section(_page(col))
+    assert "Stale facts: 3 lines" in text, text
+    assert "output/acme/112026-acme-prep.md:18" in text, text
+
+
+def test_fact_drift_alone_sets_the_top_level_drift_flag(tmp_path, monkeypatch):
+    # A nested key does not set the flag the renderers read (synthesis S3).
+    _scan_with(tmp_path, monkeypatch, fact_report=STALE_FACTS,
+               target={"drift": False, "problems": [], "titles": []})
+    td = _collect_role_queue(tmp_path)["results"]["role_queue"]["data"]["target_drift"]
+    assert td["drift"] is True
+
+
+def test_a_raising_fact_sweep_cannot_stop_the_queue(tmp_path, monkeypatch):
+    # career-scan has 24 clean runs; the fact sweep must never be the thing that stops it
+    # writing the queue (org 2f condition, 19:13). The error rides the queue as drift.
+    _scan_with(tmp_path, monkeypatch, fact_raises=RuntimeError("sweep exploded"))
+    data = _collect_role_queue(tmp_path)["results"]["role_queue"]["data"]
+    assert data["exists"] is True
+    fd = data["target_drift"]["fact_drift"]
+    assert fd["drift"] is True and "sweep exploded" in fd["error"]
+    assert "Fact sweep could not run" in _drift_section(_page(_collect_role_queue(tmp_path)))
+
+
+def test_standup_renders_drift_outside_the_new_count_gate():
+    if not STANDUP_SKILL.is_file():
+        pytest.skip("standup SKILL.md not present")
+    text = STANDUP_SKILL.read_text(encoding="utf-8")
+    m = re.search(r"(\*\*Drift[^\n]*\*\*)(.*?)(?=\n\*\*|\n#)", text, re.S)
+    assert m, "/standup has no drift step"
+    heading, step = m.group(1), m.group(2)
+    assert "target_drift" in step and "fact_drift" in step
+    # The live rule, not a history sentence that happens to name new_count.
+    assert "EVERY day" in heading and "whatever `new_count` is" in heading, (
+        "the drift heading must carry the rule: render EVERY day, whatever new_count is")
+    assert not re.search(r"only when `?new_count`? is non-zero", heading + step), (
+        "the drift step must not instruct rendering only on a non-zero new_count")
+    # No other rule in the skill may silence a new_count-0 queue without exempting drift.
+    for para in re.split(r"\n\s*\n", text):
+        flat = " ".join(para.split())
+        if "new_count: 0" in flat and "nothing at all" in flat:
+            assert "Drift" in flat, (
+                "a 'new_count: 0 renders nothing at all' rule must exempt the Drift step: "
+                + flat[:160])
+    # The queue written before kb-drift-1128 (target_drift, no fact_drift) and the clean
+    # night use drift_view's own strings, so /standup cannot read either as silence.
+    assert "Fact sweep not in this queue" in step
+    assert "No drift." in step
+
+
+# ---------------------------------------------------------------------------
+# The location policy in the nightly scan (owner ruling G2, 2026-11-28; repo-anonymize.md)
+# ---------------------------------------------------------------------------
+
+def test_scan_with_no_location_policy_says_so(tmp_path, monkeypatch, capsys):
+    from tools.career_scanner import company_scorer as cs
+    monkeypatch.setenv(cs.LOCATION_CONFIG_ENV, str(tmp_path / "absent.yaml"))
+    cs._CACHE.clear()
+    summary = _run_scan(tmp_path, monkeypatch, [_r("https://b/9")])
+    assert "no location filter set" in summary["location_filter"]
+    assert "no location filter set" in capsys.readouterr().err
+
+
+def test_scan_with_a_policy_names_it(tmp_path, monkeypatch, capsys):
+    from tools.career_scanner import company_scorer as cs
+    p = tmp_path / "location.yaml"
+    p.write_text("home: {terms: [new york]}\n")
+    monkeypatch.setenv(cs.LOCATION_CONFIG_ENV, str(p))
+    cs._CACHE.clear()
+    summary = _run_scan(tmp_path, monkeypatch, [_r("https://b/10")])
+    assert summary["location_filter"] == f"policy {p}"
+    assert "NOTE:" not in capsys.readouterr().err   # the note is for a scan with no policy
+
+
+def test_scan_with_a_malformed_policy_records_a_failure_and_still_writes_the_queue(tmp_path, monkeypatch):
+    from tools.career_scanner import company_scorer as cs
+    from tools.career_scanner.scanner import role_queue_path
+    p = tmp_path / "location.yaml"
+    p.write_text("home: {}\n")
+    monkeypatch.setenv(cs.LOCATION_CONFIG_ENV, str(p))
+    cs._CACHE.clear()
+    summary = _run_scan(tmp_path, monkeypatch, [_r("https://b/11")])
+    assert summary["fetch_failures"] == 1 and summary["new_roles"] == 0
+    assert "location.yaml" in summary["fetch_failure_detail"][0]["reason"]
+    assert "location.yaml" in summary["location_filter"]
+    assert role_queue_path(tmp_path).is_file()
+
+
+def test_the_location_filter_reaches_the_queue(tmp_path, monkeypatch):
+    """1745.F1/F2, 1752.F1, 1747.F3 (P0-C): /standup reads the queue, not stderr."""
+    from tools.career_scanner import company_scorer as cs
+    from tools.career_scanner.scanner import read_queue_payload
+    monkeypatch.setenv(cs.LOCATION_CONFIG_ENV, str(tmp_path / "absent.yaml"))
+    cs._CACHE.clear()
+    _run_scan(tmp_path, monkeypatch, [_r("https://b/12")])
+    assert "no location filter set" in read_queue_payload(tmp_path)["location_filter"]
+
+
+# ---------------------------------------------------------------- review round 2 (S2, 2026-11-28; org 1e ruling 14:05)
+
+def test_read_queue_returns_the_location_filter(tmp_path, monkeypatch):
+    """r2 1353 (P0 R2-B): /standup calls read_queue, which dropped the key."""
+    from tools.career_scanner import company_scorer as cs
+    monkeypatch.setenv(cs.LOCATION_CONFIG_ENV, str(tmp_path / "absent.yaml"))
+    cs._CACHE.clear()
+    _run_scan(tmp_path, monkeypatch, [_r("https://b/13")])
+    assert "no location filter set" in (read_queue(tmp_path).get("location_filter") or "")
+
+
+def test_the_nightly_scan_reads_the_policy_of_the_scanned_repo(tmp_path, monkeypatch):
+    """r2 1353 G2 F2, G3 F6: a scan with --repo-root used this checkout's policy."""
+    from tools.career_scanner import company_scorer as cs
+    monkeypatch.delenv(cs.LOCATION_CONFIG_ENV, raising=False)
+    cs._CACHE.clear()
+    pol = tmp_path / "data" / "location.yaml"
+    pol.parent.mkdir(parents=True, exist_ok=True)
+    pol.write_text("home:\n  terms: [new york]\n")
+    try:
+        _run_scan(tmp_path, monkeypatch, [_r("https://b/14")])
+        assert read_queue(tmp_path)["location_filter"] == f"policy {pol}"
+    finally:
+        cs._CACHE.clear()

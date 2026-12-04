@@ -31,6 +31,7 @@ from tools.career_scanner.scanner import (  # noqa: E402
     _queue_lock, cut_list_problem, read_pending, role_queue_path, read_queue_payload,
     write_queue_payload, PENDING_WARN_AT)
 from tools.career_scanner.dedup import role_key  # noqa: E402
+from tools.career_scanner.scorer import fit_overlay_warning  # noqa: E402  (one warning text, 115.F3)
 
 # A daily job that has not produced a queue in this long is not "quiet", it is broken.
 STALE_AFTER_HOURS = 36
@@ -100,13 +101,13 @@ def read_queue(repo_root: Path, top: int = 5) -> dict:
     if not isinstance(new, list):
         new = []
     new = [r for r in new if isinstance(r, dict)]
-    # Nick's stated ordering, 2026-09-02: "ranked by fit, and then secondarily by when
+    # The user's stated ordering, 2026-09-02: "ranked by fit, and then secondarily by when
     # they were published." Score first, recency as the tiebreaker. Sorting by date
     # alone floated a 3/10 SEO role above every in-lane role on the first live run.
     # On stale goals (target-drift-1106) no score is trusted, including scores pending rows
     # kept from earlier scans: ordering by them, with an unscored role as 0, put tonight's
     # roles below every leftover (Codex F3 / Grok F1, review r1). Posting date alone,
-    # Nick's secondary key, is the order then, and `order` says so.
+    # The user's secondary key, is the order then, and `order` says so.
     if payload.get("goals_stale") is True:
         order = "posting date (else first seen), newest first (goals.md stale: not ranked by fit)"
         # An undated posting (generic boards write none) sorts by the day the scan first
@@ -147,12 +148,20 @@ def read_queue(repo_root: Path, top: int = 5) -> dict:
         "cut_at_fetch_by_reason": None if cuts is None else dict(
             Counter(c.get("reason", "") for c in cuts)),
         "cut_at_fetch_error": cut_error,
-        # Exact repeats of postings Nick passed on, held back WITH their labels (Grok F6).
+        # Exact repeats of postings the user passed on, held back WITH their labels (Grok F6).
         "skipped_repeats": [r for r in (payload.get("skipped_repeats") or []) if isinstance(r, dict)],
         # The target-drift report and goals.md staleness from THIS scan (target-drift-1106);
         # None on a queue written before that branch.
         "target_drift": payload["target_drift"] if isinstance(payload.get("target_drift"), dict) else None,
         "goals_stale": payload.get("goals_stale"),
+        # "no location filter set ..." when the scan ran with no data/location.yaml, the
+        # policy path when one was used, the error when it was unusable; None on a queue
+        # written before the key existed (review r2 1353, P0 R2-B).
+        "location_filter": payload.get("location_filter"),
+        # 115.F3: "unusable: ..." means this scan ranked without the revealed-fit overlay.
+        # None on a queue written before the key existed; no warning is invented then.
+        "fit_overlay": payload.get("fit_overlay"),
+        "fit_overlay_warning": fit_overlay_warning(payload.get("fit_overlay")),
         "order": order,
         "roles": [_summarise(r) for r in new[:top]],
         # The reader acknowledges BY KEY, never by count. Acking "the top 5" would
@@ -166,7 +175,7 @@ def acknowledge(repo_root: Path, keys: list[str] | None = None) -> dict:
 
     Reading does not consume: if /standup dies mid-render the roles must still be
     there tomorrow. Only an explicit ack -- issued after the roles have actually been
-    put in front of Nick -- removes them.
+    put in front of the user -- removes them.
 
     Args:
         keys: role_key values to clear, normally the `ack_keys` from the read that

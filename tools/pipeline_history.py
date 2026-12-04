@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """pipeline_history.py - one pipeline-history check for both role scanners.
 
-Nick, 2026-11-06: a role at a company he has history with shows, labelled
+owner ruling, 2026-11-06: a role at a company he has history with shows, labelled
 ("they declined you 10/03 (Ops Lead)", "you passed 09/12 (Strategy)"). Spec:
 output/infra-backlog/110626-pipeline-history-check-spec.md (reviewed by Codex + Grok, ledger
 runs 940 and 941).
@@ -9,7 +9,7 @@ runs 940 and 941).
 Two roles are held back (`held_back`), and both go to the same visible skipped list with their
 label, never silently:
 - declined_repeat: an exact repeat of a posting he passed on (11-06).
-- declined_company (R9, Nick 2026-11-18: "Move any company that's rejected me to a skipped
+- declined_company (R9, owner ruling, 2026-11-18: "Move any company that's rejected me to a skipped
   list."): any role at a company, matched by exact name only, that has a declined_you row and
   no active row. CHANGED 2026-11-21 (company-key-1121, ruling org c0): "exact name" is now
   the strict company key (tools/company_key.same_company): also a legal suffix ("Acme" /
@@ -131,7 +131,7 @@ def _phrase(row: dict) -> str:
     if o == YOU_PASSED:
         # No reason from `notes`: on the live pipeline (2026-11-06) notes do not lead
         # with the reason ("DOSSIER REFRESHED ... via /act"), so a first-clause reason
-        # misinforms. The date and role point Nick at the row.
+        # misinforms. The date and role point the user at the row.
         return f"you passed {when}{role}"
     if o == CLOSED:
         return f"closed {when}: {row['stage']}{role}"
@@ -173,7 +173,7 @@ def history(role: dict, rows: list[dict]) -> dict:
             "declined_repeat": declined_repeat,
             "declined_company": declined_company,
             "held_back": declined_repeat or declined_company,
-            # A bare count, not a list Nick reads, so only an exact name may set it
+            # A bare count, not a list the user reads, so only an exact name may set it
             # (company-key-1121 ruling: the strict key resolves only where it is visible).
             "already_in_pipeline": any(r["outcome"] in ACTIVE and same_role(role, r)
                                        and exact_company(role.get("company", ""), r["company"])

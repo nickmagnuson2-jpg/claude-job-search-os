@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """day_check.py - "where am I today": the day's activity, counted from the logs. Read-only.
 
-Why it exists. /checkout is end-of-day only and writes the daily log. Nick wanted a midday
+Why it exists. /checkout is end-of-day only and writes the daily log. The user wanted a midday
 read he can take any time (2026-10-28: "I want to be able to, during the midday, figure out
 where I'm at"). This script is that read. The /check skill prints it in chat, and the
 morning page renders the same JSON, so the two can never disagree. It never writes a file.
@@ -24,7 +24,7 @@ Six counts, each for the target date and for the week so far (Monday to the targ
                   Applied row, which would count an old application again. Rows moved to
                   Stage "Applied" that day with no applied date anywhere (written by
                   hand, or by `pipe_write.py` before it began stamping the date on
-                  2026-11-18) are reported apart as applications_unconfirmed, for Nick
+                  2026-11-18) are reported apart as applications_unconfirmed, for the user
                   to confirm. The rule lives in stage_vocab.py, shared with the writer.
   pipeline_moves  pipeline rows whose Date Updated is the date.
   todos_closed    job-todos.md Completed rows for the date (todo_read.completed_on, withdrawn

@@ -13,7 +13,7 @@ adjudication before they harden into scoring weight. This tool is that step:
                extractor_label, records human_color + human_labeled=true.
                Prints a diff of what changed.
 
-Nick edits the worksheet in Obsidian; nothing is fabricated — a blank COLOR just
+The user edits the worksheet in Obsidian; nothing is fabricated — a blank COLOR just
 means no added context. Read-only on everything except company-outcomes.json (and
 only on `apply`). Regenerate the ledger afterward with `scorer_eval.py ledger`.
 
@@ -28,7 +28,16 @@ import re
 import sys
 from pathlib import Path
 
-LABELS = ("engaged", "rejected-early", "nick-declined", "unlabeled")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from scorer_eval import SELF_DECLINED, declined_spellings  # noqa: E402
+
+# The labels a worksheet offers. A record written with the old owner-named spelling of
+# self-declined still reads and may still be entered; valid_labels adds it at run time.
+LABELS = ("engaged", "rejected-early", SELF_DECLINED, "unlabeled")
+
+
+def valid_labels(repo_root: Path) -> set:
+    return set(LABELS) | declined_spellings(repo_root)
 
 
 def _load(repo_root: Path):
@@ -60,36 +69,38 @@ def _sources(man_entry: dict) -> str:
     return "+".join(s) if s else "stage-only"
 
 
+# Each predicate takes the record and the set of self-declined spellings (declined_spellings).
 BUCKETS = [
     ("FLAGGED — needs your call (low-confidence or extractor/verifier disagreed)",
-     lambda r: r.get("needs_review") or r.get("disagreement")),
+     lambda r, d: r.get("needs_review") or r.get("disagreement")),
     ("ENGAGED (real process happened) — confirm or correct",
-     lambda r: r.get("final_label") == "engaged" and not (r.get("needs_review") or r.get("disagreement"))),
+     lambda r, d: r.get("final_label") == "engaged" and not (r.get("needs_review") or r.get("disagreement"))),
     ("REJECTED-EARLY (applied, screened out) — confirm or correct",
-     lambda r: r.get("final_label") == "rejected-early" and not (r.get("needs_review") or r.get("disagreement"))),
-    ("NICK-DECLINED (you passed) — confirm or correct",
-     lambda r: r.get("final_label") == "nick-declined" and not (r.get("needs_review") or r.get("disagreement"))),
+     lambda r, d: r.get("final_label") == "rejected-early" and not (r.get("needs_review") or r.get("disagreement"))),
+    ("USER-DECLINED (you passed) — confirm or correct",
+     lambda r, d: r.get("final_label") in d and not (r.get("needs_review") or r.get("disagreement"))),
     ("UNLABELED (backlog / pending / never pursued) — add color; relabel any that had a process",
-     lambda r: r.get("final_label") == "unlabeled" and not (r.get("needs_review") or r.get("disagreement"))),
+     lambda r, d: r.get("final_label") == "unlabeled" and not (r.get("needs_review") or r.get("disagreement"))),
 ]
 
 
 def generate_worksheet(repo_root: Path) -> str:
     _, records = _load(repo_root)
     man = _manifest(repo_root)
+    declined = declined_spellings(repo_root)
     seen = set()
     out = [
         "# Calibration Review Worksheet",
         "",
-        "> Edit `LABEL:` if the outcome is wrong (one of: engaged | rejected-early | nick-declined | unlabeled).",
+        "> Edit `LABEL:` if the outcome is wrong (one of: engaged | rejected-early | self-declined | unlabeled).",
         "> Add anything you remember on the `COLOR:` line — what really happened, why you passed, how interested you were, timing. Leave blank if nothing to add.",
         "> Save, then tell Claude to run `calibration_review.py apply`. Nothing here is used elsewhere until you apply it.",
         "",
-        "Labels: **engaged** = a real screen/interview/call happened · **rejected-early** = you applied, they closed it with no screen · **nick-declined** = you passed/withdrew yourself · **unlabeled** = no outcome / still pending / never really pursued.",
+        "Labels: **engaged** = a real screen/interview/call happened · **rejected-early** = you applied, they closed it with no screen · **self-declined** = you passed/withdrew yourself · **unlabeled** = no outcome / still pending / never really pursued.",
         "",
     ]
     for title, pred in BUCKETS:
-        rows = [r for r in records if pred(r) and r["entity"] not in seen]
+        rows = [r for r in records if pred(r, declined) and r["entity"] not in seen]
         for r in rows:
             seen.add(r["entity"])
         if not rows:
@@ -135,13 +146,14 @@ def apply_worksheet(repo_root: Path) -> dict:
         return {"error": "no review-worksheet.md found"}
     edits = parse_worksheet(ws.read_text(encoding="utf-8"))
     path, records = _load(repo_root)
+    allowed = valid_labels(repo_root)
     changes = []
     for r in records:
         e = edits.get(r["entity"])
         if not e:
             continue
         new_label = e["label"]
-        if new_label not in LABELS:
+        if new_label not in allowed:
             changes.append({"entity": r["entity"], "skipped": f"invalid label '{new_label}'"})
             continue
         old = r.get("final_label")

@@ -3,7 +3,7 @@ name: follow-up
 description: Draft follow-up messages to existing contacts — sequence-aware, tone-matched, with value-add logic
 argument-hint: [name] [channel:email|linkedin] [context]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Grep(data/*), Edit(data/networking.md), Write(data/networking.md), Write(data/job-todos.md), Write(tools/.pending-draft.txt), Write(tools/.pending-draft.source), Edit(data/outreach-log.md), Write(data/outreach-log.md), Write(output/**), Edit(framework/style-guidelines.md), Write(memory/lessons.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch
+allowed-tools: Read(*), Glob(data/*), Grep(data/*), Edit(data/networking.md), Write(data/networking.md), Write(data/job-todos.md), Write(tools/.pending-draft.txt), Write(tools/.pending-draft.source), Edit(data/outreach-log.md), Write(data/outreach-log.md), Write(output/**), Edit(framework/style-guidelines.md), Write(memory/lessons.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(python3 tools/open_draft.py:*)
 ---
 
 # Follow-Up — Sequence-Aware Follow-Up Messages
@@ -72,7 +72,7 @@ Before drafting, surface any accumulated voice patterns ready to be canonized:
 3. If none found, skip silently and proceed to Step 1.
 4. If any found, surface them before proceeding:
    ```
-   [N] outreach rule(s) ready to add to your Nick's Voice guidelines:
+   [N] outreach rule(s) ready to add to the user's Voice guidelines:
 
    1. Pattern: [pattern text]
       Rule: [rule text]
@@ -94,7 +94,7 @@ Before drafting, surface any accumulated voice patterns ready to be canonized:
    - Use `/cold-outreach "[name]" [company]` for a first-contact message
    ```
 4. Read all interactions for this contact. Count prior touchpoints to determine sequence position.
-5. If a relationship dossier exists at `data/people/<slug>.md` (slug = contact name lowercased, accents folded, spaces→hyphens), read it. It holds the synthesized judgment layer the raw log doesn't: what they committed to, what Nick owes them, pressure points, and the next move. This is load-bearing for sequence-aware drafting — a "what I owe" item is often the strongest follow-up hook.
+5. If a relationship dossier exists at `data/people/<slug>.md` (slug = contact name lowercased, accents folded, spaces→hyphens), read it. It holds the synthesized judgment layer the raw log doesn't: what they committed to, what the user owes them, pressure points, and the next move. This is load-bearing for sequence-aware drafting — a "what I owe" item is often the strongest follow-up hook.
 
 #### Step 1b: Reply Status Check
 
@@ -117,11 +117,11 @@ Before determining follow-up type, check whether the contact has replied to prio
    PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "<Name>" \
      --type <email|linkedin|text> --summary "Reply received to <the message it answers>[: <what they said>]" --direction in --no-todo
    ```
-   This entry IS the reply's record and counts as one reply. Tell Nick it is logged, and never log the same reply again (not here, not through `/networking`), or it counts twice.
+   This entry IS the reply's record and counts as one reply. Tell the user it is logged, and never log the same reply again (not here, not through `/networking`), or it counts twice.
    Do NOT also run the status script below for a Yes: `--direction in` already sets `Replied`, and a second write could mark an older open row. Three exceptions:
    - `code == "not_found"`: nothing was logged. Step 1a.3 already stops for a contact absent from `networking.md`, so this almost always means the name passed differs from the roster's Name cell. Rerun the log with the roster's exact name. Only if the contact really is not in `networking.md`, set the status with the script below instead.
-   - `code == "possible_duplicate_reply"`: nothing was written. The contact's newest entry is already a reply with no message from Nick after it, shown in `existing`. Show it to Nick. If it is this same reply, do not log it again; run the status script below once with `--status Replied` so this row stops being asked about, then go on to Store below. Rerun with `--new-reply` only if Nick says it is a new message from them.
-   - `outreach_log_updated` is `false` and the JSON has no `"backdated": true`: the reply IS logged, but no row was set to `Replied` (no open row, an ambiguous recipient, or an unreadable log). When `backdated` is true the writer skipped the outreach step on purpose (the entry is older than the contact's newest interaction): run nothing here. Run the status script below with `--status Replied` once to set the row or get the `reason` and `candidates`, and show them to Nick. Do not log the reply again.
+   - `code == "possible_duplicate_reply"`: nothing was written. The contact's newest entry is already a reply with no message from the user after it, shown in `existing`. Show it to the user. If it is this same reply, do not log it again; run the status script below once with `--status Replied` so this row stops being asked about, then go on to Store below. Rerun with `--new-reply` only if the user says it is a new message from them.
+   - `outreach_log_updated` is `false` and the JSON has no `"backdated": true`: the reply IS logged, but no row was set to `Replied` (no open row, an ambiguous recipient, or an unreadable log). When `backdated` is true the writer skipped the outreach step on purpose (the entry is older than the contact's newest interaction): run nothing here. Run the status script below with `--status Replied` once to set the row or get the `reason` and `candidates`, and show them to the user. Do not log the reply again.
    Store `reply_status = "replied"` — this informs Step 3. If context was provided, carry it into Steps 3 and 6.
 5. **If No (no response):** Set the most recent matching row's Status to `No reply` with the same script. Store `reply_status = "no_reply"`.
 
@@ -131,7 +131,7 @@ Before determining follow-up type, check whether the contact has replied to prio
      --recipient "<Name>" --status <Replied|No reply>
    ```
    `--latest` targets the newest open (Drafted/Sent) row, which is the row this step
-   means. On `"ok": false`, show Nick the `reason` and `candidates`; never edit the row by
+   means. On `"ok": false`, show the user the `reason` and `candidates`; never edit the row by
    hand, because the script writes one row or nothing.
 6. **If Skip:** Proceed without updating outreach-log. Store `reply_status = "unknown"`.
 
@@ -148,7 +148,7 @@ Read the following files in parallel (skip any that don't exist):
 4. `data/job-pipeline.md` — pipeline status for this company
 5. `data/job-todos.md` — any pending follow-up to-dos for this contact
 6. `framework/outreach-guide.md` — frameworks, constraints, anti-patterns, and the **Concision Pass** section (run in Step 7; it links to the McKinsey framework sections, which you read at that point)
-7. `framework/style-guidelines.md` — Nick's voice patterns for tone matching (see "Nick's Voice" section)
+7. `framework/style-guidelines.md` — the user's voice patterns for tone matching (see "the user's Voice" section)
 8. `framework/voice-reference.md` — **EMPIRICAL voice reference extracted from labeled corpus.** Contains validated rules + verbatim exemplars. **MUST read both the rules AND the exemplars sections — research finding: rules alone underperform; rules + 2-3 exemplars beats both.** Pay particular attention to follow-up patterns (`Following up on my previous email...`, `Bumping this back to the top of your inbox`, post-call thank-you with specific reference) — these are the modes most relevant to this skill. **When Step 5 falls through to the voice-reference exemplar (no prior body), that exemplar is the generative spine — adapt it, don't fill the Step 6 structure with fresh prose.**
 9. `framework/content-rules.md` — **DRAFTING-JUDGMENT index** (what to say / cut / position per audience — distinct from voice mechanics). The **active** rules are the pre-send checklist run in Step 7's Content-Rules Pass; reference-only rules (in `content-rules.yaml`) inform what to include and cut as you draft. Rule-gate to what applies to THIS recipient/type — don't apply all rules blindly.
 
@@ -175,18 +175,18 @@ Analyze the interaction history to determine the follow-up type:
 
 **Chains after `/debrief`.** The intended flow is `/granola-pull → /debrief → /follow-up`: by the time this runs, the raw transcript is already saved to `data/voice-corpus/granola/` and a debrief per-call file may exist in `coaching/progress/`. This branch consumes both.
 
-**This branch sources CONTENT, never tone (load-bearing rule).** The transcript is *spoken, mixed-voice* (both parties). It is the richest source for the specific callback — what the interviewer actually said, the phrase or moment that resonated, commitments made, the next step named, any feedback or question Nick can now answer. It is NOT a tone source: **Step 5 tone-matching stays on the email corpus. Never tone-match off the transcript** — spoken voice is not email voice, and a draft toned off a transcript reads like a transcribed ramble.
+**This branch sources CONTENT, never tone (load-bearing rule).** The transcript is *spoken, mixed-voice* (both parties). It is the richest source for the specific callback — what the interviewer actually said, the phrase or moment that resonated, commitments made, the next step named, any feedback or question the user can now answer. It is NOT a tone source: **Step 5 tone-matching stays on the email corpus. Never tone-match off the transcript** — spoken voice is not email voice, and a draft toned off a transcript reads like a transcribed ramble.
 
 1. **Auto-detect the transcript.** Glob `data/voice-corpus/granola/*.md` for files whose name contains the contact's name token(s) (first or last, lowercased) AND dated within ~7 days; take the most recent match.
    - Exactly one recent match → name it and confirm: "Found transcript: `<path>` (YYYY-MM-DD). Base the follow-up content on this? (Y/n)"
    - Multiple → list them, ask which.
-   - **Override:** if Nick passed `transcript:<path>`, use it directly (skip auto-detect).
+   - **Override:** if the user passed `transcript:<path>`, use it directly (skip auto-detect).
 2. **Also read, if present:** the companion `-summary.md` (Granola AI summary) and the debrief per-call file `coaching/progress/<date>-<slug>.md` — the debrief's callback moments + Net read are already-synthesized hooks. Honors `framework/two-tier-capture.md`: transcript = raw tier (cite for verbatim), debrief = synthesized tier.
 3. **Extract content hooks** (carry into Step 6 + label provenance `I`, transcript-cited in Step 6b):
    - The single most resonant thing the interviewer said (verbatim/near — the callback).
    - Any commitment / next step they named (informs the close).
    - A specific topic worth referencing as the value-add.
-   - Anything they flagged as feedback or a question Nick can now answer — **a follow-up that answers their stated concern is the strongest kind** (e.g., an interviewer gives a piece of feedback → the follow-up acknowledges it directly and offers a relevant piece of Nick's own work as proof).
+   - Anything they flagged as feedback or a question the user can now answer — **a follow-up that answers their stated concern is the strongest kind** (e.g., an interviewer gives a piece of feedback → the follow-up acknowledges it directly and offers a relevant piece of the user's own work as proof).
 4. **Graceful degradation:** if no transcript is found (and none passed), skip this branch silently and proceed with the existing Step 2 context (networking blockquote + dossier). No warning, no block. **Silent skip applies to content hooks only — the pre-bound-proof safety gate is Step 3e and runs regardless.**
 
 #### Step 3c: Reply-Mode Source Grounding (mandatory when replying to a specific received message)
@@ -202,27 +202,27 @@ Analyze the interaction history to determine the follow-up type:
    - "which teams are they hiring for" → "it comes down to which teams have open headcount" — tied to NORTHWIND, not Beacon
    - "adjacent-vertical experience in my lane" → NO source line. INVENTED. Cut or recast to the role-shape claim.
    ```
-3. **Any claim with no source line is invented** — cut it, recast it to something grounded, or ask Nick. This is stricter than Step 6b's after-the-fact provenance labeling: re-read their actual words; do not label an un-checked claim as "grounded."
+3. **Any claim with no source line is invented** — cut it, recast it to something grounded, or ask the user. This is stricter than Step 6b's after-the-fact provenance labeling: re-read their actual words; do not label an un-checked claim as "grounded."
 4. **Cross-assignment check:** explicitly verify each attribute is attached to the entity the contact attached it to (the Beacon-vs-Northwind swap is the canonical miss).
-5. **Mirror their framing where agreeing:** if Nick is agreeing with the contact's read, echo the contact's own structure/words (role-by-role) rather than a generic blob.
+5. **Mirror their framing where agreeing:** if the user is agreeing with the contact's read, echo the contact's own structure/words (role-by-role) rather than a generic blob.
 6. **Record any delivery signal in the thread, immediately.** If the inbound shows a bounce, a delivery receipt, or an explicit "I never got it" / "can you resend", write it to the outreach log before drafting:
    ```
    PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --set-status \
      --recipient "<name>" --date YYYY-MM-DD --artifact <token> --status <Bounced|Delivered>
    ```
-   The `--date` is the date of the row being corrected, not today. An **unrecorded bounce is what produced an earlier suppressive-claim defect**: the log still read `Sent`, so a later prep doc concluded the CV had arrived and told Nick not to re-offer it.
+   The `--date` is the date of the row being corrected, not today. An **unrecorded bounce is what produced an earlier suppressive-claim defect**: the log still read `Sent`, so a later prep doc concluded the CV had arrived and told the user not to re-offer it.
 
 **Pre-stage voice scan (do before open_draft, every draft):** scan for banned tokens yourself — "genuinely"/"truly", semicolons, em-dashes, "exactly the kind of" — rather than relying on the `check_draft_voice.py` hook to catch them. Each hook trip is a wasted spin.
 
-**Voice-dictated proper nouns:** any company/person name that entered via Nick's dictation (Wispr) is unverified — flag for confirm before it goes in an outbound email (e.g. "Acme Labs" → was actually "Acme AI").
+**Voice-dictated proper nouns:** any company/person name that entered via the user's dictation (Wispr) is unverified — flag for confirm before it goes in an outbound email (e.g. "Acme Labs" → was actually "Acme AI").
 
-#### Step 3d: Voice-Pure Dictation Mode (when Nick provides a guide)
+#### Step 3d: Voice-Pure Dictation Mode (when the user provides a guide)
 
-**Trigger:** Nick passes a voice-pure dictation guide (full prose, not beats) via argument or earlier in the conversation, OR signals he'll author the prose himself ("I want to put it in my words," "I'll write it myself"). A spine given as beats does NOT trigger this rule; it goes to Step 3f and then the drafting steps. If it is unclear whether Nick supplied beats or the message itself, ask one question before drafting.
+**Trigger:** the user passes a voice-pure dictation guide (full prose, not beats) via argument or earlier in the conversation, OR signals he'll author the prose himself ("I want to put it in my words," "I'll write it myself"). A spine given as beats does NOT trigger this rule; it goes to Step 3f and then the drafting steps. If it is unclear whether the user supplied beats or the message itself, ask one question before drafting.
 
-**Rule:** The polished output's diff from the guide must be **mechanical only** — grammar, punctuation, Wispr-homophone silent-correct, sentence-boundary cleanup. Do NOT add new sentences, qualitative adjectives ("solid concept," "really cool"), feature-list descriptors when products are named, volume/scale estimates Nick didn't include, a second ask, or URLs to a company's own docs when the recipient works there. Do NOT reorganize structure beyond the dictation. If something seems missing, pause and ask Nick before adding.
+**Rule:** The polished output's diff from the guide must be **mechanical only** — grammar, punctuation, Wispr-homophone silent-correct, sentence-boundary cleanup. Do NOT add new sentences, qualitative adjectives ("solid concept," "really cool"), feature-list descriptors when products are named, volume/scale estimates the user didn't include, a second ask, or URLs to a company's own docs when the recipient works there. Do NOT reorganize structure beyond the dictation. If something seems missing, pause and ask the user before adding.
 
-**When Nick signals he'll write it himself**, give him structure + key points + raw hook material — NOT a finished, polished message — and do NOT run the fully-drafted Step 4-8 flow until he either proposes a spine as beats (Step 3f) or explicitly asks for a draft ("put a draft together").
+**When the user signals he'll write it himself**, give him structure + key points + raw hook material — NOT a finished, polished message — and do NOT run the fully-drafted Step 4-8 flow until he either proposes a spine as beats (Step 3f) or explicitly asks for a draft ("put a draft together").
 
 **Pre-present check:** diff the polished draft against the guide. If the diff includes new content beyond mechanical fixes, revise to cut.
 
@@ -240,25 +240,25 @@ See `memory/feedback_voice_pure_diff_minimal.md`, `memory/feedback_minimize_poli
    PYTHONIOENCODING=utf-8 python3 tools/transcript_exclusions.py --transcript <path> --wide
    ```
 
-   Surface every `hits` sentence verbatim to the drafting pass, and read `candidates` yourself. **If any hit or candidate's domain overlaps the proof the prep doc pre-bound, that proof is blocked.** If the prep doc carries a `**Reserve proof**` line, use it. If it does not, surface the block to Nick and ask — do not improvise a substitute. *The overlap judgment is yours; running the detection is not optional.*
+   Surface every `hits` sentence verbatim to the drafting pass, and read `candidates` yourself. **If any hit or candidate's domain overlaps the proof the prep doc pre-bound, that proof is blocked.** If the prep doc carries a `**Reserve proof**` line, use it. If it does not, surface the block to the user and ask — do not improvise a substitute. *The overlap judgment is yours; running the detection is not optional.*
 4. **`hit_count: 0` does NOT clear the proof.** The tool's own `coverage` string says paraphrased exclusions are not detected. Read the counterpart's turns for domain exclusions expressed in other words before deploying a pre-bound proof.
 5. **No transcript found:** emit the literal line `[exclusion scan: NOT RUN — no transcript]` in the draft-review output. **A safety check that did not run is never reported as a check that passed.**
 
 **Origin:** a prep doc pre-bound a single proof and said not to substitute it. Partway into the call the counterpart ruled that entire domain out of scope and called the proof's central deliverable commoditizable. The follow-up, drafted from the full transcript, led with it anyway — because nothing asked anyone to re-read the counterpart's turns for exclusions.
 
-#### Step 3f: Nick's Spine Before the Draft (added 2026-10-01)
+#### Step 3f: the user's Spine Before the Draft (added 2026-10-01)
 
-Nick, 2026-10-01: *"I propose the spine, and then you draft ... under the existing voice and quality gates."* Whether this skill stops for the spine depends on the follow-up type from Step 3:
+owner ruling, 2026-10-01: *"I propose the spine, and then you draft ... under the existing voice and quality gates."* Whether this skill stops for the spine depends on the follow-up type from Step 3:
 
-| Follow-up type | Stop for Nick's spine? | What to do |
+| Follow-up type | Stop for the user's spine? | What to do |
 |---|---|---|
-| Post-meeting, Continue thread, Re-establish | **Yes** | Show what Steps 1-3e found (candidate callbacks, candidate value-adds, any blocked proof), then stop and ask Nick for the spine. Draft only after he states it. |
-| Nudge, Collect, 3rd-or-later sequence touch | No | Draft directly. Print the one-line spine (the new value-add and the ask) above the message in Step 8, so Nick can reject it before reading the draft. |
+| Post-meeting, Continue thread, Re-establish | **Yes** | Show what Steps 1-3e found (candidate callbacks, candidate value-adds, any blocked proof), then stop and ask the user for the spine. Draft only after he states it. |
+| Nudge, Collect, 3rd-or-later sequence touch | No | Draft directly. Print the one-line spine (the new value-add and the ask) above the message in Step 8, so the user can reject it before reading the draft. |
 | Logistics, scheduling, or a decline (any type) | No | Draft directly. These are not self-positioning prose (2026-08-26 scope boundary in `memory/feedback_give_nick_beats_not_a_polished_script.md`). |
 
-**The spine for a follow-up** is Nick's own statement of: (1) the thread point or callback to pick up, (2) the new value-add, (3) the proof, if the message carries one, (4) the ask. If an item the message needs is missing, ask Nick for it; do not fill it in (Step 6b blocks `G` in these slots). Do not volunteer a spine for approval. If he asks for a suggestion, give beats, no sentences, and wait.
+**The spine for a follow-up** is the user's own statement of: (1) the thread point or callback to pick up, (2) the new value-add, (3) the proof, if the message carries one, (4) the ask. If an item the message needs is missing, ask the user for it; do not fill it in (Step 6b blocks `G` in these slots). Do not volunteer a spine for approval. If he asks for a suggestion, give beats, no sentences, and wait.
 
-**Status of this table:** Nick approved the per-type split on 2026-10-01 ("I approve the follow-up split"). If he asks for a spine stop on a nudge, or for no stop on a post-meeting note, do that for the message at hand; change this table only if he says the default should change.
+**Status of this table:** the user approved the per-type split on 2026-10-01 ("I approve the follow-up split"). If he asks for a spine stop on a nudge, or for no stop on a post-meeting note, do that for the message at hand; change this table only if he says the default should change.
 
 #### Step 4: Sequence-Aware Drafting
 
@@ -292,7 +292,7 @@ Count prior outbound messages to this contact to determine sequence position. Fo
 
 **After picking a source, analyze:** sentence length, formality, contractions, opening/closing patterns, characteristic phrases. Draft in the same style. Match the formality level of the existing thread (don't escalate or de-escalate without reason).
 
-**Transcript guard (when Step 3b fired):** an interview transcript is NOT a valid tone source — it is spoken, mixed-voice content. Tone-match ONLY off the email corpus (the chain above). The transcript supplies *what to say* (the callback, the resonant moment), never *how Nick writes it*. If the only available "prior body" is a transcript, treat tone calibration as a fall-through to the voice-reference exemplar and surface that in Step 7.
+**Transcript guard (when Step 3b fired):** an interview transcript is NOT a valid tone source — it is spoken, mixed-voice content. Tone-match ONLY off the email corpus (the chain above). The transcript supplies *what to say* (the callback, the resonant moment), never *how the user writes it*. If the only available "prior body" is a transcript, treat tone calibration as a fall-through to the voice-reference exemplar and surface that in Step 7.
 
 #### Step 6: Draft the Message
 
@@ -306,11 +306,11 @@ Follow channel constraints from `framework/outreach-guide.md`.
 
 Keep it shorter than the original message. Follow-ups should be 50–100 words (shorter than initial outreach).
 
-**Ask scope — broad-open default for nudges** (added 2026-05-21): when the next-step context isn't known (recruiter went silent, founder didn't reply, scheduling pending), prefer **broad-open asks** over narrow-specific asks. Example from the sent corpus: Nick edited an ask that named one specific agenda item down to `about next steps`. Pinning the topic forecloses paths the recipient might offer. Use narrow scope only when (a) the recipient explicitly asked you to follow up about a specific item or (b) the only outstanding gate IS that specific item. See `memory/feedback_always_follow_up_with_recruiters.md` + voice-reference.md §1 "Broad-open ask > narrow-specific ask in nudges."
+**Ask scope — broad-open default for nudges** (added 2026-05-21): when the next-step context isn't known (recruiter went silent, founder didn't reply, scheduling pending), prefer **broad-open asks** over narrow-specific asks. Example from the sent corpus: the user edited an ask that named one specific agenda item down to `about next steps`. Pinning the topic forecloses paths the recipient might offer. Use narrow scope only when (a) the recipient explicitly asked you to follow up about a specific item or (b) the only outstanding gate IS that specific item. See `memory/feedback_always_follow_up_with_recruiters.md` + voice-reference.md §1 "Broad-open ask > narrow-specific ask in nudges."
 
-**Iteration safety — re-anchor pass at round 3+** (added 2026-05-21): if Nick has revised the draft 3+ times since this skill was invoked, the voice anchor has drifted (each inline edit bypasses Steps 1-7). Re-load `framework/voice-reference.md` and scan against §2 (anti-patterns) explicitly — phrase by phrase, not vibes-only. The 3-question qualitative tonal self-check in Step 7 is necessary but not sufficient. See `memory/feedback_voice_anchor_pass_at_iteration_3.md`.
+**Iteration safety — re-anchor pass at round 3+** (added 2026-05-21): if the user has revised the draft 3+ times since this skill was invoked, the voice anchor has drifted (each inline edit bypasses Steps 1-7). Re-load `framework/voice-reference.md` and scan against §2 (anti-patterns) explicitly — phrase by phrase, not vibes-only. The 3-question qualitative tonal self-check in Step 7 is necessary but not sufficient. See `memory/feedback_voice_anchor_pass_at_iteration_3.md`.
 
-**Re-engagement after a prior pass — soften default** (added 2026-05-21): when revising a re-engagement draft to someone who passed previously (silent or explicit), default direction is **soften, never sharpen** unless Nick explicitly says "hold the line" or "harder." See `memory/feedback_soften_default_in_post_pass_reengagement.md`.
+**Re-engagement after a prior pass — soften default** (added 2026-05-21): when revising a re-engagement draft to someone who passed previously (silent or explicit), default direction is **soften, never sharpen** unless the user explicitly says "hold the line" or "harder." See `memory/feedback_soften_default_in_post_pass_reengagement.md`.
 
 **LinkedIn DM follow-up:** Under 150 words, conversational tone.
 
@@ -322,7 +322,7 @@ Keep it shorter than the original message. Follow-ups should be 50–100 words (
 
 #### Step 6b: Substance-Provenance Audit (mandatory)
 
-**Before this step, apply `framework/writing-discipline.md`.** It is canonical for the four provenance labels (`N` / `C` / `I` / `G`), what counts as a substantive sentence, the audit output format, and the invariant that `G` is blocked in any slot carrying a claim about who Nick is, what he brings, what he wants, or what he has done. **This step adds only the slot table below.** Do not restate the labels here; if they need to change, change them there.
+**Before this step, apply `framework/writing-discipline.md`.** It is canonical for the four provenance labels (`N` / `C` / `I` / `G`), what counts as a substantive sentence, the audit output format, and the invariant that `G` is blocked in any slot carrying a claim about who the user is, what he brings, what he wants, or what he has done. **This step adds only the slot table below.** Do not restate the labels here; if they need to change, change them there.
 
 Label the provenance of every substantive sentence before the quality gate.
 
@@ -332,10 +332,10 @@ Label the provenance of every substantive sentence before the quality gate.
 
 | Slot | G allowed? | If G found |
 |---|---|---|
-| Self-positioning (who Nick is, what he brings, what he wants) | **No** | STOP. Ask Nick to dictate that slot. |
-| New-value-add (the article / insight / connection this follow-up adds) | **No** | STOP. Ask Nick what's actually new. |
-| Bridge sentence (linking recipient's situation to Nick's offer) | **No** | STOP. Ask Nick for the link or extract from corpus. |
-| Story / anecdote | **No** | STOP. Ask Nick for the actual story or pull from prior sent corpus. |
+| Self-positioning (who the user is, what he brings, what he wants) | **No** | STOP. Ask the user to dictate that slot. |
+| New-value-add (the article / insight / connection this follow-up adds) | **No** | STOP. Ask the user what's actually new. |
+| Bridge sentence (linking recipient's situation to the user's offer) | **No** | STOP. Ask the user for the link or extract from corpus. |
+| Story / anecdote | **No** | STOP. Ask the user for the actual story or pull from prior sent corpus. |
 | Opener referencing recipient's work / product / strategy | **No** | STOP. Either it's `I` with a citable source, or it's speculation - replace with corpus-grounded line. |
 | Logistics / scheduling / standard pleasantries | Yes | Proceed. |
 | Sign-off | Yes | Proceed. |
@@ -356,8 +356,8 @@ Rate each: **Strong** / **Adequate** / **Weak**. If any is **Weak** or generic, 
 
 **Tonal self-check (mandatory — the hook cannot catch this).** The gate above tests *value-add*, not voice fidelity; `check_draft_voice.py` is mechanical-only. Read the draft cold against the tone source from Step 5 (prior body if available, else the matched exemplar):
 
-1. **Too polished / not human?** Smoother and more balanced than the prior thread — corporate copy rather than Nick continuing a conversation?
-2. **Generic / could be anyone?** Strip the proper nouns: does it still read as Nick, or as any candidate's nudge?
+1. **Too polished / not human?** Smoother and more balanced than the prior thread — corporate copy rather than the user continuing a conversation?
+2. **Generic / could be anyone?** Strip the proper nouns: does it still read as the user, or as any candidate's nudge?
 3. **Off register vs the thread?** Warmer/more eager, stiffer, or more hedged than the established thread temperature?
 
 If any answer is bad, regenerate from the tone source — do not patch sentence-by-sentence. Present only once all three pass.
@@ -369,11 +369,41 @@ If any answer is bad, regenerate from the tone source — do not patch sentence-
 
 Both checks are mechanical (pattern-match the draft text), not judgment calls — run them every time before Step 8, not just when they happen to come to mind.
 
-**Content-Rules Pass (mandatory — mirror of the provenance audit's visible-output discipline).** Load `framework/content-rules.md`. **Rule-gate:** select only the active rules whose trigger applies to THIS draft (recipient_role, email_type, whether a value-offer/BCC-move/parallel-channel/logistical-concern is in play) — do NOT walk all rules. For each selected rule, check the draft and record a one-line verdict in the Content-rules row of the Step 8 block below (`ok` or the rule id + what fired). This is advisory: you surface hits, Nick decides — nothing here blocks. Run it every time; a silent skip is the exact failure `[[feedback_llm_self_policing_fails]]` documents. (`content-rules.md` rule G1 "shape of role" is also enforced by the `check_draft_voice.py` hook — it fires regardless.)
+**Content-Rules Pass (mandatory — mirror of the provenance audit's visible-output discipline).** Load `framework/content-rules.md`. **Rule-gate:** select only the active rules whose trigger applies to THIS draft (recipient_role, email_type, whether a value-offer/BCC-move/parallel-channel/logistical-concern is in play) — do NOT walk all rules. For each selected rule, check the draft and record a one-line verdict in the Content-rules row of the Step 8 block below (`ok` or the rule id + what fired). This is advisory: you surface hits, the user decides — nothing here blocks. Run it every time; a silent skip is the exact failure `[[feedback_llm_self_policing_fails]]` documents. (`content-rules.md` rule G1 "shape of role" is also enforced by the `check_draft_voice.py` hook — it fires regardless.)
 
-**Concision Pass (mandatory, visible output).** Run the `## Concision Pass` section of `framework/outreach-guide.md`. It cites five rules by file and heading in `framework/slide-craft-mckinsey.md` and `framework/problem-solving-mckinsey.md`; read each cited section now, then check the draft against it. The section's three limits apply: it is not a length target (the 50-100 range in Step 6 stands), voice signatures from the tone source stay, and sentences Nick dictated are not edited. Record one line per rule in the Concision row of the Step 8 block: the sentence before and after, or `no hits`.
+**Concision Pass (mandatory, visible output).** Run the `## Concision Pass` section of `framework/outreach-guide.md`. It cites five rules by file and heading in `framework/slide-craft-mckinsey.md` and `framework/problem-solving-mckinsey.md`; read each cited section now, then check the draft against it. The section's three limits apply: it is not a length target (the 50-100 range in Step 6 stands), voice signatures from the tone source stay, and sentences the user dictated are not edited. Record one line per rule in the Concision row of the Step 8 block: the sentence before and after, or `no hits`.
 
-#### Step 8: Present Draft
+#### Step 8: Stage, Then Present Draft
+
+**Stage first, then present (mandatory order).** Write `tools/.pending-draft.txt` and its marker BEFORE the draft appears in chat, then present the staged text. The Message section you show is the staged `BODY:` copied, not retyped. Why: the `check_email_block_in_chat.py` Stop hook exempts an email block in chat only when its text is in a draft file this session staged, so a draft presented first and staged after is blocked when the turn ends. Every revision follows the same order: restage, refresh the marker, then show the revision. Origin: L2 Stop hook, ruled by the user 2026-12-02 14:33; swarm 120226 L6.
+
+**1. Stage the draft.** Write `tools/.pending-draft.txt` with this format (overwriting any previous draft):
+
+```
+TO:
+SUBJECT: [subject line, or blank for LinkedIn]
+ATTACH: [optional absolute path — omit line entirely if no attachment]
+ARTIFACT: [none (<reason>) | output/<slug>/BUILD-LOG.md — required when the draft has an ATTACH: line or a link other than the bio links; omit otherwise]
+BODY:
+[full message text]
+```
+
+`ARTIFACT:` is read by `tools/check_draft_artifact.py`, which blocks `open_draft.py` on a draft carrying an attachment or a link other than the bio links without it, and is never sent. Write `ARTIFACT: none (<reason>)` for a plain link such as a job posting or a calendar link, and `ARTIFACT: output/<slug>/BUILD-LOG.md` for a page, demo or file built for this reader (`framework/artifact-workflow.md`). A rendered CV passes without it.
+
+`ATTACH:` is optional. For a file other than the CV, include it when the follow-up genuinely needs it (the recipient asked for it, or you're sending the artifact you previously offered). Whether to attach the CV follows the `/cold-outreach` CV rule (the `ATTACH:` paragraph in `.claude/skills/cold-outreach/SKILL.md`, Step 8, including its carve-out for after the user has applied); do not restate it here. When included, `open_draft.py` copies the file to the macOS clipboard so Cmd+V in Gmail compose attaches it.
+
+**2. Write the marker.** Immediately after writing `.pending-draft.txt`, write `tools/.pending-draft.source` with two lines:
+
+```
+follow-up
+<ISO 8601 timestamp, e.g. 2026-05-13T15:30:42>
+```
+
+This marker is read by the `check_draft_voice.py` PreToolUse hook to verify the draft was produced by a skill (not inline). Without it, the hook blocks `open_draft.py`.
+
+**Write the marker in a SEPARATE Bash call that completes BEFORE the `open_draft.py` call — never chain them with `&&`.** The PreToolUse hook evaluates the whole command string before any of it runs, so `printf … > .pending-draft.source && python3 tools/open_draft.py` is checked against the PREVIOUS marker: if that one is more than five minutes old the call BLOCKs as "stale marker", and if it is fresh the call passes on the previous draft's provenance rather than this one's (corrected 2026-09-23 after cross-model review; `check_draft_voice.py` requires the marker to exist, be readable, have a file modification time no more than five minutes old and no more than ten seconds in the future, and have an allowed skill name on its first line; the ISO timestamp on line two is never read, and the marker is never tied to the current draft). Two calls: (1) refresh the marker, (2) run `open_draft.py`. Same applies to every draft re-open when iterating. Per [[reference_pending_draft_marker_before_open_draft]] (fired 2026-06-22, 2026-07-16, 2026-08-14, 2026-08-19, 2026-09-23; this skill lacked the line until 2026-09-23, `/cold-outreach` had it).
+
+**3. Present the draft** with this template. The Message section is the staged `BODY:` verbatim: the same words, no Markdown added inside it (no bold), no `[link]` placeholders. Line breaks may differ; words may not.
 
 ```markdown
 ## Follow-Up Draft — [Name] at [Company]
@@ -402,39 +432,15 @@ Both checks are mechanical (pattern-match the draft text), not judgment calls �
 - Tone calibration: [networking.md blockquote / archive: `output/<slug>/<file>.md` / voice-reference exemplar (no prior body found)]
 - Content-rules pass: [rules checked: A2, B1, H3... → `ok`, or rule-id + what fired]
 - Concision pass: [rules 1-5 from `outreach-guide.md` → per rule: "before" → "after", or `no hits`]
-- Spine: [Nick's stated spine (Step 3f stop), or the one-line spine the draft was built on (no stop)]
+- Spine: [the user's stated spine (Step 3f stop), or the one-line spine the draft was built on (no stop)]
 
 ---
 Want me to log this and update your follow-up to-do? (Y/N)
 ```
 
-**After presenting the draft**, immediately write `tools/.pending-draft.txt` with this format (overwriting any previous draft):
-
-```
-TO:
-SUBJECT: [subject line, or blank for LinkedIn]
-ATTACH: [optional absolute path — omit line entirely if no attachment]
-ARTIFACT: [none (<reason>) | output/<slug>/BUILD-LOG.md — required when the draft has an ATTACH: line or a link other than the bio links; omit otherwise]
-BODY:
-[full message text]
-```
-
-`ARTIFACT:` is read by `tools/check_draft_artifact.py`, which blocks `open_draft.py` on a draft carrying an attachment or a link other than the bio links without it, and is never sent. Write `ARTIFACT: none (<reason>)` for a plain link such as a job posting or a calendar link, and `ARTIFACT: output/<slug>/BUILD-LOG.md` for a page, demo or file built for this reader (`framework/artifact-workflow.md`). A rendered CV passes without it.
-
-`ATTACH:` is optional. For a file other than the CV, include it when the follow-up genuinely needs it (the recipient asked for it, or you're sending the artifact you previously offered). Whether to attach the CV follows the `/cold-outreach` CV rule (the `ATTACH:` paragraph in `.claude/skills/cold-outreach/SKILL.md`, Step 8, including its carve-out for after Nick has applied); do not restate it here. When included, `open_draft.py` copies the file to the macOS clipboard so Cmd+V in Gmail compose attaches it.
-
-**Immediately after writing `.pending-draft.txt`, also write `tools/.pending-draft.source`** with two lines:
-
-```
-follow-up
-<ISO 8601 timestamp, e.g. 2026-05-13T15:30:42>
-```
-
-This marker is read by the `check_draft_voice.py` PreToolUse hook to verify the draft was produced by a skill (not inline). Without it, the hook blocks `open_draft.py`.
-
-**Write the marker in a SEPARATE Bash call that completes BEFORE the `open_draft.py` call — never chain them with `&&`.** The PreToolUse hook evaluates the whole command string before any of it runs, so `printf … > .pending-draft.source && python3 tools/open_draft.py` is checked against the PREVIOUS marker: if that one is more than five minutes old the call BLOCKs as "stale marker", and if it is fresh the call passes on the previous draft's provenance rather than this one's (corrected 2026-09-23 after cross-model review; `check_draft_voice.py` requires the marker to exist, be readable, have a file modification time no more than five minutes old and no more than ten seconds in the future, and have an allowed skill name on its first line; the ISO timestamp on line two is never read, and the marker is never tied to the current draft). Two calls: (1) refresh the marker, (2) run `open_draft.py`. Same applies to every draft re-open when iterating. Per [[reference_pending_draft_marker_before_open_draft]] (fired 2026-06-22, 2026-07-16, 2026-08-14, 2026-08-19, 2026-09-23; this skill lacked the line until 2026-09-23, `/cold-outreach` had it).
-
 Then automatically run `python3 tools/open_draft.py` using the Bash tool to open the draft in Gmail. Show the output from the script to confirm it opened.
+
+**If `check_draft_voice.py` blocks the draft (mandatory):** change only the blocked phrase, and write its replacement from the call transcript (Step 3b) or the user's dictation, never a new claim. Then re-check every claim in the rewritten sentence against its source, using the Step 6b labels: in a substantive sentence (as `framework/writing-discipline.md` defines it), a rewrite that adds a fact, feeling or result no source holds is a `G`, so return to Step 4 and ask the user for those words. A standard pleasantry is not substantive and stays as Step 6b allows. Refresh the marker and re-run `open_draft.py` in two calls, as above. Origin: skills-maintenance row SM-9 (fires 2026-11-18 and 2026-11-20: a rewrite after a block added an unsourced claim to a post-call thank-you).
 
 **After opening the draft**, also save an archive copy to `output/<company-slug>/MMDDYY-follow-up-<contact-slug>.md`:
 - Company slug = contact's company name, lowercase, spaces→hyphens (e.g., "Acme AI" → `acme-ai`)
@@ -460,7 +466,7 @@ Archive file format:
 
 **1. Log the interaction in `data/networking.md`:**
 
-Log it PLAIN, linked to the draft's capture id (the `Draft captured as <id>` line `open_draft.py` printed in Step 8). Approval is not a send: logging `(outbound)` here closed the contact's open reply before anything was sent, so the same reply could be logged twice (finding 8.F1, Nick's fix 2026-11-04). The writer also updates Last Interaction.
+Log it PLAIN, linked to the draft's capture id (the `Draft captured as <id>` line `open_draft.py` printed in Step 8). Approval is not a send: logging `(outbound)` here closed the contact's open reply before anything was sent, so the same reply could be logged twice (finding 8.F1, the user's fix 2026-11-04). The writer also updates Last Interaction.
 
 ```bash
 PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "<Name>" \
@@ -469,9 +475,9 @@ PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "<Nam
   --direction none --capture <capture-id> --no-todo
 ```
 
-`--no-todo` because item 2 below handles the to-do. When Nick says what happened to the draft, run the confirm line `open_draft.py` printed (`draft_capture.py confirm <capture-id> unchanged|edited|not-sent`). `unchanged` or `edited` marks this entry `(outbound)`, which is what counts it as a send and closes the contact's open reply; `not-sent` leaves it plain. If confirm errors (`entry_not_found`, `ambiguous_entry`, `direction_conflict`), nothing was recorded: show Nick the message and never mark the entry by hand.
+`--no-todo` because item 2 below handles the to-do. When the user says what happened to the draft, run the confirm line `open_draft.py` printed (`draft_capture.py confirm <capture-id> unchanged|edited|not-sent`). `unchanged` or `edited` marks this entry `(outbound)`, which is what counts it as a send and closes the contact's open reply; `not-sent` leaves it plain. If confirm errors (`entry_not_found`, `ambiguous_entry`, `direction_conflict`), nothing was recorded: show the user the message and never mark the entry by hand.
 
-If `open_draft.py` printed `WARNING: draft was NOT captured`, there is no capture id. Log the entry with `--direction none` and no `--capture`, and tell Nick that this send stays plain and will not count as a send.
+If `open_draft.py` printed `WARNING: draft was NOT captured`, there is no capture id. Log the entry with `--direction none` and no `--capture`, and tell the user that this send stays plain and will not count as a send.
 
 **2. Update follow-up to-do in `data/job-todos.md`:**
 
@@ -494,7 +500,7 @@ PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --append --date [YYYY-MM
   --summary "[subject line or 1-line summary]" --status Drafted --artifact [none | <type>:<ref>]
 ```
 
-`--artifact` is the Brief record line's `artifact` key: `none` when nothing rode along, otherwise a type (`cv`, `page`, `demo`, `deck`, `takehome`, `note`, ...; `tools/artifact_vocab.py`) and a ref, e.g. `cv:output/acme/102626-magnuson.pdf` or `page:output/acme/BUILD-LOG.md`. The writer prints `pointer: data/outreach-log.md:<line>`; for a build, that pointer is the BUILD-LOG's `sent:` line (`framework/artifact-workflow.md` step 7).
+`--artifact` is the Brief record line's `artifact` key: `none` when nothing rode along, otherwise a type (`cv`, `page`, `demo`, `deck`, `takehome`, `note`, ...; `tools/artifact_vocab.py`) and a ref, e.g. `cv:output/acme/102626-<cv_stem>.pdf` or `page:output/acme/BUILD-LOG.md`. The writer prints `pointer: data/outreach-log.md:<line>`; for a build, that pointer is the BUILD-LOG's `sent:` line (`framework/artifact-workflow.md` step 7).
 
 Confirm:
 ```

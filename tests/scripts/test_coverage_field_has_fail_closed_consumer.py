@@ -280,6 +280,12 @@ REGISTRY: dict[tuple[str, str, str | None], object] = {
              forbid=r"^\s*sys\.exit\(0 if report\.clean\b")],
     ("scan_promotion_candidates.py", "fully_covered", None): [
         Branch("scan_promotion_candidates.py", "main", reads="fully_covered")],
+    # promotion_schema reach (S5, 2026-11-28): a reach row whose line recorder saw no gate
+    # line is UNKNOWN, never "executes nothing". measure_reach branches on it and writes
+    # the verdict unknown_recorder_gap (never proven) when no mutant proved or crashed.
+    ("promotion_schema.py", "coverage", None): [
+        Branch("promotion_schema.py", "measure_reach", reads="coverage",
+               literal="none_recorded")],
     ("check_frame_integrity.py", "under_coverage_floor", None): [
         Branch("check_frame_integrity.py", "main", reads="under_floor", closes="exit")],
     ("check_deck_geometry.py", "under_coverage_floor", None): [
@@ -311,6 +317,14 @@ REGISTRY: dict[tuple[str, str, str | None], object] = {
         "cold-outreach, draft-email to-do steps)",
         shown=Text("tools/networking_write.py", r'"skipped": \[s for s, on in'),
         enforced=Branch("networking_write.py", "cmd_log", reads="backdated")),
+    ("standup_collect.py", "skipped", None): Displayed(
+        "sources the collector did not run because this user lacks their input (no "
+        "source-checks registry, Gmail token, memory folder or installed launchd job): a "
+        "second user starts with none, so failing on it would fail every new user's first "
+        "/standup (B4, 2026-11-29). /standup shows each note; a source that RAN and gave no "
+        "output still goes to `failed`, and the CLI exits 1 on that",
+        shown=Text(".claude/skills/standup/SKILL.md", r"^`skipped` maps each source"),
+        enforced=Branch("standup_collect.py", "exit_code", reads="failed", closes="exit")),
     ("frame_write.py", "fully_covered", None): Displayed(
         "a faithful copy of what the checker reported, written to the frame's check_log "
         "and returned to the caller; the writer refuses a write on what the checker "
@@ -409,12 +423,21 @@ REGISTRY: dict[tuple[str, str, str | None], object] = {
     # --- sweeps and lookups ----------------------------------------------------------
     # Closed 2026-10-13: each tool now keeps the paths it should have read and could
     # not apart from the paths it is not meant to read, and exits non-zero on the former.
+    # profile_ready (2026-12-02): any status but "ready" sets ready False, which exits 2.
+    ("profile_ready.py", "status", "unreadable"): [
+        Branch("profile_ready.py", "check", reads="status", literal="ready")],
     ("sweep.py", "unreadable", None): [
         Branch("sweep.py", "main", reads="unreadable", closes="exit")],
     ("sweep.py", "skipped", None): NotCoverage(
         "directories and binary files, which a text sweep is not meant to read"),
     ("source_corrections.py", "unreadable", None): [
         Branch("source_corrections.py", "main", reads="unreadable", closes="exit")],
+    ("facts.py", "unreadable", None): [
+        # sweep() emits it per scope and brief() carries its count into the nightly queue;
+        # the `if unreadable:` in sweep() raises Unreadable before brief() can see a report
+        # with one, so any unread file fails the run and the CLI exits 2. Functions, not line
+        # numbers: test_the_facts_unreadable_row_comment_names_every_emitter_and_no_stale_line.
+        Branch("facts.py", "sweep", reads="unreadable", closes="exit")],
     ("check_public_pii.py", "unreadable", None): [
         Branch("check_public_pii.py", "scan_paths", reads="unreadable", closes="exit")],
     ("company_queue.py", "skipped", None): NotCoverage(
@@ -454,6 +477,10 @@ REGISTRY: dict[tuple[str, str, str | None], object] = {
         "a business metric (pipeline companies with outreach), not scan coverage"),
     ("transcript_exclusions.py", "coverage", None): NotCoverage(
         "a constant caveat string describing the phrase list, not a per-run measurement"),
+    # brief_write (S20, 2026-11-28): review_check lines the writer cannot place mean review
+    # coverage is unknown; checked() refuses the write unless --void-reviews is passed.
+    ("brief_write.py", "review_coverage_unknown", None): [
+        Branch("brief_write.py", "checked", reads="unknown", closes="exit")],
 }
 
 # Lower this when a gap is closed. Raising it is a decision to ship a field nothing
@@ -463,7 +490,7 @@ MAX_KNOWN_GAPS = 0
 # A Displayed row takes a field OUT of the gap count without giving it a consumer, so
 # it has a ceiling of its own. Raising this is the owner's decision that one more field
 # is informational, made here where a reviewer sees it, not by retyping a Gap row.
-MAX_DISPLAYED = 7
+MAX_DISPLAYED = 8   # 7 -> 8 (2026-11-29, ORG f6 under the owner's 20:21 second-user approval): standup_collect `skipped`
 
 
 def registry_problems(root: Path, registry: dict) -> list[str]:
@@ -768,3 +795,21 @@ def test_guard_fails_when_a_displayed_field_is_no_longer_shown_or_enforced(tmp_p
     shown_only = Displayed("x" * 20, shown=Text("tools/example_check.py", r"fully_covered="))
     assert displayed_problem(shown_only, root) is None
 
+
+
+def test_the_facts_unreadable_row_comment_names_every_emitter_and_no_stale_line():
+    # Finding 1654.F7: the comment cited facts.py:580 as THE emitter while emitted_fields
+    # also records brief(); line numbers drift on every edit above them. The comment now
+    # names functions, and must name each function emitted_fields finds the field in.
+    src = (REPO_ROOT / "tools/facts.py").read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    lines = emitted_fields(REPO_ROOT / "tools/facts.py")[("facts.py", "unreadable", None)]
+    funcs = {fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
+             for ln in lines if fn.lineno <= ln <= fn.end_lineno}
+    assert funcs, lines
+    me = Path(__file__).read_text(encoding="utf-8")
+    start = me.index('("facts.py", "unreadable", None): [')
+    comment = me[start:me.index('Branch("facts.py"', start)]
+    assert not re.search(r"facts\.py:\d", comment), comment
+    for f in funcs:
+        assert f"{f}()" in comment, (f, comment)

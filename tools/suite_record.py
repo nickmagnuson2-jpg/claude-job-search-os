@@ -5,6 +5,7 @@ a pass a gate can check.
     run   --branch B [--base origin/main] [--timeout 3600] [--wait 0]
                                                              build merged tree, run, record
     check --tip T    [--base origin/main]                    exit 0 if that tree has a pass
+    status [--branch B]                                      exit 0 free / 1 held (per branch)
 
 WHY (2026-11-09): six PRs merged on per-branch tests only, and no full suite ran on the
 merged tree. A hand-run "merged-result check" then collected 0 tests while its output read
@@ -37,7 +38,13 @@ shares one ledger:
 skips_by_reason (2026-11-24) is also in every failure payload that has a report. Its counts
 sum to "skipped" (xfails are filed under <skipped> by JUnit, so they appear here too).
 
-Exit codes: run 0 recorded / 1 not recorded. check 0 pass on record / 1 none (incl. a merge
+REUSE (suite-reuse-1202, 2026-12-02): `run --reuse` exits 0 with "reused": true and
+"recorded": false, writing no row, when a PASS row carries this merge's reuse_key (merged
+tree AND base_sha); the stack check, the merge and the gate still run first. land_branch
+--merge-push passes it, so a morning landing does not rerun a suite the builder already
+passed on the identical merge.
+
+Exit codes: run 0 recorded or reused / 1 not recorded. check 0 pass on record / 1 none (incl. a merge
 conflict) / 2 usage error, bad ref, or unreadable ledger. status 0 free / 1 held / 2 the lock
 could not be located or opened (no git repository, or an unusable lock directory).
 
@@ -46,6 +53,12 @@ and pytest inherits the lock fd, so the slot stays held until pytest itself exit
 `run` refuses with code suite_locked and names the holder, or queues with --wait SECONDS.
 `check` never takes the lock. LIMIT: only copies of this file that carry the lock take it. A
 worktree branched before C2 landed runs unlocked until it rebases (Grok 585ac8c5 F2).
+PER BRANCH (S11, 2026-11-29): the lock is per branch. Runs on different branches go at once; a
+second run on the SAME branch refuses as above. Each run also holds the ledger's lock SHARED,
+which a copy from before S11 takes exclusive, so old and new copies still exclude each other.
+`status` exits 1 while any suite runs and lists every running branch; `status --branch B` asks
+only B's lock. How many suites run at once is the org's decision (its memory gate), not this
+lock's.
 
 LIMIT: the suite runs on tracked files only. Gitignored trees (data/, output/) are absent in
 the temp worktree. It is a linked worktree, so tests marked live_data skip there
@@ -54,7 +67,13 @@ the temp worktree. It is a linked worktree, so tests marked live_data skip there
 from __future__ import annotations
 
 import argparse
+import contextlib
+import errno
+import fcntl
+import hashlib
+import re
 import json
+import math
 import os
 import shutil
 import signal
@@ -183,9 +202,60 @@ def read_rows(path: Path) -> list[dict]:
     return rows
 
 
+# Fields suite_record's own writer puts on every PASS row (run, above). All 180 PASS rows in
+# the live ledger on 2026-12-02 carry all of them; skips_by_reason (added 11-24, on 120) is
+# not required. A row lacking one was not written by this tool and never counts as a PASS,
+# so a hand-written {kind, verdict, tree} row cannot satisfy `check`, `run --reuse`, or the
+# pre-push gate that reads has_pass (org ruling for L5, 2026-12-02).
+_ROW_STRINGS = ("tree", "branch", "base", "base_sha", "branch_tip", "merged_commit",
+                "recorded_at", "tool_version")
+_ROW_COUNTS = ("collected", "passed", "failed", "errors", "skipped")
+
+
+def _count(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+def is_pass_row(r: dict) -> bool:
+    """A PASS row as suite_record writes it: kind suite, verdict pass, every writer string
+    field non-empty, every count a non-negative int, at least one test collected, no
+    failures or errors, fewer skipped than collected, and a numeric duration."""
+    if r.get("kind") != "suite" or r.get("verdict") != "pass":
+        return False
+    if not all(isinstance(r.get(k), str) and r.get(k) for k in _ROW_STRINGS):
+        return False
+    if not all(_count(r.get(k)) for k in _ROW_COUNTS):
+        return False
+    d = r.get("duration_s")
+    if not isinstance(d, (int, float)) or isinstance(d, bool):
+        return False
+    return (r["collected"] > 0 and r["failed"] == 0 and r["errors"] == 0
+            and r["skipped"] < r["collected"])
+
+
 def has_pass(path: Path, tree: str) -> bool:
-    return any(r.get("kind") == "suite" and r.get("verdict") == "pass" and r.get("tree") == tree
-               for r in read_rows(path))
+    return any(is_pass_row(r) and r.get("tree") == tree for r in read_rows(path))
+
+
+def reuse_key(tree: str | None, base_sha: str | None) -> tuple:
+    """THE suite-reuse key (suite-reuse-1202), defined only here: the merged tree AND the
+    base commit it was merged against. `run --reuse` compares the key of the merge it is
+    about to test with each PASS row's; land_branch never builds a key, it passes --reuse to
+    the main checkout's copy of this tool. The base is in the key, not only the tree, so a
+    pass recorded against an older main is never reused after main moves (org, 2026-12-02)."""
+    return (tree, base_sha)
+
+
+def find_pass(path: Path, key: tuple) -> dict | None:
+    """The newest writer-shaped PASS row (is_pass_row) whose reuse_key equals `key`, else None.
+    LedgerError propagates: an unreadable ledger is a refusal, never a miss."""
+    hits = [r for r in read_rows(path)
+            if is_pass_row(r) and reuse_key(r.get("tree"), r.get("base_sha")) == key]
+    return hits[-1] if hits else None
+
+
+REUSED_FIELDS = ("recorded_at", "merged_commit", "branch", "branch_tip", "collected", "passed",
+                 "skipped", "duration_s", "tool_version")
 
 
 def parse_junit(path: Path) -> dict | None:
@@ -235,12 +305,20 @@ def _tail(log: Path, n: int = 15) -> str:
 
 
 def _run_pytest(wt: Path, junit: Path, log: Path, timeout: int,
-                keep_fds: tuple[int, ...] = ()) -> int | None:
+                keep_fds: tuple[int, ...] = (), on_start=None) -> int | None:
     """pytest's returncode, or None on timeout (the whole process group is killed).
 
     keep_fds: the suite lock's fd, inherited by pytest. flock belongs to the open file
     description, so while pytest holds its copy the lock outlives this process: killing the
-    named holder no longer frees the slot while its pytest keeps running (Grok 585ac8c5 F3)."""
+    named holder no longer frees the slot while its pytest keeps running (Grok 585ac8c5 F3).
+
+    on_start(pid): called with pytest's pid once it is running (the holder record stores it).
+
+    Any interrupt while waiting (Ctrl-C, SystemExit) kills pytest's process group before it
+    propagates (parked 1294.F1): pytest runs in its own session, so it would not get the
+    terminal's SIGINT, and with the inherited lock fd it would keep the slot held after this
+    process unwound. LIMIT: SIGKILL of this process cannot be caught; that case is the
+    "has exited; its pytest is still running" refusal."""
     argv = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
             f"--junitxml={junit}"]
     env = child_env()
@@ -249,11 +327,20 @@ def _run_pytest(wt: Path, junit: Path, log: Path, timeout: int,
                                 stdin=subprocess.DEVNULL, start_new_session=True,
                                 pass_fds=keep_fds)
         try:
+            if on_start is not None:
+                on_start(proc.pid)
             return proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
             return None
+        except BaseException:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+            raise
 
 
 # ---------------------------------------------------------------- one suite at a time
@@ -275,40 +362,213 @@ def _alive(pid) -> bool:
     return True
 
 
-def holder_path(ledger: Path) -> Path:
+# PER BRANCH (S11, 2026-11-29; ORG 13:28 suite_locked refusal): the lock is per branch, so
+# suites on different branches run at once and a second run on the SAME branch is refused.
+# How many run at once is the org's call (its memory gate), never this lock's. Each run also
+# holds a SHARED flock on the ledger's own lock file, the lock copies made before this change
+# take EXCLUSIVE for a whole run: new runs share it with each other, an old copy's run and a
+# new run exclude each other (the old copy assumes it is alone), and `status`, which probes
+# that lock exclusively, still reads held while any suite of either copy runs.
+# Paths: one directory per ledger beside the ledger's lock sidecar; in it, per branch, the
+# lock target and the holder record. One definition: branch_key.
+
+_FULL_SHA_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+def canonical_name(key: str) -> str:
+    """A lock key as one spelling: a ref or full sha as given, a bare name as refs/heads/<name>
+    (Fable r1 F4: 'feat' and 'refs/heads/feat' took two locks)."""
+    if key.startswith("refs/") or _FULL_SHA_RE.fullmatch(key):
+        return key
+    return f"refs/heads/{key}"
+
+
+def branch_key(branch: str) -> str:
+    """File-name-safe and collision-free: a readable prefix plus a hash of the canonical name."""
+    name = canonical_name(branch)
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", name.removeprefix("refs/heads/"))[:60]
+    return f"{safe}-{hashlib.sha256(name.encode('utf-8')).hexdigest()[:12]}"
+
+
+def lock_keys(root: Path, branch: str) -> list[str]:
+    """The locks a run of `branch` takes, sorted (one order, so two runs cannot deadlock).
+    A name git resolves to a local branch: refs/heads/X, however it was spelled. Anything else
+    git resolves to a commit (a sha, short or full, a tag): every branch whose tip it is, or the
+    full sha when none is (Fable r1 F4, ORG 11 ruling). A name git cannot resolve: keyed as a
+    branch name; the run then fails on the missing ref."""
+    full = _git(root, "rev-parse", "--symbolic-full-name", branch)
+    name = full.stdout.strip() if full.returncode == 0 else ""
+    if name.startswith("refs/heads/"):
+        return [name]
+    sha = resolve_commit(root, branch)
+    if sha is None:
+        return [canonical_name(branch)]
+    heads = _git(root, "for-each-ref", "--points-at", sha, "--format=%(refname)", "refs/heads/")
+    found = sorted(x for x in heads.stdout.split() if x) if heads.returncode == 0 else []
+    return found or [sha]
+
+
+def branches_dir(ledger: Path) -> Path:
+    lock = lock_path_for(ledger)
+    return lock.with_name(lock.name + ".branches")
+
+
+def branch_target(ledger: Path, branch: str) -> Path:
+    """The path file_lock locks for one branch's suite (its sidecar is derived from it)."""
+    return branches_dir(ledger) / branch_key(branch)
+
+
+def append_target(ledger: Path) -> Path:
+    """The path file_lock locks for the one-line ledger append (runs can finish together)."""
+    return ledger.with_name(ledger.name + ".append")
+
+
+def holder_path(ledger: Path, branch: str | None = None) -> Path:
+    """One branch's holder record, or (branch None) the record of a run from a copy made
+    before the per-branch lock, which status still names."""
+    if branch is not None:
+        return branches_dir(ledger) / (branch_key(branch) + ".holder.json")
     lock = lock_path_for(ledger)
     return lock.with_name(lock.name + ".holder.json")
 
 
-def read_holder(ledger: Path) -> dict:
+def _read_json(path: Path) -> dict:
     try:
-        data = json.loads(holder_path(ledger).read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
 
 
+def read_holder(ledger: Path, branch: str | None = None) -> dict:
+    return _read_json(holder_path(ledger, branch))
+
+
+def _stale(h: dict) -> bool:
+    """A record is stale when the run that wrote it AND the pytest it started (pytest_pid,
+    written once pytest runs; null before) are both gone: then neither can be holding the
+    lock (parked 1306.F1 / 1322.F4). A dead run with a live pytest is NOT stale: that pytest
+    holds the lock through the inherited fds (Grok 585ac8c5 F3). Only records that carry the
+    pytest_pid key can be judged; an older copy's record is named as before.
+    LIMIT: a reused pid reads as alive."""
+    return bool(h) and "pytest_pid" in h and not _alive(h.get("pid")) \
+        and not _alive(h["pytest_pid"])
+
+
+def current_holder(ledger: Path, branch: str | None = None) -> dict:
+    """The holder record, or {} when it is stale (see _stale)."""
+    h = read_holder(ledger, branch)
+    return {} if _stale(h) else h
+
+
+def running_holders(ledger: Path) -> list[dict]:
+    """Every live holder record: each branch's, then an old copy's. Read only to NAME holders;
+    the locks alone decide held. Oldest first."""
+    found = []
+    d = branches_dir(ledger)
+    try:
+        paths = sorted(d.glob("*.holder.json"))
+    except OSError:
+        paths = []
+    seen = set()
+    for path in paths:
+        h = _read_json(path)
+        mark = (h.get("pid"), h.get("started_at"), h.get("branch"))
+        if h and not _stale(h) and mark not in seen:
+            seen.add(mark)
+            found.append(h)
+    legacy = current_holder(ledger)
+    if legacy:
+        found.append(legacy)
+    return sorted(found, key=lambda h: str(h.get("started_at", "")))
+
+
+def _note_pytest_pid(ledger: Path, pid: int, branch: str | None = None) -> None:
+    """Add pytest's pid to this run's holder record. Called under the lock by its holder."""
+    h = read_holder(ledger, branch)
+    if h.get("pid") == os.getpid():
+        hp = holder_path(ledger, branch)
+        tmp = hp.with_name(hp.name + ".tmp")
+        tmp.write_text(json.dumps({**h, "pytest_pid": pid}), encoding="utf-8")
+        os.replace(tmp, hp)
+
+
+_SHARED: dict[str, int] = {}   # str(lock_path_for(ledger)) -> fd holding LOCK_SH
+
+
+def shared_fd(ledger: Path) -> int | None:
+    """The fd this process holds the ledger's lock SHARED on inside suite_lock, else None.
+    Handed to pytest with the branch lock's fd, so both outlive a killed run (C2)."""
+    return _SHARED.get(str(lock_path_for(ledger)))
+
+
 @contextmanager
-def suite_lock(ledger: Path, branch: str, wait: float):
-    """Hold the suite lock for the block. Raises SuiteLocked if it is still held after `wait`."""
+def _shared_ledger_lock(ledger: Path, deadline: float):
+    lock = lock_path_for(ledger)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(lock), os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                break
+            except OSError as exc:
+                if exc.errno not in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
+                    raise
+                if time.monotonic() >= deadline:
+                    raise LockTimeout(f"an old-copy suite run holds {lock}") from None
+                time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
+    except BaseException:
+        os.close(fd)
+        raise
+    _SHARED[str(lock)] = fd
+    try:
+        yield fd
+    finally:
+        _SHARED.pop(str(lock), None)
+        os.close(fd)
+
+
+@contextmanager
+def suite_lock(ledger: Path, branch: str, wait: float, keys: list[str] | None = None):
+    """Hold the ledger lock shared and every key's branch lock (default: the branch's own)
+    for the block. Raises SuiteLocked, naming the holder, if any is still held after `wait`."""
+    keys = sorted({canonical_name(k) for k in (keys or [branch])})
+    deadline = time.monotonic() + wait
     stack = ExitStack()
     try:
-        stack.enter_context(file_lock(ledger, timeout=wait))
-    except LockTimeout:
-        raise SuiteLocked(read_holder(ledger)) from None
+        try:
+            stack.enter_context(_shared_ledger_lock(ledger, deadline))
+        except LockTimeout:
+            raise SuiteLocked(current_holder(ledger)) from None
+        for key in keys:
+            target = branch_target(ledger, key)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                stack.enter_context(file_lock(target,
+                                              timeout=max(0.0, deadline - time.monotonic())))
+            except LockTimeout:
+                raise SuiteLocked(current_holder(ledger, key)) from None
+    except BaseException:
+        stack.close()
+        raise
     with stack:
-        hp = holder_path(ledger)
-        hp.write_text(json.dumps({
+        record = json.dumps({
             "pid": os.getpid(), "branch": branch,
             "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "session": os.environ.get("CLAUDE_SESSION_ID", ""),
-        }), encoding="utf-8")
+            "pytest_pid": None,     # set once pytest runs (_note_pytest_pid)
+        })
+        paths = [holder_path(ledger, k) for k in keys]
+        for hp in paths:
+            hp.write_text(record, encoding="utf-8")
         try:
-            yield
+            yield keys
         finally:
-            # Removed before the lock is released, so a reader never sees this run named
-            # after the next run has taken the lock.
-            hp.unlink(missing_ok=True)
+            # Removed before the locks are released, so a reader never sees this run named
+            # after the next run on this branch has taken the lock.
+            for hp in paths:
+                hp.unlink(missing_ok=True)
 
 
 def _out(payload: dict, code: int) -> int:
@@ -321,15 +581,17 @@ def _fail(code: str, message: str, **extra) -> int:
                  **extra}, 1)
 
 
-def cmd_run(root: Path, branch: str, base: str, timeout: int, wait: float = 0) -> int:
+def cmd_run(root: Path, branch: str, base: str, timeout: int, wait: float = 0,
+            reuse: bool = False) -> int:
     try:
         common_git = common_dir(root)
     except GitError as e:
         return _fail("git_error", str(e))
     ledger = common_git.parent / LEDGER
     try:
-        with suite_lock(ledger, branch, wait):
-            return _run_locked(root, common_git, ledger, branch, base, timeout)
+        with suite_lock(ledger, branch, wait, lock_keys(root, branch)) as keys:
+            return _run_locked(root, common_git, ledger, branch, base, timeout, keys,
+                               reuse=reuse)
     except SuiteLocked as e:
         h = e.holder
         who = (f"pid {h.get('pid', '?')} on branch {h.get('branch', '?')}, "
@@ -342,51 +604,143 @@ def cmd_run(root: Path, branch: str, base: str, timeout: int, wait: float = 0) -
                      waited_s=wait)
 
 
-def cmd_status(root: Path) -> int:
-    """Whether a suite is running, read from the suite lock itself (2026-11-25, S6d).
+def _holder_view(h: dict) -> dict:
+    pid = h.get("pid") if h else None
+    return {"branch": h.get("branch") if h else None,
+            "started_at": h.get("started_at") if h else None, "pid": pid,
+            "pid_alive": _alive(pid) if pid is not None else None}
+
+
+def _probe(target: Path) -> bool:
+    """True when `target`'s lock is held, by this process or another: one non-blocking
+    attempt, released at once. OSError (an unusable lock location) propagates."""
+    # file_lock is re-entrant within a thread: inside this process's own hold the probe would
+    # enter without asking the kernel and read free (Codex S6d r4 F1, P0). Ask first.
+    if held_fd(target) is not None:
+        return True
+    try:
+        with file_lock(target, timeout=0):
+            pass
+    except LockTimeout:
+        return True
+    return False
+
+
+def cmd_status(root: Path, branch: str | None = None) -> int:
+    """Whether a suite is running, read from the locks themselves (2026-11-25, S6d; per
+    branch since S11, 2026-11-29).
 
     The org used to grant the suite slot by parsing `ps`, and that reading was wrong twice in
-    one night. This asks the lock `run` takes: a single non-blocking attempt. Free: the probe
-    is released at once and the exit is 0. Held: exit 1, with the holder named from its record
-    (which names it; the lock alone decides held). With no holder record (a run that has not
-    named itself yet) the holder fields and pid_alive are null. pid_alive false means the run
-    that took the lock has exited while its pytest still holds it, as `run`'s refusal says.
-    LIMIT: a worktree branched before C2 runs its suite without this lock (see LOCK above), so
-    status cannot see it. LIMIT: the probe holds the lock for an instant, so a `run` started at that same instant
-    (with the default --wait 0) refuses with suite_locked. The slot flow (status, then a grant,
-    then run) never starts a run during the probe.
+    one night. With no --branch this asks the ledger's own lock, exclusively: every run holds
+    it (a run from this copy shared, a run from a copy made before S11 exclusive), so exit 1
+    means some suite is running, whichever copy started it. `held` names every running
+    branch from its holder record (the lock alone decides held); with no record yet (a run
+    that has not named itself) the list is empty and the top-level fields are null. The
+    top-level branch / started_at / pid / pid_alive name the oldest holder, as before.
+    pid_alive false means the run that took the lock has exited while its pytest still holds
+    it. With --branch B it asks only B's own lock (every spelling of B takes one lock): exit 0
+    means B's lock is free. B may still not start: a run from a copy made before S11 holds
+    the ledger exclusively and refuses every new run (Fable r1 F3).
+    LIMIT: the probe holds the lock for an instant, so a `run` started at that same instant
+    (with the default --wait 0) refuses with suite_locked. The slot flow (status, then a
+    grant, then run) never starts a run during the probe.
     """
     try:
         ledger = common_dir(root).parent / LEDGER
     except GitError as e:
         # Exit 2, as `check` does: exit 1 means held, and an error must not read as either.
         return _out({"status": "error", "code": "git_error", "message": str(e)}, 2)
-    def held() -> int:
-        h = read_holder(ledger)
-        pid = h.get("pid") if h else None
-        return _out({"status": "held", "branch": h.get("branch") if h else None,
-                     "started_at": h.get("started_at") if h else None, "pid": pid,
-                     "pid_alive": _alive(pid) if pid is not None else None}, 1)
-
-    # file_lock is re-entrant within a thread: inside this process's own hold the probe would
-    # enter without asking the kernel and read free (Codex S6d r4 F1, P0). Ask first.
-    if held_fd(ledger) is not None:
-        return held()
     try:
-        with file_lock(ledger, timeout=0):
-            pass
-    except LockTimeout:
-        return held()
+        if branch is not None:
+            for key in lock_keys(root, branch):
+                if _probe(branch_target(ledger, key)):
+                    h = current_holder(ledger, key)
+                    return _out({"status": "held", **_holder_view(h), "branch": branch}, 1)
+            return _out({"status": "free", "branch": branch}, 0)
+        held = _probe(ledger)
     except OSError as e:
         # The lock sidecar could not be created or opened (Codex S6d r3 F1): neither free nor
         # held, so exit 2, never the 1 that means held. LockTimeout subclasses OSError, so
-        # it is caught first, above.
+        # _probe catches it first.
         return _out({"status": "error", "code": "lock_error", "message": str(e)}, 2)
-    return _out({"status": "free"}, 0)
+    if not held:
+        return _out({"status": "free", "held": []}, 0)
+    holders = running_holders(ledger)
+    return _out({"status": "held", **_holder_view(holders[0] if holders else {}),
+                 "held": [_holder_view(h) for h in holders]}, 1)
+
+
+def gate_verdict(main: Path, base_sha: str, tip_sha: str,
+                 merged_commit: str) -> tuple[str | None, str]:
+    """Would the push gate refuse this branch? (None, note) when it would not, else
+    (fail code, message). S5, 2026-11-26: a stacked branch passed its suite and then
+    failed the gate on its parent's paths 3 times on 11-25, about 16 minutes each.
+
+    merged_commit is the commit run builds (parents base_sha, tip_sha; git's merge
+    tree), which is a one-merge chain, so the gate's own merge-push function judges it:
+    paths changed against base need rows keyed to the branch tip's tree, plus the open-P0
+    check. No gate logic is copied here.
+
+    A tip that already IS a verified merge chain (land_branch --merge-push --suite runs
+    the suite on its chain tip) is judged as that chain, check_chain(main, base, tip),
+    the push land_branch will make: merging it into base again would put the chain tip's
+    merge tree where a branch tip belongs, which no review row is keyed to. It is never
+    skipped: Codex 2026-11-26 F1 (P0) showed a skip on chain shape let any hand-built
+    chain run unjudged, since walk() proves topology, not that preview_gate ran. Limit:
+    during land_branch --dry-run, review rows not yet copied to main's ledger (its
+    backfill, normally empty because codex_verify mirrors) are not seen here, so such a
+    dry run refuses; fail closed. There is no option to turn this check off.
+
+    Fails closed: a gate that cannot answer refuses, as the push gate does.
+    """
+    import cross_model_gate
+    import merge_chain
+    with _no_git_env():
+        return _gate_verdict(cross_model_gate, merge_chain, main, base_sha, tip_sha,
+                             merged_commit)
+
+
+@contextlib.contextmanager
+def _no_git_env():
+    """GIT_* dropped while the gate runs, the rule _git above follows: merge_chain._git
+    and cross_model_gate pass os.environ to git, so a GIT_DIR exported by a hook would
+    point them at another repository than `main` (test_a_stray_git_dir_does_not_redirect
+    _the_run). The source fix belongs in those modules; reported to the org 2026-11-26."""
+    saved = {k: v for k, v in os.environ.items() if k.startswith("GIT_")}
+    for k in saved:
+        del os.environ[k]
+    try:
+        yield
+    finally:
+        os.environ.update(saved)
+
+
+def _gate_verdict(cross_model_gate, merge_chain, main: Path, base_sha: str, tip_sha: str,
+                  merged_commit: str) -> tuple[str | None, str]:
+    judged = merged_commit
+    try:
+        merge_chain.walk(main, base_sha, tip_sha)
+        judged = tip_sha
+    except merge_chain.ChainError:
+        pass
+    except merge_chain.GitError as e:
+        return "gate_unreadable", f"could not read {tip_sha[:8]} as a merge chain: {e}"
+    try:
+        v = cross_model_gate.check_chain(main, base_sha, judged)
+    except Exception as e:  # any failure inside the gate: refuse, never run unjudged
+        return "gate_unreadable", f"the push gate failed: {type(e).__name__}: {e}"
+    if v is None:
+        return "gate_unreadable", ("the push gate did not judge "
+                                   f"{judged[:8]} as a merge chain")
+    if v.blocked:
+        return "gate_would_refuse", ("the push gate would refuse this branch, so the "
+                                     "suite was not started.\n" + v.message)
+    return None, v.message
 
 
 def _run_locked(root: Path, common_git: Path, ledger: Path, branch: str, base: str,
-                timeout: int) -> int:
+                timeout: int, keys: list[str] | None = None, reuse: bool = False) -> int:
+    keys = keys or [branch]
     base_sha = resolve_commit(root, base)
     tip_sha = resolve_commit(root, branch)
     if base_sha is None or tip_sha is None:
@@ -413,6 +767,20 @@ def _run_locked(root: Path, common_git: Path, ledger: Path, branch: str, base: s
     merged_commit = ct.stdout.strip()
     ids = {"tree": tree, "branch": branch, "base": base, "base_sha": base_sha,
            "branch_tip": tip_sha, "merged_commit": merged_commit}
+    refuse, gate = gate_verdict(common_git.parent, base_sha, tip_sha, merged_commit)
+    if refuse:
+        return _fail(refuse, gate, **ids)
+    if reuse:
+        # After the stack check, the merge and the gate, all unchanged: reuse skips pytest
+        # only. The key is this merge's (tree, base_sha), with base_sha resolved just above.
+        try:
+            hit = find_pass(ledger, reuse_key(tree, base_sha))
+        except LedgerError as e:
+            return _fail("ledger_unreadable", str(e), **ids)
+        if hit is not None:
+            return _out({"status": "ok", "action": "run", **ids, "recorded": False,
+                         "reused": True, "reused_row": {k: hit.get(k) for k in REUSED_FIELDS},
+                         "ledger": str(ledger), "gate": gate}, 0)
 
     tmp = Path(tempfile.mkdtemp(prefix="suite-record-"))
     wt = tmp / "wt"
@@ -426,15 +794,24 @@ def _run_locked(root: Path, common_git: Path, ledger: Path, branch: str, base: s
         admin = admin_dir(wt, common_git)
         junit, log = tmp / "junit.xml", tmp / "pytest.log"
         start = time.monotonic()
-        fd = held_fd(ledger)
-        rc = _run_pytest(wt, junit, log, timeout, keep_fds=(fd,) if fd is not None else ())
+        fds = tuple(fd for fd in [held_fd(branch_target(ledger, k)) for k in keys]
+                    + [shared_fd(ledger)] if fd is not None)
+
+        def noted(pid: int) -> None:
+            for k in keys:
+                _note_pytest_pid(ledger, pid, k)
+        rc = _run_pytest(wt, junit, log, timeout, keep_fds=fds, on_start=noted)
         duration = round(time.monotonic() - start, 1)
         if rc is None:
             return _fail("timeout", f"timeout after {timeout} s", duration_s=duration, **ids)
         counts = parse_junit(junit)
-        skips = junit_cases(junit)["skips_by_reason"]
+        cases = junit_cases(junit)
+        skips = cases["skips_by_reason"]
+        # Every failing test by name: the log and report die with the temp dir, and the
+        # 15-line output_tail named 14 of S12's 19 failures (ORG ae route, 2026-11-30).
         common = {"returncode": rc, "duration_s": duration, "output_tail": _tail(log),
-                  **ids, **(counts or {}), "skips_by_reason": skips}
+                  **ids, **(counts or {}), "skips_by_reason": skips,
+                  "failing": cases["failing"]}
         if rc == 5:
             return _fail("pytest_exit_5", "pytest exit 5: collected 0 tests", **common)
         if counts is None:
@@ -457,10 +834,11 @@ def _run_locked(root: Path, common_git: Path, ledger: Path, branch: str, base: s
                "recorded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                "tool_version": TOOL_VERSION}
         ledger.parent.mkdir(parents=True, exist_ok=True)
-        with ledger.open("a", encoding="utf-8") as f:
+        with file_lock(append_target(ledger), timeout=60), \
+                ledger.open("a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
         return _out({"status": "ok", "action": "run", **row, "recorded": True,
-                     "ledger": str(ledger)}, 0)
+                     "ledger": str(ledger), "gate": gate}, 0)
     finally:
         # Only this run's worktree is cleaned up: its directory, then git's record of it.
         # A repository-wide `git worktree prune` would also drop the record of any other
@@ -497,6 +875,8 @@ def _nonneg(v: str) -> float:
         f = float(v)
     except ValueError:
         raise argparse.ArgumentTypeError(f"not a number: {v}") from None
+    if not math.isfinite(f):     # parked 1306.F2 / 1322.F3: NaN passed `< 0`, inf never ends
+        raise argparse.ArgumentTypeError(f"--wait must be a finite number: {v}")
     if f < 0:
         raise argparse.ArgumentTypeError("--wait must be >= 0")
     return f
@@ -512,19 +892,24 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT)
     run.add_argument("--wait", type=_nonneg, default=0.0,
                      help="seconds to queue behind a running suite (default 0: refuse)")
+    run.add_argument("--reuse", action="store_true",
+                     help="exit 0 without running pytest when a PASS row has this merge's "
+                          "tree and base_sha (reuse_key); the gate still runs")
     run.add_argument("--repo-root", dest="repo_root_sub", default=None)
     chk = sub.add_parser("check")
     chk.add_argument("--tip", required=True)
     chk.add_argument("--base", default=DEFAULT_BASE)
     chk.add_argument("--repo-root", dest="repo_root_sub", default=None)
     st = sub.add_parser("status", help="is a suite running: exit 0 free, 1 held (reads the lock)")
+    st.add_argument("--branch", default=None,
+                    help="only this branch's lock: exit 0 when it could start now")
     st.add_argument("--repo-root", dest="repo_root_sub", default=None)
     args = ap.parse_args(argv)
     root = Path(args.repo_root_sub or args.repo_root)
     if args.command == "run":
-        return cmd_run(root, args.branch, args.base, args.timeout, args.wait)
+        return cmd_run(root, args.branch, args.base, args.timeout, args.wait, args.reuse)
     if args.command == "status":
-        return cmd_status(root)
+        return cmd_status(root, args.branch)
     return cmd_check(root, args.tip, args.base)
 
 

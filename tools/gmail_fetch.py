@@ -23,7 +23,7 @@ Setup (first run):
        labels = svc.users().labels().list(userId='me').execute()
        for l in labels['labels']: print(l['id'], l['name'])
        "
-  5. Schedule via launchd: bash tools/launchd/install.sh install
+  5. Schedule via launchd (optional, macOS): bash tools/launchd/install.sh arm gmail-fetch
      (the gmail-fetch job runs every 15 min). Logs at tools/launchd/logs/.
 
 Subsequent runs (automated):
@@ -291,7 +291,7 @@ def build_inbox_filename(date_str: str, sender: str, subject: str) -> str:
 
     date_str: RFC 2822 date from Gmail header, or epoch milliseconds as string.
               Examples: "Mon, 01 Mar 2026 10:30:00 +0000" or "1740825000000"
-    sender:   From header (e.g., "Nick <nick@example.com>" or "jobs@company.com")
+    sender:   From header (e.g., "Pat Example <pat@example.com>" or "jobs@company.com")
     subject:  Email subject line
 
     Returns: "YYYYMMDD-HHMMSS-{slug}.md"
@@ -1447,7 +1447,7 @@ def main():
         state = {"historyId": history_id, "last_refresh": datetime.now().isoformat()}
         _save_state(state_path, state)
         print(f"State saved: {state_path} (historyId={history_id})")
-        print("Setup complete. Schedule via launchd: bash tools/launchd/install.sh install")
+        print("Setup complete. Schedule via launchd: bash tools/launchd/install.sh arm gmail-fetch")
         return
 
     # ── List-labels mode: read-only, prints JSON, writes nothing ──────────

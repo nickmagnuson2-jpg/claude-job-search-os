@@ -99,7 +99,7 @@ def main():
         action="store_true",
         help=("Skip the scan when today's queue was already written by a scan with no "
               "fetch failures. launchd passes it so the 09:00-12:00 catch-up slots run "
-              "only on a day the early scan missed or failed (Nick, R11, 2026-11-18). "
+              "only on a day the early scan missed or failed (the user, R11, 2026-11-18). "
               "Manual and --dry-run scans ignore it."),
     )
     args = p.parse_args()

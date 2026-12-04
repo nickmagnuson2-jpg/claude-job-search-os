@@ -7,7 +7,7 @@ Subcommands:
   update <company> <new-stage> [--role ROLE] [--new-role ROLE] [--next-action TEXT]
                                [--cv-used TEXT] [--notes TEXT | --notes-append TEXT
                                | --notes-prepend TEXT]
-  remove <company> [--role ROLE]
+  remove <company> [--role ROLE] [--stage STAGE] [--fit-reason TEXT] [--fit-verdict V]
   note <company> --append TEXT [--role ROLE]
                                adds to the Notes cell only; Stage and Date Updated stay,
                                so a note is not counted as a pipeline move
@@ -43,7 +43,7 @@ from datetime import date
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # siblings import as `tools.X` too
 from stage_vocab import applied_dates, applied_stamp, is_applied_stage  # noqa: E402
-from md_table import JsonArgumentParser, find_section, load_lines, is_sep_row, merge_notes, out_error, out_ok, parse_cols, table_insert_pos, write_atomic  # noqa: E402
+from md_table import JsonArgumentParser, find_section, load_lines, is_sep_row, merge_notes, out_error, out_ok, parse_cols, read_file, table_insert_pos, write_atomic  # noqa: E402
 
 # Stages a row may be archived under. Must stay in sync with
 # todo_write.py TERMINAL_STAGES, which exact-matches these in ## Archived —
@@ -53,6 +53,7 @@ ARCHIVABLE_STAGES = {"Withdrawn", "Rejected", "Accepted"}
 PIPELINE_FILE   = "data/job-pipeline.md"
 PIPELINE_HEADER = "| Company | Role | Stage | Date Updated | Next Action | CV Used | Notes | URL |"
 PIPELINE_SEP    = "| --- | --- | --- | --- | --- | --- | --- | --- |"
+EXAMPLE_PIPELINE = "examples/data/job-pipeline.md"
 
 
 # ---------------------------------------------------------------------------
@@ -96,9 +97,9 @@ def stamp_applied(notes: str, other_cells: list, today: str) -> tuple[str, bool]
 def compose_fit_note(existing_notes: str, fit_reason: str, fit_verdict, today: str) -> str:
     """Append a structured, greppable [fit-reason ...] tag to the Notes cell.
 
-    Captures Nick's one-line fit rationale at a stage change — the input the
+    Captures the user's one-line fit rationale at a stage change — the input the
     calibration scorer was starving for. The blind machine re-run abstained on 9
-    of 52 of Nick's fit calls purely because his reasoning lived in his head, not
+    of 52 of the user's fit calls purely because his reasoning lived in his head, not
     in a quotable source (output/analysis/071526-machine-vs-human-agreement.md).
     Storing it in Notes needs no schema change: the extract-verify manifest and
     scorer_eval already read the Notes cell, so a future run can quote it. Format:
@@ -139,6 +140,23 @@ def save_lines(path: Path, lines: list, original_content: str) -> None:
 # Commands
 # ---------------------------------------------------------------------------
 
+def new_pipeline_text() -> str:
+    """A new pipeline file: examples/data/job-pipeline.md up to and including its table's
+    separator row, without the example's comment line or its fictional rows. Read from the
+    example so the two never drift; an absent or changed example is a file_not_found error."""
+    example = Path(__file__).resolve().parent.parent / EXAMPLE_PIPELINE
+    text = read_file(example)
+    out = []
+    for line in (text or "").splitlines():
+        if line.lstrip().startswith("<!--"):
+            continue
+        out.append(line)
+        if line.strip() == PIPELINE_SEP:
+            return "\n".join(out) + "\n"
+    out_error(f"File not found or empty: {PIPELINE_FILE}, and no usable header in {example}",
+              "file_not_found")
+
+
 def cmd_add(args, pipeline_path: Path, dry_run: bool) -> None:
     today = date.today().strftime("%Y-%m-%d")
     stage = args.stage if args.stage else "Researching"
@@ -148,7 +166,15 @@ def cmd_add(args, pipeline_path: Path, dry_run: bool) -> None:
     if getattr(args, "fit_reason", None):
         notes = compose_fit_note(notes, args.fit_reason, getattr(args, "fit_verdict", None), today)
 
-    content, lines = load_lines(pipeline_path)
+    # Absent only: an EXISTING empty file is a truncated pipeline, refused below (1.F2).
+    created = not pipeline_path.exists()
+    if created:
+        # A new user's first add (S3 F50, 2026-11-29): there is no pipeline file yet, and
+        # every other command refusing on that is right, but `add` is how the file starts.
+        content = new_pipeline_text()
+        lines = content.splitlines()
+    else:
+        content, lines = load_lines(pipeline_path)
 
     act_start, act_end = find_section(lines, r"^##\s+Active")
     if act_start == -1:
@@ -177,16 +203,19 @@ def cmd_add(args, pipeline_path: Path, dry_run: bool) -> None:
     # Dry run after the duplicate check, so its preview matches what a real run does
     # (review 846.F3, 850.F3).
     if dry_run:
-        out_ok("add", f"Would add: {args.company} | {args.role}",
-               dry_run=True, would_mutate=[{"file": str(pipeline_path), "row": row}])
+        out_ok("add", f"Would add: {args.company} | {args.role}"
+               + (f" (would create {PIPELINE_FILE})" if created else ""),
+               dry_run=True, created_file=created,
+               would_mutate=[{"file": str(pipeline_path), "row": row}])
         return
     pos = table_insert_pos(lines, act_start, act_end, is_data_row)
     lines.insert(pos, row)
-    save_lines(pipeline_path, lines, content)
+    save_lines(pipeline_path, lines, content)   # write_atomic makes data/ (md_table.py:54)
 
     out_ok("add", f"Added: {args.company} | {args.role} | {stage}"
-           + (f" (same company, other roles: {', '.join(existing_roles)})" if existing_roles else ""),
-           company=args.company, role=args.role, stage=stage,
+           + (f" (same company, other roles: {', '.join(existing_roles)})" if existing_roles else "")
+           + (f" (created {PIPELINE_FILE})" if created else ""),
+           created_file=created, company=args.company, role=args.role, stage=stage,
            fit_reason_logged=bool(getattr(args, "fit_reason", None)),
            applied_stamped=stamped)
 
@@ -371,11 +400,14 @@ def cmd_remove(args, pipeline_path: Path, dry_run: bool) -> None:
         else f"{stage} {today}"
     )
 
+    if getattr(args, "fit_reason", None):
+        new_notes = compose_fit_note(new_notes, args.fit_reason, getattr(args, "fit_verdict", None), today)
+
     archived_row = fmt_row(
         cols[0],
         cols[1] if len(cols) > 1 else "—",
         stage,
-        cols[3] if len(cols) > 3 else today,
+        today,  # closing a row is a pipeline move: Date Updated is the close date (owner ruling, 2026-11-25)
         cols[4] if len(cols) > 4 else "—",
         cols[5] if len(cols) > 5 else "—",
         new_notes,
@@ -400,7 +432,8 @@ def cmd_remove(args, pipeline_path: Path, dry_run: bool) -> None:
     save_lines(pipeline_path, lines, content)
 
     out_ok("soft_delete", f"Archived: {args.company} → {stage}",
-           company=args.company, stage=stage)
+           company=args.company, stage=stage,
+           fit_reason_logged=bool(getattr(args, "fit_reason", None)))
 
 
 # ---------------------------------------------------------------------------
@@ -558,6 +591,12 @@ def parse_args():
              "when the company passed, Accepted when an offer was taken — "
              "archiving a rejection as a withdrawal inverts the fact.",
     )
+    # The fit read is most often given when a row closes (a decline or a pass), so
+    # remove takes it too, as /pipe SKILL.md documents (SM-2, 2026-12-01).
+    rem_p.add_argument("--fit-reason", dest="fit_reason", default=None,
+                       help="One-line fit rationale for this close; appended to Notes as a [fit-reason ...] tag.")
+    rem_p.add_argument("--fit-verdict", dest="fit_verdict", default=None, choices=list(FIT_VERDICTS),
+                       help="Optional fit_verdict class for the fit-reason tag (feeds the scorer target).")
 
     rs_p = sub.add_parser("restage")
     rs_p.add_argument("company")
@@ -567,7 +606,7 @@ def parse_args():
         # Validated in cmd_restage, as in remove, so a bad stage returns the JSON contract.
         "--stage", required=True,
         help="The correct terminal stage: Rejected when the company passed, Withdrawn when "
-             "Nick passed, Accepted when an offer was taken.",
+             "the user passed, Accepted when an offer was taken.",
     )
 
     # --dry-run is also accepted after the subcommand. SUPPRESS leaves the top-level

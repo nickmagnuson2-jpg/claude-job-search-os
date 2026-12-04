@@ -24,7 +24,7 @@ JSON shape (passed via --input file or stdin):
     "captured": "2026-01-01 09:00",
     "transcript": "...",                    // verbatim (Me:/Them: or Speaker A/B)
     "summary": "...",                       // Granola's AI summary, markdown
-    "private_notes": "..." (optional),       // Notes Nick typed in Granola (his voice)
+    "private_notes": "..." (optional),       // Notes the user typed in Granola (his voice)
     "type": "sealed" | "recruiter" | "networking" | "general",
     "session_desc": "...",                  // Free-text label (e.g. sealed contact name)
     "speaker_note": "..." (optional)         // Free-text re: speaker labels
@@ -42,7 +42,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from meeting_vocab import split_transcript_turns  # noqa: E402
-from md_table import JsonArgumentParser, write_atomic  # noqa: E402
+from md_table import JsonArgumentParser, out_error, write_atomic_or_exit  # noqa: E402
 import vault_paths  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -50,9 +50,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 SEALED_HEADER_SESSION = """> **SEALED.** This is sensitive personal material. Per `<personal-vault>/CLAUDE.md`, contents of this sealed folder never appear in CVs, cover letters, recruiter prep, voice exports, networking notes, or any external-facing artifact. The verbatim transcript is preserved here as source-of-truth; do not paraphrase or excerpt outside this folder."""
 
-RECRUITER_HEADER = """> **Voice classification:** mixed-voice (Nick + counterpart, verbatim Granola transcript). Per `framework/two-tier-capture.md`. Synthesized debriefs live in `coaching/progress-recruiter/`; this file is the raw tier."""
+RECRUITER_HEADER = """> **Voice classification:** mixed-voice (the user + counterpart, verbatim Granola transcript). Per `framework/two-tier-capture.md`. Synthesized debriefs live in `coaching/progress-recruiter/`; this file is the raw tier."""
 
-NETWORKING_HEADER = """> **Voice classification:** mixed-voice (Nick + counterpart, verbatim Granola transcript). Per `framework/two-tier-capture.md`. Synthesis (if any) lives in the relevant `data/company-notes/` or `data/networking.md` entries."""
+NETWORKING_HEADER = """> **Voice classification:** mixed-voice (the user + counterpart, verbatim Granola transcript). Per `framework/two-tier-capture.md`. Synthesis (if any) lives in the relevant `data/company-notes/` or `data/networking.md` entries."""
 
 GENERAL_HEADER = """> **Voice classification:** Granola-captured meeting transcript. Per `framework/two-tier-capture.md`."""
 
@@ -125,7 +125,7 @@ def transcript_body(data: dict, summary_basename: str) -> str:
         parts.append("")
         parts.append("## Granola Private Notes")
         parts.append("")
-        parts.append("> Notes Nick typed into Granola during or after the session. Voice-pure on Nick's side; preserve verbatim.")
+        parts.append("> Notes the user typed into Granola during or after the session. Voice-pure on the user's side; preserve verbatim.")
         parts.append("")
         parts.append("```")
         parts.append(data["private_notes"].strip())
@@ -155,7 +155,7 @@ def summary_body(data: dict, transcript_basename: str) -> str:
     parts = [
         boundary,
         "",
-        f"> **Companion to** [[{transcript_basename}]] (voice-pure transcript). Granola generated this summary from the transcript above. Synthesis is Granola's, not Nick's voice. The verbatim transcript is the source-of-truth tier per `framework/two-tier-capture.md`.",
+        f"> **Companion to** [[{transcript_basename}]] (voice-pure transcript). Granola generated this summary from the transcript above. Synthesis is Granola's, not the user's voice. The verbatim transcript is the source-of-truth tier per `framework/two-tier-capture.md`.",
         "",
         f"# {data['title']} — Granola AI Summary — {data['captured'][:10]}",
         "",
@@ -200,7 +200,7 @@ def attribution_warning(transcript: str) -> str | None:
     good CONTENT; it is only per-speaker COUNTING that becomes meaningless.
 
     WHY HERE AND NOT ONLY IN ANALYSIS (2026-08-25): a recorded call sat in the corpus for
-    two months with every word attributed to Nick, and was ranked 4th on a filler-density
+    two months with every word attributed to the user, and was ranked 4th on a filler-density
     table before anyone noticed. Nothing about the file looked wrong. Surfacing it at capture
     is the difference between "your mic setup collapsed that call, fix it before the next one"
     and discovering it during an audit long after the setup is unreproducible.
@@ -255,7 +255,7 @@ def output_refusal(output: Path, type_: str, repo_root: Path,
         if target == top or top in target.parents:
             return f"a sealed transcript may not be written inside the repo ({top})"
     # And only into the configured sealed folder (Codex r2 F1, Fable r2 18.F3, 19.F5;
-    # Nick: strict). `sealed_folder` is for tests; callers leave it to the config.
+    # The user: strict). `sealed_folder` is for tests; callers leave it to the config.
     try:
         folder = sealed_folder or vault_paths.sealed_dir()
     except (vault_paths.VaultRootMissing, vault_paths.SealedFolderMissing):
@@ -271,7 +271,11 @@ def cmd_write(data: dict, output: Path, no_overwrite: bool = False) -> None:
     if refusal:
         print(json.dumps({"status": "refused", "reason": refusal, "requested_path": str(output)}))
         sys.exit(2)
-    output.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        output.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:  # Codex 1.F2 on 55ec0274: was a traceback
+        out_error(f"{output.parent} could not be created ({exc})",
+                  "write_failed", path=str(output.parent), written=[])
     transcript_basename = output.stem
     summary_path = output.with_name(transcript_basename + "-summary.md")
     summary_basename = summary_path.stem
@@ -301,11 +305,12 @@ def cmd_write(data: dict, output: Path, no_overwrite: bool = False) -> None:
 
     # Transcript file
     transcript_content = transcript_frontmatter(data) + "\n" + transcript_body(data, summary_basename)
-    write_atomic(output, transcript_content)
+    write_atomic_or_exit(output, transcript_content, written=[])
 
     # Summary file
     summary_content = summary_frontmatter(data, transcript_basename) + "\n" + summary_body(data, transcript_basename)
-    write_atomic(summary_path, summary_content)
+    # The transcript is already on disk; say so if the summary fails (Codex 1.F1).
+    write_atomic_or_exit(summary_path, summary_content, written=[str(output)])
 
     result = {
         "status": "ok",

@@ -5,19 +5,17 @@ so a mutant that drops a column (writes "—" instead of the real value) is invi
 fixtures use a distinct value in every cell and compare whole rows or whole files.
 """
 import json
-import os
-import subprocess
 import sys
-from datetime import date
 
 import pytest
 
 from conftest import REPO_ROOT, TOOLS_DIR, write_fixture
+from frozen_clock import FROZEN_NOW, run_tool
 
 sys.path.insert(0, str(TOOLS_DIR))
 import pipe_write as pw  # noqa: E402
 
-TODAY = date.today().isoformat()
+TODAY = FROZEN_NOW.date().isoformat()  # pipe_write stamps the calendar date; frozen clock
 HEAD = "| Company | Role | Stage | Date Updated | Next Action | CV Used | Notes | URL |"
 SEP = "| --- | --- | --- | --- | --- | --- | --- | --- |"
 ACME = "| Acme Corp | PM | Applied | 2026-01-02 | Follow up Fri | cv-acme.pdf | Met at event | https://acme.example/job |"
@@ -27,9 +25,7 @@ NO_ARCHIVE = f"# Pipeline\n\n## Active\n\n{HEAD}\n{SEP}\n{ACME}\n{BETA}\n"
 
 
 def run(tmp_path, *args):
-    r = subprocess.run([sys.executable, str(TOOLS_DIR / "pipe_write.py"), "--repo-root", str(tmp_path), *args],
-                       capture_output=True, text=True, encoding="utf-8",
-                       env={**os.environ, "PYTHONIOENCODING": "utf-8"}, cwd=str(REPO_ROOT))
+    r = run_tool(TOOLS_DIR / "pipe_write.py", ["--repo-root", tmp_path, *args], cwd=REPO_ROOT)
     return json.loads(r.stdout.strip().splitlines()[-1]), r.returncode
 
 
@@ -116,7 +112,8 @@ def test_the_header_row_is_never_the_target_of_update_or_remove(tmp_path):
 
 # --- remove ---------------------------------------------------------------------------
 
-ARCHIVED_ACME = (f"| Acme Corp | PM | Withdrawn | 2026-01-02 | Follow up Fri | cv-acme.pdf "
+# Date Updated becomes the close date on archive (Nick, 2026-11-25).
+ARCHIVED_ACME = (f"| Acme Corp | PM | Withdrawn | {TODAY} | Follow up Fri | cv-acme.pdf "
                  f"| Met at event - Withdrawn {TODAY} | https://acme.example/job |")
 
 

@@ -383,3 +383,106 @@ def test_a_file_with_no_docstring_declares_nothing():
 
 def test_unparseable_source_declares_nothing_rather_than_crashing():
     assert hw.declared_hook_role("def (((") is None
+
+
+# ---------------------------------------------------------------- stdout-only hooks (P4)
+# wiring-gaps gap 2, 2026-12-02: PostToolUse/PreToolUse/Stop stdout at exit 0 is not shown to
+# the model, so a hook that only prints is as silent as a stderr-only one. Two wired hooks
+# (check_module_imports, check_edit_safety) passed this audit as "checked" for that reason.
+
+STDOUT_ONLY = "def main():\n    print('warning nobody sees')\n    return 0\n"
+STDOUT_WRITE = "import sys\ndef main():\n    sys.stdout.write('x')\n    return 0\n"
+STDOUT_EXIT2 = "import sys\ndef main():\n    print('x')\n    sys.exit(2)\n"
+STDOUT_JSON = ("import json\ndef main():\n"
+               "    print(json.dumps({'hookSpecificOutput': {'additionalContext': 'x'}}))\n")
+
+
+def test_a_stdout_only_posttooluse_hook_is_a_violation(tmp_path):
+    """RED on main: the audit read only stderr, so this hook passed as checked."""
+    s = settings(tmp_path, event="PostToolUse")
+    r = hw.audit(s, tool(tmp_path, "check_x.py", STDOUT_ONLY), {})
+    assert not r["ok"]
+    assert any("prints to stdout" in v and "check_x.py" in v for v in r["violations"])
+    assert [x["tool"] for x in r["stdout_silent"]] == ["check_x.py"]
+
+
+@pytest.mark.parametrize("event", ["PreToolUse", "Stop"])
+def test_stdout_only_is_a_violation_at_every_unheard_event(tmp_path, event):
+    r = hw.audit(settings(tmp_path, event=event), tool(tmp_path, "check_x.py", STDOUT_ONLY), {})
+    assert not r["ok"]
+
+
+def test_sys_stdout_write_counts_as_printing(tmp_path):
+    r = hw.audit(settings(tmp_path, event="PostToolUse"),
+                 tool(tmp_path, "check_x.py", STDOUT_WRITE), {})
+    assert not r["ok"]
+
+
+@pytest.mark.parametrize("event", ["UserPromptSubmit", "SessionStart"])
+def test_stdout_reaches_the_model_at_these_events(tmp_path, event):
+    r = hw.audit(settings(tmp_path, event=event), tool(tmp_path, "check_x.py", STDOUT_ONLY), {})
+    assert r["ok"] and r["stdout_silent"] == []
+
+
+def test_a_hook_wired_at_a_heard_and_an_unheard_event_is_flagged_for_the_unheard_one(tmp_path):
+    p = tmp_path / "settings.json"
+    cmd = {"type": "command", "command": "python3 $CLAUDE_PROJECT_DIR/tools/check_x.py"}
+    p.write_text(json.dumps({"hooks": {
+        "SessionStart": [{"hooks": [cmd]}], "PostToolUse": [{"matcher": "Edit", "hooks": [cmd]}]}}),
+        encoding="utf-8")
+    r = hw.audit(p, tool(tmp_path, "check_x.py", STDOUT_ONLY), {})
+    assert not r["ok"]
+    assert r["stdout_silent"][0]["events"] == ["PostToolUse"]
+
+
+def test_a_stdout_hook_that_can_exit_2_is_clean(tmp_path):
+    r = hw.audit(settings(tmp_path, event="PostToolUse"),
+                 tool(tmp_path, "check_x.py", STDOUT_EXIT2), {})
+    assert r["ok"]
+
+
+def test_a_hook_speaking_hook_json_on_stdout_is_clean(tmp_path):
+    r = hw.audit(settings(tmp_path, event="PostToolUse"),
+                 tool(tmp_path, "check_x.py", STDOUT_JSON), {})
+    assert r["ok"] and r["stdout_silent"] == []
+
+
+def test_a_print_to_stderr_is_not_stdout(tmp_path):
+    """The stderr rule still owns it: one violation, not two."""
+    r = hw.audit(settings(tmp_path, event="PostToolUse"),
+                 tool(tmp_path, "check_x.py", STDERR_ONLY), {})
+    assert r["stdout_silent"] == [] and len(r["violations"]) == 1
+
+
+def test_a_declared_stdout_only_hook_passes_and_is_still_reported(tmp_path):
+    r = hw.audit(settings(tmp_path, event="PostToolUse"),
+                 tool(tmp_path, "check_x.py", STDOUT_ONLY), {"check_x.py": "logger, by design"})
+    assert r["ok"]
+    assert r["stdout_silent"] == [{"tool": "check_x.py", "events": ["PostToolUse"],
+                                   "allowlisted": True}]
+
+
+def test_the_summary_line_counts_stdout_only(tmp_path, capsys):
+    s = settings(tmp_path, event="PostToolUse")
+    tool(tmp_path, "check_x.py", STDOUT_ONLY)
+    a = tmp_path / "a.json"; a.write_text("{}", encoding="utf-8")
+    rc = hw.main(["--settings", str(s), "--tools-dir", str(tmp_path / "tools"),
+                  "--allow", str(a), "--extra-settings"])
+    assert rc == 2
+    assert "stdout-only 1 (0 declared)" in capsys.readouterr().out
+
+
+def test_writes_stdout_returns_a_real_false_not_none():
+    assert hw.writes_stdout(hw.ast.parse("x = 1\n")) is False
+    assert hw.speaks_hook_json(hw.ast.parse("x = 'other'\n")) is False
+
+
+def test_writes_stdout_counts_only_stdout_prints_and_stdout_writes():
+    """Batch-2 mutation m004, m006 and m009 (writes_stdout), org rule 2026-12-02: a call
+    that is neither a print to stdout nor a stdout.write must not count, or a stderr-free
+    hook is wrongly reported as stdout-silent."""
+    import ast
+    quiet = "import json, sys\njson.dumps(1)\nprint('x', file=sys.stderr)\nsys.stdout.flush()\n"
+    assert hw.writes_stdout(ast.parse(quiet)) is False
+    assert hw.writes_stdout(ast.parse("print('x')\n")) is True
+    assert hw.writes_stdout(ast.parse("import sys\nsys.stdout.write('x')\n")) is True

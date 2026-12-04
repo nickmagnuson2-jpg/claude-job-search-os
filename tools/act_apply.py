@@ -452,7 +452,7 @@ def _target_display_names(doc: dict) -> list:
 
 
 def _possible_duplicates(doc: dict, name: str) -> list:
-    """Targets the loose company key matches: shown to Nick, never acted on."""
+    """Targets the loose company key matches: shown to the user, never acted on."""
     return KeyIndex(_target_display_names(doc)).possible(name)
 
 

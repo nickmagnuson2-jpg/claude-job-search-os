@@ -9,7 +9,7 @@ What it will act on, and nothing else:
   - rows in the decision log whose bulk_rule has an APPROVAL row in
     inbox-drain-approvals.jsonl. An individual row, or a bulk row under an
     unapproved rule, is never touched. Approval is per RULE, because that is the
-    unit Nick actually read and approved.
+    unit the user actually read and approved.
 
 Three refusals, each with an incident behind it:
   - **corpus sha drift.** If data/inbox.md is not the file the decisions were
@@ -119,7 +119,7 @@ def parse_invocation(command: str, root: Path) -> list[tuple[list[str], dict]]:
             raise Refused(f"{script} is not an allowed writer")
         for i, w in enumerate(words[2:], start=2):
             if w == "Applied":
-                raise Refused("marking a job Applied is Nick's, never a drain's")
+                raise Refused("marking a job Applied is the user's, never a drain's")
             if w.startswith("<") and w.endswith(">"):
                 raise Refused(f"unresolved placeholder {w[:60]!r}")
             pathlike = words[i - 1] == "--repo-root" or w.startswith(("/", "~", ".."))
@@ -146,10 +146,10 @@ def run_invocation(command: str, root: Path) -> subprocess.CompletedProcess:
 
 
 def signed_approvals(root: Path, allowed_signers: Path | None = None) -> tuple[dict, list]:
-    """(approvals with a valid signature by Nick, rule ids whose latest row is unsigned).
+    """(approvals with a valid signature by the user, rule ids whose latest row is unsigned).
 
     An approval counts only if `approval_signing.verify` accepts it: a row anyone can
-    append is not Nick's approval until his Touch ID key has signed it.
+    append is not the user's approval until his Touch ID key has signed it.
     """
     allowed_signers = allowed_signers or approval_signing.ALLOWED_SIGNERS
     good, unsigned = {}, []
@@ -174,7 +174,7 @@ def approved_rows(root: Path, approvals: dict) -> tuple[list[dict], dict, list]:
     An approval is a UNIT: the signature covers the rule's exact block_ids. It applies
     only while the blocks now decided under that rule are exactly that list. A block
     added after signing, or a signed block moved to another rule, voids the whole
-    approval rather than applying a set Nick never signed (Codex and Grok final-g4 F1;
+    approval rather than applying a set the user never signed (Codex and Grok final-g4 F1;
     Codex final-r2-g4 F1, 2026-10-28: a per-block filter still applied a subset).
 
     Reads current_log(), NOT load_log(). The decision log is append-only and a

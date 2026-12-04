@@ -2,9 +2,13 @@
 """
 check_module_imports.py — PostToolUse hook for Claude Code.
 
-Imports a Python module immediately after it is edited, and warns if the import
+Imports a Python module immediately after it is edited, and reports if the import
 raises. Triggered by .claude/settings.json PostToolUse on Write|Edit|MultiEdit.
-Never exits non-zero — never blocks workflow.
+EXIT 2 on a hard import error (HARD_ERRORS: NameError, SyntaxError, ...), with the
+message on stderr: PostToolUse exit 2 shows stderr to the model and does not undo the
+edit. Every other outcome exits 0: a missing third-party module (ModuleNotFoundError,
+an environment fact), a timeout, a bad payload, a non-tools path. (Until 2026-12-02 it
+printed to stdout at exit 0, which Claude Code never shows: wiring-gaps gap 1.)
 
 WHY THIS EXISTS (2026-08-07):
     An inserted import line referenced `Path` before `from pathlib import Path`,
@@ -81,6 +85,11 @@ def _import_probe(path: Path) -> tuple:
         "import importlib.util as _u\n"
         f"_s = _u.spec_from_file_location({path.stem!r}, {str(path)!r})\n"
         "_m = _u.module_from_spec(_s)\n"
+        # Registered BEFORE exec, as a real import does. Without it @dataclass raises
+        # "'NoneType' object has no attribute '__dict__'" (it reads
+        # sys.modules[cls.__module__]): 18 of 277 tools/*.py failed this probe falsely,
+        # 246 warnings in 60 days of transcripts (P3 replay, 2026-12-02).
+        f"sys.modules[{path.stem!r}] = _m\n"
         "_s.loader.exec_module(_m)\n"
     )
     try:
@@ -130,12 +139,16 @@ def main():
         return
 
     if any(e in summary for e in HARD_ERRORS):
-        print(f"⚠️  {path.name} FAILS TO IMPORT after this edit: {summary}\n"
-              f"    py_compile and the test suite will NOT catch this. "
-              f"Import it and fix before moving on:\n"
-              f"    PYTHONIOENCODING=utf-8 python3 -c \"import sys; "
-              f"sys.path.insert(0,'{path.parent}'); import {path.stem}\"")
-        return
+        # stderr + exit 2: PostToolUse stdout at exit 0 never reaches the model, so the
+        # warning this hook exists for was reported to nobody (wiring-gaps gap 1). Exit 2
+        # does not undo the edit; it shows this text to the model.
+        sys.stderr.write(
+            f"{path.name} FAILS TO IMPORT after this edit: {summary}\n"
+            f"    py_compile and the test suite will NOT catch this. "
+            f"Import it and fix before moving on:\n"
+            f"    PYTHONIOENCODING=utf-8 python3 -c \"import sys; "
+            f"sys.path.insert(0,'{path.parent}'); import {path.stem}\"\n")
+        sys.exit(2)
 
     print(f"⚠️  {path.name} failed to import after this edit: {summary}")
 

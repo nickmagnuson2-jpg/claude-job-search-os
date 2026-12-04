@@ -444,3 +444,193 @@ def test_is_closed_status_needs_a_date_or_punctuation_after_the_word(status, clo
     import importlib, sys
     sys.path.insert(0, str(REPO_ROOT / "tools"))
     assert importlib.import_module("todo_daily_metrics").is_closed_status(status) is closed
+
+
+# ===========================================================================
+# SM-1 (skills-maintenance backlog, 2026-12-01): /checkout's Progress block
+# showed a 7-day total that read low, next to an all-time Velocity. /checkout
+# computes metrics BEFORE it writes today's daily-log entry, so the window sums
+# omitted today's completions. The streak already used the todo file for today;
+# the sums did not. Velocity is an all-time mean per active day, a different
+# window from "This week", and nothing named either window.
+# ===========================================================================
+
+_SM1_TODOS = """\
+    # Job Search To-Dos
+
+    ## Active
+    | Task | Priority | Due | Status | Notes |
+    |------|----------|-----|--------|-------|
+
+    ## Completed
+    | Task | Priority | Completed | Notes |
+    |------|----------|-----------|-------|
+    | Send recruiter note | High | 2026-12-01 | Completed 2026-12-01 |
+    | Update tracker | High | 2026-12-01 | Completed 2026-12-01 |
+"""
+
+_SM1_LOG_WITHOUT_TODAY = """\
+    # Job Search — Daily Progress Log
+
+    ### 2026-11-30 (Monday)
+    **Completed today: 4** | Active remaining: 10 | Overdue: 1
+"""
+
+
+def test_this_week_counts_today_before_todays_log_entry_exists(tmp_path):
+    """SM-1 D1: at checkout time today's entry is not written yet; the 7-day,
+    30-day and all-time totals must still include today's completions."""
+    write_fixture(tmp_path, "data/job-todos.md", _SM1_TODOS)
+    write_fixture(tmp_path, "data/job-todos-daily-log.md", _SM1_LOG_WITHOUT_TODAY)
+    m = run_script("todo_daily_metrics.py", "--target-date", "2026-12-01",
+                   "--repo-root", str(tmp_path))["metrics"]
+    assert m["this_week"] == 6
+    assert m["last_30"] == 6
+    assert m["all_time"] == 6
+
+
+def test_this_week_does_not_double_count_when_todays_entry_exists(tmp_path):
+    """SM-1 D1, the other side: once today's entry is written, today counts once."""
+    write_fixture(tmp_path, "data/job-todos.md", _SM1_TODOS)
+    write_fixture(tmp_path, "data/job-todos-daily-log.md", """\
+        # Job Search — Daily Progress Log
+
+        ### 2026-12-01 (Tuesday)
+        **Completed today: 2** | Active remaining: 8 | Overdue: 1
+
+        ### 2026-11-30 (Monday)
+        **Completed today: 4** | Active remaining: 10 | Overdue: 1
+    """)
+    m = run_script("todo_daily_metrics.py", "--target-date", "2026-12-01",
+                   "--repo-root", str(tmp_path))["metrics"]
+    assert m["this_week"] == 6
+    assert m["all_time"] == 6
+    assert m["avg_per_day"] == 3.0
+
+
+def test_velocity_numerator_and_denominator_read_the_same_lines(tmp_path):
+    """SM-1 D2: a line with free text after the number, like
+    '**Completed today: N marked done**', was an active day in the denominator but absent from the
+    all-time numerator. One parser decides both."""
+    write_fixture(tmp_path, "data/job-todos-daily-log.md", """\
+        # Job Search — Daily Progress Log
+
+        ### 2026-11-02 (Monday)
+        **Completed today: 9 closed in a batch** | Active remaining: 10 | Overdue: 1
+
+        ### 2026-11-01 (Sunday)
+        **Completed today: 3** | Active remaining: 10 | Overdue: 1
+    """)
+    m = run_script("todo_daily_metrics.py", "--target-date", "2026-12-01",
+                   "--repo-root", str(tmp_path))["metrics"]
+    assert m["all_time"] == 12
+    assert m["avg_per_day"] == 6.0
+
+
+def test_each_progress_metric_names_its_window(tmp_path):
+    """SM-1 D2: 'This week' is a trailing 7 days; 'Velocity' is an all-time
+    mean per active day. The tool names each window once, in its label."""
+    m = run_script("todo_daily_metrics.py", "--target-date", "2026-12-01",
+                   "--repo-root", str(tmp_path))["metrics"]
+    labels = m["labels"]
+    assert "last 7 days" in labels["this_week"]
+    assert "all-time" in labels["avg_per_day"] and "active day" in labels["avg_per_day"]
+
+
+def test_checkout_progress_line_prints_the_tools_labels():
+    """SM-1: the /checkout template prints the labels the tool emits rather
+    than retyping a window name (presence check: proves the template reads
+    the labels, not that a session follows it)."""
+    skill = (REPO_ROOT / ".claude" / "skills" / "checkout" / "SKILL.md").read_text(encoding="utf-8")
+    progress = skill.split("#### Progress", 1)[1].split("####", 1)[0]
+    assert "metrics.labels.this_week" in progress
+    assert "metrics.labels.avg_per_day" in progress
+
+
+@pytest.mark.parametrize("logged,in_todos,expected_today", [
+    (2, 3, 3),   # completions closed after the entry was written: todo file wins (kills "log wins")
+    (3, 2, 3),   # entry counts more than the todo file still shows: log wins (kills "todos win")
+])
+def test_today_counts_the_larger_of_log_and_todo_file(tmp_path, logged, in_todos, expected_today):
+    """SM-1, review 2164.F1: today's count is max(log entry, todo file). Unequal
+    counts pin max; equal counts (the no-double-count test) cannot."""
+    rows = "\n".join(f"    | Send note {i} | High | 2026-12-01 | Completed 2026-12-01 |"
+                     for i in range(in_todos))
+    write_fixture(tmp_path, "data/job-todos.md", f"""\
+    # Job Search To-Dos
+
+    ## Active
+    | Task | Priority | Due | Status | Notes |
+    |------|----------|-----|--------|-------|
+
+    ## Completed
+    | Task | Priority | Completed | Notes |
+    |------|----------|-----------|-------|
+{rows}
+""")
+    write_fixture(tmp_path, "data/job-todos-daily-log.md", f"""\
+        # Job Search — Daily Progress Log
+
+        ### 2026-12-01 (Tuesday)
+        **Completed today: {logged}** | Active remaining: 8 | Overdue: 1
+
+        ### 2026-11-30 (Monday)
+        **Completed today: 4** | Active remaining: 10 | Overdue: 1
+    """)
+    m = run_script("todo_daily_metrics.py", "--target-date", "2026-12-01",
+                   "--repo-root", str(tmp_path))["metrics"]
+    assert m["this_week"] == 4 + expected_today
+    assert m["all_time"] == 4 + expected_today
+
+
+def test_checkout_skill_states_how_today_is_counted_and_its_limit():
+    """Review 2164.F3: the skill's metrics description must not say only the
+    streak counts today's pre-log completions, and must state that todos
+    closed after Step 1 are not counted (presence check of the stated limit)."""
+    skill = (REPO_ROOT / ".claude" / "skills" / "checkout" / "SKILL.md").read_text(encoding="utf-8")
+    assert "streak (corrected to count today's pre-log completions)" not in skill
+    assert "todos closed after Step 1" in skill
+    step4 = skill.split("### Step 4: Use Trend Metrics", 1)[1].split("### Step 4b", 1)[0]
+    assert "metrics.labels" in step4
+
+
+def _overdue_fixture(tmp_path, overdue_now, prior_overdue, today_entry_overdue=None):
+    rows = "\n".join(f"    | Follow up {i} | High | 2026-11-20 | Pending | — |"
+                     for i in range(overdue_now))
+    write_fixture(tmp_path, "data/job-todos.md", f"""\
+    # Job Search To-Dos
+
+    ## Active
+    | Task | Priority | Due | Status | Notes |
+    |------|----------|-----|--------|-------|
+{rows}
+
+    ## Completed
+    | Task | Priority | Completed | Notes |
+    |------|----------|-----------|-------|
+""")
+    entries = []
+    if today_entry_overdue is not None:
+        entries.append(f"### 2026-12-01 (Tuesday)\n**Completed today: 0** | Active remaining: 1 | Overdue: {today_entry_overdue}\n")
+    for i in range(1, 8):
+        d = f"2026-11-{30 - i + 1:02d}"
+        entries.append(f"### {d}\n**Completed today: 1** | Active remaining: 1 | Overdue: {prior_overdue}\n")
+    write_fixture(tmp_path, "data/job-todos-daily-log.md",
+                  "# Job Search — Daily Progress Log\n\n" + "\n".join(entries))
+    return run_script("todo_daily_metrics.py", "--target-date", "2026-12-01",
+                      "--repo-root", str(tmp_path))["metrics"]
+
+
+def test_overdue_arrow_reads_today_from_the_todo_file_before_the_entry_exists(tmp_path):
+    """SM-1, Fable P0-only round on 2f52ed2a: /checkout computes the arrow
+    before it writes today's entry, so a log-only today read 0 overdue and
+    printed a drop: on real data the arrow read down at checkout time and up
+    once the entry existed. Today's overdue comes from the todo file the run reads."""
+    assert _overdue_fixture(tmp_path, overdue_now=12, prior_overdue=10)["overdue_trend"] == "↑"
+
+
+def test_overdue_arrow_prefers_the_live_todo_file_over_an_older_entry(tmp_path):
+    """A same-day re-run: today's entry (written earlier) says 12, the todo file
+    now has 8 overdue. The run reports the live count, as Step 3 will write it."""
+    assert _overdue_fixture(tmp_path, overdue_now=8, prior_overdue=10,
+                            today_entry_overdue=12)["overdue_trend"] == "↓"

@@ -16,7 +16,14 @@ from datetime import date
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "tools"))
-import check_draft_pleasantry as h  # noqa: E402
+import _voice_hooks_under_test as vh  # noqa: E402
+
+h = vh.load("check_draft_pleasantry")   # the repo's, or staged (STAGED_HOOKS_DIR)
+
+# The hook runs only for a user whose own voice reference opts in (owner ruling
+# 2026-11-29, 20:07/20:12). The in-process tests pin a fixture reference; run from the
+# repo, the default would be the main checkout's real file.
+OPTED_IN = "# Voice\n\n## Voice Gate\n\npleasantry-check: on\n"
 
 FRI = date(2026, 7, 24)
 SAT = date(2026, 7, 25)
@@ -122,7 +129,49 @@ def hook(tmp_path, monkeypatch):
     monkeypatch.setattr(h, "date", _FakeDate)
     monkeypatch.delenv("DRAFT_OVERRIDE", raising=False)
     monkeypatch.setattr(h, "read_hook_command", lambda: OPEN_DRAFT_CMD)
+    ref = tmp_path / "voice-reference.md"
+    ref.write_text(OPTED_IN, encoding="utf-8")
+    monkeypatch.setattr(h, "VOICE_REFERENCE", ref)
     return draft
+
+
+# --- the opt-in: only the user's own voice reference turns the check on ---------------
+
+@pytest.mark.parametrize("ref_text", [
+    None,                                                  # no voice reference at all
+    "# Voice\n\n## Voice Rules\n\n- Short.\n",             # no Voice Gate section
+    "# Voice\n\n## Voice Gate\n\nNothing yet.\n",          # a gate without the line
+    "# Voice\n\n## Voice Gate\n\npleasantry-check: off\n",
+])
+def test_main_exits_zero_for_a_user_who_has_not_opted_in(hook, monkeypatch, tmp_path, capsys,
+                                                          ref_text):
+    ref = tmp_path / "not-opted-in.md"
+    if ref_text is not None:
+        ref.write_text(ref_text, encoding="utf-8")
+    monkeypatch.setattr(h, "VOICE_REFERENCE", ref)
+    hook.write_text(_draft(NO_PLEASANTRY))
+    assert _exit_code() == 0
+    assert capsys.readouterr().err == ""
+
+
+def test_main_blocks_for_a_user_who_opted_in(hook):
+    hook.write_text(_draft(NO_PLEASANTRY))
+    assert _exit_code() == 2
+
+
+def test_the_block_message_names_the_opt_in_and_no_person(hook, capsys):
+    hook.write_text(_draft(NO_PLEASANTRY))
+    assert _exit_code() == 2
+    err = capsys.readouterr().err
+    assert "pleasantry-check: on" in err
+    assert "reliably adds" not in err
+
+
+def test_the_hook_reads_the_voice_hooks_reference_and_reader():
+    """One definition: the path and the reader come from check_draft_voice."""
+    import check_draft_voice as cdv_mod
+    assert h.VOICE_REFERENCE == cdv_mod.VOICE_REFERENCE
+    assert h.pleasantry_opted_in is cdv_mod.pleasantry_opted_in
 
 
 def _exit_code():
@@ -195,7 +244,8 @@ import shutil as _shutil
 import subprocess as _subprocess
 
 _TOOLS = os.path.join(os.path.dirname(__file__), "..", "..", "tools")
-_HOOK_MODULES = ("check_draft_pleasantry.py", "check_draft_voice.py", "hook_command_lint.py", "hook_runtime.py", "shell_tokens.py")
+_HOOK_MODULES = ("check_draft_pleasantry.py", "check_draft_voice.py", "check_banned_phrase.py",
+                 "hook_command_lint.py", "hook_runtime.py", "shell_tokens.py", "vault_paths.py")
 _RUNNER = (
     "import datetime, runpy, sys\n"
     "class D(datetime.date):\n"
@@ -207,18 +257,24 @@ _RUNNER = (
 )
 
 
-def _run_copy(tmp_path, body):
-    copy = tmp_path / "check_draft_pleasantry.py"
+def _run_copy(tmp_path, body, voice_reference=OPTED_IN):
+    """The copy sits in tmp_path/tools/, so its voice reference is tmp_path/framework/'s."""
+    tools = tmp_path / "tools"
+    tools.mkdir(exist_ok=True)
+    copy = tools / "check_draft_pleasantry.py"
     for name in _HOOK_MODULES:
-        _shutil.copy(os.path.join(_TOOLS, name), tmp_path / name)
-    (tmp_path / ".pending-draft.txt").write_text(_draft(body))
+        _shutil.copy(os.path.join(str(vh.tools_dir()), name), tools / name)
+    if voice_reference is not None:
+        (tmp_path / "framework").mkdir(exist_ok=True)
+        (tmp_path / "framework" / "voice-reference.md").write_text(voice_reference)
+    (tools / ".pending-draft.txt").write_text(_draft(body))
     # No PYTHONPATH: under runpy the hook's own sys.path.insert is the only way its
     # siblings import (Codex r2 F2), so removing that line must break this test.
     env = {k: v for k, v in os.environ.items() if k not in ("DRAFT_OVERRIDE", "PYTHONPATH")}
     payload = _json.dumps({"tool_name": "Bash", "tool_input": {"command": OPEN_DRAFT_CMD}})
     r = _subprocess.run([sys.executable, "-I", "-c", _RUNNER, str(copy)], input=payload,
                         capture_output=True, text=True, env=env, cwd=tmp_path, timeout=60)
-    assert copy.resolve().parent == tmp_path.resolve()
+    assert copy.resolve().parent == (tmp_path / "tools").resolve()
     return r
 
 
@@ -246,3 +302,8 @@ class _RacingDraft:
 def test_main_trusts_the_exists_check_over_a_draft_created_after_it(hook, monkeypatch):
     monkeypatch.setattr(h, "DRAFT_FILE", _RacingDraft())
     assert _exit_code() == 0
+
+
+def test_script_entry_point_allows_a_user_without_the_opt_in(tmp_path):
+    r = _run_copy(tmp_path, NO_PLEASANTRY, voice_reference=None)
+    assert r.returncode == 0, r.stderr

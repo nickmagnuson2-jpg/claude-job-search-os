@@ -1,11 +1,14 @@
-Last updated: 2026-10-23
+Last updated: 2026-11-28
 
 # Usage Guide
+
+The commands below run a job search from research to signed offer. Each one reads your own files (profile, goals, pipeline, contacts, past messages) before it writes, and every message stops for your point and waits for you to send it. For a five-minute tour with the fictional demo profile, start with [A first session](#a-first-session-with-the-demo-profile).
 
 Practical how-to for using the system. For how the system works internally, see [methodology.md](methodology.md). For extending it with plugins and custom formats, see [customization.md](customization.md).
 
 ## Table of Contents
 
+- [A first session with the demo profile](#a-first-session-with-the-demo-profile)
 - [First-Time Setup](#first-time-setup)
 - [Daily Operations](#daily-operations)
 - [Job Search Operations](#job-search-operations)
@@ -18,6 +21,26 @@ Practical how-to for using the system. For how the system works internally, see 
 - [Skills Reference](#skills-reference)
 - [PDF Tools](#pdf-tools)
 - [System Hygiene](#system-hygiene)
+
+---
+
+## A first session with the demo profile
+
+The demo is a fictional person, Priya Anand (`examples/data/profile.md`), a product manager in San Francisco moving into enterprise sales.
+
+```bash
+mkdir -p data output
+cp -r examples/data/. data/
+cp -r examples/output/. output/
+PYTHONIOENCODING=utf-8 python3 tools/facts.py owner     # the CV header now reads Priya's name and city
+```
+
+1. `/research-company "Acme Corp"` writes `output/acme-corp/acme-corp.md`, a sourced dossier.
+2. `/generate-cv "<paste a job ad>"` builds `output/acme-corp/MMDDYY-anand.pdf` from Priya's project files. The header and file name come from her profile, not from the code.
+3. `/cold-outreach "Jamie Torres" "Acme Corp"` writes an Outreach Brief and **stops**. You type the one point the message must make; only then is a draft written, each sentence labelled by source (your words, your past email, cited research, or generated). A generated sentence about who you are stops the draft.
+4. Nothing is sent. You read the draft, change what you want, and press Send yourself.
+
+When you are done, delete the demo files from `data/` and `output/` and import your own (below).
 
 ---
 
@@ -37,7 +60,7 @@ Extracts structured data into `data/` files (projects, skills, certifications, e
 /extract-identity
 ```
 
-A guided coaching conversation that produces `data/professional-identity.md`: your strengths, growth edges, values, and narrative patterns. This informs how CVs get written, how coaching sessions evaluate your answers, and how `/setup-goals` derives your search criteria. Do this before generating any CV.
+A guided coaching conversation (6-8 themes, 2-3 exchanges each, roughly 20-30 minutes estimated from that count; you can stop and resume) that produces `data/professional-identity.md`: your strengths, growth edges, values, and narrative patterns. This informs how CVs get written, how coaching sessions evaluate your answers, and how `/setup-goals` derives your search criteria. Do this before generating any CV.
 
 ### Step 3: Set up your search goals
 
@@ -49,7 +72,25 @@ Reads your professional identity, derives what it can (industries, non-negotiabl
 
 If you skip this step, generative skills will stop and ask you to run it before proceeding. The guard exists because CV generation, research, and outreach all depend on knowing what you're targeting.
 
-### Step 4: Review and fill in your project files
+### Step 4: Set where you will work
+
+```bash
+cp examples/data/location.yaml data/location.yaml
+```
+
+Edit the copy: `home.terms` are the places that count as home (a job listing naming one of them anywhere passes), `nearby` the commute towns that are flagged, `region` the wider area. `/scan-jobs`, the nightly career scan and `/discover-companies` read it. Without the file every location passes and the scan prints "no location filter set".
+
+### Step 5: Build your voice reference
+
+```
+/setup-voice
+```
+
+Builds `framework/voice-reference.md` (gitignored) from 20-40 of your own sent emails: measured rules (sentence length, punctuation, greetings and sign-offs you actually use) and verbatim exemplars by email type. The drafting skills adapt the closest exemplar to each new recipient. It holds 3 of your emails out and checks that the measured rules fit them (`tools/setup_voice.py check`). With fewer than 20 emails it adds 5 dictated answers (`examples/data/voice-prompts.md`).
+
+You choose where the emails come from: pasted into a text file (no setup); Gmail through `tools/gmail_fetch.py` (one-time OAuth setup); or the Gmail connector in Claude, at a level you set in `data/email-sources.yaml` (`gmail_connector_access`, off by default; template `examples/data/email-sources.yaml`). `sent-search` allows only a search restricted to sent mail; it returns the threads holding a message you sent, with subject, snippet, sender and recipients for up to 5 messages each (received replies in those threads included), and no full bodies, so you paste the emails you pick. `read-threads` also allows reading whole threads, so you paste nothing, but any thread in your mailbox becomes readable. At both levels `tools/check_gmail_read_mcp.py` keeps single messages, the label list and every other search blocked. Full steps: [onboarding.md](onboarding.md).
+
+### Step 6: Review and fill in your project files
 
 Many project files generated by `/import-cv` will have TODO sections, areas where the import couldn't extract detail from your CV text. Open each file in `data/projects/` and fill in the gaps. The more complete the project data, the better everything downstream performs.
 
@@ -301,7 +342,7 @@ Six parallel reviewers (recruiter, hiring manager, competitor analyst, skeptic, 
 /cold-outreach "Jordan Kim" "Verdant Foods" "Chief of Staff" email "MBA alum connection"
 ```
 
-Runs a cited research pass, selects a framework (Persona-Based, 3Ps, PAS, BAB, or AIDA), and produces an Outreach Brief, then stops until you state the spine (organizing claim, hook, proofs, ask). It drafts from your spine within channel limits (200–300 words for a cold first-contact email / <300 chars LinkedIn connect) and runs a four-question gate (Why you? Why now? Why me? Why this class of role?) that must quote the draft. After you approve, it logs to `data/networking.md` and `data/outreach-log.md`, creates a follow-up to-do, and archives to `output/<slug>/MMDDYY-cold-outreach-[contact-slug].md`.
+Runs a cited research pass, selects a framework (Persona-Based, 3Ps, PAS, BAB, or AIDA), and produces an Outreach Brief, then stops until you state the spine (organizing claim, hook, proofs, ask). It drafts from your spine within channel limits (a cold first-contact email at your own cold band, measured from your sent mail in `framework/voice-reference.md` / <300 chars LinkedIn connect) and runs a four-question gate (Why you? Why now? Why me? Why this class of role?) that must quote the draft. After you approve, it logs to `data/networking.md` and `data/outreach-log.md`, creates a follow-up to-do, and archives to `output/<slug>/MMDDYY-cold-outreach-[contact-slug].md`.
 
 ### Follow-up
 
@@ -472,6 +513,7 @@ Full list of the skills in `.claude/skills/`:
 | `/import-cv` | `<path>` or pasted text | Extract and merge CV data into `data/` files. Additive, safe to run repeatedly. |
 | `/extract-identity` | *(none, interactive)* | Guided conversation → `data/professional-identity.md` |
 | `/setup-goals` | *(none, interactive)* | Identity-aware goals setup → `data/goals.md` |
+| `/setup-voice` | *(none, interactive)* | Builds the voice corpus drafts are written from, out of your own sent email. Steps: `docs/onboarding.md` |
 | `/generate-cv` | `<job-url-or-jd> [context]` | 11-step tailored CV (PDF + YAML + Markdown) + cheat sheet in `output/<slug>/`; runs `/review-cv-deep` afterwards unless `--no-deep-review` is in the context |
 | `/apply` | `<job-url-or-jd> [context] [--cover-letter] [--no-deep-review] [--skip-research]` | Research-first application campaign: dossier → hiring-manager contact → cold-outreach brief → seeded CV + cheat sheet → confirmed pipeline update. Cover letter only with `--cover-letter` |
 | `/cover-letter` | `<job-url-or-jd> [context]` | Problem-Solution cover letter saved to `output/<slug>/` as Markdown + PDF |

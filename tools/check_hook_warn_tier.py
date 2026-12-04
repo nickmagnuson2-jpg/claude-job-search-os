@@ -35,9 +35,26 @@ justification is how this decays back into "green means done."
 That converts every warn-only hook from accidental to deliberate-and-written-down, which
 is the actual fix. A hook nobody chose to make silent is the failure mode.
 
+STDOUT IS THE SAME HOLE (P4, 2026-12-02, wiring-gaps gap 2). At PreToolUse, PostToolUse
+and Stop, stdout at exit 0 is not shown to the model either. A hook that only PRINTS and
+cannot exit 2 is a detector wired to nothing, and the stderr-only rule above passed it as
+"checked": check_module_imports (its import-failure warning) and check_edit_safety (the
+write-only-files warning) both read green. So:
+
+    writes to stdout  AND  cannot exit 2  AND  speaks no hook JSON
+      AND  wired under an event where stdout does not reach the model  ->  VIOLATION
+
+Exempt events: UserPromptSubmit and SessionStart, where stdout at exit 0 IS added to the
+model's context. Exempt modules: any that name a hook-output JSON field
+(hookSpecificOutput, additionalContext, decision, systemMessage), since that JSON on
+stdout is read by Claude Code. The JSON test is generous on purpose, the same trade as
+can_block: a false negative costs one missed warning, a false positive teaches everyone to
+route around the guard. Declared intent goes in the same allowlist with a reason.
+
 Exit codes:
     0  every wired hook can block, or is allowlisted with a reason
-    2  at least one wired hook writes to stderr, cannot block, and is not allowlisted
+    2  at least one wired hook writes to stderr (or only to stdout, at an event where the
+       model does not see stdout), cannot block, and is not allowlisted
     1  bad usage / unreadable inputs
 """
 from __future__ import annotations
@@ -111,6 +128,34 @@ def can_block(tree) -> bool:
             except (ValueError, TypeError, SyntaxError):
                 continue
     return False
+
+
+# Events where a hook's stdout at exit 0 is added to the model's context.
+STDOUT_REACHES_MODEL = frozenset({"UserPromptSubmit", "SessionStart"})
+# Hook-output JSON fields; a module naming one is treated as speaking the JSON protocol.
+HOOK_JSON_FIELDS = frozenset({"hookSpecificOutput", "additionalContext", "decision",
+                              "systemMessage"})
+
+
+def writes_stdout(tree) -> bool:
+    """A print() with no file= keyword, or sys.stdout.write(...)."""
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if (isinstance(func, ast.Name) and func.id == "print"
+                and not any(kw.arg == "file" for kw in node.keywords)):
+            return True
+        if (isinstance(func, ast.Attribute) and func.attr == "write"
+                and ast.unparse(func.value).endswith("stdout")):
+            return True
+    return False
+
+
+def speaks_hook_json(tree) -> bool:
+    """True when the module names a hook-output JSON field as a string constant."""
+    return any(isinstance(n, ast.Constant) and isinstance(n.value, str)
+               and n.value in HOOK_JSON_FIELDS for n in ast.walk(tree))
 
 
 # A gate that exists and is wired to NOTHING is the same failure one level up, and this
@@ -198,6 +243,7 @@ def audit(settings_path: Path, tools_dir: Path, allow: dict,
 
     violations = []
     silent = []
+    stdout_silent = []
     checked = 0
 
     for tool in sorted(wired):
@@ -208,7 +254,22 @@ def audit(settings_path: Path, tools_dir: Path, allow: dict,
             continue
         checked += 1
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        if not writes_stderr(tree) or can_block(tree):
+        if can_block(tree):
+            continue
+        unheard = sorted(set(wired[tool]) - STDOUT_REACHES_MODEL)
+        if (not writes_stderr(tree) and writes_stdout(tree) and unheard
+                and not speaks_hook_json(tree)):
+            stdout_silent.append({"tool": tool, "events": unheard,
+                                  "allowlisted": tool in allow})
+            if tool not in allow:
+                violations.append(
+                    f"{tool}: wired under {unheard}, prints to stdout, and cannot terminate "
+                    "with code 2. Stdout at exit 0 is not shown to the model at those events, "
+                    "so nothing it prints reaches the agent. Either make it exit 2 with the "
+                    "message on stderr, or declare it warn-only with a written reason in "
+                    f"{DEFAULT_ALLOW.name}")
+            continue
+        if not writes_stderr(tree):
             continue
         silent.append({"tool": tool, "events": sorted(wired[tool]),
                        "allowlisted": tool in allow})
@@ -241,6 +302,7 @@ def audit(settings_path: Path, tools_dir: Path, allow: dict,
                               "into green-means-done")
 
     return {"wired": len(wired), "checked": checked, "silent": silent,
+            "stdout_silent": stdout_silent,
             "unwired": unwired, "violations": violations, "ok": not violations}
 
 
@@ -273,6 +335,8 @@ def main(argv: list) -> int:
         unwired_n = sum(1 for g in report["unwired"] if not g["allowlisted"])
         print(f"wired {report['wired']} | checked {report['checked']} | "
               f"stderr-only {len(report['silent'])} ({allow_n} declared warn-only) | "
+              f"stdout-only {len(report['stdout_silent'])} "
+              f"({sum(1 for s in report['stdout_silent'] if s['allowlisted'])} declared) | "
               f"declared-but-UNWIRED {unwired_n}")
         for v in report["violations"]:
             print(f"  VIOLATION {v}")

@@ -83,7 +83,7 @@ def _norm_name(name):
 
 class KnownNames(set):
     """Exact normalized names (still a plain set to every caller) plus the display names
-    behind them, so a key match can be tagged with a name Nick recognizes."""
+    behind them, so a key match can be tagged with a name the user recognizes."""
 
     def __init__(self):
         self.index = KeyIndex([])
@@ -105,7 +105,7 @@ class KnownNames(set):
 def filter_known(candidates, known_names):
     """Drop a candidate only on an exact normalize_name match (tools/company_key.exact).
     A looser company-key match is a discovery path, so it is KEPT and tagged
-    `possible_duplicate` for Nick, never dropped (company-key-1121 ruling). Returns new
+    `possible_duplicate` for the user, never dropped (company-key-1121 ruling). Returns new
     dicts for tagged candidates; the input is not mutated."""
     index = getattr(known_names, "index", None) or KeyIndex(sorted(known_names))
     out = []
@@ -135,7 +135,7 @@ def load_known_names(paths):
                 data = yaml.safe_load(text) or {}
             except yaml.YAMLError:
                 continue
-            # `rejected:` counts as known on purpose. A company Nick looked at
+            # `rejected:` counts as known on purpose. A company the user looked at
             # and turned down is in neither `companies:` nor the per-preset
             # seen-set, so without this the collector re-proposes it to the
             # inbox every week, forever.

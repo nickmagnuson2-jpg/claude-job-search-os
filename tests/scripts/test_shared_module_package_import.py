@@ -9,6 +9,7 @@ puts tools/ on sys.path looked redundant, a mutation run confirmed no test notic
 removal, and a cross-model review caught it. Each tool is imported in a fresh process,
 so one tool's sys.path change cannot rescue another.
 """
+import os
 import re
 import subprocess
 import sys
@@ -27,7 +28,6 @@ TOOLS = (
     "act_classify",
     "agent_core",
     "attention",
-    "backfill_transcript_failures",
     "build_check",
     "check_ats_raw_fetch",
     "check_banned_phrase",
@@ -40,11 +40,13 @@ TOOLS = (
     "check_draft_voice",
     "check_edit_safety",
     "check_eic_review",
+    "check_email_block_in_chat",
     "check_email_via_skill",
     "check_frozen_file",
     "check_gmail_read_mcp",
     "check_guard_edit_approval",
     "check_handoff_producer",
+    "check_heavy_grant",
     "check_heredoc_quoting",
     "check_lessons_write",
     "check_living_log_purity",
@@ -60,6 +62,7 @@ TOOLS = (
     "check_prep_doc_format",
     "check_public_pii",
     "check_replace_all_safety",
+    "check_review_in_progress",
     "check_scanner_examined_something",
     "check_screenshot_path",
     "check_script_error_logged",
@@ -79,6 +82,7 @@ TOOLS = (
     "daily_stoic",
     "dossier_freshness",
     "draft_capture",
+    "explain_block",
     "fetch_transcript",
     "fetch_x_source",
     "frame_write",
@@ -89,11 +93,13 @@ TOOLS = (
     "inbox_extract",
     "lessons_write",
     "living_log_append",
+    "memory_usage",
     "memory_write",
     "my_world_synthesis",
     "networking_followup",
     "networking_read",
     "networking_write",
+    "new_guard",
     "note_divergence",
     "outreach_pending",
     "person_write",
@@ -107,6 +113,7 @@ TOOLS = (
     "run_metrics",
     "scan_jobs",
     "scan_transcript_failures",
+    "setup_voice",
     "source_check",
     "standup_collect",
     "todo_daily_metrics",
@@ -114,6 +121,7 @@ TOOLS = (
     "voice_extract",
     "wispr_pull",
     "workstream_probe",
+    "check_scope_claim",
 )
 
 
@@ -180,15 +188,14 @@ def test_known_unimportable_list_is_not_stale(name):
 
 
 
-# The 17 tools S2b fixed (2026-11-25), NAMED so that mutation_check maps this file to each
-# one: it selects a test file only when the file names the tool, and the glob test above
-# names none of them. Each had no sys.path setup before its sibling import (conflict_diff
-# parsed argv at import). Runtime-redundant with the glob test; kept for the mapping.
+# The tools S2b fixed (2026-11-25; 17 then, 16 after conflict_diff was retired 2026-11-26),
+# NAMED so that mutation_check maps this file to each one: it selects a test file only when
+# the file names the tool, and the glob test above names none of them. Each had no sys.path
+# setup before its sibling import. Runtime-redundant with the glob test; kept for the mapping.
 FIXED_1125 = (
     "booking_tracker",
     "calendar_fetch",
     "calendar_write",
-    "conflict_diff",
     "deck_to_pdf",
     "extract_decisions",
     "fit_chart_viewbox",
@@ -214,3 +221,39 @@ def test_fixed_1125_names_are_real_and_not_listed_unimportable():
 def test_fixed_1125_tool_imports_as_part_of_the_tools_package(name):
     r = _imports(name)
     assert r.returncode == 0, r.stderr[-800:]
+
+
+
+def _importable_top_level(entries) -> set:
+    """Every top-level name importable from these sys.path entries: modules, packages and
+    PEP 420 namespace packages (a directory with no __init__.py), which
+    pkgutil.iter_modules() leaves out (Codex S2c r1 F2, reproduced with find_spec)."""
+    import pkgutil
+    names = {m.name for m in pkgutil.iter_modules([e for e in entries if e])}
+    for e in entries:
+        if e and os.path.isdir(e):
+            for child in os.listdir(e):
+                if child.isidentifier() and os.path.isdir(os.path.join(e, child)):
+                    names.add(child)
+    return names
+
+
+def test_importable_names_include_namespace_packages(tmp_path):
+    (tmp_path / "collision_name").mkdir()
+    (tmp_path / "plain_mod.py").write_text("x = 1\n")
+    found = _importable_top_level([str(tmp_path)])
+    assert {"collision_name", "plain_mod"} <= found
+
+
+def test_no_tool_name_shadows_a_stdlib_or_installed_module():
+    """Each tool puts tools/ at sys.path[0], so a tools/X.py named like a stdlib or
+    installed module would replace it for the whole process (S2c, 2026-11-25; 0 of 246
+    at the time). Installed names come from every sys.path entry except tools/ and the
+    repo root (whose top-level directories are this repo's own trees, not modules)."""
+    tools_dir = os.path.realpath(REPO / "tools")
+    repo_dir = os.path.realpath(REPO)
+    entries = [e for e in sys.path if e and os.path.realpath(e) not in (tools_dir, repo_dir)]
+    ours = set(ALL_TOOLS) | {p.name for p in (REPO / "tools").iterdir()
+                              if p.is_dir() and (p / "__init__.py").exists()}
+    clash = sorted(ours & (set(sys.stdlib_module_names) | _importable_top_level(entries)))
+    assert clash == [], f"tools/ names that shadow another module: {clash}"

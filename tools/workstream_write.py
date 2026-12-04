@@ -4,6 +4,7 @@ the clock by this script, never typed.
 
     add-section FILE --title TITLE (--body-file PATH | --body TEXT | --body-file -)
     add-next    FILE --action TEXT --done-when TEXT
+    set-field   FILE --field NAME --value TEXT
 
 Writes, at the end of FILE:
 
@@ -33,6 +34,15 @@ checked to equal the old items plus the new one, with every original byte still 
 read-modify-write runs under inbox_lock.atomic_update, which retries when a lock-unaware writer
 (a `cat >>`) changes the file mid-transform.
 
+SET-FIELD (L3, swarm 120226) replaces the value of ONE existing row of the header table (the
+first `| Field | Value |` table, read by workstream_state.read_header, imported). Header rows had
+no writer: on 2026-12-02 the org applied the knowledge-base header's Probe row by hand. It
+refuses a field the table does not already have (creating a row is a registry decision), a
+field with two rows, and a value with a line break; a pipe in the value is written as a backslash-escaped pipe. Only
+that one line changes: the result is re-parsed and checked to differ from the old text in that
+line alone, with the row reading back as the value given. A row inside the STATE-BLOCK is never
+read or touched (read_header blanks it). Runs under inbox_lock.atomic_update.
+
 Scope: FILE must already exist, end in .md, and sit in a directory named data/workstreams.
 Creating a workstream is a registry decision, not a log entry.
 
@@ -53,10 +63,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from inbox_lock import ConcurrentModification, LockTimeout, atomic_update, file_lock  # noqa: E402
 import workstream_state as _ws  # noqa: E402
 
-# The workstream_state names add-next reuses. Private ones by org f1's ruling (2026-11-23), so
+# The workstream_state names add-next and the exempt refusal reuse. Private ones by org f1's ruling (2026-11-23), so
 # no other branch touches workstream_state.py; test_every_workstream_state_name_the_writer_
 # imports_still_exists fails by name if one is renamed.
-STATE_NAMES = ("_visible_lines", "read_header", "_read_next", "NEXT_FENCE", "MIN_ACTION")
+STATE_NAMES = ("_visible_lines", "read_header", "_read_next", "NEXT_FENCE", "MIN_ACTION",
+               "load_exemptions", "ExemptFileError", "EXEMPT_FILE", "next_due_date")
 
 HEADING_FMT = "## {stamp} by `date` | {title}"
 STAMP_FMT = "%Y-%m-%d %H:%M"
@@ -139,6 +150,30 @@ def stale_next_message(target, newest: str, today: str) -> str:
             "first")
 
 
+def check_not_exempt(target: Path, today) -> None:
+    """Refuse a dated section in a workstream listed in backlog-exempt.json after its cutover.
+
+    2026-11-25 20:14: a section written this way into table-writers.md made workstream_state
+    report a problem and broke every suite and the preflight for about 20 minutes. The list
+    is read with workstream_state's own parser, so this writer and the check that fails the
+    suite cannot disagree. A malformed list refuses (the suite fails on it anyway). A dated
+    section ON the cutover day is allowed: the backlog check flags only headings after it.
+    KNOWN GAP: a `cat >>` heading write bypasses this writer, and no hook reads the list
+    (check_workstream_heading_time checks typed times and stale next items only); no fire
+    recorded through that path (org 3e, 2026-11-26: reopen when it fires once)."""
+    try:
+        cutover, slugs = _ws.load_exemptions(target.parent)
+    except _ws.ExemptFileError as e:
+        raise WriteError("exempt_file_invalid", f"{e}; fix it before writing a dated "
+                         "section") from None
+    if cutover is not None and target.stem in slugs and today > cutover:
+        raise WriteError("exempt_workstream",
+                         f"{target.stem} is listed in {_ws.EXEMPT_FILE} (cutover {cutover}), "
+                         "and a dated section after the cutover breaks the backlog check and "
+                         "every suite. Fill its backlog header rows and remove the slug from "
+                         f"{_ws.EXEMPT_FILE} first, or log in a non-exempt workstream")
+
+
 def add_section(path: Path, title: str, body: str) -> dict:
     target = check_target(path)
     title = check_title(title)
@@ -146,12 +181,16 @@ def add_section(path: Path, title: str, body: str) -> dict:
     try:
         with file_lock(target, timeout=LOCK_TIMEOUT_S):
             now = _now()
-            # STALE NEXT (Nick, 2026-11-23, codify #5): a dated section newer than the header's
+            check_not_exempt(target, now.date())
+            # STALE NEXT (owner ruling, 2026-11-23, codify #5): a dated section newer than the header's
             # newest next item is the shape that failed S3's 07:59 suite. Refused here because
             # this heading never appears in a command the guard could read.
             today = now.date().isoformat()
+            # Midnight grace (L45): the due date comes from workstream_state.next_due_date,
+            # the function the suite check uses, so the two cannot disagree.
+            due = _ws.next_due_date(now.date(), now.strftime("%H:%M")).isoformat()
             newest = newest_next_date(target.read_text(encoding="utf-8"), now.date())
-            if newest is not None and newest < today:
+            if newest is not None and newest < due:
                 raise WriteError("stale_next", stale_next_message(target, newest, today))
             # Stamped inside the lock, so sections from serialized writers stay in clock order.
             heading, block = render(title, body, now)
@@ -232,6 +271,61 @@ def add_next(path: Path, action: str, done_when: str) -> dict:
             "attempts": res["attempts"]}
 
 
+def _set_row(text: str, field: str, value: str) -> tuple[str, str]:
+    """(new text, old value) with header row `field` set to `value`, or WriteError. Pure."""
+    header = _ws.read_header(text)
+    if not header["table"]:
+        raise WriteError("no_header", "the file has no | Field | Value | header table")
+    if field in header["duplicates"]:
+        raise WriteError("duplicate_field", f"the header has more than one {field!r} row; "
+                         "fix the table by hand first")
+    if field not in header["rows"]:
+        raise WriteError("unknown_field", f"the header has no {field!r} row (rows: "
+                         f"{', '.join(header['rows'])}); adding a row is a registry decision")
+    raw = text.splitlines(keepends=True)
+    i = header["line"][field] - 1
+    eol = "\n" if raw[i].endswith("\n") else ""
+    cell = value.replace("|", "\\|")
+    raw[i] = f"| **{field}** | {cell} |{eol}"
+    new = "".join(raw)
+    old_lines, new_lines = text.splitlines(), new.splitlines()
+    changed = [k for k, (a, b) in enumerate(zip(old_lines, new_lines)) if a != b]
+    after = _ws.read_header(new)
+    if (len(old_lines) != len(new_lines) or changed not in ([], [i])
+            or after["rows"].get(field) != value or after["duplicates"]
+            or set(after["rows"]) != set(header["rows"])):
+        raise WriteError("set_unverified", "the edited table did not re-parse to the old rows "
+                         "with only this value changed; nothing was written")
+    return new, header["rows"][field]
+
+
+def set_field(path: Path, field: str, value: str) -> dict:
+    target = check_target(path)
+    field = (field or "").strip()
+    value = (value or "").strip()
+    if not field:
+        raise WriteError("empty_field", "--field is empty")
+    if not value:
+        raise WriteError("empty_value", "--value is empty")
+    if "\n" in value or "\r" in value:
+        raise WriteError("multiline_value", "a header value is one line")
+    seen = {}
+
+    def transform(text: str) -> str:
+        new, old = _set_row(text, field, value)
+        seen["old"] = old
+        return new
+
+    try:
+        res = atomic_update(target, transform, timeout=LOCK_TIMEOUT_S)
+    except LockTimeout as e:
+        raise WriteError("lock_timeout", str(e)) from None
+    except ConcurrentModification as e:
+        raise WriteError("concurrent_modification", str(e)) from None
+    return {"status": "ok", "file": str(target), "field": field, "old": seen["old"],
+            "new": value, "attempts": res["attempts"]}
+
+
 def _ends_with_newline(path: Path) -> bool:
     with path.open("rb") as f:
         f.seek(-1, os.SEEK_END)
@@ -262,9 +356,15 @@ def main(argv: list[str] | None = None) -> int:
     nxt.add_argument("file")
     nxt.add_argument("--action", required=True)
     nxt.add_argument("--done-when", required=True)
+    sf = sub.add_parser("set-field")
+    sf.add_argument("file")
+    sf.add_argument("--field", required=True)
+    sf.add_argument("--value", required=True)
     args = ap.parse_args(argv)
     try:
-        if args.command == "add-next":
+        if args.command == "set-field":
+            result = set_field(Path(args.file), args.field, args.value)
+        elif args.command == "add-next":
             result = add_next(Path(args.file), args.action, args.done_when)
         else:
             result = add_section(Path(args.file), args.title, _read_body(args))

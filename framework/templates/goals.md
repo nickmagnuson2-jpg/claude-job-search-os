@@ -13,7 +13,7 @@ Last reviewed: YYYY-MM-DD
 
 > One sentence: role title + company type + narrative hook.
 > This is what you say when someone asks "what are you looking for?"
-> Example: "Operator-minded CoS or Head of Ops at a mission-driven Series A–C health/wellness company in SF, leveraging an MBA + GTM + program delivery background to build systems and lead cross-functional work."
+> Example: "Enterprise Account Executive at a Series B–D developer-tools company in [your city], leveraging an engineer-to-product-manager background to win the technical buyers other sellers cannot."
 
 TODO: Write your one-sentence search thesis here.
 
@@ -25,20 +25,29 @@ TODO: Write your one-sentence search thesis here.
      the fetch filters and the fit spec. The list below is for you; no tool reads it. -->
 
 **Role types** (ranked, most to least preferred):
-1. TODO (e.g., Chief of Staff)
-2. TODO (e.g., Head of Operations)
-3. TODO (e.g., Strategy & Operations Lead)
+1. TODO (e.g., Product Manager)
+2. TODO (e.g., Program Manager)
+3. TODO (e.g., Account Executive)
 
 **Company stage / size:**
-- TODO (e.g., Series A–C, 50–500 employees)
+- TODO (e.g., growth-stage, 100–1,000 employees)
 
 **Geography:**
-- TODO (e.g., SF Bay Area in-office, open to remote-first with SF hub)
+- TODO (e.g., [your city] in-office, open to remote-first with a [your city] hub)
 
 **Comp range:**
 - Base: $TODO–$TODO
 - Total comp target: $TODO
 - Equity: TODO (important / nice-to-have / not a factor)
+
+## Non-Negotiables
+
+<!-- 3 to 7 things that would make you turn down an offer even if the role and pay fit,
+     in your own words (e.g. a commute limit, a kind of manager, a culture you will not work
+     in). /debrief screens every interview against this list (Step 6b), one row per bullet. -->
+- TODO
+- TODO
+- TODO
 
 ## Current Phase
 

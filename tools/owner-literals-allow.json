@@ -1,0 +1,350 @@
+{
+  "_about": "Files (or globs) that still carry an owner literal, each with why and who removes it. tools/facts.py owner-literals reads this; an entry without reason or owner is an error, and an entry whose file is clean fails as stale. Origin: repo-anonymize.md, S2 2026-11-28.",
+  "files": [
+    {
+      "path": ".claude/skills/prep-interview/SKILL.md",
+      "reason": "the approval principal label is read here (Q51 in data/run-manifest/questions.jsonl)",
+      "owner": "Q51"
+    },
+    {
+      "path": ".claude/skills/standup/SKILL.md",
+      "reason": "owned by S6 tonight; swept after it lands",
+      "owner": "S6"
+    },
+    {
+      "path": "CLAUDE.md",
+      "reason": "pending: routed to S7 on branch user-loop-1129, which removes these lines; shared staged file, edited only through the org's assembled package; the lines are routed to S7's staged CLAUDE.md diff",
+      "owner": "S7 (user-loop-1129), pending"
+    },
+    {
+      "path": "docs/hooks.md",
+      "reason": "the lowercase principal label the readers accept as syntax (build_check.py BUILD-LOG fields, waived/signoff lines, check_prep_doc.py proof_override); renamed with Q51's profile-read label",
+      "owner": "Q51"
+    },
+    {
+      "path": "docs/mutation-baseline-runbook.md",
+      "reason": "the launchd label prefix of the real jobs; renamed with the owner install path",
+      "owner": "owner install path"
+    },
+    {
+      "path": "docs/tools-reference.md",
+      "reason": "the lowercase principal label the readers accept as syntax (build_check.py BUILD-LOG fields, waived/signoff lines, check_prep_doc.py proof_override); renamed with Q51's profile-read label; also the launchd label prefix in a runnable command, renamed with the owner install path",
+      "owner": "Q51"
+    },
+    {
+      "path": "framework/artifact-workflow.md",
+      "reason": "the lowercase principal label the readers accept as syntax (build_check.py BUILD-LOG fields, waived/signoff lines, check_prep_doc.py proof_override); renamed with Q51's profile-read label",
+      "owner": "Q51"
+    },
+    {
+      "path": "framework/templates/build-log.md",
+      "reason": "the lowercase principal label the readers accept as syntax (build_check.py BUILD-LOG fields, waived/signoff lines, check_prep_doc.py proof_override); renamed with Q51's profile-read label",
+      "owner": "Q51"
+    },
+    {
+      "path": "tests/*",
+      "reason": "test fixtures and comments across ~120 files that this run's other sections also edit; swept in a dedicated pass after this run's branches land, to avoid merge conflicts (ORG 1c ruling (a), 2026-11-29)",
+      "owner": "S1 next item: tests/ sweep after the run"
+    },
+    {
+      "path": "tools/approval_signing.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/brief_write.py",
+      "reason": "pending: S11 on branch brief-rules-1129 renames the brief template field and the decision-list file name; brief_write.py reads them (lines 11, 42, 72, 75) and follows after that branch lands",
+      "owner": "S11 (brief-rules-1129), pending"
+    },
+    {
+      "path": "tools/build_check.py",
+      "reason": "the approval principal label is read here (Q51 in data/run-manifest/questions.jsonl)",
+      "owner": "Q51"
+    },
+    {
+      "path": "tools/calendar_approval.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_ats_raw_fetch.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_automation_health.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_banned_phrase.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_build_log_present.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_calendar_mcp.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_changelog_currency.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_data_projects.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_deck_geometry.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_doc_precedence.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_draft_artifact.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_draft_pleasantry.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_draft_voice.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_eic_review.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_email_via_skill.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_gmail_read_mcp.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_guard_edit_approval.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_handoff_producer.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_network_git.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_new_toplevel_dir_protected.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_pipe_close_via_update.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_pipeline_exit_status.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_plan_partner_critique.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_prep_doc.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_public_pii.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_sealed_read.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_stale_file_claim.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_todo_write_kwargs.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_unquoted_glob.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_voice_pure.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_workstream_heading_time.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/check_zuora_principal_title.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/decision_write.py",
+      "reason": "owned by S6 tonight; swept after it lands",
+      "owner": "S6"
+    },
+    {
+      "path": "tools/design_checklist.py",
+      "reason": "pending: routed to S8 on branch loop-mech-1129, which removes these lines; two prose lines (5, 69), routed to its owner",
+      "owner": "S8 (loop-mech-1129), pending"
+    },
+    {
+      "path": "tools/eic_review.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/gmail_fetch.py",
+      "reason": "launchd job label prefix of the owner's installed jobs; templating the plists renames live jobs and needs the owner's install window",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/hook-unwired-allow.json",
+      "reason": "read by a guard or installed as a git hook; changed only through the guard install path",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/hook-warn-allow.json",
+      "reason": "read by a guard or installed as a git hook; changed only through the guard install path",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/hook_command_lint.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/hooks/pre-push",
+      "reason": "read by a guard or installed as a git hook; changed only through the guard install path",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/inbox_decision_log.py",
+      "reason": "the approval principal label is read here (Q51 in data/run-manifest/questions.jsonl)",
+      "owner": "Q51"
+    },
+    {
+      "path": "tools/job_quiesce.py",
+      "reason": "launchd job label prefix of the owner's installed jobs; templating the plists renames live jobs and needs the owner's install window",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/land_branch.py",
+      "reason": "owned by S1 tonight; swept after it lands",
+      "owner": "S1"
+    },
+    {
+      "path": "tools/launchd/*.plist",
+      "reason": "launchd job label prefix of the owner's installed jobs; templating the plists renames live jobs and needs the owner's install window",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/launchd/install.sh",
+      "reason": "launchd job label prefix of the owner's installed jobs; templating the plists renames live jobs and needs the owner's install window",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/learning_ledger.py",
+      "reason": "owned by S6 tonight; swept after it lands",
+      "owner": "S6"
+    },
+    {
+      "path": "tools/learning_state.py",
+      "reason": "owned by S5 tonight; swept after it lands",
+      "owner": "S5"
+    },
+    {
+      "path": "tools/mannered-phrases.txt",
+      "reason": "read by a guard or installed as a git hook; changed only through the guard install path",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/memory_frontmatter.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/memory_write.py",
+      "reason": "owned by S5 tonight; swept after it lands",
+      "owner": "S5"
+    },
+    {
+      "path": "tools/morning_page.py",
+      "reason": "line 43 names the launchd plist, whose file name the owner install path renames; lines 600-601 read the stored ruling label that title_cut_ruling.py writes (Q51)",
+      "owner": "Q51"
+    },
+    {
+      "path": "tools/mutation-allow.json",
+      "reason": "owned by no section (brief); a mutation allowlist edit goes through allowlist_write.py",
+      "owner": "org"
+    },
+    {
+      "path": "tools/mutation_check.py",
+      "reason": "owned by S7 tonight; swept after it lands",
+      "owner": "S7"
+    },
+    {
+      "path": "tools/promotion_schema.py",
+      "reason": "owned by S5 tonight; swept after it lands",
+      "owner": "S5"
+    },
+    {
+      "path": "tools/shell_writes.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
+      "path": "tools/standup_collect.py",
+      "reason": "owned by S6 tonight; swept after it lands",
+      "owner": "S6"
+    },
+    {
+      "path": "tools/title_cut_ruling.py",
+      "reason": "the approval principal label is read here (Q51 in data/run-manifest/questions.jsonl)",
+      "owner": "Q51"
+    }
+  ]
+}

@@ -3,9 +3,11 @@
 Demo mode reads only tests/fixtures/morning_page/, which are placeholders; one test runs
 those fixtures through the public PII denylist scan.
 """
+import html
 import json
 import plistlib
 import re
+import shutil
 import subprocess
 import sys
 from datetime import datetime
@@ -46,11 +48,88 @@ def test_live_render_has_the_fixed_live_private_band():
     assert '<div class="band live">LIVE, PRIVATE</div>' in page and mp.DEMO_BAND not in page
 
 
-def test_the_page_embeds_generated_at_and_a_30_minute_stale_check():
+def test_the_page_embeds_generated_at_with_its_offset_and_a_stale_check_at_twice_the_interval():
     page = demo_html()
-    assert 'data-generated-at="2026-01-07T09:00:00"' in page
-    assert "var lim=30*60*1000" in page and "STALE" in page
-    assert mp.STALE_MINUTES == 30
+    # The offset keeps the browser's check right across a time-zone change (dash-1202).
+    assert re.search(r'data-generated-at="2026-01-07T09:00:00[+-]\d\d:\d\d"', page)
+    assert f"var lim={mp.STALE_MINUTES}*60*1000" in page and "STALE" in page
+
+
+def test_stale_minutes_is_derived_from_the_render_interval_once():
+    # One definition: the threshold is twice the interval, and no other number is typed.
+    assert mp.RENDER_INTERVAL_MINUTES == 5
+    assert mp.STALE_MINUTES == 2 * mp.RENDER_INTERVAL_MINUTES
+    src = (TOOLS / "morning_page.py").read_text()
+    assert re.search(r"^STALE_MINUTES = 2 \* RENDER_INTERVAL_MINUTES$", src, re.M)
+
+
+NODE = shutil.which("node")
+
+
+def _stale_state(generated_at: str) -> str:
+    """Run the page's own STALE script in node against a stub DOM; return the band's
+    display value after the first check."""
+    page = demo_html()
+    js = re.search(r"<script>(.*?)</script>", page, re.S).group(1)
+    harness = (
+        "var el={style:{display:'none'},textContent:''};"
+        f"var document={{body:{{dataset:{{generatedAt:{json.dumps(generated_at)}}}}},"
+        "getElementById:function(){return el;},addEventListener:function(){}};"
+        "var window={addEventListener:function(){}};"
+        "function setInterval(){}" + js + "\nprocess.stdout.write(el.style.display);")
+    r = subprocess.run([NODE, "-e", harness], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_an_old_generated_at_shows_the_stale_band_and_a_fresh_one_does_not():
+    from datetime import timedelta as td
+    now = datetime.now().astimezone()
+    old = (now - td(minutes=mp.STALE_MINUTES + 1)).isoformat(timespec="seconds")
+    fresh = (now - td(minutes=mp.STALE_MINUTES - 1)).isoformat(timespec="seconds")
+    assert _stale_state(old) == "block"
+    assert _stale_state(fresh) == "none"
+    assert _stale_state("not a time") == "block"
+
+
+def test_the_stale_band_is_full_width_large_and_stays_on_screen():
+    # Fable r1 F1: sticky inside a body of height:100% scrolled off after one viewport.
+    # Fixed is pinned to the viewport whatever the body's height.
+    rule = re.search(r"#stale\{([^}]*)\}", mp.CSS).group(1)
+    for part in ("position:fixed", "top:0", "left:0", "right:0", "width:100%",
+                 "font-size:28px"):
+        assert part in rule, part
+    assert "sticky" not in rule
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_the_stale_check_reruns_when_the_page_is_shown_again():
+    # Browser timers pause in sleep and are throttled in hidden tabs, so the check also
+    # runs on visibilitychange, pageshow, focus and resume (D9 research, static section 5).
+    page = demo_html()
+    js = re.search(r"<script>(.*?)</script>", page, re.S).group(1)
+    harness = (
+        # One listener map per target (Fable r2 F4): in a browser visibilitychange and
+        # resume fire on document, pageshow and focus on window, so a listener on the
+        # wrong target never runs and must not pass here.
+        "var el={style:{display:'none'},textContent:''},hd={},hw={};"
+        "var t0=Date.now(),gen=new Date(t0-60000).toISOString();"
+        "var document={body:{dataset:{generatedAt:gen}},getElementById:function(){return el;},"
+        "addEventListener:function(n,f){hd[n]=f;}};"
+        "var window={addEventListener:function(n,f){hw[n]=f;}};"
+        "var TARGET={visibilitychange:hd,resume:hd,pageshow:hw,focus:hw};"
+        "function setInterval(){}" + js +
+        "\nvar first=el.style.display;"
+        # The laptop sleeps past the limit: only the clock moves, no timer fires.
+        "Date.now=function(){return t0+(%d+5)*60000;};" % mp.STALE_MINUTES +
+        "var out=[first];['visibilitychange','pageshow','focus','resume'].forEach(function(n){"
+        "el.style.display='none';var f=TARGET[n][n];if(f)f();out.push(n+'='+el.style.display);});"
+        "process.stdout.write(out.join(','));")
+    r = subprocess.run([NODE, "-e", harness], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == ("none,visibilitychange=block,pageshow=block,focus=block,"
+                        "resume=block"), r.stdout
 
 
 # --- content, in Nick's order -----------------------------------------------------------
@@ -202,14 +281,45 @@ def test_the_demo_shift_keeps_times_and_offsets_and_leaves_other_sections_alone(
 
 # --- the CLI and the archive copy ------------------------------------------------------------
 
-def test_live_main_writes_the_page_and_the_dated_copy_after_19(tmp_path, monkeypatch):
+def test_every_live_render_writes_the_dated_record_and_the_last_one_wins(tmp_path, monkeypatch):
+    # dash-1202: 12-01 had no record because the copy was written only at 19:00 or later,
+    # and that day's last render ran before 19:00.
     monkeypatch.setattr(mp, "gather_live", lambda root, now: mp.gather_demo())
     out = tmp_path / "index.html"
-    assert mp.main(["--repo-root", str(tmp_path), "--out", str(out), "--now", "2026-01-07T18:45"]) == 0
-    assert not (tmp_path / "2026-01-07.html").exists()
-    assert mp.main(["--repo-root", str(tmp_path), "--out", str(out), "--now", "2026-01-07T19:00"]) == 0
-    assert (tmp_path / "2026-01-07.html").read_text() == out.read_text()
+    rec = tmp_path / "2026-01-07.html"
+    assert mp.main(["--repo-root", str(tmp_path), "--out", str(out), "--now", "2026-01-07T07:00"]) == 0
+    assert rec.read_text() == out.read_text()
+    assert mp.main(["--repo-root", str(tmp_path), "--out", str(out), "--now", "2026-01-07T16:55"]) == 0
+    assert rec.read_text() == out.read_text() and "4:55 PM" in rec.read_text()
     assert mp.LIVE_BAND in out.read_text()
+
+
+def test_demo_never_writes_a_dated_record(tmp_path):
+    out = tmp_path / "demo.html"
+    assert mp.main(["--demo", "--out", str(out), "--now", "2026-01-07T19:30"]) == 0
+    assert sorted(x.name for x in tmp_path.iterdir()) == ["demo.html"]
+
+
+def test_the_page_says_when_yesterdays_record_is_missing(tmp_path, monkeypatch):
+    monkeypatch.setattr(mp, "gather_live", lambda root, now: mp.gather_demo())
+    out = tmp_path / "index.html"
+    assert mp.main(["--repo-root", str(tmp_path), "--out", str(out), "--now", "2026-01-07T09:00"]) == 0
+    assert "record missing" in out.read_text() and "2026-01-06.html" in out.read_text()
+    # The next day finds the 01-07 record and says nothing.
+    assert mp.main(["--repo-root", str(tmp_path), "--out", str(out), "--now", "2026-01-08T09:00"]) == 0
+    assert 'id="record-missing"' not in out.read_text()
+
+
+def test_demo_never_claims_a_record_is_missing():
+    assert 'id="record-missing"' not in demo_html()
+
+
+def test_a_demo_run_never_claims_a_record_is_missing(tmp_path):
+    # Through main(), where the decision is made: yesterday's record is absent here, and
+    # only the demo guard keeps the warning off the demo page.
+    out = tmp_path / "demo.html"
+    assert mp.main(["--demo", "--out", str(out), "--now", "2026-01-07T09:00"]) == 0
+    assert 'id="record-missing"' not in out.read_text()
 
 
 def test_bad_now_exits_2(capsys):
@@ -224,14 +334,18 @@ def test_the_docstring_names_the_armed_plist():
     assert "disarmed" not in mp.__doc__
 
 
-def test_plist_is_armed_and_runs_every_15_minutes_from_7_to_19():
+def test_plist_is_armed_and_runs_every_render_interval_from_7_to_19():
     assert not (TOOLS / "launchd" / "disarmed" / PLIST.name).exists(), "armed: must not also sit in disarmed/"
     p = plistlib.loads(PLIST.read_bytes())
     assert p["Label"] == "com.nickmagnuson.jobsearch.morning-page"
     assert p["ProgramArguments"][1].endswith("/tools/morning_page.py")
     slots = [(s["Hour"], s["Minute"]) for s in p["StartCalendarInterval"]]
-    assert slots[0] == (7, 0) and slots[-1] == (19, 0) and len(slots) == 49
-    assert all(m in (0, 15, 30, 45) for _, m in slots) and len(set(slots)) == 49
+    for s in p["StartCalendarInterval"]:
+        assert set(s) == {"Hour", "Minute"}, s
+    # Single source: the plist's spacing is RENDER_INTERVAL_MINUTES, 07:00 through 19:00.
+    step = mp.RENDER_INTERVAL_MINUTES
+    want = [(m // 60, m % 60) for m in range(7 * 60, 19 * 60 + 1, step)]
+    assert slots == want and len(slots) == 145
     assert p["RunAtLoad"] is False
     assert p["EnvironmentVariables"]["PYTHONDONTWRITEBYTECODE"] == "1"
 
@@ -350,7 +464,11 @@ def test_write_page_creates_the_folder(tmp_path):
 def test_main_prints_the_path_and_the_script_runs(tmp_path, capsys):
     out = tmp_path / "d.html"
     assert mp.main(["--demo", "--out", str(out), "--now", "2026-01-07T09:00"]) == 0
-    assert capsys.readouterr().out.strip() == str(out)
+    line = capsys.readouterr().out.strip()
+    # "<ISO time with offset> <path>": the launchd log shows when each render ran.
+    stamp, path = line.split(" ", 1)
+    assert path == str(out)
+    assert re.fullmatch(r"2026-01-07T09:00:00[+-]\d\d:\d\d", stamp), stamp
     r = subprocess.run([sys.executable, str(TOOLS / "morning_page.py"), "--demo", "--out",
                         str(tmp_path / "e.html"), "--now", "bad"], capture_output=True, text=True,
                        timeout=60)
@@ -400,13 +518,32 @@ def test_the_page_shows_waiting_on_them_in_its_own_section():
 
 
 @pytest.mark.parametrize("nxt,theirs", [
-    ("Will follow up Monday", False), ("I will send the deck", False), ("Nick will call back", False),
+    ("Will follow up Monday", False), ("I will send the deck", False), ("Robin will call back", False),
     ("Casey will reply by Thu", True), ("Casey to reply by EOD", True), ("Await Sam's times", True),
-    ("Call to be scheduled", False), ("Intro scheduled once Nick sends times", False),
+    ("Call to be scheduled", False), ("Intro scheduled once Robin sends times", False),
     ("team will reply soon", False), ("Need to reply by Fri", False), ("they will send it", False),
 ])
 def test_will_needs_a_named_other_person(nxt, theirs):
-    assert bool(mp.THEIRS.search(nxt)) is theirs
+    # The owner's own name comes from data/profile.md, never a literal in this file (3.F2).
+    assert bool(mp.THEIRS.search(nxt, owner="Robin Quillfeather")) is theirs
+
+
+def test_the_owner_name_is_read_not_written_in_the_pattern():
+    # Without an owner, a named person is the other side; with one, that person is not.
+    assert mp.THEIRS.search("Robin will call back")
+    assert not mp.THEIRS.search("Robin will call back", owner="Robin Quillfeather")
+    assert mp.THEIRS.search("Casey will call back", owner="Robin Quillfeather")
+
+
+def test_waiting_on_them_reads_the_owner_from_the_profile(tmp_path):
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data/profile.md").write_text("# Profile\n\n- **Name:** Robin Quillfeather\n")
+    (tmp_path / "data/job-pipeline.md").write_text(
+        "| Company | Role | Stage | Updated | Next Action |\n|---|---|---|---|---|\n"
+        "| Acme | Ops | Screen | 2026-11-20 | Robin will send times |\n"
+        "| Beta | Ops | Screen | 2026-11-20 | Casey will reply by Fri |\n")
+    rows = mp.waiting_on_them(tmp_path)["rows"]
+    assert [r["company"] for r in rows] == ["Beta"]
 
 
 def test_no_window_height_clips_or_overlaps_a_section():
@@ -669,3 +806,163 @@ def test_a_ruling_with_a_non_text_role_key_is_skipped_not_a_crash():
     src["funnel"]["rulings"]["rulings"].append({"key": "y", "role_key": {"a": 1}, "by": "nick"})
     b3 = _section(mp.render(mp.build_view(src, NOW), NOW, demo=True), "b3")
     assert "Your rulings in the log: 3</h3>" in b3
+
+
+# --- drift (S3 kb-drift-1128, overnight 11-28) ------------------------------------------
+
+def _drift_view(target_drift, exists=True):
+    col = {"results": {"role_queue": {"rc": 0, "data": {"exists": exists, "new_count": 0,
+                                                        "target_drift": target_drift}}}}
+    return mp.render(mp.build_view({"collector": col}, NOW), NOW, demo=True)
+
+
+def _drift_text(page):
+    return re.sub(r"<[^>]+>", " ", _section(page, "drift"))
+
+
+def test_records_missing_is_its_own_line_not_a_stale_fact(tmp_path):
+    # Fable 1665 F3: until N2 puts records in their homes, facts.nightly reports drift every
+    # night with "no fact records". Pinned against the REAL nightly, so a message change in
+    # facts.py breaks this test instead of silently turning the line into "could not run".
+    sys.path.insert(0, str(REPO))
+    from datetime import date
+    from tools.facts import nightly
+    root = tmp_path / "repo"
+    (root / "data/projects").mkdir(parents=True)
+    (root / "data/projects/acme.md").write_text("# Acme\n")
+    (root / "data/profile.md").write_text("# Profile\n\n- **Name:** Pat Example\n")
+    (root / "data/goals.md").write_text("# Goals\n")
+    (root / "output/facts").mkdir(parents=True)          # the registered copy list, as live
+    (root / "notes.md").write_text("Pat Example.\n")
+    (root / "output/facts/copies.txt").write_text("notes.md\n")
+    fd = nightly(root, date(2026, 11, 27), short=True)
+    assert "no fact records" in fd.get("error", ""), fd   # the shape the live repo has tonight
+    text = _drift_text(_drift_view({"drift": True, "problems": [], "fact_drift": fd}))
+    assert "Fact records missing" in text and "N2" in text, text
+    assert "Stale facts" not in text and "could not run" not in text
+
+
+def test_a_failed_fact_sweep_says_why():
+    text = _drift_text(_drift_view({"drift": True, "problems": [],
+                                    "fact_drift": {"drift": True, "error": "scope copies is empty"}}))
+    assert "Fact sweep could not run: scope copies is empty" in text, text
+
+
+def test_stale_facts_show_counts_and_the_first_lines():
+    fd = {"drift": True, "scopes": {
+        "copies": {"hits": 1, "first_hits": [{"path": "data/company-notes/acme.md", "line": 4,
+                                              "key": "role_title.acme", "kind": "superseded"}]},
+        "artifacts": {"hits": 0, "first_hits": []}}}
+    text = _drift_text(_drift_view({"drift": True, "problems": [], "fact_drift": fd}))
+    assert "Stale facts: 1 line (copies 1, artifacts 0)" in text, text
+    assert "data/company-notes/acme.md:4 role_title.acme" in text
+
+
+def test_target_drift_problems_are_listed_on_a_zero_new_night():
+    text = _drift_text(_drift_view({"drift": True,
+                                    "problems": ["goals.md last reviewed 2026-01-01 (21 days; limit 14)"]}))
+    assert "goals.md last reviewed 2026-01-01 (21 days; limit 14)" in text
+
+
+def test_no_queue_is_drift_unknown_never_no_drift():
+    # A missing queue is not a clean night (the false-zero defect, role_queue_read).
+    text = _drift_text(_drift_view(None, exists=False))
+    assert "unknown" in text.lower() and "No drift" not in text
+
+
+def test_a_clean_night_says_so():
+    text = _drift_text(_drift_view({"drift": False, "problems": [],
+                                    "fact_drift": {"drift": False, "scopes": {
+                                        "copies": {"hits": 0, "first_hits": []},
+                                        "artifacts": {"hits": 0, "first_hits": []}}}}))
+    assert "No drift" in text, text
+
+
+def test_demo_shows_a_drift_line():
+    assert "Fact records missing" in _drift_text(demo_html())
+
+
+def test_every_drift_line_is_shown_however_many_target_problems():
+    # Fable r1 F1 (P0): drift lines went through _list, which keeps MAX_ITEMS and drops the
+    # rest silently, so a fifth line (the stale-facts count) vanished from the page.
+    problems = [f"target problem {i}" for i in range(6)]
+    fd = {"drift": True, "scopes": {
+        "copies": {"hits": 1, "first_hits": [{"path": "data/company-notes/acme.md", "line": 4,
+                                              "key": "role_title.acme", "kind": "superseded"}]},
+        "artifacts": {"hits": 0, "first_hits": []}}}
+    text = _drift_text(_drift_view({"drift": True, "problems": problems, "fact_drift": fd}))
+    for p in problems:
+        assert p in text, p
+    assert "Stale facts: 1 line" in text and "data/company-notes/acme.md:4" in text, text
+
+
+# Mutation killers (S3 mutation at f5931302: 7 survivors in drift_view's fallback branches).
+# Each pins its own branch's text, so a neighbouring branch's similar line cannot stand in.
+
+def test_a_missing_queue_names_the_missing_queue():
+    text = _drift_text(_drift_view({"drift": False, "problems": []}, exists=False))
+    assert "no role queue to read" in text, text
+
+
+def test_a_queue_without_a_drift_report_says_so():
+    text = _drift_text(_drift_view(None, exists=True))
+    assert "this queue carries no drift report" in text, text
+
+
+def test_a_queue_written_before_the_fact_sweep_says_the_sweep_is_absent():
+    text = _drift_text(_drift_view({"drift": False, "problems": []}))
+    assert "Fact sweep not in this queue" in text and "No drift" not in text, text
+
+
+def test_drift_with_no_detail_is_never_shown_as_clean():
+    text = _drift_text(_drift_view({"drift": True, "problems": [],
+                                    "fact_drift": {"drift": False}}))
+    assert "Drift reported with no detail" in text and "No drift" not in text, text
+
+
+# --- fit overlay (115.F3 reader, 1893.F1) ----------------------------------------------
+# role_queue_read emits fit_overlay_warning when the scan ranked without the revealed-fit
+# overlay. The code-rendered page read the queue only for drift, so the warning sat in the
+# object it already held and was never shown.
+
+def _fit_page(warning, new_count=0):
+    data = {"exists": True, "new_count": new_count, "target_drift": {"drift": False,
+            "problems": [], "fact_drift": {"drift": False, "scopes": {}}},
+            "fit_overlay_warning": warning}
+    col = {"results": {"role_queue": {"rc": 0, "data": data}}}
+    return mp.render(mp.build_view({"collector": col}, NOW), NOW, demo=True)
+
+
+def test_an_unusable_fit_spec_is_shown_on_a_zero_new_night():
+    w = "fit overlay OFF for this scan (data/calibration/fit-spec.yaml unusable: ParserError)"
+    text = _drift_text(_fit_page(w))
+    assert w in html.unescape(text), text
+
+
+def test_no_fit_warning_prints_nothing():
+    text = _drift_text(_fit_page(None))
+    assert "fit overlay" not in text.lower(), text
+
+
+@pytest.mark.parametrize("bad", [["not", "a", "string"], 123, "", None])
+def test_a_non_string_or_empty_fit_warning_is_not_rendered(bad):
+    """A malformed queue field is ignored, never a crash or an empty warning line. The
+    warning paragraph's id is the check, so a list rendered through str() also fails it
+    (Fable r2 6.F3: the old text check passed with the type guard removed)."""
+    page = _fit_page(bad)
+    assert 'id="fit-overlay"' not in page
+
+
+
+def test_owner_name_is_empty_text_without_a_profile(tmp_path):
+    # mutation survivor (S1 7161c0a6)
+    assert mp._owner_name(tmp_path) == ""
+
+
+def test_drift_lines_are_never_clamped_to_two_lines():
+    # KB item [16]: the generic li rule clamps to two lines; #drift li must override it,
+    # after it, so a long drift line is shown whole.
+    # The clamp needs display:-webkit-box; an ID rule setting display:block defeats it by
+    # specificity, wherever it sits (Fable r1 F8: the old order assertion guarded nothing).
+    rule = re.search(r"#drift li\{([^}]*)\}", mp.CSS)
+    assert rule and "display:block" in rule.group(1)

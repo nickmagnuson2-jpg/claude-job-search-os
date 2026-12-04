@@ -8,7 +8,7 @@ allowed-tools: Bash(*), Read(*), Write(data/discover-presets.yaml)
 
 # Discover Companies (Exa Agent API)
 
-Discover *new* companies matching Nick's role-shape thesis, score them
+Discover *new* companies matching the user's role-shape thesis, score them
 deterministically, and queue a review-gated proposal in the company queue
 (`tools/company_queue.py`), which `/standup` reads.
 Feeds the front of `/scan-companies` (which scores roles after you promote a
@@ -86,8 +86,9 @@ Origin: `feedback_diff_agent_recommendations_against_closed_rows`.
 Then, for each candidate, add a one-line fit read the deterministic score cannot capture:
 - Which lane it fits (A enterprise / B SMB-trades) and why.
 - Mission/energy alignment against `data/goals.md` and `data/professional-identity.md`.
-- The SF-the-city nuance: a `geo_flag: true` means the HQ is Bay-Area-but-not-SF
-  or unknown - call that out (the hard filter is SF in-person/hybrid).
+- The home-area nuance: a `geo_flag: true` means the HQ is in the user's region or a
+  nearby town but not home, or unknown (`geo_band` says which: home, nearby, region,
+  remote, excluded, unknown; data/location.yaml sets the policy) - call that out.
 - **Founding-team read (added 2026-08-26) — a RANKING signal, never a rejection.** From public
   data only (LinkedIn, the company site, an Exa `category:people` lookup), answer one question:
   **is there anyone on this team who has done the commercial or delivery craft before?** Report
@@ -114,7 +115,7 @@ read is a sort key and an annotation, not an input to the score.
 ### Step 4: Queue the proposal (the company queue `/standup` reads)
 
 Discovery output waits in the company queue, not in `data/inbox.md` (funnel-intake
-decision 3, 2026-11-06). `/standup` shows the queue and Nick accepts or rejects each
+decision 3, 2026-11-06). `/standup` shows the queue and the user accepts or rejects each
 company there (`tools/company_queue.py decide`), which is what turns a company into a
 scan target. Write through the queue's own writer, never a raw Write: it holds the file
 lock and skips a company already pending or already decided.
@@ -124,7 +125,7 @@ Pass one JSON list, one object per candidate, on stdin:
 ```bash
 PYTHONIOENCODING=utf-8 python3 tools/company_queue.py --repo-root . add --preset lane-a <<'JSON'
 [{"name": "Acme AI", "description": "<from the tool>", "score": 9,
-  "lane": "A", "geo_band": "sf", "geo_flag": false, "stage_text": "Series C",
+  "lane": "A", "geo_band": "home", "geo_flag": false, "stage_text": "Series C",
   "fit": "<one-line fit read>", "url": "<careers link>", "slug_guess": "acme-ai",
   "recommendation": "promote", "bench": "thin", "bench_note": "<what you found>",
   "pipeline_note": "Previously closed: <stage, date>"}]
@@ -136,7 +137,7 @@ JSON
 | Score | `score` (copy the tool's number, never re-score) |
 | Company | `name` |
 | Lane (A / B) | `lane` |
-| SF? | `geo_band`, `geo_flag` (copy from the tool) |
+| Home area? | `geo_band`, `geo_flag` (copy from the tool) |
 | Stage | `stage_text` (the tool's own key) |
 | Fit read | `fit` |
 | Careers | `url` |

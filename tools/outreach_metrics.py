@@ -15,6 +15,8 @@ sibling normaliser below.
 The status column decays (a send is logged, the reply often is not), which is why the
 networking cross-reference is load-bearing rather than a nicety: it moved the measured
 response rate from 34% to 58% on the live file.
+Since 289.F2 (2026-11-28) only a RECORDED reply counts (tools/reply_classify.py: an
+(inbound) or (two-way) type), so the owner's own follow-ups and drafts no longer do.
 
 Usage:
   PYTHONIOENCODING=utf-8 python3 tools/outreach_metrics.py [--repo-root PATH]
@@ -35,6 +37,7 @@ from outreach_pending import (  # noqa: E402
     read_file,
 )
 from pipe_read import parse_all_rows  # noqa: E402
+from outreach_status import UNRESOLVED_READ_STATUSES  # noqa: E402
 from outreach_read import parse_rows  # noqa: E402,F401  (the outreach-log reader; company_dim imports it from here)
 
 COLD_SKILLS = {"cold-outreach"}
@@ -65,7 +68,7 @@ def replied(row: dict, interactions: dict) -> bool:
     # "No reply" is a judgement already made and is never overridden — this matches
     # outreach_pending.py exactly, and test_outreach_tool_parity.py fails if it stops
     # matching. Dropping this condition moves the live rate from 58% to 64%.
-    if status not in ("sent", "drafted", "pending"):
+    if status not in UNRESOLVED_READ_STATUSES:
         return False
     try:
         sent = datetime.strptime(row["date"], "%Y-%m-%d").date()

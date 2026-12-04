@@ -88,6 +88,7 @@ from stage_vocab import closed_todo_word, is_closed_todo_status, is_terminal_sta
 # ordinary prose -- was already solved for the PII denylist, so the classifier is imported
 # rather than reimplemented here (CLAUDE.md: consolidate duplicated domain logic).
 from gen_pii_denylist import is_distinctive_single, load_dictionary  # noqa: E402
+import todo_read  # noqa: E402  (row/header rule and the logical day: one source)
 from md_table import merge_notes, out_ok, parse_cols, safe_cell, table_insert_pos, write_atomic  # noqa: E402
 # Shared weekday/date parser (single source of truth with the outbound-draft hook).
 from check_draft_weekday import find_mismatches  # noqa: E402
@@ -96,6 +97,22 @@ TODOS_FILE = "data/job-todos.md"
 PIPELINE_FILE = "data/job-pipeline.md"
 COMPLETED_HEADER = "| Task | Priority | Completed | Notes |"
 COMPLETED_SEP = "| --- | --- | --- | --- |"
+# What `add` starts from when there is no to-do file (a new user's first to-do).
+NEW_TODOS_TEXT = """# Job Search To-Dos
+
+> Managed by the `/todo` skill. Manual edits are fine.
+> Priority: High | Med | Low — Status: Pending → In Progress → Done
+
+## Active
+
+| Task | Priority | Due | Status | Notes |
+| --- | --- | --- | --- | --- |
+
+## Completed
+
+| Task | Priority | Completed | Notes |
+| --- | --- | --- | --- |
+"""
 
 
 
@@ -198,10 +215,9 @@ def is_data_row(line: str) -> bool:
     # Separator rows: | --- | --- | ...
     if re.match(r"^\|\s*:?-+:?\s*\|", line):
         return False
-    # Known header rows
-    if line.startswith("| Task") or line.startswith("| Company"):
-        return False
-    return True
+    # Header rows: the first cell is exactly "Task" (todo_read.is_row, one rule for the
+    # reader and this writer) or "Company". A prefix test hid any to-do starting "Task".
+    return todo_read.is_row(line) and todo_read.first_cell(line) != "Company"
 
 
 def fmt_active(task: str, priority: str, due: str, status: str, notes: str) -> str:
@@ -386,7 +402,15 @@ def cmd_add(args: list[str], todos_path: Path) -> None:
         priority = "Med"
 
     refuse_wrong_weekdays(task, notes)
-    content, lines = load_todos(todos_path)
+    # A new user's first to-do (SU-9, 2026-11-29): no file yet, so `add` starts it. Every
+    # other command still refuses on a missing file.
+    # Absent only: an EXISTING empty file is refused by load_todos, never written over (1.F2).
+    created = not todos_path.exists()
+    if created:
+        content = NEW_TODOS_TEXT
+        lines = content.splitlines()
+    else:
+        content, lines = load_todos(todos_path)
 
     act_start, act_end = find_section(lines, "## Active")
     if act_start == -1:
@@ -404,12 +428,12 @@ def cmd_add(args: list[str], todos_path: Path) -> None:
 
     pos = table_insert_pos(lines, act_start, act_end, is_data_row)
     lines.insert(pos, fmt_active(task, priority, due, "Pending", notes))
-    save_lines(todos_path, lines, content)
+    save_lines(todos_path, lines, content)   # write_atomic makes data/ (md_table.py:54)
 
     result: dict = {
         "status": "ok", "action": "added",
-        "summary": f"Added: {task} [{priority}]",
-        "task": task, "priority": priority, "due": due,
+        "summary": f"Added: {task} [{priority}]" + (f" (created {TODOS_FILE})" if created else ""),
+        "task": task, "priority": priority, "due": due, "created_file": created,
     }
     if warning:
         result["warning"] = warning
@@ -423,7 +447,7 @@ _ROTATION_MARKER = re.compile(r"\[[\w.-]+:\d{4}-\d{2}-\d{2}:[0-9a-f]+\]")
 def recurring_reason(task: str, notes: str, repo_root: Path) -> str:
     """Why this row is a recurring row, or "" if it is not one.
 
-    Spec 090826 section 6, option (a), Nick 2026-10-30: `done` refuses a recurring row,
+    Spec 090826 section 6, option (a), owner ruling, 2026-10-30: `done` refuses a recurring row,
     because closing one without its successor silently retires a lead source. Two
     signals, either is enough:
       - the task matches a `todo_fragment` in data/source-checks.json (the registry
@@ -464,7 +488,9 @@ def cmd_done(args: list[str], todos_path: Path) -> None:
         out_error("Usage: done <task_fragment>")
 
     fragment = args[0].lower()
-    today_str = date.today().strftime("%Y-%m-%d")
+    # The 04:00 logical day every daily tool reads (todo_read.logical_today), so a to-do
+    # closed after midnight counts toward the day being worked, not the calendar date.
+    today_str = todo_read.logical_today().strftime("%Y-%m-%d")
 
     content, lines = load_todos(todos_path)
 
@@ -649,7 +675,7 @@ def cmd_rotate(args: list[str], todos_path: Path) -> None:
     """
     fragment, flags = _parse_rotate_flags(args)
     due = flags["--due"]
-    closed_on = flags.get("--closed-on") or date.today().strftime("%Y-%m-%d")
+    closed_on = flags.get("--closed-on") or todo_read.logical_today().strftime("%Y-%m-%d")
     op_id = flags.get("--op-id") or f"rotate:{closed_on}:{uuid.uuid4().hex[:6]}"
     refuse_wrong_weekdays(flags.get("--notes", ""))
 
@@ -715,7 +741,7 @@ def cmd_withdraw(args: list[str], todos_path: Path) -> None:
         out_error("Usage: withdraw <task_fragment>")
 
     fragment = args[0].lower()
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = todo_read.logical_today().strftime("%Y-%m-%d")
     content, lines = load_todos(todos_path)
 
     # 1) Active section: move the row out, marked Withdrawn.
@@ -913,7 +939,7 @@ def cmd_update(args: list[str], todos_path: Path) -> None:
     # Legacy rows may carry literal pipes in notes; rejoin exactly as cmd_withdraw does.
     notes = " | ".join(cols[4:]) if len(cols) > 4 else "—"
 
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = todo_read.logical_today().strftime("%Y-%m-%d")
     revs: list[str] = []
 
     def _stamp(field_name: str, old: str, new: str) -> None:
@@ -984,7 +1010,7 @@ def cmd_supersede(args: list[str], todos_path: Path) -> None:
     if act_start == -1:
         out_error("Could not find ## Active section in job-todos.md")
 
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = todo_read.logical_today().strftime("%Y-%m-%d")
     matches = []
     for i in range(act_start, act_end):
         if is_data_row(lines[i]):
@@ -1014,7 +1040,7 @@ def cmd_supersede(args: list[str], todos_path: Path) -> None:
 
 def cmd_clear(todos_path: Path) -> None:
     """Move all Done/Withdrawn rows from Active to Completed."""
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = todo_read.logical_today().strftime("%Y-%m-%d")
 
     content, lines = load_todos(todos_path)
 
@@ -1153,7 +1179,7 @@ def cmd_sync(todos_path: Path, pipeline_path: Path, apply: bool = False) -> None
          clause -- origin notes, REOPEN gates, parentheticals -- and those citations are
          not opportunity threads.
     """
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = todo_read.logical_today().strftime("%Y-%m-%d")
 
     pipeline_content = read_file(pipeline_path)
     if not pipeline_content:

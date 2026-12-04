@@ -149,11 +149,49 @@ def test_add_preserves_existing_rows(tmp_path):
 
 
 def test_missing_file_returns_error(tmp_path):
-    """Missing pipeline file returns a JSON error, not a crash."""
-    result, code = run_pipe_write("--repo-root", str(tmp_path), "add", "X", "Y")
+    """A command that changes an existing row still refuses on a missing pipeline file."""
+    result, code = run_pipe_write("--repo-root", str(tmp_path), "update", "X", "Applied")
     assert code != 0
     assert result["status"] == "error"
     assert result["code"] == "file_not_found"
+    assert not (tmp_path / "data/job-pipeline.md").exists()
+
+
+def test_add_creates_missing_pipeline_from_example_header(tmp_path):
+    """A new user's first add creates data/job-pipeline.md (S3 F50): the example's header and
+    table header, none of the example's fictional rows, then the new row."""
+    result, code = run_pipe_write("--repo-root", str(tmp_path), "add", "Acme Health", "Data Analyst")
+    assert code == 0, result
+    assert result["status"] == "ok"
+    assert result.get("created_file") is True
+    text = (tmp_path / "data/job-pipeline.md").read_text(encoding="utf-8")
+    example = (REPO_ROOT / "examples/data/job-pipeline.md").read_text(encoding="utf-8")
+    assert text.startswith("# Job Application Pipeline\n")
+    assert "## Active Pipeline" in text
+    assert "| Company | Role | Stage | Date Updated | Next Action | CV Used | Notes | URL |" in text
+    rows = [ln for ln in text.splitlines() if ln.startswith("| ") and "---" not in ln
+            and not ln.startswith("| Company |")]
+    assert len(rows) == 1 and rows[0].startswith("| Acme Health | Data Analyst | Researching |")
+    example_rows = [ln for ln in example.splitlines() if ln.startswith("| ")
+                    and "---" not in ln and not ln.startswith("| Company |")]
+    assert example_rows, "the example must keep rows for this test to mean anything"
+    for ln in example_rows:
+        assert ln not in text
+    assert "fictional" not in text.lower()
+
+
+def test_add_dry_run_on_missing_file_writes_nothing(tmp_path):
+    result, code = run_pipe_write("--repo-root", str(tmp_path), "--dry-run", "add", "Acme", "PM")
+    assert code == 0, result
+    assert result["dry_run"] is True
+    assert not (tmp_path / "data/job-pipeline.md").exists()
+
+
+def test_add_on_existing_file_reports_no_creation(tmp_path):
+    write_fixture(tmp_path, "data/job-pipeline.md", PIPELINE_MD)
+    result, code = run_pipe_write("--repo-root", str(tmp_path), "add", "Fresh Co", "PM")
+    assert code == 0
+    assert result.get("created_file") is False
 
 
 def test_dry_run_returns_no_file_change(tmp_path):
@@ -313,6 +351,22 @@ def test_remove_moves_to_archived(tmp_path):
     archived_cols = [c.strip() for c in archived_rows[0].strip("|").split("|")]
     assert archived_cols[2] == "Withdrawn"
     assert "Withdrawn" in archived_cols[6]  # date appended to notes
+
+
+def test_remove_stamps_date_updated_with_the_close_date(tmp_path):
+    """Closing a row is a pipeline move, so the archived row's Date Updated is today,
+    not the row's last active date (fixture: 2026-01-01). Nick, 2026-11-25."""
+    from datetime import date
+    write_fixture(tmp_path, "data/job-pipeline.md", PIPELINE_WITH_ROW)
+    result, code = run_pipe_write(
+        "--repo-root", str(tmp_path), "remove", "Acme Corp", "--stage", "Rejected"
+    )
+    assert code == 0, result
+    lines = (tmp_path / "data/job-pipeline.md").read_text(encoding="utf-8").splitlines()
+    archived_start = next(i for i, l in enumerate(lines) if l.strip() == "## Archived")
+    row = next(l for l in lines[archived_start:] if l.startswith("| Acme Corp |"))
+    cols = [c.strip() for c in row.strip("|").split("|")]
+    assert cols[3] == date.today().strftime("%Y-%m-%d")
 
 
 def test_remove_stage_records_the_real_terminal_outcome(tmp_path):
@@ -1127,7 +1181,9 @@ def test_remove_archives_the_row_with_its_cells(tmp_path):
     days |= _s6c_today_window()
     assert code == 0, out
     cols = _s6c_row(tmp_path, "Acme Corp")
-    assert cols[:4] == ["Acme Corp", "Director", "Withdrawn", "2026-01-01"]
+    assert cols[:3] == ["Acme Corp", "Director", "Withdrawn"]
+    # Date Updated becomes the close date on archive (Nick, 2026-11-25), not the old 2026-01-01.
+    assert cols[3] in days
     assert cols[4:6] == ["Call Jane", "cv-acme.pdf"]
     assert cols[6] in {f"warm lead - Withdrawn {d}" for d in days}
     assert cols[7] == "https://acme.example/jobs/1"
@@ -1225,3 +1281,82 @@ def test_pipe_write_imports_as_a_package_module():
     r = subprocess.run([sys.executable, "-c", "import tools.pipe_write"], capture_output=True,
                        text=True, cwd=str(REPO_ROOT), env={**os.environ, "PYTHONIOENCODING": "utf-8"})
     assert r.returncode == 0 and r.stdout == "", r.stderr
+
+
+def test_add_refuses_an_existing_empty_pipeline_file(tmp_path):
+    """An EXISTING 0-byte pipeline is a truncated file, not a new user's first add: refuse it
+    and leave it as found, as scan_jobs does for its cache (Fable r1 1.F2)."""
+    write_fixture(tmp_path, "data/job-pipeline.md", "")
+    result, code = run_pipe_write("--repo-root", str(tmp_path), "add", "Acme", "PM")
+    assert code != 0 and result["code"] == "file_not_found"
+    assert (tmp_path / "data/job-pipeline.md").read_text(encoding="utf-8") == ""
+
+
+def test_new_pipeline_text_refuses_an_example_with_no_table(tmp_path, monkeypatch, capsys):
+    """If the example file is missing or has no table separator, the first add cannot build a
+    header: it refuses with file_not_found instead of writing a file with no table (mutation
+    survivor, line 156)."""
+    sys.path.insert(0, str(TOOLS_DIR))
+    import pipe_write
+    monkeypatch.setattr(pipe_write, "EXAMPLE_PIPELINE", "examples/data/no-such-example.md")
+    with pytest.raises(SystemExit) as exc:
+        pipe_write.new_pipeline_text()
+    assert exc.value.code != 0
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert out["status"] == "error" and out["code"] == "file_not_found"
+
+
+# ===========================================================================
+# SM-2 (skills-maintenance backlog, 2026-12-01): /pipe SKILL.md documents
+# `remove ... --fit-reason "..." --fit-verdict ...` (the fit read captured when
+# a company passes or the user declines, the highest-signal fit-negative), and
+# `pipe_write.py remove` rejected both flags with argparse's "unrecognized
+# arguments". The documented command must run and record the tag.
+# ===========================================================================
+
+def _run_pipe_write_rc(*args):
+    """(returncode, stdout, stderr) without assuming stdout is JSON: argparse
+    errors print plain text to stderr."""
+    proc = subprocess.run(
+        [sys.executable, str(TOOLS_DIR / "pipe_write.py"), *[str(a) for a in args]],
+        capture_output=True, text=True, encoding="utf-8",
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"}, cwd=str(REPO_ROOT),
+    )
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def test_remove_accepts_the_documented_fit_reason_and_fit_verdict(tmp_path):
+    """SM-2: the pipe SKILL.md remove command runs and archives the fit read."""
+    write_fixture(tmp_path, "data/job-pipeline.md", PIPELINE_WITH_ROW)
+    code, out, err = _run_pipe_write_rc(
+        "--repo-root", str(tmp_path), "remove", "Acme Corp", "--stage", "Rejected",
+        "--fit-reason", "comp below floor", "--fit-verdict", "not-fit",
+    )
+    assert code == 0, err
+    assert json.loads(out)["status"] == "ok"
+    lines = (tmp_path / "data/job-pipeline.md").read_text(encoding="utf-8").splitlines()
+    archived_start = next(i for i, l in enumerate(lines) if l.strip() == "## Archived")
+    row = next(l for l in lines[archived_start:] if l.startswith("| Acme Corp |"))
+    cols = [c.strip() for c in row.strip("|").split("|")]
+    assert len(cols) == 8
+    assert cols[2] == "Rejected"
+    assert " not-fit: comp below floor]" in cols[6] and "[fit-reason " in cols[6]
+    assert "Rejected" in cols[6]
+
+
+def test_every_flag_the_pipe_skill_documents_for_remove_is_accepted():
+    """SM-2 drift guard: each --flag in the SKILL.md `pipe_write.py ... remove`
+    command line must appear in `remove --help`, so the doc cannot again name
+    a flag the tool rejects."""
+    import re
+    skill = (REPO_ROOT / ".claude" / "skills" / "pipe" / "SKILL.md").read_text(encoding="utf-8")
+    blocks = re.findall(r"pipe_write\.py --repo-root \. remove[^\n]*(?:\n[ \t]+[^\n]*)*", skill)
+    assert blocks, "pipe SKILL.md no longer shows a remove command"
+    documented = set()
+    for b in blocks:
+        documented |= set(re.findall(r"(--[a-z][a-z-]+)", b))
+    documented.discard("--repo-root")
+    code, out, err = _run_pipe_write_rc("remove", "--help")
+    assert code == 0
+    missing = sorted(f for f in documented if f not in out)
+    assert not missing, f"SKILL.md documents remove flags the tool rejects: {missing}"

@@ -5,19 +5,20 @@ that puts the closed row into ## Completed: no test checked that the row arrived
 These tests compare whole files and whole error payloads.
 """
 import json
-import os
-import subprocess
 import sys
-from datetime import date
 
 import pytest
 
 from conftest import REPO_ROOT, TOOLS_DIR, write_fixture
+from frozen_clock import FROZEN_NOW, run_tool
 
 sys.path.insert(0, str(TOOLS_DIR))
 import todo_write as tw  # noqa: E402
 
-TODAY = date.today().isoformat()
+# `done` stamps the 04:00 logical day; computing the expectation any other way fails
+# every run between midnight and 04:00.
+import todo_read  # noqa: E402
+TODAY = todo_read.logical_today(FROZEN_NOW).isoformat()  # the stamp's own rule, frozen clock
 ACTIVE_HEAD = "| Task | Priority | Due | Status | Notes |\n|---|---|---|---|---|\n"
 DONE_HEAD = "| Task | Priority | Completed | Notes |\n|---|---|---|---|\n"
 FILE = ("# To-Dos\n\n## Active\n\n" + ACTIVE_HEAD +
@@ -29,9 +30,7 @@ FILE = ("# To-Dos\n\n## Active\n\n" + ACTIVE_HEAD +
 
 
 def run(tmp_path, *args):
-    r = subprocess.run([sys.executable, str(TOOLS_DIR / "todo_write.py"), "--repo-root", str(tmp_path), *args],
-                       capture_output=True, text=True, encoding="utf-8",
-                       env={**os.environ, "PYTHONIOENCODING": "utf-8"}, cwd=str(REPO_ROOT))
+    r = run_tool(TOOLS_DIR / "todo_write.py", ["--repo-root", tmp_path, *args], cwd=REPO_ROOT)
     return json.loads(r.stdout.strip().splitlines()[-1]), r.returncode
 
 

@@ -1,5 +1,7 @@
-import json, sys
+import json, sys, time
 from pathlib import Path
+
+from requests.exceptions import ConnectionError as NetworkError
 import sys as _sys
 _sys.path.insert(0, str(Path(__file__).resolve().parent))
 import inbox_lock
@@ -11,6 +13,7 @@ from tools.agent_core import (load_dotenv, make_client, run_agent, _norm_name,
 from tools.agent_discover import struct_to_candidates, load_preset, score_company_candidates
 
 import company_queue
+from tools.career_scanner.company_scorer import band_code  # noqa: E402
 QUEUE_ROOT = _REPO_ROOT   # the queue lives at <root>/tools/.company-queue.json
 SEEN_PATH = _REPO_ROOT / "tools" / ".agent_seen.json"
 INBOX = _REPO_ROOT / "data" / "inbox.md"
@@ -35,9 +38,9 @@ def reconcile_candidates(candidates, pipeline_path):
     `Acme` / `Acme AI` and `Beacon` / `Beacon.ai` passed it.
 
     A name that resolves to any pipeline company, open or closed, is dropped as known:
-    the collector's own policy (load_known_names) is that a company Nick looked at and
+    the collector's own policy (load_known_names) is that a company the user looked at and
     turned down is never re-proposed. A near-match is kept and marked `possible_match`,
-    because whether it is the same company is Nick's call. If the check cannot run,
+    because whether it is the same company is the user's call. If the check cannot run,
     candidates pass through unchanged.
     """
     try:
@@ -85,9 +88,12 @@ def render_inbox_block(record, candidates, today):
             # labelling every flagged company "unverified" reports a verified East Bay
             # address as unverified. Found by cross-model review 2026-09-14 (F2), forty
             # minutes after the flag-surfacing change that introduced it.
-            _LABELS = {"sf": "", "bay": " [Bay, not SF]", "peninsula": " [Peninsula]",
-                       "unknown": " [location unverified]", "excluded": " [out of geo]"}
-            band = c.get("geo_band")
+            # Bands name the user's own policy (data/location.yaml); a band written under
+            # the old codes (sf/peninsula/bay) reads as the new one (band_code).
+            _LABELS = {"home": "", "region": " [region, not home]", "nearby": " [nearby town]",
+                       "remote": " [remote]", "unknown": " [location unverified]",
+                       "excluded": " [out of geo]"}
+            band = band_code(c.get("geo_band"))
             if band in _LABELS:
                 mark = _LABELS[band]
             else:
@@ -121,6 +127,29 @@ def append_inbox(block):
     return written
 
 
+# Gap 14 (wiring-gaps.md, 2026-12-02): the 2026-11-30 weekly run died on one DNS failure
+# resolving the Exa API, a requests ConnectionError, and lost a week of collection. One retry
+# after RETRY_WAIT_S; a second failure ends the run with one line (exit 1), not a traceback.
+RETRY_WAIT_S = 600
+_sleep = time.sleep   # tests replace this
+
+
+class NetworkDown(Exception):
+    """The Agent API was unreachable twice in a row for one preset."""
+
+
+def run_agent_retrying(client, preset):
+    args = (client, preset["query"], preset.get("output_schema"), preset.get("effort", "low"))
+    try:
+        return run_agent(*args)
+    except NetworkError:
+        _sleep(RETRY_WAIT_S)
+    try:
+        return run_agent(*args)
+    except NetworkError as exc:
+        raise NetworkDown(f"{type(exc).__name__}: {str(exc)[:160]}") from None
+
+
 def queue_fresh(preset, entity, candidates, today):
     """Write proposals to the discovery queue (tools/company_queue.py). False on failure,
     so the caller leaves them unseen and the next run proposes them again."""
@@ -144,23 +173,33 @@ def main():
     import yaml
     data = yaml.safe_load(Path(args.presets_file).read_text(encoding="utf-8")) or {}
     seen = read_seen(); summary = {}
-    weights = data.get("scoring_weights")
     known = load_known_names([str(_REPO_ROOT / "data" / "scan-targets.yaml"),
                               str(_REPO_ROOT / "data" / "job-pipeline.md")])
     for name, preset in (data.get("presets") or {}).items():
         if not preset.get("monitor"):
             continue
         entity = preset.get("entity_type", "company")
-        res = run_agent(client, preset["query"], preset.get("output_schema"),
-                        preset.get("effort", "low"))
+        try:
+            res = run_agent_retrying(client, preset)
+        except NetworkDown as exc:
+            # Keep what the presets before this one found, then stop with one line.
+            write_seen(seen)
+            print(f"ERROR: agent_collect: preset {name}: Agent API unreachable after one "
+                  f"retry {RETRY_WAIT_S // 60} min later ({exc}); presets done: "
+                  f"{sorted(summary)}", file=sys.stderr)
+            sys.exit(1)
         if res["status"] != "completed":
             summary[name] = {"status": res["status"]}; continue
         cands = filter_known(struct_to_candidates(res["structured"], entity), known)
         if entity == "company":
+            # Per-preset weights: load_preset merges the preset's own scoring_weights
+            # over the global block. Reading only the global block scored Lane B with
+            # stage 0.5, the axis the 2026-08-06 decision retired (P0 363.F2).
+            _, weights = load_preset(args.presets_file, name)
             cands = reconcile_candidates(cands, PIPELINE)
             cands = score_company_candidates(cands, weights, preset.get("keywords"))
         fresh, updated = diff_unseen(cands, set(seen.get(name, [])))
-        # Decision 3, funnel-intake.md (Nick, 2026-11-06): discovery output goes to the
+        # Decision 3, funnel-intake.md (owner ruling, 2026-11-06): discovery output goes to the
         # queue /standup reads, not the inbox. The inbox was a drain nothing read:
         # 36 unreviewed blocks on 10/19, 44 on 11/17.
         if fresh and not queue_fresh(name, entity, fresh, args.today):

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Pre-push gates for this repo. Two, in order of cost to get wrong.
+# Pre-push gates for this repo. Three, in order of cost to get wrong.
 #
 # 1. PII gate (public remote only). Fires ONLY when pushing to the public remote;
 #    private (the data-backup remote) and upstream pushes are unaffected.
@@ -9,6 +9,8 @@
 #    and counted. Origin: Nick, 2026-09-02, "for all of these important things we
 #    run codex as a verification", which stayed prose and converted at zero until
 #    it lived here.
+# 3. Suite record gate (every remote). Each pushed tip merged onto its base must have a
+#    PASS row from tools/suite_record.py (Nick, 2026-12-02 14:33, ruling 1). No override.
 #
 # Overrides:  PUSH_PII_OVERRIDE=1        (PII false positive)
 #             CODEX_VERIFY_WAIVE="why"   (skip cross-model, recorded)
@@ -34,10 +36,13 @@ case "$remote_url" in
   *claude-job-search-os*)
     # /dev/null for a manual invocation: the guard treats an empty pipe as "not a hook
     # run" and falls back to a working-tree scan, which is the intended manual mode.
+    # "$1" is the remote's name, "$2" the URL being pushed to. Besides each ref's old tip,
+    # the guard excludes only what that URL advertises (review 322.F1); a guard older
+    # than this ignores the arguments.
     if [ -n "$refs" ]; then
-      printf '%s\n' "$refs" | PYTHONIOENCODING=utf-8 python3 "$root/tools/prepush_pii_guard.py" || exit 1
+      printf '%s\n' "$refs" | PYTHONIOENCODING=utf-8 python3 "$root/tools/prepush_pii_guard.py" "$1" "$2" || exit 1
     else
-      PYTHONIOENCODING=utf-8 python3 "$root/tools/prepush_pii_guard.py" < /dev/null || exit 1
+      PYTHONIOENCODING=utf-8 python3 "$root/tools/prepush_pii_guard.py" "$1" "$2" < /dev/null || exit 1
     fi
     ;;
 esac
@@ -120,6 +125,28 @@ while read -r _lref lsha _rref rsha; do
   case "$gate_help" in *--base*) gate_args+=(--base "$base") ;; esac
   printf '%s\n' "$numstat" | PYTHONIOENCODING=utf-8 python3 \
     "$root/tools/cross_model_gate.py" --repo-root "$root" --since "$since" "${gate_args[@]}" || exit 1
+
+  # 3. Suite record (Nick, 2026-12-02 14:33, ruling 1: "suite record required at push").
+  # The pushed tip, merged onto origin/main, must have a PASS row in
+  # tools/.suite-ledger.jsonl, written by `suite_record.py run`. land_branch --merge-push
+  # already records one; this catches a push made any other way. Runs after the
+  # cross-model gate so that gate's own refusals keep their messages. suite_record.py
+  # check exits 0 recorded, 1 not recorded or the merge conflicts, 2 error; anything but
+  # 0 BLOCKS, so a missing or broken suite_record.py fails closed.
+  # The base is origin/main, the base `suite_record.py run` keys its row to (DEFAULT_BASE)
+  # and land_branch's --suite check uses. The per-ref base differs for a branch behind
+  # origin/main, which refused a passing suite (Fable 6db8acf2 F3). Only a clone with no
+  # origin/main falls back to the per-ref base.
+  suite_base="$base"
+  if git rev-parse --verify --quiet "origin/main^{commit}" >/dev/null; then
+    suite_base="origin/main"
+  fi
+  if ! suite_out="$(PYTHONIOENCODING=utf-8 python3 "$root/tools/suite_record.py" \
+        --repo-root "$root" check --tip "$head" --base "$suite_base" 2>&1)"; then
+    printf '\nBLOCKED: no suite PASS row for %s merged onto %s.\n%s\nRun the suite on it first, from its worktree: PYTHONIOENCODING=utf-8 python3 tools/suite_record.py run --branch <branch>\n' \
+      "$head" "$suite_base" "$suite_out" >&2
+    exit 1
+  fi
 done <<REFS
 $refs
 REFS

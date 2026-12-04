@@ -279,3 +279,95 @@ def test_a_denial_with_a_long_embedded_command_is_still_harness():
     text = f"Permission to use Bash with command {cmd} has been denied."
     assert fs.harness_kind(text) == "permission"
     assert fs.derive_surface("Bash", cmd, text) == "harness:permission"
+
+
+# --- L3 unit 1 (swarm 120226): C2, a stdlib, site-packages or excluded-script frame is never
+# the surface. output/swarm-120226/inventory/learning-friction-due.md section 2.1. ---
+
+STDLIB_TB = (
+    "Traceback (most recent call last):\n"
+    '  File "<stdin>", line 3, in <module>\n'
+    '  File "/opt/homebrew/Cellar/python@3.13/3.13.1/Frameworks/Python.framework/Versions/3.13/'
+    'lib/python3.13/json/__init__.py", line 293, in load\n'
+    '  File "/opt/homebrew/Cellar/python@3.13/3.13.1/Frameworks/Python.framework/Versions/3.13/'
+    'lib/python3.13/json/decoder.py", line 355, in raw_decode\n'
+    "json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)\n"
+)
+
+
+def test_c2_user_frame_skips_stdlib_site_packages_frozen_and_excluded():
+    assert fs.user_frame(["/usr/lib/python3.12/json/decoder.py"]) is None
+    assert fs.user_frame(["/x/.venv/lib/python3.12/site-packages/yaml/__init__.py"]) is None
+    assert fs.user_frame(["/repo/tools/log_tool_failure.py"]) is None
+    assert fs.user_frame(["/repo/tools/pipe_write.py",
+                          "/usr/lib/python3.12/json/decoder.py"]) == "pipe_write.py"
+    assert fs.user_frame([]) is None
+
+
+def test_c2_heredoc_stdlib_traceback_is_not_decoder_py():
+    cmd = "python3 - <<'EOF'\nimport json, sys\njson.load(sys.stdin)\nEOF"
+    surface = fs.derive_surface("Bash", cmd, STDLIB_TB)
+    assert surface != "decoder.py"
+    assert surface == "inline:json"
+
+
+def test_c2_inline_c_stdlib_traceback_falls_to_the_import_rule():
+    cmd = 'python3 -c "import json, sys, yaml; json.load(sys.stdin)"'
+    assert fs.derive_surface("Bash", cmd, STDLIB_TB) == "yaml.py"
+
+
+def test_c2_excluded_capture_script_frame_is_not_the_surface():
+    tb = ("Traceback (most recent call last):\n"
+          '  File "<string>", line 1, in <module>\n'
+          '  File "/repo/tools/log_tool_failure.py", line 40, in main\n'
+          "ValueError: bad\n")
+    assert fs.derive_surface("Bash", "python3 -c 'import os'", tb) != "log_tool_failure.py"
+
+
+# --- L3 unit 1 follow-up (replay-38, records #89, #327, #97): a stdlib module named by the
+# import rule is noise, whichever stdlib module it is (sys.stdlib_module_names), not only the
+# 21 in _STDLIB_NOISE. Shapes from the replayed events; paths are generic. ---
+
+PATHLIB_TB = ("Traceback (most recent call last):\n"
+              '  File "<stdin>", line 3, in <module>\n'
+              '  File "/opt/py/lib/python3.14/pathlib/__init__.py", line 787, in read_text\n'
+              "FileNotFoundError: [Errno 2] No such file or directory: '/tmp/x/manifest.json'\n")
+ZIP_TB = ("Exit code 1\nTraceback (most recent call last):\n"
+          '  File "<string>", line 3, in <module>\n'
+          '  File "/opt/py/lib/python3.14/zipfile/__init__.py", line 1453, in __init__\n'
+          "FileNotFoundError: [Errno 2] No such file or directory: 'fixtures/run_a.xlsx'\n")
+EXEC_TB = ("Exit code 1\nTraceback (most recent call last):\n"
+           '  File "<string>", line 5, in <module>\n'
+           '  File "<string>", line 16, in <module>\n'
+           "NameError: name '__file__' is not defined.\n")
+
+
+@pytest.mark.parametrize("cmd,tb,expected", [
+    ("for r in a b; do python3 - \"$r\" <<'EOF'\nimport json, sys, ast, subprocess\n"
+     "from pathlib import Path\nEOF\ndone", PATHLIB_TB, "inline:json"),            # #89 (was ast.py)
+    ('python3 -c "\nimport zipfile,re\nz=zipfile.ZipFile(\'a.xlsx\')\n"', ZIP_TB,
+     "inline:zipfile"),                                                           # #327 (was zipfile.py)
+    ('python3 -c "\nimport importlib.util,sys\nexec(src, ns)\n"', EXEC_TB,
+     "inline:importlib"),                                                         # #97 (was importlib.py)
+])
+def test_any_stdlib_import_is_noise_for_the_import_rule(cmd, tb, expected):
+    assert fs.derive_surface("Bash", cmd, tb) == expected
+
+
+def test_a_third_party_import_still_names_the_module():
+    cmd = 'python3 -c "import json, openpyxl; openpyxl.load_workbook(1)"'
+    tb = ("Traceback (most recent call last):\n  File \"<string>\", line 1, in <module>\n"
+          "TypeError: bad\n")
+    assert fs.derive_surface("Bash", cmd, tb) == "openpyxl.py"
+
+
+def test_c2_a_user_frame_in_the_traceback_beats_the_bodys_imports():
+    """Rule 1 of _attribute_from_body: a real .py in the traceback wins over the first
+    non-stdlib import (mutation survivor, batch B 2026-12-02, line 222)."""
+    tb = ("Traceback (most recent call last):\n"
+          '  File "/repo/tools/pipe_write.py", line 40, in main\n'
+          "ValueError: bad row\n")
+    cmd = "python3 - <<'EOF'\nimport yaml\nimport pipe_write\npipe_write.main()\nEOF"
+    assert fs.derive_surface("Bash", cmd, tb) == "pipe_write.py"
+    cmd_c = 'python3 -c "import yaml, pipe_write; pipe_write.main()"'
+    assert fs.derive_surface("Bash", cmd_c, tb) == "pipe_write.py"

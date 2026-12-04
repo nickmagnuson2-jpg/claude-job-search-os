@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Run second models (Codex, plus Grok and Fable) against work that matters and land the result where something reads it. Use when verifying a plan, a handoff, a build log, or a large code change before pushing; when a push is blocked by the cross-model gate; when a finished document for a named reader (a take-home, brief, deck, page or cover letter) needs an accuracy, usefulness and confidentiality review (tools/reader_review.py); or when Nick says "verify this", "have codex check this", "validate this with codex", "second opinion". Also covers the diverge mode for an independent take on a goal.
+description: Run second models (Codex, plus Grok and Fable) against work that matters and land the result where something reads it. Use when verifying a plan, a handoff, a build log, or a large code change before pushing; when a push is blocked by the cross-model gate; when a finished document for a named reader (a take-home, brief, deck, page or cover letter) needs an accuracy, usefulness and confidentiality review (tools/reader_review.py); or when the user says "verify this", "have codex check this", "validate this with codex", "second opinion". Also covers the diverge mode for an independent take on a goal.
 ---
 
 # /verify
@@ -38,6 +38,12 @@ PYTHONIOENCODING=utf-8 python3 tools/codex_verify.py \
 `--print-only` assembles the prompt without spending a run. `--mode diverge` for the
 independent form.
 
+**A reviewer that is not installed is skipped, said so, and the step continues.** When the
+model's CLI is missing (a user with no Codex or Grok), `codex_verify.py` prints
+`skipped: no key for <provider> (<model>)` and exits 6, writing no ledger row. Tell the user that line,
+run the next model in the step, and never report the skipped one as a clean review. A
+push the gate qualifies still needs its required families; a skip does not count as one.
+
 **Reviewing a plan before any code exists:** omit `--paths`. A verify run refuses a tracked path
 with no diff (and an untracked or missing one), because the ledger would record it as reviewed
 when no diff was sent; gitignored files are exempt. Inline the plan text in `--target`. Naming
@@ -63,7 +69,19 @@ bar, and the next converged in two once the bar was written down. A reviewer ask
 find bypasses with no stopping rule always finds one. Codex refuses bypass-hunting prompts
 under OpenAI's cyber filter, but answers the same review framed as correctness and
 regression against the stated bar. Guard changes need an OpenAI review AND an xAI review to
-clear the gate (`cross_model_gate.py` counts model families), so Fable alone does not.
+clear the gate (`cross_model_gate.py` counts model families), so outside an active review
+exception (below), Fable alone does not.
+
+**Active review exceptions (read the gate, not this file):** the gate can let Fable, the
+author's own family, fill review slots for a dated window after an owner ruling. Each
+window is a constant in `tools/cross_model_gate.py`: `FABLE_STANDIN_UNTIL` (Fable fills
+one slot; at least one family outside Anthropic is still needed) and `FABLE_SOLE_UNTIL`
+(Fable fills every slot, and each push it clears is recorded in the sole ledger). This
+file never types their dates. To see which are active today, read those constants or the
+`GATE:` line `codex_verify.py` prints; when the two disagree with this text, the gate is
+right. Origin: skills-maintenance row SM-25 (the banner and the gate disagreed;
+occurrences 6). A test (`tests/scripts/test_skill_mandatory_steps_l5.py`) fails when a
+new `*_UNTIL` constant is not named here.
 
 ## Reader review: a finished document someone will read
 
@@ -188,7 +206,7 @@ Every run appends a row to `tools/.cross-model-ledger.jsonl`, which has two real
 
 - **`tools/cross_model_gate.py`** — the pre-push gate. A push carrying a governed
   document, a wired hook, or a large/broad code change is BLOCKED unless a verification
-  covers it, or Nick types `CODEX_VERIFY_WAIVE="why" git push`.
+  covers it, or the user types `CODEX_VERIFY_WAIVE="why" git push`.
 - **`/standup`** — surfaces open findings and the running waiver count.
 
 **Findings arrive undispositioned on purpose.** A finding stays open until someone marks
@@ -205,11 +223,12 @@ it. This section holds only what the gate cannot know.
 0. **Choose reviewers against the `GATE:` line, before dispatch.** `codex_verify.py` prints
    to stderr what the gate will demand for `--paths`: the tier, how many families outside
    Anthropic it needs, and whether this run counts. Enforcement machinery needs both
-   `codex` and `grok`, and `fable` never counts toward the total. A review row records
+   `codex` and `grok`; `fable` counts toward the total only inside an active review
+   exception (see "Active review exceptions" above). A review row records
    the tree it read (`tree`); it covers a push only when that equals the pushed tip's
    tree, so a commit after a review voids it unless the tree is unchanged (a message
    amend or same-tree re-commit keeps it). Rows with no `tree` predate 2026-11-16 and
-   are voided by any later commit. Before telling Nick to push, run the gate's dry run
+   are voided by any later commit. Before telling the user to push, run the gate's dry run
    (`cross_model_gate.py --since <newest commit's epoch> --tip <tip sha> --numstat
    <file>`); exit 0 means clear.
 
@@ -224,17 +243,27 @@ it. This section holds only what the gate cannot know.
    a small tool; one P0 in round 2, then one P1 per round from Codex while Grok was clean from
    round 5.
 
+0c. **Before committing a fix for a bypass finding, list the input class (mandatory).** When a
+   review finds that a validator, path check or ref parser lets one spelling through, do not
+   fix only that spelling. First write down every spelling of the same input (absolute and
+   relative paths, doubled separators, symlink and `/proc` aliases, `$HOME` and `~` forms,
+   ref and revision syntaxes, whichever apply), add a failing test for each spelling, and fix
+   them all in one commit. Fixing one spelling per round invites the next round to find the
+   next spelling, and each round's commit voids the reviews before it. Origin:
+   skills-maintenance row SM-26 (three sessions on 2026-11-25 each closed one spelling per
+   round for 3 to 4 rounds; occurrences 4).
+
 1. **Run `/audit-pii` before the last verification round, not after.** The audit commits
    nothing, but a scrub it finds needs a commit, and a commit makes the earlier reviews
    stale: the gate counts a review only if it was recorded at or after the newest commit
    being pushed.
-2. **A real P0 you are not fixing: park it, tell Nick, and stop.** Parking
+2. **A real P0 you are not fixing: park it, tell the user, and stop.** Parking
    (`finding_write.py set <addr> --disposition parked --why ...`) records why it is
-   deferred. It does not unblock the push. A parked P0 blocks until Nick accepts it with
+   deferred. It does not unblock the push. A parked P0 blocks until the user accepts it with
    `finding_write.py accept`. Never run `accept` or set `CODEX_VERIFY_WAIVE` yourself:
-   nothing local can stop you, which is why every push needs Nick's Touch ID. List the
+   nothing local can stop you, which is why every push needs the user's Touch ID. List the
    addresses and reasons for him; he accepts and pushes with `! <command>`.
-3. **Never propose the waiver as the way out.** Nick, 2026-09-23: "I don't want to have
+3. **Never propose the waiver as the way out.** owner ruling, 2026-09-23: "I don't want to have
    to waive anything."
 
 `/standup` lists parked P0s awaiting acceptance by name, and shows every other parked

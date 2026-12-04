@@ -2,6 +2,9 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <!-- install: default -->
+    <!-- That line puts this job in the default set: install.sh loads it on every machine.
+         Jobs without it load only once armed (install.sh, DEFAULT VS OPTIONAL). -->
     <key>Label</key>
     <string>com.nickmagnuson.jobsearch.automation-health</string>
 
@@ -9,7 +12,7 @@
     <array>
         <string>/bin/bash</string>
         <string>-c</string>
-        <string>/opt/homebrew/bin/python3 /Users/mag/Documents/Obsidian/30-projects/job-search/tools/check_automation_health.py --repo-root /Users/mag/Documents/Obsidian/30-projects/job-search --inbox-on-warn</string>
+        <string>__PYTHON__ "__REPO_ROOT__/tools/check_automation_health.py" --repo-root "__REPO_ROOT__" --inbox-on-warn</string>
     </array>
 
     <key>EnvironmentVariables</key>
@@ -40,8 +43,8 @@
     <false/>
 
     <key>StandardOutPath</key>
-    <string>/Users/mag/Documents/Obsidian/30-projects/job-search/tools/launchd/logs/automation-health.log</string>
+    <string>__REPO_ROOT__/tools/launchd/logs/automation-health.log</string>
     <key>StandardErrorPath</key>
-    <string>/Users/mag/Documents/Obsidian/30-projects/job-search/tools/launchd/logs/automation-health.err</string>
+    <string>__REPO_ROOT__/tools/launchd/logs/automation-health.err</string>
 </dict>
 </plist>

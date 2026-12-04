@@ -1,7 +1,7 @@
 # Job Search Goals & Thesis
 <!-- Example data for the fictional candidate "Priya Anand." Copy this structure to your own data/goals.md (gitignored) and fill it in. -->
 
-Last reviewed: 2026-11-07
+Last reviewed: demo
 
 ## Search Thesis
 
@@ -26,6 +26,13 @@ Last reviewed: 2026-11-07
 - Base: $130K–$160K
 - Total comp target (OTE): $230K–$280K
 - Equity: nice-to-have (upside matters, but the variable cash and the patch matter more)
+
+## Non-Negotiables
+
+- Technical selling is valued: the role runs its own deals, not a script.
+- A manager who coaches on live deals, not only on the forecast.
+- The commission plan is shown in writing before the offer, not after.
+- A quota set from real territory data, not a number handed down.
 
 ## Current Phase
 

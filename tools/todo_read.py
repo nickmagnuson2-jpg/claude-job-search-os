@@ -56,13 +56,23 @@ def section_text(content: str, header: str) -> str | None:
     return m.group(1) if m else None
 
 
+def first_cell(line: str) -> str:
+    """The first cell of a table line, stripped ("" for a line with no cell)."""
+    parts = line.split("|")
+    return parts[1].strip() if len(parts) > 2 else ""
+
+
 def is_row(line: str) -> bool:
-    """A table data row: starts with "|", is not a separator, is not the header."""
+    """A table data row: starts with "|", is not a separator, is not the header.
+
+    The header is the line whose first cell is exactly "Task". A prefix test took any
+    to-do whose text starts with "Task" ("Task force follow-up") for the header and
+    dropped it from every count; todo_write.is_data_row calls this function."""
     if not line.startswith("|"):
         return False
     if re.match(r"^\|\s*:?-+:?\s*\|", line):
         return False
-    return not line.startswith("| Task")
+    return first_cell(line) != "Task"
 
 
 def section_row_counts(content: str) -> tuple[int, int]:

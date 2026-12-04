@@ -6,23 +6,23 @@ WHY THIS EXISTS
 On 2026-09-02 Codex found three real defects Claude had missed, then broke a framing
 Claude had already built a tool on, then found that a fix for a silent-loss defect had
 REBUILT the same defect class and was losing roles live. Three for three on finding
-something the author could not see. Nick's conclusion, the same day: "I want to make
+something the author could not see. The user's conclusion, the same day: "I want to make
 sure that for all of these important things we run codex as a verification."
 
 That was recorded as a decision, and by this repo's own enforcement rule a decision is
-not a tier. The proof arrived the next morning: the verification ran only because Nick
+not a tier. The proof arrived the next morning: the verification ran only because the user
 asked for it again, in a message. "Written down and followed" is not built.
 
 WHAT THIS IS
 ------------
 The third tier from CLAUDE.md's ladder -- a check a gate reads. It fires at PUSH, not
 at commit: pushing is the outward-facing act, it is already where the PII gate makes
-Nick stop, and commits are far too frequent to carry a judgement call without becoming
+the user stop, and commits are far too frequent to carry a judgement call without becoming
 noise.
 
 WHY THE WAIVER IS AN ENV VAR AND NOT A FIELD
 --------------------------------------------
-Nick, 2026-09-03, on what keeps this from becoming a checkbox: "As long as it's always
+The owner's ruling, 2026-09-03, on what keeps this from becoming a checkbox: "As long as it's always
 something I need to think about whether or not I want to have codex run a validation,
 then that's how it doesn't become theater." A waiver written into a file acquires a
 default value, and a default is the opposite of a decision. An env var on the push is
@@ -38,6 +38,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -46,6 +47,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import inbox_lock  # noqa: E402
+import vault_paths  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LEDGER_NAME = ".cross-model-ledger.jsonl"
@@ -75,7 +77,7 @@ HOOK_RE = re.compile(r"^tools/(check_|prepush_)|_guard\.py$")
 # tools/cross_model_gate.py -- the file that DECIDES what needs review -- sat at tier 1,
 # and an ordinary 60-line edit to it did not qualify for the gate at all. The gate
 # exempted its own decision engine, and whether a file was protected depended on what it
-# happened to be called. Found by cross-model review (F1, P0) after Nick said a change
+# happened to be called. Found by cross-model review (F1, P0) after the user said a change
 # here had a high blast radius and the code disagreed with him. It was wrong.
 #
 # LISTED, not matched. These four share nothing in their names, and a regex contorted to
@@ -102,7 +104,7 @@ def is_enforcement_asset(path: str) -> bool:
 CODE_RE = re.compile(r"^(tools/|\.claude/skills/).*\.(py|sh)$")
 
 # --- BLAST RADIUS ------------------------------------------------------------
-# Nick, 2026-09-06, choosing the tiering axis: "the latter is blast radius."
+# The owner's ruling, 2026-09-06, choosing the tiering axis: "the latter is blast radius."
 #
 # Diff SIZE was the wrong measure and had been from the start. A three-line edit to a
 # Hard Rule outranks a four-hundred-line test refactor, and the old gate scored it the
@@ -140,7 +142,7 @@ BLAST_RULES: list[Rule] = [
     # qualifies() reads, so classification and qualification cannot disagree.
     Rule(3, is_enforcement_asset,
          "changes enforcement machinery (a wired hook, a guard, or the gate itself)"),
-    # T3 -- reaches a person outside the repo, or Nick's mouth in a live room, or
+    # T3 -- reaches a person outside the repo, or the user's mouth in a live room, or
     # silently governs every future session. Wrong here is expensive and invisible.
     Rule(3, re.compile(
         r"(^|/)CLAUDE\.md$"
@@ -221,7 +223,7 @@ TIER_MODELS = {0: 0, 1: 1, 2: 2, 3: 2}
 # activation step, deliberately one line.
 #
 # WHY THIS BOUND EXISTS. Requiring two models while one is wired would block every
-# tier-2 push permanently, and a gate that can only be waived is the theatre Nick named
+# tier-2 push permanently, and a gate that can only be waived is the theatre the user named
 # as the thing to avoid when he agreed to build this. So the requirement is
 # min(what the tier wants, what exists). The tier is still COMPUTED and RECORDED at full
 # strength, so the shortfall is visible rather than silently absent.
@@ -253,19 +255,74 @@ AUTHOR_FAMILY = "anthropic"
 # Duplicated deliberately rather than imported from codex_verify.MODELS: that import
 # would be circular, since codex_verify imports this module. A parity test pins them.
 LEGACY_MODEL_FAMILIES = {"codex": "openai", "grok": "xai", "fable": "anthropic"}
+# Labels that name a provider's model but are not a wired CLI, so they cannot sit in the
+# map above (its parity test requires every key to be wired). Without this, a row
+# labelled gpt5 with no family counted as a family of its own (parked 34.F3).
+LABEL_ALIASES = {"gpt5": "openai"}
 
-# TEMPORARY EXCEPTION, Nick 2026-10-30: Grok (xai) hit its provider usage limit, which resets
-# when the monthly cycle ends on 2026-11-12, and Nick chose not to buy more. Until then the
-# author family (Fable) may fill ONE of the slots a tier demands, but at least one family
-# OUTSIDE the author's is still required, so Fable alone never clears a push. Every push
-# that relies on it says so in the gate message. The date is the expiry: from 2026-11-13
-# the normal rule applies again with nothing to revert. Delete this block after that.
-FABLE_STANDIN_UNTIL = date(2026, 11, 12)
+# GROK-OUTAGE EXCEPTION. While Grok (xai) is out of quota, the author family (Fable) may
+# fill ONE of the slots a tier demands, but at least one family OUTSIDE the author's is
+# still required, so Fable alone never clears a push. Every push that relies on it says so
+# in the gate message. The date is the expiry: the day after it, the normal rule applies
+# again with nothing to revert. Each outage needs the user's words to move the date:
+#   2026-10-30: monthly limit, resets 2026-11-12 (the user chose not to buy more).
+#   2026-11-26: weekly limit hit 00:31, resets about 11-28; the user chose "Fable for brief
+#               AND branches" (orchestration.md RULING, 11-26). launch_swarm reads it too.
+#   2026-11-28: this time Codex (openai) is out, weekly limit until 2026-11-30 19:36, so
+#               the pair is Grok (xai) plus Fable, still one family outside the author's.
+#               Owner ruling: "the Fable stand-in should be until 11:30" (orchestration.md
+#               RULING, 11-28; Grok prompts are PII-scanned first, codex_verify pii_gate).
+#   2026-11-29: Grok hit its weekly limit too (resets in 6 days) while Codex was still out,
+#               so no family outside Anthropic was left. The owner picked "Fable fills BOTH
+#               review slots until 12-05" over buying credits (orchestration.md RULING,
+#               2026-11-29 10:46). Both dates below end 2026-12-05; on 2026-12-06 the
+#               normal rule (no stand-in) returns. The change to this file could itself be
+#               reviewed only by Fable. Every push cleared by Fable alone is recorded in
+#               SOLE_LEDGER so that week's Fable-only reviews can be counted later.
+FABLE_STANDIN_UNTIL = date(2026, 12, 5)
+# Sole-reviewer window: while active, the author family's row covers every slot a path
+# needs, with no family from outside. Separate from the one-slot stand-in above, so the
+# one-slot rule ("Fable fills one slot, never all") still holds wherever this is off.
+FABLE_SOLE_UNTIL = date(2026, 12, 5)
+SOLE_LEDGER = Path("tools") / ".cross-model-ledger-fable-sole.jsonl"
+# Set by land_branch.preview_gate, which runs the real pre-push hook in a throwaway worktree
+# for a push that has not happened (merge-push previews, `land_branch check`, --dry-run).
+# It suppresses only the sole RECORD, never the verdict (Fable standin-1205 r2 F1).
+PREVIEW_ENV = "CROSS_MODEL_GATE_PREVIEW"
 
 
 def fable_standin_active(today: date | None = None) -> bool:
     """True while the Grok-outage exception lets the author family fill one slot."""
     return (today or date.today()) <= FABLE_STANDIN_UNTIL
+
+
+def fable_sole_active(today: date | None = None) -> bool:
+    """True while the 2026-11-29 ruling lets the author family fill every slot."""
+    return (today or date.today()) <= FABLE_SOLE_UNTIL
+
+
+def sole_ledger_root(repo_root: Path) -> Path:
+    """Where the sole record lives: the main checkout, even when the gate runs from a linked
+    worktree (land_branch pushes from a throwaway one, deleted after the push; Fable
+    standin-1205 F1). Falls back to repo_root when main cannot be placed: a record in the
+    wrong place beats none, and the record never changes the verdict."""
+    try:
+        return main_checkout_of(repo_root) or Path(repo_root)
+    except (RuntimeError, OSError):
+        return Path(repo_root)
+
+
+def record_sole(repo_root: Path, tip: str | None, paths: list[str], kind: str) -> None:
+    """Append one row per PUSH cleared by Fable alone, in the main checkout's sole ledger.
+    Never raises: the record is for counting later, and a write failure must not change the
+    push decision."""
+    row = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "kind": kind,
+           "tip": tip, "paths": sorted(set(paths)), "until": FABLE_SOLE_UNTIL.isoformat()}
+    try:
+        with open(sole_ledger_root(repo_root) / SOLE_LEDGER, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row) + "\n")
+    except OSError:
+        pass
 
 
 def models_required(tier: int) -> int:
@@ -285,17 +342,19 @@ def row_model(row: dict) -> str:
     field keep counting as the one perspective they were rather than becoming
     uncountable and blocking every push they used to clear.
     """
+    # Lower-cased: "OpenAI" and "openai" are one provider, and counting them as two let one
+    # provider clear a two-family tier (parked 924.F2).
     fam = row.get("family")
     if isinstance(fam, str) and fam.strip():
-        return fam.strip()
+        return fam.strip().lower()
     label = row.get("model")
-    label = label.strip() if isinstance(label, str) and label.strip() else DEFAULT_MODEL
+    label = label.strip().lower() if isinstance(label, str) and label.strip() else DEFAULT_MODEL
     # Map the label INTO the family namespace. Returning it raw was a P0 (grok, F1,
     # 2026-09-07): a legacy row {model: codex} returned "codex" while a current row
     # {family: openai} returned "openai", so one provider counted twice and cleared a
     # tier-3 push. Two namespaces in one set is the same label-counting defect the
     # family field was added to remove.
-    return LEGACY_MODEL_FAMILIES.get(label, label)
+    return LEGACY_MODEL_FAMILIES.get(label) or LABEL_ALIASES.get(label, label)
 
 
 @dataclass
@@ -327,7 +386,7 @@ def qualifies(changes: list[tuple[str, int, int]]) -> Verdict:
 
     Deliberately NOT "everything qualifies". If the gate fires on every push the waiver
     becomes a reflex keystroke and the whole mechanism is theatre -- which is the
-    specific failure Nick named when he agreed to build it.
+    specific failure the user named when he agreed to build it.
     """
     paths = [p for p, _a, _r in changes]
     tier, tier_paths, tier_reason = classify(paths)
@@ -391,6 +450,65 @@ def read_ledger_with_health(repo_root: Path) -> tuple[list[dict], int]:
     return rows, corrupt
 
 
+def main_checkout_of(repo_root: Path) -> Path | None:
+    """The main checkout when repo_root is a linked worktree; None when it is not one.
+    Raises RuntimeError when a linked worktree's main checkout cannot be placed.
+
+    A fail-closed wrapper over vault_paths.main_checkout, the one locator (11-26 S4): that
+    function falls back to `root` on any failure, which suits a hook, but here a fallback
+    would read this worktree's own ledger as main's and let a push through, so a linked
+    worktree it cannot place raises instead. Used by read_gate_ledger and the preview."""
+    root = Path(repo_root).resolve()
+    if not (root / ".git").is_file():
+        return None
+    main = Path(vault_paths.main_checkout(root)).resolve()
+    if main == root:
+        raise RuntimeError(f"cannot place the main checkout of linked worktree {root}")
+    return main
+
+
+def read_gate_ledger(repo_root: Path) -> tuple[list[dict], int, str]:
+    """The rows the push gate judges: this checkout's ledger, plus, from a linked worktree,
+    the main checkout's (S2d, 2026-11-25).
+
+    WHY. The gate run from a branch's worktree read only that worktree's copy. A review run
+    from ANOTHER worktree at the same tree reached its own copy and main's mirror, never
+    this one, so the push was refused and both reviews were repeated (S5, tree 734f1e8f).
+    main's ledger is the copy codex_verify mirrors every review into and finding_write keeps
+    in step, dispositions included, so reading it is enough; nothing is copied. When a
+    main row is this worktree's own run's mirror (codex_verify.is_mirror_of), the
+    worktree's own row wins.
+
+    FAILS CLOSED: if main's ledger cannot be located, is missing or cannot be read, one
+    unreadable line is counted, which blocks, and the third value says why."""
+    rows, corrupt = read_ledger_with_health(repo_root)
+    try:
+        main = main_checkout_of(repo_root)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+        return rows, corrupt + 1, f"the main checkout's ledger could not be located ({e})"
+    if main is None:
+        return rows, corrupt, ""
+    if not ledger_path(main).is_file():
+        return rows, corrupt + 1, f"the main checkout's ledger is missing ({ledger_path(main)})"
+    try:
+        main_rows, main_corrupt = read_ledger_with_health(main)
+    except (OSError, UnicodeDecodeError) as e:
+        return rows, corrupt + 1, f"the main checkout's ledger cannot be read ({e})"
+    # A main row is dropped only when it is this worktree's own run's mirror, judged by
+    # codex_verify.is_mirror_of: the identity plus the mirror's worktree and run number
+    # (Codex 11-27 1656.F1 and s2d 5.F1: a key without them let a distinct main run in the
+    # same second be dropped with its open P0). Imported here, as finding_write does,
+    # because codex_verify imports this module.
+    import codex_verify as cv
+    runs = cv.worktree_runs(repo_root)
+    # A waiver clears only its own push (land_branch.collect_backfill states the same rule):
+    # main's waiver rows never reach a worktree push (Fable 11-26 F1).
+    merged = rows + [r for r in main_rows
+                     if not cv.is_mirror_of(r, repo_root, runs) and not r.get("waived")]
+    note = f"the main checkout's ledger has {main_corrupt} unreadable line(s)" if main_corrupt else ""
+    return merged, corrupt + main_corrupt, note
+
+
 def read_ledger(repo_root: Path) -> list[dict]:
     """Rows, or a raise-free empty list. Callers MUST distinguish empty from satisfied."""
     return read_ledger_with_health(repo_root)[0]
@@ -405,7 +523,7 @@ def row_is_usable(row: dict) -> bool:
     codex_verify.py recorded `rc` and `report_written` and check() read neither.
     Found by cross-model review 2026-09-03 (F5).
 
-    A waiver is usable by design: it is a decision Nick typed, not a run that failed.
+    A waiver is usable by design: it is a decision the user typed, not a run that failed.
 
     THE DISTINCTION THAT MATTERS: "provenance recorded, and it says the run failed" is
     not the same as "no provenance recorded at all". F5 is about the first. Treating the
@@ -540,7 +658,7 @@ def summary(repo_root: Path) -> str:
         # function did until 2026-09-07. Reasons are truncated because they are written
         # to be read at the ledger, not in a daily brief.
         # P0s awaiting acceptance come first and by name: they are blocking pushes now
-        # and accepting them is Nick's decision. Legacy acceptances are counted, not listed; the
+        # and accepting them is the user's decision. Legacy acceptances are counted, not listed; the
         # 2026-10-14 grandfathering would otherwise put ~100 rows in every brief.
         import finding_write
 
@@ -555,7 +673,7 @@ def summary(repo_root: Path) -> str:
         legacy = [f for f in parked
                   if f.get("accepted_by") == finding_write.LEGACY_ACCEPTOR]
         if waiting:
-            lines.append(f"\n{len(waiting)} parked P0(s) BLOCKING pushes until Nick "
+            lines.append(f"\n{len(waiting)} parked P0(s) BLOCKING pushes until the user "
                          f"accepts (`! ... finding_write.py accept <addr> --why ...`):")
             for f in waiting:
                 _render(f)
@@ -604,7 +722,83 @@ def tip_tree(repo_root: Path, tip: str | None) -> str | None:
     return tree if out.returncode == 0 and _SHA_RE.match(tree) else None
 
 
-def families_cover(fams: set, need: int, standin_used: list, pth: str) -> bool:
+def blob_ids(repo_root: Path, specs) -> dict:
+    """`<rev>:<path>` -> blob id, or None when git cannot place a blob there.
+
+    One `git cat-file --batch-check` for every spec. None covers nothing: a path missing
+    at that rev, a rev that does not resolve, a non-blob entry, a spec with a newline
+    (the batch protocol is line-based), or any git failure. S12, 11-29 swarm.
+    """
+    specs = list(dict.fromkeys(specs))
+    out = {s: None for s in specs}
+    ask = [s for s in specs if "\n" not in s and "\r" not in s]
+    if not ask:
+        return out
+    import subprocess
+    try:
+        r = subprocess.run(["git", "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+                           cwd=str(repo_root), input="\n".join(ask) + "\n",
+                           capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return out
+    lines = r.stdout.splitlines()
+    if r.returncode != 0 or len(lines) != len(ask):
+        return out
+    for spec, line in zip(ask, lines):
+        parts = line.split()
+        if len(parts) == 2 and parts[1] == "blob" and _SHA_RE.match(parts[0]):
+            out[spec] = parts[0]
+    return out
+
+
+def blob_coverage(repo_root: Path, rows, target: str | None, target_tree: str | None,
+                  paths) -> tuple[dict, dict]:
+    """Coverage of `paths` at commit `target` from tree rows of OTHER trees, by content.
+
+    A usable row whose `tree` differs from `target_tree` covers path p when the blob at
+    `<row tree>:p` equals the blob at `<target>:p`, both present (S12, 11-29 swarm). Tree
+    keying alone voided reviews of byte-identical files whenever any later commit landed;
+    four tonight, a Grok + Fable pair each. Fails closed: a changed blob, a path missing
+    at the target (a deletion still needs the exact tree), and a row tree git cannot
+    resolve all cover nothing. Prior art: S1's mutation-record freshness by blob,
+    df18d962 (tools/design_checklist.py changed_paths).
+
+    Returns ({path: {model}}, {index into rows: the paths that row covered}).
+
+    The row's tree object must still exist. codex_verify records a `git stash create`
+    tree for a dirty checkout, which nothing references, so `git gc` can prune it
+    (default prune window two weeks); after that the row matches only by exact tree.
+    That fails closed (an over-block, never a pass). Source fix, parked: codex_verify
+    records a ref for the stash tree (Fable r1 F3 on eaf4da0d).
+    """
+    if not target or not target_tree:
+        return {}, {}
+    want = set(paths)
+    pairs = []
+    for i, row in enumerate(rows):
+        tree = row.get("tree")
+        if not (row_is_usable(row) and isinstance(tree, str) and _SHA_RE.match(tree)
+                and tree != target_tree):
+            continue
+        for pth in row.get("paths") or []:
+            if isinstance(pth, str) and pth in want:
+                pairs.append((i, tree, pth))
+    if not pairs:
+        return {}, {}
+    ids = blob_ids(repo_root, [f"{t}:{p}" for _i, t, p in pairs]
+                   + [f"{target}:{p}" for p in {p for _i, _t, p in pairs}])
+    cov: dict[str, set[str]] = {}
+    used: dict[int, set[str]] = {}
+    for i, tree, pth in pairs:
+        have = ids.get(f"{target}:{pth}")
+        if have is not None and ids.get(f"{tree}:{pth}") == have:
+            cov.setdefault(pth, set()).add(row_model(rows[i]))
+            used.setdefault(i, set()).add(pth)
+    return cov, used
+
+
+def families_cover(fams: set, need: int, standin_used: list, pth: str,
+                   sole_used: list | None = None) -> bool:
     """Enough distinct families, AND at least one from outside the author's.
 
     The second condition is what keeps a same-family verifier additive. Without it,
@@ -629,21 +823,29 @@ def families_cover(fams: set, need: int, standin_used: list, pth: str) -> bool:
             and len(outside) + 1 >= need):
         standin_used.append(pth)
         return True
+    # Sole-reviewer window (see FABLE_SOLE_UNTIL): no outside family is reachable, so the
+    # author family covers every slot. Recorded by the caller through sole_used.
+    if fable_sole_active() and AUTHOR_FAMILY in fams:
+        if sole_used is not None:
+            sole_used.append(pth)
+        return True
     return False
 
 
 def check(repo_root: Path, changes: list[tuple[str, int, int]],
-          since: float, tip: str | None = None) -> Verdict:
+          since: float, tip: str | None = None, record: bool = False) -> Verdict:
     """Block a qualifying push that no verification covers.
 
-    TWO KEYS, chosen per row (Nick, 2026-11-16: "Tree hash").
+    TWO KEYS, chosen per row (owner ruling, 2026-11-16: "Tree hash").
 
     A row carrying a `tree` field covers the push only when that tree equals the pushed
     tip's tree (`tip`, resolved here). Time is ignored for it: identical tree means the
     reviewer saw exactly the content being pushed, so a re-commit or a message amend
-    after the review no longer voids it. A tree that differs, is null, or cannot be
-    compared (no `tip`, or a tip that does not resolve) covers NOTHING, however recent
-    the row. Fails closed.
+    after the review no longer voids it. A row of a DIFFERENT tree still covers each path
+    whose blob there equals the tip's blob (blob_coverage, S12 11-29 swarm), so a later
+    commit voids only the reviews of the files it changed. A null tree, no `tip`, a tip
+    or row tree that does not resolve, a changed blob, or a path missing at the tip
+    covers NOTHING, however recent the row. Fails closed.
 
     A row WITHOUT `tree` is legacy and keeps the committer-time rule: `since` is the
     epoch time of the NEWEST commit being pushed, and a verification that predates the
@@ -680,14 +882,15 @@ def check(repo_root: Path, changes: list[tuple[str, int, int]],
     # Every path that CAUSED qualification must be covered. Coverage accumulates across
     # rows, so two focused reviews still clear a push that spans both.
     required = set(v.triggers or changed)
-    rows, corrupt = read_ledger_with_health(repo_root)
+    rows, corrupt, note = read_gate_ledger(repo_root)
 
     if corrupt:
         v.blocked = True
         v.changed = sorted(changed)
         v.message = (
             f"This push {v.reason}.\n"
-            f"The ledger has {corrupt} unreadable line(s), so its coverage is unknown "
+            + (f"{note}.\n" if note else "")
+            + f"The ledger has {corrupt} unreadable line(s), so its coverage is unknown "
             f"and it cannot be trusted to clear anything.\n\n"
             f"  Inspect:   tools/{LEDGER_NAME}\n"
             f"  Or waive:  CODEX_VERIFY_WAIVE='<why>' git push\n")
@@ -709,15 +912,23 @@ def check(repo_root: Path, changes: list[tuple[str, int, int]],
         """
         return bool(required & set(row.get("paths") or []))
 
-    for row in rows:
+    by_blob, blob_paths = blob_coverage(repo_root, rows, tip, pushed_tree, required)
+    for pth, models in by_blob.items():
+        covered.setdefault(pth, set()).update(models)
+    for i, row in enumerate(rows):
         if not row_is_usable(row):
             failed += _relevant(row)
             continue
         if "tree" in row:
-            # Tree-keyed: same final tree or nothing. Time is not consulted.
+            # Tree-keyed: same final tree covers every path it names; another tree covers
+            # only the paths whose blob is unchanged (blob_coverage, S12). Time is not
+            # consulted.
             reviewed = row["tree"]
             if not (pushed_tree and isinstance(reviewed, str) and reviewed == pushed_tree):
-                other_tree += _relevant(row)
+                # Noted unless the blob match covered every required path it names, so
+                # a partly covered row still explains the path it left (Fable r1 F4).
+                if not (required & set(row.get("paths") or [])) <= blob_paths.get(i, set()):
+                    other_tree += _relevant(row)
                 continue
             for pth in row.get("paths") or []:
                 covered.setdefault(pth, set()).add(row_model(row))
@@ -742,9 +953,10 @@ def check(repo_root: Path, changes: list[tuple[str, int, int]],
     # failure this gate exists to defeat, so they count once.
     need = max(1, v.need_models)
     standin_used: list[str] = []
+    sole_used: list[str] = []
 
     def path_is_covered(pth: str) -> bool:
-        return families_cover(covered.get(pth, set()), need, standin_used, pth)
+        return families_cover(covered.get(pth, set()), need, standin_used, pth, sole_used)
 
     missing = sorted(p for p in required if not path_is_covered(p))
     # EVERY CHANGED PATH, not the trigger set. `required` is narrowed to the highest-tier
@@ -758,6 +970,12 @@ def check(repo_root: Path, changes: list[tuple[str, int, int]],
         if standin_used:
             v.message += (f"; NOTE: {len(standin_used)} path(s) cleared with Fable standing in "
                           f"for Grok (exception until {FABLE_STANDIN_UNTIL.isoformat()})")
+        if sole_used:
+            v.message += (f"; NOTE: {len(sole_used)} path(s) cleared with Fable as sole reviewer "
+                          f"(no outside family; until {FABLE_SOLE_UNTIL.isoformat()}; recorded in "
+                          f"{SOLE_LEDGER})")
+            if record:   # only the real push records; previews (suite_record) do not
+                record_sole(repo_root, tip, sole_used, "check")
         return v
 
     v.blocked = True
@@ -790,14 +1008,15 @@ def check(repo_root: Path, changes: list[tuple[str, int, int]],
         f"{f' (+{len(missing) - 6} more)' if len(missing) > 6 else ''}\n\n"
         f"  Run one:   PYTHONIOENCODING=utf-8 python3 tools/codex_verify.py \\\n"
         f"               --target '<what to check>' --paths {suggest}\n"
-        f"  Or Nick waives:  CODEX_VERIFY_WAIVE='<why>' git push\n\n"
+        f"  Or the user waives:  CODEX_VERIFY_WAIVE='<why>' git push\n\n"
         f"A waiver is recorded and counted; /standup surfaces the running total."
         + (f"\n\nAlso: {_p0_block_text(blocking)}" if blocking else ""))
     return v
 
 
-def check_chain(repo_root: Path, base: str, tip: str | None) -> Verdict | None:
-    """The gate for a push of merge commits (Nick, 2026-11-18: "No PRs").
+def check_chain(repo_root: Path, base: str, tip: str | None,
+                record: bool = False) -> Verdict | None:
+    """The gate for a push of merge commits (owner ruling, 2026-11-18: "No PRs").
 
     land_branch.py --merge-push builds M1 = merge(main, b1), M2 = merge(M1, b2), ...
     Nobody reviews a merge tree; each branch was reviewed at its own tip. So when
@@ -826,7 +1045,7 @@ def check_chain(repo_root: Path, base: str, tip: str | None) -> Verdict | None:
     except merge_chain.ChainError:
         return None
     except merge_chain.GitError as e:
-        # Grok 10.F3 (Nick, 2026-11-21, option A): a git failure says nothing about
+        # Grok 10.F3 (owner ruling, 2026-11-21, option A): a git failure says nothing about
         # whether this is a chain. Falling back to check() gave the wrong verdict on a
         # chain whose net diff is empty, so it blocks.
         v = Verdict(qualified=True, reason="may be a chain of merge commits")
@@ -843,10 +1062,10 @@ def check_chain(repo_root: Path, base: str, tip: str | None) -> Verdict | None:
         v.message = f"This push is a merge chain, but its diff could not be read: {e}"
         return v
     v.changed = changed
-    rows, corrupt = read_ledger_with_health(repo_root)
+    rows, corrupt, note = read_gate_ledger(repo_root)
     if corrupt:
         v.blocked = True
-        v.message = (f"This push {v.reason}.\nThe ledger has {corrupt} unreadable "
+        v.message = (f"This push {v.reason}.\n{(note + '.\n') if note else ''}The ledger has {corrupt} unreadable "
                      f"line(s), so its coverage is unknown and it cannot be trusted to "
                      f"clear anything.\n\n  Inspect:   tools/{LEDGER_NAME}\n"
                      f"  Or waive:  CODEX_VERIFY_WAIVE='<why>' git push\n")
@@ -874,6 +1093,7 @@ def check_chain(repo_root: Path, base: str, tip: str | None) -> Verdict | None:
 
     gaps: list[str] = []
     standin_used: list[str] = []
+    sole_used: list[str] = []
     for m, changes in per_merge:
         mv = qualifies(changes)
         mine = {p for p, _a, _r in changes}
@@ -883,9 +1103,15 @@ def check_chain(repo_root: Path, base: str, tip: str | None) -> Verdict | None:
                    whole.need_models if shared else 0)
         tier = max(mv.tier if mv.qualified else 0, whole.tier if shared else 0)
         branch_tree = tip_tree(repo_root, m.p2)
-        cov = by_tree.get(branch_tree, {}) if branch_tree else {}
+        cov = {p: set(ms) for p, ms in (by_tree.get(branch_tree, {}) if branch_tree
+                                        else {}).items()}
+        # Same branch-tip content, reviewed on another tree (S12): a tests-only commit
+        # after the review no longer voids the rows of the files it did not touch.
+        for p, ms in blob_coverage(repo_root, rows, m.p2, branch_tree, required)[0].items():
+            cov.setdefault(p, set()).update(ms)
         missing = sorted(p for p in required
-                         if not families_cover(cov.get(p, set()), need, standin_used, p))
+                         if not families_cover(cov.get(p, set()), need, standin_used, p,
+                                               sole_used))
         if missing:
             gaps.append(f"  merge {m.sha[:8]} (branch tip {m.p2[:8]}, tier {tier}, "
                         f"{need} model(s)): " + ", ".join(missing[:6])
@@ -901,6 +1127,12 @@ def check_chain(repo_root: Path, base: str, tip: str | None) -> Verdict | None:
         if standin_used:
             v.message += (f"; NOTE: {len(standin_used)} path(s) cleared with Fable standing "
                           f"in for Grok (exception until {FABLE_STANDIN_UNTIL.isoformat()})")
+        if sole_used:
+            v.message += (f"; NOTE: {len(sole_used)} path(s) cleared with Fable as sole reviewer "
+                          f"(no outside family; until {FABLE_SOLE_UNTIL.isoformat()}; recorded in "
+                          f"{SOLE_LEDGER})")
+            if record:
+                record_sole(repo_root, tip, sole_used, "chain")
         return v
     v.blocked = True
     parts = [f"This push {v.reason}."]
@@ -909,7 +1141,7 @@ def check_chain(repo_root: Path, base: str, tip: str | None) -> Verdict | None:
                      + "\n".join(gaps)
                      + "\n\n  Review the branch at that tip: tools/codex_verify.py "
                      "--paths <paths>, run in the branch's worktree.\n"
-                     "  Or Nick waives:  CODEX_VERIFY_WAIVE='<why>' git push")
+                     "  Or the user waives:  CODEX_VERIFY_WAIVE='<why>' git push")
     if blocking:
         parts.append(_p0_block_text(blocking))
     v.message = "\n".join(parts)
@@ -929,17 +1161,87 @@ def open_p0_against(repo_root: Path, required: set) -> list[dict]:
     unanswered finding. Only P0 blocks; P1s are carried, per the pre-lock rule.
     Addressing comes from finding_write.collect(), the one scheme `set` accepts.
 
-    A PARKED P0 BLOCKS until Nick accepts it (2026-10-14). Until then this asked for
+    A PARKED P0 BLOCKS until the user accepts it (2026-10-14). Until then this asked for
     `only_open`, which drops every finding with any disposition, so `parked` cleared a
     P0 exactly as `fixed` did while parked_findings() below calls it unpaid debt. The
     agent could park and push in one motion, and 102 P0s were parked that way. Now
-    parking records the deferral, and `finding_write.py accept`, which is Nick's to run,
+    parking records the deferral, and `finding_write.py accept`, which is the user's to run,
     records that the debt may ship. Nothing local enforces that; his Touch ID on every
     push does (2026-10-15).
     """
     import finding_write
-    return [f for f in finding_write.collect(repo_root, severity="P0")
-            if required & set(f["paths"]) and blocks_push(f)]
+    found = finding_write.collect(repo_root, severity="P0")
+    # From a linked worktree, main's mirror too (S2d, read_gate_ledger): a P0 open only in
+    # main still blocks; a run this worktree holds is judged from its own copy. If main
+    # cannot be placed, check() already blocks through read_gate_ledger's corrupt count.
+    try:
+        main = main_checkout_of(repo_root)
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        main = None
+    if main is not None and ledger_path(main).is_file():
+        # A main P0 is dropped only when its row is this worktree's own run's mirror
+        # (codex_verify.is_mirror_of: identity, worktree and run number). Codex 11-26 F1: keyed
+        # on report and recorded alone, a worktree Codex row hid main's Grok P0 that shared
+        # both; Codex 11-27 1656.F1 and s2d 5.F1: a distinct run in the same second, with
+        # other or identical findings, hid its P0 the same way. collect()
+        # numbers findings by ledger line, so main's rows are read with the same numbering;
+        # a line that does not parse keys as no run, and its P0s stay counted.
+        main_rows = {}
+        for i, line in enumerate(finding_write.read_lines(ledger_path(main)), start=1):
+            try:
+                main_rows[i] = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+        import codex_verify as cv     # the one mirror match; codex_verify imports this module
+        runs = cv.worktree_runs(repo_root)
+        found += [f for f in finding_write.collect(main, severity="P0")
+                  if not cv.is_mirror_of(main_rows.get(f["run"], {}), repo_root, runs)]
+    return [f for f in found if required & finding_files(f) and blocks_push(f)]
+
+
+_FILE_EXT = re.compile(r"\.[A-Za-z0-9]{1,8}$")
+_LOC_SPLIT = re.compile(r"[\s,;`'\"()\[\]]+")
+
+
+def finding_files(f: dict) -> set:
+    """The files a finding is charged to: the run paths its `location` names.
+
+    S12, 11-29 swarm. A P0 was charged to every path its review run named, so a branch
+    that shared one unrelated path with the run was refused for a defect in a file it
+    never touched (S1's 1818.F1 on tools/design_checklist.py blocked S3 through
+    tools/mutation-allow.json; S3's 1754.F1 on docs/tools-reference.md blocked S10).
+    Each location token's text before its first ':' is compared EXACTLY with the run's
+    paths. Fails closed: a location that names none of them (empty, a label like a slide
+    name, a file outside the run) charges every run path, as before. So does a location
+    with ANY path-looking token (one holding '/' or a file extension) that is not a run
+    path, even when another token matched: "tools/a.py:3 (entry in b.json:2)" may mean
+    run file tools/b.json, and dropping it would clear a push of that file past the P0
+    (Fable r1 F1 on eaf4da0d, ruled a P0 by effect by org 67).
+    """
+    run = {p for p in f.get("paths") or [] if isinstance(p, str)}
+    loc = f.get("location")
+    named = set()
+    if isinstance(loc, str):
+        for tok in _LOC_SPLIT.split(loc):
+            name = tok.split(":", 1)[0].strip()
+            if name in run:
+                named.add(name)
+            elif "/" in name or _FILE_EXT.search(name):
+                return run
+        # Any OTHER run file mentioned anywhere, in any shape (an extensionless basename,
+        # basename#L2, after a joiner the splitter does not split on, any case), also
+        # falls back. The exactly named paths are removed first, so a same-named file in
+        # another directory is not a mention of itself. Fable r2 F1/F2 and Grok r2 F1 on
+        # ac538261: three variants of r1 F1 in one round said the token shape was the
+        # wrong thing to check; the question is whether another run file was meant.
+        if named:
+            rest = loc.lower()
+            for n in named:
+                rest = rest.replace(n.lower(), " ")
+            for other in run - named:
+                if other.rsplit("/", 1)[-1].lower() in rest:
+                    return run
+    return named or run
 
 
 def blocks_push(f: dict) -> bool:
@@ -959,19 +1261,27 @@ def _p0_block_text(blocking: list[dict]) -> str:
             f"--severity P0\n"
             f"  Resolve:   PYTHONIOENCODING=utf-8 python3 tools/finding_write.py set "
             f"<addr> --disposition fixed|rejected|parked --why '<reason>'\n"
-            f"  A parked P0 still blocks until Nick accepts it:\n"
+            f"             a park names its source fix in --why: the branch that fixes it,\n"
+            f"             or the user's words when the fix is the user's call\n"
+            f"  A parked P0 still blocks until the user accepts it:\n"
             f"             ! PYTHONIOENCODING=utf-8 python3 tools/finding_write.py accept "
             f"<addr> --why '<reason>'\n"
             + (f"  Parked, awaiting acceptance: {', '.join(parked[:12])}\n" if parked
                else "")
-            + "  Or Nick waives:  CODEX_VERIFY_WAIVE='<why>' git push\n")
+            + "  Or the user waives:  CODEX_VERIFY_WAIVE='<why>' git push\n")
 
 
 def main(argv=None) -> int:
     import argparse
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--repo-root", default=str(REPO_ROOT))
-    ap.add_argument("--since", type=float, default=0.0)
+    # No default. A missing --since used to mean 0.0, which made every legacy (tree-less)
+    # ledger row "fresh" and let a direct gate call clear an unreviewed change silently
+    # (ws-rest codex-verify rank 1, 11-28; ruled a guard file 2026-12-02 14:22). The
+    # refusal sits below, where check() would otherwise run without it.
+    ap.add_argument("--since", type=float, default=None,
+                    help="epoch time of the newest commit being pushed (required, with or "
+                         "without --base; only CODEX_VERIFY_WAIVE runs without it)")
     ap.add_argument("--tip", default=None,
                     help="the pushed commit; tree-keyed rows match its tree")
     ap.add_argument("--base", default=None,
@@ -1005,9 +1315,24 @@ def main(argv=None) -> int:
                   f"  recorded; total waivers: {waiver_count(root)}", file=sys.stderr)
         return 0
 
-    v = check_chain(root, args.base, args.tip) if args.base else None
+    # Record only a real push: the pre-push hook's call, unless land_branch.preview_gate ran
+    # the hook as a preview (PREVIEW_ENV). suite_record's pre-check calls check_chain
+    # directly and never records. The env var changes nothing about the verdict.
+    record = not os.environ.get(PREVIEW_ENV, "").strip()
+    # Refused BEFORE check_chain too (Codex P2 r1 F1, P0): a --base call without --since
+    # returned 0 on a covered merge chain. Every CLI caller (tools/hooks/pre-push, and
+    # land_branch's preview through it) passes --since; suite_record calls check_chain
+    # directly and never reaches main().
+    if args.since is None:
+        print("\nBLOCKED: cross-model verification\n\n"
+              "cross_model_gate.py was called without --since, so it cannot tell a "
+              "review of this work from a review that predates it. Pass the epoch "
+              "time of the newest commit being pushed, as tools/hooks/pre-push does:\n"
+              "  --since \"$(git log -1 --format=%ct <tip>)\"\n", file=sys.stderr)
+        return 2
+    v = check_chain(root, args.base, args.tip, record=record) if args.base else None
     if v is None:
-        v = check(root, changes, since=args.since, tip=args.tip)
+        v = check(root, changes, since=args.since, tip=args.tip, record=record)
     if v.blocked:
         print(f"\nBLOCKED: cross-model verification\n\n{v.message}\n", file=sys.stderr)
         return 2

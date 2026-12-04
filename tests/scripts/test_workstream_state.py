@@ -467,3 +467,82 @@ def test_a_probe_whose_field_is_not_a_name_is_typed_not_a_crash(tmp_path, field)
                                                "field": field})
     row = ws.evaluate(p, repo_root=tmp_path)
     assert (row["state"], row["surfaces"]) == ("typed", True)
+
+
+# ---------- MERGED item 7: render takes the file's own lock and keeps its mode ----------
+
+def test_render_waits_for_the_files_lock_and_writes_nothing_on_timeout(tmp_path, monkeypatch):
+    """workstream_write takes file_lock on the workstream file; a render must take the same
+    lock, or it can erase an add-section that returned ok in between its read and write."""
+    import threading
+    from inbox_lock import LockTimeout, file_lock
+
+    p = write_ws(tmp_path, "lck", probe=probe_emitting(tmp_path, '{"value": 3}'))
+    before = p.read_text(encoding="utf-8")
+    monkeypatch.setattr(ws, "RENDER_LOCK_TIMEOUT_S", 0.3)
+    held, release = threading.Event(), threading.Event()
+
+    def holder():
+        with file_lock(p, timeout=5):
+            held.set()
+            release.wait(30)
+
+    t = threading.Thread(target=holder)
+    t.start()
+    try:
+        assert held.wait(5)
+        with pytest.raises(LockTimeout):
+            ws.render(p, repo_root=tmp_path)
+    finally:
+        release.set()
+        t.join()
+    assert p.read_text(encoding="utf-8") == before
+
+
+def test_render_keeps_the_files_mode(tmp_path):
+    p = write_ws(tmp_path, "mode", probe=probe_emitting(tmp_path, '{"value": 4}'))
+    p.chmod(0o644)
+    ws.render(p, repo_root=tmp_path)
+    assert ws.BEGIN in p.read_text(encoding="utf-8")
+    assert p.stat().st_mode & 0o777 == 0o644
+
+
+# --- L45 midnight grace (owner-approved 2026-11-29, swarm 112926b S8) ----------------------
+
+def test_grace_date_counts_a_section_before_0030_as_the_day_before():
+    d = ws._dt.date(2026, 11, 21)
+    assert ws.next_due_date(d, "00:00") == ws._dt.date(2026, 11, 20)
+    assert ws.next_due_date(d, "00:29") == ws._dt.date(2026, 11, 20)
+    assert ws.next_due_date(d, "00:30") == d
+    assert ws.next_due_date(d, "23:59") == d
+    assert ws.next_due_date(d, None) == d          # a heading with no time gets no grace
+
+
+_GRACE_WS = """# Workstream: demo
+
+| Field | Value |
+|---|---|
+| **Status** | ACTIVE |
+| **Owner** | s8 |
+| **Value** | V2 |
+| **Size** | S |
+| **Blocker** | none |
+| **Files** | `new:tools/x.py` |
+
+```json next
+[{"date": "2026-11-20", "action": "do the next thing in this workstream", "done_when": "a test named in the plan passes on the branch"}]
+```
+
+## 2026-11-20 22:00 by `date` | S8: evening entry
+x
+"""
+
+
+@pytest.mark.parametrize("stamp,stale", [("00:10", False), ("00:29", False), ("00:30", True),
+                                         ("09:00", True)])
+def test_suite_check_applies_the_same_grace(tmp_path, stamp, stale):
+    text = _GRACE_WS + f"\n## 2026-11-21 {stamp} by `date` | S8: after midnight\ny\n"
+    r = ws.check_workstream("demo", text, today=ws._dt.date(2026, 11, 21), root=tmp_path,
+                            question_state=lambda q: None, branch_state=lambda b: None)
+    hit = [x for x in r["reasons"] if "older than the newest dated section" in x]
+    assert bool(hit) == stale, r["reasons"]

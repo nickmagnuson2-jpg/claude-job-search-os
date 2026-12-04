@@ -3,12 +3,12 @@
 
 Funnel step 1 (data/workstreams/funnel-intake.md, "Start here", 2026-11-17): roles that
 passed the latest scan with their scores and links, the roles it cut
-(title_cut_ruling.load_cuts, with Nick's rulings), watched companies (count, open vs
+(title_cut_ruling.load_cuts, with the user's rulings), watched companies (count, open vs
 closed, the date the list last grew), and live processes. Applications, sends and replies
 come from tools/day_check.py, which the page already reads; they are not recounted here.
 
 Writes one file: SCANS_REL, the cut keys of the last few scans, so the page can put only
-cuts that were NOT in the previous scan in front of Nick.
+cuts that were NOT in the previous scan in front of the user.
 
 No rule is re-implemented: stage classification is stage_vocab, the watched set is
 scanner.scannable (the selection the nightly scan fetches), the to-review test is
@@ -45,7 +45,7 @@ from tools.career_scanner.scanner import (  # noqa: E402
 # about 22.5 hours old; older than this means a daily run was missed.
 SCAN_LATE_HOURS = 26
 # {scanned_at: [cut keys]} for the last KEEP_SCANS scans. Gitignored (data/). Lets the page
-# put only cuts that were not in the previous scan in front of Nick each morning (a role that
+# put only cuts that were not in the previous scan in front of the user each morning (a role that
 # drops out and comes back counts as new again); the full list stays one click away.
 SCANS_REL = Path("data") / "calibration" / "title-cut-scans.json"
 KEEP_SCANS = 3

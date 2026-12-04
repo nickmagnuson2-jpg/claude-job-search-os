@@ -31,17 +31,20 @@ EQUIVALENT MUTANTS ARE REAL
     Some mutants cannot change behavior (a redundant guard that a later check subsumes).
     Those may be allowlisted in `tools/mutation-allow.json`, but ONLY with a written
     reason. The reason is a required field, not a shrug: an allowlist without one is how
-    this decays back into "green means done."
+    this decays back into "green means done." An entry never covers a mutant that TIMED
+    OUT: that is a hang to bound in code, not a claim about behaviour. A matching entry
+    is named in `allowlist_ignored_timeouts` and the timeout still fails the run.
 
 USAGE
     PYTHONIOENCODING=utf-8 python3 tools/mutation_check.py tools/foo.py
     ... tools/foo.py --tests tests/scripts/test_foo.py --json
     ... tools/foo.py --isolation          # also run each mapped test file ALONE
+    ... --tests a.py b.py --allow-source-only b.py   # b only READS the source
     ... --list                            # show mutants without running them
 
 EXIT CODES
     0  every mutant killed (or allowlisted with a reason)
-    2  at least one mutant SURVIVED, or an isolation run failed
+    2  at least one mutant SURVIVED or TIMED OUT, or an isolation run failed
     1  usage / setup error (no tests mapped, unparseable target, ...), or the target
        could not be put back: `code` is target_diverged (another process edited it
        during the run, and it was left as found) or target_not_restored
@@ -99,6 +102,7 @@ ALLOW_FILE = REPO_ROOT / "tools" / "mutation-allow.json"
 # helper, mutation_sweep, an ad-hoc loader) does not, and a bare import made this
 # module unimportable outside a pytest run that had already inserted tools/.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import vault_paths  # noqa: E402
 from conftest_guard import (  # noqa: E402
     CONFTEST_REFUSAL, backup_dir, backup_path, prune_orphans,
 )
@@ -240,6 +244,28 @@ def mutant_key(rel_path: str, func: str, op: str, source_line: str) -> str:
     """
     h = hashlib.sha1(source_line.strip().encode("utf-8")).hexdigest()[:8]
     return f"{rel_path}::{func}::{op}::{h}"
+
+
+def unique_keys(rel_path: str, tree: ast.AST, src_lines: list[str],
+                points: list[tuple[int, int, str]]) -> dict[tuple[int, int, str], str]:
+    """{(line, col, op): key}, one distinct key per mutant site.
+
+    mutant_key alone collides when one function holds the same stripped line twice with the
+    same operator (two `sys.exit(0)` in one main), so one allowlist entry silently covered a
+    second, never-reviewed mutant (S1's finding, 2026-11-23/25). Sites sharing a key are
+    numbered in (line, column) order: occurrence 1 keeps mutant_key's value exactly, so
+    every existing allowlist entry keeps its meaning; occurrence N >= 2 gets ".N" on the hash
+    part. An existing entry therefore still covers occurrence 1 only, and occurrences 2+ show
+    up as survivors until reviewed under their own key: an extra survivor, never a hidden one.
+    allowlist_write's validate_key accepts the suffix (still four '::' parts)."""
+    seen: dict[str, int] = {}
+    out: dict[tuple[int, int, str], str] = {}
+    for line, col, op in sorted(points, key=lambda p: (p[0], p[1], p[2])):
+        text = src_lines[line - 1] if 0 < line <= len(src_lines) else ""
+        base = mutant_key(rel_path, enclosing_function(tree, line), op, text)
+        seen[base] = seen.get(base, 0) + 1
+        out[(line, col, op)] = base if seen[base] == 1 else f"{base}.{seen[base]}"
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -449,6 +475,22 @@ _TB_RE = re.compile(r"^\S+:\d+:\s+([A-Za-z_][\w.]*)", re.M)
 _ASSERTION_KINDS = {"AssertionError", "Failed", "assert"}
 
 
+def control_kills(output: str) -> int:
+    """Failing test ids (FAILED or ERROR summary lines) in one pytest run's output.
+
+    Counted from the ids pytest names, never from the exit code: "no tests ran" (exit 5),
+    a path that no longer exists (exit 4) and a usage error are all non-zero and none of
+    them is a test that saw the target (L9, 2026-11-27: a control run that collected
+    nothing must read as a failed control, never a pass).
+    """
+    return len(_FAILED_RE.findall(output))
+
+
+class _ControlInert(Exception):
+    """Raised inside main()'s mutation try-block so the target is restored by the same
+    finally that protects every mutant before the refusal is printed."""
+
+
 # Held for the life of the process. flock is released by the OS when the fd closes, so
 # this must stay referenced -- a garbage-collected fd silently drops the lock.
 _RUN_LOCK_FDS: dict[str, int] = {}
@@ -639,9 +681,15 @@ def acquire_run_lock(wait: float = 0.0) -> tuple[bool, str]:
 
 
 def _kill_process_group(proc: subprocess.Popen) -> None:
-    """SIGKILL the child's entire process group, falling back to the child alone."""
+    """SIGKILL the child's entire process group, falling back to the child alone.
+
+    The group id is proc.pid (every caller starts the child with start_new_session), NOT
+    os.getpgid(proc.pid): when pytest has exited but a grandchild still holds the pipe,
+    the leader is an unreaped zombie, getpgid raises ESRCH on macOS, and the fallback
+    below reaps it and sends nothing, orphaning the grandchild (Fable F3 on S4, verified
+    2026-11-29 with a probe on this machine)."""
     try:
-        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        os.killpg(proc.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError, OSError):
         try:
             proc.kill()
@@ -650,26 +698,11 @@ def _kill_process_group(proc: subprocess.Popen) -> None:
 
 
 def _main_checkout(root: Path) -> Path | None:
-    """The main checkout's root when `root` is a linked git worktree, else None. A linked
-    worktree has a `.git` FILE naming `gitdir: <main>/.git/worktrees/<name>`."""
-    dotgit = root / ".git"
-    if not dotgit.is_file():
-        return None
-    try:
-        line = dotgit.read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    if not line.startswith("gitdir:"):
-        return None
-    gitdir = Path(line.split(":", 1)[1].strip())
-    gitdir = gitdir if gitdir.is_absolute() else (root / gitdir)
-    # <main>/.git/worktrees/<name> -> <main>
-    parts = gitdir.resolve().parts
-    if "worktrees" in parts:
-        i = len(parts) - 1 - parts[::-1].index("worktrees")
-        if i >= 1 and parts[i - 1] == ".git":
-            return Path(*parts[:i - 1])
-    return None
+    """The main checkout's root when `root` is a linked git worktree, else None.
+    vault_paths.main_checkout is the one locator (11-26 S4); it returns `root` itself when
+    `root` is not a linked worktree or cannot be placed, which reads here as None."""
+    main = Path(vault_paths.main_checkout(root))
+    return main.resolve() if main != Path(root) else None
 
 
 def _test_env_base(environ=None, root: Path | None = None) -> dict:
@@ -689,9 +722,22 @@ def _test_env_base(environ=None, root: Path | None = None) -> dict:
     """
     environ = dict(os.environ if environ is None else environ)
     environ.pop(SWEEP_ENV, None)
+    dropped = set(dropped_env_names(environ, root))
+    return {k: v for k, v in environ.items() if k not in dropped}
+
+
+def dropped_env_names(environ=None, root: Path | None = None) -> list[str]:
+    """The names `_test_env_base` drops in a linked worktree: every variable whose value
+    is a path inside the MAIN checkout. Empty outside a linked worktree.
+
+    WHY (S1, 2026-11-28). On 2026-11-27 FACTS_REPO_ROOT pointed at the main checkout, was
+    dropped here, and the tests that needed it turned the baseline red with no word about
+    why. A baseline_red now names what was removed. Names only: values are paths.
+    """
+    environ = dict(os.environ if environ is None else environ)
     main = _main_checkout(root or REPO_ROOT)
     if main is None:
-        return environ
+        return []
     main = main.resolve()
 
     def points_home(value: str) -> bool:
@@ -706,12 +752,14 @@ def _test_env_base(environ=None, root: Path | None = None) -> dict:
                 return True
         return False
 
-    return {k: v for k, v in environ.items() if not points_home(v)}
+    return sorted(k for k, v in environ.items() if k != SWEEP_ENV and points_home(v))
 
 
 def _run_reaping_descendants(cmd: list[str], env: dict[str, str], timeout: int,
-                             cwd: str | Path | None = None) -> subprocess.CompletedProcess:
-    """subprocess.run, except a timeout kills the whole PROCESS GROUP.
+                             cwd: str | Path | None = None,
+                             stop_grace: float | None = None) -> subprocess.CompletedProcess:
+    """subprocess.run, except a timeout kills the whole PROCESS GROUP, and a stop asks it
+    to stop (SIGTERM, then SIGKILL after STOP_GRACE) so a mutation_check child restores.
 
     WHY THIS EXISTS (2026-09-06). `subprocess.run(timeout=...)` SIGKILLs only the DIRECT
     child. Here that child is pytest, and the tools pytest exercises spawn subprocesses of
@@ -736,21 +784,97 @@ def _run_reaping_descendants(cmd: list[str], env: dict[str, str], timeout: int,
     # own root, and its tests drive it against a throwaway fixture repo. Defaulting to
     # REPO_ROOT here silently ran the sweep's engine in the REAL tree during those tests,
     # so the stub engine recorded nothing and 18 tests failed on an empty call list.
-    proc = subprocess.Popen(cmd, cwd=str(cwd or REPO_ROOT), stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True, env=env,
-                            start_new_session=True)
+    held = _hold_stop_handlers()
     try:
-        out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        _kill_process_group(proc)
-        # Drain after the kill so the pipes close and no zombie is left behind. The
-        # group is already dead, so this returns immediately; the bound is paranoia.
+        proc = subprocess.Popen(cmd, cwd=str(cwd or REPO_ROOT), stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, env=env,
+                                start_new_session=True)
         try:
-            proc.communicate(timeout=10)
+            out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            pass
-        raise
+            _kill_process_group(proc)
+            # Drain after the kill so the pipes close and no zombie is left behind. The
+            # group is already dead, so this returns immediately; the bound is paranoia.
+            try:
+                proc.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+            raise
+        except BaseException:
+            # A STOP, not a timeout (S4 hybrid, 11-29; mutation.md 09:48 RULING). This
+            # process was told to stop (a handler raised SystemExit, or Ctrl-C). The
+            # child may be a mutation_check (mutation_sweep.py calls this runner) with a
+            # mutant on a live tool: SIGKILL would strand it. SIGTERM lets its handler
+            # restore the target; SIGKILL follows only after STOP_GRACE.
+            _stop_process_group(proc, STOP_GRACE if stop_grace is None else stop_grace)
+            raise
+    finally:
+        _release_stop_handlers(held)
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
+# How long a stopped child gets to restore its target before SIGKILL. A mutation_check
+# restore is one file write and a read-back; 30 s covers a loaded machine. A caller whose
+# child is itself a runner (mutation_sweep -> mutation_check -> pytest) must wait longer
+# than the child's own grace plus its drain, or it kills the child before the child kills
+# its pytest group, which is in another session (Fable F1 on S4): see NESTED_STOP_GRACE.
+STOP_GRACE = 30
+STOP_DRAIN = 10
+NESTED_STOP_GRACE = STOP_GRACE + STOP_DRAIN + 5
+
+
+def _raise_stop(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
+def _hold_stop_handlers() -> dict:
+    """While the test run is alive, a stop signal that would kill this interpreter
+    outright (the default action) raises SystemExit instead, so the stop path above runs
+    and the test group is not orphaned (S10, 11-28: a pytest ran on at ppid 1 for 16
+    minutes). A handler someone installed is left alone. Off the main thread: nothing."""
+    held = {}
+    for sig in _HELD_SIGNALS:
+        try:
+            if signal.getsignal(sig) == signal.SIG_DFL:
+                signal.signal(sig, _raise_stop)
+                held[sig] = signal.SIG_DFL
+        except (ValueError, OSError):
+            pass
+    return held
+
+
+def _release_stop_handlers(held: dict) -> None:
+    """Put SIG_DFL back only where our handler is still the one installed."""
+    for sig, prev in held.items():
+        try:
+            if signal.getsignal(sig) is _raise_stop:
+                signal.signal(sig, prev)
+        except (ValueError, OSError):
+            pass
+
+
+def _stop_process_group(proc: subprocess.Popen, grace: float) -> None:
+    """SIGTERM the child's group, wait up to STOP_GRACE, then SIGKILL whatever is left.
+    The group id is the child's pid (start_new_session), so the final kill reaches
+    grandchildren even after the child itself has exited. The SIGKILL sits in `finally`,
+    so a second stop during the grace ends the wait early but never skips the kill."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+    try:
+        proc.communicate(timeout=grace)
+    except BaseException:
+        pass
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+        try:
+            proc.communicate(timeout=STOP_DRAIN)
+        except BaseException:
+            pass
 
 
 def run_tests(test_files: list, timeout: int,
@@ -1259,6 +1383,19 @@ def resolve_scope(args, target: Path, root: Path, test_files: list | None = None
         return {"mode": "whole_file", "base": base,
                 "reason": "the target does not exist at the base (new, untracked or renamed)"}
     t = changed_test_inputs(base, root, test_files or [], target.stem)
+    if getattr(args, "changed_lines_only", False):
+        # Never widened. Everything the default would have widened or added for is
+        # recorded, so the record cannot read as more than it measured (S5, 2026-11-25).
+        if t is None:
+            skipped = ["changed test inputs could not be listed (git failed)"]
+        else:
+            skipped = [f"{p} ({why})" for p, why in t["whole"]] + \
+                      [f"{p} (changed mapped test: the target lines it executes were not "
+                       "added)" for p in t["tests"]]
+        return {"mode": "changed_lines_only", "base": base,
+                "reason": "--changed-lines-only: the target's changed lines only",
+                "changed": d["changed"], "deleted_at": d["deleted_at"],
+                "widen_skipped": skipped}
     if t is None:
         return {"mode": "whole_file", "base": base,
                 "reason": "git could not list changed test files; measuring the whole file"}
@@ -1746,8 +1883,11 @@ def _shout(text: str) -> None:
         pass
 
 
-def instrumented(original: str, marker: Path) -> str | None:
+def instrumented(original: str, marker: Path, plant: bool = False) -> str | None:
     """`original` with one line that touches `marker` whenever the module runs.
+
+    plant=True also raises right after the touch: the positive control (see
+    files_that_run). A test that executes the target must then fail.
 
     Placed after the docstring and any `from __future__` imports, which must stay first.
     None when no safe place exists (a statement sharing a line with the one before it).
@@ -1764,6 +1904,9 @@ def instrumented(original: str, marker: Path) -> str | None:
         i += 1
     lines = original.splitlines(keepends=True)
     line = f"__import__('pathlib').Path({str(marker)!r}).touch()\n"
+    if plant:
+        line = (f"__import__('pathlib').Path({str(marker)!r}).touch(); "
+                f"raise RuntimeError({CONTROL_SENTINEL!r})\n")
     if i < len(body):
         node = body[i]
         if node.col_offset != 0:
@@ -1781,8 +1924,11 @@ def instrumented(original: str, marker: Path) -> str | None:
     return text
 
 
+CONTROL_SENTINEL = "mutation_check positive control: planted mutant"
+
+
 def files_that_run(target: Path, original: str, test_files: list[Path],
-                   timeout: int) -> list[Path] | None:
+                   timeout: int, kills: dict | None = None) -> list[Path] | None:
     """The test files that execute `target` at all, found by running each once against a
     copy that touches a marker file. None when the target cannot be instrumented.
 
@@ -1795,18 +1941,38 @@ def files_that_run(target: Path, original: str, test_files: list[Path],
 
     The instrumented copy goes through write_mutant like any mutant, so the restore that
     protects every mutant protects it too.
+
+    POSITIVE CONTROL (S1, 2026-11-28). The same run is also the control: the instrumented
+    copy raises right after touching the marker, so it is a planted mutant every test that
+    executes the target must die on. `kills` (when given) receives, per file, the number
+    of failing test ids under it (control_kills), counted only when the marker shows the
+    target ran. A file that never ran the target cannot see a mutant, and main() refuses
+    to measure with it. A file that ran it but passed anyway (a test that expects the
+    target to fail, Codex r1 F2) is not refused; main() lists it as unkilled. Origin: 2026-11-27 mutation B, where a test file
+    loaded an unmutated copy through an absolute path and contributed 81 of 192 survivors;
+    this probe had already shown that file never ran the target. Planting adds no run.
     """
     with tempfile.TemporaryDirectory(prefix="mutation-probe-") as d:
         marker = Path(d) / "ran"
-        text = instrumented(original, marker)
+        text = instrumented(original, marker, plant=True)
         if text is None:
             return None
         write_mutant(target, original, text)
         kept = []
         for f in test_files:
             marker.unlink(missing_ok=True)
-            run_tests([f], timeout)
-            if marker.exists():
+            details: dict = {}
+            # -rfE: run_tests' own -rf lists FAILED ids only. A test that imports the
+            # raising target at module level dies in collection, which pytest lists as
+            # ERROR only under -rE; without it that file counted 0 (found red-first).
+            passed, _ = run_tests([f], timeout, details=details, extra_args=["-rfE"])
+            ran = marker.exists()
+            if kills is not None:
+                # A failure counts only when the target ran (Codex r1 F1): a file that
+                # loads another copy can still fail by READING the planted source.
+                kills[str(f)] = control_kills(details.get("output", "")) \
+                    if ran and not passed else 0
+            if ran:
                 kept.append(f)
         return kept
 
@@ -1993,9 +2159,25 @@ def _restore_in_flight() -> dict | None:
         outcome = _restore(target, original)
         _IN_FLIGHT = None
         _RESTORE_OUTCOME = outcome
+        _disarm_signals()
         if outcome["state"] != RESTORED:
             _shout(_failure_report(outcome))
     return outcome
+
+
+# The handlers arm_restore replaced, put back once the restore has run (S5, 11-26: an
+# in-process run left _on_signal as SIGINT's handler, so a later KeyboardInterrupt in
+# the same process became SystemExit(130)).
+_PREV_HANDLERS: dict = {}
+
+
+def _disarm_signals() -> None:
+    for sig, prev in list(_PREV_HANDLERS.items()):
+        try:
+            signal.signal(sig, signal.SIG_DFL if prev is None else prev)
+        except (ValueError, OSError):
+            pass
+    _PREV_HANDLERS.clear()
 
 
 def _on_signal(signum, _frame):
@@ -2037,9 +2219,11 @@ def arm_restore(target: Path, original: str, head_matched: bool | None = None) -
     atexit.register(_restore_in_flight)
     for sig in _HELD_SIGNALS:
         try:
-            signal.signal(sig, _on_signal)
+            prev = signal.signal(sig, _on_signal)
         except (ValueError, OSError):
-            pass          # not on the main thread, or unsupported on this platform
+            continue      # not on the main thread, or unsupported on this platform
+        if prev is not _on_signal:
+            _PREV_HANDLERS.setdefault(sig, prev)
 
 
 def load_allowlist() -> dict:
@@ -2126,6 +2310,57 @@ def worktree_argv(argv: list[str]) -> list[str]:
     return [_in_repo(a) for a in argv if not _is_in_worktree_flag(a)]
 
 
+def git_blob_id(data: bytes) -> str:
+    """The id git gives `data` as a blob (`git hash-object`, SHA-1 object format), computed
+    here so a file outside any repo, or a run with no git, still gets one."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def run_identity(target: Path, original: str, test_files: list,
+                 root: Path | None = None) -> tuple[str | None, dict[str, str]]:
+    """(HEAD commit, {path: blob id}) for the files this run measures.
+
+    WHY (S1/S7 follow-up, 11-28): the JSON named no commit, so design_checklist's
+    mutation-record took the run's commit as a typed --run-commit, a number a session
+    could get wrong. The target's blob is of its bytes when the run started (the
+    content it measures, which differs from HEAD's when the file has uncommitted
+    edits); each test file's blob likewise. Paths are repo-relative
+    where the file is inside the repo, absolute otherwise. The commit is None when git
+    cannot answer (not a repo, no git), never a guess.
+    """
+    root = Path(root or REPO_ROOT)
+    commit = None
+    try:
+        r = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=str(root),
+                           env=_env_without_git(), capture_output=True, text=True,
+                           timeout=15)
+        if r.returncode == 0 and r.stdout.strip():
+            commit = r.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    def key(path: Path) -> str:
+        q = Path(path).resolve()
+        try:
+            return q.relative_to(root.resolve()).as_posix()
+        except ValueError:
+            return str(q)
+
+    # Bytes, not `original`: read_text translates newlines, so a CRLF target hashed from
+    # it was not git's id (Fable r1 F4 on S13o, ported from 1afa798a). Called before any
+    # mutant is written, so the file on disk holds the content the run measures.
+    try:
+        blobs = {key(target): git_blob_id(Path(target).read_bytes())}
+    except OSError:
+        blobs = {key(target): git_blob_id(original.encode("utf-8"))}
+    for t in test_files:
+        try:
+            blobs[key(t)] = git_blob_id(Path(t).read_bytes())
+        except OSError:
+            blobs[key(t)] = None
+    return commit, blobs
+
+
 def _env_without_git() -> dict[str, str]:
     """The environment minus GIT_*. An inherited GIT_DIR (a hook, a caller's override)
     would make `git worktree add HEAD` read another checkout's HEAD (Grok 214344b883 F2)."""
@@ -2158,6 +2393,50 @@ def uncommitted_inputs(root: Path, only: set[str] | None = None) -> list[str]:
                           env=_env_without_git())
     paths = [line[3:].split(" -> ")[-1] for line in proc.stdout.splitlines() if line.strip()]
     return [q for q in paths if only is None or q in only]
+
+
+_FORWARDED_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+
+def _run_forwarding_signals(cmd: list[str], cwd: str, env: dict) -> int:
+    """Run the --in-worktree child, passing SIGTERM, SIGINT and SIGHUP on to it.
+
+    S5, 2026-11-25: with subprocess.run a SIGTERM ended only this parent. The child kept
+    mutating in the temp worktree, and the cleanup in run_in_worktree's finally (worktree
+    remove + prune) never ran, so the worktree was removed by hand. Now the signal reaches
+    the child (which restores its target on all three), this parent waits for it to exit,
+    and then returns normally so the finally runs. The previous handlers are put back.
+
+    Own session: a terminal Ctrl-C signals the whole foreground process group, so a child
+    in this parent's group would get SIGINT twice (once direct, once forwarded), and the
+    second could interrupt its own restore. Only the forwarded copy reaches it now."""
+    # Handlers BEFORE the child starts (Codex 11-25 s5c F2): a signal that lands while Popen
+    # is still starting it is queued and forwarded the moment the child exists, instead of
+    # killing this parent with no forwarding and no cleanup.
+    proc = None
+    pending: list[int] = []
+
+    def forward(signum, _frame):
+        if proc is None:
+            pending.append(signum)
+            return
+        try:
+            proc.send_signal(signum)
+        except ProcessLookupError:
+            pass
+
+    previous = {s: signal.signal(s, forward) for s in _FORWARDED_SIGNALS}
+    try:
+        proc = subprocess.Popen(cmd, cwd=cwd, env=env, start_new_session=True)
+        for signum in pending:
+            try:
+                proc.send_signal(signum)
+            except ProcessLookupError:
+                pass
+        return proc.wait()
+    finally:
+        for s, handler in previous.items():
+            signal.signal(s, handler)
 
 
 def run_in_worktree(argv: list[str], args) -> int:
@@ -2199,8 +2478,9 @@ def run_in_worktree(argv: list[str], args) -> int:
             env[CACHE_DIR_ENV] = str(cache_dir())
         else:   # a caller-set one too: git_env copied os.environ (Codex 11-25 d220eeef F1)
             env.pop(CACHE_DIR_ENV, None)
-        return subprocess.run([sys.executable, str(wt / "tools" / "mutation_check.py")]
-                              + child_argv, cwd=str(wt), env=env).returncode
+        return _run_forwarding_signals(
+            [sys.executable, str(wt / "tools" / "mutation_check.py")] + child_argv,
+            cwd=str(wt), env=env)
     finally:
         rm = subprocess.run(["git", "worktree", "remove", "--force", str(wt)],
                             capture_output=True, text=True, cwd=str(REPO_ROOT), env=git_env)
@@ -2266,6 +2546,10 @@ def main() -> int:
     ap.add_argument("--wait", type=float, default=DEFAULT_RUN_LOCK_WAIT,
                     help="seconds to wait for the tree lock before giving up "
                          "(0 = fail immediately, the pre-2026-09-07 behaviour)")
+    ap.add_argument("--allow-source-only", action="append", default=[], metavar="FILE",
+                    help="a --tests file that never runs the target and kills mutants by "
+                         "READING its source; exempt from the positive-control refusal and "
+                         "recorded in source_only_tests. Must also be named in --tests.")
     ap.add_argument("--allow-live-wired", action="store_true",
                     help="mutate a wired hook in place even though CLAUDECODE is set. Only "
                          "when no session is issuing tool calls; prefer a linked worktree.")
@@ -2279,6 +2563,17 @@ def main() -> int:
                     help="measure every mutant in the file. The default measures only "
                          "mutants on lines changed against --base; the overnight sweep "
                          "(MUTATION_SWEEP_ACTIVE) defaults to the whole file.")
+    ap.add_argument("--changed-lines-only", action="store_true",
+                    help="measure ONLY the mutants on the target's changed lines against "
+                         "--base, never widening to the whole file when a mapped test, an "
+                         "imported sibling or fixture data changed. What the default would "
+                         "have widened for is recorded in scope.widen_skipped. As rule 10 "
+                         "mutation evidence (org ruling, 2026-11-25): the record counts on "
+                         "its own when widen_skipped is empty; when it is not, it counts "
+                         "only if the READY evidence gives a one-line reason per skipped "
+                         "item why that change cannot alter a changed-line verdict. Not "
+                         "with --whole-file; refused under the overnight sweep without "
+                         "--base.")
     ap.add_argument("--base", default=None,
                     help="git ref to diff against (default: merge-base of HEAD and "
                          "origin/main). Implies diff scope, even under the sweep.")
@@ -2299,6 +2594,13 @@ def main() -> int:
     ap.add_argument("--no-cache", action="store_true",
                     help="neither read nor write the verdict cache; wins over --cache")
     args = ap.parse_args()
+    if args.changed_lines_only and args.whole_file:
+        ap.error("--changed-lines-only and --whole-file are opposite scopes; pass one")
+    if args.changed_lines_only and not args.base and os.environ.get(SWEEP_ENV):
+        print(json.dumps({"status": "error", "code": "changed_lines_only_under_sweep",
+                          "message": "the overnight sweep measures the corpus; "
+                                     "--changed-lines-only needs an explicit --base there"}))
+        return 1
     # Honored from anywhere, a linked worktree included (FT:26, 2026-11-16). It used to be
     # skipped there, so the run mutated the caller's worktree in place and froze it (one
     # froze ~8 h). The child never sees the flag (worktree_argv drops it in any
@@ -2385,16 +2687,35 @@ def main() -> int:
                           "message": f"no test files map to {rel}; a file with no tests "
                                      "cannot be mutation-checked -- write one first"}))
         return 1
+    # --allow-source-only (org 2f ruling (b), 2026-11-27): an explicit claim, so a name that
+    # is not among the test files is a usage error, never an exemption of nothing.
+    # Auto-mapped runs count the exempted file in "every mapped file is inert", so the flag
+    # would disable that refusal (Fable S1 source-only r1 F1): it needs explicit --tests.
+    if args.allow_source_only and not args.tests:
+        print(json.dumps({"status": "error", "code": "source_only_needs_tests",
+                          "message": "--allow-source-only needs explicit --tests; in an "
+                                     "auto-mapped run it would disable the inert refusal"}))
+        return 1
+    source_only = list(dict.fromkeys(str(_under_root(f)) for f in args.allow_source_only))
+    stray = [f for f in source_only if f not in {str(x) for x in test_files}]
+    if stray:
+        print(json.dumps({"status": "error", "code": "source_only_not_in_tests",
+                          "message": "--allow-source-only names files that are not in --tests: "
+                                     + ", ".join(stray), "files": stray}))
+        return 1
 
     points = enumerate_mutants(tree)
     allow = load_allowlist()
 
     catalog = []
+    keys = unique_keys(rel, tree, src_lines, points)
     for lineno, col, op in points:
         line = src_lines[lineno - 1] if 0 < lineno <= len(src_lines) else ""
         func = enclosing_function(tree, lineno)
+        key = keys[(lineno, col, op)]
+        occ = key.rsplit("::", 1)[1].partition(".")[2]
         catalog.append({"line": lineno, "col": col, "op": op, "func": func,
-                        "key": mutant_key(rel, func, op, line),
+                        "key": key, "key_occurrence": int(occ) if occ else 1,
                         "source": line.strip()[:100]})
 
     # Scope: the whole file, or the mutants on lines the diff touched (resolve_scope).
@@ -2411,7 +2732,7 @@ def main() -> int:
                            f"({why}); measuring the whole file"}
     pending_tests = scope.get("pending_tests")
     full_catalog = catalog
-    if scope["mode"] == "diff" and not pending_tests:
+    if scope["mode"] in ("diff", "changed_lines_only") and not pending_tests:
         functions = _function_spans(tree)
         catalog = [e for e in catalog
                    if in_scope(spans.get((e["line"], e["col"], e["op"]),
@@ -2422,9 +2743,11 @@ def main() -> int:
     changed_ids: set[int] = set()   # mutants on changed lines (changed_first)
     if scope.get("tests_changed"):
         scope_out["tests_changed"] = scope["tests_changed"]
-    if scope["mode"] == "diff":
+    if scope["mode"] in ("diff", "changed_lines_only"):
         scope_out["changed_lines"] = sorted(scope["changed"])
         scope_out["deleted_after_lines"] = sorted(scope["deleted_at"])
+    if scope["mode"] == "changed_lines_only":
+        scope_out["widen_skipped"] = scope["widen_skipped"]
     if scope["mode"] == "whole_file" and scope["reason"] != "--whole-file" \
             and not os.environ.get(SWEEP_ENV):
         print(f"mutation_check: scope: whole file ({scope['reason']})",
@@ -2437,6 +2760,9 @@ def main() -> int:
                          indent=2))
         return 0
 
+    # Taken before the baseline: what the run measured, not what the tree holds after it.
+    run_commit, blobs = run_identity(target, original, test_files)
+
     # Baseline: the suite must be green BEFORE mutating, or every result is meaningless.
     baseline_details: dict = {}
     baseline_started = time.monotonic()
@@ -2444,7 +2770,13 @@ def main() -> int:
     baseline_seconds = round(time.monotonic() - baseline_started, 1)
     if not baseline_pass:
         timed_out = baseline_details.get("timed_out")
+        dropped = dropped_env_names(root=REPO_ROOT)
+        if dropped:
+            print("mutation_check: baseline red in a linked worktree; these variables "
+                  "pointed into the main checkout and were not passed to the tests: "
+                  + ", ".join(dropped), file=sys.stderr, flush=True)
         print(json.dumps({"status": "error",
+                          "dropped_env": dropped,
                           "code": "baseline_timeout" if timed_out else "baseline_red",
                           "message": (f"mapped tests exceeded the {args.timeout}s timeout on "
                                       f"unmutated source; this is NOT a failing suite")
@@ -2457,7 +2789,11 @@ def main() -> int:
 
     survived, killed, allowed, weak = [], 0, [], []
     unclassified, timed_out = [], []
+    ignored_timeouts: list = []     # allowlist entries matching a timed-out mutant
     diverged = False
+    control_per_file: dict[str, int] = {}
+    control_refusal: list[str] | None = None
+    control_unkilled: list[str] = []
     fast, probe_seconds, full_reruns = None, 0.0, 0
     # Per-line selection and cache bookkeeping (see the Speed section).
     line_map, map_info = None, {"status": "skipped"}
@@ -2484,10 +2820,28 @@ def main() -> int:
         probe_started = time.monotonic()
         if catalog:
             try:
-                fast = files_that_run(target, original, test_files, args.timeout)
+                fast = files_that_run(target, original, test_files, args.timeout,
+                                      kills=control_per_file)
             except TargetDiverged:
                 diverged = True
         probe_seconds = round(time.monotonic() - probe_started, 1)
+        # The positive control (files_that_run). An explicit --tests file is a claim that
+        # it tests the target, so 0 control kills refuses the run. Auto-mapping is broad
+        # (a file that only mentions the path is selected), so there the run refuses only
+        # when no mapped file can see the target. Nothing has been mutated yet.
+        if catalog and not diverged and fast is not None:
+            ran = {str(t) for t in fast}
+            inert = [str(t) for t in test_files
+                     if str(t) not in ran and str(t) not in source_only]
+            control_unkilled = [str(t) for t in test_files
+                                if str(t) in ran and control_per_file.get(str(t), 0) < 1]
+            if control_unkilled:
+                print("mutation_check: positive control: these files run the target but no "
+                      "test failed when it raised on import; they cannot detect a crash of "
+                      "it: " + ", ".join(control_unkilled), file=sys.stderr, flush=True)
+            if inert and (args.tests or len(inert) == len(test_files)):
+                control_refusal = inert
+                raise _ControlInert()
         tiered = bool(fast) and len(fast) < len(test_files)
         # The per-line map is built on the unmutated source, after the probe has put it
         # back (files_that_run writes an instrumented copy through write_mutant).
@@ -2666,6 +3020,12 @@ def main() -> int:
                 # that a suite protects a behaviour it does not. A mutant that really does
                 # hang is named here instead, where someone can read it.
                 timed_out.append(entry)
+                # The allowlist never covers one (org 67 ruling, 11-28, on org 1e's 15:13
+                # precedent: bound the loop in code). Before, timeouts were never looked
+                # up, so an entry for one was inert and read as an accepted survivor
+                # (Fable r4 F4 on S3); now a matching entry is named, not obeyed.
+                if key in allow and str(allow[key]).strip():
+                    ignored_timeouts.append({**entry, "reason": allow[key]})
             else:
                 killed += 1
                 # Killed WITHOUT an assertion firing: the suite noticed the mutation
@@ -2674,6 +3034,8 @@ def main() -> int:
                     weak.append({**entry, "killed_by": kind})
                 elif kind == "unknown":
                     unclassified.append({**entry, "killed_by": kind})
+    except _ControlInert:
+        pass
     finally:
         outcome = _restore_in_flight()
 
@@ -2697,6 +3059,19 @@ def main() -> int:
             "backup": (outcome or {}).get("backup"),
             "target_matched_head_at_start": head_matched,
             "tests": [str(t) for t in test_files]}))
+        return 1
+
+    if control_refusal is not None:
+        msg = ("positive control failed: these test files never executed the target "
+               "under a planted mutant of it (a copy loaded from another path, all tests "
+               "skipped, or nothing collected), so they cannot see a mutant. No mutant was "
+               "run. Files: " + ", ".join(control_refusal))
+        print(f"mutation_check: {msg}", file=sys.stderr, flush=True)
+        print(json.dumps({"status": "error", "code": "control_inert", "message": msg,
+                          "target": rel, "inert_tests": control_refusal,
+                          "control_kills_per_file": control_per_file,
+                          "source_only_tests": source_only,
+                          "tests": [str(t) for t in test_files]}))
         return 1
 
     scope_out["changed_mutants_unfinished"] = sum(id(e) in changed_ids for e in unfinished)
@@ -2725,11 +3100,16 @@ def main() -> int:
         # True means: put back to the pre-run content AND read back. Not inferred.
         "target_restored": True,
         "target_matched_head_at_start": head_matched,
+        # The commit and the blob of every file measured (run_identity), so a record is
+        # tied to a tree without a typed commit.
+        "run_commit": run_commit,
+        "blobs": blobs,
         "tests": [str(t) for t in test_files],
         "killed": killed,
         "survived": len(survived),
         "timed_out": len(timed_out),
         "timed_out_mutants": timed_out,
+        "allowlist_ignored_timeouts": ignored_timeouts,
         "timeout": args.timeout,
         # The unmutated suite's own duration: the margin every mutant run has under the
         # same limit, and the only measurement of how much slower a night run is.
@@ -2741,6 +3121,14 @@ def main() -> int:
         # The first tier (see files_that_run). null when the target could not be
         # instrumented, in which case every mutant ran against every mapped file.
         "fast_tests": None if fast is None else [str(t) for t in fast],
+        # The positive control (files_that_run): failing test ids per file against a
+        # planted mutant, counted only when the target ran. 0 for a file that ran it is
+        # listed in control_unkilled; a file that never ran it refuses the run. null when no
+        # control ran (no mutants in scope, or the target could not be instrumented).
+        "control_kills_per_file": control_per_file if fast is not None else None,
+        "source_only_tests": source_only,
+        # Files that ran the target but where no test failed when it raised (Codex r1 F2).
+        "control_unkilled": control_unkilled,
         "probe_seconds": probe_seconds,
         "full_reruns": full_reruns,
         "allowlisted": len(allowed),
@@ -2800,8 +3188,11 @@ def main() -> int:
             # stopped early; they stay in their own fields.
             result["status"] = "incomplete"
 
-    # An unfinished run is not a pass: exit 2 so nothing reads it as green.
-    hard_fail = bool(survived) or bool(result.get("isolation_failures")) or bool(unfinished)
+    # An unfinished run is not a pass: exit 2 so nothing reads it as green. Nor is a run
+    # with a timed-out mutant (org 67 ruling, 11-28): it exited 0 with status
+    # mutants_timed_out, which a caller reading only the exit code took as a pass.
+    hard_fail = (bool(survived) or bool(result.get("isolation_failures")) or bool(unfinished)
+                 or bool(timed_out))
     if args.strict:
         hard_fail = hard_fail or bool(weak) or bool(audit["assertion_free"]) \
             or bool(audit["tautological"])

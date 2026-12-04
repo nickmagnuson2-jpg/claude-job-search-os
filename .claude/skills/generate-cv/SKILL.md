@@ -3,7 +3,7 @@ name: generate-cv
 description: Generate a tailored CV + interview cheat sheet for a specific role — follows the 11-step resume workflow, saves to output/, and updates the pipeline
 argument-hint: <job-url-or-jd> [context]
 user-invocable: true
-allowed-tools: AskUserQuestion, Read(*), Glob(data/*), Glob(plugins/*), Glob(framework/*), Write(output/**), Write(data/job-pipeline.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(python3 tools/projects_to_yaml.py:*), Bash(python3 tools/cv_merge_theme.py:*), Bash(~/.local/bin/rendercv render:*), Bash(rendercv render:*), Bash(rm -rf output/**/rendercv_output), Bash(rm -f output/**/*-magnuson.pdf)
+allowed-tools: AskUserQuestion, Read(*), Glob(data/*), Glob(plugins/*), Glob(framework/*), Write(output/**), Write(data/job-pipeline.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(python3 tools/projects_to_yaml.py:*), Bash(python3 tools/cv_merge_theme.py:*), Bash(~/.local/bin/rendercv render:*), Bash(rendercv render:*), Bash(rm -rf output/**/rendercv_output), Bash(rm -f output/**/*.pdf), Bash(PYTHONIOENCODING=utf-8 python3 tools/facts.py owner), Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*)
 ---
 
 # Generate CV — Tailored Resume + Cheat Sheet
@@ -14,11 +14,11 @@ Generate a fully tailored CV and companion interview cheat sheet for a specific 
 
 - `$ARGUMENTS` (required at minimum a job URL or pasted JD text):
   - **`<job-url-or-jd>`** (required) — a URL to the job posting, or the full pasted job description text
-  - **`[context]`** (optional) — additional instructions, e.g. `"emphasize McKinsey"`, `"US resume format"`, `"focus on operations experience"`
+  - **`[context]`** (optional) — additional instructions, e.g. `"emphasize consulting work"`, `"US resume format"`, `"focus on operations experience"`
 
 Examples:
-- `/generate-cv https://jobs.northwind.example.com/cos-role` — fetch and tailor to that posting
-- `/generate-cv "Chief of Staff, Northwind..." "emphasize food/FMCG experience"` — pasted JD with context
+- `/generate-cv https://jobs.northwind.example.com/ops-role` — fetch and tailor to that posting
+- `/generate-cv "Operations Lead, Northwind..." "emphasize food/FMCG experience"` — pasted JD with context
 - `/generate-cv https://example.com/job "US format, keep to 1 page"`
 
 If no arguments provided, display usage:
@@ -32,6 +32,16 @@ Examples:
 ```
 
 ## Instructions
+
+### Entry: Profile Guard (mandatory, runs first)
+
+Before anything else in this skill, run:
+
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py
+```
+
+Exit 0: continue. Exit 2: stop, show the user the `message` field of its JSON, and do nothing else in this skill. Any other exit: stop and show the error. Never fall back to a generic candidate. This check has one definition, `tools/profile_ready.py`; do not restate or re-implement it here (`tests/scripts/test_skill_profile_ready_calls.py`).
 
 ### Step 1: Parse Arguments
 
@@ -80,39 +90,36 @@ If `data/plugin-activation.md` exists, read it. Glob `plugins/*/plugin.md` and c
 
 ### Step 6: Generate the CV YAML
 
-The CV is emitted as a **RenderCV YAML** in the same shape as the canonical reference `output/example-ventures/042826-cos-example.yaml`. The design block is NOT included here — it is composed in from the shared theme in Step 9b. Structure:
+The CV is emitted as a **RenderCV YAML** in the same shape as the canonical reference `output/example-ventures/042826-cos-example.yaml`. The design block is NOT included here — it is composed in from the shared theme in Step 9b.
+
+**The header comes from the user's profile, never from this file.** Run:
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/facts.py owner
+```
+It prints `header_name`, `location`, `email`, `phone`, `linkedin`, `github`, `cv_stem` and `pdf_title`, read from `data/profile.md`. Use each value as printed. It exits 2 when the profile has no Name line, or a Name with no letters: stop and tell the user to run `/import-cv`; never fill the header from memory or another file. When it prints `NOTE: no Location in profile; set Location: <City, ST>`, the location is empty: tell the user to add a `- **Location:**` line to `data/profile.md`, and never fill it from the Address line or anywhere else. Education comes from `data/education.md`. Structure:
 
 ```yaml
 # yaml-language-server: $schema=https://raw.githubusercontent.com/rendercv/rendercv/refs/tags/v2.8/schema.json
 cv:
-  name: NICK MAGNUSON
-  location: San Francisco, CA
-  email: priya.anand@example.com
-  phone: tel:+1-415-555-0148
+  name: <header_name>
+  location: <location>
+  email: <email>
+  phone: tel:<phone, digits and hyphens>
   social_networks:
     - network: LinkedIn
-      username: nicholas-magnuson
+      username: <linkedin>
   sections:
     SUMMARY:
       - <3–4 line tailored summary>
     EXPERIENCE:
       - <entries from Step 5 stubs, tailored>
     EDUCATION:
-      - institution: TUCK SCHOOL OF BUSINESS AT DARTMOUTH
-        area: Management Science and Quantitative Methods (STEM)
-        degree: MBA
-        date: 2020 – 2022
-        location: Hanover, NH
-      - institution: DUKE UNIVERSITY
-        area: Public Policy, Markets and Management Certificate
-        degree: BA
-        date: 2011 – 2015
-        location: Durham, NC
-    ADDITIONAL INFORMATION:          # ORDER IS FIXED: Building, Skills, Hobbies. Spec: "Additional Information spec" below.
-      - label: Building              # use "Building" NOT "Side project" (Nick: "side project is not what I am")
-        details: "(github.com/<github-handle>)\n- <AI-app bullet, 2 lines max>\n- <job-search agent system bullet, exactly 1 full line>"
+      - <one entry per school in data/education.md: institution in capitals, area, degree, date, location>
+    ADDITIONAL INFORMATION:          # Spec: "Additional Information" below. Every entry comes from the user's own files.
+      - label: Building              # ONLY when data/profile.md has '## CV defaults: Building bullets'
+        details: "(github.com/<github-handle>)\n- <bullets per the profile's Building sections>"   # the (github.com/...) link line only when the profile has a GitHub line; otherwise a short lead line, never a leading "- "
       - label: Skills
-        details: "*Operating:* ... *Data:* ... *Building with AI:* ..."   # exactly 2 rendered lines
+        details: <the profile's '## CV defaults: Skills line', or a line tailored from data/skills.md>
       - label: Hobbies
         details: <hobbies line from profile.md>
 locale:
@@ -120,58 +127,42 @@ locale:
 settings:
   current_date: today
   bold_keywords: []
-  pdf_title: Nick Magnuson - CV
+  pdf_title: <pdf_title>
 ```
 
 Apply all **Tailoring Rules** and **CV Quality Standards** from `framework/application-workflow.md`. Key requirements:
 
-- **Professional summary** — 3–4 lines tailored to this specific role. Opens with a hook tied to the company's mission or the role's core challenge. **Voice (Nick, 2026-06-22):** lead with the BUILDER/OPERATOR identity and results ("I get things done, use data, and build the thing that fixes it"), NOT a credential-first opener. Do NOT lead with "McKinsey-trained" or frame Nick as someone who "lands complex change in large organizations" — for early-stage/founder audiences that reads as pedigree-play (and founders hire for agency over credentials). McKinsey + Zuora are SUPPORTING credibility, named mid-summary, not the lead. First-person ("I ...") is acceptable and in voice for the summary.
+- **Professional summary** — 3–4 lines tailored to this specific role. Opens with a hook tied to the company's mission or the role's core challenge. **Voice:** if `data/profile.md` has `## CV defaults: Summary voice`, follow it as written. Otherwise lead with the user's strongest results for this role, not a credential. First-person ("I ...") is acceptable for the summary.
+  - **The summary names the most recent role (mandatory, SM-11).** One sentence names the most recent employer and title, whatever the positioning for this role. Leaving it out to steer how the CV reads is the user's call, never the draft's: if you think it hurts, keep it and raise it as a Step 11 decision. Origin: skills-maintenance row SM-11 (2026-10-08: a draft left the most recent role out of the summary on purpose and the user restored it on review).
 - **Experience entries** — start from the Step 5 stubs verbatim. Tailor bullet PHRASING for JD relevance (emphasize keywords, lead with most-relevant impact). Do NOT invent quantified claims not present in the stubs or in `data/projects/<slug>.md`. Lesson #54: prior-CV numbers are hypotheses, source files are tests.
+- **Dates follow the profile's locked CV decisions first (mandatory, SM-12).** Before setting any date, read the CV-decision lines in `data/profile.md` (date format, how a gap is handled). A locked profile decision outranks the generic checks in `framework/application-workflow.md`, including #10 (month-level dates) and #17 (gap framing): apply the profile's format to the entries it names, and record in the QC summary which check yielded and to which profile line. Origin: skills-maintenance row SM-12 (a generic date check was applied literally and overrode a locked profile decision about date format).
 - **Experience ordering** — strict reverse-chronological (most recent first). Do NOT reorder by relevance — non-chronological CVs are flagged by ATS systems and confuse recruiters. Tailor through bullet selection and emphasis, not ordering.
-- **Skills section: fixed three-group line, exactly two rendered lines (SUPERSEDES the 2026-06-22 framing; Nick, 2026-09-23).** Order and labels are fixed, labels italic, items sentence case:
-  `*Operating:* cross-functional stakeholder collaboration, change management, executive presentations. *Data:* SQL, R, Tableau, Looker, Excel. *Building with AI:* Claude Code, multi-agent workflows, cross-model verification, mutation testing.`
-  - **Operating goes first and Nick chose these three terms on purpose.** The 2026-06-22 ban on competency phrases is overridden for this group only; do not "fix" it back, and do not add further competency phrases anywhere else. "Stakeholder management" and "cross-functional collaboration" are ONE item ("the same thing" - Nick). Presenting lives here as "executive presentations"; never a separate "Executive decks: PowerPoint" group ("stupid" - Nick).
-  - **Building with AI goes LAST** and is sourced from `coaching/coached-answers/how-i-work-with-ai.md` (Nick's record of what he has learned building with AI), not from the product stack. Never list Next.js or Postgres ("not definitive, not important" - Nick). If a term must go for space, cut the least differentiated one first; "Claude and OpenAI APIs" was cut 2026-09-23 because Claude Code already names Claude.
+- **Skills section.** If `data/profile.md` has `## CV defaults: Skills line`, the Skills details EQUAL the one backticked line there, and the notes under that heading bind (`tools/cv_fixed_sections.py` blocks the render otherwise). With no such section, write one Skills line tailored to the JD from `data/skills.md`.
   - Hedge words (`-adjacent`, `exposure`, `familiarity`) stay forbidden. Keep the evidence rule: every tool must trace to `data/skills.md` or a project file.
-  - **Superseded 2026-09-23, kept for history:** the 2026-06-22 grouping ("building with AI (Claude Code, Claude/OpenAI APIs, Next.js, Postgres, AI agent workflows), data analysis and financial modeling, executive decks (PowerPoint)") and the blanket ban on "Change Management" / "Stakeholder Management".
-- **Additional Information spec (Nick, 2026-09-23). The whole section must render on page 1** (it moves to page 2 as one block, so a one-line overflow anywhere costs the entire section). Trim inside this section first, then elsewhere, before touching design.
-  - **Building label line:** `Building:` bold (the label), then the GitHub link (handle from `data/profile.md`) unbolded in parentheses on the same line: `(github.com/<github-handle>)`. **GitHub never goes in the header** (the `-jpg` handle "looks bad" there - Nick). Then two bullets.
+- **Additional Information.** Entries and their order come from the user's profile: Building only as above, Skills as above, then Hobbies from `data/profile.md`. Any page-placement or format rule for this section lives in the profile's `## CV defaults: Building rules`.
   - **RenderCV markup gotcha:** bullets inside a one-line entry need text or a line break BEFORE the first `- `. `details: "- A\n- B"` renders the first item as a literal hyphen. Correct: `details: "(github.com/<github-handle>)\n- A\n- B"`.
-  - **Bullet 1, the AI app: two rendered lines MAX, resume register.** Verb-led fragments, no "I", no narrative setup ("What it taught me:" was rejected as not fitting "the rest of the type prose of a resume"). Content = what he built plus the lessons from the Learnings section of that app's project file in `data/projects/`. **Default text lives in `data/profile.md` → `## CV defaults: Building bullets`; use it verbatim and tailor only when Nick asks.**
-  - **Bullet 2, job-search agent system: exactly ONE full rendered line that shows scale.** Default text: `Job-search agent system running my search end to end: 180+ scripts, 40 skills, 40+ checks blocking bad output before it ships.` **Recount every time before rendering** (numbers decay): `ls tools/*.py | wc -l` (scripts), `ls .claude/skills | wc -l` (skills), checks = hooks actually WIRED, never files that exist: `PYTHONIOENCODING=utf-8 python3 -c "import json,sys,pathlib; sys.path.insert(0,'tools'); from check_hook_warn_tier import wired_hooks; n=set(); [n.update(k for k in wired_hooks(json.load(open(p))) if k.startswith('check_')) for p in ['.claude/settings.json','.claude/settings.local.json',str(pathlib.Path.home()/'.claude/settings.json')] if pathlib.Path(p).exists()]; print(len(n))"`. Round down to the stated form. As of 2026-10-26: 204 / 40 / 39 wired (50 `check_*.py` files exist). **Corrected 2026-10-26:** this line used to count checks with `ls tools/check_*.py | wc -l`, which counts files, not blocking checks, so the CV sentence ("checks blocking bad output") overstated by 11. Do not replace the parser with a grep over the settings files either: a grep counts mentions and gave 40 the same day.
   - **Verify every number taken from a project file against its live source before it goes on a CV.** On 2026-09-23 a project file said "169 automated test files"; the repo gave 217 at that file's own as-of date and 294 on the day. A project file is a pointer, not a measurement. If the number cannot be reproduced, drop it or recount and update the project file with a dated note.
-- **Building entry lives in ADDITIONAL INFORMATION and NEVER in EXPERIENCE (Nick, 2026-08-25).** A deep review will periodically argue for promoting the AI products into EXPERIENCE as a dated entry, usually on the grounds that they are the only evidence of hands-on building or of shipping a fix fast. The argument is reasonable and the answer is still no: these are the Building piece. Do not propose it again, and do not act on a reviewer that does. **Building entry:** label it `Building` (NOT "Side project") and name Nick's AI products (the AI app named in `data/profile.md`; the job-search OS) by what they ARE + capability — see `feedback_dev_jargon_to_ceo_context`. **Exception (Nick, 2026-09-23):** the job-search agent bullet deliberately shows scale with recounted counts (scripts, skills, checks); that is value, not plumbing. Format and default text live in the **Additional Information spec** above, which wins over this sentence.
+- **Building entry (only when `data/profile.md` has `## CV defaults: Building bullets`).** Its label, link line, bullets, recount commands and placement follow `## CV defaults: Building bullets` and `## CV defaults: Building rules` in the profile, word for word; tailor only when the user asks. `tools/cv_fixed_sections.py` checks the entry exists and, when the profile has a GitHub line, that it starts with `(github.com/<github-handle>)`. A user with no Building section gets no Building entry.
 - **Summary must pass the McKinsey lede test (added 2026-09-14).** Apply `framework/slide-craft-mckinsey.md`
   to the SUMMARY specifically. (a) **Insight lede, not process lede** - the first sentence is a claim the
   reader could disagree with, not a category label or a chronology. (b) **No phase-counting** - "Consultant,
   then operator, now building" enumerates rather than summarizes, which that framework names directly
   ("Counting the sub-bullets is not a summary"). (c) **No empty adjectives or hedge-quantifiers** - "large"
   organization, "mostly" a change problem. (d) **No want-statements** - "that is the part I want to own" is
-  a wish, not a claim; the wanting is implied by applying. Nick's word for the failure mode: "it feels fluffy."
-- **Rank, do not negate (added 2026-09-14, Nick's own edit).** An absolute contrast asserts the other side out
+  a wish, not a claim; the wanting is implied by applying. The user's word for the failure mode: "it feels fluffy."
+- **Rank, do not negate (added 2026-09-14, the user's own edit).** An absolute contrast asserts the other side out
   of existence and invites an instant rebuttal. "The constraint is behavioral, not technical" tells an
   engineering audience their technical problem does not exist. **"The HARDER constraint is behavioral, not
   technical"** concedes both and ranks them. Prefer the comparative in any X-not-Y construction.
 - **Never downgrade a source verb (added 2026-09-14).** If `data/projects/*.md` says "Defined", write
   "Defined". A weaker verb is justified ONLY by a dated correction comment in the source file that demands it.
-  Silent conservatism reads as hedging and Nick will catch it: "Advised is not a strong word."
-- **"Production" requires external users (added 2026-09-14, Nick's call).** The AI app named in `data/profile.md` is production
-  (live, real users, a user-reported bug). The job-search OS is a personal system in daily use and is NOT.
-  Do not write "two production AI applications". Write "two AI applications".
-- **Lane A enterprise-deployment targets get the GenAI workshop bullet (added 2026-09-14, Nick's standing
-  instruction).** For any company whose customers are large enterprises adopting AI, include the McKinsey
-  GenAI-workshop bullet from `mckinsey.md` "Other Studies". It is the closest thing in the corpus to coaching
-  an enterprise executive team on AI adoption. Verb is **"Supported"**, per the dated correction pinned in
-  `mckinsey.md`; never "developed" or "facilitated".
+  Silent conservatism reads as hedging and the user will catch it: "Advised is not a strong word."
+- **The user's own standing CV rules** (what may be called "production", which bullet goes to which
+  kind of employer, and similar) live in `data/profile.md` `## CV defaults: Rules`. Each binds as written.
 - **One engagement, one bullet (added 2026-09-14).** Do not split a single client engagement across two
   bullets to fit more detail. Merge and cut. A reader scanning bullets reads them as separate achievements.
-  **Standing exception (Nick, 2026-10-21: "break the call center rule and make sure it's saved durably"):
-  the McKinsey call center pilot gets TWO bullets** - (1) the pilot, the live listening, the training built
-  from the reps' own words and the manager won over; (2) the business case built with data science,
-  presented to the client's C-suite steering committee, backed over competing pilots, modeled opportunity,
-  pilot launched. Merged into one, it ran four lines and read as a block. Scope: this engagement only; every
-  other engagement still gets one bullet. The pinned note at `data/projects/mckinsey.md` (call center line)
-  carries the same exception.
+  **Exceptions** the user has set (a named engagement that keeps two bullets) live in `data/profile.md`
+  `## CV defaults: Rules`; every other engagement gets one bullet.
 - **ATS keyword coverage** — verify all 10 extracted keywords appear at least once in the CV text. If a keyword is missing, find a natural place to include it.
 - **Achievements over responsibilities** — lead bullets with quantified outcomes where possible (sourced from stubs, not invented).
 - **No content from `data/project-background/`** — enforce absolutely.
@@ -212,10 +203,10 @@ Also grep the drafted content YAML for `—` before first render. No em dashes, 
 **Then the fixed-section check (BLOCKS the render):**
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/cv_fixed_sections.py output/<company-slug>/MMDDYY-magnuson.yaml
+PYTHONIOENCODING=utf-8 python3 tools/cv_fixed_sections.py output/<company-slug>/MMDDYY-<cv_stem>.yaml
 ```
 
-Exit 2 means the Skills details differ from the fixed line in this file, or the Building details do not start with `(github.com/`: the CV was templated off an older CV (fired twice, `feedback_never_template_a_cv_off_a_prior_cv`). Fix the YAML from this spec, never from a prior CV, and rerun until it exits 0. Do not render before it does. The script reads the Skills line from this file, so edit the spec here, not the script.
+Exit 2 means a fixed section the user set in `data/profile.md` is wrong: the Skills details differ from the one backticked line under `## CV defaults: Skills line`, or the Building entry is missing or does not start with `(github.com/<github-handle>)`. The CV was templated off an older CV (fired twice, `feedback_never_template_a_cv_off_a_prior_cv`). Fix the YAML from the profile, never from a prior CV, and rerun until it exits 0. Do not render before it does. stdout names which checks ran; a user whose profile sets neither section passes with both "not checked". The script reads the fixed lines from the profile, so a change to them is made there, not in the script or this file.
 
 **Why here and not Step 10b:** both failures were caught only by the 6-agent deep review, after the render. This check costs one command and runs before the expensive pass. Origin: `memory/feedback_cv_em_dash_and_source_verb_regression.md`.
 
@@ -225,7 +216,7 @@ Before generating the cheat sheet, run all 20 checks from `framework/application
 
 After all fixes, record a QC summary using the template in `framework/application-workflow.md` § QC Summary Template.
 
-**Summary trace (required field of the QC summary).** The Professional Summary is the one slot with no source file behind it, so a source-file audit passes it by default. Two of three summary overclaims got past `/review-cv-deep` and Nick caught them in the PDF (`memory/feedback_summary_is_synthesis_that_source_auditing_cannot_reach.md`). Fill this table in the QC summary before Step 7:
+**Summary trace (required field of the QC summary).** The Professional Summary is the one slot with no source file behind it, so a source-file audit passes it by default. Two of three summary overclaims got past `/review-cv-deep` and the user caught them in the PDF (`memory/feedback_summary_is_synthesis_that_source_auditing_cannot_reach.md`). Fill this table in the QC summary before Step 7:
 
 | # | Summary clause (verbatim) | Backing CV bullet (role, quoted; `file:line` added in the final trace) | Verdict |
 |---|---|---|---|
@@ -238,7 +229,7 @@ After all fixes, record a QC summary using the template in `framework/applicatio
 - **AI-thesis check, one line under the table:** if a sentence makes a claim about AI and the next sentence's proof is not AI work, flag it and rewrite (neutral thesis; AI goes in a later sentence that carries its own AI proof). Write "AI-thesis check: none" when there is none.
 - **A summary that reads like the JD is a warning, not a strength.** If a clause paraphrases the posting, its row must still name a bullet.
 
-**Final trace, after the last content edit.** Step 6b runs before the CV is saved, and Step 10b can still change the summary or its bullets. So after Step 10b's fixes (or after Step 9b-verify when `--no-deep-review` is set), redo the table against the final `output/<company-slug>/MMDDYY-magnuson.md`: every clause of the summary as it now reads appears exactly once, and every backing bullet carries its `file:line` in that file with a quote that matches it. A row from the earlier pass that no longer matches the file is redone, not carried over. **Every row must end Backed, Cut, or Descriptor** (Descriptor only for the company-descriptor rows above). A row that ends unbacked means: cut or rewrite the clause in the YAML, re-render, re-run Step 9b-verify, and redo this trace. **Any YAML edit, including a rewrite made in this trace or in Step 10b, voids the trace:** it is complete only when it was run against Markdown rendered from the current YAML, with no edit since. Step 11 does not start until then.
+**Final trace, after the last content edit.** Step 6b runs before the CV is saved, and Step 10b can still change the summary or its bullets. So after Step 10b's fixes (or after Step 9b-verify when `--no-deep-review` is set), redo the table against the final `output/<company-slug>/MMDDYY-<cv_stem>.md`: every clause of the summary as it now reads appears exactly once, and every backing bullet carries its `file:line` in that file with a quote that matches it. A row from the earlier pass that no longer matches the file is redone, not carried over. **Every row must end Backed, Cut, or Descriptor** (Descriptor only for the company-descriptor rows above). A row that ends unbacked means: cut or rewrite the clause in the YAML, re-render, re-run Step 9b-verify, and redo this trace. **Any YAML edit, including a rewrite made in this trace or in Step 10b, voids the trace:** it is complete only when it was run against Markdown rendered from the current YAML, with no edit since. Step 11 does not start until then.
 
 Copy the final table into the Step 11 display under "Summary trace". A QC summary without it is incomplete, and the CV is not presented.
 
@@ -250,18 +241,18 @@ Alongside the CV, generate a pre-interview cheat sheet following the structure, 
 
 - Generate date prefix: `MMDDYY` (today's date)
 - Use the company slug from Step 3 as the subfolder: `output/<company-slug>/`
-- **CV artifacts all use the `MMDDYY-magnuson` stem** (Nick's preference — clean person-named files for submission, no role title in CV filenames):
-  - CV YAML (content-only, no design block): `output/<company-slug>/MMDDYY-magnuson.content.yaml`
-  - CV YAML (final, design baked in, render-ready and reproducible standalone): `output/<company-slug>/MMDDYY-magnuson.yaml`
-  - CV PDF (the artifact you send): `output/<company-slug>/MMDDYY-magnuson.pdf`
-  - CV Markdown (rendercv-emitted, used by review skills): `output/<company-slug>/MMDDYY-magnuson.md`
+- **CV artifacts all use the `MMDDYY-<cv_stem>` stem**, `<cv_stem>` from `facts.py owner` (the user's surname: clean person-named files for submission, no role title in CV filenames; `tools/sent_artifact_check.py` recognises a sent CV by the same stem):
+  - CV YAML (content-only, no design block): `output/<company-slug>/MMDDYY-<cv_stem>.content.yaml`
+  - CV YAML (final, design baked in, render-ready and reproducible standalone): `output/<company-slug>/MMDDYY-<cv_stem>.yaml`
+  - CV PDF (the artifact you send): `output/<company-slug>/MMDDYY-<cv_stem>.pdf`
+  - CV Markdown (rendercv-emitted, used by review skills): `output/<company-slug>/MMDDYY-<cv_stem>.md`
 - Cheat sheet **does** include the role slug (it is role-specific, not interchangeable across roles at the same company): `output/<company-slug>/MMDDYY-[role-slug]-cheatsheet.md`
 - If a CV file at that path already exists (e.g. two applications at the same company on the same day), append `-v2`, `-v3` etc. to ALL four CV files in the set. The cheat sheet's role-slug already disambiguates it.
 
 ### Step 9: Save CV Source YAML
 
 Write the tailored content-only YAML from Step 6 to:
-`output/<company-slug>/MMDDYY-magnuson.content.yaml`
+`output/<company-slug>/MMDDYY-<cv_stem>.content.yaml`
 
 The `.content.yaml` MUST NOT contain a `design:` block — design lives in `framework/cv-themes/tuck-mbb.yaml` and is composed in by Step 9a. `tools/cv_merge_theme.py` will error if a design block is already present (that's how the duplication safety net works).
 
@@ -271,8 +262,8 @@ Merge the content YAML with the shared design theme:
 
 ```bash
 PYTHONIOENCODING=utf-8 python3 tools/cv_merge_theme.py \
-  --content output/<company-slug>/MMDDYY-magnuson.content.yaml \
-  --out     output/<company-slug>/MMDDYY-magnuson.yaml \
+  --content output/<company-slug>/MMDDYY-<cv_stem>.content.yaml \
+  --out     output/<company-slug>/MMDDYY-<cv_stem>.yaml \
   --json
 ```
 
@@ -280,12 +271,12 @@ The `.yaml` file is now complete and standalone — design + content baked toget
 
 ### Step 9b: Render PDF + Markdown + PNG
 
-**First, in its own call, delete the previous PDF:** `rm -f output/<company-slug>/MMDDYY-magnuson.pdf`. A failed render writes no PDF, so without this the last run's PDF survives and Step 9b-verify counts its pages as a pass (infrastructure-defects D5: a YAML colon in a bullet broke the render and `PAGES: 1` still printed).
+**First, in its own call, delete the previous PDF:** `rm -f output/<company-slug>/MMDDYY-<cv_stem>.pdf`. A failed render writes no PDF, so without this the last run's PDF survives and Step 9b-verify counts its pages as a pass (infrastructure-defects D5: a YAML colon in a bullet broke the render and `PAGES: 1` still printed).
 
 ```bash
-~/.local/bin/rendercv render output/<company-slug>/MMDDYY-magnuson.yaml \
-  --pdf-path       MMDDYY-magnuson.pdf \
-  --markdown-path  MMDDYY-magnuson.md \
+~/.local/bin/rendercv render output/<company-slug>/MMDDYY-<cv_stem>.yaml \
+  --pdf-path       MMDDYY-<cv_stem>.pdf \
+  --markdown-path  MMDDYY-<cv_stem>.md \
   --output-folder  rendercv_output \
   --dont-generate-html
 ```
@@ -298,10 +289,10 @@ The PDF is the artifact you send. The markdown is the rendercv-emitted version u
 
 Per `framework/application-workflow.md` § Render & verify. Do NOT skip — this is where the layout/length defects that otherwise force user iteration get caught.
 
-1. **`Read` the PNG** (`output/<company-slug>/rendercv_output/*_1.png`). Visually confirm: exactly one page for Nick; italics, line breaks, and spacing render cleanly (no stray asterisks, no broken emphasis, no awkward title wraps); page well-filled, not overflowing. Reasoning from the markdown alone misses these — the rendercv gotchas (bare-year → "Jan YYYY"; `\n` breaking position italics) are only visible in the render. **Bare-year fix (Nick, 2026-06-22):** for a single-year role, write the date as an UNQUOTED integer (`date: 2024`) — that renders as "2024". A quoted `date: '2024'` renders as "Jan 2024" (wrong, and it spotlights short stints / the silent gap). Multi-year ranges (`date: 2022 – 2024`) already render verbatim.
-2. **Count pages:** `PYTHONIOENCODING=utf-8 python3 -c "from pypdf import PdfReader; print(len(PdfReader('output/<company-slug>/MMDDYY-magnuson.pdf').pages))"`. For Nick this must be 1. Because Step 9b deleted the old PDF first, a failed render surfaces here as a missing file, never as a stale page count.
+1. **`Read` the PNG** (`output/<company-slug>/rendercv_output/*_1.png`). Visually confirm: exactly one page for the user; italics, line breaks, and spacing render cleanly (no stray asterisks, no broken emphasis, no awkward title wraps); page well-filled, not overflowing. Reasoning from the markdown alone misses these — the rendercv gotchas (bare-year → "Jan YYYY"; `\n` breaking position italics) are only visible in the render. **Bare-year fix (owner ruling, 2026-06-22):** for a single-year role, write the date as an UNQUOTED integer (`date: 2024`) — that renders as "2024". A quoted `date: '2024'` renders as "Jan 2024" (wrong, and it spotlights short stints / the silent gap). Multi-year ranges (`date: 2022 – 2024`) already render verbatim.
+2. **Count pages:** `PYTHONIOENCODING=utf-8 python3 -c "from pypdf import PdfReader; print(len(PdfReader('output/<company-slug>/MMDDYY-<cv_stem>.pdf').pages))"`. For the user this must be 1. Because Step 9b deleted the old PDF first, a failed render surfaces here as a missing file, never as a stale page count.
 3. **If over one page or layout is off, fix it now and re-render** — trim per § Length & One-Page Verification (tighten summary → merge/cut weakest-oldest bullets → shorten the Building entry → drop filler, before touching design). Never hand over a 2-page CV or one with mechanical layout defects for the user to "edit down."
-3b. **Fill the page — don't leave a half-empty CV (Nick, 2026-06-22).** If there is meaningful blank space at the bottom, the CV is under-filled — bump sizing in the FINAL `MMDDYY-magnuson.yaml` design block (NOT the shared theme, so other CVs are unaffected) and re-render: body `11pt` / name `20pt`, `line_spacing: 0.6em`, `sections.space_between_regular_entries: 0.5em`, and `section_titles.space_above: 0.45cm` for clear breaks between SUMMARY / EXPERIENCE / EDUCATION / ADDITIONAL INFORMATION. Re-check it still holds at one page (Step 2). The target is a full, balanced single page, not a top-heavy one.
+3b. **Fill the page — don't leave a half-empty CV (owner ruling, 2026-06-22).** If there is meaningful blank space at the bottom, the CV is under-filled — bump sizing in the FINAL `MMDDYY-<cv_stem>.yaml` design block (NOT the shared theme, so other CVs are unaffected) and re-render: body `11pt` / name `20pt`, `line_spacing: 0.6em`, `sections.space_between_regular_entries: 0.5em`, and `section_titles.space_above: 0.45cm` for clear breaks between SUMMARY / EXPERIENCE / EDUCATION / ADDITIONAL INFORMATION. Re-check it still holds at one page (Step 2). The target is a full, balanced single page, not a top-heavy one.
 4. Once verified, `rm -rf output/<company-slug>/rendercv_output/`.
 
 ### Step 9c: Save Cheat Sheet
@@ -317,7 +308,7 @@ Write the cheat sheet from Step 7 to: `output/<company-slug>/MMDDYY-[role-slug]-
 
 ### Step 10b: Run Deep Review (always — do NOT skip)
 
-After saving the CV and updating the pipeline, automatically invoke `/review-cv-deep` against the just-saved CV. This is mandatory, not optional. The deep review produces a six-perspective audit (Recruiter / Hiring Manager / Competitor / Skeptic / Copy Editor / Source Auditor) saved to `output/<company-slug>/MMDDYY-magnuson-DEEP-REVIEW.md`.
+After saving the CV and updating the pipeline, automatically invoke `/review-cv-deep` against the just-saved CV. This is mandatory, not optional. The deep review produces a six-perspective audit (Recruiter / Hiring Manager / Competitor / Skeptic / Copy Editor / Source Auditor) saved to `output/<company-slug>/MMDDYY-<cv_stem>-DEEP-REVIEW.md`.
 
 **Rationale:** A single-pass inline review (Step 6b) catches surface issues but routinely misses (a) source-data fabrications detectable only by cross-referencing project files, (b) chronology bugs that a structured external-eyes pass surfaces, and (c) high-leverage missed assets documented in source files but absent from the CV. The 6-agent flow is the only reliable way to catch these. Speed is not an acceptable trade-off — every CV gets the same scrutiny.
 
@@ -325,7 +316,7 @@ Pass two arguments to `/review-cv-deep`: the CV filename (just the filename — 
 
 Wait for the deep review to complete before proceeding to Step 11. Capture the key verdicts (Recruiter phone-screen decision, Hiring Manager interview decision, Competitor shortlist rank, top 3 CRITICAL/IMPORTANT findings) for the Step 11 summary display.
 
-**Apply the high-confidence quality fixes before presenting — do NOT hand the user a report of cleanup they have to ask for.** After the deep review returns, auto-apply (and re-render + re-verify per Step 9b-verify) the objective, low-risk findings the panel converges on: cut vague/source-unbacked filler bullets, fix skills format/filler, remove a location line from the summary, fix any unevidenced skill or label, resolve layout/one-page defects. Then re-run Step 9b-verify, then redo the final summary trace (Step 6b) against the saved Markdown. **Summary-trace cuts are applied here, not left for Nick:** an unbacked summary clause, a dropped scope qualifier, an unbacked link between clauses, or an AI thesis followed by non-AI proof is cut or rewritten to what a bullet backs. A Source Data Auditor finding of this kind is enough on its own; it does not need the panel to converge. Nick decides only the replacement wording, in DECISIONS FOR YOU. Leave for the user ONLY the judgment/voice calls (summary phrasing they must stand behind, which optional achievements to include, claim-level decisions). **Surface those in the DECISIONS FOR YOU block, which is the REQUIRED first block of Step 11 and has a mandatory format — see Step 11.** "A short menu" was the prior wording and it produced nothing for three months, because an instruction with no shape does not convert into an artifact. Origin: a CV for a recruiter-sourced role, where the deep review flagged filler bullets, the skills grouping, and the summary location line, but they were left for the user to catch, driving ~6 extra rounds.
+**Apply the high-confidence quality fixes before presenting — do NOT hand the user a report of cleanup they have to ask for.** After the deep review returns, auto-apply (and re-render + re-verify per Step 9b-verify) the objective, low-risk findings the panel converges on: cut vague/source-unbacked filler bullets, fix skills format/filler, remove a location line from the summary, fix any unevidenced skill or label, resolve layout/one-page defects. Then re-run Step 9b-verify, then redo the final summary trace (Step 6b) against the saved Markdown. **Summary-trace cuts are applied here, not left for the user:** an unbacked summary clause, a dropped scope qualifier, an unbacked link between clauses, or an AI thesis followed by non-AI proof is cut or rewritten to what a bullet backs. A Source Data Auditor finding of this kind is enough on its own; it does not need the panel to converge. The user decides only the replacement wording, in DECISIONS FOR YOU. Leave for the user ONLY the judgment/voice calls (summary phrasing they must stand behind, which optional achievements to include, claim-level decisions). **Surface those in the DECISIONS FOR YOU block, which is the REQUIRED first block of Step 11 and has a mandatory format — see Step 11.** "A short menu" was the prior wording and it produced nothing for three months, because an instruction with no shape does not convert into an artifact. Origin: a CV for a recruiter-sourced role, where the deep review flagged filler bullets, the skills grouping, and the summary location line, but they were left for the user to catch, driving ~6 extra rounds.
 
 **Opt-out:** if the user explicitly passes `--no-deep-review` in `[context]`, skip this step and note "Deep review skipped per --no-deep-review flag" in the Step 11 summary. This exists for fast-iteration cases (drafting variants); the default is always-on.
 
@@ -333,15 +324,15 @@ Wait for the deep review to complete before proceeding to Step 11. Capture the k
 
 **The DECISIONS FOR YOU block comes FIRST, before the file paths. This is required, not optional.**
 
-**Why it leads:** Nick's read of a finished CV catches a class no reviewer catches. On 2026-09-14 the
+**Why it leads:** the user's read of a finished CV catches a class no reviewer catches. On 2026-09-14 the
 six-perspective deep review caught two source-fidelity violations and flagged ZERO of the six things
-Nick caught himself: a fluffy summary, a downgraded verb, an overclaimed "production", a misplaced
-Building section, a missing Lane-A bullet, and an absolute claim that should have been comparative.
+The user caught themselves: a fluffy summary, a downgraded verb, an overclaimed "production", a misplaced
+Building section, a missing role-specific bullet, and an absolute claim that should have been comparative.
 Those are voice, emphasis, and claim-level calls. No agent makes them.
 
-**But handing him a finished PDF makes that pass expensive** — he has to FIND the decisions before he
-can make them, and expensive is what gets skipped on a tired day. In his words: "my human QC is an
-important step but sometimes I get lazy." The fix is not more discipline from him. It is presenting
+**But handing them a finished PDF makes that pass expensive** — they have to FIND the decisions before they
+can make them, and expensive is what gets skipped on a tired day. In their words: "my human QC is an
+important step but sometimes I get lazy." The fix is not more discipline from them. It is presenting
 the decisions instead of the artifact.
 
 ```markdown
@@ -359,7 +350,7 @@ the decisions instead of the artifact.
 **Rules for this block:**
 - **3 to 6 items. Never zero.** An empty block means you did not look; every tailored CV contains
   claim-level and emphasis choices someone has to own.
-- **Pre-name the alternative.** Nick picks, he does not generate. "Consider revisiting the summary" is
+- **Pre-name the alternative.** The user picks, they do not generate. "Consider revisiting the summary" is
   not a decision, it is homework.
 - **Only judgment calls.** Mechanical fixes are already applied per Step 10b. If it has one right
   answer, it does not belong here.
@@ -372,15 +363,16 @@ the decisions instead of the artifact.
   as the record. Do this before moving to any other task in the session. **Why:** a prose decisions
   list inside a message that carries anything else goes unanswered, while the same decisions
   offered as options are answered in one reply. See `memory/feedback_blocking_decisions_go_through_the_question_tool.md`.
+- **List every bullet cut for space (mandatory, SM-11).** After the decisions, one line per bullet removed from a role during trimming: the role, the bullet's first words, and that role's bullet count before and after. "None cut" when none were. The user should not have to count bullets to find out a role lost one. Origin: skills-maintenance row SM-11 (2026-10-08: a role went to three bullets in a trim and the user found it on review).
 - Then, and only then, print the file paths and the rest of the summary below.
 
 ```markdown
 ## CV Generated — [Role Title] at [Company]
 
 **Format:** [US/UK/DACH/international] | **Market:** [market]
-**CV PDF (send file):** `output/<company-slug>/MMDDYY-magnuson.pdf`
-**CV YAML (source):** `output/<company-slug>/MMDDYY-magnuson.yaml`
-**CV Markdown (for review):** `output/<company-slug>/MMDDYY-magnuson.md`
+**CV PDF (send file):** `output/<company-slug>/MMDDYY-<cv_stem>.pdf`
+**CV YAML (source):** `output/<company-slug>/MMDDYY-<cv_stem>.yaml`
+**CV Markdown (for review):** `output/<company-slug>/MMDDYY-<cv_stem>.md`
 **Cheat sheet:** `output/<company-slug>/MMDDYY-[role-slug]-cheatsheet.md`
 
 ### QC Summary (from Step 6b self-review)
@@ -391,7 +383,7 @@ the decisions instead of the artifact.
 - **Summary trace:** [the final Step 6b table, against the saved Markdown: each summary clause and each summary-only number, its backing bullet with line, verdict; clauses cut; the AI-thesis check line]
 
 ### Deep Review Verdict (from Step 10b — always runs)
-- **Deep review file:** `output/<company-slug>/MMDDYY-magnuson-DEEP-REVIEW.md`
+- **Deep review file:** `output/<company-slug>/MMDDYY-<cv_stem>-DEEP-REVIEW.md`
 - **Recruiter (phone invite?):** Yes / No / Maybe
 - **Hiring Manager (interview?):** Yes / No / Maybe
 - **Competitor shortlist rank:** N of 8
@@ -415,8 +407,8 @@ the decisions instead of the artifact.
 [✅ CV Used field updated in pipeline for [Company]] OR [⚠️ [Company] not in pipeline — add with: `/pipe add "[Company]" "[Role]"`]
 
 ### Suggested Next Step
-- Review output: `/review-cv output/<company-slug>/MMDDYY-magnuson.md`
-- Open the printable PDF: `open output/<company-slug>/MMDDYY-magnuson.pdf`
+- Review output: `/review-cv output/<company-slug>/MMDDYY-<cv_stem>.md`
+- Open the printable PDF: `open output/<company-slug>/MMDDYY-<cv_stem>.pdf`
 - When ready to apply: `/pipe update "[Company]" Applied`
 - Before interview: `/prep-interview "[Company]"`
 ```
@@ -425,7 +417,7 @@ the decisions instead of the artifact.
 
 - **URL fetch fails**: Ask user to paste the JD text directly. Do not attempt to reconstruct the JD from partial content.
 - **Too few projects**: If fewer than 3 relevant projects exist, use all available. Note in summary: "Only N projects available — consider adding more to `data/projects/`."
-- **Missing profile.md**: Proceed without personal details. Omit compensation/availability from cheat sheet. Flag in summary.
+- **Missing or placeholder profile.md or goals.md**: the entry profile guard stops the skill; show `tools/profile_ready.py`'s message.
 - **Missing `coaching/coached-answers/`**: Skip that section of cheat sheet silently. Read the whole directory when present, not a single file.
 - **Keywords not coverable**: If a keyword can't be added naturally to the CV (e.g. a technology the candidate genuinely doesn't have), flag it in the ATS coverage table as `⚠️ Gap — omit` and note it in the summary as a genuine skill gap.
 - **Multiple roles at same company in pipeline**: Update the most recently active matching entry.

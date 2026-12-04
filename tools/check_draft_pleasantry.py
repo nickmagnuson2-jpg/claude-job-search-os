@@ -5,6 +5,13 @@ check_draft_pleasantry.py — PreToolUse hook for Claude Code.
 Blocks open_draft.py when a job-search draft is being sent ON A WEEKEND or a
 holiday-adjacent day AND the body carries no warm pleasantry (open or close).
 
+Runs ONLY for a user whose own voice reference opts in (owner ruling 2026-11-29,
+20:07/20:12: a user's voice rules come from that user's own email corpus). The opt-in
+is the line `pleasantry-check: on` in the `## Voice Gate` section of
+framework/voice-reference.md (check_draft_voice.pleasantry_opted_in, one reader).
+/setup-voice writes it when the user's sent mail shows the weekend/holiday warm line.
+Without it the hook exits 0: the habit below is the owner's, not every user's.
+
 Why this exists (tier escalation):
   The "add a personalized pleasantry when you know something about the recipient's
   week" rule (framework/voice-reference.md line 40) was promoted to a mechanical
@@ -50,9 +57,11 @@ from pathlib import Path
 # kind of per-hook drift is exactly what tools/HOOK_AUTHORING.md warns against).
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from check_draft_voice import (  # noqa: E402
+    VOICE_REFERENCE,
     read_hook_command,
     is_open_draft_invocation,
     extract_body,
+    pleasantry_opted_in,
 )
 
 DRAFT_FILE = Path(__file__).parent / ".pending-draft.txt"
@@ -133,6 +142,10 @@ def main():
     if not is_open_draft_invocation(command):
         sys.exit(0)
 
+    # Only a user whose own voice reference opts in is held to the warm-line habit.
+    if not pleasantry_opted_in(VOICE_REFERENCE):
+        sys.exit(0)
+
     if not DRAFT_FILE.exists():
         sys.exit(0)  # fail-open: no draft to check
 
@@ -147,8 +160,8 @@ def main():
 
     msg = (
         f"BLOCKED: this draft has no warm pleasantry and you're sending {reason}.\n\n"
-        '  Nick reliably adds a warm line here (e.g. "Hope you have a great weekend!"\n'
-        '  or "Hope you had a great long weekend!"). It can be the opener or the close.\n\n'
+        '  Your voice reference says you add a warm line here (pleasantry-check: on;\n'
+        '  e.g. "Hope you have a great weekend!"). It can be the opener or the close.\n\n'
         "  This is the enforcement tier for a rule that kept getting skipped at the\n"
         "  skill tier (voice-reference.md line 40; 4th recurrence 2026-07-24).\n\n"
         "  Fix: add a one-line pleasantry to tools/.pending-draft.txt, then re-run open_draft.py.\n"

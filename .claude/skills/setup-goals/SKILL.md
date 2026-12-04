@@ -1,14 +1,14 @@
 ---
 name: setup-goals
-description: Identity-aware goals setup — reads professional-identity.md, derives what it can, then asks only the fields it can't infer (comp, stage, geography, phase, thesis) and writes data/goals.md
+description: Identity-aware goals setup — reads professional-identity.md, derives what it can, then asks only the fields it can't infer (target titles, what you don't want, non-negotiables, comp, stage, geography, phase, thesis) and writes data/goals.md and data/location.yaml
 argument-hint: (no arguments needed)
 user-invocable: true
-allowed-tools: Read(*), Write(data/goals.md)
+allowed-tools: Read(*), Write(data/goals.md), Bash(PYTHONIOENCODING=utf-8 python3 tools/career_scanner/company_scorer.py write-location:*), Bash(date:*), Bash(PYTHONIOENCODING=utf-8 python3 -c:*)
 ---
 
 # Setup Goals — Identity-Aware Goals File Builder
 
-Bootstrap `data/goals.md` from your professional identity. Reads `data/professional-identity.md` first, derives industries, non-negotiables, and priority stack from it, then asks only for the 5–6 fields that identity doesn't cover.
+Bootstrap `data/goals.md` from your professional identity. Reads `data/professional-identity.md` first, derives industries, non-negotiables, and priority stack from it, then asks only for the fields that identity doesn't cover.
 
 ## Instructions
 
@@ -63,14 +63,29 @@ Ask for only these fields — present them as a numbered list so the candidate c
 3. **Company stage / size preference** — e.g., Series A–C, growth-stage, public, any
    [Identity rarely specifies this — almost always ask.]
 
-4. **Geographic constraint** — SF in-office only / Bay Area / remote-first / open to relocate where?
-   [Ask even if identity mentions SF — identity might say "prefer SF" without specifying flexibility.]
+4. **Geographic constraint** — which city is home, which nearby towns you would commute to
+   (or not), the wider area you'd accept, and whether remote-only roles count.
+   [Ask even if identity names a city — identity might say "prefer X" without the flexibility.]
 
 5. **Comp floor** — minimum base you'd accept, and total comp target (base + bonus + equity value)
    [Identity never has this — always ask.]
 
 6. **Current phase + target offer date** — where are you in the search right now, and by when do you need an offer?
    (Exploring / Active / Interviewing / Negotiating + target date)
+
+7. **Target job titles** — the exact titles you would search for or put on LinkedIn's Open to Work,
+   separated by semicolons (e.g. "Data Analyst; Analytics Engineer").
+   [Always ask, even when Role types are known: the job scans rank roles by this list and by
+   nothing else, so with it empty every role scores the same.]
+
+8. **What you don't want** — roles, industries, company types or conditions you would turn down,
+   in your own words.
+   [Skip only if identity already lists hard filters / won't-do items; then show them and ask
+   whether anything should be added.]
+
+9. **Non-negotiables** — what would make you turn down an offer even if the role and pay fit?
+   (3-7 items, in your own words.)
+   [Always ask: /debrief checks every call against this list.]
 ```
 
 Wait for responses before proceeding.
@@ -80,22 +95,67 @@ Wait for responses before proceeding.
 Using the template from `framework/templates/goals.md` as the structure, write `data/goals.md` with:
 
 - **Search Thesis** — from the candidate's answer (or your suggested draft if accepted)
+- **Last reviewed** — today's date from `date +%F`, replacing whatever is there (`YYYY-MM-DD` in the template, `demo` in the example file). The job scans rank nothing while this is missing or more than 14 days old.
+- **Open to Work titles** — the `- **Open to Work titles (LinkedIn):**` line under `## Target Criteria`, with answer 7's titles exactly as the candidate gave them, separated by `; `, ending with a period, nothing else on the line. This is the only line the scans read for titles; never leave `TODO` on it when the candidate gave titles, and never add a title they did not give.
 - **Role types** — from identity (derived) or candidate's answer
 - **Company stage / size** — from candidate's answer
 - **Geography** — from candidate's answer
 - **Comp range** — from candidate's answer
 - **Current Phase** — mark the correct checkbox; fill Phase notes with target date
-- **This Week's Focus** — leave as TODO (Nick fills it; Monday `/standup` drafts the week's Top 5 separately)
+- **This Week's Focus** — leave as TODO (the user fills it; Monday `/standup` drafts the week's Top 5 separately)
 - **Week of** — leave as TODO
 - **Success Metrics** — leave targets as TODO (candidate fills these in)
-- **Notes** — add a line: `_Industries, priority stack, non-negotiables, and work style preferences are in data/professional-identity.md._`
+- **Non-Negotiables** — answer 9 as a `## Non-Negotiables` section (exactly that heading) of bullets, one per item, in the candidate's own words (grammar cleanup only). If the template already has that heading, fill it rather than adding a second one. `/debrief` Step 6b reads each bullet as a non-negotiable; an empty section leaves that check with nothing to check.
+- **Not looking for** — answer 8 in the candidate's own words (grammar cleanup only), under a `## Not looking for` heading placed before `## Notes`. If identity already holds the hard filters and the candidate added nothing, write one line pointing there instead.
+- **Notes** — if `data/professional-identity.md` exists, add a line: `_Industries, priority stack, non-negotiables, and work style preferences are in data/professional-identity.md._` Without it, do not add that line: it would point at a file that does not exist.
 
 For any field the candidate didn't answer, leave as TODO rather than guessing.
+
+### Step 5b: Write data/location.yaml (the scan's location filter)
+
+The career scan and `/discover-companies` read the user's location policy from
+`data/location.yaml`. With no file, every location passes and the scan prints "no location
+filter set". Turn the geography answer into the policy with the writer, which checks the file
+with the scan's own loader before saving it:
+
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/career_scanner/company_scorer.py write-location \
+  --home "<home city>" --home "<its short form>" \
+  --alias "<a spelling>=<a home term>" \
+  --nearby "<commute town>" --region "<wider area>" \
+  --remote drop \
+  --check "<home city, state>" --check "<a city they would not take>" --check "Remote"
+```
+
+- `--home` (repeatable, required): the places that count as home, lowercase, including the
+  short form people write ("new york", "nyc"). Add `--not-after south` style words when a
+  nearby town's name contains the home name.
+- `--nearby`: commute towns. Companies there are kept with a flag; roles there are dropped.
+  `--region`: the wider area, kept and flagged.
+- `--remote pass` only if the user said remote-only roles count; otherwise `drop`.
+- Show the user the printed `checks` (the band each sample location gets: home, nearby,
+  region, remote, excluded) and fix the answer if one is wrong.
+- If the file already exists the writer refuses; ask the user, then rerun with `--replace`.
+- Exit 2 means the loader refused the policy (for example no `--home`): nothing was written.
+  Fix the arguments and rerun.
+
+### Step 5c: Read It Back the Way the Scans Do
+
+Run the scorer's own reader on the file you just wrote:
+
+```bash
+PYTHONIOENCODING=utf-8 python3 -c "from pathlib import Path; from tools.career_scanner.scorer import load_scoring_context as c; x=c(Path('.')); print(x['target_titles'], 'stale' if x['goals_stale'] else 'fresh')"
+```
+
+The list must hold every title from answer 7 and the second word must be `fresh`. If the list is
+empty or short, or it says `stale`, fix the line or the date and run it again before Step 6. Show
+the candidate the list it printed.
 
 ### Step 6: Confirm and Suggest Next Step
 
 ```
 ✅ data/goals.md written.
+✅ data/location.yaml written (home: [home terms]; checks: [the printed bands]).
 
 Profile guard check:
 - data/profile.md: [exists ✅ / not found ⚠️]

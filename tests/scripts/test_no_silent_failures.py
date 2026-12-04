@@ -190,6 +190,11 @@ NON_HOOK_CHECKERS = {
     # make authoring impossible. It is invoked as a gate before an artifact ships,
     # the same shape as check_prep_doc.py.
     "check_frame_integrity.py",
+    # S8 (swarm 112926b), 2026-11-29: wired by the owner's settings.json install
+    # (fragment output/overnight-112926b/S8-staging/settings-fragment.json); remove this
+    # entry then. Also declared in tools/hook-unwired-allow.json (the two registries).
+    "check_heavy_grant.py",
+    "check_review_in_progress.py",
 }
 
 
@@ -307,6 +312,24 @@ def test_a_representative_hook_runs_end_to_end():
 # --------------------------------------------------------------------------
 # built-but-never-wired
 # --------------------------------------------------------------------------
+
+UNWIRED_ALLOW = REPO / "tools" / "hook-unwired-allow.json"
+
+
+def test_no_wired_tool_is_still_declared_unwired():
+    """A tool wired in settings.json must leave BOTH unwired registries in the same commit.
+
+    The test below flags only UNWIRED tools missing from NON_HOOK_CHECKERS, so a stale
+    entry for a tool that IS wired passed every check (P5 hand mutation, 2026-12-02:
+    restoring check_scope_claim's entry in either registry after wiring it survived).
+    """
+    registered = SETTINGS.read_text(encoding="utf-8")
+    declared = set(NON_HOOK_CHECKERS) | set(json.loads(UNWIRED_ALLOW.read_text(encoding="utf-8")))
+    stale = sorted(n for n in declared if f"tools/{n}" in registered)
+    assert not stale, ("wired in settings.json but still declared unwired; remove the entry "
+                       "from NON_HOOK_CHECKERS and tools/hook-unwired-allow.json:\n  "
+                       + "\n  ".join(stale))
+
 
 def test_every_checker_is_registered_or_explicitly_exempt():
     """A tools/check_*.py that nothing invokes protects nothing.
@@ -505,6 +528,8 @@ def _resolve_script_ref(ref, repo, main_root):
     the main checkout's absolute path; that path is read relative to `repo`, so a branch
     that adds a plist and its script is checked against its own tree, not against main.
     Any other absolute path is checked as is; a relative one is relative to `repo`."""
+    if ref.startswith("__REPO_ROOT__/"):   # a templated plist (S1, 2026-11-25): install.sh
+        return Path(repo) / ref[len("__REPO_ROOT__/"):]   # renders it to the main checkout
     candidate = Path(ref)
     if not candidate.is_absolute():
         return Path(repo) / ref
@@ -802,7 +827,7 @@ KNOWN_DARK_PROBES = {
 }
 
 
-@pytest.mark.live_data
+@pytest.mark.live_data("data/profile.md", "data/goals.md")
 def test_dark_input_debt_does_not_grow():
     """A new dark probe is a new prose->machine boundary that went inert."""
     import json

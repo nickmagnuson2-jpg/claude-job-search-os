@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import sys
@@ -47,7 +48,9 @@ if mode == 'garbage':
     print('not json'); sys.exit(0)
 print(json.dumps(r)); sys.exit(0)
 """
-SUITE_STUB = ("import json, os, sys  # accepts \"--wait\" like the real C2 suite_record\n"
+SUITE_STUB = ("import json, os, sys\n"
+              "if sys.argv[1:] == ['run', '--help']:  # the parser probe: accepts --wait (C2)\n"
+              "    print('options:\\n  --wait WAIT'); sys.exit(0)\n"
               "open(os.environ['LB_ARGV_LOG'], 'a').write(json.dumps(['suite', *sys.argv[1:]]) + '\\n')\n"
               "sys.exit(int(os.environ.get('LB_SUITE_RC', '0')))\n")
 HOOK_STUB = """#!/bin/bash
@@ -62,6 +65,13 @@ exit "${LB_GATE_RC:-0}"
 """
 
 
+TOOLS_DIR = Path(__file__).resolve().parents[2] / "tools"
+# mutation_check.py + conftest_guard.py: design_checklist.record_test_inputs imports the
+# pytest config names and the import parser from mutation_check (L28, 2026-11-29).
+TRUSTED_CHECKLIST_FILES = ("design_checklist.py", "count_report.py", "inbox_lock.py", "vault_paths.py",
+                           "mutation_check.py", "conftest_guard.py")
+
+
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
     root = tmp_path / "repo"
@@ -72,7 +82,14 @@ def repo(tmp_path, monkeypatch):
     (root / "tools").mkdir()
     (root / "tools" / "audit_pii_record.py").write_text(AUDIT_STUB)
     (root / "tools" / "check_public_pii.py").write_text(PII_STUB)
+    # Step 9 runs the MAIN checkout's design_checklist.py (Grok r2 F1): real copies here.
+    for name in TRUSTED_CHECKLIST_FILES:
+        shutil.copy2(TOOLS_DIR / name, root / "tools" / name)
     (root / "shared.json").write_text('{\n  "a": 1\n}\n')
+    # The main checkout's tracked hook: step 5 judges every branch with it (2026-11-27).
+    (root / "tools" / "hooks").mkdir()
+    (root / "tools" / "hooks" / "pre-push").write_text(HOOK_STUB)
+    (root / "tools" / "hooks" / "pre-push").chmod(0o755)
     sh(root, "add", "-A")
     sh(root, "commit", "-qm", "base")
     base = sh(root, "rev-parse", "HEAD")
@@ -102,6 +119,17 @@ def branch(repo, name, files: dict, upstream: str | None = None):
     if upstream:
         sh(wt, "branch", f"--set-upstream-to={upstream}", name)
     return wt, sh(wt, "rev-parse", "HEAD")
+
+
+def record_mutation(repo, wt, name, target, survived=0):
+    """A mutation-record row for `name`, through design_checklist's writer (item 7)."""
+    import json as _json
+    import design_checklist as dc
+    run = repo["tmp"] / f"mc-{name}-{target.replace('/', '_')}.json"
+    run.write_text(_json.dumps({"status": "ok", "target": target, "killed": 3, "survived": survived,
+                                "allowlisted": 0, "survivors": [{}] * survived, "unfinished": 0,
+                                "target_matched_head_at_start": True, "tests": []}))
+    return dc.mutation_record(wt, name, run, repo["root"])
 
 
 def gh_for(heads: dict, commits: dict):
@@ -283,20 +311,24 @@ def test_waiver_list_is_exactly_the_three_gate_overrides():
 def test_gate_receives_git_refs_line_and_no_waiver(repo, monkeypatch, var):
     _, tip = branch(repo, "feat", {"f.py": "x = 1\n"})
     monkeypatch.setenv(var, "should never reach the hook")
-    lb.check(repo["root"], ["feat"], gh=gh_local_main(repo))
+    r = by_name(lb.check(repo["root"], ["feat"], gh=gh_local_main(repo)))["feat"]
     log = Path(os.environ["LB_HOOK_LOG"]).read_text().splitlines()
-    assert log[0] == f"refs/heads/feat {tip} refs/heads/feat {'0' * 40}"
+    # Step 5 hands main's hook a one-branch merge-push of the tip onto main (2026-11-27).
+    merge = r["steps"]["gate"]["merge"]
+    assert log[0] == f"{merge} {merge} refs/heads/main {repo['base']}"
     assert "waive=unset/unset/unset" in log[1]
     assert "remote=origin url=git@github.com:owner/repo.git" in log[1]
 
 
-def test_gate_uses_remote_sha_when_branch_exists_on_github(repo):
+def test_gate_judges_against_main_even_when_branch_exists_on_github(repo):
+    """The branch's GitHub head no longer sets the gate's base: main does (2026-11-27)."""
     _, tip = branch(repo, "feat", {"f.py": "x = 1\n"})
     gh = gh_for({"main": repo["base"], "feat": repo["base"]},
                 {repo["base"]: {"parents": [], "commit": {"tree": {"sha": "0" * 40}}}})
     r = by_name(lb.check(repo["root"], ["feat"], gh=gh))["feat"]
     first = Path(os.environ["LB_HOOK_LOG"]).read_text().splitlines()[0]
-    assert first == f"refs/heads/feat {tip} refs/heads/feat {repo['base']}"
+    merge = r["steps"]["gate"]["merge"]
+    assert first == f"{merge} {merge} refs/heads/main {repo['base']}"
     assert r["github_tip"] == repo["base"]
     assert r["ready"], r["refusals"]
     assert "the push fast-forwards" in r["notes"][0]
@@ -431,6 +463,7 @@ def test_cli_usage_error_exits_2(repo, monkeypatch):
 
 def test_cli_exit_codes_follow_readiness(repo, monkeypatch, capsys):
     branch(repo, "ok1", {"f.py": "x = 1\n"})
+    describe_checkable(repo, "ok1")      # check mode reads the description (11-26 S4)
     branch(repo, "bad1", {"g.py": "x = 1\n"}, upstream="origin/main")
     monkeypatch.setattr(lb, "gh_json", gh_local_main(repo))
     monkeypatch.setattr(lb.check, "__defaults__", (False, gh_local_main(repo)))
@@ -565,14 +598,16 @@ def test_missing_hook_and_tools_each_refuse(repo):
     wt, _ = branch(repo, "feat", {"f.py": "x = 1\n"})
     hook = Path(sh(repo["root"], "rev-parse", "--path-format=absolute", "--git-path", "hooks"))
     (hook / "pre-push").unlink()
+    (repo["root"] / "tools" / "hooks" / "pre-push").unlink()
     (repo["root"] / "tools" / "audit_pii_record.py").unlink()
     (repo["root"] / "tools" / "check_public_pii.py").unlink()
     r = by_name(lb.check(repo["root"], ["feat"], gh=gh_local_main(repo)))["feat"]
     s = r["steps"]
-    assert s["gate"]["error"] == "no pre-push hook installed" and s["gate"]["rc"] is None
+    no_hook = f"no hook at {repo['root'] / 'tools'}/hooks/pre-push"
+    assert s["gate"]["reason"] == no_hook and s["gate"]["rc"] is None
     assert s["audit"]["error"].startswith("missing ") and s["audit"]["ok"] is False
     assert s["pii"]["error"].startswith("missing ") and s["pii"]["ok"] is False
-    assert "push gate rc None: no pre-push hook installed" in r["refusals"]
+    assert f"push gate rc None: {no_hook}" in r["refusals"]
     assert any(x.startswith("PII scan rc None: missing ") for x in r["refusals"])
 
 
@@ -778,6 +813,7 @@ def test_cli_messages_and_script_entry(repo, tmp_path, capsys):
 
 def test_cli_prints_the_report(repo, monkeypatch, capsys):
     branch(repo, "ok1", {"f.py": "x = 1\n"})
+    describe_checkable(repo, "ok1")
     monkeypatch.setattr(lb.check, "__defaults__", (False, gh_local_main(repo)))
     assert lb.main(["--repo-root", str(repo["root"]), "ok1"]) == 0
     assert capsys.readouterr().out.rstrip().endswith("ALL READY")
@@ -1045,7 +1081,7 @@ def mp(repo, monkeypatch):
     denylist, and a suite stub: a main checkout whose checkers are current."""
     root = repo["root"]
     (root / ".gitignore").write_text("tools/.*\noutput/\n")
-    (root / "tools" / "hooks").mkdir()
+    (root / "tools" / "hooks").mkdir(exist_ok=True)
     (root / "tools" / "hooks" / "pre-push").write_text(MP_HOOK)
     (root / "tools" / "hooks" / "pre-push").chmod(0o755)
     (root / "tools" / "suite_record.py").write_text(SUITE_STUB)
@@ -1068,6 +1104,12 @@ def describe(repo, name, title=None, body=GOOD_BODY):
     (d / f"{name}.md").write_text(f"{title or 'Add ' + name}\n\n{body}")
 
 
+def describe_checkable(repo, name):
+    """A good description plus the denylist check_description reads (as the mp fixture has)."""
+    describe(repo, name)
+    (repo["root"] / "tools" / ".pii-denylist.txt").write_text("Realname\n")
+
+
 def ready_branch(repo, name, files):
     wt, tip = branch(repo, name, files)
     describe(repo, name)
@@ -1084,6 +1126,9 @@ def run_mp(repo, names, dry_run=True, **kw):
     if dry_run:     # a dry run judges with the tools next to land_branch.py; use the stubs
         kw.setdefault("checkers", repo["root"] / "tools")
     kw.setdefault("gh", gh_local_main(repo))
+    # Target (a): a dry run prints push commands only after the suite ran on the chain's
+    # merged tree, so the helper runs the fixture's suite stub unless a test says otherwise.
+    kw.setdefault("want_suite", True)
     return lb.merge_push(repo["root"], names, dry_run=dry_run, **kw)
 
 
@@ -1132,6 +1177,9 @@ def test_mp_push_gate_gets_main_refspec_line_and_push_url(mp):
 
 def test_mp_gate_block_refuses_with_reason(mp, monkeypatch):
     ready_branch(mp, "one", {"one.py": "x = 1\n"})
+    # The CHAIN preview's block is under test; the per-branch step runs the same stub on a
+    # one-branch merge since 2026-11-27, so it is held ok here.
+    monkeypatch.setattr(lb, "base_gate", lambda *a, **k: {"ok": True, "rc": 0})
     monkeypatch.setenv("LB_PUSH_GATE_RC", "1")
     rep = run_mp(mp, ["one"])
     assert not rep["ok"]
@@ -1356,7 +1404,10 @@ def test_cli_merge_push_and_verify_landed_flags(mp, monkeypatch, capsys):
     real = lb.merge_push
     monkeypatch.setattr(lb, "merge_push", lambda *a, **k: real(
         *a, **{**k, "checkers": mp["root"] / "tools", "run_preflight": lambda m: PF_OK}))
-    rc = lb.main(["--repo-root", str(mp["root"]), "--merge-push", "--dry-run", "one"])
+    # --suite: since Target (a) (2026-11-29) a dry run prints a push only after the suite
+    # ran on the merged tree; test_cli_dry_run_without_suite_prints_no_push_command covers
+    # the dry run without it.
+    rc = lb.main(["--repo-root", str(mp["root"]), "--merge-push", "--dry-run", "--suite", "one"])
     assert rc == 0
     assert "push origin" in capsys.readouterr().out
     assert lb.main(["--repo-root", str(mp["root"]), "--dry-run", "one"]) == 2
@@ -1498,23 +1549,66 @@ def test_backfill_dedups_across_worktrees_and_keeps_distinct_audit_rows(mp):
     assert [r["recorded"] for r in aud] == [audit["recorded"], audit2["recorded"]]
 
 
+def test_mp_holds_a_branch_main_gate_blocks_per_branch(mp, monkeypatch):
+    """Since 2026-11-27 the per-branch step judges like the chain, so a branch main's gate
+    blocks is HELD before the chain is built, with the gate's own reason."""
+    ready_branch(mp, "one", {"one.py": "x = 1\n"})
+    monkeypatch.setenv("LB_PUSH_GATE_RC", "1")
+    rep = run_mp(mp, ["one"])
+    assert held(rep)["one"] == ["push gate rc 1: BLOCKED: stub push gate says no"]
+    assert rep["refusals"] == ["nothing to land: every branch is held"]
+    assert rep["commands"] == []
+
+
 def test_write_backfill_with_no_audit_rows_creates_no_audit_ledger(mp):
     lb.write_backfill(mp["root"], [], [])
     assert not (mp["root"] / "tools" / ".audit-pii-ledger.jsonl").exists()
 
 
-def test_preview_gate_sees_main_gate_data_and_cleans_up(mp, monkeypatch, tmp_path):
+def test_preview_gate_reads_main_ledgers_without_copying_them_and_cleans_up(mp, monkeypatch, tmp_path):
+    """S2d (2026-11-25): the preview worktree is a linked worktree of the same repo, so its
+    gate reads main's ledgers through git's common dir (cross_model_gate.read_gate_ledger,
+    audit_pii_record.has_clean_record); copying them in was a second path to the same rows.
+    Only the backfill rows main lacks are written into the preview's own copy."""
+    import cross_model_gate as gate
     ready_branch(mp, "one", {"one.py": "x = 1\n"})
     main_row = {"report": "main.md", "model": "codex", "tree": "f" * 40, "findings": []}
     (mp["root"] / "tools" / ".cross-model-ledger.jsonl").write_text(json.dumps(main_row) + "\n")
+    seen = {}
+    real_add = lb.git
+
+    def spy(args, cwd):
+        out = real_add(args, cwd)
+        if args[:2] == ["worktree", "add"]:
+            seen["main"] = gate.main_checkout_of(Path(args[-2]))
+        return out
+    monkeypatch.setattr(lb, "git", spy)
     scratch = tmp_path / "tmpdirs"
     scratch.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(scratch))
     rep = run_mp(mp, ["one"])
     assert rep["ok"], rep
-    assert '"report": "main.md"' in Path(os.environ["LB_PUSH_LOG"]).read_text()
+    assert '"report": "main.md"' not in Path(os.environ["LB_PUSH_LOG"]).read_text()
+    assert seen["main"] == Path(mp["root"]).resolve()
     assert list(scratch.iterdir()) == []
     assert "merge-push-preview" not in sh(mp["root"], "worktree", "list")
+
+
+def test_preview_gate_marks_the_hook_run_as_a_preview(mp, monkeypatch):
+    """standin-1205 r2 F1: the preview runs the real pre-push hook for a push that has not
+    happened, so it sets cross_model_gate.PREVIEW_ENV and the gate records no sole push."""
+    import cross_model_gate as gate
+    ready_branch(mp, "one", {"one.py": "x = 1\n"})
+    hook_envs = []
+    real_run = lb.run
+
+    def spy(cmd, cwd=None, stdin=None, timeout=600, extra_env=None):
+        if cmd[:1] == ["bash"] and str(cmd[1]).endswith("hooks/pre-push"):
+            hook_envs.append(dict(extra_env or {}))
+        return real_run(cmd, cwd=cwd, stdin=stdin, timeout=timeout, extra_env=extra_env)
+    monkeypatch.setattr(lb, "run", spy)
+    run_mp(mp, ["one"])
+    assert hook_envs and all(e.get(gate.PREVIEW_ENV) == "1" for e in hook_envs)
 
 
 def test_preview_gate_reports_a_bad_base_and_a_missing_hook(mp, tmp_path):
@@ -1526,6 +1620,251 @@ def test_preview_gate_reports_a_bad_base_and_a_missing_hook(mp, tmp_path):
     nohook.mkdir()
     got = lb.preview_gate(root, root, nohook, mp["base"], mp["base"], "u", [], [])
     assert got == {"rc": None, "ok": False, "reason": f"no hook at {nohook}/hooks/pre-push"}
+
+
+# ================================================================ base gate per branch (2026-11-27)
+# Nick's ruling (orchestration.md 09:27): the per-branch push-gate check judges each branch
+# with the BASE's gate, the main checkout's tools/, never the branch's own copy. Before this a
+# branch cut before a gate change (the Fable stand-in, bdec4567) was HELD by its own old gate
+# while main's gate passed it, and a branch that edits tools/cross_model_gate.py judged itself.
+GJ_HOOK = """#!/bin/bash
+root="$(git rev-parse --show-toplevel)"
+in="$(cat)"
+echo "root=$root in=$in" >> "$LB_GJ_LOG"
+set -- $in
+echo "diff=$(git diff --name-only "$4..$2" 2>/dev/null | tr '\n' ',')" >> "$LB_GJ_LOG"
+PYTHONIOENCODING=utf-8 python3 "$root/tools/cross_model_gate.py"
+"""
+GATE_PASS = "print('main gate: pass')\n"
+GATE_MAIN_BLOCK = "import sys\nprint('BLOCKED: main gate says no', file=sys.stderr)\nsys.exit(1)\n"
+GATE_OWN_PASS = "print('own gate: pass')\n"
+GATE_OWN_BLOCK = "import sys\nprint('BLOCKED: own old gate says no', file=sys.stderr)\nsys.exit(1)\n"
+GATE_NEEDS_WT_ROW = ("import pathlib, sys\n"
+                     "led = pathlib.Path(__file__).resolve().parent / '.cross-model-ledger.jsonl'\n"
+                     "if 'WT-ROW' not in (led.read_text() if led.is_file() else ''):\n"
+                     "    print('BLOCKED: no review row', file=sys.stderr); sys.exit(1)\n")
+
+
+@pytest.fixture
+def gj(repo, monkeypatch):
+    """repo whose main checkout has a real-shaped hook: it runs $root/tools/cross_model_gate.py,
+    so WHICH tools/ the hook sees decides the verdict. The installed hook is the tracked one."""
+    root = repo["root"]
+    (root / ".gitignore").write_text("tools/.*\noutput/\n")
+    (root / "tools" / "hooks").mkdir(exist_ok=True)
+    (root / "tools" / "hooks" / "pre-push").write_text(GJ_HOOK)
+    (root / "tools" / "hooks" / "pre-push").chmod(0o755)
+    installed = Path(sh(root, "rev-parse", "--path-format=absolute", "--git-path", "hooks")) / "pre-push"
+    installed.write_text(GJ_HOOK)
+    monkeypatch.setenv("LB_GJ_LOG", str(repo["tmp"] / "gj.log"))
+    return repo
+
+
+def set_main_gate(repo, body):
+    root = repo["root"]
+    (root / "tools" / "cross_model_gate.py").write_text(body)
+    sh(root, "add", "-A")
+    sh(root, "commit", "-qm", "main gate")
+    repo["base"] = sh(root, "rev-parse", "HEAD")
+    sh(root, "update-ref", "refs/remotes/origin/main", repo["base"])
+
+
+def test_a_branch_that_edits_the_gate_is_judged_by_mains_gate(gj):
+    """audit-gate-1127's shape: the branch's own cross_model_gate.py would pass it."""
+    set_main_gate(gj, GATE_MAIN_BLOCK)
+    branch(gj, "feat", {"tools/cross_model_gate.py": GATE_OWN_PASS})
+    r = by_name(lb.check(gj["root"], ["feat"], gh=gh_local_main(gj)))["feat"]
+    assert "push gate rc 1: BLOCKED: main gate says no" in r["refusals"]
+    assert not r["ready"]
+    jw = r["steps"]["gate"]["judged_with"]
+    assert jw == {"path": str(gj["root"] / "tools"), "commit": gj["base"]}
+
+
+def test_a_branch_with_an_old_own_gate_passes_on_mains_gate_with_a_note(gj):
+    """pipe-closedate's shape: cut before a gate change, so its own gate refuses it."""
+    set_main_gate(gj, GATE_PASS)
+    wt, _ = branch(gj, "feat", {"tools/cross_model_gate.py": GATE_OWN_BLOCK})
+    record_mutation(gj, wt, "feat", "tools/cross_model_gate.py")
+    r = by_name(lb.check(gj["root"], ["feat"], gh=gh_local_main(gj)))["feat"]
+    assert r["ready"], r["refusals"]
+    assert r["steps"]["gate"]["ok"] is True
+    assert r["steps"]["own_gate"] == {"differs_from_main": ["tools/cross_model_gate.py"]}
+    note = [n for n in r.get("notes", []) if "differs from main's" in n]
+    assert len(note) == 1
+    assert "tools/cross_model_gate.py" in note[0] and "--merge-push" in note[0]
+
+
+def test_no_note_when_the_branchs_own_gate_also_passes(gj):
+    set_main_gate(gj, GATE_PASS)
+    branch(gj, "feat", {"f.py": "x = 1\n"})
+    r = by_name(lb.check(gj["root"], ["feat"], gh=gh_local_main(gj)))["feat"]
+    assert r["ready"], r["refusals"]
+    assert r["steps"]["own_gate"] == {"differs_from_main": []}
+    assert not [n for n in r.get("notes", []) if "differs from main's" in n]
+
+
+def test_own_gate_differs_is_empty_without_a_main_ref(repo):
+    """With no main ref there is nothing to compare against, so nothing differs. Mutation
+    (2026-11-27): dropping the guard reported tools/hooks/pre-push as differing, because
+    'None:<path>' does not resolve; returning None broke the list contract."""
+    _, tip = branch(repo, "feat", {"f.py": "x = 1\n"})
+    assert sh(repo["root"], "rev-parse", f"{tip}:tools/hooks/pre-push")   # present at tip
+    assert lb.own_gate_differs(repo["root"], tip, None) == []
+    assert lb.own_gate_differs(repo["root"], tip, "") == []
+
+
+def test_no_branch_code_executes(gj, tmp_path):
+    """Codex 1603.F1: step 5 ran the branch's own hook, so its gate code ran (and could write
+    the main checkout) before the trusted steps. Its gate and hook are now only compared."""
+    set_main_gate(gj, GATE_PASS)
+    marker = tmp_path / "branch-code-ran"
+    evil = f"import pathlib\npathlib.Path({str(marker)!r}).write_text('x')\n"
+    branch(gj, "feat", {"tools/cross_model_gate.py": evil,
+                        "tools/hooks/pre-push": f"#!/bin/bash\ntouch {marker}\n"})
+    r = by_name(lb.check(gj["root"], ["feat"], gh=gh_local_main(gj)))["feat"]
+    assert not marker.exists()
+    assert r["steps"]["own_gate"]["differs_from_main"] == ["tools/cross_model_gate.py",
+                                                          "tools/hooks/pre-push"]
+
+
+def test_base_gate_reads_the_branchs_worktree_rows_without_writing_main(gj):
+    """A review row held only in the worktree ledger counts, as merge-push's backfill makes
+    it count, and the read-only check writes nothing into the main checkout."""
+    set_main_gate(gj, GATE_NEEDS_WT_ROW)
+    wt, _ = branch(gj, "feat", {"f.py": "x = 1\n"})
+    row = {"report": "wt.md", "model": "codex", "tree": "t", "findings": [], "note": "WT-ROW"}
+    (wt / "tools" / ".cross-model-ledger.jsonl").write_text(json.dumps(row) + "\n")
+    r = by_name(lb.check(gj["root"], ["feat"], gh=gh_local_main(gj)))["feat"]
+    assert r["steps"]["gate"]["ok"] is True, r["steps"]["gate"]
+    assert not (gj["root"] / "tools" / ".cross-model-ledger.jsonl").exists()
+
+
+def test_base_gate_judges_a_one_branch_merge_chain_onto_main(gj):
+    """Fable 2.F1: the hook gets main's refspec and main..M, where M is a verified merge of
+    the tip onto main, so the real gate takes its chain path (tree rows only), as the
+    merge-push will. Its diff is the branch's change: main's later files are not in it."""
+    set_main_gate(gj, GATE_PASS)
+    _, tip = branch(gj, "feat", {"f.py": "x = 1\n"})
+    (gj["root"] / "later.py").write_text("z = 3\n")
+    sh(gj["root"], "add", "-A")
+    sh(gj["root"], "commit", "-qm", "main moves on")
+    gj["base"] = sh(gj["root"], "rev-parse", "HEAD")
+    sh(gj["root"], "update-ref", "refs/remotes/origin/main", gj["base"])
+    r = by_name(lb.check(gj["root"], ["feat"], gh=gh_local_main(gj)))["feat"]
+    merge = r["steps"]["gate"]["merge"]
+    chain = mc.walk(gj["root"], gj["base"], merge)
+    assert [(m.p1, m.p2) for m in chain] == [(gj["base"], tip)]
+    lines = Path(os.environ["LB_GJ_LOG"]).read_text().splitlines()
+    i = next(k for k, ln in enumerate(lines) if "merge-push-preview" in ln)
+    assert lines[i].endswith(f"in={merge} {merge} refs/heads/main {gj['base']}")
+    assert lines[i + 1] == "diff=f.py,"
+
+
+def test_base_gate_refuses_a_tip_that_cannot_merge_onto_main(gj):
+    set_main_gate(gj, GATE_PASS)
+    branch(gj, "feat", {"shared.json": '{\n  "a": 2\n}\n'})
+    (gj["root"] / "shared.json").write_text('{\n  "a": 3\n}\n')
+    sh(gj["root"], "add", "-A")
+    sh(gj["root"], "commit", "-qm", "main edits the same line")
+    gj["base"] = sh(gj["root"], "rev-parse", "HEAD")
+    sh(gj["root"], "update-ref", "refs/remotes/origin/main", gj["base"])
+    r = by_name(lb.check(gj["root"], ["feat"], gh=gh_local_main(gj)))["feat"]
+    g = r["steps"]["gate"]
+    assert g["ok"] is False and g["rc"] is None
+    assert g["reason"].startswith("cannot build the merge onto main:")
+
+
+def test_base_gate_cleans_up_when_copying_tools_fails(gj, monkeypatch, tmp_path):
+    set_main_gate(gj, GATE_PASS)
+    branch(gj, "feat", {"f.py": "x = 1\n"})
+    scratch = tmp_path / "tmpdirs"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(lb.shutil, "copytree", boom)
+    r = by_name(lb.check(gj["root"], ["feat"], gh=gh_local_main(gj)))["feat"]
+    assert not r["ready"]
+    assert r["steps"]["gate"]["ok"] is False and r["steps"]["gate"]["rc"] is None
+    assert "disk full" in r["steps"]["gate"]["reason"]
+    assert list(scratch.iterdir()) == []
+    assert "merge-push-preview" not in sh(gj["root"], "worktree", "list")
+
+
+def test_base_gate_refuses_without_trusted_tools(gj, monkeypatch):
+    set_main_gate(gj, GATE_PASS)
+    branch(gj, "feat", {"f.py": "x = 1\n"})
+    monkeypatch.setattr(lb, "trusted_tools", lambda root: None)
+    r = by_name(lb.check(gj["root"], ["feat"], gh=gh_local_main(gj)))["feat"]
+    assert f"push gate rc None: {lb.NO_TRUSTED}" in r["refusals"]
+
+
+def test_verify_landed_accepts_a_single_fast_forward(mp):
+    wt, tip = branch(mp, "one", {"one.py": "x = 1\n"})
+    wsdir = mp["root"] / "data" / "workstreams"
+    wsdir.mkdir(parents=True)
+    (wsdir / "orchestration.md").write_text("# Orchestration\n")
+    res = lb.verify_landed(mp["root"], f"{mp['base']}..{tip}", gh=gh_landed(tip, {}))
+    assert res["ok"], res
+    text = (wsdir / "orchestration.md").read_text()
+    assert "fast-forward landed one" in text and tip in text
+    assert lb.verify_landed(mp["root"], f"{mp['base']}..{tip}",
+                            gh=gh_landed(tip, {tip: 1}))["ok"] is False
+
+
+def test_verify_landed_still_rejects_a_range_that_is_neither(mp):
+    _, tip = branch(mp, "one", {"one.py": "x = 1\n"})
+    res = lb.verify_landed(mp["root"], f"{tip}..{mp['base']}", gh=gh_landed(tip, {}))
+    assert not res["ok"]
+    assert any("not a merge-push chain" in p for p in res["problems"])
+
+
+def test_verify_landed_fast_forward_refuses_a_range_with_merge_commits(mp):
+    """Fable 2.F2: an ancestor range of merges that fails chain verification is not a
+    fast-forward. Here: a merge whose message breaks no rule but whose second parent is
+    main itself, so walk() refuses it, and it is still a merge commit."""
+    _, tip = branch(mp, "one", {"one.py": "x = 1\n"})
+    root = mp["root"]
+    tree = sh(root, "rev-parse", f"{tip}^{{tree}}")
+    bad = subprocess.run(["git", "commit-tree", tree, "-p", tip, "-p", mp["base"], "-m", "m"],
+                         cwd=root, capture_output=True, text=True, check=True).stdout.strip()
+    with pytest.raises(mc.ChainError):
+        mc.walk(root, mp["base"], bad)
+    res = lb.verify_landed(root, f"{mp['base']}..{bad}", gh=gh_landed(bad, {}))
+    assert not res["ok"]
+    assert any("not a merge-push chain" in x for x in res["problems"])
+
+
+def test_verify_landed_refuses_an_empty_range(mp):
+    res = lb.verify_landed(mp["root"], f"{mp['base']}..{mp['base']}", gh=gh_landed(None, {}))
+    assert not res["ok"]
+    assert any("not a merge-push chain" in p for p in res["problems"])
+
+
+def test_sigterm_runs_cleanup(tmp_path):
+    """A stopped land_branch (SIGTERM, as a task stop sends) must still run preview_gate's
+    finally, or its throwaway worktree stays registered (2026-11-27: one was left at 09:43)."""
+    marker = tmp_path / "cleaned"
+    code = ("import os, signal, sys\n"
+            f"sys.path.insert(0, {str(Path(lb.__file__).parent)!r})\n"
+            "import land_branch as lb\n"
+            "lb.install_term_handler()\n"
+            "try:\n"
+            "    os.kill(os.getpid(), signal.SIGTERM)\n"
+            "    signal.pause()\n"
+            "finally:\n"
+            f"    open({str(marker)!r}, 'w').write('ok')\n")
+    p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+    assert marker.read_text() == "ok", p.stderr
+    assert p.returncode == 143
+
+
+def test_main_installs_the_term_handler(repo, monkeypatch):
+    calls = []
+    monkeypatch.setattr(lb, "install_term_handler", lambda: calls.append(1))
+    lb.main(["--repo-root", str(repo["root"]), "--verify-landed", "nope"])
+    assert calls == [1]
 
 
 def test_mp_refuses_without_trusted_tools(mp, monkeypatch):
@@ -1556,8 +1895,9 @@ def test_mp_dry_run_refuses_a_stale_installed_hook_before_running_it(mp):
 
 def test_mp_dry_run_runs_no_suite_and_resolves_nothing_without_allowlist(mp):
     ready_branch(mp, "one", {"one.py": "x = 1\n"})
-    rep = run_mp(mp, ["one"])
-    assert rep["ok"], rep
+    rep = run_mp(mp, ["one"], want_suite=False)
+    # Since Target (a) (2026-11-29) a dry run with no suite prints no push command.
+    assert not rep["ok"] and rep["commands"] == [], rep
     assert rep["suite"] is None and rep["verify_resolved"] == []
 
 
@@ -1698,7 +2038,8 @@ def test_render_merge_push_failures_exact():
         "push gate preview: BLOCKED (rc 1)",
         "  line a",
         "  line b",
-        "full suite: not run (dry run; pass --suite to run it)",
+        "full suite: not run (dry run; pass --suite to run it; no push command is printed "
+        "without it)",
         "!!! push gate rc 1: no",
     ])
     suite_fail = _rep(chain_tip="c" * 40, gate={"ok": True, "rc": 0, "tail": "x"},
@@ -1718,8 +2059,10 @@ def test_verify_landed_rejects_a_malformed_range(mp, rng):
 
 
 def test_verify_landed_names_a_non_chain(mp):
+    # Neither a chain nor a fast-forward (2026-11-27): the base is a sibling, not an ancestor.
+    _, side = branch(mp, "side", {"s.py": "s = 1\n"})
     _, tip = branch(mp, "plain", {"p.py": "p = 1\n"})
-    res = lb.verify_landed(mp["root"], f"{mp['base']}..{tip}", gh=gh_landed(None, {}))
+    res = lb.verify_landed(mp["root"], f"{side}..{tip}", gh=gh_landed(None, {}))
     assert len(res["problems"]) == 1 and res["problems"][0].startswith("not a merge-push chain:")
 
 
@@ -1773,6 +2116,9 @@ def _git_error(*a, **k):
 
 def test_mp_holds_a_branch_whose_merge_hits_a_git_error(mp, monkeypatch):
     ready_branch(mp, "one", {"one.py": "x = 1\n"})
+    # The chain's own build is under test: the per-branch step (which also builds a merge
+    # since 2026-11-27) is held ok here; test_base_gate_* cover its build failure.
+    monkeypatch.setattr(lb, "base_gate", lambda *a, **k: {"ok": True, "rc": 0})
     monkeypatch.setattr(lb.mc, "build", _git_error)
     rep = run_mp(mp, ["one"])
     assert rep["held"] == [{"branch": "one", "tip": rep["held"][0]["tip"],
@@ -1815,15 +2161,6 @@ def test_check_refuses_when_the_allowlist_resolution_hits_a_git_error(mp, monkey
 
 
 # ---- C2 review fixes (Grok 585ac8c5 F1, F4)
-
-def test_suite_supports_wait_reads_the_checkers_copy(tmp_path):
-    new, old = tmp_path / "new.py", tmp_path / "old.py"
-    new.write_text('run.add_argument("--wait", type=float)\n')
-    old.write_text('run.add_argument("--timeout", type=int)\n')
-    assert lb.suite_supports_wait(new) is True
-    assert lb.suite_supports_wait(old) is False
-    assert lb.suite_supports_wait(tmp_path / "missing.py") is False
-
 
 def test_mp_does_not_pass_wait_to_a_checker_that_lacks_it(mp, monkeypatch):
     # GitHub main's suite_record before C2 lands rejects --wait (argparse exit 2). The
@@ -2129,3 +2466,541 @@ def test_an_unreadable_git_status_gets_its_own_refusal_text(pf_main):
     msg = lb.preflight_refusal(lb.preflight(pf_main))
     assert "git status" in msg and "could not read" in msg
     assert "the failure is on main" not in msg and "preflight.tail" not in msg
+
+
+# ---- 11-26 S4: busy argv, check-mode descriptions, --wait probe -----------------------
+
+def test_busy_processes_ignores_git_push_quoted_inside_another_programs_arguments():
+    """11-25: a review prompt that quoted "git push" tripped busy() and refused a landing.
+    A process is busy only when it IS git push/fetch/pull or ssh to GitHub."""
+    ps = ("  PID ELAPSED COMMAND\n"
+          "  201 00:05 codex exec --sandbox read-only review the diff, then git push origin main is the next step\n"
+          "  202 00:01 python3 tools/codex_verify.py --prompt run git fetch origin first\n"
+          "  203 00:01 zsh -c echo git pull\n"
+          "  204 00:01 /opt/homebrew/bin/git --git-dir /x/.git -c a=b push origin main\n"
+          "  205 00:01 /usr/bin/ssh -o SendEnv=GIT_PROTOCOL git@github.com git-upload-pack 'o/r.git'\n"
+          "  206 00:01 grep ssh git@github.com\n"
+          "  207 00:01 git log --grep push\n")
+    got = lb.busy_processes(ps_output=ps)
+    assert [ln.split()[0] for ln in got] == ["204", "205"]
+
+
+def test_check_mode_runs_check_description(mp):
+    """2 of 10 titles over 72 chars were found only at push (11-25). check() in CLI check
+    mode holds a branch whose description fails, with the description's own problems."""
+    branch(mp, "one", {"one.py": "x = 1\n"})
+    describe(mp, "one", title="T" * 73)
+    r = by_name(lb.check(mp["root"], ["one"], gh=gh_local_main(mp), descriptions=True))["one"]
+    assert not r["ready"]
+    assert r["steps"]["description"]["ok"] is False
+    assert any("72" in p for p in r["refusals"]), r["refusals"]
+    describe(mp, "one")
+    r = by_name(lb.check(mp["root"], ["one"], gh=gh_local_main(mp), descriptions=True))["one"]
+    assert r["steps"]["description"] == {"ok": True, "problems": []}
+
+
+def test_cli_check_mode_asks_for_descriptions(monkeypatch, tmp_path):
+    seen = {}
+
+    def fake_check(root, branches, want_suite=False, **kw):
+        seen.update(kw)
+        return {"all_ready": True, "branches": []}
+    monkeypatch.setattr(lb, "check", fake_check)
+    monkeypatch.setattr(lb, "render", lambda rep: "")
+    assert lb.main(["one", "--json", "--repo-root", str(Path(__file__).resolve().parents[2])]) == 0
+    assert seen.get("descriptions") is True
+
+
+def test_merge_push_does_not_check_descriptions_twice(mp, monkeypatch):
+    seen = []
+    real = lb.check
+
+    def spy(*a, **kw):
+        seen.append(kw.get("descriptions", False))
+        return real(*a, **kw)
+    monkeypatch.setattr(lb, "check", spy)
+    ready_branch(mp, "one", {"one.py": "x = 1\n"})
+    run_mp(mp, ["one"])
+    assert seen == [False]
+
+
+def test_suite_supports_wait_asks_the_parser_not_the_text(tmp_path):
+    """1294.F2 / 1306.F3 / 1322.F2: a file that names "--wait" only in a comment or a
+    string must read as unsupported; only a parser that accepts it counts."""
+    parser = ("import argparse, sys\n"
+              "ap = argparse.ArgumentParser()\nsub = ap.add_subparsers(dest='c')\n"
+              "run = sub.add_parser('run')\n{extra}\nap.parse_args()\n")
+    real = tmp_path / "real.py"
+    real.write_text(parser.format(extra="run.add_argument('--wait', type=float)"))
+    comment = tmp_path / "comment.py"
+    comment.write_text('# accepts "--wait" one day\n' + parser.format(extra="x = '\"--wait\"'"))
+    broken = tmp_path / "broken.py"
+    broken.write_text("raise SystemExit(3)  # \"--wait\"\n")
+    assert lb.suite_supports_wait(real) is True
+    assert lb.suite_supports_wait(comment) is False
+    assert lb.suite_supports_wait(broken) is False
+    assert lb.suite_supports_wait(tmp_path / "missing.py") is False
+
+
+# ---- 11-26 S4: tests that kill the 6 changed-lines mutation survivors at 315bfb53 -------
+
+@pytest.mark.parametrize("command", ["", "   "])
+def test_an_empty_command_line_is_not_busy(command):
+    """Survivors :718 (guard skipped -> IndexError) and :719 (None for False)."""
+    assert lb._is_busy_command(command) is False
+
+
+def test_ssh_is_busy_only_when_it_goes_to_github():
+    """Survivor :722 (the ssh host comparison negated)."""
+    assert lb._is_busy_command("/usr/bin/ssh git@github.com git-receive-pack 'x.git'") is True
+    assert lb._is_busy_command("ssh -T git@github.com:owner/x.git") is True
+    assert lb._is_busy_command("ssh user@build.example.com uptime") is False
+
+
+@pytest.mark.parametrize("command", [
+    "ssh -l git github.com git-receive-pack owner/repo.git",
+    "ssh github.com -l git git-receive-pack owner/repo.git",
+    "ssh github.com git-upload-pack 'owner/repo.git'",          # User git from ssh config
+    "ssh -p 443 git@ssh.github.com git-receive-pack 'x.git'",
+])
+def test_ssh_to_github_is_busy_whichever_way_the_user_and_host_are_given(command):
+    """Codex 11-26 s5c F1 (P0): only the combined git@github.com token was recognised, so
+    `ssh -l git github.com ...` (no git push parent, e.g. under ls-remote) did not count."""
+    assert lb._is_busy_command(command) is True
+
+
+@pytest.mark.parametrize("command", [
+    "ssh -o HostName=github.com gh git-receive-pack 'x.git'",
+    "ssh -oHostName=github.com gh git-receive-pack 'x.git'",
+    "ssh -o hostname=GitHub.com gh git-upload-pack 'x.git'",
+    "ssh -oHostName=ssh.github.com -oPort=443 -oUser=git gh git-receive-pack 'x.git'",
+    "ssh -o HostName github.com gh git-receive-pack 'x.git'",   # ps-joined "HostName github.com"
+    "ssh -oUser=git github.com git-receive-pack 'x.git'",
+    "ssh -lgit -p443 ssh.github.com git-receive-pack 'x.git'",
+    "ssh git@GitHub.com git-receive-pack 'x.git'",
+    "ssh ssh://git@github.com:22/owner/x.git",
+    "ssh ssh://github.com/owner/x.git",
+])
+def test_ssh_to_github_is_busy_when_the_host_comes_from_an_option_or_any_case(command):
+    """Codex 11-26 s5c narrow F1 (P0): `-o HostName=github.com` with an alias destination
+    did not count; dc 14:11 ruled the class (host as ssh reads it: user@host, -l,
+    -o/-oHostName, -oUser; -p and -oPort ignored)."""
+    assert lb._is_busy_command(command) is True
+
+
+@pytest.mark.parametrize("command", [
+    "ssh -o HostName=build.example.com gh uptime",
+    "ssh -oPort=22 -oUser=github.com build.example.com uptime",
+    "ssh -p 443 build.example.com uptime",
+])
+def test_ssh_with_options_to_another_host_is_not_busy(command):
+    """The option forms do not make every ssh busy: a User or Port value equal to a GitHub
+    host name is not a host."""
+    assert lb._is_busy_command(command) is False
+
+
+@pytest.mark.parametrize("command", ["xargs push origin", "/usr/bin/make fetch",
+                                     "python3 pull"])
+def test_a_program_other_than_git_is_not_busy_even_with_push_as_its_next_word(command):
+    """Survivors :723 (the non-git return skipped) and :724 (None for False)."""
+    assert lb._is_busy_command(command) is False
+
+
+def test_a_missing_suite_tool_is_unsupported_without_running_anything(tmp_path, monkeypatch):
+    """Survivor :92: with the missing-file return skipped, the subprocess failed on the
+    missing file and still read as unsupported. Nothing may run for a missing tool."""
+    def ran(*a, **k):
+        raise AssertionError(f"ran a subprocess for a missing tool: {a}")
+    monkeypatch.setattr(lb.subprocess, "run", ran)
+    assert lb.suite_supports_wait(tmp_path / "missing.py") is False
+
+
+# ---------------------------------------------------------------- item 7: mutation record (S1, 2026-11-28)
+def test_a_branch_changing_tools_python_without_a_mutation_record_is_refused(repo):
+    branch(repo, "feat", {"tools/x.py": "X = 1\n"})
+    r = by_name(lb.check(repo["root"], ["feat"], gh=gh_local_main(repo)))["feat"]
+    assert not r["ready"]
+    assert any(x.startswith("item 7: no mutation record for feat") for x in r["refusals"]), r["refusals"]
+    assert r["steps"]["mutation_record"]["ok"] is False
+
+
+def test_a_branch_with_a_clean_mutation_record_is_ready(repo):
+    wt, _ = branch(repo, "feat", {"tools/x.py": "X = 1\n"})
+    record_mutation(repo, wt, "feat", "tools/x.py")
+    r = by_name(lb.check(repo["root"], ["feat"], gh=gh_local_main(repo)))["feat"]
+    assert r["ready"], r["refusals"]
+    assert r["steps"]["mutation_record"] == {"ok": True, "problems": [], "notes": [], "records": 1}
+
+
+def test_a_mutation_record_with_a_survivor_is_refused(repo):
+    wt, _ = branch(repo, "feat", {"tools/x.py": "X = 1\n"})
+    record_mutation(repo, wt, "feat", "tools/x.py", survived=1)
+    r = by_name(lb.check(repo["root"], ["feat"], gh=gh_local_main(repo)))["feat"]
+    assert not r["ready"] and any("unexplained" in x for x in r["refusals"])
+
+
+def test_a_mutation_record_from_before_a_target_change_is_refused(repo):
+    wt, _ = branch(repo, "feat", {"tools/x.py": "X = 1\n"})
+    record_mutation(repo, wt, "feat", "tools/x.py")
+    (wt / "tools" / "x.py").write_text("X = 2\n")
+    sh(wt, "commit", "-qam", "fix")
+    r = by_name(lb.check(repo["root"], ["feat"], gh=gh_local_main(repo)))["feat"]
+    assert not r["ready"] and any("changed since the record" in x for x in r["refusals"])
+
+
+def test_the_record_is_read_from_the_main_checkout_not_the_worktree(repo):
+    import design_checklist as dc
+    wt, _ = branch(repo, "feat", {"tools/x.py": "X = 1\n"})
+    record_mutation(repo, wt, "feat", "tools/x.py")
+    # a copy only in the worktree's own output/ does not count
+    src = dc.records_path(repo["root"], "feat")
+    dst = dc.records_path(wt, "feat")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_text(src.read_text())
+    src.unlink()
+    r = by_name(lb.check(repo["root"], ["feat"], gh=gh_local_main(repo)))["feat"]
+    assert not r["ready"] and any("no mutation record" in x for x in r["refusals"])
+
+
+def test_step_9_runs_mains_checklist_not_the_copy_beside_land_branch(repo, monkeypatch):
+    """Grok r2 F1 (P0): the design_checklist beside the running land_branch.py is the
+    branch's own copy when run from its worktree. Rig that copy to pass everything: step 9
+    must still refuse, because it runs the MAIN checkout's file."""
+    import design_checklist as beside
+    monkeypatch.setattr(beside, "landing_mutation_problems",
+                        lambda *a, **k: {"ok": True, "problems": [], "notes": [], "records": 1})
+    branch(repo, "feat", {"tools/x.py": "X = 1\n"})
+    r = by_name(lb.check(repo["root"], ["feat"], gh=gh_local_main(repo)))["feat"]
+    assert not r["ready"]
+    assert any(x.startswith("item 7: no mutation record for feat") for x in r["refusals"]), r["refusals"]
+
+
+def test_step_9_notes_when_main_has_no_checklist(repo):
+    (repo["root"] / "tools" / "design_checklist.py").unlink()
+    branch(repo, "feat", {"tools/x.py": "X = 1\n"})
+    r = by_name(lb.check(repo["root"], ["feat"], gh=gh_local_main(repo)))["feat"]
+    assert r["steps"]["mutation_record"]["ok"] is None
+    assert any("main has no tools/design_checklist.py" in n for n in r.get("notes", []))
+    assert not any(x.startswith("item 7") for x in r["refusals"])
+
+
+def test_step_9_refuses_when_mains_checklist_fails_to_run(repo):
+    (repo["root"] / "tools" / "design_checklist.py").write_text("raise SystemExit(5)\n")
+    branch(repo, "feat", {"tools/x.py": "X = 1\n"})
+    r = by_name(lb.check(repo["root"], ["feat"], gh=gh_local_main(repo)))["feat"]
+    assert not r["ready"]
+    assert any("item 7 not checked" in x and "rc 5" in x for x in r["refusals"]), r["refusals"]
+
+
+def test_run_passes_extra_env_to_the_child():
+    """standin-1205 mutation survivor: extra_env reaches the process run() starts."""
+    rc, out, _ = lb.run([sys.executable, "-c", "import os;print(os.environ.get('CMG_X',''))"],
+                        extra_env={"CMG_X": "1"})
+    assert rc == 0 and out.strip() == "1"
+
+
+
+# --- Target (a) (owner RULING 2026-11-29 14:28, swarm 112926b S8) --------------------------
+# Main went red on 2026-11-29 after a chain was pushed from a dry run made without --suite:
+# the dry run printed push commands for a merged tree no suite had run on.
+
+def test_mp_dry_run_without_suite_prints_no_push_command(mp):
+    ready_branch(mp, "one", {"one.py": "x = 1\n"})
+    rep = run_mp(mp, ["one"], want_suite=False)
+    assert rep["commands"] == [], rep["commands"]
+    assert not rep["ok"]
+    # The chain is still built; the push-gate preview now runs only after a suite (org,
+    # 2026-12-02), since the pre-push gate needs the suite's PASS row for the chain tree.
+    assert rep["chain_tip"] and rep["gate"] is None
+    assert any("--suite" in r and "merged tree" in r for r in rep["refusals"]), rep["refusals"]
+    text = lb.render_merge_push(rep)
+    assert "push origin" not in text and "One push lands" not in text
+
+
+def test_mp_dry_run_with_suite_prints_push_commands(mp):
+    ready_branch(mp, "one", {"one.py": "x = 1\n"})
+    rep = run_mp(mp, ["one"], want_suite=True)
+    assert rep["ok"] and rep["suite"]["ok"] is True
+    assert sum("push origin" in c for c in rep["commands"]) == 1
+
+
+def test_cli_dry_run_without_suite_prints_no_push_command(mp, monkeypatch, capsys):
+    ready_branch(mp, "one", {"one.py": "x = 1\n"})
+    seen = {}
+    real = lb.merge_push
+
+    def fake(root, branches, **kw):
+        seen.update(kw)
+        return real(mp["root"], branches, dry_run=kw["dry_run"], want_suite=kw["want_suite"],
+                    busy=lambda: [], run_preflight=lambda m: PF_OK,
+                    checkers=mp["root"] / "tools", gh=gh_local_main(mp))
+
+    monkeypatch.setattr(lb, "merge_push", fake)
+    lb.main(["one", "--merge-push", "--dry-run", "--json"])
+    out = json.loads(capsys.readouterr().out)
+    assert seen["want_suite"] is False and out["commands"] == []
+
+
+# ---- suite-reuse-1202: merge-push passes --reuse to a checker that accepts it -----------
+
+SUITE_STUB_REUSE = ("import json, os, sys\n"
+                    "if sys.argv[1:] == ['run', '--help']:\n"
+                    "    print('options:\\n  --wait WAIT\\n  --reuse'); sys.exit(0)\n"
+                    "open(os.environ['LB_ARGV_LOG'], 'a').write(json.dumps(['suite', *sys.argv[1:]]) + '\\n')\n"
+                    "print(json.dumps({'status': 'ok', 'reused': os.environ.get('LB_REUSED') == '1'}))\n"
+                    "sys.exit(int(os.environ.get('LB_SUITE_RC', '0')))\n")
+
+
+def _install_reuse_stub(mp):
+    (mp["root"] / "tools" / "suite_record.py").write_text(SUITE_STUB_REUSE)
+    sh(mp["root"], "commit", "-qam", "checkers accept --reuse")
+    sh(mp["root"], "update-ref", "refs/remotes/origin/main", sh(mp["root"], "rev-parse", "HEAD"))
+    mp["base"] = sh(mp["root"], "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("reused", ["1", "0"])
+def test_mp_passes_reuse_and_reports_it(mp, monkeypatch, reused):
+    _install_reuse_stub(mp)
+    monkeypatch.setenv("LB_REUSED", reused)
+    wt, tip = ready_branch(mp, "one", {"one.py": "x = 1\n"})
+    seed_branch_ledgers(wt, tip)
+    rep = run_mp(mp, ["one"], dry_run=False)
+    assert rep["ok"], rep
+    argv = [json.loads(x) for x in Path(os.environ["LB_ARGV_LOG"]).read_text().splitlines()]
+    suite = [a for a in argv if a[:2] == ["suite", "run"]]
+    assert suite and all("--reuse" in a for a in suite)
+    assert rep["suite"]["reused"] is (reused == "1")
+
+
+def test_mp_does_not_pass_reuse_to_a_checker_that_lacks_it(mp):
+    wt, tip = ready_branch(mp, "one", {"one.py": "x = 1\n"})     # SUITE_STUB: --wait only
+    seed_branch_ledgers(wt, tip)
+    rep = run_mp(mp, ["one"], dry_run=False)
+    assert rep["ok"], rep
+    argv = [json.loads(x) for x in Path(os.environ["LB_ARGV_LOG"]).read_text().splitlines()]
+    suite = [a for a in argv if a[:2] == ["suite", "run"]]
+    assert suite and all("--reuse" not in a for a in suite)
+    assert rep["suite"]["reused"] is False
+
+
+def test_a_failed_suite_is_never_reported_reused(mp, monkeypatch):
+    _install_reuse_stub(mp)
+    monkeypatch.setenv("LB_REUSED", "1")
+    monkeypatch.setenv("LB_SUITE_RC", "1")
+    ready_branch(mp, "one", {"one.py": "x = 1\n"})
+    rep = run_mp(mp, ["one"], dry_run=False)
+    assert not rep["ok"] and rep["suite"]["reused"] is False
+
+
+def test_suite_supports_reuse_asks_the_parser(tmp_path):
+    parser = ("import argparse\n"
+              "ap = argparse.ArgumentParser()\nsub = ap.add_subparsers(dest='c')\n"
+              "run = sub.add_parser('run')\n{extra}\nap.parse_args()\n")
+    real = tmp_path / "real.py"
+    real.write_text(parser.format(extra="run.add_argument('--reuse', action='store_true')"))
+    other = tmp_path / "other.py"
+    other.write_text('# "--reuse" one day\n' + parser.format(extra="run.add_argument('--wait')"))
+    assert lb.suite_supports_reuse(real) is True
+    assert lb.suite_supports_reuse(other) is False
+    assert lb.suite_supports_wait(other) is True and lb.suite_supports_wait(real) is False
+    assert lb.suite_supports_reuse(tmp_path / "missing.py") is False
+
+
+def test_the_real_suite_record_accepts_reuse():
+    assert lb.suite_supports_reuse(Path(lb.__file__).resolve().parent / "suite_record.py")
+
+
+@pytest.mark.parametrize("out,want", [
+    ('{"status": "ok", "reused": true}\n', True),
+    ('noise\n{"status": "ok", "reused": true}\n', True),
+    ('{"status": "ok", "reused": false}\n', False),
+    ('{"status": "ok", "recorded": true}\n', False),
+    ('{"reused": "true"}\n', False),
+    ('[1]\n', False),
+    ('not json\n', False),
+    ('', False),
+])
+def test_suite_reused_reads_the_last_json_line(out, want):
+    assert lb.suite_reused(out) is want
+
+
+def test_land_branch_never_builds_the_reuse_key():
+    """One definition (brief L1): the key is suite_record.reuse_key; land_branch only passes
+    --reuse to the main checkout's suite_record and must not compute or read a key itself."""
+    import ast
+    src = Path(lb.__file__).read_text(encoding="utf-8")
+    called = {n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", None)
+              for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Call)}
+    assert not called & {"reuse_key", "find_pass", "has_pass", "is_pass_row", "merged_tree"}
+    assert '"--reuse"' in src
+
+
+# ---- org 2026-12-02: L5's pre-push gate refuses a tree with no suite PASS row, so merge_push
+# must run the push-gate preview AFTER the suite run writes that row, not before it.
+
+PASS_ROW_HOOK = """#!/bin/bash
+in="$(cat)"
+case "$in" in
+  *refs/heads/main*)
+    tip="${in%% *}"
+    tree="$(git rev-parse "$tip^{tree}")"
+    ledger="$(git rev-parse --path-format=absolute --git-common-dir)/../tools/.suite-ledger.jsonl"
+    if ! grep -q "$tree" "$ledger" 2>/dev/null; then
+      echo "BLOCKED: no suite PASS row for tree $tree" >&2; exit 1
+    fi
+    echo "PREVIEW_SAW_ROW $tree" >> "$LB_PUSH_LOG"
+    exit 0;;
+esac
+exit 0
+"""
+SUITE_STUB_WRITES_ROW = (
+    "import json, os, subprocess, sys\n"
+    "if sys.argv[1:] == ['run', '--help']:\n"
+    "    print('options:\\n  --wait WAIT'); sys.exit(0)\n"
+    "a = sys.argv[1:]\n"
+    "open(os.environ['LB_ARGV_LOG'], 'a').write(json.dumps(['suite', *a]) + '\\n')\n"
+    "rc = int(os.environ.get('LB_SUITE_RC', '0'))\n"
+    "if rc == 0 and os.environ.get('LB_SUITE_NO_ROW') != '1':\n"
+    "    root = a[a.index('--repo-root') + 1]\n"
+    "    tip = a[a.index('--branch') + 1]\n"
+    "    tree = subprocess.run(['git', '-C', root, 'rev-parse', tip + '^{tree}'],\n"
+    "                          capture_output=True, text=True).stdout.strip()\n"
+    "    open(os.path.join(root, 'tools', '.suite-ledger.jsonl'), 'a').write(\n"
+    "        json.dumps({'kind': 'suite', 'verdict': 'pass', 'tree': tree}) + '\\n')\n"
+    "print(json.dumps({'status': 'ok' if rc == 0 else 'error'}))\n"
+    "sys.exit(rc)\n")
+
+
+def _install_pass_row_gate(mp):
+    root = mp["root"]
+    (root / "tools" / "hooks" / "pre-push").write_text(PASS_ROW_HOOK)
+    (root / "tools" / "suite_record.py").write_text(SUITE_STUB_WRITES_ROW)
+    sh(root, "commit", "-qam", "checkers: PASS-row push gate")
+    sh(root, "update-ref", "refs/remotes/origin/main", sh(root, "rev-parse", "HEAD"))
+    mp["base"] = sh(root, "rev-parse", "HEAD")
+    installed = Path(sh(root, "rev-parse", "--path-format=absolute", "--git-path",
+                        "hooks")) / "pre-push"
+    installed.write_text(PASS_ROW_HOOK)
+
+
+def _two_built_branches(mp):
+    """Two READY branches, each with the builder's PASS row for its own one-branch merge onto
+    main (rule 10), so check()'s per-branch gate clears both. The two-branch chain's tree is
+    new: no row exists for it until merge_push's own suite run writes one."""
+    root = mp["root"]
+    for name in ("one", "two"):
+        wt, tip = ready_branch(mp, name, {f"{name}.py": f"{name} = 1\n"})
+        seed_branch_ledgers(wt, tip)
+        tree = sh(root, "merge-tree", "--write-tree", mp["base"], tip).splitlines()[0]
+        with (root / "tools" / ".suite-ledger.jsonl").open("a") as fh:
+            fh.write(json.dumps({"kind": "suite", "verdict": "pass", "tree": tree}) + "\n")
+
+
+def test_mp_previews_the_push_gate_after_the_suite_writes_its_row(mp):
+    _install_pass_row_gate(mp)
+    _two_built_branches(mp)
+    rep = run_mp(mp, ["one", "two"], dry_run=False)
+    assert rep["ok"], rep["refusals"]
+    assert [b["branch"] for b in rep["built"]] == ["one", "two"]
+    assert rep["gate"]["ok"] and rep["suite"]["ok"]
+    tree = sh(mp["root"], "rev-parse", rep["chain_tip"] + "^{tree}")
+    assert f"PREVIEW_SAW_ROW {tree}" in Path(os.environ["LB_PUSH_LOG"]).read_text()
+
+
+def test_a_suite_failure_refuses_before_the_preview_runs(mp, monkeypatch):
+    _install_pass_row_gate(mp)
+    _two_built_branches(mp)
+    monkeypatch.setenv("LB_SUITE_RC", "1")
+    rep = run_mp(mp, ["one", "two"], dry_run=False)
+    assert not rep["ok"] and rep["suite"]["ok"] is False
+    assert rep["gate"] is None                           # never previewed: the suite refused
+    assert any("full suite" in r for r in rep["refusals"])
+
+
+def test_a_gate_refusal_after_a_passing_suite_still_refuses(mp, monkeypatch):
+    _install_pass_row_gate(mp)
+    _two_built_branches(mp)
+    monkeypatch.setenv("LB_SUITE_NO_ROW", "1")           # suite passes, writes no row
+    rep = run_mp(mp, ["one", "two"], dry_run=False)
+    assert not rep["ok"] and rep["commands"] == []
+    assert rep["suite"]["ok"] is True and rep["gate"]["ok"] is False
+    assert any(r.startswith("push gate rc 1") for r in rep["refusals"])
+
+
+# ---- org 2026-12-02: the landing-order constraint, executable. merge_push driven through a
+# copy of L5's real pre-push hook (wiring-1202 f1b8f04c: gate 3 refuses a pushed tip with no
+# suite PASS row, via the real `suite_record.py check`), with the real suite_record and gate.
+
+REAL_GATE_HOOK = Path(__file__).resolve().parents[1] / "fixtures" / "land_branch" / \
+    "pre-push-pass-row-gate"
+STUBBED = {"audit_pii_record.py", "check_public_pii.py"}     # mp's stubs stay
+
+
+def _real_gate_checkout(mp):
+    """mp, with the real tools (bar mp's audit and PII stubs), L5's hook installed and
+    tracked, and one passing test so suite_record's pytest collects something."""
+    root = mp["root"]
+    for f in TOOLS_DIR.glob("*.py"):
+        if f.name not in STUBBED:
+            shutil.copy2(f, root / "tools" / f.name)
+    hook = REAL_GATE_HOOK.read_text()
+    (root / "tools" / "hooks" / "pre-push").write_text(hook)
+    (root / "tests").mkdir(exist_ok=True)
+    (root / "tests" / "test_ok.py").write_text("def test_ok():\n    assert True\n")
+    with (root / ".gitignore").open("a") as fh:
+        fh.write("__pycache__/\n.pytest_cache/\n")
+    sh(root, "add", "-A")
+    sh(root, "commit", "-qm", "real checkers + PASS-row gate")
+    mp["base"] = sh(root, "rev-parse", "HEAD")
+    sh(root, "update-ref", "refs/remotes/origin/main", mp["base"])
+    installed = Path(sh(root, "rev-parse", "--path-format=absolute", "--git-path",
+                        "hooks")) / "pre-push"
+    installed.write_text(hook)
+    installed.chmod(0o755)
+    for name in (".cross-model-ledger.jsonl", ".audit-pii-ledger.jsonl"):
+        (root / "tools" / name).touch()                 # the real gate reads main's ledgers
+
+
+def _builder_suite(mp, name):
+    """Rule 10: the builder records a PASS row for its branch merged onto main."""
+    r = subprocess.run([sys.executable, str(mp["root"] / "tools" / "suite_record.py"),
+                        "--repo-root", str(mp["root"]), "run", "--branch", name,
+                        "--base", "main"], capture_output=True, text=True, timeout=600,
+                       env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+
+
+def _old_order_land_branch():
+    """land_branch as it was before this change (gate preview BEFORE the suite), loaded
+    from the commit this branch started from, under its own module name."""
+    import importlib.util
+    src = subprocess.run(["git", "-C", str(TOOLS_DIR.parent), "show",
+                          "91cd3f54:tools/land_branch.py"], capture_output=True, text=True,
+                         check=True).stdout
+    path = Path(tempfile.mkdtemp()) / "land_branch_old.py"
+    path.write_text(src)
+    spec = importlib.util.spec_from_file_location("land_branch_old", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.parametrize("order", ["new", "old"])
+def test_two_branches_land_through_the_real_pass_row_gate_only_in_the_new_order(mp, order):
+    _real_gate_checkout(mp)
+    for name in ("one", "two"):
+        wt, tip = ready_branch(mp, name, {f"notes/{name}.md": f"{name}\n"})
+        seed_branch_ledgers(wt, tip)
+        _builder_suite(mp, name)
+    mod = lb if order == "new" else _old_order_land_branch()
+    rep = mod.merge_push(mp["root"], ["one", "two"], dry_run=False, busy=lambda: [],
+                         run_preflight=lambda main: PF_OK, gh=gh_local_main(mp),
+                         want_suite=True)
+    if order == "new":
+        assert rep["ok"], (rep["refusals"], rep["held"])
+        assert [b["branch"] for b in rep["built"]] == ["one", "two"]
+        assert rep["suite"]["ok"] and rep["gate"]["ok"]
+    else:
+        assert not rep["ok"]
+        assert any("push gate" in r for r in rep["refusals"]), rep["refusals"]
+        assert "no suite PASS row" in json.dumps(rep["gate"])

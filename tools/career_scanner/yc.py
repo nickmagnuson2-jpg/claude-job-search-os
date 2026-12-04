@@ -3,7 +3,7 @@ yc.py - YC company job pages (ycombinator.com/companies/<slug>/jobs) parser.
 
 Built in an overnight run (S10). 15 of 19 in-lane roles found that night at companies with no
 ATS board came from YC job pages, and no scanner read them. NOT WIRED: YC is not in
-scan-targets.yaml or the scanner's source list. Whether YC becomes a scan source is Nick's
+scan-targets.yaml or the scanner's source list. Whether YC becomes a scan source is the user's
 ruling (data/workstreams/funnel-intake.md next item, S3-extended).
 
 How the page carries its data: the server renders an Inertia page whose data is HTML-escaped

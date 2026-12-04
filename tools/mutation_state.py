@@ -11,7 +11,7 @@ paid for once in the hooks (33 private copies of one stdin read, 20 of them miss
 CLAUDE.md's enforcement-tier rule names the fix: an import is a dependency the interpreter
 enforces, and it cannot drift from its source.
 
-THE SECOND REASON, and the one Nick actually hit. The store used to be
+THE SECOND REASON, and the one the user actually hit. The store used to be
 `output/analysis/082626-mutation-baseline/`. Under this repo's own output convention an
 `MMDDYY-` prefix means a DATED ONE-OFF, so the permanent state store was named like an
 August snapshot and sat among 59 other analysis documents that mention mutation. Every

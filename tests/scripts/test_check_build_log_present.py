@@ -391,3 +391,22 @@ def test_a_build_write_from_the_session_cwd_is_gated(repo):
 
 def test_a_cd_out_of_the_repo_is_not_gated(repo):
     assert cbl.decide("Bash", {"command": "cd /tmp && echo x > page.html"}, root=repo) is None
+
+
+# H33 (2026-11-28): the destination in a shell variable passed while the literal form
+# blocked, because copy destinations were read without the command's variables.
+@pytest.mark.parametrize("command", [
+    "D=output/acme; cp /tmp/page.html $D/",
+    'D=output/acme; cp /tmp/page.html "$D/page.html"',
+    "D=output/acme; mv /tmp/page.html ${D}/",
+    "cp /tmp/page.html ${D:-output/acme}/",
+    "D=output/acme; rsync /tmp/page.html $D/",
+    "D=output/acme && cp -t $D /tmp/page.html",
+])
+def test_a_copy_to_a_variable_destination_is_gated(repo, command):
+    msg = cbl.decide("Bash", {"command": command}, root=repo)
+    assert msg and "BLOCKED check_build_log_present" in msg
+
+
+def test_a_copy_variable_holding_a_non_company_path_still_passes(repo):
+    assert cbl.decide("Bash", {"command": "D=/tmp/x; cp /tmp/page.html $D/"}, root=repo) is None

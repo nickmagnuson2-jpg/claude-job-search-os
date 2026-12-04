@@ -12,6 +12,7 @@ Promotion ladder:
   1st fire  → row logged, no promotion
   2nd fire  → promotion_action="memory" (create feedback_<slug>.md)
   3rd fire  → promotion_action="script-patch" (mandatory structural fix)
+              (a block:, tool: or bash: surface gets "model-habit" instead: no script to patch)
 
 Usage:
   friction_log.py append <surface> <nature> [--fix <description>] [--kind <kind>]
@@ -31,7 +32,7 @@ surface is block-as-designed, a `harness:<kind>` surface is harness, an "FP:" na
 false-positive-block; the auto-loggers write these markers), else "friction". A legacy row with an
 empty Kind cell is a defect until `migrate-kinds` assigns one; the migration applies only
 the plan whose SHA-256 the caller passes back, so the ledger cannot change between the
-report Nick approved and the write.
+report the user approved and the write.
 
 Examples:
   friction_log.py append living_log_append.py "rejects multi-line text" \\
@@ -58,12 +59,21 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import friction_surface as fs  # shared surface/nature derivation (single source of truth)
+from inbox_lock import LockTimeout, file_lock  # noqa: E402
 import learning_state as ls  # the closed set of event kinds (single source of truth)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LEDGER = Path(os.environ.get(
     "FRICTION_LEDGER", str(REPO_ROOT / "memory" / "friction-log.md")))
 ENTRIES_MARKER = "## Entries"
+# Every writing command is a read-modify-write of LEDGER, run by two auto-logging hooks
+# as well as by hand, so concurrent runs used to lose rows while each printed ok (MERGED
+# item 7; 20 parallel appends kept 18, 14 and 15 rows on 2026-11-27). The lock is
+# inbox_lock.file_lock keyed on the ledger's own path. Its timeout stays under the 10 s
+# subprocess timeout log_tool_failure.py gives this script, so a held lock ends in a clean
+# error rather than a killed process.
+LEDGER_LOCK_TIMEOUT_S = 5.0
+WRITING_COMMANDS = {"append", "resolve", "dedup", "migrate-kinds", "close-stale"}
 
 # A "row" is a markdown table row.
 # Schema:
@@ -73,6 +83,14 @@ ENTRIES_MARKER = "## Entries"
 HEADER = (
     "| Date | Surface | Nature | Fix | Occurrences | Promotion | Kind |\n"
     "|---|---|---|---|---|---|---|"
+)
+
+# What `append` starts from when there is no ledger (a new user's first entry).
+NEW_LEDGER_TEXT = (
+    "# Friction Log\n\n"
+    "> Ledger of small script, hook and template errors that cost a turn. One row per logical\n"
+    "> friction; `tools/friction_log.py append` adds a row or bumps the matching one.\n\n"
+    + ENTRIES_MARKER + "\n\n" + HEADER + "\n"
 )
 
 # Stopwords stripped before keyword overlap; tuned for tech-error text.
@@ -151,6 +169,8 @@ def atomic_write(path: Path, content: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
             f.write(content)
+        if path.exists():   # mkstemp makes 0600; keep the ledger's own mode
+            os.chmod(tmp, path.stat().st_mode & 0o7777)
         os.replace(tmp, path)
     except Exception:
         try:
@@ -335,6 +355,17 @@ def date_cell(first: str, last: str) -> str:
 
 MODEL_HABIT_RUNG = "model-habit (rewrite or teach; not a hook patch)"
 
+# Surfaces with no script to patch, so they top out at the model-habit rung: a hook that
+# blocked as designed (`block:`, RULING Q9), a harness validation error on the model's own
+# tool call (`tool:`), and a shell word misused (`bash:`). The last two: Nick, 2026-12-02
+# 14:22, item 3 (data/workstreams/orchestration.md); 12 tool:* records with 496 occurrences
+# sat on a script-patch rung nothing could satisfy (learning-friction-due.md C3).
+MODEL_HABIT_PREFIXES = ("block:", "tool:", "bash:")
+
+
+def is_model_habit_surface(surface: str) -> bool:
+    return (surface or "").startswith(MODEL_HABIT_PREFIXES)
+
 
 def promotion_for(occurrences: int, surface: str = "", kind: str = "") -> str:
     """The ladder rung for a row. A `block:<hook>` row is a hook that blocked AS DESIGNED, so
@@ -346,7 +377,7 @@ def promotion_for(occurrences: int, surface: str = "", kind: str = "") -> str:
         return "—"
     if occurrences == 2:
         return "memory (do now)"
-    if (surface or "").startswith("block:"):
+    if is_model_habit_surface(surface):
         return MODEL_HABIT_RUNG
     return "script-patch (mandatory)"
 
@@ -396,11 +427,17 @@ def cmd_append(args: argparse.Namespace) -> None:
     # failing test is dev signal, not a tool friction. Reject at this single
     # chokepoint — every logger (auto + manual + backfill) funnels through here —
     # reusing the same is_false_positive() the dedup pass uses.
+    # A new user's first entry (SU-10a, 2026-11-29): memory/ is gitignored, so a fresh clone
+    # has no ledger. Only append starts it; every other command still reports it absent.
+    created = not LEDGER.exists()
+
     if is_false_positive(nature, fix):
         ok({"action": "skipped",
             "reason": "non-friction (test-runner or stdout output)",
             "surface": surface, "nature": nature[:120]})
 
+    if created:
+        atomic_write(LEDGER, NEW_LEDGER_TEXT)
     pre, header_block, data_rows, trailing = read_ledger()
     parsed = [parse_row(r) for r in data_rows]
     parsed = [p for p in parsed if p]
@@ -416,7 +453,8 @@ def cmd_append(args: argparse.Namespace) -> None:
         # extend its date range, instead of prepending a duplicate row. This
         # keeps the ledger at one row per logical friction.
         best = matches[0][1]
-        occurrences = int(best.get("occurrences", "1") or 1) + 1
+        # FL1 (L3 1202): the reader's parser, so a free-text count cell cannot stop appends.
+        occurrences = _occ_int(best.get("occurrences", "1")) + 1
         new_row = {
             "date": date_cell(first_seen(best["date"]), today),
             "surface": best["surface"],
@@ -456,7 +494,7 @@ def cmd_append(args: argparse.Namespace) -> None:
     promotion_action = (
         "none" if occurrences == 1 or not ls.counts(kind)
         else "memory" if occurrences == 2
-        else "model-habit" if new_row["surface"].startswith("block:")
+        else "model-habit" if is_model_habit_surface(new_row["surface"])
         else "script-patch"
     )
     ok({
@@ -467,6 +505,7 @@ def cmd_append(args: argparse.Namespace) -> None:
         "promotion_action": promotion_action,
         "matched_rows": matched_raw,
         "row": format_row(new_row),
+        "created_file": created,
     })
 
 
@@ -722,7 +761,7 @@ def cmd_dedup(args: argparse.Namespace) -> None:
 # ---------------------------------------------------------------- migrate-kinds
 
 # Rules for a legacy row with no Kind, in order; the first that matches wins. Each is named
-# in the dry-run report, so Nick approves the rule set and its counts, not row by row.
+# in the dry-run report, so the user approves the rule set and its counts, not row by row.
 # Source: design v4 section 3 and org 68's rulings of 2026-11-22.
 MIGRATION_RULES = (
     ("block-surface", "block-as-designed",
@@ -835,7 +874,7 @@ def cmd_migrate_kinds(args: argparse.Namespace) -> None:
 # ------------------------------------------------------------------ close-stale
 # A counting, unresolved row whose last fire is past the half-life is closed as stale.
 # The half-life is never read here: learning_state.freshness_state decides, with tool
-# friction as kind MACHINERY (Nick, 2026-11-25: "the same method so the half live";
+# friction as kind MACHINERY (owner ruling, 2026-11-25: "the same method so the half live";
 # ruled 2026-11-22 07:03 in data/workstreams/memory-hygiene.md). The close is the RESOLVED
 # marker with a "(stale:" tag, so it counts as closed everywhere and reads apart from a fix;
 # a re-fire reopens it (reopened_fix, or the auto-loggers' --fix).
@@ -939,14 +978,14 @@ def cmd_close_stale(args: argparse.Namespace) -> None:
         "window": {"start": str(start), "end": str(end)},
         "due": {"count": len(plan["due"]), "rows": [_public(r) for r in plan["due"]]},
         "open": {"count": len(plan["open"]), "rows": [_public(r) for r in plan["open"]]},
-        # Rows with no date that the shared rule judged stale: shown so Nick's close list
+        # Rows with no date that the shared rule judged stale: shown so the user's close list
         # names any row that was swept in without a dated fire.
         "undated": [_public(r) for r in chosen_by["both"] if r["_last"] is None],
     }
     if args.dry_run:
         ok({"action": "dry-run", **report})
     if not args.scope:
-        fail(f"--apply needs --scope {'|'.join(STALE_SCOPES)} (no default: Nick picks it)")
+        fail(f"--apply needs --scope {'|'.join(STALE_SCOPES)} (no default: the user picks it)")
     if not args.expect_plan:
         fail("--apply needs --expect-plan <plan_sha256[scope] from the approved dry run>")
     chosen = chosen_by[args.scope]
@@ -1019,7 +1058,17 @@ def main(argv: list[str]) -> None:
     ps.set_defaults(func=cmd_close_stale)
 
     args = p.parse_args(argv)
-    args.func(args)
+    if args.cmd not in WRITING_COMMANDS:
+        args.func(args)
+        return
+    if args.cmd == "append":
+        LEDGER.parent.mkdir(parents=True, exist_ok=True)   # SU-10a: the lock sits beside it
+    try:
+        with file_lock(LEDGER, timeout=LEDGER_LOCK_TIMEOUT_S):
+            args.func(args)
+    except LockTimeout:
+        fail(f"ledger is locked by another writer (waited {LEDGER_LOCK_TIMEOUT_S:g} s); "
+             "nothing written, re-run the command")
 
 
 if __name__ == "__main__":

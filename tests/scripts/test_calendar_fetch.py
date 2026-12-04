@@ -21,6 +21,11 @@ def test_token_is_separate_from_gmail_token():
 
 
 def test_missing_token_exits_without_touching_gmail_token(tmp_path):
+    # get_creds imports the real Google client libraries before it checks the token.
+    # They are an optional dependency: skip, naming the package, where they are absent.
+    for mod in ("google.oauth2.credentials", "google.auth.transport.requests",
+                "google_auth_oauthlib.flow"):
+        pytest.importorskip(mod, reason=f"optional dependency {mod} is not installed")
     (tmp_path / "gmail_token.json").write_text("{}")
     with pytest.raises(SystemExit) as e:
         cf.get_creds(tmp_path)

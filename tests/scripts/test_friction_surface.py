@@ -484,3 +484,36 @@ def test_a_traceback_with_no_frame_lines_keeps_the_named_script():
     # one <string> frame IS evidence: the caller's code ran and raised
     out2 = out.replace("RuntimeError", '  File "<string>", line 1, in <module>\nRuntimeError')
     assert fs.traceback_blame(["pipe_write.py"], out2) == "inline python3 (with pipe_write.py)"
+
+
+# --- L3 unit 1 (swarm 120226): capture fixes C1 and C4 from
+# output/swarm-120226/inventory/learning-friction-due.md section 2.1. ---
+
+SAFETY_DENIAL = ("Permission for this command was denied by a built-in Claude Code safety "
+                 "check, not by the user. The command was not run.")
+
+
+def test_c1_safety_check_denial_is_a_harness_permission_event():
+    assert fs.harness_kind(SAFETY_DENIAL) == "permission"
+    assert fs.derive_surface("Bash", "python3 tools/mutation_check.py x", SAFETY_DENIAL) \
+        == "harness:permission"
+
+
+def test_c1_a_bash_result_quoting_the_phrase_is_still_not_harness():
+    text = "Exit code 1\n" + SAFETY_DENIAL
+    assert fs.harness_kind(text) == ""
+
+
+def test_c4_nature_comes_from_the_error_line_not_a_benign_first_line():
+    text = "Exit code 1\nSat Nov 28 22:02:45 EST 2026\nls: x: No such file or directory"
+    assert "No such file" in fs.derive_nature(text)
+
+
+def test_c4_no_error_line_falls_back_to_the_first_line():
+    text = "Exit code 1\nHEAD detached at b74fc31f\nnothing to commit"
+    assert fs.derive_nature(text) == "[auto] HEAD detached at b74fc31f"
+
+
+def test_c4_footer_lines_are_not_the_nature():
+    text = "Exit code 2\nShell cwd was reset to /x\n"
+    assert "Shell cwd" not in fs.derive_nature(text)

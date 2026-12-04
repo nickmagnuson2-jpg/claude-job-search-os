@@ -536,3 +536,18 @@ def test_mv_with_a_trailing_slash_source_into_an_existing_folder_lands_under_its
     got = hp.copy_destinations(f"mv {site}/ {dest}/")
     assert f"{dest}/site/page.html" in got and f"{dest}/page.html" not in got
 
+
+
+# P8 (H33), Codex row 2248 F1: a copy SOURCE held in a variable named no landed file, so
+# `S=/tmp/a-handoff.md; cp $S output/analysis/` created a handoff unseen. shell_writes now
+# parses the segment with its resolvable variables expanded, sources included.
+
+def test_a_copy_source_held_in_a_variable_is_seen(repo):
+    msg = hp.decide("Bash", {"command": "S=/tmp/a-handoff.md; cp $S output/analysis/"},
+                    root=repo)
+    assert msg and "creates a NEW handoff-shaped file" in msg
+
+
+def test_a_variable_source_that_is_not_handoff_shaped_still_passes(repo):
+    assert hp.decide("Bash", {"command": "S=/tmp/notes.txt; cp $S output/analysis/"},
+                     root=repo) is None

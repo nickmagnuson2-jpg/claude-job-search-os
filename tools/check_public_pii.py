@@ -579,37 +579,304 @@ def _stdin_is_script(args: list[str]) -> bool:
 _PRINTERS = frozenset({"cat", "echo", "printf"})
 _STDIN_REDIR = ("<<", "<<-", "<<<")
 
+# --- Files and process substitutions a shell reads as its script (S25, G7) -----------
+#
+# `cat FILE | sh`, `sh < FILE`, `python3 < FILE` (guard hook) and `bash <(X)` run text
+# the command line does not show. The hook reads FILE at hook time, so these limits hold:
+# a FILE written earlier in the same command line is judged on its old contents (or not
+# at all if it does not exist yet), and a relative FILE after a `cd` in the same command
+# resolves against the session cwd. Reads are bounded and confined: regular files only,
+# never a `.env*` file or anything under a `*-sealed` directory, never a file directly in
+# this tools/ directory (reviewed code, the guard hook's _read_script rule), and only
+# under the repo, the main checkout, the worktree cache, or a temp directory (where the
+# patch scripts these findings describe live). A block message names the denylist hit
+# and the target path, never the file's text.
+_MAX_READ_BYTES = 1_000_000
+_MAX_PSUB_DEPTH = 4
+_psub_depth = [0]
 
-def _own_stdin(cmd) -> list[str]:
-    """A command's heredoc and here-string bodies."""
-    return [r.body if r.body is not None else r.target for r in cmd.redirections
-            if r.op.lstrip("0123456789") in _STDIN_REDIR]
+
+def _read_roots() -> list[str]:
+    roots = [str(repo_root()), os.path.expanduser("~/Library/Caches/claude-worktrees"),
+             "/tmp", "/private/tmp", "/var/folders", "/private/var/folders"]
+    try:
+        import tempfile
+        roots.append(tempfile.gettempdir())
+    except Exception:
+        pass
+    try:
+        roots.append(str(main_checkout(repo_root())))   # a hook copy in a worktree
+    except Exception:
+        pass
+    return [os.path.realpath(r) for r in roots if r]
 
 
-def _printed_texts(cmd) -> list[str]:
-    """What a cat/echo/printf command prints: its heredoc and here-string bodies and,
-    for echo/printf, its arguments (joined by space and by newline, which over-covers
-    `echo` and `printf '%s\\n'`). [] for any other command."""
+def _may_read(full: str) -> bool:
+    """True if the hook may open `full` (already realpath'd) to see the script in it."""
+    parts = full.split(os.sep)
+    if os.path.basename(full).startswith(".env"):
+        return False
+    if any(p.endswith("-sealed") for p in parts):
+        return False
+    if os.path.dirname(full) == os.path.dirname(os.path.realpath(__file__)):
+        return False
+    return any(full == r or full.startswith(r.rstrip(os.sep) + os.sep) for r in _read_roots())
+
+
+def _file_text(path: str) -> str:
+    """The text of a file a command reads as input, or "" when it may not or cannot be
+    read (see the block comment above)."""
+    if not path or "$" in path or "`" in path:
+        return ""
+    try:
+        full = os.path.realpath(os.path.join(os.getcwd(), os.path.expanduser(path)))
+        if not (_may_read(full) and os.path.isfile(full)):
+            return ""
+        with open(full, encoding="utf-8", errors="replace") as fh:
+            return fh.read(_MAX_READ_BYTES)
+    except (OSError, ValueError):
+        return ""
+
+
+def _procsub_output(inner: str) -> list[str]:
+    """What the commands inside `<(X)` may print: each one's printed text (a union,
+    which over-covers a pipeline inside X)."""
+    if _psub_depth[0] >= _MAX_PSUB_DEPTH:
+        return []
+    _psub_depth[0] += 1
+    try:
+        return [t for c in simple_commands(inner) for t in _printed_texts(c)]
+    except Exception:
+        return []
+    finally:
+        _psub_depth[0] -= 1
+
+
+def _own_stdin(cmd, files: bool = True) -> list[str]:
+    """A command's own stdin text: heredoc and here-string bodies and, when `files`,
+    a `< FILE`'s contents and what a `<(X)` it reads prints."""
+    out: list[str] = []
+    for r in cmd.redirections:
+        core = r.op.lstrip("0123456789")
+        if core in _STDIN_REDIR:
+            out.append(r.body if r.body is not None else r.target)
+        elif core == "<" and files:
+            if getattr(r, "procsub", None) is not None:
+                out.extend(_procsub_output(r.procsub))
+            else:
+                text = _file_text(r.target)
+                if text:
+                    out.append(text)
+    return out
+
+
+_PRINTF_ESC = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", "a": "\a", "b": "\b",
+               "f": "\f", "v": "\v", '"': '"', "'": "'", "e": "\x1b", "E": "\x1b"}
+_PRINTF_SPEC = re.compile(r"%([-+ #0']*)(\*|\d+)?(?:\.(\*|\d*))?([diouxXfFeEgGaAcsbq%])")
+
+
+def _printf_unescape(text: str, b_mode: bool = False) -> str:
+    """Backslash escapes as printf's format (or a %b argument) expands them."""
+    out: list[str] = []
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch != "\\" or i + 1 >= len(text):
+            out.append(ch)
+            i += 1
+            continue
+        nxt = text[i + 1]
+        if nxt in _PRINTF_ESC:
+            out.append(_PRINTF_ESC[nxt])
+            i += 2
+        elif nxt == "c" and b_mode:
+            break                                     # %b: \c ends all output
+        elif nxt in "01234567":
+            j = i + 1 + (1 if b_mode and nxt == "0" else 0)
+            digits = ""
+            while j < len(text) and len(digits) < 3 and text[j] in "01234567":
+                digits += text[j]
+                j += 1
+            out.append(chr(int(digits, 8)) if digits else "\0")
+            i = j
+        elif nxt == "x":
+            m = re.match(r"[0-9A-Fa-f]{1,2}", text[i + 2:])
+            if m:
+                out.append(chr(int(m.group(0), 16)))
+                i += 2 + len(m.group(0))
+            else:
+                out.append("\\x")
+                i += 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _printf_output(args: list[str]) -> str | None:
+    """The text `printf args...` prints, formatted the way the shell formats it: the
+    format is reused while arguments remain, a missing argument is empty (or 0), and
+    %b expands escapes in its argument. None for `printf -v VAR` (it prints nothing)
+    or no format. Width is ignored; precision truncates %s and %b."""
+    k = 0
+    if args[:1] == ["-v"]:
+        return None
+    if args[:1] == ["--"]:
+        k = 1
+    if k >= len(args):
+        return None
+    fmt, rest = args[k], list(args[k + 1:])
+    out: list[str] = []
+    for _ in range(64):
+        consumed = False
+        pos = 0
+        for m in _PRINTF_SPEC.finditer(fmt):
+            out.append(_printf_unescape(fmt[pos:m.start()]))
+            pos = m.end()
+            conv = m.group(4)
+            if conv == "%":
+                out.append("%")
+                continue
+            prec = m.group(3)
+            if m.group(2) == "*" and rest:
+                rest.pop(0)
+                consumed = True
+            if prec == "*":
+                prec = rest.pop(0) if rest else ""
+                consumed = True
+            arg = rest.pop(0) if rest else None
+            consumed = consumed or arg is not None
+            if conv in "sbq":
+                val = "" if arg is None else arg
+                if conv == "b":
+                    val = _printf_unescape(val, b_mode=True)
+                elif conv == "q":
+                    import shlex
+                    val = shlex.quote(val) if val else "''"
+                if prec is not None and prec.isdigit() and conv != "q":
+                    val = val[:int(prec)]
+            elif conv == "c":
+                val = (arg or "")[:1]
+            else:
+                val = "0" if arg is None else arg
+            out.append(val)
+        out.append(_printf_unescape(fmt[pos:]))
+        if not rest or not consumed:
+            break
+    return "".join(out)
+
+
+def _cat_operands(args: list[str]) -> tuple[list[str], bool]:
+    """(file operands, whether `-` is one) for cat's arguments."""
+    files: list[str] = []
+    dash = False
+    end_opts = False
+    for a in args:
+        if not end_opts and a == "--":
+            end_opts = True
+        elif a == "-":
+            dash = True
+        elif end_opts or not a.startswith("-"):
+            files.append(a)
+    return files, dash
+
+
+def _printed_texts(cmd, files: bool = True) -> list[str]:
+    """What a cat/echo/printf command prints: its heredoc and here-string bodies (and
+    `< FILE` or `<(X)` input), cat's file operands' contents, and, for echo/printf, its
+    arguments joined by space and by newline (which over-covers `echo` and
+    `printf '%s\\n'`), plus printf's formatted output (S25, G7: a format string is not
+    its arguments). [] for any other command."""
     words = cmd.words
     i = 0
     while i < len(words) and _ASSIGNMENT.match(words[i]):
         i += 1
+    # The printer may sit behind a wrapper or a keyword (`timeout 5 cat F | sh`,
+    # `then cat F | sh`): the same command positions the receiver side walks (Grok r1
+    # F1 on 8d86deb9). The first word keeps its old meaning when it is a printer.
     if i >= len(words) or os.path.basename(words[i]) not in _PRINTERS:
-        return []
-    out = _own_stdin(cmd)
+        later = [k for k in sorted(_all_command_positions(words))
+                 if os.path.basename(words[k]) in _PRINTERS]
+        if not later:
+            return []
+        i = later[0]
+    out = _own_stdin(cmd, files)
+    name = os.path.basename(words[i])
     args = words[i + 1:]
-    if args and os.path.basename(words[i]) != "cat":
+    if name == "cat" and files:
+        operands, _dash = _cat_operands(args)
+        out += [t for t in (_file_text(f) for f in operands) if t]
+    elif args and name != "cat":                     # Fable r1 F4: cat prints files, not names
         out += [" ".join(args), "\n".join(args)]
+        if name == "printf":
+            formatted = _printf_output(args)
+            if formatted is not None and formatted not in out:
+                out.append(formatted)
     return out
+
+
+# Interpreters whose program may come from stdin (the guard hook's interpreter branch).
+_STDIN_INTERPRETER = re.compile(r"(?:python[\d.]*|pypy[\d.]*|perl[\d.]*|ruby|node|php|lua|osascript)$")
+
+
+def _interpreter_reads_program_from_stdin(name: str, args: list[str]) -> bool:
+    """True when `name args` takes its program from stdin: no -c / -e / -m, and no
+    script operand other than `-`."""
+    # Python's -c and -m take the program from the next word or the rest of the cluster
+    # (`-mjson.tool`, `-um json.tool`: Fable r1 F3); perl/ruby/node take -e/-E/-p.
+    code = "cm" if name.startswith(("python", "pypy")) else "eEp"
+    k = 0
+    while k < len(args):
+        a = args[k]
+        if a == "--":
+            return k + 1 >= len(args) or args[k + 1] == "-"
+        if a == "-":
+            return True
+        if a in ("-m", "--eval", "--print", "--command"):
+            return False
+        if a.startswith("--"):
+            k += 1
+            continue
+        if a.startswith("-") and len(a) > 1:
+            if name.startswith(("python", "pypy")) and a in ("-W", "-X", "-Q"):
+                k += 2
+                continue
+            if any(ch in code for ch in a[1:]):
+                return False
+            k += 1
+            continue
+        return False                                  # a script file operand
+    return True
+
+
+def _reads_program_from_stdin(cmd) -> bool:
+    """True when the command reading this stdin runs it as a program: a shell per
+    _stdin_is_script, `source`/`.`, or an interpreter with no inline program and no
+    script file. Otherwise stdin is data (`cat data.json | python3 -c ...`)."""
+    words = cmd.words
+    for i in sorted(_all_command_positions(words)):
+        name = os.path.basename(words[i])
+        rest = words[i + 1:]
+        if name in _SHELLS:
+            return _stdin_is_script(rest)
+        if name in ("source", "."):
+            return True
+        if _STDIN_INTERPRETER.match(name):
+            return _interpreter_reads_program_from_stdin(name, rest)
+    return False
 
 
 def _stdin_texts(cmd) -> list[str]:
     """Text on a command's stdin: its own heredoc or here-string, else what the
-    command piped into it prints."""
-    own = _own_stdin(cmd)
+    command piped into it prints. A file's text (cat FILE, `< FILE`, `<(X)`) is
+    included only when the command runs its stdin as a program: as data it is not
+    code, and the guard hook judges every stdin text as a program (replay of
+    2026-11-28: `cat tools/mutation-allow.json | python3 -c ...`, S25)."""
+    files = _reads_program_from_stdin(cmd)
+    own = _own_stdin(cmd, files)
     if own:
         return own
-    return _printed_texts(cmd.fed_by) if cmd.fed_by is not None else []
+    return _printed_texts(cmd.fed_by, files) if cmd.fed_by is not None else []
 
 
 def _unwrap_printed(text: str) -> list[str]:
@@ -658,11 +925,36 @@ def scripts_run_by(cmd, i: int, env: dict[str, list[str]] | None) -> list[str]:
             texts.extend(stdin)
     elif name == "eval":
         texts.extend(" ".join(args) for args in variants)
-    elif name in ("source", ".") and rest[:1] in (["/dev/stdin"], ["/dev/fd/0"]):
-        texts.extend(stdin)
+    elif name in ("source", ".") and (
+            rest[:1] in (["/dev/stdin"], ["/dev/fd/0"])
+            or (not rest and any(getattr(r, "procsub", None) is not None
+                                 for r in cmd.redirections))):
+        texts.extend(stdin)                           # `source <(X)`: S25, G7
     out: list[str] = []
     for t in texts:
         out.extend(_unwrap_printed(t))
+    return list(dict.fromkeys(out))
+
+
+def run_texts(command: str, env: dict[str, list[str]] | None = None,
+              _depth: int = 0) -> list[str]:
+    """Every script text a command line runs through a shell, eval or source, nested
+    ones included: what the write scan reads to find targets. main() judges these with
+    the segment, because the name may live only in a file the shell reads (`cat FILE |
+    sh`, `sh < FILE`, `bash <(cat FILE)`), never in the command line (S25, G7)."""
+    if _depth >= _MAX_NESTING:
+        return []
+    out: list[str] = []
+    try:
+        for cmd in simple_commands(command):
+            for inner in cmd.subs:
+                out.extend(run_texts(inner, env, _depth + 1))
+            for i in sorted(_all_command_positions(cmd.words)):
+                for text in scripts_run_by(cmd, i, env or {}):
+                    out.append(text)
+                    out.extend(run_texts(text, env, _depth + 1))
+    except Exception:
+        return out
     return list(dict.fromkeys(out))
 
 
@@ -1858,7 +2150,12 @@ def main():
                 # in the assignment segment (Codex coverage run 2026-10-01, 4th).
                 held = [v for m in _VAR_REF.finditer(segment)
                         for v in env.get(m.group(1) or m.group(4) or "", [])]
-                judge("\n".join([strip_sed_search_sides(segment)] + held), targets, root)
+                # Text the segment runs but does not show (a file or `<(X)` a shell
+                # reads), judged with it (S25, G7). Text already in the segment adds
+                # nothing new to judge.
+                ran = [t for t in run_texts(segment, env) if t not in segment]
+                judge("\n".join([strip_sed_search_sides(segment)] + held + ran),
+                      targets, root)
     return
 
 

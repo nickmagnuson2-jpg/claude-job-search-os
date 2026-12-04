@@ -4,11 +4,11 @@ scorer_eval.py — read-only evaluation harness for the job-search scoring syste
 
 Step 1 of the scoring-audit redesign (output/analysis/071426-scoring-audit-
 recommendations.md, "Cross-cutting: calibration & ground truth"): a ZERO-write
-outcome resolver + label inventory over data Nick already generates. It answers
+outcome resolver + label inventory over data the user already generates. It answers
 the gating question before any model change — *do enough labels even exist to
 calibrate a scorer, and is any scorer obviously mis-ordered today?*
 
-Ground truth (weak labels, byproducts of Nick working his search):
+Ground truth (weak labels, byproducts of the user working his search):
   - which-company scorer  -> data/job-pipeline.md. positive = the company reached
     a real engagement stage (phone screen / interview / onsite / offer / final
     round), i.e. mutual interest was established, REGARDLESS of the eventual close.
@@ -20,12 +20,12 @@ Ground truth (weak labels, byproducts of Nick working his search):
 
 PU / implicit-feedback discipline (per the audit doc): a non-reply or a
 not-yet-pursued item is `unlabeled`, NEVER a negative. A candidate is never docked
-for silence. precision@k is only defensible over items Nick actually acted on.
+for silence. precision@k is only defensible over items the user actually acted on.
 
 Why no precision@k number yet: computing precision@k of a scorer's PAST output
 needs the scores it produced then (the original candidate features), which are not
 stored. That is exactly what the prediction log (migration step 2) will capture.
-Until then this tool reports LABEL AVAILABILITY + a readiness verdict, so Nick
+Until then this tool reports LABEL AVAILABILITY + a readiness verdict, so the user
 knows whether calibration is live now or still deferred.
 
 Stage classification reuses tools/stage_vocab.py (single source of truth). The
@@ -43,6 +43,7 @@ from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import facts  # noqa: E402  (owner_first: the old declined spelling)
 import stage_vocab  # single source of truth for stage classification
 from pipe_read import parse_all_rows  # noqa: E402
 from outreach_read import parse_rows as parse_outreach_rows  # noqa: E402
@@ -58,20 +59,20 @@ STAGE_ENGAGEMENT_KEYWORDS = (
 # In the freeform NOTES field the same bare words false-positive on company
 # DESCRIPTIONS ("we offer...", "use case", "final product"), so only high-precision
 # PROCESS phrases count there. Anything subtler is left to the LLM extraction pass,
-# which reads Nick's first-person context to tell a process event from a description.
+# which reads the user's first-person context to tell a process event from a description.
 NOTES_ENGAGEMENT_PHRASES = (
     "recruiter screen", "phone screen", "executive screen", "screen passed",
     "screen scheduled", "onsite", "interview", "final round", "debrief",
     "hiring manager call", "hm call",
 )
 
-# Signals that NICK declined/withdrew of his own accord (his preference, NOT a
+# Signals that THE USER declined/withdrew of his own accord (his preference, NOT a
 # company fit-outcome). Per the calibration taxonomy these are EXCLUDED from the
-# positive/negative resolved set: a company Nick self-passed on may still be a
+# positive/negative resolved set: a company the user self-passed on may still be a
 # great fit he skipped for timing/preference. Detected only when NO mutual
-# engagement occurred first (an engaged-then-Nick-withdrew company is still a
+# engagement occurred first (an engaged-then-user-withdrew company is still a
 # positive fit signal — mutual interest existed).
-NICK_DECLINE_SIGNALS = (
+SELF_DECLINE_SIGNALS = (
     "passed (self", "considered - passed", "considered-passed",
     "withdrawn", "skipped", "self-passed", "deprioritized",
 )
@@ -81,8 +82,17 @@ NICK_DECLINE_SIGNALS = (
 # AUC 0.95 on pure noise). Do not report a metric under this floor.
 MIN_RESOLVED_FOR_METRIC = 30
 
-POSITIVE, NEGATIVE, NICK_DECLINED, UNLABELED = (
-    "positive", "negative", "nick-declined", "unlabeled")
+POSITIVE, NEGATIVE, SELF_DECLINED, UNLABELED = (
+    "positive", "negative", "self-declined", "unlabeled")
+
+
+def declined_spellings(repo_root: Path) -> set:
+    """Every spelling of the self-declined label a written record may carry: the current one,
+    and the old one that put the owner's first name where "self" is now (records written
+    before 2026-11-29). The old spelling is built from data/profile.md at run
+    time, never written here (S1 2026-11-29)."""
+    first = facts.owner_first(repo_root)
+    return {SELF_DECLINED} | ({f"{first}-declined"} if first else set())
 
 import re
 
@@ -100,9 +110,9 @@ def _reached_engagement(stage: str, notes: str = "") -> bool:
     return any(p in nt for p in NOTES_ENGAGEMENT_PHRASES)
 
 
-def _nick_declined(stage: str) -> bool:
+def _self_declined(stage: str) -> bool:
     s = (stage or "").lower()
-    return any(sig in s for sig in NICK_DECLINE_SIGNALS)
+    return any(sig in s for sig in SELF_DECLINE_SIGNALS)
 
 
 def classify_company_outcome(stage: str, notes: str = "") -> str:
@@ -112,7 +122,7 @@ def classify_company_outcome(stage: str, notes: str = "") -> str:
       positive      = mutual engagement occurred (screen/interview/onsite/offer),
                       found in EITHER the stage or the notes, regardless of who
                       eventually closed it.
-      nick-declined = Nick self-passed / withdrew / deprioritized and no engagement
+      self-declined = the user self-passed / withdrew / deprioritized and no engagement
                       occurred — his preference, excluded from pos/neg.
       negative      = terminal (they closed/rejected) without engagement — an early
                       screen-out.
@@ -124,8 +134,8 @@ def classify_company_outcome(stage: str, notes: str = "") -> str:
     """
     if _reached_engagement(stage, notes):
         return POSITIVE
-    if _nick_declined(stage):
-        return NICK_DECLINED
+    if _self_declined(stage):
+        return SELF_DECLINED
     if stage_vocab.is_terminal_stage(stage):
         return NEGATIVE
     return UNLABELED
@@ -145,7 +155,7 @@ def _pipeline_rows(content: str):
 
 
 # The verified ledger (data/calibration/company-outcomes.json) is produced by the
-# extract-verify workflow: each company's outcome is extracted from Nick's
+# extract-verify workflow: each company's outcome is extracted from the user's
 # first-person sources and independently re-derived by a fresh-context verifier. Its
 # labels are AUTHORITATIVE over the deterministic stage classification (which only
 # sees the pipeline's current stage + notes and mislabels engaged-then-closed
@@ -154,7 +164,7 @@ def _pipeline_rows(content: str):
 # TWO-AXIS MODEL (2026-07-15 hand-labeling, grey-area-rules-hardened.md): the ledger
 # now carries `fit_verdict` (Axis 1 — the SCORER TARGET) and `market_response`
 # (Axis 2 — did the market engage). fit_verdict is what a which-company scorer is
-# trained to reproduce: a company Nick judged a fit / pursued earnestly is the
+# trained to reproduce: a company the user judged a fit / pursued earnestly is the
 # positive; his own reasoned declines are the highest-signal negatives. The old
 # single-axis `final_label` (engaged/rejected-early/...) conflated fit with market
 # outcome; it is kept only as a fallback for records predating the two-axis pass.
@@ -164,12 +174,12 @@ def _pipeline_rows(content: str):
 #   not-fit  → negative  (reasoned fit-negative: domain/role-shape/whole-lane miss)
 #   neutral  → EXCLUDED   (logistics/geo/comp/culture knockout, counterfactual-yes —
 #                          a preference knockout, never a fit outcome; bucketed with
-#                          nick-declined so it drops out of the resolved set)
+#                          self-declined so it drops out of the resolved set)
 #   unknown  → unlabeled (no matching-shape role / never assessed / in-flight)
 FIT_VERDICT_MAP = {
     "fit": POSITIVE,
     "not-fit": NEGATIVE,
-    "neutral": NICK_DECLINED,  # excluded from resolved (preference knockout, not fit)
+    "neutral": SELF_DECLINED,  # excluded from resolved (preference knockout, not fit)
     "unknown": UNLABELED,
 }
 
@@ -177,7 +187,7 @@ FIT_VERDICT_MAP = {
 LEDGER_LABEL_MAP = {
     "engaged": POSITIVE,
     "rejected-early": NEGATIVE,
-    "nick-declined": NICK_DECLINED,
+    "self-declined": SELF_DECLINED,
     "unlabeled": UNLABELED,
 }
 
@@ -206,7 +216,10 @@ def load_verified_ledger(repo_root: Path) -> dict:
         records = json.loads(path.read_text(encoding="utf-8"))
     except (ValueError, OSError):
         return {}
-    return {r["entity"]: r for r in records if isinstance(r, dict) and r.get("entity")}
+    legacy = declined_spellings(repo_root) - {SELF_DECLINED}
+    return {r["entity"]: ({**r, "final_label": SELF_DECLINED}
+                          if r.get("final_label") in legacy else r)
+            for r in records if isinstance(r, dict) and r.get("entity")}
 
 
 def resolve_company_outcomes(repo_root: Path) -> list:
@@ -258,10 +271,10 @@ def resolve_contact_outcomes(repo_root: Path) -> list:
 # ---------------------------------------------------------------------------
 
 def _tally(rows: list) -> dict:
-    counts = {POSITIVE: 0, NEGATIVE: 0, NICK_DECLINED: 0, UNLABELED: 0}
+    counts = {POSITIVE: 0, NEGATIVE: 0, SELF_DECLINED: 0, UNLABELED: 0}
     for r in rows:
         counts[r["label"]] = counts.get(r["label"], 0) + 1
-    # Resolved = the labels a fit-scorer is graded on. nick-declined and unlabeled
+    # Resolved = the labels a fit-scorer is graded on. self-declined and unlabeled
     # are deliberately EXCLUDED (preference / unknown, not a fit outcome).
     resolved = counts[POSITIVE] + counts[NEGATIVE]
     counts["resolved"] = resolved
@@ -295,12 +308,12 @@ def _readiness_line(name: str, t: dict) -> str:
 
 def render_report(inv: dict) -> str:
     lines = ["# Scorer evaluation — label inventory (read-only baseline)", ""]
-    lines.append("| Domain | Positive | Negative | Nick-declined | Unlabeled | Resolved | Total | Metric-ready? |")
+    lines.append("| Domain | Positive | Negative | self-declined | Unlabeled | Resolved | Total | Metric-ready? |")
     lines.append("|---|---|---|---|---|---|---|---|")
     for name, t in inv.items():
         if name.startswith("_"):
             continue
-        lines.append(f"| {name} | {t['positive']} | {t['negative']} | {t['nick-declined']} | {t['unlabeled']} | "
+        lines.append(f"| {name} | {t['positive']} | {t['negative']} | {t['self-declined']} | {t['unlabeled']} | "
                      f"{t['resolved']} | {t['total']} | {'yes' if t['metric_ready'] else 'no'} |")
     lines.append("")
     lines.append("## Readiness")
@@ -356,8 +369,8 @@ def render_ledger(repo_root: Path) -> str:
 
     L = ["# Calibration Ledger (complete)", ""]
     L.append(f"_Verified per-company outcomes for the scoring loop. {len(records)} companies "
-             f"({human_n} hand-labeled by Nick, authoritative). Two axes: **fit_verdict** (Axis 1, "
-             f"the scorer target — did Nick judge the company a fit) and **market_response** (Axis 2 — "
+             f"({human_n} hand-labeled by the user, authoritative). Two axes: **fit_verdict** (Axis 1, "
+             f"the scorer target — did the user judge the company a fit) and **market_response** (Axis 2 — "
              f"did the market engage). The axes decouple: a fit company can be ghosted; a not-fit "
              f"company can have engaged._")
     L.append("")
@@ -407,7 +420,7 @@ def render_ledger(repo_root: Path) -> str:
 
     declined_after = [r for r in records if r.get("declined_after_engagement")]
     if declined_after:
-        L.append(f"## Engaged, then Nick declined ({len(declined_after)})")
+        L.append(f"## Engaged, then the user declined ({len(declined_after)})")
         for r in declined_after:
             L.append(f"- **{r['entity']}** — fit={fit(r)}, interest: {r.get('interest_level')}")
         L.append("")
@@ -433,8 +446,8 @@ def render_ledger(repo_root: Path) -> str:
     L.append("")
 
     L.append("## Continuous-learning loop (how this recalibrates the scorer)")
-    L.append("1. **Fit is Nick's judgment, not the market's outcome.** The two-axis split is the core "
-             "lesson: a company Nick judged in-lane but that ghosted him is still a fit-positive, and a "
+    L.append("1. **Fit is the user's judgment, not the market's outcome.** The two-axis split is the core "
+             "lesson: a company the user judged in-lane but that ghosted him is still a fit-positive, and a "
              "company the market engaged that he judged off-lane (CS-shape, wrong domain) is a "
              "fit-negative. Train the which-company scorer on Axis 1 (fit_verdict), never on Axis 2.")
     L.append("2. **His own reasoned declines are the highest-signal negatives.** Market rejections are "
@@ -448,7 +461,7 @@ def render_ledger(repo_root: Path) -> str:
              "against revealed-preferences.md, not a number.")
     L.append("5. **Exploration budget.** Reserve ~15-20% of scoring attention for low-ranked / "
              "never-assessed-but-researched entities. Calibrating only to past engagements reproduces "
-             "Nick's inbound-only bias; the exploration slice keeps negative-space misses visible.")
+             "the user's inbound-only bias; the exploration slice keeps negative-space misses visible.")
     L.append("")
     L.append("_Regenerate anytime: `PYTHONIOENCODING=utf-8 python3 tools/scorer_eval.py ledger --repo-root .`_")
     return "\n".join(L)

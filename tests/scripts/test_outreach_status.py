@@ -1048,3 +1048,92 @@ def test_real_date_requires_the_dashed_form(value):
     """Mutation 2026-10-30: date.fromisoformat also accepts compact and week forms, so the
     YYYY-MM-DD shape check is what refuses them."""
     assert _writer()._real_date(value) is False
+
+
+def test_a_reply_closes_the_newest_delivered_row(tmp_path):
+    """Delivered is open (MERGED item 4): a receipt is not a reply, so "they replied"
+    must close the newest Delivered row, not skip it for an older Sent row."""
+    os_ = _writer()
+    log = make_log(tmp_path, [
+        "| 2026-10-01 | cold-outreach | email | Jane Doe | Acme Corp | First | Sent |",
+        "| 2026-10-20 | follow-up | email | Jane Doe | Acme Corp | Second | Delivered |",
+    ])
+    code, out = os_.set_latest_open(log, "Jane Doe", "Replied")
+    assert code == 0, out
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert lines[-2].endswith("| First | Sent |")
+    assert lines[-1].endswith("| Second | Replied |")
+
+
+def test_readers_share_the_open_vocabulary():
+    os_ = _writer()
+    assert "Delivered" in os_.OPEN_STATUSES
+    assert os_.UNRESOLVED_READ_STATUSES == {"drafted", "sent", "delivered", "pending"}
+
+
+def test_append_starts_the_log_on_a_new_users_first_send(tmp_path):
+    """A fresh clone has no data/outreach-log.md: the first --append (the auto-log of
+    /cold-outreach, /draft-email, /follow-up) creates it with the 8-column header and the
+    row (SU-8). Before, it exited 1 and the user's first send went unlogged."""
+    log = tmp_path / "data" / "outreach-log.md"
+    code, out = append(log)
+    assert code == 0 and out["ok"] is True, out
+    assert out.get("created_file") is True
+    text = log.read_text(encoding="utf-8")
+    assert text.startswith("# Outreach Log\n")
+    assert ("| Date | Skill | Channel | Recipient | Company | Subject / Summary | Status "
+            "| Artifact |") in text
+    rows = _writer().parse_log(log)
+    assert len(rows) == 1 and rows[0]["recipient"] == "Casey Doe"
+    code, out = append(log, recipient="Robin Roe")
+    assert code == 0 and out.get("created_file") is False
+    assert [r["recipient"] for r in _writer().parse_log(log)] == ["Casey Doe", "Robin Roe"]
+
+
+def test_append_to_a_header_only_log_with_a_compact_separator(tmp_path):
+    """A header-only log whose separator is written `|---|---|...` (no spaces) still takes its
+    first row under the separator. The separator is found with the parser's own test (cells
+    all '-' or space), not by the `| ---` spelling, which raised ValueError on this shape."""
+    log = write_fixture(tmp_path, "compact.md", (
+        "# Outreach Log\n\n"
+        "| Date | Skill | Channel | Recipient | Company | Subject / Summary | Status | Artifact |\n"
+        "|---|---|---|---|---|---|---|---|\n"))
+    code, out = append(log)
+    assert code == 0 and out["ok"] is True, out
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert lines[-2] == "|---|---|---|---|---|---|---|---|"
+    assert lines[-1].startswith("| 2026-10-06 | cold-outreach |")
+
+
+def test_a_backdated_row_stays_with_the_table_when_a_blank_line_follows_the_separator(tmp_path):
+    """A hand-edited log can have a blank line between the separator and the first row; the
+    parser skips it (only '|' lines are rows). A row dated before every existing row goes
+    directly above the first data row, so it stays in the same markdown table. Under the
+    separator, above the blank line, the blank line would split the existing rows off."""
+    log = write_fixture(tmp_path, "gap.md", WIDE_HEADER + "\n"
+                        + "".join(widen(r).rstrip() + "\n" for r in NARROW_ROWS))
+    code, out = append(log, date="2026-09-01", recipient="Robin Roe")
+    assert code == 0 and out["ok"] is True, out
+    lines = log.read_text(encoding="utf-8").splitlines()
+    i = next(n for n, ln in enumerate(lines) if "Robin Roe" in ln)
+    assert lines[i + 1].startswith("| 2026-10-01 |"), "the new row must sit right above the first data row"
+    assert lines[i - 1] == "", "the blank line stays above the new row, not inside the table"
+    assert [r["recipient"] for r in _writer().parse_log(log)][:2] == ["Robin Roe", "Casey Doe"]
+
+
+@pytest.mark.parametrize("line,expected", [
+    ("| --- | --- |", True),
+    ("|---|---|", True),
+    ("  | -- | -- |", True),
+    ("-- | --", False),             # dashes and pipes, but not a table row: no leading '|'
+    ("--- | ---", False),
+    ("-- | -- | --", False),        # two pipes, dash cells between them, still no leading '|'
+    ("note | --- | more", False),
+    ("| Date | Skill |", False),
+    ("| | |", False),               # empty cells: no dash
+    ("", False),
+])
+def test_is_separator_returns_exactly_true_or_false(line, expected):
+    """_is_separator places a new user's first row; it must accept only '|' rows whose cells
+    are dashes, and return a real bool (mutation survivors at its leading-'|' guard)."""
+    assert _writer()._is_separator(line) is expected

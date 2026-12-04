@@ -44,10 +44,13 @@ tools/.cross-model-ledger.jsonl
 # above and left a file holding real target-company names untracked but NOT ignored,
 # one `git add -A` from a public push. Same shape as the 2026-08-18 settings.json.bak.
 tools/.cross-model-ledger.jsonl*
+# A sync-conflict copy ("tools/.cross-model-ledger 2.jsonl", 2026-11-29 N29) escaped the line above;
+# one prefix glob covers it and every compound variant (same fix as tools/.hook-trace* below).
+tools/.cross-model-ledger*
 tools/.role-queue.json
 tools/.company-queue.json
-# sent_artifact_check.py state (last run date) and its bio-URL config (Nick's own
-# profile handles). Glob so a .tmp or Finder duplicate is ignored too.
+# sent_artifact_check.py state (last run date) and its bio-URL config (the owner's
+# own profile handles). Glob so a .tmp or Finder duplicate is ignored too.
 tools/.sent-artifact-*
 tools/.career_seen.json*
 tools/.session-mutations.json
@@ -96,7 +99,7 @@ tools/.daily_stoic_state*
 # Scan-jobs evaluated-ads cache (personal, regenerated)
 /.claude/skills/scan-jobs/cache.md
 
-# Personal frameworks (Nick's IP / personal-OS infra — local + private, backed up via backup-data.sh)
+# Personal frameworks (the owner's IP / personal-OS infra — local + private, backed up via backup-data.sh)
 /framework/slide-craft-mckinsey.md
 /framework/problem-solving-mckinsey.md
 /framework/personal-vs-job-os-architecture.md
@@ -209,3 +212,9 @@ tools/.audit-pii-ledger.jsonl
 
 # Full-suite pass records on merged trees (tools/suite_record.py); local, never pushed
 tools/.suite-ledger.jsonl
+
+# The discovery queues and every copy of them: iCloud Drive conflict copies
+# ("tools/.role-queue 2.json", 2026-11-25; the repo sits in an iCloud-synced folder), the
+# scanner's ".corrupt" quarantine, and an interrupted atomic write's temp file. Each holds
+# the same target-company names.
+tools/.*-queue*

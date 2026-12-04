@@ -248,3 +248,306 @@ def test_set_reopen_at_rejects_a_non_positive_or_non_number(mem, value):
     code, out, _ = run(["set", "feedback_example_rule.md", f"reopen_at={value}"], mem)
     assert code == 1
     assert text(mem) == RULE
+
+
+# ------------------------------------------------------------------ bump-from-lessons (S6, 11-29b)
+# Nick's E2 ruling (2026-11-29): automatic bumps for exact matches only; he enables the
+# automatic path. Until then the subcommand prints the commands (--dry-run) and refuses to write.
+
+LESSONS = """Last updated: 2026-11-28
+
+## Mistakes
+
+1. **Same shape again.** This is feedback_example_rule.md firing in the swarm.
+2. **Unrelated lesson** naming no rule.
+3. **New rule.** Captured as feedback_example_rule.md, a new rule from this incident.
+"""
+
+
+@pytest.fixture
+def swarm(tmp_path, mem):
+    (mem / "feedback_example_rule.md").write_text(
+        RULE.replace("  last_cited: 2026-11-01\n", "  reopen_at: 3\n  last_cited: 2026-11-01\n"),
+        encoding="utf-8")
+    repo = tmp_path / "repo"
+    d = repo / "output" / "lessons-1128"
+    d.mkdir(parents=True)
+    (d / "S1-abc.md").write_text(LESSONS, encoding="utf-8")
+    return repo
+
+
+def test_bump_from_lessons_dry_run_prints_one_command_and_writes_nothing(mem, swarm):
+    before = text(mem)
+    code, out, p = run(["bump-from-lessons", "--repo-root", str(swarm), "--dry-run"], mem)
+    assert code == 0, p.stdout + p.stderr
+    assert len(out["bump"]) == 1
+    cmd = out["bump"][0]["command"]
+    assert "memory_write.py bump feedback_example_rule.md --fire" in cmd
+    assert "output/lessons-1128/S1-abc.md#1" in cmd and "2026-11-28" in cmd
+    assert text(mem) == before
+
+
+def test_a_lesson_that_proposes_the_rule_goes_to_nick_not_to_a_bump(mem, swarm):
+    code, out, _ = run(["bump-from-lessons", "--repo-root", str(swarm), "--dry-run"], mem)
+    assert [x["ref"] for x in out["to_nick"]] == ["output/lessons-1128/S1-abc.md#3"]
+
+
+def test_the_automatic_exact_match_bump_is_on():
+    """Nick 2026-12-02 14:22 item 4 (orchestration.md): "automatic occurrence bumps for exact
+    rule matches": YES. L3 unit 8 turns the switch on; this pins it on."""
+    sys.path.insert(0, str(REPO / "tools"))
+    import memory_write as mw
+    assert mw.AUTO_BUMP_ENABLED is True
+
+
+def test_bump_from_lessons_without_dry_run_bumps_by_default(mem, swarm):
+    """No monkeypatch: the shipped switch bumps the one exact match, and only it."""
+    code, out, p = run(["bump-from-lessons", "--repo-root", str(swarm)], mem)
+    assert code == 0, p.stdout + p.stderr
+    assert [b["rule"] for b in out["bumped"]] == ["feedback_example_rule.md"]
+    assert [x["ref"] for x in out["to_nick"]] == ["output/lessons-1128/S1-abc.md#3"]
+
+
+def test_enabled_bump_from_lessons_bumps_once_and_never_twice(mem, swarm, monkeypatch, capsys):
+    """The Target's fixture: a lesson naming a rule file produces one bump through
+    memory_write. A second run finds the lesson's ref in the rule body and bumps nothing."""
+    sys.path.insert(0, str(REPO / "tools"))
+    import memory_write as mw
+    monkeypatch.setattr(mw, "AUTO_BUMP_ENABLED", True)
+    monkeypatch.setenv("CLAUDECODE", "1")
+    assert mw.main(["--memory-dir", str(mem), "bump-from-lessons", "--repo-root", str(swarm)]) == 0
+    first = json.loads(capsys.readouterr().out)
+    assert [b["occurrences"] for b in first["bumped"]] == [3]
+    assert "occurrences: 3" in text(mem)
+    assert mw.main(["--memory-dir", str(mem), "bump-from-lessons", "--repo-root", str(swarm)]) == 0
+    second = json.loads(capsys.readouterr().out)
+    assert second["bumped"] == [] and len(second["already_recorded"]) == 1
+    assert "occurrences: 3" in text(mem)
+
+
+def test_bump_from_lessons_uses_the_ledgers_one_match_function():
+    sys.path.insert(0, str(REPO / "tools"))
+    import learning_ledger as ll
+    import memory_write as mw
+    assert mw.exact_rule_match is ll.exact_rule_match
+
+
+# ---- Fable r1 (2026-11-29) F2, F3, F10
+
+def _swarm_with(tmp_path, mem, files: dict):
+    (mem / "feedback_example_rule.md").write_text(
+        RULE.replace("  last_cited: 2026-11-01\n", "  reopen_at: 9\n  last_cited: 2026-11-01\n"),
+        encoding="utf-8")
+    repo = tmp_path / "repo2"
+    for rel, text in files.items():
+        f = repo / "output" / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text, encoding="utf-8")
+    return repo
+
+
+def test_F2_the_dry_run_plans_one_bump_per_rule_and_folder(tmp_path, mem):
+    repo = _swarm_with(tmp_path, mem, {"lessons-1128/a.md": "Last updated: 2026-11-28\n\n"
+                                       "1. **One.** feedback_example_rule.md fired.\n"
+                                       "2. **Two.** feedback_example_rule.md fired again.\n"})
+    code, out, _ = run(["bump-from-lessons", "--repo-root", str(repo), "--dry-run"], mem)
+    assert code == 0 and len(out["bump"]) == 1
+    assert [x["ref"] for x in out["already_recorded"]] == ["output/lessons-1128/a.md#2"]
+
+
+def test_F3_a_folder_that_prefixes_another_is_not_already_recorded(tmp_path, mem):
+    repo = _swarm_with(tmp_path, mem, {"lessons-1129/a.md": "Last updated: 2026-11-29\n\n"
+                                       "1. **One.** feedback_example_rule.md fired.\n"})
+    rule = mem / "feedback_example_rule.md"
+    rule.write_text(rule.read_text(encoding="utf-8") + "\nCited from output/lessons-1129b/x.md.\n",
+                    encoding="utf-8")
+    code, out, _ = run(["bump-from-lessons", "--repo-root", str(repo), "--dry-run"], mem)
+    assert len(out["bump"]) == 1 and out["already_recorded"] == []
+
+
+@pytest.mark.parametrize("text", ["This lesson proposes feedback_example_rule.md as a rule.",
+                                  "This creates feedback_example_rule.md from the incident."])
+def test_F10_a_lesson_that_proposes_or_creates_the_rule_goes_to_nick(tmp_path, mem, text):
+    repo = _swarm_with(tmp_path, mem, {"lessons-1128/a.md": f"Last updated: 2026-11-28\n\n1. {text}\n"})
+    code, out, _ = run(["bump-from-lessons", "--repo-root", str(repo), "--dry-run"], mem)
+    assert out["bump"] == [] and len(out["to_nick"]) == 1
+
+
+# ---- S6 mutation survivors (11-29)
+OTHER_RULE = RULE.replace("feedback_example_rule", "feedback_other_rule")
+
+
+def test_a_lesson_naming_two_rules_goes_to_nick_and_is_never_bumped(tmp_path, mem):
+    """Kills memory_write.py:164 IF_FALSE, :165 DROP_CALL, :166 DROP_CONTINUE."""
+    (mem / "feedback_other_rule.md").write_text(OTHER_RULE, encoding="utf-8")
+    repo = _swarm_with(tmp_path, mem, {"lessons-1128/a.md": "Last updated: 2026-11-28\n\n"
+                                       "1. **Two.** feedback_example_rule.md or feedback_other_rule.md fired.\n"})
+    code, out, p = run(["bump-from-lessons", "--repo-root", str(repo), "--dry-run"], mem)
+    assert code == 0, p.stderr
+    assert out["bump"] == []
+    assert [x["why"] for x in out["to_nick"]] == ["names more than one rule"]
+
+
+def test_a_lesson_with_no_date_goes_to_nick_and_is_never_bumped(tmp_path, mem):
+    """Kills memory_write.py:171 IF_FALSE, :172 DROP_CALL, :173 DROP_CONTINUE."""
+    repo = _swarm_with(tmp_path, mem, {"lessons-misc/a.md": "# Lessons\n\n"
+                                       "1. **One.** feedback_example_rule.md fired.\n"})
+    code, out, p = run(["bump-from-lessons", "--repo-root", str(repo), "--dry-run"], mem)
+    assert code == 0, p.stderr
+    assert out["bump"] == []
+    assert [x["why"] for x in out["to_nick"]] == ["no YYYY-MM-DD date for the fire"]
+
+
+def test_an_enabled_bump_the_rule_refuses_is_listed_as_refused(tmp_path, mem, monkeypatch, capsys):
+    """Kills memory_write.py:204 DROP_CALL and :205 DROP_CONTINUE (refusal lost or crash)."""
+    sys.path.insert(0, str(REPO / "tools"))
+    import memory_write as mw
+    repo = tmp_path / "repo"
+    d = repo / "output" / "lessons-1128"
+    d.mkdir(parents=True)
+    (d / "a.md").write_text("Last updated: 2026-11-28\n\n1. **One.** feedback_example_rule.md fired.\n",
+                            encoding="utf-8")
+    monkeypatch.setattr(mw, "AUTO_BUMP_ENABLED", True)
+    monkeypatch.setenv("CLAUDECODE", "1")
+    assert mw.main(["--memory-dir", str(mem), "bump-from-lessons", "--repo-root", str(repo)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["bumped"] == []
+    assert [r["rule"] for r in out["refused"]] == ["feedback_example_rule.md"]
+    assert out["refused"][0]["reasons"]
+    assert text(mem) == RULE
+
+
+# --- L3 unit 8 follow-up (b), org ruling 2026-12-02: an automatic bump of a jsonl lesson also
+# writes that lesson's `bump` disposition, so a bumped lesson does not hold the next launch. ---
+
+def _jsonl_repo(tmp_path, mem, disposed=False):
+    (mem / "feedback_example_rule.md").write_text(
+        RULE.replace("  last_cited: 2026-11-01\n", "  reopen_at: 3\n  last_cited: 2026-11-01\n"),
+        encoding="utf-8")
+    repo = tmp_path / "repo"
+    sys.path.insert(0, str(REPO / "tools"))
+    import learning_ledger as ll
+    row = {"at": "2026-12-02T22:00:00+00:00", "swarm": "1202", "session": "proj-a1-abc123",
+           "kind": "mistake", "lesson": "Same shape again, a fire of the example rule.",
+           "rule": "feedback_example_rule.md"}
+    if disposed:
+        row["disposition"] = ll.make_disposition("drop", "already handled by the finding ledger",
+                                                 "proj-a1-abc123", row["at"])
+    f = repo / "output" / "lessons-1202" / "lessons.jsonl"
+    f.parent.mkdir(parents=True)
+    f.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    return repo
+
+
+def test_a_bumped_jsonl_lesson_gets_a_bump_disposition(tmp_path, mem):
+    repo = _jsonl_repo(tmp_path, mem)
+    code, out, p = run(["bump-from-lessons", "--repo-root", str(repo)], mem)
+    assert code == 0, p.stdout + p.stderr
+    assert [b["rule"] for b in out["bumped"]] == ["feedback_example_rule.md"]
+    assert out["bumped"][0]["disposition"] == "disposed"
+    import swarm_lessons_write as sw
+    assert sw.undisposed(repo) == []
+    d = sw.dispositions(sw.read_rows(repo / "output" / "lessons-1202" / "lessons.jsonl"))[1]
+    assert d["kind"] == "bump" and d["detail"] == "feedback_example_rule.md"
+
+
+def test_the_dry_run_plans_the_disposition_and_writes_nothing(tmp_path, mem):
+    repo = _jsonl_repo(tmp_path, mem)
+    f = repo / "output" / "lessons-1202" / "lessons.jsonl"
+    before = f.read_text(encoding="utf-8")
+    code, out, _ = run(["bump-from-lessons", "--repo-root", str(repo), "--dry-run"], mem)
+    assert code == 0 and "dispose" in out["bump"][0]["dispose_command"]
+    assert f.read_text(encoding="utf-8") == before
+
+
+def test_an_already_disposed_lesson_is_never_bumped(tmp_path, mem):
+    repo = _jsonl_repo(tmp_path, mem, disposed=True)
+    before = text(mem)
+    code, out, _ = run(["bump-from-lessons", "--repo-root", str(repo)], mem)
+    assert code == 0 and out["bumped"] == [] and len(out["already_recorded"]) == 1
+    assert text(mem) == before
+
+
+def test_a_validated_lesson_naming_a_rule_is_never_bumped(tmp_path, mem):
+    """Fable full-tip F4 (org ruling 2026-12-02): a validated lesson confirms an approach; it is
+    not a fire of the rule, so it goes to Nick and occurrences stay put."""
+    repo = _jsonl_repo(tmp_path, mem)
+    f = repo / "output" / "lessons-1202" / "lessons.jsonl"
+    row = json.loads(f.read_text(encoding="utf-8").splitlines()[0])
+    row["kind"] = "validated"
+    f.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    before = text(mem)
+    code, out, _ = run(["bump-from-lessons", "--repo-root", str(repo)], mem)
+    assert code == 0 and out["bumped"] == []
+    assert [x["ref"] for x in out["to_nick"]] == ["output/lessons-1202/lessons.jsonl:1"]
+    assert text(mem) == before
+
+
+# --- Fable 2229.F1 (P0, org ruling 2026-12-02): a session-written `bump` disposition is a claim;
+# it counts as recorded only when the rule body carries the evidence record_fire writes. ---
+
+def _bump_disposed_repo(tmp_path, mem):
+    repo = _jsonl_repo(tmp_path, mem)
+    import learning_ledger as ll
+    f = repo / "output" / "lessons-1202" / "lessons.jsonl"
+    row = json.loads(f.read_text(encoding="utf-8").splitlines()[0])
+    row["disposition"] = ll.make_disposition("bump", "feedback_example_rule.md",
+                                             "proj-a1-abc123", row["at"])
+    f.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    return repo
+
+
+def _sw():
+    sys.path.insert(0, str(REPO / "tools"))
+    import swarm_lessons_write as sw
+    return sw
+
+
+def test_2229_direction_an_unbacked_bump_disposition_is_refused_and_the_bump_is_not_lost(tmp_path, mem):
+    """Fable 2229.F1 + 2244.F1, org ruling 2026-12-02: the writer refuses a `bump`
+    disposition the rule body does not back, so the lesson stays open and the automatic
+    bump still counts it."""
+    repo = _jsonl_repo(tmp_path, mem)
+    out = _sw().dispose(repo, "1202", 1, "proj-a1-abc123", "bump", "feedback_example_rule.md",
+                        memory_dir=mem)
+    assert out["action"] == "refused"
+    why = " ".join(out["reasons"])
+    assert "memory_write.py bump" in why and "bump-from-lessons" in why
+    code, res, p = run(["bump-from-lessons", "--repo-root", str(repo)], mem)
+    assert code == 0, p.stdout + p.stderr
+    assert [b["occurrences"] for b in res["bumped"]] == [3]
+    assert res["bumped"][0]["disposition"] == "disposed"
+
+
+def test_2244_direction_a_session_bump_named_in_the_fire_then_disposed_is_never_bumped_again(tmp_path, mem):
+    repo = _jsonl_repo(tmp_path, mem)
+    ref = "output/lessons-1202/lessons.jsonl:1"
+    code, res, p = run(["bump", "feedback_example_rule.md", "--fire",
+                        f"2026-12-02: my own words for the fire, lesson {ref}"], mem)
+    assert code == 0, p.stdout + p.stderr
+    out = _sw().dispose(repo, "1202", 1, "proj-a1-abc123", "bump", "feedback_example_rule.md",
+                        memory_dir=mem)
+    assert out["action"] == "disposed", out
+    code, res, _ = run(["bump-from-lessons", "--repo-root", str(repo)], mem)
+    assert res["bumped"] == [] and "occurrences: 3" in text(mem)
+
+
+def test_add_with_an_unbacked_bump_disposition_is_refused(tmp_path, mem):
+    repo = tmp_path / "repo"
+    sw = _sw()
+    code = sw.main(["--root", str(repo), "--memory-dir", str(mem), "add", "--swarm", "1202",
+                    "--session", "proj-a1-abc123", "--kind", "mistake",
+                    "--lesson", "Same shape again, a fire of the example rule.",
+                    "--rule", "feedback_example_rule.md", "--disposition", "bump",
+                    "--detail", "feedback_example_rule.md"])
+    assert code == 1
+    assert not (repo / "output" / "lessons-1202" / "lessons.jsonl").exists()
+
+
+def test_a_bump_disposition_whose_rule_cites_the_folder_is_recorded(tmp_path, mem):
+    repo = _bump_disposed_repo(tmp_path, mem)
+    p = mem / "feedback_example_rule.md"
+    p.write_text(p.read_text(encoding="utf-8") + "\nFire: swarm lesson output/lessons-1202/lessons.jsonl:1\n",
+                 encoding="utf-8")
+    code, out, _ = run(["bump-from-lessons", "--repo-root", str(repo), "--dry-run"], mem)
+    assert out["bump"] == [] and len(out["already_recorded"]) == 1

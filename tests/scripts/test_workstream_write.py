@@ -482,7 +482,8 @@ def test_every_workstream_state_name_the_writer_imports_still_exists(ww):
     # the two cannot disagree. A rename there must fail HERE, by name, not at runtime.
     st = _state()
     assert ww.STATE_NAMES == ("_visible_lines", "read_header", "_read_next", "NEXT_FENCE",
-                              "MIN_ACTION")
+                              "MIN_ACTION", "load_exemptions", "ExemptFileError",
+                              "EXEMPT_FILE", "next_due_date")
     missing = [n for n in ww.STATE_NAMES if not hasattr(st, n)]
     assert not missing, f"workstream_state no longer defines {missing}; workstream_write.py " \
                         "imports them for add-next"
@@ -569,3 +570,233 @@ def test_newest_next_date_reads_workstream_state(ww):
     assert ww.newest_next_date(WS_TEXT, FIXED.date()) == "2026-11-20"
     assert ww.newest_next_date(WS_TEXT.replace("```json next", "```json"), FIXED.date()) is None
     assert ww.newest_next_date("no table", FIXED.date()) is None
+
+
+# ---------------------------------------------------------------- exempt workstreams
+# 2026-11-25 20:14 (table-writers): a dated section written into a workstream listed in
+# backlog-exempt.json, after its cutover, made workstream_state report a problem and broke
+# every suite and the preflight for about 20 minutes. add_section is the only writer path that
+# adds a dated heading (add_next inserts a JSON item), so it refuses there.
+
+def _exempt(ws_dir, slugs, cutover="2026-11-08", raw=None):
+    (ws_dir / "backlog-exempt.json").write_text(
+        raw if raw is not None else json.dumps({"cutover": cutover, "exempt": slugs}),
+        encoding="utf-8")
+
+
+@pytest.fixture
+def tw(tmp_path):
+    d = tmp_path / "repo" / "data" / "workstreams"
+    d.mkdir(parents=True)
+    f = d / "table-writers.md"
+    f.write_text("# Table writers\n\nfree text, no header table\n", encoding="utf-8")
+    return f
+
+
+def test_a_dated_section_in_an_exempt_workstream_after_the_cutover_is_refused(ww, tw, capsys):
+    _exempt(tw.parent, ["table-writers"])
+    before = tw.read_bytes()
+    code, out = _call(ww, capsys, "add-section", str(tw), "--title", "S9: x", "--body", "- y")
+    assert code == 1 and out["code"] == "exempt_workstream"
+    assert "table-writers" in out["message"] and "backlog-exempt.json" in out["message"]
+    assert tw.read_bytes() == before
+
+
+def test_a_workstream_not_listed_as_exempt_still_writes(ww, tw, capsys):
+    _exempt(tw.parent, ["table-writers"])
+    other = tw.parent / "hooks.md"
+    other.write_text("# Hooks\n", encoding="utf-8")
+    code, out = _call(ww, capsys, "add-section", str(other), "--title", "S9: x", "--body", "- y")
+    assert code == 0 and out["status"] == "ok"
+
+
+def test_no_exempt_file_means_no_exemptions(ww, tw, capsys):
+    code, _out = _call(ww, capsys, "add-section", str(tw), "--title", "S9: x", "--body", "- y")
+    assert code == 0
+
+
+@pytest.mark.parametrize("cutover,code_", [("2026-11-21", 0), ("2026-11-20", 1)])
+def test_the_refusal_starts_the_day_after_the_cutover(ww, tw, capsys, cutover, code_):
+    # FIXED is 2026-11-21: workstream_state flags a heading dated AFTER the cutover only.
+    _exempt(tw.parent, ["table-writers"], cutover=cutover)
+    code, _out = _call(ww, capsys, "add-section", str(tw), "--title", "S9: x", "--body", "- y")
+    assert code == code_
+
+
+def test_a_malformed_exempt_file_refuses_rather_than_guessing(ww, tw, capsys):
+    _exempt(tw.parent, [], raw='{"cutover": "2026-11-08"}')
+    before = tw.read_bytes()
+    code, out = _call(ww, capsys, "add-section", str(tw), "--title", "S9: x", "--body", "- y")
+    assert code == 1 and out["code"] == "exempt_file_invalid"
+    assert tw.read_bytes() == before
+
+
+
+# ============================================================ add-section: midnight grace (L45)
+# Owner-approved 2026-11-29 (swarm 112926b S8): every section logging just after midnight
+# was refused with stale_next because the next items were dated the previous day (3 fires
+# in the 11-28 lessons). Until 00:30 a next item dated yesterday is accepted, and the suite
+# check (workstream_state.check_workstream) applies the same grace through the same function,
+# so a section the writer accepts never turns the suite red.
+
+def _at(ww, monkeypatch, hh, mm, day=21):
+    monkeypatch.setattr(ww, "_now", lambda: FIXED.replace(day=day, hour=hh, minute=mm))
+
+
+def test_add_section_accepts_yesterdays_next_item_before_0030(ww, wsn, capsys, monkeypatch):
+    # WS_TEXT's own 11-21 10:00 heading is stale by design; this file's last section is the
+    # evening before, so the only section after midnight is the one written here.
+    wsn.write_text(WS_TEXT.replace("## 2026-11-21 10:00", "## 2026-11-20 22:00"),
+                   encoding="utf-8")
+    assert _check(wsn)["reasons"] == [], "fixture must start valid"
+    _at(ww, monkeypatch, 0, 10)            # next item 2026-11-20, clock 2026-11-21 00:10
+    code, out = _call(ww, capsys, "add-section", str(wsn), "--title", "S5: x", "--body", "b")
+    assert code == 0, out
+    assert out["heading"].startswith("## 2026-11-21 00:10")
+    assert _check(wsn)["reasons"] == [], "the suite check must agree with the writer"
+
+
+def test_add_section_refuses_yesterdays_next_item_from_0030(ww, wsn, capsys, monkeypatch):
+    _at(ww, monkeypatch, 0, 30)
+    before = wsn.read_bytes()
+    code, out = _call(ww, capsys, "add-section", str(wsn), "--title", "S5: x", "--body", "b")
+    assert code == 1 and out["code"] == "stale_next", out
+    assert wsn.read_bytes() == before
+
+
+def test_grace_does_not_cover_a_next_item_two_days_old(ww, wsn, capsys, monkeypatch):
+    _at(ww, monkeypatch, 0, 5, day=22)     # next item 2026-11-20, clock 2026-11-22 00:05
+    code, out = _call(ww, capsys, "add-section", str(wsn), "--title", "S5: x", "--body", "b")
+    assert code == 1 and out["code"] == "stale_next", out
+
+
+# --- L3 unit 6 (swarm 120226): set-field, the writer for one header row. Header rows had no
+# writer: the org applied the knowledge-base header's terminal-condition clause and due_total
+# probe by hand on 2026-12-02. ---
+
+HEADER_FILE = """# Workstream: example
+
+| Field | Value |
+|---|---|
+| **Status** | ACTIVE |
+| **Owner** | org |
+| **Probe** | open items (`x.py`, field `n`; 3 on 2026-12-01) |
+
+```json next
+[]
+```
+
+<!-- STATE-BLOCK BEGIN -->
+| **Status** | inside the state block |
+<!-- STATE-BLOCK END -->
+
+## 2026-11-20 10:00 by `date` | earlier
+- old entry
+"""
+
+
+@pytest.fixture
+def hf(tmp_path):
+    d = tmp_path / "repo" / "data" / "workstreams"
+    d.mkdir(parents=True)
+    f = d / "example.md"
+    f.write_text(HEADER_FILE, encoding="utf-8")
+    return f
+
+
+def test_set_field_changes_only_that_row(ww, hf, capsys):
+    before = hf.read_text(encoding="utf-8").splitlines(keepends=True)
+    code, out = _call(ww, capsys, "set-field", str(hf), "--field", "Probe",
+                      "--value", "due records (`learning_ledger.py --summary`; 527 on 2026-12-02)")
+    assert code == 0, out
+    after = hf.read_text(encoding="utf-8").splitlines(keepends=True)
+    diff = [i for i, (a, b) in enumerate(zip(before, after)) if a != b]
+    assert len(before) == len(after) and len(diff) == 1
+    assert after[diff[0]] == ("| **Probe** | due records (`learning_ledger.py --summary`; "
+                              "527 on 2026-12-02) |\n")
+    assert out["old"].startswith("open items") and out["field"] == "Probe"
+
+
+def test_set_field_refuses_an_unknown_field(ww, hf, capsys):
+    before = hf.read_bytes()
+    code, out = _call(ww, capsys, "set-field", str(hf), "--field", "Colour", "--value", "x")
+    assert code == 1 and out["code"] == "unknown_field"
+    assert hf.read_bytes() == before
+
+
+def test_set_field_never_touches_the_state_block(ww, hf, capsys):
+    _call(ww, capsys, "set-field", str(hf), "--field", "Status", "--value", "PARKED")
+    text = hf.read_text(encoding="utf-8")
+    assert "| **Status** | PARKED |" in text
+    assert "| **Status** | inside the state block |" in text
+
+
+def test_set_field_escapes_a_pipe_and_refuses_a_newline(ww, hf, capsys):
+    code, out = _call(ww, capsys, "set-field", str(hf), "--field", "Owner", "--value", "a | b")
+    assert code == 0, out
+    assert "| **Owner** | a \\| b |" in hf.read_text(encoding="utf-8")
+    sys.path.insert(0, str(TOOLS))
+    import workstream_state as wst
+    sys.path.remove(str(TOOLS))
+    assert wst.read_header(hf.read_text(encoding="utf-8"))["rows"]["Owner"] == "a | b"
+    code, out = _call(ww, capsys, "set-field", str(hf), "--field", "Owner", "--value", "a\nb")
+    assert code == 1
+
+
+def test_set_field_refuses_a_duplicated_row(ww, hf, capsys):
+    hf.write_text(HEADER_FILE.replace("| **Owner** | org |",
+                                      "| **Owner** | org |\n| **Owner** | other |"),
+                  encoding="utf-8")
+    code, out = _call(ww, capsys, "set-field", str(hf), "--field", "Owner", "--value", "x")
+    assert code == 1 and out["code"] == "duplicate_field"
+
+
+def test_set_field_refuses_a_file_outside_data_workstreams(ww, tmp_path, capsys):
+    f = tmp_path / "elsewhere.md"
+    f.write_text(HEADER_FILE, encoding="utf-8")
+    code, out = _call(ww, capsys, "set-field", str(f), "--field", "Owner", "--value", "x")
+    assert code == 1
+
+
+# --- Mutation survivors (batch B, 2026-12-02): set-field's refusals, each by its own code. ---
+
+def test_set_field_refuses_a_file_with_no_header_table(ww, hf, capsys):
+    hf.write_text("# Workstream: example\n\n## 2026-11-20 10:00 by `date` | e\n- x\n",
+                  encoding="utf-8")
+    before = hf.read_bytes()
+    code, out = _call(ww, capsys, "set-field", str(hf), "--field", "Owner", "--value", "x")
+    assert code == 1 and out["code"] == "no_header"
+    assert hf.read_bytes() == before
+
+
+@pytest.mark.parametrize("field,value,want", [
+    ("  ", "x", "empty_field"),
+    ("Owner", "   ", "empty_value"),
+    ("Owner", "a\nb", "multiline_value"),
+    ("Owner", "a\rb", "multiline_value"),
+])
+def test_set_field_names_each_bad_argument(ww, hf, capsys, field, value, want):
+    before = hf.read_bytes()
+    code, out = _call(ww, capsys, "set-field", str(hf), "--field", field, "--value", value)
+    assert code == 1 and out["code"] == want
+    assert hf.read_bytes() == before
+
+
+def test_set_field_writes_nothing_when_the_edit_does_not_reparse(ww, hf, capsys, monkeypatch):
+    """The post-edit check: if the edited table re-parses to anything but the old rows with
+    only this value changed, refuse and leave the file alone."""
+    real = ww._ws.read_header
+    calls = []
+
+    def flaky(text):
+        h = real(text)
+        calls.append(1)
+        if len(calls) == 2:                      # the re-parse of the edited text
+            h = dict(h, rows={**h["rows"], "Owner": "something else"})
+        return h
+
+    monkeypatch.setattr(ww._ws, "read_header", flaky)
+    before = hf.read_bytes()
+    code, out = _call(ww, capsys, "set-field", str(hf), "--field", "Owner", "--value", "x")
+    assert code == 1 and out["code"] == "set_unverified"
+    assert hf.read_bytes() == before

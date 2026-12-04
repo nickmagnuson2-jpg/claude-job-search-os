@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""company_queue.py - the discovery queue: where discovered companies wait for Nick's call.
+"""company_queue.py - the discovery queue: where discovered companies wait for the user's call.
 
-Built 2026-11-17 to execute decisions Nick settled on 2026-11-06 in
+Built 2026-11-17 to execute decisions the user settled on 2026-11-06 in
 data/workstreams/funnel-intake.md, which sat unbuilt for 11 days:
 
   1. Discovery output lands in a queue file /standup reads (the role-queue pattern),
@@ -10,8 +10,8 @@ data/workstreams/funnel-intake.md, which sat unbuilt for 11 days:
   2. "Accept" checks for a public Ashby / Greenhouse / Lever board at accept time:
      board found -> a scan target with `ats` and `slug`; none -> an outreach-only
      target (no `ats`). A board that answers with zero postings is still a board: it
-     becomes a scan target too, and `read` names it under `empty_boards` until Nick
-     clears it with `ack-empty` (Nick 2026-11-19: "empty boards can stay scan targets,
+     becomes a scan target too, and `read` names it under `empty_boards` until the user
+     clears it with `ack-empty` (owner ruling, 2026-11-19: "empty boards can stay scan targets,
      but I want them to bring it up"). Both go through tools/act_apply.py target-add, the one writer
      for data/scan-targets.yaml. "Reject" goes through target-reject, which records the
      company under `rejected:` so the weekly collector never proposes it again.
@@ -53,7 +53,10 @@ QUEUE_NAME = "tools/.company-queue.json"
 KEPT_KEYS = ("description", "score", "geo_band", "geo_flag", "possible_match",
              "possible_duplicate", "url", "role", "company", "location",
              "stage_text", "slug_guess", "lane", "fit", "bench", "bench_note",
-             "recommendation", "pipeline_note")
+             "recommendation", "pipeline_note",
+             # The inbox line's tail after "(score N)": flags and any hand-added note.
+             # Dropped before 2026-11-27, so import-inbox --remove lost it (MERGED item 6).
+             "inbox_note")
 # What read() shows per company, so /standup can render the skill's whole proposal row.
 READ_KEYS = ("name", "description", "score", "geo_band", "geo_flag", "possible_match",
              "possible_duplicate", "preset", "first_seen", "url", "stage_text",
@@ -122,12 +125,39 @@ def load(repo_root: Path) -> dict:
                      f"(a directory or a broken symlink; mode {st.st_mode:o})")
 
 
+def _merge_note(data: dict, entity: str, row: dict) -> bool:
+    """Carry a skipped duplicate's inbox_note onto the entry it duplicates.
+
+    import-inbox --remove deletes every parsed inbox line, including the ones dedup
+    skipped, so a note on a skipped line must reach the queue or it is lost (Codex r1 F1,
+    P0: 20 of the 22 noted inbox entries were already queued without a note). Fill a
+    missing note; append a different one; never overwrite. The same-preset entry is
+    preferred, then pending before decided.
+    """
+    note = (row.get("inbox_note") or "").strip()
+    if not note:
+        return False
+    if entity == "person":
+        same = lambda e: e.get("entity") == "person" and e.get("key") == row["key"]
+    else:
+        same = lambda e: e.get("entity") != "person" and exact_company(e.get("name"), row["name"])
+    matches = [e for e in data["pending"] + data["decided"] if isinstance(e, dict) and same(e)]
+    if not matches:
+        return False
+    target = next((e for e in matches if e.get("preset") == row.get("preset")), matches[0])
+    old = (target.get("inbox_note") or "").strip()
+    if note == old or note in old.split(" | "):
+        return False
+    target["inbox_note"] = f"{old} | {note}" if old else note
+    return True
+
+
 def add(repo_root: Path, preset: str, entity: str, candidates: list[dict],
         today: str) -> dict:
     """Queue candidates. A key already pending or already decided is skipped, so a
-    company Nick rejected here is never queued twice even if the collector's own seen
+    company the user rejected here is never queued twice even if the collector's own seen
     set is reset."""
-    counts = {"added": 0, "skipped": 0}
+    counts = {"added": 0, "skipped": 0, "notes_merged": 0}
 
     def transform(text: str) -> str:
         data = _load_text(text)
@@ -139,11 +169,11 @@ def add(repo_root: Path, preset: str, entity: str, candidates: list[dict],
         for e in data["pending"] + data["decided"]:
             if isinstance(e, dict) and e.get("entity") != "person":
                 names_by_key.setdefault(e.get("key"), []).append(e.get("name"))
-        # A company written another way ("Acme" / "Acme AI") is KEPT and tagged for Nick,
+        # A company written another way ("Acme" / "Acme AI") is KEPT and tagged for the user,
         # never skipped: this is a discovery path (company-key-1121 ruling).
         companies = KeyIndex([e.get("name") for e in data["pending"] + data["decided"]
                               if isinstance(e, dict) and e.get("entity") != "person"])
-        counts["added"] = counts["skipped"] = 0
+        counts["added"] = counts["skipped"] = counts["notes_merged"] = 0
         for c in candidates:
             if not isinstance(c, dict) or not c.get("name"):
                 continue
@@ -154,6 +184,8 @@ def add(repo_root: Path, preset: str, entity: str, candidates: list[dict],
             # decides, whatever the stored keys say (Codex r1 F1 and r2 F1).
             if (row["key"] in known if entity == "person" else companies.exact(row["name"])):
                 counts["skipped"] += 1
+                if _merge_note(data, entity, row):
+                    counts["notes_merged"] += 1
                 continue
             known.add(row["key"])
             if entity != "person":
@@ -170,7 +202,9 @@ def add(repo_root: Path, preset: str, entity: str, candidates: list[dict],
 
     queue_path(repo_root).parent.mkdir(parents=True, exist_ok=True)
     inbox_lock.atomic_update(queue_path(repo_root), transform)
-    return dict(counts)
+    # notes_merged appears only when a note was merged, so the shape /discover-companies
+    # documents ({added, skipped}) is unchanged for discovery, whose rows carry no note.
+    return {k: v for k, v in counts.items() if k != "notes_merged" or v}
 
 
 def read(repo_root: Path, top: int = 4) -> dict:
@@ -203,13 +237,13 @@ def read(repo_root: Path, top: int = 4) -> dict:
 
 
 def _live_flag(flag) -> bool:
-    """An empty-board flag Nick has not cleared and whose board has not filled again."""
+    """An empty-board flag the user has not cleared and whose board has not filled again."""
     return (isinstance(flag, dict) and not flag.get("acked_on")
             and not flag.get("recovered_on") and not flag.get("retired_on"))
 
 
 def _empty_boards(data: dict) -> list[dict]:
-    """Boards with 0 postings that Nick has not cleared: accepted with an empty board
+    """Boards with 0 postings that the user has not cleared: accepted with an empty board
     (source accept), or a scan target whose board the nightly scan found empty (source
     scan, empty-board-drop-1121)."""
     out = []
@@ -229,7 +263,7 @@ def _empty_boards(data: dict) -> list[dict]:
 
 
 def ack_empty(repo_root: Path, name: str, board: str | None = None) -> dict:
-    """Nick has seen an empty-board flag: stop naming it in read. Writes nothing else.
+    """The user has seen an empty-board flag: stop naming it in read. Writes nothing else.
 
     Every live flag under `name` is a candidate, accept-time and scan-time alike. `board`
     ("ats:slug") picks one. A bare name that matches more than one is refused and nothing
@@ -270,7 +304,7 @@ def ack_empty(repo_root: Path, name: str, board: str | None = None) -> dict:
     if found.get("ambiguous"):
         return {"status": "error", "code": "ambiguous", "boards": found["ambiguous"],
                 "message": f"{name!r} names {len(found['ambiguous'])} empty boards; nothing "
-                           "cleared. Pass --board ats:slug for the one Nick has seen"}
+                           "cleared. Pass --board ats:slug for the one the user has seen"}
     if not found.get("name"):
         return {"status": "error", "code": "not_flagged",
                 "message": f"no unacknowledged empty-board flag for {name!r}"
@@ -278,7 +312,7 @@ def ack_empty(repo_root: Path, name: str, board: str | None = None) -> dict:
     return {"status": "ok", "name": found["name"]}
 
 
-# --- scan-time empty boards (empty-board-drop-1121, Nick 2026-11-21 "4, sure") -----------
+# --- scan-time empty boards (empty-board-drop-1121, owner ruling, 2026-11-21 "4, sure") -----------
 def board_key(ats, slug) -> str:
     """The identity of one scan target's board: never the display name, which two
     targets can share and a rename changes (Codex r1 F1/F2, empty-board-drop-1121)."""
@@ -295,7 +329,7 @@ def record_board_counts(repo_root: Path, counts: list[dict], today: str,
     keyed by board_key(ats, slug); `name` is the latest display name, for the line.
     `read` names a live flag until `ack-empty` clears it.
 
-    The transition rule (Nick 2026-11-21, funnel-intake "Empty-board drop-to-0: Nick's
+    The transition rule (owner ruling, 2026-11-21, funnel-intake "Empty-board drop-to-0: the user's
     two design rulings"): a board at 0 is flagged only when the last scan of it saw
     postings ("Only after it had postings"). A board that stays at 0 is not flagged
     again, so an acked flag stays acked until the board fills and empties again. A board
@@ -336,7 +370,7 @@ def record_board_counts(repo_root: Path, counts: list[dict], today: str,
             if seen_at:
                 rec["observed_at"] = seen_at
             if n == 0:
-                # Nick 2026-11-21, ruling 1, "Only after it had postings": a 0 is flagged
+                # owner ruling, 2026-11-21, ruling 1, "Only after it had postings": a 0 is flagged
                 # only when the last scan of this board saw postings. A board never seen
                 # with postings (and so one already flagged empty at accept) never is.
                 if prev is not None and (prev.get("last_count") or 0) > 0:
@@ -467,7 +501,7 @@ def detect_board(name: str, fetchers: dict | None = None) -> dict | None:
     An empty board is `{"ats", "slug", "n_roles": 0, "empty": True}`: a fetcher with an
     `errors` channel answered with no postings and recorded nothing (all three public
     APIs answer a wrong slug with HTTP 404, checked live 2026-11-19), or Ashby's hosted
-    page showed a live board with 0 postings. Nick 2026-11-19: "empty boards can stay
+    page showed a live board with 0 postings. owner ruling, 2026-11-19: "empty boards can stay
     scan targets, but I want them to bring it up." A fetcher without an `errors` channel
     cannot tell an empty board from a wrong slug, so it never yields one.
 
@@ -596,7 +630,7 @@ def decide(repo_root: Path, name: str, decision: str, reason: str | None = None,
     if result.get("status") == "ok" and result.get("added") is False:
         return {"status": "error", "code": "already_known", "act_apply": result,
                 "message": f"{entry['name']} is already in scan-targets.yaml (companies or "
-                           f"rejected); nothing written, it stays queued for Nick to resolve"}
+                           f"rejected); nothing written, it stays queued for the user to resolve"}
     if result.get("status") != "ok":
         return {"status": "error", "code": "act_apply_failed", "act_apply": result,
                 "message": "scan-targets.yaml not changed; the company stays queued"}
@@ -679,32 +713,43 @@ def import_inbox(repo_root: Path, inbox: Path, remove: bool = False) -> dict:
     by = {}
     for e in entries:
         by.setdefault((e["preset"], e["entity"], e["first_seen"]), []).append(e)
-    added = skipped = 0
+    added = skipped = merged = 0
     for (preset, entity, day), group in sorted(by.items(), key=lambda kv: kv[0][2]):
         r = add(repo_root, preset, entity, group, day)
         added += r["added"]
         skipped += r["skipped"]
+        merged += r.get("notes_merged", 0)
     removed = 0
     if remove and spans:
+        # Remove only what was imported: the exact text of each block read above. The
+        # transform runs on the inbox as it is NOW, and a drip block written after the
+        # read was never queued, so dropping every block found now lost it (Codex r2 F1).
+        read_lines = text.splitlines(keepends=True)
+        imported = {"".join(read_lines[a:b]) for a, b in spans}
+        dropped = [0]
+
         def transform(t: str) -> str:
             _, sp = parse_inbox_blocks(t)
             ls = t.splitlines(keepends=True)
             drop = set()
+            dropped[0] = 0
             # Only the lines this parser understood: the header, the review-gated marker,
             # the entry lines it imported, and blank lines. Anything else in a span stays
             # (review 2026-11-17, Codex/Grok F3).
             for a, b in sp:
+                if "".join(ls[a:b]) not in imported:
+                    continue
+                dropped[0] += 1
                 for k in range(a, b):
                     line = ls[k].rstrip("\n")
                     if (k == a or not line.strip() or line.startswith("<!-- review-gated")
                             or _COMPANY_LINE.match(line) or _PERSON_LINE.match(line)):
                         drop.add(k)
             return "".join(l for k, l in enumerate(ls) if k not in drop)
-        before = len(spans)
         inbox_lock.atomic_update(inbox, transform)
-        removed = before
+        removed = dropped[0]
     return {"blocks": len(spans), "entries": len(entries), "added": added,
-            "skipped": skipped, "blocks_removed": removed}
+            "skipped": skipped, "notes_merged": merged, "blocks_removed": removed}
 
 
 def main(argv=None) -> int:
@@ -730,7 +775,7 @@ def main(argv=None) -> int:
     n.add_argument("--preset", required=True)
     n.add_argument("--entity", choices=("company", "person"), default="company")
     n.add_argument("--today", default=None, help="YYYY-MM-DD; default the local date")
-    k = sub.add_parser("ack-empty", help="clear one empty-board flag after Nick has seen it")
+    k = sub.add_parser("ack-empty", help="clear one empty-board flag after the user has seen it")
     k.add_argument("--name", required=True)
     k.add_argument("--board", default=None, metavar="ATS/SLUG",
                    help="the one board to clear when two empty boards share a name, as the /standup line prints it (ats/slug)")

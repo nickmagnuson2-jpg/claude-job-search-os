@@ -23,7 +23,9 @@ Outputs JSON to stdout with keys:
   networking_activity[]  — contacts with pending follow-up (separator rows filtered)
   substantive_work{}     — artifact volume signal: outputs_today, reflections_today,
                            memories_today, inbox_entries_today, outreach_touches_today
-  shipped_today{}        — what landed on origin/main during the logical day:
+  shipped_today{}        — what landed on origin/main during the logical day, by this
+                           checkout's own git user.email(s) only; when origin/main holds
+                           none of them, the current branch instead (`note` says so):
                            { available, items: [{sha, time, pr, branch, title}], ref, fresh,
                            as_of, fetch_error, reason }. available=false means git could not
                            be read; never read that as "nothing shipped". fresh=false means
@@ -130,7 +132,20 @@ def parse_todos(content: str, today: date) -> tuple[list, list, list]:
     return completed_today, active, overdue
 
 
-def parse_daily_log(content: str, today: date, today_completions_from_todos: int = 0) -> dict:
+_COMPLETED_TODAY_RE = re.compile(r"^\*\*Completed today:\s*(\d+)", re.MULTILINE)
+
+# Each Progress metric's window, named once here and printed by /checkout (SM-1).
+METRIC_LABELS = {
+    "streak": "Streak (consecutive days with a completion, ending today)",
+    "this_week": "This week (last 7 days incl. today)",
+    "last_30": "Last 30 days",
+    "all_time": "All-time",
+    "avg_per_day": "Velocity (all-time mean per active day)",
+}
+
+
+def parse_daily_log(content: str, today: date, today_completions_from_todos: int = 0,
+                    today_overdue_from_todos: int | None = None) -> dict:
     """Parse daily log and compute streak + velocity metrics."""
     today_str = today.strftime("%Y-%m-%d")
 
@@ -152,10 +167,22 @@ def parse_daily_log(content: str, today: date, today_completions_from_todos: int
     if current_date:
         entries[current_date] = "\n".join(current_lines)
 
-    def completions_for(date_str: str) -> int:
-        text = entries.get(date_str, "")
-        m = re.search(r"\*\*Completed today:\s*(\d+)\*\*", text)
+    # One parser for every completion count: the window sums, the all-time
+    # numerator and the active-day denominator all read the same lines (SM-1).
+    def logged_completions(text: str) -> int:
+        m = _COMPLETED_TODAY_RE.search(text)
         return int(m.group(1)) if m else 0
+
+    # Today's log entry may not exist yet (/checkout computes these metrics
+    # BEFORE it writes the entry), so today's count is the larger of the log
+    # and the todo file. Every window that includes today uses it (SM-1).
+    effective_today = max(logged_completions(entries.get(today_str, "")),
+                          today_completions_from_todos)
+    by_date = {d: logged_completions(t) for d, t in entries.items()}
+    by_date[today_str] = effective_today
+
+    def completions_for(date_str: str) -> int:
+        return by_date.get(date_str, 0)
 
     # This week (last 7 days including today)
     this_week = sum(completions_for((today - timedelta(days=i)).strftime("%Y-%m-%d"))
@@ -166,20 +193,11 @@ def parse_daily_log(content: str, today: date, today_completions_from_todos: int
                   for i in range(30))
 
     # All-time
-    all_time = sum(
-        int(re.search(r"\*\*Completed today:\s*(\d+)\*\*", text).group(1))
-        for text in entries.values()
-        if re.search(r"\*\*Completed today:\s*(\d+)\*\*", text)
-    )
+    all_time = sum(by_date.values())
 
     # Streak — consecutive days ending today with >=1 completion
-    # Today's log entry may not exist yet (chicken/egg with /checkout writing it),
-    # so use today_completions_from_todos as the today-day signal if log is empty.
     streak = 0
     check_date = today
-    today_str_for_streak = today.strftime("%Y-%m-%d")
-    today_log_count = completions_for(today_str_for_streak)
-    effective_today = max(today_log_count, today_completions_from_todos)
 
     if effective_today >= 1:
         streak = 1
@@ -194,8 +212,7 @@ def parse_daily_log(content: str, today: date, today_completions_from_todos: int
     # If today is zero, streak stays 0 — that's the correct semantic.
 
     # Avg per active day
-    active_days = sum(1 for text in entries.values()
-                      if re.search(r"\*\*Completed today:\s*[1-9]", text))
+    active_days = sum(1 for n in by_date.values() if n >= 1)
     avg_per_day = round(all_time / active_days, 1) if active_days > 0 else 0.0
 
     # Overdue trend — compare today vs 7-day rolling average
@@ -204,7 +221,11 @@ def parse_daily_log(content: str, today: date, today_completions_from_todos: int
         m = re.search(r"Overdue:\s*(\d+)", text)
         return int(m.group(1)) if m else 0
 
-    today_overdue = overdue_for(today_str)
+    # Today's overdue comes from the todo file this run read, when the caller has it:
+    # /checkout computes this BEFORE it writes today's entry (a log-only read gave 0
+    # and a false drop), and on a same-day re-run the older entry is stale (SM-1).
+    today_overdue = (today_overdue_from_todos if today_overdue_from_todos is not None
+                     else overdue_for(today_str))
     avg_overdue = sum(overdue_for((today - timedelta(days=i)).strftime("%Y-%m-%d"))
                       for i in range(1, 8)) / 7
     if today_overdue > avg_overdue + 0.5:
@@ -223,6 +244,7 @@ def parse_daily_log(content: str, today: date, today_completions_from_todos: int
         "avg_per_day": avg_per_day,
         "overdue_trend": overdue_trend,
         "entry_count": len(entries),
+        "labels": dict(METRIC_LABELS),
     }
 
 
@@ -515,7 +537,7 @@ def parse_networking_touches_today(networking_content: str, today: date) -> list
             continue
         # Detect today-dated interaction header: #### YYYY-MM-DD | type | summary
         m2 = re.match(rf"^####\s+{re.escape(today_str)}\s*\|\s*([^|]+?)\s*\|\s*(.*)", line)
-        # A touch is Nick reaching out, so an inbound entry is not one. The channel is the
+        # A touch is the user reaching out, so an inbound entry is not one. The channel is the
         # base type, and only a one-word base counts (what the old `\w+` pattern matched).
         if (m2 and current_name and not _is_separator_row(current_name)
                 and direction(m2.group(1)) != "in"
@@ -637,7 +659,7 @@ def _git(repo_root: Path, *args, timeout: int = 20):
 def resolve_main(repo_root: Path, fetch: bool = False, branch: str = "main") -> dict:
     """Pick the ref that records what shipped: `origin/main`, with its age.
 
-    PRs merge on GitHub. Local `main` moves only when Nick pulls in the checkout that has
+    PRs merge on GitHub. Local `main` moves only when the user pulls in the checkout that has
     it, so reading it reported a merged PR as not shipped and its branch as still waiting
     (r1 review 2026-11-04, both reviewers). `origin/main` moves on any fetch or pull from
     any worktree, so it is the better record, and `as_of` (when that ref last changed)
@@ -691,7 +713,48 @@ def parse_shipped_log(raw: str) -> list:
     return items
 
 
-def shipped_today(repo_root: Path, today: date, ref: str = "main") -> dict:
+def own_identities(repo_root: Path) -> tuple:
+    """Every user.email git sees for this checkout (local, global and system), in order.
+
+    All of them, not only the effective one: one person's history can carry more than one
+    address (a repo-local one and a global one), and the effective address alone can miss
+    commits made under another address. Empty when none is set or git cannot be read.
+    """
+    ok, out, _ = _git(repo_root, "config", "--get-all", "user.email")
+    if not ok:
+        return ()
+    return tuple(dict.fromkeys(line.strip() for line in out.splitlines() if line.strip()))
+
+
+def _author_args(authors) -> list:
+    """`--author` per identity (git ORs repeated --author patterns), matched as fixed
+    strings: as a regex a '.' matches any character and, in git's basic regex, '\\+' is a
+    quantifier, so an escaped address could still match someone else's."""
+    if not authors:
+        return []
+    return ["--fixed-strings", *(f"--author=<{a}>" for a in authors)]
+
+
+def own_ref(repo_root: Path, ref: str, authors) -> tuple:
+    """(ref, note): `ref` when it holds any commit by `authors`, else the current branch.
+
+    In a clone of someone else's repository origin/main is THEIR history, so reading it
+    showed the upstream owner's merges as what this user shipped (SU-22, 2026-11-29).
+    A ref with none of her commits is not hers; her current branch is where her work is.
+    """
+    ok, out, _ = _git(repo_root, "log", "-1", "--format=%H", *_author_args(authors), ref)
+    if ok and out.strip():
+        return ref, None
+    ok, head, _ = _git(repo_root, "rev-parse", "--abbrev-ref", "HEAD")
+    head = head.strip()
+    if not ok or not head or head == "HEAD":
+        return ref, None
+    return head, (f"{ref} holds no commit by this checkout's git user.email, so it is "
+                  f"someone else's history; reading the current branch {head}")
+
+
+def shipped_today(repo_root: Path, today: date, ref: str = "main",
+                  authors: tuple = ()) -> dict:
     """What landed on `ref` during the logical day (04:00 to 04:00 local), from git.
 
     /checkout's System Changes reads docs/CHANGELOG.md only, so a day of merged PRs with
@@ -708,6 +771,7 @@ def shipped_today(repo_root: Path, today: date, ref: str = "main") -> dict:
     start = datetime(today.year, today.month, today.day, todo_read.ROLLOVER_HOUR)
     end = start + timedelta(days=1) - timedelta(seconds=1)
     ok, out, reason = _git(repo_root, "log", ref, "--first-parent", "--reverse",
+                           *_author_args(authors),
                            "--since=" + start.strftime(_GIT_TIME),
                            "--until=" + end.strftime(_GIT_TIME),
                            "--date=format-local:%H:%M",
@@ -786,7 +850,8 @@ def _run(todos_content, daily_log_content, pipeline_content, networking_content,
          outreach_content, changelog_content, output_dir, repo_root, today, fetch=False):
     # Process each source
     completed_today, active, overdue = parse_todos(todos_content, today)
-    metrics = parse_daily_log(daily_log_content, today, today_completions_from_todos=len(completed_today))
+    metrics = parse_daily_log(daily_log_content, today, today_completions_from_todos=len(completed_today),
+                              today_overdue_from_todos=len(overdue))
     outreach_today_from_log = parse_outreach_today(outreach_content, today)
     networking_touches_today = parse_networking_touches_today(networking_content, today)
 
@@ -809,8 +874,22 @@ def _run(todos_content, daily_log_content, pipeline_content, networking_content,
     networking = parse_networking_activity(networking_content, todos_content)
     substantive_work = scan_substantive_work(repo_root, today)
     base = resolve_main(repo_root, fetch=fetch)
-    shipped = shipped_today(repo_root, today, ref=base["ref"])
+    # Only this checkout's own commits count as shipped (SU-22): with no identity there is
+    # no way to tell them from upstream's, which is "unavailable", never "nothing shipped".
+    ids = own_identities(repo_root)
+    if ids:
+        ref, note = own_ref(repo_root, base["ref"], ids)
+        shipped = shipped_today(repo_root, today, ref=ref, authors=ids)
+        if note:
+            shipped["note"] = note
+    else:
+        ref = base["ref"]
+        shipped = {"available": False, "items": [], "ref": ref,
+                   "reason": "no git user.email is set, so this checkout's own commits "
+                             "cannot be told apart from upstream's"}
     shipped.update({k: base[k] for k in ("fresh", "as_of", "fetch_error")})
+    # Unmerged work is measured against the base ref, not the fallback branch: against a
+    # feature branch, main and every sibling read as "waiting" (Fable r1 F7).
     waiting = waiting_to_merge(repo_root, today, ref=base["ref"])
 
     result = {

@@ -62,7 +62,9 @@ PLACEHOLDER_PATTERNS = [
      'Placeholder "x measurable outcomes" / "y workstreams" — fill in actual numbers from corpus citations'),
     (re.compile(r"\[N\]\s+(workstreams?|outcomes?|customers?|deals?|references?|metrics?|hours?|people|teams?)", re.IGNORECASE),
      'Placeholder "[N] <thing>" — fill in the actual count'),
-    (re.compile(r"\[(insert|your|the)\s+[^\]]+\]", re.IGNORECASE),
+    # (?!\() : a markdown link's text ("[the Acme blog post](url)") is not a placeholder
+    # (second-user audit SU-20: the same link without "the" already passed).
+    (re.compile(r"\[(insert|your|the)\s+[^\]]+\](?!\()", re.IGNORECASE),
      'Placeholder "[insert ...]" / "[your ...]" / "[the ...]" — fill in or remove'),
     (re.compile(r"\band\s+all\s+of\s+that\s+stuff\b", re.IGNORECASE),
      '"and all of that stuff" — list the specifics from corpus or cut'),

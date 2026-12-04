@@ -19,7 +19,7 @@ import standup_collect as sc  # noqa: E402
 
 def test_every_command_is_an_argv_list_naming_a_script_that_exists():
     cmds = sc.commands("2026-01-02")
-    assert len(cmds) == 15
+    assert len(cmds) == 18          # a literal: a dropped source must fail here (S6 added decision_check, S12 doc_probe, L3 1202 ruling_action)
     for name, argv in cmds.items():
         assert isinstance(argv, list) and all(isinstance(a, str) and " " not in a for a in argv), name
         assert (REPO_ROOT / argv[0]).is_file(), f"{name}: {argv[0]} does not exist"
@@ -88,7 +88,9 @@ def test_the_cli_exits_1_when_any_script_failed(tmp_path):
                         "--repo-root", str(root), "--target-date", "2026-01-02"],
                        capture_output=True, text=True, timeout=120)
     out = json.loads(r.stdout)
-    assert r.returncode == 1 and len(out["failed"]) == 15, "a repo with no scripts fails all fifteen"
+    assert r.returncode == 1 and out["failed"], "a repo with no scripts fails"
+    assert len(out["failed"]) + len(out["skipped"]) == len(sc.commands("2026-01-02")), \
+        "every source is either run (and fails, no script) or skipped (its input is absent)"
 
 
 def test_a_script_that_cannot_start_is_reported_not_raised(tmp_path, monkeypatch):
@@ -213,3 +215,59 @@ def test_the_standup_skill_prints_memory_freshness_in_step_1_and_the_output_temp
     template = skill[skill.index("Learning lanes: [due_total] due across [N] lanes"):]
     assert "results.memory_freshness.text" in skill[:skill.index("Learning lanes: [due_total]")]
     assert "results.memory_freshness.text" in template.splitlines()[1]
+
+
+# --- B4 (2026-11-29): a second user has none of the owner-only inputs --------------------
+
+def _second_user_repo(tmp_path, monkeypatch):
+    """A repo whose every script prints JSON, with none of the owner-only inputs: no
+    data/source-checks.json, no Gmail token, no memory dir, no installed launchd job."""
+    names = {argv[0].split("/", 1)[1] for argv in sc.commands("2026-01-02").values()}
+    (tmp_path / "repo").mkdir()
+    root = _fake_repo(tmp_path / "repo", {n: "import json; print(json.dumps({'ok': 1}))"
+                                          for n in names})
+    (root / "tools" / "launchd").mkdir()
+    (root / "tools" / "launchd" / "com.example.jobsearch.nightly.plist").write_text("<plist/>")
+    monkeypatch.setattr(sc, "LAUNCH_AGENTS", tmp_path / "LaunchAgents")
+    monkeypatch.setattr(sc, "claude_project_dir", lambda r: tmp_path / "no-project")
+    return root
+
+
+def test_owner_only_sources_are_skipped_with_a_note_when_their_input_is_absent(tmp_path, monkeypatch):
+    root = _second_user_repo(tmp_path, monkeypatch)
+    out = sc.collect(root, "2026-01-02")
+    assert set(out["skipped"]) == {"source_check", "sent_artifacts", "learning_ledger",
+                                   "memory_freshness", "automation_health"}
+    assert out["failed"] == [] and out["partial"] == []
+    for name, note in out["skipped"].items():
+        assert note and name not in out["results"] and name not in out["ok"]
+    assert "pipeline_staleness" in out["ok"]
+
+
+def test_the_cli_exits_0_when_sources_are_only_skipped(tmp_path, monkeypatch):
+    root = _second_user_repo(tmp_path, monkeypatch)
+    out = sc.collect(root, "2026-01-02")
+    assert sc.exit_code(out) == 0
+    out["failed"] = ["x"]
+    assert sc.exit_code(out) == 1
+
+
+def test_owner_only_sources_run_when_their_input_exists(tmp_path, monkeypatch):
+    root = _second_user_repo(tmp_path, monkeypatch)
+    (root / "data").mkdir()
+    (root / "data" / "source-checks.json").write_text("{}")
+    (root / "tools" / "gmail_token.json").write_text("{}")
+    (tmp_path / "no-project" / "memory").mkdir(parents=True)
+    (tmp_path / "LaunchAgents").mkdir()
+    (tmp_path / "LaunchAgents" / "com.example.jobsearch.nightly.plist").write_text("<plist/>")
+    out = sc.collect(root, "2026-01-02")
+    assert out["skipped"] == {}
+    assert {"source_check", "sent_artifacts", "learning_ledger", "memory_freshness",
+            "automation_health"} <= set(out["ok"])
+
+
+def test_a_launch_agent_from_another_repo_does_not_count_as_installed(tmp_path, monkeypatch):
+    root = _second_user_repo(tmp_path, monkeypatch)
+    (tmp_path / "LaunchAgents").mkdir()
+    (tmp_path / "LaunchAgents" / "com.other.thing.plist").write_text("<plist/>")
+    assert "automation_health" in sc.collect(root, "2026-01-02")["skipped"]

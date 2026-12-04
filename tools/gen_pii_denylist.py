@@ -24,7 +24,7 @@ Usage:
   PYTHONIOENCODING=utf-8 python3 tools/gen_pii_denylist.py [--repo-root PATH] [--dry-run]
 
 Origin: 2026-06-11, promotion of feedback_generalize_examples_in_public_artifacts
-to hook tier (Nick requested the hook + subagent audit).
+to hook tier (the user requested the hook + subagent audit).
 """
 import argparse
 import json
@@ -83,15 +83,27 @@ KEEP = {
     # 220 (file, token) pairs a whole-tree sweep still reported. A multi-word name that
     # contains one of them is unaffected: the full phrase still blocks.
     "exa", "first", "loop", "deep",
-    # The repo owner's own surname. Public by construction: it is the git author name and
-    # appears in README.md, docs/getting-started.md and CHANGELOG.md among 40 tracked files.
-    # It reaches person_components the moment any relative is added to networking.md, and on
-    # 2026-09-04 adding one promoted "Magnuson" to BLOCK and put all 40 of those public files
-    # one edit away from a refusal. Same shape as the fictional-cast incident documented below.
-    # The FULL phrase (a first name plus the surname) is unaffected and still blocks: only the bare
-    # surname is exempted, via the KEEP check inside is_distinctive_single.
-    "magnuson",
 }
+
+
+def owner_keep(root: Path) -> set[str]:
+    """The repo owner's own surname, lowercased, from data/profile.md's Name line (empty
+    when there is no readable profile or Name line). Public by construction: it is the git
+    author name and appears in README.md, docs/getting-started.md and CHANGELOG.md among 40
+    tracked files. It reaches person_components the moment a contact who shares the owner's
+    surname is added to networking.md, which promotes the bare surname to BLOCK and puts
+    all 40 of those public files one edit away from a refusal. Same shape as the
+    fictional-cast incident documented below. The FULL phrase (a first name plus the
+    surname) is unaffected and still blocks: only the bare surname is exempted, via the KEEP
+    check inside is_distinctive_single. Read at run time, never written here, so the code
+    names no owner (S1 2026-11-29)."""
+    import facts   # imported here: the PreToolUse hooks import this module's lists
+    try:
+        name = facts.profile_field(facts.read_profile(Path(root)), "Name")
+    except facts.Unreadable:
+        return set()
+    parts = re.findall(r"[^\W\d_][\w'-]*", name)
+    return {parts[-1].lower()} if len(parts) > 1 else set()
 
 # The repo's own FICTIONAL CAST, used across public skill docs, examples/ and test
 # fixtures. Declared fictional in examples/README.md and relied on by person_components'
@@ -285,9 +297,9 @@ def parse_inbox_companies(content: str) -> set[str]:
 
     The inbox is the LARGEST uncovered surface in the system by count -- the drip has
     written ~130 distinct company names into it -- and it is upstream of the pipeline by
-    construction: a company appears here first, and only enters `job-pipeline.md` if Nick
+    construction: a company appears here first, and only enters `job-pipeline.md` if the user
     promotes it. Harvesting only the pipeline therefore covered companies precisely from
-    the moment Nick got interested, and left every researched-but-not-promoted one
+    the moment the user got interested, and left every researched-but-not-promoted one
     uncovered, which is the population most likely to end up in a test fixture as a
     "realistic example".
 
@@ -406,7 +418,7 @@ INDUSTRY_WORDS = {
     "healthcare", "healthtech", "fintech", "biotech", "edtech", "insurtech", "adtech",
     "medtech", "proptech", "agtech", "cleantech", "deeptech", "martech", "regtech",
     "hardware", "software", "wellness", "marketplace", "ecommerce", "workflow",
-    # Ordinary operations vocabulary the dictionary omits (Nick, 2026-10-06: "should be
+    # Ordinary operations vocabulary the dictionary omits (owner ruling, 2026-10-06: "should be
     # added to the list of okay words"). An ordinary word belongs here, not in STOPWORDS:
     # STOPWORDS drops a token from every tier, including the pipeline-target allowlist,
     # while this set only marks it as ordinary English. The plural rule covers the -s form.
@@ -728,7 +740,7 @@ def record_retired(tokens: list[str], retired_path: Path) -> None:
 def parse_scan_target_companies(path: Path) -> set[str]:
     """Company names from data/scan-targets.yaml, both companies: and rejected:.
 
-    These are real companies Nick is targeting or has reviewed, so they belong in
+    These are real companies the user is targeting or has reviewed, so they belong in
     the denylist. Rejected ones count too: he still looked at them, and a rejected
     name is just as likely to be reached for as a convenient test fixture.
 
@@ -801,6 +813,7 @@ def main():
     # lists from one (check_public_pii.list_path), so a run started there reads and writes the
     # main checkout. A copy written into the worktree would be read by nothing (2026-11-17).
     root = main_checkout(Path(args.repo_root) if args.repo_root else Path.cwd())
+    KEEP.update(owner_keep(root))
     networking = read_file(root / "data" / "networking.md")
     pipeline = read_file(root / "data" / "job-pipeline.md")
 
@@ -808,7 +821,7 @@ def main():
     companies = parse_pipeline_companies(pipeline)
     companies |= parse_scan_target_companies(root / "data" / "scan-targets.yaml")
     # data/inbox.md is upstream of all three sources above: the drip writes a company here
-    # first, and it reaches the pipeline or scan-targets only if Nick promotes it. Without
+    # first, and it reaches the pipeline or scan-targets only if the user promotes it. Without
     # this line every researched-but-unpromoted company was uncovered on every tier.
     # `read_file` returns "" for a missing inbox, so this degrades to a no-op rather than
     # failing the whole regeneration.

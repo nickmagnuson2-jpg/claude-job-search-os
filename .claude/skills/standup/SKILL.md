@@ -33,6 +33,13 @@ yourself in a shell loop.** zsh passes `"x.py --flag"` as one argument, which fa
 script on five mornings before this collector existed. A name in `failed` is a source to
 degrade on (say which one is missing in the brief), never a reason to stop.
 
+`skipped` maps each source the collector did not run to a one-line note: its input does not exist
+for this user (no `data/source-checks.json`, no Gmail connection, no Claude Code memory folder
+for the project, no scheduled job from `tools/launchd/` installed). A skipped source is not a
+failure and its section of the brief is left out. Show one line, only when `skipped` is
+non-empty: `Not set up (skipped): <name> (<note>); ...`. A new user sees this on day one; it
+tells them what exists to set up later, not that something broke.
+
 **On `workstream_state.py` — the registry, and the one rule that makes it honest.**
 
 It runs each workstream's declared probe and rewrites that file's `STATE-BLOCK`. Read
@@ -126,6 +133,7 @@ Five rules, all mandatory:
   [companies]`. Every ATS parser returns `[]` on HTTP error, so without this a scan in
   which every board 404s reports a clean zero. A scan that examined nothing must never
   look like a scan that found nothing.
+- **`fit_overlay_warning` is rendered in the Drift step below**, every day (115.F3).
 - **Every role carries its literal `/apply <url>`.** The handoff is the point: surfaced
   → dossier → hiring manager → outreach brief → CV is one copy-paste, with no
   re-derivation of what the scan already knew.
@@ -149,6 +157,38 @@ PYTHONIOENCODING=utf-8 python3 tools/role_queue_read.py --repo-root . --ack '<ke
 
 Ack **by key, never by count**: keys identify what was actually put in front of Nick,
 so a role a scan inserted between the read and the ack is not silently consumed.
+
+**Drift (from `results.role_queue.data.target_drift`) — EVERY day, whatever `new_count` is.**
+The scan writes its drift report into the queue every night; before kb-drift-1128 this
+skill rendered the queue only when `new_count` was non-zero, so on a quiet night drift
+reached nobody (its only other renderer, `/scan-companies`, ran in 0 of 192 sessions in
+30 days). Read `target_drift` and its nested `fact_drift` (the `tools/facts.py` sweep):
+
+```
+🧭 **Drift:** goals.md last reviewed 2026-01-01 (21 days; limit 14) · Fact records missing (NEEDS-NICK N2)
+```
+
+- **`results.role_queue.data.fit_overlay_warning`, when non-null, is one item, first**, as
+  `⚠️ <fit_overlay_warning>`. It means data/calibration/fit-spec.yaml could not be used, so
+  the scan ranked every role without the revealed-fit overlay (115.F3). Null (`fit_overlay`
+  loaded, absent, or a queue written before the key) adds nothing.
+- **Each `target_drift.problems` entry is one item**, as written.
+- **`fact_drift.error` containing "no fact records"** is its own item, `Fact records
+  missing (NEEDS-NICK N2)`: no record is in a home yet, so no copy was checked. It is
+  never a stale-fact count.
+- **Any other `fact_drift.error`** is `Fact sweep could not run: <error>`.
+- **Otherwise, counted hits** are `Stale facts: [N] lines (copies [X], artifacts [Y])`
+  from `fact_drift.scopes.*.hits`, plus the first `path:line key` from `first_hits`.
+- **`target_drift` present but no `fact_drift` in it** (a queue written before
+  kb-drift-1128, which is every morning until the next scan writes) adds the item
+  `Fact sweep not in this queue (written before kb-drift-1128).` It is never read as clean.
+- **No queue, or no `target_drift` in it, is "drift unknown"**, never "no drift". The
+  same null-vs-zero rule as the roles above.
+- **A `target_drift` with no item from any rule above is `No drift.`**, said once; this
+  step never renders as silence.
+- The morning page renders the same block (`tools/morning_page.py` `drift_view`). Where
+  this list and `drift_view` differ in wording or in how many `path:line key` lines show,
+  `drift_view`'s output is the one to copy.
 
 **New companies (from `results.company_queue.data`, `tools/company_queue.py`) — MONDAYS (first working day of the week) only, or whenever `oldest_first_seen` is more than 7 days old.**
 
@@ -216,8 +256,10 @@ career-scan defect in a new costume, and the whole reason findings carry a
 - **Nothing open, nothing parked and zero waivers renders nothing at all** — same rule
   as the role queue. A daily "0 findings" line trains the reader to skip the section.
 
-Empty queue with `new_count: 0` renders **nothing at all** — a daily "0 new roles" line
-trains the reader to skip the section, which is how the original defect stayed invisible.
+Empty queue with `new_count: 0` renders **nothing at all** for the roles — a daily
+"0 new roles" line trains the reader to skip the section, which is how the original defect
+stayed invisible. The Drift step above is exempt: it renders every day, the fit overlay warning
+included.
 
 **This metric drives Today's Top 3 (mandatory).** After computing it, ask: *what would produce a
 conversation this week?* If the **7d conversations count is 0 or 1**, Today's Top 3 must be shaped
@@ -227,9 +269,15 @@ explicitly in one line: `Top 3 is conversation-shaped: 7d conversations = N.` If
 normally. Origin: 2026-09-01, Nick's metric change, wired here rather than `/weekly-review` because
 he did not run that skill (deleted 2026-10-29).
 
-**Learning lanes (from `results.learning_ledger.data`, S7):** one line, `Learning lanes: <due_total> due across <N> lanes`, inside the queue-depth block below. `due_total` counts the records `learning_state` calls due across all five capture lanes (memory: occurrences reached the rule's own `reopen_at`; friction and lessons: the ladder, 2, on an open row), which no other surface shows. If the source failed, say "learning ledger unavailable" and continue.
+**Learning lanes (from `results.learning_ledger.data`, S7):** one line, `Learning lanes: <due_total> due across <N> lanes`, inside the queue-depth block below. `due_total` counts the records `learning_state` calls due across all five capture lanes (memory: occurrences reached the rule's own `reopen_at`; friction and lessons: the ladder, 2, on an open row), plus the rulings lane (S6, 2026-11-29): a correction Nick made in the decision queue whose one-line why has not yet become a rule (`decision_write.py close-candidate` closes it). No other surface shows these. If the source failed, say "learning ledger unavailable" and continue.
+
+**Decision queue (from `results.decision_check.data`, S6 2026-11-29):** lines after the memory-freshness line in the queue-depth block, each only when its list is non-empty. Read the lists whatever `status` says: `check` sets `problems` for unrelated defects (a stale topic anchor, an interrupted add) and still returns both lists, which is why the collector reports it as partial, not failed. (1) `unwritten_next`: a ruling whose next item no workstream file accepted, so it is work nobody holds. Print `⚠️ Ruling with no next item: <id> for <intended> (<refusals>): <action>`, one per entry. (2) `rule_candidates_open`: corrections Nick made whose one-line why has not yet become a rule. Print `Corrections awaiting a rule: <ids>`. (3) If `status` is `problems`, add `Decision queue: <N> problems, run decision_write.py check`. Print `Decision queue unavailable` when `results.decision_check.data` is null (the source failed) or carries any other `status` than `ok` or `problems` (check refused, e.g. `org_file_split`, and returned no lists); never print nothing in that case, because silence reads as a clean queue. Never resolve, pick or close anything from /standup.
+
+**Rulings without action (from `results.ruling_action.data`, L3 2026-12-02):** one line in the queue-depth block, after the decision-queue lines: `Rulings without action: <unlinked_count> (last 14 days: <unlinked_recent_count>)`, then the newest 3 `unlinked` keys. A ruling is linked when a to-do or pipeline row cites its key (`Q<n>` or `<workstream>@<YYYY-MM-DD HH:MM>`); the fix is a `todo_write.py add` whose Notes carry the key, never a /standup edit. If the data is null, print `Ruling probe unavailable`.
 
 **Memory freshness (from `results.memory_freshness.text`, B4 2026-11-22):** print the one line verbatim, inside the queue-depth block below, after the learning-lanes line. It counts memory rules as current / unverified / unknown by kind, from the nightly `memory_usage.py` transcript scan, and says what changed since the last run. **Never call a rule "unused" or suggest deleting one from this line:** unverified means no re-confirmation was observed, and the scan has known gaps. If the line says "no run yet" or the source failed, say "memory freshness unavailable" and continue.
+
+**Typed claims (from `results.doc_probe.data`, S12 2026-11-29):** inside the queue-depth block, after the memory-freshness line. `doc_probe` re-measures every typed claim pinned to a probe and every staged hash in a recent INSTALL.md. Read the data whatever its exit status: exit 1 means drift and still carries the lists, which is why the collector reports it as partial. (1) For each row in `drift` (at most 5, then `+N more`), print `⚠️ Typed claim drifted: <file>:<line> typed <claim>, measured <value>`. (2) If `error_count` is above 0, print `Typed-claim probes failing: <error_count>`. (3) If neither applies and `ok_count` is above 0, print `Typed claims: <ok_count> re-measured, no drift`. (4) If `ok_count`, `drift_count` and `error_count` are all 0, or `results.doc_probe.data` is null, print `Typed claims: nothing re-measured` and never print nothing in that case, because silence reads as no drift. Never edit a claim or an INSTALL.md from /standup.
 
 **Queue depth (from `attention.py`) — surface SECOND, right below automation health.** This is the only place the promotion backlog is ever seen: the weekly scan writes it to `memory/promotion-backlog.md` and a Low-priority todo, and neither is read. Render a single compact block, never a duplicate of the Pipeline/Inbox sections below:
 
@@ -280,7 +328,8 @@ Also check `inbox/` for any captured items: `Glob(inbox/*)` — list filenames o
 **Corpus state check (run in parallel with the above):**
 ```bash
 ls -lt data/reflections/*.md 2>/dev/null | head -20
-ls -lt data/projects/zuora.md data/professional-identity.md data/conviction.md 2>/dev/null
+ls -t data/projects/*.md 2>/dev/null | head -1 | xargs ls -lt 2>/dev/null
+ls -lt data/professional-identity.md data/conviction.md 2>/dev/null
 ls -lt coaching/coached-answers/*.md 2>/dev/null | head -5
 ```
 Use to compute "unsharpened reflection count" — see Step 2 corpus-state block.
@@ -302,8 +351,9 @@ running is the same defect as a daily "0 new roles" line: it trains the reader t
 section, which is how the career-scan drain stayed invisible for three weeks.
 
 ```bash
-launchctl print gui/$(id -u)/com.nickmagnuson.jobsearch.mutation-sweep > /dev/null 2>&1
-echo "sweep_armed=$?"   # 0 = loaded; non-zero = not scheduled
+sweep_plist=$(ls tools/launchd/*.mutation-sweep.plist 2>/dev/null | head -1)
+[ -n "$sweep_plist" ] && launchctl print gui/$(id -u)/"$(basename "$sweep_plist" .plist)" > /dev/null 2>&1
+echo "sweep_armed=$?"   # 0 = loaded; non-zero = not scheduled (or no sweep job in this repo)
 ```
 
 **`sweep_armed` non-zero means SKIP STEP 1c ENTIRELY.** The sweep is a TEMPORARY job,
@@ -490,7 +540,7 @@ Skip categories with zero items.
 This section enforces `memory/feedback_volume_as_cope_yellow_flag.md` (2026-05-08 refinement: corpus-with-sharpening-loop is OK; cold corpus when loop is dormant is the actual risk).
 
 1. **Find the most recent sharpening trigger.** Take max of these mtimes (skip if file missing):
-   - `data/projects/zuora.md`
+   - The most recently modified `data/projects/*.md` (the newest project file)
    - `data/professional-identity.md`
    - `data/conviction.md` (if exists)
    - Newest file in `coaching/coached-answers/*.md`
@@ -526,13 +576,17 @@ Under 5, print nothing at all: a daily "you reflected 2 days ago" is noise that 
 whole block. Ignore `_`-prefixed files (`_themes.md`, `_stoic-prompts.md` and friends are not
 reflections). If the glob matches nothing, skip silently.
 
-**b) Unreacted commonplace intake.**
+**b) Unreacted commonplace intake.** Only when `data/source-emails/` exists (a user who keeps a
+reading intake from a Gmail label) AND `results.sent_artifacts` was not skipped for a missing Gmail
+connection. Otherwise skip the whole block silently: there is no intake to report on.
 
 ```bash
 PYTHONIOENCODING=utf-8 python3 tools/fetch_source_email.py --label "Interesting thoughts" --list --json --repo-root . --max 40
 ```
 
-Read-only: it enumerates the Gmail label and diffs it against `data/source-emails/` by Message-ID.
+`Interesting thoughts` is the label this step was built for; a user who files reading under
+another label puts that name in the command. Read-only: it enumerates the Gmail label and diffs it
+against `data/source-emails/` by Message-ID.
 Writes nothing. Parse the JSON and use `unpulled_count`.
 
 - This makes a network call. **On any failure, non-zero exit, or unparseable output, skip the block
@@ -550,6 +604,10 @@ evidence. **Surfacing only — never auto-pull, never auto-write a take.** The t
 stays his (`memory/feedback_commonplace_take_is_voice_pure.md`).
 
 ### Step: Daily Stoic prompt
+
+**Gate:** only when `data/reflections/_stoic-prompts.md` exists (a user who has set up the daily
+meditation prompt). Otherwise skip this whole step silently; it is a personal practice, not part
+of the search.
 
 1. Archive any new meditation and read state:
 
@@ -661,6 +719,8 @@ Output the brief in this exact format:
 📥 **Queues:** inbox [N / N] · todos [N] overdue (oldest [N]d) · promotion [N] ([N] partial) · pipeline [N] stale — **total [N]**
 Learning lanes: [due_total] due across [N] lanes
 [results.memory_freshness.text, verbatim; if it says "no run yet" or the source failed: Memory freshness unavailable]
+[Per entry of results.decision_check.data.unwritten_next, whatever its status: ⚠️ Ruling with no next item: [id] for [intended] ([refusals]): [action]] [If rule_candidates_open is non-empty: Corrections awaiting a rule: [ids]] [If status is problems: Decision queue: [N] problems, run decision_write.py check] [If data is null, or status is neither ok nor problems: Decision queue unavailable]
+[Rulings without action: [unlinked_count] (last 14 days: [unlinked_recent_count]); newest 3 keys] [If results.ruling_action.data is null: Ruling probe unavailable]
 [If complete=false: ⚠️ [N] of 4 queues unreadable: [names]]
 [If total_open=null: **Queues: UNREADABLE** — say this, never omit the line]
 
@@ -719,7 +779,7 @@ whole section including its heading -- an empty section is a daily reminder that
 > 🪞 Last reflection was [N] days ago. `/reflect` when you want it.
 
 [If unpulled_count >= 1:]
-> 📚 **[N] unread in "Interesting thoughts"** — `/analyze` or pull one into `data/source-emails/`. Each needs your own take before it counts.
+> 📚 **[N] unread in "<label>"** — `/analyze` or pull one into `data/source-emails/`. Each needs your own take before it counts.
 
 [If source_dir_exists is false:]
 > ⚠️ `data/source-emails/` not found — the unread count is unreliable (everything reads as unpulled).

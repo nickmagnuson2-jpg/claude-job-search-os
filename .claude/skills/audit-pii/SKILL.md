@@ -3,7 +3,7 @@ name: audit-pii
 description: Pre-commit PII gate for the public repo. Regenerates the denylist, runs the deterministic scan over changed public files, then dispatches a fresh subagent for a semantic PII pass that catches real names/companies/emails the denylist misses. Run before committing or pushing public artifacts (tests, skills, framework, docs, tool code).
 argument-hint: "(no args — scans staged + unstaged changes to public files)"
 user-invocable: true
-allowed-tools: Read(*), Glob(*), Grep(*), Bash(PYTHONIOENCODING=utf-8 python3 tools/gen_pii_denylist.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/check_public_pii.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/sweep.py:*), Bash(git status:*), Bash(git diff:*), Bash(git ls-files:*), Bash(git check-ignore:*), Task
+allowed-tools: Read(*), Glob(*), Grep(*), Bash(PYTHONIOENCODING=utf-8 python3 tools/gen_pii_denylist.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/check_public_pii.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/sweep.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/scan_commit_messages.py:*), Bash(git status:*), Bash(git diff:*), Bash(git ls-files:*), Bash(git check-ignore:*), Task
 ---
 
 # Audit PII — Pre-Commit Public-Repo Leak Gate
@@ -25,24 +25,32 @@ Two layers, by design (per `feedback_generalize_examples_in_public_artifacts`):
 Run this **before every commit or push that touches public files.** It is the
 commit-flow step — there is no separate git pre-commit hook.
 
+Step 1c reads commit messages, which exist only once committed: run the audit again after
+the last commit and before the push (Step 3c requires that moment too).
+
 ## Boundary (KEEP vs SCRUB)
 
 Per `memory/feedback_nick_pii_redaction_boundary`:
 
 - **KEEP (public-safe):** real employers/schools (Zuora, McKinsey, Tuck, Duke, Yahoo,
   ESPN), public-figure authors (Ali Rohde, Ryan Holiday, Molly Graham), generic
-  products (Notion, Stripe, Anthropic, GitHub), Nick's own handle/name where already
+  products (Notion, Stripe, Anthropic, GitHub), the user's own handle/name where already
   public, Raphael attribution.
 - **SCRUB (leak):** pipeline/target companies, recruiter and contact names, real
   emails/phones, side-venture names, donor/WPI work, anything sealed.
-- **Ambiguous → flag, don't auto-edit.** Surface it and let Nick decide.
+- **Ambiguous → flag, don't auto-edit.** Surface it and let the user decide.
+- **KEEP because "already public" is not final while another branch removes the token (L78,
+  2026-11-29).** Pass every such token to Step 3c as `--keep-public FILE:TOKEN`. The recorder
+  refuses (`keep_under_removal`) when an unmerged branch removes the token and this change ADDS
+  instances. It lists the added lines apart from the carried ones. Treat the added lines as
+  REMOVE. A KEEP you do not declare is not checked.
 
 ## Steps
 
 ### Step 0 — Check for leftover branches on the public remote
 
 Read the remote refs through the read-only GitHub API. **Do not run `git ls-remote`**: every remote
-is SSH through a Touch ID key, so it raises a prompt Nick did not start (fired twice, see
+is SSH through a Touch ID key, so it raises a prompt the user did not start (fired twice, see
 `memory/feedback_no_network_git_without_checking_touch_id_rule.md`).
 
 ```bash
@@ -52,7 +60,7 @@ gh api --paginate 'repos/<owner>/<repo>/pulls?state=open' --jq '.[] | select(.he
 
 The first lists every branch by bare name; the second (paged, hence `--paginate`) lists the branches in THIS repository that have an open PR (a fork's PR
 with the same branch name does not count). Only `main` and the names in the second list should
-appear in the first. Any other branch is a leftover: report it and ask Nick to delete it in the GitHub UI (the gh token is read-only). The
+appear in the first. Any other branch is a leftover: report it and ask the user to delete it in the GitHub UI (the gh token is read-only). The
 repo setting "Automatically delete head branches" removes a branch when its PR merges.
 
 **Pull refs (`refs/pull/N/head`) are expected, not a finding.** GitHub creates one for every PR
@@ -62,7 +70,7 @@ before the push: the pre-push denylist gate plus this skill's semantic pass on w
 pushed. Only a PII hit inside a PR's commits makes a pull ref matter; then the remedies are a
 GitHub Support sensitive-data-removal request or deleting and recreating the repo from a clean
 `main`. Origin: 2026-07-07 fable-audit finding, remediated 2026-07-08 by recreation
-(`memory/audit-2026-07-07.md`); rule narrowed 2026-11-05 (Nick) once every PR's ref was found
+(`memory/audit-2026-07-07.md`); rule narrowed 2026-11-05 (owner ruling) once every PR's ref was found
 to trip the old "any non-main ref is blocking" wording.
 
 ### Step 0b — Full-tree + history + remote-ref sweep (mandatory before any squash, filter-repo, or force-push)
@@ -111,7 +119,14 @@ that was untracked, NOT gitignored, and one `git add -A` from shipping). Both ti
 had been to append another prefix, which treats the symptom.
 
 Skip everything else (private `data/**`, gitignored caches, `output/**`, the denylist).
-If the public-file set is empty, report "No public files changed — nothing to audit" and stop.
+After the last commit the working tree is clean, so also take the branch's committed
+changes: `git diff --name-only --diff-filter=AM origin/main...HEAD` (added and modified
+only, as `land_branch.changed_files` takes them: a deleted file ships no content and
+`--scan` cannot read it), filtered the same way.
+
+If the public-file set is still empty, report "No public files changed", skip the `--scan`
+command below (on an empty list it exits 1 by design), and go to Step 1c: the branch's
+commit messages still ship with the next push, so the audit is not over.
 
 Sweep them in ONE command with `--scan`, which runs the hook's own word-boundary
 matcher over a path list and applies the same public/gitignored/binary filters:
@@ -147,15 +162,56 @@ genuinely must grep, use word boundaries: `grep -E '\b(tok1|tok2)\b'`. See
 
 Collect the `hits[]` entries into the findings list.
 
+### Step 1c — Scan the branch's unpushed commit messages (always, by script)
+
+Commit messages are published with the push, exactly as files are. Run the scanner on
+every commit the push would send; never pipe `git log` by hand (owner ruling, 2026-11-28):
+
+```bash
+msgs="$(mktemp -t audit-pii-messages)"
+PYTHONIOENCODING=utf-8 python3 tools/scan_commit_messages.py --messages-out "$msgs"
+```
+
+The default range is every commit reachable from `HEAD` that is not under
+`refs/remotes/origin/` (the destination remote only: a commit that reached only a mirror
+ref is still scanned). Pass `--base <ref>` for an explicit `<base>..HEAD`, `--remote <name>`
+for another destination, `--tip <ref>` once per ref when the push sends a ref other than
+`HEAD`.
+
+What this range does not hold: a merge commit `land_branch.py` builds after the audit, and
+its `Merge-push:` trailer. Nothing reads those messages before the push until the pre-push
+guard scans pushed messages (branch `prepush-guard-1129`, which imports this scanner).
+
+- Exit 2 = a denylist token in a message; `hits[]` names each commit sha. Add each to the
+  findings as `<commit SHA8 message>`. A message is fixed only by rewording that unpushed
+  commit, so say so.
+- Exit 1 = the scan could not run (missing or empty denylist, a rev that does not
+  resolve), or the messages file was refused or could not be written. The audit is not done; fix the cause and rerun.
+- Exit 0 = no denylist hit. `warned[]` lists ordinary words that are also a pipeline
+  company name; the Step 2 subagent reads those messages anyway.
+
+The messages file goes to a temp dir, never into the repo: the scanner refuses (exit 1) a
+`--messages-out` path inside a checkout that git does not ignore, because that file is the
+very content this step keeps off the remote.
+
+Keep the stderr reach line `scope: commit messages scanned, range ... | population N | included N | excluded: none`: it goes into the report
+under "3b — Merge and present" in Step 3, verbatim, including when N is 0 and the line says the range is empty.
+
+A denylist match cannot see a count, a private directory name, or a name not yet on the
+list. Those are why the messages file goes to the Step 2 subagent.
+
 ### Step 2 — Dispatch a FRESH subagent for the semantic pass
 
-Spawn one subagent (Task tool, `general-purpose`) over the candidate files. Give it
-ONLY the file list, the file contents, and the KEEP/SCRUB boundary above — do **not**
+Spawn one subagent (Task tool, `general-purpose`) over the candidate files **and the
+Step 1c messages file** (each message under its `--- <sha>` line). Give it
+ONLY the file list, the file contents, the messages, and the KEEP/SCRUB boundary above — do **not**
 give it the denylist (you want an independent judgment pass that catches what the
 denylist missed, per the anti-anchoring rule in CLAUDE.md / Multi-Agent Design).
 
 Subagent instructions:
-> You are a PII reviewer for a PUBLIC code repository. Below are changed files. Find
+> You are a PII reviewer for a PUBLIC code repository. Below are changed files and the
+> messages of the commits about to be pushed (also public, and permanent once pushed;
+> a private count, metric or directory name in a message is a leak too). Find
 > every piece of real personal/company identifying information that should not be in a
 > public repo: real person names, pipeline/target company names, email addresses, phone
 > numbers, physical addresses, side-venture names. Apply this boundary: KEEP real
@@ -197,17 +253,29 @@ both directions: false-clean on real names in examples (2026-06-15, 3x) and fals
 placeholder that collided with a real first name (2026-08-14).
 
 **3b — Merge and present.** Merge deterministic hits (Step 1) with your *verified* SCRUB + AMBIGUOUS
-findings. De-duplicate by (file, text). Present grouped by file:
+findings. De-duplicate by (file, text). Also list every KEEP-because-public token: a token the
+subagent or you kept because it is already on origin/main (checked with `git grep -n "<token>"
+origin/main` in 3a). Each one becomes a `--keep-public FILE:TOKEN` argument in Step 3c, so list
+them under their file with that exact FILE:TOKEN. A KEEP for any other reason (a public employer,
+a placeholder) is not listed. Present grouped by file:
 
 ```
 ## PII Audit — N file(s) scanned
+scope: commit messages scanned, range ... | population N | included N | excluded: none
+
+### <commit SHA8 message>
+- ⛔ SCRUB  "<text>"  (<type>) → reword the unpushed commit
 
 ### <path>
 - ⛔ SCRUB  L<line>  "<text>"  (<type>) → suggest: "<placeholder>"
 - ⚠️ AMBIGUOUS  L<line>  "<text>" → your call (likely KEEP because ...)
+- KEEP-PUBLIC  L<line>  "<token>" → already on origin/main; Step 3c: --keep-public <path>:<token>
 
 [If clean:] ✅ <path> — clean
 ```
+
+A KEEP-PUBLIC line does not block the verdict. It is the list Step 3c passes as `--keep-public`.
+If the list is empty, say so in the report ("KEEP-PUBLIC: none"), so a missing list is visible.
 
 **No ledger table here, deliberately** — this gate runs before every public commit, and a
 mandatory table on a high-frequency path is the kind of ceremony that gets skipped, which
@@ -233,9 +301,9 @@ right six times out of six has not been observed yet (2026-08-14: two of six wer
   with its remediation options (scrub-forward, which leaves history; or scrub plus history rewrite,
   which is what the July delete-and-recreate cost). Blocking a clean commit on a two-month-old
   public string is the overstated-severity failure, and it trains the gate to be ignored.
-- **AMBIGUOUS findings** are surfaced for Nick's decision, never auto-edited.
+- **AMBIGUOUS findings** are surfaced for the user's decision, never auto-edited.
 - **Known and accepted.** A small set of example-URL hostnames in `apply/SKILL.md` and
-  `generate-cv/SKILL.md` were reviewed on 2026-08-14 and accepted by Nick as-is. Do not re-gate a
+  `generate-cv/SKILL.md` were reviewed on 2026-08-14 and accepted by the user as-is. Do not re-gate a
   commit on them; surface a one-line note instead. **The list itself lives in the gitignored
   `memory/reference_accepted_public_pii_exceptions.md`** — enumerating them here, in a public file,
   with the reasoning for why each was a real entity, would disclose more than the strings already do.
@@ -288,41 +356,53 @@ right six times out of six has not been observed yet (2026-08-14: two of six wer
   the subagent's say-so — the failure mode this guards against is a confidently-wrong
   all-clear, which is worse than no check at all. See
   `memory/feedback_pii_subagents_rationalize_examples.md`.
-- **All clean** → report `✅ PII audit clean — safe to commit.`, then do Step 3b.
+- **All clean** → report `✅ PII audit clean — safe to commit.`, then do Step 3c.
 
-### Step 3b — Record the clean pass (mandatory, and ONLY on an all-clean verdict)
+### Step 3c — Record the clean pass (mandatory, and ONLY on an all-clean verdict)
 
 The pre-push guard (`tools/prepush_pii_guard.py`) BLOCKS a push to the public repo whose
-pushed tip tree has no clean record (Nick, 2026-11-05). After an all-clean Step 3, and only
+pushed tip tree has no clean record (owner ruling, 2026-11-05). After an all-clean Step 3, and only
 then, record it for the commit that will be pushed:
 
 ```bash
 PYTHONIOENCODING=utf-8 python3 tools/audit_pii_record.py record --tip "$(git rev-parse HEAD)" \
-  --files <N scanned> [--accept FILE:TOKEN ...]
+  --files <N scanned> [--accept FILE:TOKEN ...] [--keep-public FILE:TOKEN ...]
 ```
 
 - `--tip` is the commit being pushed. The record is keyed to its TREE, so rewording a commit
-  message keeps it, and any content change after the audit needs a new pass. Audit after the
+  message keeps it, and any content change after the audit needs a new pass. The record
+  does not cover messages: after any reword, rerun Step 1c and the Step 2 pass on the
+  messages before pushing. Audit after the
   last commit, not before it.
+- A record with any `--accept` or `--keep-public` entry must be made at a branch tip, not at
+  main's HEAD or any commit already on main: there it is refused with `keep_at_tip_on_main`
+  and nothing is recorded. For `--keep-public` the reason is that the removal check has no
+  change over main to look at; `--accept` entries are refused there too (ruling of 2026-12-01).
 - `--accept` repeats each ambiguous entry you passed to `--accept-ambiguous` in Step 1.
+- `--keep-public` names each KEEP whose reason is that the token is already public: pass
+  every KEEP-PUBLIC line from 3b, one `--keep-public FILE:TOKEN` each. Only this list is
+  checked against unmerged branches that remove the token. `--accept` entries are not: an
+  accept says the word is an ordinary word, not that the token is already public, so another
+  branch removing it does not change the verdict (2026-12-02). A `keep_under_removal`
+  refusal writes no record: change the added lines, then audit again.
 - Never write a record for a pass with any SCRUB or unresolved AMBIGUOUS finding, for a pass
   whose semantic subagent did not run, or for a tree you did not scan.
 - Check with `python3 tools/audit_pii_record.py check --tip <sha>` (exit 0 = recorded).
-- The only way past the guard without a record is Nick typing `AUDIT_PII_WAIVE='<reason>' git push`,
+- The only way past the guard without a record is the user typing `AUDIT_PII_WAIVE='<reason>' git push`,
   which is recorded. Never set it yourself.
 - Limit: you write the record, so it proves the pass ran to a clean verdict on that tree. It
   does not prove the pass was any good; the cross-checks in Step 3 are what make it so.
 
 ### Step 4 — On fix-and-recommit
 
-If Nick approves fixes, apply them, re-run Steps 1–3 once, and confirm a fully green
+If the user approves fixes, apply them, re-run Steps 1–3 once, and confirm a fully green
 pass before handing back to the commit flow. The deterministic hook will also fire on
 each Write/Edit as a backstop.
 
 ## Notes
 
 - This skill READS and proposes; it does not commit or push. Its one write is the clean-pass
-  record in Step 3b, to the gitignored `tools/.audit-pii-ledger.jsonl`.
+  record in Step 3c, to the gitignored `tools/.audit-pii-ledger.jsonl`.
 - The denylist is regenerated each run so newly-added contacts/pipeline rows are covered
   by the deterministic layer immediately.
 - Origin: 2026-06-11, hook+subagent promotion of `feedback_generalize_examples_in_public_artifacts`.

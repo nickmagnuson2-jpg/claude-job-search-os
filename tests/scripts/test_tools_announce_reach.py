@@ -8,11 +8,16 @@ NEW tools from printing bare counts.
 DETECTOR DEFINITION (a heuristic over the AST, stated so its misses are known). A top-level
 tools/*.py file "prints counts" when it contains either
   (a) an f-string with at least one interpolated value whose literal text contains a count
-      word (found, total, count(s), scanned, matched, records, files, rows, items, of) or a
+      word (found, total, count(s), scanned, matched, records, files, rows, items) or a
       `%`, or that interpolates a `len(...)` call, uses a percent format spec (`:.1%`), or
-      has `{a}/{b}`; or
+      has `{a}/{b}` or `{a} of {b}` (the literal between the two values starts with "of"
+      or "out of", after optional punctuation: "of these", "(of", "of the variants";
+      also a trailing `{n} of `)
+      (2026-12-01: a bare "of" in the text flagged prose such as "a config of the wrong
+      shape"; it now counts only between two values); or
   (b) a `print(...)` call that passes a `len(...)` call, or passes a string containing a
-      count word next to a non-literal argument (`print("Found", n, "records")`).
+      count word next to a non-literal argument (`print("Found", n, "records")`), or an
+      "of" / "out of" literal between two non-literal arguments (`print(n, "of", m)`).
 It flags f-strings that are never printed (error messages, file writes), and it misses
 counts built with `%`/`.format()` or printed through a helper other than `print`. A file
 that does not parse is flagged. It does not look in tools/ subdirectories.
@@ -55,7 +60,6 @@ GRANDFATHERED = frozenset([
     "tools/apply_memory_verdicts.py",
     "tools/attention.py",
     "tools/backfill_memory_schema.py",
-    "tools/backfill_transcript_failures.py",
     "tools/blind_canary.py",
     "tools/calibration_review.py",
     "tools/call_analyzer.py",
@@ -89,7 +93,6 @@ GRANDFATHERED = frozenset([
     "tools/codex_verify.py",
     "tools/company_dim.py",
     "tools/concurrent_commit_guard.py",
-    "tools/conflict_diff.py",
     "tools/contact_finder.py",
     "tools/context_file_audit.py",
     "tools/convert_pdfs.py",
@@ -129,8 +132,6 @@ GRANDFATHERED = frozenset([
     "tools/log_tool_failure.py",
     "tools/md_table.py",
     "tools/md_to_pdf_doc.py",
-    "tools/memory_prepass.py",
-    "tools/merge_mining_verdicts.py",
     "tools/mutation_check.py",
     "tools/mutation_report.py",
     "tools/mutation_state.py",
@@ -167,7 +168,6 @@ GRANDFATHERED = frozenset([
     "tools/stream_pipeline.py",
     "tools/sweep.py",
     "tools/todo_write.py",
-    "tools/validate_run.py",
     "tools/voice_corpus_audit.py",
     "tools/voice_extract.py",
     "tools/voice_features.py",
@@ -179,7 +179,13 @@ GRANDFATHERED = frozenset([
 GRANDFATHERED_AT_CREATION = len(GRANDFATHERED)  # 133
 
 COUNT_WORDS = re.compile(
-    r"\b(?:found|total|count|counts|scanned|matched|records|files|rows|items|of)\b", re.I)
+    r"\b(?:found|total|count|counts|scanned|matched|records|files|rows|items)\b", re.I)
+# The literal between two values in an N-of-M count STARTS with "of" or "out of", after
+# optional punctuation: "of", "out of", "of these", "(of", "of the manifest's variants,
+# need" (Fable r2 F1). A literal that starts with another word ("is not one of") is prose,
+# and so is "of" outside a gap between two values ("a config of the wrong shape").
+OF_JOIN = re.compile(r"^[^\w\s]*\s*(?:out\s+)?of\b", re.I)
+OF_TAIL = re.compile(r"^(?:out\s+)?of$", re.I)
 
 
 def _is_count_call(node: ast.AST) -> bool:
@@ -204,8 +210,16 @@ def _fstring_counts(node: ast.JoinedStr) -> bool:
             return True
     for a, b, c in zip(node.values, node.values[1:], node.values[2:]):
         if (isinstance(a, ast.FormattedValue) and isinstance(c, ast.FormattedValue)
-                and isinstance(b, ast.Constant) and b.value.strip() == "/"):
+                and isinstance(b, ast.Constant)
+                and (b.value.strip() == "/" or OF_JOIN.match(b.value.strip()))):
+            # {a}/{b} and {a} of {b}. "of" counts only between two values: as a word
+            # in prose ("a config of the wrong shape") it flagged messages with no count.
             return True
+    last = node.values[-2:]
+    if (len(last) == 2 and isinstance(last[0], ast.FormattedValue)
+            and isinstance(last[1], ast.Constant) and isinstance(last[1].value, str)
+            and OF_TAIL.match(last[1].value.strip())):
+        return True     # f"{n} of " + str(m): the second value is joined outside the f-string
     return False
 
 
@@ -216,7 +230,12 @@ def _print_counts(node: ast.Call) -> bool:
     words = any(isinstance(a, ast.Constant) and isinstance(a.value, str)
                 and COUNT_WORDS.search(a.value) for a in args)
     values = any(not isinstance(a, (ast.Constant, ast.JoinedStr)) for a in args)
-    return words and values
+    if words and values:
+        return True
+    value = lambda a: not isinstance(a, (ast.Constant, ast.JoinedStr))  # noqa: E731
+    return any(value(a) and value(c) and isinstance(b, ast.Constant)
+               and isinstance(b.value, str) and OF_JOIN.match(b.value.strip())
+               for a, b, c in zip(args, args[1:], args[2:]))     # print(n, "of", m)
 
 
 def prints_counts(text: str) -> bool:
@@ -403,6 +422,25 @@ def test_ordinary_count_output_is_caught(tmp_path, body):
     ('print("Wrote", path)', False),
     ('def f(:', True),
     ('msg = f"{a} of {b} done"', True),
+    ('msg = f"{a} of {b}"', True),
+    ('msg = f"step {i} of {n}: {name}"', True),
+    # "of" is a count word only between two values; in prose it is not a count.
+    ('msg = f"a config of the wrong shape: {x}"', False),
+    ('msg = f"the rule for {path} is one of the old ones"', False),
+    ('print("a config of the wrong shape", x)', False),
+    # Fable r1 F1, F2: N-of-M forms the 9d2bbf21 detector caught must stay caught.
+    ('print("Processed", done, "of", total_n)', True),
+    ('print(done, "out of", n)', True),
+    ('print(f"{done} out of {n}")', True),
+    ('print(f"{n} of these {m}")', True),
+    ('print(f"{n} of " + str(m))', True),
+    # Fable r2 F1: punctuation before "of", or several words after it, is still N-of-M.
+    ('print(f"{passed} (of {n})")', True),
+    ('msg = f"{tag}: matches {hit} of the manifest\'s variants, need {need}"', True),
+    ('print(passed, "(of", n, ")")', True),
+    # A literal between two values that starts with another word is prose, not a count.
+    ('msg = f"{kind!r} is not one of {allowed}"', False),
+    ('msg = f"{x} (expected one of {choices})"', False),
     ('print(f"{a}/{b}")', True),
     ('print(f"{r:.1%}")', True),
     ('print(f"{pct}% done")', True),
@@ -412,6 +450,24 @@ def test_ordinary_count_output_is_caught(tmp_path, body):
 ])
 def test_detector_definition(line, flag):
     assert prints_counts(line) is flag
+
+
+# The 11 tools whose count-report-allow.json entries were removed on 2026-12-01
+# (commit 21fdc9a9): the detector must not flag them, or their entries are owed back.
+UNFLAGGED_SINCE_OF_FIX = [
+    "tools/act_apply.py", "tools/check_doc_precedence.py", "tools/check_network_git.py",
+    "tools/check_prep_doc_format.py", "tools/check_zuora_principal_title.py",
+    "tools/inbox_lock.py", "tools/rederivation_log.py", "tools/swarm_lessons_write.py",
+    "tools/user_phrases_write.py", "tools/user_settings.py", "tools/workstream_probe.py",
+]
+
+
+@pytest.mark.parametrize("rel", UNFLAGGED_SINCE_OF_FIX)
+def test_tools_dropped_from_allowlist_stay_unflagged(rel):
+    path = REPO_ROOT / rel
+    if not path.exists():
+        pytest.skip(f"{rel} no longer exists")
+    assert prints_counts(path.read_text(encoding="utf-8")) is False
 
 
 def test_helper_itself_is_exempt(tmp_path):

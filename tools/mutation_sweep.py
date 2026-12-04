@@ -95,7 +95,7 @@ SELF_NAME = Path(__file__).name
 # parent holds it in sys.modules for the whole run, so mutating it on disk is harmless
 # while the run is alive -- the hazard is the NEXT run. A SIGKILL mid-mutation leaves a
 # mutated job_quiesce.py behind, and the following sweep imports it at startup and uses it
-# to restore whatever the dead run stranded. A mutated restorer deciding whether Nick's
+# to restore whatever the dead run stranded. A mutated restorer deciding whether the user's
 # mail fetch comes back is precisely the failure that module exists to prevent.
 #
 # conftest_guard.py is worse, and the hazard is THIS run rather than the next. It owns
@@ -413,7 +413,7 @@ def _report_quiesce(action: str, res: dict) -> None:
     from a 10-hour unattended log the next morning. The jobs are NAMED, not counted: the
     useful question at 08:00 is which one is still down, not how many.
 
-    A job left down is a debt on Nick's mail, not a property of the measurement, so it is
+    A job left down is a debt on the user's mail, not a property of the measurement, so it is
     printed rather than folded into the exit status where the sweep's own result hides it.
     """
     done = res.get("quiesced" if action == "quiesce" else "restored") or []
@@ -491,7 +491,7 @@ def run_sweep(state_dir: Path, only: list[str] | None = None,
     marker = state_dir / ".quiesced-jobs.json"
 
     def _on_signal(signum, _frame):
-        # launchd SIGTERMs a job it wants gone and Nick may ctrl-C the run. Neither
+        # launchd SIGTERMs a job it wants gone and the user may ctrl-C the run. Neither
         # unwinds `finally` by itself; raising SystemExit does, and the `finally` below
         # is the ONE place the jobs are put back, so they are restored exactly once.
         raise SystemExit(128 + signum)
@@ -698,7 +698,10 @@ def _run_sweep_inner(targets, out: Path, only_mode: bool = False,
             # from this level too.
             proc = mutation_check._run_reaping_descendants(
                 [sys.executable, "tools/mutation_check.py", t["tool"], "--isolation", "--json"],
-                env, TOOL_TIMEOUT, cwd=REPO_ROOT)
+                env, TOOL_TIMEOUT, cwd=REPO_ROOT,
+                # The child is a runner too: outwait its grace and drain, so its own
+                # SIGKILL of its pytest group fires before ours (Fable F1 on S4).
+                stop_grace=mutation_check.NESTED_STOP_GRACE)
             stdout, stderr, rc = proc.stdout, proc.stderr, proc.returncode
         except subprocess.TimeoutExpired:
             stdout, stderr, rc, timed_out = "", "", None, True

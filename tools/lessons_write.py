@@ -41,7 +41,7 @@ Subcommands (Section 2 only, the "| Pattern | Rule | Occurrences | Promoted | Da
       first YYYY-MM-DD in the evidence. Refused when the evidence has no date or holds a
       "|" or a newline, the Occurrences cell is not a non-negative integer, or the new row
       fails the validator. Like memory_write.py bump (a count records a witnessed event,
-      Nick's 2026-09-15 decision), the write refuses unless CLAUDECODE=1. --dry-run prints
+      the user's 2026-09-15 decision), the write refuses unless CLAUDECODE=1. --dry-run prints
       the row before and after and writes nothing. Added 2026-11-24 (S4): before it, the
       11-22 cutover left no sanctioned way to record a recurring lesson (row 167).
 

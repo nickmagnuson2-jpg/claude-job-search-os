@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  learning-snapshot: write the learning ledger's nightly snapshot so /standup can print the
+  7-day flow per lane (captured_7d, closed_7d), not only the due stock. L3 unit 5, swarm 120226.
+
+  OPTIONAL, NOT DEFAULT: it reads the maintainer's memory tier. Arm it with
+  `bash tools/launchd/install.sh arm learning-snapshot`.
+
+  WRITES ONLY output/learning-snapshots/<date>.json (gitignored). It closes nothing.
+
+  LOG FILES: never create, touch, or truncate anything in tools/launchd/logs/ from a Claude
+  Code Bash call (com.apple.provenance xattr, EX_CONFIG 78). See
+  reference_launchd_ex_config_provenance_xattr.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.nickmagnuson.jobsearch.learning-snapshot</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>-lc</string>
+        <string>cd "__REPO_ROOT__" &amp;&amp; PYTHONIOENCODING=utf-8 __PYTHON__ tools/learning_ledger.py --memory-dir "$HOME/.claude/projects/__CLAUDE_PROJECT_SLUG__/memory" --repo-root . --snapshot</string>
+    </array>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key><integer>3</integer>
+        <key>Minute</key><integer>40</integer>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>__REPO_ROOT__/tools/launchd/logs/learning-snapshot.log</string>
+    <key>StandardErrorPath</key>
+    <string>__REPO_ROOT__/tools/launchd/logs/learning-snapshot.err</string>
+    <key>RunAtLoad</key>
+    <false/>
+</dict>
+</plist>

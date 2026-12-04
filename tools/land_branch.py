@@ -4,6 +4,12 @@
 Usage:
     PYTHONIOENCODING=utf-8 python3 tools/land_branch.py <branch> [<branch> ...] [--json] [--suite]
 
+Where to run it: the check mode works from any checkout of the repo, a branch's own worktree
+included; it finds each branch's worktree itself, and steps 6 to 8 always use the main
+checkout's tools/ (below). --merge-push is run from the main checkout. --suite only CHECKS for a
+suite record; it never runs the suite, so `tools/suite_record.py run --branch <branch>` comes
+first (S4 Grok F4 and S4's lesson, 2026-11-25).
+
 For each branch:
   1. Its worktree, from `git worktree list --porcelain`. Refused when there is none, or when the
      worktree has uncommitted changes to tracked files.
@@ -16,19 +22,33 @@ For each branch:
      sha exactly; `commit-tree` then gives an unreferenced commit with main's exact content.
      Otherwise the check falls back to local origin/main and says so. Each branch is then
      merge-tree'd against that main, and every pair of branches against each other.
-  5. The push gate dry run: the pre-push hook git would run (`git rev-parse --git-path hooks`),
-     called from the branch's worktree with the refs line and push URL git would hand it.
-     That hook runs the BRANCH'S OWN tools/cross_model_gate.py, exactly as a real push does,
-     so this step is as trustworthy as the push itself and no more.
+  5. The push gate, judged with the BASE's gate (Nick, 2026-11-27), exactly as a one-branch
+     merge-push: an unreferenced merge of the tip onto main, then the main checkout's
+     tools/hooks/pre-push and tools/cross_model_gate.py on main..merge, run by preview_gate in
+     a throwaway worktree, with the main checkout's gate data plus the branch worktree's
+     review and audit rows main lacks (merge-push's backfill). The gate's chain path counts
+     only rows reviewed at the tip's tree, as it will for the real merge-push. The
+     report's `judged_with` names the checkers' path and commit. Nothing from the branch
+     executes: `own_gate` only compares the branch's tools/cross_model_gate.py and
+     tools/hooks/pre-push blobs with main's, and a note says a per-branch push would run the
+     branch's differing copy. Before this, step 5 RAN the branch's own hook, so a branch cut
+     before a gate change was refused by its own old gate, a branch that edits the gate
+     judged itself, and branch code ran before the trusted steps (Codex 1603.F1).
   6. `tools/audit_pii_record.py check --tip <sha>`, pointed at the worktree. The check reads
      the MAIN checkout's audit ledger (2026-11-22): a record held only by the worktree's copy
      is refused, and the refusal carries the tool's message naming the command to fix it.
   7. `tools/check_public_pii.py --scan --stdin-paths` over the branch's added/modified files.
   8. Optional (--suite): `tools/suite_record.py check --tip <sha>` when that tool exists;
      skipped with a notice when it does not.
+  9. Design checklist item 7: the branch's row in the main checkout's
+     output/analysis/mutation-records/<branch>.jsonl, written by `design_checklist.py
+     mutation-record`. Refused when the branch changes tools/ Python and has no row, when a
+     row's commit is not in the tip's history or its target or tests changed since, or when a
+     row has unexplained survivors or unfinished mutants (design_checklist.landing_mutation_problems).
 
-Steps 6 to 8 run the MAIN CHECKOUT's copies of those tools, never the branch's: a branch that
-edits its own audit or PII scanner must not get to judge itself (Codex r1 F1, P0). Those
+Steps 5 to 8 judge with the MAIN CHECKOUT's copies of those tools, never the branch's: a
+branch that edits its own gate, audit or PII scanner must not get to judge itself (Codex r1 F1,
+P0). No step executes the branch's own copies of anything. Those
 copies are whatever the main checkout has checked out, so the report prints that commit and
 warns when it is not GitHub main, and the PR text says which copies ran.
 
@@ -80,18 +100,50 @@ SUITE_WAIT_S = 3600 + 1800
 def suite_supports_wait(tool: Path) -> bool:
     """True if the checkers' suite_record.py accepts --wait (C2). GitHub main's copy before C2
     lands rejects the flag with argparse exit 2, so it is passed only when supported (Grok
-    585ac8c5 F1). Unreadable means unsupported."""
-    try:
-        return '"--wait"' in tool.read_text(encoding="utf-8")
-    except OSError:
+    585ac8c5 F1)."""
+    return _suite_run_accepts(tool, "--wait")
+
+
+def suite_supports_reuse(tool: Path) -> bool:
+    """True if the checkers' suite_record.py accepts `run --reuse` (suite-reuse-1202). GitHub
+    main's copy before that branch lands rejects it, so it is passed only when supported;
+    the probe is the same parser question as suite_supports_wait."""
+    return _suite_run_accepts(tool, "--reuse")
+
+
+def _suite_run_accepts(tool: Path, flag: str) -> bool:
+    """True if `tool run --help` lists `flag` as an option. The parser is asked, not the file
+    text: a comment or a string naming the flag is not support (1294.F2, 1306.F3, 1322.F2).
+    Unreadable, failing or silent means unsupported."""
+    if not Path(tool).is_file():
         return False
+    try:
+        r = subprocess.run([sys.executable, str(tool), "run", "--help"], capture_output=True,
+                           text=True, timeout=60, cwd=str(Path(tool).parent))
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0 and re.search(rf"^\s+{re.escape(flag)}\b", r.stdout, re.M) is not None
+
+
+def suite_reused(out: str) -> bool:
+    """True when suite_record's last JSON line says it reused a PASS row ("reused": true)."""
+    for line in reversed(out.strip().splitlines()):
+        try:
+            payload = json.loads(line)
+        except ValueError:
+            continue
+        return isinstance(payload, dict) and payload.get("reused") is True
+    return False
+
+
 MAIN_NAMES = {"main", "origin/main", "refs/heads/main", "refs/remotes/origin/main"}
 
 
 # ---------------------------------------------------------------- process helpers
 def run(cmd: list[str], cwd: str | Path | None = None, stdin: str | None = None,
-        timeout: int = 600) -> tuple[int, str, str]:
+        timeout: int = 600, extra_env: dict | None = None) -> tuple[int, str, str]:
     env = {k: v for k, v in os.environ.items() if k not in WAIVER_ENV}
+    env.update(extra_env or {})
     env.setdefault("PYTHONIOENCODING", "utf-8")
     env["PYTHONDONTWRITEBYTECODE"] = "1"     # a cold run must not create __pycache__ (Codex r2)
     try:
@@ -279,17 +331,54 @@ def merge_check(root: Path, a: str, b: str) -> dict:
 
 
 # ---------------------------------------------------------------- per-branch steps
-def gate_dry_run(root: Path, wt: Path, branch: str, tip: str, remote_sha: str,
-                 remote_url: str) -> dict:
-    """The pre-push hook git would run for `git push origin refs/heads/b:refs/heads/b`."""
-    rc, hooks, _ = git(["rev-parse", "--path-format=absolute", "--git-path", "hooks"], wt)
-    hook = Path(hooks.strip()) / "pre-push" if rc == 0 else None
-    if hook is None or not hook.is_file():
-        return {"rc": None, "ok": False, "hook": str(hook), "error": "no pre-push hook installed"}
-    line = f"refs/heads/{branch} {tip} refs/heads/{branch} {remote_sha}\n"
-    rc, out, err = run([str(hook), "origin", remote_url], cwd=wt, stdin=line)
-    return {"rc": rc, "ok": rc == 0, "hook": str(hook), "tail": tail(out + err),
-            "reason": None if rc == 0 else gate_reason(out + err)}
+def base_gate(root: Path, wt: Path, branch: str, tip: str, main_ref: str | None,
+              remote_url: str) -> dict:
+    """The verdict step 5 uses: the branch judged exactly as a one-branch merge-push would
+    judge it (Nick, 2026-11-27). An unreferenced merge of the tip onto main is built
+    (merge_chain.build, as merge-push builds it) and preview_gate runs the MAIN CHECKOUT's
+    hook and gate on main..merge with main's refspec, plus the branch worktree's review and
+    audit rows main lacks (merge-push's backfill). So the gate takes its chain path, which
+    counts only rows reviewed at this tip's tree (Fable 2.F1), and the diff is the branch's
+    change against main. The branch's own copies never judge it."""
+    tools = trusted_tools(root)
+    if tools is None:
+        return {"rc": None, "ok": False, "reason": NO_TRUSTED, "judged_with": None}
+    main = tools.parent
+    rc, head, _ = git(["rev-parse", "HEAD"], main)
+    judged = {"path": str(tools), "commit": head.strip() if rc == 0 else None}
+    if not main_ref:
+        return {"rc": None, "ok": False, "reason": "no main ref to judge against",
+                "judged_with": judged}
+    try:
+        merge = mc.build(root, main_ref, tip, f"Merge-push: {branch} {tip}\n")
+    except (mc.ChainError, mc.GitError) as e:
+        return {"rc": None, "ok": False, "judged_with": judged,
+                "reason": f"cannot build the merge onto main: {e}"}
+    cross, audit = collect_backfill(main, [{"worktree": str(wt)}])
+    try:
+        g = preview_gate(root, main, tools, main_ref, merge, remote_url, cross, audit)
+    except OSError as e:          # preview_gate's finally has already removed its worktree
+        g = {"rc": None, "ok": False, "reason": f"preview worktree: {e}"}
+    return {**g, "judged_with": judged, "merge": merge}
+
+
+# The files a per-branch `git push` runs from the branch's own tree (the installed hook calls
+# $root/tools/cross_model_gate.py). Compared as blobs only: nothing from the branch executes
+# (Codex 1603.F1, 2026-11-27: running them let branch code write the main checkout).
+OWN_GATE_FILES = ("tools/cross_model_gate.py", "tools/hooks/pre-push")
+
+
+def own_gate_differs(root: Path, tip: str, main_ref: str | None) -> list[str]:
+    """OWN_GATE_FILES whose blob at the tip differs from main's (absent on one side counts)."""
+    if not main_ref:
+        return []
+    out = []
+    for path in OWN_GATE_FILES:
+        a = git(["rev-parse", "--verify", "--quiet", f"{tip}:{path}"], root)[1].strip()
+        b = git(["rev-parse", "--verify", "--quiet", f"{main_ref}:{path}"], root)[1].strip()
+        if a != b:
+            out.append(path)
+    return out
 
 
 def gate_reason(text: str) -> str:
@@ -358,6 +447,40 @@ def pii_scan(tools: Path | None, wt: Path, files: list[str]) -> dict:
     if not res["ok"]:
         res["error"] = data.get("error", f"scan rc {rc}")
     return res
+
+
+def mutation_record_check(tools: Path | None, wt: Path, branch: str, tip: str,
+                          main_ref: str | None) -> dict:
+    """Design checklist item 7 at landing (brief 112926 S1): the branch's mutation record in
+    the MAIN checkout's output/analysis/mutation-records/, judged by the MAIN checkout's
+    tools/design_checklist.py run as a subprocess, like steps 6 to 8. The copy beside this
+    file is the branch's own when run from its worktree, so it never judges (Grok r2 F1).
+
+    Bootstrap (org 1e ruling, 2026-11-28): a main checkout with no design_checklist.py at all
+    gets a note, not a refusal, until the branch that adds it lands. A copy that exists and
+    fails to run refuses."""
+    if tools is None:
+        return {"ok": False, "problems": [f"item 7 not checked: {NO_TRUSTED}"], "notes": []}
+    if not main_ref:
+        return {"ok": False, "problems": ["item 7 not checked: no main ref"], "notes": []}
+    judge = tools / "design_checklist.py"
+    if not judge.is_file():
+        return {"ok": None, "problems": [], "notes": [
+            "item 7 not checked: main has no tools/design_checklist.py (it lands with "
+            "brief-fields-1128; until then no mutation record is required)"]}
+    rc, out, err = run([sys.executable, str(judge), "landing-check", "--main", str(tools.parent),
+                        "--worktree", str(wt), "--branch", branch, "--tip", tip,
+                        "--base", main_ref], cwd=tools.parent)
+    try:
+        res = json.loads(out) if rc in (0, 1) else None
+    except json.JSONDecodeError:
+        res = None
+    if not isinstance(res, dict) or not isinstance(res.get("problems"), list):
+        why = (err or out or "").strip().splitlines()[-1:] or [""]
+        return {"ok": False, "notes": [], "problems": [
+            f"item 7 not checked: main's design_checklist.py landing-check rc {rc}: {why[0][:200]}"]}
+    return {"ok": bool(res.get("ok")), "problems": res["problems"], "notes": res.get("notes", []),
+            "records": res.get("records")}
 
 
 def suite_check(tools: Path | None, wt: Path, tip: str) -> dict:
@@ -449,10 +572,17 @@ def check_branch(root: Path, branch: str, worktrees: dict, gh_state: dict | None
                                                           m.get("error", "?")))
     else:
         r["refusals"].append("no main ref to check against")
-    g = gate_dry_run(root, wt, branch, tip, remote_sha, remote_url)
+    g = base_gate(root, wt, branch, tip, main_ref, remote_url)
     r["steps"]["gate"] = g
     if not g["ok"]:
-        r["refusals"].append(f"push gate rc {g['rc']}: {g.get('reason') or g.get('error')}")
+        r["refusals"].append(f"push gate rc {g['rc']}: {g.get('reason')}")
+    differs = own_gate_differs(root, tip, main_ref)
+    r["steps"]["own_gate"] = {"differs_from_main": differs}
+    if g["ok"] and differs:
+        r.setdefault("notes", []).append(
+            f"this branch's own {', '.join(differs)} differs from main's, and a per-branch "
+            "`git push` runs the branch's copy, which can refuse what main's gate passes: "
+            "land it with --merge-push, not the per-branch push command")
     tools = trusted_tools(root)
     a = audit_check(tools, wt, tip)
     r["steps"]["audit"] = a
@@ -470,6 +600,11 @@ def check_branch(root: Path, branch: str, worktrees: dict, gh_state: dict | None
         # An ambiguous-tier match is settled by a recorded /audit-pii pass for this tree.
         r["refusals"].append(f"ambiguous PII matches with no clean audit record: "
                              f"{len(p['ambiguous'])}")
+    mr = mutation_record_check(tools, wt, branch, tip, main_ref)
+    r["steps"]["mutation_record"] = mr
+    r["refusals"] += mr["problems"]
+    if mr["notes"]:
+        r.setdefault("notes", []).extend(mr["notes"])
     if want_suite:
         s = suite_check(tools, wt, tip)
         r["steps"]["suite"] = s
@@ -507,7 +642,7 @@ def pr_text(r: dict, main: dict, subjects: list[str], conflicts: list[dict],
     lines = ["## Summary", *[f"- {s}" for s in subjects], "", "## Verification",
              f"- Merges cleanly onto {against} (land_branch.py, git merge-tree, "
              f"{main['method']}).",
-             "- Pre-push gate dry run rc 0; /audit-pii record present for this tip; "
+             "- Push gate rc 0 with main's gate; /audit-pii record present for this tip; "
              f"PII denylist scan: no hits ({at})."]
     mine = [c for c in conflicts if r["branch"] in (c["a"], c["b"])]
     if mine:
@@ -536,7 +671,7 @@ def merge_order(results: list[dict], conflicts: list[dict]) -> dict:
 
 
 def check(root: Path, branches: list[str], want_suite: bool = False, gh=gh_json, *,
-          allowlist_ok: bool = False) -> dict:
+          allowlist_ok: bool = False, descriptions: bool = False) -> dict:
     rc, porcelain, err = git(["worktree", "list", "--porcelain"], root)
     worktrees = parse_worktrees(porcelain) if rc == 0 else {}
     # The PUSH url: the hook receives it on a real push, and it can differ from the fetch url.
@@ -566,7 +701,19 @@ def check(root: Path, branches: list[str], want_suite: bool = False, gh=gh_json,
         m = merge_check(root, tips[a], tips[b])
         if not m["clean"]:
             conflicts.append({"a": a, "b": b, "files": m["files"], "error": m.get("error")})
-    checkers = checker_provenance(trusted_tools(root), main)
+    tools = trusted_tools(root)
+    checkers = checker_provenance(tools, main)
+    if descriptions:
+        # CLI check mode reads the description the merge will use, so a bad title shows
+        # before push day (2 of 10 titles over 72 chars were found only at push, 11-25).
+        # merge_push checks it itself and leaves this off, so nothing is reported twice.
+        for r in results:
+            probs = ([f"description not checked: {NO_TRUSTED}"] if tools is None
+                     else check_description(tools.parent, r["branch"])[1])
+            r["steps"]["description"] = {"ok": not probs, "problems": probs}
+            if probs:
+                r["refusals"] += probs
+                r["ready"] = False
     landing = []
     for r in results:
         if not r["ready"]:
@@ -672,11 +819,68 @@ EM_DASH = "—"
 GATE_DATA = (".cross-model-ledger.jsonl", ".audit-pii-ledger.jsonl", ".pii-denylist.txt",
              ".pii-denylist-targetwords.txt", ".pii-denylist-ambiguous.txt")
 CROSS_LEDGER, AUDIT_LEDGER = GATE_DATA[0], GATE_DATA[1]
-_BUSY_RE = re.compile(r"\bssh\b.*git@github\.com|(?:^|[\s/])git(?:\s+-C\s+\S+)?\s+"
-                      r"(?:push|fetch|pull)\b")
 WEDGE_HELP = ('diagnose: ps -ax -o pid,etime,command | grep -E "ssh git@github.com|SecretAgent"; '
               "a wedged agent is fixed by Nick: kill the waiting push pids, then "
               "pkill -f SecretAgent; sleep 2; open -a Secretive")
+
+
+# GitHub's ssh endpoints (ssh.github.com serves ssh over port 443).
+GITHUB_SSH_HOSTS = {"github.com", "ssh.github.com"}
+
+# git's global options that take a separate value: skipped to reach the subcommand.
+_GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env",
+                   "--super-prefix"}
+
+
+def _ssh_host_candidates(args: list[str]) -> list[str]:
+    """Every token of an ssh argv that could name the host ssh connects to, lowercased
+    (host names are case-insensitive). Covers the destination as [user@]host[:path] or
+    ssh://[user@]host[:port]/path, the user from -l or -oUser, and the host from
+    `-o HostName=<host>` or `-oHostName=<host>` (Codex 11-26 s5c F1 and narrow F1; dc 14:11
+    ruling). -p, -oPort and -oUser values are not hosts. Erring toward busy is the safe
+    direction: a false busy only delays a landing, so every bare token is a candidate
+    rather than only the parsed destination. That fallback is also what catches the
+    ps-joined `-o HostName <host>`: ps splits it into separate tokens, so the option parse
+    sees `HostName` with no value and the host arrives as a bare token (Fable 6.F2).
+
+    Known limits: a host that only ssh_config supplies (`ssh gh` where `Host gh` sets
+    HostName github.com), a ProxyJump/ProxyCommand hop, an IP address for GitHub, or a
+    HostName given inside clustered short flags (`ssh -vo HostName=github.com gh`, Fable
+    6.F1) is not recognised. ps output does not carry ssh_config, so the first three cannot
+    be read from argv; git does not produce the fourth."""
+    out = []
+    prev = ""
+    for t in args:
+        opt = t[2:] if t.startswith("-o") and len(t) > 2 else (t if prev == "-o" else None)
+        if opt is not None:
+            key, _, val = opt.replace("=", " ", 1).partition(" ")
+            if key.lower() == "hostname" and val:
+                out.append(val.strip().lower())
+        elif not t.startswith("-"):
+            out.append(t.removeprefix("ssh://").split("@")[-1].split(":")[0]
+                       .split("/")[0].lower())
+        prev = t
+    return out
+
+
+def _is_busy_command(command: str) -> bool:
+    """True when the process IS a network git command or an ssh session to GitHub, read
+    from its argv: argv[0]'s name, then git's subcommand. Text quoted inside another
+    program's arguments (a review prompt that mentions "git push") is not a push (11-25).
+    ps joins argv with spaces, so a token split is argv up to spaces inside an argument,
+    which can only add tokens after argv[0], never change it."""
+    toks = command.split()
+    if not toks:
+        return False
+    exe = os.path.basename(toks[0])
+    if exe == "ssh":
+        return any(h in GITHUB_SSH_HOSTS for h in _ssh_host_candidates(toks[1:]))
+    if exe != "git":
+        return False
+    i = 1
+    while i < len(toks) and toks[i].startswith("-"):
+        i += 2 if toks[i] in _GIT_VALUE_OPTS else 1
+    return i < len(toks) and toks[i] in ("push", "fetch", "pull")
 
 
 def busy_processes(ps_output: str | None = None) -> list[str]:
@@ -689,7 +893,7 @@ def busy_processes(ps_output: str | None = None) -> list[str]:
     out = []
     for line in ps_output.splitlines()[1:]:
         parts = line.split(None, 2)
-        if len(parts) == 3 and parts[0] != str(os.getpid()) and _BUSY_RE.search(parts[2]):
+        if len(parts) == 3 and parts[0] != str(os.getpid()) and _is_busy_command(parts[2]):
             out.append(line.strip())
     return out
 
@@ -802,7 +1006,8 @@ def preview_gate(root: Path, main: Path, checkers: Path, base: str, tip: str, ur
                  extra_cross: list[dict], extra_audit: list[dict]) -> dict:
     """Run the pre-push hook exactly as `git push origin <tip>:refs/heads/main` would, in a
     throwaway no-checkout worktree whose tools/ is `checkers` plus the main checkout's gate
-    data (GATE_DATA) plus rows not yet written there. Nothing in the main checkout changes."""
+    denylists (GATE_DATA[2:]) plus the backfill rows not yet in main; the hook reads main's
+    ledgers itself, through git's common dir. Nothing in the main checkout changes."""
     tmp = Path(tempfile.mkdtemp(prefix="merge-push-preview."))
     wt = tmp / "wt"
     try:
@@ -811,7 +1016,10 @@ def preview_gate(root: Path, main: Path, checkers: Path, base: str, tip: str, ur
             return {"rc": None, "ok": False, "reason": f"preview worktree: {err.strip()[:200]}"}
         shutil.copytree(checkers, wt / "tools", dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns(".*", "__pycache__", "logs", "*.log"))
-        for name in GATE_DATA:
+        # The two ledgers are NOT copied: the hook in this linked worktree reads main's
+        # through git's common dir and adds this copy's backfill rows (S2d). Only the
+        # gitignored denylists, which nothing reads from main, are copied.
+        for name in GATE_DATA[2:]:
             src = main / "tools" / name
             if src.is_file():
                 shutil.copy2(src, wt / "tools" / name)
@@ -822,8 +1030,11 @@ def preview_gate(root: Path, main: Path, checkers: Path, base: str, tip: str, ur
         hook = wt / "tools" / "hooks" / "pre-push"
         if not hook.is_file():
             return {"rc": None, "ok": False, "reason": f"no hook at {checkers}/hooks/pre-push"}
+        # A preview, not a push: the gate must not record a sole-cleared push that has not
+        # happened (cross_model_gate.PREVIEW_ENV; Fable standin-1205 r2 F1).
         rc, out, err = run(["bash", str(hook), "origin", url], cwd=wt,
-                           stdin=f"{tip} {tip} refs/heads/main {base}\n")
+                           stdin=f"{tip} {tip} refs/heads/main {base}\n",
+                           extra_env={"CROSS_MODEL_GATE_PREVIEW": "1"})
         return {"rc": rc, "ok": rc == 0, "tail": tail(out + err, 12),
                 "reason": None if rc == 0 else gate_reason(out + err)}
     finally:
@@ -1124,23 +1335,38 @@ def merge_push(root: Path, branches: list[str], *, dry_run: bool, gh=None,
         write_backfill(main, cross, audit)
         rep["backfill"]["written"] = True
         cross, audit = [], []
+    if want_suite:
+        tool = gate_tools / "suite_record.py"
+        # --wait: queue behind a builder's suite (suite_record's lock) instead of failing.
+        wait = ["--wait", str(SUITE_WAIT_S)] if suite_supports_wait(tool) else []
+        # --reuse (suite-reuse-1202): suite_record skips pytest when a PASS row already has
+        # this merge's key; the key is suite_record.reuse_key, never built here.
+        reuse = ["--reuse"] if suite_supports_reuse(tool) else []
+        rc, out, err = run([sys.executable, str(tool), "run", "--branch", cur, "--base", base,
+                            *wait, *reuse, "--repo-root", str(main)], cwd=main,
+                           timeout=SUITE_WAIT_S + 4 * 3600)
+        rep["suite"] = {"rc": rc, "ok": rc == 0, "tail": tail(out + err, 40),
+                        "reused": rc == 0 and suite_reused(out)}
+        if rc != 0:
+            rep["refusals"].append(f"full suite on the merged tree did not pass (rc {rc}); "
+                                   "failing output is in suite.tail")
+            return rep
+    else:
+        # Target (a), owner RULING 2026-11-29 14:28: main went red that day after a chain was
+        # pushed from a dry run made without --suite. Push commands are printed only when the
+        # suite passed on THIS chain's merged tree in this same run.
+        rep["refusals"].append("no suite ran on the chain's merged tree in this run, so no "
+                               "push command is printed; re-run the dry run with --suite")
+        return rep
+    # The push-gate preview runs AFTER the suite (org, 2026-12-02): the pre-push gate refuses
+    # a tree with no suite PASS row, and on a first landing that row is the one the run
+    # above just wrote (or the one --reuse cited). A failing cross-model verdict still
+    # stops before pytest: suite_record run calls gate_verdict first.
     g = preview_gate(root, main, gate_tools, base, cur, base_rep["remote_url"], cross, audit)
     rep["gate"] = g
     if not g["ok"]:
         rep["refusals"].append(f"push gate rc {g['rc']}: {g.get('reason')}")
         return rep
-    if want_suite:
-        tool = gate_tools / "suite_record.py"
-        # --wait: queue behind a builder's suite (suite_record's lock) instead of failing.
-        wait = ["--wait", str(SUITE_WAIT_S)] if suite_supports_wait(tool) else []
-        rc, out, err = run([sys.executable, str(tool), "run", "--branch", cur, "--base", base,
-                            *wait, "--repo-root", str(main)], cwd=main,
-                           timeout=SUITE_WAIT_S + 4 * 3600)
-        rep["suite"] = {"rc": rc, "ok": rc == 0, "tail": tail(out + err, 40)}
-        if rc != 0:
-            rep["refusals"].append(f"full suite on the merged tree did not pass (rc {rc}); "
-                                   "failing output is in suite.tail")
-            return rep
     rep["commands"] = [
         f"! git -C {main} push origin {cur}:refs/heads/main",
         f"! git -C {main} merge --ff-only {cur}",
@@ -1184,7 +1410,8 @@ def render_merge_push(rep: dict) -> str:
         if not s["ok"]:
             out += ["  " + ln for ln in s["tail"].splitlines()]
     elif rep["chain_tip"]:
-        out.append("full suite: not run (dry run; pass --suite to run it)")
+        out.append("full suite: not run (dry run; pass --suite to run it; no push command "
+                   "is printed without it)")
     out += [f"!!! {r}" for r in rep["refusals"]]
     if rep.get("fetch_command"):
         out += ["", "Run this first, then re-run:", f"  {rep['fetch_command']}"]
@@ -1205,9 +1432,19 @@ def verify_landed(root: Path, rng: str, gh=None) -> dict:
     if not sep or not base or not tip:
         res["problems"].append(f"expected BASE..TIP, got {rng!r}")
         return res
+    ff = None     # a single fast-forward push of one branch tip (2026-11-27)
     try:
         chain = mc.walk(root, base, tip)
-    except (mc.ChainError, mc.GitError) as e:
+    except mc.ChainError as e:
+        if git(["merge-base", "--is-ancestor", base, tip], root)[0] != 0 or \
+                not git(["rev-list", f"{base}..{tip}"], root)[1].strip() or \
+                git(["rev-list", "--merges", f"{base}..{tip}"], root)[1].strip():
+            res["problems"].append(f"not a merge-push chain: {e}")
+            return res
+        names = git(["for-each-ref", "--points-at", tip, "--format=%(refname:short)",
+                     "refs/heads"], root)[1].split()
+        ff, chain = ", ".join(n for n in names if n != "main") or "?", []
+    except mc.GitError as e:
         res["problems"].append(f"not a merge-push chain: {e}")
         return res
     rc, url, _ = git(["remote", "get-url", "--push", "origin"], root)
@@ -1245,8 +1482,10 @@ def verify_landed(root: Path, rng: str, gh=None) -> dict:
         return res
     tools = trusted_tools(root)
     record = tools.parent / "data" / "workstreams" / "orchestration.md" if tools else None
-    lines = [f"\n## {datetime.now().strftime('%Y-%m-%d %H:%M')} by `date` | merge-push landed "
-             f"{len(chain)} branch(es) (land_branch.py --verify-landed)\n",
+    what = (f"fast-forward landed {ff}" if ff else
+            f"merge-push landed {len(chain)} branch(es)")
+    lines = [f"\n## {datetime.now().strftime('%Y-%m-%d %H:%M')} by `date` | {what} "
+             f"(land_branch.py --verify-landed)\n",
              f"- GitHub main contains {tip} (pushed onto {base}); every merged tip compares "
              "behind_by 0 against GitHub main."]
     lines += [f"- {b['branch']} at {b['tip']} via merge {b['merge']}"
@@ -1260,6 +1499,14 @@ def verify_landed(root: Path, rng: str, gh=None) -> dict:
     res["record"] = str(record)
     res["ok"] = True
     return res
+
+
+def install_term_handler() -> None:
+    """SIGTERM (a stopped task, `kill`) raises SystemExit(143), so every `finally` runs and
+    preview_gate removes its throwaway worktree. Python's default SIGTERM skips them, and a
+    stopped run left one registered (2026-11-27 09:43)."""
+    import signal
+    signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1288,6 +1535,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"not a git repository: {args.repo_root}", file=sys.stderr)
         return 2
     root = Path(top.strip())
+    install_term_handler()
     if args.verify_landed:
         res = verify_landed(root, args.verify_landed)
         print(json.dumps(res, indent=2) if args.json else
@@ -1303,7 +1551,7 @@ def main(argv: list[str] | None = None) -> int:
                          want_suite=True if (args.suite or not args.dry_run) else False)
         print(json.dumps(rep, indent=2) if args.json else render_merge_push(rep))
         return 0 if rep["ok"] else 1
-    rep = check(root, list(dict.fromkeys(args.branches)), args.suite)
+    rep = check(root, list(dict.fromkeys(args.branches)), args.suite, descriptions=True)
     print(json.dumps(rep, indent=2) if args.json else render(rep))
     return 0 if rep["all_ready"] else 1
 
