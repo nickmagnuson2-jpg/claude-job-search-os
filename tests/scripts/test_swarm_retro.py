@@ -653,3 +653,32 @@ def test_gate_records_the_normalized_stem(tmp_path, monkeypatch):
     assert sr.main(["gate", "--stem", " 120426B ", "--record", "--root", str(root), "--memory-dir", str(mem)]) == 0
     assert [r["stem"] for r in sr.read_launches(root)] == ["120426b"]
     assert "1204b" in sr.due(root, mem)
+
+
+def test_run_metrics_keeps_the_project_wide_totals(tmp_path, monkeypatch):
+    """_run_metrics reads run_metrics.build_report over the org transcript's folder, keeps the
+    sessions count, every *_total field of RUN_FIELDS, branches and catcher classes, and labels
+    the result project-wide; an error is reported, not raised; no org transcript gives None."""
+    import run_metrics as rm
+    seen = {}
+    full = {k: f"v-{k}" for k in rm.RUN_FIELDS}
+
+    def fake(folder, repo, since, until, orgs, run_id):
+        seen.update(folder=folder, since=since, until=until, orgs=orgs, run_id=run_id)
+        return full
+    monkeypatch.setattr(rm, "build_report", fake)
+    org = tmp_path / "proj" / "s.jsonl"
+    got = sr._run_metrics([str(org)], tmp_path, SINCE, UNTIL, "1204")
+    totals = [k for k in rm.RUN_FIELDS if k.endswith("_total")]
+    assert totals and set(got) == {"scope", "sessions_count", "branches",
+                                   "candidates_by_catcher_class", *totals}
+    assert got["scope"] == "project-wide"
+    assert all(got[k] == full[k] for k in got if k != "scope")
+    assert seen == {"folder": org.parent, "since": SINCE.isoformat(), "until": UNTIL.isoformat(),
+                    "orgs": set(), "run_id": "swarm-1204"}
+    assert sr._run_metrics([], tmp_path, SINCE, UNTIL, "1204") is None
+
+    def boom(*a, **k):
+        raise RuntimeError("no folder")
+    monkeypatch.setattr(rm, "build_report", boom)
+    assert sr._run_metrics([str(org)], tmp_path, SINCE, UNTIL, "1204") == {"error": "RuntimeError: no folder"}

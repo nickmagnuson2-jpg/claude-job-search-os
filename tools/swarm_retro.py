@@ -598,9 +598,10 @@ def _run_metrics(org: list, repo: Path, since: datetime, until: datetime, swarm:
                               set(), f"swarm-{swarm}")
     except Exception as exc:  # noqa: BLE001  reported, not hidden
         return {"error": f"{type(exc).__name__}: {exc}"}
+    # The *_total fields of run_metrics.RUN_FIELDS, read from that tuple (one definition).
+    keep = [k for k in rm.RUN_FIELDS if k.endswith("_total")]
     return {"scope": "project-wide", **{k: rep[k] for k in (
-        "sessions_count", "nick_prompts_total", "nick_minutes_total", "sealed_excluded_total",
-        "branches", "candidates_by_catcher_class")}}
+        "sessions_count", *keep, "branches", "candidates_by_catcher_class")}}
 
 
 def _pst(ts: str) -> str:
