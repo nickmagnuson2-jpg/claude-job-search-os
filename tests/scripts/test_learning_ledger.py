@@ -632,9 +632,11 @@ def test_an_inventory_section_is_not_lessons(tmp_path):
     assert not any("inventory line" in r["what"] for r in recs)
 
 
-def test_swarm_lessons_are_never_due_themselves(tmp_path):
-    """A swarm lesson is a fire of a rule, not a rule. Due stays learning_state's verdict on
-    the rule it bumps (one definition of due, 2026-11-22 RULING)."""
+def test_swarm_lessons_before_the_cutoff_are_not_due(tmp_path):
+    """Q97 (2026-12-04) replaced "a swarm lesson is never due": a lesson that needs Nick is due
+    once its swarm is on or after DISPOSITION_REQUIRED_FROM (tests/scripts/test_lesson_states.py).
+    These fixture lessons are from swarm 1128, before it, so none is due; a fire of a rule still
+    counts on the rule."""
     repo = _swarm_repo(tmp_path)
     recs = ll.read_swarm_lessons(repo, _mem_with(tmp_path))
     assert all(r["due"] is False for r in recs)

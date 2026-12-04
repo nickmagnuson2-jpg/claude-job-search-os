@@ -411,3 +411,55 @@ def test_a_present_empty_swarm_lessons_lane_still_carries_the_standup_keys(tmp_p
     (repo / "output" / "lessons-1202").mkdir(parents=True)
     lane = ll.collect(repo, mem)["lanes"]["swarm-lessons"]
     assert (lane["due"], lane["open_pre_cutoff"], lane["states"]) == (0, 0, {})
+
+
+# --- review round 1 (Codex F1, Grok F1-F3), 2026-12-04 ---
+
+def test_r1_a_symlinked_rule_is_never_proposed(tmp_path, mem):
+    real = rule(tmp_path, "feedback_real.md", occ="1", reopen_at="3")
+    (mem / "feedback_link.md").symlink_to(real)
+    repo = tmp_path / "repo"
+    md(repo, "lessons-1128", "a.md", "Last updated: 2026-11-28\n\n1. **Fire.** feedback_link.md fired.\n")
+    r = states(repo, mem)["output/lessons-1128/a.md#1"]
+    assert r["state"] == "to_nick" and "symlink" in r["reason"]
+
+
+def test_r1_symlink_refusal_agrees_with_record_fire(tmp_path, mem, monkeypatch):
+    import memory_frontmatter as mf
+    real = rule(tmp_path, "feedback_real.md", occ="1", reopen_at="3")
+    link = mem / "feedback_link.md"
+    link.symlink_to(real)
+    assert ll.fire_refusal(link)
+    monkeypatch.setenv("CLAUDECODE", "1")
+    with pytest.raises(mf.WriteRefused):
+        mf.record_fire(link, "2026-12-04: a fixture fire")
+
+
+def test_r1_a_long_lesson_that_says_do_not_bump_past_400_chars_is_not_a_bump(tmp_path, mem):
+    rule(mem, "feedback_ok.md", occ="1", reopen_at="3")
+    repo = tmp_path / "repo"
+    long = "x" * 450
+    md(repo, "lessons-1128", "a.md",
+       f"Last updated: 2026-11-28\n\n1. **Fire.** feedback_ok.md {long} do not bump.\n")
+    jsonl(repo, "1202", [row("1202", f"feedback_ok.md seen. {long} Do not bump.", "feedback_ok.md")])
+    s = states(repo, mem)
+    assert s["output/lessons-1128/a.md#1"]["state"] == "to_nick"
+    assert s["output/lessons-1202/lessons.jsonl:1"]["state"] == "to_nick"
+
+
+def test_r1_an_unbacked_bump_disposition_is_to_nick_not_disposed(tmp_path, mem):
+    """A bump disposition sealed before the writer checked evidence (2229.F1): the rule body does
+    not cite the lesson, so it is not counted closed. A backed one stays disposed."""
+    rule(mem, "feedback_ok.md", occ="1", reopen_at="3")
+    p = rule(mem, "feedback_cited.md", occ="2", reopen_at="3")
+    p.write_text(p.read_text(encoding="utf-8") + "\nFire: output/lessons-1202/lessons.jsonl:2\n",
+                 encoding="utf-8")
+    repo = tmp_path / "repo"
+    jsonl(repo, "1202", [row("1202", "A fire disposed as bump, never counted.", "feedback_ok.md",
+                             disposition=("bump", "feedback_ok.md")),
+                         row("1202", "A fire disposed as bump, counted.", "feedback_cited.md",
+                             disposition=("bump", "feedback_cited.md"))])
+    s = states(repo, mem)
+    a = s["output/lessons-1202/lessons.jsonl:1"]
+    assert (a["state"], a["due"]) == ("to_nick", True) and "does not record a fire" in a["reason"]
+    assert s["output/lessons-1202/lessons.jsonl:2"]["state"] == "disposed"

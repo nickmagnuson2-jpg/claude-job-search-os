@@ -293,8 +293,9 @@ def _folder_date(folder: str, f: Path) -> str:
 #   recorded  the rule body already cites it, or an earlier lesson of the same swarm folder is
 #             the one fire counted for that rule
 #   to_nick   needs a person: names no rule, names two, proposes or validates the rule, has no
-#             date, is a row defect, the writer would refuse the fire, or a new-rule
-#             disposition names a rule file that does not exist (reason says which)
+#             date, is a row defect, the writer would refuse the fire, a new-rule disposition
+#             names a rule file that does not exist, or a bump disposition the rule body does
+#             not back (sealed before the writer checked it; Grok r1 F1) (reason says which)
 #   disposed  carries a sealed disposition other than drop
 #   dropped   carries a sealed drop disposition (its detail is the reason)
 # Due: a to_nick record whose swarm is dated on or after DISPOSITION_REQUIRED_FROM, by the swarm
@@ -315,9 +316,12 @@ def fire_refusal(path: Path, pending: int = 0) -> list[str]:
     after `pending` fires already planned on it; [] when it would accept. The writer's own checks,
     in its order (memory_frontmatter is a guarded file, so they are called, not copied): read,
     frontmatter defect, an integer count, the no-reopen_at refusal at 2, and the re-read of the
-    result. Not checked: the CLAUDECODE tripwire (a property of the caller, not the file) and the
-    evidence date (the planner writes the evidence, always dated)."""
+    result, and the symlink refusal _atomic_write makes (Codex r1 F1, Grok r1 F2: a symlinked rule
+    was planned and then refused). Not checked: the CLAUDECODE tripwire (a property of the
+    caller, not the file) and the evidence date (the planner writes the evidence, always dated)."""
     import memory_frontmatter as mf
+    if Path(path).is_symlink():   # _atomic_write's own test and message
+        return [f"{Path(path).name} is a symlink; write the file it points to"]
     try:
         text = mf._read_checked(path, None)
         fields, defect = mf.read(text)
@@ -350,6 +354,7 @@ def classify_swarm_lessons(records: list[dict], memory_dir: Path) -> list[dict]:
     """Set `state` (one of LESSON_STATES), `reason` and `due` on every swarm-lesson record, in
     order, and return them. Order matters only for the one-fire-per-(rule, folder) rule and the
     pending count per rule, both decided here so the dry run prints what the apply writes."""
+    import swarm_lessons_write as sw
     planned: set = set()
     pending: dict = {}
     bodies: dict = {}
@@ -357,7 +362,11 @@ def classify_swarm_lessons(records: list[dict], memory_dir: Path) -> list[dict]:
         r["due"] = False
         kind = r.get("disposition_kind")
         reason = None
-        if kind == "new-rule" and not (memory_dir / str(r.get("disposition_detail") or "")).is_file():
+        unbacked = (sw.bump_evidence_defect(memory_dir, str(r.get("disposition_detail") or ""),
+                                            r["ref"]) if kind == DISPOSITION_BUMP else None)
+        if unbacked:
+            reason = unbacked
+        elif kind == "new-rule" and not (memory_dir / str(r.get("disposition_detail") or "")).is_file():
             # retro-1204's writer refuses a new-rule disposition until the rule file exists;
             # rows sealed before that check are not counted as disposed (coordinator, 2026-12-04).
             reason = (f"new-rule disposition names {r.get('disposition_detail')}, "
@@ -373,7 +382,7 @@ def classify_swarm_lessons(records: list[dict], memory_dir: Path) -> list[dict]:
             reason = "names more than one rule"
         elif r.get("kind") == "validated":   # Fable full-tip F4, org ruling 2026-12-02
             reason = "a validated lesson confirms the rule; it is not a fire of it"
-        elif NOT_A_FIRE_RE.search(r["what"]):
+        elif r.get("not_a_fire", NOT_A_FIRE_RE.search(r["what"])):   # full text (Grok r1 F3)
             reason = "the lesson proposes or creates the rule, or says not to bump"
         elif not r["when"]:
             reason = "no YYYY-MM-DD date for the fire"
@@ -425,6 +434,7 @@ def read_swarm_lessons(repo_root: Path, memory_dir: Path) -> list[dict]:
                 ref = f"{rel}#{n}"
                 disp = side.get(("swarm-lessons", ref, item_sha(item)))
                 out.append({"lane": "swarm-lessons", "ref": ref, "what": item[:400],
+                            "not_a_fire": bool(NOT_A_FIRE_RE.search(item)),
                             "when": when, "occurrences": 1,
                             "disposition_kind": disp["kind"] if disp else None,
                             "disposition_detail": disp["detail"] if disp else None,
@@ -464,6 +474,7 @@ def read_swarm_lessons(repo_root: Path, memory_dir: Path) -> list[dict]:
             dm = DATE_RE.search(str(row.get("at") or ""))
             disp = done.get(n)
             out.append({"lane": "swarm-lessons", "ref": f"{rel}:{n}", "what": str(row["lesson"])[:400],
+                        "not_a_fire": bool(NOT_A_FIRE_RE.search(str(row["lesson"]))),
                         "kind": row.get("kind"), "swarm": row["swarm"], "at": row["at"],
                         "when": dm.group(1) if dm else "", "occurrences": 1,
                         "disposition_kind": disp["kind"] if disp else None,
