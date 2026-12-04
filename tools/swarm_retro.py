@@ -1,0 +1,1209 @@
+#!/usr/bin/env python3
+"""swarm_retro.py: the evidence half of an overnight-swarm retro, the check that a retro exists,
+and the launch gate that reads it.
+
+WHY IT EXISTS (owner, 2026-12-04: "a codified retro template: we do the proper analysis of the
+transcripts and the logs of what actually happened, and we then have a path forward to correcting
+it. It's wired in correctly into the knowledge base."). A retro written from recollection repeats
+what the session already told the owner; the transcripts and ledgers say what happened. This tool does
+the deterministic part (parsing, counting, the timeline, checking the morning package's shas and
+paths) so the retro's judgment rests on counts with denominators. framework/templates/swarm-retro.md
+is the shape of the record; `check` reads it; `gate` refuses a new swarm while one is missing.
+
+Subcommands:
+  evidence --swarm ID --since ISO --until ISO --transcript ORG.jsonl [--project-dir DIR]
+           [--no-discover] [--repo ROOT] --out DIR
+      Reads the org transcript and, unless --no-discover, every headless session in the project
+      dir (default: the org transcript's folder) modified since --since (a `derived-from` record
+      naming the org session, or entrypoint sdk-cli; the owner's other interactive sessions are
+      not read), with each session's
+      subagents/agent-*.jsonl and subagents/workflows/*/agent-*.jsonl. Only records inside the
+      window count; a tool call made before the window keeps its identity for a result inside it.
+      Sidechain records inside a top-level transcript are skipped, and a tool_use id is counted
+      once across all sources. Refuses a window under MIN_WINDOW_S or a run that read no org
+      record. Writes DIR/counts.json (with the arguments, so `check` can recount), events.jsonl,
+      timeline.md and said.jsonl. Owner messages are run_metrics.is_typed records. Every text
+      field (owner text, commands, tool output, replies) goes through run_metrics' sealed markers;
+      without markers all text is withheld.
+  claims --swarm ID --package FILE [--package FILE ...] [--repo ROOT] [--ref main] --out DIR
+      Every commit sha and repo path the morning package names: sha exists? reachable from --ref?
+      path exists? A path is a token whose first part is a top-level entry of --repo (default:
+      the main checkout). Each package must be a non-empty regular file inside --repo; its sha256
+      is recorded so `check` can tell when it changed.
+  check --swarm ID [--root ROOT] [--memory-dir DIR]
+      Validates output/swarm-MMDDYY[x]/RETRO.md (or any folder of that swarm). See check_text.
+  gate --stem MMDDYY[x] [--via NAME] [--record] [--root ROOT]
+      The launch decision for a swarm named swarm-<stem>. Refuses when the stem is not a valid
+      date of today or yesterday (a stale or reused name), when any OTHER swarm since
+      RETRO_REQUIRED_FROM has no passing retro, or when launch_swarm.lesson_problems reports
+      undisposed lessons. With --record and no problems, appends the launch to LAUNCH_LEDGER, which
+      `due` reads, so a swarm that writes no folder is still due a retro.
+  due [--root ROOT]
+      Every swarm since RETRO_REQUIRED_FROM whose retro fails `check`. Exit 1 if any.
+
+A swarm happened when: output/swarm-<date>[x][-anything]/ exists; output/overnight-<date>.../brief.md
+exists; or LAUNCH_LEDGER names it. <date> is MMDDYY or MMDD (MMDD takes the latest year that is not
+in the future). Exit 0 ok, 1 problems, 2 usage. check/due/gate print one JSON object.
+
+STATED SCOPE (what this does not cover, red team 2026-12-04):
+  - Launch paths. launch_swarm.brief_check and the Workflow hook tools/check_swarm_retro.py call
+    `gate`. A swarm started another way (Agent tool fan-out, headless `claude -p`, Terminal windows
+    opened by hand) is not seen at launch; it is seen only if it leaves a swarm- folder or a ledger
+    row. The hook is wired only where .claude/settings.json carries it (owner applies
+    settings.patch; existing worktrees keep their own settings until rebased).
+  - Same-stem reuse. A second swarm named with the stem of today's first swarm is treated as part
+    of it; name a second swarm with a letter (swarm-120426b). Before noon, yesterday's stem is
+    also accepted (a swarm runs past midnight), so until noon the swarm that owes a retro can be
+    relaunched under its own name without one (Fable fix-round F5).
+  - Records at PreToolUse. The hook records a launch before the Workflow runs, so a launch that
+    then fails is still recorded and owes a retro (Fable fix-round F2).
+  - Provenance. An org transcript must sit under ~/.claude/projects, be named <uuid>.jsonl and
+    carry only that sessionId; a file written there by hand to look like a session is not caught.
+  - Truth of the analysis. `check` verifies that the evidence is a recount of real transcripts,
+    that every rule, file and lesson it cites exists and agrees, and that counts carry a
+    denominator; it cannot verify that the findings are right or complete.
+  - Lesson dispositions. A correction reaches the memory tier when the owner disposes its lesson row
+    (swarm_lessons_write.py dispose; bump goes through memory_write.py bump-from-lessons). The
+    retro does not create rule files, and the disposition detail is not checked here.
+  - Swarm ids have no year (lessons-MMDD); the swarm folder carries the year.
+  - The recount. `check` recounts sources, tool calls and tool results from the transcripts named in
+    counts.json while the window ended under RECOUNT_DAYS ago; after that the transcripts may be
+    gone and only the recorded fields are checked. Event labels are not recounted, so a later
+    improvement to the classifier does not invalidate an earlier retro.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import subprocess
+import sys
+from collections import Counter, defaultdict
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import friction_surface as fs  # noqa: E402  hook-block / harness classification: one definition
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+RETRO_REQUIRED_FROM = "2026-12-03"   # swarm-120326 is the first swarm the gate covers
+RETRO_FILE = "RETRO.md"
+LAUNCH_LEDGER = Path("output") / "swarm-launches.jsonl"
+MIN_WINDOW_S = 3600
+TRANSCRIPT_ROOT = Path.home() / ".claude" / "projects"   # where Claude Code writes transcripts
+_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+RECOUNT_DAYS = 21    # Claude Code removes old transcripts (cleanupPeriodDays, default 30)
+ROOT_CAUSES = ("brief-gap", "rule-unenforced", "gate-bypassed", "tool-defect",
+               "verification-skipped", "contention", "report-inaccurate", "harness-limit",
+               "owner-input")
+TIERS = ("gate", "schema", "record", "import", "none")
+FAILURE_COLUMNS = ("ID", "What happened", "Count", "Root cause", "Rule broken",
+                   "Correction", "Tier", "Where it lives", "Ledger")
+HOLDS = ("Yes", "No", "Partly", "Not tested")
+_HOLDS_RE = re.compile(r"^(?:Yes|No|Partly|Not tested)(?:$|[ ,.;:(])")
+KILL_CODES = {"130", "137", "143", "144"}
+HEAVY = (("mutation", re.compile(r"mutation_check\.py|mutation_sweep\.py")),
+         ("suite", re.compile(r"suite_record\.py|(?:^|[\s;&|(])(?:python3 -m )?pytest\b")),
+         ("review", re.compile(r"codex_verify\.py|grok_verify\.py|fable_verify\.py|reader_review\.py")),
+         ("pii", re.compile(r"audit_pii|check_public_pii\.py")),
+         ("land", re.compile(r"land_branch\.py")))
+LONG_CALL_S = 600
+# A swarm folder: swarm-|overnight- then MMDDYY or MMDD, an optional letter, any suffix.
+_FOLDER_RE = re.compile(r"^(swarm|overnight)-(\d{6}|\d{4})([a-z]?)(?:[-_.].*)?$", re.I)
+_STEM_RE = re.compile(r"^(\d{2})(\d{2})(\d{2})([a-z]?)$")
+_NOTE_RE = re.compile(r"<task-notification>(.*?)</task-notification>", re.S)
+_NOTE_ID_RE = re.compile(r"<task-id>([^<]+)</task-id>")
+_NOTE_STATUS_RE = re.compile(r"<status>([a-z_]+)</status>")
+_NOTE_SUMMARY_RE = re.compile(r"<summary>(.*?)</summary>", re.S)
+_BG_RE = re.compile(r"running in background with ID: (\w+)")
+_EXIT_RE = re.compile(r"^\s*Exit code (\d+)")
+# pytest's summary line: "==== 3 failed, 40 passed in 2.1s ====" or "3 failed, 40 passed in 2.10s".
+_PYTEST_FAILED_RE = re.compile(r"^=*\s*(?:\d+ \w+, )*[1-9]\d* (?:failed|errors?)\b[^\n]*\bin [\d.]+s\b"
+                               r"|^(?:FAILED|ERROR)\b", re.M)
+_TOOL_ERROR_RE = re.compile(r'^\{\s*"status":\s*"(?:error|refused)"')
+_SHA_RE = re.compile(r"(?<![0-9a-zA-Z])([0-9a-f]{8,40})(?![0-9a-zA-Z])")
+_TOKEN_RE = re.compile(r"[\w.\-/~]+")
+_LEDGER_REF_RE = re.compile(r"lessons-(\d{4}[a-z]?)/lessons\.jsonl:(\d+)")
+_DENOM_RE = re.compile(r"\b\d[\d,]*\b.*?\b(?:of|in)\s+\d")
+_REOPEN_RE = re.compile(r"^REOPEN when .*\b\d+\w*\b.*->\s*(gate|schema|record|import)\b.*?"
+                        r"[\w\-/]+\.(?:py|md|json|js|sh)\b")
+_MEMORY_NAME_RE = re.compile(r"^(?:feedback|reference|project|user)_[\w\-]+\.md$")
+# A hook block whose header names no tools/ path ("[command hook 27]"), which
+# friction_surface._HOOK_HEADER_RE does not match: the label comes from the BLOCKED message.
+_HOOK_ANY_RE = re.compile(r"^(?:Exit code \S+\s*)?PreToolUse:\w+ hook error: \[[^\]\n]*\]:?\s*"
+                          r"BLOCKED(?: by (\w+))?[:\s]*(.{0,60}?)(?:\. |\(|\n|$)")
+
+
+# ---------------------------------------------------------------- time and parsing helpers
+def to_utc(s: str) -> datetime:
+    """A CLI time: an offset is required."""
+    d = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    if d.tzinfo is None:
+        raise ValueError(f"time {s!r} has no UTC offset; give one (e.g. -08:00)")
+    return d.astimezone(timezone.utc)
+
+
+def record_time(s) -> datetime | None:
+    """A transcript timestamp: an offset-less one is read as UTC; an unreadable one is None."""
+    try:
+        d = datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+
+
+def _iter_jsonl(path: Path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for n, line in enumerate(f, 1):
+            try:
+                d = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(d, dict):
+                yield n, line, d
+
+
+def _heavy_kind(cmd: str) -> str:
+    for kind, rx in HEAVY:
+        if rx.search(cmd or ""):
+            return kind
+    return ""
+
+
+def classify_result(text: str, is_error, cmd: str | None = None) -> str:
+    """One label for a tool result: '' when it is not a notable event. `cmd` is the Bash command
+    when known: 'test-failed' needs a pytest summary line from a call that ran pytest."""
+    text = text or ""
+    if fs.hook_block(text):
+        return "hook-block:" + fs.hook_block(text)
+    if fs.hook_crash(text):
+        return "hook-crash:" + fs.hook_crash(text)
+    m = _HOOK_ANY_RE.match(text.lstrip())
+    if m:
+        name = m.group(1) or re.sub(r"[^a-z0-9]+", "-", m.group(2).strip().lower()).strip("-")
+        return "hook-block:" + (name or "unnamed")
+    h = fs.harness_kind(text)
+    if h:
+        return "harness:" + h
+    m = _EXIT_RE.match(text)
+    if m and m.group(1) in KILL_CODES:
+        return "killed"
+    if "Command timed out" in text[:400]:
+        return "timeout"
+    # A test run that prints "N failed" inside an rc-0 pipeline is still a failed run (red team
+    # P1 3: 40 cases read as ok); so is a tool's own error JSON.
+    if (cmd is None or _heavy_kind(cmd) == "suite") and _PYTEST_FAILED_RE.search(text[-3000:]):
+        return "test-failed"
+    if _TOOL_ERROR_RE.search(text.lstrip()[:200]):
+        return "tool-error"
+    if is_error:
+        return "error"
+    return ""
+
+
+def lane_labels(workflow_dir: Path) -> dict:
+    """agentId -> lane label from the workflow's journal.jsonl."""
+    labels = {}
+    j = workflow_dir / "journal.jsonl"
+    if j.is_file():
+        for _, _, d in _iter_jsonl(j):
+            if d.get("type") == "started" and d.get("agentId"):
+                labels[d["agentId"]] = d.get("label") or d["agentId"]
+    return labels
+
+
+_WITHHELD = "[text withheld: sealed markers could not be loaded]"
+
+
+def load_markers():
+    """run_metrics' sealed markers (one definition), or None: then every text is withheld."""
+    try:
+        import run_metrics as rm
+        return rm.sealed_markers(rm.DEFAULT_SEALED_CONFIG)
+    except Exception:   # noqa: BLE001  fail closed: no markers means no text
+        return None
+
+
+def redact(text: str, markers) -> str:
+    if markers is None:
+        return _WITHHELD
+    import run_metrics as rm
+    hits = rm.marker_hits((text or "").lower(), markers)
+    return f"[text withheld: touches sealed marker class {','.join(hits)}]" if hits else (text or "")
+
+
+def is_owner_message(d: dict) -> bool:
+    """run_metrics.is_typed: the one rule for what counts as the owner typing (Fable F5)."""
+    import run_metrics as rm
+    return rm.is_typed(d)
+
+
+def _text_of(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+    return ""
+
+
+def scan_source(path: Path, label: str, since: datetime, until: datetime, top_level: bool,
+                markers=None, seen_ids: set | None = None, owner: bool = False) -> dict:
+    """Counts and events of one transcript, records inside [since, until] only."""
+    seen_ids = set() if seen_ids is None else seen_ids
+    calls, events, said = {}, [], []
+    src = {"label": label, "path": str(path), "first": None, "last": None, "calls": 0,
+           "by_tool": Counter(), "results": 0, "labels": Counter(), "long_calls": [],
+           "heavy": [], "owner_messages": 0}
+    bg = {}          # background task id -> call id
+    notes_seen = set()
+    mine = set()     # tool_use ids this source counts (first source to see an id owns it)
+    for _, line, d in _iter_jsonl(path):
+        # A sidechain copy in a top-level transcript is counted only when no subagent transcript
+        # counted that call first (collect scans subagents first): Grok P0, then Grok fix-round F4.
+        side = top_level and bool(d.get("isSidechain"))
+        t = record_time(d.get("timestamp"))
+        if t is None:
+            continue
+        ts = t.isoformat()
+        inside = since <= t <= until
+        typ = d.get("type")
+        msg = d.get("message") or {}
+        content = msg.get("content")
+        # Calls are remembered from any time, so a result inside the window keeps its call.
+        if typ == "assistant" and isinstance(content, list):
+            for b in content:
+                if isinstance(b, dict) and b.get("type") == "tool_use":
+                    inp = b.get("input") or {}
+                    cmd = inp.get("command") or ""
+                    tid = b.get("id")
+                    calls[tid] = {"ts": ts, "name": b.get("name"), "desc": inp.get("description") or "",
+                                  "cmd": cmd[:400], "bg": bool(inp.get("run_in_background")),
+                                  "heavy": _heavy_kind(cmd) if b.get("name") == "Bash" else ""}
+                    if inside and tid not in seen_ids:
+                        seen_ids.add(tid)
+                        mine.add(tid)
+                        src["calls"] += 1
+                        src["by_tool"][calls[tid]["name"]] += 1
+                        if calls[tid]["name"] == "TaskStop":
+                            events.append({"ts": ts, "source": label, "kind": "task-stop",
+                                           "tool": "TaskStop", "detail": redact(json.dumps(inp)[:200], markers)})
+                elif isinstance(b, dict) and b.get("type") == "text" and owner and inside \
+                        and not side and b.get("text", "").strip():
+                    said.append({"ts": ts, "text": redact(b["text"][:4000], markers)})
+        if not inside:
+            continue
+        src["first"] = src["first"] or ts
+        src["last"] = ts
+        if "<task-notification>" in line:
+            raw = json.dumps(content if content is not None else d.get("content", ""))
+            raw = raw.replace("\\n", "\n").replace('\\"', '"')
+            for block in _NOTE_RE.findall(raw):
+                tid_m, st_m = _NOTE_ID_RE.search(block), _NOTE_STATUS_RE.search(block)
+                if not tid_m or not st_m:
+                    continue
+                tid, status = tid_m.group(1), st_m.group(1)
+                sm = _NOTE_SUMMARY_RE.search(block)
+                summary = sm.group(1) if sm else ""
+                if (tid, status) in notes_seen:
+                    continue
+                notes_seen.add((tid, status))
+                c = calls.get(bg.get(tid), {})
+                if status != "completed":
+                    events.append({"ts": ts, "source": label, "kind": f"bg-{status}", "tool": "Bash",
+                                   "detail": redact(summary[:300], markers), "heavy": c.get("heavy", ""),
+                                   "task": tid})
+                if c.get("heavy"):
+                    src["heavy"].append({"ts": ts, "kind": c["heavy"], "outcome": status,
+                                         "desc": redact(c.get("desc", "")[:160], markers)})
+        if typ == "user":
+            if owner and is_owner_message(d):
+                text = _text_of(content).strip()
+                if text:
+                    src["owner_messages"] += 1
+                    events.append({"ts": ts, "source": label, "kind": "owner-message", "tool": "",
+                                   "detail": redact(text[:600], markers)})
+            elif owner and not side and isinstance(content, str) \
+                    and content.lstrip().startswith("<bash-input>"):
+                events.append({"ts": ts, "source": label, "kind": "owner-shell", "tool": "",
+                               "detail": redact(content.strip()[:600], markers)})
+            if isinstance(content, list):
+                for b in content:
+                    if not (isinstance(b, dict) and b.get("type") == "tool_result"):
+                        continue
+                    tid = b.get("tool_use_id")
+                    if tid not in mine and tid in seen_ids:
+                        continue          # another source owns this call
+                    if tid not in mine:   # a call from before the window: own its result here
+                        seen_ids.add(tid)
+                        mine.add(tid)
+                    src["results"] += 1
+                    text = fs.extract_text(b.get("content"))
+                    c = calls.get(tid, {})
+                    m = _BG_RE.search(text or "")
+                    if m and c:
+                        bg[m.group(1)] = tid
+                    lab = classify_result(text, b.get("is_error"),
+                                          c.get("cmd", "") if c.get("name") == "Bash" else "")
+                    ct = record_time(c.get("ts")) if c else None
+                    dur = (t - ct).total_seconds() if ct else None
+                    if dur is not None and dur >= LONG_CALL_S and not c.get("bg"):
+                        src["long_calls"].append({"ts": c["ts"], "seconds": int(dur),
+                                                  "desc": redact(c.get("desc", "")[:160], markers),
+                                                  "outcome": lab or "ok"})
+                    if c.get("heavy") and not m:
+                        src["heavy"].append({"ts": ts, "kind": c["heavy"], "outcome": lab or "ok",
+                                             "desc": redact(c.get("desc", "")[:160], markers)})
+                    if lab:
+                        src["labels"][lab.split(":")[0]] += 1
+                        events.append({"ts": ts, "source": label, "kind": lab, "tool": c.get("name", "?"),
+                                       "detail": redact((c.get("desc") or c.get("cmd") or "")[:200], markers),
+                                       "result": redact((text or "")[:300], markers),
+                                       "heavy": c.get("heavy", "")})
+    src["by_tool"] = dict(src["by_tool"].most_common())
+    src["labels"] = dict(src["labels"].most_common())
+    if src["first"]:
+        src["span_min"] = round((record_time(src["last"]) - record_time(src["first"])).total_seconds() / 60, 1)
+    return {"source": src, "events": events, "said": said}
+
+
+def ledger_rows(repo: Path, since: datetime, until: datetime) -> dict:
+    """Rows of the cross-model and suite ledgers recorded inside the window."""
+    out = {"cross_model": {"rows": 0, "by_family": {}, "findings": {}, "undisposed": {}},
+           "suite": {"rows": 0, "by_verdict": {}}}
+    fam, sev, und, ver = Counter(), Counter(), Counter(), Counter()
+    cm = repo / "tools" / ".cross-model-ledger.jsonl"
+    if cm.is_file():
+        for _, _, r in _iter_jsonl(cm):
+            t = record_time(r.get("recorded", ""))
+            if t and since <= t <= until:
+                out["cross_model"]["rows"] += 1
+                fam[r.get("family") or r.get("model") or "?"] += 1
+                for f in r.get("findings") or []:
+                    sev[f.get("severity", "?")] += 1
+                    if not f.get("disposition"):
+                        und[f.get("severity", "?")] += 1
+    out["cross_model"].update(by_family=dict(fam), findings=dict(sev), undisposed=dict(und))
+    sl = repo / "tools" / ".suite-ledger.jsonl"
+    if sl.is_file():
+        for _, _, r in _iter_jsonl(sl):
+            t = record_time(r.get("recorded_at", ""))
+            if t and since <= t <= until:
+                out["suite"]["rows"] += 1
+                ver[r.get("verdict", "?")] += 1
+    out["suite"]["by_verdict"] = dict(ver)
+    return out
+
+
+def transcript_problems(paths: list) -> list:
+    """Why a named org transcript is not a Claude Code session transcript (Codex fix-round F1:
+    a JSONL written under output/ was accepted and then recounted as itself). It must sit under
+    TRANSCRIPT_ROOT, be named <session uuid>.jsonl, and its records must carry that sessionId."""
+    probs = []
+    root = Path(TRANSCRIPT_ROOT).resolve()
+    for t in paths or []:
+        p = Path(t).resolve()
+        if not p.is_relative_to(root):
+            probs.append(f"transcript {t} is not under {root} (a Claude Code session transcript)")
+            continue
+        if not _UUID_RE.match(p.stem):
+            probs.append(f"transcript {t} is not named <session uuid>.jsonl")
+            continue
+        ids = {d.get("sessionId") for _, _, d in _iter_jsonl(p) if d.get("sessionId")} if p.is_file() else set()
+        if ids != {p.stem}:
+            probs.append(f"transcript {t} does not carry only its own sessionId ({sorted(ids)[:3]})")
+    return probs
+
+
+def discover(transcripts: list, project_dir: Path | None, since: datetime, discover_all: bool,
+             workflows: list = (), agents: list = (), markers=()) -> list:
+    """(path, label, top_level, owner) for every transcript to read, each path once."""
+    out, seen = [], set()
+
+    def add(p: Path, label: str, top: bool, owner: bool) -> None:
+        rp = Path(p).resolve()
+        if rp not in seen and rp.is_file():
+            seen.add(rp)
+            out.append((rp, label, top, owner))
+
+    def add_session_dir(sdir: Path, prefix: str) -> None:
+        sub = sdir / "subagents"
+        for a in sorted(sub.glob("agent-*.jsonl")):
+            try:
+                desc = json.loads(a.with_suffix(".meta.json").read_text()).get("description") or a.stem
+            except (OSError, json.JSONDecodeError):
+                desc = a.stem
+            add(a, f"{prefix}agent:{redact(desc[:40], markers)}", False, False)
+        for w in sorted((sub / "workflows").glob("*")):
+            add_workflow(w, prefix)
+
+    def add_workflow(w: Path, prefix: str = "") -> None:
+        labels = lane_labels(w)
+        for a in sorted(Path(w).glob("agent-*.jsonl")):
+            aid = a.stem.replace("agent-", "")
+            add(a, f"{prefix}{Path(w).name}:{redact(labels.get(aid, aid)[:40], markers)}", False, False)
+
+    for t in transcripts:
+        t = Path(t)
+        add(t, "org", True, True)
+        add_session_dir(t.with_suffix(""), "")
+    for w in workflows:
+        add_workflow(Path(w))
+    for adir in agents:
+        for a in sorted(Path(adir).glob("agent-*.jsonl")):
+            add(a, f"agent:{a.stem[:40]}", False, False)
+    if discover_all and project_dir and Path(project_dir).is_dir():
+        floor = since.timestamp()
+        org_ids = {Path(t).stem for t in transcripts}
+        for p in sorted(Path(project_dir).glob("*.jsonl")):
+            if p.stat().st_mtime < floor or p.resolve() in seen or not is_headless_of(p, org_ids):
+                continue
+            sid = p.stem[:8]
+            add(p, f"session:{sid}", True, False)
+            add_session_dir(p.with_suffix(""), f"session:{sid}/")
+    return out
+
+
+def is_headless_of(path: Path, org_ids: set) -> bool:
+    """A session the swarm started: a `derived-from` record naming an org session, or a headless
+    (entrypoint sdk-cli) session. The owner's other interactive sessions are not swarm evidence
+    and are not read (their text is not the retro's to copy)."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for i, line in enumerate(f):
+                if i >= 40:
+                    break
+                try:
+                    d = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if d.get("type") == "derived-from" and any(
+                        x.get("id") in org_ids for x in d.get("sessions") or [] if isinstance(x, dict)):
+                    return True
+                if d.get("entrypoint") == "sdk-cli":
+                    return True
+                if d.get("entrypoint"):
+                    return False
+    except OSError:
+        return False
+    return False
+
+
+def collect(swarm: str, since: datetime, until: datetime, transcripts: list,
+            project_dir: Path | None, discover_all: bool, workflows: list = (),
+            agents: list = (), markers=None) -> dict:
+    """The recountable part of the evidence: what `check` recomputes."""
+    seen_ids: set = set()
+    found = discover(transcripts, project_dir, since, discover_all, workflows, agents, markers)
+    # Subagent and workflow transcripts first, so a call is owned by the lane that made it and a
+    # top-level sidechain copy only fills in for a subagent transcript that is missing.
+    order = sorted(range(len(found)), key=lambda i: found[i][2])
+    by_i = {i: scan_source(found[i][0], found[i][1], since, until, found[i][2], markers, seen_ids,
+                           found[i][3]) for i in order}
+    scans = [by_i[i] for i in range(len(found))]
+    events = sorted((e for s in scans for e in s["events"]), key=lambda e: e["ts"])
+    seen, kept = {}, []
+    for e in events:   # a background task's notification can reach the lane and the org
+        if "task" in e:
+            k = (e["task"], e["kind"])
+            if k in seen:
+                if seen[k]["source"] == "org" and e["source"] != "org":
+                    seen[k]["source"] = e["source"]
+                continue
+            seen[k] = e
+        kept.append(e)
+    sources = [s["source"] for s in scans if s["source"]["first"]]
+    tot = Counter(e["kind"].split(":")[0] for e in kept)
+    return {"events": kept, "said": sorted((x for s in scans for x in s["said"]), key=lambda x: x["ts"]),
+            "sources": sources,
+            "summary": {"sources": len(sources),
+                        "org_sources": sum(1 for s in sources if s["label"] == "org"),
+                        "tool_calls": sum(s["calls"] for s in sources),
+                        "tool_results": sum(s["results"] for s in sources),
+                        "events_by_kind": dict(sorted(tot.items()))}}
+
+
+def window_problems(since: datetime, until: datetime) -> list:
+    if (until - since).total_seconds() < MIN_WINDOW_S:
+        return [f"window is under {MIN_WINDOW_S // 60} minutes"]
+    return []
+
+
+def evidence(swarm: str, since: datetime, until: datetime, org: list, workflows: list,
+             repo: Path, out: Path, agents: list = (), with_run_metrics: bool = True,
+             project_dir: Path | None = None, discover_all: bool = True) -> dict:
+    probs = window_problems(since, until) + transcript_problems(org)
+    if probs:
+        raise ValueError(probs[0])
+    project_dir = project_dir or (Path(org[0]).resolve().parent if org else None)
+    markers = load_markers()
+    col = collect(swarm, since, until, org, project_dir, discover_all, workflows, agents, markers)
+    if not col["summary"]["org_sources"]:
+        raise ValueError("no org transcript record inside the window")
+    events, sources = col["events"], col["sources"]
+    blocks = Counter(e["kind"].split(":", 1)[1] for e in events if e["kind"].startswith("hook-block:"))
+    heavy = Counter((h["kind"], h["outcome"]) for s in sources for h in s["heavy"])
+    counts = {
+        "tool": "swarm_retro", "kind": "evidence", "swarm": swarm,
+        "window": [since.isoformat(), until.isoformat()],
+        "args": {"transcript": [str(Path(p).resolve()) for p in org], "workflow": [str(w) for w in workflows],
+                 "agents": [str(a) for a in agents], "project_dir": str(project_dir) if project_dir else None,
+                 "discover": discover_all},
+        "how": ("records with a timestamp inside the window, from the org transcript, every headless "
+                "session in the project dir (derived from the org session, or entrypoint sdk-cli) "
+                "modified since the window start (unless --no-discover), "
+                "and their subagent and workflow agents; sidechain records in a top-level transcript "
+                "skipped; each tool_use id counted once; a result is labelled by "
+                "friction_surface.hook_block/hook_crash/harness_kind, exit codes "
+                f"{sorted(KILL_CODES)} are 'killed', 'N failed' is 'test-failed', a status error JSON is "
+                "'tool-error', is_error otherwise 'error'; background tasks by task-notification "
+                "status, deduped by (task id, status); owner messages by run_metrics.is_typed"),
+        **col["summary"],
+        "hook_blocks_by_hook": dict(blocks.most_common()),
+        "heavy_runs": {f"{k}:{o}": n for (k, o), n in sorted(heavy.items())},
+        "owner_messages": sum(s["owner_messages"] for s in sources),
+        "per_source": sources,
+        "ledgers": ledger_rows(repo, since, until),
+        "sealed_markers_loaded": markers is not None,
+        "run_metrics": _run_metrics(org, repo, since, until, swarm) if with_run_metrics else None,
+    }
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "counts.json").write_text(json.dumps(counts, indent=1, default=str))
+    with open(out / "events.jsonl", "w") as f:
+        for e in events:
+            f.write(json.dumps(e) + "\n")
+    with open(out / "said.jsonl", "w") as f:
+        for x in col["said"]:
+            f.write(json.dumps(x) + "\n")
+    (out / "timeline.md").write_text(render_timeline(counts, events))
+    return counts
+
+
+def _run_metrics(org: list, repo: Path, since: datetime, until: datetime, swarm: str):
+    """run_metrics.build_report over the org transcript's folder. PROJECT-WIDE: every session in
+    that folder with records in the window, not only this swarm's (Grok F6)."""
+    if not org:
+        return None
+    try:
+        import run_metrics as rm
+        rep = rm.build_report(Path(org[0]).parent, repo, since.isoformat(), until.isoformat(),
+                              set(), f"swarm-{swarm}")
+    except Exception as exc:  # noqa: BLE001  reported, not hidden
+        return {"error": f"{type(exc).__name__}: {exc}"}
+    return {"scope": "project-wide", **{k: rep[k] for k in (
+        "sessions_count", "nick_prompts_total", "nick_minutes_total", "sealed_excluded_total",
+        "branches", "candidates_by_catcher_class")}}
+
+
+def _pst(ts: str) -> str:
+    from zoneinfo import ZoneInfo
+    return record_time(ts).astimezone(ZoneInfo("America/Los_Angeles")).strftime("%m-%d %H:%M")
+
+
+def render_timeline(c: dict, events: list) -> str:
+    led = c["ledgers"]
+    lines = [f"# Swarm {c['swarm']} evidence timeline", "",
+             f"Generated by tools/swarm_retro.py evidence. Window (UTC): {c['window'][0]} to {c['window'][1]}.",
+             f"How counted: {c['how']}.", "",
+             f"- Sources with records in the window: {c['sources']} (org {c['org_sources']})",
+             f"- Tool calls: {c['tool_calls']}; tool results: {c['tool_results']}",
+             f"- Owner messages (run_metrics.is_typed, org transcript): {c['owner_messages']}",
+             "- Notable events by kind: " + ", ".join(f"{k} {n}" for k, n in c["events_by_kind"].items()),
+             "- Hook blocks by hook: " + (", ".join(f"{k} {n}" for k, n in c["hook_blocks_by_hook"].items()) or "none"),
+             "- Bash calls naming a heavy tool, by kind:outcome (a call is one launch, poll or read; not one run): "
+             + (", ".join(f"{k} {n}" for k, n in c["heavy_runs"].items()) or "none"),
+             f"- Cross-model ledger rows in window: {led['cross_model']['rows']} (by family "
+             f"{led['cross_model']['by_family']}; findings {led['cross_model']['findings']}; undisposed now "
+             f"{led['cross_model']['undisposed']})",
+             f"- Suite ledger rows in window: {led['suite']['rows']} {led['suite']['by_verdict']}",
+             "", "## Per source", "",
+             "| Source | First (PT) | Last (PT) | Span min | Calls | Errors | Test failed | Hook blocks | Killed | Long calls (>=10 min) |",
+             "|---|---|---|---|---|---|---|---|---|---|"]
+    for s in c["per_source"]:
+        lab = s["labels"]
+        lines.append(f"| {s['label']} | {_pst(s['first'])} | {_pst(s['last'])} | {s.get('span_min', 0)} | "
+                     f"{s['calls']} | {lab.get('error', 0)} | {lab.get('test-failed', 0)} | "
+                     f"{lab.get('hook-block', 0)} | {lab.get('killed', 0)} | {len(s['long_calls'])} |")
+    lines += ["", "## Events (chronological, PT)", ""]
+    for e in events:
+        d = e["detail"].replace("\n", " ").replace("|", "/")
+        lines.append(f"- {_pst(e['ts'])} [{e['source']}] {e['kind']}"
+                     f"{' (' + e['heavy'] + ')' if e.get('heavy') else ''}: {d[:220]}")
+    return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------- claims
+def _git(repo: Path, *args) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+
+
+def _sha256(p: Path) -> str:
+    return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+
+
+def extract_claims(text: str, top: set) -> tuple[set, set]:
+    shas, paths = set(), set()
+    for m in _SHA_RE.finditer(text):
+        s = m.group(1)
+        if not s.isdigit() and re.search(r"\d", s):
+            shas.add(s)
+    for tok in _TOKEN_RE.findall(text):
+        tok = tok.rstrip(".,;:")
+        if "/" in tok and tok.split("/", 1)[0] in top and not tok.endswith("/"):
+            paths.add(tok)
+    return shas, paths
+
+
+def package_problems(p: Path, repo: Path) -> list:
+    p = Path(p)
+    try:
+        rp = p.resolve()
+        inside = rp.is_relative_to(Path(repo).resolve())
+    except OSError:
+        return [f"package {p} cannot be read"]
+    if not rp.is_file():
+        return [f"package {p} is not a regular file"]
+    if not inside:
+        return [f"package {p} is not inside {repo}"]
+    if rp.stat().st_size == 0:
+        return [f"package {p} is empty"]
+    return []
+
+
+def claims(swarm: str, packages: list, repo: Path, ref: str, out: Path) -> dict:
+    probs = [x for p in packages for x in package_problems(Path(p), repo)]
+    if not packages or probs:
+        raise ValueError("; ".join(probs) or "no --package given")
+    top = {e.name for e in Path(repo).iterdir()}
+    shas, paths, pk = {}, {}, []
+    for p in packages:
+        rp = Path(p).resolve()
+        s, ps = extract_claims(rp.read_text(errors="replace"), top)
+        for x in s:
+            shas.setdefault(x, set()).add(rp.name)
+        for x in ps:
+            paths.setdefault(x, set()).add(rp.name)
+        pk.append({"path": str(rp), "sha256": _sha256(rp), "bytes": rp.stat().st_size})
+    if not shas and not paths:
+        raise ValueError("the packages name no sha and no repo path; nothing to check")
+    sha_rows = []
+    for s, where in sorted(shas.items()):
+        kind = _git(repo, "cat-file", "-t", s).stdout.strip()
+        reach = _git(repo, "merge-base", "--is-ancestor", s, ref).returncode == 0 if kind == "commit" else None
+        sha_rows.append({"sha": s, "in": sorted(where), "object": kind or "missing",
+                         f"reachable_from_{ref}": reach})
+    path_rows = [{"path": p, "in": sorted(w), "exists": (Path(repo) / p).exists()}
+                 for p, w in sorted(paths.items())]
+    res = {"tool": "swarm_retro", "kind": "claims", "swarm": swarm, "ref": ref, "repo": str(repo),
+           "ref_sha": _git(repo, "rev-parse", ref).stdout.strip(),
+           "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+           "packages": pk, "shas": sha_rows, "paths": path_rows,
+           "summary": {"shas": len(sha_rows),
+                       "sha_missing": sum(r["object"] == "missing" for r in sha_rows),
+                       "commits": sum(r["object"] == "commit" for r in sha_rows),
+                       "commits_on_ref": sum(bool(r.get(f"reachable_from_{ref}")) for r in sha_rows),
+                       "paths": len(path_rows),
+                       "paths_missing": sum(not r["exists"] for r in path_rows)}}
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "claims.json").write_text(json.dumps(res, indent=1))
+    md = [f"# Swarm {swarm} package claims checked", "",
+          f"Checked {res['checked_at']} against {ref} = {res['ref_sha'][:8]} in {repo}. Packages: "
+          + ", ".join(x["path"] for x in pk), "", f"Summary: {res['summary']}", "",
+          "| sha | object | on " + ref + " | named in |", "|---|---|---|---|"]
+    md += [f"| {r['sha']} | {r['object']} | {r.get(f'reachable_from_{ref}')} | {', '.join(r['in'])} |"
+           for r in sha_rows]
+    md += ["", "| path | exists | named in |", "|---|---|---|"]
+    md += [f"| {r['path']} | {r['exists']} | {', '.join(r['in'])} |" for r in path_rows]
+    (out / "claims.md").write_text("\n".join(md) + "\n")
+    return res
+
+
+# ---------------------------------------------------------------- which swarms happened
+def _now() -> datetime:
+    """Local time, offset-aware (one clock for the gate and the recount age; tests replace it)."""
+    return datetime.now().astimezone()
+
+
+def _today() -> date:
+    return _now().date()
+
+
+LATE_CUTOFF_HOUR = 12   # before noon, yesterday's stem is still the night's swarm
+
+
+def parse_stem(stem: str) -> tuple | None:
+    """'120426b' -> ('2026-12-04', 'b'); None when it is not a real date."""
+    m = _STEM_RE.match(str(stem or ""))
+    if not m:
+        return None
+    try:
+        iso = date(2000 + int(m.group(3)), int(m.group(1)), int(m.group(2))).isoformat()
+    except ValueError:
+        return None
+    return iso, m.group(4)
+
+
+def stem_of(key: tuple) -> str:
+    iso, letter = key
+    return iso[5:7] + iso[8:10] + iso[2:4] + letter
+
+
+def swarm_id(key: tuple) -> str:
+    iso, letter = key
+    return iso[5:7] + iso[8:10] + letter
+
+
+def _folder_key(name: str, today: date) -> tuple | None:
+    m = _FOLDER_RE.match(name)
+    if not m:
+        return None
+    digits, letter = m.group(2), m.group(3).lower()
+    if len(digits) == 6:
+        k = parse_stem(digits + letter)
+        return k
+    mm, dd = int(digits[:2]), int(digits[2:])
+    for year in (today.year, today.year - 1):
+        try:
+            d = date(year, mm, dd)
+        except ValueError:
+            return None
+        if d <= today:
+            return d.isoformat(), letter
+    return None
+
+
+def swarm_folders(root: Path, today: date | None = None) -> dict:
+    """swarm key (iso date, letter) -> folders and ledger rows that show the swarm ran."""
+    today = today or _today()
+    found = defaultdict(list)
+    out = Path(root) / "output"
+    if out.is_dir():
+        for d in out.iterdir():
+            if not d.is_dir():
+                continue
+            k = _folder_key(d.name, today)
+            if k is None:
+                continue
+            if d.name.lower().startswith("overnight") and not (d / "brief.md").is_file():
+                continue    # a working folder (retro files, staging), not a swarm
+            found[k].append(d)
+    for row in read_launches(root):
+        k = parse_stem(row.get("stem"))
+        if k:
+            found.setdefault(k, [])
+    return dict(found)
+
+
+def read_launches(root: Path) -> list:
+    p = Path(root) / LAUNCH_LEDGER
+    return [d for _, _, d in _iter_jsonl(p)] if p.is_file() else []
+
+
+def record_launch(root: Path, stem: str, via: str) -> dict:
+    row = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "stem": stem, "via": via}
+    p = Path(root) / LAUNCH_LEDGER
+    p.parent.mkdir(parents=True, exist_ok=True)
+    import inbox_lock
+    with inbox_lock.file_lock(p):
+        with open(p, "a") as f:
+            f.write(json.dumps(row) + "\n")
+    return row
+
+
+def retro_path(root: Path, key: tuple, folders: list = ()) -> Path | None:
+    stem = stem_of(key)
+    cands = [Path(root) / "output" / f"{k}-{stem}" / RETRO_FILE for k in ("swarm", "overnight")]
+    cands += [Path(f) / RETRO_FILE for f in folders]
+    for p in cands:
+        if p.is_file():
+            return p
+    return None
+
+
+# ---------------------------------------------------------------- the record and its check
+def _field(text: str, name: str) -> str | None:
+    """The value of a RETRO.md header line 'Name: value' (not memory frontmatter)."""
+    for line in text.splitlines():
+        if line.startswith(name + ":"):
+            return line[len(name) + 1:].strip() or None
+    return None
+
+
+def _section(text: str, heading: str) -> str:
+    m = re.search(rf"^## {re.escape(heading)}\s*$(.*?)(?=^## |\Z)", text, re.M | re.S)
+    return m.group(1) if m else ""
+
+
+def _table_rows(section: str) -> list:
+    t = [ln for ln in section.splitlines() if ln.strip().startswith("|")]
+    return [[c.strip() for c in ln.strip().strip("|").split("|")] for ln in t[2:]] if len(t) >= 2 else []
+
+
+def _artifact(text: str, field: str, kind: str, sid: str, root: Path) -> tuple[list, dict | None]:
+    v = _field(text, field)
+    if not v:
+        return [f"no '{field}: `<path>` sha256:<hex>' line"], None
+    m = re.match(r"`([^`]+)`\s+sha256:([0-9a-f]{64})$", v)
+    if not m:
+        return [f"{field} line is not '`<path>` sha256:<64 hex>': {v[:120]}"], None
+    p = Path(m.group(1))
+    p = p if p.is_absolute() else Path(root) / p
+    if not p.is_file():
+        return [f"{field} file {m.group(1)} does not exist"], None
+    if _sha256(p) != m.group(2):
+        return [f"{field} file {m.group(1)} does not match its recorded sha256"], None
+    try:
+        d = json.loads(p.read_text())
+    except json.JSONDecodeError:
+        return [f"{field} file {m.group(1)} is not JSON written by swarm_retro.py"], None
+    if d.get("tool") != "swarm_retro" or d.get("kind") != kind or d.get("swarm") != sid:
+        return [f"{field} file {m.group(1)} is not swarm_retro {kind} output for swarm {sid}"], None
+    return [], d
+
+
+def evidence_problems(d: dict, key: tuple, recount: bool = True) -> list:
+    """Evidence is accepted only as a recount of real transcripts (Codex F1, Grok F2, red team P0 2-3)."""
+    probs = []
+    try:
+        since, until = to_utc(d["window"][0]), to_utc(d["window"][1])
+        args = d["args"]
+    except (KeyError, IndexError, TypeError, ValueError):
+        return ["evidence has no window or args (run swarm_retro.py evidence)"]
+    probs += [f"evidence {x}" for x in window_problems(since, until)]
+    sdate = date.fromisoformat(key[0])
+    if not (sdate - timedelta(days=1) <= since.date() <= sdate + timedelta(days=1)):
+        probs.append(f"evidence window starts {since.date()}, not within a day of the swarm date {key[0]}")
+    if not d.get("org_sources") or not d.get("tool_calls"):
+        probs.append("evidence read no org transcript record or no tool call")
+    if probs or not recount:
+        return probs
+    if _now().astimezone(timezone.utc) - until > timedelta(days=RECOUNT_DAYS):
+        return probs   # transcripts may be cleaned up by now; the recount ran while it could
+    tr = args.get("transcript") or []
+    missing = [t for t in tr if not Path(t).is_file()]
+    if missing or not tr:
+        return [f"evidence transcript(s) no longer on disk: {missing or 'none named'}"]
+    bad = transcript_problems(tr)
+    if bad:
+        return [f"evidence {x}" for x in bad]
+    col = collect(d["swarm"], since, until, tr, Path(args["project_dir"]) if args.get("project_dir") else None,
+                  bool(args.get("discover")), args.get("workflow") or [], args.get("agents") or [], ())
+    # Classification can improve after a retro is written; the counts it does not touch must hold.
+    want = {k: d.get(k) for k in ("sources", "org_sources", "tool_calls", "tool_results")}
+    got = {k: col["summary"][k] for k in want}
+    if got != want:
+        diff = {k: (want[k], got[k]) for k in want if want[k] != got[k]}
+        probs.append(f"evidence does not match a recount of its own transcripts and window: {diff}")
+    return probs
+
+
+def claims_problems(d: dict) -> list:
+    pk = d.get("packages") or []
+    if not pk or not isinstance(pk, list):
+        return ["claims names no package"]
+    probs = []
+    for x in pk:
+        p = Path(x.get("path", "")) if isinstance(x, dict) else Path(str(x))
+        if not p.is_file() or p.stat().st_size == 0:
+            probs.append(f"claims package {p} is missing or empty")
+        elif isinstance(x, dict) and _sha256(p) != x.get("sha256"):
+            probs.append(f"claims package {p} changed since claims ran; rerun claims")
+    if not (d.get("summary") or {}).get("shas") and not (d.get("summary") or {}).get("paths"):
+        probs.append("claims found no sha and no path")
+    return probs
+
+
+def _rule_ok(cell: str, root: Path, memory_dir: Path) -> str | None:
+    """'memory' or 'repo' when the cell names one existing rule file, else None."""
+    c = cell.strip().strip("`").strip()
+    if _MEMORY_NAME_RE.match(c):
+        return "memory" if (Path(memory_dir) / c).is_file() else None
+    if c.startswith("/") or ".." in c.split("/") or c.endswith("/"):
+        return None
+    if ("/" in c or c == "CLAUDE.md") and (Path(root) / c).is_file():
+        return "repo"
+    return None
+
+
+def _where_ok(cell: str, root: Path) -> bool:
+    """Some token names an existing repo file: a path, or a root-level file such as README.md."""
+    for tok in re.findall(r"[\w.\-/]+", cell):
+        tok = tok.rstrip(".")
+        if (("/" in tok or "." in tok) and ".." not in tok.split("/") and not tok.startswith("/")
+                and (Path(root) / tok).is_file()):
+            return True
+    return False
+
+
+def _lesson(root: Path, sid: str, n: int) -> dict | None:
+    f = Path(root) / "output" / f"lessons-{sid}" / "lessons.jsonl"
+    if not f.is_file():
+        return None
+    lines = f.read_text().splitlines()
+    if n < 1 or n > len(lines):
+        return None
+    try:
+        row = json.loads(lines[n - 1])
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(row, dict) or row.get("type") == "dispose":
+        return None
+    try:
+        import swarm_lessons_write as sw
+        if sw.validate(row):
+            return None
+    except ImportError:
+        return None
+    return row if row.get("swarm") == sid else None
+
+
+def carries_count(text: str, n: int) -> bool:
+    """`text` states the number n, as 2076 or 2,076, not as part of a larger number."""
+    return bool(re.search(rf"(?<![\d,])(?:{n:,}|{n})(?!\d|,\d)", text))
+
+
+def check_text(text: str, sid: str, root: Path, memory_dir: Path, key: tuple | None = None,
+               recount: bool = True) -> list:
+    """Every reason this RETRO.md text does not count as a retro of swarm `sid`."""
+    problems = []
+    key = key or (f"{date.today().year}-{sid[:2]}-{sid[2:4]}", sid[4:])
+    if (_field(text, "Swarm") or "").strip("`* ") != sid:
+        problems.append(f"no 'Swarm: {sid}' line")
+    p, ev = _artifact(text, "Evidence", "evidence", sid, root)
+    problems += p
+    if ev is not None:
+        problems += evidence_problems(ev, key, recount)
+    p, cl = _artifact(text, "Claims", "claims", sid, root)
+    problems += p
+    if cl is not None:
+        problems += claims_problems(cl)
+    for h in ("Timeline", "Promised vs true", "Failures", "Corrections not built"):
+        if not re.search(rf"^## {re.escape(h)}\s*$", text, re.M):
+            problems.append(f"missing heading '## {h}'")
+    if ev is not None:
+        n = ev.get("tool_calls")
+        tl = _section(text, "Timeline")
+        if n is None or not carries_count(tl, n):
+            problems.append(f"'## Timeline' does not carry the evidence's tool call count ({n})")
+    rows = _table_rows(_section(text, "Promised vs true"))
+    if not rows or not all(r and _HOLDS_RE.match(r[-1]) for r in rows):
+        problems.append(f"'## Promised vs true' needs at least one row whose last cell starts with "
+                        f"{' | '.join(HOLDS)}")
+    fs_text = _section(text, "Failures")
+    table = [ln for ln in fs_text.splitlines() if ln.strip().startswith("|")]
+    if len(table) < 2:
+        problems.append("'## Failures' has no table")
+        return problems
+    header = [c.strip() for c in table[0].strip().strip("|").split("|")]
+    if tuple(header) != FAILURE_COLUMNS:
+        problems.append(f"'## Failures' header must be | {' | '.join(FAILURE_COLUMNS)} |")
+        return problems
+    body = table[2:]
+    if not body:
+        m = re.search(r"^None found:\s*(.{20,})$", fs_text, re.M)
+        if not m:
+            problems.append("'## Failures' has no rows; write 'None found: <why, 20+ chars>' if so")
+        return problems
+    refs_used = {}
+    for line in body:
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) != len(FAILURE_COLUMNS):
+            problems.append(f"failure row has {len(cells)} cells, not {len(FAILURE_COLUMNS)}: {line[:80]}")
+            continue
+        row = dict(zip(FAILURE_COLUMNS, cells))
+        rid = row["ID"] or "?"
+        if re.search(r"<[^<>]+>", line):
+            problems.append(f"{rid}: unfilled placeholder")
+        if not _DENOM_RE.search(row["Count"]):
+            problems.append(f"{rid}: Count needs a number and its denominator ('N of M')")
+        if row["Root cause"] not in ROOT_CAUSES:
+            problems.append(f"{rid}: root cause {row['Root cause']!r} is not one of {', '.join(ROOT_CAUSES)}")
+        rule_kind = None
+        if row["Rule broken"] != "GAP":
+            rule_kind = _rule_ok(row["Rule broken"], root, memory_dir)
+            if rule_kind is None:
+                problems.append(f"{rid}: rule {row['Rule broken'][:60]!r} is not one existing memory "
+                                f"file name or repo file; name one or write GAP")
+        if row["Tier"] not in TIERS:
+            problems.append(f"{rid}: tier {row['Tier']!r} is not one of {', '.join(TIERS)}")
+        elif row["Tier"] == "none":
+            if not _REOPEN_RE.match(row["Where it lives"]):
+                problems.append(f"{rid}: tier none needs 'REOPEN when <condition with a number> -> "
+                                f"<gate|schema|record|import> <file>' under Where it lives")
+        elif not _where_ok(row["Where it lives"], root):
+            problems.append(f"{rid}: Where it lives names no existing file for a {row['Tier']} correction")
+        refs = _LEDGER_REF_RE.findall(row["Ledger"])
+        if not refs:
+            problems.append(f"{rid}: Ledger names no lessons-{sid}/lessons.jsonl:<line>")
+        for lsid, n in refs:
+            if lsid != sid:
+                problems.append(f"{rid}: lessons-{lsid} is another swarm's file; cite lessons-{sid}")
+                continue
+            if (lsid, n) in refs_used:
+                problems.append(f"{rid}: lessons-{lsid}/lessons.jsonl:{n} is already cited by {refs_used[(lsid, n)]}")
+            refs_used[(lsid, n)] = rid
+            lr = _lesson(root, lsid, int(n))
+            if lr is None:
+                problems.append(f"{rid}: lessons-{lsid}/lessons.jsonl:{n} is not a valid lesson row of swarm {sid}")
+                continue
+            if rule_kind == "memory" and lr.get("rule") != row["Rule broken"].strip("` "):
+                problems.append(f"{rid}: lesson :{n} does not carry rule {row['Rule broken']} (so no bump would follow)")
+            if row["Rule broken"] == "GAP" and not lr.get("new_rule"):
+                problems.append(f"{rid}: a GAP needs a lesson row with --new-rule; :{n} has none")
+    return problems
+
+
+def check(sid_or_key, root: Path, memory_dir: Path, today: date | None = None,
+          recount: bool = True) -> list:
+    folders = swarm_folders(root, today)
+    key = sid_or_key
+    if isinstance(key, str):
+        match = [k for k in folders if swarm_id(k) == key or stem_of(k) == key]
+        if not match:
+            return [f"no swarm {key} under output/ or in {LAUNCH_LEDGER}"]
+        key = max(match)
+    p = retro_path(root, key, folders.get(key, []))
+    sid = swarm_id(key)
+    if p is None:
+        return [f"swarm {sid} has no retro: write output/swarm-{stem_of(key)}/{RETRO_FILE} from "
+                f"framework/templates/swarm-retro.md"]
+    rel = p.relative_to(root) if p.is_relative_to(root) else p
+    return [f"{rel}: {x}" for x in check_text(p.read_text(), sid, root, memory_dir, key, recount)]
+
+
+def default_memory_dir() -> Path:
+    """The live memory tier, as memory_write derives it (one definition)."""
+    import memory_write
+    return memory_write.default_memory_dir()
+
+
+def due(root: Path, memory_dir: Path, exclude: tuple | None = None, today: date | None = None) -> dict:
+    """Swarm id -> problems, for every swarm since RETRO_REQUIRED_FROM except `exclude`."""
+    out = {}
+    for key in sorted(swarm_folders(root, today)):
+        if key[0] < RETRO_REQUIRED_FROM or key == exclude:
+            continue
+        probs = check(key, root, memory_dir, today)
+        if probs:
+            out[swarm_id(key)] = probs
+    return out
+
+
+def gate_problems(stem: str | None, root: Path, memory_dir: Path | None = None,
+                  now: datetime | None = None, lessons: bool = True, name_rule: bool = True) -> list:
+    """Every reason a swarm named swarm-<stem> may not start now; [] lets it start.
+
+    The stem must be a real date: today, or yesterday before LATE_CUTOFF_HOUR local (a swarm runs
+    past midnight). Only that swarm's own retro is excused; every other swarm since
+    RETRO_REQUIRED_FROM must have one, whatever date it carries (red team P0 1: older, impossible
+    or reused names). stem None (an undated brief) excuses nothing. name_rule False (brief_check,
+    which also validates old briefs): a stale stem excuses nothing but is not itself a problem."""
+    now = now or _now()
+    today = now.date()
+    memory_dir = memory_dir or default_memory_dir()
+    probs, key = [], None
+    if stem is not None:
+        key = parse_stem(str(stem).strip().lower())
+        allowed = {today} | ({today - timedelta(days=1)} if now.hour < LATE_CUTOFF_HOUR else set())
+        if key is None:
+            if name_rule:
+                probs.append(f"swarm name {stem!r} has no valid MMDDYY[x] date; name it swarm-"
+                             f"{today:%m%d%y} (with a letter for a second swarm today)")
+        elif date.fromisoformat(key[0]) not in allowed:
+            if name_rule:
+                probs.append(f"swarm name carries {key[0]}; a swarm started now is named with "
+                             f"today's date ({today:%m%d%y})")
+            key = None
+    for sid, ps in due(root, memory_dir, key, today).items():
+        probs.append(f"swarm {sid} has no passing retro ({len(ps)} problem(s); first: {ps[0]}). Run "
+                     f"PYTHONIOENCODING=utf-8 python3 tools/swarm_retro.py check --swarm {sid} and "
+                     f"follow framework/templates/swarm-retro.md")
+    if lessons:
+        import launch_swarm
+        brief = Path(root) / "output" / f"swarm-{stem_of(key) if key else f'{today:%m%d%y}'}" / "brief.md"
+        probs += launch_swarm.lesson_problems(brief, Path(root))
+    return probs
+
+
+def launch_problems(key: tuple | None, root: Path, memory_dir: Path | None = None,
+                    now: datetime | None = None) -> list:
+    """For launch_swarm.brief_check: gate_problems without the lesson part (brief_check runs
+    lesson_problems itself). A brief folder that is undated, or dated other than today (or
+    yesterday before noon), excuses no swarm."""
+    return gate_problems(stem_of(key) if key else None, root, memory_dir, now, lessons=False,
+                        name_rule=False)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    e = sub.add_parser("evidence")
+    e.add_argument("--swarm", required=True)
+    e.add_argument("--since", required=True)
+    e.add_argument("--until", required=True)
+    e.add_argument("--transcript", action="append", required=True)
+    e.add_argument("--workflow", action="append", default=[])
+    e.add_argument("--agents", action="append", default=[])
+    e.add_argument("--project-dir", type=Path, default=None)
+    e.add_argument("--no-discover", action="store_true")
+    e.add_argument("--repo", type=Path, default=None)
+    e.add_argument("--out", type=Path, required=True)
+    e.add_argument("--no-run-metrics", action="store_true")
+    c = sub.add_parser("claims")
+    c.add_argument("--swarm", required=True)
+    c.add_argument("--package", action="append", required=True)
+    c.add_argument("--repo", type=Path, default=None)
+    c.add_argument("--ref", default="main")
+    c.add_argument("--out", type=Path, required=True)
+    k = sub.add_parser("check")
+    k.add_argument("--swarm", required=True)
+    k.add_argument("--root", type=Path, default=None)
+    k.add_argument("--memory-dir", type=Path, default=None)
+    g = sub.add_parser("gate")
+    g.add_argument("--stem", default=None)
+    g.add_argument("--via", default="workflow")
+    g.add_argument("--record", action="store_true")
+    g.add_argument("--root", type=Path, default=None)
+    g.add_argument("--memory-dir", type=Path, default=None)
+    d = sub.add_parser("due")
+    d.add_argument("--root", type=Path, default=None)
+    d.add_argument("--memory-dir", type=Path, default=None)
+    a = ap.parse_args(argv)
+
+    from vault_paths import main_checkout
+    main_root = main_checkout(REPO_ROOT).resolve()
+    try:
+        if a.cmd == "evidence":
+            res = evidence(a.swarm, to_utc(a.since), to_utc(a.until), a.transcript, a.workflow,
+                           (a.repo or main_root), a.out, a.agents, not a.no_run_metrics,
+                           a.project_dir, not a.no_discover)
+            print(json.dumps({"status": "ok", "out": str(a.out), "sources": res["sources"],
+                              "tool_calls": res["tool_calls"], "events_by_kind": res["events_by_kind"]}))
+            return 0
+        if a.cmd == "claims":
+            res = claims(a.swarm, a.package, (a.repo or main_root).resolve(), a.ref, a.out)
+            print(json.dumps({"status": "ok", "out": str(a.out), "summary": res["summary"]}))
+            return 0
+    except ValueError as exc:
+        print(json.dumps({"status": "error", "message": str(exc)}))
+        return 2
+    root = (a.root or main_root).resolve()
+    mem = a.memory_dir or default_memory_dir()
+    if a.cmd == "check":
+        probs = check(a.swarm, root, mem)
+        print(json.dumps({"status": "ok" if not probs else "problems", "swarm": a.swarm, "problems": probs}))
+        return 1 if probs else 0
+    if a.cmd == "gate":
+        probs = gate_problems(a.stem, root, mem)
+        stem = (a.stem or "").strip().lower()
+        rec = record_launch(root, stem, a.via) if (a.record and not probs and stem) else None
+        print(json.dumps({"status": "ok" if not probs else "refused", "stem": a.stem,
+                          "problems": probs, "recorded": rec}))
+        return 1 if probs else 0
+    res = due(root, mem)
+    print(json.dumps({"status": "ok" if not res else "due", "due": res}))
+    return 1 if res else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

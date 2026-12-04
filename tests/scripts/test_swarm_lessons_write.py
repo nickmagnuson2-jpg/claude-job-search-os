@@ -507,3 +507,29 @@ def test_add_accepts_a_bump_whose_fire_is_recorded(tmp_path):
     assert code == 0 and out["action"] == "added", p.stdout + p.stderr
     (r,) = rows(tmp_path)
     assert r["disposition"]["kind"] == "bump"
+
+
+# --- retro-1204 (red team P1 1): a new-rule disposition is refused until the rule file exists, so
+# a GAP cannot read as closed while no rule was written. ---
+def test_dispose_new_rule_needs_the_rule_file(tmp_path):
+    run(NEW, tmp_path)
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    args = ["--memory-dir", str(mem), "dispose", "--swarm", "1202", "--line", "1",
+            "--session", "proj-a1-abc123", "--disposition", "new-rule", "--detail",
+            "feedback_count_needs_denominator.md"]
+    code, out, _ = run(args, tmp_path)
+    assert code == 1 and "does not exist" in out["reasons"][0]
+    (mem / "feedback_count_needs_denominator.md").write_text("rule\n", encoding="utf-8")
+    assert run(args, tmp_path)[0] == 0
+
+
+def test_add_with_a_new_rule_disposition_needs_the_rule_file(tmp_path):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    args = ["--memory-dir", str(mem)] + GOOD + ["--disposition", "new-rule", "--detail",
+                                                "feedback_new_thing.md"]
+    code, out, _ = run(args, tmp_path)
+    assert code == 1 and any("does not exist" in r for r in out["reasons"])
+    (mem / "feedback_new_thing.md").write_text("rule\n", encoding="utf-8")
+    assert run(args, tmp_path)[0] == 0

@@ -306,6 +306,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `learning_ledger.py` | one record shape across every lane the learning loop captures into. |
 | `learning_state.py` | the one definition of every learning-loop state. |
 | `swarm_lessons_write.py` | the one writer of output/lessons-<swarm>/lessons.jsonl: `add` refuses a lesson row without the schema, `check` validates every row; learning_ledger reads the file as its swarm-lessons lane. |
+| `swarm_retro.py` | the evidence half of an overnight-swarm retro, its check, and the launch gate: `evidence` (timeline, counts, hook blocks, killed runs, ledgers from the org transcript, its agents and its headless review sessions), `claims` (shas and paths in the morning package), `check` (RETRO.md per framework/templates/swarm-retro.md; the evidence is recounted), `gate` (the launch decision; check_swarm_retro.py and launch_swarm call it), `due`. Stated scope in its docstring. |
 | `ruling_action_probe.py` | read-only: owner rulings older than 24 hours that no to-do or pipeline row cites by key (`Q<n>` or `<workstream>@<stamp>`). `/standup` prints its one line through `standup_collect`. |
 | `memory_frontmatter.py` | the one reader and the one validating writer of memory-rule frontmatter. |
 | `memory_prepass.py` | the deterministic stage of the memory-mining pipeline. |

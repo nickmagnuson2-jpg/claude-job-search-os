@@ -827,10 +827,11 @@ def test_a_disposed_jsonl_row_reads_closed_in_summary(tmp_path):
     mem.mkdir()
     _seed_jsonl(tmp_path)
     assert _summary(tmp_path, mem)["open"] == 1
+    (mem / "feedback_count_needs_denominator.md").write_text("rule\n")   # new-rule needs the file
     code, out = _cli(_LL, "dispose", "--repo-root", tmp_path, "--lane", "swarm-lessons",
                      "--ref", "output/lessons-1202/lessons.jsonl:1", "--session",
                      "proj-a1-abc123", "--disposition", "new-rule", "--detail",
-                     "feedback_count_needs_denominator.md")
+                     "feedback_count_needs_denominator.md", "--memory-dir", mem)
     assert code == 0, out
     s = _summary(tmp_path, mem)
     assert s["open"] == 0 and s["promoted"] == 1 and s["records"] == 1

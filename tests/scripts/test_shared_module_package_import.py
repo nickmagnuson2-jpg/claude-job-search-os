@@ -72,6 +72,7 @@ TOOLS = (
     "check_sendmessage_checkin",
     "check_stale_file_claim",
     "check_status_query_verification",
+    "check_swarm_retro",
     "check_table_integrity",
     "check_todo_write_kwargs",
     "check_unquoted_glob",

@@ -54,7 +54,18 @@ addresses `finding_write.py set` accepts. Known limits, accepted by the org 2026
 THE PROMPT each window starts with is written here (section_prompt), including the logging
 block, so that text has one copy.
 
-ADOPTION IS NOT ENFORCED: a swarm opened by hand skips all of this.
+THE RETRO CHECK (2026-12-04). Every earlier swarm since swarm_retro.RETRO_REQUIRED_FROM must
+have an output/swarm-MMDDYY[x]/RETRO.md that passes `tools/swarm_retro.py check`
+(framework/templates/swarm-retro.md is its shape). retro_problems() calls
+swarm_retro.launch_problems; only a brief dated today (or yesterday before noon) excuses its own
+swarm, so an old or impossible folder name excuses nothing.
+
+ADOPTION: a swarm opened by hand skips all of this. A swarm launched with the Workflow tool
+skipped it on 2026-12-03 (swarm-120326: no brief, no review, 95 undisposed lessons of 1202).
+tools/check_swarm_retro.py is the Workflow hook that runs the same gate (swarm_retro.py gate); it
+is on this branch but is wired only once the owner applies the staged settings.patch, and only in
+checkouts whose .claude/settings.json carries it. Agent fan-out and headless `claude -p` launches
+are not covered (swarm_retro.py STATED SCOPE).
 
 Usage:
   PYTHONIOENCODING=utf-8 python3 tools/launch_swarm.py output/overnight-<MMDDYY>/brief.md --org <name> [--dry-run] [SECTION ...]
@@ -732,7 +743,17 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
         problems.append(f"unfilled placeholder(s): {', '.join(found[:8])}")
     problems += review_check(raw, LEDGER_ROOT if ledger_root is None else ledger_root, path.resolve())
     problems += lesson_problems(path, root)
+    problems += retro_problems(path, root)
     return problems
+
+
+def retro_problems(brief: Path, root: Path) -> list:
+    """One problem per earlier swarm (since swarm_retro.RETRO_REQUIRED_FROM) whose RETRO.md is
+    missing or fails swarm_retro.check (owner, 2026-12-04: "a codified retro template ... wired
+    in correctly"). The check lives in swarm_retro, imported, so the Workflow hook
+    (check_swarm_retro.py, via `swarm_retro.py gate`) and this launcher read one definition."""
+    import swarm_retro
+    return swarm_retro.launch_problems(launch_key(brief), Path(root))
 
 
 def section_prompt(section: Section, org: str, brief_rel: str) -> str:
@@ -859,6 +880,13 @@ def main(argv=None) -> int:
         brief_rel = str(brief_abs.relative_to(repo))
     except ValueError:
         brief_rel = str(brief_abs)
+    if not a.dry_run:
+        # The launch ledger swarm_retro.due reads, so a renamed or removed folder still owes a
+        # retro (Grok fix-round F2). The Workflow hook records its launches the same way.
+        key = launch_key(brief_abs)
+        if key:
+            import swarm_retro
+            swarm_retro.record_launch(repo, swarm_retro.stem_of(key), "launch_swarm")
     prompts = brief_abs.parent / "prompts"
     prompts.mkdir(exist_ok=True)
     print(write_org_cron(prompts, a.org, repo, brief_abs, brief_rel))
