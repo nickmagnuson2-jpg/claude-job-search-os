@@ -181,7 +181,7 @@ def test_a_target_dry_run_takes_no_lock(root, monkeypatch, capsys):
 
 # --- no deadlock: accept and all three writers at once, 200 times -----------------------
 
-def test_accept_and_all_three_writers_at_once_never_deadlock(root):
+def test_accept_and_all_three_writers_at_once_never_deadlock(root, monkeypatch):
     """The lock-order argument (title_cut_ruling.accept docstring) run for real: one
     multi-lock holder in a fixed order plus three single-lock writers. Each writer rewrites
     its file with the same content, so accept's list never changes and every accept
@@ -191,6 +191,16 @@ def test_accept_and_all_three_writers_at_once_never_deadlock(root):
     targets = root / "data" / "scan-targets.yaml"
     targets_body = targets.read_text()
     errors, codes = [], []
+    # The store writes the page makes: _record_scan(write=True) on a scan not yet present.
+    store_writes = []
+    real_record = fs._record_scan
+
+    def counting(root_, scanned_at, keys, carry, write):
+        got = real_record(root_, scanned_at, keys, carry, write)
+        if write and not got["present"]:
+            store_writes.append(scanned_at)
+        return got
+    monkeypatch.setattr(fs, "_record_scan", counting)
 
     def scanner():
         for _ in range(200):
@@ -198,10 +208,18 @@ def test_accept_and_all_three_writers_at_once_never_deadlock(root):
                 sc.write_queue_payload(root, queue_body)
 
     def page():
-        for _ in range(200):
-            got = fs.record_scan(root, SCAN, [], lock_timeout=30)
-            if got["error"]:
-                errors.append(got["error"])
+        try:
+            for i in range(200):
+                # An older scan not yet in the store each time (Codex 2026-12-03 F1:
+                # recording SCAN again found it present and never wrote). Not present, so
+                # record_scan writes under the store lock; KEEP_SCANS prunes the old key
+                # again, so SCAN's previous scan (PREV) and accept's list never change.
+                old = f"2025-{1 + i // 28:02d}-{1 + i % 28:02d}T00:00:00+00:00"
+                got = fs.record_scan(root, old, [], lock_timeout=30)
+                if got["error"]:
+                    errors.append(got["error"])
+        except Exception as e:  # a thread's exception does not fail the test by itself
+            errors.append(repr(e))
 
     # A rewrite moves the file's mtime past the store's, and accept then refuses, rightly,
     # with "scan-targets.yaml changed after the page showed this scan". So the writer puts
@@ -237,6 +255,8 @@ def test_accept_and_all_three_writers_at_once_never_deadlock(root):
     assert len(codes) == 200 and codes[0] == 0 and set(codes[1:]) == {1}, sorted(set(codes))
     lines = [json.loads(ln) for ln in tcr.accepts_path(root).read_text().splitlines()]
     assert sum(ln["ruling"] == tcr.RECEIPT for ln in lines) == 1
+    assert set(json.loads(fs.scans_path(root).read_text())) == {FIRST, PREV, SCAN}
+    assert len(store_writes) == 200, len(store_writes)
     assert time.monotonic() - t0 < 120
 
 
