@@ -180,7 +180,8 @@ def test_a_second_folders_bump_on_the_same_rule_counts_the_first(tmp_path, mem):
 @pytest.mark.parametrize("shape", ["no_occurrences", "string_occurrences", "negative",
                                    "no_frontmatter", "bad_yaml", "no_number_at_two",
                                    "accepts", "terminal_no_number", "closed_no_number",
-                                   "bool_occurrences"])
+                                   "bool_occurrences", "flow_metadata", "quoted_key",
+                                   "anchor", "commented_count"])
 def test_fire_refusal_agrees_with_record_fire(tmp_path, mem, shape, monkeypatch):
     """The predictor and the writer, on the same file: refusal iff record_fire refuses."""
     import memory_frontmatter as mf
@@ -197,6 +198,17 @@ def test_fire_refusal_agrees_with_record_fire(tmp_path, mem, shape, monkeypatch)
         "closed_no_number": lambda: rule(mem, "feedback_a.md", occ="1", reopen_at=None,
                                          promoted="hook, 2026-11-01"),
         "bool_occurrences": lambda: rule(mem, "feedback_a.md", occ="true"),
+        # Shapes only the writer's re-read refuses (mutation survivor, 2026-12-04): each reads
+        # cleanly and has a count and a reopen_at, and the rewrite does not re-read the same.
+        "flow_metadata": lambda: rule(mem, "feedback_a.md", raw='---\nname: a\nmetadata: '
+                                      '{occurrences: 1, reopen_at: 3, promoted: "no"}\n---\nb\n'),
+        "quoted_key": lambda: rule(mem, "feedback_a.md", raw='---\nname: a\nmetadata:\n'
+                                   '  "occurrences": 1\n  reopen_at: 3\n  promoted: "no"\n---\nb\n'),
+        "anchor": lambda: rule(mem, "feedback_a.md", raw='---\nname: a\nmetadata:\n'
+                               '  occurrences: &n 1\n  reopen_at: 3\n  last: *n\n'
+                               '  promoted: "no"\n---\nb\n'),
+        "commented_count": lambda: rule(mem, "feedback_a.md", raw='---\nname: a\noccurrences: 1 # c\n'
+                                        'reopen_at: 3\npromoted: "no"\n---\nb\n'),
     }[shape]()
     predicted = ll.fire_refusal(p)
     copy = tmp_path / "copy" / p.name
@@ -508,3 +520,33 @@ def test_r2_a_duplicate_same_swarm_row_disposes_after_the_first_bump(tmp_path, m
     assert [b["disposition"] for b in out["bumped"]] == ["disposed"]
     assert [d["disposition"] for d in out["disposed"]] == ["disposed"]
     assert out["refused"] == []
+
+
+
+# --- mutation survivors at b4d814e2 (2026-12-04) ---
+
+def test_m_fire_refusal_returns_an_empty_list_when_the_writer_accepts(mem):
+    assert ll.fire_refusal(rule(mem, "feedback_a.md", occ="1", reopen_at="3")) == []
+
+
+def test_m_a_frontmatter_defect_is_reported_as_the_defect(mem):
+    why = ll.fire_refusal(rule(mem, "feedback_a.md", raw="no block here\n"))
+    assert len(why) == 1 and why[0].startswith("frontmatter: no_frontmatter")
+
+
+@pytest.mark.parametrize("shape", ["flow_metadata", "anchor"])
+def test_m_a_shape_only_the_re_read_refuses_is_never_proposed(tmp_path, mem, shape):
+    raw = {"flow_metadata": '---\nname: feedback_a\nmetadata: {occurrences: 1, reopen_at: 3, '
+                            'promoted: "no"}\n---\nb\n',
+           "anchor": '---\nname: feedback_a\nmetadata:\n  occurrences: &n 1\n  reopen_at: 3\n'
+                     '  last: *n\n  promoted: "no"\n---\nb\n'}[shape]
+    rule(mem, "feedback_a.md", raw=raw)
+    repo = tmp_path / "repo"
+    md(repo, "lessons-1128", "a.md", "Last updated: 2026-11-28\n\n1. **Fire.** feedback_a.md fired.\n")
+    r = states(repo, mem)["output/lessons-1128/a.md#1"]
+    assert r["state"] == "to_nick" and "re-read" in r["reason"]
+
+
+@pytest.mark.parametrize("at", ["2026-13-45", "2026-02-30T00:00:00+00:00"])
+def test_m_a_row_date_that_is_not_a_calendar_day_has_no_swarm_date(at):
+    assert ll.swarm_date("1202", at) == ""

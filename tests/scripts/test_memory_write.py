@@ -615,3 +615,18 @@ def test_Q97_a_rule_with_no_reopen_at_is_never_proposed(tmp_path, mem):
     assert out["bumped"] == [] and out["refused"] == []
     assert "reopen_at" in out["to_nick"][0]["why"]
     assert text(mem) == RULE
+
+
+
+def test_bump_from_lessons_refuses_to_write_when_the_switch_is_off(mem, swarm, monkeypatch, capsys):
+    """Kills the AUTO_BUMP_ENABLED refusal survivors (mutation at b4d814e2, 2026-12-04): off
+    means a refusal with exit 1 and no write; the dry run still plans."""
+    sys.path.insert(0, str(REPO / "tools"))
+    import memory_write as mw
+    before = text(mem)
+    monkeypatch.setattr(mw, "AUTO_BUMP_ENABLED", False)
+    monkeypatch.setenv("CLAUDECODE", "1")
+    assert mw.main(["--memory-dir", str(mem), "bump-from-lessons", "--repo-root", str(swarm)]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["action"] == "refused" and "not enabled" in out["reasons"][0]
+    assert text(mem) == before
