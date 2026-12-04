@@ -35,3 +35,11 @@ def test_sm30_blocked_push_checks_ownership_before_committing_unauthored_files()
     assert "output/swarm-*/brief.md" in step
     assert "no ownership\n   claim found in output/ data/" in step
     assert 'before asking "commit it?"' in step
+
+
+# --- SM-28: every family the gate names runs from round 1 (/verify) ---
+
+def test_sm28_all_required_families_run_in_round_one():
+    step0 = _between(_skill("verify"), "0. **Choose reviewers against the `GATE:` line", "0b. **State the stopping rule")
+    assert "**Run every family the gate names in\n   round 1, on the same target (mandatory).**" in step0
+    assert "Do not run one model until it converges and add\n   the second at the end" in step0

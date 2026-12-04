@@ -224,7 +224,13 @@ it. This section holds only what the gate cannot know.
    to stderr what the gate will demand for `--paths`: the tier, how many families outside
    Anthropic it needs, and whether this run counts. Enforcement machinery needs both
    `codex` and `grok`; `fable` counts toward the total only inside an active review
-   exception (see "Active review exceptions" above). A review row records
+   exception (see "Active review exceptions" above). **Run every family the gate names in
+   round 1, on the same target (mandatory).** Do not run one model until it converges and add
+   the second at the end: each round anchors on its own prior report, so a second family's
+   first pass finds what the first family's later rounds never raise, and a family added after
+   the last commit forces one more round. Origin: skills-maintenance row SM-28 (2026-10-01, a
+   first Grok pass after about 16 Codex rounds found two P0s; 2026-10-19, Grok's first pass
+   after 8 Codex rounds found a routing gap). A review row records
    the tree it read (`tree`); it covers a push only when that equals the pushed tip's
    tree, so a commit after a review voids it unless the tree is unchanged (a message
    amend or same-tree re-commit keeps it). Rows with no `tree` predate 2026-11-16 and
