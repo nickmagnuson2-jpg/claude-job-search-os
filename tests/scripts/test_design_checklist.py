@@ -1521,3 +1521,18 @@ def test_landing_isolation_table_on_stored_rows(repo, iso, needle):
         assert out["ok"], out
     else:
         assert not out["ok"] and len(out["problems"]) == 1 and needle in out["problems"][0], out
+
+
+@pytest.mark.parametrize("run,want", [
+    ({}, None),
+    ({"isolation_failures": None}, None),
+    ({"isolation_failures": []}, {"failures": [], "timed_out": [], "refused": []}),
+    ({"isolation_failures": [], "isolation_timed_out": "x"}, None),
+    ({"isolation_failures": [], "isolation_refused": None}, None),
+    ({"isolation_failures": ["a"], "isolation_timed_out": ["b"], "isolation_refused": ["c"]},
+     {"failures": ["a"], "timed_out": ["b"], "refused": ["c"]}),
+])
+def test_isolation_of_table(run, want):
+    """The row stores no isolation result for a malformed field, rather than the field as
+    given (landing would also refuse it, but the stored row must not carry the bad value)."""
+    assert dc._isolation_of(run) == want
