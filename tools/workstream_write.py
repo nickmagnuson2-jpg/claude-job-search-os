@@ -140,7 +140,7 @@ def render(title: str, body: str, now: datetime, blank_line: bool = False) -> tu
     blank_line puts one more between the heading and the body: the layout land_branch.py
     --verify-landed records have always had (an org session quotes them)."""
     heading = HEADING_FMT.format(stamp=now.strftime(STAMP_FMT), title=title)
-    gap = "\n" if blank_line and body else ""
+    gap = "\n" if blank_line else ""
     block = f"\n{heading}\n{gap}{body}\n" if body else f"\n{heading}\n"
     return heading, block
 
