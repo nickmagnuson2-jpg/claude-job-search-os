@@ -184,7 +184,8 @@ PostToolUse hook warns when Edit hits an affected file.
 ### Identity docs, workbook destinations, and the project schema
 
 > **Moved 2026-09-03 → `docs/data-file-conventions.md`** (private, local only)
-> (verbatim; relocated to hold this file under its 40 KB always-loaded budget).
+> (verbatim; relocated to hold this file under its 40 KB always-loaded budget). The workstream
+> part was written there 2026-12-04, not moved.
 >
 > **Read it before:** writing to `data/profile.md`, `data/professional-identity.md`, or
 > `data/goals.md` · routing the output of a `data/workbooks/*.md` exercise ·
@@ -194,7 +195,8 @@ PostToolUse hook warns when Edit hits an affected file.
 > **It covers:** the three-identity-doc boundary table and its boundary rules (comp facts
 > live in `goals.md` only; work style in `professional-identity.md` only); the
 > workbook-output destination table; the `data/projects/*.md` schema and its Type values;
-> the workstream lanes, their boundary rules, and the script for every workstream write.
+> the workstream lanes, their boundary rules, and their write script (two tools also write
+> there directly: `workstream_state.py --render`, the state block; `land_branch.py --verify-landed`).
 
 ### Resume Bullets vs Spoken STAR Stories — Different Artifacts
 
