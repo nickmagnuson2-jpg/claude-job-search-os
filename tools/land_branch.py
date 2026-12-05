@@ -1496,7 +1496,10 @@ def verify_landed(root: Path, rng: str, gh=None) -> dict:
     # single-writer-1205: workstream_write is the one writer of data/workstreams/*.md. An
     # open("a") here took no lock, so it could land between another writer's read and its
     # replace, and that replace erased the record. add_section writes the same heading
-    # ("## <stamp> by `date` | <title>") and lines under the file's lock.
+    # ("## <stamp> by `date` | <title>") and lines under the file's lock. It also refuses
+    # what the old append never checked: an exempt file past its cutover, and a file whose
+    # newest next item is older than today (stale_next). A refusal is a problem that says
+    # the push landed and carries the repair command and the record's lines.
     import workstream_write as ww
     try:
         ww.add_section(record, title, "\n".join(lines), blank_line=True)

@@ -92,7 +92,8 @@ def test_an_empty_body_writes_the_heading_only(ww, ws, capsys):
 
 
 def test_blank_line_puts_one_blank_line_between_heading_and_body(ww, ws):
-    """land_branch.py --verify-landed's layout (single-writer-1205); the CLI never sets it."""
+    """land_branch.py --verify-landed's layout (single-writer-1205); add-section --blank-line
+    sets it from the CLI, for repairing a refused landing record."""
     before = ws.read_text(encoding="utf-8")
     ww.add_section(ws, "t", "- a\n- b", blank_line=True)
     assert ws.read_text(encoding="utf-8") == (

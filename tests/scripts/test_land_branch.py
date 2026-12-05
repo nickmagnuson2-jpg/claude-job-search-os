@@ -2167,6 +2167,27 @@ def test_verify_landed_unreadable_record_is_a_problem_not_a_crash(mp):
     assert rep["chain_tip"] in p
 
 
+def test_verify_landed_stale_next_is_refused_with_the_record(mp, monkeypatch):
+    """add_section's stale_next refusal (the org's newest next item older than today) reaches
+    the landing record too; nothing is written and the record's lines are in the problem."""
+    import workstream_write as ww
+    from datetime import datetime
+    rep = built_chain(mp)
+    body = ("# Orchestration\n\n| Field | Value |\n|---|---|\n| **Status** | ACTIVE |\n\n"
+            "```json next\n[{\"date\": \"2026-12-01\", \"action\": \"a long enough action "
+            "text here\", \"done_when\": \"a long enough done-when text here\"}]\n```\n")
+    rec = _orchestration(mp, body)
+    monkeypatch.setattr(ww, "_now", lambda: datetime(2026, 12, 5, 9, 30).astimezone())
+    assert ww.newest_next_date(body, datetime(2026, 12, 5).date()) == "2026-12-01"
+    res = lb.verify_landed(mp["root"], f"{mp['base']}..{rep['chain_tip']}",
+                           gh=gh_landed(rep["chain_tip"], {}))
+    assert not res["ok"]
+    assert rec.read_text() == body
+    (p,) = res["problems"]
+    assert p.startswith("landing record not written: stale_next")
+    assert "The push itself LANDED" in p and rep["chain_tip"] in p
+
+
 def test_verify_landed_short_write_says_partly_written(mp, monkeypatch):
     import workstream_write as ww
     rep = built_chain(mp)
