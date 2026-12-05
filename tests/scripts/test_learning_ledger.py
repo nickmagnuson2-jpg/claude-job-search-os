@@ -829,10 +829,11 @@ def test_a_disposed_jsonl_row_reads_closed_in_summary(tmp_path):
     mem.mkdir()
     _seed_jsonl(tmp_path)
     assert _summary(tmp_path, mem)["open"] == 1
+    (mem / "feedback_count_needs_denominator.md").write_text("rule\n")   # new-rule needs the file
     code, out = _cli(_LL, "dispose", "--repo-root", tmp_path, "--lane", "swarm-lessons",
                      "--ref", "output/lessons-1202/lessons.jsonl:1", "--session",
                      "proj-a1-abc123", "--disposition", "new-rule", "--detail",
-                     "feedback_count_needs_denominator.md")
+                     "feedback_count_needs_denominator.md", "--memory-dir", mem)
     assert code == 0, out
     s = _summary(tmp_path, mem)
     assert s["open"] == 0 and s["promoted"] == 1 and s["records"] == 1
@@ -1148,6 +1149,21 @@ def test_disposition_defects_names_the_problem():
     assert ll.disposition_defects("skill", "  ") == ["disposition skill: detail missing"]
     assert ll.disposition_defects("bump", "x") == [
         "disposition bump: 'x' is not a rule file name like feedback_x.md"]
+    # retro-1204 landing mutation: these two messages were only observed from other files.
+    assert ll.disposition_defects("drop", "short") == [
+        f"disposition drop: reason under {ll.MIN_DROP_REASON} characters"]
+    assert ll.disposition_defects("fixed", "it works now") == [
+        "disposition fixed: evidence must name a commit sha or file:line"]
+    assert ll.disposition_defects("fixed", "tools/x.py:12") == []
+
+
+def test_swarm_date_reads_a_december_swarm_on_a_january_row_as_last_year():
+    """The year nearest the row (2446.F1, lessons-route-1204): 1231 on a January row is last year's,
+    and a swarm a few days after its row stays in the row's year."""
+    assert ll.swarm_date("1231", "2027-01-02T10:00:00+00:00") == "2026-12-31"
+    assert ll.swarm_date("0103", "2027-01-02T10:00:00+00:00") == "2027-01-03"   # one day later
+    assert ll.swarm_date("0104", "2027-01-02T10:00:00+00:00") == "2027-01-04"   # two days later, same year
+    assert ll.swarm_date("1202b", "2026-12-02T10:00:00+00:00") == "2026-12-02"
 
 
 def test_a_sealed_disposition_with_an_invalid_kind_is_still_refused():

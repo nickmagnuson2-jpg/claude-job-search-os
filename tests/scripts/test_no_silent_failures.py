@@ -111,6 +111,10 @@ NON_HOOK_CHECKERS = {
     # while failing the suite -- which is what happened, and was pushed, because the full
     # suite was skipped before the push.
     "check_status_query_verification.py",
+    # check_swarm_retro.py: a BLOCK-tier Workflow hook, unwired only until the owner applies the
+    # staged settings.patch (output/overnight-120426/retro-staging/INSTALL.md, 2026-12-04).
+    # Declared in hook-unwired-allow.json too; remove both entries when it is wired.
+    "check_swarm_retro.py",
     # ALL FIVE OF THE 2026-08-25 "BUILT, NOT YET WIRED" ENTRIES ARE NOW WIRED and have
     # been removed from this set, which is why nothing is listed here any more. Keeping a
     # wired tool in NON_HOOK_CHECKERS is invisible to the test below -- it only flags

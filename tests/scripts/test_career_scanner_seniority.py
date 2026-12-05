@@ -88,7 +88,7 @@ def test_seniority_matches_whole_words_only(title, level):
 
 
 # ---------------------------------------------------------------------------
-# RULING Q19 b (2026-11-16, data/workstreams/scoring-integrity.md:470):
+# RULING Q19 b (2026-11-16, data/workstreams/archive/scoring-integrity.md:470):
 # "score a title with no seniority word as on target (neutral)". Evidence: 46 of 62
 # Family A titles had no seniority word, defaulted to level 4 against a median
 # target of 6, and lost 4 of 10 seniority points for omitting a word.
