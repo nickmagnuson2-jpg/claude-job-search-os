@@ -21,6 +21,8 @@ sys.path.insert(0, str(ROOT / "tools"))
 import launch_swarm as ls  # noqa: E402
 
 TEMPLATE = ROOT / "framework" / "templates" / "overnight-brief.md"
+REQUIREMENTS_PLACEHOLDER = ("<the rules-table rows and RULING ids this section must keep; every item cites a "
+                            "RULING id (Q104), a rules-table row slug, or a path:line>")
 
 
 def filled_template() -> str:
@@ -36,6 +38,8 @@ def filled_template() -> str:
     t = t.replace("<branches that must already be on main, or none; in-run dependencies after a ';'>", "none")
     t = t.replace("<NEEDS-OWNER rows this section depends on, or none>", "none")
     t = t.replace("<product / factory / owner-only>", "factory")  # design checklist item 9
+    # C1 ready-by-morning (2026-12-04): every Requirements item cites a source.
+    t = t.replace(REQUIREMENTS_PLACEHOLDER, "Q104 (at most 3 review rounds); `tools/launch_swarm.py:115`; filled")
     t = re.sub(r"<[^<>\n]*>", "filled", t)
     return t
 
@@ -491,10 +495,17 @@ def test_the_backlog_header_and_separator_rows_are_not_checked_as_items(run_dir)
 
 @pytest.mark.parametrize("n, sentence", [
     (4, "each agent gets an explicit private scratch path"),
-    (17, "Only a P0 gets a fix; a P1 is parked with a reason unless the org or the owner rules otherwise."),
+    (17, "After review only a P0 gets a fix; a P1 or P2 is parked with a reason unless the org or the owner rules otherwise."),
     (17, "Two reviews of one committed tip that nobody edits while they read (an untouched committed tip) may run in parallel"),
-    (4, "The first mutation run narrows `--tests` to the target's own test file"),
-    (4, "Run the review rounds before the long mutation run"),
+    (4, "with tests written as tables, one row per spelling of the input class (/verify 0c), red first"),
+    (4, "at its default scope and without `--cache`"),
+    (4, "`/audit-pii` on the branch, including its commit-message step"),
+    (4, "giving the reviewers the section text and the mutation report"),
+    (10, "(check mode, no suite run), which refuses if main or any tip moved"),
+    (10, "No review, fix or test run happens in the morning."),
+    (17, "Round 3 is the last"),
+    (17, "register one design question with `tools/decision_write.py add` (rule 7)"),
+    (17, "so rule 4 steps 2 to 4 run again on the new tip"),
 ])
 def test_a_brief_missing_a_rule_addition_is_refused(run_dir, n, sentence):
     t = filled_template()
@@ -884,12 +895,13 @@ def _section_brief(run_dir, **override) -> Path:
 
 def test_the_filled_template_carries_every_new_section_field():
     t = filled_template()
-    for name in ("Outcome", "Baseline", "Target", "Needs owner", "Governing workstream", "Requires"):
+    for name in ("Outcome", "Baseline", "Target", "Needs owner", "Governing workstream", "Requires",
+                 "Requirements"):
         assert f"- **{name}:**" in t, name
 
 
 @pytest.mark.parametrize("field", ["Outcome", "Baseline", "Target", "Needs owner",
-                                   "Governing workstream", "Requires"])
+                                   "Governing workstream", "Requires", "Requirements"])
 def test_a_section_missing_a_required_field_is_refused(run_dir, field):
     p = _section_brief(run_dir, **{field.replace(" ", "_"): None})
     problems = ls.brief_check(p, org="proj-org")
@@ -1528,8 +1540,10 @@ def test_a_legacy_section_needs_none_still_trips_the_done_when_rule(run_dir, leg
 
 @pytest.mark.parametrize("phrase", [
     "untouched committed tip",                      # L43, rule 17
-    "--tests",                                      # L49, rule 4
-    "before the long mutation run",                 # L26, rule 4
+    # L49 (narrow `--tests`) and L26 (review before the long mutation run) were superseded by
+    # C1 ready-by-morning, 2026-12-04 (design §4): mutation at the default scope, review last.
+    "at its default scope and without `--cache`",   # C1, rule 4
+    "review that committed tip under rule 17",      # C1, rule 4
     "SIGTERM",                                      # L51, Org work
     "pbcopy",                                       # clipboard rule
     "pbpaste",
@@ -1823,3 +1837,91 @@ def test_an_unlettered_launch_is_not_refused_by_a_later_lettered_same_day_swarm(
                                  (("2026-12-02", "z"), ("2026-12-03", ""))])
 def test_swarm_keys_order_no_letter_first(a, b):
     assert ls.swarm_key(*a) < ls.swarm_key(*b)
+
+
+# ── C1 ready-by-morning (2026-12-04): output/analysis/120426-ready-by-morning-design.md §3-§5, §8a ──
+# The Requirements line: every item on it cites a source (a RULING id, a rules-table row slug of
+# this brief, or a path:line), or the launch is refused. One row per spelling of the input class.
+
+@pytest.mark.parametrize("value, ok", [
+    ("Q104", True),                                              # a RULING id
+    ("Q104; Q105", True),                                        # two items, ';'
+    ("Q104, Q105", True),                                        # two items, ','
+    ("Q104 (3-round cap, counted by a tool)", True),             # a comma inside parentheses is one item
+    ("`tools/launch_swarm.py:115`", True),                       # a path:line, backticked
+    ("tools/launch_swarm.py:115", True),                         # a path:line, bare
+    ("framework/templates/overnight-brief.md:79 (rule 14)", True),
+    ("filled", True),                                            # the brief's rules-table row slug
+    ("filled (keeps the rule); Q71", True),
+    ("none", False),                                             # no source at all
+    ("keep the tests green", False),                             # prose, no source
+    ("Q104; keep the tests green", False),                       # one item cites, the next does not
+    ("keep the tests green; Q104", False),                       # the item without a source comes first
+    ("keep the tests green, Q104", False),
+    ("Q104,", True),                                             # a trailing separator is not an item
+    ("q104", False),                                             # a RULING id is upper case Q
+    ("Q", False),                                                # no number
+    ("XQ104", False),                                            # not a whole token
+    ("tools/launch_swarm.py", False),                            # a path with no line
+    ("tools/launch_swarm.py:", False),                           # a colon with no line
+    ("launch_swarm:115", False),                                 # no file extension: not a path
+    ("filledx", False),                                          # a slug only as a whole token
+    ("unfilled", False),
+    ("other-rule-slug", False),                                  # a slug not in this brief's table
+])
+def test_requirements_items_must_each_cite_a_source(run_dir, value, ok):
+    p = _section_brief(run_dir, Requirements=value)
+    problems = [x for x in ls.brief_check(p, org="proj-org") if "Requirements" in x]
+    assert (problems == []) is ok, problems
+
+
+def test_a_requirements_refusal_names_the_item_without_a_source(run_dir):
+    p = _section_brief(run_dir, Requirements="Q104; keep the tests green")
+    problems = [x for x in ls.brief_check(p, org="proj-org") if "Requirements" in x]
+    assert len(problems) == 1 and problems[0].startswith("S1:")
+    assert "'keep the tests green'" in problems[0] and "'Q104'" not in problems[0]
+
+
+@pytest.mark.parametrize("rows, value, ok", [
+    (["| `feedback_a` | says | respects |"], "feedback_a", True),   # backticked slug cell
+    (["| feedback_a | says | respects |"], "feedback_a", True),     # bare slug cell
+    (["| feedback_a | says | respects |"], "feedback_b", False),
+    ([], "feedback_a", False),                                     # no table rows: no slugs
+])
+def test_requirements_slugs_come_from_this_briefs_rules_table(rows, value, ok):
+    table = "| Rule | What it says | This plan |\n|---|---|---|\n" + "\n".join(rows) + "\n"
+    text = "# t\n\n## Rules checked against this plan\n\n" + table + "\n## Sections\n"
+    assert (ls.requirements_problems("S1", value, ls.rules_table_slugs(text)) == []) is ok
+
+
+def test_the_review_ask_carries_the_simplicity_clause():
+    clause = ("a part of a section that could be removed, or merged with existing code, while still "
+              "meeting that section's Requirements")
+    assert clause in ls.REVIEW_ASK
+    assert clause in ls.review_command("b.md", "codex")
+
+
+@pytest.mark.parametrize("gone", [
+    "Run the review rounds before the long mutation run",
+    "The first mutation run narrows `--tests`",
+    "Codex then Grok, serially, fully staged",
+])
+def test_the_old_order_of_work_is_gone_from_the_template(gone):
+    assert gone not in TEMPLATE.read_text()
+
+
+def test_rule_4_orders_build_mutation_audit_then_review():
+    rule = ls._rule_lines(TEMPLATE.read_text())[4]
+    marks = ["red first", "mutation_check.py", "/audit-pii", "review that committed tip"]
+    at = [rule.index(m) for m in marks]
+    assert at == sorted(at), at
+
+
+def test_the_template_section_carries_the_requirements_line():
+    assert "- **Requirements:** " + REQUIREMENTS_PLACEHOLDER in TEMPLATE.read_text()
+
+
+def test_verify_step_0b_points_at_rule_4_and_the_round_cap():
+    skill = (ROOT / ".claude" / "skills" / "verify" / "SKILL.md").read_text()
+    step = skill[skill.index("0b. "):skill.index("0c. ")]
+    assert "rule 4" in step and "overnight-brief.md" in step and "3 rounds" in step
