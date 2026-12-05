@@ -78,6 +78,9 @@ DISPOSITION_KINDS = {
 # The one kind that claims a fire was counted; writers check its evidence (lesson_cited).
 DISPOSITION_BUMP = "bump"
 assert DISPOSITION_BUMP in DISPOSITION_KINDS
+# The kind that claims a rule was written; writers check the rule file exists (retro-1204).
+DISPOSITION_NEW_RULE = "new-rule"
+assert DISPOSITION_NEW_RULE in DISPOSITION_KINDS
 _RULE_FILE_RE = re.compile(r"^(?:feedback|reference|project|user)_[a-z0-9_]+\.md$")
 _EVIDENCE_RE = re.compile(r"\b[0-9a-f]{7,40}\b|\S+:\d+")
 MIN_DROP_REASON = 12

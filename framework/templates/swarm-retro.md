@@ -1,0 +1,138 @@
+# Swarm retro template
+
+Copy this file to `output/swarm-<MMDDYY>[x]/RETRO.md` (the swarm's own folder; a swarm launched
+by `tools/launch_swarm.py` may use `output/overnight-<MMDDYY>[x]/RETRO.md`). Every swarm since
+2026-12-03 must have a RETRO.md that passes
+`PYTHONIOENCODING=utf-8 python3 tools/swarm_retro.py check --swarm <MMDD>[x]` before the next swarm
+starts. Two places refuse a launch while one is missing: `tools/launch_swarm.py` (brief_check), and
+the Workflow hook `tools/check_swarm_retro.py` once the owner has wired it into
+`.claude/settings.json` (it is not wired until then). Each section below says what `check` reads;
+the rest is the analysis the check cannot judge.
+
+Stated scope (what the gate does not see): a swarm started with Agent fan-out, headless
+`claude -p`, or by hand, unless it leaves an `output/swarm-*` folder; a worktree whose
+`.claude/settings.json` does not carry the hook. `check` proves the evidence is a recount of real
+transcripts and that every cited rule, file and lesson exists and agrees; it cannot prove the
+findings are right or complete.
+
+The order matters: evidence first, then the findings, then the corrections. A finding written
+before the evidence files exist is recollection, and the retro exists to replace recollection.
+
+## Step 1: build the evidence with the script (deterministic, no judgment)
+
+```
+PYTHONIOENCODING=utf-8 python3 tools/swarm_retro.py evidence --swarm <MMDD>[x] \
+  --since <launch, ISO with offset> --until <end of the morning landing, ISO with offset> \
+  --transcript <org session>.jsonl \
+  --out output/overnight-<MMDDYY>/retro/evidence-<MMDD>
+PYTHONIOENCODING=utf-8 python3 tools/swarm_retro.py claims --swarm <MMDD>[x] \
+  --package output/swarm-<MMDDYY>/morning/SUMMARY.md --package <every other morning file the owner was told to act on> \
+  --out output/overnight-<MMDDYY>/retro/evidence-<MMDD>
+```
+
+`evidence` reads the org transcript, its subagents and workflow agents, and every other session
+transcript in the same project folder modified since `--since` (headless review sessions are
+separate files there; `--no-discover` turns that off). It writes counts.json (with the arguments,
+so `check` can recount it), events.jsonl, timeline.md and said.jsonl (what the org told the owner), and
+embeds `tools/run_metrics.py`'s report, which is project-wide. Every text field that touches a
+sealed marker is withheld. It refuses a window under an hour or one with no org record. `claims`
+checks every sha and path the morning package names; a package must be a non-empty file inside the
+repo. End the window at the end of the morning landing, not at the morning package: the landing
+is where the package's claims meet the code.
+
+Record the two files with their hashes (`shasum -a 256 <file>`). `check` requires: the Swarm line
+equals the id; each file exists, matches its hash and is swarm_retro output for this swarm; the
+evidence window is within a day of the swarm date and a recount of its transcripts gives the same
+totals; the claims packages are unchanged since claims ran; claims' ref resolved; and every sha
+claims found to be no git object and every path it found missing is named somewhere in the retro
+besides the Claims line (a commit off main needs no mention: READY tips are off main until they
+land). A relative `--out` is under the main checkout, where `check` reads it.
+
+```
+Swarm: <MMDD>[x]
+Window: <since> to <until>
+Evidence: `<path to counts.json>` sha256:<hex>
+Claims: `<path to claims.json>` sha256:<hex>
+Sources: <transcripts and workflow dirs read>
+```
+
+## Timeline
+
+`check` requires this section to carry the evidence's tool call count. Paste the totals block of
+timeline.md and the per-source table. Every number keeps its denominator and says how it was
+obtained (the timeline's "How counted" line does that for its own numbers). Add the owner's
+messages from events.jsonl in order: they show what was asked and when.
+
+## Promised vs true
+
+`check` requires at least one table row whose last cell starts with Yes, No, Partly or Not tested.
+One row per claim the session or the morning package made to the owner that a record can test. Sources:
+said.jsonl (the org's replies), the morning package, the workstream sections the swarm wrote.
+
+| Claim (where, when) | What the record shows (file, line, or event) | Holds? |
+|---|---|---|
+
+A claim the transcript contradicts is a failure row below, root cause `report-inaccurate`.
+
+## Failures
+
+`check` reads the header and every row. One row per distinct failure, not per occurrence: Count
+carries the occurrences with a denominator. A swarm with nothing to correct leaves the table empty
+and writes a line `None found: <why, 20 or more characters>` under it.
+
+| ID | What happened | Count | Root cause | Rule broken | Correction | Tier | Where it lives | Ledger |
+|---|---|---|---|---|---|---|---|---|
+
+Column rules, each read by `swarm_retro.py check`:
+
+- **What happened:** the event and its evidence reference (events.jsonl time and source, a file, a ledger row).
+- **Count:** a number with its denominator, e.g. `3 of 3 mutation queues` (`N of M` or `N in M`).
+- **Root cause:** one of `brief-gap`, `rule-unenforced`, `gate-bypassed`, `tool-defect`,
+  `verification-skipped`, `contention`, `report-inaccurate`, `harness-limit`, `owner-input`.
+- **Rule broken:** the existing rule this failure is a fire of: one memory file name
+  (`feedback_x.md`, must exist in the live tier) or one repo file (a file, not a directory; must
+  exist). Search before writing GAP: `grep -lE "<terms>" <live memory tier>/feedback_*.md
+  framework/*.md tools/*.py`. `GAP` when no rule covered it. A memory rule must be the `rule` of
+  the cited lesson row; a GAP's lesson row must carry `new_rule`.
+- **Correction:** what changes so it cannot recur.
+- **Tier:** where the correction is enforced, per the Hard Rule on enforcement tier: `gate`
+  (a check that blocks), `schema` (a field a writer demands), `record` (a record a run cannot
+  skip), `import` (shared code that cannot drift), or `none` (written down only, which is not built).
+- **Where it lives:** for a built correction, a file that exists (the gate, the schema's writer, a
+  staged file such as `output/.../retro-staging/INSTALL.md`). For `none`:
+  `REOPEN when <condition with a number, e.g. "a 2nd fire"> -> <gate|schema|record|import> <file>`.
+- **Ledger:** the lesson row this failure became, `lessons-<MMDD>[x]/lessons.jsonl:<line>`, written by
+  `tools/swarm_lessons_write.py add --swarm <MMDD>[x] --session <name>-<6 hex> --kind mistake
+  --lesson "..." --incident "..." [--rule feedback_x.md | --new-rule feedback_new_name.md]`.
+  The row must be a valid lesson row of THIS swarm, cited by one failure only. `--rule` names the
+  rule this is a fire of, so `memory_write.py bump-from-lessons` can bump its occurrences once
+  the owner disposes the row.
+
+## How each correction reaches the knowledge base
+
+- **Every failure** becomes a lesson row (the Ledger column). `tools/learning_ledger.py` reads
+  `output/lessons-*/lessons.jsonl` as its swarm-lessons lane, and `tools/launch_swarm.py`
+  refuses the next swarm until each row of a swarm dated 2026-12-02 or later has a disposition
+  (`swarm_lessons_write.py dispose ... --disposition bump|new-rule|skill|drop|fixed`). the owner's
+  review path is that disposition step, not the retro author's judgment.
+- **A tooling failure** (a script rejected valid input, a hook false positive) also goes to the
+  friction ledger: `tools/friction_log.py append <surface> "<nature>" --fix "<what was done instead>"`.
+- **A fire of an existing memory rule** is named with `--rule`, so the bump happens through
+  `memory_write.py bump-from-lessons` after disposition, never by hand.
+- **A decision the owner must make** (install a staged gate, approve a waiver) is registered blind with
+  `tools/decision_write.py add`, not asked in prose.
+- **A `new-rule` disposition needs the rule file.** `swarm_lessons_write.py dispose
+  --disposition new-rule` refuses until the named file exists in the memory tier, so a GAP closes
+  only when a rule is written.
+- **The retro author does not edit memory files.** Proposals go through the lesson rows.
+
+## Corrections not built
+
+List every row with Tier `none`, and every staged correction that waits on an owner install, with
+the owner action in dependency order. This is the list the owner acts on.
+
+## Where the morning package points
+
+The morning SUMMARY.md of the NEXT swarm names this file in its first lines: "Retro of the last
+swarm: output/swarm-<MMDDYY>/RETRO.md (check: pass|fail)". The close-out section of
+`framework/templates/overnight-brief.md` requires it.

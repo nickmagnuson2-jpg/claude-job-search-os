@@ -91,6 +91,14 @@ def tmp_ledger(tmp_path, monkeypatch):
     return tmp_path
 
 
+@pytest.fixture(autouse=True)
+def no_retro_state(monkeypatch):
+    """brief_check's retro part reads the clock (a swarm's own stem is excused only until noon the
+    next day), so the lesson tests here failed after noon. The retro part is tested through
+    brief_check in tests/scripts/test_swarm_retro.py, with the clock pinned."""
+    monkeypatch.setattr(ls, "retro_problems", lambda brief, root: [])
+
+
 def write_brief(run_dir: Path, text: str, reviewed: bool = True) -> Path:
     p = run_dir / "brief.md"
     p.write_text(text)

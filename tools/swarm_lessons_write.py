@@ -221,6 +221,10 @@ def cmd_add(a, root: Path) -> int:
         else:
             row["disposition"] = ll.make_disposition(a.disposition, a.detail, row["session"],
                                                      row["at"])
+            if a.disposition == ll.DISPOSITION_NEW_RULE:
+                why = new_rule_evidence_defect(a.memory_dir, a.detail.strip())
+                if why:
+                    reasons.append(why)
     form = session_form_defect(row)
     if form:
         reasons.append(form)
@@ -272,6 +276,17 @@ def bump_evidence_defect(memory_dir: Path | None, rule: str, ref: str) -> str | 
             f"do not dispose it")
 
 
+def new_rule_evidence_defect(memory_dir: Path | None, rule: str) -> str | None:
+    """Why a `new-rule` disposition is not backed, or None: the rule file must exist in the
+    memory tier, so the disposition cannot stand for a rule nobody wrote (red team, retro-1204:
+    four new_rule names in lessons-1203 had no file)."""
+    f = (memory_dir or _default_memory_dir()) / rule
+    if f.is_file():
+        return None
+    return (f"disposition new-rule: {f} does not exist. Write the rule file first (memory tier, "
+            f"with the frontmatter CLAUDE.md requires), then dispose")
+
+
 def dispose(root: Path, swarm: str, line: int, session: str, kind: str, detail: str,
             replace: bool = False, memory_dir: Path | None = None, **extra) -> dict:
     """Append one dispose event for lesson `line` of swarm `swarm`. Returns
@@ -289,6 +304,10 @@ def dispose(root: Path, swarm: str, line: int, session: str, kind: str, detail: 
     if kind == ll.DISPOSITION_BUMP:
         why = bump_evidence_defect(memory_dir, detail.strip(),
                                    f"output/lessons-{swarm}/lessons.jsonl:{line}")
+        if why:
+            return {"action": "refused", "reasons": [why]}
+    if kind == ll.DISPOSITION_NEW_RULE:
+        why = new_rule_evidence_defect(memory_dir, detail.strip())
         if why:
             return {"action": "refused", "reasons": [why]}
     f = path_for(root, swarm)
