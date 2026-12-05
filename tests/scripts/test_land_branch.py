@@ -2146,7 +2146,8 @@ def test_verify_landed_refused_record_keeps_its_text(mp):
     assert p.startswith("landing record not written: exempt_workstream")
     assert "The push itself LANDED" in p
     assert "tools/workstream_write.py add-section" in p
-    assert '--title "merge-push landed 2 branch(es) (land_branch.py --verify-landed)"' in p
+    assert "--title 'merge-push landed 2 branch(es) (land_branch.py --verify-landed)'" in p
+    assert "First delete the partial section" not in p
     assert p.endswith("\n".join(f"- {b['branch']} at {b['tip']} via merge {b['merge']}"
                                 for b in res["branches"]))
     assert rep["chain_tip"] in p
@@ -2164,6 +2165,7 @@ def test_verify_landed_short_write_says_partly_written(mp, monkeypatch):
                            gh=gh_landed(rep["chain_tip"], {}))
     assert not res["ok"]
     assert res["problems"][0].startswith("landing record partly written: short_write")
+    assert "First delete the partial section at the end of the file." in res["problems"][0]
 
 
 def test_verify_landed_reports_each_failed_compare(mp):
