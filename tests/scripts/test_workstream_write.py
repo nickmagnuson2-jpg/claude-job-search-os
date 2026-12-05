@@ -91,6 +91,29 @@ def test_an_empty_body_writes_the_heading_only(ww, ws, capsys):
     assert ws.read_text(encoding="utf-8") == before + "\n## 2026-11-21 18:47 by `date` | t\n"
 
 
+def test_blank_line_puts_one_blank_line_between_heading_and_body(ww, ws):
+    """land_branch.py --verify-landed's layout (single-writer-1205); add-section --blank-line
+    sets it from the CLI, for repairing a refused landing record."""
+    before = ws.read_text(encoding="utf-8")
+    ww.add_section(ws, "t", "- a\n- b", blank_line=True)
+    assert ws.read_text(encoding="utf-8") == (
+        before + "\n## 2026-11-21 18:47 by `date` | t\n\n- a\n- b\n")
+
+
+def test_the_cli_blank_line_flag_matches_the_landing_record_layout(ww, ws, capsys):
+    before = ws.read_text(encoding="utf-8")
+    code, _ = _call(ww, capsys, "add-section", str(ws), "--title", "t", "--body", "- a",
+                    "--blank-line")
+    assert code == 0
+    assert ws.read_text(encoding="utf-8") == before + "\n## 2026-11-21 18:47 by `date` | t\n\n- a\n"
+
+
+def test_blank_line_with_an_empty_body_writes_the_heading_only(ww, ws):
+    before = ws.read_text(encoding="utf-8")
+    ww.add_section(ws, "t", "", blank_line=True)
+    assert ws.read_text(encoding="utf-8") == before + "\n## 2026-11-21 18:47 by `date` | t\n"
+
+
 def test_body_file_and_stdin(ww, ws, capsys, tmp_path, monkeypatch):
     bf = tmp_path / "body.md"
     bf.write_text("- from a file\n", encoding="utf-8")
@@ -483,10 +506,10 @@ def test_every_workstream_state_name_the_writer_imports_still_exists(ww):
     st = _state()
     assert ww.STATE_NAMES == ("_visible_lines", "read_header", "_read_next", "NEXT_FENCE",
                               "MIN_ACTION", "load_exemptions", "ExemptFileError",
-                              "EXEMPT_FILE", "next_due_date")
+                              "EXEMPT_FILE", "next_due_date", "_splice", "_atomic_write")
     missing = [n for n in ww.STATE_NAMES if not hasattr(st, n)]
     assert not missing, f"workstream_state no longer defines {missing}; workstream_write.py " \
-                        "imports them for add-next"
+                        "imports them for add-next and write_state_block"
 
 
 def test_add_next_cli_end_to_end_uses_the_real_date(wsn, tmp_path):

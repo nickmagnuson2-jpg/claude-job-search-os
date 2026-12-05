@@ -1484,18 +1484,46 @@ def verify_landed(root: Path, rng: str, gh=None) -> dict:
     record = tools.parent / "data" / "workstreams" / "orchestration.md" if tools else None
     what = (f"fast-forward landed {ff}" if ff else
             f"merge-push landed {len(chain)} branch(es)")
-    lines = [f"\n## {datetime.now().strftime('%Y-%m-%d %H:%M')} by `date` | {what} "
-             f"(land_branch.py --verify-landed)\n",
-             f"- GitHub main contains {tip} (pushed onto {base}); every merged tip compares "
+    title = f"{what} (land_branch.py --verify-landed)"
+    lines = [f"- GitHub main contains {tip} (pushed onto {base}); every merged tip compares "
              "behind_by 0 against GitHub main."]
     lines += [f"- {b['branch']} at {b['tip']} via merge {b['merge']}"
               + (" (allowlist resolved by key; parsed on GitHub main)"
                  if b["resolved_allowlist"] else "") for b in res["branches"]]
+    res["landed"] = True   # every check above passed: GitHub main has the push
+    import workstream_write as ww
+    # A repaired section's heading carries the repair time, so the lines handed back for a
+    # repair say when the landing was verified.
+    repair = lines + [f"- Landing verified {ww._now().strftime(ww.STAMP_FMT)}; this section "
+                      "was written later, by hand."]
     if record is None or not record.is_file():
-        res["problems"].append(f"landing record not written: {record} not found")
+        res["problems"].append(f"landing record not written: {record} not found. The push "
+                               "itself LANDED: every tip is on GitHub main. The record:\n"
+                               f"## {title}\n\n" + "\n".join(repair))
         return res
-    with record.open("a", encoding="utf-8") as fh:
-        fh.write("\n".join(lines) + "\n")
+    # single-writer-1205: workstream_write is the one writer of data/workstreams/*.md. An
+    # open("a") here took no lock, so it could land between another writer's read and its
+    # replace, and that replace erased the record. add_section writes the same heading
+    # ("## <stamp> by `date` | <title>") and lines under the file's lock. It also refuses
+    # what the old append never checked: an exempt file past its cutover, and a file whose
+    # newest next item is older than today (stale_next). A refusal is a problem that says
+    # the push landed and carries the repair command and the record's lines.
+    try:
+        ww.add_section(record, title, "\n".join(lines), blank_line=True)
+    except (ww.WriteError, OSError, ValueError) as e:   # ValueError: a non-UTF-8 byte
+        import shlex
+        code = getattr(e, "code", type(e).__name__)
+        partial = code == "short_write"
+        res["problems"].append(
+            f"landing record {'partly written' if partial else 'not written'}: {code}: {e}. "
+            "The push itself LANDED: every tip is on GitHub main. "
+            + ("First delete the partial section at the end of the file. " if partial else "")
+            + "Once that is fixed, put the lines below in a file and run "
+            f"`PYTHONIOENCODING=utf-8 python3 tools/workstream_write.py add-section "
+            f"{shlex.quote(str(record))} --title {shlex.quote(title)} --blank-line "
+            "--body-file <that file>`:\n"
+            + "\n".join(repair))
+        return res
     res["record"] = str(record)
     res["ok"] = True
     return res
@@ -1538,9 +1566,11 @@ def main(argv: list[str] | None = None) -> int:
     install_term_handler()
     if args.verify_landed:
         res = verify_landed(root, args.verify_landed)
+        head = ("LANDED; landing record failed:" if res.get("landed") else "NOT LANDED:")
         print(json.dumps(res, indent=2) if args.json else
               ("LANDED; record appended to " + res["record"]) if res["ok"] else
-              "NOT LANDED:\n" + "\n".join(f"  - {p}" for p in res["problems"]))
+              head + "\n" + "\n".join("  - " + p.replace("\n", "\n    ")
+                                        for p in res["problems"]))
         return 0 if res["ok"] else 1
     if not args.branches:
         print("usage: land_branch.py <branch> [<branch> ...] [--json] [--suite] "

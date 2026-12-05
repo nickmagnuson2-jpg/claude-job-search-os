@@ -3,6 +3,7 @@ audit record and the PII scan are stubs whose exit codes the test sets through e
 from __future__ import annotations
 
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -2074,6 +2075,140 @@ def test_verify_landed_needs_a_github_origin(mp):
     assert res["problems"] == ["origin is not a GitHub URL"]
 
 
+def _orchestration(mp, text="# Orchestration\n"):
+    wsdir = mp["root"] / "data" / "workstreams"
+    wsdir.mkdir(parents=True, exist_ok=True)
+    (wsdir / "orchestration.md").write_text(text)
+    return wsdir / "orchestration.md"
+
+
+def test_verify_landed_record_goes_through_workstream_write_in_the_same_format(mp, monkeypatch):
+    """single-writer-1205: the landing record is written by workstream_write.add_section, and
+    its bytes are the ones --verify-landed always wrote, blank line after the heading
+    included (the org quotes them)."""
+    import workstream_write as ww
+    from datetime import datetime
+    rep = built_chain(mp)
+    rec = _orchestration(mp)
+    monkeypatch.setattr(ww, "_now", lambda: datetime(2026, 12, 5, 9, 30))
+    res = lb.verify_landed(mp["root"], f"{mp['base']}..{rep['chain_tip']}",
+                           gh=gh_landed(rep["chain_tip"], {}))
+    assert res["ok"], res
+    lines = [f"- {b['branch']} at {b['tip']} via merge {b['merge']}" for b in res["branches"]]
+    assert rec.read_text() == (
+        "# Orchestration\n\n"
+        "## 2026-12-05 09:30 by `date` | merge-push landed 2 branch(es) "
+        "(land_branch.py --verify-landed)\n\n"
+        f"- GitHub main contains {rep['chain_tip']} (pushed onto {mp['base']}); every merged "
+        "tip compares behind_by 0 against GitHub main.\n" + "\n".join(lines) + "\n")
+
+
+def test_verify_landed_waits_for_the_workstream_lock(mp, monkeypatch):
+    """An unlocked append could land between another writer's read and its replace, and that
+    replace would erase the record. The record now waits for the file's lock."""
+    import threading
+    import workstream_write as ww
+    from inbox_lock import file_lock
+    rep = built_chain(mp)
+    rec = _orchestration(mp)
+    monkeypatch.setattr(ww, "LOCK_TIMEOUT_S", 0.5)
+    held, release = threading.Event(), threading.Event()
+
+    def holder():
+        with file_lock(rec, timeout=5):
+            held.set()
+            release.wait(30)
+
+    th = threading.Thread(target=holder)
+    th.start()
+    try:
+        assert held.wait(5)
+        res = lb.verify_landed(mp["root"], f"{mp['base']}..{rep['chain_tip']}",
+                               gh=gh_landed(rep["chain_tip"], {}))
+    finally:
+        release.set()
+        th.join()
+    assert not res["ok"]
+    assert rec.read_text() == "# Orchestration\n"
+    assert len(res["problems"]) == 1 and "lock_timeout" in res["problems"][0]
+
+
+def test_verify_landed_refused_record_keeps_its_text(mp):
+    """A record workstream_write refuses (here: orchestration is exempt past its cutover) is
+    not written, and the problem carries the record and the add-section command."""
+    rep = built_chain(mp)
+    rec = _orchestration(mp)
+    (rec.parent / "backlog-exempt.json").write_text(
+        '{"cutover": "2020-01-01", "exempt": ["orchestration"]}')
+    res = lb.verify_landed(mp["root"], f"{mp['base']}..{rep['chain_tip']}",
+                           gh=gh_landed(rep["chain_tip"], {}))
+    assert not res["ok"]
+    assert rec.read_text() == "# Orchestration\n"
+    (p,) = res["problems"]
+    assert p.startswith("landing record not written: exempt_workstream")
+    assert "The push itself LANDED" in p
+    assert "tools/workstream_write.py add-section" in p
+    assert "--title 'merge-push landed 2 branch(es) (land_branch.py --verify-landed)'" in p
+    assert "First delete the partial section" not in p
+    assert "--blank-line --body-file" in p
+    assert re.search(r"\n- Landing verified \d{4}-\d{2}-\d{2} \d{2}:\d{2}; this section was "
+                     r"written later, by hand\.$", p)
+
+
+def test_verify_landed_unreadable_record_is_a_problem_not_a_crash(mp):
+    rep = built_chain(mp)
+    rec = _orchestration(mp)
+    rec.write_bytes(b"# Orchestration\n\xff\xfe\n")
+    res = lb.verify_landed(mp["root"], f"{mp['base']}..{rep['chain_tip']}",
+                           gh=gh_landed(rep["chain_tip"], {}))
+    assert not res["ok"]
+    assert rec.read_bytes() == b"# Orchestration\n\xff\xfe\n"
+    (p,) = res["problems"]
+    assert p.startswith("landing record not written: UnicodeDecodeError")
+    assert "The push itself LANDED" in p
+    branch_lines = "\n".join(f"- {b['branch']} at {b['tip']} via merge {b['merge']}"
+                             for b in res["branches"])
+    assert re.search(re.escape(branch_lines) + r"\n- Landing verified [0-9: -]{16}; this "
+                     r"section was written later, by hand\.$", p)
+    assert rep["chain_tip"] in p
+
+
+def test_verify_landed_stale_next_is_refused_with_the_record(mp, monkeypatch):
+    """add_section's stale_next refusal (the org's newest next item older than today) reaches
+    the landing record too; nothing is written and the record's lines are in the problem."""
+    import workstream_write as ww
+    from datetime import datetime
+    rep = built_chain(mp)
+    body = ("# Orchestration\n\n| Field | Value |\n|---|---|\n| **Status** | ACTIVE |\n\n"
+            "```json next\n[{\"date\": \"2026-12-01\", \"action\": \"a long enough action "
+            "text here\", \"done_when\": \"a long enough done-when text here\"}]\n```\n")
+    rec = _orchestration(mp, body)
+    monkeypatch.setattr(ww, "_now", lambda: datetime(2026, 12, 5, 9, 30).astimezone())
+    assert ww.newest_next_date(body, datetime(2026, 12, 5).date()) == "2026-12-01"
+    res = lb.verify_landed(mp["root"], f"{mp['base']}..{rep['chain_tip']}",
+                           gh=gh_landed(rep["chain_tip"], {}))
+    assert not res["ok"]
+    assert rec.read_text() == body
+    (p,) = res["problems"]
+    assert p.startswith("landing record not written: stale_next")
+    assert "The push itself LANDED" in p and rep["chain_tip"] in p
+
+
+def test_verify_landed_short_write_says_partly_written(mp, monkeypatch):
+    import workstream_write as ww
+    rep = built_chain(mp)
+    _orchestration(mp)
+
+    def short(*a, **k):
+        raise ww.WriteError("short_write", "wrote 3 of 9 bytes")
+    monkeypatch.setattr(ww, "add_section", short)
+    res = lb.verify_landed(mp["root"], f"{mp['base']}..{rep['chain_tip']}",
+                           gh=gh_landed(rep["chain_tip"], {}))
+    assert not res["ok"]
+    assert res["problems"][0].startswith("landing record partly written: short_write")
+    assert "First delete the partial section at the end of the file." in res["problems"][0]
+
+
 def test_verify_landed_reports_each_failed_compare(mp):
     rep = built_chain(mp)
     res = lb.verify_landed(mp["root"], f"{mp['base']}..{rep['chain_tip']}", gh=gh_down)
@@ -2087,6 +2222,12 @@ def test_verify_landed_without_orchestration_file_is_not_ok(mp):
     res = lb.verify_landed(mp["root"], f"{mp['base']}..{rep['chain_tip']}", gh=gh_landed(None, {}))
     assert not res["ok"]
     assert len(res["problems"]) == 1 and res["problems"][0].startswith("landing record not written")
+    assert res["landed"] is True
+    assert "The push itself LANDED" in res["problems"][0]
+    assert "\n## merge-push landed 2 branch(es) (land_branch.py --verify-landed)\n\n- GitHub main" \
+        in res["problems"][0]
+    assert rep["chain_tip"] in res["problems"][0]
+    assert res["problems"][0].endswith("this section was written later, by hand.")
 
 
 def test_cli_dry_run_without_merge_push_says_why(mp, capsys):
@@ -2106,6 +2247,30 @@ def test_cli_verify_landed(mp, monkeypatch, capsys, ok, rc, want):
     assert lb.main(["--repo-root", str(mp["root"]), "--verify-landed", "a..b"]) == rc
     assert seen == ["a..b"]
     assert capsys.readouterr().out.strip() == want
+
+
+def test_cli_verify_landed_record_refused_says_landed_and_exits_nonzero(mp, monkeypatch, capsys):
+    """single-writer-1205: the push landed and only the record failed. The headline says so;
+    the exit stays 1 so the missing record is noticed."""
+    monkeypatch.setattr(lb, "verify_landed", lambda root, rng, gh=None: {
+        "ok": False, "landed": True, "problems": ["landing record not written: x\n- l1\n- l2"]})
+    assert lb.main(["--repo-root", str(mp["root"]), "--verify-landed", "a..b"]) == 1
+    assert capsys.readouterr().out.strip() == (
+        "LANDED; landing record failed:\n  - landing record not written: x\n    - l1\n    - l2")
+
+
+def test_verify_landed_marks_landed_before_the_record_write(mp):
+    rep = built_chain(mp)
+    rec = _orchestration(mp)
+    (rec.parent / "backlog-exempt.json").write_text(
+        '{"cutover": "2020-01-01", "exempt": ["orchestration"]}')
+    res = lb.verify_landed(mp["root"], f"{mp['base']}..{rep['chain_tip']}",
+                           gh=gh_landed(rep["chain_tip"], {}))
+    assert res["landed"] is True and not res["ok"]
+    tip2 = rep["built"][1]["tip"]
+    res = lb.verify_landed(mp["root"], f"{mp['base']}..{rep['chain_tip']}",
+                           gh=gh_landed(rep["chain_tip"], {tip2: 1}))
+    assert not res.get("landed")
 
 
 # ---------------------------------------------------------------- git failures (grok 10.F3)

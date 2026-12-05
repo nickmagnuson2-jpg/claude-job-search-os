@@ -17,8 +17,9 @@ and briefs and check-ins carried "~15:20" and "21:1x" stamps. Here the time has 
 the CLI takes no time argument, the title may not start with a date or time, and the body may
 not carry a dated heading of its own.
 
-APPEND ONLY (the add-only rule for workstream files, orchestration.md 2026-11-21 17:26): the
-script never reads, rewrites or reorders the file. It takes inbox_lock.file_lock on FILE (so
+APPEND ONLY, for add-section (the add-only rule for workstream files, orchestration.md
+2026-11-21 17:26): add-section never rewrites or reorders the file (it reads it only for
+its checks and its last byte). It takes inbox_lock.file_lock on FILE (so
 two writer calls serialize) and appends with one O_APPEND write, the same primitive `cat >>`
 uses, so a lock-unaware `cat >>` running at the same moment is never lost. A whole-file
 read-modify-write could drop it.
@@ -33,6 +34,11 @@ refused rather than appended to. The item is inserted as text just before the li
 checked to equal the old items plus the new one, with every original byte still in place. The
 read-modify-write runs under inbox_lock.atomic_update, which retries when a lock-unaware writer
 (a `cat >>`) changes the file mid-transform.
+
+WRITE_STATE_BLOCK (single-writer-1205, no CLI: workstream_state.render calls it) replaces the
+generated STATE-BLOCK. It is a whole-file read and replace under the same file_lock, as render
+did before it moved here, so lock-aware writers serialize with it; a lock-unaware `cat >>`
+landing between its read and its replace would be lost, as it was in render.
 
 SET-FIELD (L3, swarm 120226) replaces the value of ONE existing row of the header table (the
 first `| Field | Value |` table, read by workstream_state.read_header, imported). Header rows had
@@ -76,7 +82,8 @@ import workstream_state as _ws  # noqa: E402
 # no other branch touches workstream_state.py; test_every_workstream_state_name_the_writer_
 # imports_still_exists fails by name if one is renamed.
 STATE_NAMES = ("_visible_lines", "read_header", "_read_next", "NEXT_FENCE", "MIN_ACTION",
-               "load_exemptions", "ExemptFileError", "EXEMPT_FILE", "next_due_date")
+               "load_exemptions", "ExemptFileError", "EXEMPT_FILE", "next_due_date",
+               "_splice", "_atomic_write")
 
 HEADING_FMT = "## {stamp} by `date` | {title}"
 STAMP_FMT = "%Y-%m-%d %H:%M"
@@ -134,10 +141,13 @@ def check_body(body: str) -> str:
     return body.strip("\n")
 
 
-def render(title: str, body: str, now: datetime) -> tuple[str, str]:
-    """(heading, block to append). The block opens with a blank line, like `cat >>` entries."""
+def render(title: str, body: str, now: datetime, blank_line: bool = False) -> tuple[str, str]:
+    """(heading, block to append). The block opens with a blank line, like `cat >>` entries.
+    blank_line puts one more between the heading and the body: the layout land_branch.py
+    --verify-landed records have always had (an org session quotes them)."""
     heading = HEADING_FMT.format(stamp=now.strftime(STAMP_FMT), title=title)
-    block = f"\n{heading}\n{body}\n" if body else f"\n{heading}\n"
+    gap = "\n" if blank_line else ""
+    block = f"\n{heading}\n{gap}{body}\n" if body else f"\n{heading}\n"
     return heading, block
 
 
@@ -183,7 +193,7 @@ def check_not_exempt(target: Path, today) -> None:
                          f"{_ws.EXEMPT_FILE} first, or log in a non-exempt workstream")
 
 
-def add_section(path: Path, title: str, body: str) -> dict:
+def add_section(path: Path, title: str, body: str, *, blank_line: bool = False) -> dict:
     target = check_target(path)
     title = check_title(title)
     body = check_body(body)
@@ -202,7 +212,7 @@ def add_section(path: Path, title: str, body: str) -> dict:
             if newest is not None and newest < due:
                 raise WriteError("stale_next", stale_next_message(target, newest, today))
             # Stamped inside the lock, so sections from serialized writers stay in clock order.
-            heading, block = render(title, body, now)
+            heading, block = render(title, body, now, blank_line)
             data = block.encode("utf-8")
             if target.stat().st_size and not _ends_with_newline(target):
                 data = b"\n" + data
@@ -216,6 +226,18 @@ def add_section(path: Path, title: str, body: str) -> dict:
     if written != len(data):
         raise WriteError("short_write", f"wrote {written} of {len(data)} bytes to {target}")
     return {"status": "ok", "file": str(target), "heading": heading, "bytes": written}
+
+
+def write_state_block(path: Path, block: str) -> None:
+    """Replace (or append) the generated STATE-BLOCK of one workstream file; the write
+    workstream_state.render makes (single-writer-1205: this module writes every workstream
+    file). Read and replace happen under the file's own lock, the one add-section and
+    add-next take: without it a render that read before an add-section and wrote after it
+    erased that section, which had already returned ok (MERGED item 7). The file's mode is
+    kept. Raises workstream_state.MarkerError on a malformed marker pair and LockTimeout."""
+    with file_lock(path, timeout=LOCK_TIMEOUT_S):
+        text = path.read_text(encoding="utf-8")
+        _ws._atomic_write(path, _ws._splice(text, block))
 
 
 def _check_text(field: str, value: str) -> str:
@@ -545,6 +567,8 @@ def main(argv: list[str] | None = None) -> int:
     src = add.add_mutually_exclusive_group(required=True)
     src.add_argument("--body-file")
     src.add_argument("--body")
+    add.add_argument("--blank-line", action="store_true",
+                     help="one blank line between heading and body (land_branch's record layout)")
     nxt = sub.add_parser("add-next")
     nxt.add_argument("file")
     nxt.add_argument("--action", required=True)
@@ -581,7 +605,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "add-next":
             result = add_next(Path(args.file), args.action, args.done_when)
         else:
-            result = add_section(Path(args.file), args.title, _read_body(args))
+            result = add_section(Path(args.file), args.title, _read_body(args),
+                                 blank_line=args.blank_line)
     except WriteError as e:
         print(json.dumps({"status": "error", "code": e.code, "message": str(e)},
                          ensure_ascii=False))
