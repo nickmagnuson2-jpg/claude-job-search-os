@@ -238,6 +238,15 @@ def _git(repo, *a):
     return subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, check=True)
 
 
+def short_sha(sha: str) -> str:
+    """The shortest prefix of 8 or more that holds a letter: swarm_retro.extract_claims skips an
+    all-digit token as a number, so a plain [:8] made a test fail for about 1 sha in 50."""
+    n = 8
+    while sha[:n].isdigit():
+        n += 1
+    return sha[:n]
+
+
 def _repo(tmp_path, swarm_dir="swarm-120326", with_retro=True, rows=None, lessons=None):
     """A repo with real evidence, real claims, two valid lesson rows of swarm 1203, a rule file."""
     root = tmp_path / "repo"
@@ -247,7 +256,7 @@ def _repo(tmp_path, swarm_dir="swarm-120326", with_retro=True, rows=None, lesson
     _git(root, "init", "-q", "-b", "main")
     _git(root, "add", ".")
     _git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "c")
-    sha = _git(root, "rev-parse", "HEAD").stdout.strip()[:8]
+    sha = short_sha(_git(root, "rev-parse", "HEAD").stdout.strip())
     pkg = root / "output" / "pkg" / "SUMMARY.md"
     pkg.parent.mkdir(parents=True)
     pkg.write_text(f"landed {sha}; see tools/gate.py\n")

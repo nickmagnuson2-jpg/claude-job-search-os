@@ -289,16 +289,17 @@ def test_claims_rows_summary_and_markdown(tmp_path):
     side2 = T._git(root, "rev-parse", "HEAD").stdout.strip()
     T._git(root, "checkout", "-q", "main")
     pkg = root / "output" / "pkg" / "P.md"
-    pkg.write_text(f"{head[:8]} {side[:8]} {side2[:8]} {tree[:8]} dead1234 tools/gate.py tools/gone.py\n")
+    head, side, side2, tree = (T.short_sha(x) for x in (head, side, side2, tree))
+    pkg.write_text(f"{head} {side} {side2} {tree} dead1234 tools/gate.py tools/gone.py\n")
     res = sr.claims("1203", [str(pkg)], root, "main", tmp_path / "c")
     rows = {r["sha"]: (r["object"], r["reachable_from_main"], r["in"]) for r in res["shas"]}
-    assert rows == {head[:8]: ("commit", True, ["P.md"]), side[:8]: ("commit", False, ["P.md"]),
-                    side2[:8]: ("commit", False, ["P.md"]),
-                    tree[:8]: ("tree", None, ["P.md"]), "dead1234": ("missing", None, ["P.md"])}
+    assert rows == {head: ("commit", True, ["P.md"]), side: ("commit", False, ["P.md"]),
+                    side2: ("commit", False, ["P.md"]),
+                    tree: ("tree", None, ["P.md"]), "dead1234": ("missing", None, ["P.md"])}
     assert res["summary"] == {"shas": 5, "sha_missing": 1, "commits": 3, "commits_on_ref": 1,
                               "paths": 2, "paths_missing": 1}
     md = (tmp_path / "c" / "claims.md").read_text()
-    assert md.startswith("# Swarm 1203 package claims checked") and f"| {side[:8]} | commit | False | P.md |" in md
+    assert md.startswith("# Swarm 1203 package claims checked") and f"| {side} | commit | False | P.md |" in md
 
 
 @pytest.mark.parametrize("d,want", [
@@ -373,6 +374,9 @@ def test_evidence_problems_returns_early_and_names_missing_transcripts(tmp_path)
     gone = {**d, "args": {**d["args"], "transcript": [str(tmp_path / "gone.jsonl")]}}
     assert sr.evidence_problems(gone, key) == [
         f"evidence transcript(s) no longer on disk: {[str(tmp_path / 'gone.jsonl')]}"]
+    both = {**short, "args": gone["args"]}
+    assert sr.evidence_problems(both, key) == ["evidence window is under 60 minutes"]   # no recount after a problem
+    assert sr.evidence_problems(gone, key, recount=False) == []
     none = {**d, "args": {**d["args"], "transcript": []}}
     assert sr.evidence_problems(none, key) == ["evidence transcript(s) no longer on disk: none named"]
     edited = {**d, "tool_calls": 900}
