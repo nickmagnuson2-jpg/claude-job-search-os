@@ -500,6 +500,7 @@ def test_the_backlog_header_and_separator_rows_are_not_checked_as_items(run_dir)
     (4, "with tests written as tables, one row per spelling of the input class (/verify 0c), red first"),
     (4, "at its default scope and without `--cache`"),
     (4, "`/audit-pii` on the branch, including its commit-message step"),
+    (4, "refuses a run that started from uncommitted edits"),
     (4, "giving the reviewers the section text and the mutation report"),
     (10, "(check mode, no suite run), which refuses if main or any tip moved"),
     (10, "No review, fix or test run happens in the morning."),
