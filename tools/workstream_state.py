@@ -253,8 +253,8 @@ def _splice(text: str, block: str) -> str:
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    """Temp file + replace, keeping the file's mode. Used for .observations.json; the
-    workstream .md files are written by workstream_write only."""
+    """Temp file + replace, keeping the file's mode. Called for .observations.json here and,
+    for the STATE-BLOCK, by workstream_write.write_state_block under the file's lock."""
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:

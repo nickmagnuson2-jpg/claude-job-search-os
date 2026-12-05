@@ -91,6 +91,20 @@ def test_an_empty_body_writes_the_heading_only(ww, ws, capsys):
     assert ws.read_text(encoding="utf-8") == before + "\n## 2026-11-21 18:47 by `date` | t\n"
 
 
+def test_blank_line_puts_one_blank_line_between_heading_and_body(ww, ws):
+    """land_branch.py --verify-landed's layout (single-writer-1205); the CLI never sets it."""
+    before = ws.read_text(encoding="utf-8")
+    ww.add_section(ws, "t", "- a\n- b", blank_line=True)
+    assert ws.read_text(encoding="utf-8") == (
+        before + "\n## 2026-11-21 18:47 by `date` | t\n\n- a\n- b\n")
+
+
+def test_blank_line_with_an_empty_body_writes_the_heading_only(ww, ws):
+    before = ws.read_text(encoding="utf-8")
+    ww.add_section(ws, "t", "", blank_line=True)
+    assert ws.read_text(encoding="utf-8") == before + "\n## 2026-11-21 18:47 by `date` | t\n"
+
+
 def test_body_file_and_stdin(ww, ws, capsys, tmp_path, monkeypatch):
     bf = tmp_path / "body.md"
     bf.write_text("- from a file\n", encoding="utf-8")

@@ -2082,7 +2082,8 @@ def _orchestration(mp, text="# Orchestration\n"):
 
 def test_verify_landed_record_goes_through_workstream_write_in_the_same_format(mp, monkeypatch):
     """single-writer-1205: the landing record is written by workstream_write.add_section, and
-    its heading and lines are the ones --verify-landed always wrote (the org quotes them)."""
+    its bytes are the ones --verify-landed always wrote, blank line after the heading
+    included (the org quotes them; orchestration.md:16400 is one)."""
     import workstream_write as ww
     from datetime import datetime
     rep = built_chain(mp)
@@ -2095,7 +2096,7 @@ def test_verify_landed_record_goes_through_workstream_write_in_the_same_format(m
     assert rec.read_text() == (
         "# Orchestration\n\n"
         "## 2026-12-05 09:30 by `date` | merge-push landed 2 branch(es) "
-        "(land_branch.py --verify-landed)\n"
+        "(land_branch.py --verify-landed)\n\n"
         f"- GitHub main contains {rep['chain_tip']} (pushed onto {mp['base']}); every merged "
         "tip compares behind_by 0 against GitHub main.\n" + "\n".join(lines) + "\n")
 
@@ -2132,7 +2133,7 @@ def test_verify_landed_waits_for_the_workstream_lock(mp, monkeypatch):
 
 def test_verify_landed_refused_record_keeps_its_text(mp):
     """A record workstream_write refuses (here: orchestration is exempt past its cutover) is
-    not written, and the problem carries the record so it can be written by hand later."""
+    not written, and the problem carries the record and the add-section command."""
     rep = built_chain(mp)
     rec = _orchestration(mp)
     (rec.parent / "backlog-exempt.json").write_text(
@@ -2143,7 +2144,26 @@ def test_verify_landed_refused_record_keeps_its_text(mp):
     assert rec.read_text() == "# Orchestration\n"
     (p,) = res["problems"]
     assert p.startswith("landing record not written: exempt_workstream")
-    assert "merge-push landed 2 branch(es)" in p and rep["chain_tip"] in p
+    assert "The push itself LANDED" in p
+    assert "tools/workstream_write.py add-section" in p
+    assert '--title "merge-push landed 2 branch(es) (land_branch.py --verify-landed)"' in p
+    assert p.endswith("\n".join(f"- {b['branch']} at {b['tip']} via merge {b['merge']}"
+                                for b in res["branches"]))
+    assert rep["chain_tip"] in p
+
+
+def test_verify_landed_short_write_says_partly_written(mp, monkeypatch):
+    import workstream_write as ww
+    rep = built_chain(mp)
+    _orchestration(mp)
+
+    def short(*a, **k):
+        raise ww.WriteError("short_write", "wrote 3 of 9 bytes")
+    monkeypatch.setattr(ww, "add_section", short)
+    res = lb.verify_landed(mp["root"], f"{mp['base']}..{rep['chain_tip']}",
+                           gh=gh_landed(rep["chain_tip"], {}))
+    assert not res["ok"]
+    assert res["problems"][0].startswith("landing record partly written: short_write")
 
 
 def test_verify_landed_reports_each_failed_compare(mp):

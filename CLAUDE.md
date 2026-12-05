@@ -196,7 +196,7 @@ PostToolUse hook warns when Edit hits an affected file.
 > live in `goals.md` only; work style in `professional-identity.md` only); the
 > workbook-output destination table; the `data/projects/*.md` schema and its Type values;
 > the workstream lanes, their boundary rules, and `workstream_write.py`, the only writer of
-> `data/workstreams/*.md` (`workstream_state.py --render` and `land_branch.py` call it).
+> `data/workstreams/*.md` (every tool that writes one calls it).
 
 ### Resume Bullets vs Spoken STAR Stories — Different Artifacts
 

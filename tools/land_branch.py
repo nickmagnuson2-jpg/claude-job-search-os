@@ -1499,10 +1499,14 @@ def verify_landed(root: Path, rng: str, gh=None) -> dict:
     # ("## <stamp> by `date` | <title>") and lines under the file's lock.
     import workstream_write as ww
     try:
-        ww.add_section(record, title, "\n".join(lines))
+        ww.add_section(record, title, "\n".join(lines), blank_line=True)
     except ww.WriteError as e:
-        res["problems"].append(f"landing record not written: {e.code}: {e}. The record, to "
-                               f"write once that is fixed:\n## {title}\n" + "\n".join(lines))
+        done = "partly written" if e.code == "short_write" else "not written"
+        res["problems"].append(
+            f"landing record {done}: {e.code}: {e}. The push itself LANDED: every tip is on "
+            "GitHub main. Once that is fixed, put the lines below in a file and run "
+            f"`PYTHONIOENCODING=utf-8 python3 tools/workstream_write.py add-section {record} "
+            f"--title \"{title}\" --body-file <that file>`:\n" + "\n".join(lines))
         return res
     res["record"] = str(record)
     res["ok"] = True

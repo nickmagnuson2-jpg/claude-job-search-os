@@ -135,10 +135,13 @@ def check_body(body: str) -> str:
     return body.strip("\n")
 
 
-def render(title: str, body: str, now: datetime) -> tuple[str, str]:
-    """(heading, block to append). The block opens with a blank line, like `cat >>` entries."""
+def render(title: str, body: str, now: datetime, blank_line: bool = False) -> tuple[str, str]:
+    """(heading, block to append). The block opens with a blank line, like `cat >>` entries.
+    blank_line puts one more between the heading and the body: the layout land_branch.py
+    --verify-landed records have always had (an org session quotes them)."""
     heading = HEADING_FMT.format(stamp=now.strftime(STAMP_FMT), title=title)
-    block = f"\n{heading}\n{body}\n" if body else f"\n{heading}\n"
+    gap = "\n" if blank_line and body else ""
+    block = f"\n{heading}\n{gap}{body}\n" if body else f"\n{heading}\n"
     return heading, block
 
 
@@ -184,7 +187,7 @@ def check_not_exempt(target: Path, today) -> None:
                          f"{_ws.EXEMPT_FILE} first, or log in a non-exempt workstream")
 
 
-def add_section(path: Path, title: str, body: str) -> dict:
+def add_section(path: Path, title: str, body: str, *, blank_line: bool = False) -> dict:
     target = check_target(path)
     title = check_title(title)
     body = check_body(body)
@@ -203,7 +206,7 @@ def add_section(path: Path, title: str, body: str) -> dict:
             if newest is not None and newest < due:
                 raise WriteError("stale_next", stale_next_message(target, newest, today))
             # Stamped inside the lock, so sections from serialized writers stay in clock order.
-            heading, block = render(title, body, now)
+            heading, block = render(title, body, now, blank_line)
             data = block.encode("utf-8")
             if target.stat().st_size and not _ends_with_newline(target):
                 data = b"\n" + data
