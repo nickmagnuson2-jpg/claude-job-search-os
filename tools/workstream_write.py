@@ -76,7 +76,8 @@ import workstream_state as _ws  # noqa: E402
 # no other branch touches workstream_state.py; test_every_workstream_state_name_the_writer_
 # imports_still_exists fails by name if one is renamed.
 STATE_NAMES = ("_visible_lines", "read_header", "_read_next", "NEXT_FENCE", "MIN_ACTION",
-               "load_exemptions", "ExemptFileError", "EXEMPT_FILE", "next_due_date")
+               "load_exemptions", "ExemptFileError", "EXEMPT_FILE", "next_due_date",
+               "_splice", "_atomic_write")
 
 HEADING_FMT = "## {stamp} by `date` | {title}"
 STAMP_FMT = "%Y-%m-%d %H:%M"
@@ -216,6 +217,18 @@ def add_section(path: Path, title: str, body: str) -> dict:
     if written != len(data):
         raise WriteError("short_write", f"wrote {written} of {len(data)} bytes to {target}")
     return {"status": "ok", "file": str(target), "heading": heading, "bytes": written}
+
+
+def write_state_block(path: Path, block: str) -> None:
+    """Replace (or append) the generated STATE-BLOCK of one workstream file; the write
+    workstream_state.render makes (single-writer-1205: this module writes every workstream
+    file). Read and replace happen under the file's own lock, the one add-section and
+    add-next take: without it a render that read before an add-section and wrote after it
+    erased that section, which had already returned ok (MERGED item 7). The file's mode is
+    kept. Raises workstream_state.MarkerError on a malformed marker pair and LockTimeout."""
+    with file_lock(path, timeout=LOCK_TIMEOUT_S):
+        text = path.read_text(encoding="utf-8")
+        _ws._atomic_write(path, _ws._splice(text, block))
 
 
 def _check_text(field: str, value: str) -> str:

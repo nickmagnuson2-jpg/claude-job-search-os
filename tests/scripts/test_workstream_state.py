@@ -479,7 +479,8 @@ def test_render_waits_for_the_files_lock_and_writes_nothing_on_timeout(tmp_path,
 
     p = write_ws(tmp_path, "lck", probe=probe_emitting(tmp_path, '{"value": 3}'))
     before = p.read_text(encoding="utf-8")
-    monkeypatch.setattr(ws, "RENDER_LOCK_TIMEOUT_S", 0.3)
+    import workstream_write as ww
+    monkeypatch.setattr(ww, "LOCK_TIMEOUT_S", 0.3)
     held, release = threading.Event(), threading.Event()
 
     def holder():
@@ -496,6 +497,18 @@ def test_render_waits_for_the_files_lock_and_writes_nothing_on_timeout(tmp_path,
     finally:
         release.set()
         t.join()
+    assert p.read_text(encoding="utf-8") == before
+
+
+def test_render_writes_through_workstream_write(tmp_path, monkeypatch):
+    """single-writer-1205: render evaluates; workstream_write.write_state_block writes."""
+    import workstream_write as ww
+    p = write_ws(tmp_path, "via", probe=probe_emitting(tmp_path, '{"value": 5}'))
+    before = p.read_text(encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(ww, "write_state_block", lambda path, block: calls.append((path, block)))
+    row = ws.render(p, repo_root=tmp_path)
+    assert calls == [(p, ws.state_block(row))]
     assert p.read_text(encoding="utf-8") == before
 
 

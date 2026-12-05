@@ -2073,6 +2073,79 @@ def test_verify_landed_needs_a_github_origin(mp):
     assert res["problems"] == ["origin is not a GitHub URL"]
 
 
+def _orchestration(mp, text="# Orchestration\n"):
+    wsdir = mp["root"] / "data" / "workstreams"
+    wsdir.mkdir(parents=True, exist_ok=True)
+    (wsdir / "orchestration.md").write_text(text)
+    return wsdir / "orchestration.md"
+
+
+def test_verify_landed_record_goes_through_workstream_write_in_the_same_format(mp, monkeypatch):
+    """single-writer-1205: the landing record is written by workstream_write.add_section, and
+    its heading and lines are the ones --verify-landed always wrote (the org quotes them)."""
+    import workstream_write as ww
+    from datetime import datetime
+    rep = built_chain(mp)
+    rec = _orchestration(mp)
+    monkeypatch.setattr(ww, "_now", lambda: datetime(2026, 12, 5, 9, 30))
+    res = lb.verify_landed(mp["root"], f"{mp['base']}..{rep['chain_tip']}",
+                           gh=gh_landed(rep["chain_tip"], {}))
+    assert res["ok"], res
+    lines = [f"- {b['branch']} at {b['tip']} via merge {b['merge']}" for b in res["branches"]]
+    assert rec.read_text() == (
+        "# Orchestration\n\n"
+        "## 2026-12-05 09:30 by `date` | merge-push landed 2 branch(es) "
+        "(land_branch.py --verify-landed)\n"
+        f"- GitHub main contains {rep['chain_tip']} (pushed onto {mp['base']}); every merged "
+        "tip compares behind_by 0 against GitHub main.\n" + "\n".join(lines) + "\n")
+
+
+def test_verify_landed_waits_for_the_workstream_lock(mp, monkeypatch):
+    """An unlocked append could land between another writer's read and its replace, and that
+    replace would erase the record. The record now waits for the file's lock."""
+    import threading
+    import workstream_write as ww
+    from inbox_lock import file_lock
+    rep = built_chain(mp)
+    rec = _orchestration(mp)
+    monkeypatch.setattr(ww, "LOCK_TIMEOUT_S", 0.5)
+    held, release = threading.Event(), threading.Event()
+
+    def holder():
+        with file_lock(rec, timeout=5):
+            held.set()
+            release.wait(30)
+
+    th = threading.Thread(target=holder)
+    th.start()
+    try:
+        assert held.wait(5)
+        res = lb.verify_landed(mp["root"], f"{mp['base']}..{rep['chain_tip']}",
+                               gh=gh_landed(rep["chain_tip"], {}))
+    finally:
+        release.set()
+        th.join()
+    assert not res["ok"]
+    assert rec.read_text() == "# Orchestration\n"
+    assert len(res["problems"]) == 1 and "lock_timeout" in res["problems"][0]
+
+
+def test_verify_landed_refused_record_keeps_its_text(mp):
+    """A record workstream_write refuses (here: orchestration is exempt past its cutover) is
+    not written, and the problem carries the record so it can be written by hand later."""
+    rep = built_chain(mp)
+    rec = _orchestration(mp)
+    (rec.parent / "backlog-exempt.json").write_text(
+        '{"cutover": "2020-01-01", "exempt": ["orchestration"]}')
+    res = lb.verify_landed(mp["root"], f"{mp['base']}..{rep['chain_tip']}",
+                           gh=gh_landed(rep["chain_tip"], {}))
+    assert not res["ok"]
+    assert rec.read_text() == "# Orchestration\n"
+    (p,) = res["problems"]
+    assert p.startswith("landing record not written: exempt_workstream")
+    assert "merge-push landed 2 branch(es)" in p and rep["chain_tip"] in p
+
+
 def test_verify_landed_reports_each_failed_compare(mp):
     rep = built_chain(mp)
     res = lb.verify_landed(mp["root"], f"{mp['base']}..{rep['chain_tip']}", gh=gh_down)

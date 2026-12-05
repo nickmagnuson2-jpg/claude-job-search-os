@@ -483,10 +483,10 @@ def test_every_workstream_state_name_the_writer_imports_still_exists(ww):
     st = _state()
     assert ww.STATE_NAMES == ("_visible_lines", "read_header", "_read_next", "NEXT_FENCE",
                               "MIN_ACTION", "load_exemptions", "ExemptFileError",
-                              "EXEMPT_FILE", "next_due_date")
+                              "EXEMPT_FILE", "next_due_date", "_splice", "_atomic_write")
     missing = [n for n in ww.STATE_NAMES if not hasattr(st, n)]
     assert not missing, f"workstream_state no longer defines {missing}; workstream_write.py " \
-                        "imports them for add-next"
+                        "imports them for add-next and write_state_block"
 
 
 def test_add_next_cli_end_to_end_uses_the_real_date(wsn, tmp_path):

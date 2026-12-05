@@ -1484,9 +1484,8 @@ def verify_landed(root: Path, rng: str, gh=None) -> dict:
     record = tools.parent / "data" / "workstreams" / "orchestration.md" if tools else None
     what = (f"fast-forward landed {ff}" if ff else
             f"merge-push landed {len(chain)} branch(es)")
-    lines = [f"\n## {datetime.now().strftime('%Y-%m-%d %H:%M')} by `date` | {what} "
-             f"(land_branch.py --verify-landed)\n",
-             f"- GitHub main contains {tip} (pushed onto {base}); every merged tip compares "
+    title = f"{what} (land_branch.py --verify-landed)"
+    lines = [f"- GitHub main contains {tip} (pushed onto {base}); every merged tip compares "
              "behind_by 0 against GitHub main."]
     lines += [f"- {b['branch']} at {b['tip']} via merge {b['merge']}"
               + (" (allowlist resolved by key; parsed on GitHub main)"
@@ -1494,8 +1493,17 @@ def verify_landed(root: Path, rng: str, gh=None) -> dict:
     if record is None or not record.is_file():
         res["problems"].append(f"landing record not written: {record} not found")
         return res
-    with record.open("a", encoding="utf-8") as fh:
-        fh.write("\n".join(lines) + "\n")
+    # single-writer-1205: workstream_write is the one writer of data/workstreams/*.md. An
+    # open("a") here took no lock, so it could land between another writer's read and its
+    # replace, and that replace erased the record. add_section writes the same heading
+    # ("## <stamp> by `date` | <title>") and lines under the file's lock.
+    import workstream_write as ww
+    try:
+        ww.add_section(record, title, "\n".join(lines))
+    except ww.WriteError as e:
+        res["problems"].append(f"landing record not written: {e.code}: {e}. The record, to "
+                               f"write once that is fixed:\n## {title}\n" + "\n".join(lines))
+        return res
     res["record"] = str(record)
     res["ok"] = True
     return res
