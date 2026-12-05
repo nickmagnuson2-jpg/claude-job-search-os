@@ -128,7 +128,8 @@ def record_mutation(repo, wt, name, target, survived=0):
     run = repo["tmp"] / f"mc-{name}-{target.replace('/', '_')}.json"
     run.write_text(_json.dumps({"status": "ok", "target": target, "killed": 3, "survived": survived,
                                 "allowlisted": 0, "survivors": [{}] * survived, "unfinished": 0,
-                                "target_matched_head_at_start": True, "tests": []}))
+                                "target_matched_head_at_start": True, "tests": [],
+                                "isolation_failures": []}))
     return dc.mutation_record(wt, name, run, repo["root"])
 
 

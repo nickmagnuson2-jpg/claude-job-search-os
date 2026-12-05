@@ -453,10 +453,46 @@ def _from_mutation_check(d: dict, src: Path, wt: Path, head: str, run_commit: st
                                f"and HEAD; it names another tree")
     unfinished = int(d.get("unfinished") or 0)
     return {"kind": "mutation_check", "target": target, "run_commit": run_commit,
-            "tests": tests,
+            "tests": tests, "isolation": _isolation_of(d),
             "mutants": d["killed"] + d["survived"] + d["allowlisted"] + unfinished,
             "killed": d["killed"], "survived": d["survived"], "explained": d["allowlisted"],
             "unfinished": unfinished, "unexplained": d["survived"] + unfinished}
+
+
+# mutation_check's --isolation fields, as stored on a record row (C3, 120426 ready-by-morning
+# design 8a): run JSON key -> row key.
+ISOLATION_KEYS = {"isolation_failures": "failures", "isolation_timed_out": "timed_out",
+                  "isolation_refused": "refused"}
+
+
+def _isolation_of(d: dict) -> dict | None:
+    """The run's isolation result, or None when it has none: run without --isolation
+    (no isolation_failures), or a field that is not a list. Absent timed_out/refused keys
+    are empty lists: mutation_check writes them only when non-empty."""
+    if not isinstance(d.get("isolation_failures"), list):
+        return None
+    out = {}
+    for src, key in ISOLATION_KEYS.items():
+        v = d.get(src, [])
+        if not isinstance(v, list):
+            return None
+        out[key] = v
+    return out
+
+
+def isolation_problem(row: dict) -> str | None:
+    """Why a record's isolation result is not READY, or None when every test file ran alone
+    and passed (R2: a file never run alone counts as a failure)."""
+    iso = row.get("isolation")
+    if not isinstance(iso, dict) or not all(isinstance(iso.get(k), list)
+                                            for k in ISOLATION_KEYS.values()):
+        return "has no isolation result"
+    if iso["timed_out"] or iso["refused"]:
+        return (f"is isolation_unmeasured: {len(iso['timed_out']) + len(iso['refused'])} "
+                f"test file(s) never ran alone (timed out or refused)")
+    if iso["failures"]:
+        return f"has {len(iso['failures'])} test file(s) that fail alone"
+    return None
 
 
 def _from_hand(d: dict, wt: Path, head: str) -> dict:
@@ -566,7 +602,8 @@ def landing_mutation_problems(main_root: Path, wt: Path, branch: str, tip: str, 
 
     Refused: a branch that changes tools/ Python with no record; a record whose commit does
     not resolve, or whose target or tests differ in CONTENT between it and the tip (it names
-    another tree; a rebase that leaves them byte-identical keeps the record); a record with unexplained survivors or unfinished mutants; a changed tools/
+    another tree; a rebase that leaves them byte-identical keeps the record); a record with unexplained survivors or unfinished mutants; a record with no isolation result, or
+    one where a test file failed alone or never ran alone (C3); a changed tools/
     Python file with neither a record of its own nor a not_mutated reason recorded at or after
     its last change (org 9f ruling, 2026-11-28). Accepted reasons are printed as notes."""
     rows = _read_records(records_path(main_root, branch))
@@ -599,6 +636,10 @@ def landing_mutation_problems(main_root: Path, wt: Path, branch: str, tip: str, 
         if row.get("unexplained", 1) != 0:
             out["problems"].append(f"item 7: record for {target} has {row.get('unexplained')} "
                                    f"unexplained survivor(s) or unfinished mutant(s)")
+        why = isolation_problem(row)
+        if why:
+            out["problems"].append(f"item 7: record for {target} {why}; rerun mutation_check "
+                                   f"with --isolation and record it")
     excused = {}
     for row in rows:                      # later rows override earlier reasons for a file
         for f, reason in (row.get("not_mutated") or {}).items():

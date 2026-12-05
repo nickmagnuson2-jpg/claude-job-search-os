@@ -297,11 +297,18 @@ def _main_root(repo):
     return repo.parent / "main"
 
 
+_DROP = object()   # _mc_json(repo, key=_DROP) removes key from the run JSON
+
+
 def _mc_json(repo, **over):
     d = {"status": "ok", "target": str(repo / "tools" / "t.py"), "killed": 4, "survived": 0,
          "allowlisted": 1, "survivors": [], "unfinished": 0, "target_matched_head_at_start": True,
-         "tests": [str(repo / "tests" / "test_t.py")]}
+         "tests": [str(repo / "tests" / "test_t.py")],
+         # What a clean --isolation run writes (C3: landing refuses a record without it).
+         "isolation_failures": []}
     d.update(over)
+    for k in [k for k, v in d.items() if v is _DROP]:
+        del d[k]
     p = repo.parent / "mc.json"
     p.write_text(json.dumps(d))
     return p
@@ -350,6 +357,8 @@ def test_hand_record_counts_from_verdicts(repo):
 
 @pytest.mark.parametrize("over,needle", [
     ({"status": "error"}, "status"),
+    ({"status": "isolation_unmeasured", "isolation_timed_out": ["tests/test_t.py"]}, "status"),
+    ({"status": "isolation_failed", "isolation_failures": ["tests/test_t.py"]}, "status"),
     ({"survived": 1}, "survivors list"),
     ({"target_matched_head_at_start": False}, "matching HEAD"),
     ({"killed": "4"}, "integer"),
@@ -1427,3 +1436,103 @@ def test_test_inputs_with_a_test_absent_at_one_commit(repo):
     tip = _g(repo, "rev-parse", "HEAD")
     got = dc.record_test_inputs(repo, ["tests/test_new.py"], [first, tip])
     assert "tests/test_new.py" in got and "tests/helper_mod.py" in got, got
+
+
+
+# --- C3 (120426 ready-by-morning design, R2 and 8a): isolation at landing -----------------
+# A record is READY only when its run measured every test file alone and each passed. One
+# row per spelling of the isolation result in the run JSON (status "ok" in every row: the
+# record-time status check is a separate gate, tested above).
+
+ISO_NONE = "no isolation result"
+ISO_UNMEASURED = "isolation_unmeasured"
+ISO_FAILS = "fail alone"
+
+
+@pytest.mark.parametrize("over,needle", [
+    ({"isolation_failures": []}, None),
+    ({"isolation_failures": [], "isolation_timed_out": [], "isolation_refused": []}, None),
+    ({"isolation_failures": _DROP}, ISO_NONE),                    # run without --isolation
+    ({"isolation_failures": None}, ISO_NONE),
+    ({"isolation_failures": "tests/test_t.py"}, ISO_NONE),        # not a list
+    ({"isolation_failures": [], "isolation_timed_out": "x"}, ISO_NONE),
+    ({"isolation_failures": [], "isolation_refused": None}, ISO_NONE),
+    ({"isolation_failures": [], "isolation_timed_out": ["tests/test_t.py"]}, ISO_UNMEASURED),
+    ({"isolation_failures": [], "isolation_refused": ["tests/test_t.py"]}, ISO_UNMEASURED),
+    ({"isolation_failures": ["tests/test_t.py"]}, ISO_FAILS),
+    ({"isolation_failures": ["tests/test_t.py"],
+      "isolation_refused": ["tests/test_t.py"]}, ISO_UNMEASURED),
+])
+def test_landing_isolation_table(repo, over, needle):
+    _rec(repo, _mc_json(repo, **over))
+    out = _land(repo)
+    if needle is None:
+        assert out["ok"], out
+        assert out["problems"] == []
+    else:
+        assert not out["ok"]
+        assert len(out["problems"]) == 1 and needle in out["problems"][0], out
+        assert "tools/t.py" in out["problems"][0]
+
+
+def test_record_row_carries_the_isolation_result(repo):
+    row = _rec(repo, _mc_json(repo, isolation_failures=[], isolation_refused=[]))
+    assert row["isolation"] == {"failures": [], "timed_out": [], "refused": []}
+    assert _rec(repo, _mc_json(repo, isolation_failures=_DROP))["isolation"] is None
+
+
+def test_landing_refuses_a_hand_record_without_isolation(repo):
+    """A hand-mutation JSON carries no isolation pass, so its record is not READY."""
+    _rec(repo, _hand_json(repo))
+    out = _land(repo)
+    assert not out["ok"] and ISO_NONE in out["problems"][0]
+
+
+def _append_row(repo, **row):
+    path = dc.records_path(_main_root(repo), "feat")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as f:
+        f.write(json.dumps(row) + "\n")
+
+
+@pytest.mark.parametrize("iso,needle", [
+    ({"failures": [], "timed_out": [], "refused": []}, None),
+    (None, ISO_NONE),
+    ("passed", ISO_NONE),
+    ({}, ISO_NONE),
+    ({"failures": [], "timed_out": []}, ISO_NONE),               # refused key missing
+    ({"failures": [], "timed_out": [], "refused": "x"}, ISO_NONE),
+    ({"failures": [], "timed_out": ["t"], "refused": []}, ISO_UNMEASURED),
+    ({"failures": ["t"], "timed_out": [], "refused": []}, ISO_FAILS),
+])
+def test_landing_isolation_table_on_stored_rows(repo, iso, needle):
+    """The same rule read off a row already on disk, including rows written before C3
+    (no `isolation` key at all) and hand-edited ones."""
+    row = dict(_rec(repo, _mc_json(repo)))
+    path = dc.records_path(_main_root(repo), "feat")
+    path.unlink()
+    if iso is None:
+        row.pop("isolation", None)
+    else:
+        row["isolation"] = iso
+    _append_row(repo, **row)
+    out = _land(repo)
+    if needle is None:
+        assert out["ok"], out
+    else:
+        assert not out["ok"] and len(out["problems"]) == 1 and needle in out["problems"][0], out
+
+
+@pytest.mark.parametrize("run,want", [
+    ({}, None),
+    ({"isolation_failures": None}, None),
+    ({"isolation_failures": []}, {"failures": [], "timed_out": [], "refused": []}),
+    ({"isolation_failures": [], "isolation_timed_out": "x"}, None),
+    ({"isolation_failures": [], "isolation_refused": None}, None),
+    ({"isolation_failures": ["a"], "isolation_timed_out": ["b"], "isolation_refused": ["c"]},
+     {"failures": ["a"], "timed_out": ["b"], "refused": ["c"]}),
+])
+def test_isolation_of_table(run, want):
+    """The row stores no isolation result for a malformed field, rather than the field as
+    given (landing would also refuse it, but the stored row must not carry the bad value)."""
+    assert dc._isolation_of(run) == want

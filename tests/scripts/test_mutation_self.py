@@ -192,6 +192,9 @@ def test_engine_runs_with_the_target_as_root_and_a_private_backup_dir(fx):
     assert out["manifest"]["backup_dir"] == call["backup"]
     assert call["argv"][0] == "tools/mutation_check.py"
     assert "--changed-lines-only" in call["argv"] and fx["base"] in call["argv"]
+    # C3 (120426 ready-by-morning design 8a): landing refuses a record with no isolation
+    # result, so the self-record must run each mapped test file alone too.
+    assert "--isolation" in call["argv"]
     assert call["argv"][call["argv"].index("--tests") + 1:] == ["tests/scripts/test_x.py"]
 
 

@@ -305,8 +305,10 @@ def cmd_run(a) -> dict:
         # Fable F2). The trees dir is outside the main checkout.
         backup = trees / f"{run_dir.name}-backups"
         backup.mkdir(parents=True)
+        # --isolation: landing refuses a mutation record with no isolation result (C3,
+        # 120426 ready-by-morning design 8a), so the self-record runs each test file alone.
         argv = [sys.executable, str(engine), TARGET_REL, "--changed-lines-only",
-                "--base", a.base, "--json", "--max-hours", str(a.max_hours)]
+                "--base", a.base, "--json", "--isolation", "--max-hours", str(a.max_hours)]
         if a.list:
             argv.append("--list")
         argv += ["--tests", *a.tests]
