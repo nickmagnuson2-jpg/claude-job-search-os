@@ -550,3 +550,74 @@ def test_m_a_shape_only_the_re_read_refuses_is_never_proposed(tmp_path, mem, sha
 @pytest.mark.parametrize("at", ["2026-13-45", "2026-02-30T00:00:00+00:00"])
 def test_m_a_row_date_that_is_not_a_calendar_day_has_no_swarm_date(at):
     assert ll.swarm_date("1202", at) == ""
+
+
+# --- 2446.F1 (Grok r2 P0, coordinator 2026-12-04): every date spelling that reaches swarm_date.
+# Callers: learning_ledger.lesson_date (jsonl `at`; markdown `when` from Last updated or the folder
+# date; a defect row's folder date), swarm_lessons_write.undisposed via requires_disposition (row
+# `at`), launch_swarm.lesson_problems (row `at`; the launch day YYYY-MM-DD or today).
+
+SPELLINGS = {
+    "iso_utc": "{d}T22:00:00+00:00",
+    "iso_pacific": "{d}T14:00:00-08:00",
+    "iso_z": "{d}T22:00:00Z",
+    "iso_micro": "{d}T22:00:00.123456+00:00",
+    "date_only": "{d}",
+}
+
+
+@pytest.mark.parametrize("spelling", sorted(SPELLINGS))
+@pytest.mark.parametrize("swarm,row_day,want", [
+    ("1202", "2026-11-28", "2026-12-02"),   # row four days before its swarm id (2446.F1)
+    ("1202", "2026-11-30", "2026-12-02"),   # two days before (Codex 2442.F1)
+    ("1202", "2026-12-01", "2026-12-02"),
+    ("1202", "2026-12-09", "2026-12-02"),   # a week after
+    ("1231", "2027-01-03", "2026-12-31"),   # across the year, row after
+    ("0102", "2026-12-30", "2027-01-02"),   # across the year, row before
+    ("1129b", "2026-12-04", "2026-11-29"),  # a letter-suffixed swarm id
+])
+def test_2446_every_spelling_dates_the_swarm_nearest_its_row(spelling, swarm, row_day, want):
+    assert ll.swarm_date(swarm, SPELLINGS[spelling].format(d=row_day)) == want
+
+
+@pytest.mark.parametrize("spelling", sorted(SPELLINGS))
+def test_2446_a_no_rule_row_before_its_swarm_is_due_through_every_reader(tmp_path, mem, spelling):
+    """jsonl through the ledger and the launch gate's undisposed, for each `at` spelling the
+    writer's schema accepts (validate parses `at` with fromisoformat and needs a T)."""
+    import swarm_lessons_write as sw
+    at = SPELLINGS[spelling].format(d="2026-11-28")
+    repo = tmp_path / "repo"
+    r = row("1202", "Written before its swarm id, no rule.", at=at)
+    jsonl(repo, "1202", [r])
+    rec = states(repo, mem)["output/lessons-1202/lessons.jsonl:1"]
+    if sw.validate(r):   # a spelling the writer rejects is a defect row: still due, by folder
+        assert rec["reason"].startswith("row defect")
+    assert (rec["state"], rec["due"]) == ("to_nick", True)
+    assert ll.requires_disposition("1202", at) is True
+
+
+@pytest.mark.parametrize("text,folder", [
+    ("Last updated: 2026-11-28\n\n1. **x.** no rule.\n", "lessons-1202"),   # Last updated
+    ("# no date line\n\n1. **x.** no rule.\n", "lessons-1202"),             # folder date
+    ("Last updated: 2026-11-28\n\n1. **x.** no rule.\n", "lessons-1202b"),  # suffixed folder
+])
+def test_2446_markdown_spellings_are_due(tmp_path, mem, text, folder):
+    repo = tmp_path / "repo"
+    md(repo, folder, "a.md", text)
+    rec = states(repo, mem)[f"output/{folder}/a.md#1"]
+    assert (rec["state"], rec["due"]) == ("to_nick", True)
+
+
+def test_2446_a_defect_row_in_a_new_folder_is_due_by_its_folder_date(tmp_path, mem):
+    repo = tmp_path / "repo"
+    f = repo / "output" / "lessons-1202" / "lessons.jsonl"
+    f.parent.mkdir(parents=True)
+    f.write_text("{not json\n", encoding="utf-8")
+    rec = states(repo, mem)["output/lessons-1202/lessons.jsonl:1"]
+    assert rec["at"].endswith("-12-02") and rec["due"] is True
+
+
+@pytest.mark.parametrize("launch_day", ["2026-12-04", "2026-11-30"])
+def test_2446_the_launch_gate_dates_a_folder_against_its_launch_day(launch_day):
+    """launch_swarm dates an unreadable row's folder against the launch day (date_only)."""
+    assert ll.swarm_date("1202", launch_day) == "2026-12-02"
