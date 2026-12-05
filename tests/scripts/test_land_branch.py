@@ -2148,6 +2148,20 @@ def test_verify_landed_refused_record_keeps_its_text(mp):
     assert "tools/workstream_write.py add-section" in p
     assert "--title 'merge-push landed 2 branch(es) (land_branch.py --verify-landed)'" in p
     assert "First delete the partial section" not in p
+    assert "--blank-line --body-file" in p
+
+
+def test_verify_landed_unreadable_record_is_a_problem_not_a_crash(mp):
+    rep = built_chain(mp)
+    rec = _orchestration(mp)
+    rec.write_bytes(b"# Orchestration\n\xff\xfe\n")
+    res = lb.verify_landed(mp["root"], f"{mp['base']}..{rep['chain_tip']}",
+                           gh=gh_landed(rep["chain_tip"], {}))
+    assert not res["ok"]
+    assert rec.read_bytes() == b"# Orchestration\n\xff\xfe\n"
+    (p,) = res["problems"]
+    assert p.startswith("landing record not written: UnicodeDecodeError")
+    assert "The push itself LANDED" in p
     assert p.endswith("\n".join(f"- {b['branch']} at {b['tip']} via merge {b['merge']}"
                                 for b in res["branches"]))
     assert rep["chain_tip"] in p

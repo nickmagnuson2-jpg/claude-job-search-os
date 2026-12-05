@@ -99,6 +99,14 @@ def test_blank_line_puts_one_blank_line_between_heading_and_body(ww, ws):
         before + "\n## 2026-11-21 18:47 by `date` | t\n\n- a\n- b\n")
 
 
+def test_the_cli_blank_line_flag_matches_the_landing_record_layout(ww, ws, capsys):
+    before = ws.read_text(encoding="utf-8")
+    code, _ = _call(ww, capsys, "add-section", str(ws), "--title", "t", "--body", "- a",
+                    "--blank-line")
+    assert code == 0
+    assert ws.read_text(encoding="utf-8") == before + "\n## 2026-11-21 18:47 by `date` | t\n\n- a\n"
+
+
 def test_blank_line_with_an_empty_body_writes_the_heading_only(ww, ws):
     before = ws.read_text(encoding="utf-8")
     ww.add_section(ws, "t", "", blank_line=True)

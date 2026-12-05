@@ -561,6 +561,8 @@ def main(argv: list[str] | None = None) -> int:
     src = add.add_mutually_exclusive_group(required=True)
     src.add_argument("--body-file")
     src.add_argument("--body")
+    add.add_argument("--blank-line", action="store_true",
+                     help="one blank line between heading and body (land_branch's record layout)")
     nxt = sub.add_parser("add-next")
     nxt.add_argument("file")
     nxt.add_argument("--action", required=True)
@@ -597,7 +599,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "add-next":
             result = add_next(Path(args.file), args.action, args.done_when)
         else:
-            result = add_section(Path(args.file), args.title, _read_body(args))
+            result = add_section(Path(args.file), args.title, _read_body(args),
+                                 blank_line=args.blank_line)
     except WriteError as e:
         print(json.dumps({"status": "error", "code": e.code, "message": str(e)},
                          ensure_ascii=False))

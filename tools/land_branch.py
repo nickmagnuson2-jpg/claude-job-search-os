@@ -1500,16 +1500,18 @@ def verify_landed(root: Path, rng: str, gh=None) -> dict:
     import workstream_write as ww
     try:
         ww.add_section(record, title, "\n".join(lines), blank_line=True)
-    except ww.WriteError as e:
+    except (ww.WriteError, OSError, ValueError) as e:   # ValueError: a non-UTF-8 byte
         import shlex
-        partial = e.code == "short_write"
+        code = getattr(e, "code", type(e).__name__)
+        partial = code == "short_write"
         res["problems"].append(
-            f"landing record {'partly written' if partial else 'not written'}: {e.code}: {e}. "
+            f"landing record {'partly written' if partial else 'not written'}: {code}: {e}. "
             "The push itself LANDED: every tip is on GitHub main. "
             + ("First delete the partial section at the end of the file. " if partial else "")
             + "Once that is fixed, put the lines below in a file and run "
             f"`PYTHONIOENCODING=utf-8 python3 tools/workstream_write.py add-section "
-            f"{shlex.quote(str(record))} --title {shlex.quote(title)} --body-file <that file>`:\n"
+            f"{shlex.quote(str(record))} --title {shlex.quote(title)} --blank-line "
+            "--body-file <that file>`:\n"
             + "\n".join(lines))
         return res
     res["record"] = str(record)
