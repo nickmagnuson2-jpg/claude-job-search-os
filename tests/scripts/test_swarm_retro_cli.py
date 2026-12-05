@@ -140,7 +140,9 @@ def test_a_result_belongs_to_the_first_source_that_sees_it(tmp_path):
 
 def test_a_bash_pytest_result_is_test_failed_and_another_tool_is_not(tmp_path):
     out = "==== 1 failed, 2 passed in 1.0s ===="
-    rows = [T._asst("2026-12-04T01:10:00Z", "t1", "Bash", {"command": "python3 -m pytest -q"}),
+    rows = [T._asst("2026-12-04T01:09:00Z", "t0", "Bash", {"command": "cat notes.md"}),
+            T._res("2026-12-04T01:09:01Z", "t0", out),
+            T._asst("2026-12-04T01:10:00Z", "t1", "Bash", {"command": "python3 -m pytest -q"}),
             T._res("2026-12-04T01:10:01Z", "t1", out),
             T._asst("2026-12-04T01:11:00Z", "t2", "Read", {"command": "python3 -m pytest -q"}),
             T._res("2026-12-04T01:11:01Z", "t2", out)]
@@ -283,14 +285,17 @@ def test_claims_rows_summary_and_markdown(tmp_path):
     T._git(root, "add", "tools/side.py")
     T._git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "side")
     side = T._git(root, "rev-parse", "HEAD").stdout.strip()
+    T._git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "side2", "--allow-empty")
+    side2 = T._git(root, "rev-parse", "HEAD").stdout.strip()
     T._git(root, "checkout", "-q", "main")
     pkg = root / "output" / "pkg" / "P.md"
-    pkg.write_text(f"{head[:8]} {side[:8]} {tree[:8]} dead1234 tools/gate.py tools/gone.py\n")
+    pkg.write_text(f"{head[:8]} {side[:8]} {side2[:8]} {tree[:8]} dead1234 tools/gate.py tools/gone.py\n")
     res = sr.claims("1203", [str(pkg)], root, "main", tmp_path / "c")
     rows = {r["sha"]: (r["object"], r["reachable_from_main"], r["in"]) for r in res["shas"]}
     assert rows == {head[:8]: ("commit", True, ["P.md"]), side[:8]: ("commit", False, ["P.md"]),
+                    side2[:8]: ("commit", False, ["P.md"]),
                     tree[:8]: ("tree", None, ["P.md"]), "dead1234": ("missing", None, ["P.md"])}
-    assert res["summary"] == {"shas": 4, "sha_missing": 1, "commits": 2, "commits_on_ref": 1,
+    assert res["summary"] == {"shas": 5, "sha_missing": 1, "commits": 3, "commits_on_ref": 1,
                               "paths": 2, "paths_missing": 1}
     md = (tmp_path / "c" / "claims.md").read_text()
     assert md.startswith("# Swarm 1203 package claims checked") and f"| {side[:8]} | commit | False | P.md |" in md
@@ -395,7 +400,9 @@ def test_where_ok_each_form(tmp_path):
     (tmp_path / "tools").mkdir()
     (tmp_path / "tools" / "g.py").write_text("x")
     (tmp_path / "x.py").write_text("x")
+    (tmp_path / "tools" / "Makefile").write_text("x")
     assert sr._where_ok("built in tools/g.py now", tmp_path) is True
+    assert sr._where_ok("see tools/Makefile", tmp_path) is True
     assert sr._where_ok("x.py", tmp_path) is True
     assert sr._where_ok("nothing built", tmp_path) is False
     assert sr._where_ok("tools/../x.py", tmp_path) is False
@@ -405,9 +412,10 @@ def test_where_ok_each_form(tmp_path):
 def test_lesson_refuses_missing_files_events_and_invalid_rows(tmp_path):
     root, _ = T._repo(tmp_path, with_retro=False)
     assert sr._lesson(root, "1201", 1) is None
+    import swarm_lessons_write as sw
+    assert sw.dispose(root, "1203", 2, "retro-1203-abc123", "drop", "not worth a rule here")["action"] == "disposed"
     f = root / "output" / "lessons-1203" / "lessons.jsonl"
     with f.open("a") as fh:
-        fh.write(json.dumps({"type": "dispose", "line": 1}) + "\n")
         fh.write(json.dumps({"swarm": "1203", "lesson": "no schema"}) + "\n")
     assert sr._lesson(root, "1203", 1)["rule"] == "feedback_known_rule.md"
     assert sr._lesson(root, "1203", 3) is None and sr._lesson(root, "1203", 4) is None
@@ -537,3 +545,12 @@ def test_the_script_runs_as_a_command(tmp_path):
                         "--memory-dir", str(tmp_path)], capture_output=True, text=True, timeout=60,
                        env={**os.environ, "PYTHONIOENCODING": "utf-8"})
     assert r.returncode == 0 and json.loads(r.stdout) == {"status": "ok", "due": {}}, r.stderr
+
+
+def test_imports_as_a_package_member_from_the_repo_root():
+    """`import tools.swarm_retro` from the root finds its siblings: the module puts its own folder
+    on sys.path (the mutation survivor at the sys.path line)."""
+    r = subprocess.run([sys.executable, "-c", "import tools.swarm_retro as m; print(m.LAUNCH_LEDGER)"],
+                       cwd=ROOT, capture_output=True, text=True, timeout=60,
+                       env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"})
+    assert r.returncode == 0 and r.stdout.strip() == "output/swarm-launches.jsonl", r.stderr
