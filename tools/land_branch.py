@@ -1491,10 +1491,15 @@ def verify_landed(root: Path, rng: str, gh=None) -> dict:
               + (" (allowlist resolved by key; parsed on GitHub main)"
                  if b["resolved_allowlist"] else "") for b in res["branches"]]
     res["landed"] = True   # every check above passed: GitHub main has the push
+    import workstream_write as ww
+    # A repaired section's heading carries the repair time, so the lines handed back for a
+    # repair say when the landing was verified.
+    repair = lines + [f"- Landing verified {ww._now().strftime(ww.STAMP_FMT)}; this section "
+                      "was written later, by hand."]
     if record is None or not record.is_file():
         res["problems"].append(f"landing record not written: {record} not found. The push "
                                "itself LANDED: every tip is on GitHub main. The record:\n"
-                               f"## {title}\n\n" + "\n".join(lines))
+                               f"## {title}\n\n" + "\n".join(repair))
         return res
     # single-writer-1205: workstream_write is the one writer of data/workstreams/*.md. An
     # open("a") here took no lock, so it could land between another writer's read and its
@@ -1503,7 +1508,6 @@ def verify_landed(root: Path, rng: str, gh=None) -> dict:
     # what the old append never checked: an exempt file past its cutover, and a file whose
     # newest next item is older than today (stale_next). A refusal is a problem that says
     # the push landed and carries the repair command and the record's lines.
-    import workstream_write as ww
     try:
         ww.add_section(record, title, "\n".join(lines), blank_line=True)
     except (ww.WriteError, OSError, ValueError) as e:   # ValueError: a non-UTF-8 byte
@@ -1518,7 +1522,7 @@ def verify_landed(root: Path, rng: str, gh=None) -> dict:
             f"`PYTHONIOENCODING=utf-8 python3 tools/workstream_write.py add-section "
             f"{shlex.quote(str(record))} --title {shlex.quote(title)} --blank-line "
             "--body-file <that file>`:\n"
-            + "\n".join(lines))
+            + "\n".join(repair))
         return res
     res["record"] = str(record)
     res["ok"] = True
@@ -1562,7 +1566,7 @@ def main(argv: list[str] | None = None) -> int:
     install_term_handler()
     if args.verify_landed:
         res = verify_landed(root, args.verify_landed)
-        head = ("LANDED; landing record NOT written:" if res.get("landed") else "NOT LANDED:")
+        head = ("LANDED; landing record failed:" if res.get("landed") else "NOT LANDED:")
         print(json.dumps(res, indent=2) if args.json else
               ("LANDED; record appended to " + res["record"]) if res["ok"] else
               head + "\n" + "\n".join("  - " + p.replace("\n", "\n    ")

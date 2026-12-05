@@ -3,6 +3,7 @@ audit record and the PII scan are stubs whose exit codes the test sets through e
 from __future__ import annotations
 
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -2149,6 +2150,8 @@ def test_verify_landed_refused_record_keeps_its_text(mp):
     assert "--title 'merge-push landed 2 branch(es) (land_branch.py --verify-landed)'" in p
     assert "First delete the partial section" not in p
     assert "--blank-line --body-file" in p
+    assert re.search(r"\n- Landing verified \d{4}-\d{2}-\d{2} \d{2}:\d{2}; this section was "
+                     r"written later, by hand\.$", p)
 
 
 def test_verify_landed_unreadable_record_is_a_problem_not_a_crash(mp):
@@ -2162,8 +2165,10 @@ def test_verify_landed_unreadable_record_is_a_problem_not_a_crash(mp):
     (p,) = res["problems"]
     assert p.startswith("landing record not written: UnicodeDecodeError")
     assert "The push itself LANDED" in p
-    assert p.endswith("\n".join(f"- {b['branch']} at {b['tip']} via merge {b['merge']}"
-                                for b in res["branches"]))
+    branch_lines = "\n".join(f"- {b['branch']} at {b['tip']} via merge {b['merge']}"
+                             for b in res["branches"])
+    assert re.search(re.escape(branch_lines) + r"\n- Landing verified [0-9: -]{16}; this "
+                     r"section was written later, by hand\.$", p)
     assert rep["chain_tip"] in p
 
 
@@ -2221,6 +2226,7 @@ def test_verify_landed_without_orchestration_file_is_not_ok(mp):
     assert "\n## merge-push landed 2 branch(es) (land_branch.py --verify-landed)\n\n- GitHub main" \
         in res["problems"][0]
     assert rep["chain_tip"] in res["problems"][0]
+    assert res["problems"][0].endswith("this section was written later, by hand.")
 
 
 def test_cli_dry_run_without_merge_push_says_why(mp, capsys):
@@ -2249,7 +2255,7 @@ def test_cli_verify_landed_record_refused_says_landed_and_exits_nonzero(mp, monk
         "ok": False, "landed": True, "problems": ["landing record not written: x\n- l1\n- l2"]})
     assert lb.main(["--repo-root", str(mp["root"]), "--verify-landed", "a..b"]) == 1
     assert capsys.readouterr().out.strip() == (
-        "LANDED; landing record NOT written:\n  - landing record not written: x\n    - l1\n    - l2")
+        "LANDED; landing record failed:\n  - landing record not written: x\n    - l1\n    - l2")
 
 
 def test_verify_landed_marks_landed_before_the_record_write(mp):
