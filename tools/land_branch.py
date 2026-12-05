@@ -1490,6 +1490,7 @@ def verify_landed(root: Path, rng: str, gh=None) -> dict:
     lines += [f"- {b['branch']} at {b['tip']} via merge {b['merge']}"
               + (" (allowlist resolved by key; parsed on GitHub main)"
                  if b["resolved_allowlist"] else "") for b in res["branches"]]
+    res["landed"] = True   # every check above passed: GitHub main has the push
     if record is None or not record.is_file():
         res["problems"].append(f"landing record not written: {record} not found")
         return res
@@ -1559,9 +1560,10 @@ def main(argv: list[str] | None = None) -> int:
     install_term_handler()
     if args.verify_landed:
         res = verify_landed(root, args.verify_landed)
+        head = ("LANDED; landing record NOT written:" if res.get("landed") else "NOT LANDED:")
         print(json.dumps(res, indent=2) if args.json else
               ("LANDED; record appended to " + res["record"]) if res["ok"] else
-              "NOT LANDED:\n" + "\n".join(f"  - {p}" for p in res["problems"]))
+              head + "\n" + "\n".join(f"  - {p}" for p in res["problems"]))
         return 0 if res["ok"] else 1
     if not args.branches:
         print("usage: land_branch.py <branch> [<branch> ...] [--json] [--suite] "

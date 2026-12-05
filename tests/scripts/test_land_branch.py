@@ -2083,7 +2083,7 @@ def _orchestration(mp, text="# Orchestration\n"):
 def test_verify_landed_record_goes_through_workstream_write_in_the_same_format(mp, monkeypatch):
     """single-writer-1205: the landing record is written by workstream_write.add_section, and
     its bytes are the ones --verify-landed always wrote, blank line after the heading
-    included (the org quotes them; orchestration.md:16400 is one)."""
+    included (the org quotes them)."""
     import workstream_write as ww
     from datetime import datetime
     rep = built_chain(mp)
@@ -2235,6 +2235,30 @@ def test_cli_verify_landed(mp, monkeypatch, capsys, ok, rc, want):
     assert lb.main(["--repo-root", str(mp["root"]), "--verify-landed", "a..b"]) == rc
     assert seen == ["a..b"]
     assert capsys.readouterr().out.strip() == want
+
+
+def test_cli_verify_landed_record_refused_says_landed_and_exits_nonzero(mp, monkeypatch, capsys):
+    """single-writer-1205: the push landed and only the record failed. The headline says so;
+    the exit stays 1 so the missing record is noticed."""
+    monkeypatch.setattr(lb, "verify_landed", lambda root, rng, gh=None: {
+        "ok": False, "landed": True, "problems": ["landing record not written: x"]})
+    assert lb.main(["--repo-root", str(mp["root"]), "--verify-landed", "a..b"]) == 1
+    assert capsys.readouterr().out.strip() == (
+        "LANDED; landing record NOT written:\n  - landing record not written: x")
+
+
+def test_verify_landed_marks_landed_before_the_record_write(mp):
+    rep = built_chain(mp)
+    rec = _orchestration(mp)
+    (rec.parent / "backlog-exempt.json").write_text(
+        '{"cutover": "2020-01-01", "exempt": ["orchestration"]}')
+    res = lb.verify_landed(mp["root"], f"{mp['base']}..{rep['chain_tip']}",
+                           gh=gh_landed(rep["chain_tip"], {}))
+    assert res["landed"] is True and not res["ok"]
+    tip2 = rep["built"][1]["tip"]
+    res = lb.verify_landed(mp["root"], f"{mp['base']}..{rep['chain_tip']}",
+                           gh=gh_landed(rep["chain_tip"], {tip2: 1}))
+    assert not res.get("landed")
 
 
 # ---------------------------------------------------------------- git failures (grok 10.F3)

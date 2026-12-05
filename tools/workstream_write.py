@@ -17,8 +17,8 @@ and briefs and check-ins carried "~15:20" and "21:1x" stamps. Here the time has 
 the CLI takes no time argument, the title may not start with a date or time, and the body may
 not carry a dated heading of its own.
 
-APPEND ONLY (the add-only rule for workstream files, orchestration.md 2026-11-21 17:26): the
-script never reads, rewrites or reorders the file. It takes inbox_lock.file_lock on FILE (so
+APPEND ONLY, for add-section (the add-only rule for workstream files, orchestration.md
+2026-11-21 17:26): add-section never reads, rewrites or reorders the file. It takes inbox_lock.file_lock on FILE (so
 two writer calls serialize) and appends with one O_APPEND write, the same primitive `cat >>`
 uses, so a lock-unaware `cat >>` running at the same moment is never lost. A whole-file
 read-modify-write could drop it.
@@ -33,6 +33,11 @@ refused rather than appended to. The item is inserted as text just before the li
 checked to equal the old items plus the new one, with every original byte still in place. The
 read-modify-write runs under inbox_lock.atomic_update, which retries when a lock-unaware writer
 (a `cat >>`) changes the file mid-transform.
+
+WRITE_STATE_BLOCK (single-writer-1205, no CLI: workstream_state.render calls it) replaces the
+generated STATE-BLOCK. It is a whole-file read and replace under the same file_lock, as render
+did before it moved here, so lock-aware writers serialize with it; a lock-unaware `cat >>`
+landing between its read and its replace would be lost, as it was in render.
 
 SET-FIELD (L3, swarm 120226) replaces the value of ONE existing row of the header table (the
 first `| Field | Value |` table, read by workstream_state.read_header, imported). Header rows had
