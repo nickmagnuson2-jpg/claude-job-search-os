@@ -188,11 +188,13 @@ PostToolUse hook warns when Edit hits an affected file.
 >
 > **Read it before:** writing to `data/profile.md`, `data/professional-identity.md`, or
 > `data/goals.md` · routing the output of a `data/workbooks/*.md` exercise ·
-> creating or editing a file in `data/projects/`.
+> creating or editing a file in `data/projects/` · creating, retiring, or tagging a to-do
+> to a workstream in `data/workstreams/`.
 >
 > **It covers:** the three-identity-doc boundary table and its boundary rules (comp facts
 > live in `goals.md` only; work style in `professional-identity.md` only); the
-> workbook-output destination table; the `data/projects/*.md` schema and its Type values.
+> workbook-output destination table; the `data/projects/*.md` schema and its Type values;
+> the workstream lanes, their boundary rules, and the script for every workstream write.
 
 ### Resume Bullets vs Spoken STAR Stories — Different Artifacts
 

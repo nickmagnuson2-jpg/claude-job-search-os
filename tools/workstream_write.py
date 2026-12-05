@@ -44,7 +44,15 @@ line alone, with the row reading back as the value given. A row inside the STATE
 read or touched (read_header blanks it). Runs under inbox_lock.atomic_update.
 
 Scope: FILE must already exist, end in .md, and sit in a directory named data/workstreams.
-Creating a workstream is a registry decision, not a log entry.
+Creating a workstream is a registry decision, not a log entry: it has its own subcommand.
+
+CREATE (Nick 2026-12-04: "make sure that all of these things are being written by scripts and
+not being handwritten") writes a NEW file with the full backlog header, a PROBE line and a json
+next block, after workstream_state.check_workstream accepts the rendered text; O_EXCL, never
+overwrites. ARCHIVE moves a TERMINAL or PARKED workstream (or one --folded-into another) to
+data/workstreams/archive/, appends the reason to archive/_archived.jsonl and drops the slug
+from backlog-exempt.json. Before these existed, workstreams were written with Write and
+retired with mv.
 
 Output: JSON. ok -> {"status": "ok", "file", "heading", "bytes"} exit 0;
 error -> {"status": "error", "code", "message"} exit 1 (usage errors exit 2 via argparse).
@@ -56,6 +64,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -326,6 +335,190 @@ def set_field(path: Path, field: str, value: str) -> dict:
             "new": value, "attempts": res["attempts"]}
 
 
+SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+ARCHIVE_DIR = "archive"
+ARCHIVE_LOG = "_archived.jsonl"
+CLOSED_STATUSES = ("TERMINAL", "PARKED")
+
+
+def _one_line(name: str, value: str) -> str:
+    value = (value or "").strip()
+    if not value:
+        raise WriteError("empty_value", f"--{name} is empty")
+    if "\n" in value or "\r" in value:
+        raise WriteError("multiline_value", f"--{name} must be one line")
+    return value
+
+
+def _registry_dir(path: Path) -> Path:
+    resolved = path.resolve()
+    if resolved.name != "workstreams" or resolved.parent.name != "data":
+        raise WriteError("not_a_registry", f"{path} is not a data/workstreams/ directory")
+    if not resolved.is_dir():
+        raise WriteError("no_such_registry", f"{path} does not exist")
+    return resolved
+
+
+def render_new(*, slug: str, title: str, purpose: str, category: str, probe_argv: list,
+               probe_desc: str, gated_on: str, terminal: str, value: str, size: str,
+               files: list, action: str, done_when: str, owner: str, blocker: str,
+               today: str) -> str:
+    """The full text of a new workstream file. Pure: no I/O."""
+    def cell(s: str) -> str:
+        return s.replace("|", "\\|")
+    rows = [("Status", "ACTIVE"), ("Category", category), ("Opened", today),
+            ("Last verified", today), ("Probe", probe_desc), ("Gated on", gated_on),
+            ("Terminal condition", terminal), ("Owner", owner), ("Value", value),
+            ("Size", size), ("Blocker", blocker),
+            ("Files", ", ".join(f"`{f}`" for f in files))]
+    table = "\n".join(f"| **{k}** | {cell(v)} |" for k, v in rows)
+    nxt = json.dumps([{"date": today, "action": action, "done_when": done_when}],
+                     indent=2, ensure_ascii=False)
+    probe = json.dumps({"argv": probe_argv}, ensure_ascii=False)
+    return (f"# Workstream: {title}\n\n"
+            f"> Opened {today} by `tools/workstream_write.py create`. {purpose}\n\n"
+            f"| Field | Value |\n|---|---|\n{table}\n\n"
+            f"<!-- PROBE: {probe} -->\n\n"
+            f"{_ws.NEXT_FENCE}\n{nxt}\n```\n")
+
+
+def create(path: Path, *, title: str, purpose: str, category: str, probe_json: str,
+           probe_desc: str, gated_on: str, terminal: str, value: str, size: str,
+           files: list, action: str, done_when: str, owner: str = "unheld",
+           blocker: str = "none") -> dict:
+    """Write a NEW workstream file with a complete backlog header, or nothing.
+
+    The rendered text is checked by workstream_state.check_workstream (imported, so the writer
+    and the suite cannot disagree) before any byte is written; the file is opened O_EXCL, so an
+    existing workstream is never overwritten. A slug already in the archive is refused too:
+    reopening an archived workstream means moving it back, not starting a second history."""
+    if path.suffix != ".md":
+        raise WriteError("not_markdown", f"{path} is not a .md file")
+    registry = _registry_dir(path.parent)
+    slug = path.stem
+    if not SLUG_RE.fullmatch(slug):
+        raise WriteError("bad_slug", f"{slug!r} is not lowercase-hyphenated")
+    target = registry / path.name
+    if target.exists():
+        raise WriteError("exists", f"{target} already exists")
+    if (registry / ARCHIVE_DIR / path.name).exists():
+        raise WriteError("archived", f"{slug} is in {ARCHIVE_DIR}/; move it back to reopen it")
+    fields = {k: _one_line(k, v) for k, v in dict(
+        title=title, purpose=purpose, category=category, probe_desc=probe_desc,
+        gated_on=gated_on, terminal=terminal, value=value, size=size, action=action,
+        done_when=done_when, owner=owner, blocker=blocker).items()}
+    try:
+        argv = json.loads(probe_json)
+    except json.JSONDecodeError as e:
+        raise WriteError("bad_probe", f"--probe-json is not JSON: {e}") from None
+    if (not isinstance(argv, list) or not argv
+            or not all(isinstance(a, str) and a for a in argv)):
+        raise WriteError("bad_probe", "--probe-json must be a JSON list of non-empty strings")
+    files = [_one_line("file", f) for f in files]
+    if not files:
+        raise WriteError("no_files", "give at least one --file")
+    now = _now()
+    text = render_new(slug=slug, probe_argv=argv, files=files,
+                      today=now.date().isoformat(), **fields)
+    check = _ws.check_workstream(slug, text, today=now.date(), root=registry.parent.parent,
+                                 question_state=lambda q: None, branch_state=lambda b: None)
+    if check["reasons"]:
+        raise WriteError("invalid_workstream", "the registry check refuses the new file: "
+                         + "; ".join(check["reasons"]))
+    try:
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    except FileExistsError:
+        raise WriteError("exists", f"{target} already exists") from None
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+    return {"status": "ok", "file": str(target), "slug": slug, "bytes": len(text.encode())}
+
+
+def _write_exempt(ef: Path, data: dict) -> None:
+    """Replace backlog-exempt.json with `data` via a unique temp file in the same directory, so
+    two writers never share a temp path. The caller holds the registry lock."""
+    fd, tmp = tempfile.mkstemp(dir=ef.parent, prefix=ef.name + ".", suffix=".tmp")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps(data, indent=2) + "\n")
+    os.replace(tmp, ef)
+
+
+def archive(path: Path, reason: str, folded_into: str | None = None) -> dict:
+    """Move a closed workstream to data/workstreams/archive/ and log why. Never deletes.
+
+    Refused unless the header Status is TERMINAL or PARKED (set it with set-field first), or
+    --folded-into names another workstream that is still live (not TERMINAL or PARKED) and now
+    carries this one's work. The whole operation holds ONE registry lock (on backlog-exempt.json),
+    so two archives serialize. Everything that can fail is done first: the exempt list is parsed
+    and the log is opened before anything moves. The move is os.link (refuses an existing
+    destination, so an archived file is never replaced) then unlink of the source; a crash
+    between the two leaves a duplicate, never a loss. Then the slug leaves backlog-exempt.json
+    (shrink-only) and the reason is appended to archive/_archived.jsonl.
+    Codex review 2026-12-04 (output/analysis/120426-codex-verify-workstream-create-archive.md,
+    F1-F4) found the earlier version's gaps: a closed fold target, log failure after the move,
+    a shared temp path, and a check-then-rename race. Round 2 (…-r2.md) found two partial
+    fixes: a headerless fold target, and an exempt list checked only as JSON. The list is now
+    checked by workstream_state.load_exemptions itself."""
+    target = check_target(path)
+    reason = _one_line("reason", reason)
+    registry = target.parent
+    text = target.read_text(encoding="utf-8")
+    status = _ws._header_status(_ws.read_header(text), text)
+    if folded_into is not None:
+        folded_into = _one_line("folded-into", folded_into)
+        into = registry / f"{folded_into}.md"
+        if folded_into == target.stem or not into.is_file():
+            raise WriteError("no_such_workstream",
+                             f"--folded-into {folded_into!r} is not another live workstream")
+        into_text = into.read_text(encoding="utf-8")
+        into_header = _ws.read_header(into_text)
+        if not into_header["table"] or "Status" not in into_header["rows"]:
+            raise WriteError("fold_target_invalid",
+                             f"--folded-into {folded_into!r} has no header table with a Status "
+                             "row, so it is not a registry workstream")
+        if _ws._header_status(into_header, into_text) in CLOSED_STATUSES:
+            raise WriteError("fold_target_closed",
+                             f"--folded-into {folded_into!r} is TERMINAL or PARKED, not live")
+    elif status not in CLOSED_STATUSES:
+        raise WriteError("not_closed", f"{target.stem} has Status {status}; set it to TERMINAL "
+                         "or PARKED with set-field first, or pass --folded-into")
+    dest_dir = registry / ARCHIVE_DIR
+    dest = dest_dir / target.name
+    ef = registry / _ws.EXEMPT_FILE
+    try:
+        with file_lock(ef, timeout=LOCK_TIMEOUT_S):
+            data = None
+            try:
+                _ws.load_exemptions(registry)   # the registry's own validator, not a copy
+            except _ws.ExemptFileError as e:
+                raise WriteError("exempt_file_invalid", f"{e}; fix it before archiving") from None
+            if ef.is_file():
+                data = json.loads(ef.read_text(encoding="utf-8"))
+                listed = list(data["exempt"])
+            dest_dir.mkdir(exist_ok=True)
+            try:
+                log = (dest_dir / ARCHIVE_LOG).open("a", encoding="utf-8")
+            except OSError as e:
+                raise WriteError("log_unwritable", f"cannot open {ARCHIVE_LOG}: {e}") from None
+            with log:
+                with file_lock(target, timeout=LOCK_TIMEOUT_S):
+                    try:
+                        os.link(target, dest)
+                    except FileExistsError:
+                        raise WriteError("exists", f"{dest} already exists") from None
+                    os.unlink(target)
+                dropped = data is not None and target.stem in listed
+                if dropped:
+                    data["exempt"] = [s for s in listed if s != target.stem]
+                    _write_exempt(ef, data)
+                entry = {"slug": target.stem, "archived_at": _now().strftime(STAMP_FMT),
+                         "status": status, "reason": reason, "folded_into": folded_into}
+                log.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except LockTimeout as e:
+        raise WriteError("lock_timeout", str(e)) from None
+    return {"status": "ok", "file": str(dest), "entry": entry, "exemption_dropped": dropped}
+
+
 def _ends_with_newline(path: Path) -> bool:
     with path.open("rb") as f:
         f.seek(-1, os.SEEK_END)
@@ -360,9 +553,30 @@ def main(argv: list[str] | None = None) -> int:
     sf.add_argument("file")
     sf.add_argument("--field", required=True)
     sf.add_argument("--value", required=True)
+    cr = sub.add_parser("create")
+    cr.add_argument("file")
+    for name in ("title", "purpose", "category", "probe-json", "probe-desc", "gated-on",
+                 "terminal", "value", "size", "action", "done-when"):
+        cr.add_argument(f"--{name}", required=True)
+    cr.add_argument("--file", dest="files", action="append", required=True)
+    cr.add_argument("--owner", default="unheld")
+    cr.add_argument("--blocker", default="none")
+    ar = sub.add_parser("archive")
+    ar.add_argument("file")
+    ar.add_argument("--reason", required=True)
+    ar.add_argument("--folded-into")
     args = ap.parse_args(argv)
     try:
-        if args.command == "set-field":
+        if args.command == "create":
+            result = create(Path(args.file), title=args.title, purpose=args.purpose,
+                            category=args.category, probe_json=args.probe_json,
+                            probe_desc=args.probe_desc, gated_on=args.gated_on,
+                            terminal=args.terminal, value=args.value, size=args.size,
+                            files=args.files, action=args.action, done_when=args.done_when,
+                            owner=args.owner, blocker=args.blocker)
+        elif args.command == "archive":
+            result = archive(Path(args.file), args.reason, args.folded_into)
+        elif args.command == "set-field":
             result = set_field(Path(args.file), args.field, args.value)
         elif args.command == "add-next":
             result = add_next(Path(args.file), args.action, args.done_when)

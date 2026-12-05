@@ -364,7 +364,7 @@ MAIN_BRANCH = "main"
 # slug therefore means lowering this number in the same change. A swap (one slug out, one
 # in) keeps the length and is not caught here; the private data backup shows it.
 EXEMPT_FILE = "backlog-exempt.json"
-EXEMPT_CEILING = 10
+EXEMPT_CEILING = 6  # 10 -> 6 on 2026-12-04: four exempt workstreams archived (workstream_write.py archive)
 
 
 class ExemptFileError(ValueError):

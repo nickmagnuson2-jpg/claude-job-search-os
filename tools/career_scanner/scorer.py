@@ -516,7 +516,7 @@ def _score_seniority_match(role: dict, context: dict) -> float:
 
     role_level = _seniority_word_level(role.get("title", ""))
     if role_level is None:
-        # RULING Q19 b (2026-11-16, data/workstreams/scoring-integrity.md:470): a title
+        # RULING Q19 b (2026-11-16, data/workstreams/archive/scoring-integrity.md:470): a title
         # with no seniority word scores as on target. The level-4 default cost 46 of 62
         # Family A titles 4 points against a target of 6. extract_seniority keeps the
         # default, so target-level inference is unchanged (Q16 c, undecided).

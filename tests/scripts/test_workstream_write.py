@@ -800,3 +800,270 @@ def test_set_field_writes_nothing_when_the_edit_does_not_reparse(ww, hf, capsys,
     code, out = _call(ww, capsys, "set-field", str(hf), "--field", "Owner", "--value", "x")
     assert code == 1 and out["code"] == "set_unverified"
     assert hf.read_bytes() == before
+
+
+# ---------------------------------------------------------------- create / archive (2026-12-04)
+
+CREATE_ARGS = ["--title", "Outreach", "--purpose", "First contacts.", "--category",
+               "search: outreach", "--probe-json",
+               '["python3", "tools/workstream_probe.py", "count-lines", "data/todos.md", "x"]',
+               "--probe-desc", "open tagged rows", "--gated-on", "nothing", "--terminal",
+               "every tagged row is closed or kept", "--value", "V1", "--size", "S",
+               "--file", "data/todos.md", "--action", "Keep-or-drop pass on every tagged row",
+               "--done-when", "every tagged row is closed, withdrawn or re-dated"]
+
+
+@pytest.fixture
+def reg(tmp_path):
+    root = tmp_path / "repo"
+    d = root / "data" / "workstreams"
+    d.mkdir(parents=True)
+    (root / "data" / "todos.md").write_text("x\n", encoding="utf-8")
+    return d
+
+
+def test_create_writes_a_file_the_registry_check_accepts(ww, reg, capsys):
+    code, out = _call(ww, capsys, "create", str(reg / "outreach.md"), *CREATE_ARGS)
+    assert code == 0, out
+    text = (reg / "outreach.md").read_text(encoding="utf-8")
+    assert "| **Category** | search: outreach |" in text
+    assert "| **Opened** | 2026-11-21 |" in text
+    assert '<!-- PROBE: {"argv": ["python3"' in text
+    res = ww._ws.check_workstream("outreach", text, today=FIXED.date(), root=reg.parent.parent,
+                                  question_state=lambda q: None, branch_state=lambda b: None)
+    assert res["reasons"] == []
+    assert res["next"][0]["date"] == "2026-11-21"
+
+
+def test_create_never_overwrites(ww, reg, capsys):
+    (reg / "outreach.md").write_text("keep me\n", encoding="utf-8")
+    code, out = _call(ww, capsys, "create", str(reg / "outreach.md"), *CREATE_ARGS)
+    assert code == 1 and out["code"] == "exists"
+    assert (reg / "outreach.md").read_text(encoding="utf-8") == "keep me\n"
+
+
+def test_create_refuses_what_the_registry_check_refuses(ww, reg, capsys):
+    args = list(CREATE_ARGS)
+    args[args.index("V1")] = "V4"          # V4 without an evidence pointer
+    code, out = _call(ww, capsys, "create", str(reg / "outreach.md"), *args)
+    assert code == 1 and out["code"] == "invalid_workstream"
+    assert not (reg / "outreach.md").exists()
+
+
+def test_create_refuses_a_slug_in_the_archive(ww, reg, capsys):
+    (reg / "archive").mkdir()
+    (reg / "archive" / "outreach.md").write_text("old\n", encoding="utf-8")
+    code, out = _call(ww, capsys, "create", str(reg / "outreach.md"), *CREATE_ARGS)
+    assert code == 1 and out["code"] == "archived"
+
+
+def test_create_refuses_a_probe_that_is_not_an_argv_list(ww, reg, capsys):
+    args = list(CREATE_ARGS)
+    args[args.index("--probe-json") + 1] = "python3 tools/x.py"
+    code, out = _call(ww, capsys, "create", str(reg / "outreach.md"), *args)
+    assert code == 1 and out["code"] == "bad_probe"
+
+
+def _closed(reg, slug, status):
+    f = reg / f"{slug}.md"
+    f.write_text(f"# W\n\n| Field | Value |\n|---|---|\n| **Status** | {status} |\n",
+                 encoding="utf-8")
+    return f
+
+
+def test_archive_refuses_an_active_workstream(ww, reg, capsys):
+    f = _closed(reg, "live", "ACTIVE")
+    code, out = _call(ww, capsys, "archive", str(f), "--reason", "done")
+    assert code == 1 and out["code"] == "not_closed"
+    assert f.is_file()
+
+
+def test_archive_moves_a_terminal_one_logs_it_and_shrinks_the_exempt_list(ww, reg, capsys):
+    f = _closed(reg, "old", "TERMINAL (2026-11-21)")
+    (reg / "backlog-exempt.json").write_text(
+        json.dumps({"cutover": "2026-11-08", "exempt": ["old", "other"]}), encoding="utf-8")
+    code, out = _call(ww, capsys, "archive", str(f), "--reason", "closed per ruling")
+    assert code == 0, out
+    assert not f.exists() and (reg / "archive" / "old.md").is_file()
+    log = [json.loads(l) for l in (reg / "archive" / "_archived.jsonl").read_text().splitlines()]
+    assert log == [{"slug": "old", "archived_at": "2026-11-21 18:47", "status": "TERMINAL",
+                    "reason": "closed per ruling", "folded_into": None}]
+    assert json.loads((reg / "backlog-exempt.json").read_text())["exempt"] == ["other"]
+    assert out["exemption_dropped"] is True
+
+
+def test_archive_folded_into_needs_another_live_workstream(ww, reg, capsys):
+    f = _closed(reg, "mining", "ACTIVE")
+    code, out = _call(ww, capsys, "archive", str(f), "--reason", "r", "--folded-into", "nope")
+    assert code == 1 and out["code"] == "no_such_workstream" and f.is_file()
+    _closed(reg, "learning", "ACTIVE")
+    code, out = _call(ww, capsys, "archive", str(f), "--reason", "r", "--folded-into",
+                      "learning")
+    assert code == 0, out
+    assert (reg / "archive" / "mining.md").is_file()
+
+
+def test_archive_never_overwrites_an_archived_file(ww, reg, capsys):
+    f = _closed(reg, "old", "PARKED")
+    (reg / "archive").mkdir()
+    (reg / "archive" / "old.md").write_text("first\n", encoding="utf-8")
+    code, out = _call(ww, capsys, "archive", str(f), "--reason", "r")
+    assert code == 1 and out["code"] == "exists"
+    assert f.is_file() and (reg / "archive" / "old.md").read_text() == "first\n"
+
+
+@pytest.mark.parametrize("flag,bad,code", [
+    ("--title", "", "empty_value"),
+    ("--title", "two\nlines", "multiline_value"),
+    ("--probe-json", "[]", "bad_probe"),
+    ("--probe-json", '["python3", ""]', "bad_probe"),
+    ("--probe-json", '"python3"', "bad_probe"),
+])
+def test_create_refuses_bad_fields_and_writes_nothing(ww, reg, capsys, flag, bad, code):
+    args = list(CREATE_ARGS)
+    args[args.index(flag) + 1] = bad
+    rc, out = _call(ww, capsys, "create", str(reg / "outreach.md"), *args)
+    assert rc == 1 and out["code"] == code
+    assert not (reg / "outreach.md").exists()
+
+
+@pytest.mark.parametrize("name,code", [("Outreach.md", "bad_slug"), ("out_reach.md", "bad_slug"),
+                                       ("outreach.txt", "not_markdown")])
+def test_create_refuses_bad_file_names(ww, reg, capsys, name, code):
+    rc, out = _call(ww, capsys, "create", str(reg / name), *CREATE_ARGS)
+    assert rc == 1 and out["code"] == code
+    assert list(reg.iterdir()) == []
+
+
+def test_create_refuses_outside_a_registry(ww, tmp_path, capsys):
+    other = tmp_path / "data" / "notes"
+    other.mkdir(parents=True)
+    rc, out = _call(ww, capsys, "create", str(other / "outreach.md"), *CREATE_ARGS)
+    assert rc == 1 and out["code"] == "not_a_registry"
+    rc, out = _call(ww, capsys, "create", str(tmp_path / "x" / "data" / "workstreams" / "o.md"),
+                    *CREATE_ARGS)
+    assert rc == 1 and out["code"] == "no_such_registry"
+
+
+def test_create_refuses_no_files_and_reports_what_it_wrote(ww, reg):
+    kw = dict(title="T", purpose="P", category="search: x", probe_json='["python3", "a"]',
+              probe_desc="d", gated_on="g", terminal="t", value="V1", size="S",
+              action="Keep-or-drop pass on every tagged row",
+              done_when="every tagged row is closed or re-dated")
+    with pytest.raises(ww.WriteError) as e:
+        ww.create(reg / "outreach.md", files=[], **kw)
+    assert e.value.code == "no_files"
+    res = ww.create(reg / "outreach.md", files=["data/todos.md"], **kw)
+    assert res["status"] == "ok" and res["slug"] == "outreach"
+    assert res["bytes"] == len((reg / "outreach.md").read_bytes())
+
+
+def test_archive_reports_no_exemption_dropped_when_none_applies(ww, reg, capsys):
+    f = _closed(reg, "old", "TERMINAL")
+    rc, out = _call(ww, capsys, "archive", str(f), "--reason", "r")
+    assert rc == 0 and out["exemption_dropped"] is False          # no exempt file at all
+    (reg / "backlog-exempt.json").write_text(
+        json.dumps({"cutover": "2026-11-08", "exempt": ["other"]}), encoding="utf-8")
+    g = _closed(reg, "old2", "PARKED")
+    rc, out = _call(ww, capsys, "archive", str(g), "--reason", "r")
+    assert rc == 0 and out["exemption_dropped"] is False          # listed file, slug absent
+    assert json.loads((reg / "backlog-exempt.json").read_text())["exempt"] == ["other"]
+
+
+# Codex review 2026-12-04 F1-F4 (output/analysis/120426-codex-verify-workstream-create-archive.md)
+
+def test_archive_refuses_to_fold_into_a_closed_workstream(ww, reg, capsys):
+    f = _closed(reg, "mining", "ACTIVE")
+    _closed(reg, "done", "TERMINAL")
+    _closed(reg, "parked", "PARKED (x)")
+    for into in ("done", "parked"):
+        rc, out = _call(ww, capsys, "archive", str(f), "--reason", "r", "--folded-into", into)
+        assert rc == 1 and out["code"] == "fold_target_closed", out
+    assert f.is_file() and not (reg / "archive").exists()
+
+
+def test_archive_moves_nothing_when_the_log_cannot_be_written(ww, reg, capsys):
+    f = _closed(reg, "old", "PARKED")
+    (reg / "backlog-exempt.json").write_text(
+        json.dumps({"cutover": "2026-11-08", "exempt": ["old"]}), encoding="utf-8")
+    (reg / "archive" / "_archived.jsonl").mkdir(parents=True)
+    rc, out = _call(ww, capsys, "archive", str(f), "--reason", "r")
+    assert rc == 1 and out["code"] == "log_unwritable"
+    assert f.is_file() and not (reg / "archive" / "old.md").exists()
+    assert json.loads((reg / "backlog-exempt.json").read_text())["exempt"] == ["old"]
+
+
+def test_archive_moves_nothing_when_the_exempt_list_is_malformed(ww, reg, capsys):
+    f = _closed(reg, "old", "PARKED")
+    (reg / "backlog-exempt.json").write_text("{not json", encoding="utf-8")
+    rc, out = _call(ww, capsys, "archive", str(f), "--reason", "r")
+    assert rc == 1 and out["code"] == "exempt_file_invalid"
+    assert f.is_file() and not (reg / "archive" / "old.md").exists()
+
+
+def test_archive_holds_the_registry_lock_around_the_exempt_rewrite(ww, reg, capsys, monkeypatch):
+    f = _closed(reg, "old", "PARKED")
+    ef = reg / "backlog-exempt.json"
+    ef.write_text(json.dumps({"cutover": "2026-11-08", "exempt": ["old", "b"]}), encoding="utf-8")
+    held, events = [], []
+    real_lock, real_write = ww.file_lock, ww._write_exempt
+
+    import contextlib
+
+    @contextlib.contextmanager
+    def lock(p, timeout):
+        held.append(Path(p).name)
+        with real_lock(p, timeout=timeout):
+            yield
+        held.remove(Path(p).name)
+
+    def write(path, data):
+        events.append(list(held))
+        real_write(path, data)
+
+    monkeypatch.setattr(ww, "file_lock", lock)
+    monkeypatch.setattr(ww, "_write_exempt", write)
+    rc, out = _call(ww, capsys, "archive", str(f), "--reason", "r")
+    assert rc == 0, out
+    assert events == [["backlog-exempt.json"]]
+    assert json.loads(ef.read_text())["exempt"] == ["b"]
+    assert [p.name for p in reg.iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_archive_never_replaces_a_destination_created_after_the_checks(ww, reg, capsys,
+                                                                      monkeypatch):
+    f = _closed(reg, "old", "PARKED")
+    real_link = os.link
+
+    def racing_link(src, dst):
+        Path(dst).write_text("written by another process\n", encoding="utf-8")
+        real_link(src, dst)
+
+    monkeypatch.setattr(ww.os, "link", racing_link)
+    rc, out = _call(ww, capsys, "archive", str(f), "--reason", "r")
+    assert rc == 1 and out["code"] == "exists"
+    assert f.is_file()
+    assert (reg / "archive" / "old.md").read_text() == "written by another process\n"
+
+
+def test_archive_refuses_to_fold_into_a_file_with_no_registry_header(ww, reg, capsys):
+    f = _closed(reg, "mining", "ACTIVE")
+    (reg / "bad.md").write_text("just text, no header\n", encoding="utf-8")
+    rc, out = _call(ww, capsys, "archive", str(f), "--reason", "r", "--folded-into", "bad")
+    assert rc == 1 and out["code"] == "fold_target_invalid"
+    assert f.is_file() and not (reg / "archive").exists()
+
+
+@pytest.mark.parametrize("raw", [
+    '{"cutover": "not-a-date", "exempt": ["old"]}',
+    '{"cutover": "2026-11-08", "exempt": "old"}',
+    '{"cutover": "2026-11-08", "exempt": ["old"], "extra": 1}',
+    '{"cutover": "2026-11-08", "exempt": ["old", "old"]}',
+])
+def test_archive_refuses_an_exempt_list_the_registry_would_reject(ww, reg, capsys, raw):
+    f = _closed(reg, "old", "PARKED")
+    (reg / "backlog-exempt.json").write_text(raw, encoding="utf-8")
+    rc, out = _call(ww, capsys, "archive", str(f), "--reason", "r")
+    assert rc == 1 and out["code"] == "exempt_file_invalid"
+    assert f.is_file() and not (reg / "archive" / "old.md").exists()
+    assert (reg / "backlog-exempt.json").read_text(encoding="utf-8") == raw

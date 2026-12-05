@@ -95,7 +95,7 @@ def test_the_description_field_is_aliased_to_the_schema_field():
     separate, currently-FAILING property tracked by tools/scoring_probe.py (I1): a real
     description scores 0.0 on keyword overlap while an empty one scores 3.0. Do not add
     an assertion here expecting rich > empty until W1 in
-    data/workstreams/scoring-integrity.md is fixed; it will fail for a real reason.
+    data/workstreams/archive/scoring-integrity.md is fixed; it will fail for a real reason.
     """
     ctx = load_scoring_context(REPO)
     base = {"title": "Deployment Strategist", "location": "San Francisco"}
