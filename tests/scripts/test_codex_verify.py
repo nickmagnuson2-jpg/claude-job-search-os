@@ -2849,3 +2849,113 @@ def test_missing_reviewer_is_empty_text_when_the_cli_resolves(monkeypatch):
     # mutation survivor (S1 7161c0a6): the found case returns '' exactly
     monkeypatch.setattr(cv.shutil, "which", lambda n: "/usr/bin/" + n)
     assert cv.missing_reviewer("grok") == ""
+
+
+# --- BRANCH KEY (ready-by-morning design C2, 2026-12-04, Codex r2 F1 / Grok r2 F3) ----------
+# land_branch counts review rounds per branch as distinct `tree` values among rows that carry
+# that branch. The row records the branch the run's cwd had checked out; a detached HEAD or
+# an unreadable one records None (counted for no branch), never a guessed name.
+
+def _on_branch(git, tmp_path):
+    git("checkout", "-qb", "feat-x")
+
+
+def _detached(git, tmp_path):
+    git("checkout", "-q", "--detach")
+
+
+def _no_repo(git, tmp_path):
+    _shutil.rmtree(tmp_path / ".git")
+
+
+@pytest.mark.parametrize("setup,expected", [
+    (_on_branch, "feat-x"),        # a named branch: its name
+    (None, "master-or-main"),      # the default branch after init: whatever git named it
+    (_detached, None),             # detached HEAD: `--abbrev-ref` prints "HEAD", not a branch
+    (_no_repo, None),              # not a git repo: rev-parse fails
+])
+def test_a_row_records_the_branch_of_the_runs_cwd(tmp_path, monkeypatch, setup, expected):
+    git = _git_repo(tmp_path)
+    if setup:
+        setup(git, tmp_path)
+    if expected == "master-or-main":
+        expected = git("symbolic-ref", "--short", "HEAD")
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    report = tmp_path / "out" / "r.md"
+    monkeypatch.setattr(cv.subprocess, "run", _model_only_fake(report, subprocess.run))
+    cv.run(tmp_path, "t", ["a.py"], "", report, None, False)
+    row = gate.read_ledger(tmp_path)[-1]
+    assert "branch" in row and row["branch"] == expected
+
+
+@pytest.mark.parametrize("rc,out", [
+    (1, "feat-x\n"),         # git failed: what it printed is not trusted
+    (0, ""),                 # nothing printed
+    (0, "HEAD\n"),           # detached
+    (0, "a b\n"),            # not a single ref name
+])
+def test_an_unreadable_branch_is_null_not_guessed(tmp_path, monkeypatch, rc, out):
+    real = subprocess.run
+
+    def fake(cmd, **kw):
+        if isinstance(cmd, list) and cmd[:3] == ["git", "rev-parse", "--abbrev-ref"]:
+            return subprocess.CompletedProcess(cmd, rc, out, "")
+        return real(cmd, **kw)
+    monkeypatch.setattr(cv.subprocess, "run", fake)
+    assert cv.reviewed_branch(tmp_path) is None
+
+
+def test_reviewed_branch_asks_git_in_the_runs_cwd(tmp_path, monkeypatch):
+    seen = {}
+
+    def fake(cmd, **kw):
+        seen.update(cmd=cmd, cwd=kw.get("cwd"))
+        return subprocess.CompletedProcess(cmd, 0, "feat-x\n", "")
+    monkeypatch.setattr(cv.subprocess, "run", fake)
+    assert cv.reviewed_branch(tmp_path) == "feat-x"
+    assert seen == {"cmd": ["git", "rev-parse", "--abbrev-ref", "HEAD"], "cwd": str(tmp_path)}
+
+
+def test_reviewed_branch_survives_a_git_that_cannot_start(tmp_path, monkeypatch):
+    def boom(cmd, **kw):
+        raise OSError("no git")
+    monkeypatch.setattr(cv.subprocess, "run", boom)
+    assert cv.reviewed_branch(tmp_path) is None
+
+
+def test_the_branch_key_adds_to_the_row_and_drops_nothing(tmp_path, monkeypatch):
+    _git_repo(tmp_path)
+    report = tmp_path / "out" / "r.md"
+    monkeypatch.setattr(cv.subprocess, "run", _model_only_fake(report, subprocess.run))
+    cv.run(tmp_path, "t", ["a.py"], "", report, None, False)
+    row = gate.read_ledger(tmp_path)[-1]
+    assert set(row) == {"recorded", "target", "report", "paths", "findings", "waived", "model",
+                        "family", "images", "rc", "report_written", "report_fresh", "verified",
+                        "tree", "branch"}
+
+
+def test_a_mirrored_row_keeps_the_worktrees_branch(main_and_worktree, monkeypatch):
+    main, wt = main_and_worktree
+    report = wt / "output" / "analysis" / "120426-codex-branch-mirror.md"
+    assert _review(monkeypatch, wt, report)["mirrored"] is True
+    [row] = gate.read_ledger(main)
+    assert row["branch"] == "feature" == gate.read_ledger(wt)[0]["branch"]
+
+
+# mutation survivor (ready-c2-1204, whole-file scope): gather_diff's fallbacks return the
+# empty STRING, not None. build_prompt only tests truthiness today, but the function's contract
+# is `-> str`, and a None would break any caller that concatenates it.
+def _git_cannot_start(cmd, **kw):
+    raise OSError("no git")
+
+
+@pytest.mark.parametrize("paths,run", [
+    ([], None),                          # no paths: nothing to diff
+    (["a.py"], _git_cannot_start),       # git could not be launched
+])
+def test_gather_diff_fallbacks_are_the_empty_string(tmp_path, monkeypatch, paths, run):
+    if run:
+        monkeypatch.setattr(cv, "diff_base", lambda root: "HEAD")
+        monkeypatch.setattr(cv.subprocess, "run", run)
+    got = cv.gather_diff(tmp_path, paths)
+    assert got == "" and isinstance(got, str)

@@ -2010,7 +2010,8 @@ def test_render_merge_push_ok_real_run_exact():
                backfill={"cross": 2, "audit": 1, "written": True},
                gate={"ok": True, "rc": 0, "tail": "ignored"},
                suite={"ok": True, "rc": 0, "tail": "ignored"},
-               commands=["! push", "! ff"])
+               commands=["! push", "! ff"], push_line="! push && ff",
+               not_ready=[{"branch": "two", "first_refusal": "r1"}])
     assert lb.render_merge_push(rep) == "\n".join([
         "MERGE-PUSH",
         f"base: GitHub main {'b' * 40}",
@@ -2022,9 +2023,12 @@ def test_render_merge_push_ok_real_run_exact():
         "push gate preview: ok (rc 0)",
         f"full suite on {'c' * 8}: pass (rc 0)",
         "",
-        "One push lands every BUILT branch. Run from the main checkout, in order:",
-        "  ! push",
-        "  ! ff",
+        "Not ready (first refusal each):",
+        "  two: r1",
+        "",
+        "One push lands every BUILT branch. Run from the main checkout, as one line (each "
+        "command runs only if the one before it succeeded):",
+        "! push && ff",
     ])
 
 
@@ -3004,3 +3008,177 @@ def test_two_branches_land_through_the_real_pass_row_gate_only_in_the_new_order(
         assert not rep["ok"]
         assert any("push gate" in r for r in rep["refusals"]), rep["refusals"]
         assert "no suite PASS row" in json.dumps(rep["gate"])
+
+
+# ---- ready-by-morning C2 (design 120426, R6 + R9): the round cap and the push line ----------
+# A round is one distinct `tree` among the cross-model ledger's review rows whose `branch` is
+# the branch (codex_verify records it from 2026-12-04). Rows with no branch are not counted.
+
+def _ledger(path: Path, rows):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as fh:
+        for r in rows:
+            fh.write((r if isinstance(r, str) else json.dumps(r)) + "\n")
+
+
+def _row(tree, branch="feat", **kw):
+    r = {"model": "codex", "family": "openai", "tree": tree, "findings": [], "waived": False}
+    if branch is not None:
+        r["branch"] = branch
+    return {**r, **kw}
+
+
+T = ["%040x" % (i + 1) for i in range(6)]
+
+ROUND_CASES = [
+    # (id, rows in main's ledger, rows in the worktree's ledger, rounds, refused)
+    ("three trees: at the cap", [_row(T[0]), _row(T[1]), _row(T[2])], [], 3, False),
+    ("four trees: over the cap", [_row(t) for t in T[:4]], [], 4, True),
+    ("two models on one tree are one round",
+     [_row(T[0]), _row(T[0], model="grok"), _row(T[1]), _row(T[2])], [], 3, False),
+    ("a row with no branch is not counted", [_row(t) for t in T[:3]] + [_row(T[3], None)], [],
+     3, False),
+    ("another branch's rows are not counted",
+     [_row(t) for t in T[:3]] + [_row(T[3], "other")], [], 3, False),
+    ("a row with tree null is not a round", [_row(t) for t in T[:3]] + [_row(None)], [], 3, False),
+    ("a waiver row is not a review", [_row(t) for t in T[:3]] + [_row(T[3], waived=True)], [],
+     3, False),
+    ("malformed lines are skipped", [_row(t) for t in T[:3]] + ["{not json", "[1]"], [], 3, False),
+    ("main and worktree ledgers together", [_row(T[0]), _row(T[1])], [_row(T[2]), _row(T[3])],
+     4, True),
+    ("a row in both ledgers counts once", [_row(t) for t in T[:3]], [_row(T[2]), _row(T[1])],
+     3, False),
+    ("no rows at all", [], [], 0, False),
+    ("five trees", [_row(t) for t in T[:5]], [], 5, True),
+]
+
+
+@pytest.mark.parametrize("main_rows,wt_rows,rounds,refused",
+                         [c[1:] for c in ROUND_CASES], ids=[c[0] for c in ROUND_CASES])
+def test_review_rounds_are_distinct_trees_for_the_branch(repo, main_rows, wt_rows, rounds,
+                                                         refused):
+    wt, _ = branch(repo, "feat", {"f.py": "x = 1\n"})
+    _ledger(repo["root"] / "tools" / lb.CROSS_LEDGER, main_rows)
+    _ledger(wt / "tools" / lb.CROSS_LEDGER, wt_rows)
+    r = by_name(lb.check(repo["root"], ["feat"], gh=gh_local_main(repo)))["feat"]
+    step = r["steps"]["review_rounds"]
+    assert step["rounds"] == rounds and step["cap"] == 3 and step["ok"] is (not refused)
+    cap_refusals = [x for x in r["refusals"] if "review rounds" in x]
+    assert bool(cap_refusals) is refused
+    assert r["ready"] is (not refused), r["refusals"]
+
+
+def test_the_round_cap_refusal_names_the_cap_and_the_design_question(repo):
+    wt, _ = branch(repo, "feat", {"f.py": "x = 1\n"})
+    _ledger(repo["root"] / "tools" / lb.CROSS_LEDGER, [_row(t) for t in T[:4]])
+    r = by_name(lb.check(repo["root"], ["feat"], gh=gh_local_main(repo)))["feat"]
+    [msg] = [x for x in r["refusals"] if "review rounds" in x]
+    assert "4 review rounds" in msg and "cap of 3" in msg
+    assert "decision_write.py add" in msg and "one design question" in msg
+
+
+def test_review_rounds_helper_reads_only_existing_files(tmp_path):
+    assert lb.review_rounds([tmp_path / "missing.jsonl"], "feat") == []
+    p = tmp_path / "l.jsonl"
+    _ledger(p, [_row(T[1]), _row(T[0]), _row(T[1], model="grok")])
+    assert lb.review_rounds([p, tmp_path / "missing.jsonl"], "feat") == sorted([T[0], T[1]])
+
+
+def test_render_shows_the_round_cap_refusal(repo):
+    branch(repo, "feat", {"f.py": "x = 1\n"})
+    _ledger(repo["root"] / "tools" / lb.CROSS_LEDGER, [_row(t) for t in T[:4]])
+    text = lb.render(lb.check(repo["root"], ["feat"], gh=gh_local_main(repo)))
+    assert "review_rounds=FAIL" in text and "cap of 3" in text
+
+
+def test_mp_holds_a_branch_over_the_round_cap(mp):
+    ready_branch(mp, "one", {"one.py": "x = 1\n"})
+    ready_branch(mp, "feat", {"f.py": "x = 1\n"})
+    _ledger(mp["root"] / "tools" / lb.CROSS_LEDGER, [_row(t) for t in T[:4]])
+    rep = run_mp(mp, ["one", "feat"])
+    assert rep["ok"] and [b["branch"] for b in rep["built"]] == ["one"]
+    assert any("cap of 3" in x for x in held(rep)["feat"])
+
+
+def _joined(commands):
+    return "! " + " && ".join(c[2:] for c in commands)
+
+
+def test_mp_push_line_joins_the_commands_into_one_line(mp):
+    ready_branch(mp, "one", {"one.py": "x = 1\n"})
+    rep = run_mp(mp, ["one"])
+    assert rep["ok"]
+    line = rep["push_line"]
+    assert line == _joined(rep["commands"])
+    assert "\n" not in line and line.count(" && ") == len(rep["commands"]) - 1 == 2
+    assert line.startswith(f"! git -C {mp['root']} push origin {rep['chain_tip']}:refs/heads/main")
+    assert line.count("!") == 1
+    text = lb.render_merge_push(rep)
+    assert line in text.splitlines()
+
+
+@pytest.mark.parametrize("kw", [{"want_suite": False}, {"busy": lambda: ["git push x"]}])
+def test_mp_refused_run_has_no_push_line(mp, kw):
+    ready_branch(mp, "one", {"one.py": "x = 1\n"})
+    rep = run_mp(mp, ["one"], **kw)
+    assert not rep["ok"] and rep["push_line"] is None
+    assert "push line" not in lb.render_merge_push(rep).lower()
+
+
+def test_mp_lists_each_refused_branch_with_its_first_refusal(mp):
+    ready_branch(mp, "one", {"one.py": "x = 1\n"})
+    branch(mp, "nodesc", {"n.py": "n = 1\n"})
+    ready_branch(mp, "feat", {"f.py": "x = 1\n"})
+    _ledger(mp["root"] / "tools" / lb.CROSS_LEDGER, [_row(t) for t in T[:4]])
+    rep = run_mp(mp, ["one", "nodesc", "feat"])
+    h = held(rep)
+    assert rep["not_ready"] == [{"branch": b, "first_refusal": h[b][0]}
+                                for b in ("nodesc", "feat")]
+    text = lb.render_merge_push(rep)
+    assert "Not ready (first refusal each):" in text
+    for b in ("nodesc", "feat"):
+        assert f"  {b}: {h[b][0]}" in text.splitlines()
+
+
+def _cli_mp(mp, monkeypatch):
+    monkeypatch.setattr(lb, "gh_json", gh_local_main(mp))
+    monkeypatch.setattr(lb, "busy_processes", lambda: [])
+    real = lb.merge_push
+    monkeypatch.setattr(lb, "merge_push", lambda *a, **k: real(
+        *a, **{**k, "checkers": mp["root"] / "tools", "run_preflight": lambda m: PF_OK}))
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+def test_cli_push_line_file_gets_the_line(mp, monkeypatch, capsys, as_json):
+    ready_branch(mp, "one", {"one.py": "x = 1\n"})
+    _cli_mp(mp, monkeypatch)
+    out_file = mp["tmp"] / "overnight-120426" / "push-line.txt"
+    argv = ["--repo-root", str(mp["root"]), "--merge-push", "--dry-run", "--suite",
+            "--push-line-file", str(out_file), "one"] + (["--json"] if as_json else [])
+    assert lb.main(argv) == 0
+    out = capsys.readouterr().out
+    line = out_file.read_text(encoding="utf-8")
+    assert line.endswith("\n") and line.count("\n") == 1 and " && " in line
+    if as_json:
+        assert json.loads(out)["push_line"] == line.rstrip("\n")
+    else:
+        assert line.rstrip("\n") in out.splitlines()
+
+
+def test_cli_refused_run_leaves_no_push_line_file(mp, monkeypatch, capsys):
+    ready_branch(mp, "one", {"one.py": "x = 1\n"})
+    _cli_mp(mp, monkeypatch)
+    out_file = mp["tmp"] / "push-line.txt"
+    out_file.write_text("! git push stale\n", encoding="utf-8")   # yesterday's line
+    rc = lb.main(["--repo-root", str(mp["root"]), "--merge-push", "--dry-run",
+                  "--push-line-file", str(out_file), "one"])   # no --suite: refused
+    assert rc == 1 and not out_file.exists()
+
+
+@pytest.mark.parametrize("argv", [
+    ["--push-line-file", "x.txt", "one"],
+    ["--merge-push", "--push-line-file", "x.txt", "one"],
+])
+def test_cli_push_line_file_needs_a_merge_push_dry_run(mp, argv, capsys):
+    assert lb.main(["--repo-root", str(mp["root"]), *argv]) == 2
+    assert "--push-line-file needs --merge-push --dry-run" in capsys.readouterr().err
