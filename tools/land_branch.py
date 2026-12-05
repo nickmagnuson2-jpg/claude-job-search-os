@@ -1492,7 +1492,9 @@ def verify_landed(root: Path, rng: str, gh=None) -> dict:
                  if b["resolved_allowlist"] else "") for b in res["branches"]]
     res["landed"] = True   # every check above passed: GitHub main has the push
     if record is None or not record.is_file():
-        res["problems"].append(f"landing record not written: {record} not found")
+        res["problems"].append(f"landing record not written: {record} not found. The push "
+                               "itself LANDED: every tip is on GitHub main. The record:\n"
+                               f"## {title}\n\n" + "\n".join(lines))
         return res
     # single-writer-1205: workstream_write is the one writer of data/workstreams/*.md. An
     # open("a") here took no lock, so it could land between another writer's read and its
@@ -1563,7 +1565,8 @@ def main(argv: list[str] | None = None) -> int:
         head = ("LANDED; landing record NOT written:" if res.get("landed") else "NOT LANDED:")
         print(json.dumps(res, indent=2) if args.json else
               ("LANDED; record appended to " + res["record"]) if res["ok"] else
-              head + "\n" + "\n".join(f"  - {p}" for p in res["problems"]))
+              head + "\n" + "\n".join("  - " + p.replace("\n", "\n    ")
+                                        for p in res["problems"]))
         return 0 if res["ok"] else 1
     if not args.branches:
         print("usage: land_branch.py <branch> [<branch> ...] [--json] [--suite] "

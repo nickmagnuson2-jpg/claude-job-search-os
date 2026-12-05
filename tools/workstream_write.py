@@ -18,7 +18,8 @@ the CLI takes no time argument, the title may not start with a date or time, and
 not carry a dated heading of its own.
 
 APPEND ONLY, for add-section (the add-only rule for workstream files, orchestration.md
-2026-11-21 17:26): add-section never reads, rewrites or reorders the file. It takes inbox_lock.file_lock on FILE (so
+2026-11-21 17:26): add-section never rewrites or reorders the file (it reads it only for
+its checks and its last byte). It takes inbox_lock.file_lock on FILE (so
 two writer calls serialize) and appends with one O_APPEND write, the same primitive `cat >>`
 uses, so a lock-unaware `cat >>` running at the same moment is never lost. A whole-file
 read-modify-write could drop it.

@@ -2216,6 +2216,11 @@ def test_verify_landed_without_orchestration_file_is_not_ok(mp):
     res = lb.verify_landed(mp["root"], f"{mp['base']}..{rep['chain_tip']}", gh=gh_landed(None, {}))
     assert not res["ok"]
     assert len(res["problems"]) == 1 and res["problems"][0].startswith("landing record not written")
+    assert res["landed"] is True
+    assert "The push itself LANDED" in res["problems"][0]
+    assert "\n## merge-push landed 2 branch(es) (land_branch.py --verify-landed)\n\n- GitHub main" \
+        in res["problems"][0]
+    assert rep["chain_tip"] in res["problems"][0]
 
 
 def test_cli_dry_run_without_merge_push_says_why(mp, capsys):
@@ -2241,10 +2246,10 @@ def test_cli_verify_landed_record_refused_says_landed_and_exits_nonzero(mp, monk
     """single-writer-1205: the push landed and only the record failed. The headline says so;
     the exit stays 1 so the missing record is noticed."""
     monkeypatch.setattr(lb, "verify_landed", lambda root, rng, gh=None: {
-        "ok": False, "landed": True, "problems": ["landing record not written: x"]})
+        "ok": False, "landed": True, "problems": ["landing record not written: x\n- l1\n- l2"]})
     assert lb.main(["--repo-root", str(mp["root"]), "--verify-landed", "a..b"]) == 1
     assert capsys.readouterr().out.strip() == (
-        "LANDED; landing record NOT written:\n  - landing record not written: x")
+        "LANDED; landing record NOT written:\n  - landing record not written: x\n    - l1\n    - l2")
 
 
 def test_verify_landed_marks_landed_before_the_record_write(mp):
