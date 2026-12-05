@@ -146,7 +146,7 @@ def test_a_bash_pytest_result_is_test_failed_and_another_tool_is_not(tmp_path):
             T._res("2026-12-04T01:10:01Z", "t1", out),
             T._asst("2026-12-04T01:11:00Z", "t2", "Read", {"command": "python3 -m pytest -q"}),
             T._res("2026-12-04T01:11:01Z", "t2", out)]
-    assert [e["kind"] for e in _scan(tmp_path, rows)["events"]] == ["test-failed"]
+    assert [(e["kind"], e["tool"]) for e in _scan(tmp_path, rows)["events"]] == [("test-failed", "Bash")]
 
 
 def test_only_a_long_foreground_call_is_a_long_call_and_span_is_set(tmp_path):
