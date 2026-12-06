@@ -145,9 +145,16 @@ def _model_clis_are_stubs(tmp_path_factory):
     STUB_RC, so a test that really runs a model fails by name instead of calling it.
 
     Tests of the lookup itself patch shutil.which and EXTRA_BIN_DIRS; that later patch wins.
-    Names come from codex_verify.MODELS, so a model added there is stubbed here.
+    Names come from codex_verify.MODELS, so a model added there is stubbed here. Several
+    tests run pytest in a throwaway repo holding a copy of this file and no codex_verify;
+    there is no model CLI to resolve there, so the guard yields None.
+    tests/scripts/test_model_cli_stubs.py fails if it ever yields None in this repo.
     """
-    import codex_verify
+    try:
+        import codex_verify
+    except ModuleNotFoundError:
+        yield None
+        return
     bindir = tmp_path_factory.mktemp("model-cli-stubs")
     for name in sorted({m.argv[0] for m in codex_verify.MODELS.values()}):
         stub = bindir / name
