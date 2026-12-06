@@ -153,21 +153,29 @@ def item_sha(text: str) -> str:
 
 
 def swarm_date(swarm: str, at: str) -> str:
-    """The ISO date of swarm id MMDD[x], year taken from the row's `at` (a swarm dated after its
-    own row, as 1231 read from a January row, is last year's)."""
+    """The ISO date of swarm id MMDD[x]: of the three candidate years around the row's `at`, the
+    one that puts the swarm nearest the row (1231 read from a January row is last year's; 0101
+    read from a December row is next year's). Review r2 (Codex F1, Grok F1, 2026-12-04): the old
+    rule moved any swarm more than a day after its row back a year, so a 1202 row dated 11-30
+    read as 2025-12-02 and fell out of the disposition gate and the due count."""
     import datetime as _dt
     m = re.fullmatch(r"(\d{2})(\d{2})[a-z]?", str(swarm or ""))
     am = re.match(r"(\d{4})-(\d{2})-(\d{2})", str(at or ""))
     if not m or not am:
         return ""
-    year = int(am.group(1))
     try:
-        d = _dt.date(year, int(m.group(1)), int(m.group(2)))
-        if d > _dt.date(year, int(am.group(2)), int(am.group(3))) + _dt.timedelta(days=1):
-            d = _dt.date(year - 1, int(m.group(1)), int(m.group(2)))
+        row = _dt.date(int(am.group(1)), int(am.group(2)), int(am.group(3)))
     except ValueError:
         return ""
-    return d.isoformat()
+    cands = []
+    for year in (row.year - 1, row.year, row.year + 1):
+        try:
+            cands.append(_dt.date(year, int(m.group(1)), int(m.group(2))))
+        except ValueError:
+            continue
+    if not cands:
+        return ""
+    return min(cands, key=lambda d: abs((d - row).days)).isoformat()
 
 
 def requires_disposition(swarm: str, at: str) -> bool:
@@ -286,11 +294,138 @@ def _folder_date(folder: str, f: Path) -> str:
         return ""
 
 
+# ---------------------------------------------------------------- swarm-lesson states (Q97)
+# THE ONE CLASSIFIER (owner ruling Q97, 2026-12-04). Before it, memory_write.plan_lesson_bumps
+# skipped every lesson naming no rule and the ledger marked no swarm lesson due: 1,744 of 1,850
+# live records reached no list. Every record now gets exactly one state; memory_write imports
+# this function and keeps no branches of its own (CLAUDE.md: a dependency the interpreter
+# enforces).
+#   bump      an exact match, a fire, not yet in the rule body, and record_fire would accept it
+#   recorded  the rule body already cites it, or an earlier lesson of the same swarm folder is
+#             the one fire counted for that rule
+#   to_nick   needs a person: names no rule, names two, proposes or validates the rule, has no
+#             date, is a row defect, the writer would refuse the fire, a new-rule disposition
+#             names a rule file that does not exist, or a bump disposition the rule body does
+#             not back (sealed before the writer checked it; Grok r1 F1) (reason says which)
+#   disposed  carries a sealed disposition other than drop
+#   dropped   carries a sealed drop disposition (its detail is the reason)
+# Due: a to_nick record whose swarm is dated on or after DISPOSITION_REQUIRED_FROM, by the swarm
+# id as swarm_lessons_write.undisposed reads it (org note 2199.F12), or whose date cannot be read
+# (an unreadable date is not "older"). Older to_nick records stay open, not due; the ledger
+# counts them as open_pre_cutoff, for Q97's triage.
+LESSON_STATES = ("bump", "recorded", "to_nick", "disposed", "dropped")
+# A lesson that creates or proposes its rule is not a fire of it, and one that says not to
+# bump is the author's own call; both go to Nick (11-29b live sample: 'Captured as feedback_x').
+NOT_A_FIRE_RE = re.compile(r"captured as|new rule|new feedback|\bcreat(?:e|es|ed|ing)\b|"
+                           r"\bpropos(?:e|es|ed|ing|al)\b|do not bump|don't bump|"
+                           r"not bump twice", re.I)
+_FOLDER_SWARM_RE = re.compile(r"lessons-([0-9]{4}[a-z]?)")
+
+
+def fire_refusal(path: Path, pending: int = 0) -> list[str]:
+    """Every reason memory_frontmatter.record_fire would refuse one more fire on this rule file
+    after `pending` fires already planned on it; [] when it would accept. The writer's own checks,
+    in its order (memory_frontmatter is a guarded file, so they are called, not copied): read,
+    frontmatter defect, an integer count, the no-reopen_at refusal at 2, and the re-read of the
+    result, and the symlink refusal _atomic_write makes (Codex r1 F1, Grok r1 F2: a symlinked rule
+    was planned and then refused). Not checked: the CLAUDECODE tripwire (a property of the
+    caller, not the file) and the evidence date (the planner writes the evidence, always dated)."""
+    import memory_frontmatter as mf
+    if Path(path).is_symlink():   # _atomic_write's own test and message
+        return [f"{Path(path).name} is a symlink; write the file it points to"]
+    try:
+        text = mf._read_checked(path, None)
+        fields, defect = mf.read(text)
+        if defect:
+            return [f"frontmatter: {defect.code}: {defect.detail}"]
+        occ = fields.get("occurrences")
+        if type(occ) is not int or occ < 0:   # record_fire's own test, verbatim
+            return [f"occurrences: {occ!r} is not a non-negative integer to add one to"]
+        n = occ + pending + 1
+        mf._refuse_a_fire_with_no_threshold(path, fields, n)
+        mf._refuse_unless_consistent(fields, mf._set_keys(text, {"occurrences": n}),
+                                     {"occurrences": n})
+    except mf.WriteRefused as exc:
+        return list(exc.reasons)
+    except (OSError, UnicodeDecodeError) as exc:
+        return [f"unreadable: {type(exc).__name__}: {exc}"]
+    return []
+
+
+def lesson_date(r: dict) -> str:
+    """The swarm date of a lesson record: its row's swarm and at for a jsonl row (as
+    swarm_lessons_write.undisposed reads it), else its folder's MMDD with the year of `when`.
+    "" when neither can be read."""
+    m = _FOLDER_SWARM_RE.search(r["ref"])
+    swarm = r.get("swarm") or (m.group(1) if m else "")
+    return swarm_date(swarm, r.get("at") or r.get("when") or "")
+
+
+def classify_swarm_lessons(records: list[dict], memory_dir: Path) -> list[dict]:
+    """Set `state` (one of LESSON_STATES), `reason` and `due` on every swarm-lesson record, in
+    order, and return them. Order matters only for the one-fire-per-(rule, folder) rule and the
+    pending count per rule, both decided here so the dry run prints what the apply writes."""
+    import swarm_lessons_write as sw
+    planned: set = set()
+    pending: dict = {}
+    bodies: dict = {}
+    for r in records:
+        r["due"] = False
+        kind = r.get("disposition_kind")
+        reason = None
+        unbacked = (sw.bump_evidence_defect(memory_dir, str(r.get("disposition_detail") or ""),
+                                            r["ref"]) if kind == DISPOSITION_BUMP else None)
+        if unbacked:
+            reason = unbacked
+        elif kind == "new-rule" and not (memory_dir / str(r.get("disposition_detail") or "")).is_file():
+            # retro-1204's writer refuses a new-rule disposition until the rule file exists;
+            # rows sealed before that check are not counted as disposed (coordinator, 2026-12-04).
+            reason = (f"new-rule disposition names {r.get('disposition_detail')}, "
+                      "which does not exist in the memory tier")
+        elif kind:
+            r["state"] = "dropped" if kind == "drop" else "disposed"
+            r["reason"] = r["evidence"]
+            continue
+        elif r["match"] == "none":
+            reason = (r["evidence"] if r["evidence"].startswith("row defect")
+                      else "names no rule")
+        elif r["match"] != "exact":
+            reason = "names more than one rule"
+        elif r.get("kind") == "validated":   # Fable full-tip F4, org ruling 2026-12-02
+            reason = "a validated lesson confirms the rule; it is not a fire of it"
+        elif r.get("not_a_fire", NOT_A_FIRE_RE.search(r["what"])):   # full text (Grok r1 F3)
+            reason = "the lesson proposes or creates the rule, or says not to bump"
+        elif not r["when"]:
+            reason = "no YYYY-MM-DD date for the fire"
+        if reason is None:
+            rule = r["rule"]
+            if rule not in bodies:
+                bodies[rule] = (memory_dir / rule).read_text(encoding="utf-8", errors="replace")
+            folder = r["ref"].split("/")[1] if r["ref"].count("/") >= 2 else r["ref"]
+            # One fire per (rule, swarm folder) (Fable r1 F2). The evidence test is lesson_cited,
+            # the same one the writer's bump refusal uses.
+            if lesson_cited(bodies[rule], r["ref"]) or (rule, folder) in planned:
+                r["state"], r["reason"] = "recorded", "the rule already records this fire"
+                continue
+            why = fire_refusal(memory_dir / rule, pending.get(rule, 0))
+            if not why:
+                planned.add((rule, folder))
+                pending[rule] = pending.get(rule, 0) + 1
+                r["state"], r["reason"] = "bump", f"exact: {rule}"
+                continue
+            reason = "the writer would refuse the fire: " + "; ".join(why)
+        r["state"], r["reason"] = "to_nick", reason
+        d = lesson_date(r)
+        r["due"] = not d or d >= DISPOSITION_REQUIRED_FROM
+    return records
+
+
 def read_swarm_lessons(repo_root: Path, memory_dir: Path) -> list[dict]:
     """The swarm-lessons lane. Two sources under output/lessons-*/: the markdown files sessions
     wrote by hand (read-only adapter; nothing is reformatted), and lessons.jsonl, written only
-    by swarm_lessons_write.py. A lesson is never due itself: it is a fire of the rule it names,
-    and due stays learning_state's verdict on that rule. `rule`/`match` carry exact_rule_match."""
+    by swarm_lessons_write.py. `rule`/`match` carry exact_rule_match; `state`, `reason` and `due`
+    carry classify_swarm_lessons (Q97: a lesson that needs a person is due once its swarm is on
+    or after DISPOSITION_REQUIRED_FROM; a fire of a rule still counts on the rule)."""
     import swarm_lessons_write as sw
     out = []
     side = read_sidecar(repo_root)
@@ -310,8 +445,10 @@ def read_swarm_lessons(repo_root: Path, memory_dir: Path) -> list[dict]:
                 ref = f"{rel}#{n}"
                 disp = side.get(("swarm-lessons", ref, item_sha(item)))
                 out.append({"lane": "swarm-lessons", "ref": ref, "what": item[:400],
+                            "not_a_fire": bool(NOT_A_FIRE_RE.search(item)),
                             "when": when, "occurrences": 1,
                             "disposition_kind": disp["kind"] if disp else None,
+                            "disposition_detail": disp["detail"] if disp else None,
                         "disposition": DISPOSITION_KINDS[disp["kind"]] if disp
                             else DISPOSITION_OPEN,
                             "due": False, "rule": rule, "match": match,
@@ -335,7 +472,10 @@ def read_swarm_lessons(repo_root: Path, memory_dir: Path) -> list[dict]:
                 if bad:
                     raise ValueError("; ".join(bad))
             except ValueError as exc:
+                # `at` dates the defect by its folder (Q97 due rule), never a fire date: `when`
+                # stays empty, so no bump can read it.
                 out.append({"lane": "swarm-lessons", "ref": f"{rel}:{n}", "what": line[:200],
+                            "at": _folder_date(d.name, j),
                             "when": "", "occurrences": 0, "disposition": DISPOSITION_OPEN,
                             "due": False, "rule": None, "match": "none",
                             "evidence": f"row defect: {exc}; run swarm_lessons_write.py check"})
@@ -345,16 +485,18 @@ def read_swarm_lessons(repo_root: Path, memory_dir: Path) -> list[dict]:
             dm = DATE_RE.search(str(row.get("at") or ""))
             disp = done.get(n)
             out.append({"lane": "swarm-lessons", "ref": f"{rel}:{n}", "what": str(row["lesson"])[:400],
-                        "kind": row.get("kind"),
+                        "not_a_fire": bool(NOT_A_FIRE_RE.search(str(row["lesson"]))),
+                        "kind": row.get("kind"), "swarm": row["swarm"], "at": row["at"],
                         "when": dm.group(1) if dm else "", "occurrences": 1,
                         "disposition_kind": disp["kind"] if disp else None,
+                        "disposition_detail": disp["detail"] if disp else None,
                         "disposition": DISPOSITION_KINDS[disp["kind"]] if disp
                         else DISPOSITION_OPEN,
                         "due": False, "rule": rule, "match": match,
                         "evidence": (f"disposed {disp['kind']}: {disp['detail']}" if disp
                                      else f"exact: {rule}" if rule
                                      else f"rule match: {match}")})
-    return out
+    return classify_swarm_lessons(out, memory_dir)
 
 
 def read_memory(memory_dir: Path) -> list[dict]:
@@ -611,6 +753,12 @@ def collect(repo_root: Path, memory_dir: Path) -> dict:
         # "due" is each lane reader's learning_state verdict; nothing is re-derived here.
         if r["due"]:
             s["due"] += 1
+        if "state" in r:   # the swarm-lessons lane (Q97): one state per record
+            s.setdefault("states", {})
+            s["states"][r["state"]] = s["states"].get(r["state"], 0) + 1
+            s.setdefault("open_pre_cutoff", 0)
+            if r["state"] == "to_nick" and not r["due"]:
+                s["open_pre_cutoff"] += 1
     absent = absent_lanes(repo_root, memory_dir)
     # A lane whose source exists but holds no records prints a zero row, so "present and empty"
     # never looks like "never read" (Fable r1 F5).
@@ -618,6 +766,9 @@ def collect(repo_root: Path, memory_dir: Path) -> dict:
         if lane not in absent:
             lanes.setdefault(lane, {"records": 0, "open": 0, "due": 0, "promoted": 0,
                                     "terminal": 0})
+    if "swarm-lessons" in lanes:   # standup reads these; a present empty lane prints zeros
+        lanes["swarm-lessons"].setdefault("states", {})
+        lanes["swarm-lessons"].setdefault("open_pre_cutoff", 0)
     return {"total": len(records), "lanes": lanes, "records": records,
             "due_total": sum(v["due"] for v in lanes.values()), "absent": absent}
 
@@ -820,6 +971,13 @@ def main(argv: list[str]) -> int:
         for lane, s in sorted(report["lanes"].items()):
             print(f"{lane:<14}{s['records']:>9}{s.get('open',0):>7}{s['due']:>6}"
                   f"{s.get('promoted',0):>10}{s.get('terminal',0):>10}")
+        sl = report["lanes"].get("swarm-lessons", {})
+        if sl.get("states"):
+            st = sl["states"]
+            print("swarm-lessons states: " + " · ".join(
+                f"{k} {st.get(k, 0)}" + (f" (due {sl['due']}, before {DISPOSITION_REQUIRED_FROM} "
+                                         f"{sl['open_pre_cutoff']})" if k == "to_nick" else "")
+                for k in LESSON_STATES if k in st))
         for lane in report["absent"]:
             print(f"{lane:<14}{'absent: no source from ' + str(args.repo_root):>9}")
         print(f"{'TOTAL':<14}{report['total']:>9}{'':>7}{report['due_total']:>6}")

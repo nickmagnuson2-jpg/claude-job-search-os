@@ -34,8 +34,10 @@ carry CLAUDECODE, so the tripwire does not stop them; the rule above does.
       matches only). Reads learning_ledger's swarm-lessons lane and, for each lesson that names
       exactly one existing rule (learning_ledger.exact_rule_match, the one match function),
       plans one bump. A lesson whose ref or swarm folder the rule body already cites is
-      already recorded and never bumped again. Ambiguous lessons, and lessons that propose or
-      create the rule rather than fire it, go to `to_nick`. --dry-run prints the exact bump
+      already recorded and never bumped again. Every lesson lands in exactly one bucket of
+      PLAN_BUCKETS, by learning_ledger.classify_swarm_lessons (Q97, 2026-12-04): a lesson that
+      names no rule or two, proposes the rule, or whose rule file record_fire would refuse
+      goes to `to_nick` with its reason; none is skipped. --dry-run prints the exact bump
       commands and writes nothing. Without --dry-run it bumps each planned exact match through
       record_fire (AUTO_BUMP_ENABLED, the one switch; on since Nick's 2026-12-02 ruling, and a
       test pins it on).
@@ -62,7 +64,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import memory_frontmatter as mf  # noqa: E402
-from learning_ledger import (DISPOSITION_OPEN, exact_rule_match, lesson_cited,  # noqa: E402,F401
+from learning_ledger import (DISPOSITION_OPEN, NOT_A_FIRE_RE,  # noqa: E402,F401
+                             classify_swarm_lessons, exact_rule_match, lesson_cited,
                              read_swarm_lessons)
 from hook_runtime import claude_project_dir  # noqa: E402
 from vault_paths import main_checkout  # noqa: E402
@@ -77,11 +80,8 @@ TRIPWIRE_ENV = "CLAUDECODE"
 # The automatic exact-match bump. ON: Nick, 2026-12-02 14:22 item 4 (orchestration.md),
 # "automatic occurrence bumps for exact rule matches: YES". L3 unit 8, swarm 120226.
 AUTO_BUMP_ENABLED = True
-# A lesson that creates or proposes its rule is not a fire of it, and one that says not to
-# bump is the author's own call; both go to Nick (11-29b live sample: 'Captured as feedback_x').
-NOT_A_FIRE_RE = re.compile(r"captured as|new rule|new feedback|\bcreat(?:e|es|ed|ing)\b|"
-                           r"\bpropos(?:e|es|ed|ing|al)\b|do not bump|don't bump|"
-                           r"not bump twice", re.I)
+# NOT_A_FIRE_RE moved to learning_ledger with the one classifier (Q97, 2026-12-04); imported
+# above so existing callers keep the name.
 
 
 def default_memory_dir() -> Path:
@@ -181,51 +181,37 @@ def _dispose_fields(ref: str, rule: str) -> dict:
         f"--detail {shlex.quote(rule)}")}
 
 
+# Each plan bucket and the one learning_ledger state it holds. `recorded` splits by ref shape
+# only: a jsonl lesson still owes its `bump` disposition (dispose_only), a markdown one owes
+# nothing (already_recorded). Every record lands in exactly one bucket (Q97 conservation).
+PLAN_BUCKETS = {"bump": "bump", "dispose_only": "recorded", "already_recorded": "recorded",
+                "to_nick": "to_nick", "already_disposed": "disposed", "dropped": "dropped"}
+
+
 def plan_lesson_bumps(repo_root: Path, memory_dir: Path) -> dict:
-    """Sort the swarm-lessons lane into bump / already_recorded / to_nick. Reads only.
-    A jsonl lesson that is already cited but still undisposed lands in `dispose_only`: the
-    bump happened (or a person recorded it) and only the disposition is missing."""
-    plan = {"bump": [], "already_recorded": [], "to_nick": [], "dispose_only": []}
-    planned: set = set()
+    """Sort every swarm-lessons record into PLAN_BUCKETS by learning_ledger.classify_swarm_lessons'
+    state (read_swarm_lessons applies it). Reads only. No branch of its own decides a state:
+    an unknown state raises rather than drop the record (Q97, owner ruling 2026-12-04)."""
+    plan = {k: [] for k in PLAN_BUCKETS}
     for r in read_swarm_lessons(repo_root, memory_dir):
-        if r["match"] == "none":
-            continue
         item = {"ref": r["ref"], "rule": r["rule"], "when": r["when"]}
-        # A disposed lesson is decided. A `bump` disposition is accepted by the writer only
-        # when the rule body already records the fire (swarm_lessons_write.bump_evidence_defect,
-        # learning_ledger.lesson_cited), so it is never a bump still owed and never counted
-        # twice (Fable 2229.F1 and 2244.F1, org ruling 2026-12-02).
-        if r.get("disposition", DISPOSITION_OPEN) != DISPOSITION_OPEN:
-            plan["already_recorded"].append(item)
-            continue
-        if r["match"] != "exact":
-            plan["to_nick"].append(dict(item, why="names more than one rule"))
-            continue
-        if r.get("kind") == "validated":   # Fable full-tip F4, org ruling 2026-12-02
-            plan["to_nick"].append(dict(item, why="a validated lesson confirms the rule; "
-                                                  "it is not a fire of it"))
-            continue
-        if NOT_A_FIRE_RE.search(r["what"]):
-            plan["to_nick"].append(dict(item, why="the lesson proposes or creates the rule, "
-                                                  "or says not to bump"))
-            continue
-        if not r["when"]:
-            plan["to_nick"].append(dict(item, why="no YYYY-MM-DD date for the fire"))
-            continue
-        body = (memory_dir / r["rule"]).read_text(encoding="utf-8", errors="replace")
-        folder = r["ref"].split("/")[1] if r["ref"].count("/") >= 2 else r["ref"]
-        # One fire per (rule, swarm folder), decided here so the dry run prints exactly what the
-        # enabled path writes (Fable r1 F2). The evidence test is learning_ledger.lesson_cited,
-        # the same one the writer's bump refusal uses.
-        if lesson_cited(body, r["ref"]) or (r["rule"], folder) in planned:
+        st = r.get("state")
+        if st == "bump":
+            fire = f"{r['when']}: swarm lesson {r['ref']} names this rule (exact match)"
+            plan["bump"].append(dict(item, fire=fire, command=(
+                "PYTHONIOENCODING=utf-8 python3 tools/memory_write.py bump "
+                f"{r['rule']} --fire {shlex.quote(fire)}"), **_dispose_fields(r["ref"], r["rule"])))
+        elif st == "recorded":
             extra = _dispose_fields(r["ref"], r["rule"])
             (plan["dispose_only"] if extra else plan["already_recorded"]).append(dict(item, **extra))
-            continue
-        planned.add((r["rule"], folder))
-        fire = f"{r['when']}: swarm lesson {r['ref']} names this rule (exact match)"
-        plan["bump"].append(dict(item, fire=fire, command=(
-            "PYTHONIOENCODING=utf-8 python3 tools/memory_write.py bump "
-            f"{r['rule']} --fire {shlex.quote(fire)}"), **_dispose_fields(r["ref"], r["rule"])))
+        elif st == "to_nick":
+            plan["to_nick"].append(dict(item, why=r["reason"], due=r["due"]))
+        elif st == "disposed":
+            plan["already_disposed"].append(dict(item, why=r["reason"]))
+        elif st == "dropped":
+            plan["dropped"].append(dict(item, why=r["reason"]))
+        else:
+            raise ValueError(f"{r['ref']}: unknown lesson state {st!r}")
     return plan
 
 
@@ -258,7 +244,8 @@ def cmd_bump_from_lessons(args, memory_dir: Path) -> int:
     disposed = [{"rule": b["rule"], "ref": b["ref"], "disposition": _dispose(b)}
                 for b in plan["dispose_only"]]
     return emit({"action": "bumped", "bumped": bumped, "refused": refused, "disposed": disposed,
-                 "already_recorded": plan["already_recorded"], "to_nick": plan["to_nick"]}, 0)
+                 "already_recorded": plan["already_recorded"], "to_nick": plan["to_nick"],
+                 "already_disposed": plan["already_disposed"], "dropped": plan["dropped"]}, 0)
 
 
 def main(argv: list[str] | None = None) -> int:
