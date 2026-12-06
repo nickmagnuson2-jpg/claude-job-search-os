@@ -274,6 +274,7 @@ SEC = ["--id", "S2", "--title", "A second section", "--moves", "speed",
        "--field", "Needs owner", "none",
        "--field", "Governing workstream", "`data/workstreams/filled.md`",
        "--field", "Requires", "none",
+       "--field", "Requirements", "Q104",   # C1 ready-by-morning: each item cites a source
        "--field", "Input", "filled",
        "--field", "Scratch isolation", "filled",
        "--field", "One definition", "filled",

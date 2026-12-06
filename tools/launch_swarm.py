@@ -22,6 +22,9 @@ WHAT brief_check REQUIRES (framework/templates/overnight-brief.md is the shape):
   * rules numbered 1 to 18 under Rules for every session;
   * at least one `### <ID>: <title> | moves: <...>` section, each with Owns, Log file
     (a backticked path) and Done when lines; no two sections owning the same backticked path;
+  * each section's Outcome, Baseline, Target, Needs owner, Governing workstream, Requires and
+    Requirements lines (SECTION_FIELDS); every Requirements item cites a RULING id, a row slug of
+    the brief's rules-checked table, or a path:line (requirements_problems);
   * no unfilled `<...>` placeholder in the header lines, the backlog, the rules-checked
     table or the sections. (Placeholders inside the shared rules and in fenced code are
     meant to stay.)
@@ -123,7 +126,15 @@ def needs_labels_re(root: Path | None = None) -> str:
     return "|".join(re.escape(x) for x in (NEEDS_FIELD,) + needs_legacy(root)[0])
 
 
-SECTION_FIELDS = ("Outcome", "Baseline", "Target", NEEDS_FIELD, "Governing workstream", "Requires")
+SECTION_FIELDS = ("Outcome", "Baseline", "Target", NEEDS_FIELD, "Governing workstream", "Requires",
+                  "Requirements")
+# The section is the design doc (output/analysis/120426-ready-by-morning-design.md §3, Nick
+# 2026-12-04). Its Requirements line names what the section must keep, and every item on it
+# cites a source, or the launch is refused (design §8a, Grok r2 F5): a RULING id, a row slug of
+# this brief's "Rules checked against this plan" table, or a path:line. Items are separated by
+# ';' or ',' outside parentheses.
+RULING_ID_RE = re.compile(r"(?<![\w-])Q\d+(?![\w-])")
+PATH_LINE_RE = re.compile(r"(?<![\w/.-])[\w.-]+(?:/[\w.-]+)*\.[A-Za-z0-9]+:\d+(?![\w.])")
 # Every brief names the job-search output its run produces (owner ruling, 2026-11-29). One
 # run-level line above the first
 # heading; brief_check refuses it missing, empty, a placeholder, or none.
@@ -166,8 +177,9 @@ REVIEW_FAMILIES = {"openai": "codex", "xai": "grok"}  # family -> the /verify mo
 BRIEF_FRAME_RE = re.compile(r"===BRIEF START===(.*)===BRIEF END===", re.S)
 REVIEW_ASK = ("Plan review of this overnight swarm brief (shape: framework/templates/overnight-brief.md). "
               "A finding must show a section that cannot reach its Done-when, a claim false against the "
-              "named code, a violated constraint, two sections editing one tracked file, or a misstated "
-              "number. Severity P0/P1/P2.")
+              "named code, a violated constraint, two sections editing one tracked file, a misstated "
+              "number, or a part of a section that could be removed, or merged with existing code, while "
+              "still meeting that section's Requirements. Severity P0/P1/P2.")
 
 
 def review_command(brief: str | Path, model: str, repo: Path | None = None) -> str:
@@ -509,7 +521,42 @@ def _premise_problems(sid: str, premise: str, root: Path) -> list:
     return []
 
 
-def section_field_problems(s: "Section", root: Path) -> list:
+def rules_table_slugs(text: str) -> set:
+    """The first cell of each row of the brief's '## Rules checked against this plan' table,
+    without backticks: the rule slugs a Requirements item may cite."""
+    rows = [ln for ln in _h2_block(_strip_comments(text), "Rules checked against this plan").splitlines()
+            if ln.strip().startswith("|")]
+    return {c for c in (ln.strip().strip("|").split("|")[0].strip().strip("`").strip()
+                        for ln in rows[2:]) if c}
+
+
+def _requirement_items(value: str) -> list:
+    """The items of a Requirements line: split on ';' and ',' outside parentheses."""
+    items, depth, cur = [], 0, ""
+    for ch in value:
+        depth += (ch == "(") - (ch == ")")
+        if ch in ";," and depth <= 0:
+            items.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    return [i.strip() for i in items + [cur] if i.strip()]
+
+
+def requirements_problems(sid: str, value: str, slugs: set) -> list:
+    """One problem naming every Requirements item that cites no source, or []."""
+    def cites(item: str) -> bool:
+        return bool(RULING_ID_RE.search(item) or PATH_LINE_RE.search(item)
+                    or any(re.search(rf"(?<![\w-]){re.escape(s)}(?![\w-])", item) for s in slugs))
+    bad = [i for i in _requirement_items(value) if not cites(i)]
+    if not bad:
+        return []
+    return [f"{sid}: Requirements item(s) {'; '.join(repr(b) for b in bad)} cite no source; "
+            f"each item cites a RULING id (Q104), a row slug of this brief's 'Rules checked "
+            f"against this plan' table, or a path:line"]
+
+
+def section_field_problems(s: "Section", root: Path, slugs: set = frozenset()) -> list:
     """The Outcome-first fields of one section (S5, 2026-11-28)."""
     out = []
     values = {name: _field(s.body, name) for name in SECTION_FIELDS}
@@ -533,6 +580,8 @@ def section_field_problems(s: "Section", root: Path) -> list:
                 out.append(f"{s.id}: Governing workstream {rel} does not exist")
     if values["Requires"]:
         out += _requires_problems(s.id, values["Requires"], root)
+    if values["Requirements"]:
+        out += requirements_problems(s.id, values["Requirements"], slugs)
     owner = values[NEEDS_FIELD]
     if s.done_when and owner and re.fullmatch(r"\s*none\.?\s*", owner, re.I) \
             and OWNER_ONLY_RE.search(s.done_when):
@@ -709,6 +758,7 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
     if not b.sections:
         problems.append("no sections ('### S<n>: <title> | moves: <...>') under '## Sections'")
     owners = {}
+    slugs = rules_table_slugs(b.text)
     for s in b.sections:
         if not s.moves:
             problems.append(f"{s.id}: heading does not name what it moves ('| moves: ...')")
@@ -726,7 +776,7 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
             problems.append(f"{s.id}: no '- **Workarounds:**' line")
         for p in re.findall(r"`([^`]+)`", s.owns or ""):
             owners.setdefault(p, []).append(s.id)
-        problems += section_field_problems(s, root)
+        problems += section_field_problems(s, root, slugs)
         problems += design_checklist.section_problems(s.id, s.body, s.done_when)
     for p, ids in owners.items():
         if len(ids) > 1:
