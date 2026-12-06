@@ -129,6 +129,47 @@ def _draft_captures_go_to_a_throwaway_store(tmp_path_factory):
             os.environ[name] = value
 
 
+STUB_RC = 97
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _model_clis_are_stubs(tmp_path_factory):
+    """Every model CLI a test can resolve is a stub, first on PATH, for the whole session.
+
+    WHY (2026-12-06). 26 tests in test_codex_verify.py and test_model_experiment.py resolved
+    the REAL claude / codex binary through codex_verify.resolve_binary, while stubbing the
+    subprocess call itself. Claude Code updated itself in the middle of three suite runs,
+    the claude binary was absent for a moment, and two branches failed their landing suites
+    on code neither touched (1 and 2 failures of about 22,400). A test result must not
+    depend on what is installed on the machine or on when an installer runs. The stub exits
+    STUB_RC, so a test that really runs a model fails by name instead of calling it.
+
+    Tests of the lookup itself patch shutil.which and EXTRA_BIN_DIRS; that later patch wins.
+    Names come from codex_verify.MODELS, so a model added there is stubbed here. Several
+    tests run pytest in a throwaway repo holding a copy of this file and no codex_verify;
+    there is no model CLI to resolve there, so the guard yields None.
+    tests/scripts/test_model_cli_stubs.py fails if it ever yields None in this repo.
+    """
+    try:
+        import codex_verify
+    except ModuleNotFoundError:
+        yield None
+        return
+    bindir = tmp_path_factory.mktemp("model-cli-stubs")
+    for name in sorted({m.argv[0] for m in codex_verify.MODELS.values()}):
+        stub = bindir / name
+        stub.write_text(f"#!/bin/sh\necho 'test stub for {name}: no test may run a real "
+                        f"model CLI' >&2\nexit {STUB_RC}\n", encoding="utf-8")
+        stub.chmod(0o755)
+    previous = os.environ.get("PATH")
+    os.environ["PATH"] = str(bindir) + os.pathsep + (previous or "")
+    yield bindir
+    if previous is None:
+        os.environ.pop("PATH", None)
+    else:
+        os.environ["PATH"] = previous
+
+
 # The owner's real tables. `data/` is gitignored and holds live state; in a scratch
 # worktree whose data/ is a symlink to the real folder, a test there writes the real file.
 REAL_TABLES = ("job-todos.md", "job-pipeline.md", "outreach-log.md", "networking.md")
