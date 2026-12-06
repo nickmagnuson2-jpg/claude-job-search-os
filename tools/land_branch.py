@@ -483,6 +483,33 @@ def mutation_record_check(tools: Path | None, wt: Path, branch: str, tip: str,
             "records": res.get("records")}
 
 
+# RULING Q104 (design 120426 C2, R6): at most 3 review rounds per branch, counted by a tool.
+REVIEW_ROUND_CAP = 3
+
+
+def review_rounds(ledgers: list[Path], branch: str) -> list[str]:
+    """The distinct reviewed trees among the review rows whose `branch` is this branch, read
+    from every ledger given (main's, and the worktree's in case a mirror failed). One tree is
+    one round, whichever models reviewed it. Rows with no branch (written before codex_verify
+    recorded it), with tree null, or waived are not counted."""
+    return sorted({r["tree"] for path in ledgers for r in _jsonl(path)
+                   if r.get("branch") == branch and r.get("tree") and not r.get("waived")})
+
+
+def review_round_check(tools: Path | None, wt: Path, branch: str) -> dict:
+    ledgers = [wt / "tools" / CROSS_LEDGER] + ([tools / CROSS_LEDGER] if tools else [])
+    trees = review_rounds(ledgers, branch)
+    res = {"ok": len(trees) <= REVIEW_ROUND_CAP, "rounds": len(trees),
+           "cap": REVIEW_ROUND_CAP, "trees": trees}
+    if not res["ok"]:
+        res["problem"] = (
+            f"{len(trees)} review rounds (distinct reviewed trees for {branch} in the "
+            f"cross-model ledger) exceed the cap of {REVIEW_ROUND_CAP} (RULING Q104): run no "
+            "further round; register one design question with `decision_write.py add` "
+            "(RULING Q105)")
+    return res
+
+
 def suite_check(tools: Path | None, wt: Path, tip: str) -> dict:
     if tools is None:
         return {"rc": None, "ok": False, "error": NO_TRUSTED}
@@ -605,6 +632,9 @@ def check_branch(root: Path, branch: str, worktrees: dict, gh_state: dict | None
     r["refusals"] += mr["problems"]
     if mr["notes"]:
         r.setdefault("notes", []).extend(mr["notes"])
+    rr = r["steps"]["review_rounds"] = review_round_check(tools, wt, branch)
+    if not rr["ok"]:
+        r["refusals"].append(rr["problem"])
     if want_suite:
         s = suite_check(tools, wt, tip)
         r["steps"]["suite"] = s
@@ -1229,9 +1259,18 @@ def preflight_refusal(pf: dict) -> str:
             + ". Re-run; if the same file changes again, a preflight test writes live data")
 
 
-def merge_push(root: Path, branches: list[str], *, dry_run: bool, gh=None,
-               checkers: Path | None = None, busy=None, want_suite: bool | None = None,
-               run_preflight=None) -> dict:
+def merge_push(root: Path, branches: list[str], **kw) -> dict:
+    """Build the merge chain and decide whether ONE push may land it (_merge_push), then list
+    each held branch with its first refusal (R9, design 120426 C2)."""
+    rep = _merge_push(root, branches, **kw)
+    rep["not_ready"] = [{"branch": h["branch"], "first_refusal": h["reasons"][0]}
+                        for h in rep["held"] if h["reasons"]]
+    return rep
+
+
+def _merge_push(root: Path, branches: list[str], *, dry_run: bool, gh=None,
+                checkers: Path | None = None, busy=None, want_suite: bool | None = None,
+                run_preflight=None) -> dict:
     """Build the merge chain and decide whether ONE push may land it. See the block above.
 
     A real run writes: the copied ledger rows into the main checkout, and the suite record.
@@ -1245,7 +1284,8 @@ def merge_push(root: Path, branches: list[str], *, dry_run: bool, gh=None,
     rep = {"dry_run": dry_run, "ok": False, "refusals": [], "held": [], "built": [],
            "base": None, "chain_tip": None, "gate": None, "suite": None,
            "backfill": {"cross": 0, "audit": 0, "written": False}, "commands": [],
-           "fetch_command": None, "verify_resolved": []}
+           "fetch_command": None, "verify_resolved": [], "push_line": None,
+           "not_ready": []}
     tools = trusted_tools(root)
     if tools is None:
         rep["refusals"].append(NO_TRUSTED)
@@ -1373,6 +1413,9 @@ def merge_push(root: Path, branches: list[str], *, dry_run: bool, gh=None,
         f"! PYTHONIOENCODING=utf-8 python3 {main}/tools/land_branch.py --verify-landed "
         f"{base}..{cur}",
     ]
+    # R9 (design 120426 C2): the same commands as ONE line for the morning clipboard, one
+    # leading "!", each next command run only if the one before it succeeded.
+    rep["push_line"] = "! " + " && ".join(c.removeprefix("! ") for c in rep["commands"])
     rep["ok"] = True
     return rep
 
@@ -1415,9 +1458,14 @@ def render_merge_push(rep: dict) -> str:
     out += [f"!!! {r}" for r in rep["refusals"]]
     if rep.get("fetch_command"):
         out += ["", "Run this first, then re-run:", f"  {rep['fetch_command']}"]
+    if rep.get("not_ready"):
+        out += ["", "Not ready (first refusal each):"]
+        out += [f"  {n['branch']}: {n['first_refusal']}" for n in rep["not_ready"]]
     if rep["ok"]:
-        out += ["", "One push lands every BUILT branch. Run from the main checkout, in order:"]
-        out += [f"  {c}" for c in rep["commands"]]
+        # R9 (design 120426 C2): the commands as the one `&&` line, so the text shows one push.
+        out += ["", "One push lands every BUILT branch. Run from the main checkout, as one "
+                    "line (each command runs only if the one before it succeeded):",
+                rep["push_line"]]
     return "\n".join(out)
 
 
@@ -1549,6 +1597,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="build every ready branch into one merge chain on GitHub main")
     ap.add_argument("--dry-run", action="store_true",
                     help="with --merge-push: judge with this file's tools/, write nothing")
+    ap.add_argument("--push-line-file", metavar="PATH", default=None,
+                    help="with --merge-push --dry-run: write the joined push line here "
+                         "(removed when the run prints none, so no stale line is left)")
     ap.add_argument("--verify-landed", metavar="BASE..TIP", default=None)
     ap.add_argument("--repo-root", default=".")
     try:
@@ -1557,6 +1608,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.dry_run and not args.merge_push:
         print("--dry-run needs --merge-push", file=sys.stderr)
+        return 2
+    if args.push_line_file and not (args.merge_push and args.dry_run):
+        print("--push-line-file needs --merge-push --dry-run", file=sys.stderr)
         return 2
     rc, top, _ = git(["rev-parse", "--show-toplevel"], args.repo_root)
     if rc != 0:
@@ -1579,6 +1633,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.merge_push:
         rep = merge_push(root, args.branches, dry_run=args.dry_run,
                          want_suite=True if (args.suite or not args.dry_run) else False)
+        if args.push_line_file:
+            dest = Path(args.push_line_file)
+            if rep["push_line"]:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(rep["push_line"] + "\n", encoding="utf-8")
+            else:
+                dest.unlink(missing_ok=True)
         print(json.dumps(rep, indent=2) if args.json else render_merge_push(rep))
         return 0 if rep["ok"] else 1
     rep = check(root, list(dict.fromkeys(args.branches)), args.suite, descriptions=True)

@@ -1142,6 +1142,28 @@ def reviewed_tree(repo_root: Path) -> str | None:
     return tree if tree and _TREE_RE.match(tree) else None
 
 
+_BRANCH_RE = re.compile(r"^[^\s~^:?*\[\\]+$")
+
+
+def reviewed_branch(repo_root: Path) -> str | None:
+    """The branch checked out in the run's cwd, recorded on the row (ready-by-morning C2,
+    2026-12-04): land_branch.py counts a branch's review rounds as the distinct `tree` values
+    among rows carrying its name, and refuses a fourth.
+
+    None on a detached HEAD (`--abbrev-ref` prints "HEAD"), outside a repo, or when git
+    fails: a guessed name would add rounds to a branch that never ran them. The caller
+    records None, never omits the key, so a new row is told apart from a pre-C2 one."""
+    try:
+        p = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True,
+                           text=True, cwd=str(repo_root), timeout=60)
+    except (subprocess.SubprocessError, OSError):
+        return None
+    if getattr(p, "returncode", 1) != 0 or not isinstance(p.stdout, str):
+        return None
+    name = p.stdout.strip()
+    return name if name != "HEAD" and _BRANCH_RE.match(name) else None
+
+
 def run(repo_root: Path, target: str, paths: list[str], question: str,
         report: Path, prior: str | None, print_only: bool,
         mode: str = "verify", claims: list[str] | None = None,
@@ -1223,6 +1245,7 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
     # Read at review time, on both sides of the run. If the tree moved while the model
     # was reading, no single tree was reviewed, and the row records None (covers nothing).
     tree_before = reviewed_tree(repo_root)
+    branch = reviewed_branch(repo_root)
     try:
         if spec.prompt_via == "argv":
             proc = subprocess.run(argv + [prompt], capture_output=True, text=True,
@@ -1275,6 +1298,9 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
         # tip has this exact tree, whatever was committed after. Always present; None
         # means "unknown", which covers nothing (see reviewed_tree).
         "tree": tree,
+        # THE BRANCH KEY (ready-by-morning C2, 2026-12-04): what land_branch counts review
+        # rounds by. Always present; None (detached or unreadable) is counted for no branch.
+        "branch": branch,
     }
     # Both real roots (this checkout and, from a linked worktree, its main checkout), and
     # whether or not append_row is stubbed: a stub-only exemption let a mutated guard write
