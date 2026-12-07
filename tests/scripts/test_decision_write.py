@@ -1966,3 +1966,84 @@ def test_resolve_ruling_line_picks_one_of_two_ruling_lines(main, capsys, pick, c
             assert "--ruling-line" in data["message"]
     else:
         assert run(main, "check", capsys=capsys)[0] == 0
+
+
+# ------------------------------------------------------- S1 Do (7): each refusal prints the form
+# swarm-120626c S1: the due friction rows on decision_write.py (output/swarm-120626c/
+# s4-surfaces.txt) were refusals that burned a turn because the message named what was wrong
+# and not what to type. One row per refusal: the message now carries the form to use.
+
+def _add_args(**over):
+    base = {"--owner": "alpha-work", "--class": "scope", "--question": "Ship part one first?",
+            "--acts": "the owner cuts the branch", "--predict": "a",
+            "--predict-reason": SENTINEL, "--rests-on": "data/workstreams/alpha-work.md:1",
+            "--if-nothing": "the owner waits", "--group": "policy"}
+    options = over.pop("options", ["a: ship it now", "b: wait for part two"])
+    base.update(over)
+    argv = ["add"]
+    for k, v in base.items():
+        argv += [k, v]
+    for o in options:
+        argv += ["--option", o]
+    return argv
+
+
+@pytest.mark.parametrize("over,code,needle", [
+    ({"--owner": "nick"}, "unknown_owner", "alpha-work"),
+    ({"--class": "policy"}, "unknown_class", "pass --class one of"),
+    ({"options": ["skill-step: keep the tree key", "b: no"]}, "bad_option",
+     "letters and digits only"),
+    ({"options": ["Mac + Claude Code + Gmail", "b: no"]}, "bad_option",
+     "letters and digits only"),
+    ({"options": ["a: only one"], "--predict": "a"}, "too_few_options",
+     "--option '<label>: <text>' at least twice"),
+    ({"--rests-on": "finding 1633.F1 (output/x.md)"}, "bad_rests_on", "e.g. data/goals.md:12"),
+    ({"--rests-on": "data/workstreams/alpha-work.md:9"}, "rests_on_missing",
+     "the file ends at line 1"),
+    ({"--rests-on": "data/no-such-file.md:3"}, "rests_on_missing", "no such file"),
+])
+def test_s1_add_refusal_prints_the_form_to_use(main, capsys, over, code, needle):
+    rc, data, out, _ = run(main, *_add_args(**over), capsys=capsys)
+    assert rc == 1 and data["code"] == code, out
+    assert needle in data["message"], data["message"]
+
+
+def test_s1_no_ruling_prints_the_ruling_line_to_write(main, capsys):
+    add(main, capsys)
+    code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    assert code == 1 and data["code"] == "no_ruling"
+    assert "RULING Q1 | option: <label> | reason: <why> | window: <session>" in data["message"]
+
+
+def test_s1_reason_flag_on_a_correction_says_what_to_drop(main, capsys):
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: b | reason: no | window: aa")
+    code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", capsys=capsys)
+    assert code == 1 and data["code"] == "reason_flag_on_correction"
+    assert "drop --same-reason and --new-reason" in data["message"]
+
+
+def test_s1_already_answered_names_the_topic_that_matched(main, capsys, monkeypatch):
+    hit = {"topic": "pipeline-acme", "file": "data/x.md", "line": 3, "text": "a row"}
+    monkeypatch.setattr(dw, "prior_rulings", lambda p, q: ([hit], []))
+    code, data, _, _ = add(main, capsys, "--dry-run")
+    assert code == 1 and data["code"] == "already_answered"
+    assert "data/x.md:3 (topic pipeline-acme)" in data["message"]
+
+
+def test_s1_a_refusal_prints_one_json_line(main, capsys):
+    rc, data, out, _ = run(main, *_add_args(**{"--owner": "nick"}), capsys=capsys)
+    assert rc == 1 and data["status"] == "error"
+    assert out.strip().count("\n") == 0, out
+
+
+@pytest.mark.parametrize("exc", [KeyError("boom"), ValueError("bad value"), OSError("disk")])
+def test_s1_an_unexpected_exception_prints_one_json_line_and_exits_2(main, capsys, monkeypatch,
+                                                                      exc):
+    def boom(p, a):
+        raise exc
+    monkeypatch.setattr(dw, "cmd_add", boom)
+    rc, data, out, _ = add(main, capsys)
+    assert rc == 2 and data["status"] == "error" and data["code"] == "crash", out
+    assert type(exc).__name__ in data["message"]
+    assert out.strip().count("\n") == 0, out

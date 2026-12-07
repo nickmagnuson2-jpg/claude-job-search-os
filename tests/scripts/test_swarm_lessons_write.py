@@ -593,3 +593,23 @@ def test_invalid_rows_names_each_bad_line_and_skips_good_ones(tmp_path):
     assert got[1]["reason"] == "; ".join(sw.validate({"swarm": "1129b"}))
     assert sw.invalid_rows(tmp_path, "1129b") == got
     assert sw.invalid_rows(tmp_path, "1201") == []
+
+
+# ---- swarm-120626c S1 Do (7): the two refusals that burned turns print the form to use --------
+
+@pytest.mark.parametrize("over,needle", [
+    (["--session", "L9-851615"], "lowercase letters, digits and hyphens"),
+    (["--rule", "Any staged patch line uses -F 0; its failure test alters a context line..md"],
+     "put the rule text in --lesson"),
+    (["--new-rule", "Rule text that is not a file name"], "put the rule text in --lesson"),
+])
+def test_s1_refusal_prints_the_form_to_use(tmp_path, over, needle):
+    argv = list(GOOD)
+    if over[0] in argv:
+        i = argv.index(over[0])
+        argv[i + 1] = over[1]
+    else:
+        argv += over
+    code, out, p = run(argv, tmp_path)
+    assert code == 1 and out["action"] == "refused", p.stdout + p.stderr
+    assert any(needle in r for r in out["reasons"]), out
