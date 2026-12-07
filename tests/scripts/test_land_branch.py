@@ -895,7 +895,8 @@ def test_trusted_tools_get_the_worktree_and_tip(repo):
     rows = [json.loads(x) for x in Path(os.environ["LB_ARGV_LOG"]).read_text().splitlines()]
     assert ["audit", "--repo-root", str(wt), "check", "--tip", tip] in rows
     assert ["pii", "--scan", "--stdin-paths", str(wt / "f.py")] in rows
-    assert ["suite", "check", "--tip", tip] in rows
+    # Grok r2 F3 (C5): the check names the base it judged against, never local origin/main.
+    assert ["suite", "check", "--tip", tip, "--base", repo["base"]] in rows
 
 
 def test_trusted_tools_resolve_to_main_checkout_from_a_worktree(repo):
@@ -1149,7 +1150,7 @@ def test_mp_dry_run_builds_a_verified_chain_and_one_push_command(mp):
     root = mp["root"]
     assert rep["commands"] == [
         f"! git -C {root} push origin {rep['chain_tip']}:refs/heads/main",
-        f"! git -C {root} merge --ff-only {rep['chain_tip']}",
+        lb.ff_main_command(root, rep["chain_tip"]),
         f"! PYTHONIOENCODING=utf-8 python3 {root}/tools/land_branch.py --verify-landed "
         f"{mp['base']}..{rep['chain_tip']}",
     ]
@@ -2210,7 +2211,12 @@ def test_verify_landed_short_write_says_partly_written(mp, monkeypatch):
                            gh=gh_landed(rep["chain_tip"], {}))
     assert not res["ok"]
     assert res["problems"][0].startswith("landing record partly written: short_write")
-    assert "First delete the partial section at the end of the file." in res["problems"][0]
+    # 2507.F1: the lock is gone when short_write is raised, so another writer's section can
+    # follow the partial one. The repair names the partial section by its heading title.
+    assert "at the end of the file" not in res["problems"][0]
+    assert ("First delete the partial section whose heading ends "
+            "`| merge-push landed 2 branch(es) (land_branch.py --verify-landed)` "
+            "(other sections may follow it).") in res["problems"][0]
 
 
 def test_verify_landed_reports_each_failed_compare(mp):

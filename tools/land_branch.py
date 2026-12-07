@@ -8,7 +8,8 @@ Where to run it: the check mode works from any checkout of the repo, a branch's 
 included; it finds each branch's worktree itself, and steps 6 to 8 always use the main
 checkout's tools/ (below). --merge-push is run from the main checkout. --suite only CHECKS for a
 suite record; it never runs the suite, so `tools/suite_record.py run --branch <branch>` comes
-first (S4 Grok F4 and S4's lesson, 2026-11-25).
+first (S4 Grok F4 and S4's lesson, 2026-11-25). `--merge-push --dry-run --suite` is the one
+exception: it runs each branch's missing per-branch suite itself, then the chain (C5).
 
 For each branch:
   1. Its worktree, from `git worktree list --porcelain`. Refused when there is none, or when the
@@ -72,6 +73,7 @@ import itertools
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -95,6 +97,13 @@ SHA_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 # setup + pytest (capped at suite_record's DEFAULT_TIMEOUT, 3600 s) + teardown, so the wait is
 # that cap plus 30 minutes (Grok 585ac8c5 F4: an equal wait could still expire and refuse).
 SUITE_WAIT_S = 3600 + 1800
+# How long a started suite may run before land_branch gives up on it: the wait above plus the
+# four hours the chain suite has always had.
+SUITE_RUN_S = SUITE_WAIT_S + 4 * 3600
+# --jobs default (design 120426 C5 R2): the most per-branch suites at once. It can only LOWER
+# capacity_probe's slot count, never raise it.
+DEFAULT_JOBS = 3
+SUITE_POLL_S = 2.0
 
 
 def suite_supports_wait(tool: Path) -> bool:
@@ -134,6 +143,166 @@ def suite_reused(out: str) -> bool:
             continue
         return isinstance(payload, dict) and payload.get("reused") is True
     return False
+
+
+def suite_code(out: str) -> str | None:
+    """The `code` of suite_record's last JSON line (tests_failed, suite_locked, ...), else None."""
+    for line in reversed(out.strip().splitlines()):
+        try:
+            payload = json.loads(line)
+        except ValueError:
+            continue
+        return payload.get("code") if isinstance(payload, dict) else None
+    return None
+
+
+def suite_run_argv(tool: Path, branch: str, base: str, main: Path) -> list[str]:
+    """The ONE argv for every suite land_branch starts: the chain's and each branch's."""
+    # --wait: queue behind a builder's suite (suite_record's lock) instead of failing.
+    wait = ["--wait", str(SUITE_WAIT_S)] if suite_supports_wait(tool) else []
+    # --reuse (suite-reuse-1202): suite_record skips pytest when a PASS row already has
+    # this merge's key; the key is suite_record.reuse_key, never built here.
+    reuse = ["--reuse"] if suite_supports_reuse(tool) else []
+    return [sys.executable, str(tool), "run", "--branch", branch, "--base", base, *wait,
+            *reuse, "--repo-root", str(main)]
+
+
+def capacity_reading() -> dict:
+    """Memory, load and slot count from capacity_probe's own sample() and slots()."""
+    import capacity_probe as cp
+    row = cp.sample(3, 5.0)
+    mem = None if row["mem_free_min_pct"] == "" else int(row["mem_free_min_pct"])
+    load1 = float(row["load1"])
+    return {"mem_free_pct": mem, "load1": load1, "slots": cp.slots(mem, load1)}
+
+
+def suite_start_refusal(main: Path, tool: Path, branch: str, wt: str,
+                        reading: dict) -> str | None:
+    """Why this branch's suite may not start now, else None. merge-push is the slot grant for
+    every suite it starts (overnight-brief rule 16), so it asks the branch's lock first and,
+    while the organizer's heavy-job gate is on, writes the grant row check_heavy_grant reads."""
+    rc, out, err = run([sys.executable, str(tool), "status", "--branch", branch,
+                        "--repo-root", str(main)], cwd=main)
+    if rc != 0:
+        return (f"suite_record status --branch {branch} rc {rc} (1 held, 2 lock not found): "
+                f"no suite started. {tail(out + err, 2)}")
+    import heavy_grant as hg
+    if not hg.gate_active(main):
+        return None
+    try:
+        hg.grant("suite", wt, mem_free_pct=reading["mem_free_pct"], load1=reading["load1"],
+                 by="land_branch --merge-push", note=f"per-branch suite for {branch}")
+    except (hg.GrantError, OSError, TypeError) as e:
+        return f"heavy-job gate is on and the grant was not written ({e}): no suite started"
+    return None
+
+
+def suite_target(main: Path, base: str, tip: str, branch: str) -> str:
+    """The commit whose merged tree with `base` a per-branch suite judges: the tip, or, when
+    the tip's merge with base conflicts only in the mutation allowlist, the merge mc.build
+    makes with it resolved by key, the tree the chain will carry (Grok r2 P0, 2026-12-06):
+    suite_record's own merge of that tip is a conflict, so its suite could never pass."""
+    m = merge_check(main, base, tip)
+    if m["clean"] or m.get("error") or m["files"] != [mc.ALLOWLIST]:
+        return tip
+    try:
+        return mc.build(main, base, tip, f"Per-branch suite merge: {branch}")
+    except (mc.ChainError, mc.GitError):
+        return tip
+
+
+def has_pass_row(s: dict) -> bool:
+    """suite_check found a PASS row: rc 0 from a suite_record.py that ran. A missing tool
+    gives ok with rc None (check mode's skip), which measured nothing (Codex r2 F1)."""
+    return s["ok"] and s["rc"] == 0
+
+
+def start_branch_suites(main: Path, tool: Path, base: str, todo: dict[str, tuple[str, str]],
+                        jobs: int = DEFAULT_JOBS, reading: dict | None = None,
+                        out: dict | None = None) -> dict:
+    """Run the suite on the merged tree of every branch in `todo` (branch -> (tip, worktree))
+    that has no PASS row for it on `base`, at most min(capacity_probe slots, jobs) at once,
+    then check each again. Returns branch -> {state, rc, log, code, hold}; a non-empty hold is
+    the reason the branch may not be chained (design 120426 C5). Results go into `out` as they
+    come, so a caller's dict keeps them when an interrupt propagates out of here."""
+    out = {} if out is None else out
+    queue = []
+    target = {b: suite_target(main, base, tip, b) for b, (tip, _) in todo.items()}
+    for b, (tip, wt) in todo.items():
+        if has_pass_row(suite_check(tool.parent, Path(wt), target[b], base)):
+            out[b] = {"state": "skipped", "rc": None, "log": None, "code": None, "hold": None}
+        else:
+            queue.append(b)
+    if not queue:
+        return out
+    reading = reading or capacity_reading()
+    limit = min(reading["slots"], jobs)
+    if limit < 1:
+        for b in queue:
+            out[b] = {"state": "held", "rc": None, "log": None, "code": None,
+                      "hold": f"no per-branch suite PASS row on {short(base)}, and "
+                              f"capacity_probe gives {reading['slots']} slot(s): no suite "
+                              "started"}
+        return out
+    logs = Path(tempfile.mkdtemp(prefix="land-branch-suites-"))
+    running: dict = {}
+    try:
+        while queue or running:
+            while queue and len(running) < limit:
+                b = queue.pop(0)
+                tip, wt = todo[b]
+                why = suite_start_refusal(main, tool, b, wt, reading)
+                if why:
+                    out[b] = {"state": "held", "rc": None, "log": None, "code": None,
+                              "hold": why}
+                    continue
+                log = logs / (re.sub(r"[^A-Za-z0-9._-]", "_", b) + ".log")
+                fh = log.open("w", encoding="utf-8")
+                env = {k: v for k, v in os.environ.items() if k not in WAIVER_ENV}
+                env.setdefault("PYTHONIOENCODING", "utf-8")
+                ref = b if target[b] == tip else target[b]
+                running[b] = (subprocess.Popen(suite_run_argv(tool, ref, base, main), cwd=main,
+                                               stdout=fh, stderr=subprocess.STDOUT, env=env),
+                              fh, log, time.monotonic())
+            for b, (proc, fh, log, t0) in list(running.items()):
+                rc = proc.poll()
+                if rc is None and time.monotonic() - t0 > SUITE_RUN_S:
+                    proc.kill()
+                    rc = proc.wait()
+                if rc is None:
+                    continue
+                fh.close()
+                del running[b]
+                text = log.read_text(encoding="utf-8", errors="replace")
+                out[b] = {"state": "reused" if rc == 0 and suite_reused(text) else
+                          "started" if rc == 0 else "failed",
+                          "rc": rc, "log": str(log), "code": suite_code(text), "hold": None}
+            if running:
+                time.sleep(SUITE_POLL_S)
+    finally:
+        # Interrupted (Ctrl-C, SIGTERM via install_term_handler): no child is left running
+        # and holding its branch's suite lock.
+        # Each is recorded before its wait, so a second interrupt still leaves the record.
+        for b, (proc, fh, log, _) in running.items():
+            out[b] = {"state": "failed", "rc": None, "log": str(log), "code": "interrupted",
+                      "hold": "interrupted: per-branch suite stopped"}
+            proc.terminate()
+        for b, (proc, fh, log, _) in running.items():
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            fh.close()
+            out[b]["rc"] = proc.returncode
+    for b, r in out.items():
+        if r["state"] in ("started", "reused", "failed") and not r["hold"]:
+            tip, wt = todo[b]
+            if not has_pass_row(suite_check(tool.parent, Path(wt), target[b], base)):
+                r["hold"] = (f"per-branch suite on its merged tree with {short(base)} has no "
+                             f"PASS row (rc {r['rc']}, {r['code'] or 'no code'}); log "
+                             f"{r['log']}")
+    return out
 
 
 MAIN_NAMES = {"main", "origin/main", "refs/heads/main", "refs/remotes/origin/main"}
@@ -510,12 +679,15 @@ def review_round_check(tools: Path | None, wt: Path, branch: str) -> dict:
     return res
 
 
-def suite_check(tools: Path | None, wt: Path, tip: str) -> dict:
+def suite_check(tools: Path | None, wt: Path, tip: str, base: str | None = None) -> dict:
+    """suite_record check for tip merged onto `base` (GitHub main's sha when the caller has it;
+    without it suite_record judges against local origin/main, Grok r2 F3)."""
     if tools is None:
         return {"rc": None, "ok": False, "error": NO_TRUSTED}
     tool = tools / "suite_record.py"
     if tool.is_file():
-        rc, out, err = run([sys.executable, str(tool), "check", "--tip", tip], cwd=wt)
+        rc, out, err = run([sys.executable, str(tool), "check", "--tip", tip,
+                            *(["--base", base] if base else [])], cwd=wt)
         return {"rc": rc, "ok": rc == 0, "tool": str(tool), "tail": tail(out + err)}
     return {"rc": None, "ok": True,
             "note": "suite_record.py not in the main checkout (suite-gate-1109 not landed); "
@@ -636,7 +808,7 @@ def check_branch(root: Path, branch: str, worktrees: dict, gh_state: dict | None
     if not rr["ok"]:
         r["refusals"].append(rr["problem"])
     if want_suite:
-        s = suite_check(tools, wt, tip)
+        s = suite_check(tools, wt, tip, main_ref)
         r["steps"]["suite"] = s
         if not s["ok"]:
             r["refusals"].append(f"suite_record check rc {s['rc']}")
@@ -841,6 +1013,10 @@ def render(rep: dict) -> str:
 # (data/workstreams/orchestration.md, 2026-11-18 15:42): no PRs, each merge message is the
 # branch's reviewed description; a mutation-allow.json conflict is resolved by key, any other
 # conflict holds that branch; SSH fetch only; the full suite on the final tree, 0 failures.
+# C5 (design 120426, 2026-12-06): a dry run with --suite first runs each branch's missing
+# per-branch suite itself (start_branch_suites: up to capacity_probe's slots, --jobs
+# lowers it) and holds every branch still without a PASS row for its own merged tree on
+# GitHub main's sha BEFORE the chain is built; the chain suite proves only the chain tip.
 DESC_DIR = Path("output") / "landing-descriptions"
 TITLE_MAX = 72
 EM_DASH = "—"
@@ -1270,7 +1446,7 @@ def merge_push(root: Path, branches: list[str], **kw) -> dict:
 
 def _merge_push(root: Path, branches: list[str], *, dry_run: bool, gh=None,
                 checkers: Path | None = None, busy=None, want_suite: bool | None = None,
-                run_preflight=None) -> dict:
+                run_preflight=None, jobs: int = DEFAULT_JOBS) -> dict:
     """Build the merge chain and decide whether ONE push may land it. See the block above.
 
     A real run writes: the copied ledger rows into the main checkout, and the suite record.
@@ -1285,7 +1461,7 @@ def _merge_push(root: Path, branches: list[str], *, dry_run: bool, gh=None,
            "base": None, "chain_tip": None, "gate": None, "suite": None,
            "backfill": {"cross": 0, "audit": 0, "written": False}, "commands": [],
            "fetch_command": None, "verify_resolved": [], "push_line": None,
-           "not_ready": []}
+           "not_ready": [], "branch_suites": {}}
     tools = trusted_tools(root)
     if tools is None:
         rep["refusals"].append(NO_TRUSTED)
@@ -1337,6 +1513,14 @@ def _merge_push(root: Path, branches: list[str], *, dry_run: bool, gh=None,
             rep["held"].append({"branch": b, "tip": r.get("tip"), "reasons": reasons + probs})
         else:
             candidates[b] = (r["tip"], desc, r["worktree"])
+    if dry_run and want_suite and candidates:
+        # C5 (design 120426): each branch's own merged tree on THIS base needs a PASS row
+        # before it may be chained; the chain suite below proves only the chain tip, and the
+        # pre-push hook checks only the pushed tip. Missing rows are run here, in parallel.
+        held_suites(rep, candidates, start_branch_suites(
+            main, gate_tools / "suite_record.py", base,
+            {b: (c[0], c[2]) for b, c in candidates.items()}, jobs,
+            out=rep["branch_suites"]), base_rep["merge_order"]["first"])
     first = [b for b in base_rep["merge_order"]["first"] if b in candidates]
     order = first + [b for b in candidates if b not in first]
     cur = base
@@ -1376,15 +1560,8 @@ def _merge_push(root: Path, branches: list[str], *, dry_run: bool, gh=None,
         rep["backfill"]["written"] = True
         cross, audit = [], []
     if want_suite:
-        tool = gate_tools / "suite_record.py"
-        # --wait: queue behind a builder's suite (suite_record's lock) instead of failing.
-        wait = ["--wait", str(SUITE_WAIT_S)] if suite_supports_wait(tool) else []
-        # --reuse (suite-reuse-1202): suite_record skips pytest when a PASS row already has
-        # this merge's key; the key is suite_record.reuse_key, never built here.
-        reuse = ["--reuse"] if suite_supports_reuse(tool) else []
-        rc, out, err = run([sys.executable, str(tool), "run", "--branch", cur, "--base", base,
-                            *wait, *reuse, "--repo-root", str(main)], cwd=main,
-                           timeout=SUITE_WAIT_S + 4 * 3600)
+        rc, out, err = run(suite_run_argv(gate_tools / "suite_record.py", cur, base, main),
+                           cwd=main, timeout=SUITE_RUN_S)
         rep["suite"] = {"rc": rc, "ok": rc == 0, "tail": tail(out + err, 40),
                         "reused": rc == 0 and suite_reused(out)}
         if rc != 0:
@@ -1409,7 +1586,7 @@ def _merge_push(root: Path, branches: list[str], *, dry_run: bool, gh=None,
         return rep
     rep["commands"] = [
         f"! git -C {main} push origin {cur}:refs/heads/main",
-        f"! git -C {main} merge --ff-only {cur}",
+        ff_main_command(main, cur),
         f"! PYTHONIOENCODING=utf-8 python3 {main}/tools/land_branch.py --verify-landed "
         f"{base}..{cur}",
     ]
@@ -1418,6 +1595,32 @@ def _merge_push(root: Path, branches: list[str], *, dry_run: bool, gh=None,
     rep["push_line"] = "! " + " && ".join(c.removeprefix("! ") for c in rep["commands"])
     rep["ok"] = True
     return rep
+
+
+def held_suites(rep: dict, candidates: dict, suites: dict, first: list[str]) -> None:
+    """Move every branch whose per-branch suite left a hold from candidates to rep["held"],
+    before the chain is built, so it can never be in the push line. Org note 2, 2026-12-06:
+    a held branch the merge order put first says the later ones chain without it."""
+    order = [b for b in first if b in candidates] + [b for b in candidates if b not in first]
+    for b, r in suites.items():
+        if r.get("hold") and b in candidates:
+            reasons = [r["hold"]]
+            later = [x for x in order[order.index(b) + 1:]
+                     if not suites.get(x, {}).get("hold")]
+            if b in first and later:
+                reasons.append("held before the chain was built: " + ", ".join(later)
+                               + " chained without it")
+            rep["held"].append({"branch": b, "tip": candidates.pop(b)[0], "reasons": reasons})
+
+
+def ff_main_command(main: Path, tip: str) -> str:
+    """The step after the push that brings the main checkout's main to the pushed tip, decided
+    when it is pasted: `merge --ff-only` moves whatever branch is checked out, and `fetch .
+    TIP:refs/heads/main` is refused while main is checked out. One line, for bash and zsh."""
+    m = shlex.quote(str(main))
+    return (f'! if [ "$(git -C {m} symbolic-ref -q --short HEAD)" = main ]; then '
+            f"git -C {m} merge --ff-only {tip}; else git -C {m} fetch . {tip}:refs/heads/main; "
+            "fi")
 
 
 def render_merge_push(rep: dict) -> str:
@@ -1435,6 +1638,10 @@ def render_merge_push(rep: dict) -> str:
     for b in rep["built"]:
         extra = "  (allowlist resolved by key)" if b.get("resolved_allowlist") else ""
         out.append(f"BUILT  {b['branch']}  {short(b['tip'])} -> merge {short(b['merge'])}{extra}")
+    for b, r in rep.get("branch_suites", {}).items():
+        out.append(f"SUITE  {b}  {r['state']}" + (f" (rc {r['rc']})" if r["rc"] is not None
+                                                  else "") + (f"  log {r['log']}" if r["log"]
+                                                              else ""))
     for h in rep["held"]:
         out.append(f"HELD   {h['branch']}")
         out += [f"         - {x}" for x in h["reasons"]]
@@ -1565,7 +1772,10 @@ def verify_landed(root: Path, rng: str, gh=None) -> dict:
         res["problems"].append(
             f"landing record {'partly written' if partial else 'not written'}: {code}: {e}. "
             "The push itself LANDED: every tip is on GitHub main. "
-            + ("First delete the partial section at the end of the file. " if partial else "")
+            # 2507.F1: add_section has dropped the lock by now, so another writer's section
+            # can follow the partial one; name it by its heading, never by its position.
+            + (f"First delete the partial section whose heading ends `| {title}` (other "
+               "sections may follow it). " if partial else "")
             + "Once that is fixed, put the lines below in a file and run "
             f"`PYTHONIOENCODING=utf-8 python3 tools/workstream_write.py add-section "
             f"{shlex.quote(str(record))} --title {shlex.quote(title)} --blank-line "
@@ -1600,6 +1810,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--push-line-file", metavar="PATH", default=None,
                     help="with --merge-push --dry-run: write the joined push line here "
                          "(removed when the run prints none, so no stale line is left)")
+    ap.add_argument("--jobs", type=int, default=DEFAULT_JOBS, metavar="N",
+                    help="with --merge-push --dry-run --suite: at most N per-branch suites at "
+                         "once; lowers capacity_probe's slot count, never raises it")
     ap.add_argument("--verify-landed", metavar="BASE..TIP", default=None)
     ap.add_argument("--repo-root", default=".")
     try:
@@ -1608,6 +1821,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.dry_run and not args.merge_push:
         print("--dry-run needs --merge-push", file=sys.stderr)
+        return 2
+    if args.jobs < 1:
+        print("--jobs must be at least 1", file=sys.stderr)
         return 2
     if args.push_line_file and not (args.merge_push and args.dry_run):
         print("--push-line-file needs --merge-push --dry-run", file=sys.stderr)
@@ -1632,7 +1848,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.merge_push:
         rep = merge_push(root, args.branches, dry_run=args.dry_run,
-                         want_suite=True if (args.suite or not args.dry_run) else False)
+                         want_suite=True if (args.suite or not args.dry_run) else False,
+                         jobs=args.jobs)
         if args.push_line_file:
             dest = Path(args.push_line_file)
             if rep["push_line"]:

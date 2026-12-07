@@ -467,6 +467,11 @@ REGISTRY: dict[tuple[str, str, str | None], object] = {
         "an idempotent no-op: the meeting is already saved, nothing went unread"),
     ("mutation_trend.py", "status", "skipped"): NotCoverage(
         "an idempotent no-op: this baseline is already recorded"),
+    # land_branch C5 (2026-12-06, org ruling 23:47): start_branch_suites sets it only when
+    # suite_check already finds a PASS row for that branch's merged tree on this base.
+    ("land_branch.py", "state", "skipped"): NotCoverage(
+        "the branch's merged tree already has a suite PASS row on this base (suite_check "
+        "ok), so its suite was measured, not left unmeasured"),
     # selection.line_map.status (2026-11-04): whether the per-line test map was built.
     ("mutation_check.py", "status", "skipped"): NotCoverage(
         "a speed diagnostic, not a measurement: with no line map every mutant runs the "
