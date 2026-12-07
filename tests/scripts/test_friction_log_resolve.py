@@ -290,3 +290,16 @@ def test_plain_resolve_still_refuses_a_resolved_row(reclose_ledger):
                      "--note", GOOD_NOTE)
     assert code != 0 and "already resolved" in json.dumps(out), out
     assert reclose_ledger.read_bytes() == before
+
+
+def test_plain_resolve_takes_the_plain_path_not_the_reclose_path(ledger):
+    """Mutation survivor cmd_resolve :605 (`if reclose:` forced true): a plain resolve of an
+    open row writes "RESOLVED <date>: <note>" alone, reports "resolved", and carries no
+    re-close text."""
+    code, payload = _run(ledger, "resolve", "pipeline_staleness.py",
+                         "command not found python interpreter", "--note", "fixed in d2c659e0")
+    assert code == 0, payload
+    assert payload["action"] == "resolved"
+    text = ledger.read_text(encoding="utf-8")
+    assert "(re-closed; was:" not in text
+    assert ": fixed in d2c659e0 |" in text
