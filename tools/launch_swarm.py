@@ -955,6 +955,7 @@ def main(argv=None) -> int:
         return 2
 
     repo = a.repo.resolve()
+    main_root = Path(main_checkout(repo)).resolve()   # where swarm_events writes the rows
     brief_abs = a.brief.resolve()
     try:
         brief_rel = str(brief_abs.relative_to(repo))
@@ -1000,10 +1001,12 @@ def main(argv=None) -> int:
             print(f"launch_swarm: {x} did not open: {exc}", file=sys.stderr)
         branch, rulings = fields[x]
         # The launch event swarm_retro.due reads, so a renamed or removed folder still owes a
-        # retro (Grok fix-round F2); written to the main checkout by swarm_events.
+        # retro (Grok fix-round F2); written to the main checkout by swarm_events, so its paths
+        # are relative to the main checkout, or absolute for a file outside it, such as one in a
+        # linked worktree (Codex 2597.F1).
         swarm_events.append(repo, "launch", stem=stem, section=x, session=session,
                             prompt_sha=swarm_events.prompt_sha(text), source="launch", branch=branch,
-                            prompt_path=_rel(p, repo), brief_path=_rel(brief_copy, repo),
+                            prompt_path=_rel(p, main_root), brief_path=_rel(brief_copy, main_root),
                             rulings=rulings, opened=opened)
         time.sleep(2)
     return 0
