@@ -320,3 +320,66 @@ def test_the_last_launch_is_the_newest_of_the_swarms_own(tmp_path):
     got = sr.last_launch(tmp_path, ("2026-12-05", ""))
     assert got is not None and got.year >= 2026 and got > sr.record_time("2026-12-06T12:00:00Z")
     assert sr.last_launch(tmp_path, ("2026-12-04", "")) is None
+
+
+# ------------------------------------------------------------------ mutation-found rows (e619e452)
+def test_unreadable_lines_and_timestamps_before_the_prompt_are_skipped(tmp_path):
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    _transcript(proj, "a", ["not json", {"type": "x", "timestamp": "garbage"}, {"type": "x"},
+                            _rec(REAL, sid="a")])
+    res = se.backfill_launches(tmp_path, date(2026, 12, 1), proj)
+    assert (res["transcripts_read"], res["launches_found"]) == (1, 1)
+    assert [r["line"] for r in se.read(tmp_path, "launch")] == [4]
+
+
+def test_two_transcripts_with_one_session_write_one_row(tmp_path):
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    _transcript(proj, "a", [_rec(REAL, sid="same")])
+    _transcript(proj, "b", [_rec(REAL, sid="same")])
+    res = se.backfill_launches(tmp_path, date(2026, 12, 1), proj)
+    assert (res["launches_found"], res["written"], res["already_present"]) == (2, 1, 1)
+
+
+def test_backfill_defaults_to_the_main_checkouts_transcript_folder(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    root = tmp_path / "repo"
+    root.mkdir()
+    import hook_runtime
+    proj = hook_runtime.claude_project_dir(root)
+    proj.mkdir(parents=True)
+    _transcript(proj, "a", [_rec(REAL)])
+    res = se.backfill_launches(root, date(2026, 12, 1))
+    assert res["project_dir"] == str(proj) and res["launches_found"] == 1
+
+
+def test_read_prints_one_row_per_line_or_one_json_list(tmp_path, capsys):
+    a = se.append(tmp_path, "gate", stem="1", via="w")
+    b = se.append(tmp_path, "gate", stem="2", via="w")
+    assert se.main(["--root", str(tmp_path), "read"]) == 0
+    assert capsys.readouterr().out == json.dumps(a) + "\n" + json.dumps(b) + "\n"
+    assert se.main(["--root", str(tmp_path), "read", "--json"]) == 0
+    assert capsys.readouterr().out == json.dumps([a, b]) + "\n"
+
+
+def test_rulings_prints_rows_as_lines_or_indented_json(tmp_path, capsys):
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    a = _commit(repo, "x\n\nRulings: Q1")
+    want = [{"ruling": "Q1", "commits": [a]}]
+    assert se.main(["--root", str(repo), "rulings"]) == 0
+    assert capsys.readouterr().out == json.dumps(want[0]) + "\n"
+    assert se.main(["--root", str(repo), "rulings", "--json"]) == 0
+    assert capsys.readouterr().out == json.dumps(want, indent=1) + "\n"
+
+
+def test_the_script_runs_as_a_command_from_anywhere(tmp_path):
+    """The module puts its own folder on sys.path, so it runs with no PYTHONPATH from any cwd."""
+    import os
+    se.append(tmp_path, "gate", stem="1", via="w")
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    r = subprocess.run([sys.executable, str(ROOT / "tools" / "swarm_events.py"), "--root", str(tmp_path),
+                        "read", "--json"], cwd=tmp_path, capture_output=True, text=True, timeout=60, env=env)
+    assert r.returncode == 0 and [x["stem"] for x in json.loads(r.stdout)] == ["1"], r.stderr

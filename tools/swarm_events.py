@@ -209,12 +209,11 @@ def _first_date(path: Path) -> date | None:
             except json.JSONDecodeError:
                 continue
             ts = rec.get("timestamp") if isinstance(rec, dict) else None
-            if ts:
-                try:
-                    d = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
-                except ValueError:
-                    continue
-                return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).astimezone().date()
+            try:      # a missing or unreadable timestamp ("None", "") raises here too
+                d = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).astimezone().date()
     return None
 
 
@@ -264,9 +263,7 @@ def rulings(root, ref: str = "main") -> list:
         raise EventError(f"git log {ref} failed: {r.stderr.strip()[:200]}")
     by = {}
     for rec in r.stdout.split("\x1e"):
-        sha, _, body = rec.strip("\n").partition("\x00")
-        if not sha:
-            continue
+        sha, _, body = rec.strip("\n").partition("\x00")   # the empty tail after the last \x1e has no lines
         for line in body.splitlines():
             if line.startswith("Rulings:"):
                 for q in RULING_ID_RE.findall(line[len("Rulings:"):]):
