@@ -383,3 +383,13 @@ def test_the_script_runs_as_a_command_from_anywhere(tmp_path):
     r = subprocess.run([sys.executable, str(ROOT / "tools" / "swarm_events.py"), "--root", str(tmp_path),
                         "read", "--json"], cwd=tmp_path, capture_output=True, text=True, timeout=60, env=env)
     assert r.returncode == 0 and [x["stem"] for x in json.loads(r.stdout)] == ["1"], r.stderr
+
+
+def test_imports_as_a_package_member_from_the_repo_root():
+    """`import tools.swarm_events` from the root finds inbox_lock and vault_paths: the module puts
+    its own folder on sys.path (the mutation survivor at the sys.path line, d236281d)."""
+    import os
+    r = subprocess.run([sys.executable, "-c", "import tools.swarm_events as m; print(m.EVENTS)"],
+                       cwd=ROOT, capture_output=True, text=True, timeout=60,
+                       env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"})
+    assert r.returncode == 0 and r.stdout.strip() == "output/swarm-events.jsonl", r.stderr
