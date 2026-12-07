@@ -972,14 +972,18 @@ def main(argv=None) -> int:
         return 2
     stem = swarm_events.stem_of_brief(brief_abs) or brief_abs.parent.name
     stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
+    sessions = {x: str(uuid.uuid4()) for x in wanted}
     prompts = brief_abs.parent / "prompts"
     prompts.mkdir(exist_ok=True)
     print(write_org_cron(prompts, a.org, repo, brief_abs, brief_rel))
-    # The brief as launched, once per call: a later launch never overwrites it.
-    brief_copy = prompts / f"brief-{stamp}.md"
-    brief_copy.write_text(a.brief.read_text())
+    # The brief as launched, once per call, named by the second AND the first section's session,
+    # and created exclusively ('x'): a later launch, even in the same second, never overwrites
+    # it (Codex 2585.F2, Grok 2586.F2).
+    brief_copy = prompts / f"brief-{stamp}-{sessions[wanted[0]][:8]}.md"
+    with open(brief_copy, "x", encoding="utf-8") as fh:
+        fh.write(a.brief.read_text())
     for x in wanted:
-        session = str(uuid.uuid4())
+        session = sessions[x]
         p = prompts / f"{x}-{stamp}-{session[:8]}.txt"
         text = section_prompt(by_id[x], a.org, brief_rel)
         p.write_text(text)

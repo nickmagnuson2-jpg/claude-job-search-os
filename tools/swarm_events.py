@@ -74,7 +74,11 @@ RULING_ID_RE = re.compile(r"(?<![\w-])Q\d+(?![\w-])")
 LAUNCH_SENTENCE = "You are {section} in the swarm. Org is {org}. Read {brief}: the rules, then section {section}. "
 LAUNCH_RE = re.compile(r"\AYou are (?P<section>\S+) in the swarm\. Org is (?P<org>\S+)\. "
                        r"Read (?P<brief>\S+): the rules, then section (?P=section)\. ")
-_SWARM_DIR_RE = re.compile(r"^(?:swarm|overnight)-(\d{6}[a-z]?)$")
+# A swarm folder: swarm-|overnight- then MMDDYY or MMDD, an optional letter, any suffix. The one
+# parser of folder names: swarm_retro imports it, so a launch event's stem is always one the
+# retro gate can join (Grok 2586.F1 = Codex 2585.F1: two parsers disagreed).
+_FOLDER_RE = re.compile(r"^(swarm|overnight)-(\d{6}|\d{4})([a-z]?)(?:[-_.].*)?$", re.I)
+_STEM_RE = re.compile(r"^(\d{2})(\d{2})(\d{2})([a-z]?)$")
 
 
 class EventError(ValueError):
@@ -89,10 +93,48 @@ def prompt_sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def stem_of_brief(brief: str) -> str | None:
-    """'output/swarm-120626d/brief.md' -> '120626d'; None when the folder is no swarm folder."""
-    m = _SWARM_DIR_RE.match(Path(str(brief)).parent.name)
-    return m.group(1) if m else None
+def parse_stem(stem: str) -> tuple | None:
+    """'120426b' -> ('2026-12-04', 'b'); None when it is not a real date."""
+    m = _STEM_RE.match(str(stem or ""))
+    if not m:
+        return None
+    try:
+        iso = date(2000 + int(m.group(3)), int(m.group(1)), int(m.group(2))).isoformat()
+    except ValueError:
+        return None
+    return iso, m.group(4)
+
+
+def stem_of(key: tuple) -> str:
+    iso, letter = key
+    return iso[5:7] + iso[8:10] + iso[2:4] + letter
+
+
+def folder_key(name: str, today: date) -> tuple | None:
+    """(iso date, letter) of a swarm folder name, else None. MMDD takes the latest year whose
+    date is not after `today`."""
+    m = _FOLDER_RE.match(name)
+    if not m:
+        return None
+    digits, letter = m.group(2), m.group(3).lower()
+    if len(digits) == 6:
+        return parse_stem(digits + letter)
+    mm, dd = int(digits[:2]), int(digits[2:])
+    for year in (today.year, today.year - 1):
+        try:
+            d = date(year, mm, dd)
+        except ValueError:
+            return None
+        if d <= today:
+            return d.isoformat(), letter
+    return None
+
+
+def stem_of_brief(brief: str, today: date | None = None) -> str | None:
+    """'output/Swarm-120626d-night/brief.md' -> '120626d'; None when the folder is no swarm folder.
+    `today` dates an MMDD folder (default: the local date)."""
+    k = folder_key(Path(str(brief)).parent.name, today or datetime.now().astimezone().date())
+    return stem_of(k) if k else None
 
 
 def _git(root: Path, *args: str) -> str | None:
@@ -223,7 +265,7 @@ def backfill_launches(root, since: date, project_dir: Path | None = None) -> dic
         project_dir = claude_project_dir(main_checkout(Path(root)))
     have = {(r.get("stem"), r.get("section"), r.get("session")) for r in read(root, "launch")}
     res = {"project_dir": str(project_dir), "transcripts_read": 0, "launches_found": 0,
-           "not_a_launch": 0, "written": 0, "already_present": 0, "unmatched": []}
+           "not_a_launch": 0, "written": 0, "already_present": 0, "unmatched": [], "skipped": []}
     for t in sorted(Path(project_dir).glob("*.jsonl")):
         d = _first_date(t)
         if d is None or d < since:
@@ -231,7 +273,7 @@ def backfill_launches(root, since: date, project_dir: Path | None = None) -> dic
         res["transcripts_read"] += 1
         fp = first_prompt(t)
         m = LAUNCH_RE.match(fp[2]) if fp else None
-        stem = stem_of_brief(m.group("brief")) if m else None
+        stem = stem_of_brief(m.group("brief"), d) if m else None
         if stem is None:
             res["not_a_launch"] += 1
             if m:
@@ -244,6 +286,9 @@ def backfill_launches(root, since: date, project_dir: Path | None = None) -> dic
         key = (stem, m.group("section"), session)
         if key in have:
             res["already_present"] += 1
+            continue
+        if not rec.get("timestamp"):   # append would refuse it; one such record must not end the run
+            res["skipped"].append({"transcript": str(t), "line": n, "reason": "launch prompt has no timestamp"})
             continue
         append(root, "launch", stem=stem, section=m.group("section"), session=session,
                prompt_sha=prompt_sha(text), source="backfill", transcript=str(t), line=n,
