@@ -220,3 +220,73 @@ def test_append_accepts_a_fix_that_is_not_the_stale_form(tmp_path, fix):
     code, out = _run(ledger, "append", "friction_log.py", "an invented failure for this test",
                      "--fix", fix)
     assert code == 0, out
+
+
+# ---- swarm-120726a S1 Do (3): resolve --reclose re-closes an already-resolved row ----------
+# The new note must pass close_defects and differ from the old Fix cell; the old text is kept.
+
+# The current 7-column schema: a write upgrades a legacy 6-column header to it, which would
+# show as extra changed lines in the one-cell test below.
+RECLOSE_SEED = (
+    "# Friction Log\n\n## Entries\n\n"
+    "| Date | Surface | Nature | Fix | Occurrences | Promotion | Kind |\n"
+    "|---|---|---|---|---|---|---|\n"
+    "| 2026-06-02 | pipeline_staleness.py | command not found: python interpreter missing | "
+    "[auto-logged; update once resolved] | 5 | script-patch (mandatory) | friction |\n"
+    "| 2026-11-20 | friction_log.py | an invented failure closed with no commit | "
+    "RESOLVED 2026-11-25 (stale: half-life MACHINERY 60d, last fire 2026-11-20) | 3 | "
+    "script-patch (mandatory) | friction |\n")
+OLD_FIX = "RESOLVED 2026-11-25 (stale: half-life MACHINERY 60d, last fire 2026-11-20)"
+GOOD_NOTE = f"fixed in {FIXED_FRICTION_LOG}"
+
+
+@pytest.fixture
+def reclose_ledger(tmp_path):
+    p = tmp_path / "friction-log.md"
+    p.write_text(RECLOSE_SEED, encoding="utf-8")
+    return p
+
+
+def test_reclose_rewrites_only_the_fix_cell_and_keeps_the_old_text(reclose_ledger):
+    before = reclose_ledger.read_text(encoding="utf-8").splitlines()
+    code, out = _run(reclose_ledger, "resolve", "friction_log.py", "closed with no commit",
+                     "--reclose", "--note", GOOD_NOTE)
+    assert code == 0 and out["action"] == "reclosed", out
+    after = reclose_ledger.read_text(encoding="utf-8").splitlines()
+    (old_row, new_row), = [(a, b) for a, b in zip(before, after) if a != b]
+    o, n = old_row.split("|"), new_row.split("|")
+    assert o[:4] == n[:4] and o[5:] == n[5:]
+    fix = n[4].strip()
+    assert fix.startswith("RESOLVED ") and GOOD_NOTE in fix
+    assert fix.endswith(f"(re-closed; was: {OLD_FIX})")
+
+
+RECLOSE_REFUSALS = [
+    # (id, nature query, extra args, message fragment)
+    ("open-row", "command not found python interpreter", ("--note", GOOD_NOTE), "is open"),
+    ("no-note", "closed with no commit", (), "needs --note"),
+    ("no-sha", "closed with no commit", ("--note", "works now"), "closure contract"),
+    ("sha-other-file", "closed with no commit", ("--note", "fixed in f8e1d762"),
+     "closure contract"),
+    ("unknown-sha", "closed with no commit", ("--note", "fixed in 0000000"), "closure contract"),
+    ("same-note", "closed with no commit", ("--note", "last fire 2026-11-20"),
+     "already carries"),
+]
+
+
+@pytest.mark.parametrize("query,extra,frag", [r[1:] for r in RECLOSE_REFUSALS],
+                         ids=[r[0] for r in RECLOSE_REFUSALS])
+def test_reclose_refusals_leave_the_ledger_unchanged(reclose_ledger, query, extra, frag):
+    surface = ("pipeline_staleness.py" if query.startswith("command") else "friction_log.py")
+    before = reclose_ledger.read_bytes()
+    code, out = _run(reclose_ledger, "resolve", surface, query, "--reclose", *extra)
+    assert code != 0 and frag in json.dumps(out), out
+    assert reclose_ledger.read_bytes() == before
+
+
+def test_plain_resolve_still_refuses_a_resolved_row(reclose_ledger):
+    before = reclose_ledger.read_bytes()
+    code, out = _run(reclose_ledger, "resolve", "friction_log.py", "closed with no commit",
+                     "--note", GOOD_NOTE)
+    assert code != 0 and "already resolved" in json.dumps(out), out
+    assert reclose_ledger.read_bytes() == before

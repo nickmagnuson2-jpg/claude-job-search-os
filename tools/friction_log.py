@@ -592,10 +592,22 @@ def cmd_resolve(args: argparse.Namespace) -> None:
                   [m[1] for m in matches[:5]])
 
     best = matches[0][1]
-    if is_resolved(best["fix"]):
+    reclose = getattr(args, "reclose", False)
+    if reclose and not is_resolved(best["fix"]):
+        fail("--reclose re-closes an already-resolved row; this row is open, so resolve it "
+             "without --reclose")
+    if not reclose and is_resolved(best["fix"]):
         fail(f"the row is already resolved, so resolve would change nothing: {best['fix'][:80]}")
+    if reclose and not note:
+        fail("--reclose needs --note naming the commit that fixed the surface file")
     today = str(date.today())
     resolved_fix = f"{RESOLVED_PREFIX} {today}: {note}" if note else f"{RESOLVED_PREFIX} {today}"
+    if reclose:
+        # swarm-120726a S1 Do (3): the new proof leads; the old Fix text is kept after it.
+        if note in best["fix"]:
+            fail("--reclose: the row's Fix cell already carries this note, so the re-close "
+                 "would change nothing")
+        resolved_fix = f"{resolved_fix} (re-closed; was: {best['fix'].strip()})"
     import learning_ledger as ll   # the closure contract (RULING Q122)
     why = ll.close_defects("friction", "resolve", {"detail": resolved_fix,
                                                    "surface": best["surface"]},
@@ -607,8 +619,9 @@ def cmd_resolve(args: argparse.Namespace) -> None:
              "resolve")
     updated = {k: v for k, v in best.items() if not k.startswith("_")}
     updated["fix"] = resolved_fix
-
-    new_rows = [format_row(updated) if r == best["_raw"] else r for r in data_rows]
+    # --reclose changes only the Fix cell; every other byte of the row stays (with_fix).
+    new_row = with_fix(best["_raw"], resolved_fix) if reclose else format_row(updated)
+    new_rows = [new_row if r == best["_raw"] else r for r in data_rows]
     body = pre + "\n" + header_block + "\n" + "\n".join(new_rows)
     if trailing.strip():
         body += "\n" + trailing
@@ -616,7 +629,8 @@ def cmd_resolve(args: argparse.Namespace) -> None:
         body += "\n"
     atomic_write(LEDGER, body)
 
-    ok({"action": "resolved", "matched": best["_raw"], "row": format_row(updated)})
+    ok({"action": "reclosed" if reclose else "resolved", "matched": best["_raw"],
+        "row": new_row})
 
 
 def cmd_list(args: argparse.Namespace) -> None:
@@ -1109,6 +1123,9 @@ def main(argv: list[str]) -> None:
     pr.add_argument("surface", help="surface of the row to resolve")
     pr.add_argument("nature", help="nature keywords identifying the row")
     pr.add_argument("--note", default=None, help="resolution note for the Fix cell")
+    pr.add_argument("--reclose", action="store_true",
+                    help="re-close an already-resolved row whose close the contract refuses: "
+                         "the new note must pass close_defects; the old Fix text is kept")
     pr.set_defaults(func=cmd_resolve)
 
     pq = sub.add_parser("query", help="fuzzy search rows")
