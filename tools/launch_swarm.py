@@ -636,11 +636,8 @@ def owned_paths(owns: str | None) -> list:
     for p in re.findall(r"`([^`]+)`", text):
         out.append(p.strip())
     text = re.sub(r"`[^`]*`", " ", text)
-    while True:
-        t = re.sub(r"\([^()]*\)", " ", text)
-        if t == text:
-            break
-        text = t
+    for _ in range(text.count("(")):   # innermost first; one pass per "(" empties every nest
+        text = re.sub(r"\([^()]*\)", " ", text)
     out += OWNED_PATH_RE.findall(text)
     return list(dict.fromkeys(x.rstrip(".,;") for x in out if x.strip()))
 

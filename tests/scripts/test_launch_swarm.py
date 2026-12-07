@@ -338,6 +338,8 @@ def test_two_sections_owning_one_path_fail_backticked_or_bare(run_dir, s1, s2, s
     ("`a/b.md`", ["a/b.md"]),
     ("`out/dir/`", ["out/dir/"]),
     ("tools/x.py (new, all of it); tools/y.py (the rows (nested) only)", ["tools/x.py", "tools/y.py"]),
+    ("tools/y.py (see (a) tools/z.py)", ["tools/y.py"]),
+    ("tools/y.py (see ((a)) (b) tools/z.py) tools/w.py", ["tools/y.py", "tools/w.py"]),
     ("tests/scripts/test_a.py, tests/scripts/test_b.py and README.md", ["tests/scripts/test_a.py", "tests/scripts/test_b.py", "README.md"]),
     ("data/a.b/c.md.", ["data/a.b/c.md"]),
     ("their tests under tests/scripts/; the files under output/", []),

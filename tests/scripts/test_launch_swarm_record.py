@@ -87,7 +87,7 @@ def test_a_second_launch_never_overwrites_the_first_prompt_or_brief(tmp_path, mo
     assert all((tmp_path / r["prompt_path"]).is_file() and (tmp_path / r["brief_path"]).is_file() for r in rows)
 
 
-def test_a_window_that_fails_to_open_is_recorded_and_the_launch_goes_on(tmp_path, monkeypatch):
+def test_a_window_that_fails_to_open_is_recorded_and_the_launch_goes_on(tmp_path, monkeypatch, capsys):
     calls = []
 
     def boom(cmd):
@@ -100,6 +100,7 @@ def test_a_window_that_fails_to_open_is_recorded_and_the_launch_goes_on(tmp_path
     assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)]) == 0
     assert [(r["section"], r["opened"]) for r in swarm_events.read(tmp_path, "launch")] == [
         ("S1", False), ("S2", True)]
+    assert "launch_swarm: S1 did not open: osascript failed" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("line", [None, "- **Branch:**", "- **Branch:**   ", "- **Branch:** ``"])
@@ -109,7 +110,8 @@ def test_a_section_without_a_branch_is_refused_and_records_nothing(tmp_path, cap
     p = T.write_brief(d, t)
     for extra in ([], ["--dry-run"]):
         assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)] + extra) == 2
-        assert "S1: no '- **Branch:**' line" in capsys.readouterr().err
+        err = capsys.readouterr().err
+        assert "launch_swarm: refusing to launch:\n  - S1: no '- **Branch:**' line" in err
     assert not (tmp_path / swarm_events.EVENTS).exists()
 
 
@@ -151,6 +153,18 @@ def test_a_brief_outside_a_swarm_folder_records_its_folder_name(tmp_path):
     p = T.write_brief(d, T.filled_template())
     assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)]) == 0
     assert [r["stem"] for r in swarm_events.read(tmp_path, "launch")] == ["plain"]
+
+
+def test_a_brief_outside_the_repo_records_absolute_paths(tmp_path, monkeypatch):
+    monkeypatch.setattr(ls, "brief_check", lambda *a, **k: [])   # its checks read the repo's files
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    d = _folder(tmp_path / "elsewhere", "overnight-010126")
+    p = T.write_brief(d, T.filled_template())
+    assert ls.main([str(p), "--org", "proj-org", "--repo", str(repo)]) == 0
+    (row,) = swarm_events.read(repo, "launch")
+    assert Path(row["prompt_path"]).is_absolute() and Path(row["prompt_path"]).parent == d / "prompts"
+    assert Path(row["brief_path"]).is_absolute() and Path(row["brief_path"]).read_text() == p.read_text()
 
 
 def test_a_dry_run_records_nothing(tmp_path):
