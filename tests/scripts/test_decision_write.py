@@ -1862,3 +1862,107 @@ def test_an_owner_that_resolves_outside_workstreams_is_unrouted(tmp_path):
     p["workstreams"].mkdir(parents=True)
     route = dw.owner_row_route(p, "../../escape")
     assert route.startswith("UNROUTED: ") and "outside" in route
+
+
+# ---------------------------------------------------------------- close kinds (swarm-120626c S1, RULING Q122)
+
+def _candidate(main, capsys, monkeypatch):
+    """Q1 resolved as a correction with a why: one open rule candidate. The memory tier is a
+    folder under main holding feedback_real_rule.md."""
+    import memory_write
+    mem = main / "mem"
+    mem.mkdir()
+    (mem / "feedback_real_rule.md").write_text("---\nname: x\n---\n", encoding="utf-8")
+    monkeypatch.setattr(memory_write, "default_memory_dir", lambda: mem)
+    (main / "framework").mkdir()
+    (main / "framework" / "notes.md").write_text("notes\n", encoding="utf-8")
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: b | reason: x | window: aa")
+    run(main, "resolve", "Q1", "--why", "a one line why", capsys=capsys)
+
+
+@pytest.mark.parametrize("to,kind,code,want", [
+    ("feedback_real_rule.md", "memory", 0, "memory"),
+    ("framework/notes.md", "pointer", 0, "pointer"),
+    ("a one-off ruling with nothing to generalize", "no-rule", 0, "no-rule"),
+    ("feedback_unwritten.md", "memory", 1, "close_contract"),
+    ("framework/gone.md", "pointer", 1, "close_contract"),
+    ("n/a", "no-rule", 1, "close_contract"),
+    ("framework/notes.md", "promoted", 1, "bad_close_kind"),
+])
+def test_close_candidate_with_a_kind_goes_through_the_contract(main, capsys, monkeypatch, to,
+                                                               kind, code, want):
+    _candidate(main, capsys, monkeypatch)
+    rc, data, _, _ = run(main, "close-candidate", "Q1", "--to", to, "--close-kind", kind,
+                         capsys=capsys)
+    assert rc == code, data
+    if code == 0:
+        assert data["close_kind"] == want
+        c = dw.rule_candidates(dw.load_events(dw.paths(main)["questions"]))[0]
+        assert c["closed"] and c["close_kind"] == want
+    else:
+        assert data["code"] == want
+        c = dw.rule_candidates(dw.load_events(dw.paths(main)["questions"]))[0]
+        assert not c["closed"], "a refused close writes nothing"
+
+
+def test_set_close_outcome_refuses_with_no_close(main, capsys, monkeypatch):
+    _candidate(main, capsys, monkeypatch)
+    rc, data, _, _ = run(main, "set-close-outcome", "Q1", "--close-kind", "memory", capsys=capsys)
+    assert rc == 1 and data["code"] == "no_close"
+
+
+def test_set_close_outcome_writes_once_and_refuses_a_second(main, capsys, monkeypatch):
+    _candidate(main, capsys, monkeypatch)
+    run(main, "close-candidate", "Q1", "--to", "feedback_real_rule.md", capsys=capsys)
+    c = dw.rule_candidates(dw.load_events(dw.paths(main)["questions"]))[0]
+    assert c["closed"] and c["close_kind"] is None          # unclassified until a kind is set
+    rc, data, _, _ = run(main, "set-close-outcome", "Q1", "--close-kind", "memory", capsys=capsys)
+    assert rc == 0 and data == {"status": "ok", "id": "Q1", "to": "feedback_real_rule.md",
+                                "close_kind": "memory"}
+    rc, data, _, _ = run(main, "set-close-outcome", "Q1", "--close-kind", "no-rule",
+                         capsys=capsys)
+    assert rc == 1 and data["code"] == "close_kind_already_set"
+    assert run(main, "check", capsys=capsys)[0] == 0
+
+
+def test_set_close_outcome_refuses_a_close_the_contract_refuses(main, capsys, monkeypatch):
+    _candidate(main, capsys, monkeypatch)
+    run(main, "close-candidate", "Q1", "--to", "feedback_real_rule.md", capsys=capsys)
+    rc, data, _, _ = run(main, "set-close-outcome", "Q1", "--close-kind", "skill", capsys=capsys)
+    assert rc == 1 and data["code"] == "close_contract"
+
+
+def test_a_hand_written_close_kind_is_not_counted(main, capsys, monkeypatch):
+    _candidate(main, capsys, monkeypatch)
+    run(main, "close-candidate", "Q1", "--to", "feedback_real_rule.md", capsys=capsys)
+    q = dw.paths(main)["questions"]
+    with q.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"type": "candidate-outcome", "id": "Q1", "at": "x",
+                             "close_kind": "memory", "record_hash": "forged"}) + "\n")
+    assert dw.rule_candidates(dw.load_events(q))[0]["close_kind"] is None
+
+
+@pytest.mark.parametrize("pick,code,refusal", [
+    (None, 1, "ambiguous_ruling"),
+    ("second", 0, None),
+    ("first", 0, None),
+    ("heading", 1, "bad_ruling_line"),
+])
+def test_resolve_ruling_line_picks_one_of_two_ruling_lines(main, capsys, pick, code, refusal):
+    add(main, capsys)
+    p = rule(main, "alpha-work", "RULING Q1 | option: a | reason: first | window: aa")
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: second | window: aa")
+    lines = p.read_text(encoding="utf-8").splitlines()
+    at = {"first": lines.index("RULING Q1 | option: a | reason: first | window: aa") + 1,
+          "second": lines.index("RULING Q1 | option: a | reason: second | window: aa") + 1,
+          "heading": 1}
+    argv = ["resolve", "Q1", "--same-reason"] + (["--ruling-line", str(at[pick])] if pick else [])
+    rc, data, _, _ = run(main, *argv, capsys=capsys)
+    assert rc == code, data
+    if refusal:
+        assert data["code"] == refusal
+        if refusal == "ambiguous_ruling":
+            assert "--ruling-line" in data["message"]
+    else:
+        assert run(main, "check", capsys=capsys)[0] == 0
