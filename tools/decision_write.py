@@ -810,6 +810,24 @@ def find_ruling(p: dict, q: dict) -> dict:
             "reason": m.group(3), "window": m.group(4)}
 
 
+def ruling_file(p: dict, e: dict) -> Path:
+    """The workstream file a resolved event's RULING line lives in."""
+    if Path(e["file"]).as_posix() in ORG_FILE_RELS:
+        return org_file(p)      # a sealed event names the file it read; the rename moved it
+    return p["main"] / e["file"]
+
+
+def intact_ruling_line(p: dict, e: dict) -> str | None:
+    """The `RULING <id> |` line a resolved event sealed, if it still hashes to its line_hash;
+    None when it changed or is missing. Found by prefix and hash, not by `line`: rows are
+    inserted above it in the org file. One rule, shared by `check` and land_branch's
+    round-cap grant."""
+    f = ruling_file(p, e)
+    lines = f.read_text(encoding="utf-8").splitlines() if f.is_file() else []
+    return next((l for l in lines
+                 if l.startswith(f"RULING {e['id']} |") and sha(l) == e.get("line_hash")), None)
+
+
 def find_prediction(p: dict, q: dict) -> dict:
     mine = [x for x in load_events(p["predictions"]) if x.get("id") == q["id"]]
     if not mine:
@@ -1385,12 +1403,8 @@ def cmd_check(p: dict) -> tuple[dict, int]:
     for e in events:
         if e.get("type") != "resolved":
             continue
-        f = p["main"] / e["file"]
-        if Path(e["file"]).as_posix() in ORG_FILE_RELS:
-            f = org_file(p)     # a sealed event names the file it read; the rename moved it
-        lines = f.read_text(encoding="utf-8").splitlines() if f.is_file() else []
-        if not any(l.startswith(f"RULING {e['id']} |") and sha(l) == e["line_hash"] for l in lines):
-            problems.append(f"{e['id']}: ruling line changed or missing in {f}")
+        if intact_ruling_line(p, e) is None:
+            problems.append(f"{e['id']}: ruling line changed or missing in {ruling_file(p, e)}")
     topics, topic_problems = read_lines(p["topics"])
     problems += topic_problems
     current = {}
