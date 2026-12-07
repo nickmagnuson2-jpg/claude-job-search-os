@@ -446,6 +446,10 @@ REGISTRY: dict[tuple[str, str, str | None], object] = {
     ("check_public_pii.py", "skipped", None): NotCoverage(
         "paths outside the repo, gitignored, not public, or binary: none of them ships "
         "as text, so none needed the check"),
+    # events-s1-1206 (org job-search-70 ruling, 2026-12-07, the allowance given C5 at 23:47):
+    # a launch prompt the backfill saw and could not write (no timestamp) fails the command.
+    ("swarm_events.py", "skipped", None): [
+        Branch("swarm_events.py", "main", reads="skipped", closes="exit")],
     ("records_lookup.py", "hits_truncated", None): Displayed(
         "only the printed sample of hits is cut; the count beside it and the claim "
         "sentence are computed from every hit, so no answer is drawn from the cut list",

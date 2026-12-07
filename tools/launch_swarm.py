@@ -83,6 +83,7 @@ import shlex
 import subprocess
 import sys
 import time
+import uuid
 from datetime import datetime
 from dataclasses import dataclass
 from pathlib import Path
@@ -92,6 +93,7 @@ import cross_model_gate as cmg  # tools/ is sys.path[0] when this runs as a scri
 from finding_write import read_lines
 from vault_paths import main_checkout
 import design_checklist  # the 13 items: one definition, read at launch and at landing
+import swarm_events  # the one event writer; LAUNCH_SENTENCE is the prompt's first sentence
 
 REQUIRED_HEADINGS = ("Ranked backlog", "Rules for every session", "Sections", "Close-out: run metrics")
 RULE_COUNT = 18
@@ -133,7 +135,7 @@ SECTION_FIELDS = ("Outcome", "Baseline", "Target", NEEDS_FIELD, "Governing works
 # cites a source, or the launch is refused (design §8a, Grok r2 F5): a RULING id, a row slug of
 # this brief's "Rules checked against this plan" table, or a path:line. Items are separated by
 # ';' or ',' outside parentheses.
-RULING_ID_RE = re.compile(r"(?<![\w-])Q\d+(?![\w-])")
+from swarm_events import RULING_ID_RE  # noqa: E402  one definition, beside the trailer reader
 PATH_LINE_RE = re.compile(r"(?<![\w/.-])[\w.-]+(?:/[\w.-]+)*\.[A-Za-z0-9]+:\d+(?![\w.])")
 # Every brief names the job-search output its run produces (owner ruling, 2026-11-29). One
 # run-level line above the first
@@ -619,6 +621,27 @@ def _id_letter(swarm_id: str) -> str:
     return m.group(1) if m else ""
 
 
+# A path on an Owns line: every backticked one, and every bare FILE path (a name with an
+# extension, with or without folders). Parenthesized notes are dropped first, so "(the rows for
+# it only)" names nothing (Grok 2537.F1, 2539.F9: bare paths were skipped, so two sections could
+# own one file unnoticed). A bare folder is not read: "their tests under tests/scripts/" is
+# where files sit, not a claim on the folder (swarm-120626c S6-S8, checked on 17 briefs).
+OWNED_PATH_RE = re.compile(r"(?<![\w/.-])(?:[\w.-]+/)*[\w-][\w.-]*\.[A-Za-z][A-Za-z0-9]{1,7}(?![\w/])")
+
+
+def owned_paths(owns: str | None) -> list:
+    """Every path an Owns line names, backticked or not, in order, without repeats."""
+    out = []
+    text = owns or ""
+    for p in re.findall(r"`([^`]+)`", text):
+        out.append(p.strip())
+    text = re.sub(r"`[^`]*`", " ", text)
+    for _ in range(text.count("(")):   # innermost first; one pass per "(" empties every nest
+        text = re.sub(r"\([^()]*\)", " ", text)
+    out += OWNED_PATH_RE.findall(text)
+    return list(dict.fromkeys(x.rstrip(".,;") for x in out if x.strip()))
+
+
 def launch_key(brief: Path) -> tuple | None:
     """swarm_key of the brief's folder (output/swarm-MMDDYY[x]/ or output/overnight-MMDDYY[x]/),
     else None. The path is resolved, so a relative brief.md still reads its folder (F2)."""
@@ -774,7 +797,7 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
         # fix at the source"). Required here so the line is a gate, not template prose.
         if not s.workarounds:
             problems.append(f"{s.id}: no '- **Workarounds:**' line")
-        for p in re.findall(r"`([^`]+)`", s.owns or ""):
+        for p in owned_paths(s.owns):
             owners.setdefault(p, []).append(s.id)
         problems += section_field_problems(s, root, slugs)
         problems += design_checklist.section_problems(s.id, s.body, s.done_when)
@@ -811,8 +834,8 @@ def retro_problems(brief: Path, root: Path) -> list:
 def section_prompt(section: Section, org: str, brief_rel: str) -> str:
     x = section.id
     return (
-        f"You are {x} in the swarm. Org is {org}. Read {brief_rel}: the rules, then section {x}. "
-        f"Check in with {org} now.\n\n"
+        swarm_events.LAUNCH_SENTENCE.format(section=x, org=org, brief=brief_rel)
+        + f"Check in with {org} now.\n\n"
         f"{LOGGING_BLOCK_MARK}. Keep your log current the whole run:\n"
         f"- Log file: {section.log_file} (other sessions share it). Write to it only through the writer, "
         f"never by hand. Run this from the repo root, with the entry's lines between the two EOF lines "
@@ -889,9 +912,14 @@ def write_org_cron(prompts: Path, org: str, repo: Path, brief_abs: Path, brief_r
 CLEAN_ENV = "unset $(env | sed -n 's/^\\(CLAUDE[A-Za-z0-9_]*\\)=.*/\\1/p') AI_AGENT;"
 
 
-def window_command(repo: Path, prompt_path: Path, program: str = "claude") -> str:
-    """The shell line one section window runs: clean env, then claude with the prompt."""
-    return f"{CLEAN_ENV} cd '{repo}' && {program} \"$(cat '{prompt_path}')\""
+def window_command(repo: Path, prompt_path: Path, program: str = "claude", session: str | None = None,
+                   name: str | None = None) -> str:
+    """The shell line one section window runs: clean env, then claude with the prompt. `session`
+    fixes the session id (--session-id), so the launch event names the transcript the window
+    will write; `name` is its display name (-n)."""
+    flags = (f" --session-id {shlex.quote(session)}" if session else "") + (
+        f" -n {shlex.quote(name)}" if name else "")
+    return f"{CLEAN_ENV} cd '{repo}' && {program}{flags} \"$(cat '{prompt_path}')\""
 
 
 def open_window(cmd: str) -> None:
@@ -927,32 +955,85 @@ def main(argv=None) -> int:
         return 2
 
     repo = a.repo.resolve()
+    main_root = Path(main_checkout(repo)).resolve()   # where swarm_events writes the rows
     brief_abs = a.brief.resolve()
     try:
         brief_rel = str(brief_abs.relative_to(repo))
     except ValueError:
         brief_rel = str(brief_abs)
-    if not a.dry_run:
-        # The launch ledger swarm_retro.due reads, so a renamed or removed folder still owes a
-        # retro (Grok fix-round F2). The Workflow hook records its launches the same way.
-        key = launch_key(brief_abs)
-        if key:
-            import swarm_retro
-            swarm_retro.record_launch(main_checkout(repo), swarm_retro.stem_of(key), "launch_swarm")
+    fields, bad = {}, []
+    for x in wanted:
+        branch, rulings, probs = launch_fields(by_id[x])
+        fields[x] = (branch, rulings)
+        bad += probs
+    if bad:
+        print("launch_swarm: refusing to launch:", file=sys.stderr)
+        for p in bad:
+            print(f"  - {p}", file=sys.stderr)
+        return 2
+    stem = swarm_events.stem_of_brief(brief_abs) or brief_abs.parent.name
+    stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
+    sessions = {x: str(uuid.uuid4()) for x in wanted}
     prompts = brief_abs.parent / "prompts"
     prompts.mkdir(exist_ok=True)
     print(write_org_cron(prompts, a.org, repo, brief_abs, brief_rel))
+    # The brief as launched, once per call, named by the second AND the first section's session,
+    # and created exclusively ('x'): a later launch, even in the same second, never overwrites
+    # it (Codex 2585.F2, Grok 2586.F2).
+    brief_copy = prompts / f"brief-{stamp}-{sessions[wanted[0]][:8]}.md"
+    with open(brief_copy, "x", encoding="utf-8") as fh:
+        fh.write(a.brief.read_text())
     for x in wanted:
-        p = prompts / f"{x}.txt"
-        p.write_text(section_prompt(by_id[x], a.org, brief_rel))
-        cmd = window_command(repo, p)
+        session = sessions[x]
+        p = prompts / f"{x}-{stamp}-{session[:8]}.txt"
+        text = section_prompt(by_id[x], a.org, brief_rel)
+        p.write_text(text)
+        cmd = window_command(repo, p, session=session, name=f"{stem}-{x}")
         if a.dry_run:
             print(f"[dry-run] {x}: {cmd}")
-        else:
+            continue
+        try:
             open_window(cmd)
+            opened = True
             print(f"opened {x}")
-            time.sleep(2)
+        except Exception as exc:   # one window failing to open must not stop the others
+            opened = False
+            print(f"launch_swarm: {x} did not open: {exc}", file=sys.stderr)
+        branch, rulings = fields[x]
+        # The launch event swarm_retro.due reads, so a renamed or removed folder still owes a
+        # retro (Grok fix-round F2); written to the main checkout by swarm_events, so its paths
+        # are relative to the main checkout, or absolute for a file outside it, such as one in a
+        # linked worktree (Codex 2597.F1).
+        swarm_events.append(repo, "launch", stem=stem, section=x, session=session,
+                            prompt_sha=swarm_events.prompt_sha(text), source="launch", branch=branch,
+                            prompt_path=_rel(p, main_root), brief_path=_rel(brief_copy, main_root),
+                            rulings=rulings, opened=opened)
+        time.sleep(2)
     return 0
+
+
+def _rel(p: Path, repo: Path) -> str:
+    try:
+        return str(p.relative_to(repo))
+    except ValueError:
+        return str(p)
+
+
+def launch_fields(s: Section) -> tuple:
+    """(branch, rulings, problems) of a section: the branch from its `- **Branch:**` line, the
+    RULING ids from its `- **Rulings:**` line only (a comma list; empty when absent), never from
+    prose, so an id cited as a reason is not stamped."""
+    probs = []
+    branch = _field(s.body, "Branch")
+    branch = branch.strip("` ") if branch else None
+    if not branch:
+        probs.append(f"{s.id}: no '- **Branch:**' line")
+    line = _field(s.body, "Rulings") or ""
+    rulings = [x.strip() for x in line.split(",") if x.strip()]
+    for x in rulings:
+        if not RULING_ID_RE.fullmatch(x):
+            probs.append(f"{s.id}: Rulings item {x!r} is not a RULING id (Q<number>)")
+    return branch, rulings, probs
 
 
 if __name__ == "__main__":

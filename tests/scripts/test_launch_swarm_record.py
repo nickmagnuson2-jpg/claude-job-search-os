@@ -1,9 +1,10 @@
-"""tools/launch_swarm.py main(): a launch from a swarm folder is written to the launch ledger
-swarm_retro reads, and a brief outside one writes nothing (the retro-1204 mutation survivor
-'if key:' at main). Helpers come from tests/scripts/test_launch_swarm.py."""
+"""tools/launch_swarm.py main(): each launched section writes one launch event through
+swarm_events (events-s1-1206), a dry run writes none, and the event carries the section's own
+Branch and Rulings lines. Helpers come from tests/scripts/test_launch_swarm.py."""
 from __future__ import annotations
 
-import json
+import hashlib
+import re
 import sys
 from pathlib import Path
 
@@ -13,7 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_launch_swarm as T  # noqa: E402
 
 ls = T.ls
-LEDGER = Path("output") / "swarm-launches.jsonl"
+import swarm_events  # noqa: E402  tools/ is on sys.path via test_launch_swarm
+import swarm_retro as sr  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -33,23 +35,236 @@ def _folder(tmp_path, name):
     return d
 
 
-def test_a_launch_from_a_swarm_folder_is_recorded(tmp_path):
+def _two_sections(text: str) -> str:
+    block = text[text.index("### S1:"):text.index("## Org work")]
+    s2 = block.replace("### S1:", "### S2:").replace("filled", "other", 1)
+    s2 = s2.replace("- **Branch:** events-x", "- **Branch:** events-y")
+    s2 = s2.replace("- **Rulings:** Q121, Q122", "- **Rulings:** Q7")
+    return text.replace(block, block + s2)
+
+
+def test_a_launch_writes_one_event_per_section(tmp_path):
+    d = _folder(tmp_path, "overnight-010126")
+    p = T.write_brief(d, _two_sections(T.filled_template()))
+    assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)]) == 0
+    rows = swarm_events.read(tmp_path, "launch")
+    assert [(r["stem"], r["section"], r["branch"], r["rulings"], r["source"], r["opened"]) for r in rows] == [
+        ("010126", "S1", "events-x", ["Q121", "Q122"], "launch", True),
+        ("010126", "S2", "events-y", ["Q7"], "launch", True)]
+    for r in rows:
+        prompt = tmp_path / r["prompt_path"]
+        assert re.fullmatch(rf"{r['section']}-\d{{8}}T\d{{6}}-{r['session'][:8]}\.txt", prompt.name)
+        assert r["prompt_sha"] == hashlib.sha256(prompt.read_text().encode()).hexdigest()
+        assert (tmp_path / r["brief_path"]).read_text() == p.read_text()
+    assert rows[0]["session"] != rows[1]["session"] and rows[0]["brief_path"] == rows[1]["brief_path"]
+
+
+def test_the_window_runs_claude_with_the_events_session_id_and_name(tmp_path, monkeypatch):
+    opened = []
+    monkeypatch.setattr(ls, "open_window", lambda cmd: opened.append(cmd))
     d = _folder(tmp_path, "overnight-010126")
     p = T.write_brief(d, T.filled_template())
     assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)]) == 0
-    rows = [json.loads(x) for x in (tmp_path / LEDGER).read_text().splitlines()]
-    assert [(r["stem"], r["via"]) for r in rows] == [("010126", "launch_swarm")]
+    (row,) = swarm_events.read(tmp_path, "launch")
+    assert f"claude --session-id {row['session']} -n 010126-S1 " in opened[0]
 
 
-def test_a_brief_outside_a_swarm_folder_records_nothing(tmp_path):
+def test_a_second_launch_never_overwrites_the_first_prompt_or_brief(tmp_path, monkeypatch):
+    d = _folder(tmp_path, "overnight-010126")
+    p = T.write_brief(d, T.filled_template())
+    stamps = iter(["20260101T000000", "20260101T000001"])
+
+    class _DT:
+        @staticmethod
+        def now():
+            return type("N", (), {"strftime": lambda self, f: next(stamps)})()
+    monkeypatch.setattr(ls, "datetime", _DT)
+    monkeypatch.setattr(ls, "write_org_cron", lambda *a, **k: "cron")
+    for _ in range(2):
+        assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)]) == 0
+    rows = swarm_events.read(tmp_path, "launch")
+    assert len({r["prompt_path"] for r in rows}) == 2 and len({r["brief_path"] for r in rows}) == 2
+    assert all((tmp_path / r["prompt_path"]).is_file() and (tmp_path / r["brief_path"]).is_file() for r in rows)
+
+
+def test_two_launches_in_one_second_keep_two_brief_snapshots(tmp_path, monkeypatch):
+    d = _folder(tmp_path, "overnight-010126")
+    p = T.write_brief(d, T.filled_template())
+
+    class _DT:
+        @staticmethod
+        def now():
+            return type("N", (), {"strftime": lambda self, f: "20260101T000000"})()
+    monkeypatch.setattr(ls, "datetime", _DT)
+    monkeypatch.setattr(ls, "write_org_cron", lambda *a, **k: "cron")
+    monkeypatch.setattr(ls, "brief_check", lambda *a, **k: [])   # the edit would void the brief's reviews
+    texts = []
+    for i in range(2):
+        texts.append(p.read_text() + f"\n<!-- edit {i} -->\n")
+        p.write_text(texts[-1])
+        assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)]) == 0
+    rows = swarm_events.read(tmp_path, "launch")
+    assert [(tmp_path / r["brief_path"]).read_text() for r in rows] == texts
+    assert all(Path(r["brief_path"]).name == f"brief-20260101T000000-{r['session'][:8]}.md" for r in rows)
+
+
+@pytest.mark.parametrize("name,stem", [("Swarm-120526-night", "120526"), ("swarm-120526b_x", "120526b")])
+def test_a_suffixed_or_capital_swarm_folder_launch_is_one_retro_reads(tmp_path, name, stem):
+    d = _folder(tmp_path, name)
+    p = T.write_brief(d, T.filled_template())
+    assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)]) == 0
+    (row,) = swarm_events.read(tmp_path, "launch")
+    assert row["stem"] == stem
+    assert sr.parse_stem(stem) in sr.launched(tmp_path)
+    assert sr.last_launch(tmp_path, sr.parse_stem(stem)) is not None
+
+
+def test_a_window_that_fails_to_open_is_recorded_and_the_launch_goes_on(tmp_path, monkeypatch, capsys):
+    calls = []
+
+    def boom(cmd):
+        calls.append(cmd)
+        if len(calls) == 1:
+            raise RuntimeError("osascript failed")
+    monkeypatch.setattr(ls, "open_window", boom)
+    d = _folder(tmp_path, "overnight-010126")
+    p = T.write_brief(d, _two_sections(T.filled_template()))
+    assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)]) == 0
+    assert [(r["section"], r["opened"]) for r in swarm_events.read(tmp_path, "launch")] == [
+        ("S1", False), ("S2", True)]
+    assert "launch_swarm: S1 did not open: osascript failed" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("line", [None, "- **Branch:**", "- **Branch:**   ", "- **Branch:** ``"])
+def test_a_section_without_a_branch_is_refused_and_records_nothing(tmp_path, capsys, line):
+    d = _folder(tmp_path, "overnight-010126")
+    t = T.filled_template().replace("- **Branch:** events-x\n", "" if line is None else line + "\n")
+    p = T.write_brief(d, t)
+    for extra in ([], ["--dry-run"]):
+        assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)] + extra) == 2
+        err = capsys.readouterr().err
+        assert "launch_swarm: refusing to launch:\n  - S1: no '- **Branch:**' line" in err
+    assert not (tmp_path / swarm_events.EVENTS).exists()
+
+
+def test_a_backticked_branch_is_recorded_bare(tmp_path):
+    d = _folder(tmp_path, "overnight-010126")
+    p = T.write_brief(d, T.filled_template().replace("- **Branch:** events-x", "- **Branch:** `events-x`"))
+    assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)]) == 0
+    assert [r["branch"] for r in swarm_events.read(tmp_path, "launch")] == ["events-x"]
+
+
+@pytest.mark.parametrize("line,want", [
+    ("- **Rulings:** Q121, Q122", ["Q121", "Q122"]),
+    ("- **Rulings:** Q121,Q122", ["Q121", "Q122"]),
+    ("- **Rulings:** Q5", ["Q5"]),
+    ("- **Rulings:** Q5,", ["Q5"]),
+    ("- **Rulings:**", []),
+    (None, []),
+])
+def test_rulings_come_from_the_rulings_line_only(tmp_path, line, want):
+    d = _folder(tmp_path, "overnight-010126")
+    t = T.filled_template().replace("- **Rulings:** Q121, Q122\n", "" if line is None else line + "\n")
+    t = t.replace("- **Outcome:**", "- **Outcome:** per RULING Q999 and Q998,", 1)   # prose ids: not stamped
+    p = T.write_brief(d, t)
+    assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)]) == 0
+    assert [r["rulings"] for r in swarm_events.read(tmp_path, "launch")] == [want]
+
+
+@pytest.mark.parametrize("item", ["Q12a", "q12", "RULING Q12", "12", "Q"])
+def test_a_rulings_item_that_is_not_a_ruling_id_is_refused(tmp_path, capsys, item):
+    d = _folder(tmp_path, "overnight-010126")
+    p = T.write_brief(d, T.filled_template().replace("- **Rulings:** Q121, Q122", f"- **Rulings:** Q1, {item}"))
+    assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)]) == 2
+    assert f"Rulings item {item!r}" in capsys.readouterr().err
+    assert not (tmp_path / swarm_events.EVENTS).exists()
+
+
+def test_a_brief_outside_a_swarm_folder_records_its_folder_name(tmp_path):
     d = _folder(tmp_path, "plain")
     p = T.write_brief(d, T.filled_template())
     assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)]) == 0
-    assert not (tmp_path / LEDGER).exists()
+    assert [r["stem"] for r in swarm_events.read(tmp_path, "launch")] == ["plain"]
+
+
+def test_a_brief_outside_the_repo_records_absolute_paths(tmp_path, monkeypatch):
+    monkeypatch.setattr(ls, "brief_check", lambda *a, **k: [])   # its checks read the repo's files
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    d = _folder(tmp_path / "elsewhere", "overnight-010126")
+    p = T.write_brief(d, T.filled_template())
+    assert ls.main([str(p), "--org", "proj-org", "--repo", str(repo)]) == 0
+    (row,) = swarm_events.read(repo, "launch")
+    assert Path(row["prompt_path"]).is_absolute() and Path(row["prompt_path"]).parent == d / "prompts"
+    assert Path(row["brief_path"]).is_absolute() and Path(row["brief_path"]).read_text() == p.read_text()
 
 
 def test_a_dry_run_records_nothing(tmp_path):
     d = _folder(tmp_path, "overnight-010126")
     p = T.write_brief(d, T.filled_template())
     assert ls.main([str(p), "--org", "proj-org", "--dry-run", "--repo", str(tmp_path)]) == 0
-    assert not (tmp_path / LEDGER).exists()
+    assert not (tmp_path / swarm_events.EVENTS).exists()
+    assert not (tmp_path / "output" / "swarm-launches.jsonl").exists()
+
+
+def test_a_folder_launched_only_by_launch_swarm_owes_a_retro_and_blocks_the_gate(tmp_path):
+    """Org ruling 22:41: launch_swarm writes launch events and no gate row, so the launch events
+    alone must make a swarm due and block the next launch while its retro is missing."""
+    d = _folder(tmp_path, "swarm-120526")
+    p = T.write_brief(d, T.filled_template())
+    assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)]) == 0
+    assert [r["kind"] for r in sr.read_launches(tmp_path)] == ["launch"]
+    assert not (tmp_path / sr.LAUNCH_LEDGER).exists()
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    assert list(sr.due(tmp_path, mem)) == ["1205"]
+    from datetime import datetime, timezone
+    now = datetime(2026, 12, 6, 20, 0, tzinfo=timezone.utc)
+    probs = sr.gate_problems("120626", tmp_path, mem, now, lessons=False)
+    assert len(probs) == 1 and "swarm 1205 has no passing retro" in probs[0]
+
+
+def _linked_worktree(tmp_path):
+    """A main checkout with one commit and a linked worktree of it, as `git worktree add` makes."""
+    import subprocess
+    main, wt = tmp_path / "main", tmp_path / "wt"
+    main.mkdir()
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+    subprocess.run(git + ["init", "-q", "-b", "main", str(main)], check=True)
+    (main / "README.md").write_text("x\n")
+    subprocess.run(git + ["-C", str(main), "add", "README.md"], check=True)
+    subprocess.run(git + ["-C", str(main), "commit", "-q", "-m", "init"], check=True)
+    subprocess.run(git + ["-C", str(main), "worktree", "add", "-q", "-b", "wt", str(wt)], check=True)
+    return main, wt
+
+
+def test_a_launch_from_a_linked_worktree_records_paths_the_main_checkout_resolves(tmp_path):
+    """Codex 2597.F1: the rows land in the main checkout's events file, so their prompt_path and
+    brief_path must name, read from the main checkout, the files this launch wrote in the worktree."""
+    main, wt = _linked_worktree(tmp_path)
+    d = _folder(wt, "overnight-010126")
+    p = T.write_brief(d, _two_sections(T.filled_template()))
+    assert ls.main([str(p), "--org", "proj-org", "--repo", str(wt)]) == 0
+    rows = swarm_events.read(main, "launch")
+    assert [r["section"] for r in rows] == ["S1", "S2"]
+    written = sorted((d / "prompts").glob("S*.txt"))
+    assert len(written) == 2
+    for r in rows:
+        prompt = (main / r["prompt_path"]).resolve()
+        assert prompt in [w.resolve() for w in written]
+        assert r["prompt_sha"] == hashlib.sha256(prompt.read_text().encode()).hexdigest()
+        brief = (main / r["brief_path"]).resolve()
+        assert brief.parent == (d / "prompts").resolve() and brief.read_text() == p.read_text()
+
+
+def test_a_launch_from_a_worktree_of_a_brief_in_the_main_checkout_records_it_relative_to_main(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(ls, "brief_check", lambda *a, **k: [])   # its review lookup reads the worktree
+    main, wt = _linked_worktree(tmp_path)
+    d = _folder(main, "overnight-010126")
+    p = T.write_brief(d, T.filled_template())
+    assert ls.main([str(p), "--org", "proj-org", "--repo", str(wt)]) == 0
+    (row,) = swarm_events.read(main, "launch")
+    for key in ("prompt_path", "brief_path"):
+        assert not Path(row[key]).is_absolute() and row[key].startswith("output/overnight-010126/prompts/")
+        assert (main / row[key]).is_file()

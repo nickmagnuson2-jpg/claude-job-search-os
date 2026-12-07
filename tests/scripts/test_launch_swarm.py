@@ -40,6 +40,9 @@ def filled_template() -> str:
     t = t.replace("<product / factory / owner-only>", "factory")  # design checklist item 9
     # C1 ready-by-morning (2026-12-04): every Requirements item cites a source.
     t = t.replace(REQUIREMENTS_PLACEHOLDER, "Q104 (at most 3 review rounds); `tools/launch_swarm.py:115`; filled")
+    # S1 events-s1-1206: the launch event's branch and RULING ids come from these two lines.
+    t = re.sub(r"^- \*\*Rulings:\*\* .*$", "- **Rulings:** Q121, Q122", t, flags=re.M)
+    t = re.sub(r"^- \*\*Branch:\*\* .*$", "- **Branch:** events-x", t, flags=re.M)
     t = re.sub(r"<[^<>\n]*>", "filled", t)
     return t
 
@@ -313,6 +316,41 @@ def test_two_sections_owning_the_same_path_fail(run_dir):
     assert any("output/x/a.md" in x and "S1" in x and "S2" in x for x in ls.brief_check(p, org="proj-org"))
 
 
+@pytest.mark.parametrize("s1,s2,shared", [
+    ("`output/x/a.md`", "`output/x/a.md`", "output/x/a.md"),
+    ("output/x/a.md (all of it)", "`output/x/a.md`", "output/x/a.md"),
+    ("tools/a.py (the parser only)", "tools/a.py (the writer only)", "tools/a.py"),
+    ("tests/scripts/test_a.py, tests/scripts/test_b.py and README.md", "README.md; `c.md`", "README.md"),
+    ("test_a.py and test_b.py (under tests/scripts/)", "test_b.py", "test_b.py"),
+])
+def test_two_sections_owning_one_path_fail_backticked_or_bare(run_dir, s1, s2, shared):
+    """Grok 2537.F1 and 2539.F9: an Owns path outside backticks was skipped by the overlap check."""
+    t = filled_template()
+    block = t[t.index("### S1:"):t.index("## Org work")]
+    t = t.replace(block, block.replace("- **Owns:** filled", f"- **Owns:** {s1}")
+                  + block.replace("### S1:", "### S2:").replace("- **Owns:** filled", f"- **Owns:** {s2}"))
+    p = write_brief(run_dir, t)
+    assert any(x.startswith(f"{shared} is owned by more than one section: S1, S2")
+               for x in ls.brief_check(p, org="proj-org"))
+
+
+@pytest.mark.parametrize("owns,want", [
+    ("`a/b.md`", ["a/b.md"]),
+    ("`out/dir/`", ["out/dir/"]),
+    ("tools/x.py (new, all of it); tools/y.py (the rows (nested) only)", ["tools/x.py", "tools/y.py"]),
+    ("tools/y.py (see (a) tools/z.py)", ["tools/y.py"]),
+    ("tools/y.py (see ((a)) (b) tools/z.py) tools/w.py", ["tools/y.py", "tools/w.py"]),
+    ("tests/scripts/test_a.py, tests/scripts/test_b.py and README.md", ["tests/scripts/test_a.py", "tests/scripts/test_b.py", "README.md"]),
+    ("data/a.b/c.md.", ["data/a.b/c.md"]),
+    ("their tests under tests/scripts/; the files under output/", []),
+    ("and/or e.g. i.e. v1.5 Q121", []),
+    ("`a.md` and a.md", ["a.md"]),
+    (None, []),
+])
+def test_owned_paths_reads_backticked_and_bare_file_paths(owns, want):
+    assert ls.owned_paths(owns) == want
+
+
 def test_parse_reads_sections_in_order(run_dir):
     t = filled_template()
     block = t[t.index("### S1:"):t.index("## Org work")]
@@ -341,7 +379,7 @@ def test_cli_dry_run_writes_prompts_and_opens_nothing(run_dir, monkeypatch, caps
     rc = ls.main([str(p), "--org", "proj-org", "--dry-run", "--repo", str(run_dir.parents[1])])
     assert rc == 0
     assert opened == []
-    assert (run_dir / "prompts" / "S1.txt").exists()
+    assert len(list((run_dir / "prompts").glob("S1-*.txt"))) == 1
     assert "[dry-run] S1" in capsys.readouterr().out
 
 
@@ -355,7 +393,7 @@ def test_cli_opens_one_window_per_named_section(run_dir, monkeypatch):
     p = write_brief(run_dir, t)
     rc = ls.main([str(p), "--org", "proj-org", "--repo", str(run_dir.parents[1]), "S2"])
     assert rc == 0
-    assert len(opened) == 1 and "S2.txt" in opened[0]
+    assert len(opened) == 1 and re.search(r"/S2-\d{8}T\d{6}-[0-9a-f]{8}\.txt", opened[0])
 
 
 def test_cli_unknown_section_is_refused(run_dir, monkeypatch, capsys):
@@ -555,7 +593,9 @@ def _run_window_line(run_dir, monkeypatch, shell):
     bindir.mkdir()
     out = run_dir / "child-env.txt"
     fake = bindir / "claude"
-    fake.write_text(f'#!/bin/sh\npwd > "{out}"\nprintf "%s\\n" "$1" >> "{out}"\nenv >> "{out}"\n')
+    # The prompt is the last argument: --session-id and -n come first (events-s1-1206).
+    fake.write_text(f'#!/bin/sh\npwd > "{out}"\nfor a in "$@"; do last="$a"; done\n'
+                    f'printf "%s\\n" "$last" >> "{out}"\nenv >> "{out}"\n')
     fake.chmod(0o755)
     env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE") and k != "AI_AGENT"}
     env.update(PARENT_ENV, PATH=f"{bindir}:{os.environ['PATH']}", KEEP_ME="kept")

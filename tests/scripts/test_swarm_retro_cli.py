@@ -334,6 +334,21 @@ def test_folder_key_of_a_future_mmdd_is_last_year():
     assert sr._folder_key("swarm-0104", date(2026, 1, 5)) == ("2026-01-04", "")
 
 
+def test_swarm_folders_finds_every_swarm_folder_spelling_and_skips_the_rest(tmp_path):
+    """The folder scan reads names through swarm_events.folder_key (Grok 2586.F1): a suffixed or
+    capital swarm folder is found; an overnight folder without brief.md, a non-swarm folder and
+    a file are not."""
+    out = tmp_path / "output"
+    night = out / "Swarm-120526-night"
+    kept = out / "overnight-120326"
+    for d in (night, kept, out / "overnight-120426", out / "plain"):
+        d.mkdir(parents=True)
+    (kept / "brief.md").write_text("# brief\n")
+    (out / "swarm-120226.txt").write_text("a file")
+    assert sr.swarm_folders(tmp_path, date(2026, 12, 7)) == {
+        ("2026-12-05", ""): [night], ("2026-12-03", ""): [kept]}
+
+
 def test_swarm_folders_skips_files_bad_ledger_stems_and_a_missing_output(tmp_path):
     assert sr.swarm_folders(tmp_path, date(2026, 12, 4)) == {}
     (tmp_path / "output").mkdir()
@@ -537,6 +552,7 @@ def test_cli_check_and_due(tmp_path, capsys):
     assert _main(capsys, ["due", "--root", str(root), "--memory-dir", str(mem)]) == (
         0, {"status": "ok", "due": {}})
     (root / "output" / "swarm-120326" / "RETRO.md").unlink()
+    assert [r["stem"] for r in sr.read_launches(root)] == ["120326"]   # _repo's launch row: it owes one
     rc, got = _main(capsys, ["check", "--swarm", "1203", "--root", str(root), "--memory-dir", str(mem)])
     assert rc == 1 and got["status"] == "problems" and len(got["problems"]) == 1
     rc, got = _main(capsys, ["due", "--root", str(root), "--memory-dir", str(mem)])
