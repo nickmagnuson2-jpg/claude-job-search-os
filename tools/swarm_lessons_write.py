@@ -219,6 +219,10 @@ def cmd_add(a, root: Path) -> int:
     reasons = validate(row)
     if a.disposition or a.detail:
         bad = ll.disposition_defects(a.disposition or "", a.detail or "")
+        if not bad:     # the closure contract, as dispose runs it (Grok 2576.F1)
+            bad = ll.close_defects("swarm-lessons", a.disposition, {"detail": a.detail},
+                                   repo_root=root,
+                                   memory_dir=a.memory_dir or _default_memory_dir())
         if bad:
             reasons += bad
         else:

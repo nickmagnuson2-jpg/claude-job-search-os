@@ -64,7 +64,13 @@ def world(tmp_path, monkeypatch):
     (root / "tools" / "demo_tool.py").write_text("x = 1\n", encoding="utf-8")
     (root / "tests" / "scripts").mkdir(parents=True)
     (root / "tests" / "scripts" / "test_demo.py").write_text(
-        "def test_blocks_origin():\n    pass\n", encoding="utf-8")
+        "def test_blocks_origin():\n    pass\n"
+        "# def test_commented_out():\n"
+        "NOTE = '''\ndef test_in_string():\n    pass\n'''\n"
+        "class TestGroup:\n    def test_method(self):\n        pass\n"
+        "async def test_async():\n    pass\n", encoding="utf-8")
+    (root / "tests" / "scripts" / "test_broken.py").write_text(
+        "def test_blocks_origin(:\n", encoding="utf-8")
     (root / "framework").mkdir()
     (root / "framework" / "notes.md").write_text(
         "# Notes\n\nA written rule about subject lines lives here.\n", encoding="utf-8")
@@ -83,11 +89,18 @@ def world(tmp_path, monkeypatch):
     (root / "README.md").write_text("readme 2\n", encoding="utf-8")
     _git(root, "commit", "-qam", "docs only")
     docs_sha = _git(root, "rev-parse", "HEAD")
+    # Grok 2576.F4: a different file with the surface's basename
+    (root / "tests" / "scripts" / "demo_tool.py").write_text("y = 1\n", encoding="utf-8")
+    (root / "docs").mkdir()
+    (root / "docs" / "SKILL.md").write_text("# a second SKILL.md\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "same basename elsewhere")
+    twin_sha = _git(root, "rev-parse", "HEAD")
     mem = tmp_path / "memory"
     mem.mkdir()
     (mem / "feedback_real_rule.md").write_text("---\nname: x\n---\nbody\n", encoding="utf-8")
     monkeypatch.setattr(ls, "SKILLS_HOME", tmp_path / "no-skills-home")
-    return {"root": root, "mem": mem, "fix": fix_sha, "docs": docs_sha}
+    return {"root": root, "mem": mem, "fix": fix_sha, "docs": docs_sha, "twin": twin_sha}
 
 
 SK = ".claude/skills/demo/SKILL.md"
@@ -167,6 +180,20 @@ ROWS = [
     # ---- friction resolve: a sha whose changed files include the surface file
     ("resolve-ok", "friction", "resolve",
      {"detail": "RESOLVED 2026-12-06: fixed in FIX", "surface": "demo_tool.py"}, True, None),
+    # Grok 2576.F4: the commit must change the surface's repo path, not a same-named file
+    ("resolve-same-basename-elsewhere", "friction", "resolve",
+     {"detail": "RESOLVED 2026-12-07: TWIN", "surface": "demo_tool.py"}, False, "does not change"),
+    ("resolve-path-surface-ok", "friction", "resolve",
+     {"detail": "RESOLVED 2026-12-07: FIX", "surface": "tools/demo_tool.py"}, True, None),
+    ("resolve-path-surface-twin", "friction", "resolve",
+     {"detail": "RESOLVED 2026-12-07: TWIN", "surface": "tools/demo_tool.py"}, False,
+     "does not change"),
+    ("resolve-other-path-surface", "friction", "resolve",
+     {"detail": "RESOLVED 2026-12-07: TWIN", "surface": "tests/scripts/demo_tool.py"}, True, None),
+    ("resolve-untracked-surface", "friction", "resolve",
+     {"detail": "RESOLVED 2026-12-07: FIX", "surface": "gone_tool.py"}, False, "tracked file"),
+    ("resolve-ambiguous-surface", "friction", "resolve",
+     {"detail": "RESOLVED 2026-12-07: FIX", "surface": "SKILL.md"}, False, "repo path"),
     ("resolve-inline-surface", "friction", "resolve",
      {"detail": "RESOLVED 2026-12-06: FIX", "surface": "inline python3 (with demo_tool.py)"},
      True, None),
@@ -197,8 +224,8 @@ ROWS = [
 
 
 def _sub(record, w):
-    return {k: (v.replace("FIX", w["fix"]).replace("DOCS", w["docs"]) if isinstance(v, str)
-                else v) for k, v in record.items()}
+    return {k: (v.replace("FIX", w["fix"]).replace("DOCS", w["docs"]).replace("TWIN", w["twin"])
+                if isinstance(v, str) else v) for k, v in record.items()}
 
 
 @pytest.mark.parametrize("rid,lane,kind,record,ok,frag", ROWS, ids=[r[0] for r in ROWS])
@@ -236,6 +263,19 @@ MEM_ROWS = [
     ("mem-hook-evidence-test-missing", _mem(
         "script", exit_path="exit1", exit1_gate="tools/check_demo.py",
         exit1_evidence="tests/scripts/test_demo.py::test_not_there"), False, "not defined"),
+    # Codex 2575.F2: the evidence test must be real code, not a comment or a string
+    *[(f"mem-evidence-{rid}", _mem("hook", exit_path="exit1", exit1_gate="tools/check_demo.py",
+                                    exit1_evidence=f"tests/scripts/{ev}"), ok, frag)
+      for rid, ev, ok, frag in [
+          ("commented-def", "test_demo.py::test_commented_out", False, "not defined"),
+          ("def-in-string", "test_demo.py::test_in_string", False, "not defined"),
+          ("class-method", "test_demo.py::TestGroup::test_method", True, None),
+          ("method-without-class", "test_demo.py::test_method", False, "not defined"),
+          ("wrong-class", "test_demo.py::TestOther::test_method", False, "not defined"),
+          ("async-def", "test_demo.py::test_async", True, None),
+          ("parametrized-id", "test_demo.py::test_blocks_origin[a-b]", True, None),
+          ("unparseable-file", "test_broken.py::test_blocks_origin", False, "does not parse"),
+      ]],
     ("mem-hook-reopen-gate-retired", _mem(
         "schema", exit_path="exit1", exit1_gate="tools/check_demo.py",
         exit1_evidence="tests/scripts/test_demo.py::test_blocks_origin",

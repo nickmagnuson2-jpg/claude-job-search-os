@@ -353,3 +353,16 @@ def test_manual_refire_reopens_any_resolved_row_keeping_its_fix(ledger):
 def test_manual_append_on_an_open_row_keeps_its_fix(ledger):
     run(ledger, "append", "sprocket_write.py", "sprocket row not found")
     assert body_rows(ledger)["sprocket row not found"]["fix"] == "[auto-logged]"
+
+
+# ---- Grok 2576.F5: an apply that changes nothing exits nonzero and writes nothing ----------
+
+@pytest.mark.parametrize("scope", ["due", "both"])
+def test_an_apply_with_an_empty_plan_exits_1_and_writes_nothing(ledger, scope):
+    code, out = apply(ledger, scope)
+    assert code == 0 and out["changed"] > 0, out
+    before = sha(ledger)
+    code, out = apply(ledger, scope)            # the same scope again: nothing left to close
+    assert code == 1, out
+    assert "nothing" in out["message"], out
+    assert sha(ledger) == before

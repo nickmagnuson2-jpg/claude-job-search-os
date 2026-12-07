@@ -1084,6 +1084,9 @@ def cmd_close_stale(args: argparse.Namespace) -> None:
              f"half-life, scope or rows): plan sha256 is {report['plan_sha256'][args.scope]}, "
              f"expected {args.expect_plan}; re-run --dry-run with the same --as-of and get it "
              "approved again")
+    if not chosen:   # an apply that changes nothing fails (Grok 2576.F5, RULING Q122)
+        fail(f"close-stale --apply --scope {args.scope}: nothing to close; the plan holds no "
+             "stale row, so the ledger is left as it is")
     changes = {r["_raw"]: with_fix(r["_raw"], stale_fix(as_of, r["_last"])) for r in chosen}
     new_rows = [changes.get(r, r) for r in data_rows]
     atomic_write(LEDGER, assemble(pre, header_block, new_rows, trailing))

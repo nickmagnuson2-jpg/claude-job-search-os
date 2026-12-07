@@ -69,7 +69,7 @@ Usage:
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py show Q12
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py pick Q12 <label|none> --window <session> [--unseen]
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py resolve Q12 --why "<one line>"   (correction)
-  PYTHONIOENCODING=utf-8 python3 tools/decision_write.py close-candidate Q12 --to <where the rule went> [--close-kind KIND]
+  PYTHONIOENCODING=utf-8 python3 tools/decision_write.py close-candidate Q12 --to <where the rule went> --close-kind KIND
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py set-close-outcome Q12 --close-kind KIND
 
 Rulings become work and rules (S6, overnight 2026-11-29). Before it, 3 of the 11-28 rulings read
@@ -979,8 +979,9 @@ def rule_candidates(events: list) -> list:
     asked = {e["id"]: e for e in events if e.get("type") == "asked"}
     closed = {e["id"]: e.get("to") for e in events if e.get("type") == "candidate-closed"}
     # The close kind sits next to `to` (swarm-120626c S1, RULING Q122): written only by a sealed
-    # candidate-outcome event; a close with none reads as unclassified, never as promoted. An
-    # event whose seal does not verify is not counted.
+    # candidate-outcome event; close-candidate now requires one, and a close from before that
+    # rule has none and reads as unclassified, never as promoted (learning_ledger.read_rulings).
+    # An event whose seal does not verify is not counted.
     kinds = {e["id"]: e.get("close_kind") for e in events
              if e.get("type") == "candidate-outcome" and record_hash(e) == e.get("record_hash")}
     return [{"id": e["id"], "at": e.get("at"), "why": e["why"], "option": e.get("option"),
@@ -1009,20 +1010,27 @@ def _close_outcome_event(p: dict, qid: str, to: str, kind: str) -> dict:
 def cmd_close_candidate(p: dict, a) -> dict:
     if not (a.to or "").strip():
         raise Refusal("blank_field", "--to is blank")
+    if not a.close_kind:   # every close goes through the contract (Grok 2576.F2)
+        raise Refusal("missing_close_kind",
+                      f"close-candidate needs --close-kind; the form is: close-candidate {a.id} "
+                      f"--to <where the rule went> --close-kind "
+                      f"{{{'|'.join(_rulings_close_kinds())}}}")
     with inbox_lock.file_lock(p["questions"]):
         cands = [c for c in rule_candidates(load_events(p["questions"])) if c["id"] == a.id]
         if not cands:
             raise Refusal("no_candidate", f"no rule candidate for {a.id}")
         if cands[0]["closed"]:
             raise Refusal("candidate_already_closed", f"{a.id}'s candidate went to {cands[0]['to']}")
-        outcome = (_close_outcome_event(p, a.id, a.to.strip(), a.close_kind)
-                   if a.close_kind else None)
+        outcome = _close_outcome_event(p, a.id, a.to.strip(), a.close_kind)
         ev = sealed({"type": "candidate-closed", "id": a.id, "at": now(), "to": a.to.strip()})
         append(p["questions"], ev)
-        if outcome:
-            append(p["questions"], outcome)
-    out = {"status": "ok", "id": a.id, "to": ev["to"]}
-    return dict(out, close_kind=outcome["close_kind"]) if outcome else out
+        append(p["questions"], outcome)
+    return {"status": "ok", "id": a.id, "to": ev["to"], "close_kind": outcome["close_kind"]}
+
+
+def _rulings_close_kinds() -> tuple:
+    import learning_ledger as ll   # lazy: learning_ledger imports this module lazily too
+    return tuple(ll.RULINGS_CLOSE_KINDS)
 
 
 def cmd_set_close_outcome(p: dict, a) -> dict:
@@ -1571,7 +1579,8 @@ def parser() -> argparse.ArgumentParser:
     cc.add_argument("--to", required=True, help="where the rule went (a memory file, a gate, a ruling)")
     cc.add_argument("--close-kind", default=None,
                     help="skill | gate | pointer | memory | no-rule; checked by "
-                         "learning_ledger.close_defects. Without it the close reads unclassified")
+                         "learning_ledger.close_defects. Required: a close without one is "
+                         "refused (Grok 2576.F2); set-close-outcome classes a close from before")
     so = sub.add_parser("set-close-outcome")
     so.add_argument("id")
     so.add_argument("--close-kind", required=True,

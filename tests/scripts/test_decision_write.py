@@ -1258,22 +1258,28 @@ def test_check_accepts_a_new_direction_ruling(main, capsys):
 
 # ---------------------------------------------------------------- rule-candidate closure
 
-def test_close_candidate_records_where_the_rule_went(main, capsys):
-    add(main, capsys)
-    rule(main, "alpha-work", "RULING Q1 | option: b | reason: x | window: aa")
-    run(main, "resolve", "Q1", "--why", "a one line why", capsys=capsys)
-    code, data, _, _ = run(main, "close-candidate", "Q1", "--to", "memory/feedback_x.md",
-                           capsys=capsys)
+def _legacy_close(main, qid, to):
+    """A candidate-closed event as close-candidate wrote it before a close kind was required
+    (Grok 2576.F2): the shape every close in the live queue from before S1 has."""
+    dw.append(dw.paths(main)["questions"],
+              dw.sealed({"type": "candidate-closed", "id": qid, "at": dw.now(), "to": to}))
+
+
+def test_close_candidate_records_where_the_rule_went(main, capsys, monkeypatch):
+    _candidate(main, capsys, monkeypatch)
+    code, data, _, _ = run(main, "close-candidate", "Q1", "--to", "feedback_real_rule.md",
+                           "--close-kind", "memory", capsys=capsys)
     assert code == 0
-    ev = events(main)[-1]
-    assert ev["type"] == "candidate-closed" and ev["id"] == "Q1" and ev["to"] == "memory/feedback_x.md"
-    code, data, _, _ = run(main, "close-candidate", "Q1", "--to", "memory/feedback_y.md",
-                           capsys=capsys)
+    closed = [e for e in events(main) if e["type"] == "candidate-closed"]
+    assert [(e["id"], e["to"]) for e in closed] == [("Q1", "feedback_real_rule.md")]
+    code, data, _, _ = run(main, "close-candidate", "Q1", "--to", "framework/notes.md",
+                           "--close-kind", "pointer", capsys=capsys)
     assert code == 1 and data["code"] == "candidate_already_closed"
 
 
 def test_close_candidate_needs_an_open_candidate(main, capsys):
-    code, data, _, _ = run(main, "close-candidate", "Q4", "--to", "memory/x.md", capsys=capsys)
+    code, data, _, _ = run(main, "close-candidate", "Q4", "--to", "memory/x.md",
+                           "--close-kind", "pointer", capsys=capsys)
     assert code == 1 and data["code"] == "no_candidate"
 
 
@@ -1284,7 +1290,7 @@ def test_rule_candidates_lists_open_ones_only(main, capsys):
     rule(main, "alpha-work", "RULING Q2 | option: b | reason: y | window: aa")
     run(main, "resolve", "Q1", "--why", "first why here", capsys=capsys)
     run(main, "resolve", "Q2", "--why", "second why here", capsys=capsys)
-    run(main, "close-candidate", "Q1", "--to", "memory/x.md", capsys=capsys)
+    _legacy_close(main, "Q1", "memory/x.md")
     p = dw.paths(main)
     cands = dw.rule_candidates(dw.load_events(p["questions"]))
     assert [(c["id"], c["closed"]) for c in cands] == [("Q1", True), ("Q2", False)]
@@ -1308,7 +1314,7 @@ def test_a_why_on_a_resolved_event_is_an_open_candidate_until_closed(main, capsy
     run(main, "resolve", "Q1", "--why", "a one line why", capsys=capsys)
     code, data, _, _ = run(main, "check", capsys=capsys)
     assert data["rule_candidates_open"] == ["Q1"]
-    run(main, "close-candidate", "Q1", "--to", "memory/feedback_x.md", capsys=capsys)
+    _legacy_close(main, "Q1", "memory/feedback_x.md")
     code, data, _, _ = run(main, "check", capsys=capsys)
     assert data["rule_candidates_open"] == []
 
@@ -1498,9 +1504,10 @@ def test_close_candidate_prints_where_the_rule_went(main, capsys):    # survivor
     add(main, capsys)
     rule(main, "alpha-work", "RULING Q1 | option: b | reason: x | window: aa")
     run(main, "resolve", "Q1", "--why", "a one line why", capsys=capsys)
-    code, data, _, _ = run(main, "close-candidate", "Q1", "--to", "memory/feedback_x.md",
+    to = "a one-off ruling with nothing to generalize"
+    code, data, _, _ = run(main, "close-candidate", "Q1", "--to", to, "--close-kind", "no-rule",
                            capsys=capsys)
-    assert data == {"status": "ok", "id": "Q1", "to": "memory/feedback_x.md"}
+    assert data == {"status": "ok", "id": "Q1", "to": to, "close_kind": "no-rule"}
 
 
 def test_both_org_files_leave_the_item_unwritten_naming_the_split(main, capsys):   # 825
@@ -1914,7 +1921,7 @@ def test_set_close_outcome_refuses_with_no_close(main, capsys, monkeypatch):
 
 def test_set_close_outcome_writes_once_and_refuses_a_second(main, capsys, monkeypatch):
     _candidate(main, capsys, monkeypatch)
-    run(main, "close-candidate", "Q1", "--to", "feedback_real_rule.md", capsys=capsys)
+    _legacy_close(main, "Q1", "feedback_real_rule.md")
     c = dw.rule_candidates(dw.load_events(dw.paths(main)["questions"]))[0]
     assert c["closed"] and c["close_kind"] is None          # unclassified until a kind is set
     rc, data, _, _ = run(main, "set-close-outcome", "Q1", "--close-kind", "memory", capsys=capsys)
@@ -1928,14 +1935,14 @@ def test_set_close_outcome_writes_once_and_refuses_a_second(main, capsys, monkey
 
 def test_set_close_outcome_refuses_a_close_the_contract_refuses(main, capsys, monkeypatch):
     _candidate(main, capsys, monkeypatch)
-    run(main, "close-candidate", "Q1", "--to", "feedback_real_rule.md", capsys=capsys)
+    _legacy_close(main, "Q1", "feedback_real_rule.md")
     rc, data, _, _ = run(main, "set-close-outcome", "Q1", "--close-kind", "skill", capsys=capsys)
     assert rc == 1 and data["code"] == "close_contract"
 
 
 def test_a_hand_written_close_kind_is_not_counted(main, capsys, monkeypatch):
     _candidate(main, capsys, monkeypatch)
-    run(main, "close-candidate", "Q1", "--to", "feedback_real_rule.md", capsys=capsys)
+    _legacy_close(main, "Q1", "feedback_real_rule.md")
     q = dw.paths(main)["questions"]
     with q.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps({"type": "candidate-outcome", "id": "Q1", "at": "x",
@@ -2055,3 +2062,16 @@ def test_s1_set_close_outcome_on_a_question_with_no_candidate_is_refused_by_name
     code, data, out, _ = run(main, "set-close-outcome", "Q99", "--close-kind", "gate",
                              capsys=capsys)
     assert code == 1 and data["code"] == "no_candidate", out
+
+
+# ---- Grok 2576.F2: every close-candidate goes through the contract, so a kind is required ----
+
+def test_close_candidate_without_a_kind_is_refused_and_writes_nothing(main, capsys, monkeypatch):
+    _candidate(main, capsys, monkeypatch)
+    before = len(events(main))
+    rc, data, _, _ = run(main, "close-candidate", "Q1", "--to", "feedback_real_rule.md",
+                         capsys=capsys)
+    assert rc == 1 and data["code"] == "missing_close_kind", data
+    assert "--close-kind" in data.get("error", "") + data.get("message", "") + json.dumps(data)
+    assert len(events(main)) == before
+    assert dw.rule_candidates(dw.load_events(dw.paths(main)["questions"]))[0]["closed"] is False

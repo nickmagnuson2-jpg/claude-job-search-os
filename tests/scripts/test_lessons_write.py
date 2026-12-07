@@ -684,3 +684,23 @@ def test_main_reports_a_lock_refusal_as_json(lessons, tmp_path, monkeypatch):
         raise lw.Refused(["lessons.md is locked by another writer"])
     monkeypatch.setattr(lw, "set_promoted", refuse)
     assert lw.main(["set-promoted", "Invented pattern alpha", "Yes"]) == 1
+
+
+# ---- Grok 2576.F3: append-row runs the closure contract on a Promoted=Yes, as set-promoted does
+
+@pytest.mark.parametrize("promoted,ok", [
+    ("No", True),
+    ("Yes", False),                                                   # no path, no quote
+    ("Yes: tools/lessons_write.py", False),                           # path, no quote
+    ('Yes: tools/gone_tool.py "set-promoted <row-match> <value>"', False),
+    ('Yes: tools/lessons_write.py "set-promoted <row-match> <value>"', True),
+])
+def test_append_row_runs_the_close_contract_on_a_yes(lessons, promoted, ok):
+    before = lessons.read_text(encoding="utf-8")
+    code, out, p = run(["append-row", *row_args(promoted=promoted)], lessons)
+    if ok:
+        assert code == 0, p.stdout + p.stderr
+    else:
+        assert code == 1 and out["action"] == "refused", p.stdout + p.stderr
+        assert any("closure contract" in r for r in out["reasons"]), out
+        assert lessons.read_text(encoding="utf-8") == before

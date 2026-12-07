@@ -623,3 +623,27 @@ def test_s1_dispose_runs_the_contract_only_on_a_well_formed_disposition(tmp_path
                           detail='.claude/skills/nope/SKILL.md "some step text that is long"')
     assert out["action"] == "refused"
     assert len(out["reasons"]) == 1 and "name-ref" in out["reasons"][0], out
+
+
+# ---- Grok 2576.F1: `add --disposition` runs the closure contract, as dispose does ------------
+
+@pytest.mark.parametrize("disp,detail,ok", [
+    ("skill", "standup step 4", False),                                    # token, no SKILL.md
+    ("skill", '.claude/skills/demo/SKILL.md "Read the notes before drafting" (L5)', False),
+    ("skill", '.claude/skills/demo/SKILL.md "Read the notes before drafting"', True),
+    ("fixed", "tools/x.py:12", False),                                     # line-number pointer
+    ("fixed", "0000000", False),                                           # sha git cannot resolve
+    ("drop", "one-off: the branch it named was deleted", True),
+])
+def test_add_with_a_disposition_runs_the_close_contract(tmp_path, disp, detail, ok):
+    skill = tmp_path / ".claude" / "skills" / "demo" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("# Demo\n\n1. Read the notes before drafting any message.\n",
+                     encoding="utf-8")
+    code, out, p = run(NEW + ["--disposition", disp, "--detail", detail], tmp_path)
+    if ok:
+        assert code == 0, p.stdout + p.stderr
+    else:
+        assert code == 1 and out["action"] == "refused", p.stdout + p.stderr
+        f = tmp_path / "output" / "lessons-1202" / "lessons.jsonl"
+        assert not f.exists() or not f.read_text(encoding="utf-8").strip()

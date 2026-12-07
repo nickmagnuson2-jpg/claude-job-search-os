@@ -44,6 +44,7 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
 import sys
@@ -158,7 +159,7 @@ _LINE_NUMBER_RE = re.compile(r"\bL\d+\b|\blines?\s+\d+|[\w./-]+\.\w+:\d+")
 _STEP_LINE_RE = re.compile(r"^\s*\d+\.\s|^#{2,4} .*[Ss]tep \d")
 _RULE_CITE_RE = re.compile(r"\b(?:feedback|reference|project|user)_[a-z0-9_]+(?:\.md)?\b")
 _SHA_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
-_SURFACE_FILE_RE = re.compile(r"[\w.-]+\.(?:py|sh|js|ts|md|json|jsonl|yaml|yml|txt)\b")
+_SURFACE_FILE_RE = re.compile(r"[\w./-]+\.(?:py|sh|js|ts|md|json|jsonl|yaml|yml|txt)\b")
 _RULING_ID_RE = re.compile(r"\bRULING (Q\d+)\b|\b(Q\d+)\b")
 _GATE_TOOL_RE = re.compile(r"\btools/[\w./-]+\.py\b")
 
@@ -337,6 +338,27 @@ def _pointer_defects(lane: str, kind, record: dict, roots: list[Path],
     return out
 
 
+def _defined_tests(path: Path) -> set[str] | None:
+    """The pytest node names a file defines as real code ("test_x", "TestK::test_y"), read
+    with ast so a def in a comment or a string does not count (Codex 2575.F2). None when the
+    file does not parse."""
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+    except SyntaxError:
+        return None
+    names: set[str] = set()
+
+    def walk(body, prefix):
+        for node in body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                names.add(prefix + node.name)
+            elif isinstance(node, ast.ClassDef):
+                walk(node.body, f"{prefix}{node.name}::")
+
+    walk(tree.body, "")
+    return names
+
+
 def _gate_defects(lane: str, record: dict, roots: list[Path]) -> list[str]:
     fields = record.get("fields") or {}
     out = []
@@ -349,9 +371,12 @@ def _gate_defects(lane: str, record: dict, roots: list[Path]) -> list[str]:
         hit = _resolve_path(ev_file, roots) if ev_file else None
         if hit is None:
             out.append(f"exit1_evidence {ev or '(missing)'} does not name a test file that exists")
-        elif ev_test and not re.search(rf"\bdef {re.escape(ev_test.split('[')[0])}\b",
-                                       hit.read_text(encoding="utf-8", errors="replace")):
-            out.append(f"exit1_evidence test {ev_test} is not defined in {ev_file}")
+        elif ev_test:
+            defined = _defined_tests(hit)
+            if defined is None:
+                out.append(f"exit1_evidence file {ev_file} does not parse as Python")
+            elif ev_test.split("[")[0] not in defined:
+                out.append(f"exit1_evidence test {ev_test} is not defined in {ev_file}")
         for tool in _GATE_TOOL_RE.findall(str(fields.get("reopen_gate") or "")):
             if _resolve_path(tool, roots) is None:
                 out.append(f"reopen_gate names {tool}, which is not in tools/; correct "
@@ -423,11 +448,32 @@ def close_defects(lane: str, kind, record: dict, *, repo_root: Path | None = Non
     if not surface:
         return [f"surface {record.get('surface')!r} names no file a commit can change; a row "
                 "with no code fix leaves by an owner-approved kind change, never by resolve"]
+    path, why = _surface_path(surface[0], root)
+    if why:
+        return [why]
     for sha in shas:
         changed = _git(root, "show", "--name-only", "--format=", sha) or ""
-        if any(Path(f).name in surface for f in changed.split()):
+        if path in changed.split():
             return []
-    return [f"commit {shas[0][:10]} does not change {surface[0]}"]
+    return [f"commit {shas[0][:10]} does not change {path}"]
+
+
+def _surface_path(surface: str, root: Path) -> tuple[str, str | None]:
+    """The repo path a friction surface names (Grok 2576.F4: a commit that changed a file of the
+    same basename elsewhere is not a fix of it). A surface written as a path is taken as given;
+    a bare name is the one tracked file with that basename, or tools/<name> when several are."""
+    if "/" in surface:
+        return surface, None
+    tracked = [f for f in (_git(root, "ls-files") or "").split() if Path(f).name == surface]
+    if len(tracked) == 1:
+        return tracked[0], None
+    if f"tools/{surface}" in tracked:
+        return f"tools/{surface}", None
+    if not tracked:
+        return surface, (f"surface {surface} names no tracked file; write the surface as its "
+                         "repo path")
+    return surface, (f"surface {surface} matches more than one tracked file and none is "
+                     f"tools/{surface}; write the surface as its repo path")
 
 
 def _canonical(obj) -> bytes:
@@ -1002,7 +1048,11 @@ def read_rulings(repo_root: Path) -> list[dict]:
                             due=False, evidence=f"{e['outcome']} to option {e.get('option')}; "
                                                 "no why recorded (resolved before the why field)"))
         elif c["closed"]:
-            out.append(dict(base, what=c["why"], disposition=DISPOSITION_DONE, due=False,
+            # A close reads as its kind's class; with no close_kind it is unclassified, never
+            # promoted, on the default reader too (Grok 2576.F2). Not due: reopening waits on
+            # the owner's item 5.
+            out.append(dict(base, what=c["why"], due=False,
+                            disposition=close_class("rulings", c.get("close_kind")),
                             _close=(c.get("close_kind"), {"detail": c["to"]}),
                             evidence=f"rule went to {c['to']}"))
         else:

@@ -211,13 +211,7 @@ def set_promoted(path: Path, match: str, value: str, expect_sha: str | None = No
     old = cells[PROMOTED_CELL]
     new_cells = list(cells)
     new_cells[PROMOTED_CELL] = value.strip()
-    reasons = validate_cells(new_cells)
-    import learning_ledger as ll   # the closure contract (RULING Q122): a Yes names its proof
-    if not reasons and ll._disposition(value) == ll.DISPOSITION_DONE:
-        from vault_paths import main_checkout
-        reasons = [f"closure contract: {w}" for w in ll.close_defects(
-            "lessons-2", "promoted", {"detail": value.strip()},
-            repo_root=main_checkout(Path(__file__).resolve().parents[1]), memory_dir=memory_dir())]
+    reasons = validate_cells(new_cells) or _contract_reasons(value)
     if reasons:
         raise Refused(reasons)
     lines[i] = format_row(new_cells)
@@ -226,13 +220,25 @@ def set_promoted(path: Path, match: str, value: str, expect_sha: str | None = No
             "sha256_before": sha}
 
 
+def _contract_reasons(promoted: str) -> list[str]:
+    """The closure contract (RULING Q122) on a Promoted cell: a Yes names its proof. Every
+    writer of the cell calls this: set-promoted and append-row (Grok 2576.F3)."""
+    import learning_ledger as ll
+    if ll._disposition(promoted) != ll.DISPOSITION_DONE:
+        return []
+    from vault_paths import main_checkout
+    return [f"closure contract: {w}" for w in ll.close_defects(
+        "lessons-2", "promoted", {"detail": promoted.strip()},
+        repo_root=main_checkout(Path(__file__).resolve().parents[1]), memory_dir=memory_dir())]
+
+
 @_locked
 def append_row(path: Path, cells: list[str]) -> dict:
     cells = [c.strip() for c in cells]
     sha = file_sha(path, None)
     lines, _ = read_lines(path)
     first, _end = section2_bounds(lines)
-    reasons = validate_cells(cells)
+    reasons = validate_cells(cells) or _contract_reasons(cells[PROMOTED_CELL])
     if reasons:
         raise Refused(reasons)
     lines.insert(first, format_row(cells))
