@@ -289,3 +289,4 @@ def test_scanner_lists_a_refused_close_once_with_its_count(tmp_path):
     assert len(got) == 1, got
     assert got[0]["occurrences"] == 3 and got[0]["gate_state"] == "due"
     assert got[0]["description"].startswith("contract: ")
+

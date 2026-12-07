@@ -481,7 +481,10 @@ def candidates_of(memory_dir: Path, *, contract: bool | None = None) -> list[dic
                         "promoted_value": str(f.get("promoted") or ""),
                         "reopen_gate": str(f.get("reopen_gate") or ""),
                         "description": "contract: " + "; ".join(refused[rec.path.name])})
-            continue
+            # No continue (org 15:11): contract_check judges only records _memory_record marks
+            # terminal or done, i.e. memory_state terminal or out of the backlog, and the
+            # branch below appends only in-backlog, non-terminal records, so it never lists
+            # a refused record twice.
         if rec.fields is None:
             out.append({"file": rec.path.name, "occurrences": 0, "partial": False,
                         "gate_state": "defect", "promoted_value": "", "reopen_gate": "",
