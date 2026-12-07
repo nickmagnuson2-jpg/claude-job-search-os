@@ -2203,3 +2203,15 @@ def test_reach_prunes_the_scratch_entry_when_remove_fails(reach_repo, monkeypatc
     monkeypatch.setattr(ps.subprocess, "run", run)
     _reach(reach_repo, "test_blocks_bad")
     assert "prunable" not in _git(reach_repo, "worktree", "list", "--porcelain")
+
+
+def test_exit_paths_come_from_learning_state():
+    """One definition of the exit paths (swarm-120626c S1): promotion_schema imports
+    learning_state.EXIT_PATHS, so `skill` (added there 2026-11-22) is valid here too, and the
+    two can never drift again."""
+    import learning_state
+    import promotion_schema as ps
+    assert ps.VALID_EXIT_PATHS is learning_state.EXIT_PATHS
+    assert "skill" in ps.VALID_EXIT_PATHS
+    src = Path(ps.__file__).read_text(encoding="utf-8")
+    assert 'VALID_EXIT_PATHS = ("' not in src, "promotion_schema keeps its own copy"
