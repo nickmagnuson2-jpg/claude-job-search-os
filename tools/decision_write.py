@@ -153,6 +153,9 @@ CLASSES = {
     "workstream-status": "design",
     "finding-rule": "design",
     "fact-check": "design",
+    # A branch past land_branch's review-round cap (RULING Q104/Q105): land_branch reads a
+    # resolved question of this class as the owner's grant (round-cap-grant-1207).
+    "round-cap": "design",
 }
 # Classes asked BLIND: no lean is shown or stored, so their rulings feed the trust ladder's R1
 # measure (D2). Overnight brief 2026-11-24, rule 7 exception: workstream-status first, as the
@@ -331,6 +334,17 @@ def record_hash(event: dict) -> str:
 
 def sealed(event: dict) -> dict:
     return dict(event, record_hash=record_hash(event))
+
+
+def record_sealed(event: dict) -> bool:
+    """The event is as the tool wrote it: its record_hash verifies. One seal rule, shared by
+    `check`, open_question, resolved_ids and land_branch's round-cap grant."""
+    return record_hash(event) == event.get("record_hash")
+
+
+def question_sealed(q: dict) -> bool:
+    """An asked event's BOUND fields (options included) are as they were asked."""
+    return question_hash(q) == q.get("question_hash")
 
 
 def approval_payload(q: dict, ruling: dict) -> bytes:
@@ -836,6 +850,29 @@ def find_ruling(p: dict, q: dict, line_no: int | None = None) -> dict:
             "reason": m.group(3), "window": m.group(4)}
 
 
+def ruling_file(p: dict, e: dict) -> Path:
+    """The workstream file a resolved event's RULING line lives in, refused unless it resolves
+    under the MAIN checkout's data/workstreams/: an absolute path, a `..` or a symlink out would
+    otherwise supply the line from a worktree or anywhere else (round-grant r1 F2)."""
+    rel = Path(e["file"])
+    f = org_file(p) if rel.as_posix() in ORG_FILE_RELS else p["main"] / rel
+    # org_file: a sealed event names the file it read; the rename moved it.
+    if rel.is_absolute() or not f.resolve().is_relative_to(p["workstreams"].resolve()):
+        raise Refusal("ruling_outside", f"{e['file']} resolves outside {p['workstreams']}")
+    return f
+
+
+def intact_ruling_line(p: dict, e: dict) -> str | None:
+    """The `RULING <id> |` line a resolved event sealed, if it still hashes to its line_hash;
+    None when it changed or is missing. Found by prefix and hash, not by `line`: rows are
+    inserted above it in the org file. One rule, shared by `check` and land_branch's
+    round-cap grant."""
+    f = ruling_file(p, e)
+    lines = f.read_text(encoding="utf-8").splitlines() if f.is_file() else []
+    return next((l for l in lines
+                 if l.startswith(f"RULING {e['id']} |") and sha(l) == e.get("line_hash")), None)
+
+
 def find_prediction(p: dict, q: dict) -> dict:
     mine = [x for x in load_events(p["predictions"]) if x.get("id") == q["id"]]
     if not mine:
@@ -855,9 +892,9 @@ def open_question(events: list, qid: str) -> dict:
     q = open_questions(events).get(qid)
     if q is None:
         raise Refusal("already_resolved", f"{qid} is already resolved")
-    if question_hash(q) != q["question_hash"]:
+    if not question_sealed(q):
         raise Refusal("question_changed", f"{qid} was edited after it was asked")
-    if record_hash(q) != q.get("record_hash"):
+    if not record_sealed(q):
         # The lean_shown stamp is copied onto the resolved event; copying a hand-edited one
         # would seal a false blind stamp for R1 (Codex r1 F1, Build M).
         raise Refusal("question_record_edited", f"{qid}'s asked event was edited outside the tool")
@@ -1434,7 +1471,7 @@ def resolved_ids(events: list) -> set:
     edited or written by hand is not counted. For a hook that must know which questions are
     truly closed."""
     return {e.get("id") for e in events
-            if e.get("type") == "resolved" and record_hash(e) == e.get("record_hash")}
+            if e.get("type") == "resolved" and record_sealed(e)}
 
 
 def cmd_check(p: dict) -> tuple[dict, int]:
@@ -1444,7 +1481,7 @@ def cmd_check(p: dict) -> tuple[dict, int]:
     problems += pred_problems
     by_id = {}
     for n, e in enumerate(events, 1):
-        if record_hash(e) != e.get("record_hash"):
+        if not record_sealed(e):
             problems.append(f"event {n} ({e.get('type')} {e.get('id')}): record edited outside the tool")
         if e.get("type") == "asked":
             if e["id"] in by_id:
@@ -1456,7 +1493,7 @@ def cmd_check(p: dict) -> tuple[dict, int]:
     for i in sorted({i for i in pred_ids if i not in by_id}, key=str):
         problems.append(f"{i}: prediction with no question (an interrupted add)")
     for i, q in by_id.items():
-        if question_hash(q) != q.get("question_hash"):
+        if not question_sealed(q):
             problems.append(f"{i}: question changed after it was asked")
         mine = [x for x in preds if x.get("id") == i]
         if not mine:
@@ -1466,11 +1503,11 @@ def cmd_check(p: dict) -> tuple[dict, int]:
     for e in events:
         if e.get("type") != "resolved":
             continue
-        f = p["main"] / e["file"]
-        if Path(e["file"]).as_posix() in ORG_FILE_RELS:
-            f = org_file(p)     # a sealed event names the file it read; the rename moved it
-        lines = f.read_text(encoding="utf-8").splitlines() if f.is_file() else []
-        if not any(l.startswith(f"RULING {e['id']} |") and sha(l) == e["line_hash"] for l in lines):
+        try:
+            f, intact = ruling_file(p, e), intact_ruling_line(p, e) is not None
+        except Refusal as r:     # a path outside data/workstreams/ is reported, not a crash
+            f, intact = r.message, False
+        if not intact:
             problems.append(f"{e['id']}: ruling line changed or missing in {f}")
     topics, topic_problems = read_lines(p["topics"])
     problems += topic_problems
