@@ -69,7 +69,8 @@ Usage:
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py show Q12
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py pick Q12 <label|none> --window <session> [--unseen]
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py resolve Q12 --why "<one line>"   (correction)
-  PYTHONIOENCODING=utf-8 python3 tools/decision_write.py close-candidate Q12 --to <where the rule went>
+  PYTHONIOENCODING=utf-8 python3 tools/decision_write.py close-candidate Q12 --to <where the rule went> [--close-kind KIND]
+  PYTHONIOENCODING=utf-8 python3 tools/decision_write.py set-close-outcome Q12 --close-kind KIND
 
 Rulings become work and rules (S6, overnight 2026-11-29). Before it, 3 of the 11-28 rulings read
 "Nick chose the queue's recorded lean, shown to him", a ruling that rejected every option could
@@ -791,14 +792,23 @@ def cmd_list(p: dict, a) -> None:
            excluded={f"owner is not {a.owner}": len(every) - len(qs)} if a.owner else {})
 
 
-def find_ruling(p: dict, q: dict) -> dict:
+def find_ruling(p: dict, q: dict, line_no: int | None = None) -> dict:
     f = owner_file(p, q["owner"])
     lines = f.read_text(encoding="utf-8").splitlines() if f.is_file() else []
     hits = [(n, l) for n, l in enumerate(lines, 1) if l.startswith(f"RULING {q['id']} |")]
     if not hits:
         raise Refusal("no_ruling", f"no 'RULING {q['id']} |' line in {f}")
+    if line_no is not None:
+        # --ruling-line N picks one of several RULING lines for this id (Q121 has two); a line
+        # that is not a well-formed RULING for this id is refused below or here.
+        hits = [(n, l) for n, l in hits if n == line_no]
+        if not hits:
+            raise Refusal("bad_ruling_line", f"{f}:{line_no} is not a 'RULING {q['id']} |' line")
     if len(hits) > 1:
-        raise Refusal("ambiguous_ruling", f"{len(hits)} 'RULING {q['id']}' lines in {f}")
+        lines_at = ", ".join(str(n) for n, _ in hits)
+        raise Refusal("ambiguous_ruling", f"{len(hits)} 'RULING {q['id']}' lines in {f} (lines "
+                                          f"{lines_at}); pass --ruling-line N for the one that "
+                                          "rules")
     n, line = hits[0]
     m = RULING_RE.match(line)
     labels = [OPTION_RE.match(o).group(1) for o in q["options"]]
@@ -952,11 +962,32 @@ def rule_candidates(events: list) -> list:
     names it, and where the rule went."""
     asked = {e["id"]: e for e in events if e.get("type") == "asked"}
     closed = {e["id"]: e.get("to") for e in events if e.get("type") == "candidate-closed"}
+    # The close kind sits next to `to` (swarm-120626c S1, RULING Q122): written only by a sealed
+    # candidate-outcome event; a close with none reads as unclassified, never as promoted. An
+    # event whose seal does not verify is not counted.
+    kinds = {e["id"]: e.get("close_kind") for e in events
+             if e.get("type") == "candidate-outcome" and record_hash(e) == e.get("record_hash")}
     return [{"id": e["id"], "at": e.get("at"), "why": e["why"], "option": e.get("option"),
              "predicted": e.get("predicted"), "outcome": e.get("outcome"),
              "owner": asked.get(e["id"], {}).get("owner"), "class": asked.get(e["id"], {}).get("class"),
-             "closed": e["id"] in closed, "to": closed.get(e["id"])}
+             "closed": e["id"] in closed, "to": closed.get(e["id"]),
+             "close_kind": kinds.get(e["id"])}
             for e in events if e.get("type") == "resolved" and e.get("why")]
+
+
+def _close_outcome_event(p: dict, qid: str, to: str, kind: str) -> dict:
+    """The sealed candidate-outcome event for a close of kind `kind` going to `to`, after
+    learning_ledger.close_defects accepts it (the one closure contract); Refusal otherwise."""
+    import learning_ledger as ll   # lazy: learning_ledger imports this module lazily too
+    import memory_write
+    if kind not in ll.RULINGS_CLOSE_KINDS:
+        raise Refusal("bad_close_kind", f"--close-kind {kind!r} is not one of "
+                                        f"{'|'.join(ll.RULINGS_CLOSE_KINDS)}")
+    why = ll.close_defects("rulings", kind, {"detail": to}, repo_root=p["main"],
+                           memory_dir=memory_write.default_memory_dir())
+    if why:
+        raise Refusal("close_contract", f"{qid} close {kind} to {to!r}: " + "; ".join(why))
+    return sealed({"type": "candidate-outcome", "id": qid, "at": now(), "close_kind": kind})
 
 
 def cmd_close_candidate(p: dict, a) -> dict:
@@ -968,9 +999,33 @@ def cmd_close_candidate(p: dict, a) -> dict:
             raise Refusal("no_candidate", f"no rule candidate for {a.id}")
         if cands[0]["closed"]:
             raise Refusal("candidate_already_closed", f"{a.id}'s candidate went to {cands[0]['to']}")
+        outcome = (_close_outcome_event(p, a.id, a.to.strip(), a.close_kind)
+                   if a.close_kind else None)
         ev = sealed({"type": "candidate-closed", "id": a.id, "at": now(), "to": a.to.strip()})
         append(p["questions"], ev)
-    return {"status": "ok", "id": a.id, "to": ev["to"]}
+        if outcome:
+            append(p["questions"], outcome)
+    out = {"status": "ok", "id": a.id, "to": ev["to"]}
+    return dict(out, close_kind=outcome["close_kind"]) if outcome else out
+
+
+def cmd_set_close_outcome(p: dict, a) -> dict:
+    """Record the close kind of a closed rule candidate: the one place a close kind is written
+    (RULING Q122). Refuses a candidate with no close, a second close kind, and a close the
+    contract refuses."""
+    with inbox_lock.file_lock(p["questions"]):
+        cands = [c for c in rule_candidates(load_events(p["questions"])) if c["id"] == a.id]
+        if not cands:
+            raise Refusal("no_candidate", f"no rule candidate for {a.id}")
+        if not cands[0]["closed"]:
+            raise Refusal("no_close", f"{a.id}'s candidate has no close; run close-candidate "
+                                      f"{a.id} --to <where the rule went> --close-kind KIND")
+        if cands[0]["close_kind"]:
+            raise Refusal("close_kind_already_set",
+                          f"{a.id} already closed as {cands[0]['close_kind']}")
+        ev = _close_outcome_event(p, a.id, cands[0]["to"], a.close_kind)
+        append(p["questions"], ev)
+    return {"status": "ok", "id": a.id, "to": cands[0]["to"], "close_kind": ev["close_kind"]}
 
 
 def check_why(why, outcome: str):
@@ -993,7 +1048,7 @@ def cmd_resolve(p: dict, a) -> dict:
     with inbox_lock.file_lock(p["questions"]):
         events = load_events(p["questions"])
         q = open_question(events, a.id)
-        ruling = find_ruling(p, q)
+        ruling = find_ruling(p, q, getattr(a, "ruling_line", None))
         pred = find_prediction(p, q)
         pick = find_pick(events, a.id)
         if ruling["option"] == NONE_OPTION or ruling["option"] != pred["option"]:
@@ -1478,6 +1533,9 @@ def parser() -> argparse.ArgumentParser:
     how.add_argument("--new-reason", action="store_true")
     res.add_argument("--topic", default=None, help="record a topic so the next asking is caught")
     res.add_argument("--pattern", action="append", default=[])
+    res.add_argument("--ruling-line", type=int, default=None,
+                     help="the line number of the RULING line that rules, when the workstream "
+                          "file holds more than one for this id")
     res.add_argument("--why", default=None,
                      help="required on a correction or new direction: one line, filed as a rule candidate")
     sh = sub.add_parser("show")
@@ -1493,6 +1551,14 @@ def parser() -> argparse.ArgumentParser:
     cc = sub.add_parser("close-candidate")
     cc.add_argument("id")
     cc.add_argument("--to", required=True, help="where the rule went (a memory file, a gate, a ruling)")
+    cc.add_argument("--close-kind", default=None,
+                    help="skill | gate | pointer | memory | no-rule; checked by "
+                         "learning_ledger.close_defects. Without it the close reads unclassified")
+    so = sub.add_parser("set-close-outcome")
+    so.add_argument("id")
+    so.add_argument("--close-kind", required=True,
+                    help="skill | gate | pointer | memory | no-rule (the one place a close kind is "
+                         "written)")
     tk = sub.add_parser("takeover")
     tk.add_argument("--org", required=True)
     sub.add_parser("check")
@@ -1519,6 +1585,8 @@ def main(argv=None) -> int:
             emit(cmd_pick(p, a))
         elif a.cmd == "close-candidate":
             emit(cmd_close_candidate(p, a))
+        elif a.cmd == "set-close-outcome":
+            emit(cmd_set_close_outcome(p, a))
         else:
             result, code = cmd_check(p)
             emit(result)
