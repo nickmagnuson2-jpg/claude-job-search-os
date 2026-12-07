@@ -344,3 +344,68 @@ def test_dedup_keeps_a_non_counting_cluster_off_the_ladder(ledger):
     run(ledger, "dedup")
     row = next(r for r in rows(ledger) if "permission prompt" in r)
     assert row.endswith("| 2 | — | harness |")
+
+
+# ---------------------------------------------------------------- migrate-kinds --retag-file (S1, RULING Q122)
+
+KINDED = LEGACY.replace("| Promotion |\n|---|---|---|---|---|---|",
+                        "| Promotion | Kind |\n|---|---|---|---|---|---|---|") + (
+    "| 2026-06-08 | gizmo.py | gizmo crashed on its own output | — | 3 | — | friction |\n"
+    "| 2026-06-09 | gizmo.py | gizmo test output logged as a failure | — | 3 | — | friction |\n")
+
+
+def _retag(tmp_path, ledger, rows_):
+    f = tmp_path / "retag.jsonl"
+    f.write_text("".join(json.dumps(r) + "\n" for r in rows_), encoding="utf-8")
+    code, out = run(ledger, "migrate-kinds", "--dry-run", "--retag-file", str(f))
+    assert code == 0, out
+    return f, out
+
+
+GIZMO = {"date": "2026-06-09", "surface": "gizmo.py",
+         "nature": "gizmo test output logged as a failure"}
+
+
+@pytest.mark.parametrize("listed,code,changed", [
+    ([{**GIZMO, "from": "friction", "to": "not-friction"}], 0, 1),
+    ([{**GIZMO, "from": "harness", "to": "not-friction"}], 1, 0),          # kind changed since
+    ([{**GIZMO, "nature": "no such row", "from": "friction", "to": "harness"}], 1, 0),
+    ([{**GIZMO, "from": "friction", "to": "not-friction"},                 # one bad row: none
+      {**GIZMO, "date": "2026-01-01", "from": "friction", "to": "harness"}], 1, 0),
+])
+def test_retag_file_applies_only_listed_rows_with_their_from_kind(tmp_path, listed, code, changed):
+    ledger = tmp_path / "friction-log.md"
+    ledger.write_text(KINDED, encoding="utf-8")
+    f, dry = _retag(tmp_path, ledger, listed)
+    before = ledger.read_text(encoding="utf-8")
+    rc, out = run(ledger, "migrate-kinds", "--apply", "--retag-file", str(f),
+                  "--expect-sha", dry["sha256"])
+    assert rc == code, out
+    if code == 0:
+        assert out["changed"] == changed
+        row = next(r for r in rows(ledger) if "gizmo test output" in r)
+        assert kind_cell(row) == "not-friction"
+        other = next(r for r in rows(ledger) if "gizmo crashed" in r)
+        assert kind_cell(other) == "friction"
+    else:
+        assert ledger.read_text(encoding="utf-8") == before
+
+
+def test_retag_apply_refuses_a_stale_sha(tmp_path):
+    ledger = tmp_path / "friction-log.md"
+    ledger.write_text(KINDED, encoding="utf-8")
+    f, _ = _retag(tmp_path, ledger, [{**GIZMO, "from": "friction", "to": "harness"}])
+    rc, out = run(ledger, "migrate-kinds", "--apply", "--retag-file", str(f), "--expect-sha", "0" * 64)
+    assert rc == 1 and "changed since" in out["message"]
+
+
+def test_a_migrate_apply_that_changes_nothing_exits_nonzero(tmp_path):
+    ledger = tmp_path / "friction-log.md"
+    ledger.write_text(LEGACY, encoding="utf-8")
+    code, dry = run(ledger, "migrate-kinds", "--dry-run")
+    assert run(ledger, "migrate-kinds", "--apply", "--expect-sha", dry["sha256"])[0] == 0
+    code, dry2 = run(ledger, "migrate-kinds", "--dry-run")      # every row now has a kind
+    before = ledger.read_text(encoding="utf-8")
+    rc, out = run(ledger, "migrate-kinds", "--apply", "--expect-sha", dry2["sha256"])
+    assert rc == 1 and "nothing was written" in out["message"]
+    assert ledger.read_text(encoding="utf-8") == before
