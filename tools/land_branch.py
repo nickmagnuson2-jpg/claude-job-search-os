@@ -666,41 +666,49 @@ def review_rounds(ledgers: list[Path], branch: str) -> list[str]:
                    if r.get("branch") == branch and r.get("tree") and not r.get("waived")})
 
 
-GRANT_TOPIC = "review-round-cap-extension"
 LAND_OPTION_RE = re.compile(r"^land\b", re.IGNORECASE)
 
 
 def round_cap_grant(main: Path, branch: str, tip: str) -> str | None:
     """The id of an owner question that grants landing `branch` at `tip` past the round cap,
-    or None. Read from the MAIN checkout. Valid only when all hold: an `asked` record whose
-    not_answered.topics holds GRANT_TOPIC and a `resolved` record for the same id; the
-    resolved RULING line still hashes to its line_hash (decision_write's own rule); that
-    line names `<branch> at <sha>` with sha (7+ hex) a prefix of `tip`, so a later commit
-    voids it; and the resolved option equals the option the line names and that option's
-    label text begins with "land"."""
+    or None. Read from the MAIN checkout. Valid only when all hold:
+      - exactly one `asked` event for the id, its record_hash and question_hash verify, and a
+        `resolved` event for it whose record_hash verifies (decision_write's seal predicates);
+      - the resolved RULING line lies under main's data/workstreams/ and still hashes to its
+        line_hash (decision_write.intact_ruling_line);
+      - the option the line names equals the resolved option, and that option's label in the
+        sealed asked event begins with "land";
+      - the line names `<branch> at <sha>`, sha 7+ hex and a prefix of `tip`, so a later commit
+        voids it.
+    No topic is required: `add` writes not_answered.topics only when a curated topic matched,
+    so a plain Q105 question has none (round-grant r1 F3). A question that has one (Q127) is
+    read the same way."""
     p = dw.paths(main)
     events, _ = dw.read_lines(p["questions"]) if p["questions"].is_file() else ([], [])
     events = [e for e in events if isinstance(e, dict)]
+    asked: dict = {}
+    for e in events:
+        if e.get("type") == "asked":
+            asked.setdefault(e.get("id"), []).append(e)
     named = re.compile(r"(?<![\w./-])" + re.escape(branch) + r" at ([0-9a-f]{7,40})(?![0-9a-f])")
-    for q in events:
-        na = q.get("not_answered")
-        if q.get("type") != "asked" or not isinstance(na, dict) \
-                or GRANT_TOPIC not in (na.get("topics") or []):
+    for e in events:
+        if e.get("type") != "resolved" or not dw.record_sealed(e):
             continue
-        for e in (x for x in events if x.get("type") == "resolved" and x.get("id") == q.get("id")):
-            try:
-                line = dw.intact_ruling_line(p, e)
-            except (dw.Refusal, OSError, KeyError, TypeError):
-                line = None
-            m = dw.RULING_RE.match(line or "")
-            if not m or m.group(1) != q["id"] or m.group(2) != e.get("option"):
-                continue
-            labels = {o.group(1): o.group(2) for o in map(dw.OPTION_RE.match, q.get("options") or [])
-                      if o}
-            if not LAND_OPTION_RE.match(labels.get(m.group(2), "")):
-                continue
-            if any(tip.startswith(sha) for sha in named.findall(m.group(3))):
-                return q["id"]
+        qs = asked.get(e.get("id")) or []
+        if len(qs) != 1 or not (dw.record_sealed(qs[0]) and dw.question_sealed(qs[0])):
+            continue
+        try:
+            line = dw.intact_ruling_line(p, e)
+            labels = {o.group(1): o.group(2)
+                      for o in map(dw.OPTION_RE.match, qs[0].get("options") or []) if o}
+        except (dw.Refusal, OSError, KeyError, TypeError):
+            continue
+        m = dw.RULING_RE.match(line or "")
+        if not m or m.group(2) != e.get("option") \
+                or not LAND_OPTION_RE.match(labels.get(m.group(2), "")):
+            continue
+        if any(tip.startswith(sha) for sha in named.findall(m.group(3))):
+            return e["id"]
     return None
 
 
