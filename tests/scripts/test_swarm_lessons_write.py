@@ -647,3 +647,10 @@ def test_add_with_a_disposition_runs_the_close_contract(tmp_path, disp, detail, 
         assert code == 1 and out["action"] == "refused", p.stdout + p.stderr
         f = tmp_path / "output" / "lessons-1202" / "lessons.jsonl"
         assert not f.exists() or not f.read_text(encoding="utf-8").strip()
+
+
+def test_add_keeps_the_form_reason_when_the_form_is_bad(tmp_path):
+    # mutation survivor at 6774595b (cmd_add, `if not bad:`): the contract runs only on a
+    # well-formed disposition, so a malformed one is refused for its form, by name.
+    code, out, p = run(NEW + ["--disposition", "bump", "--detail", "x"], tmp_path)
+    assert code == 1 and any(r.startswith("disposition bump:") for r in out["reasons"]), out

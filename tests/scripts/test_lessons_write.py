@@ -704,3 +704,9 @@ def test_append_row_runs_the_close_contract_on_a_yes(lessons, promoted, ok):
         assert code == 1 and out["action"] == "refused", p.stdout + p.stderr
         assert any("closure contract" in r for r in out["reasons"]), out
         assert lessons.read_text(encoding="utf-8") == before
+
+
+def test_contract_reasons_is_a_list_for_a_cell_that_is_not_a_close():
+    # mutation survivor at 6774595b (_contract_reasons, RETURN_NONE): callers join and test it
+    import lessons_write
+    assert lessons_write._contract_reasons("No") == []
