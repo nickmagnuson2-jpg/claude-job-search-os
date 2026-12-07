@@ -428,6 +428,13 @@ def cmd_append(args: argparse.Namespace) -> None:
     if "|" in surface or "|" in nature or "|" in fix:
         fail("'|' not allowed in fields (breaks table); use '/' or ';'")
     kind = resolve_kind(surface, nature, args.kind)
+    # Only close-stale writes the stale form: it runs the half-life plan and the --expect-plan
+    # digest, and the cell carries neither, so append cannot mint one (Codex 2580.F1, Grok
+    # 2581.F1). Checked before anything is written, so a refusal leaves no ledger behind.
+    if args.fix and is_stale_close(fix):
+        fail("closure contract: a stale close is written only by close-stale. append --fix "
+             "with a RESOLVED (stale: cell would close the row with no half-life check; run "
+             "close-stale, or name the commit that changed the surface file")
 
     # Non-friction guard (D2-H1, 2026-06-01): test-runner output and success
     # stdout get swept in by the auto-log hooks (log_tool_failure.py on a failing
@@ -491,8 +498,7 @@ def cmd_append(args: argparse.Namespace) -> None:
     if args.fix and ls.is_resolved(new_row["fix"]):
         # A closing Fix cell passes the closure contract, as resolve does (Grok 2578.F1).
         import learning_ledger as ll
-        close_kind = "stale" if is_stale_close(new_row["fix"]) else "resolve"
-        why = ll.close_defects("friction", close_kind, {"detail": new_row["fix"],
+        why = ll.close_defects("friction", "resolve", {"detail": new_row["fix"],
                                                         "surface": new_row["surface"]},
                                repo_root=REPO_ROOT)
         if why:

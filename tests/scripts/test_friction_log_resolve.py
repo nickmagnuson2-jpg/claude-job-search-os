@@ -163,3 +163,60 @@ def test_append_with_a_closing_fix_runs_the_contract(tmp_path, surface, fix, ok)
     else:
         assert code != 0 and "closure contract" in json.dumps(out), out
         assert ledger.read_text(encoding="utf-8") == before
+
+
+# ---- Codex 2580.F1, Grok 2581.F1/F2: only close-stale writes the stale form ------------------
+# append --fix used to classify any "RESOLVED <x> (stale:" cell as a stale close, and the stale
+# contract is that form's regex alone, so append could close a due row with no half-life check.
+
+STALE_FORMS = [
+    "RESOLVED 2026-12-07 (stale: half-life MACHINERY 60d, last fire 2026-08-01)",  # production
+    "RESOLVED 2026-12-07 (stale: half-life MACHINERY 60d, no dated fire)",        # production
+    "RESOLVED 2026-12-07 (stale: fabricated",                                     # malformed
+    f"RESOLVED {FIXED_FRICTION_LOG} (stale: x)",       # a surface-changing sha in the date slot
+    "   RESOLVED 2026-12-07 (stale: leading spaces)",                             # whitespace
+]
+
+
+@pytest.mark.parametrize("fix", STALE_FORMS)
+def test_append_refuses_a_stale_form_fix_on_a_new_row(tmp_path, fix):
+    ledger = tmp_path / "friction-log.md"
+    ledger.write_text(LEDGER_SEED, encoding="utf-8")
+    before = ledger.read_text(encoding="utf-8")
+    code, out = _run(ledger, "append", "friction_log.py", "an invented failure for this test",
+                     "--fix", fix)
+    assert code != 0 and "close-stale" in json.dumps(out), out
+    assert ledger.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize("fix", STALE_FORMS)
+def test_append_refuses_a_stale_form_fix_on_a_matched_row(tmp_path, fix):
+    """The re-fire path: the open seed row would be updated in place and closed."""
+    ledger = tmp_path / "friction-log.md"
+    ledger.write_text(LEDGER_SEED, encoding="utf-8")
+    before = ledger.read_text(encoding="utf-8")
+    code, out = _run(ledger, "append", "pipeline_staleness.py",
+                     "command not found: python interpreter missing", "--fix", fix)
+    assert code != 0 and "close-stale" in json.dumps(out), out
+    assert ledger.read_text(encoding="utf-8") == before
+
+
+def test_append_refuses_a_stale_form_fix_on_a_missing_ledger(tmp_path):
+    """A refused append does not create the ledger either."""
+    ledger = tmp_path / "friction-log.md"
+    code, out = _run(ledger, "append", "friction_log.py", "an invented failure for this test",
+                     "--fix", STALE_FORMS[0])
+    assert code != 0 and "close-stale" in json.dumps(out), out
+    assert not ledger.exists()
+
+
+@pytest.mark.parametrize("fix", [
+    "RESOLVED 2026-12-07: fixed in 6774595b (stale: no)",   # resolve form, sha changed the file
+    "used close-stale (stale: later)",                      # not a close at all
+])
+def test_append_accepts_a_fix_that_is_not_the_stale_form(tmp_path, fix):
+    ledger = tmp_path / "friction-log.md"
+    ledger.write_text(LEDGER_SEED, encoding="utf-8")
+    code, out = _run(ledger, "append", "friction_log.py", "an invented failure for this test",
+                     "--fix", fix)
+    assert code == 0, out
