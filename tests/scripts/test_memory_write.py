@@ -630,3 +630,32 @@ def test_bump_from_lessons_refuses_to_write_when_the_switch_is_off(mem, swarm, m
     out = json.loads(capsys.readouterr().out)
     assert out["action"] == "refused" and "not enabled" in out["reasons"][0]
     assert text(mem) == before
+
+
+# ---- swarm-120626c S1: close_refusal returns [] whenever the write leaves no close to judge ----
+# (mutation survivors at 0d26dc50, lines 141-152: no test reached these branches)
+
+sys.path.insert(0, str(REPO / "tools"))
+
+CLOSED_BAD = RULE.replace("promoted: no", "promoted: skill")   # a skill close with no step
+
+
+@pytest.mark.parametrize("body,updates,why", [
+    (CLOSED_BAD, {"last_cited": "2026-12-01"}, "no close key in the update"),
+    (None, {"promoted": "skill"}, "the file cannot be read"),
+    ("no frontmatter here\n", {"promoted": "skill"}, "the frontmatter has a defect"),
+    (RULE, {"promoted": "no"}, "the rule stays open"),
+])
+def test_s1_close_refusal_is_an_empty_list_when_there_is_no_close_to_judge(mem, body, updates,
+                                                                            why):
+    import memory_write as mw
+    path = mem / "feedback_s1_case.md"
+    if body is not None:
+        path.write_text(body, encoding="utf-8")
+    assert mw.close_refusal(path, updates, mem) == [], why
+
+
+def test_s1_close_refusal_judges_a_close_the_update_makes(mem):
+    import memory_write as mw
+    why = mw.close_refusal(mem / "feedback_example_rule.md", {"promoted": "skill"}, mem)
+    assert why and all(w.startswith("closure contract: ") for w in why)

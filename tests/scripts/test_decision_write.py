@@ -2047,3 +2047,11 @@ def test_s1_an_unexpected_exception_prints_one_json_line_and_exits_2(main, capsy
     assert rc == 2 and data["status"] == "error" and data["code"] == "crash", out
     assert type(exc).__name__ in data["message"]
     assert out.strip().count("\n") == 0, out
+
+
+def test_s1_set_close_outcome_on_a_question_with_no_candidate_is_refused_by_name(main, capsys):
+    # mutation survivor at 0d26dc50 (cmd_set_close_outcome, `if not cands:`): without the
+    # check the call crashed on cands[0], which the crash handler turns into code crash.
+    code, data, out, _ = run(main, "set-close-outcome", "Q99", "--close-kind", "gate",
+                             capsys=capsys)
+    assert code == 1 and data["code"] == "no_candidate", out

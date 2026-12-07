@@ -424,3 +424,78 @@ def test_s1_an_ambiguous_resolve_writes_nothing_and_exits_nonzero(ledger, query)
     assert out.get("action") == "ambiguous", out
     assert code != 0, out
     assert ledger.read_bytes() == before
+
+
+# ---- swarm-120626c S1: --retag-file refusals each name their cause (mutation survivors at
+# 0d26dc50 in load_retags and retag_rows: the tests reached none of these branches by name)
+
+def _retag_raw(tmp_path, text):
+    ledger = tmp_path / "friction-log.md"
+    ledger.write_text(KINDED, encoding="utf-8")
+    f = tmp_path / "retag.jsonl"
+    f.write_text(text, encoding="utf-8")
+    before = ledger.read_bytes()
+    code, out = run(ledger, "migrate-kinds", "--dry-run", "--retag-file", str(f))
+    return ledger, f, before, code, out
+
+
+ROW = json.dumps({**GIZMO, "from": "friction", "to": "not-friction"})
+
+
+@pytest.mark.parametrize("text,needle", [
+    ("not json\n", "is not one JSON object"),
+    ('["a list"]\n', "needs string fields"),
+    (json.dumps({**GIZMO, "from": "friction"}) + "\n", "needs string fields"),
+    (json.dumps({**GIZMO, "from": "friction", "to": "no-such-kind"}) + "\n",
+     "from and to must be one of"),
+    ("\n\n", "lists no row to retag"),
+])
+def test_s1_a_bad_retag_file_is_refused_by_name(tmp_path, text, needle):
+    ledger, f, before, code, out = _retag_raw(tmp_path, text)
+    assert code == 1 and needle in out.get("message", ""), out
+    assert ledger.read_bytes() == before
+
+
+def test_s1_a_blank_line_in_the_retag_file_is_skipped(tmp_path):
+    ledger, f, before, code, out = _retag_raw(tmp_path, "\n" + ROW + "\n\n")
+    assert code == 0 and out["listed"] == 1 and out["would_change"] == 1, out
+
+
+def test_s1_the_dry_run_names_a_row_whose_kind_changed_and_counts_no_change(tmp_path):
+    ledger, f, before, code, out = _retag_raw(
+        tmp_path, json.dumps({**GIZMO, "from": "harness", "to": "not-friction"}) + "\n")
+    assert code == 0 and out["would_change"] == 0, out
+    assert "its kind is 'friction', not 'harness'" in out["unapplied"][0]["why"]
+    rc, out2 = run(ledger, "migrate-kinds", "--apply", "--retag-file", str(f),
+                   "--expect-sha", out["sha256"])
+    assert rc == 1 and "cannot be applied" in out2["message"], out2
+
+
+def test_s1_apply_without_expect_sha_is_refused_by_name(tmp_path):
+    ledger, f, before, code, out = _retag_raw(tmp_path, ROW + "\n")
+    rc, out2 = run(ledger, "migrate-kinds", "--apply", "--retag-file", str(f))
+    assert rc == 1 and "--apply needs --expect-sha" in out2["message"], out2
+    assert ledger.read_bytes() == before
+
+
+def test_s1_a_retag_to_the_kind_it_already_has_changes_nothing_and_exits_nonzero(tmp_path):
+    ledger, f, before, code, out = _retag_raw(
+        tmp_path, json.dumps({**GIZMO, "from": "friction", "to": "friction"}) + "\n")
+    assert code == 0 and out["would_change"] == 0, out
+    rc, out2 = run(ledger, "migrate-kinds", "--apply", "--retag-file", str(f),
+                   "--expect-sha", out["sha256"])
+    assert rc == 1 and "no row would change" in out2["message"], out2
+    assert ledger.read_bytes() == before
+
+
+def test_s1_a_rewrite_that_changes_more_than_the_kind_is_refused(tmp_path, monkeypatch):
+    import argparse
+    import friction_log as fl
+    ledger, f, before, code, out = _retag_raw(tmp_path, ROW + "\n")
+    monkeypatch.setattr(fl, "LEDGER", ledger)
+    monkeypatch.setattr(fl, "with_kind", lambda raw, kind: raw.replace("gizmo test", "gadget test"))
+    args = argparse.Namespace(retag_file=str(f), dry_run=False, expect_sha=out["sha256"])
+    with pytest.raises(SystemExit) as e:
+        fl.retag_rows(args)
+    assert e.value.code == 1
+    assert ledger.read_bytes() == before

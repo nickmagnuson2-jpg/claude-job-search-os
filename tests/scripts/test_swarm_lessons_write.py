@@ -613,3 +613,13 @@ def test_s1_refusal_prints_the_form_to_use(tmp_path, over, needle):
     code, out, p = run(argv, tmp_path)
     assert code == 1 and out["action"] == "refused", p.stdout + p.stderr
     assert any(needle in r for r in out["reasons"]), out
+
+
+def test_s1_dispose_runs_the_contract_only_on_a_well_formed_disposition(tmp_path):
+    # mutation survivor at 0d26dc50 (dispose, `if not reasons:`): a malformed disposition is
+    # refused for its form alone; the closure contract's reasons are not added on top.
+    _seeded(tmp_path)
+    out = _dispose_direct(tmp_path, session="Not A Session", kind="skill",
+                          detail='.claude/skills/nope/SKILL.md "some step text that is long"')
+    assert out["action"] == "refused"
+    assert len(out["reasons"]) == 1 and "name-ref" in out["reasons"][0], out
