@@ -535,3 +535,102 @@ def test_swarm_lessons_dispose_runs_the_contract(tmp_path, kind, detail, code):
     res = sw.dispose(tmp_path, "1206", 1, "proj-a1-abc123", kind, detail,
                      memory_dir=tmp_path / "mem")
     assert (res["action"] == "disposed") == (code == 0), res
+
+
+# ---- swarm-120626c S1: tests for the learning_ledger mutation survivors at 0d26dc50
+
+def test_a_quoted_file_found_only_in_the_memory_tier_closes(world):
+    """_roots adds memory_dir: a fixed close quoting a rule file that lives only there passes."""
+    (world["mem"] / "feedback_only_here.md").write_text(
+        "---\nname: x\n---\nThe sentence that only the memory tier holds.\n", encoding="utf-8")
+    why = ll.close_defects("swarm-lessons", "fixed",
+                           {"detail": 'feedback_only_here.md "sentence that only the memory tier"'},
+                           repo_root=world["root"], memory_dir=world["mem"])
+    assert why == [], why
+
+
+@pytest.mark.parametrize("which", ["memory-is-repo", "memory-is-own-dir"])
+def test_roots_lists_each_directory_once(world, which):
+    mem = world["root"] if which == "memory-is-repo" else world["mem"]
+    keys = [str(p.resolve()) for p in ll._roots(world["root"], mem)]
+    assert len(keys) == len(set(keys)), keys
+    assert str(Path(mem).resolve()) in keys
+
+
+@pytest.mark.parametrize("spelling", ["tilde", "absolute"])
+def test_a_skill_close_may_name_the_skills_home_by_its_prefix(world, tmp_path, monkeypatch,
+                                                               spelling):
+    home = tmp_path / "home-skills"
+    (home / "demo2").mkdir(parents=True)
+    (home / "demo2" / "SKILL.md").write_text(SKILL, encoding="utf-8")
+    monkeypatch.setattr(ls, "SKILLS_HOME", home)
+    prefix = "~/.claude/skills/" if spelling == "tilde" else f"{home}/"
+    why = ll.close_defects("swarm-lessons", "skill",
+                           {"detail": f'{prefix}demo2/SKILL.md "Read the voice reference before"'},
+                           repo_root=world["root"], memory_dir=world["mem"])
+    assert why == [], why
+
+
+@pytest.mark.parametrize("name", ["helper_note.py", "other_helper.py"])
+def test_a_bare_pointer_name_resolves_in_the_memory_tier(world, name):
+    """A bare .py name is read as tools/<name> by _resolve_path; the memory-tier rescue in
+    _pointer_defects is what keeps a bare file that lives only in memory_dir from reading missing."""
+    (world["mem"] / name).write_text("x = 1\n", encoding="utf-8")
+    why = ll.close_defects("rulings", "pointer", {"detail": name}, repo_root=world["root"],
+                           memory_dir=world["mem"])
+    assert why == [], why
+
+
+def test_only_a_promoted_lessons2_row_is_checked_by_the_contract(world):
+    root = world["root"]
+    (root / "memory").mkdir(exist_ok=True)
+    (root / "memory" / "lessons.md").write_text(
+        "# Lessons\n\n## Section 2\n\n| Pattern | Rule | Occurrences | Promoted | Date |\n"
+        "|---|---|---|---|---|\n| Invented pattern beta | Invented rule | 3 | Yes | 2026-11-02 |\n",
+        encoding="utf-8")
+    dry = ll.contract_dry_run(root, world["mem"])
+    l2 = dry["lanes"]["lessons-2"]
+    assert l2["closed"] == 1 and l2["reopen"] == 1, l2
+
+
+@pytest.mark.parametrize("reason,key", [
+    ("commit 2f8839f6aa does not change demo_tool.py", "commit <sha> does not change <path>"),
+    ("quoted text 'abc' does not appear in 12 x", "quoted text <v> does not appear in N x"),
+    ("reason under 20 characters", "reason under N characters"),
+])
+def test_reason_key_blanks_the_particulars(reason, key):
+    assert ll._reason_key(reason) == key
+
+
+@pytest.mark.parametrize("ref,is_jsonl", [
+    ("output/lessons-1206/lessons.jsonl:3", True),
+    ("output/lessons-1206/notes.md#3", False),
+    ("output/lessons-1206/lessons.jsonl", False),
+])
+def test_jm_ref_is_jsonl(ref, is_jsonl):
+    assert ll.jm_ref_is_jsonl(ref) is is_jsonl
+
+
+def _dispose(tmp_path, ref, session, capsys):
+    rc = ll.dispose_main(["--lane", "swarm-lessons", "--ref", ref, "--disposition", "skill",
+                          "--detail", "the outreach skill now covers it", "--session", session,
+                          "--repo-root", str(tmp_path), "--memory-dir", str(tmp_path / "mem")])
+    lines = capsys.readouterr().out.strip().splitlines()
+    return rc, json.loads(lines[-1])
+
+
+@pytest.mark.parametrize("ref", ["output/lessons-1206/notes.md#1",
+                                 "output/lessons-1206/other-notes.md#2"])
+def test_dispose_a_markdown_ref_runs_the_contract_and_exits_1(tmp_path, capsys, ref):
+    rc, out = _dispose(tmp_path, ref, "proj-a1-abc123", capsys)
+    assert rc == 1 and out["action"] == "refused"
+    assert any("names no path" in r for r in out["reasons"]), out
+
+
+def test_dispose_a_jsonl_ref_leaves_the_contract_to_the_jsonl_writer(tmp_path, capsys):
+    """dispose_main does not run close_defects itself on a jsonl ref, so a bad session is the
+    refusal it reports (sw.dispose, never reached here, runs the contract)."""
+    rc, out = _dispose(tmp_path, "output/lessons-1206/lessons.jsonl:1", "x", capsys)
+    assert rc == 1
+    assert [r for r in out["reasons"] if "session" in r] and not [
+        r for r in out["reasons"] if "names no path" in r], out
