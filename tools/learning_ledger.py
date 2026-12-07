@@ -132,7 +132,7 @@ def disposition_defects(kind: str, detail: str) -> list[str]:
 #              surface file (friction resolve)
 #   stale      the close-stale form (owner ruling 2026-11-25)                    terminal
 #   terminal   memory `terminal: yes` (unchanged by this contract)               terminal
-CONTRACT_READER = False   # the reader check; switched on only after the owner's go (item 5)
+CONTRACT_READER = True    # the reader check; on since swarm-120726a S1 (drain answer (1), 2026-12-07)
 CLOSE_CLASSES = ("promoted", "memory", "pointer", "terminal", "unclassified")
 CLOSE_CONTRACTS = {
     "memory": {**{t: "gate" for t in ("hook", "script", "schema")},

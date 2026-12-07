@@ -392,10 +392,9 @@ def _ledger_repo(world):
     return root
 
 
-def test_reader_check_off_by_default_changes_nothing(world):
+def test_reader_check_off_changes_nothing(world):
     root = _ledger_repo(world)
-    assert ll.CONTRACT_READER is False
-    off = ll.collect(root, world["mem"])
+    off = ll.collect(root, world["mem"], contract=False)
     assert off["lanes"]["friction"]["due"] == 1
     assert off["lanes"]["memory"]["due"] == 0
     assert all("_close" not in r for r in off["records"])
@@ -404,10 +403,10 @@ def test_reader_check_off_by_default_changes_nothing(world):
 
 def test_reader_check_on_reopens_failing_closes_as_due(world):
     root = _ledger_repo(world)
-    off = ll.collect(root, world["mem"])
+    off = ll.collect(root, world["mem"], contract=False)
     on = ll.collect(root, world["mem"], contract=True)
     dry = ll.contract_dry_run(root, world["mem"])
-    assert dry["reopen"] == 2 and dry["contract_reader"] is False
+    assert dry["reopen"] == 2 and dry["contract_reader"] is True
     assert on["due_total"] - off["due_total"] == dry["reopen"]
     reopened = {r["ref"] for r in on["records"] if r["due"]} - {
         r["ref"] for r in off["records"] if r["due"]}
@@ -420,6 +419,32 @@ def test_reader_check_on_reopens_failing_closes_as_due(world):
     assert mem["pointer"] == 1 and mem["promoted"] == 0
     assert on["lanes"]["friction"]["terminal"] == 1
     assert all("_close" not in r for r in on["records"])
+
+
+# Switch-on (swarm-120726a S1, Do (7)): the default call is the contract-on call. Rows, one per
+# failing close shape: a close-stale Fix cell with no fix commit (RULING Q132), a rulings close
+# with no close kind (RULING Q136), a memory parked-by pointer with a date alone (RULING Q125).
+SWITCH_ON_ROWS = [
+    ("friction", "demo_tool.py:2026-12-01",
+     ("stale", {"detail": "RESOLVED 2026-11-25 (stale: half-life MACHINERY 14d, last fire "
+                          "2026-11-01)", "surface": "demo_tool.py"})),
+    ("rulings", "questions.jsonl:Q900", (None, {"detail": "A: park it"})),
+    ("memory", "feedback_parked.md",
+     ("parked", {"detail": "parked by 2026-12-06",
+                 "fields": {"promoted": "parked by 2026-12-06"}})),
+]
+
+
+@pytest.mark.parametrize("lane,ref,close", SWITCH_ON_ROWS, ids=[r[1] for r in SWITCH_ON_ROWS])
+def test_collect_reads_a_failing_close_as_due_by_default(world, monkeypatch, lane, ref, close):
+    assert ll.CONTRACT_READER is True
+    rec = {"lane": lane, "ref": ref, "what": "x", "when": "2026-12-01", "due": False,
+           "disposition": "promoted", "evidence": "", "_close": close}
+    monkeypatch.setattr(ll, "_read_all", lambda *a, **k: [dict(rec)])
+    got = ll.collect(world["root"], world["mem"])
+    r = got["records"][0]
+    assert r["due"] is True and r["evidence"].startswith("contract: "), r
+    assert ll.collect(world["root"], world["mem"], contract=False)["records"][0]["due"] is False
 
 
 def test_dry_run_lists_each_reopen_with_its_reason(world):
