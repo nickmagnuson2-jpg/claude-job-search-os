@@ -348,6 +348,8 @@ def main(argv=None) -> int:
     else:
         for row in out:
             print(json.dumps(row))
+    if a.cmd == "backfill-launches" and out["skipped"]:
+        return 1      # a launch it saw and did not write: the run is not complete
     return 0
 
 

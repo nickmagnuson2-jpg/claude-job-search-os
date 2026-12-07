@@ -310,8 +310,9 @@ def test_backfill_skips_a_launch_prompt_with_no_timestamp_and_goes_on(tmp_path):
     assert res["skipped"] == [{"transcript": str(proj / "a.jsonl"), "line": 2,
                                "reason": "launch prompt has no timestamp"}]
     assert [r["section"] for r in se.read(tmp_path, "launch")] == ["L5"]
+    # A launch seen and not written fails the command, after its counts are printed.
     assert se.main(["--root", str(tmp_path), "backfill-launches", "--since", "2026-12-01",
-                    "--project-dir", str(proj), "--json"]) == 0
+                    "--project-dir", str(proj), "--json"]) == 1
 
 
 # ------------------------------------------------------------------ the rulings reader
