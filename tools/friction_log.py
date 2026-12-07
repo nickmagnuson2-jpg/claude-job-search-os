@@ -569,8 +569,19 @@ def cmd_resolve(args: argparse.Namespace) -> None:
             "rows": [m[1] for m in matches[:5]]})
 
     best = matches[0][1]
+    if is_resolved(best["fix"]):
+        fail(f"the row is already resolved, so resolve would change nothing: {best['fix'][:80]}")
     today = str(date.today())
     resolved_fix = f"{RESOLVED_PREFIX} {today}: {note}" if note else f"{RESOLVED_PREFIX} {today}"
+    import learning_ledger as ll   # the closure contract (RULING Q122)
+    why = ll.close_defects("friction", "resolve", {"detail": resolved_fix,
+                                                   "surface": best["surface"]},
+                           repo_root=REPO_ROOT)
+    if why:
+        fail("closure contract: " + "; ".join(why) + ". Resolve with --note naming the commit "
+             "that fixed the surface file, e.g. --note 'fixed in <sha>'; a row with no code fix "
+             "leaves by an owner-approved kind change (migrate-kinds --retag-file), never by "
+             "resolve")
     updated = {k: v for k, v in best.items() if not k.startswith("_")}
     updated["fix"] = resolved_fix
 

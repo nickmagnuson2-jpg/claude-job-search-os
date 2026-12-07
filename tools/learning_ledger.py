@@ -290,6 +290,12 @@ def _git(root: Path, *args: str) -> str | None:
     return r.stdout if r.returncode == 0 else None
 
 
+def _git_root(root: Path) -> Path:
+    """`root` when it is a git checkout, else this tool's own repo: a sha names the same commit
+    in every checkout of the repo, so a lessons root that is not one still resolves it."""
+    return root if _git(root, "rev-parse", "--git-dir") is not None else REPO_ROOT
+
+
 def _commits(detail: str, root: Path) -> list[str]:
     """The shas in the detail that git resolves to a commit, full length."""
     out = []
@@ -371,7 +377,7 @@ def close_defects(lane: str, kind, record: dict, *, repo_root: Path | None = Non
         return [f"close kind {kind!r} is not one of {known} for lane {lane}"]
     detail = str(record.get("detail") or "").strip()
     roots = _roots(repo_root, memory_dir)
-    root = Path(repo_root) if repo_root is not None else REPO_ROOT
+    root = _git_root(Path(repo_root) if repo_root is not None else REPO_ROOT)
     if contract == "terminal":
         return []
     if contract == "stale":
@@ -1267,6 +1273,10 @@ OTHER_WRITERS = {
 }
 
 
+def jm_ref_is_jsonl(ref: str) -> bool:
+    return bool(re.fullmatch(r"output/lessons-([0-9a-z]+)/lessons\.jsonl:(\d+)", ref))
+
+
 def dispose_main(argv: list[str]) -> int:
     """learning_ledger.py dispose --lane swarm-lessons --ref REF --disposition K --detail D
     --session X [--repo-root R]. A jsonl ref (`output/lessons-S/lessons.jsonl:N`) goes through
@@ -1298,6 +1308,12 @@ def dispose_main(argv: list[str]) -> int:
     bad = disposition_defects(a.disposition, a.detail)
     if bad:
         return refuse(*bad)
+    if not jm_ref_is_jsonl(a.ref):   # a jsonl ref goes through sw.dispose, which runs it
+        import memory_write
+        bad = close_defects("swarm-lessons", a.disposition, {"detail": a.detail},
+                            repo_root=root, memory_dir=a.memory_dir or memory_write.default_memory_dir())
+        if bad:
+            return refuse(*bad)
     form = sw.session_form_defect({"session": a.session})
     if form:
         return refuse(form)

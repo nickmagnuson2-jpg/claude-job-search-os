@@ -63,7 +63,7 @@ def text(mem):
 # ------------------------------------------------------------------ tripwire
 
 @pytest.mark.parametrize("value", [None, "0", ""])
-@pytest.mark.parametrize("cmd", [["set", "feedback_example_rule.md", "promoted=hook, 2026-11-22"],
+@pytest.mark.parametrize("cmd", [["set", "feedback_example_rule.md", "promoted=partial -- hook, 2026-11-22"],
                                  ["bump", "feedback_example_rule.md", "--fire", "2026-11-22: seen"]])
 def test_refuses_without_claudecode(mem, cmd, value):
     code, out, _ = run(cmd, mem, claudecode=value)
@@ -93,12 +93,12 @@ def test_set_refuses_occurrences_even_beside_a_valid_key(mem):
 
 
 def test_set_valid_promoted_writes_through_validator(mem):
-    code, out, p = run(["set", "feedback_example_rule.md", "promoted=hook, 2026-11-22"], mem)
+    code, out, p = run(["set", "feedback_example_rule.md", "promoted=partial -- hook, 2026-11-22"], mem)
     assert code == 0, p.stdout + p.stderr
     assert out["action"] == "set"
-    assert out["set"] == {"promoted": "hook, 2026-11-22"}
+    assert out["set"] == {"promoted": "partial -- hook, 2026-11-22"}
     new = text(mem)
-    assert "promoted: hook, 2026-11-22" in new or "promoted: 'hook, 2026-11-22'" in new
+    assert "partial -- hook, 2026-11-22" in new
     assert "occurrences: 2" in new
     assert new.endswith("**Rule:** an invented rule.\n")
 
@@ -185,7 +185,7 @@ def test_bump_requires_fire(mem):
 # ------------------------------------------------------------------ file resolution
 
 def test_missing_file_is_refused(mem):
-    code, out, _ = run(["set", "feedback_absent.md", "promoted=hook, 2026-11-22"], mem)
+    code, out, _ = run(["set", "feedback_absent.md", "promoted=partial -- hook, 2026-11-22"], mem)
     assert code == 1
     assert out["reasons"] == [f"no such file: {mem / 'feedback_absent.md'}"]
 
@@ -195,10 +195,10 @@ def test_a_path_is_used_as_given(mem, tmp_path):
     other.mkdir()
     (other / "feedback_example_rule.md").write_text(RULE, encoding="utf-8")
     code, out, p = run(["set", str(other / "feedback_example_rule.md"),
-                        "promoted=hook, 2026-11-22"], mem)
+                        "promoted=partial -- hook, 2026-11-22"], mem)
     assert code == 0, p.stdout + p.stderr
     assert text(mem) == RULE
-    assert "hook, 2026-11-22" in (other / "feedback_example_rule.md").read_text(encoding="utf-8")
+    assert "partial -- hook, 2026-11-22" in (other / "feedback_example_rule.md").read_text(encoding="utf-8")
 
 
 def test_default_memory_dir_is_the_main_checkouts_live_tier():
@@ -217,10 +217,10 @@ def test_a_home_relative_path_is_expanded(mem, tmp_path):
     env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
     env.update({"CLAUDECODE": "1", "HOME": str(home), "PYTHONIOENCODING": "utf-8"})
     p = subprocess.run([sys.executable, str(SCRIPT), "--memory-dir", str(mem), "set",
-                        "~/notes/feedback_example_rule.md", "promoted=hook, 2026-11-22"],
+                        "~/notes/feedback_example_rule.md", "promoted=partial -- hook, 2026-11-22"],
                        capture_output=True, text=True, env=env, timeout=60)
     assert p.returncode == 0, p.stdout + p.stderr
-    assert "hook, 2026-11-22" in (home / "notes" / "feedback_example_rule.md").read_text(encoding="utf-8")
+    assert "partial -- hook, 2026-11-22" in (home / "notes" / "feedback_example_rule.md").read_text(encoding="utf-8")
     assert text(mem) == RULE
 
 

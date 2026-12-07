@@ -48,7 +48,7 @@ def ledger(tmp_path):
 def test_resolve_updates_fix_without_incrementing_count(ledger):
     code, payload = _run(ledger, "resolve", "pipeline_staleness.py",
                           "command not found python interpreter",
-                          "--note", "doc sweep to python3 + hook built")
+                          "--note", "doc sweep to python3 + hook built, d2c659e0")
     assert code == 0
     assert payload["status"] == "ok"
     assert payload["action"] == "resolved"
@@ -80,7 +80,7 @@ def test_resolve_ambiguous_does_not_write(ledger):
 
 def test_list_unresolved_excludes_resolved_rows(ledger):
     _run(ledger, "resolve", "pipeline_staleness.py",
-         "command not found python interpreter", "--note", "fixed")
+         "command not found python interpreter", "--note", "fixed in d2c659e0")
     code, payload = _run(ledger, "list", "--unresolved")
     assert code == 0
     natures = [r["nature"] for r in payload["rows"]]
@@ -96,12 +96,14 @@ def test_resolve_accepts_a_verbatim_excerpt_of_a_long_nature(tmp_path):
                    "command segment and blocked the whole call; " + " ".join(
                        f"padding{i}word" for i in range(40)))
     p = tmp_path / "friction-log.md"
-    p.write_text(LEDGER_SEED + f"| 2026-09-17 | check_x.py | {long_nature} | split calls | 3 | — |\n",
+    # The surface is a real tool and the note a real commit that changed it: the closure
+    # contract (RULING Q122) refuses a resolve whose sha does not change the surface file.
+    p.write_text(LEDGER_SEED + f"| 2026-09-17 | friction_log.py | {long_nature} | split calls | 3 | — |\n",
                  encoding="utf-8")
-    code, payload = _run(p, "resolve", "check_x.py", "False positive on a compound Bash call",
-                         "--note", "fixed")
+    code, payload = _run(p, "resolve", "friction_log.py", "False positive on a compound Bash call",
+                         "--note", "fixed in 2f8839f6")
     assert code == 0 and payload["action"] == "resolved"
-    assert "check_x.py" in payload["matched"]
+    assert "friction_log.py" in payload["matched"]
     assert "RESOLVED" in p.read_text(encoding="utf-8").splitlines()[-1]
 
 

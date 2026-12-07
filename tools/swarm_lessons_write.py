@@ -299,6 +299,9 @@ def dispose(root: Path, swarm: str, line: int, session: str, kind: str, detail: 
         reasons.append(form)
     if not SWARM_RE.match(swarm or ""):
         reasons.append(f"swarm: {swarm!r} is not a folder suffix like 1129b")
+    if not reasons:     # the closure contract (RULING Q122), on a well-formed disposition
+        reasons += ll.close_defects("swarm-lessons", kind, {"detail": detail}, repo_root=root,
+                                    memory_dir=memory_dir or _default_memory_dir())
     if reasons:
         return {"action": "refused", "reasons": reasons}
     if kind == ll.DISPOSITION_BUMP:

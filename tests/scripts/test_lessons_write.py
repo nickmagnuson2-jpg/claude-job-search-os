@@ -61,17 +61,18 @@ def lines_of(f):
 # ------------------------------------------------------------------ set-promoted
 
 def test_set_promoted_rewrites_only_that_cell_on_a_long_row(lessons):
-    code, out, p = run(["set-promoted", "Invented pattern alpha", "Yes: encoded (voice guide, 2026-11-22)"], lessons)
+    code, out, p = run(["set-promoted", "Invented pattern alpha", "Yes: tools/lessons_write.py \"set-promoted <row-match> <value>\""], lessons)
     assert code == 0, p.stdout + p.stderr
     assert out["action"] == "set-promoted"
     assert out["old"] == "No"
-    assert out["new"] == "Yes: encoded (voice guide, 2026-11-22)"
+    assert out["new"] == "Yes: tools/lessons_write.py \"set-promoted <row-match> <value>\""
     before, after = LESSONS.split("\n"), lines_of(lessons)
     changed = [i for i, (a, b) in enumerate(zip(before, after)) if a != b]
     assert len(before) == len(after)
     assert changed == [out["line"] - 1]
     assert after[changed[0]] == (f"| Invented pattern alpha about a nudge to Casey Doe at Acme {LONG} | "
-                                 "Invented rule alpha | 1 | Yes: encoded (voice guide, 2026-11-22) | 2026-11-01 |")
+                                 "Invented rule alpha | 1 | Yes: tools/lessons_write.py \"set-promoted <row-match> <value>\" "
+                                 "| 2026-11-01 |")
 
 
 def test_set_promoted_refuses_a_bad_token(lessons):
@@ -321,7 +322,7 @@ def test_repair_row_refusals(broken, kw, needle):
 
 def test_set_promoted_keeps_the_file_mode(lessons):
     lessons.chmod(0o640)
-    code, _, _ = run(["set-promoted", "Invented pattern alpha", "Yes"], lessons)
+    code, _, _ = run(["set-promoted", "Invented pattern alpha", "Yes: tools/lessons_write.py \"set-promoted <row-match> <value>\""], lessons)
     assert code == 0
     assert oct(lessons.stat().st_mode & 0o777) == "0o640"
 
@@ -356,7 +357,7 @@ def test_a_superseded_pointer_to_a_main_only_path_is_accepted_from_a_worktree(le
 
 def test_set_promoted_with_the_current_sha_writes(lessons):
     sha = hashlib.sha256(lessons.read_bytes()).hexdigest()
-    code, out, p = run(["set-promoted", "Invented pattern alpha", "Yes", "--expect-sha", sha], lessons)
+    code, out, p = run(["set-promoted", "Invented pattern alpha", "Yes: tools/lessons_write.py \"set-promoted <row-match> <value>\"", "--expect-sha", sha], lessons)
     assert code == 0, p.stdout + p.stderr
     assert out["sha256_before"] == sha
 
@@ -374,7 +375,7 @@ def test_set_promoted_with_a_stale_sha_is_refused(lessons):
 
 
 def test_set_promoted_without_expect_sha_still_writes(lessons):
-    code, out, _ = run(["set-promoted", "Invented pattern alpha", "Yes"], lessons)
+    code, out, _ = run(["set-promoted", "Invented pattern alpha", "Yes: tools/lessons_write.py \"set-promoted <row-match> <value>\""], lessons)
     assert code == 0
     assert "sha256_before" in out
 
@@ -618,8 +619,8 @@ def _calls(lw, path):
     return {
         "bump": lambda: lw.bump(path, "Invented pattern alpha", "nudge again, 2026-11-25", sha),
         "bump-no-sha": lambda: lw.bump(path, "Invented pattern alpha", "nudge again, 2026-11-25"),
-        "set-promoted": lambda: lw.set_promoted(path, "Invented pattern alpha", "Yes", sha),
-        "set-promoted-no-sha": lambda: lw.set_promoted(path, "Invented pattern alpha", "Yes"),
+        "set-promoted": lambda: lw.set_promoted(path, "Invented pattern alpha", "Yes: tools/lessons_write.py \"set-promoted <row-match> <value>\"", sha),
+        "set-promoted-no-sha": lambda: lw.set_promoted(path, "Invented pattern alpha", "Yes: tools/lessons_write.py \"set-promoted <row-match> <value>\""),
         "repair-row": lambda: lw.repair_row(path, lines.index(BROKEN) + 1, sha, BROKEN, FIXED),
         "append-row": lambda: lw.append_row(path, ["Invented pattern omega", "rule", "1",
                                                    "No", "2026-11-25"]),

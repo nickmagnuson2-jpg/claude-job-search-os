@@ -166,8 +166,9 @@ def test_a_legacy_row_takes_the_new_events_kind(ledger):
 
 
 def test_resolve_keeps_the_kind(ledger):
-    run(ledger, "append", "doohickey.py", "doohickey parser rejects a valid flag", "--kind", "harness")
-    code, out = run(ledger, "resolve", "doohickey.py", "doohickey parser rejects", "--note", "done")
+    run(ledger, "append", "friction_log.py", "doohickey parser rejects a valid flag", "--kind", "harness")
+    code, out = run(ledger, "resolve", "friction_log.py", "doohickey parser rejects", "--note",
+                    "fixed in 2f8839f6")
     assert out["action"] == "resolved"
     row = next(r for r in rows(ledger) if "doohickey parser" in r)
     assert kind_cell(row) == "harness"

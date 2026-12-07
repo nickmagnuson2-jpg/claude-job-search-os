@@ -212,6 +212,12 @@ def set_promoted(path: Path, match: str, value: str, expect_sha: str | None = No
     new_cells = list(cells)
     new_cells[PROMOTED_CELL] = value.strip()
     reasons = validate_cells(new_cells)
+    import learning_ledger as ll   # the closure contract (RULING Q122): a Yes names its proof
+    if not reasons and ll._disposition(value) == ll.DISPOSITION_DONE:
+        from vault_paths import main_checkout
+        reasons = [f"closure contract: {w}" for w in ll.close_defects(
+            "lessons-2", "promoted", {"detail": value.strip()},
+            repo_root=main_checkout(Path(__file__).resolve().parents[1]), memory_dir=memory_dir())]
     if reasons:
         raise Refused(reasons)
     lines[i] = format_row(new_cells)
