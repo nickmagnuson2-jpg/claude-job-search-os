@@ -139,3 +139,27 @@ def test_resolve_excerpt_shared_by_several_rows_refuses_without_writing(tmp_path
     code, payload = _run(p, "resolve", "check_x.py", "blocked a heredoc writing", "--note", "x")
     assert payload["action"] == "ambiguous" and len(payload["rows"]) == 2
     assert p.read_text(encoding="utf-8") == before
+
+
+# ---- Grok 2578.F1: append --fix runs the closure contract on a closing Fix cell -------------
+
+FIXED_FRICTION_LOG = "6774595b"   # a branch commit that changed tools/friction_log.py
+
+
+@pytest.mark.parametrize("surface,fix,ok", [
+    ("friction_log.py", "used the Edit tool instead", True),                 # not a close
+    ("friction_log.py", f"RESOLVED 2026-12-07: fixed in {FIXED_FRICTION_LOG}", True),
+    ("friction_log.py", "RESOLVED 2026-12-07: works now", False),            # no sha
+    ("pipe_write.py", f"RESOLVED 2026-12-07: fixed in {FIXED_FRICTION_LOG}", False),  # other file
+    ("friction_log.py", "RESOLVED 2026-12-07: fixed in 0000000", False),     # sha git cannot find
+])
+def test_append_with_a_closing_fix_runs_the_contract(tmp_path, surface, fix, ok):
+    ledger = tmp_path / "friction-log.md"
+    ledger.write_text(LEDGER_SEED, encoding="utf-8")
+    before = ledger.read_text(encoding="utf-8")
+    code, out = _run(ledger, "append", surface, "an invented failure for this test", "--fix", fix)
+    if ok:
+        assert code == 0, out
+    else:
+        assert code != 0 and "closure contract" in json.dumps(out), out
+        assert ledger.read_text(encoding="utf-8") == before

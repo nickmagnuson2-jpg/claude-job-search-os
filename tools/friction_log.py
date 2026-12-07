@@ -488,6 +488,17 @@ def cmd_append(args: argparse.Namespace) -> None:
         }
         new_rows = [format_row(new_row)] + data_rows
         matched_raw = []
+    if args.fix and ls.is_resolved(new_row["fix"]):
+        # A closing Fix cell passes the closure contract, as resolve does (Grok 2578.F1).
+        import learning_ledger as ll
+        close_kind = "stale" if is_stale_close(new_row["fix"]) else "resolve"
+        why = ll.close_defects("friction", close_kind, {"detail": new_row["fix"],
+                                                        "surface": new_row["surface"]},
+                               repo_root=REPO_ROOT)
+        if why:
+            fail("closure contract: " + "; ".join(why) + ". append --fix with a RESOLVED cell "
+                 "closes the row: name the commit that changed the surface file, or log the "
+                 "row open and close it with resolve")
 
     body = pre + "\n" + header_block + "\n" + "\n".join(new_rows)
     if trailing.strip():
