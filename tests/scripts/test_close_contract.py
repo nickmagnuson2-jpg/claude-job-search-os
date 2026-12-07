@@ -428,3 +428,110 @@ def test_the_contract_is_defined_once():
     hits = [p.relative_to(REPO_ROOT).as_posix() for p in (REPO_ROOT / "tools").glob("*.py")
             if "def close_defects" in p.read_text(encoding="utf-8", errors="replace")]
     assert hits == ["tools/learning_ledger.py"]
+
+
+# ---------------------------------------------------------------- each writer refuses at write time
+
+TOOLS = REPO_ROOT / "tools"
+
+
+def _cli(script, args, env_extra=None):
+    import os
+    env = {**{k: v for k, v in os.environ.items() if k != "CLAUDECODE"},
+           "PYTHONIOENCODING": "utf-8", **(env_extra or {})}
+    p = subprocess.run([sys.executable, str(TOOLS / script), *args], capture_output=True,
+                       text=True, env=env, timeout=60)
+    lines = (p.stdout or "").strip().splitlines()
+    try:
+        out = json.loads(lines[-1]) if lines else None
+    except ValueError:
+        out = None
+    return p.returncode, out, p
+
+
+RULE = ("---\nname: feedback_example_rule\ndescription: x\nmetadata:\n  node_type: memory\n"
+        "  type: feedback\npromoted: no\noccurrences: 3\nreopen_at: 3\n"
+        "reopen_gate: \"3rd fire\"\nlast_cited: 2026-11-22\n---\nbody\n")
+
+
+@pytest.mark.parametrize("value,code", [
+    ("promoted=yes, 2026-11-22", 1),                        # a yes that names nothing
+    ("promoted=parked by 2026-12-06", 1),                   # a bare date (RULING Q125)
+    ('promoted=yes, tools/learning_ledger.py "one record shape across every lane the learning loop captures into"', 0),
+    ("promoted=partial -- half landed", 0),                 # open: not a close
+])
+def test_memory_write_set_runs_the_contract(tmp_path, value, code):
+    mem = tmp_path / "memory"
+    mem.mkdir()
+    (mem / "feedback_example_rule.md").write_text(RULE, encoding="utf-8")
+    rc, out, p = _cli("memory_write.py", ["--memory-dir", str(mem), "set",
+                                          "feedback_example_rule.md", value],
+                      {"CLAUDECODE": "1"})   # memory_write's tripwire: a session writes it
+    assert rc == code, p.stdout + p.stderr
+    if code:
+        assert any("closure contract" in r for r in out["reasons"])
+        assert "promoted: no" in (mem / "feedback_example_rule.md").read_text(encoding="utf-8")
+
+
+LEDGER = ("# Friction Log\n\n## Entries\n\n| Date | Surface | Nature | Fix | Occurrences | "
+          "Promotion | Kind |\n|---|---|---|---|---|---|---|\n"
+          "| 2026-12-01 | friction_log.py | resolve wrote a close with no proof | — | 3 | "
+          "script-patch (mandatory) | friction |\n"
+          "| 2026-12-02 | friction_log.py | an old row closed long ago | RESOLVED 2026-12-01: x | 3 | "
+          "script-patch (mandatory) | friction |\n")
+
+
+@pytest.mark.parametrize("nature,note,code,frag", [
+    ("resolve wrote a close", "works now", 1, "commit sha"),
+    ("resolve wrote a close", "fixed in 2f8839f6", 0, None),     # a commit that changed it
+    ("resolve wrote a close", "fixed in d2c659e0", 1, "does not change"),
+    ("an old row closed", "fixed in 2f8839f6", 1, "already resolved"),
+])
+def test_friction_resolve_runs_the_contract(tmp_path, nature, note, code, frag):
+    led = tmp_path / "friction-log.md"
+    led.write_text(LEDGER, encoding="utf-8")
+    before = led.read_text(encoding="utf-8")
+    rc, out, p = _cli("friction_log.py", ["resolve", "friction_log.py", nature, "--note", note],
+                      {"FRICTION_LEDGER": str(led)})
+    assert rc == code, p.stdout + p.stderr
+    if code:
+        assert frag in (p.stdout + p.stderr) and led.read_text(encoding="utf-8") == before
+
+
+LESSONS2 = ("# Lessons\n\n## Section 2\n\n| Pattern | Rule | Occurrences | Promoted | Date |\n"
+            "|---|---|---|---|---|\n| Invented pattern alpha | Invented rule | 2 | No | 2026-11-01 |\n")
+
+
+@pytest.mark.parametrize("value,code", [
+    ("Yes", 1),
+    ("Yes: encoded (voice guide, 2026-11-22)", 1),
+    ('Yes: tools/lessons_write.py "set-promoted <row-match> <value>"', 0),
+    ("No", 0),
+])
+def test_lessons_write_set_promoted_runs_the_contract(tmp_path, value, code):
+    f = tmp_path / "lessons.md"
+    f.write_text(LESSONS2, encoding="utf-8")
+    rc, out, p = _cli("lessons_write.py", ["set-promoted", "Invented pattern alpha", value],
+                      {"LESSONS_PATH": str(f), "MEMORY_DIR": str(tmp_path / "mem")})
+    assert rc == code, p.stdout + p.stderr
+    if code:
+        assert any("closure contract" in r for r in out["reasons"])
+
+
+@pytest.mark.parametrize("kind,detail,code", [
+    ("skill", "the outreach skill now covers it", 1),           # a skill token with no step
+    ("skill", ".claude/skills/verify/SKILL.md:180", 1),           # a line number
+    ("fixed", "fixed in tools/friction_surface.py:200", 1),       # file:line is not a sha
+    ("fixed", "fixed by 2f8839f6", 0),
+    ("drop", "duplicate of lesson 1 in the same file", 0),
+])
+def test_swarm_lessons_dispose_runs_the_contract(tmp_path, kind, detail, code):
+    import swarm_lessons_write as sw
+    rc, out, p = _cli("swarm_lessons_write.py", ["--root", str(tmp_path), "add", "--swarm", "1206",
+                                                 "--session", "proj-a1-abc123", "--kind",
+                                                 "friction", "--lesson",
+                                                 "a lesson long enough to be a lesson row"])
+    assert rc == 0, p.stdout + p.stderr
+    res = sw.dispose(tmp_path, "1206", 1, "proj-a1-abc123", kind, detail,
+                     memory_dir=tmp_path / "mem")
+    assert (res["action"] == "disposed") == (code == 0), res
