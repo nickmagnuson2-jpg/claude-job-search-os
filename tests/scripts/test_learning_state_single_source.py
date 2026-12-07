@@ -263,8 +263,10 @@ def test_detector_finds_todays_known_sites():
     found = tree_findings()
     expected = {
         "tools/scan_promotion_candidates.py": {"frontmatter_split", "promoted_predicate"},
+        # exit_paths removed 2026-12-06 (swarm-120626c S1): promotion_schema imports
+        # learning_state.EXIT_PATHS.
         "tools/promotion_schema.py": {"frontmatter_split", "gate_grammar", "promoted_vocab",
-                                      "exit_paths", "promoted_predicate"},
+                                      "promoted_predicate"},
         "tools/detector_run.py": {"frontmatter_split"},
         "tools/apply_memory_verdicts.py": {"frontmatter_split", "key_scrape"},
         "tools/backfill_memory_schema.py": {"frontmatter_split", "key_scrape"},

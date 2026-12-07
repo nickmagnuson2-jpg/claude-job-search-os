@@ -108,6 +108,14 @@ def fail(msg: str, code: int = 1) -> "None":
     sys.exit(code)
 
 
+def ambiguous(reason: str, rows: list) -> "None":
+    """A resolve that cannot pick one row changes nothing, so it exits 1 (swarm-120626c S1:
+    an exit 0 here let a script of resolves pass on a row it never closed)."""
+    sys.stdout.write(json.dumps({"status": "error", "action": "ambiguous", "reason": reason,
+                                 "rows": rows}) + "\n")
+    sys.exit(1)
+
+
 def ok(payload: dict) -> "None":
     payload = {"status": "ok", **payload}
     sys.stdout.write(json.dumps(payload) + "\n")
@@ -420,6 +428,13 @@ def cmd_append(args: argparse.Namespace) -> None:
     if "|" in surface or "|" in nature or "|" in fix:
         fail("'|' not allowed in fields (breaks table); use '/' or ';'")
     kind = resolve_kind(surface, nature, args.kind)
+    # Only close-stale writes the stale form: it runs the half-life plan and the --expect-plan
+    # digest, and the cell carries neither, so append cannot mint one (Codex 2580.F1, Grok
+    # 2581.F1). Checked before anything is written, so a refusal leaves no ledger behind.
+    if args.fix and is_stale_close(fix):
+        fail("closure contract: a stale close is written only by close-stale. append --fix "
+             "with a RESOLVED (stale: cell would close the row with no half-life check; run "
+             "close-stale, or name the commit that changed the surface file")
 
     # Non-friction guard (D2-H1, 2026-06-01): test-runner output and success
     # stdout get swept in by the auto-log hooks (log_tool_failure.py on a failing
@@ -480,6 +495,16 @@ def cmd_append(args: argparse.Namespace) -> None:
         }
         new_rows = [format_row(new_row)] + data_rows
         matched_raw = []
+    if args.fix and ls.is_resolved(new_row["fix"]):
+        # A closing Fix cell passes the closure contract, as resolve does (Grok 2578.F1).
+        import learning_ledger as ll
+        why = ll.close_defects("friction", "resolve", {"detail": new_row["fix"],
+                                                        "surface": new_row["surface"]},
+                               repo_root=REPO_ROOT)
+        if why:
+            fail("closure contract: " + "; ".join(why) + ". append --fix with a RESOLVED cell "
+                 "closes the row: name the commit that changed the surface file, or log the "
+                 "row open and close it with resolve")
 
     body = pre + "\n" + header_block + "\n" + "\n".join(new_rows)
     if trailing.strip():
@@ -555,22 +580,31 @@ def cmd_resolve(args: argparse.Namespace) -> None:
              if normalize_surface(r["surface"]) == normalize_surface(surface)
              and query.lower() in r["nature"].lower()]
     if len(exact) > 1:
-        ok({"action": "ambiguous",
-            "reason": "the excerpt appears in several rows on this surface; quote more of one",
-            "rows": exact[:5]})
+        ambiguous("the excerpt appears in several rows on this surface; quote more of one",
+                  exact[:5])
     matches = ([(1.0, exact[0])] if exact
                else find_matches(parsed, surface, query, threshold=0.4))
     if not matches:
         fail(f"no row matches surface={surface!r} nature~={query!r}")
     if len(matches) > 1 and (matches[0][0] - matches[1][0]) < 0.15:
         # too close to call — don't guess which row to close
-        ok({"action": "ambiguous",
-            "reason": "multiple rows match closely; narrow the nature query",
-            "rows": [m[1] for m in matches[:5]]})
+        ambiguous("multiple rows match closely; narrow the nature query",
+                  [m[1] for m in matches[:5]])
 
     best = matches[0][1]
+    if is_resolved(best["fix"]):
+        fail(f"the row is already resolved, so resolve would change nothing: {best['fix'][:80]}")
     today = str(date.today())
     resolved_fix = f"{RESOLVED_PREFIX} {today}: {note}" if note else f"{RESOLVED_PREFIX} {today}"
+    import learning_ledger as ll   # the closure contract (RULING Q122)
+    why = ll.close_defects("friction", "resolve", {"detail": resolved_fix,
+                                                   "surface": best["surface"]},
+                           repo_root=REPO_ROOT)
+    if why:
+        fail("closure contract: " + "; ".join(why) + ". Resolve with --note naming the commit "
+             "that fixed the surface file, e.g. --note 'fixed in <sha>'; a row with no code fix "
+             "leaves by an owner-approved kind change (migrate-kinds --retag-file), never by "
+             "resolve")
     updated = {k: v for k, v in best.items() if not k.startswith("_")}
     updated["fix"] = resolved_fix
 
@@ -829,7 +863,78 @@ def with_kind(raw: str, kind: str) -> str:
     return f"{body} | {kind} |"
 
 
+def load_retags(path: Path) -> list[dict]:
+    """The retag list: one JSON object per line, {"date", "surface", "nature", "from", "to"},
+    naming a row by its exact Date, Surface and Nature cells, its current kind and the kind it
+    becomes. Every line must parse and name two kinds in FRICTION_KINDS."""
+    out = []
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            r = json.loads(line)
+        except ValueError:
+            fail(f"{path}:{n} is not one JSON object")
+        keys = ("date", "surface", "nature", "from", "to")
+        if not isinstance(r, dict) or any(not isinstance(r.get(k), str) for k in keys):
+            fail(f"{path}:{n} needs string fields {', '.join(keys)}")
+        if r["from"] not in ls.FRICTION_KINDS or r["to"] not in ls.FRICTION_KINDS:
+            fail(f"{path}:{n}: from and to must be one of {'|'.join(ls.FRICTION_KINDS)}")
+        out.append(r)
+    if not out:
+        fail(f"{path} lists no row to retag")
+    return out
+
+
+def retag_rows(args: argparse.Namespace) -> None:
+    """migrate-kinds --retag-file: retag each listed row whose current kind equals its listed
+    from-kind. A dry run reports the plan and the ledger hash; --apply needs --expect-sha and
+    exits nonzero when no row changed or any listed row was not applied (RULING Q122: an apply
+    that changes nothing must not report success)."""
+    pre, header_block, data_rows, trailing = read_ledger()
+    retags = load_retags(Path(args.retag_file))
+    sha = ledger_sha256()
+    parsed = [(r, parse_row(r)) for r in data_rows]
+    changes, unapplied = {}, []
+    for t in retags:
+        hits = [raw for raw, p in parsed if p and p["date"] == t["date"]
+                and p["surface"] == t["surface"] and p["nature"] == t["nature"]]
+        if len(hits) != 1:
+            unapplied.append({**t, "why": f"{len(hits)} rows match its date, surface and nature"})
+            continue
+        current = parse_row(hits[0]).get("kind", "")
+        if current != t["from"]:
+            unapplied.append({**t, "why": f"its kind is {current!r}, not {t['from']!r}"})
+            continue
+        new = with_kind(hits[0], t["to"])
+        if new != hits[0]:      # a retag to the kind it already has changes nothing
+            changes[hits[0]] = new
+    report = {"ledger": str(LEDGER), "sha256": sha, "listed": len(retags),
+              "would_change": len(changes), "unapplied": unapplied}
+    if args.dry_run:
+        ok({"action": "retag-dry-run", **report})
+    if not args.expect_sha:
+        fail("--apply needs --expect-sha <sha256 from the approved dry run>")
+    if args.expect_sha != sha:
+        fail(f"ledger changed since the approved dry run: sha256 is {sha}, expected "
+             f"{args.expect_sha}; re-run --dry-run and get it approved again")
+    if unapplied:
+        fail(f"{len(unapplied)} listed row(s) cannot be applied, so nothing was written: "
+             + json.dumps(unapplied)[:400])
+    if not changes:
+        fail("no row would change: the apply would report success for nothing")
+    new_rows = [changes.get(r, r) for r in data_rows]
+    broken = [o for o, n in zip(data_rows, new_rows) if o != n and not only_kind_changed(o, n)]
+    if broken:
+        fail(f"refusing: rewriting a row changed more than its Kind: {broken[0][:120]}")
+    atomic_write(LEDGER, assemble(pre, header_block, new_rows, trailing))
+    ok({"action": "retagged", "changed": sum(o != n for o, n in zip(data_rows, new_rows)),
+        **report})
+
+
 def cmd_migrate_kinds(args: argparse.Namespace) -> None:
+    if getattr(args, "retag_file", None):
+        retag_rows(args)
     pre, header_block, data_rows, trailing = read_ledger()
     parsed = [p for p in (parse_row(r) for r in data_rows) if p]
     plan = plan_kinds(parsed)
@@ -865,10 +970,12 @@ def cmd_migrate_kinds(args: argparse.Namespace) -> None:
     broken = [o for o, n in zip(data_rows, new_rows) if o != n and not only_kind_changed(o, n)]
     if broken:
         fail(f"refusing: rewriting a row changed more than its Kind: {broken[0][:120]}")
+    changed = sum(o != n for o, n in zip(data_rows, new_rows))
+    if not changed:     # RULING Q122: an apply that changes nothing exits nonzero
+        fail("no row would change: every row already has a kind; nothing was written")
     atomic_write(LEDGER, assemble(pre, header_block, new_rows, trailing))
     # Rows, not distinct texts: the live ledger holds identical duplicate rows.
-    ok({"action": "applied", "changed": sum(o != n for o, n in zip(data_rows, new_rows)),
-        **report})
+    ok({"action": "applied", "changed": changed, **report})
 
 
 # ------------------------------------------------------------------ close-stale
@@ -994,6 +1101,9 @@ def cmd_close_stale(args: argparse.Namespace) -> None:
              f"half-life, scope or rows): plan sha256 is {report['plan_sha256'][args.scope]}, "
              f"expected {args.expect_plan}; re-run --dry-run with the same --as-of and get it "
              "approved again")
+    if not chosen:   # an apply that changes nothing fails (Grok 2576.F5, RULING Q122)
+        fail(f"close-stale --apply --scope {args.scope}: nothing to close; the plan holds no "
+             "stale row, so the ledger is left as it is")
     changes = {r["_raw"]: with_fix(r["_raw"], stale_fix(as_of, r["_last"])) for r in chosen}
     new_rows = [changes.get(r, r) for r in data_rows]
     atomic_write(LEDGER, assemble(pre, header_block, new_rows, trailing))
@@ -1041,6 +1151,9 @@ def main(argv: list[str]) -> None:
     mode.add_argument("--apply", action="store_true", help="apply the plan (needs --expect-sha)")
     pm.add_argument("--expect-sha", default=None,
                     help="SHA-256 of the ledger as reported by the approved dry run")
+    pm.add_argument("--retag-file", default=None,
+                    help="JSONL of {date, surface, nature, from, to}: retag each listed row whose "
+                         "current kind is its from-kind (an owner-approved kind change)")
     pm.set_defaults(func=cmd_migrate_kinds)
 
     ps = sub.add_parser("close-stale",
