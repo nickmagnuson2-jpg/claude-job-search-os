@@ -409,3 +409,18 @@ def test_a_migrate_apply_that_changes_nothing_exits_nonzero(tmp_path):
     rc, out = run(ledger, "migrate-kinds", "--apply", "--expect-sha", dry2["sha256"])
     assert rc == 1 and "nothing was written" in out["message"]
     assert ledger.read_text(encoding="utf-8") == before
+
+
+# ---- swarm-120626c S1: a resolve that changes no row exits nonzero, the ambiguous one included
+
+@pytest.mark.parametrize("query", ["gizmo mismatch on", "gizmo panel mismatch"])
+def test_s1_an_ambiguous_resolve_writes_nothing_and_exits_nonzero(ledger, query):
+    ledger.write_text(LEGACY
+                      + "| 2026-09-17 | gizmo_tool.py | gizmo mismatch on the left panel | a | 2 | — |\n"
+                      + "| 2026-09-18 | gizmo_tool.py | gizmo mismatch on the right panel | b | 2 | — |\n",
+                      encoding="utf-8")
+    before = ledger.read_bytes()
+    code, out = run(ledger, "resolve", "gizmo_tool.py", query, "--note", "fixed in 2f8839f6")
+    assert out.get("action") == "ambiguous", out
+    assert code != 0, out
+    assert ledger.read_bytes() == before
