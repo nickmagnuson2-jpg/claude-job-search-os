@@ -840,7 +840,76 @@ def with_kind(raw: str, kind: str) -> str:
     return f"{body} | {kind} |"
 
 
+def load_retags(path: Path) -> list[dict]:
+    """The retag list: one JSON object per line, {"date", "surface", "nature", "from", "to"},
+    naming a row by its exact Date, Surface and Nature cells, its current kind and the kind it
+    becomes. Every line must parse and name two kinds in FRICTION_KINDS."""
+    out = []
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            r = json.loads(line)
+        except ValueError:
+            fail(f"{path}:{n} is not one JSON object")
+        keys = ("date", "surface", "nature", "from", "to")
+        if not isinstance(r, dict) or any(not isinstance(r.get(k), str) for k in keys):
+            fail(f"{path}:{n} needs string fields {', '.join(keys)}")
+        if r["from"] not in ls.FRICTION_KINDS or r["to"] not in ls.FRICTION_KINDS:
+            fail(f"{path}:{n}: from and to must be one of {'|'.join(ls.FRICTION_KINDS)}")
+        out.append(r)
+    if not out:
+        fail(f"{path} lists no row to retag")
+    return out
+
+
+def retag_rows(args: argparse.Namespace) -> None:
+    """migrate-kinds --retag-file: retag each listed row whose current kind equals its listed
+    from-kind. A dry run reports the plan and the ledger hash; --apply needs --expect-sha and
+    exits nonzero when no row changed or any listed row was not applied (RULING Q122: an apply
+    that changes nothing must not report success)."""
+    pre, header_block, data_rows, trailing = read_ledger()
+    retags = load_retags(Path(args.retag_file))
+    sha = ledger_sha256()
+    parsed = [(r, parse_row(r)) for r in data_rows]
+    changes, unapplied = {}, []
+    for t in retags:
+        hits = [raw for raw, p in parsed if p and p["date"] == t["date"]
+                and p["surface"] == t["surface"] and p["nature"] == t["nature"]]
+        if len(hits) != 1:
+            unapplied.append({**t, "why": f"{len(hits)} rows match its date, surface and nature"})
+            continue
+        current = parse_row(hits[0]).get("kind", "")
+        if current != t["from"]:
+            unapplied.append({**t, "why": f"its kind is {current!r}, not {t['from']!r}"})
+            continue
+        changes[hits[0]] = with_kind(hits[0], t["to"])
+    report = {"ledger": str(LEDGER), "sha256": sha, "listed": len(retags),
+              "would_change": len(changes), "unapplied": unapplied}
+    if args.dry_run:
+        ok({"action": "retag-dry-run", **report})
+    if not args.expect_sha:
+        fail("--apply needs --expect-sha <sha256 from the approved dry run>")
+    if args.expect_sha != sha:
+        fail(f"ledger changed since the approved dry run: sha256 is {sha}, expected "
+             f"{args.expect_sha}; re-run --dry-run and get it approved again")
+    if unapplied:
+        fail(f"{len(unapplied)} listed row(s) cannot be applied, so nothing was written: "
+             + json.dumps(unapplied)[:400])
+    if not changes:
+        fail("no row would change: the apply would report success for nothing")
+    new_rows = [changes.get(r, r) for r in data_rows]
+    broken = [o for o, n in zip(data_rows, new_rows) if o != n and not only_kind_changed(o, n)]
+    if broken:
+        fail(f"refusing: rewriting a row changed more than its Kind: {broken[0][:120]}")
+    atomic_write(LEDGER, assemble(pre, header_block, new_rows, trailing))
+    ok({"action": "retagged", "changed": sum(o != n for o, n in zip(data_rows, new_rows)),
+        **report})
+
+
 def cmd_migrate_kinds(args: argparse.Namespace) -> None:
+    if getattr(args, "retag_file", None):
+        retag_rows(args)
     pre, header_block, data_rows, trailing = read_ledger()
     parsed = [p for p in (parse_row(r) for r in data_rows) if p]
     plan = plan_kinds(parsed)
@@ -876,10 +945,12 @@ def cmd_migrate_kinds(args: argparse.Namespace) -> None:
     broken = [o for o, n in zip(data_rows, new_rows) if o != n and not only_kind_changed(o, n)]
     if broken:
         fail(f"refusing: rewriting a row changed more than its Kind: {broken[0][:120]}")
+    changed = sum(o != n for o, n in zip(data_rows, new_rows))
+    if not changed:     # RULING Q122: an apply that changes nothing exits nonzero
+        fail("no row would change: every row already has a kind; nothing was written")
     atomic_write(LEDGER, assemble(pre, header_block, new_rows, trailing))
     # Rows, not distinct texts: the live ledger holds identical duplicate rows.
-    ok({"action": "applied", "changed": sum(o != n for o, n in zip(data_rows, new_rows)),
-        **report})
+    ok({"action": "applied", "changed": changed, **report})
 
 
 # ------------------------------------------------------------------ close-stale
@@ -1052,6 +1123,9 @@ def main(argv: list[str]) -> None:
     mode.add_argument("--apply", action="store_true", help="apply the plan (needs --expect-sha)")
     pm.add_argument("--expect-sha", default=None,
                     help="SHA-256 of the ledger as reported by the approved dry run")
+    pm.add_argument("--retag-file", default=None,
+                    help="JSONL of {date, surface, nature, from, to}: retag each listed row whose "
+                         "current kind is its from-kind (an owner-approved kind change)")
     pm.set_defaults(func=cmd_migrate_kinds)
 
     ps = sub.add_parser("close-stale",
