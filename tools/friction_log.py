@@ -889,7 +889,9 @@ def retag_rows(args: argparse.Namespace) -> None:
         if current != t["from"]:
             unapplied.append({**t, "why": f"its kind is {current!r}, not {t['from']!r}"})
             continue
-        changes[hits[0]] = with_kind(hits[0], t["to"])
+        new = with_kind(hits[0], t["to"])
+        if new != hits[0]:      # a retag to the kind it already has changes nothing
+            changes[hits[0]] = new
     report = {"ledger": str(LEDGER), "sha256": sha, "listed": len(retags),
               "would_change": len(changes), "unapplied": unapplied}
     if args.dry_run:
