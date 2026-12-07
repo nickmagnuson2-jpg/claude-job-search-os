@@ -410,7 +410,50 @@ def test_backfill_defaults_to_the_main_checkouts_transcript_folder(tmp_path, mon
     proj.mkdir(parents=True)
     _transcript(proj, "a", [_rec(REAL)])
     res = se.backfill_launches(root, date(2026, 12, 1))
-    assert res["project_dir"] == str(proj) and res["launches_found"] == 1
+    assert res["project_dirs"] == [str(proj)] and res["launches_found"] == 1
+
+
+def test_backfill_default_reads_every_project_folder_of_this_repo(tmp_path, monkeypatch):
+    """Grok 2596.F1: a launch whose transcript sits in a linked worktree's project folder is
+    read by default; the folders come from ask_capture.default_transcript_dirs, the one lister."""
+    import ask_capture
+    main_dir, wt_dir = tmp_path / "main", tmp_path / "wt"
+    main_dir.mkdir()
+    wt_dir.mkdir()
+    _transcript(main_dir, "a", [_rec(REAL, sid="a")])
+    _transcript(wt_dir, "b", [_rec(REAL.replace("L4", "L5"), sid="b")])
+    seen = []
+    monkeypatch.setattr(ask_capture, "default_transcript_dirs", lambda root: seen.append(root) or [main_dir, wt_dir])
+    res = se.backfill_launches(tmp_path, date(2026, 12, 1))
+    assert seen == [tmp_path]
+    assert res["project_dirs"] == [str(main_dir), str(wt_dir)]
+    assert sorted(r["section"] for r in se.read(tmp_path, "launch")) == ["L4", "L5"]
+
+
+def test_a_launch_is_dated_by_its_own_prompt_not_the_files_first_record(tmp_path):
+    """Grok 2596.F2 (1 of 2): a summary dated before --since does not hide a later launch."""
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    _transcript(proj, "a", [{"type": "summary", "timestamp": "2026-11-20T00:00:00Z"}, _rec(REAL, sid="a")])
+    _transcript(proj, "old", [_rec(REAL.replace("L4", "L6"), ts="2026-11-20T01:00:00Z", sid="old")])
+    res = se.backfill_launches(tmp_path, date(2026, 12, 1), proj)
+    assert (res["transcripts_read"], res["launches_found"], res["not_a_launch"], res["written"]) == (1, 1, 0, 1)
+    assert [r["section"] for r in se.read(tmp_path, "launch")] == ["L4"]
+
+
+def test_a_launch_in_a_file_with_no_timestamp_is_skipped_and_fails(tmp_path):
+    """Grok 2596.F2 (2 of 2): no usable timestamp anywhere in the file still reaches skipped."""
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    bad = _rec(REAL, sid="a")
+    bad["timestamp"] = "not a time"
+    _transcript(proj, "a", [bad])
+    res = se.backfill_launches(tmp_path, date(2026, 12, 1), proj)
+    assert (res["transcripts_read"], res["launches_found"], res["not_a_launch"], res["written"]) == (1, 1, 0, 0)
+    assert res["launches_found"] + res["not_a_launch"] == res["transcripts_read"]
+    assert [s["reason"] for s in res["skipped"]] == ["launch prompt has no timestamp"]
+    assert se.main(["--root", str(tmp_path), "backfill-launches", "--since", "2026-12-01",
+                    "--project-dir", str(proj), "--json"]) == 1
 
 
 def test_read_prints_one_row_per_line_or_one_json_list(tmp_path, capsys):
