@@ -247,10 +247,13 @@ def short_sha(sha: str) -> str:
     return sha[:n]
 
 
-def _repo(tmp_path, swarm_dir="swarm-120326", with_retro=True, rows=None, lessons=None):
-    """A repo with real evidence, real claims, two valid lesson rows of swarm 1203, a rule file."""
+def _repo(tmp_path, swarm_dir="swarm-120326", with_retro=True, rows=None, lessons=None, launched=True):
+    """A repo with real evidence, real claims, two valid lesson rows of swarm 1203, a rule file,
+    and (launched) a gate event for swarm 1203: a swarm owes a retro only once it has launched."""
     root = tmp_path / "repo"
     (root / "output" / swarm_dir).mkdir(parents=True)
+    if launched:
+        sr.record_launch(root, "120326", "workflow")
     (root / "tools").mkdir()
     (root / "tools" / "gate.py").write_text("x\n")
     _git(root, "init", "-q", "-b", "main")
@@ -460,20 +463,24 @@ def test_claims_reads_any_top_level_path(tmp_path):
 def test_old_swarms_and_briefless_overnight_folders_are_exempt(tmp_path):
     root = tmp_path / "repo"
     (root / "output" / "swarm-120226").mkdir(parents=True)     # before RETRO_REQUIRED_FROM
+    sr.record_launch(root, "120226", "workflow")                # launched, but too old to owe one
     (root / "output" / "overnight-120426" / "retro").mkdir(parents=True)  # working files, no brief
     assert sr.due(root, tmp_path) == {}
     (root / "output" / "overnight-120426" / "brief.md").write_text("x")
+    assert sr.due(root, tmp_path) == {}                         # a brief, never launched: not due yet
+    sr.record_launch(root, "120426", "workflow")
     assert list(sr.due(root, tmp_path)) == ["1204"]
 
 
-@pytest.mark.parametrize("folder,sid", [
-    ("swarm-120526-night", "1205"), ("Swarm-120526", "1205"), ("swarm-1205", "1205"),
-    ("swarm-120526b", "1205b"),
+@pytest.mark.parametrize("folder,sid,stem", [
+    ("swarm-120526-night", "1205", "120526"), ("Swarm-120526", "1205", "120526"),
+    ("swarm-1205", "1205", "120526"), ("swarm-120526b", "1205b", "120526b"),
 ])
-def test_suffixed_cased_and_short_swarm_folders_are_due(tmp_path, folder, sid):
+def test_suffixed_cased_and_short_swarm_folders_are_due(tmp_path, folder, sid, stem):
     """P0 4: a swarm folder with a suffix, a capital or a 4-digit date is still a swarm."""
     root = tmp_path / "repo"
     (root / "output" / folder).mkdir(parents=True)
+    sr.record_launch(root, stem, "workflow")
     assert list(sr.due(root, tmp_path, today=datetime(2026, 12, 6).date())) == [sid]
 
 
@@ -525,11 +532,11 @@ def test_gate_cli_records_only_a_passing_launch(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sr, "_now", lambda: NOW.astimezone())
     monkeypatch.setattr(launch_swarm, "lesson_problems", lambda b, r: [])
     args = ["gate", "--stem", "120426", "--record", "--root", str(root), "--memory-dir", str(mem)]
-    assert sr.main(args) == 1 and not (root / sr.LAUNCH_LEDGER).exists()
+    assert sr.main(args) == 1 and [r["stem"] for r in sr.read_launches(root)] == ["120326"]
     assert json.loads(capsys.readouterr().out)["status"] == "refused"
     (root / "output" / "swarm-120326" / "RETRO.md").write_text(retro_text(root))
     assert sr.main(args) == 0
-    assert [r["stem"] for r in sr.read_launches(root)] == ["120426"]
+    assert [r["stem"] for r in sr.read_launches(root)] == ["120326", "120426"]
 
 
 def test_gate_runs_lesson_problems(tmp_path, monkeypatch):
@@ -636,6 +643,17 @@ def test_promised_verdict_is_a_whole_word(tmp_path, cell, ok):
     assert (not any("Promised vs true" in p for p in sr.check("1203", root, mem))) is ok
 
 
+def _one_section(monkeypatch):
+    """launch_swarm.main with one parsed section S1 and no window or cron side effects."""
+    sec = launch_swarm.Section(id="S1", title="t", moves="speed", owns=None, log_file="log.md",
+                               done_when=None, body="- **Branch:** b-1\n- **Rulings:** Q1\n",
+                               workarounds="w")
+    monkeypatch.setattr(launch_swarm, "parse_brief", lambda t: type("B", (), {"sections": [sec]})())
+    monkeypatch.setattr(launch_swarm, "write_org_cron", lambda *a, **k: "cron")
+    monkeypatch.setattr(launch_swarm, "open_window", lambda cmd: None)
+    monkeypatch.setattr(launch_swarm.time, "sleep", lambda s: None)
+
+
 def test_launch_swarm_records_a_real_launch_in_the_ledger(tmp_path, monkeypatch):
     """F2: launch_swarm launches reach the ledger due reads, so a renamed folder is still due."""
     brief = tmp_path / "output" / "overnight-120526" / "brief.md"
@@ -643,12 +661,11 @@ def test_launch_swarm_records_a_real_launch_in_the_ledger(tmp_path, monkeypatch)
     brief.write_text("# brief\n")
     monkeypatch.setattr(launch_swarm, "brief_check", lambda *a, **k: [])
     monkeypatch.setattr(launch_swarm, "review_warnings", lambda *a, **k: [])
-    monkeypatch.setattr(launch_swarm, "parse_brief", lambda t: type("B", (), {"sections": []})())
-    monkeypatch.setattr(launch_swarm, "write_org_cron", lambda *a, **k: "cron")
+    _one_section(monkeypatch)
     argv = [str(brief), "--org", "org", "--repo", str(tmp_path)]
     assert launch_swarm.main(argv + ["--dry-run"]) == 0 and sr.read_launches(tmp_path) == []
     assert launch_swarm.main(argv) == 0
-    assert [r["stem"] for r in sr.read_launches(tmp_path)] == ["120526"]
+    assert [(r["kind"], r["stem"]) for r in sr.read_launches(tmp_path)] == [("launch", "120526")]
     import shutil
     shutil.rmtree(brief.parent)                      # the folder is gone; the swarm is still due
     assert "1205" in sr.due(tmp_path, tmp_path)
@@ -660,7 +677,7 @@ def test_gate_records_the_normalized_stem(tmp_path, monkeypatch):
     monkeypatch.setattr(sr, "_now", lambda: NOW.astimezone())
     monkeypatch.setattr(launch_swarm, "lesson_problems", lambda b, r: [])
     assert sr.main(["gate", "--stem", " 120426B ", "--record", "--root", str(root), "--memory-dir", str(mem)]) == 0
-    assert [r["stem"] for r in sr.read_launches(root)] == ["120426b"]
+    assert [r["stem"] for r in sr.read_launches(root)][-1] == "120426b"
     assert "1204b" in sr.due(root, mem)
 
 
@@ -751,10 +768,11 @@ def test_brief_check_from_a_worktree_reads_the_main_checkouts_output(tmp_path, m
     assert launch_swarm.retro_problems(brief, wt) == [] and seen == [main]
     monkeypatch.setattr(launch_swarm, "brief_check", lambda *a, **k: [])
     monkeypatch.setattr(launch_swarm, "review_warnings", lambda *a, **k: [])
-    monkeypatch.setattr(launch_swarm, "parse_brief", lambda t: type("B", (), {"sections": []})())
-    monkeypatch.setattr(launch_swarm, "write_org_cron", lambda *a, **k: "cron")
+    _one_section(monkeypatch)
     assert launch_swarm.main([str(brief), "--org", "org", "--repo", str(wt)]) == 0
-    assert [r["stem"] for r in sr.read_launches(main)] == ["120526"] and sr.read_launches(wt) == []
+    assert [r["stem"] for r in sr.read_launches(main)] == ["120526"]
+    import swarm_events
+    assert (main / swarm_events.EVENTS).is_file() and not (wt / swarm_events.EVENTS).exists()
 
 
 def test_a_relative_out_lands_in_the_main_checkout(tmp_path, monkeypatch):

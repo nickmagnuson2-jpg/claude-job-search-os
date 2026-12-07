@@ -537,6 +537,7 @@ def test_cli_check_and_due(tmp_path, capsys):
     assert _main(capsys, ["due", "--root", str(root), "--memory-dir", str(mem)]) == (
         0, {"status": "ok", "due": {}})
     (root / "output" / "swarm-120326" / "RETRO.md").unlink()
+    assert [r["stem"] for r in sr.read_launches(root)] == ["120326"]   # _repo's launch row: it owes one
     rc, got = _main(capsys, ["check", "--swarm", "1203", "--root", str(root), "--memory-dir", str(mem)])
     assert rc == 1 and got["status"] == "problems" and len(got["problems"]) == 1
     rc, got = _main(capsys, ["due", "--root", str(root), "--memory-dir", str(mem)])

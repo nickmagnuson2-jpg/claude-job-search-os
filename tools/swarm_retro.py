@@ -36,14 +36,18 @@ Subcommands:
       The launch decision for a swarm named swarm-<stem>. Refuses when the stem is not a valid
       date of today or yesterday (a stale or reused name), when any OTHER swarm since
       RETRO_REQUIRED_FROM has no passing retro, or when launch_swarm.lesson_problems reports
-      undisposed lessons. With --record and no problems, appends the launch to LAUNCH_LEDGER, which
-      `due` reads, so a swarm that writes no folder is still due a retro.
+      undisposed lessons. With --record and no problems, writes a gate event through
+      swarm_events (record_launch), which `due` reads, so a swarm that writes no folder is still due.
   due [--root ROOT]
-      Every swarm since RETRO_REQUIRED_FROM whose retro fails `check`. Exit 1 if any.
+      Every LAUNCHED swarm since RETRO_REQUIRED_FROM whose retro fails `check`. Exit 1 if any.
 
 A swarm happened when: output/swarm-<date>[x][-anything]/ exists; output/overnight-<date>.../brief.md
-exists; or LAUNCH_LEDGER names it. <date> is MMDDYY or MMDD (MMDD takes the latest year that is not
-in the future). Exit 0 ok, 1 problems, 2 usage. check/due/gate print one JSON object.
+exists; or a launch record names it. <date> is MMDDYY or MMDD (MMDD takes the latest year that is not
+in the future). A swarm owes a retro once it has launched (the owner, 2026-12-06: "retros should be
+done post build"): a gate event, a launch event (swarm_events; launch_swarm writes one per section),
+or a row of the old LAUNCH_LEDGER, which nothing writes now. A retro whose Window ends before the
+swarm's last launch event no longer counts. Exit 0 ok, 1 problems, 2 usage. check/due/gate print one
+JSON object.
 
 STATED SCOPE (what this does not cover, red team 2026-12-04):
   - Launch paths. launch_swarm.brief_check and the Workflow hook tools/check_swarm_retro.py call
@@ -804,19 +808,33 @@ def swarm_folders(root: Path, today: date | None = None) -> dict:
 
 
 def read_launches(root: Path) -> list:
+    """Every launch record: gate and launch events (swarm_events), then rows of the old
+    LAUNCH_LEDGER written before the events existed, which nothing writes again."""
+    import swarm_events
+    rows = [d for d in swarm_events.read(root) if d.get("kind") in ("gate", "launch")]
     p = Path(root) / LAUNCH_LEDGER
-    return [d for _, _, d in _iter_jsonl(p)] if p.is_file() else []
+    return rows + ([d for _, _, d in _iter_jsonl(p)] if p.is_file() else [])
 
 
 def record_launch(root: Path, stem: str, via: str) -> dict:
-    row = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "stem": stem, "via": via}
-    p = Path(root) / LAUNCH_LEDGER
-    p.parent.mkdir(parents=True, exist_ok=True)
-    import inbox_lock
-    with inbox_lock.file_lock(p):
-        with open(p, "a") as f:
-            f.write(json.dumps(row) + "\n")
-    return row
+    """A gate event: the Workflow hook's launch record (launch_swarm writes launch events)."""
+    import swarm_events
+    return swarm_events.append(root, "gate", stem=stem, via=via)
+
+
+def launched(root: Path) -> set:
+    """Swarm keys with a launch record of any kind (a gate event, a launch event, an old row)."""
+    return {k for k in (parse_stem(r.get("stem")) for r in read_launches(root)) if k}
+
+
+def last_launch(root: Path, key: tuple) -> datetime | None:
+    """The time of the swarm's newest launch event: `at` for source launch, `at_source` for
+    backfill, so backfilled history is dated by its transcript."""
+    import swarm_events
+    times = [record_time(swarm_events.launch_time(r)) for r in swarm_events.read(root, "launch")
+             if parse_stem(r.get("stem")) == key]
+    times = [t for t in times if t is not None]
+    return max(times) if times else None
 
 
 def retro_path(root: Path, key: tuple, folders: list = ()) -> Path | None:
@@ -1003,6 +1021,15 @@ def check_text(text: str, sid: str, root: Path, memory_dir: Path, key: tuple | N
     if cl is not None:
         problems += claims_problems(cl)
         problems += unnamed_claim_problems(cl, text)
+    last = last_launch(root, key)
+    if last is not None:
+        w = re.match(r"(\S+)\s+to\s+(\S+)", _field(text, "Window") or "")
+        until = record_time(w.group(2)) if w else None
+        if until is None:
+            problems.append("no readable 'Window: <since> to <until>' line, and the swarm has launched")
+        elif until < last:
+            problems.append(f"Window ends {w.group(2)}, before the swarm's last launch "
+                            f"({last.isoformat(timespec='seconds')}); the run's retro is owed")
     for h in ("Timeline", "Promised vs true", "Failures", "Corrections not built"):
         if not re.search(rf"^## {re.escape(h)}\s*$", text, re.M):
             problems.append(f"missing heading '## {h}'")
@@ -1104,10 +1131,13 @@ def default_memory_dir() -> Path:
 
 
 def due(root: Path, memory_dir: Path, exclude: tuple | None = None, today: date | None = None) -> dict:
-    """Swarm id -> problems, for every swarm since RETRO_REQUIRED_FROM except `exclude`."""
+    """Swarm id -> problems, for every LAUNCHED swarm since RETRO_REQUIRED_FROM except `exclude`.
+    A folder with no launch record owes no retro yet (the owner, 2026-12-06: "retros should be
+    done post build")."""
     out = {}
+    done = launched(root)
     for key in sorted(swarm_folders(root, today)):
-        if key[0] < RETRO_REQUIRED_FROM or key == exclude:
+        if key[0] < RETRO_REQUIRED_FROM or key == exclude or key not in done:
             continue
         probs = check(key, root, memory_dir, today)
         if probs:

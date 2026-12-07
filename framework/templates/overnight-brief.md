@@ -108,6 +108,8 @@ refused. -->
 - **Governing workstream:** `data/workstreams/<file>.md`
 - **Requires:** <branches that must already be on main, or none; in-run dependencies after a ';'>
 - **Requirements:** <the rules-table rows and RULING ids this section must keep; every item cites a RULING id (Q104), a rules-table row slug, or a path:line>
+- **Rulings:** <the RULING ids this section builds, as a comma list (Q121, Q122); launch_swarm stamps them on the launch event and the landing carries them as a `Rulings:` trailer; leave the line out when none>
+- **Branch:** <the branch this section builds on; launch_swarm refuses a section without one>
 - **Input:** <files, rulings, with paths>
 - **Do:** <steps>
 - **Owns:** <every file or path this section writes; no other section writes them>

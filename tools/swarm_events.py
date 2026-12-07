@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+"""swarm_events.py - the one writer of a swarm's launch, gate and landing records.
+
+WHY. The swarm-120626b design took 4 review rounds and found 14 P0s, and 12 of them came from
+one shape: five tools each wrote their own records, to three files, chose their own keys, and
+wrote from whatever checkout they ran in; the rows were joined later (RULING Q121, 2026-12-06:
+go upstream, one event writer). This module is that writer. Where to write, the lock, the
+time and checkout stamps, and each kind's required fields are mechanism and live here. Which
+events a tool records stays in that tool.
+
+WHERE. One file in the MAIN checkout's gitignored output/ (EVENTS), resolved with
+vault_paths.main_checkout, so a call from a linked worktree writes the main copy: worktree-only
+writes are lost when the worktree is removed (2026-11-09). Appends hold inbox_lock.file_lock.
+
+KINDS. Each kind's required and optional fields are one table, KINDS. append raises
+EventError on a missing required field, an unknown field, or a field the kind refuses, so a
+caller cannot write a partial row. `at` is stamped from the clock; `head` and `tree` of the
+calling checkout are stamped on gate, landed and source-launch rows. A backfill row carries
+neither, since the backfill run's checkout says nothing about a past launch; its own time is
+`at_source`.
+
+THE LAUNCH PROMPT. launch_swarm.section_prompt begins with LAUNCH_SENTENCE; LAUNCH_RE, beside
+it, reads the section, org and brief path back out of a transcript. One copy of each, here,
+so the writer and the parser cannot drift (launch_swarm imports this module, not the reverse).
+
+COMMANDS
+  read [--kind K] [--stem S] [--json]       rows of the main copy
+  backfill-launches --since YYYY-MM-DD [--project-dir D] [--json]
+        one launch row (source backfill) per transcript whose first typed prompt is a launch
+        prompt; prints transcripts read, launches found, not a launch (with reasons for prompts
+        that looked like a launch but name no swarm folder). Rerunning writes no duplicate.
+  rulings [--ref main] [--json]
+        per RULING id, the commits on main whose message has a `Rulings:` line naming it.
+        Read with git log, not git's trailer parser: land_branch appends a footer after the
+        landing description, so the line is not always in the last trailer block.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import subprocess
+import sys
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import inbox_lock  # noqa: E402
+from vault_paths import main_checkout  # noqa: E402
+
+EVENTS = Path("output") / "swarm-events.jsonl"
+SOURCES = ("launch", "backfill")
+
+# kind -> required, optional, and per-value extras for one discriminating field.
+# "by" maps a field to {value: (required, refused)}; a value not listed is refused.
+KINDS = {
+    "gate": {"required": ("stem", "via"), "optional": ()},
+    "launch": {
+        "required": ("stem", "section", "session", "prompt_sha", "source"),
+        "optional": (),
+        "by": {"source": {
+            "launch": (("branch", "prompt_path", "brief_path", "rulings", "opened"),
+                       ("transcript", "line", "at_source")),
+            "backfill": (("transcript", "line", "at_source"),
+                         ("branch", "prompt_path", "brief_path", "rulings", "opened")),
+        }},
+    },
+    "landed": {"required": ("base", "tip", "branches"), "optional": ()},
+}
+STAMPED = ("at", "head", "tree")
+
+RULING_ID_RE = re.compile(r"(?<![\w-])Q\d+(?![\w-])")
+LAUNCH_SENTENCE = "You are {section} in the swarm. Org is {org}. Read {brief}: the rules, then section {section}. "
+LAUNCH_RE = re.compile(r"\AYou are (?P<section>\S+) in the swarm\. Org is (?P<org>\S+)\. "
+                       r"Read (?P<brief>\S+): the rules, then section (?P=section)\. ")
+_SWARM_DIR_RE = re.compile(r"^(?:swarm|overnight)-(\d{6}[a-z]?)$")
+
+
+class EventError(ValueError):
+    """A row append refuses: unknown kind, missing or unknown field."""
+
+
+def events_path(root) -> Path:
+    return Path(main_checkout(Path(root))) / EVENTS
+
+
+def prompt_sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def stem_of_brief(brief: str) -> str | None:
+    """'output/swarm-120626d/brief.md' -> '120626d'; None when the folder is no swarm folder."""
+    m = _SWARM_DIR_RE.match(Path(str(brief)).parent.name)
+    return m.group(1) if m else None
+
+
+def _git(root: Path, *args: str) -> str | None:
+    try:
+        r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+
+
+def check_fields(kind: str, fields: dict) -> None:
+    """Raise EventError unless `fields` is a complete, known row of `kind`."""
+    spec = KINDS.get(kind)
+    if spec is None:
+        raise EventError(f"unknown kind {kind!r}; one of {', '.join(KINDS)}")
+    required, allowed = list(spec["required"]), set(spec["required"]) | set(spec["optional"])
+    for key, values in spec.get("by", {}).items():
+        v = fields.get(key)
+        if not isinstance(v, str) or v not in values:
+            raise EventError(f"{kind}: {key} {v!r} is not one of {', '.join(values)}")
+        req, refused = values[v]
+        required += list(req)
+        allowed |= set(req)
+        bad = sorted(set(refused) & set(fields))
+        if bad:
+            raise EventError(f"{kind}: {key} {v} refuses {', '.join(bad)}")
+    missing = [f for f in required if fields.get(f) is None]
+    if missing:
+        raise EventError(f"{kind}: missing {', '.join(missing)}")
+    unknown = sorted(set(fields) - allowed)
+    if unknown:
+        raise EventError(f"{kind}: unknown field(s) {', '.join(unknown)}")
+    if kind == "landed":
+        b = fields["branches"]
+        if not isinstance(b, list) or not all(
+                isinstance(x, dict) and set(x) == {"branch", "tip"} and x["branch"] and x["tip"] for x in b):
+            raise EventError("landed: branches must be a list of {branch, tip}")
+    if kind == "launch" and fields["source"] == "launch":
+        r = fields["rulings"]
+        if not isinstance(r, list) or not all(isinstance(x, str) and RULING_ID_RE.fullmatch(x) for x in r):
+            raise EventError("launch: rulings must be a list of Q ids")
+
+
+def append(root, kind: str, **fields) -> dict:
+    """Append one `kind` row to the main checkout's EVENTS, under its lock; return the row."""
+    stamped = sorted(set(fields) & set(STAMPED))
+    if stamped:
+        raise EventError(f"{kind}: {', '.join(stamped)} are stamped here, not passed")
+    check_fields(kind, fields)
+    row = {"kind": kind, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    if fields.get("source") != "backfill":
+        row["head"] = _git(Path(root), "rev-parse", "HEAD")
+        row["tree"] = _git(Path(root), "rev-parse", "HEAD^{tree}")
+    row.update(fields)
+    p = events_path(root)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with inbox_lock.file_lock(p):
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row) + "\n")
+    return row
+
+
+def read(root, kind: str | None = None, stem: str | None = None) -> list:
+    """Rows of the main copy, in file order; a line that is not a JSON object is skipped."""
+    p = events_path(root)
+    if not p.is_file():
+        return []
+    out = []
+    with open(p, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                d = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(d, dict):
+                continue
+            if (kind is None or d.get("kind") == kind) and (stem is None or d.get("stem") == stem):
+                out.append(d)
+    return out
+
+
+def launch_time(row: dict) -> str | None:
+    """When a launch happened: `at` for source launch, `at_source` for backfill."""
+    return row.get("at_source") if row.get("source") == "backfill" else row.get("at")
+
+
+# ---------------------------------------------------------------- backfill from transcripts
+def first_prompt(path: Path):
+    """(line number, record, text) of the transcript's first typed prompt, else None."""
+    from check_email_block_in_chat import _is_typed_prompt
+    from run_metrics import _text_of
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for n, line in enumerate(fh, 1):
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(rec, dict) or rec.get("type") != "user":
+                continue
+            msg = rec.get("message")
+            content = msg.get("content") if isinstance(msg, dict) else None
+            if content is None or not _is_typed_prompt(rec, content):
+                continue
+            return n, rec, _text_of(content)
+    return None
+
+
+def _first_date(path: Path) -> date | None:
+    """Local date of the transcript's first timestamped record."""
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            ts = rec.get("timestamp") if isinstance(rec, dict) else None
+            if ts:
+                try:
+                    d = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+                except ValueError:
+                    continue
+                return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).astimezone().date()
+    return None
+
+
+def backfill_launches(root, since: date, project_dir: Path | None = None) -> dict:
+    if project_dir is None:
+        from hook_runtime import claude_project_dir
+        project_dir = claude_project_dir(main_checkout(Path(root)))
+    have = {(r.get("stem"), r.get("section"), r.get("session")) for r in read(root, "launch")}
+    res = {"project_dir": str(project_dir), "transcripts_read": 0, "launches_found": 0,
+           "not_a_launch": 0, "written": 0, "already_present": 0, "unmatched": []}
+    for t in sorted(Path(project_dir).glob("*.jsonl")):
+        d = _first_date(t)
+        if d is None or d < since:
+            continue
+        res["transcripts_read"] += 1
+        fp = first_prompt(t)
+        m = LAUNCH_RE.match(fp[2]) if fp else None
+        stem = stem_of_brief(m.group("brief")) if m else None
+        if stem is None:
+            res["not_a_launch"] += 1
+            if m:
+                res["unmatched"].append({"transcript": str(t), "line": fp[0],
+                                         "reason": f"brief {m.group('brief')} is in no swarm-/overnight- folder"})
+            continue
+        res["launches_found"] += 1
+        n, rec, text = fp
+        session = rec.get("sessionId") or t.stem
+        key = (stem, m.group("section"), session)
+        if key in have:
+            res["already_present"] += 1
+            continue
+        append(root, "launch", stem=stem, section=m.group("section"), session=session,
+               prompt_sha=prompt_sha(text), source="backfill", transcript=str(t), line=n,
+               at_source=rec.get("timestamp"))
+        have.add(key)
+        res["written"] += 1
+    return res
+
+
+# ---------------------------------------------------------------- rulings from git
+def rulings(root, ref: str = "main") -> list:
+    """[{ruling, commits}] for every Q id on a `Rulings:` body line of a commit on `ref`."""
+    repo = main_checkout(Path(root))
+    r = subprocess.run(["git", "-C", str(repo), "log", ref, "--format=%H%x00%B%x1e"],
+                       capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise EventError(f"git log {ref} failed: {r.stderr.strip()[:200]}")
+    by = {}
+    for rec in r.stdout.split("\x1e"):
+        sha, _, body = rec.strip("\n").partition("\x00")
+        if not sha:
+            continue
+        for line in body.splitlines():
+            if line.startswith("Rulings:"):
+                for q in RULING_ID_RE.findall(line[len("Rulings:"):]):
+                    if sha not in by.setdefault(q, []):
+                        by[q].append(sha)
+    return [{"ruling": q, "commits": by[q]} for q in sorted(by, key=lambda q: int(q[1:]))]
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("read")
+    r.add_argument("--kind", default=None)
+    r.add_argument("--stem", default=None)
+    r.add_argument("--json", action="store_true")
+    b = sub.add_parser("backfill-launches")
+    b.add_argument("--since", required=True)
+    b.add_argument("--project-dir", type=Path, default=None)
+    b.add_argument("--json", action="store_true")
+    g = sub.add_parser("rulings")
+    g.add_argument("--ref", default="main")
+    g.add_argument("--json", action="store_true")
+    a = ap.parse_args(argv)
+    try:
+        if a.cmd == "read":
+            out = read(a.root, a.kind, a.stem)
+        elif a.cmd == "backfill-launches":
+            out = backfill_launches(a.root, date.fromisoformat(a.since), a.project_dir)
+        else:
+            out = rulings(a.root, a.ref)
+    except (EventError, ValueError) as exc:
+        print(json.dumps({"status": "error", "message": str(exc)}))
+        return 2
+    if a.cmd == "backfill-launches" or a.json:
+        print(json.dumps(out, indent=None if a.cmd == "read" else 1))
+    else:
+        for row in out:
+            print(json.dumps(row))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
