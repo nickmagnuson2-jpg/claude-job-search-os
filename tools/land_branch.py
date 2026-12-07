@@ -197,6 +197,26 @@ def suite_start_refusal(main: Path, tool: Path, branch: str, wt: str,
     return None
 
 
+def suite_target(main: Path, base: str, tip: str, branch: str) -> str:
+    """The commit whose merged tree with `base` a per-branch suite judges: the tip, or, when
+    the tip's merge with base conflicts only in the mutation allowlist, the merge mc.build
+    makes with it resolved by key, the tree the chain will carry (Grok r2 P0, 2026-12-06):
+    suite_record's own merge of that tip is a conflict, so its suite could never pass."""
+    m = merge_check(main, base, tip)
+    if m["clean"] or m.get("error") or m["files"] != [mc.ALLOWLIST]:
+        return tip
+    try:
+        return mc.build(main, base, tip, f"Per-branch suite merge: {branch}")
+    except (mc.ChainError, mc.GitError):
+        return tip
+
+
+def has_pass_row(s: dict) -> bool:
+    """suite_check found a PASS row: rc 0 from a suite_record.py that ran. A missing tool
+    gives ok with rc None (check mode's skip), which measured nothing (Codex r2 F1)."""
+    return s["ok"] and s["rc"] == 0
+
+
 def start_branch_suites(main: Path, tool: Path, base: str, todo: dict[str, tuple[str, str]],
                         jobs: int = DEFAULT_JOBS, reading: dict | None = None,
                         out: dict | None = None) -> dict:
@@ -207,8 +227,9 @@ def start_branch_suites(main: Path, tool: Path, base: str, todo: dict[str, tuple
     come, so a caller's dict keeps them when an interrupt propagates out of here."""
     out = {} if out is None else out
     queue = []
+    target = {b: suite_target(main, base, tip, b) for b, (tip, _) in todo.items()}
     for b, (tip, wt) in todo.items():
-        if suite_check(tool.parent, Path(wt), tip, base)["ok"]:
+        if has_pass_row(suite_check(tool.parent, Path(wt), target[b], base)):
             out[b] = {"state": "skipped", "rc": None, "log": None, "code": None, "hold": None}
         else:
             queue.append(b)
@@ -239,7 +260,8 @@ def start_branch_suites(main: Path, tool: Path, base: str, todo: dict[str, tuple
                 fh = log.open("w", encoding="utf-8")
                 env = {k: v for k, v in os.environ.items() if k not in WAIVER_ENV}
                 env.setdefault("PYTHONIOENCODING", "utf-8")
-                running[b] = (subprocess.Popen(suite_run_argv(tool, b, base, main), cwd=main,
+                ref = b if target[b] == tip else target[b]
+                running[b] = (subprocess.Popen(suite_run_argv(tool, ref, base, main), cwd=main,
                                                stdout=fh, stderr=subprocess.STDOUT, env=env),
                               fh, log, time.monotonic())
             for b, (proc, fh, log, t0) in list(running.items()):
@@ -276,7 +298,7 @@ def start_branch_suites(main: Path, tool: Path, base: str, todo: dict[str, tuple
     for b, r in out.items():
         if r["state"] in ("started", "reused", "failed") and not r["hold"]:
             tip, wt = todo[b]
-            if not suite_check(tool.parent, Path(wt), tip, base)["ok"]:
+            if not has_pass_row(suite_check(tool.parent, Path(wt), target[b], base)):
                 r["hold"] = (f"per-branch suite on its merged tree with {short(base)} has no "
                              f"PASS row (rc {r['rc']}, {r['code'] or 'no code'}); log "
                              f"{r['log']}")

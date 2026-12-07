@@ -656,3 +656,89 @@ def test_rule10_command_parses_and_writes_the_push_line(mp, monkeypatch, tmp_pat
     assert seen == {"dry_run": True, "want_suite": True, "jobs": 2, "branches": ["one", "two"]}
     assert (tmp_path / "output" / "overnight-120626" / "push-line.txt").read_text() == \
         "! the line\n"
+
+
+# ---- Grok r2 P0 (land_branch.py:1494): a branch whose merge with main conflicts only in the
+# mutation allowlist is accepted by check() (allowlist_ok) and resolved by mc.build. Its
+# per-branch suite must run on that resolved tree, not on suite_record's unresolved merge.
+
+MERGING_SUITE_STUB = r'''import json, os, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, os.environ["LB_REAL_TOOLS"])
+import suite_record as sr                       # the real merge: a conflict is a Conflict
+a = sys.argv[1:]
+if a == ["run", "--help"]:
+    print("options:\n  --wait WAIT"); sys.exit(0)
+passed = Path(os.environ["LB_PASS_FILE"])
+def sha(ref):
+    return subprocess.run(["git", "rev-parse", ref + "^{commit}"], capture_output=True,
+                          text=True, check=True).stdout.strip()
+def tree(base, tip):
+    return sr.merged_tree(Path.cwd(), sha(base), sha(tip))
+if a[0] == "status":
+    sys.exit(0)
+base = a[a.index("--base") + 1]
+tip = a[a.index("--tip") + 1] if a[0] == "check" else a[a.index("--branch") + 1]
+try:
+    t = tree(base, tip)
+except sr.Conflict:
+    print(json.dumps({"status": "ok", "recorded": False, "code": "merge_conflict"})); sys.exit(1)
+if a[0] == "check":
+    sys.exit(0 if passed.exists() and t in passed.read_text().split() else 1)
+with passed.open("a") as f:
+    f.write(t + "\n")
+print(json.dumps({"status": "ok", "recorded": True})); sys.exit(0)
+'''
+
+
+def test_mp_allowlist_only_conflict_with_main_still_lands(mp, monkeypatch):
+    import merge_chain as mc
+    (mp["root"] / "tools" / "suite_record.py").write_text(MERGING_SUITE_STUB)
+    sh(mp["root"], "commit", "-qam", "checkers: merging stub")
+    sh(mp["root"], "update-ref", "refs/remotes/origin/main", sh(mp["root"], "rev-parse", "HEAD"))
+    mp["base"] = old_base = sh(mp["root"], "rev-parse", "HEAD")
+    monkeypatch.setenv("LB_REAL_TOOLS", str(Path(lb.__file__).resolve().parent))
+    monkeypatch.setenv("LB_PASS_FILE", str(mp["tmp"] / "passed-trees.txt"))
+    monkeypatch.setattr(lb, "SUITE_POLL_S", 0.05)
+    monkeypatch.setattr(lb, "capacity_reading",
+                        lambda: {"slots": 2, "mem_free_pct": 60, "load1": 1.0})
+    import heavy_grant as hg
+    monkeypatch.setattr(hg, "gate_active", lambda path, now=None: False)
+    a = mc.ALLOWLIST
+    _, tip = ready_branch(mp, "one", {a: '{\n  "k::one": "r1"\n}\n'})
+    root = mp["root"]
+    sh(root, "checkout", "-q", "main")
+    (root / a).write_text('{\n  "k::main": "rm"\n}\n')
+    sh(root, "add", a)
+    sh(root, "commit", "-qm", "main allowlist")
+    new_main = sh(root, "rev-parse", "HEAD")
+    sh(root, "update-ref", "refs/remotes/origin/main", new_main)
+    mp["base"] = new_main
+    from test_land_branch import gh_main_at
+    rep = run_mp(mp, ["one"], gh=gh_main_at(new_main, [old_base],
+                                            sh(root, "rev-parse", f"{new_main}^{{tree}}")))
+    assert rep["branch_suites"]["one"]["hold"] is None, rep["branch_suites"]
+    assert [b["branch"] for b in rep["built"]] == ["one"] and rep["ok"], rep
+    assert json.loads(sh(root, "show", f"{rep['chain_tip']}:{a}")) == \
+        {"k::main": "rm", "k::one": "r1"}
+
+
+def test_missing_suite_record_is_never_skipped(bs, monkeypatch):
+    """Codex r2 F1: with no suite_record.py, suite_check returns ok with rc None, which
+    measured nothing; 'skipped' means a PASS row exists, so such a branch is held."""
+    todo = _todo(bs, ["a"], monkeypatch)
+    gone = bs["tmp"] / "no-tools"
+    gone.mkdir()
+    res = _bounded(lambda: lb.start_branch_suites(
+        bs["tmp"], gone / "suite_record.py", "b" * 40, todo, 3,
+        reading={"slots": 2, "mem_free_pct": 60, "load1": 1.0}))
+    assert res["a"]["state"] != "skipped" and res["a"]["hold"], res
+
+
+@pytest.mark.parametrize("s,want", [
+    ({"ok": True, "rc": 0}, True),
+    ({"ok": True, "rc": None}, False),       # tool missing: check mode's skip
+    ({"ok": False, "rc": 1}, False),
+])
+def test_has_pass_row_table(s, want):
+    assert lb.has_pass_row(s) is want
