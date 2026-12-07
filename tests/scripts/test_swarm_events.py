@@ -126,13 +126,42 @@ def test_launch_time_reads_at_source_only_for_backfill():
     assert se.launch_time({"source": "backfill", "at": "A", "at_source": "S"}) == "S"
 
 
-@pytest.mark.parametrize("brief,stem", [
-    ("output/swarm-120626d/brief.md", "120626d"), ("output/overnight-112626/brief.md", "112626"),
-    ("/abs/output/swarm-120226/brief.md", "120226"), ("output/swarm-1206/brief.md", None),
-    ("output/plain/brief.md", None), ("output/swarm-120626D/brief.md", None), ("brief.md", None),
-])
-def test_stem_of_brief(brief, stem):
-    assert se.stem_of_brief(brief) == stem
+TODAY = date(2026, 12, 7)
+# Every spelling of a swarm folder name: swarm_events.folder_key is the one parser, and
+# swarm_retro imports it (Grok 2586.F1 = Codex 2585.F1: two parsers disagreed on these).
+FOLDERS = [
+    ("swarm-120626d", "120626d"), ("overnight-112626", "112626"), ("swarm-120226", "120226"),
+    ("Swarm-120526", "120526"), ("SWARM-120526", "120526"), ("swarm-120626D", "120626d"),
+    ("swarm-120526-night", "120526"), ("swarm-120526b_x", "120526b"), ("overnight-120526.y", "120526"),
+    ("swarm-1205", "120526"), ("swarm-1231", "123125"), ("swarm-1205b-late", "120526b"),
+    ("swarm-123126", "123126"), ("swarm-133126", None), ("swarm-0230", None),
+    ("swarm-12062", None), ("swarm-120626dx", None), ("swarmy-120626", None),
+    ("plain", None), ("", None),
+]
+
+
+@pytest.mark.parametrize("name,stem", FOLDERS)
+def test_stem_of_brief(name, stem):
+    brief = f"output/{name}/brief.md" if name else "brief.md"
+    assert se.stem_of_brief(brief, TODAY) == stem
+    assert se.stem_of_brief("/abs/" + brief, TODAY) == stem
+
+
+@pytest.mark.parametrize("name,stem", FOLDERS)
+def test_swarm_retro_and_swarm_events_never_disagree_on_a_folder(name, stem):
+    k = sr._folder_key(name, TODAY)
+    assert (sr.stem_of(k) if k else None) == se.stem_of_brief(f"output/{name}/brief.md", TODAY)
+
+
+def test_swarm_retro_imports_the_one_folder_parser():
+    assert (sr._folder_key, sr.parse_stem, sr.stem_of) == (se.folder_key, se.parse_stem, se.stem_of)
+    src = (ROOT / "tools" / "swarm_retro.py").read_text()
+    assert not re.search(r"re\.compile\([^)]*overnight", src)
+
+
+def test_a_four_digit_folder_takes_the_year_of_the_day_given():
+    assert se.stem_of_brief("output/swarm-1231/brief.md", date(2027, 1, 2)) == "123126"
+    assert se.stem_of_brief("output/swarm-1231/brief.md", date(2026, 12, 31)) == "123126"
 
 
 # ------------------------------------------------------------------ the launch prompt round trip
@@ -254,6 +283,35 @@ def test_backfill_cli_prints_its_counts(tmp_path, capsys):
     assert (out["transcripts_read"], out["launches_found"], out["not_a_launch"]) == (1, 1, 0)
     assert se.main(["--root", str(tmp_path), "read", "--kind", "launch", "--json"]) == 0
     assert [r["section"] for r in json.loads(capsys.readouterr().out)] == ["L4"]
+
+
+def test_backfill_stamps_a_suffixed_or_capital_folder_with_the_retro_stem(tmp_path):
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    _transcript(proj, "a", [_rec(REAL.replace("output/swarm-120226/", "output/Swarm-120226-night/"), sid="a")])
+    _transcript(proj, "b", [_rec(REAL.replace("output/swarm-120226/", "output/swarm-1202/"), sid="b")])
+    res = se.backfill_launches(tmp_path, date(2026, 12, 1), proj)
+    assert (res["launches_found"], res["written"], res["unmatched"]) == (2, 2, [])
+    rows = se.read(tmp_path, "launch")
+    assert [r["stem"] for r in rows] == ["120226", "120226"]
+    assert sr.launched(tmp_path) == {("2026-12-02", "")}
+
+
+def test_backfill_skips_a_launch_prompt_with_no_timestamp_and_goes_on(tmp_path):
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    bad = _rec(REAL, sid="a")
+    del bad["timestamp"]
+    _transcript(proj, "a", [{"type": "summary", "timestamp": "2026-12-03T06:00:00Z"}, bad])
+    _transcript(proj, "b", [_rec(REAL.replace("L4", "L5"), sid="b")])
+    res = se.backfill_launches(tmp_path, date(2026, 12, 1), proj)
+    assert (res["transcripts_read"], res["launches_found"], res["not_a_launch"], res["written"]) == (2, 2, 0, 1)
+    assert res["launches_found"] + res["not_a_launch"] == res["transcripts_read"]
+    assert res["skipped"] == [{"transcript": str(proj / "a.jsonl"), "line": 2,
+                               "reason": "launch prompt has no timestamp"}]
+    assert [r["section"] for r in se.read(tmp_path, "launch")] == ["L5"]
+    assert se.main(["--root", str(tmp_path), "backfill-launches", "--since", "2026-12-01",
+                    "--project-dir", str(proj), "--json"]) == 0
 
 
 # ------------------------------------------------------------------ the rulings reader

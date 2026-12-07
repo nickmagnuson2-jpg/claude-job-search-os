@@ -87,6 +87,38 @@ def test_a_second_launch_never_overwrites_the_first_prompt_or_brief(tmp_path, mo
     assert all((tmp_path / r["prompt_path"]).is_file() and (tmp_path / r["brief_path"]).is_file() for r in rows)
 
 
+def test_two_launches_in_one_second_keep_two_brief_snapshots(tmp_path, monkeypatch):
+    d = _folder(tmp_path, "overnight-010126")
+    p = T.write_brief(d, T.filled_template())
+
+    class _DT:
+        @staticmethod
+        def now():
+            return type("N", (), {"strftime": lambda self, f: "20260101T000000"})()
+    monkeypatch.setattr(ls, "datetime", _DT)
+    monkeypatch.setattr(ls, "write_org_cron", lambda *a, **k: "cron")
+    monkeypatch.setattr(ls, "brief_check", lambda *a, **k: [])   # the edit would void the brief's reviews
+    texts = []
+    for i in range(2):
+        texts.append(p.read_text() + f"\n<!-- edit {i} -->\n")
+        p.write_text(texts[-1])
+        assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)]) == 0
+    rows = swarm_events.read(tmp_path, "launch")
+    assert [(tmp_path / r["brief_path"]).read_text() for r in rows] == texts
+    assert all(Path(r["brief_path"]).name == f"brief-20260101T000000-{r['session'][:8]}.md" for r in rows)
+
+
+@pytest.mark.parametrize("name,stem", [("Swarm-120526-night", "120526"), ("swarm-120526b_x", "120526b")])
+def test_a_suffixed_or_capital_swarm_folder_launch_is_one_retro_reads(tmp_path, name, stem):
+    d = _folder(tmp_path, name)
+    p = T.write_brief(d, T.filled_template())
+    assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)]) == 0
+    (row,) = swarm_events.read(tmp_path, "launch")
+    assert row["stem"] == stem
+    assert sr.parse_stem(stem) in sr.launched(tmp_path)
+    assert sr.last_launch(tmp_path, sr.parse_stem(stem)) is not None
+
+
 def test_a_window_that_fails_to_open_is_recorded_and_the_launch_goes_on(tmp_path, monkeypatch, capsys):
     calls = []
 
