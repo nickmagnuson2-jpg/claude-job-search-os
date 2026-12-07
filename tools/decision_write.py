@@ -414,7 +414,10 @@ def asked_view(q: dict, picked: bool) -> dict:
 
 
 def emit(obj: dict) -> None:
-    print(json.dumps(obj, ensure_ascii=False, indent=2))
+    # An error is one line, so a reader that takes the first line (the friction auto-logger)
+    # gets the code and the message, not '"status": "error",' (swarm-120626c S1).
+    indent = None if obj.get("status") == "error" else 2
+    print(json.dumps(obj, ensure_ascii=False, indent=indent))
 
 
 def norm(text: str) -> str:
@@ -582,9 +585,12 @@ def parse_usd(cls: str, raw):
 def cmd_add(p: dict, a) -> dict:
     owner = canonical_owner(a.owner)
     if not owner_file(p, owner).is_file() and owner != ORG:
-        raise Refusal("unknown_owner", f"no workstream file for {owner!r}; owner is a workstream or 'org'")
+        names = sorted(x.stem for x in p["workstreams"].glob("*.md"))
+        raise Refusal("unknown_owner", f"no workstream file for {owner!r}; --owner is the workstream "
+                                       f"that rules (one of: {', '.join(names)}) or 'org'")
     if a.cls not in CLASSES:
-        raise Refusal("unknown_class", f"{a.cls!r} is not a codified class: {', '.join(CLASSES)}")
+        raise Refusal("unknown_class", f"{a.cls!r} is not a codified class; pass --class one of: "
+                                       f"{', '.join(CLASSES)}")
     checks = [("question", a.question), ("acts", a.acts), ("predict-reason", a.predict_reason)]
     if a.why_not_answered is not None:
         checks.append(("why-not-answered", a.why_not_answered))
@@ -595,13 +601,15 @@ def cmd_add(p: dict, a) -> dict:
     for opt in a.option:
         m = OPTION_RE.match(opt.strip())
         if not m:
-            raise Refusal("bad_option", f"an option is '<label>: <text>', got {opt!r}")
+            raise Refusal("bad_option", f"an option is '<label>: <text>' with a label of letters and "
+                                        f"digits only (no space or hyphen), e.g. 'a: <text>', got {opt!r}")
         if m.group(1).lower() == NONE_OPTION:
             raise Refusal("reserved_option", f"{m.group(1)!r} is reserved for a ruling that "
                                              "rejects every option; use another label")
         labels.append(m.group(1))
     if len(labels) < 2:
-        raise Refusal("too_few_options", "a question needs at least two options (Claim 143)")
+        raise Refusal("too_few_options", "a question needs at least two options (Claim 143): pass "
+                                         "--option '<label>: <text>' at least twice")
     if len(set(labels)) != len(labels):
         raise Refusal("duplicate_option", "option labels must be distinct")
     if a.predict not in labels:
@@ -616,7 +624,8 @@ def cmd_add(p: dict, a) -> dict:
     if answers and a.why_not_answered is None:
         refusal = Refusal(
             "already_answered",
-            "already answered at " + "; ".join(f"{x['file']}:{x['line']}" for x in answers)
+            "already answered at " + "; ".join(f"{x['file']}:{x['line']} (topic {x['topic']})"
+                                               for x in answers)
             + ". The ruling text is in `answers`. If it does not cover this question, re-run with "
               "--why-not-answered \"<why>\"; the reason is recorded.",
             answers=answers, **({"warnings": warnings} if warnings else {}))
@@ -734,7 +743,9 @@ def lean_fields(p: dict, a, labels: list) -> dict:
         rm = REST_RE.match(cite)
         rel = Path(rm.group(1)) if rm else None
         if not rm or rel.is_absolute() or ".." in rel.parts:
-            raise Refusal("bad_rests_on", f"--rests-on is '<repo-relative path>:<line>', got {cite!r}")
+            raise Refusal("bad_rests_on", f"--rests-on is '<repo-relative path>:<line>', e.g. "
+                                          f"data/goals.md:12, one per flag; a finding id or prose goes "
+                                          f"in --predict-reason; got {cite!r}")
         main = p["main"].resolve()
         f = (main / rel).resolve()                 # follows symlinks: the TARGET must be inside
         if not f.is_relative_to(main):
@@ -744,8 +755,11 @@ def lean_fields(p: dict, a, labels: list) -> dict:
             lines = f.read_text(encoding="utf-8").splitlines() if f.is_file() else []
         except UnicodeDecodeError:
             raise Refusal("rests_on_unreadable", f"{cite}: not a UTF-8 text file") from None
+        if not f.is_file():
+            raise Refusal("rests_on_missing", f"{cite}: no such file in the main checkout")
         if len(lines) < n:
-            raise Refusal("rests_on_missing", f"{cite}: no such line in the main checkout")
+            raise Refusal("rests_on_missing", f"{cite}: no such line in the main checkout (the file "
+                                              f"ends at line {len(lines)})")
         rests.append(cite)
     by_date = None
     if a.group == "time-bound":
@@ -797,7 +811,9 @@ def find_ruling(p: dict, q: dict, line_no: int | None = None) -> dict:
     lines = f.read_text(encoding="utf-8").splitlines() if f.is_file() else []
     hits = [(n, l) for n, l in enumerate(lines, 1) if l.startswith(f"RULING {q['id']} |")]
     if not hits:
-        raise Refusal("no_ruling", f"no 'RULING {q['id']} |' line in {f}")
+        raise Refusal("no_ruling", f"no 'RULING {q['id']} |' line in {f}; write it there first as "
+                                   f"'RULING {q['id']} | option: <label> | reason: <why> | window: "
+                                   f"<session>'")
     if line_no is not None:
         # --ruling-line N picks one of several RULING lines for this id (Q121 has two); a line
         # that is not a well-formed RULING for this id is refused below or here.
@@ -1053,7 +1069,9 @@ def cmd_resolve(p: dict, a) -> dict:
         pick = find_pick(events, a.id)
         if ruling["option"] == NONE_OPTION or ruling["option"] != pred["option"]:
             if a.same_reason or a.new_reason:
-                raise Refusal("reason_flag_on_correction", "a different option is a correction")
+                raise Refusal("reason_flag_on_correction", "a different option is a correction: drop "
+                                                           "--same-reason and --new-reason (they "
+                                                           "compare reasons on the same option only)")
             outcome = "new-direction" if ruling["option"] == NONE_OPTION else "correction"
         elif a.same_reason:
             outcome = "agree"
@@ -1594,6 +1612,9 @@ def main(argv=None) -> int:
     except Refusal as r:
         emit({"status": "error", "code": r.code, "message": r.message, **r.extra})
         return 1
+    except Exception as e:   # a bug, not a refusal: one JSON line naming it, exit 2
+        emit({"status": "error", "code": "crash", "message": f"{type(e).__name__}: {e}"})
+        return 2
     return 0
 
 

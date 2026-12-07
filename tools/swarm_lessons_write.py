@@ -99,9 +99,11 @@ def validate(row) -> list[str]:
     if lesson and len(lesson) < MIN_LESSON:
         reasons.append(f"lesson: under {MIN_LESSON} characters")
     if row.get("rule") and not RULE_RE.match(str(row["rule"])):
-        reasons.append(f"rule: {row['rule']!r} is not a rule file name like feedback_x.md")
+        reasons.append(f"rule: {row['rule']!r} is not a rule file name like feedback_x.md; "
+                       "--rule names the rule file; put the rule text in --lesson")
     if row.get("new_rule") and not RULE_RE.match(str(row["new_rule"])):
-        reasons.append(f"new_rule: {row['new_rule']!r} is not a rule file name like feedback_x.md")
+        reasons.append(f"new_rule: {row['new_rule']!r} is not a rule file name like feedback_x.md; "
+                       "--new-rule names the file to create; put the rule text in --lesson")
     if row.get("at"):
         # Parsed, not only matched: '2026-13-45T..' passed the regex, then swarm_date could
         # not date the row and it fell out of the disposition gate (Fable diff F6).
@@ -119,7 +121,8 @@ def session_form_defect(row: dict) -> str | None:
     s = str(row.get("session") or "").strip()
     if s and not SESSION_RE.fullmatch(s):
         return (f"session: {s!r} is not name-ref, the session name plus its 6-hex ref "
-                "(e.g. proj-a1-abc123)")
+                "(e.g. proj-a1-abc123): lowercase letters, digits and hyphens only, ending "
+                "'-' and six hex digits")
     return None
 
 
