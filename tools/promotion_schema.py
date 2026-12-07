@@ -70,7 +70,11 @@ import sys
 from datetime import date
 from pathlib import Path
 
-VALID_EXIT_PATHS = ("exit1", "exit2", "terminal")
+if str(Path(__file__).resolve().parent) not in sys.path:   # once, as at REPO_ROOT below
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import learning_state  # noqa: E402  the one definition of the exit paths (swarm-120626c S1)
+
+VALID_EXIT_PATHS = learning_state.EXIT_PATHS
 
 # The vocabulary `promoted:` may open with. A qualifier after the token is ENCOURAGED --
 # "partial -- open_draft.py reply mode (NOT proposed)" is the good shape -- but the TOKEN

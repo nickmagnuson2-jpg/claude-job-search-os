@@ -593,3 +593,64 @@ def test_invalid_rows_names_each_bad_line_and_skips_good_ones(tmp_path):
     assert got[1]["reason"] == "; ".join(sw.validate({"swarm": "1129b"}))
     assert sw.invalid_rows(tmp_path, "1129b") == got
     assert sw.invalid_rows(tmp_path, "1201") == []
+
+
+# ---- swarm-120626c S1 Do (7): the two refusals that burned turns print the form to use --------
+
+@pytest.mark.parametrize("over,needle", [
+    (["--session", "L9-851615"], "lowercase letters, digits and hyphens"),
+    (["--rule", "Any staged patch line uses -F 0; its failure test alters a context line..md"],
+     "put the rule text in --lesson"),
+    (["--new-rule", "Rule text that is not a file name"], "put the rule text in --lesson"),
+])
+def test_s1_refusal_prints_the_form_to_use(tmp_path, over, needle):
+    argv = list(GOOD)
+    if over[0] in argv:
+        i = argv.index(over[0])
+        argv[i + 1] = over[1]
+    else:
+        argv += over
+    code, out, p = run(argv, tmp_path)
+    assert code == 1 and out["action"] == "refused", p.stdout + p.stderr
+    assert any(needle in r for r in out["reasons"]), out
+
+
+def test_s1_dispose_runs_the_contract_only_on_a_well_formed_disposition(tmp_path):
+    # mutation survivor at 0d26dc50 (dispose, `if not reasons:`): a malformed disposition is
+    # refused for its form alone; the closure contract's reasons are not added on top.
+    _seeded(tmp_path)
+    out = _dispose_direct(tmp_path, session="Not A Session", kind="skill",
+                          detail='.claude/skills/nope/SKILL.md "some step text that is long"')
+    assert out["action"] == "refused"
+    assert len(out["reasons"]) == 1 and "name-ref" in out["reasons"][0], out
+
+
+# ---- Grok 2576.F1: `add --disposition` runs the closure contract, as dispose does ------------
+
+@pytest.mark.parametrize("disp,detail,ok", [
+    ("skill", "standup step 4", False),                                    # token, no SKILL.md
+    ("skill", '.claude/skills/demo/SKILL.md "Read the notes before drafting" (L5)', False),
+    ("skill", '.claude/skills/demo/SKILL.md "Read the notes before drafting"', True),
+    ("fixed", "tools/x.py:12", False),                                     # line-number pointer
+    ("fixed", "0000000", False),                                           # sha git cannot resolve
+    ("drop", "one-off: the branch it named was deleted", True),
+])
+def test_add_with_a_disposition_runs_the_close_contract(tmp_path, disp, detail, ok):
+    skill = tmp_path / ".claude" / "skills" / "demo" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("# Demo\n\n1. Read the notes before drafting any message.\n",
+                     encoding="utf-8")
+    code, out, p = run(NEW + ["--disposition", disp, "--detail", detail], tmp_path)
+    if ok:
+        assert code == 0, p.stdout + p.stderr
+    else:
+        assert code == 1 and out["action"] == "refused", p.stdout + p.stderr
+        f = tmp_path / "output" / "lessons-1202" / "lessons.jsonl"
+        assert not f.exists() or not f.read_text(encoding="utf-8").strip()
+
+
+def test_add_keeps_the_form_reason_when_the_form_is_bad(tmp_path):
+    # mutation survivor at 6774595b (cmd_add, `if not bad:`): the contract runs only on a
+    # well-formed disposition, so a malformed one is refused for its form, by name.
+    code, out, p = run(NEW + ["--disposition", "bump", "--detail", "x"], tmp_path)
+    assert code == 1 and any(r.startswith("disposition bump:") for r in out["reasons"]), out

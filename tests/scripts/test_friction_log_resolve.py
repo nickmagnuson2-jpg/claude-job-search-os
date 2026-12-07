@@ -48,7 +48,7 @@ def ledger(tmp_path):
 def test_resolve_updates_fix_without_incrementing_count(ledger):
     code, payload = _run(ledger, "resolve", "pipeline_staleness.py",
                           "command not found python interpreter",
-                          "--note", "doc sweep to python3 + hook built")
+                          "--note", "doc sweep to python3 + hook built, d2c659e0")
     assert code == 0
     assert payload["status"] == "ok"
     assert payload["action"] == "resolved"
@@ -80,7 +80,7 @@ def test_resolve_ambiguous_does_not_write(ledger):
 
 def test_list_unresolved_excludes_resolved_rows(ledger):
     _run(ledger, "resolve", "pipeline_staleness.py",
-         "command not found python interpreter", "--note", "fixed")
+         "command not found python interpreter", "--note", "fixed in d2c659e0")
     code, payload = _run(ledger, "list", "--unresolved")
     assert code == 0
     natures = [r["nature"] for r in payload["rows"]]
@@ -96,12 +96,14 @@ def test_resolve_accepts_a_verbatim_excerpt_of_a_long_nature(tmp_path):
                    "command segment and blocked the whole call; " + " ".join(
                        f"padding{i}word" for i in range(40)))
     p = tmp_path / "friction-log.md"
-    p.write_text(LEDGER_SEED + f"| 2026-09-17 | check_x.py | {long_nature} | split calls | 3 | — |\n",
+    # The surface is a real tool and the note a real commit that changed it: the closure
+    # contract (RULING Q122) refuses a resolve whose sha does not change the surface file.
+    p.write_text(LEDGER_SEED + f"| 2026-09-17 | friction_log.py | {long_nature} | split calls | 3 | — |\n",
                  encoding="utf-8")
-    code, payload = _run(p, "resolve", "check_x.py", "False positive on a compound Bash call",
-                         "--note", "fixed")
+    code, payload = _run(p, "resolve", "friction_log.py", "False positive on a compound Bash call",
+                         "--note", "fixed in 2f8839f6")
     assert code == 0 and payload["action"] == "resolved"
-    assert "check_x.py" in payload["matched"]
+    assert "friction_log.py" in payload["matched"]
     assert "RESOLVED" in p.read_text(encoding="utf-8").splitlines()[-1]
 
 
@@ -137,3 +139,84 @@ def test_resolve_excerpt_shared_by_several_rows_refuses_without_writing(tmp_path
     code, payload = _run(p, "resolve", "check_x.py", "blocked a heredoc writing", "--note", "x")
     assert payload["action"] == "ambiguous" and len(payload["rows"]) == 2
     assert p.read_text(encoding="utf-8") == before
+
+
+# ---- Grok 2578.F1: append --fix runs the closure contract on a closing Fix cell -------------
+
+FIXED_FRICTION_LOG = "6774595b"   # a branch commit that changed tools/friction_log.py
+
+
+@pytest.mark.parametrize("surface,fix,ok", [
+    ("friction_log.py", "used the Edit tool instead", True),                 # not a close
+    ("friction_log.py", f"RESOLVED 2026-12-07: fixed in {FIXED_FRICTION_LOG}", True),
+    ("friction_log.py", "RESOLVED 2026-12-07: works now", False),            # no sha
+    ("pipe_write.py", f"RESOLVED 2026-12-07: fixed in {FIXED_FRICTION_LOG}", False),  # other file
+    ("friction_log.py", "RESOLVED 2026-12-07: fixed in 0000000", False),     # sha git cannot find
+])
+def test_append_with_a_closing_fix_runs_the_contract(tmp_path, surface, fix, ok):
+    ledger = tmp_path / "friction-log.md"
+    ledger.write_text(LEDGER_SEED, encoding="utf-8")
+    before = ledger.read_text(encoding="utf-8")
+    code, out = _run(ledger, "append", surface, "an invented failure for this test", "--fix", fix)
+    if ok:
+        assert code == 0, out
+    else:
+        assert code != 0 and "closure contract" in json.dumps(out), out
+        assert ledger.read_text(encoding="utf-8") == before
+
+
+# ---- Codex 2580.F1, Grok 2581.F1/F2: only close-stale writes the stale form ------------------
+# append --fix used to classify any "RESOLVED <x> (stale:" cell as a stale close, and the stale
+# contract is that form's regex alone, so append could close a due row with no half-life check.
+
+STALE_FORMS = [
+    "RESOLVED 2026-12-07 (stale: half-life MACHINERY 60d, last fire 2026-08-01)",  # production
+    "RESOLVED 2026-12-07 (stale: half-life MACHINERY 60d, no dated fire)",        # production
+    "RESOLVED 2026-12-07 (stale: fabricated",                                     # malformed
+    f"RESOLVED {FIXED_FRICTION_LOG} (stale: x)",       # a surface-changing sha in the date slot
+    "   RESOLVED 2026-12-07 (stale: leading spaces)",                             # whitespace
+]
+
+
+@pytest.mark.parametrize("fix", STALE_FORMS)
+def test_append_refuses_a_stale_form_fix_on_a_new_row(tmp_path, fix):
+    ledger = tmp_path / "friction-log.md"
+    ledger.write_text(LEDGER_SEED, encoding="utf-8")
+    before = ledger.read_text(encoding="utf-8")
+    code, out = _run(ledger, "append", "friction_log.py", "an invented failure for this test",
+                     "--fix", fix)
+    assert code != 0 and "close-stale" in json.dumps(out), out
+    assert ledger.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize("fix", STALE_FORMS)
+def test_append_refuses_a_stale_form_fix_on_a_matched_row(tmp_path, fix):
+    """The re-fire path: the open seed row would be updated in place and closed."""
+    ledger = tmp_path / "friction-log.md"
+    ledger.write_text(LEDGER_SEED, encoding="utf-8")
+    before = ledger.read_text(encoding="utf-8")
+    code, out = _run(ledger, "append", "pipeline_staleness.py",
+                     "command not found: python interpreter missing", "--fix", fix)
+    assert code != 0 and "close-stale" in json.dumps(out), out
+    assert ledger.read_text(encoding="utf-8") == before
+
+
+def test_append_refuses_a_stale_form_fix_on_a_missing_ledger(tmp_path):
+    """A refused append does not create the ledger either."""
+    ledger = tmp_path / "friction-log.md"
+    code, out = _run(ledger, "append", "friction_log.py", "an invented failure for this test",
+                     "--fix", STALE_FORMS[0])
+    assert code != 0 and "close-stale" in json.dumps(out), out
+    assert not ledger.exists()
+
+
+@pytest.mark.parametrize("fix", [
+    "RESOLVED 2026-12-07: fixed in 6774595b (stale: no)",   # resolve form, sha changed the file
+    "used close-stale (stale: later)",                      # not a close at all
+])
+def test_append_accepts_a_fix_that_is_not_the_stale_form(tmp_path, fix):
+    ledger = tmp_path / "friction-log.md"
+    ledger.write_text(LEDGER_SEED, encoding="utf-8")
+    code, out = _run(ledger, "append", "friction_log.py", "an invented failure for this test",
+                     "--fix", fix)
+    assert code == 0, out

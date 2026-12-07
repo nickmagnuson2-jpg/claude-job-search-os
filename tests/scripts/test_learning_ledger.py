@@ -461,14 +461,35 @@ def test_a_rule_candidate_is_a_due_record_in_the_rulings_lane(tmp_path):
     assert report["lanes"]["rulings"]["due"] == 1
 
 
-def test_a_closed_candidate_is_promoted_and_not_due(tmp_path):
+def test_a_closed_candidate_with_no_kind_is_unclassified_never_promoted(tmp_path):
+    # Grok 2576.F2: on the default reader (contract off) a close with no close_kind read as
+    # promoted. It reads as unclassified, still not due (reopening waits on item 5).
     root, mem = queue_repo(tmp_path, [
         _asked(1), _resolved(1, "correction", why="w"),
         {"type": "candidate-closed", "id": "Q1", "at": "2026-11-22T00:00:00+00:00",
          "to": "memory/feedback_x.md"}])
-    r = [r for r in ll.collect(root, mem)["records"] if r["lane"] == "rulings"][0]
-    assert r["due"] is False and r["disposition"] == ll.DISPOSITION_DONE
+    report = ll.collect(root, mem)
+    r = [r for r in report["records"] if r["lane"] == "rulings"][0]
+    assert r["due"] is False and r["disposition"] == "unclassified"
     assert "memory/feedback_x.md" in r["evidence"]
+    assert report["lanes"]["rulings"]["promoted"] == 0
+    assert report["lanes"]["rulings"]["unclassified"] == 1
+
+
+@pytest.mark.parametrize("kind,cls", [("gate", "promoted"), ("memory", "memory"),
+                                      ("pointer", "pointer"), ("no-rule", "terminal")])
+def test_a_closed_candidate_with_a_kind_reads_as_its_class(tmp_path, kind, cls):
+    import decision_write as dw
+    outcome = dw.sealed({"type": "candidate-outcome", "id": "Q1",
+                         "at": "2026-11-22T00:00:01+00:00", "close_kind": kind})
+    root, mem = queue_repo(tmp_path, [
+        _asked(1), _resolved(1, "correction", why="w"),
+        {"type": "candidate-closed", "id": "Q1", "at": "2026-11-22T00:00:00+00:00",
+         "to": "memory/feedback_x.md"}, outcome])
+    report = ll.collect(root, mem)
+    r = [r for r in report["records"] if r["lane"] == "rulings"][0]
+    assert r["due"] is False and r["disposition"] == cls
+    assert report["lanes"]["rulings"].get("promoted", 0) == (1 if cls == "promoted" else 0)
 
 
 def test_the_candidate_is_the_resolved_events_why_with_no_second_event(tmp_path):
@@ -896,7 +917,19 @@ def test_dispose_refuses_a_lane_with_its_own_writer(tmp_path):
     ("fixed", "4d59c267", True), ("fixed", "tools/x.py:12", True), ("fixed", "done", False),
     ("closed", "anything at all here", False)])
 def test_disposition_vocabulary(kind, detail, ok):
+    # disposition_defects is the FORM check only: sealed_disposition reads existing sealed
+    # records with it, and tightening it would reopen closes before the owner's go (item 5).
+    # Every writer runs close_defects after it; the next test pins that the contract refuses
+    # the forms this check still accepts (Grok 2576.F6).
     assert (ll.disposition_defects(kind, detail) == []) is ok
+
+
+@pytest.mark.parametrize("kind,detail", [
+    ("skill", "standup step 4"), ("fixed", "tools/x.py:12"), ("fixed", "0000000")])
+def test_the_contract_refuses_forms_the_form_check_accepts(tmp_path, kind, detail):
+    assert ll.disposition_defects(kind, detail) == []
+    assert ll.close_defects("swarm-lessons", kind, {"detail": detail}, repo_root=tmp_path,
+                            memory_dir=tmp_path)
 
 
 @pytest.mark.parametrize("swarm,at,need", [

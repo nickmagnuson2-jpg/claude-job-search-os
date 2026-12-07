@@ -128,6 +128,33 @@ def emit(payload: dict, code: int) -> int:
     return code
 
 
+# The keys whose change can make, unmake or re-point a close (RULING Q122).
+CLOSE_KEYS = frozenset({"promoted", "terminal", "exit_path", "exit1_gate", "exit1_evidence",
+                        "skill_file", "skill_step", "reopen_gate"})
+
+
+def close_refusal(path: Path, updates: dict, memory_dir: Path) -> list[str]:
+    """Every reason the closure contract refuses the close this set would leave on the rule;
+    [] when the set touches no close key, leaves the rule open, or passes. The check is
+    learning_ledger.close_defects, on the fields as they will read after the write."""
+    import learning_ledger as ll
+    if not CLOSE_KEYS & set(updates):
+        return []
+    try:
+        cur, defect = mf.read(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return []          # mf.write reports an unreadable file in its own words
+    if defect is not None:
+        return []
+    merged = {**cur, **updates}
+    kind = ll.memory_close_kind(merged)
+    if kind is None:
+        return []
+    return [f"closure contract: {w}" for w in ll.close_defects(
+        "memory", kind, ll.memory_close_record(merged), repo_root=POINTER_ROOT,
+        memory_dir=memory_dir)]
+
+
 def cmd_set(args, memory_dir: Path) -> int:
     updates, errors = parse_assignments(args.assignments)
     if errors:
@@ -138,6 +165,9 @@ def cmd_set(args, memory_dir: Path) -> int:
                      "reasons": [f"{k}: never machine-written; record a witnessed fire "
                                  f"with `memory_write.py bump <file> --fire ...`"
                                  for k in refused]}, 1)
+    why = close_refusal(args.path, updates, memory_dir)
+    if why:
+        return emit({"action": "refused", "file": str(args.path), "reasons": why}, 1)
     try:
         fields = mf.write(args.path, updates, memory_dir=memory_dir, repo_root=POINTER_ROOT)
     except mf.WriteRefused as exc:

@@ -44,6 +44,7 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
 import sys
@@ -104,6 +105,375 @@ def disposition_defects(kind: str, detail: str) -> list[str]:
     if kind == "fixed" and not _EVIDENCE_RE.search(detail):
         return ["disposition fixed: evidence must name a commit sha or file:line"]
     return []
+
+
+# ---------------------------------------------------------------- the closure contract
+# THE ONE DEFINITION of what a close must carry, in every lane (RULING Q122, swarm-120626c S1,
+# Nick 2026-12-06: "For Q122, let's go upstream"). Before it, a record could leave the due list
+# by a closed record no tool checked: a no-op retag that reported success, a skill token with no
+# step, a line-number pointer that drifts, a no-rule close counted as a promotion. Every writer
+# calls close_defects before it writes and refuses on any reason; collect() calls it on every
+# closed record it reads (behind CONTRACT_READER until the owner has seen the reopen count,
+# NEEDS-OWNER item 5). A single-source test pins that each writer imports these names and
+# keeps no copy of the vocabulary.
+#
+#   contract   what the close must carry                                       class
+#   skill      a SKILL.md path that exists + quoted text on a step line of it  promoted
+#              (a numbered item or a "Step N" heading), never a line number
+#   gate       a path that exists; memory: exit1_gate and exit1_evidence exist,  promoted
+#              and every tools/*.py its reopen_gate names exists in tools/
+#   pointer    the resolvable-pointer check + every path it names exists;        pointer
+#              `parked by` needs a path or a RULING id that resolves + a date
+#   memory     a rule file that exists in the memory tier                        memory
+#   quote      a path that exists + quoted text found in it                      promoted
+#   reason     a reason of at least MIN_DROP_REASON characters                   terminal
+#   fixed      a commit sha git resolves, or a path + quoted text found in it    terminal
+#   resolve    a commit sha git resolves whose changed files include the row's   terminal
+#              surface file (friction resolve)
+#   stale      the close-stale form (owner ruling 2026-11-25)                    terminal
+#   terminal   memory `terminal: yes` (unchanged by this contract)               terminal
+CONTRACT_READER = False   # the reader check; switched on only after the owner's go (item 5)
+CLOSE_CLASSES = ("promoted", "memory", "pointer", "terminal", "unclassified")
+CLOSE_CONTRACTS = {
+    "memory": {**{t: "gate" for t in ("hook", "script", "schema")},
+               **{t: "pointer" for t in ls.POINTER_TOKENS},
+               **{t: "quote" for t in ls.CLOSED_TOKENS
+                  if t not in ("skill", "hook", "script", "schema")},
+               "skill": "skill", "terminal": "terminal"},
+    "swarm-lessons": {"bump": "memory", "new-rule": "memory", "skill": "skill",
+                      "drop": "reason", "fixed": "fixed"},
+    "rulings": {"skill": "skill", "gate": "gate", "pointer": "pointer", "memory": "memory",
+                "no-rule": "reason"},
+    "friction": {"resolve": "resolve", "stale": "stale"},
+    "lessons-2": {"promoted": "quote"},
+}
+CONTRACT_CLASS = {"skill": "promoted", "gate": "promoted", "quote": "promoted",
+                  "pointer": "pointer", "memory": "memory", "reason": "terminal",
+                  "fixed": "terminal", "resolve": "terminal", "stale": "terminal",
+                  "terminal": "terminal"}
+RULINGS_CLOSE_KINDS = tuple(CLOSE_CONTRACTS["rulings"])
+assert set(CLOSE_CONTRACTS["swarm-lessons"]) == set(DISPOSITION_KINDS)
+MIN_QUOTE = 10
+_QUOTE_RE = re.compile(r'"([^"\n]+)"|“([^”\n]+)”')
+_LINE_NUMBER_RE = re.compile(r"\bL\d+\b|\blines?\s+\d+|[\w./-]+\.\w+:\d+")
+_STEP_LINE_RE = re.compile(r"^\s*\d+\.\s|^#{2,4} .*[Ss]tep \d")
+_RULE_CITE_RE = re.compile(r"\b(?:feedback|reference|project|user)_[a-z0-9_]+(?:\.md)?\b")
+_SHA_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
+_SURFACE_FILE_RE = re.compile(r"[\w./-]+\.(?:py|sh|js|ts|md|json|jsonl|yaml|yml|txt)\b")
+_RULING_ID_RE = re.compile(r"\bRULING (Q\d+)\b|\b(Q\d+)\b")
+_GATE_TOOL_RE = re.compile(r"\btools/[\w./-]+\.py\b")
+
+
+def memory_close_kind(fields: dict) -> str | None:
+    """The close kind of a memory rule from its frontmatter: "terminal" for terminal: yes,
+    "skill" for exit_path skill, else the promoted token when it closes; None when the rule is
+    open (no close to judge)."""
+    if ls.is_terminal(fields):
+        return "terminal"
+    tok = ls.promoted_token(fields.get("promoted"))
+    if tok not in ls.CLOSED_TOKENS + ls.POINTER_TOKENS:
+        return None
+    if str(fields.get("exit_path") or "").strip() == "skill" and tok not in ls.POINTER_TOKENS:
+        return "skill"
+    return tok
+
+
+def memory_close_record(fields: dict) -> dict:
+    """The close_defects record of a memory rule: the promoted value as detail, or for a skill
+    close the skill_file and the quoted skill_step, which is where memory keeps them."""
+    detail = str(fields.get("promoted") or "")
+    if memory_close_kind(fields) == "skill" and fields.get("skill_file"):
+        detail = f'{fields.get("skill_file")} "{fields.get("skill_step") or ""}"'
+    return {"detail": detail, "fields": fields}
+
+
+def close_class(lane: str, kind) -> str:
+    """The class a close of this kind counts as: promoted, memory, pointer or terminal; and
+    unclassified for a kind the lane does not know (a rulings close with no close_kind)."""
+    contract = CLOSE_CONTRACTS.get(lane, {}).get(kind)
+    return CONTRACT_CLASS[contract] if contract else "unclassified"
+
+
+def _roots(repo_root: Path | None, memory_dir: Path | None) -> list[Path]:
+    """Where a named path may resolve: the repo, the main checkout (gitignored targets such as
+    framework/voice-reference.md exist only there), the memory tier and the skills home."""
+    from vault_paths import main_checkout
+    root = Path(repo_root) if repo_root is not None else REPO_ROOT
+    out = [root, main_checkout(root), ls.SKILLS_HOME]
+    if memory_dir is not None:
+        out.append(Path(memory_dir))
+    seen, uniq = set(), []
+    for r in out:
+        key = str(Path(r).resolve())
+        if key not in seen:
+            seen.add(key)
+            uniq.append(Path(r))
+    return uniq
+
+
+def _resolve_path(rel: str, roots: list[Path]) -> Path | None:
+    """The file `rel` names under one of roots (no escape by .. or symlink), or None. A path
+    under ~/.claude/skills may be written with its home prefix."""
+    rel = rel.strip().strip("`'\"()[],;")
+    for prefix in ("~/.claude/skills/", str(ls.SKILLS_HOME) + "/"):
+        if rel.startswith(prefix):
+            rel = rel[len(prefix):]
+            roots = [ls.SKILLS_HOME]
+    if "/" not in rel and rel.endswith(".py"):
+        rel = f"tools/{rel}"   # a bare tool name: tools/ is the one home of a repo tool
+    for r in roots:
+        if ls._inside(r, rel) and (Path(r).resolve() / rel).resolve().is_file():
+            return (Path(r).resolve() / rel).resolve()
+    return None
+
+
+def _paths(detail: str) -> list[str]:
+    return [m.group(0) for m in ls._PATH.finditer(detail or "")]
+
+
+def _quotes(detail: str) -> list[str]:
+    return [(m.group(1) or m.group(2)).strip() for m in _QUOTE_RE.finditer(detail or "")]
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _step_lines(text: str) -> list[str]:
+    """The step lines of a skill file: numbered items and "Step N" headings, outside HTML
+    comments and fenced code blocks, and not citing a memory rule file."""
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    out, fenced = [], False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+            continue
+        if fenced or not _STEP_LINE_RE.match(line) or _RULE_CITE_RE.search(line):
+            continue
+        out.append(_norm(line))
+    return out
+
+
+def _quote_defects(detail: str, roots: list[Path], *, step: bool) -> list[str]:
+    """[] when the detail names a path that exists and quoted text found in it (on one step
+    line when `step`), else the reasons."""
+    what = "a SKILL.md path" if step else "a path"
+    paths = _paths(detail)
+    if not paths:
+        return [f"names no path: needs {what} that exists and \"quoted text\" that appears in it"]
+    found = [(p, _resolve_path(p, roots)) for p in paths]
+    files = [f for _, f in found if f is not None]
+    if not files:
+        return [f"path {paths[0]} does not exist under the repo, the main checkout, the memory "
+                "folder or the skills folder"]
+    if step and not any(f.name == "SKILL.md" for f in files):
+        return [f"a skill close names a SKILL.md; {paths[0]} is not one"]
+    quotes = [q for q in _quotes(detail) if len(q) >= MIN_QUOTE]
+    if not quotes:
+        return [f"carries no \"quoted text\" of at least {MIN_QUOTE} characters to find in "
+                f"{files[0].name}"]
+    for f in files if not step else [f for f in files if f.name == "SKILL.md"]:
+        text = f.read_text(encoding="utf-8", errors="replace")
+        hay = _step_lines(text) if step else [_norm(text)]
+        if any(_norm(q) in line for q in quotes for line in hay):
+            return []
+    where = "on a step line (a numbered item or a Step N heading) of" if step else "in"
+    return [f"quoted text {quotes[0][:60]!r} does not appear {where} {files[0].name}"]
+
+
+def _git(root: Path, *args: str) -> str | None:
+    import subprocess
+    try:
+        r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
+                           timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def _git_root(root: Path) -> Path:
+    """`root` when it is a git checkout, else this tool's own repo: a sha names the same commit
+    in every checkout of the repo, so a lessons root that is not one still resolves it."""
+    return root if _git(root, "rev-parse", "--git-dir") is not None else REPO_ROOT
+
+
+def _commits(detail: str, root: Path) -> list[str]:
+    """The shas in the detail that git resolves to a commit, full length."""
+    out = []
+    for m in _SHA_RE.finditer(detail or ""):
+        full = _git(root, "rev-parse", "--verify", "--quiet", f"{m.group(0)}^{{commit}}")
+        if full:
+            out.append(full.strip())
+    return out
+
+
+def _ruling_resolves(qid: str, roots: list[Path]) -> bool:
+    for r in roots:
+        folder = Path(r) / "data" / "workstreams"
+        if folder.is_dir() and any(re.search(rf"^RULING {qid} \|", f.read_text(
+                encoding="utf-8", errors="replace"), re.M) for f in folder.glob("*.md")):
+            return True
+    return False
+
+
+def _pointer_defects(lane: str, kind, record: dict, roots: list[Path],
+                     memory_dir: Path | None, repo_root: Path | None) -> list[str]:
+    detail = str(record.get("detail") or "")
+    out = []
+    if lane == "memory":
+        d = ls.disposition(detail, memory_dir=memory_dir, repo_root=repo_root)
+        if d.state != "closed":
+            out.append(d.defect or f"{detail[:40]!r} is not a closed pointer")
+    missing = [p for p in _paths(detail) if _resolve_path(p, roots) is None
+               and not (memory_dir is not None and (Path(memory_dir) / Path(p).name).is_file()
+                        and "/" not in p)]
+    out += [f"pointer path {p} does not exist" for p in missing]
+    parked = lane == "memory" and ls.promoted_token(detail) == "parked"
+    if parked or lane == "rulings":
+        rulings = [a or b for a, b in _RULING_ID_RE.findall(detail)]
+        paths = [p for p in _paths(detail) if p not in missing]
+        if not paths and not any(_ruling_resolves(q, roots) for q in rulings):
+            out.append("pointer names no path that exists and no RULING id found in "
+                       "data/workstreams/*.md; a date alone does not resolve (RULING Q125)")
+    return out
+
+
+def _defined_tests(path: Path) -> set[str] | None:
+    """The pytest node names a file defines as real code ("test_x", "TestK::test_y"), read
+    with ast so a def in a comment or a string does not count (Codex 2575.F2). None when the
+    file does not parse."""
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+    except SyntaxError:
+        return None
+    names: set[str] = set()
+
+    def walk(body, prefix):
+        for node in body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                names.add(prefix + node.name)
+            elif isinstance(node, ast.ClassDef):
+                walk(node.body, f"{prefix}{node.name}::")
+
+    walk(tree.body, "")
+    return names
+
+
+def _gate_defects(lane: str, record: dict, roots: list[Path]) -> list[str]:
+    fields = record.get("fields") or {}
+    out = []
+    if lane == "memory":
+        gate = str(fields.get("exit1_gate") or "").strip()
+        ev = str(fields.get("exit1_evidence") or "").strip()
+        if not gate or _resolve_path(gate, roots) is None:
+            out.append(f"exit1_gate {gate or '(missing)'} does not name a file that exists")
+        ev_file, _, ev_test = ev.partition("::")
+        hit = _resolve_path(ev_file, roots) if ev_file else None
+        if hit is None:
+            out.append(f"exit1_evidence {ev or '(missing)'} does not name a test file that exists")
+        elif ev_test:
+            defined = _defined_tests(hit)
+            if defined is None:
+                out.append(f"exit1_evidence file {ev_file} does not parse as Python")
+            elif ev_test.split("[")[0] not in defined:
+                out.append(f"exit1_evidence test {ev_test} is not defined in {ev_file}")
+        for tool in _GATE_TOOL_RE.findall(str(fields.get("reopen_gate") or "")):
+            if _resolve_path(tool, roots) is None:
+                out.append(f"reopen_gate names {tool}, which is not in tools/; correct "
+                           "reopen_gate in the same write")
+        return out
+    paths = _paths(str(record.get("detail") or ""))
+    if not paths or not any(_resolve_path(p, roots) for p in paths):
+        out.append("a gate close names a path that exists (the hook, check or test)")
+    return out
+
+
+def close_defects(lane: str, kind, record: dict, *, repo_root: Path | None = None,
+                  memory_dir: Path | None = None) -> list[str]:
+    """Every reason this close is not valid; [] when it is. `kind` is the lane's close kind
+    (a memory promoted token or "terminal"; a swarm-lessons disposition; a rulings close_kind;
+    "resolve" or "stale" for friction; "promoted" for lessons-2). `record` carries `detail`
+    (the text the close wrote: the promoted value, the disposition detail, the rulings `to`,
+    the friction Fix cell, the lessons-2 Promoted cell) and, by lane, `fields` (memory
+    frontmatter) or `surface` (friction). One definition for every writer and the reader."""
+    contract = CLOSE_CONTRACTS.get(lane, {}).get(kind)
+    if contract is None:
+        known = "|".join(CLOSE_CONTRACTS.get(lane, {})) or "none"
+        return [f"close kind {kind!r} is not a {lane} close kind; the {lane} kinds are {known}"]
+    detail = str(record.get("detail") or "").strip()
+    roots = _roots(repo_root, memory_dir)
+    root = _git_root(Path(repo_root) if repo_root is not None else REPO_ROOT)
+    if contract == "terminal":
+        return []
+    if contract == "stale":
+        import friction_log as fl   # the close-stale form is friction_log's own test
+        return [] if fl.is_stale_close(detail) else ["not a close-stale Fix cell"]
+    if not detail:
+        return [f"{lane} {kind} close carries no detail"]
+    if contract == "reason":
+        return ([] if len(detail) >= MIN_DROP_REASON
+                else [f"{kind}: reason under {MIN_DROP_REASON} characters"])
+    if contract == "memory":
+        name = detail.split()[0].strip("`'\",;")
+        if not _RULE_FILE_RE.match(name):
+            return [f"{kind}: {name!r} is not a rule file name like feedback_x.md"]
+        if memory_dir is None or not (Path(memory_dir) / name).is_file():
+            return [f"{kind}: {name} does not exist in the memory tier"]
+        return []
+    if contract == "skill":
+        if _LINE_NUMBER_RE.search(detail):
+            return ["a skill close quotes step text, never a line number (RULING Q122)"]
+        return _quote_defects(detail, roots, step=True)
+    if contract == "quote":
+        q = _quote_defects(detail, roots, step=False)
+        fields = record.get("fields") or {}
+        if q and lane == "memory" and str(fields.get("exit_path") or "").strip() == "exit1" \
+                and not _gate_defects(lane, record, roots):
+            return []   # a yes carrying exit1_gate and exit1_evidence is a gate close
+        return q
+    if contract == "pointer":
+        return _pointer_defects(lane, kind, record, roots, memory_dir, repo_root)
+    if contract == "gate":
+        return _gate_defects(lane, record, roots)
+    if contract == "fixed":
+        if _commits(detail, root):
+            return []
+        q = _quote_defects(detail, roots, step=False)
+        return [] if not q else ["fixed needs a commit sha git resolves, or " + q[0]]
+    # contract == "resolve"
+    shas = _commits(detail, root)
+    if not shas:
+        return ["a friction resolve note names a commit sha that git resolves"]
+    surface = _SURFACE_FILE_RE.findall(str(record.get("surface") or ""))
+    if not surface:
+        return [f"surface {record.get('surface')!r} names no file a commit can change; a row "
+                "with no code fix leaves by an owner-approved kind change, never by resolve"]
+    path, why = _surface_path(surface[0], root)
+    if why:
+        return [why]
+    for sha in shas:
+        changed = _git(root, "show", "--name-only", "--format=", sha) or ""
+        if path in changed.split():
+            return []
+    return [f"commit {shas[0][:10]} does not change {path}"]
+
+
+def _surface_path(surface: str, root: Path) -> tuple[str, str | None]:
+    """The repo path a friction surface names (Grok 2576.F4: a commit that changed a file of the
+    same basename elsewhere is not a fix of it). A surface written as a path is taken as given;
+    a bare name is the one tracked file with that basename, or tools/<name> when several are."""
+    if "/" in surface:
+        return surface, None
+    tracked = [f for f in (_git(root, "ls-files") or "").split() if Path(f).name == surface]
+    if len(tracked) == 1:
+        return tracked[0], None
+    if f"tools/{surface}" in tracked:
+        return f"tools/{surface}", None
+    if not tracked:
+        return surface, (f"surface {surface} names no tracked file; write the surface as its "
+                         "repo path")
+    return surface, (f"surface {surface} matches more than one tracked file and none is "
+                     f"tools/{surface}; write the surface as its repo path")
 
 
 def _canonical(obj) -> bytes:
@@ -385,6 +755,7 @@ def classify_swarm_lessons(records: list[dict], memory_dir: Path) -> list[dict]:
         elif kind:
             r["state"] = "dropped" if kind == "drop" else "disposed"
             r["reason"] = r["evidence"]
+            r["_close"] = (kind, {"detail": str(r.get("disposition_detail") or "")})
             continue
         elif r["match"] == "none":
             reason = (r["evidence"] if r["evidence"].startswith("row defect")
@@ -520,7 +891,9 @@ def _memory_record(path: Path, fields: dict, memory_dir: Path) -> dict:
             else DISPOSITION_OPEN if ls.in_backlog(st.disposition)
             else DISPOSITION_DONE)
     occ = ls._count(fields.get("occurrences"))
+    kind = memory_close_kind(fields) if disp != DISPOSITION_OPEN else None
     return {
+        "_close": (kind, memory_close_record(fields)) if kind else None,
         "lane": "memory", "ref": path.name,
         "what": str(fields.get("description") or path.stem),
         "when": str(fields.get("last_cited") or ""),
@@ -552,7 +925,9 @@ def read_lessons(path: Path) -> list[dict]:
             # cannot read is a record with that defect, never due, never dropped.
             row, defect = ls.parse_lessons_row(line)
             if row is not None:
+                closed = _disposition(row[3]) == DISPOSITION_DONE
                 out.append({"lane": "lessons-2", "ref": f"lessons.md:{row[4]}",
+                            "_close": ("promoted", {"detail": row[3]}) if closed else None,
                             "what": row[0][:200], "when": row[4],
                             "occurrences": _int(row[2]),
                             "disposition": _disposition(row[3]),
@@ -599,7 +974,12 @@ def read_friction(path: Path) -> list[dict]:
         state = ls.friction_state(kind, cells[3], cells[4])
         disp = {"resolved": "resolved", "not_counting": "no-action-needed"}.get(
             state, DISPOSITION_OPEN)
-        out.append({"lane": "friction", "ref": f"{cells[1]}:{cells[0]}",
+        close = None
+        if state == "resolved":
+            import friction_log as fl
+            close = ("stale" if fl.is_stale_close(cells[3]) else "resolve",
+                     {"detail": cells[3], "surface": cells[1]})
+        out.append({"lane": "friction", "ref": f"{cells[1]}:{cells[0]}", "_close": close,
                     "what": cells[2][:200], "when": cells[0],
                     "occurrences": _int(cells[4]),
                     "disposition": disp, "due": state == "due",
@@ -668,13 +1048,24 @@ def read_rulings(repo_root: Path) -> list[dict]:
                             due=False, evidence=f"{e['outcome']} to option {e.get('option')}; "
                                                 "no why recorded (resolved before the why field)"))
         elif c["closed"]:
-            out.append(dict(base, what=c["why"], disposition=DISPOSITION_DONE, due=False,
+            # A close reads as its kind's class; with no close_kind it is unclassified, never
+            # promoted, on the default reader too (Grok 2576.F2). Not due: reopening waits on
+            # the owner's item 5.
+            out.append(dict(base, what=c["why"], due=False,
+                            disposition=close_class("rulings", c.get("close_kind")),
+                            _close=(c.get("close_kind"), {"detail": c["to"]}),
                             evidence=f"rule went to {c['to']}"))
         else:
             out.append(dict(base, what=c["why"], disposition=DISPOSITION_OPEN, due=True,
                             evidence=f"{e['outcome']}: ruled {c['option']}, predicted "
                                      f"{c['predicted']} ({c['owner']}, {c['class']})"))
     return out
+
+
+def _zero_lane(on: bool) -> dict:
+    """A lane's counters. With the contract on, every close class prints apart."""
+    base = {"records": 0, "open": 0, "due": 0, "promoted": 0, "terminal": 0}
+    return {**base, "memory": 0, "pointer": 0, "unclassified": 0} if on else base
 
 
 ALL_LANES = ("memory", "lessons-1", "lessons-2", "friction", "anti-pattern", "rulings",
@@ -736,18 +1127,100 @@ def absent_lanes(repo_root: Path, memory_dir: Path) -> list[str]:
     return out
 
 
-def collect(repo_root: Path, memory_dir: Path) -> dict:
-    records = ((read_memory(memory_dir) if memory_dir.is_dir() else [])
-               + read_lessons(repo_root / "memory" / "lessons.md")
-               + read_friction(repo_root / "memory" / "friction-log.md")
-               + read_antipatterns(repo_root / "coaching" / "anti-pattern-tracker.md")
-               + read_rulings(repo_root)
-               + read_swarm_lessons(repo_root, memory_dir)
-               + read_detector(repo_root))
+def contract_check(records: list[dict], repo_root: Path, memory_dir: Path) -> list[dict]:
+    """Run close_defects on every closed record. Returns one entry per closed record:
+    {lane, ref, kind, class, reasons}; reasons [] means the close stands. A rulings close with
+    no close_kind is unclassified: never promoted, not reopened (RULING Q122)."""
+    out = []
+    for r in records:
+        close = r.get("_close")
+        if not close:
+            continue
+        kind, rec = close
+        if r["lane"] == "rulings" and kind is None:
+            out.append({"lane": "rulings", "ref": r["ref"], "kind": None,
+                        "class": "unclassified", "reasons": []})
+            continue
+        reasons = close_defects(r["lane"], kind, rec, repo_root=repo_root, memory_dir=memory_dir)
+        out.append({"lane": r["lane"], "ref": r["ref"], "kind": kind,
+                    "class": close_class(r["lane"], kind), "reasons": reasons})
+    return out
+
+
+def _apply_contract(records: list[dict], checks: list[dict]) -> None:
+    """The reader check: a close that fails the contract reads as due with its reason; a close
+    that passes reads as its class (promoted, memory, pointer, terminal, unclassified)."""
+    by_ref = {(c["lane"], c["ref"]): c for c in checks}
+    for r in records:
+        c = by_ref.get((r["lane"], r["ref"])) if r.get("_close") else None
+        if c is None:
+            continue
+        if c["reasons"]:
+            r["disposition"], r["due"] = DISPOSITION_OPEN, True
+            r["evidence"] = "contract: " + "; ".join(c["reasons"])
+        else:
+            r["disposition"] = c["class"]
+
+
+def _reason_key(reason: str) -> str:
+    """A reason with its particulars (quoted values, paths, shas, numbers) blanked, to group."""
+    s = re.sub(r"'[^']*'|\"[^\"]*\"", "<v>", reason)
+    s = re.sub(r"\S+\.(?:py|md|sh|json|jsonl|yaml|yml|txt|js)\S*", "<path>", s)
+    s = re.sub(r"\b[0-9a-f]{7,40}\b", "<sha>", s)
+    return re.sub(r"\d+", "N", s)[:160]
+
+
+def contract_dry_run(repo_root: Path, memory_dir: Path) -> dict:
+    """Per lane: the closed records, how many the contract would reopen, the reasons grouped,
+    and each reopened record with its reasons. Writes nothing; switches nothing on."""
+    records = _read_all(repo_root, memory_dir)
+    checks = contract_check(records, repo_root, memory_dir)
+    lanes: dict = {}
+    for c in checks:
+        s = lanes.setdefault(c["lane"], {"closed": 0, "reopen": 0, "classes": {}, "reasons": {},
+                                         "reopened": []})
+        s["closed"] += 1
+        if c["reasons"]:
+            s["reopen"] += 1
+            for why in c["reasons"]:
+                k = _reason_key(why)
+                s["reasons"][k] = s["reasons"].get(k, 0) + 1
+            s["reopened"].append({"ref": c["ref"], "kind": c["kind"], "reasons": c["reasons"]})
+        else:
+            s["classes"][c["class"]] = s["classes"].get(c["class"], 0) + 1
+    for s in lanes.values():
+        s["reasons"] = dict(sorted(s["reasons"].items(), key=lambda kv: -kv[1]))
+    return {"contract_reader": CONTRACT_READER, "lanes": lanes,
+            "closed": sum(s["closed"] for s in lanes.values()),
+            "reopen": sum(s["reopen"] for s in lanes.values())}
+
+
+def _read_all(repo_root: Path, memory_dir: Path) -> list[dict]:
+    return ((read_memory(memory_dir) if memory_dir.is_dir() else [])
+            + read_lessons(repo_root / "memory" / "lessons.md")
+            + read_friction(repo_root / "memory" / "friction-log.md")
+            + read_antipatterns(repo_root / "coaching" / "anti-pattern-tracker.md")
+            + read_rulings(repo_root)
+            + read_swarm_lessons(repo_root, memory_dir)
+            + read_detector(repo_root))
+
+
+def collect(repo_root: Path, memory_dir: Path, *, contract: bool | None = None) -> dict:
+    """Every record of every lane, with per-lane counts. `contract` (default CONTRACT_READER)
+    runs the reader check: failing closes read as due, passing ones count by class."""
+    records = _read_all(repo_root, memory_dir)
+    on = CONTRACT_READER if contract is None else contract
+    if on:
+        _apply_contract(records, contract_check(records, repo_root, memory_dir))
+    for r in records:
+        r.pop("_close", None)
+    return _summarize(records, repo_root, memory_dir, on)
+
+
+def _summarize(records: list[dict], repo_root: Path, memory_dir: Path, on: bool) -> dict:
     lanes: dict[str, dict] = {}
     for r in records:
-        s = lanes.setdefault(r["lane"], {"records": 0, "open": 0, "due": 0, "promoted": 0,
-                                         "terminal": 0})
+        s = lanes.setdefault(r["lane"], _zero_lane(on))
         s["records"] += 1
         s[r["disposition"]] = s.get(r["disposition"], 0) + 1
         # "due" is each lane reader's learning_state verdict; nothing is re-derived here.
@@ -764,8 +1237,7 @@ def collect(repo_root: Path, memory_dir: Path) -> dict:
     # never looks like "never read" (Fable r1 F5).
     for lane in ALL_LANES:
         if lane not in absent:
-            lanes.setdefault(lane, {"records": 0, "open": 0, "due": 0, "promoted": 0,
-                                    "terminal": 0})
+            lanes.setdefault(lane, _zero_lane(on))
     if "swarm-lessons" in lanes:   # standup reads these; a present empty lane prints zeros
         lanes["swarm-lessons"].setdefault("states", {})
         lanes["swarm-lessons"].setdefault("open_pre_cutoff", 0)
@@ -851,6 +1323,10 @@ OTHER_WRITERS = {
 }
 
 
+def jm_ref_is_jsonl(ref: str) -> bool:
+    return bool(re.fullmatch(r"output/lessons-([0-9a-z]+)/lessons\.jsonl:(\d+)", ref))
+
+
 def dispose_main(argv: list[str]) -> int:
     """learning_ledger.py dispose --lane swarm-lessons --ref REF --disposition K --detail D
     --session X [--repo-root R]. A jsonl ref (`output/lessons-S/lessons.jsonl:N`) goes through
@@ -882,6 +1358,12 @@ def dispose_main(argv: list[str]) -> int:
     bad = disposition_defects(a.disposition, a.detail)
     if bad:
         return refuse(*bad)
+    if not jm_ref_is_jsonl(a.ref):   # a jsonl ref goes through sw.dispose, which runs it
+        import memory_write
+        bad = close_defects("swarm-lessons", a.disposition, {"detail": a.detail},
+                            repo_root=root, memory_dir=a.memory_dir or memory_write.default_memory_dir())
+        if bad:
+            return refuse(*bad)
     form = sw.session_form_defect({"session": a.session})
     if form:
         return refuse(form)
@@ -945,7 +1427,13 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--flow", action="store_true",
                     help="print the 7-day flow against the newest snapshot 7+ days old; writes nothing")
     ap.add_argument("--today", default=None, help="YYYY-MM-DD (tests); default: today")
+    ap.add_argument("--contract-dry-run", action="store_true",
+                    help="with --json: per lane, the closed records and how many the closure "
+                         "contract would reopen, with reasons; switches nothing on")
     args = ap.parse_args(argv)
+    if args.contract_dry_run:
+        print(json.dumps(contract_dry_run(args.repo_root, args.memory_dir), indent=2))
+        return 0
 
     report = collect(args.repo_root, args.memory_dir)
     if args.snapshot or args.flow:
