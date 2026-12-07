@@ -208,10 +208,19 @@ ROWS = [
      "commit sha"),
     ("resolve-no-surface-file", "friction", "resolve",
      {"detail": "RESOLVED 2026-12-06: FIX", "surface": "bash:grep"}, False, "kind change"),
-    # ---- friction stale: the close-stale form (owner ruling 2026-11-25)
-    ("stale-ok", "friction", "stale",
+    # ---- friction stale: the close-stale form judged by the resolve rule (RULING Q132)
+    ("stale-no-sha", "friction", "stale",
      {"detail": "RESOLVED 2026-11-25 (stale: half-life MACHINERY 60d, last fire 2026-08-01)",
-      "surface": "x.py"}, True, None),
+      "surface": "demo_tool.py"}, False, "commit sha"),
+    ("stale-sha-changes-surface", "friction", "stale",
+     {"detail": "RESOLVED 2026-11-25 (stale: half-life MACHINERY 60d, last fire 2026-08-01) "
+                "fixed in FIX", "surface": "demo_tool.py"}, True, None),
+    ("stale-sha-other-file", "friction", "stale",
+     {"detail": "RESOLVED 2026-11-25 (stale: half-life MACHINERY 60d, last fire 2026-08-01) "
+                "DOCS", "surface": "demo_tool.py"}, False, "does not change"),
+    ("stale-sha-no-surface-file", "friction", "stale",
+     {"detail": "RESOLVED 2026-11-25 (stale: half-life MACHINERY 60d, last fire 2026-08-01) "
+                "FIX", "surface": "bash:grep"}, False, "kind change"),
     ("stale-not-stale", "friction", "stale",
      {"detail": "RESOLVED 2026-11-25: done", "surface": "x.py"}, False, "close-stale"),
     # ---- lessons-2 Promoted=Yes: a path + quote

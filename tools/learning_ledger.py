@@ -130,7 +130,7 @@ def disposition_defects(kind: str, detail: str) -> list[str]:
 #   fixed      a commit sha git resolves, or a path + quoted text found in it    terminal
 #   resolve    a commit sha git resolves whose changed files include the row's   terminal
 #              surface file (friction resolve)
-#   stale      the close-stale form (owner ruling 2026-11-25)                    terminal
+#   stale      the close-stale form AND the resolve rule (RULING Q132)          terminal
 #   terminal   memory `terminal: yes` (unchanged by this contract)               terminal
 CONTRACT_READER = False   # the reader check; switched on only after the owner's go (item 5)
 CLOSE_CLASSES = ("promoted", "memory", "pointer", "terminal", "unclassified")
@@ -407,7 +407,9 @@ def close_defects(lane: str, kind, record: dict, *, repo_root: Path | None = Non
         return []
     if contract == "stale":
         import friction_log as fl   # the close-stale form is friction_log's own test
-        return [] if fl.is_stale_close(detail) else ["not a close-stale Fix cell"]
+        if not fl.is_stale_close(detail):
+            return ["not a close-stale Fix cell"]
+        contract = "resolve"   # RULING Q132: a stale close stands only with a fix commit
     if not detail:
         return [f"{lane} {kind} close carries no detail"]
     if contract == "reason":

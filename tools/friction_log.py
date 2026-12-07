@@ -73,7 +73,7 @@ ENTRIES_MARKER = "## Entries"
 # subprocess timeout log_tool_failure.py gives this script, so a held lock ends in a clean
 # error rather than a killed process.
 LEDGER_LOCK_TIMEOUT_S = 5.0
-WRITING_COMMANDS = {"append", "resolve", "dedup", "migrate-kinds", "close-stale"}
+WRITING_COMMANDS = {"append", "resolve", "dedup", "migrate-kinds"}
 
 # A "row" is a markdown table row.
 # Schema:
@@ -428,13 +428,13 @@ def cmd_append(args: argparse.Namespace) -> None:
     if "|" in surface or "|" in nature or "|" in fix:
         fail("'|' not allowed in fields (breaks table); use '/' or ';'")
     kind = resolve_kind(surface, nature, args.kind)
-    # Only close-stale writes the stale form: it runs the half-life plan and the --expect-plan
-    # digest, and the cell carries neither, so append cannot mint one (Codex 2580.F1, Grok
-    # 2581.F1). Checked before anything is written, so a refusal leaves no ledger behind.
+    # No command writes the stale form: close-stale is read-only since RULING Q132, and a
+    # stale close stands only with a fix commit (Codex 2580.F1, Grok 2581.F1). Checked before
+    # anything is written, so a refusal leaves no ledger behind.
     if args.fix and is_stale_close(fix):
-        fail("closure contract: a stale close is written only by close-stale. append --fix "
-             "with a RESOLVED (stale: cell would close the row with no half-life check; run "
-             "close-stale, or name the commit that changed the surface file")
+        fail("closure contract: no command writes a stale close; close-stale is read-only "
+             "(RULING Q132). Name the commit that changed the surface file instead of a "
+             "RESOLVED (stale: cell")
 
     # Non-friction guard (D2-H1, 2026-06-01): test-runner output and success
     # stdout get swept in by the auto-log hooks (log_tool_failure.py on a failing
@@ -986,19 +986,12 @@ def cmd_migrate_kinds(args: argparse.Namespace) -> None:
 # marker with a "(stale:" tag, so it counts as closed everywhere and reads apart from a fix;
 # a re-fire reopens it (reopened_fix, or the auto-loggers' --fix).
 STALE_KIND = "MACHINERY"
-STALE_TAG = "(stale:"
 STALE_SCOPES = {"due": ("due",), "open": ("open",), "both": ("due", "open")}
 
 
 def is_stale_close(fix: str) -> bool:
     """True for a Fix cell written by close-stale."""
     return bool(re.match(rf"\s*{RESOLVED_PREFIX} \S+ \(stale:", fix or ""))
-
-
-def stale_fix(as_of: date, last: date | None) -> str:
-    h = ls.HALF_LIFE_DAYS[STALE_KIND]
-    when = f"last fire {last}" if last else "no dated fire"
-    return f"{RESOLVED_PREFIX} {as_of} {STALE_TAG} half-life {STALE_KIND} {h}d, {when})"
 
 
 def stale_plan(parsed: list[dict], as_of: date) -> dict:
@@ -1089,26 +1082,7 @@ def cmd_close_stale(args: argparse.Namespace) -> None:
         # names any row that was swept in without a dated fire.
         "undated": [_public(r) for r in chosen_by["both"] if r["_last"] is None],
     }
-    if args.dry_run:
-        ok({"action": "dry-run", **report})
-    if not args.scope:
-        fail(f"--apply needs --scope {'|'.join(STALE_SCOPES)} (no default: the user picks it)")
-    if not args.expect_plan:
-        fail("--apply needs --expect-plan <plan_sha256[scope] from the approved dry run>")
-    chosen = chosen_by[args.scope]
-    if args.expect_plan != report["plan_sha256"][args.scope]:
-        fail(f"plan changed since the approved dry run (ledger bytes, --as-of {as_of}, "
-             f"half-life, scope or rows): plan sha256 is {report['plan_sha256'][args.scope]}, "
-             f"expected {args.expect_plan}; re-run --dry-run with the same --as-of and get it "
-             "approved again")
-    if not chosen:   # an apply that changes nothing fails (Grok 2576.F5, RULING Q122)
-        fail(f"close-stale --apply --scope {args.scope}: nothing to close; the plan holds no "
-             "stale row, so the ledger is left as it is")
-    changes = {r["_raw"]: with_fix(r["_raw"], stale_fix(as_of, r["_last"])) for r in chosen}
-    new_rows = [changes.get(r, r) for r in data_rows]
-    atomic_write(LEDGER, assemble(pre, header_block, new_rows, trailing))
-    ok({"action": "applied", "scope": args.scope,
-        "changed": sum(o != n for o, n in zip(data_rows, new_rows)), **report})
+    ok({"action": "dry-run", **report})   # read-only since RULING Q132 (swarm-120726a S1)
 
 
 def main(argv: list[str]) -> None:
@@ -1157,16 +1131,10 @@ def main(argv: list[str]) -> None:
     pm.set_defaults(func=cmd_migrate_kinds)
 
     ps = sub.add_parser("close-stale",
-                        help="close rows past the friction half-life (hash-bound)")
+                        help="list rows past the friction half-life (read-only, RULING Q132)")
     smode = ps.add_mutually_exclusive_group(required=True)
     smode.add_argument("--dry-run", action="store_true",
                        help="list stale due and open rows and the ledger hash")
-    smode.add_argument("--apply", action="store_true",
-                       help="close the approved plan (needs --scope and --expect-plan)")
-    ps.add_argument("--scope", choices=list(STALE_SCOPES), default=None,
-                    help="which rows --apply closes; no default")
-    ps.add_argument("--expect-plan", default=None,
-                    help="plan_sha256[scope] as reported by the approved dry run")
     ps.add_argument("--as-of", default=None, help="window end, YYYY-MM-DD (default: today)")
     ps.set_defaults(func=cmd_close_stale)
 
