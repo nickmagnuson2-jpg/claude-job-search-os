@@ -742,3 +742,29 @@ def test_missing_suite_record_is_never_skipped(bs, monkeypatch):
 ])
 def test_has_pass_row_table(s, want):
     assert lb.has_pass_row(s) is want
+
+
+# suite_target: one row per outcome of the merge check and of mc.build (mutation on 2ac7f320
+# left line 211, the ChainError fallback, unkilled).
+@pytest.mark.parametrize("merge,build,want", [
+    ({"clean": True, "files": []}, "merge", "tip"),
+    ({"clean": False, "error": "bad ref", "files": []}, "merge", "tip"),
+    ({"clean": False, "files": ["a.py"]}, "merge", "tip"),
+    ({"clean": False, "files": ["a.py", "tools/mutation-allow.json"]}, "merge", "tip"),
+    ({"clean": False, "files": ["tools/mutation-allow.json"]}, "merge", "merge"),
+    ({"clean": False, "files": ["tools/mutation-allow.json"]}, "chain_error", "tip"),
+    ({"clean": False, "files": ["tools/mutation-allow.json"]}, "git_error", "tip"),
+])
+def test_suite_target_table(monkeypatch, tmp_path, merge, build, want):
+    import merge_chain as mc
+    assert mc.ALLOWLIST == "tools/mutation-allow.json"
+    monkeypatch.setattr(lb, "merge_check", lambda root, a, b: dict(merge))
+
+    def fake_build(root, p1, p2, message):
+        if build == "chain_error":
+            raise mc.ChainError("no merge")
+        if build == "git_error":
+            raise mc.GitError("git failed")
+        return "merge"
+    monkeypatch.setattr(lb.mc, "build", fake_build)
+    assert lb.suite_target(tmp_path, "base", "tip", "one") == want
