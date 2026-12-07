@@ -1,0 +1,430 @@
+"""The closure contract: one validation function for every close, at write and at read.
+
+RULING Q122 (Nick, 2026-12-06: "For Q122, let's go upstream"), swarm-120626c S1. Three review
+rounds found one defect shape: an item left the due list by writing a closed record that no tool
+checked (a no-op retag that reported success, a skill token with no step, a line-number pointer
+that drifts, a no-rule close counted as a promotion). learning_ledger.close_defects is the one
+check; the writers call it before they write and the reader calls it on every closed record.
+
+Tables, one row per spelling of the input class (/verify 0c). Each kind has an accepting row and
+one row per refusal.
+"""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "tools"))
+
+import learning_ledger as ll  # noqa: E402
+import learning_state as ls  # noqa: E402
+
+SKILL = """# Demo skill
+
+## Step 1: draft the message
+
+1. Read the voice reference before drafting any message.
+2. Keep the subject line to four words or fewer.
+
+Plain paragraph: always check the signoff block twice.
+
+<!--
+3. Hidden step about checking the calendar twice.
+-->
+
+| a table cell that says confirm the recipient name |
+
+```
+4. Fenced step about rendering the PDF output.
+```
+
+5. Apply feedback_real_rule.md before you send the draft.
+
+### Step 2 verify the attachment list matches the brief
+"""
+
+
+def _git(root, *args):
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+@pytest.fixture()
+def world(tmp_path, monkeypatch):
+    """A git repo with a skill, a gate and its test, a framework note, a ruling and a memory
+    tier; two commits: one that changes tools/demo_tool.py, one that does not."""
+    root = tmp_path / "repo"
+    (root / ".claude" / "skills" / "demo").mkdir(parents=True)
+    (root / ".claude" / "skills" / "demo" / "SKILL.md").write_text(SKILL, encoding="utf-8")
+    (root / "tools").mkdir()
+    (root / "tools" / "check_demo.py").write_text("print('gate')\n", encoding="utf-8")
+    (root / "tools" / "demo_tool.py").write_text("x = 1\n", encoding="utf-8")
+    (root / "tests" / "scripts").mkdir(parents=True)
+    (root / "tests" / "scripts" / "test_demo.py").write_text(
+        "def test_blocks_origin():\n    pass\n", encoding="utf-8")
+    (root / "framework").mkdir()
+    (root / "framework" / "notes.md").write_text(
+        "# Notes\n\nA written rule about subject lines lives here.\n", encoding="utf-8")
+    (root / "data" / "workstreams").mkdir(parents=True)
+    (root / "data" / "workstreams" / "demo.md").write_text(
+        "RULING Q900 | option: A | reason: park it | window: org\n", encoding="utf-8")
+    (root / "README.md").write_text("readme\n", encoding="utf-8")
+    _git(tmp_path, "init", "-q", str(root))
+    _git(root, "config", "user.email", "t@example.com")
+    _git(root, "config", "user.name", "t")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "base")
+    (root / "tools" / "demo_tool.py").write_text("x = 2\n", encoding="utf-8")
+    _git(root, "commit", "-qam", "fix demo_tool")
+    fix_sha = _git(root, "rev-parse", "HEAD")
+    (root / "README.md").write_text("readme 2\n", encoding="utf-8")
+    _git(root, "commit", "-qam", "docs only")
+    docs_sha = _git(root, "rev-parse", "HEAD")
+    mem = tmp_path / "memory"
+    mem.mkdir()
+    (mem / "feedback_real_rule.md").write_text("---\nname: x\n---\nbody\n", encoding="utf-8")
+    monkeypatch.setattr(ls, "SKILLS_HOME", tmp_path / "no-skills-home")
+    return {"root": root, "mem": mem, "fix": fix_sha, "docs": docs_sha}
+
+
+SK = ".claude/skills/demo/SKILL.md"
+
+# (id, lane, kind, record, ok, reason fragment when refused)
+ROWS = [
+    # ---- skill: SKILL.md + quoted text on a step line, never a line number
+    ("skill-numbered-step", "swarm-lessons", "skill",
+     {"detail": f'{SK} "Read the voice reference before drafting"'}, True, None),
+    ("skill-step-heading", "rulings", "skill",
+     {"detail": f'{SK} "verify the attachment list matches"'}, True, None),
+    ("skill-curly-quotes", "swarm-lessons", "skill",
+     {"detail": f"{SK} “Keep the subject line to four words”"}, True, None),
+    ("skill-line-number-L", "swarm-lessons", "skill",
+     {"detail": f'{SK} "Read the voice reference before drafting" (L5)'}, False, "line number"),
+    ("skill-line-number-colon", "rulings", "skill",
+     {"detail": f"{SK}:5"}, False, "line number"),
+    ("skill-line-word", "rulings", "skill",
+     {"detail": f'{SK} line 5 "Read the voice reference"'}, False, "line number"),
+    ("skill-path-missing", "swarm-lessons", "skill",
+     {"detail": '.claude/skills/nope/SKILL.md "Read the voice reference before"'}, False,
+     "does not exist"),
+    ("skill-not-a-skill-file", "swarm-lessons", "skill",
+     {"detail": 'framework/notes.md "A written rule about subject lines"'}, False, "SKILL.md"),
+    ("skill-no-quote", "swarm-lessons", "skill", {"detail": SK}, False, "quoted text"),
+    ("skill-quote-not-found", "swarm-lessons", "skill",
+     {"detail": f'{SK} "a sentence that is nowhere in it"'}, False, "not found"),
+    ("skill-quote-in-html-comment", "swarm-lessons", "skill",
+     {"detail": f'{SK} "Hidden step about checking the calendar"'}, False, "step line"),
+    ("skill-quote-in-paragraph", "swarm-lessons", "skill",
+     {"detail": f'{SK} "always check the signoff block twice"'}, False, "step line"),
+    ("skill-quote-in-table", "swarm-lessons", "skill",
+     {"detail": f'{SK} "confirm the recipient name"'}, False, "step line"),
+    ("skill-quote-in-code-block", "swarm-lessons", "skill",
+     {"detail": f'{SK} "Fenced step about rendering the PDF"'}, False, "step line"),
+    ("skill-quote-on-rule-citation", "swarm-lessons", "skill",
+     {"detail": f'{SK} "before you send the draft"'}, False, "step line"),
+    ("skill-quote-too-short", "swarm-lessons", "skill",
+     {"detail": f'{SK} "Read"'}, False, "quoted text"),
+    # ---- gate (rulings): a path that exists
+    ("gate-rulings-ok", "rulings", "gate", {"detail": "tools/check_demo.py blocks it"}, True, None),
+    ("gate-rulings-bare-tool", "rulings", "gate", {"detail": "check_demo.py blocks it"}, True,
+     None),
+    ("gate-rulings-missing", "rulings", "gate", {"detail": "tools/check_gone.py"}, False,
+     "path that exists"),
+    ("gate-rulings-no-path", "rulings", "gate", {"detail": "a hook blocks it now"}, False,
+     "path that exists"),
+    # ---- memory (rulings memory, swarm bump/new-rule): a rule file in the memory tier
+    ("memory-ok", "rulings", "memory", {"detail": "feedback_real_rule.md"}, True, None),
+    ("memory-bump-ok", "swarm-lessons", "bump", {"detail": "feedback_real_rule.md"}, True, None),
+    ("memory-new-rule-missing", "swarm-lessons", "new-rule", {"detail": "feedback_unwritten.md"},
+     False, "does not exist in the memory tier"),
+    ("memory-not-a-rule-name", "rulings", "memory", {"detail": "some prose"}, False,
+     "rule file name"),
+    # ---- pointer (rulings): a path that exists, or a RULING id that resolves
+    ("pointer-rulings-path", "rulings", "pointer", {"detail": "framework/notes.md"}, True, None),
+    ("pointer-rulings-ruling", "rulings", "pointer", {"detail": "RULING Q900"}, True, None),
+    ("pointer-rulings-missing-path", "rulings", "pointer", {"detail": "framework/gone.md"}, False,
+     "does not exist"),
+    ("pointer-rulings-unknown-ruling", "rulings", "pointer", {"detail": "RULING Q999"}, False,
+     "RULING id"),
+    # ---- reason (no-rule, drop): at least MIN_DROP_REASON characters
+    ("no-rule-ok", "rulings", "no-rule", {"detail": "a one-off call with nothing to generalize"},
+     True, None),
+    ("no-rule-short", "rulings", "no-rule", {"detail": "n/a"}, False, "reason under"),
+    ("drop-ok", "swarm-lessons", "drop", {"detail": "duplicate of the lesson above it"}, True,
+     None),
+    ("drop-empty", "swarm-lessons", "drop", {"detail": ""}, False, "no detail"),
+    # ---- fixed: a sha git resolves, or a path + quote
+    ("fixed-sha", "swarm-lessons", "fixed", {"detail": "FIX"}, True, None),
+    ("fixed-quote", "swarm-lessons", "fixed",
+     {"detail": 'framework/notes.md "A written rule about subject lines"'}, True, None),
+    ("fixed-bad-sha", "swarm-lessons", "fixed", {"detail": "deadbeefdeadbeef"}, False,
+     "commit sha"),
+    ("fixed-file-line", "swarm-lessons", "fixed", {"detail": "tools/demo_tool.py:3"}, False,
+     "commit sha"),
+    # ---- friction resolve: a sha whose changed files include the surface file
+    ("resolve-ok", "friction", "resolve",
+     {"detail": "RESOLVED 2026-12-06: fixed in FIX", "surface": "demo_tool.py"}, True, None),
+    ("resolve-inline-surface", "friction", "resolve",
+     {"detail": "RESOLVED 2026-12-06: FIX", "surface": "inline python3 (with demo_tool.py)"},
+     True, None),
+    ("resolve-sha-other-file", "friction", "resolve",
+     {"detail": "RESOLVED 2026-12-06: DOCS", "surface": "demo_tool.py"}, False, "does not change"),
+    ("resolve-no-sha", "friction", "resolve",
+     {"detail": "RESOLVED 2026-12-06: works now", "surface": "demo_tool.py"}, False,
+     "commit sha"),
+    ("resolve-no-surface-file", "friction", "resolve",
+     {"detail": "RESOLVED 2026-12-06: FIX", "surface": "bash:grep"}, False, "kind change"),
+    # ---- friction stale: the close-stale form (owner ruling 2026-11-25)
+    ("stale-ok", "friction", "stale",
+     {"detail": "RESOLVED 2026-11-25 (stale: half-life MACHINERY 60d, last fire 2026-08-01)",
+      "surface": "x.py"}, True, None),
+    ("stale-not-stale", "friction", "stale",
+     {"detail": "RESOLVED 2026-11-25: done", "surface": "x.py"}, False, "close-stale"),
+    # ---- lessons-2 Promoted=Yes: a path + quote
+    ("lessons2-ok", "lessons-2", "promoted",
+     {"detail": 'Yes, framework/notes.md "A written rule about subject lines"'}, True, None),
+    ("lessons2-bare-yes", "lessons-2", "promoted", {"detail": "Yes"}, False, "names no path"),
+    ("lessons2-no-quote", "lessons-2", "promoted", {"detail": "Yes framework/notes.md"}, False,
+     "quoted text"),
+    # ---- unknown kinds
+    ("unknown-kind", "rulings", "promoted", {"detail": "framework/notes.md"}, False,
+     "is not one of"),
+    ("rulings-no-kind", "rulings", None, {"detail": "framework/notes.md"}, False, "is not one of"),
+]
+
+
+def _sub(record, w):
+    return {k: (v.replace("FIX", w["fix"]).replace("DOCS", w["docs"]) if isinstance(v, str)
+                else v) for k, v in record.items()}
+
+
+@pytest.mark.parametrize("rid,lane,kind,record,ok,frag", ROWS, ids=[r[0] for r in ROWS])
+def test_close_defects_table(world, rid, lane, kind, record, ok, frag):
+    why = ll.close_defects(lane, kind, _sub(record, world), repo_root=world["root"],
+                           memory_dir=world["mem"])
+    if ok:
+        assert why == [], why
+    else:
+        assert why and any(frag in w for w in why), why
+
+
+# ---------------------------------------------------------------- memory lane (frontmatter)
+
+def _mem(promoted, **extra):
+    return {"promoted": promoted, "occurrences": 3, "reopen_at": 3, **extra}
+
+
+MEM_ROWS = [
+    # (id, fields, ok, fragment)
+    ("mem-yes-quote", _mem('yes, framework/notes.md "A written rule about subject lines"'),
+     True, None),
+    ("mem-yes-bare", _mem("yes, 2026-11-22"), False, "names no path"),
+    ("mem-doc-path-missing", _mem('doc, framework/gone.md "A written rule about subject"'),
+     False, "does not exist"),
+    ("mem-hook-gate-ok", _mem("hook, 2026-11-25", exit_path="exit1",
+                              exit1_gate="tools/check_demo.py",
+                              exit1_evidence="tests/scripts/test_demo.py::test_blocks_origin",
+                              reopen_gate="tools/check_demo.py 3rd fire"), True, None),
+    ("mem-hook-gate-missing", _mem("hook", exit_path="exit1", exit1_gate="tools/check_gone.py",
+                                   exit1_evidence="tests/scripts/test_demo.py::test_blocks_origin"),
+     False, "exit1_gate"),
+    ("mem-hook-no-evidence", _mem("hook", exit_path="exit1", exit1_gate="tools/check_demo.py"),
+     False, "exit1_evidence"),
+    ("mem-hook-evidence-test-missing", _mem(
+        "script", exit_path="exit1", exit1_gate="tools/check_demo.py",
+        exit1_evidence="tests/scripts/test_demo.py::test_not_there"), False, "not defined"),
+    ("mem-hook-reopen-gate-retired", _mem(
+        "schema", exit_path="exit1", exit1_gate="tools/check_demo.py",
+        exit1_evidence="tests/scripts/test_demo.py::test_blocks_origin",
+        reopen_gate="REOPEN if tools/check_retired.py fires a 3rd time"), False, "reopen_gate"),
+    ("mem-yes-exit1-gate", _mem("yes -- exit1", exit_path="exit1",
+                                exit1_gate="tools/check_demo.py",
+                                exit1_evidence="tests/scripts/test_demo.py::test_blocks_origin"),
+     True, None),
+    ("mem-skill-ok", _mem("skill, 2026-12-06", exit_path="skill", skill_file=SK,
+                          skill_step="Keep the subject line to four words or fewer"), True, None),
+    ("mem-skill-step-in-comment", _mem("skill", exit_path="skill", skill_file=SK,
+                                       skill_step="Hidden step about checking the calendar"),
+     False, "step line"),
+    ("mem-skill-token-line-number", _mem(f'skill: {SK} "Read the voice reference" (L180)'),
+     False, "line number"),
+    ("mem-merged-ok", _mem("merged into feedback_real_rule"), True, None),
+    ("mem-merged-missing", _mem("merged into feedback_gone"), False, "does not exist"),
+    ("mem-superseded-path", _mem("superseded by framework/notes.md"), True, None),
+    ("mem-superseded-missing", _mem("superseded by framework/gone.md"), False, "does not exist"),
+    # RULING Q125 (Grok 2552.F1): a parked pointer resolves by a path or a RULING id, plus a date
+    ("mem-parked-bare-date", _mem("parked by 2026-12-06"), False, "a date alone"),
+    ("mem-parked-missing-path", _mem("parked by framework/gone.md, 2026-12-06"), False,
+     "does not exist"),
+    ("mem-parked-real-path", _mem("parked by framework/notes.md, 2026-12-06"), True, None),
+    ("mem-parked-real-ruling", _mem("parked by RULING Q900, 2026-12-06"), True, None),
+    ("mem-parked-ruling-no-date", _mem("parked by RULING Q900"), False, "YYYY-MM-DD"),
+    ("mem-terminal", _mem("no", terminal="yes"), True, None),
+]
+
+
+@pytest.mark.parametrize("rid,fields,ok,frag", MEM_ROWS, ids=[r[0] for r in MEM_ROWS])
+def test_memory_close_table(world, rid, fields, ok, frag):
+    kind = ll.memory_close_kind(fields)
+    assert kind is not None, "every row here is a close"
+    why = ll.close_defects("memory", kind, ll.memory_close_record(fields),
+                           repo_root=world["root"], memory_dir=world["mem"])
+    if ok:
+        assert why == [], why
+    else:
+        assert why and any(frag in w for w in why), why
+
+
+@pytest.mark.parametrize("fields,kind", [
+    ({"promoted": "no"}, None),
+    ({"promoted": "partial -- half"}, None),
+    ({"promoted": "yes, x"}, "yes"),
+    ({"promoted": "yes", "exit_path": "skill"}, "skill"),
+    ({"promoted": "merged into x", "exit_path": "skill"}, "merged"),
+    ({"promoted": "no", "terminal": "yes"}, "terminal"),
+    ({"promoted": "hook"}, "hook"),
+])
+def test_memory_close_kind(fields, kind):
+    assert ll.memory_close_kind(fields) == kind
+
+
+# ---------------------------------------------------------------- classes
+
+@pytest.mark.parametrize("lane,kind,cls", [
+    ("memory", "yes", "promoted"), ("memory", "hook", "promoted"), ("memory", "skill", "promoted"),
+    ("memory", "merged", "pointer"), ("memory", "parked", "pointer"),
+    ("memory", "terminal", "terminal"),
+    ("swarm-lessons", "bump", "memory"), ("swarm-lessons", "new-rule", "memory"),
+    ("swarm-lessons", "skill", "promoted"), ("swarm-lessons", "drop", "terminal"),
+    ("swarm-lessons", "fixed", "terminal"),
+    ("rulings", "memory", "memory"), ("rulings", "no-rule", "terminal"),
+    ("rulings", "pointer", "pointer"), ("rulings", "gate", "promoted"),
+    ("rulings", None, "unclassified"), ("rulings", "promoted", "unclassified"),
+    ("friction", "resolve", "terminal"), ("friction", "stale", "terminal"),
+    ("lessons-2", "promoted", "promoted"),
+])
+def test_close_class(lane, kind, cls):
+    assert ll.close_class(lane, kind) == cls
+
+
+def test_a_memory_close_never_counts_as_a_promotion():
+    for lane, kinds in ll.CLOSE_CONTRACTS.items():
+        for kind, contract in kinds.items():
+            if contract == "memory":
+                assert ll.close_class(lane, kind) == "memory", (lane, kind)
+
+
+def test_swarm_lesson_kinds_are_the_disposition_kinds():
+    assert set(ll.CLOSE_CONTRACTS["swarm-lessons"]) == set(ll.DISPOSITION_KINDS)
+
+
+# ---------------------------------------------------------------- the reader check
+
+def _ledger_repo(world):
+    """A repo whose friction ledger holds one resolve that passes and one that fails, and whose
+    memory tier holds one parked-by-date rule (fails) and one merged rule (passes)."""
+    root = world["root"]
+    (root / "memory").mkdir(exist_ok=True)
+    (root / "memory" / "friction-log.md").write_text(
+        "| Date | Surface | Nature | Fix | Occurrences | Promotion | Kind |\n"
+        "|---|---|---|---|---|---|---|\n"
+        f"| 2026-12-01 | demo_tool.py | crash one | RESOLVED 2026-12-06: {world['fix']} | 3 | "
+        "script-patch (mandatory) | friction |\n"
+        "| 2026-12-02 | other_tool.py | crash two | RESOLVED 2026-12-06: works now | 3 | "
+        "script-patch (mandatory) | friction |\n"
+        "| 2026-12-03 | third_tool.py | crash three | - | 3 | script-patch (mandatory) | "
+        "friction |\n", encoding="utf-8")
+    mem = world["mem"]
+    (mem / "feedback_parked.md").write_text(
+        "---\nname: feedback_parked\npromoted: parked by 2026-12-06\noccurrences: 3\n"
+        "reopen_at: 3\n---\nbody\n", encoding="utf-8")
+    (mem / "feedback_merged.md").write_text(
+        "---\nname: feedback_merged\npromoted: merged into feedback_real_rule\noccurrences: 3\n"
+        "reopen_at: 3\n---\nbody\n", encoding="utf-8")
+    return root
+
+
+def test_reader_check_off_by_default_changes_nothing(world):
+    root = _ledger_repo(world)
+    assert ll.CONTRACT_READER is False
+    off = ll.collect(root, world["mem"])
+    assert off["lanes"]["friction"]["due"] == 1
+    assert off["lanes"]["memory"]["due"] == 0
+    assert all("_close" not in r for r in off["records"])
+    assert "unclassified" not in off["lanes"]["friction"]
+
+
+def test_reader_check_on_reopens_failing_closes_as_due(world):
+    root = _ledger_repo(world)
+    off = ll.collect(root, world["mem"])
+    on = ll.collect(root, world["mem"], contract=True)
+    dry = ll.contract_dry_run(root, world["mem"])
+    assert dry["reopen"] == 2 and dry["contract_reader"] is False
+    assert on["due_total"] - off["due_total"] == dry["reopen"]
+    reopened = {r["ref"] for r in on["records"] if r["due"]} - {
+        r["ref"] for r in off["records"] if r["due"]}
+    assert reopened == {"other_tool.py:2026-12-02", "feedback_parked.md"}
+    parked = next(r for r in on["records"] if r["ref"] == "feedback_parked.md")
+    assert parked["evidence"].startswith("contract: ")
+    mem = on["lanes"]["memory"]
+    for cls in ll.CLOSE_CLASSES:
+        assert cls in mem, cls
+    assert mem["pointer"] == 1 and mem["promoted"] == 0
+    assert on["lanes"]["friction"]["terminal"] == 1
+    assert all("_close" not in r for r in on["records"])
+
+
+def test_dry_run_lists_each_reopen_with_its_reason(world):
+    root = _ledger_repo(world)
+    dry = ll.contract_dry_run(root, world["mem"])
+    fr = dry["lanes"]["friction"]
+    assert fr["closed"] == 2 and fr["reopen"] == 1
+    assert fr["reopened"][0]["ref"] == "other_tool.py:2026-12-02"
+    assert "commit sha" in fr["reopened"][0]["reasons"][0]
+    assert sum(fr["reasons"].values()) == 1
+
+
+def test_dry_run_cli_prints_json(world, capsys):
+    root = _ledger_repo(world)
+    rc = ll.main(["--memory-dir", str(world["mem"]), "--repo-root", str(root), "--json",
+                  "--contract-dry-run"])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0 and out["reopen"] == 2 and set(out["lanes"]) >= {"friction", "memory"}
+
+
+def test_unclassified_rulings_close_is_never_promoted_nor_reopened():
+    records = [{"lane": "rulings", "ref": "questions.jsonl:Q1", "due": False,
+                "disposition": "promoted", "_close": (None, {"detail": "anything"})}]
+    checks = ll.contract_check(records, REPO_ROOT, REPO_ROOT)
+    assert checks == [{"lane": "rulings", "ref": "questions.jsonl:Q1", "kind": None,
+                       "class": "unclassified", "reasons": []}]
+    ll._apply_contract(records, checks)
+    assert records[0]["disposition"] == "unclassified" and records[0]["due"] is False
+
+
+# ---------------------------------------------------------------- one definition
+
+WRITERS = {
+    "tools/memory_write.py": "close_defects",
+    "tools/swarm_lessons_write.py": "close_defects",
+    "tools/decision_write.py": "close_defects",
+    "tools/lessons_write.py": "close_defects",
+    "tools/friction_log.py": "close_defects",
+}
+
+
+@pytest.mark.parametrize("path", sorted(WRITERS))
+def test_each_writer_calls_close_defects_and_keeps_no_copy(path):
+    src = (REPO_ROOT / path).read_text(encoding="utf-8")
+    assert "close_defects(" in src, f"{path} does not call learning_ledger.close_defects"
+    assert "def close_defects" not in src and "CLOSE_CONTRACTS = " not in src
+    assert "def close_class" not in src and "_STEP_LINE_RE = " not in src
+
+
+def test_the_contract_is_defined_once():
+    hits = [p.relative_to(REPO_ROOT).as_posix() for p in (REPO_ROOT / "tools").glob("*.py")
+            if "def close_defects" in p.read_text(encoding="utf-8", errors="replace")]
+    assert hits == ["tools/learning_ledger.py"]
