@@ -222,3 +222,49 @@ def test_a_folder_launched_only_by_launch_swarm_owes_a_retro_and_blocks_the_gate
     now = datetime(2026, 12, 6, 20, 0, tzinfo=timezone.utc)
     probs = sr.gate_problems("120626", tmp_path, mem, now, lessons=False)
     assert len(probs) == 1 and "swarm 1205 has no passing retro" in probs[0]
+
+
+def _linked_worktree(tmp_path):
+    """A main checkout with one commit and a linked worktree of it, as `git worktree add` makes."""
+    import subprocess
+    main, wt = tmp_path / "main", tmp_path / "wt"
+    main.mkdir()
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+    subprocess.run(git + ["init", "-q", "-b", "main", str(main)], check=True)
+    (main / "README.md").write_text("x\n")
+    subprocess.run(git + ["-C", str(main), "add", "README.md"], check=True)
+    subprocess.run(git + ["-C", str(main), "commit", "-q", "-m", "init"], check=True)
+    subprocess.run(git + ["-C", str(main), "worktree", "add", "-q", "-b", "wt", str(wt)], check=True)
+    return main, wt
+
+
+def test_a_launch_from_a_linked_worktree_records_paths_the_main_checkout_resolves(tmp_path):
+    """Codex 2597.F1: the rows land in the main checkout's events file, so their prompt_path and
+    brief_path must name, read from the main checkout, the files this launch wrote in the worktree."""
+    main, wt = _linked_worktree(tmp_path)
+    d = _folder(wt, "overnight-010126")
+    p = T.write_brief(d, _two_sections(T.filled_template()))
+    assert ls.main([str(p), "--org", "proj-org", "--repo", str(wt)]) == 0
+    rows = swarm_events.read(main, "launch")
+    assert [r["section"] for r in rows] == ["S1", "S2"]
+    written = sorted((d / "prompts").glob("S*.txt"))
+    assert len(written) == 2
+    for r in rows:
+        prompt = (main / r["prompt_path"]).resolve()
+        assert prompt in [w.resolve() for w in written]
+        assert r["prompt_sha"] == hashlib.sha256(prompt.read_text().encode()).hexdigest()
+        brief = (main / r["brief_path"]).resolve()
+        assert brief.parent == (d / "prompts").resolve() and brief.read_text() == p.read_text()
+
+
+def test_a_launch_from_a_worktree_of_a_brief_in_the_main_checkout_records_it_relative_to_main(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(ls, "brief_check", lambda *a, **k: [])   # its review lookup reads the worktree
+    main, wt = _linked_worktree(tmp_path)
+    d = _folder(main, "overnight-010126")
+    p = T.write_brief(d, T.filled_template())
+    assert ls.main([str(p), "--org", "proj-org", "--repo", str(wt)]) == 0
+    (row,) = swarm_events.read(main, "launch")
+    for key in ("prompt_path", "brief_path"):
+        assert not Path(row[key]).is_absolute() and row[key].startswith("output/overnight-010126/prompts/")
+        assert (main / row[key]).is_file()
