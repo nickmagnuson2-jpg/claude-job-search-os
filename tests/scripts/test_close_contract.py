@@ -484,13 +484,15 @@ WRITERS = {
     "tools/decision_write.py": "close_defects",
     "tools/lessons_write.py": "close_defects",
     "tools/friction_log.py": "close_defects",
+    "tools/apply_memory_verdicts.py": "close_refusal",
 }
 
 
 @pytest.mark.parametrize("path", sorted(WRITERS))
 def test_each_writer_calls_close_defects_and_keeps_no_copy(path):
     src = (REPO_ROOT / path).read_text(encoding="utf-8")
-    assert "close_defects(" in src, f"{path} does not call learning_ledger.close_defects"
+    call = WRITERS[path]   # org finding 2626.F6: each value is the call the writer must make
+    assert f"{call}(" in src, f"{path} does not call {call}"
     assert "def close_defects" not in src and "CLOSE_CONTRACTS = " not in src
     assert "def close_class" not in src and "_STEP_LINE_RE = " not in src
 

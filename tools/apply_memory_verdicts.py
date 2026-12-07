@@ -330,6 +330,17 @@ def main(argv: list[str]) -> int:
             failed.append(f"{fname}: refused by the state validator -- not written: "
                           + "; ".join(reasons))
             continue
+        # The closure contract (RULING Q122, swarm-120726a S1 Do 5a): a verdict that writes a
+        # close key is judged by learning_ledger.close_defects through memory_write's one call.
+        import memory_write as mw
+        # kv holds each value as written to the file (YAML-quoted); the contract reads values.
+        # Only close keys are parsed: other values (a description) need not be plain YAML.
+        refused = mw.close_refusal(path, {k: yaml.safe_load(kv[k]) for k in changes
+                                          if k in mw.CLOSE_KEYS}, memory_dir)
+        if refused:
+            failed.append(f"{fname}: refused by the closure contract -- not written: "
+                          + "; ".join(refused))
+            continue
         applied.append({"file": fname, "changes": changes})
         if args.apply:
             fd, tmp = tempfile.mkstemp(dir=str(memory_dir), suffix=".tmp")
