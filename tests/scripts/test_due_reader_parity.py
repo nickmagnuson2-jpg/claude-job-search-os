@@ -59,7 +59,10 @@ def scanner_due(memory_dir: Path, repo_root: Path) -> set[str]:
 
 
 def ledger_due(memory_dir: Path) -> set[str]:
-    return {r["ref"] for r in ll.read_memory(memory_dir) if r["due"]}
+    """collect's memory lane (swarm-120726a S1 Do 6c), the setting passed explicitly: off is
+    the population learning_state and the scanner read with no overlay."""
+    rep = ll.collect(REPO_ROOT, memory_dir, contract=False)
+    return {r["ref"] for r in rep["records"] if r["lane"] == "memory" and r["due"]}
 
 
 def rule(occ, reopen_at=None, promoted="no", gate="3rd fire", extra=""):
@@ -146,6 +149,13 @@ def test_lessons_due_is_parse_lessons_row_and_lessons_state(tmp_path):
             want.add(row[0])
     got = {r["what"] for r in ll.read_lessons(p) if r["due"]}
     assert got == want == {"a", "e"}
+    # collect's lessons-2 lane, contract off, equals read_lessons (Do 6c)
+    root = tmp_path / "repo"
+    (root / "memory").mkdir(parents=True)
+    (root / "memory" / "lessons.md").write_text(p.read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "mem").mkdir()
+    rep = ll.collect(root, tmp_path / "mem", contract=False)
+    assert {r["what"] for r in rep["records"] if r["lane"] == "lessons-2" and r["due"]} == want
 
 
 def test_friction_due_is_friction_state_on_a_fixture(tmp_path):
