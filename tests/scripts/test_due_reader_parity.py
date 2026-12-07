@@ -278,3 +278,14 @@ def test_friction_lane_parity_with_the_setting_explicit(tmp_path, on):
     extra = _refused(root, mem, "friction") if on else []
     assert lane == sorted(base + extra)
     assert len(extra) == (2 if on else 0)   # the no-sha resolve and the stale close (Q132)
+
+
+def test_scanner_lists_a_refused_close_once_with_its_count(tmp_path):
+    """Do (6a) mutation survivors at candidates_of: the refused entry carries the rule's own
+    occurrences, and it is listed exactly once (no fall-through to the backlog branch)."""
+    _, mem = _contract_world(tmp_path)
+    got = [c for c in _spc.candidates_of(mem, contract=True)
+           if c["file"] == "feedback_parked_date.md"]
+    assert len(got) == 1, got
+    assert got[0]["occurrences"] == 3 and got[0]["gate_state"] == "due"
+    assert got[0]["description"].startswith("contract: ")
