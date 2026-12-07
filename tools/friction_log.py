@@ -108,6 +108,14 @@ def fail(msg: str, code: int = 1) -> "None":
     sys.exit(code)
 
 
+def ambiguous(reason: str, rows: list) -> "None":
+    """A resolve that cannot pick one row changes nothing, so it exits 1 (swarm-120626c S1:
+    an exit 0 here let a script of resolves pass on a row it never closed)."""
+    sys.stdout.write(json.dumps({"status": "error", "action": "ambiguous", "reason": reason,
+                                 "rows": rows}) + "\n")
+    sys.exit(1)
+
+
 def ok(payload: dict) -> "None":
     payload = {"status": "ok", **payload}
     sys.stdout.write(json.dumps(payload) + "\n")
@@ -555,18 +563,16 @@ def cmd_resolve(args: argparse.Namespace) -> None:
              if normalize_surface(r["surface"]) == normalize_surface(surface)
              and query.lower() in r["nature"].lower()]
     if len(exact) > 1:
-        ok({"action": "ambiguous",
-            "reason": "the excerpt appears in several rows on this surface; quote more of one",
-            "rows": exact[:5]})
+        ambiguous("the excerpt appears in several rows on this surface; quote more of one",
+                  exact[:5])
     matches = ([(1.0, exact[0])] if exact
                else find_matches(parsed, surface, query, threshold=0.4))
     if not matches:
         fail(f"no row matches surface={surface!r} nature~={query!r}")
     if len(matches) > 1 and (matches[0][0] - matches[1][0]) < 0.15:
         # too close to call — don't guess which row to close
-        ok({"action": "ambiguous",
-            "reason": "multiple rows match closely; narrow the nature query",
-            "rows": [m[1] for m in matches[:5]]})
+        ambiguous("multiple rows match closely; narrow the nature query",
+                  [m[1] for m in matches[:5]])
 
     best = matches[0][1]
     if is_resolved(best["fix"]):
