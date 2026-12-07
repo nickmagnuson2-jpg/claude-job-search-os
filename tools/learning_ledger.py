@@ -133,6 +133,7 @@ def disposition_defects(kind: str, detail: str) -> list[str]:
 #   stale      the close-stale form AND the resolve rule (RULING Q132)          terminal
 #   terminal   memory `terminal: yes` (unchanged by this contract)               terminal
 CONTRACT_READER = False   # the reader check; switched on only after the owner's go (item 5)
+NO_KIND_REASON = "a rulings close names no close kind (RULING Q136)"
 CLOSE_CLASSES = ("promoted", "memory", "pointer", "terminal", "unclassified")
 CLOSE_CONTRACTS = {
     "memory": {**{t: "gate" for t in ("hook", "script", "schema")},
@@ -1051,8 +1052,8 @@ def read_rulings(repo_root: Path) -> list[dict]:
                                                 "no why recorded (resolved before the why field)"))
         elif c["closed"]:
             # A close reads as its kind's class; with no close_kind it is unclassified, never
-            # promoted, on the default reader too (Grok 2576.F2). Not due: reopening waits on
-            # the owner's item 5.
+            # promoted, on the default reader too (Grok 2576.F2). The reader check reopens a
+            # no-kind close as due (contract_check, RULING Q136).
             out.append(dict(base, what=c["why"], due=False,
                             disposition=close_class("rulings", c.get("close_kind")),
                             _close=(c.get("close_kind"), {"detail": c["to"]}),
@@ -1132,16 +1133,16 @@ def absent_lanes(repo_root: Path, memory_dir: Path) -> list[str]:
 def contract_check(records: list[dict], repo_root: Path, memory_dir: Path) -> list[dict]:
     """Run close_defects on every closed record. Returns one entry per closed record:
     {lane, ref, kind, class, reasons}; reasons [] means the close stands. A rulings close with
-    no close_kind is unclassified: never promoted, not reopened (RULING Q122)."""
+    no close_kind is unclassified, never promoted, and reopens as due (RULING Q136)."""
     out = []
     for r in records:
         close = r.get("_close")
         if not close:
             continue
         kind, rec = close
-        if r["lane"] == "rulings" and kind is None:
+        if r["lane"] == "rulings" and not str(kind or "").strip():
             out.append({"lane": "rulings", "ref": r["ref"], "kind": None,
-                        "class": "unclassified", "reasons": []})
+                        "class": "unclassified", "reasons": [NO_KIND_REASON]})
             continue
         reasons = close_defects(r["lane"], kind, rec, repo_root=repo_root, memory_dir=memory_dir)
         out.append({"lane": r["lane"], "ref": r["ref"], "kind": kind,

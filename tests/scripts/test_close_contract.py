@@ -449,14 +449,31 @@ def test_dry_run_cli_prints_json(world, capsys):
     assert rc == 0 and out["reopen"] == 2 and set(out["lanes"]) >= {"friction", "memory"}
 
 
-def test_unclassified_rulings_close_is_never_promoted_nor_reopened():
+# RULING Q136 (Nick 2026-12-07 12:52, "A: reopen them"): a rulings close with no close kind
+# reopens as due. One row per spelling of "no kind" the reader can carry.
+NO_KIND = [("none", None), ("empty", ""), ("blank", "  ")]
+
+
+@pytest.mark.parametrize("kind", [k for _, k in NO_KIND], ids=[i for i, _ in NO_KIND])
+def test_rulings_close_with_no_kind_reopens_as_due(kind):
     records = [{"lane": "rulings", "ref": "questions.jsonl:Q1", "due": False,
-                "disposition": "promoted", "_close": (None, {"detail": "anything"})}]
+                "disposition": "promoted", "evidence": "",
+                "_close": (kind, {"detail": "anything"})}]
     checks = ll.contract_check(records, REPO_ROOT, REPO_ROOT)
     assert checks == [{"lane": "rulings", "ref": "questions.jsonl:Q1", "kind": None,
-                       "class": "unclassified", "reasons": []}]
+                       "class": "unclassified",
+                       "reasons": ["a rulings close names no close kind (RULING Q136)"]}]
     ll._apply_contract(records, checks)
-    assert records[0]["disposition"] == "unclassified" and records[0]["due"] is False
+    assert records[0]["due"] is True
+    assert records[0]["evidence"] == "contract: a rulings close names no close kind (RULING Q136)"
+
+
+def test_rulings_close_with_a_kind_is_judged_by_close_defects():
+    records = [{"lane": "rulings", "ref": "questions.jsonl:Q2", "due": False,
+                "disposition": "promoted", "evidence": "",
+                "_close": ("promoted", {"detail": "framework/notes.md"})}]
+    (c,) = ll.contract_check(records, REPO_ROOT, REPO_ROOT)
+    assert c["kind"] == "promoted" and "Q136" not in " ".join(c["reasons"])
 
 
 # ---------------------------------------------------------------- one definition
