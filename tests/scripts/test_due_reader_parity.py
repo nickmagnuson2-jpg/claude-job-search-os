@@ -201,3 +201,70 @@ def test_ledger_friction_due_matches_friction_state_on_the_live_ledger(capsys):
     with capsys.disabled():
         print(f"\n[due parity] live friction: ledger {got}, friction_state {want} "
               f"of {len(rows)} rows")
+
+
+# ---- swarm-120726a S1 Do (6c): parity with the contract setting passed explicitly ----------
+# collect overlays the contract once over every lane; read_memory / read_friction stay
+# per-lane inputs and never overlay, so with the contract on they differ from collect by
+# exactly the refs contract_check refuses. The scanner overlays its memory lane the same way.
+import learning_ledger as _ll  # noqa: E402
+import scan_promotion_candidates as _spc  # noqa: E402
+
+
+def _contract_world(tmp_path):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    rule = "---\nname: {n}\npromoted: {p}\noccurrences: 3\nreopen_at: 3\n---\nbody\n"
+    (mem / "feedback_open_due.md").write_text(rule.format(n="feedback_open_due", p="no"))
+    (mem / "feedback_target.md").write_text(rule.format(n="feedback_target", p="no"))
+    (mem / "feedback_merged.md").write_text(
+        rule.format(n="feedback_merged", p="merged into feedback_target.md"))
+    (mem / "feedback_parked_date.md").write_text(
+        rule.format(n="feedback_parked_date", p="parked by 2026-12-06"))
+    root = tmp_path / "repo"
+    (root / "memory").mkdir(parents=True)
+    (root / "memory" / "friction-log.md").write_text(
+        "| Date | Surface | Nature | Fix | Occurrences | Promotion | Kind |\n"
+        "|---|---|---|---|---|---|---|\n"
+        "| 2026-12-01 | demo_tool.py | open crash | - | 3 | script-patch (mandatory) | friction |\n"
+        "| 2026-12-02 | demo_tool.py | closed no sha | RESOLVED 2026-12-06: works now | 3 | "
+        "script-patch (mandatory) | friction |\n"
+        "| 2026-12-03 | demo_tool.py | stale close | RESOLVED 2026-11-25 (stale: half-life "
+        "MACHINERY 60d, x) | 3 | script-patch (mandatory) | friction |\n", encoding="utf-8")
+    return root, mem
+
+
+def _due(report, lane):
+    return sorted(r["ref"] for r in report["records"] if r["lane"] == lane and r["due"])
+
+
+def _scanner_due(mem, contract):
+    return sorted(c["file"] for c in _spc.candidates_of(mem, contract=contract)
+                  if c["gate_state"] == "due")
+
+
+def _refused(root, mem, lane):
+    recs = _ll._read_all(root, mem)
+    return sorted(c["ref"] for c in _ll.contract_check(recs, root, mem)
+                  if c["lane"] == lane and c["reasons"])
+
+
+@pytest.mark.parametrize("on", [False, True], ids=["contract-off", "contract-on"])
+def test_memory_lane_parity_with_the_setting_explicit(tmp_path, on):
+    root, mem = _contract_world(tmp_path)
+    lane = _due(_ll.collect(root, mem, contract=on), "memory")
+    base = sorted(r["ref"] for r in _ll.read_memory(mem) if r["due"])
+    extra = _refused(root, mem, "memory") if on else []
+    assert lane == _scanner_due(mem, on) == sorted(base + extra)
+    assert ("feedback_parked_date.md" in lane) is on   # RULING Q125 shape, due only when on
+
+
+@pytest.mark.parametrize("on", [False, True], ids=["contract-off", "contract-on"])
+def test_friction_lane_parity_with_the_setting_explicit(tmp_path, on):
+    root, mem = _contract_world(tmp_path)
+    lane = _due(_ll.collect(root, mem, contract=on), "friction")
+    base = sorted(r["ref"] for r in _ll.read_friction(root / "memory" / "friction-log.md")
+                  if r["due"])
+    extra = _refused(root, mem, "friction") if on else []
+    assert lane == sorted(base + extra)
+    assert len(extra) == (2 if on else 0)   # the no-sha resolve and the stale close (Q132)
