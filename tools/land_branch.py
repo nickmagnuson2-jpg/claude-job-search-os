@@ -667,6 +667,17 @@ def review_rounds(ledgers: list[Path], branch: str) -> list[str]:
 
 
 LAND_OPTION_RE = re.compile(r"^land\b", re.IGNORECASE)
+GRANT_CLASS = "round-cap"                    # decision_write.CLASSES: what the refusal asks with
+LEGACY_GRANT_TOPIC = "review-round-cap-extension"   # questions asked before the class (Q127)
+
+
+def about_round_cap(q: dict) -> bool:
+    """The sealed asked event is a round-cap question: its class, or for one asked before the
+    class existed, the curated cap topic `add` recorded on it (round-grant r2 F1)."""
+    if q.get("class") == GRANT_CLASS:
+        return True
+    na = q.get("not_answered")
+    return isinstance(na, dict) and LEGACY_GRANT_TOPIC in (na.get("topics") or [])
 
 
 def round_cap_grant(main: Path, branch: str, tip: str) -> str | None:
@@ -679,10 +690,10 @@ def round_cap_grant(main: Path, branch: str, tip: str) -> str | None:
       - the option the line names equals the resolved option, and that option's label in the
         sealed asked event begins with "land";
       - the line names `<branch> at <sha>`, sha 7+ hex and a prefix of `tip`, so a later commit
-        voids it.
-    No topic is required: `add` writes not_answered.topics only when a curated topic matched,
-    so a plain Q105 question has none (round-grant r1 F3). A question that has one (Q127) is
-    read the same way."""
+        voids it;
+      - the sealed asked event is about the round cap (about_round_cap): class `round-cap`, or
+        the legacy cap topic on a question asked before that class (Q127). Without this, a land
+        ruling on any other subject that names the branch at its tip granted (r2 F1)."""
     p = dw.paths(main)
     events, _ = dw.read_lines(p["questions"]) if p["questions"].is_file() else ([], [])
     events = [e for e in events if isinstance(e, dict)]
@@ -695,7 +706,8 @@ def round_cap_grant(main: Path, branch: str, tip: str) -> str | None:
         if e.get("type") != "resolved" or not dw.record_sealed(e):
             continue
         qs = asked.get(e.get("id")) or []
-        if len(qs) != 1 or not (dw.record_sealed(qs[0]) and dw.question_sealed(qs[0])):
+        if len(qs) != 1 or not (dw.record_sealed(qs[0]) and dw.question_sealed(qs[0])) \
+                or not about_round_cap(qs[0]):
             continue
         try:
             line = dw.intact_ruling_line(p, e)
@@ -728,8 +740,8 @@ def review_round_check(tools: Path | None, wt: Path, branch: str, tip: str) -> d
     res["problem"] = (
         f"{len(trees)} review rounds (distinct reviewed trees for {branch} in the "
         f"cross-model ledger) exceed the cap of {REVIEW_ROUND_CAP} (RULING Q104): run no "
-        "further round; register one design question with `decision_write.py add` "
-        "(RULING Q105)")
+        f"further round; register one design question with `decision_write.py add --class "
+        f"{GRANT_CLASS} ...` whose ruling names '{branch} at <tip sha>' (RULING Q105)")
     return res
 
 

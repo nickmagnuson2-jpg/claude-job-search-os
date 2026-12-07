@@ -152,6 +152,9 @@ CLASSES = {
     "workstream-status": "design",
     "finding-rule": "design",
     "fact-check": "design",
+    # A branch past land_branch's review-round cap (RULING Q104/Q105): land_branch reads a
+    # resolved question of this class as the owner's grant (round-cap-grant-1207).
+    "round-cap": "design",
 }
 # Classes asked BLIND: no lean is shown or stored, so their rulings feed the trust ladder's R1
 # measure (D2). Overnight brief 2026-11-24, rule 7 exception: workstream-status first, as the
