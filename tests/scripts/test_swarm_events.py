@@ -317,6 +317,35 @@ def test_backfill_skips_a_launch_prompt_with_no_timestamp_and_goes_on(tmp_path):
                     "--project-dir", str(proj), "--json"]) == 1
 
 
+@pytest.mark.parametrize("head", [
+    "not json",                                  # _first_date skips an unparseable line
+    {"type": "summary"},                         # and a record with no timestamp
+    {"type": "summary", "timestamp": ""},        # or an unreadable one
+])
+@pytest.mark.parametrize("since,n", [("2026-12-03", 1), ("2026-12-04", 0)])
+def test_a_non_launch_transcript_is_dated_by_its_first_readable_timestamp(tmp_path, head, since, n):
+    """mutation 9dc76889: _first_date's two `continue`s; dropping either reads a stale or unbound
+    record instead of going on to the first timestamp that parses."""
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    t = _transcript(proj, "a", [head, _rec("just a question", ts="2026-12-03T12:00:00Z")])
+    assert se._first_date(t) is not None
+    res = se.backfill_launches(tmp_path, date.fromisoformat(since), proj)
+    assert (res["transcripts_read"], res["not_a_launch"]) == (n, n)
+
+
+def test_a_non_launch_transcript_with_no_timestamp_is_not_read(tmp_path):
+    """mutation 9dc76889: `if d is None and not m: continue` in backfill_launches. An undated
+    transcript whose first prompt is no launch is passed over, not counted as read."""
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    _transcript(proj, "a", [{"type": "summary"}, {"type": "user", "message": {"content": "just a question"}}])
+    _transcript(proj, "b", [_rec("just a question", sid="b")])
+    res = se.backfill_launches(tmp_path, date(2026, 12, 1), proj)
+    assert (res["transcripts_read"], res["launches_found"], res["not_a_launch"]) == (1, 0, 1)
+    assert res["unmatched"] == [] and res["skipped"] == []
+
+
 # ------------------------------------------------------------------ the rulings reader
 def _commit(repo, msg):
     (repo / "f").write_text(msg)
