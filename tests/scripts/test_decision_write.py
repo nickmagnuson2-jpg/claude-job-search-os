@@ -123,14 +123,15 @@ def test_class_must_be_codified(main, capsys):
     assert code == 1 and data["code"] == "unknown_class"
     assert set(dw.CLASSES) == {"spend", "live-data-write", "guarded-edit", "push", "waiver", "scope",
                                "design-shape", "order", "assignment", "workstream-status",
-                               "finding-rule", "fact-check"}
+                               "finding-rule", "fact-check", "round-cap"}
 
 
 @pytest.mark.parametrize("cls,kind", [("live-data-write", "big"), ("guarded-edit", "big"),
                                       ("push", "big"), ("waiver", "big"), ("scope", "design"),
                                       ("design-shape", "design"), ("order", "design"),
                                       ("assignment", "design"), ("workstream-status", "design"),
-                                      ("finding-rule", "design"), ("fact-check", "design")])
+                                      ("finding-rule", "design"), ("fact-check", "design"),
+                                      ("round-cap", "design")])
 def test_kind_comes_from_the_class(main, capsys, cls, kind):
     code, data, _, _ = add(main, capsys, cls=cls)
     assert code == 0 and data["question"]["kind"] == kind
@@ -1862,3 +1863,34 @@ def test_an_owner_that_resolves_outside_workstreams_is_unrouted(tmp_path):
     p["workstreams"].mkdir(parents=True)
     route = dw.owner_row_route(p, "../../escape")
     assert route.startswith("UNROUTED: ") and "outside" in route
+
+
+# ---------------------------------------------------------------- seal predicates (round-grant r2)
+def _sealed_asked(qid="Q1"):
+    q = {"type": "asked", "id": qid, "owner": "org", "class": "scope", "question": "q?",
+         "options": ["a: x", "b: y"], "acts": "z", "usd": None}
+    q["question_hash"] = dw.question_hash(q)
+    return dw.sealed(q)
+
+
+def test_open_question_refuses_an_asked_record_edited_outside_the_tool():
+    """Kills open_question's `if not record_sealed(q)` forced false: question_hash still
+    verifies (BOUND fields untouched), only the record seal is broken."""
+    q = _sealed_asked()
+    assert dw.open_question([q], "Q1") is q
+    edited = dict(q, lean_shown=True)            # not a BOUND field, so question_hash holds
+    assert dw.question_sealed(edited) and not dw.record_sealed(edited)
+    with pytest.raises(dw.Refusal) as exc:
+        dw.open_question([edited], "Q1")
+    assert exc.value.code == "question_record_edited"
+
+
+def test_resolved_ids_is_the_sealed_resolved_set_only():
+    """Kills resolved_ids returning None and the negated `== "resolved"` comparison."""
+    asked = _sealed_asked("Q1")
+    res = dw.sealed({"type": "resolved", "id": "Q1", "option": "a"})
+    res2 = dw.sealed({"type": "resolved", "id": "Q2", "option": "b"})
+    forged = dict(dw.sealed({"type": "resolved", "id": "Q3", "option": "a"}), option="b")
+    pick = dw.sealed({"type": "picked", "id": "Q4", "option": "a"})
+    assert dw.resolved_ids([asked, res, res2, forged, pick]) == {"Q1", "Q2"}
+    assert dw.resolved_ids([asked, pick]) == set()

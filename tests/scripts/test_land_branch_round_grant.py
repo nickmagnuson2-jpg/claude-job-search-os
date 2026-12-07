@@ -10,10 +10,12 @@ counts only when every condition holds:
     data/workstreams/ (no absolute path, `..` or symlink out);
   - the option the RULING line names equals the resolved option, and that option's label in the
     sealed asked record begins with "land";
-  - the line names `<branch> at <sha>`, sha 7+ hex and a prefix of the tip being landed.
-No topic is required: `decision_write add` writes not_answered.topics only when a curated topic
-matches, so a plain Q105 question carries none (round-grant r1 F3). Q127's shape (topic
-present) stays valid. A file of its own so it runs in seconds.
+  - the line names `<branch> at <sha>`, sha 7+ hex and a prefix of the tip being landed;
+  - the question is ABOUT the round cap: its sealed class is `round-cap` (what the refusal tells
+    the caller to ask with), or, for a question asked before that class existed (Q127), its
+    sealed not_answered.topics holds `review-round-cap-extension` (round-grant r2 F1: without
+    this, a land ruling on any other subject that names the branch at its tip granted).
+A file of its own so it runs in seconds.
 """
 from __future__ import annotations
 
@@ -54,8 +56,8 @@ def ruling(qid="Q127", option="A", names=f"{BRANCH} at 0ebf77fb"):
             f"| window: job-search-70")
 
 
-def asked_event(qid="Q127", options=OPTIONS, topics=(TOPIC,)):
-    q = {"type": "asked", "id": qid, "owner": "org", "class": "design-shape",
+def asked_event(qid="Q127", options=OPTIONS, topics=(TOPIC,), cls="design-shape"):
+    q = {"type": "asked", "id": qid, "owner": "org", "class": cls,
          "question": "Branch had 4 review rounds; what happens to it?", "options": list(options),
          "acts": "the org lands it or not", "usd": None}
     if topics:
@@ -76,7 +78,8 @@ def write_events(main, events):
 
 
 def build(tmp_path, *, rounds=4, line=None, topics=(TOPIC,), resolved=True, option="A",
-          edit_after=None, options=OPTIONS, qid="Q127", tamper=None, file=ORG):
+          edit_after=None, options=OPTIONS, qid="Q127", tamper=None, file=ORG,
+          cls="design-shape"):
     """main/ and wt/ under tmp_path, events sealed as decision_write writes them; `tamper`
     edits the (asked, resolved) events AFTER sealing. Returns (tools, wt)."""
     main, wt = tmp_path / "main", tmp_path / "wt"
@@ -93,7 +96,7 @@ def build(tmp_path, *, rounds=4, line=None, topics=(TOPIC,), resolved=True, opti
     wf = main / ORG
     wf.parent.mkdir(parents=True)
     wf.write_text("\n".join(body) + "\n", encoding="utf-8")
-    asked = asked_event(qid, options, topics)
+    asked = asked_event(qid, options, topics, cls)
     res = resolved_event(line, qid, option, file) if resolved else None
     if tamper:
         tamper(asked, res)
@@ -108,7 +111,8 @@ def check(tools, wt, tip=TIP):
 def refusal_text(n=4):
     return (f"{n} review rounds (distinct reviewed trees for {BRANCH} in the cross-model "
             f"ledger) exceed the cap of 3 (RULING Q104): run no further round; register one "
-            "design question with `decision_write.py add` (RULING Q105)")
+            "design question with `decision_write.py add --class round-cap ...` whose ruling "
+            f"names '{BRANCH} at <tip sha>' (RULING Q105)")
 
 
 def _edit_options(asked, res):
@@ -131,6 +135,8 @@ def _resealed_options(asked, res):
 
 REFUSED = [
     ("no question at all", dict(resolved=False, topics=())),
+    ("a land ruling naming the branch at its tip on a non-cap question", dict(topics=())),
+    ("another topic on a non-cap question", dict(topics=("some-other-topic",))),
     ("grant for another branch", dict(line=ruling(names="other-branch at 0ebf77fb"))),
     ("branch name only as a prefix of another", dict(line=ruling(names=f"{BRANCH}-2 at 0ebf77fb"))),
     ("sha not a prefix of the tip", dict(line=ruling(names=f"{BRANCH} at 0ebf77fc"))),
@@ -250,10 +256,15 @@ def test_a_valid_grant_lands_past_the_cap(tmp_path):
     assert "Q127" in res["note"] and "cap of 3" in res["note"]
 
 
-def test_a_question_with_no_topic_still_grants(tmp_path):
-    """A plain Q105 question, as `add` writes it with no curated topic matched (F3)."""
-    tools, wt = build(tmp_path, topics=())
+def test_a_round_cap_class_question_with_no_topic_grants(tmp_path):
+    """A plain Q105 question asked with --class round-cap, no curated topic matched."""
+    tools, wt = build(tmp_path, topics=(), cls="round-cap")
     assert check(tools, wt)["grant"] == "Q127"
+
+
+def test_the_refusal_names_the_round_cap_class_command(tmp_path):
+    tools, wt = build(tmp_path, resolved=False)
+    assert "decision_write.py add --class round-cap" in check(tools, wt)["problem"]
 
 
 def test_a_grant_whose_line_moved_still_counts(tmp_path):
@@ -308,8 +319,9 @@ def cli_main(tmp_path):
     return main, wt
 
 
-def ask_pick_resolve(main, question, *extra, qid, topic_args=()):
-    code, out, err = dwcli(main, "add", "--owner", "org", "--class", "design-shape",
+def ask_pick_resolve(main, question, *extra, qid, topic_args=(), cls="round-cap",
+                     names=f"{BRANCH} at 0ebf77fb"):
+    code, out, err = dwcli(main, "add", "--owner", "org", "--class", cls,
                            "--question", question, "--option", OPTIONS[0], "--option", OPTIONS[1],
                            "--acts", "the org lands it or not", "--predict", "A",
                            "--predict-reason", "the owner said land it",
@@ -321,13 +333,24 @@ def ask_pick_resolve(main, question, *extra, qid, topic_args=()):
     code, out, err = dwcli(main, "pick", qid, "A", "--window", "w1")
     assert code == 0, (out, err)
     wf = main / ORG
-    wf.write_text(wf.read_text(encoding="utf-8") + "\n" + ruling(qid, "A") + "\n",
+    wf.write_text(wf.read_text(encoding="utf-8") + "\n" + ruling(qid, "A", names) + "\n",
                   encoding="utf-8")
     code, out, err = dwcli(main, "resolve", qid, "--same-reason", *topic_args)
     assert code == 0, (out, err)
 
 
-def test_end_to_end_a_plain_q105_question_through_the_cli_grants(tmp_path):
+def test_end_to_end_a_non_cap_question_through_the_cli_does_not_grant(tmp_path):
+    """Round-grant r2 F1: a land ruling naming the branch at its tip, on a question of another
+    class with no cap topic, is not a round-cap grant."""
+    main, wt = cli_main(tmp_path)
+    ask_pick_resolve(main, "Which order do the two branches land in?", qid="Q1",
+                     cls="design-shape")
+    assert dwcli(main, "check")[0] == 0
+    res = lb.review_round_check(main / "tools", wt, BRANCH, TIP)
+    assert res["ok"] is False and "grant" not in res
+
+
+def test_end_to_end_a_round_cap_question_through_the_cli_grants(tmp_path):
     main, wt = cli_main(tmp_path)
     ask_pick_resolve(main, "Branch feat-x had 4 review rounds, past the cap. Land it?", qid="Q1")
     asked = [e for e in map(json.loads, (main / "data/run-manifest/questions.jsonl")
@@ -343,7 +366,8 @@ def test_end_to_end_the_q127_shape_through_the_cli_grants(tmp_path):
     answered, re-asked with --why-not-answered, and carries the topic, as Q127 does."""
     main, wt = cli_main(tmp_path)
     ask_pick_resolve(main, "Allow a round 4 on another branch?", qid="Q1",
-                     topic_args=("--topic", TOPIC, "--pattern", "round 4"))
+                     topic_args=("--topic", TOPIC, "--pattern", "round 4"),
+                     cls="design-shape", names="other-branch at 0ebf77fb")
     q = "Branch feat-x had round 4 with no P0. Land it?"
     code, out, _ = dwcli(main, "add", "--owner", "org", "--class", "design-shape",
                          "--question", q, "--option", OPTIONS[0], "--option", OPTIONS[1],
@@ -351,17 +375,18 @@ def test_end_to_end_the_q127_shape_through_the_cli_grants(tmp_path):
                          "--rests-on", "data/workstreams/orchestration.md:1",
                          "--if-nothing", "y", "--group", "policy")
     assert code == 1 and out["code"] == "already_answered"
-    ask_pick_resolve(main, q, "--why-not-answered", "Q1 covered another branch", qid="Q2")
+    ask_pick_resolve(main, q, "--why-not-answered", "Q1 covered another branch", qid="Q2",
+                     cls="design-shape")
     asked = [e for e in map(json.loads, (main / "data/run-manifest/questions.jsonl")
                             .read_text().splitlines()) if e["type"] == "asked" and e["id"] == "Q2"]
     assert asked[0]["not_answered"]["topics"] == [TOPIC]
     res = lb.review_round_check(main / "tools", wt, BRANCH, TIP)
-    assert res["ok"] is True and res["grant"] in ("Q1", "Q2")
+    assert res["ok"] is True and res["grant"] == "Q2"   # Q1 names another branch
 
 
 def test_end_to_end_a_shelve_ruling_through_the_cli_does_not_grant(tmp_path):
     main, wt = cli_main(tmp_path)
-    code, out, err = dwcli(main, "add", "--owner", "org", "--class", "design-shape",
+    code, out, err = dwcli(main, "add", "--owner", "org", "--class", "round-cap",
                            "--question", "Branch feat-x: land or shelve?",
                            "--option", OPTIONS[2], "--option", OPTIONS[1],
                            "--acts", "x", "--predict", "C", "--predict-reason", "r",
