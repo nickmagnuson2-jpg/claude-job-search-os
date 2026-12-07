@@ -259,20 +259,37 @@ def _first_date(path: Path) -> date | None:
     return None
 
 
+def _local_date(ts) -> date | None:
+    """Local date of one record timestamp; None when it is missing or unreadable."""
+    try:      # a missing or unreadable timestamp ("None", "") raises here too
+        d = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).astimezone().date()
+
+
 def backfill_launches(root, since: date, project_dir: Path | None = None) -> dict:
+    """Launch events from transcripts. With no project_dir, every project folder of this repo:
+    the main checkout's and its worktrees', as ask_capture.default_transcript_dirs lists them
+    (Grok 2596.F1). A launch is dated by its own prompt's timestamp, not the file's first
+    record; a launch prompt with no timestamp is skipped, which fails the command (2596.F2)."""
     if project_dir is None:
-        from hook_runtime import claude_project_dir
-        project_dir = claude_project_dir(main_checkout(Path(root)))
+        from ask_capture import default_transcript_dirs
+        dirs = [Path(d) for d in default_transcript_dirs(Path(root))]
+    else:
+        dirs = [Path(project_dir)]
     have = {(r.get("stem"), r.get("section"), r.get("session")) for r in read(root, "launch")}
-    res = {"project_dir": str(project_dir), "transcripts_read": 0, "launches_found": 0,
+    res = {"project_dirs": [str(d) for d in dirs], "transcripts_read": 0, "launches_found": 0,
            "not_a_launch": 0, "written": 0, "already_present": 0, "unmatched": [], "skipped": []}
-    for t in sorted(Path(project_dir).glob("*.jsonl")):
-        d = _first_date(t)
-        if d is None or d < since:
-            continue
-        res["transcripts_read"] += 1
+    for t in sorted(f for d in dirs for f in d.glob("*.jsonl")):
         fp = first_prompt(t)
         m = LAUNCH_RE.match(fp[2]) if fp else None
+        d = _local_date(fp[1].get("timestamp")) if m else _first_date(t)
+        if d is not None and d < since:
+            continue
+        if d is None and not m:
+            continue
+        res["transcripts_read"] += 1
         stem = stem_of_brief(m.group("brief"), d) if m else None
         if stem is None:
             res["not_a_launch"] += 1
@@ -287,7 +304,7 @@ def backfill_launches(root, since: date, project_dir: Path | None = None) -> dic
         if key in have:
             res["already_present"] += 1
             continue
-        if not rec.get("timestamp"):   # append would refuse it; one such record must not end the run
+        if d is None:   # append would refuse it; one such record must not end the run
             res["skipped"].append({"transcript": str(t), "line": n, "reason": "launch prompt has no timestamp"})
             continue
         append(root, "launch", stem=stem, section=m.group("section"), session=session,

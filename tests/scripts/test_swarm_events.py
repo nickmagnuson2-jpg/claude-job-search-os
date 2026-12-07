@@ -250,7 +250,9 @@ def test_backfill_counts_add_up_lists_unmatched_and_reruns_write_nothing(tmp_pat
     _transcript(proj, "undated", [{"type": "user", "message": {"content": REAL}}])
     (proj / "notes.txt").write_text(REAL)
     res = se.backfill_launches(tmp_path, date(2026, 11, 21), proj)
-    assert (res["transcripts_read"], res["launches_found"], res["not_a_launch"], res["written"]) == (4, 2, 2, 2)
+    # "undated" is a launch with no timestamp: read, found, skipped (Grok 2596.F2).
+    assert (res["transcripts_read"], res["launches_found"], res["not_a_launch"], res["written"]) == (5, 3, 2, 2)
+    assert [Path(x["transcript"]).name for x in res["skipped"]] == ["undated.jsonl"]
     assert res["launches_found"] + res["not_a_launch"] == res["transcripts_read"]
     assert [(Path(u["transcript"]).name, u["line"]) for u in res["unmatched"]] == [("d.jsonl", 1)]
     assert "no swarm-/overnight- folder" in res["unmatched"][0]["reason"]
@@ -405,6 +407,7 @@ def test_backfill_defaults_to_the_main_checkouts_transcript_folder(tmp_path, mon
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
     root = tmp_path / "repo"
     root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
     import hook_runtime
     proj = hook_runtime.claude_project_dir(root)
     proj.mkdir(parents=True)
