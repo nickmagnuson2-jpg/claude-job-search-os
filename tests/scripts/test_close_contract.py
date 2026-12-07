@@ -114,7 +114,7 @@ ROWS = [
      {"detail": 'framework/notes.md "A written rule about subject lines"'}, False, "SKILL.md"),
     ("skill-no-quote", "swarm-lessons", "skill", {"detail": SK}, False, "quoted text"),
     ("skill-quote-not-found", "swarm-lessons", "skill",
-     {"detail": f'{SK} "a sentence that is nowhere in it"'}, False, "not found"),
+     {"detail": f'{SK} "a sentence that is nowhere in it"'}, False, "does not appear"),
     ("skill-quote-in-html-comment", "swarm-lessons", "skill",
      {"detail": f'{SK} "Hidden step about checking the calendar"'}, False, "step line"),
     ("skill-quote-in-paragraph", "swarm-lessons", "skill",
@@ -191,8 +191,8 @@ ROWS = [
      "quoted text"),
     # ---- unknown kinds
     ("unknown-kind", "rulings", "promoted", {"detail": "framework/notes.md"}, False,
-     "is not one of"),
-    ("rulings-no-kind", "rulings", None, {"detail": "framework/notes.md"}, False, "is not one of"),
+     "close kind"),
+    ("rulings-no-kind", "rulings", None, {"detail": "framework/notes.md"}, False, "close kind"),
 ]
 
 

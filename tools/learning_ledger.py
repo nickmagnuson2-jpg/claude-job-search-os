@@ -259,7 +259,7 @@ def _quote_defects(detail: str, roots: list[Path], *, step: bool) -> list[str]:
     what = "a SKILL.md path" if step else "a path"
     paths = _paths(detail)
     if not paths:
-        return [f"names no path: needs {what} that exists and \"quoted text\" found in it"]
+        return [f"names no path: needs {what} that exists and \"quoted text\" that appears in it"]
     found = [(p, _resolve_path(p, roots)) for p in paths]
     files = [f for _, f in found if f is not None]
     if not files:
@@ -277,7 +277,7 @@ def _quote_defects(detail: str, roots: list[Path], *, step: bool) -> list[str]:
         if any(_norm(q) in line for q in quotes for line in hay):
             return []
     where = "on a step line (a numbered item or a Step N heading) of" if step else "in"
-    return [f"quoted text {quotes[0][:60]!r} is not found {where} {files[0].name}"]
+    return [f"quoted text {quotes[0][:60]!r} does not appear {where} {files[0].name}"]
 
 
 def _git(root: Path, *args: str) -> str | None:
@@ -374,7 +374,7 @@ def close_defects(lane: str, kind, record: dict, *, repo_root: Path | None = Non
     contract = CLOSE_CONTRACTS.get(lane, {}).get(kind)
     if contract is None:
         known = "|".join(CLOSE_CONTRACTS.get(lane, {})) or "none"
-        return [f"close kind {kind!r} is not one of {known} for lane {lane}"]
+        return [f"close kind {kind!r} is not a {lane} close kind; the {lane} kinds are {known}"]
     detail = str(record.get("detail") or "").strip()
     roots = _roots(repo_root, memory_dir)
     root = _git_root(Path(repo_root) if repo_root is not None else REPO_ROOT)
