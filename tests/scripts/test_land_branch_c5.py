@@ -31,8 +31,13 @@ TEMPLATE = Path(__file__).resolve().parents[2] / "framework" / "templates" / "ov
 # at most min(capacity_probe slots, --jobs) at once, and holds a branch whose merged tree has
 # no PASS row before the chain is built (design 120426 C5, swarm 120426c S1).
 
-BRANCH_SUITE_STUB = r'''import json, os, sys, time
+BRANCH_SUITE_STUB = r'''import json, os, signal, sys, time
 a = sys.argv[1:]
+if a[:1] == ["run"] and "--branch" in a and os.environ.get("LB_ENV_FILE"):
+    open(os.environ["LB_ENV_FILE"], "a").write(json.dumps(
+        {k: os.environ.get(k) for k in ("PYTHONIOENCODING", "CODEX_VERIFY_WAIVE")}) + "\n")
+if a and a[0] == "run" and os.environ.get("LB_IGNORE_TERM"):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 if a == ["run", "--help"]:
     print("options:\n  --wait WAIT"); sys.exit(0)
 log = os.environ["LB_ARGV_LOG"]
@@ -56,11 +61,12 @@ open(os.environ["LB_TIMES"], "a").write(json.dumps(
     {"b": b, "ev": "start", "t": time.time(), "pid": os.getpid(), "granted": granted}) + "\n")
 time.sleep(float(os.environ.get("LB_SLEEP", "0.6")))
 open(os.environ["LB_TIMES"], "a").write(json.dumps({"b": b, "ev": "end", "t": time.time()}) + "\n")
+reused = {"reused": True} if b in os.environ.get("LB_REUSED", "").split(",") else {}
 if b in os.environ.get("LB_FAIL", "").split(","):
-    print(json.dumps({"status": "error", "code": "tests_failed"})); sys.exit(1)
+    print(json.dumps({"status": "error", "code": "tests_failed", **reused})); sys.exit(1)
 if b not in os.environ.get("LB_NO_ROW", "").split(","):
     open(passed, "a").write(b + "\n")
-print(json.dumps({"status": "ok", "recorded": True})); sys.exit(0)
+print(json.dumps({"status": "ok", "recorded": True, **reused})); sys.exit(0)
 '''
 
 
@@ -73,7 +79,8 @@ def bs(tmp_path, monkeypatch):
     monkeypatch.setenv("LB_ARGV_LOG", str(tmp_path / "bs-argv.log"))
     monkeypatch.setenv("LB_PASS_FILE", str(tmp_path / "passed.txt"))
     monkeypatch.setenv("LB_TIMES", str(tmp_path / "times.jsonl"))
-    for k in ("LB_HELD", "LB_FAIL", "LB_NO_ROW", "LB_GRANTS_FILE", "LB_SLEEP"):
+    for k in ("LB_HELD", "LB_FAIL", "LB_NO_ROW", "LB_GRANTS_FILE", "LB_SLEEP", "LB_ENV_FILE",
+              "LB_IGNORE_TERM", "LB_REUSED"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr(lb, "SUITE_POLL_S", 0.05)
     # No real heavy-job gate in these tests unless a row turns it on.
@@ -109,10 +116,31 @@ def _argv(bs):
     return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
 
 
+def _bounded(fn, secs=20):
+    """Run fn in a daemon thread; fail (never hang) when it does not return within secs. Every
+    start_branch_suites call here goes through it, so a mutant that never leaves the loop
+    (lines 219, 230, 250 timed out on 2116665f) fails the first test it reaches."""
+    import threading
+    box = {}
+
+    def target():
+        try:
+            box["value"] = fn()
+        except BaseException as e:    # noqa: BLE001 - re-raised in the test thread
+            box["error"] = e
+    t = threading.Thread(target=target, daemon=True)
+    t.start()
+    t.join(secs)
+    assert not t.is_alive(), f"start_branch_suites did not return within {secs} s"
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
 def _run_bs(bs, todo, slots=2, jobs=3, **kw):
-    return lb.start_branch_suites(bs["tmp"], bs["tools"] / "suite_record.py", "b" * 40, todo,
-                                  jobs, reading={"slots": slots, "mem_free_pct": 60,
-                                                 "load1": 1.0}, **kw)
+    return _bounded(lambda: lb.start_branch_suites(
+        bs["tmp"], bs["tools"] / "suite_record.py", "b" * 40, todo, jobs,
+        reading={"slots": slots, "mem_free_pct": 60, "load1": 1.0}, **kw))
 
 
 # (slots, jobs, expected peak): the peak is min(slots, jobs), never a literal 3 (2515.F1).
@@ -234,6 +262,180 @@ def test_interrupt_stops_every_child_and_records_it(bs, monkeypatch):
     del time_sleep
 
 
+# ---- each surviving or timed-out mutant of the 2116665f run gets a row here (S1 22:02 handoff)
+
+# suite_code: the code of the LAST JSON line; a trailing non-JSON line is skipped.
+@pytest.mark.parametrize("text,code", [
+    ('{"code": "tests_failed"}\nTraceback: not json', "tests_failed"),
+    ('{"code": "suite_locked"}', "suite_locked"),
+    ('{"status": "ok"}', None),
+    ('[1, 2]', None),
+    ("no json at all", None),
+    ("", None),
+])
+def test_suite_code_table(text, code):
+    assert lb.suite_code(text) == code
+
+
+# capacity_reading: the probe's empty memory reading is None (0 slots), never int("").
+@pytest.mark.parametrize("mem,load,want_mem,want_slots", [
+    ("", "1.50", None, 0),
+    ("60", "1.50", 60, 2),
+    ("30", "1.50", 30, 1),
+    ("60", "12.0", 60, 1),
+])
+def test_capacity_reading_table(monkeypatch, mem, load, want_mem, want_slots):
+    import capacity_probe as cp
+    monkeypatch.setattr(cp, "sample", lambda readings, gap: {
+        "mem_free_min_pct": mem, "load1": load})
+    r = lb.capacity_reading()
+    assert r == {"mem_free_pct": want_mem, "load1": float(load), "slots": want_slots}
+
+
+def test_all_skipped_returns_before_reading_capacity(bs, monkeypatch):
+    (bs["tmp"] / "passed.txt").write_text("a\nb\n")
+    todo = _todo(bs, ["a", "b"], monkeypatch)
+
+    def no_probe():
+        raise AssertionError("capacity probed with nothing to start")
+    monkeypatch.setattr(lb, "capacity_reading", no_probe)
+    res = _bounded(lambda: lb.start_branch_suites(bs["tmp"], bs["tools"] / "suite_record.py",
+                                                  "b" * 40, todo, 3))
+    assert {b: r["state"] for b, r in res.items()} == {"a": "skipped", "b": "skipped"}
+
+
+# The child's environment: PYTHONIOENCODING utf-8 when the parent has none, the parent's own
+# value when it has one, and no waiver variable ever.
+@pytest.mark.parametrize("parent,child", [(None, "utf-8"), ("latin-1", "latin-1")])
+def test_child_env_encoding_and_no_waiver(bs, monkeypatch, parent, child):
+    if parent is None:
+        monkeypatch.delenv("PYTHONIOENCODING", raising=False)
+    else:
+        monkeypatch.setenv("PYTHONIOENCODING", parent)
+    monkeypatch.setenv("CODEX_VERIFY_WAIVE", "1")
+    monkeypatch.setenv("LB_ENV_FILE", str(bs["tmp"] / "env.jsonl"))
+    _run_bs(bs, _todo(bs, ["a"], monkeypatch))
+    rows = [json.loads(x) for x in (bs["tmp"] / "env.jsonl").read_text().splitlines()]
+    assert rows == [{"PYTHONIOENCODING": child, "CODEX_VERIFY_WAIVE": None}]
+
+
+# SUITE_RUN_S: a run past it is killed and failed within seconds; a run under it is not.
+@pytest.mark.parametrize("run_s,sleep,state,killed", [
+    (0.3, "5", "failed", True),
+    (5.0, "0.1", "started", False),
+])
+def test_run_past_the_limit_is_killed(bs, monkeypatch, run_s, sleep, state, killed):
+    import time as _t
+    monkeypatch.setattr(lb, "SUITE_RUN_S", run_s)
+    monkeypatch.setenv("LB_SLEEP", sleep)
+    t0 = _t.monotonic()
+    r = _run_bs(bs, _todo(bs, ["a"], monkeypatch))["a"]
+    took = _t.monotonic() - t0
+    assert r["state"] == state
+    if killed:
+        assert r["rc"] == -9 and took < 4
+        assert not [x for x in _times(bs) if x["ev"] == "end"]
+    else:
+        assert r["rc"] == 0
+
+
+def _track_logs(monkeypatch):
+    """Every log handle start_branch_suites opens (Path.open on a .log in its temp dir)."""
+    import pathlib
+    opened = []
+    real = pathlib.Path.open
+
+    def tracking(self, *a, **k):
+        fh = real(self, *a, **k)
+        mode = a[0] if a else k.get("mode", "r")
+        if self.suffix == ".log" and "land-branch-suites-" in str(self) and "w" in mode:
+            opened.append(fh)
+        return fh
+    monkeypatch.setattr(pathlib.Path, "open", tracking)
+    return opened
+
+
+def test_each_log_handle_is_closed_when_its_run_ends(bs, monkeypatch):
+    opened = _track_logs(monkeypatch)
+    _run_bs(bs, _todo(bs, ["a", "b"], monkeypatch))
+    assert len(opened) == 2 and all(fh.closed for fh in opened)
+
+
+# rc 0 with "reused": true is reused; rc 1 is failed whatever the payload says.
+@pytest.mark.parametrize("env,state", [
+    ({"LB_REUSED": "a"}, "reused"),
+    ({"LB_REUSED": "a", "LB_FAIL": "a"}, "failed"),
+    ({}, "started"),
+])
+def test_reused_state_table(bs, monkeypatch, env, state):
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    assert _run_bs(bs, _todo(bs, ["a"], monkeypatch))["a"]["state"] == state
+
+
+def test_no_poll_sleep_when_nothing_is_running(bs, monkeypatch):
+    """Every branch held at its lock: nothing ever runs, so the loop never sleeps."""
+    monkeypatch.setenv("LB_HELD", "a,b")
+    calls = []
+    monkeypatch.setattr(lb.time, "sleep", lambda s: calls.append(s))
+    res = _run_bs(bs, _todo(bs, ["a", "b"], monkeypatch))
+    assert {r["state"] for r in res.values()} == {"held"}
+    assert calls == []
+
+
+def test_interrupt_kills_a_child_that_ignores_sigterm(bs, monkeypatch):
+    """SIGTERM ignored: after the (shortened) 30 s wait the child is killed and reaped, so its
+    rc is the kill's and its log handle is closed."""
+    import time as _t
+    monkeypatch.setenv("LB_SLEEP", "4")
+    monkeypatch.setenv("LB_IGNORE_TERM", "1")
+    opened = _track_logs(monkeypatch)
+    real_wait = subprocess.Popen.wait
+
+    def short_wait(self, timeout=None):
+        return real_wait(self, timeout=0.5 if timeout == 30 else timeout)
+    monkeypatch.setattr(subprocess.Popen, "wait", short_wait)
+    real_sleep = _t.sleep
+
+    fired = []
+
+    def interrupt(s):
+        if fired:                         # Popen.wait(timeout) sleeps too: interrupt once
+            return real_sleep(s)
+        deadline = _t.monotonic() + 5     # SIGTERM only once the child has set SIG_IGN
+        while _t.monotonic() < deadline and not [x for x in _times(bs) if x["ev"] == "start"]:
+            real_sleep(0.02)
+        fired.append(1)
+        raise KeyboardInterrupt
+    monkeypatch.setattr(lb.time, "sleep", interrupt)
+    out = {}
+    t0 = _t.monotonic()
+    with pytest.raises(KeyboardInterrupt):
+        _run_bs(bs, _todo(bs, ["a"], monkeypatch), out=out)
+    assert _t.monotonic() - t0 < 3.5
+    assert out["a"]["code"] == "interrupted" and out["a"]["rc"] == -9
+    assert len(opened) == 1 and opened[0].closed
+    (start,) = [x for x in _times(bs) if x["ev"] == "start"]
+    with pytest.raises(ProcessLookupError):
+        os.kill(start["pid"], 0)
+
+
+# The loop ends: no slots (held at once), one slot (one at a time), finished children.
+@pytest.mark.parametrize("slots,state,peak", [(0, "held", 0), (1, "started", 1),
+                                              (2, "started", 2)])
+def test_loop_always_returns(bs, monkeypatch, slots, state, peak):
+    monkeypatch.setenv("LB_SLEEP", "0.2")
+    todo = _todo(bs, ["a", "b"], monkeypatch)
+    res = _run_bs(bs, todo, slots=slots)
+    assert {r["state"] for r in res.values()} == {state}
+    assert _max_overlap(_times(bs)) == peak
+
+
+# Killed by test_land_branch.py in the hand check (line 1750, 2507.F1); collected here too so
+# the C5-only mutation run sees the kill.
+from test_land_branch import test_verify_landed_short_write_says_partly_written  # noqa: E402,F401,E501
+
+
 def test_no_second_reuse_key_is_built():
     """One definition: suite_record.reuse_key is the only key; land_branch never calls it or
     builds its own."""
@@ -316,11 +518,16 @@ def test_mp_real_run_and_no_suite_runs_start_no_branch_suite(mp, monkeypatch):
     assert not (mp["tmp"] / "times.jsonl").exists()
 
 
-@pytest.mark.parametrize("argv,rc", [(["--jobs", "0"], 2), (["--jobs", "-1"], 2),
-                                     (["--jobs", "x"], 2)])
-def test_cli_jobs_must_be_a_positive_int(mp, capsys, argv, rc):
+@pytest.mark.parametrize("argv,rc,err", [
+    (["--jobs", "0"], 2, "--jobs must be at least 1"),
+    (["--jobs", "-1"], 2, "--jobs must be at least 1"),
+    (["--jobs", "x"], 2, None),                      # argparse's own type error
+])
+def test_cli_jobs_must_be_a_positive_int(mp, capsys, argv, rc, err):
     assert lb.main(["one", "--merge-push", "--dry-run", "--suite", *argv,
                     "--repo-root", str(mp["root"])]) == rc
+    if err:
+        assert err in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("argv,jobs", [([], lb.DEFAULT_JOBS), (["--jobs", "1"], 1),
