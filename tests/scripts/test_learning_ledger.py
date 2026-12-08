@@ -258,9 +258,12 @@ def test_due_counts_only_open_records_at_two_or_more(tmp_path):
     write_rule(mem, "feedback_done.md", occ=9, promoted="yes -- hook")
     repo = tmp_path / "repo"; (repo / "memory").mkdir(parents=True)
     (repo / "coaching").mkdir()
-    report = ll.collect(repo, mem)
+    report = ll.collect(repo, mem, contract=False)
     assert report["lanes"]["memory"]["due"] == 1
     assert report["due_total"] == 1
+    # Contract on: the hook close names no gate file, so it reopens; the open rules do not move.
+    on = ll.collect(repo, mem, contract=True)
+    assert {r["ref"] for r in on["records"] if r["due"]} == {"feedback_due.md", "feedback_done.md"}
 
 
 def test_collect_survives_a_repo_with_no_optional_lanes(tmp_path):
@@ -468,12 +471,18 @@ def test_a_closed_candidate_with_no_kind_is_unclassified_never_promoted(tmp_path
         _asked(1), _resolved(1, "correction", why="w"),
         {"type": "candidate-closed", "id": "Q1", "at": "2026-11-22T00:00:00+00:00",
          "to": "memory/feedback_x.md"}])
-    report = ll.collect(root, mem)
+    report = ll.collect(root, mem, contract=False)
     r = [r for r in report["records"] if r["lane"] == "rulings"][0]
     assert r["due"] is False and r["disposition"] == "unclassified"
     assert "memory/feedback_x.md" in r["evidence"]
     assert report["lanes"]["rulings"]["promoted"] == 0
     assert report["lanes"]["rulings"]["unclassified"] == 1
+    # Contract on (RULING Q136): the same close reopens as due, and still counts no promotion.
+    on = ll.collect(root, mem, contract=True)
+    r = [r for r in on["records"] if r["lane"] == "rulings"][0]
+    assert r["due"] is True
+    assert r["evidence"] == "contract: a rulings close names no close kind (RULING Q136)"
+    assert on["lanes"]["rulings"].get("promoted", 0) == 0
 
 
 @pytest.mark.parametrize("kind,cls", [("gate", "promoted"), ("memory", "memory"),
@@ -486,10 +495,17 @@ def test_a_closed_candidate_with_a_kind_reads_as_its_class(tmp_path, kind, cls):
         _asked(1), _resolved(1, "correction", why="w"),
         {"type": "candidate-closed", "id": "Q1", "at": "2026-11-22T00:00:00+00:00",
          "to": "memory/feedback_x.md"}, outcome])
-    report = ll.collect(root, mem)
+    report = ll.collect(root, mem, contract=False)
     r = [r for r in report["records"] if r["lane"] == "rulings"][0]
     assert r["due"] is False and r["disposition"] == cls
     assert report["lanes"]["rulings"].get("promoted", 0) == (1 if cls == "promoted" else 0)
+    # Contract on: close_defects judges the kind against the `to` text. memory/feedback_x.md
+    # does not exist in the fixture, so every kind but no-rule reopens.
+    on = ll.collect(root, mem, contract=True)
+    r = [r for r in on["records"] if r["lane"] == "rulings"][0]
+    assert r["due"] is (kind != "no-rule")
+    assert r["evidence"].startswith("contract: ") is (kind != "no-rule")
+    assert on["lanes"]["rulings"].get("promoted", 0) == 0
 
 
 def test_the_candidate_is_the_resolved_events_why_with_no_second_event(tmp_path):
@@ -835,8 +851,8 @@ def _cli(*args):
                           else None)
 
 
-def _summary(root, mem):
-    report = ll.collect(root, mem)
+def _summary(root, mem, contract=False):
+    report = ll.collect(root, mem, contract=contract)
     return report["lanes"]["swarm-lessons"]
 
 
@@ -858,6 +874,10 @@ def test_a_disposed_jsonl_row_reads_closed_in_summary(tmp_path):
     assert code == 0, out
     s = _summary(tmp_path, mem)
     assert s["open"] == 0 and s["promoted"] == 1 and s["records"] == 1
+    # Contract on: close_defects accepts the new-rule close, and it counts as memory, never
+    # as a promotion (RULING Q122).
+    on = _summary(tmp_path, mem, contract=True)
+    assert (on["records"], on["due"], on.get("promoted", 0), on["memory"]) == (1, 0, 0, 1), on
 
 
 def test_a_hand_edited_jsonl_disposition_reads_open_in_summary(tmp_path):

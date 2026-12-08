@@ -117,7 +117,24 @@ def test_three_readers_agree_on_a_fixture(tmp_path):
     expected = {n for n, (_, due) in FIXTURE.items() if due}
     assert learning_state_due(d) == expected
     assert ledger_due(d) == expected
-    assert scanner_due(d, tmp_path) == expected
+    # Grok 2635.F1: the setting is passed, never read from the default. Contract off, the
+    # scanner reads learning_state's population with no overlay.
+    import scan_promotion_candidates as spc
+    assert {c["file"] for c in spc.candidates_of(d, contract=False)
+            if c["gate_state"] == "due"} == expected
+    # Contract on: all three memory readers add exactly the refs contract_check refuses.
+    refused = {c["ref"] for c in ll.contract_check(ll.read_memory(d), ll.REPO_ROOT, d)
+               if c["reasons"]}
+    on = {r["ref"] for r in ll.collect(ll.REPO_ROOT, d, contract=True)["records"]
+          if r["lane"] == "memory" and r["due"]}
+    assert refused and on == expected | refused
+    assert {c["file"] for c in spc.candidates_of(d, contract=True)
+            if c["gate_state"] == "due"} == on
+    # The CLI reads the default setting, as the Monday job runs it: it equals collect's
+    # memory lane at the default, whichever way CONTRACT_READER is set.
+    default = {r["ref"] for r in ll.collect(ll.REPO_ROOT, d)["records"]
+               if r["lane"] == "memory" and r["due"]}
+    assert scanner_due(d, tmp_path) == default
 
 
 def test_the_ledger_and_the_scanner_read_learning_states_population(tmp_path):

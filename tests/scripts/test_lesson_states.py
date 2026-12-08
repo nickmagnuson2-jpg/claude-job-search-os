@@ -276,9 +276,15 @@ def test_every_record_gets_exactly_one_known_state_on_a_synthetic_tree(tmp_path,
     assert sum(c.values()) == len(recs)
     assert set(c) == set(ll.LESSON_STATES)   # every state reached at least once
     assert all(r["reason"] for r in recs if r["state"] in ("to_nick", "disposed", "dropped"))
-    lane = ll.collect(repo, mem)["lanes"]["swarm-lessons"]
+    lane = ll.collect(repo, mem, contract=False)["lanes"]["swarm-lessons"]
     assert sum(lane["states"].values()) == lane["records"] == 16
     assert lane["due"] == sum(1 for r in recs if r["due"])
+    # Contract on: the lane is due for its own due records plus the refs contract_check refuses.
+    refused = {c["ref"] for c in ll.contract_check(ll._read_all(repo, mem), repo, mem)
+               if c["lane"] == "swarm-lessons" and c["reasons"]}
+    on = ll.collect(repo, mem, contract=True)["lanes"]["swarm-lessons"]
+    assert refused and on["records"] == 16
+    assert on["due"] == sum(1 for r in recs if r["due"] or r["ref"] in refused)
 
 
 def test_only_to_nick_records_are_due(tmp_path, mem):
