@@ -277,6 +277,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `db_sync.py` | Push the markdown pipeline into Postgres (Neon) as a DERIVED read model. |
 | `decision_write.py` | the question queue: route each open question for the user to the window of the session that will act on it. |
 | `deck_to_pdf.py` | Print a screen-authored deck to a single 16:9 PDF, one slide per page. |
+| `demo_numbers.py` | recompute the counts an AI-system demo says and rewrite the generated block in each private target listed in data/demo-claims.json; run by /prep-interview Step 3c. |
 | `design_checklist.py` | The 13-item design checklist every swarm build must meet: `record` appends a validated shadow row, `evaluate` runs the items over a brief, a branch or the shadow rows and prints the catch rate through `count_report`, `mutation-record` writes a branch's mutation evidence that `land_branch.py` reads at landing. |
 | `detector_probe.py` | a detector that cannot fire on its own control is not a detector. |
 | `dossier_freshness.py` | Pre-process dossier staleness for /act. |
