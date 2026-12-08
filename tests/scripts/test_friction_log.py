@@ -134,7 +134,7 @@ def test_main_migrate_kinds_apply_needs_the_expected_hash(tmp_path):
     led = _seed(tmp_path)
     before = led.read_bytes()
     code, out, err = run(led, "migrate-kinds", "--apply", "--expect-sha", "0" * 64)
-    assert code != 0
+    assert code == 1 and "ledger changed since the approved dry run" in out["message"], (out, err)
     assert led.read_bytes() == before
 
 
