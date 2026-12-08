@@ -1105,3 +1105,19 @@ def test_reclose_candidates_finds_a_real_quote_for_a_reopened_memory_rule(world)
     assert [(c["id"], c["proof"], c["field"], c["value"]) for c in entry["candidates"]] == [
         ("c1", proof, "promoted", proof)]
     assert "surface" not in entry
+
+
+@pytest.mark.parametrize("detail", [
+    "skill .claude/skills/demo/SKILL.md:12 step 3",
+    ".md", ":12", "x.py:3:4", "see tools/check_demo.py, docs/a.md and :99",
+    "a b c", "", "path/with/no_suffix", "C:/x/y.md:7",
+])
+def test_paths_never_yield_an_empty_name_after_the_line_number_is_cut(detail):
+    """_skill_candidates' `else` branch (ae7946af) relies on this: every _paths result,
+    with its `:<line>...` tail cut, is a non-empty name with no colon. learning_state._PATH
+    needs a file suffix and matches no colon. A change to _PATH that breaks it turns this red
+    instead of quietly sending an empty name into the SKILL.md scan."""
+    import re as _re
+    for pth in ll._paths(detail):
+        bare = _re.sub(r":\d+.*$", "", pth)
+        assert bare and ":" not in bare, (detail, pth, bare)
