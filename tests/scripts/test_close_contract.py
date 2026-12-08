@@ -208,10 +208,19 @@ ROWS = [
      "commit sha"),
     ("resolve-no-surface-file", "friction", "resolve",
      {"detail": "RESOLVED 2026-12-06: FIX", "surface": "bash:grep"}, False, "kind change"),
-    # ---- friction stale: the close-stale form (owner ruling 2026-11-25)
-    ("stale-ok", "friction", "stale",
+    # ---- friction stale: the close-stale form judged by the resolve rule (RULING Q132)
+    ("stale-no-sha", "friction", "stale",
      {"detail": "RESOLVED 2026-11-25 (stale: half-life MACHINERY 60d, last fire 2026-08-01)",
-      "surface": "x.py"}, True, None),
+      "surface": "demo_tool.py"}, False, "commit sha"),
+    ("stale-sha-changes-surface", "friction", "stale",
+     {"detail": "RESOLVED 2026-11-25 (stale: half-life MACHINERY 60d, last fire 2026-08-01) "
+                "fixed in FIX", "surface": "demo_tool.py"}, True, None),
+    ("stale-sha-other-file", "friction", "stale",
+     {"detail": "RESOLVED 2026-11-25 (stale: half-life MACHINERY 60d, last fire 2026-08-01) "
+                "DOCS", "surface": "demo_tool.py"}, False, "does not change"),
+    ("stale-sha-no-surface-file", "friction", "stale",
+     {"detail": "RESOLVED 2026-11-25 (stale: half-life MACHINERY 60d, last fire 2026-08-01) "
+                "FIX", "surface": "bash:grep"}, False, "kind change"),
     ("stale-not-stale", "friction", "stale",
      {"detail": "RESOLVED 2026-11-25: done", "surface": "x.py"}, False, "close-stale"),
     # ---- lessons-2 Promoted=Yes: a path + quote
@@ -465,14 +474,31 @@ def test_dry_run_cli_prints_json(world, capsys):
     assert rc == 0 and out["reopen"] == 2 and set(out["lanes"]) >= {"friction", "memory"}
 
 
-def test_unclassified_rulings_close_is_never_promoted_nor_reopened():
+# RULING Q136 (Nick 2026-12-07 12:52, "A: reopen them"): a rulings close with no close kind
+# reopens as due. One row per spelling of "no kind" the reader can carry.
+NO_KIND = [("none", None), ("empty", ""), ("blank", "  ")]
+
+
+@pytest.mark.parametrize("kind", [k for _, k in NO_KIND], ids=[i for i, _ in NO_KIND])
+def test_rulings_close_with_no_kind_reopens_as_due(kind):
     records = [{"lane": "rulings", "ref": "questions.jsonl:Q1", "due": False,
-                "disposition": "promoted", "_close": (None, {"detail": "anything"})}]
+                "disposition": "promoted", "evidence": "",
+                "_close": (kind, {"detail": "anything"})}]
     checks = ll.contract_check(records, REPO_ROOT, REPO_ROOT)
     assert checks == [{"lane": "rulings", "ref": "questions.jsonl:Q1", "kind": None,
-                       "class": "unclassified", "reasons": []}]
+                       "class": "unclassified",
+                       "reasons": ["a rulings close names no close kind (RULING Q136)"]}]
     ll._apply_contract(records, checks)
-    assert records[0]["disposition"] == "unclassified" and records[0]["due"] is False
+    assert records[0]["due"] is True
+    assert records[0]["evidence"] == "contract: a rulings close names no close kind (RULING Q136)"
+
+
+def test_rulings_close_with_a_kind_is_judged_by_close_defects():
+    records = [{"lane": "rulings", "ref": "questions.jsonl:Q2", "due": False,
+                "disposition": "promoted", "evidence": "",
+                "_close": ("promoted", {"detail": "framework/notes.md"})}]
+    (c,) = ll.contract_check(records, REPO_ROOT, REPO_ROOT)
+    assert c["kind"] == "promoted" and "Q136" not in " ".join(c["reasons"])
 
 
 # ---------------------------------------------------------------- one definition
@@ -483,13 +509,15 @@ WRITERS = {
     "tools/decision_write.py": "close_defects",
     "tools/lessons_write.py": "close_defects",
     "tools/friction_log.py": "close_defects",
+    "tools/apply_memory_verdicts.py": "close_refusal",
 }
 
 
 @pytest.mark.parametrize("path", sorted(WRITERS))
 def test_each_writer_calls_close_defects_and_keeps_no_copy(path):
     src = (REPO_ROOT / path).read_text(encoding="utf-8")
-    assert "close_defects(" in src, f"{path} does not call learning_ledger.close_defects"
+    call = WRITERS[path]   # org finding 2626.F6: each value is the call the writer must make
+    assert f"{call}(" in src, f"{path} does not call {call}"
     assert "def close_defects" not in src and "CLOSE_CONTRACTS = " not in src
     assert "def close_class" not in src and "_STEP_LINE_RE = " not in src
 
@@ -704,3 +732,417 @@ def test_dispose_a_jsonl_ref_leaves_the_contract_to_the_jsonl_writer(tmp_path, c
     assert rc == 1
     assert [r for r in out["reasons"] if "session" in r] and not [
         r for r in out["reasons"] if "names no path" in r], out
+
+
+# ---------------------------------------------------------------- re-close candidates
+# swarm-120726a S1 Do (1): a script lists candidate proof from work already done; every
+# candidate is one close_defects accepts. One row per lane and per reason shape.
+
+def _cands(world, lane, kind, rec, *, what="", when="", ref="r"):
+    r = {"lane": lane, "ref": ref, "what": what, "when": when, "evidence": "",
+         "_close": (kind, _sub(rec, world))}
+    roots = ll._roots(world["root"], world["mem"])
+    if lane == "friction":
+        return ll._friction_candidates(r, r["_close"][1], world["root"])
+    if lane == "rulings":
+        return ll._rulings_candidates(r["_close"][1], roots, world["root"], world["mem"])
+    if kind == "skill":
+        return ll._skill_candidates(r, r["_close"][1], roots, world["mem"])
+    return ll._quote_candidates(r, kind, r["_close"][1], [], roots, world["root"],
+                                ll._renames(world["root"]), world["mem"])
+
+
+def test_friction_candidates_are_commits_that_change_the_surface(world):
+    got = _cands(world, "friction", "resolve",
+                 {"detail": "RESOLVED 2026-12-06: works now", "surface": "demo_tool.py"},
+                 when="2000-01-01")
+    shas = [c["sha"] for c in got]
+    assert world["fix"] in shas
+    assert world["docs"] not in shas and world["twin"] not in shas
+    for c in got:
+        assert ll.close_defects("friction", "resolve",
+                                {"detail": c["proof"], "surface": "demo_tool.py"},
+                                repo_root=world["root"]) == []
+
+
+FRICTION_NO_CANDIDATE = [
+    ("shell-surface", "bash:grep"),
+    ("untracked-file", "gone_tool.py"),
+    ("ambiguous-file", "SKILL.md"),
+]
+
+
+@pytest.mark.parametrize("surface", [s for _, s in FRICTION_NO_CANDIDATE],
+                         ids=[i for i, _ in FRICTION_NO_CANDIDATE])
+def test_friction_surface_with_no_single_tracked_file_has_no_candidate(world, surface):
+    assert _cands(world, "friction", "stale",
+                  {"detail": "RESOLVED 2026-11-25 (stale: half-life MACHINERY 60d, x)",
+                   "surface": surface}) == []
+
+
+def test_friction_candidates_start_at_the_first_fire(world):
+    assert _cands(world, "friction", "resolve",
+                  {"detail": "RESOLVED 2026-12-06: x", "surface": "demo_tool.py"},
+                  when="2090-01-01..2090-02-01") == []   # git ignores a year past 2099
+
+
+QUOTE_ROWS = [
+    # (id, lane, kind, detail, record text, expected path in proof)
+    ("memory-path-no-quote", "memory", "yes", "yes, framework/notes.md",
+     "A rule about subject lines in drafts", "framework/notes.md"),
+    ("lessons2-path-no-quote", "lessons-2", "promoted", "Yes framework/notes.md",
+     "written rule about subject lines", "framework/notes.md"),
+]
+
+
+@pytest.mark.parametrize("rid,lane,kind,detail,text,path", QUOTE_ROWS,
+                         ids=[r[0] for r in QUOTE_ROWS])
+def test_quote_candidates_quote_the_best_line_of_the_named_path(world, rid, lane, kind, detail,
+                                                                text, path):
+    rec = {"detail": detail, "fields": {"promoted": detail}}
+    if lane == "memory":
+        (world["mem"] / "r").write_text(f"---\nname: r\n---\n{text}\n", encoding="utf-8")
+    got = _cands(world, lane, kind, rec, what=text)
+    assert got, got
+    assert got[0]["quote"] == "A written rule about subject lines lives here."
+    assert path in got[0]["proof"]
+    assert ll.close_defects(lane, kind, {"detail": got[0]["proof"],
+                                         "fields": {"promoted": got[0]["proof"]}},
+                            repo_root=world["root"], memory_dir=world["mem"]) == []
+
+
+def test_quote_candidates_follow_a_rename(world):
+    root = world["root"]
+    _git(root, "mv", "framework/notes.md", "framework/renamed-notes.md")
+    _git(root, "commit", "-qm", "rename notes")
+    got = _cands(world, "lessons-2", "promoted", {"detail": "Yes framework/notes.md"},
+                 what="written rule about subject lines")
+    assert got and got[0]["path"] == "framework/renamed-notes.md"
+    assert "framework/notes.md" not in got[0]["proof"]
+
+
+def test_quote_candidates_search_named_tools_when_the_close_names_no_path(world):
+    rec = {"detail": "yes", "fields": {"promoted": "yes",
+                                       "reopen_gate": "3rd fire: tools/check_demo.py"}}
+    (world["mem"] / "r").write_text("---\nname: r\n---\nprint gate rule\n", encoding="utf-8")
+    got = _cands(world, "memory", "yes", rec, what="print gate rule")
+    assert [c["path"] for c in got] == ["tools/check_demo.py"]
+
+
+def test_quote_candidates_need_shared_words(world):
+    (world["mem"] / "r").write_text("---\nname: r\n---\nzebra quokka\n", encoding="utf-8")
+    assert _cands(world, "memory", "yes", {"detail": "yes, framework/notes.md"},
+                  what="zebra quokka") == []
+
+
+SKILL_ROWS = [
+    ("line-number", f"{SK}:5"),
+    ("not-a-skill-md", "framework/notes.md"),
+]
+
+
+@pytest.mark.parametrize("detail", [d for _, d in SKILL_ROWS], ids=[i for i, _ in SKILL_ROWS])
+def test_skill_candidates_are_step_lines(world, detail):
+    if detail == "framework/notes.md":
+        sk = world["root"] / ".claude" / "skills" / "demo" / "SKILL.md"
+        sk.write_text(sk.read_text(encoding="utf-8") + "\n6. Check framework/notes.md "
+                      "before you draft the message.\n", encoding="utf-8")
+    got = _cands(world, "swarm-lessons", "skill", {"detail": detail},
+                 what="read the voice reference before drafting the message")
+    assert got, got
+    for c in got:
+        assert c["path"] == SK
+        assert ll.close_defects("swarm-lessons", "skill", {"detail": c["proof"]},
+                                repo_root=world["root"], memory_dir=world["mem"]) == []
+
+
+def test_rulings_candidates_are_the_kinds_the_to_text_passes(world):
+    got = _cands(world, "rulings", None, {"detail": "feedback_real_rule.md"})
+    passing = {k for k in ll.RULINGS_CLOSE_KINDS if not ll.close_defects(
+        "rulings", k, {"detail": "feedback_real_rule.md"}, repo_root=world["root"],
+        memory_dir=world["mem"])}
+    assert {c["close_kind"] for c in got} == passing and "memory" in passing
+    assert "skill" not in passing
+    assert all(c["proof"] == "feedback_real_rule.md" for c in got)
+    assert _cands(world, "rulings", None, {"detail": "x"}) == []
+
+
+def test_reclose_candidates_lists_each_reopened_close_once(world):
+    root = _ledger_repo(world)
+    got = ll.reclose_candidates(root, world["mem"])
+    dry = ll.contract_dry_run(root, world["mem"])
+    assert got["reopened"] == dry["reopen"] == 2
+    by = {r["ref"]: r for r in got["records"]}
+    assert set(by) == {"other_tool.py:2026-12-02", "feedback_parked.md"}
+    assert by["other_tool.py:2026-12-02"]["nature"] == "crash two"
+    assert all(c["id"].startswith("c") for r in got["records"] for c in r["candidates"])
+
+
+def test_reclose_candidates_cli_prints_json(world, capsys):
+    root = _ledger_repo(world)
+    rc = ll.main(["--memory-dir", str(world["mem"]), "--repo-root", str(root), "--json",
+                  "--reclose-candidates"])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0 and out["reopened"] == 2 and set(out["lanes"]) == {"friction", "memory"}
+
+
+# ---- Do (1) helpers, one assertion per decision (mutation run 2026-12-07 found these unseen)
+
+def test_longest_run_keeps_the_longest_not_the_last_run():
+    assert ll._longest_run(["x", "y", "z", "q"], ["x", "y", "z", "w", "q"]) == 3
+
+
+def test_quote_of_cuts_a_long_line_at_a_word_boundary():
+    assert ll._quote_of(" ".join(["word"] * 60)) == " ".join(["word"] * 40)
+    assert ll._quote_of('short "x" y') is None
+
+
+def test_best_lines_dedupes_sorts_best_first_and_skips_short_lines(tmp_path):
+    f = tmp_path / "notes.md"
+    f.write_text("lazy dog sleeps all day long\nquick brown fox jumps high\n"
+                 "quick brown fox jumps high\nzzz \"x\" a\n", encoding="utf-8")
+    assert ll._best_lines("quick brown fox jumps over the lazy dog", f, step=False) == [
+        {"quote": "quick brown fox jumps high", "run": 4},
+        {"quote": "lazy dog sleeps all day long", "run": 2}]
+    assert ll._best_lines("anything", tmp_path / "missing.md", step=False) == []
+
+
+def test_renames_follow_chains_and_stop_on_a_cycle(monkeypatch):
+    import signal
+
+    # newest first, as git log prints it: a->b, then b->c, then c->b (a cycle not through a)
+    log = "R100\tc.md\tb.md\n\nR100\tb.md\tc.md\n\nR100\ta.md\tb.md\nM\tother.md\n"
+    monkeypatch.setattr(ll, "_git", lambda root, *a: log)
+
+    def _hang(*_):
+        raise TimeoutError("_renames did not stop on a cycle")
+
+    old = signal.signal(signal.SIGALRM, _hang)
+    signal.alarm(5)
+    try:
+        got = ll._renames(Path("."))
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+    assert got == {"a.md": "b.md", "b.md": "b.md", "c.md": "b.md"}
+
+    monkeypatch.setattr(ll, "_git", lambda root, *a: "R090\tx.md\ty.md\nR100\tw.md\tx.md\n")
+    assert ll._renames(Path(".")) == {"w.md": "y.md", "x.md": "y.md"}
+
+
+def test_record_text_reads_the_rule_file_only_for_memory(tmp_path):
+    (tmp_path / "rule.md").write_text("rule body text\n", encoding="utf-8")
+    assert ll._record_text({"lane": "memory", "ref": "rule.md", "what": "w"},
+                           tmp_path) == "rule body text\n"
+    assert ll._record_text({"lane": "memory", "ref": "gone.md", "what": "the what"},
+                           tmp_path) == "the what"
+    assert ll._record_text({"lane": "lessons-2", "ref": "rule.md", "what": "the what",
+                            "evidence": "the evidence"}, tmp_path) == "the what the evidence"
+
+
+def test_named_paths_lists_each_path_once():
+    rec = {"detail": "see tools/check_demo.py", "fields": {"promoted": "tools/check_demo.py",
+                                                           "skill_file": "x/SKILL.md"}}
+    assert ll._named_paths({"evidence": "demo_tool.py"}, rec) == [
+        "tools/check_demo.py", "demo_tool.py", "x/SKILL.md"]
+
+
+@pytest.mark.parametrize("detail,old,new,want", [
+    ("yes", None, "a/b.py", "yes a/b.py"),
+    ("yes a/b.py", None, "a/b.py", "yes a/b.py"),
+    ("Yes old.py", "old.py", "tools/new.py", "Yes tools/new.py"),
+])
+def test_with_path(detail, old, new, want):
+    assert ll._with_path(detail, old, new) == want
+
+
+def test_rel_to_roots(tmp_path):
+    (tmp_path / "b").mkdir()
+    f = tmp_path / "b" / "x.md"
+    f.write_text("x", encoding="utf-8")
+    assert ll._rel_to_roots(f, [tmp_path / "a", tmp_path / "b"]) == "x.md"
+    assert ll._rel_to_roots(f, [tmp_path / "a"]) == str(f)
+
+
+def _qc(world, detail, renames, text, fields=None):
+    (world["mem"] / "r").write_text(f"---\nname: r\n---\n{text}\n", encoding="utf-8")
+    r = {"lane": "memory", "ref": "r", "what": text, "evidence": ""}
+    rec = {"detail": detail, "fields": fields or {"promoted": detail}}
+    return ll._quote_candidates(r, "yes", rec, [], ll._roots(world["root"], world["mem"]),
+                                world["root"], renames, world["mem"])
+
+
+def test_quote_candidates_a_resolved_path_ignores_its_rename(world):
+    (world["root"] / "framework" / "other.md").write_text(
+        "A written rule about subject lines elsewhere.\n", encoding="utf-8")
+    got = _qc(world, "yes, framework/notes.md", {"framework/notes.md": "framework/other.md"},
+              "written rule about subject lines")
+    assert [c["path"] for c in got] == ["framework/notes.md"]
+    assert got[0]["proof"] == ('yes, framework/notes.md '
+                               '"A written rule about subject lines lives here."')
+
+
+def test_quote_candidates_a_bare_tool_name_follows_its_tools_rename(world):
+    got = _qc(world, "Yes old_tool.py", {"tools/old_tool.py": "tools/check_demo.py"},
+              "print gate")
+    assert got == [{"proof": "Yes tools/check_demo.py \"print('gate')\"",
+                    "path": "tools/check_demo.py", "quote": "print('gate')", "run": 2}]
+
+
+@pytest.mark.parametrize("detail,renames,fields", [
+    ("yes, framework/missing.md", {}, None),
+    ("yes, framework/missing.md", {"framework/missing.md": "framework/also-gone.md"}, None),
+    ("yes", {}, {"promoted": "yes", "reopen_gate": "3rd fire: tools/missing_tool.py"}),
+], ids=["no-rename", "rename-to-missing", "named-tool-missing"])
+def test_quote_candidates_an_unresolved_path_gives_none(world, detail, renames, fields):
+    assert _qc(world, detail, renames, "print gate written rule", fields) == []
+
+
+def test_quote_candidates_a_named_path_wins_over_gate_paths(world):
+    got = _qc(world, "yes, framework/notes.md", {}, "print gate; written rule about subject",
+              {"promoted": "yes, framework/notes.md",
+               "reopen_gate": "3rd fire: tools/check_demo.py"})
+    assert [c["path"] for c in got] == ["framework/notes.md"]
+
+
+def test_skill_candidates_need_a_skill_that_names_the_file(world):
+    assert _cands(world, "swarm-lessons", "skill", {"detail": "framework/notes.md"},
+                  what="read the voice reference before drafting the message") == []
+
+
+def test_skill_candidates_list_each_skill_once(world):
+    sk = world["root"] / ".claude" / "skills" / "demo" / "SKILL.md"
+    sk.write_text(sk.read_text(encoding="utf-8") + "\n6. Check framework/notes.md and "
+                  "tools/check_demo.py before you draft the message.\n", encoding="utf-8")
+    what = "read the voice reference before drafting the message"
+    one = _cands(world, "swarm-lessons", "skill", {"detail": "framework/notes.md"}, what=what)
+    two = _cands(world, "swarm-lessons", "skill",
+                 {"detail": "framework/notes.md tools/check_demo.py"}, what=what)
+    assert one and two == one
+    assert one[0]["proof"] == f'{SK} "1. Read the voice reference before drafting any message."'
+
+
+def test_friction_candidates_with_no_first_fire_date_search_all_history(world):
+    got = _cands(world, "friction", "resolve",
+                 {"detail": "RESOLVED 2026-12-06: x", "surface": "demo_tool.py"}, when="")
+    base = _git(world["root"], "rev-list", "--max-parents=0", "HEAD")
+    assert [c["sha"] for c in got] == [world["fix"], base]
+    assert got[0]["proof"] == f"RESOLVED {got[0]['date']}: fixed in {world['fix'][:12]} " \
+                              "(fix demo_tool)"
+
+
+def test_friction_candidates_none_for_a_surface_that_is_no_longer_tracked(world):
+    root = world["root"]
+    (root / "gone.py").write_text("x\n", encoding="utf-8")
+    _git(root, "add", "gone.py")
+    _git(root, "commit", "-qm", "add gone")
+    _git(root, "rm", "-q", "gone.py")
+    _git(root, "commit", "-qm", "remove gone")
+    assert _cands(world, "friction", "resolve",
+                  {"detail": "RESOLVED 2026-12-06: x", "surface": "gone.py"}) == []
+
+
+def test_friction_candidates_drop_a_commit_whose_changed_names_miss_the_surface(world):
+    """git log matches ./tools/demo_tool.py, git show names tools/demo_tool.py: close_defects
+    refuses that sha for this surface, so it is no candidate."""
+    rec = {"detail": f"RESOLVED 2026-12-06: fixed in {world['fix'][:12]} (x)",
+           "surface": "./tools/demo_tool.py"}
+    assert ll.close_defects("friction", "resolve", rec, repo_root=world["root"])
+    assert _cands(world, "friction", "resolve", rec) == []
+
+
+# ---- reclose_candidates: lane dispatch, the close_defects filter and the entry shape, with
+# each lane's search stubbed so every candidate says which search produced it
+
+def _stub_lanes(monkeypatch, records):
+    monkeypatch.setattr(ll, "_read_all", lambda repo_root, memory_dir: records)
+    monkeypatch.setattr(ll, "_git_root", lambda root: Path(root))
+    monkeypatch.setattr(ll, "_renames", lambda root: {})
+    monkeypatch.setattr(ll, "close_defects",
+                        lambda lane, kind, rec, repo_root=None, memory_dir=None:
+                        ["refused"] if any(w in str(rec.get("detail")) for w in ("BAD", "REOPEN"))
+                        else [])
+    monkeypatch.setattr(ll, "_friction_candidates", lambda r, rec, root: [
+        {"proof": "friction one"}, {"proof": "friction BAD"}, {"proof": "friction two"}])
+    monkeypatch.setattr(ll, "_rulings_candidates", lambda rec, roots, repo_root, memory_dir: [
+        {"proof": "rulings BAD", "close_kind": "memory"},
+        {"proof": "rulings fine", "close_kind": "pointer"}])
+    monkeypatch.setattr(ll, "_skill_candidates", lambda r, rec, roots, memory_dir: [
+        {"proof": f'{SK} "skill step BAD"'}, {"proof": f'{SK} "skill step {r["ref"]}"'}])
+    monkeypatch.setattr(ll, "_quote_candidates", lambda r, kind, rec, *a: [
+        {"proof": f'quote {r["ref"]}'}, {"proof": "quote BAD"}])
+
+
+def _rec(lane, ref, kind, detail="REOPEN", **extra):
+    return {"lane": lane, "ref": ref, "what": f"what {ref}", "when": "2026-12-01",
+            "evidence": "", "_close": (kind, {"detail": detail, **extra})}
+
+
+def test_reclose_candidates_dispatches_each_lane_and_keeps_what_close_defects_accepts(
+        tmp_path, monkeypatch):
+    skill_fields = {"promoted": "skill, REOPEN", "exit_path": "skill"}
+    _stub_lanes(monkeypatch, [
+        _rec("friction", "f", "resolve", surface="demo_tool.py"),
+        _rec("rulings", "q", "skill"),
+        _rec("swarm-lessons", "s", "skill"),
+        _rec("memory", "ms", "skill", fields=skill_fields),
+        _rec("memory", "my", "yes", fields={"promoted": "yes REOPEN"}),
+        _rec("lessons-2", "l", "promoted"),
+        _rec("swarm-lessons", "d", "dropped"),
+        _rec("memory", "ok", "yes", detail="stands", fields={"promoted": "stands"}),
+    ])
+    got = ll.reclose_candidates(tmp_path, tmp_path)
+    by = {e["ref"]: e for e in got["records"]}
+    assert list(by) == ["f", "q", "s", "ms", "my", "l", "d"]
+    assert by["f"]["candidates"] == [{"proof": "friction one", "id": "c1"},
+                                     {"proof": "friction two", "id": "c2"}]
+    assert by["f"]["surface"] == "demo_tool.py" and by["f"]["nature"] == "what f"
+    assert all("surface" not in e and "nature" not in e for e in got["records"][1:])
+    # rulings keep every candidate, each once: refused by close_defects or not
+    assert by["q"]["candidates"] == [
+        {"proof": "rulings BAD", "close_kind": "memory", "id": "c1"},
+        {"proof": "rulings fine", "close_kind": "pointer", "id": "c2"}]
+    assert by["s"]["candidates"] == [{"proof": f'{SK} "skill step s"', "id": "c1"}]
+    assert by["ms"]["candidates"] == [{"proof": f'{SK} "skill step ms"', "field": "skill_step",
+                                       "value": "skill step ms", "id": "c1"}]
+    assert by["my"]["candidates"] == [{"proof": "quote my", "field": "promoted",
+                                       "value": "quote my", "id": "c1"}]
+    assert by["l"]["candidates"] == [{"proof": "quote l", "id": "c1"}]
+    assert by["d"]["candidates"] == []
+    assert by["f"]["reasons"] == ["refused"] and by["f"]["detail"] == "REOPEN"
+    assert by["f"]["what"] == "what f" and by["f"]["when"] == "2026-12-01"
+    assert got["reopened"] == 7 and got["with_candidates"] == 6
+    assert got["lanes"]["swarm-lessons"] == {"reopened": 2, "with_candidates": 1,
+                                             "candidates": 1}
+    assert got["lanes"]["memory"] == {"reopened": 2, "with_candidates": 2, "candidates": 2}
+    assert got["lanes"]["rulings"] == {"reopened": 1, "with_candidates": 1, "candidates": 2}
+
+
+def test_reclose_candidates_finds_a_real_quote_for_a_reopened_memory_rule(world):
+    """End to end, no stubs: a memory rule promoted to a path with no quote reopens, and its
+    candidate is that path's best line, which close_defects accepts."""
+    (world["mem"] / "feedback_subject.md").write_text(
+        "---\nname: feedback_subject\npromoted: yes, framework/notes.md\noccurrences: 3\n"
+        "reopen_at: 3\n---\nA written rule about subject lines.\n", encoding="utf-8")
+    got = ll.reclose_candidates(world["root"], world["mem"])
+    entry = next(e for e in got["records"] if e["ref"] == "feedback_subject.md")
+    proof = 'yes, framework/notes.md "A written rule about subject lines lives here."'
+    assert [(c["id"], c["proof"], c["field"], c["value"]) for c in entry["candidates"]] == [
+        ("c1", proof, "promoted", proof)]
+    assert "surface" not in entry
+
+
+@pytest.mark.parametrize("detail", [
+    "skill .claude/skills/demo/SKILL.md:12 step 3",
+    ".md", ":12", "x.py:3:4", "see tools/check_demo.py, docs/a.md and :99",
+    "a b c", "", "path/with/no_suffix", "C:/x/y.md:7",
+])
+def test_paths_never_yield_an_empty_name_after_the_line_number_is_cut(detail):
+    """_skill_candidates' `else` branch (ae7946af) relies on this: every _paths result,
+    with its `:<line>...` tail cut, is a non-empty name with no colon. learning_state._PATH
+    needs a file suffix and matches no colon. A change to _PATH that breaks it turns this red
+    instead of quietly sending an empty name into the SKILL.md scan."""
+    import re as _re
+    for pth in ll._paths(detail):
+        bare = _re.sub(r":\d+.*$", "", pth)
+        assert bare and ":" not in bare, (detail, pth, bare)

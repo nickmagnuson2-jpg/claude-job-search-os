@@ -62,13 +62,13 @@ def test_dry_run_changes_nothing(corpus, tmp_path):
 
 def test_apply_sets_only_the_frontmatter_value(corpus, tmp_path):
     v = tmp_path / "v.txt"
-    v.write_text('feedback_example.md\tneeds_review=false\tpromoted="yes -- hook, 2026-05-14"\n', encoding="utf-8")
+    v.write_text('feedback_example.md\tneeds_review=false\tpromoted="partial"\n', encoding="utf-8")
     rc, rep = run(corpus, v, "--apply")
     assert rc == 0, rep
     text = (corpus / "feedback_example.md").read_text(encoding="utf-8")
     assert "  needs_review: false\n" in text
     assert "  occurrences: 1\n" in text
-    assert '  promoted: "yes -- hook, 2026-05-14"\n' in text
+    assert '  promoted: "partial"\n' in text
     # the decoy line in the BODY must be untouched
     assert "occurrences: 1 appears in the body too, as a decoy." in text
     assert "**Rule:** body prose that must never be touched." in text
@@ -427,3 +427,72 @@ def test_a_verdict_of_only_occurrences_is_an_empty_change_set(corpus, tmp_path):
     assert rep["parse_errors"] == ["line 1: occurrences: never machine-written; record a "
                                    "witnessed fire with memory_write.py bump"]
     assert (corpus / "feedback_example.md").read_text(encoding="utf-8") == FILE
+
+
+# ---- swarm-120726a S1 Do (5a): a verdict that writes a close goes through the contract -----
+# apply_memory_verdicts calls memory_write.close_refusal (learning_ledger.close_defects). One
+# row per refused close shape, and one accepted close.
+
+CLOSE_ROWS = [
+    ("skill-line-number", 'promoted="skill"\texit_path="skill"\tskill_file=".claude/skills/x/SKILL.md:12"\tskill_step="L12"', False),
+    ("parked-by-date-alone", 'promoted="parked by 2026-12-06"', False),
+    ("gate-path-missing", 'promoted="hook"\texit_path="exit1"\texit1_gate="tools/check_no_such_gate.py"\texit1_evidence="tests/scripts/test_no_such.py::test_x"', False),
+    ("merged-into-existing-rule", 'promoted="merged into feedback_target.md"', True),
+]
+
+
+@pytest.mark.parametrize("cells,ok", [r[1:] for r in CLOSE_ROWS], ids=[r[0] for r in CLOSE_ROWS])
+def test_a_close_verdict_is_judged_by_the_closure_contract(corpus, tmp_path, cells, ok):
+    (corpus / "feedback_target.md").write_text(FILE.replace("feedback_example", "feedback_target"),
+                                               encoding="utf-8")
+    v = tmp_path / "v.txt"
+    v.write_text(f"feedback_example.md\t{cells}\n", encoding="utf-8")
+    before = (corpus / "feedback_example.md").read_bytes()
+    rc, rep = run(corpus, v, "--apply")
+    after = (corpus / "feedback_example.md").read_bytes()
+    if ok:
+        assert after != before, rep
+    else:
+        assert after == before, rep
+        assert "closure contract" in json.dumps(rep) or "state validator" in json.dumps(rep), rep
+
+
+# Grok 120826 r1 F1 (P0), with the whole input class (verify 0c, org 09:47): every YAML 1.1
+# truthy spelling and y/Y, each bare, double-quoted and single-quoted. memory_frontmatter reads
+# a bare truthy word as `yes` (a close) and a quoted one as the literal word (open), so the bare
+# rows and every spelling of yes are a bare `yes` close, which names no path: only the closure
+# contract refuses it (the state validator accepts the value), and only if it reads the value the
+# way the file will hold it. Before the fix yaml.safe_load turned the bare ones into True, an
+# open rule, and the close was written.
+TRUTHY = ["yes", "Yes", "YES", "on", "On", "ON", "true", "True", "TRUE", "y", "Y"]
+QUOTES = [("bare", "{}"), ("dq", '"{}"'), ("sq", "'{}'")]
+SPELLING_ROWS = [(f"{w}-{qn}", q.format(w),
+                  w.lower() == "yes" or (qn == "bare" and w.lower() in ("on", "true")))
+                 for w in TRUTHY for qn, q in QUOTES]
+
+
+@pytest.mark.parametrize("cell,closes", [r[1:] for r in SPELLING_ROWS],
+                         ids=[r[0] for r in SPELLING_ROWS])
+def test_a_promoted_spelling_is_judged_as_the_file_will_read_it(corpus, tmp_path, cell, closes):
+    import memory_frontmatter as mf
+    import learning_ledger as ll
+    v = tmp_path / "v.txt"
+    v.write_text(f"feedback_example.md\tpromoted={cell}\n", encoding="utf-8")
+    before = (corpus / "feedback_example.md").read_bytes()
+    rc, rep = run(corpus, v, "--apply")
+    after = (corpus / "feedback_example.md").read_bytes()
+    if closes:
+        assert after == before, rep
+        assert "closure contract" in json.dumps(rep), rep
+    # Whatever is written, no close lands that the contract did not judge: the file reads open.
+    if after != before:
+        fields, _ = mf.read(after.decode("utf-8"))
+        assert ll.memory_close_kind(fields) is None, (fields, rep)
+
+
+def test_an_open_value_is_still_written(corpus, tmp_path):
+    v = tmp_path / "v.txt"
+    v.write_text('feedback_example.md\treopen_gate="3rd fire"\n', encoding="utf-8")
+    before = (corpus / "feedback_example.md").read_bytes()
+    rc, rep = run(corpus, v, "--apply")
+    assert rc == 0 and (corpus / "feedback_example.md").read_bytes() != before, rep

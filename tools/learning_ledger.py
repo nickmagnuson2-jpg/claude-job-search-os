@@ -130,9 +130,10 @@ def disposition_defects(kind: str, detail: str) -> list[str]:
 #   fixed      a commit sha git resolves, or a path + quoted text found in it    terminal
 #   resolve    a commit sha git resolves whose changed files include the row's   terminal
 #              surface file (friction resolve)
-#   stale      the close-stale form (owner ruling 2026-11-25)                    terminal
+#   stale      the close-stale form AND the resolve rule (RULING Q132)          terminal
 #   terminal   memory `terminal: yes` (unchanged by this contract)               terminal
 CONTRACT_READER = True    # the reader check; on since swarm-120726a S1 (drain answer (1), 2026-12-07)
+NO_KIND_REASON = "a rulings close names no close kind (RULING Q136)"
 CLOSE_CLASSES = ("promoted", "memory", "pointer", "terminal", "unclassified")
 CLOSE_CONTRACTS = {
     "memory": {**{t: "gate" for t in ("hook", "script", "schema")},
@@ -407,7 +408,9 @@ def close_defects(lane: str, kind, record: dict, *, repo_root: Path | None = Non
         return []
     if contract == "stale":
         import friction_log as fl   # the close-stale form is friction_log's own test
-        return [] if fl.is_stale_close(detail) else ["not a close-stale Fix cell"]
+        if not fl.is_stale_close(detail):
+            return ["not a close-stale Fix cell"]
+        contract = "resolve"   # RULING Q132: a stale close stands only with a fix commit
     if not detail:
         return [f"{lane} {kind} close carries no detail"]
     if contract == "reason":
@@ -1049,8 +1052,8 @@ def read_rulings(repo_root: Path) -> list[dict]:
                                                 "no why recorded (resolved before the why field)"))
         elif c["closed"]:
             # A close reads as its kind's class; with no close_kind it is unclassified, never
-            # promoted, on the default reader too (Grok 2576.F2). Not due: reopening waits on
-            # the owner's item 5.
+            # promoted, on the default reader too (Grok 2576.F2). The reader check reopens a
+            # no-kind close as due (contract_check, RULING Q136).
             out.append(dict(base, what=c["why"], due=False,
                             disposition=close_class("rulings", c.get("close_kind")),
                             _close=(c.get("close_kind"), {"detail": c["to"]}),
@@ -1130,16 +1133,16 @@ def absent_lanes(repo_root: Path, memory_dir: Path) -> list[str]:
 def contract_check(records: list[dict], repo_root: Path, memory_dir: Path) -> list[dict]:
     """Run close_defects on every closed record. Returns one entry per closed record:
     {lane, ref, kind, class, reasons}; reasons [] means the close stands. A rulings close with
-    no close_kind is unclassified: never promoted, not reopened (RULING Q122)."""
+    no close_kind is unclassified, never promoted, and reopens as due (RULING Q136)."""
     out = []
     for r in records:
         close = r.get("_close")
         if not close:
             continue
         kind, rec = close
-        if r["lane"] == "rulings" and kind is None:
+        if r["lane"] == "rulings" and not str(kind or "").strip():
             out.append({"lane": "rulings", "ref": r["ref"], "kind": None,
-                        "class": "unclassified", "reasons": []})
+                        "class": "unclassified", "reasons": [NO_KIND_REASON]})
             continue
         reasons = close_defects(r["lane"], kind, rec, repo_root=repo_root, memory_dir=memory_dir)
         out.append({"lane": r["lane"], "ref": r["ref"], "kind": kind,
@@ -1193,6 +1196,284 @@ def contract_dry_run(repo_root: Path, memory_dir: Path) -> dict:
     return {"contract_reader": CONTRACT_READER, "lanes": lanes,
             "closed": sum(s["closed"] for s in lanes.values()),
             "reopen": sum(s["reopen"] for s in lanes.values())}
+
+
+# ---------------------------------------------------------------- re-close candidates
+# swarm-120726a S1 Do (1), drain answer (1) of 2026-12-07: "a script finds candidate proof in
+# work already done (commits, rule text), a model picks it, close_defects decides". This is
+# the script half. Every candidate is a proof value the lane's writer would write, and is kept
+# only when close_defects accepts it, so a pick can never be a close the contract refuses.
+RECLOSE_TOP = 3
+_WORD_RE = re.compile(r"[a-z0-9]+")
+_RECLOSE_PATH_RE = re.compile(r"(?:[\w./-]+/)?SKILL\.md\b|\btools/[\w./-]+\.py\b|"
+                              r"\b[\w-]+\.py\b")
+
+
+def _words(text: str) -> list[str]:
+    return _WORD_RE.findall((text or "").lower())
+
+
+def _longest_run(a: list[str], b: list[str]) -> int:
+    """Length of the longest run of consecutive words the two lists share."""
+    best, prev = 0, [0] * (len(b) + 1)
+    for x in a:
+        cur = [0] * (len(b) + 1)
+        for j, y in enumerate(b, 1):
+            if x == y:
+                cur[j] = prev[j - 1] + 1
+                if cur[j] > best:
+                    best = cur[j]
+        prev = cur
+    return best
+
+
+def _quote_of(line: str) -> str | None:
+    """The longest stretch of the line with no double quote, normalized, at least MIN_QUOTE
+    characters and at most 200 (cut at a word boundary): text close_defects can find."""
+    parts = [_norm(x).strip(" -*#>|`") for x in re.split(r'["“”]', line)]
+    best = max(parts, key=len, default="")
+    if len(best) > 200:
+        best = best[:200].rsplit(" ", 1)[0]
+    return best if len(best) >= MIN_QUOTE else None
+
+
+def _best_lines(text: str, path: Path, *, step: bool, top: int = RECLOSE_TOP) -> list[dict]:
+    """The lines of `path` (step lines only when `step`) sharing the longest run of words with
+    `text`, best first; each as {quote, run}."""
+    want = _words(text)
+    try:
+        body = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    lines = _step_lines(body) if step else body.splitlines()
+    scored, seen = [], set()
+    for line in lines:
+        q = _quote_of(line)
+        if q is None or q in seen:
+            continue
+        seen.add(q)
+        run = _longest_run(want, _words(q))
+        if run >= 2:
+            scored.append({"quote": q, "run": run})
+    scored.sort(key=lambda d: -d["run"])
+    return scored[:top]
+
+
+def _renames(root: Path) -> dict[str, str]:
+    """old path -> newest path, from every rename git recorded (chains followed)."""
+    out: dict[str, str] = {}
+    log = _git(root, "log", "--diff-filter=R", "-M", "--name-status", "--format=") or ""
+    for line in reversed(log.splitlines()):   # oldest first, so a later rename wins
+        parts = line.split("\t")
+        if len(parts) == 3 and parts[0].startswith("R"):
+            out[parts[1]] = parts[2]
+    for old in list(out):
+        seen, new = {old}, out[old]
+        while new in out and new not in seen:
+            seen.add(new)
+            new = out[new]
+        out[old] = new
+    return out
+
+
+def _record_text(r: dict, memory_dir: Path) -> str:
+    if r["lane"] == "memory":
+        f = Path(memory_dir) / r["ref"]
+        try:
+            return f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return str(r.get("what") or "")
+    return " ".join(str(r.get(k) or "") for k in ("what", "evidence"))
+
+
+def _named_paths(r: dict, rec: dict) -> list[str]:
+    """tools/*.py and SKILL.md paths the record's gate, Fix or Promoted text names."""
+    fields = rec.get("fields") or {}
+    hay = " ".join([str(rec.get("detail") or ""), str(r.get("evidence") or ""),
+                    *(str(fields.get(k) or "") for k in ("reopen_gate", "promoted",
+                                                         "skill_file", "exit1_gate"))])
+    out = []
+    for m in _RECLOSE_PATH_RE.finditer(hay):
+        p = m.group(0)
+        if p not in out:
+            out.append(p)
+    return out
+
+
+def _with_path(detail: str, old: str | None, new: str) -> str:
+    if old and old in detail:
+        return detail.replace(old, new)
+    return f"{detail.rstrip()} {new}" if new not in detail else detail
+
+
+def _quote_candidates(r: dict, kind, rec: dict, reasons: list[str], roots: list[Path],
+                      root: Path, renames: dict, memory_dir: Path) -> list[dict]:
+    """Memory and lessons-2 quote closes: a path + "quote" appended to the close's own text."""
+    detail = str(rec.get("detail") or "")
+    text = _record_text(r, memory_dir)
+    named = _paths(detail)
+    targets: list[tuple[str | None, str, Path]] = []   # (old text, new path text, file)
+    for pth in named:
+        hit = _resolve_path(pth, roots)
+        if hit is not None:
+            targets.append((pth, pth, hit))
+            continue
+        rel = pth if "/" in pth or not pth.endswith(".py") else f"tools/{pth}"
+        new = renames.get(rel)
+        if new:
+            hit = _resolve_path(new, roots)
+            if hit is not None:
+                targets.append((pth, new, hit))
+    if not named:
+        for pth in _named_paths(r, rec):
+            hit = _resolve_path(pth, roots)
+            if hit is not None:
+                targets.append((None, pth, hit))
+    out = []
+    for old, new, f in targets:
+        for line in _best_lines(text, f, step=False):
+            proof = f'{_with_path(detail, old, new)} "{line["quote"]}"'
+            out.append({"proof": proof, "path": new, "quote": line["quote"], "run": line["run"]})
+    return out
+
+
+def _skill_candidates(r: dict, rec: dict, roots: list[Path], memory_dir: Path) -> list[dict]:
+    """Skill closes: the step lines of each SKILL.md the close names, or that names the file
+    the close named. A memory skill close writes skill_step; a swarm-lesson writes detail."""
+    detail = str(rec.get("detail") or "")
+    text = _record_text(r, memory_dir)
+    skills: list[Path] = []
+    for pth in _paths(detail):
+        bare = re.sub(r":\d+.*$", "", pth)
+        hit = _resolve_path(bare, roots)
+        if hit is not None and hit.name == "SKILL.md":
+            skills.append(hit)
+        else:   # _paths yields only non-empty names, so bare is never empty
+            name = Path(bare).name
+            for home in roots:
+                for sk in sorted(Path(home).glob(".claude/skills/*/SKILL.md")) + sorted(
+                        Path(home).glob("*/SKILL.md")):
+                    try:
+                        if name in sk.read_text(encoding="utf-8", errors="replace"):
+                            skills.append(sk)
+                    except OSError:
+                        pass
+    out, seen = [], set()
+    for sk in skills:
+        if sk in seen:
+            continue
+        seen.add(sk)
+        rel = _rel_to_roots(sk, roots)
+        for line in _best_lines(text, sk, step=True):
+            out.append({"proof": f'{rel} "{line["quote"]}"', "path": rel,
+                        "quote": line["quote"], "run": line["run"]})
+    return out
+
+
+def _rel_to_roots(f: Path, roots: list[Path]) -> str:
+    """`f` relative to the first root that holds it (the form close_defects resolves)."""
+    for h in roots:
+        try:
+            return str(f.resolve().relative_to(Path(h).resolve()))
+        except ValueError:
+            pass   # not under this root; try the next
+    return str(f)
+
+
+def _friction_candidates(r: dict, rec: dict, root: Path) -> list[dict]:
+    """Commits after the row's first fire that change its surface file."""
+    surface = _SURFACE_FILE_RE.findall(str(rec.get("surface") or ""))
+    if not surface:
+        return []
+    path, why = _surface_path(surface[0], root)
+    if why:
+        return []
+    dates = re.findall(r"\d{4}-\d{2}-\d{2}", str(r.get("when") or ""))
+    args = ["log", "--format=%H%x09%cs%x09%s"]
+    if dates:
+        args.append(f"--since={min(dates)}")
+    out = []
+    for line in (_git(root, *args, "--", path) or "").splitlines():
+        sha, day, subject = (line.split("\t", 2) + ["", ""])[:3]
+        changed = (_git(root, "show", "--name-only", "--format=", sha) or "").split()
+        if path not in changed:
+            continue
+        subject = subject.replace("|", "/")[:120]
+        out.append({"proof": f"RESOLVED {day}: fixed in {sha[:12]} ({subject})", "sha": sha,
+                    "date": day, "subject": subject, "path": path})
+    return out
+
+
+def _rulings_candidates(rec: dict, roots: list[Path], repo_root: Path,
+                        memory_dir: Path) -> list[dict]:
+    """The close's own `to` text against each rulings close kind; set-close-outcome stamps a
+    kind on the existing `to`, so no new proof can be attached."""
+    return [{"proof": str(rec.get("detail") or ""), "close_kind": k}
+            for k in RULINGS_CLOSE_KINDS
+            if not close_defects("rulings", k, rec, repo_root=repo_root, memory_dir=memory_dir)]
+
+
+def reclose_candidates(repo_root: Path, memory_dir: Path) -> dict:
+    """For each close the contract reopens: its lane, ref, kind, reasons, the identity its
+    writer needs, and the candidate proofs close_defects accepts. Writes nothing."""
+    records = _read_all(repo_root, memory_dir)
+    closed = [r for r in records if r.get("_close")]
+    checks = contract_check(closed, repo_root, memory_dir)
+    roots = _roots(repo_root, memory_dir)
+    root = _git_root(Path(repo_root))
+    renames = _renames(root)
+    out, lanes = [], {}
+    for r, c in zip(closed, checks):
+        if not c["reasons"]:
+            continue
+        kind, rec = r["_close"]
+        lane = r["lane"]
+        if lane == "friction":
+            cands = _friction_candidates(r, rec, root)
+        elif lane == "rulings":
+            cands = _rulings_candidates(rec, roots, repo_root, memory_dir)
+        elif kind == "skill":
+            cands = _skill_candidates(r, rec, roots, memory_dir)
+        elif lane in ("memory", "lessons-2"):
+            cands = _quote_candidates(r, kind, rec, c["reasons"], roots, root, renames,
+                                      memory_dir)
+        else:
+            cands = []
+        kept = []
+        for i, cand in enumerate(cands):
+            if lane == "rulings":
+                kept.append(cand)
+                continue
+            new = dict(rec)
+            if lane == "memory" and kind == "skill":
+                path, _, step = cand["proof"].partition(" ")
+                fields = {**(rec.get("fields") or {}), "skill_file": path,
+                          "skill_step": step.strip().strip('"')}
+                new = memory_close_record(fields)
+                cand["field"], cand["value"] = "skill_step", fields["skill_step"]
+            else:
+                new["detail"] = cand["proof"]
+                if lane == "memory":
+                    new["fields"] = {**(rec.get("fields") or {}), "promoted": cand["proof"]}
+                    cand["field"], cand["value"] = "promoted", cand["proof"]
+            if not close_defects(lane, kind, new, repo_root=repo_root, memory_dir=memory_dir):
+                kept.append(cand)
+        for i, cand in enumerate(kept, 1):
+            cand["id"] = f"c{i}"
+        entry = {"lane": lane, "ref": r["ref"], "kind": kind, "reasons": c["reasons"],
+                 "what": str(r.get("what") or "")[:300], "when": r.get("when") or "",
+                 "detail": str(rec.get("detail") or ""), "candidates": kept}
+        if lane == "friction":
+            entry["surface"] = str(rec.get("surface") or "")
+            entry["nature"] = str(r.get("what") or "")
+        s = lanes.setdefault(lane, {"reopened": 0, "with_candidates": 0, "candidates": 0})
+        s["reopened"] += 1
+        s["with_candidates"] += bool(kept)
+        s["candidates"] += len(kept)
+        out.append(entry)
+    return {"lanes": lanes, "reopened": len(out),
+            "with_candidates": sum(s["with_candidates"] for s in lanes.values()),
+            "records": out}
 
 
 def _read_all(repo_root: Path, memory_dir: Path) -> list[dict]:
@@ -1430,7 +1711,13 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--contract-dry-run", action="store_true",
                     help="with --json: per lane, the closed records and how many the closure "
                          "contract would reopen, with reasons; switches nothing on")
+    ap.add_argument("--reclose-candidates", action="store_true",
+                    help="with --json: for each close the contract reopens, the candidate "
+                         "proofs close_defects accepts (swarm-120726a S1); writes nothing")
     args = ap.parse_args(argv)
+    if args.reclose_candidates:
+        print(json.dumps(reclose_candidates(args.repo_root, args.memory_dir), indent=2))
+        return 0
     if args.contract_dry_run:
         print(json.dumps(contract_dry_run(args.repo_root, args.memory_dir), indent=2))
         return 0

@@ -330,6 +330,20 @@ def main(argv: list[str]) -> int:
             failed.append(f"{fname}: refused by the state validator -- not written: "
                           + "; ".join(reasons))
             continue
+        # The closure contract (RULING Q122, swarm-120726a S1 Do 5a): a verdict that writes a
+        # close key is judged by learning_ledger.close_defects through memory_write's one call.
+        import memory_write as mw
+        # The contract reads each close value from the text about to be written, by the same
+        # reader the ledger uses, never a second parse of the verdict cell: yaml.safe_load made
+        # a bare `yes` (and on/true) True, an open rule, while the file reads it as a yes close
+        # (Grok 120826 r1 F1). check_text above has already read this text cleanly.
+        new_fields, _ = mf.read(text)
+        refused = mw.close_refusal(path, {k: new_fields.get(k) for k in changes
+                                          if k in mw.CLOSE_KEYS}, memory_dir)
+        if refused:
+            failed.append(f"{fname}: refused by the closure contract -- not written: "
+                          + "; ".join(refused))
+            continue
         applied.append({"file": fname, "changes": changes})
         if args.apply:
             fd, tmp = tempfile.mkstemp(dir=str(memory_dir), suffix=".tmp")

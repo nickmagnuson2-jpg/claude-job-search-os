@@ -131,6 +131,20 @@ If inconsistencies are found, include a **Consistency Warnings** section in the 
 
 Pass any found inconsistencies to Agent 1 (Question Mapping) so it can account for them in answer frameworks.
 
+### Step 3c: Demo readiness (when the interviewer may ask to see the user's AI system)
+
+**Fires when** any of these hold: the interviewer has seen the user's repo or a link to it, a prior call or email asked how the user works with AI, or the role description names AI or agents. Skip otherwise.
+
+1. Refresh the demo numbers. Every count the demo says is regenerated from the repo, never typed:
+   ```bash
+   PYTHONIOENCODING=utf-8 python3 tools/demo_numbers.py --repo-root . --write
+   ```
+   It rewrites the generated block in each target listed in the private claims file (`data/demo-claims.json`). Exit 1 means a source was unreadable or a dated finding's source is missing; exit 2 means a target lost its markers and nothing was written. Report either to the user before going on.
+2. Read the generated block. Any dated finding marked **STALE** or **MISSING SOURCE** goes in the prep doc's Pre-Call Checklist as "do not say until re-measured", not into an answer.
+3. Add one Pre-Call Checklist item: "Demo staged: the demo script's windows are open before dialing, and the 90-second version is rehearsed aloud once." Point to the demo script named in the claims file's `targets`.
+
+**Why:** an interviewer asked five times to see one workflow run with its output, and the user searched for files on screen instead (the "demo not staged" candidate in the anti-pattern tracker). Counts typed into a demo script go stale without any sign; this step makes the refresh part of every prep where it can come up.
+
 ### Step 4: Launch 3 Parallel Agents
 
 Use the Task tool to launch **3 parallel subagents** (`subagent_type: "general-purpose"`, `model: "sonnet"`, `max_turns: 10`).
