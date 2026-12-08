@@ -1152,12 +1152,18 @@ def contract_check(records: list[dict], repo_root: Path, memory_dir: Path) -> li
 
 def _apply_contract(records: list[dict], checks: list[dict]) -> None:
     """The reader check: a close that fails the contract reads as due with its reason; a close
-    that passes reads as its class (promoted, memory, pointer, terminal, unclassified)."""
-    by_ref = {(c["lane"], c["ref"]): c for c in checks}
-    for r in records:
-        c = by_ref.get((r["lane"], r["ref"])) if r.get("_close") else None
-        if c is None:
-            continue
+    that passes reads as its class (promoted, memory, pointer, terminal, unclassified).
+
+    `checks` is contract_check(records): one entry per closed record, in order. Each check is
+    paired with its own close by position, never by ref: a ref is not unique (lessons-2
+    `lessons.md:<date>`, friction `surface:date`), and keyed by ref every row of a ref took the
+    last row's verdict (swarm-120726a S1, 2026-12-08). Checks that do not pair are refused."""
+    closed = [r for r in records if r.get("_close")]
+    if len(closed) != len(checks) or any(
+            (r["lane"], r["ref"]) != (c["lane"], c["ref"]) for r, c in zip(closed, checks)):
+        raise ValueError(f"contract checks do not pair with the closed records: {len(checks)} "
+                         f"checks for {len(closed)} closes, or not in the same order")
+    for r, c in zip(closed, checks):
         if c["reasons"]:
             r["disposition"], r["due"] = DISPOSITION_OPEN, True
             r["evidence"] = "contract: " + "; ".join(c["reasons"])
