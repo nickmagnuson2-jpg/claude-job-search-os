@@ -83,3 +83,63 @@ def test_c3_append_reports_model_habit_action_for_a_tool_row(tmp_path):
 
 def test_c3_block_surface_unchanged():
     assert fl.promotion_for(3, "block:check_widget.py", "friction") == fl.MODEL_HABIT_RUNG
+
+
+# ---- swarm-120726a S1 (org 15:37): main() CLI paths. S1 deleted close-stale's --apply args
+# inside main(), so mutation_check puts all of main() in scope; one test per subcommand.
+ROW = "| 2026-11-20 | widget_sync.py | widget parser rejects a flag | - | 1 | — | friction |\n"
+
+
+def _seed(tmp_path):
+    led = tmp_path / "friction-log.md"
+    led.write_text(HEAD + ROW, encoding="utf-8")
+    return led
+
+
+def test_main_query_finds_the_row_by_its_text(tmp_path):
+    code, out, err = run(_seed(tmp_path), "query", "widget")
+    assert code == 0, err
+    assert out["count"] == 1 and out["rows"][0]["surface"] == "widget_sync.py"
+
+
+def test_main_dedup_dry_run_reports_and_writes_nothing(tmp_path):
+    led = _seed(tmp_path)
+    before = led.read_bytes()
+    code, out, err = run(led, "dedup", "--dry-run")
+    assert code == 0, err
+    assert out["action"] == "dry-run" and out["rows_before"] == 1
+    assert led.read_bytes() == before
+
+
+def test_main_migrate_kinds_dry_run_reports_the_ledger_hash(tmp_path):
+    import hashlib
+    led = _seed(tmp_path)
+    code, out, err = run(led, "migrate-kinds", "--dry-run")
+    assert code == 0, err
+    assert out["sha256"] == hashlib.sha256(led.read_bytes()).hexdigest()
+
+
+def test_main_migrate_kinds_takes_a_retag_file_and_needs_a_mode(tmp_path):
+    led = _seed(tmp_path)
+    retag = tmp_path / "retag.jsonl"
+    retag.write_text("", encoding="utf-8")
+    code, out, err = run(led, "migrate-kinds", "--dry-run", "--retag-file", str(retag))
+    # parsed and read: the file's own refusal, not argparse's "unrecognized arguments"
+    assert code == 1 and "lists no row to retag" in out["message"], (out, err)
+    code, out, err = run(led, "migrate-kinds")
+    assert code == 2 and "one of the arguments --dry-run --apply is required" in err
+
+
+def test_main_migrate_kinds_apply_needs_the_expected_hash(tmp_path):
+    led = _seed(tmp_path)
+    before = led.read_bytes()
+    code, out, err = run(led, "migrate-kinds", "--apply", "--expect-sha", "0" * 64)
+    assert code != 0
+    assert led.read_bytes() == before
+
+
+def test_main_append_creates_the_ledger_folder(tmp_path):
+    led = tmp_path / "new" / "memory" / "friction-log.md"
+    code, out, err = run(led, "append", "widget_sync.py", "a fresh failure")
+    assert code == 0, err
+    assert led.is_file() and "a fresh failure" in led.read_text(encoding="utf-8")
