@@ -1348,7 +1348,7 @@ def _skill_candidates(r: dict, rec: dict, roots: list[Path], memory_dir: Path) -
         hit = _resolve_path(bare, roots)
         if hit is not None and hit.name == "SKILL.md":
             skills.append(hit)
-        elif hit is not None or bare:
+        else:   # _paths yields only non-empty names, so bare is never empty
             name = Path(bare).name
             for home in roots:
                 for sk in sorted(Path(home).glob(".claude/skills/*/SKILL.md")) + sorted(
@@ -1376,7 +1376,7 @@ def _rel_to_roots(f: Path, roots: list[Path]) -> str:
         try:
             return str(f.resolve().relative_to(Path(h).resolve()))
         except ValueError:
-            continue
+            pass   # not under this root; try the next
     return str(f)
 
 
