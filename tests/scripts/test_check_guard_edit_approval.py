@@ -141,6 +141,18 @@ def test_cv_verdict_libraries_are_guarded(path):
     assert name in g.HOOK_LIBRARIES and name not in g.NOT_HOOK_LIBRARIES
 
 
+def test_decision_write_is_guarded():
+    """Nick, RULING Q78 (2026-12-03): owner questions, picks and rulings are written and
+    sealed through decision_write, so an unapproved edit to it could rescore the model's
+    agreement record or weaken the seals. NEEDS-OWNER item 13 found it missing."""
+    code, err = _run("tools/decision_write.py")
+    assert code == 2, err
+    sys.path.insert(0, str(SCRIPT.parent))
+    import check_guard_edit_approval as g
+    assert "decision_write" in g.HOOK_LIBRARIES
+    assert "decision_write" not in g.NOT_HOOK_LIBRARIES
+
+
 def test_every_tools_module_a_guard_imports_is_classified():
     """Adoption gate: a check_*.py importing a new tools module must put it in
     HOOK_LIBRARIES (guarded) or NOT_HOOK_LIBRARIES (with a reason). A new parsing
