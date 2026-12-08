@@ -102,14 +102,28 @@ def test_a_skill_exit_without_its_record_is_refused(corpus, tmp_path):
 
 
 def test_a_skill_exit_with_its_record_is_written(corpus, tmp_path):
+    # The step is a real step heading of the skill (standup SKILL.md "### Step 2: Analyze Each
+    # Data Source"): since swarm-120726a S1 Do (5a), 40589657, the closure contract judges the
+    # close, and it accepts a skill close only when the quoted step is on a step line.
     line = ('feedback_widget_rule.md\tpromoted="skill, 2026-11-22"\texit_path=skill'
-            '\tskill_file=.claude/skills/standup/SKILL.md\tskill_step=Step 2: show the flagged count')
+            '\tskill_file=.claude/skills/standup/SKILL.md\tskill_step=Step 2: Analyze Each Data Source')
     rc, rep = run(corpus, line, tmp_path)
     assert rc == 0, rep
     text = body(corpus)
     assert '  skill_file: ".claude/skills/standup/SKILL.md"' in text
-    assert '  skill_step: "Step 2: show the flagged count"' in text
+    assert '  skill_step: "Step 2: Analyze Each Data Source"' in text
     assert text.endswith("**Rule:** invented prose that must never be touched.\n")
+
+
+def test_a_skill_exit_whose_step_is_not_a_step_line_is_refused(corpus, tmp_path):
+    # The text this test used before Do (5a): on no step line of the skill, so the closure
+    # contract refuses the close, after the state validator has passed it.
+    line = ('feedback_widget_rule.md\tpromoted="skill, 2026-11-22"\texit_path=skill'
+            '\tskill_file=.claude/skills/standup/SKILL.md\tskill_step=Step 2: show the flagged count')
+    rc, rep = run(corpus, line, tmp_path)
+    assert rc == 1, rep
+    assert "refused by the closure contract" in rep["failed"][0], rep
+    assert body(corpus) == FILE
 
 
 def test_an_older_defect_in_an_untouched_key_does_not_block(corpus, tmp_path):

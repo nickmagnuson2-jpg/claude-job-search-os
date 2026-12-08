@@ -333,7 +333,12 @@ def test_a_single_fire_is_not_yet_a_candidate(tmp_path):
 
 def test_a_promoted_rule_is_not_a_candidate(tmp_path):
     _write(tmp_path, "feedback_a.md", fm(occurrences=5, promoted="skill"))
-    assert _scan(tmp_path)["promotion_count"] == 0
+    # Grok 2635.F1: the setting is passed. Contract off, a promoted rule is no candidate.
+    assert spc.candidates_of(tmp_path, contract=False) == []
+    # Contract on: a skill close that names no skill_file is refused, so it is a candidate
+    # carrying the contract's reasons.
+    (c,) = spc.candidates_of(tmp_path, contract=True)
+    assert c["file"] == "feedback_a.md" and c["description"].startswith("contract: ")
 
 
 def test_a_partial_rule_is_a_candidate_and_is_flagged_as_partial(tmp_path):

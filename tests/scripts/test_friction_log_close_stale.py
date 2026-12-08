@@ -4,8 +4,10 @@ A counting, unresolved row (learning_state.friction_state due or open) whose las
 past the MACHINERY half-life is a staleness candidate. The half-life comes only from
 learning_state.freshness_state / HALF_LIFE_DAYS (Nick, 2026-11-25: the same half-life
 method, no second rule). `--dry-run` lists the candidates and the ledger hash and writes
-nothing; `--apply --expect-sha H` closes exactly that plan with the RESOLVED marker,
-keeping every other cell. Surfaces and natures below are invented.
+nothing. Since swarm-120726a S1 (RULING Q132) close-stale is read-only: `--apply`, `--scope`
+and `--expect-plan` are gone, because a stale close with no fix commit is not a close. The
+legacy stale-closed rows still in the ledger reopen on a re-fire. Surfaces and natures below
+are invented.
 """
 from __future__ import annotations
 
@@ -153,11 +155,6 @@ def plan_sha(ledger, scope, as_of=AS_OF):
     return out["plan_sha256"][scope]
 
 
-def apply(ledger, scope, expect=None, as_of=AS_OF):
-    return run(ledger, "close-stale", "--apply", "--scope", scope,
-               "--expect-plan", expect or plan_sha(ledger, scope, as_of), "--as-of", as_of)
-
-
 def body_rows(ledger):
     return {fl.parse_row(r)["nature"]: fl.parse_row(r)
             for r in ledger.read_text(encoding="utf-8").splitlines()
@@ -181,23 +178,6 @@ def test_dry_run_lists_due_and_open_separately_and_writes_nothing(ledger):
     assert sha(ledger) == before
 
 
-def test_apply_needs_an_explicit_scope(ledger):
-    before = sha(ledger)
-    code, out = run(ledger, "close-stale", "--apply", "--expect-plan",
-                    plan_sha(ledger, "due"), "--as-of", AS_OF)
-    assert code == 1 and out["status"] == "error"
-    assert "--scope" in out["message"] and "no default" in out["message"]
-    assert sha(ledger) == before
-
-
-def test_apply_needs_the_plan_digest(ledger):
-    before = sha(ledger)
-    code, out = run(ledger, "close-stale", "--apply", "--scope", "due", "--as-of", AS_OF)
-    assert code == 1 and out["status"] == "error"
-    assert out["message"].startswith("--apply needs --expect-plan")
-    assert sha(ledger) == before
-
-
 def test_bad_as_of_is_refused(ledger):
     code, out = run(ledger, "close-stale", "--dry-run", "--as-of", "11/25/2026")
     assert code == 1 and out["status"] == "error"
@@ -214,10 +194,9 @@ def test_a_fire_after_as_of_refuses_the_plan():
 
 def test_a_fire_after_as_of_refuses_the_run(ledger):
     before = sha(ledger)
-    for mode in (("--dry-run",), ("--apply", "--scope", "due", "--expect-plan", "x")):
-        code, out = run(ledger, "close-stale", *mode, "--as-of", "2026-07-01")
-        assert code == 1 and out["status"] == "error", out
-        assert out["message"].startswith("refusing: 4 due/open row(s) fired after --as-of")
+    code, out = run(ledger, "close-stale", "--dry-run", "--as-of", "2026-07-01")
+    assert code == 1 and out["status"] == "error", out
+    assert out["message"].startswith("refusing: 4 due/open row(s) fired after --as-of")
     assert sha(ledger) == before
 
 
@@ -225,28 +204,6 @@ def test_dry_run_names_undated_rows_it_would_close(ledger):
     code, out = run(ledger, "close-stale", "--dry-run", "--as-of", AS_OF)
     assert [r["nature"] for r in out["undated"]] == ["lever row has no date"]
     assert [r["_last"] for r in out["undated"]] == [None]
-
-
-def test_stale_fix_for_an_undated_row():
-    assert fl.stale_fix(fl.date(2026, 11, 25), None) == (
-        "RESOLVED 2026-11-25 (stale: half-life MACHINERY 60d, no dated fire)")
-
-
-def test_apply_refuses_a_later_as_of_than_the_approved_plan(ledger):
-    """Codex r1 F1 (P0): same ledger bytes, later --as-of; the boundary row turns stale and
-    would be closed though the approved dry run never listed it."""
-    approved = plan_sha(ledger, "due", AS_OF)
-    before = sha(ledger)
-    code, out = apply(ledger, "due", approved, as_of="2026-11-26")
-    assert code != 0 and "plan changed" in out["message"]
-    assert sha(ledger) == before
-
-
-def test_apply_refuses_a_plan_for_another_scope(ledger):
-    before = sha(ledger)
-    code, out = apply(ledger, "both", plan_sha(ledger, "due"))
-    assert code != 0 and "plan changed" in out["message"]
-    assert sha(ledger) == before
 
 
 def test_plan_digest_binds_the_half_life(monkeypatch):
@@ -257,36 +214,6 @@ def test_plan_digest_binds_the_half_life(monkeypatch):
     assert fl.plan_digest("h", as_of, "due", rows) != a
 
 
-def test_apply_refuses_when_the_ledger_changed(ledger):
-    stale_sha = plan_sha(ledger, "due")
-    ledger.write_text(LEDGER + "| 2026-11-24 | new_write.py | new row | x | 1 | — | friction |\n",
-                      encoding="utf-8")
-    before = sha(ledger)
-    code, out = apply(ledger, "due", stale_sha)
-    assert code != 0 and "changed" in out["message"]
-    assert sha(ledger) == before
-
-
-@pytest.mark.parametrize("scope,closed", [("due", STALE_DUE), ("open", STALE_OPEN),
-                                          ("both", STALE)])
-def test_apply_closes_only_the_scope_and_only_the_fix_cell(ledger, scope, closed):
-    old = body_rows(ledger)
-    code, out = apply(ledger, scope)
-    assert code == 0, out
-    assert out["changed"] == len(closed)
-    new = body_rows(ledger)
-    assert new.keys() == old.keys()
-    for nature, row in new.items():
-        for k in ("date", "surface", "nature", "occurrences", "promotion", "kind"):
-            assert row[k] == old[nature][k]
-        if nature in closed:
-            assert fl.is_stale_close(row["fix"])
-            assert ls.is_resolved(row["fix"])
-            assert row["fix"].startswith(f"RESOLVED {AS_OF} (stale: half-life MACHINERY 60d")
-        else:
-            assert row["fix"] == old[nature]["fix"]
-
-
 def test_stale_marker_is_distinct_from_a_fix():
     assert fl.is_stale_close("RESOLVED 2026-11-25 (stale: half-life MACHINERY 60d, "
                              "last fire 2026-07-01)")
@@ -294,30 +221,24 @@ def test_stale_marker_is_distinct_from_a_fix():
     assert not fl.is_stale_close("[auto-logged] stale cache")
 
 
-def test_second_dry_run_after_apply_finds_nothing(ledger):
-    apply(ledger, "both")
-    code, out = run(ledger, "close-stale", "--dry-run", "--as-of", AS_OF)
-    assert out["due"]["count"] == 0 and out["open"]["count"] == 0
-    assert out["already_stale_closed"] == len(STALE)
-
-
-def test_apply_changes_no_byte_outside_the_fix_cell(tmp_path):
-    p = tmp_path / "friction-log.md"
-    odd = LEDGER.replace("| 2026-08-01 | gadget_write.py |", "|  2026-08-01  |gadget_write.py|")
-    p.write_text(odd, encoding="utf-8")
-    before = p.read_text(encoding="utf-8").splitlines()
-    code, out = apply(p, "open")
-    assert code == 0 and out["changed"] == 1, out
-    after = p.read_text(encoding="utf-8").splitlines()
-    (old_row, new_row), = [(a, b) for a, b in zip(before, after) if a != b]
-    o, n = old_row.split("|"), new_row.split("|")
-    assert o[:4] == n[:4] and o[5:] == n[5:]
-
-
 # ------------------------------------------------------------------ re-fire reopens
 
+STALE_ROW_OLD = ("| 2026-05-21..2026-07-01 | widget_write.py | widget parse failed on empty input "
+                 "| [auto-logged] | 9 | script-patch | friction |")
+STALE_ROW_NEW = ("| 2026-05-21..2026-07-01 | widget_write.py | widget parse failed on empty input "
+                 "| RESOLVED 2026-11-25 (stale: half-life MACHINERY 60d, last fire 2026-07-01) "
+                 "| 9 | script-patch | friction |")
+
+
+def legacy_stale(ledger):
+    """A row close-stale --apply wrote before RULING Q132 made close-stale read-only."""
+    text = ledger.read_text(encoding="utf-8")
+    assert STALE_ROW_OLD in text
+    ledger.write_text(text.replace(STALE_ROW_OLD, STALE_ROW_NEW), encoding="utf-8")
+
+
 def test_auto_logged_refire_reopens_a_stale_closed_row(ledger):
-    apply(ledger, "due")
+    legacy_stale(ledger)
     code, out = run(ledger, "append", "widget_write.py", "widget parse failed on empty input",
                     "--fix", "[auto-logged at error time]")
     assert code == 0 and out["action"] == "updated", out
@@ -327,7 +248,7 @@ def test_auto_logged_refire_reopens_a_stale_closed_row(ledger):
 
 
 def test_manual_refire_without_fix_reopens_a_stale_closed_row(ledger):
-    apply(ledger, "due")
+    legacy_stale(ledger)
     code, out = run(ledger, "append", "widget_write.py", "widget parse failed on empty input")
     assert code == 0 and out["action"] == "updated", out
     row = body_rows(ledger)["widget parse failed on empty input"]
@@ -355,14 +276,30 @@ def test_manual_append_on_an_open_row_keeps_its_fix(ledger):
     assert body_rows(ledger)["sprocket row not found"]["fix"] == "[auto-logged]"
 
 
-# ---- Grok 2576.F5: an apply that changes nothing exits nonzero and writes nothing ----------
+# ------------------------------------------------------------------ read-only (RULING Q132)
 
-@pytest.mark.parametrize("scope", ["due", "both"])
-def test_an_apply_with_an_empty_plan_exits_1_and_writes_nothing(ledger, scope):
-    code, out = apply(ledger, scope)
-    assert code == 0 and out["changed"] > 0, out
+# One row per spelling of a write attempt. With --apply gone, the --dry-run group is still
+# required, so argparse refuses first with that group's message (org finding 2626.F4).
+WRITE_ATTEMPTS = [
+    ("apply-full", ("--apply", "--scope", "due", "--expect-plan", "x", "--as-of", AS_OF)),
+    ("apply-bare", ("--apply",)),
+    ("scope-only", ("--scope", "due")),
+    ("no-mode", ()),
+]
+
+
+@pytest.mark.parametrize("args", [a for _, a in WRITE_ATTEMPTS],
+                         ids=[i for i, _ in WRITE_ATTEMPTS])
+def test_close_stale_cannot_write(ledger, args):
     before = sha(ledger)
-    code, out = apply(ledger, scope)            # the same scope again: nothing left to close
-    assert code == 1, out
-    assert "nothing" in out["message"], out
+    r = subprocess.run([sys.executable, str(SCRIPT), "close-stale", *args], capture_output=True,
+                       text=True, env={"FRICTION_LEDGER": str(ledger),
+                                       "PYTHONIOENCODING": "utf-8", "PATH": "/usr/bin:/bin"},
+                       timeout=60)
+    assert r.returncode == 2, (r.returncode, r.stdout, r.stderr)
+    assert "one of the arguments --dry-run is required" in r.stderr, r.stderr
     assert sha(ledger) == before
+
+
+def test_close_stale_is_not_a_writing_command():
+    assert "close-stale" not in fl.WRITING_COMMANDS

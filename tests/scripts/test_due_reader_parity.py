@@ -59,7 +59,10 @@ def scanner_due(memory_dir: Path, repo_root: Path) -> set[str]:
 
 
 def ledger_due(memory_dir: Path) -> set[str]:
-    return {r["ref"] for r in ll.read_memory(memory_dir) if r["due"]}
+    """collect's memory lane (swarm-120726a S1 Do 6c), the setting passed explicitly: off is
+    the population learning_state and the scanner read with no overlay."""
+    rep = ll.collect(REPO_ROOT, memory_dir, contract=False)
+    return {r["ref"] for r in rep["records"] if r["lane"] == "memory" and r["due"]}
 
 
 def rule(occ, reopen_at=None, promoted="no", gate="3rd fire", extra=""):
@@ -114,7 +117,24 @@ def test_three_readers_agree_on_a_fixture(tmp_path):
     expected = {n for n, (_, due) in FIXTURE.items() if due}
     assert learning_state_due(d) == expected
     assert ledger_due(d) == expected
-    assert scanner_due(d, tmp_path) == expected
+    # Grok 2635.F1: the setting is passed, never read from the default. Contract off, the
+    # scanner reads learning_state's population with no overlay.
+    import scan_promotion_candidates as spc
+    assert {c["file"] for c in spc.candidates_of(d, contract=False)
+            if c["gate_state"] == "due"} == expected
+    # Contract on: all three memory readers add exactly the refs contract_check refuses.
+    refused = {c["ref"] for c in ll.contract_check(ll.read_memory(d), ll.REPO_ROOT, d)
+               if c["reasons"]}
+    on = {r["ref"] for r in ll.collect(ll.REPO_ROOT, d, contract=True)["records"]
+          if r["lane"] == "memory" and r["due"]}
+    assert refused and on == expected | refused
+    assert {c["file"] for c in spc.candidates_of(d, contract=True)
+            if c["gate_state"] == "due"} == on
+    # The CLI reads the default setting, as the Monday job runs it: it equals collect's
+    # memory lane at the default, whichever way CONTRACT_READER is set.
+    default = {r["ref"] for r in ll.collect(ll.REPO_ROOT, d)["records"]
+               if r["lane"] == "memory" and r["due"]}
+    assert scanner_due(d, tmp_path) == default
 
 
 def test_the_ledger_and_the_scanner_read_learning_states_population(tmp_path):
@@ -146,6 +166,13 @@ def test_lessons_due_is_parse_lessons_row_and_lessons_state(tmp_path):
             want.add(row[0])
     got = {r["what"] for r in ll.read_lessons(p) if r["due"]}
     assert got == want == {"a", "e"}
+    # collect's lessons-2 lane, contract off, equals read_lessons (Do 6c)
+    root = tmp_path / "repo"
+    (root / "memory").mkdir(parents=True)
+    (root / "memory" / "lessons.md").write_text(p.read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "mem").mkdir()
+    rep = ll.collect(root, tmp_path / "mem", contract=False)
+    assert {r["what"] for r in rep["records"] if r["lane"] == "lessons-2" and r["due"]} == want
 
 
 def test_friction_due_is_friction_state_on_a_fixture(tmp_path):
@@ -175,16 +202,28 @@ def test_the_scanner_read_path_writes_nothing(tmp_path):
 
 @pytest.mark.live_data(LIVE_MEMORY)
 def test_three_readers_agree_on_the_live_tier(capsys):
+    """Do (6c) parity on the live tier, each setting named, so it holds on both sides of the
+    CONTRACT_READER switch-on (Grok 120826 r1 F2: the old form compared the scanner's default
+    with learning_state, which never overlays, and broke once the default turned on).
+    Off: collect's memory lane is learning_state's due set. Default: the scanner CLI (which has
+    no contract flag, so it reads the default) is collect's memory lane at the default. On: that
+    lane is learning_state's due set plus the memory refs contract_check refuses."""
     before = tier_snapshot(LIVE_MEMORY)
     want = learning_state_due(LIVE_MEMORY)
     got_ledger = ledger_due(LIVE_MEMORY)
     got_scanner = scanner_due(LIVE_MEMORY, REPO_ROOT)
+    default = set(_due(ll.collect(REPO_ROOT, LIVE_MEMORY), "memory"))
+    on = set(_due(ll.collect(REPO_ROOT, LIVE_MEMORY, contract=True), "memory"))
+    refused = set(_refused(REPO_ROOT, LIVE_MEMORY, "memory"))
     assert tier_snapshot(LIVE_MEMORY) == before, "the parity run changed the live tier"
     assert got_ledger == want, sorted(got_ledger ^ want)[:20]
-    assert got_scanner == want, sorted(got_scanner ^ want)[:20]
+    assert got_scanner == default, sorted(got_scanner ^ default)[:20]
+    assert on == want | refused, sorted(on ^ (want | refused))[:20]
+    assert default == (on if ll.CONTRACT_READER else want)
     with capsys.disabled():
-        print(f"\n[due parity] live tier: learning_state {len(want)}, ledger "
-              f"{len(got_ledger)}, scanner {len(got_scanner)}")
+        print(f"\n[due parity] live tier: learning_state {len(want)}, ledger off "
+              f"{len(got_ledger)}, ledger on {len(on)} ({len(refused)} refused), scanner "
+              f"{len(got_scanner)}, CONTRACT_READER {ll.CONTRACT_READER}")
 
 
 @pytest.mark.live_data("memory/friction-log.md")
@@ -201,3 +240,82 @@ def test_ledger_friction_due_matches_friction_state_on_the_live_ledger(capsys):
     with capsys.disabled():
         print(f"\n[due parity] live friction: ledger {got}, friction_state {want} "
               f"of {len(rows)} rows")
+
+
+# ---- swarm-120726a S1 Do (6c): parity with the contract setting passed explicitly ----------
+# collect overlays the contract once over every lane; read_memory / read_friction stay
+# per-lane inputs and never overlay, so with the contract on they differ from collect by
+# exactly the refs contract_check refuses. The scanner overlays its memory lane the same way.
+import learning_ledger as _ll  # noqa: E402
+import scan_promotion_candidates as _spc  # noqa: E402
+
+
+def _contract_world(tmp_path):
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    rule = "---\nname: {n}\npromoted: {p}\noccurrences: 3\nreopen_at: 3\n---\nbody\n"
+    (mem / "feedback_open_due.md").write_text(rule.format(n="feedback_open_due", p="no"))
+    (mem / "feedback_target.md").write_text(rule.format(n="feedback_target", p="no"))
+    (mem / "feedback_merged.md").write_text(
+        rule.format(n="feedback_merged", p="merged into feedback_target.md"))
+    (mem / "feedback_parked_date.md").write_text(
+        rule.format(n="feedback_parked_date", p="parked by 2026-12-06"))
+    root = tmp_path / "repo"
+    (root / "memory").mkdir(parents=True)
+    (root / "memory" / "friction-log.md").write_text(
+        "| Date | Surface | Nature | Fix | Occurrences | Promotion | Kind |\n"
+        "|---|---|---|---|---|---|---|\n"
+        "| 2026-12-01 | demo_tool.py | open crash | - | 3 | script-patch (mandatory) | friction |\n"
+        "| 2026-12-02 | demo_tool.py | closed no sha | RESOLVED 2026-12-06: works now | 3 | "
+        "script-patch (mandatory) | friction |\n"
+        "| 2026-12-03 | demo_tool.py | stale close | RESOLVED 2026-11-25 (stale: half-life "
+        "MACHINERY 60d, x) | 3 | script-patch (mandatory) | friction |\n", encoding="utf-8")
+    return root, mem
+
+
+def _due(report, lane):
+    return sorted(r["ref"] for r in report["records"] if r["lane"] == lane and r["due"])
+
+
+def _scanner_due(mem, contract):
+    return sorted(c["file"] for c in _spc.candidates_of(mem, contract=contract)
+                  if c["gate_state"] == "due")
+
+
+def _refused(root, mem, lane):
+    recs = _ll._read_all(root, mem)
+    return sorted(c["ref"] for c in _ll.contract_check(recs, root, mem)
+                  if c["lane"] == lane and c["reasons"])
+
+
+@pytest.mark.parametrize("on", [False, True], ids=["contract-off", "contract-on"])
+def test_memory_lane_parity_with_the_setting_explicit(tmp_path, on):
+    root, mem = _contract_world(tmp_path)
+    lane = _due(_ll.collect(root, mem, contract=on), "memory")
+    base = sorted(r["ref"] for r in _ll.read_memory(mem) if r["due"])
+    extra = _refused(root, mem, "memory") if on else []
+    assert lane == _scanner_due(mem, on) == sorted(base + extra)
+    assert ("feedback_parked_date.md" in lane) is on   # RULING Q125 shape, due only when on
+
+
+@pytest.mark.parametrize("on", [False, True], ids=["contract-off", "contract-on"])
+def test_friction_lane_parity_with_the_setting_explicit(tmp_path, on):
+    root, mem = _contract_world(tmp_path)
+    lane = _due(_ll.collect(root, mem, contract=on), "friction")
+    base = sorted(r["ref"] for r in _ll.read_friction(root / "memory" / "friction-log.md")
+                  if r["due"])
+    extra = _refused(root, mem, "friction") if on else []
+    assert lane == sorted(base + extra)
+    assert len(extra) == (2 if on else 0)   # the no-sha resolve and the stale close (Q132)
+
+
+def test_scanner_lists_a_refused_close_once_with_its_count(tmp_path):
+    """Do (6a) mutation survivors at candidates_of: the refused entry carries the rule's own
+    occurrences, and it is listed exactly once (no fall-through to the backlog branch)."""
+    _, mem = _contract_world(tmp_path)
+    got = [c for c in _spc.candidates_of(mem, contract=True)
+           if c["file"] == "feedback_parked_date.md"]
+    assert len(got) == 1, got
+    assert got[0]["occurrences"] == 3 and got[0]["gate_state"] == "due"
+    assert got[0]["description"].startswith("contract: ")
+
