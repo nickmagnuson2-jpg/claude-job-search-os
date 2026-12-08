@@ -185,16 +185,28 @@ def test_the_scanner_read_path_writes_nothing(tmp_path):
 
 @pytest.mark.live_data(LIVE_MEMORY)
 def test_three_readers_agree_on_the_live_tier(capsys):
+    """Do (6c) parity on the live tier, each setting named, so it holds on both sides of the
+    CONTRACT_READER switch-on (Grok 120826 r1 F2: the old form compared the scanner's default
+    with learning_state, which never overlays, and broke once the default turned on).
+    Off: collect's memory lane is learning_state's due set. Default: the scanner CLI (which has
+    no contract flag, so it reads the default) is collect's memory lane at the default. On: that
+    lane is learning_state's due set plus the memory refs contract_check refuses."""
     before = tier_snapshot(LIVE_MEMORY)
     want = learning_state_due(LIVE_MEMORY)
     got_ledger = ledger_due(LIVE_MEMORY)
     got_scanner = scanner_due(LIVE_MEMORY, REPO_ROOT)
+    default = set(_due(ll.collect(REPO_ROOT, LIVE_MEMORY), "memory"))
+    on = set(_due(ll.collect(REPO_ROOT, LIVE_MEMORY, contract=True), "memory"))
+    refused = set(_refused(REPO_ROOT, LIVE_MEMORY, "memory"))
     assert tier_snapshot(LIVE_MEMORY) == before, "the parity run changed the live tier"
     assert got_ledger == want, sorted(got_ledger ^ want)[:20]
-    assert got_scanner == want, sorted(got_scanner ^ want)[:20]
+    assert got_scanner == default, sorted(got_scanner ^ default)[:20]
+    assert on == want | refused, sorted(on ^ (want | refused))[:20]
+    assert default == (on if ll.CONTRACT_READER else want)
     with capsys.disabled():
-        print(f"\n[due parity] live tier: learning_state {len(want)}, ledger "
-              f"{len(got_ledger)}, scanner {len(got_scanner)}")
+        print(f"\n[due parity] live tier: learning_state {len(want)}, ledger off "
+              f"{len(got_ledger)}, ledger on {len(on)} ({len(refused)} refused), scanner "
+              f"{len(got_scanner)}, CONTRACT_READER {ll.CONTRACT_READER}")
 
 
 @pytest.mark.live_data("memory/friction-log.md")
