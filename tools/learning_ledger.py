@@ -873,7 +873,7 @@ def read_swarm_lessons(repo_root: Path, memory_dir: Path) -> list[dict]:
     return classify_swarm_lessons(out, memory_dir)
 
 
-def read_memory(memory_dir: Path) -> list[dict]:
+def read_memory(memory_dir: Path, *, repo_root: Path | None = None) -> list[dict]:
     """Every memory record, from learning_state.iter_records (the population the scanner
     reads too), judged by learning_state.memory_state. A record whose frontmatter does not
     parse stays open and is never due; its defect is the evidence."""
@@ -884,12 +884,15 @@ def read_memory(memory_dir: Path) -> list[dict]:
                         "when": "", "occurrences": 0, "disposition": DISPOSITION_OPEN,
                         "due": False, "evidence": f"frontmatter defect: {rec.defect.code}"})
         else:
-            out.append(_memory_record(rec.path, rec.fields, memory_dir))
+            out.append(_memory_record(rec.path, rec.fields, memory_dir, repo_root))
     return out
 
 
-def _memory_record(path: Path, fields: dict, memory_dir: Path) -> dict:
-    st = ls.memory_state(fields, memory_dir=memory_dir)
+def _memory_record(path: Path, fields: dict, memory_dir: Path,
+                   repo_root: Path | None = None) -> dict:
+    # A pointer path is judged against the root the caller was given, never the checkout the
+    # code runs from (learning_state.REPO_ROOT is only the default when none is given).
+    st = ls.memory_state(fields, memory_dir=memory_dir, repo_root=repo_root)
     disp = (DISPOSITION_TERMINAL if st.terminal
             else DISPOSITION_OPEN if ls.in_backlog(st.disposition)
             else DISPOSITION_DONE)
@@ -906,7 +909,8 @@ def _memory_record(path: Path, fields: dict, memory_dir: Path) -> dict:
     }
 
 
-def read_lessons(path: Path) -> list[dict]:
+def read_lessons(path: Path, *, repo_root: Path | None = None,
+                 memory_dir: Path | None = None) -> list[dict]:
     """Both sections. Section 1 has no occurrence column, so it counts as 1 -- stated, not
     silently defaulted, because a lane that cannot express a repeat can never trip a gate."""
     if not path.is_file():
@@ -934,7 +938,8 @@ def read_lessons(path: Path) -> list[dict]:
                             "what": row[0][:200], "when": row[4],
                             "occurrences": _int(row[2]),
                             "disposition": _disposition(row[3]),
-                            "due": ls.lessons_state(row)[1] == "due",
+                            "due": ls.lessons_state(row, memory_dir=memory_dir,
+                                                    repo_root=repo_root)[1] == "due",
                             "evidence": row[1][:200]})
             elif defect is not None:
                 out.append({"lane": "lessons-2", "ref": f"lessons.md:{line.strip()[:40]}",
@@ -1483,8 +1488,9 @@ def reclose_candidates(repo_root: Path, memory_dir: Path) -> dict:
 
 
 def _read_all(repo_root: Path, memory_dir: Path) -> list[dict]:
-    return ((read_memory(memory_dir) if memory_dir.is_dir() else [])
-            + read_lessons(repo_root / "memory" / "lessons.md")
+    return ((read_memory(memory_dir, repo_root=repo_root) if memory_dir.is_dir() else [])
+            + read_lessons(repo_root / "memory" / "lessons.md", repo_root=repo_root,
+                           memory_dir=memory_dir)
             + read_friction(repo_root / "memory" / "friction-log.md")
             + read_antipatterns(repo_root / "coaching" / "anti-pattern-tracker.md")
             + read_rulings(repo_root)

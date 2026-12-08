@@ -448,15 +448,17 @@ MIN_COVERAGE_DEFAULT = 95.0
 LOW_COVERAGE_EXIT = 3
 
 
-def _contract_refused(memory_dir: Path) -> dict[str, list[str]]:
+def _contract_refused(memory_dir: Path, repo_root: Path) -> dict[str, list[str]]:
     """Memory refs whose close learning_ledger.contract_check refuses, with the reasons: the
     same overlay collect() applies to the memory lane when the reader check is on."""
     import learning_ledger as ll
-    checks = ll.contract_check(ll.read_memory(memory_dir), ll.REPO_ROOT, memory_dir)
+    checks = ll.contract_check(ll.read_memory(memory_dir, repo_root=repo_root), repo_root,
+                               memory_dir)
     return {c["ref"]: c["reasons"] for c in checks if c["reasons"]}
 
 
-def candidates_of(memory_dir: Path, *, contract: bool | None = None) -> list[dict]:
+def candidates_of(memory_dir: Path, *, contract: bool | None = None,
+                  repo_root: Path | None = None) -> list[dict]:
     """The promotion candidates, from learning_state alone: the population is
     learning_state.iter_records (the one the ledger reads) and the state is
     learning_state.memory_state. None of this scanner's own parsing, name filter, or
@@ -469,7 +471,10 @@ def candidates_of(memory_dir: Path, *, contract: bool | None = None) -> list[dic
     is a record whose frontmatter does not parse (listed, never due)."""
     import learning_ledger as ll
     on = ll.CONTRACT_READER if contract is None else contract
-    refused = _contract_refused(memory_dir) if on else {}
+    # Every pointer path, and the contract overlay, is judged against the given repo root
+    # (--repo-root), not the checkout this code runs from (Codex 2636.F1; S1 2026-12-08).
+    root = Path(repo_root) if repo_root is not None else ll.REPO_ROOT
+    refused = _contract_refused(memory_dir, root) if on else {}
     out = []
     for rec in ls.iter_records(memory_dir):
         if rec.fields is not None and rec.path.name in refused:
@@ -491,7 +496,7 @@ def candidates_of(memory_dir: Path, *, contract: bool | None = None) -> list[dic
                         "description": f"frontmatter defect: {rec.defect.code}"})
             continue
         f = rec.fields
-        st = ls.memory_state(f, memory_dir=memory_dir)
+        st = ls.memory_state(f, memory_dir=memory_dir, repo_root=root)
         due = st.due if st.due in ("due", "not_due", "no_number") else "defect"
         occ = ls._count(f.get("occurrences"))
         if not (ls.in_backlog(st.disposition) and not st.terminal
@@ -565,7 +570,7 @@ def main(argv: list[str]) -> None:
     terminal_rules = []
     needs_review = 0
 
-    promotion_candidates = candidates_of(memory_dir)
+    promotion_candidates = candidates_of(memory_dir, repo_root=repo_root)
 
     for path, fm in load_memory_files(memory_dir):
         try:

@@ -1254,3 +1254,63 @@ def test_a_present_detector_dir_is_not_absent(tmp_path):
     mem = tmp_path / "mem"; mem.mkdir()
     (tmp_path / ll.DETECTOR_DIR_REL).mkdir(parents=True)
     assert "detector" not in ll.absent_lanes(tmp_path, mem)
+
+
+# ---------------------------------------------------------------- the given roots, not the checkout
+# swarm-120726a S1, 2026-12-08: read_memory and read_lessons judged a pointer's path against
+# learning_state.REPO_ROOT (the checkout the code runs from), not the repo root collect() was
+# given. From a worktree, live SUPERSEDED lessons-2 rows read as due (the run record is
+# output/swarm-120726a/s1-reclose.md). One row per reader that judges a pointer path; the
+# pointer names a file that exists only under the given root.
+ONLY_HERE = "framework/s1_only_in_tmp_root.md"
+
+
+def _given_root(tmp_path):
+    root, mem = tmp_path / "given-repo", tmp_path / "given-mem"
+    (root / "framework").mkdir(parents=True)
+    (root / ONLY_HERE).write_text("# here\n", encoding="utf-8")
+    (root / "memory").mkdir()
+    mem.mkdir()
+    return root, mem
+
+
+def _write_lessons(root):
+    (root / "memory" / "lessons.md").write_text(
+        "## Section 2\n| Pattern | Rule | Occurrences | Promoted | Date |\n|---|---|---|---|---|\n"
+        f"| old rule | r | 2 | superseded by {ONLY_HERE} | 2026-02-28 |\n", encoding="utf-8")
+
+
+def _write_memory(mem):
+    (mem / "feedback_superseded.md").write_text(
+        "---\nname: feedback_superseded\ndescription: d\nmetadata:\n  occurrences: 3\n"
+        f"  promoted: superseded by {ONLY_HERE}\n  reopen_at: 3\n---\nbody\n", encoding="utf-8")
+
+
+GIVEN_ROOT_ROWS = [("lessons-2", _write_lessons, "root"), ("memory", _write_memory, "mem")]
+
+
+@pytest.mark.parametrize("lane,write,where", GIVEN_ROOT_ROWS, ids=[r[0] for r in GIVEN_ROOT_ROWS])
+@pytest.mark.parametrize("contract", [False, True], ids=["reader-off", "reader-on"])
+def test_a_pointer_is_judged_against_the_given_root(tmp_path, monkeypatch, lane, write, where,
+                                                    contract):
+    root, mem = _given_root(tmp_path)
+    write(root if where == "root" else mem)
+    monkeypatch.chdir(tmp_path)   # a cwd outside every repo
+    assert not (ll.REPO_ROOT / ONLY_HERE).exists()
+    [rec] = [r for r in ll.collect(root, mem, contract=contract)["records"] if r["lane"] == lane]
+    assert rec["due"] is False, rec
+    if lane == "memory":   # lessons-2 counts only a Yes as closed (_disposition); due is the test
+        assert rec["disposition"] != ll.DISPOSITION_OPEN, rec
+
+
+def test_read_lessons_and_read_memory_take_the_roots(tmp_path, monkeypatch):
+    root, mem = _given_root(tmp_path)
+    _write_lessons(root)
+    _write_memory(mem)
+    monkeypatch.chdir(tmp_path)
+    [les] = ll.read_lessons(root / "memory" / "lessons.md", repo_root=root, memory_dir=mem)
+    [m] = ll.read_memory(mem, repo_root=root)
+    assert (les["due"], m["due"]) == (False, False)
+    # with no roots given, the checkout's root decides (the library default), so both are due
+    assert ll.read_lessons(root / "memory" / "lessons.md")[0]["due"] is True
+    assert ll.read_memory(mem)[0]["due"] is True
