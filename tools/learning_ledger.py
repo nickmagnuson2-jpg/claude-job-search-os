@@ -132,7 +132,7 @@ def disposition_defects(kind: str, detail: str) -> list[str]:
 #              surface file (friction resolve)
 #   stale      the close-stale form AND the resolve rule (RULING Q132)          terminal
 #   terminal   memory `terminal: yes` (unchanged by this contract)               terminal
-CONTRACT_READER = False   # the reader check; switched on only after the owner's go (item 5)
+CONTRACT_READER = True    # the reader check; on since swarm-120726a S1 (drain answer (1), 2026-12-07)
 NO_KIND_REASON = "a rulings close names no close kind (RULING Q136)"
 CLOSE_CLASSES = ("promoted", "memory", "pointer", "terminal", "unclassified")
 CLOSE_CONTRACTS = {
@@ -873,7 +873,7 @@ def read_swarm_lessons(repo_root: Path, memory_dir: Path) -> list[dict]:
     return classify_swarm_lessons(out, memory_dir)
 
 
-def read_memory(memory_dir: Path) -> list[dict]:
+def read_memory(memory_dir: Path, *, repo_root: Path | None = None) -> list[dict]:
     """Every memory record, from learning_state.iter_records (the population the scanner
     reads too), judged by learning_state.memory_state. A record whose frontmatter does not
     parse stays open and is never due; its defect is the evidence."""
@@ -884,12 +884,15 @@ def read_memory(memory_dir: Path) -> list[dict]:
                         "when": "", "occurrences": 0, "disposition": DISPOSITION_OPEN,
                         "due": False, "evidence": f"frontmatter defect: {rec.defect.code}"})
         else:
-            out.append(_memory_record(rec.path, rec.fields, memory_dir))
+            out.append(_memory_record(rec.path, rec.fields, memory_dir, repo_root))
     return out
 
 
-def _memory_record(path: Path, fields: dict, memory_dir: Path) -> dict:
-    st = ls.memory_state(fields, memory_dir=memory_dir)
+def _memory_record(path: Path, fields: dict, memory_dir: Path,
+                   repo_root: Path | None = None) -> dict:
+    # A pointer path is judged against the root the caller was given, never the checkout the
+    # code runs from (learning_state.REPO_ROOT is only the default when none is given).
+    st = ls.memory_state(fields, memory_dir=memory_dir, repo_root=repo_root)
     disp = (DISPOSITION_TERMINAL if st.terminal
             else DISPOSITION_OPEN if ls.in_backlog(st.disposition)
             else DISPOSITION_DONE)
@@ -906,7 +909,8 @@ def _memory_record(path: Path, fields: dict, memory_dir: Path) -> dict:
     }
 
 
-def read_lessons(path: Path) -> list[dict]:
+def read_lessons(path: Path, *, repo_root: Path | None = None,
+                 memory_dir: Path | None = None) -> list[dict]:
     """Both sections. Section 1 has no occurrence column, so it counts as 1 -- stated, not
     silently defaulted, because a lane that cannot express a repeat can never trip a gate."""
     if not path.is_file():
@@ -934,7 +938,8 @@ def read_lessons(path: Path) -> list[dict]:
                             "what": row[0][:200], "when": row[4],
                             "occurrences": _int(row[2]),
                             "disposition": _disposition(row[3]),
-                            "due": ls.lessons_state(row)[1] == "due",
+                            "due": ls.lessons_state(row, memory_dir=memory_dir,
+                                                    repo_root=repo_root)[1] == "due",
                             "evidence": row[1][:200]})
             elif defect is not None:
                 out.append({"lane": "lessons-2", "ref": f"lessons.md:{line.strip()[:40]}",
@@ -1150,14 +1155,19 @@ def contract_check(records: list[dict], repo_root: Path, memory_dir: Path) -> li
     return out
 
 
-def _apply_contract(records: list[dict], checks: list[dict]) -> None:
+def _apply_contract(records: list[dict], repo_root: Path, memory_dir: Path) -> None:
     """The reader check: a close that fails the contract reads as due with its reason; a close
-    that passes reads as its class (promoted, memory, pointer, terminal, unclassified)."""
-    by_ref = {(c["lane"], c["ref"]): c for c in checks}
-    for r in records:
-        c = by_ref.get((r["lane"], r["ref"])) if r.get("_close") else None
-        if c is None:
-            continue
+    that passes reads as its class (promoted, memory, pointer, terminal, unclassified).
+
+    The checks are computed here, from `records` itself, and never taken from a caller:
+    contract_check returns one entry per closed record of the list it is given, in that list's
+    order, so each check pairs with its own close by construction. A ref is not unique
+    (lessons-2 `lessons.md:<date>`, friction `surface:date`), so keyed by ref every row of a ref
+    took the last row's verdict (swarm-120726a S1, 2026-12-08); a caller-supplied check list
+    could only be tested for shape, and one computed over a different list of the same shape
+    passed and wrote its verdicts here (Grok switch-on r1 F2, Codex r2 F1)."""
+    closed = [r for r in records if r.get("_close")]
+    for r, c in zip(closed, contract_check(closed, repo_root, memory_dir)):
         if c["reasons"]:
             r["disposition"], r["due"] = DISPOSITION_OPEN, True
             r["evidence"] = "contract: " + "; ".join(c["reasons"])
@@ -1477,8 +1487,9 @@ def reclose_candidates(repo_root: Path, memory_dir: Path) -> dict:
 
 
 def _read_all(repo_root: Path, memory_dir: Path) -> list[dict]:
-    return ((read_memory(memory_dir) if memory_dir.is_dir() else [])
-            + read_lessons(repo_root / "memory" / "lessons.md")
+    return ((read_memory(memory_dir, repo_root=repo_root) if memory_dir.is_dir() else [])
+            + read_lessons(repo_root / "memory" / "lessons.md", repo_root=repo_root,
+                           memory_dir=memory_dir)
             + read_friction(repo_root / "memory" / "friction-log.md")
             + read_antipatterns(repo_root / "coaching" / "anti-pattern-tracker.md")
             + read_rulings(repo_root)
@@ -1492,7 +1503,7 @@ def collect(repo_root: Path, memory_dir: Path, *, contract: bool | None = None) 
     records = _read_all(repo_root, memory_dir)
     on = CONTRACT_READER if contract is None else contract
     if on:
-        _apply_contract(records, contract_check(records, repo_root, memory_dir))
+        _apply_contract(records, repo_root, memory_dir)
     for r in records:
         r.pop("_close", None)
     return _summarize(records, repo_root, memory_dir, on)

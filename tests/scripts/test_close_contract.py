@@ -401,10 +401,9 @@ def _ledger_repo(world):
     return root
 
 
-def test_reader_check_off_by_default_changes_nothing(world):
+def test_reader_check_off_changes_nothing(world):
     root = _ledger_repo(world)
-    assert ll.CONTRACT_READER is False
-    off = ll.collect(root, world["mem"])
+    off = ll.collect(root, world["mem"], contract=False)
     assert off["lanes"]["friction"]["due"] == 1
     assert off["lanes"]["memory"]["due"] == 0
     assert all("_close" not in r for r in off["records"])
@@ -413,10 +412,10 @@ def test_reader_check_off_by_default_changes_nothing(world):
 
 def test_reader_check_on_reopens_failing_closes_as_due(world):
     root = _ledger_repo(world)
-    off = ll.collect(root, world["mem"])
+    off = ll.collect(root, world["mem"], contract=False)
     on = ll.collect(root, world["mem"], contract=True)
     dry = ll.contract_dry_run(root, world["mem"])
-    assert dry["reopen"] == 2 and dry["contract_reader"] is False
+    assert dry["reopen"] == 2 and dry["contract_reader"] is True
     assert on["due_total"] - off["due_total"] == dry["reopen"]
     reopened = {r["ref"] for r in on["records"] if r["due"]} - {
         r["ref"] for r in off["records"] if r["due"]}
@@ -429,6 +428,32 @@ def test_reader_check_on_reopens_failing_closes_as_due(world):
     assert mem["pointer"] == 1 and mem["promoted"] == 0
     assert on["lanes"]["friction"]["terminal"] == 1
     assert all("_close" not in r for r in on["records"])
+
+
+# Switch-on (swarm-120726a S1, Do (7)): the default call is the contract-on call. Rows, one per
+# failing close shape: a close-stale Fix cell with no fix commit (RULING Q132), a rulings close
+# with no close kind (RULING Q136), a memory parked-by pointer with a date alone (RULING Q125).
+SWITCH_ON_ROWS = [
+    ("friction", "demo_tool.py:2026-12-01",
+     ("stale", {"detail": "RESOLVED 2026-11-25 (stale: half-life MACHINERY 14d, last fire "
+                          "2026-11-01)", "surface": "demo_tool.py"})),
+    ("rulings", "questions.jsonl:Q900", (None, {"detail": "A: park it"})),
+    ("memory", "feedback_parked.md",
+     ("parked", {"detail": "parked by 2026-12-06",
+                 "fields": {"promoted": "parked by 2026-12-06"}})),
+]
+
+
+@pytest.mark.parametrize("lane,ref,close", SWITCH_ON_ROWS, ids=[r[1] for r in SWITCH_ON_ROWS])
+def test_collect_reads_a_failing_close_as_due_by_default(world, monkeypatch, lane, ref, close):
+    assert ll.CONTRACT_READER is True
+    rec = {"lane": lane, "ref": ref, "what": "x", "when": "2026-12-01", "due": False,
+           "disposition": "promoted", "evidence": "", "_close": close}
+    monkeypatch.setattr(ll, "_read_all", lambda *a, **k: [dict(rec)])
+    got = ll.collect(world["root"], world["mem"])
+    r = got["records"][0]
+    assert r["due"] is True and r["evidence"].startswith("contract: "), r
+    assert ll.collect(world["root"], world["mem"], contract=False)["records"][0]["due"] is False
 
 
 def test_dry_run_lists_each_reopen_with_its_reason(world):
@@ -463,7 +488,7 @@ def test_rulings_close_with_no_kind_reopens_as_due(kind):
     assert checks == [{"lane": "rulings", "ref": "questions.jsonl:Q1", "kind": None,
                        "class": "unclassified",
                        "reasons": ["a rulings close names no close kind (RULING Q136)"]}]
-    ll._apply_contract(records, checks)
+    ll._apply_contract(records, REPO_ROOT, REPO_ROOT)
     assert records[0]["due"] is True
     assert records[0]["evidence"] == "contract: a rulings close names no close kind (RULING Q136)"
 
@@ -1121,3 +1146,74 @@ def test_paths_never_yield_an_empty_name_after_the_line_number_is_cut(detail):
     for pth in ll._paths(detail):
         bare = _re.sub(r":\d+.*$", "", pth)
         assert bare and ":" not in bare, (detail, pth, bare)
+
+
+# The reader overlay pairs each check with ITS close, never by ref (swarm-120726a S1, 2026-12-08:
+# lessons-2 refs are `lessons.md:<date>` and friction refs `surface:date`, both shared by several
+# rows; keyed by ref, every row of a ref took the last row's verdict, so on the live ledger some
+# failing lessons-2 closes read as closed and some passing ones read as due).
+LESSONS_PASS = ("promoted", {"detail": 'Yes, framework/notes.md "A written rule about subject lines"'})
+LESSONS_FAIL = ("promoted", {"detail": "Yes"})
+
+
+def _shared_ref_records(world, lane, order):
+    """Two closes of one lane sharing one ref, in `order` (a tuple of 'pass'/'fail')."""
+    if lane == "lessons-2":
+        ref, closes = "lessons.md:2026-12-01", {"pass": LESSONS_PASS, "fail": LESSONS_FAIL}
+    else:
+        ref = "demo_tool.py:2026-12-01"
+        closes = {"pass": ("resolve", {"detail": f"RESOLVED 2026-12-06: fixed in {world['fix']}",
+                                       "surface": "demo_tool.py"}),
+                  "fail": ("resolve", {"detail": "RESOLVED 2026-12-06: works now",
+                                       "surface": "demo_tool.py"})}
+    return [{"lane": lane, "ref": ref, "what": f"row {i}", "when": "2026-12-01", "due": False,
+             "disposition": "promoted", "evidence": "", "_close": closes[v]}
+            for i, v in enumerate(order)]
+
+
+SHARED_REF_ROWS = [(lane, order) for lane in ("lessons-2", "friction")
+                   for order in (("pass", "fail"), ("fail", "pass"))]
+
+
+@pytest.mark.parametrize("lane,order", SHARED_REF_ROWS,
+                         ids=[f"{lane}-{'-then-'.join(o)}" for lane, o in SHARED_REF_ROWS])
+def test_overlay_judges_each_close_of_a_shared_ref_alone(world, monkeypatch, lane, order):
+    recs = _shared_ref_records(world, lane, order)
+    monkeypatch.setattr(ll, "_read_all", lambda *a, **k: [dict(r) for r in recs])
+    got = ll.collect(world["root"], world["mem"], contract=True)["records"]
+    assert [r["due"] for r in got] == [v == "fail" for v in order]
+    assert [r["evidence"].startswith("contract: ") for r in got] == [v == "fail" for v in order]
+
+
+def test_overlay_reopens_exactly_what_the_dry_run_and_close_defects_reopen(world, monkeypatch):
+    """Per lane, the rise in due under the overlay equals the dry run's reopen count, and the
+    records read as due are exactly those close_defects refuses, each judged on its own."""
+    recs = (_shared_ref_records(world, "lessons-2", ("pass", "fail", "pass"))
+            + _shared_ref_records(world, "friction", ("fail", "pass", "fail")))
+    monkeypatch.setattr(ll, "_read_all", lambda *a, **k: [dict(r) for r in recs])
+    root, mem = world["root"], world["mem"]
+    off = ll.collect(root, mem, contract=False)
+    on = ll.collect(root, mem, contract=True)
+    dry = ll.contract_dry_run(root, mem)
+    for lane in ("lessons-2", "friction"):
+        rise = on["lanes"][lane]["due"] - off["lanes"][lane]["due"]
+        assert rise == dry["lanes"][lane]["reopen"], lane
+    want = [bool(ll.close_defects(r["lane"], *r["_close"], repo_root=root, memory_dir=mem))
+            for r in recs]
+    assert want == [False, True, False, True, False, True]
+    assert [r["due"] for r in on["records"]] == want
+
+
+def test_overlay_judges_the_records_it_is_given_not_a_check_list(world):
+    """Codex switch-on r2 F1: _apply_contract took a check list from its caller and could
+    only test that list's shape (count, (lane, ref), then index). A check list computed over a
+    DIFFERENT record list of the same shape passed, and its verdicts were written onto these
+    records. The overlay now computes its checks from the records it is given, so no check
+    list can be passed in, and each record reads by its own close."""
+    failing = _shared_ref_records(world, "lessons-2", ("fail",))
+    passing = _shared_ref_records(world, "lessons-2", ("pass",))
+    ll._apply_contract(passing, world["root"], world["mem"])
+    assert passing[0]["due"] is False and passing[0]["disposition"] != ll.DISPOSITION_OPEN
+    ll._apply_contract(failing, world["root"], world["mem"])
+    assert failing[0]["due"] is True
+    assert failing[0]["evidence"].startswith("contract: ")

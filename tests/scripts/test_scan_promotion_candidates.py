@@ -1063,3 +1063,40 @@ def test_a_refresh_todo_is_added_when_none_is_open(tmp_path):
     added = _fake_todo_write(tmp_path, ["Call the bank", "Memory refreshments for the party"])
     _cron(mem, tmp_path)
     assert added.read_text() == "add\n"
+
+
+# swarm-120726a S1, 2026-12-08 (and Codex 2636.F1): the scanner judges a pointer path, and runs
+# the contract overlay, against the repo root it is given (--repo-root), not the checkout its
+# code runs from. The pointer names a file that exists only under the given root.
+ONLY_HERE = "framework/s1_only_in_tmp_root.md"
+
+
+@pytest.mark.parametrize("contract", [False, True], ids=["reader-off", "reader-on"])
+def test_candidates_judge_a_pointer_against_the_given_root(tmp_path, monkeypatch, contract):
+    root, mem = tmp_path / "given-repo", tmp_path / "given-mem"
+    (root / "framework").mkdir(parents=True)
+    (root / ONLY_HERE).write_text("# here\n", encoding="utf-8")
+    mem.mkdir()
+    (mem / "feedback_superseded.md").write_text(
+        "---\nname: feedback_superseded\ndescription: d\nmetadata:\n  occurrences: 3\n"
+        f"  promoted: superseded by {ONLY_HERE}\n  reopen_at: 3\n---\nbody\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert spc.candidates_of(mem, contract=contract, repo_root=root) == []
+    assert [c["file"] for c in spc.candidates_of(mem, contract=contract)] == [
+        "feedback_superseded.md"]   # the checkout's root, where the file is absent
+
+
+def test_main_passes_its_repo_root_to_the_candidates(tmp_path, monkeypatch):
+    seen = {}
+
+    def fake(memory_dir, *, contract=None, repo_root=None):
+        seen["repo_root"] = repo_root
+        return []
+    monkeypatch.setattr(spc, "candidates_of", fake)
+    (tmp_path / "mem").mkdir()
+    try:
+        spc.main(["--memory-dir", str(tmp_path / "mem"), "--repo-root", str(tmp_path),
+                  "--mode", "interactive"])
+    except SystemExit:
+        pass
+    assert seen["repo_root"] == tmp_path.resolve()
