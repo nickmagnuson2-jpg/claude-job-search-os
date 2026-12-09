@@ -157,7 +157,7 @@ Pass to each agent:
 - **The governing instructions from Step 1c**, verbatim with their source files, tagged `[SUPPLIED: Step 1c, <file>]` as fixed facts. Agent 1 chooses question types from them before company research; Agent 3 builds format and logistics from them. "None found, the user confirmed" when Step 1c found none.
 - The candidate's key background points (from professional-identity.md and profile.md)
 - The CV used (if available)
-- The coached answers text (if available)
+- The coached answers text (if available). Any agent that states a number, ownership verb, title, scope or date taken from a coached answer marks it `[fact: check project file]`.
 - The anti-pattern tracker text (if available)
 - The company context (from dossier or web search results)
 - Their specific focus and output format instructions below
@@ -509,7 +509,7 @@ Per `framework/interview-prep-discipline.md` F3, if present (the steps below are
 
 ### Step 5: Compile Output Document
 
-Before writing any proof, find every `[fact: check project file]` marker in Agent 1's output and check that fact against `data/projects/*.md`. Where they differ, use the project file's version and add the conflict to Consistency Warnings.
+Before writing any proof, find every `[fact: check project file]` marker in every agent's output and check that fact against `data/projects/*.md`. Where they differ, use the project file's version and add the conflict to Consistency Warnings.
 
 After all 3 agents return, compile their outputs into a single document. Do not just concatenate — synthesize:
 - Ensure question mapping (Agent 1) and company context (Agent 2) don't repeat the same facts
