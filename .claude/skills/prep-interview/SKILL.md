@@ -188,7 +188,7 @@ For a hiring manager: focus on behavioral STAR questions, strategic thinking, sp
 For a panel: mix of above plus role-specific technical/functional questions.
 Tailor to [Company]'s stage/industry/culture signals from the context.
 
-Step 2: For each question, check EVERY file in coaching/coached-answers/ and the project experience for a good answer. The project files are the source of truth for facts (numbers, ownership verbs, titles, scope, dates). A coached answer wins a tie: when it agrees with the project file on the facts, or the project file is silent, use the coached wording. When they disagree on a fact, use the project file's version and name the conflict.
+Step 2: For each question, check EVERY file in coaching/coached-answers/ and the project experience for a good answer. The project files are the source of truth for facts (numbers, ownership verbs, titles, scope, dates). A coached answer wins a tie: when it agrees with the project file on the facts, or the project file is silent, use the coached wording. When a coached answer states a number, ownership verb, title, scope or date, mark it `[fact: check project file]`; the orchestrator checks it against `data/projects/*.md` in Step 3b item 4 and the project file wins any disagreement.
 - If a strong coached answer exists: note the answer framework and key points to hit.
 - If a partial match exists (related but not exact): note what to adapt.
 - If no coached answer exists: flag as GAP.
@@ -581,8 +581,10 @@ Do NOT auto-print without the user's confirmation. The offer is the closing beat
 Add the to-do through the writer, never by editing `data/job-todos.md`:
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/todo_write.py add "Debrief after [Company] interview: run /debrief" High "<interview date if known, otherwise today>" "From /prep-interview on [today's date]"
+PYTHONIOENCODING=utf-8 python3 tools/todo_write.py add "Debrief after [Company] interview: run /debrief" High "<YYYY-MM-DD>" "From /prep-interview on [today's date]"
 ```
+
+Replace `<YYYY-MM-DD>` with a date before running: the interview date when it is known, otherwise today's date from `date +%F`. The writer stores whatever text it is given, so never pass the placeholder or a sentence.
 
 ### Step 7b: Advance Pipeline Stage (deterministic — only when this is a scheduled round)
 

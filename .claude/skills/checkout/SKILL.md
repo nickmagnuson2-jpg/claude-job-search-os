@@ -3,7 +3,7 @@ name: checkout
 description: End-of-day close-out — writes daily log, surfaces tomorrow's top 3 priorities, optional reflection prompt. Bookend to /standup.
 argument-hint: ""
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Glob(output/**), Write(data/job-todos-daily-log.md), Write(data/job-todos.md), Bash(python3 tools/todo_daily_metrics.py:*), Bash(python3 tools/granola_cli.py:*), Bash(find:*), Bash(grep:*), Bash(bash tools/backup-data.sh:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/ask_capture.py backfill:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py:*), Skill(follow-up), TaskList
+allowed-tools: Read(*), Glob(data/*), Glob(output/**), Write(data/job-todos-daily-log.md), Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py:*), Bash(python3 tools/todo_daily_metrics.py:*), Bash(python3 tools/granola_cli.py:*), Bash(find:*), Bash(grep:*), Bash(bash tools/backup-data.sh:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/ask_capture.py backfill:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py:*), Skill(follow-up), TaskList
 ---
 
 # Checkout — End-of-Day Close-Out
@@ -239,7 +239,7 @@ Scan the day's work for milestone-level wins worth logging to `data/accomplishme
 2. **Process win, not career-history.** About the *search* (or a builder-credibility asset for it), not a resume bullet (those live in `data/projects/`).
 3. **Stands on its own a week from now.** If it reads as routine in seven days, it is daily work, not an accomplishment.
 
-Most days have no candidate, and a heavy build day is usually maintenance. Propose at most 2, and only ones that clear all three tests; leave the section out rather than fill it. Never auto-write: logging routine work as wins corrupts the retro record (CLAUDE.md "never inflate"). Origin: 2026-06-13, the commonplace-book launch was a compounding win that was captured only because the user mentioned it after the silent-failure probe; this step proposes from the day's artifacts so a win does not depend on recall (the user's call, 2026-06-13).
+Most days have no candidate, and a heavy build day is usually maintenance. Propose at most 2, and only ones that clear all three tests; when unsure, leave it out (the silent-failure probe and `/remember` still catch it). Never auto-write: logging routine work as wins corrupts the retro record (CLAUDE.md "never inflate"). Origin: 2026-06-13, the commonplace-book launch was a compounding win that was captured only because the user mentioned it after the silent-failure probe; this step proposes from the day's artifacts so a win does not depend on recall (the user's call, 2026-06-13).
 
 **De-dupe:** read the top entries of `data/accomplishments.md` and skip anything already logged today or already proposed this session.
 
@@ -305,7 +305,7 @@ From the current Active to-dos in `data/job-todos.md`, rank tomorrow's top 3:
 
 #### Step 5b.1: Search Gmail for an unlogged reply before surfacing a follow-up todo
 
-For each follow-up todo that is a Top-3 candidate, search Gmail for an inbound reply from that person since the last outbound (`PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py --all-mail --search "from:<their address> after:<last outbound date>"`). `networking_activity[]` holds only what was logged, and a reply nobody logged makes the follow-up wrong. If a reply is found, do not surface the follow-up. Surface the reply instead, and offer to draft the answer with `/follow-up <person>`, which reads the thread and drafts under the voice gates. Never draft the reply inline. Origin: swarm lesson output/lessons-1202/lessons.jsonl:2.
+For each follow-up todo that is a Top-3 candidate, search Gmail for an inbound reply from that person since the last outbound (`PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py --all-mail --search "from:<their address> after:<YYYY/MM/DD>"`). Take the address from that person's row in `data/networking.md` (`grep -i "<name>" data/networking.md`; this targeted read is allowed despite the no-re-read rule in Step 1), and write the last outbound date with slashes. With no address on file, search `from:"<First Last>"` instead. If the command exits non-zero, say "Gmail check failed: <error>" beside that follow-up and keep it; never read a failure as "no reply". `networking_activity[]` holds only what was logged, and a reply nobody logged makes the follow-up wrong. If a reply is found, do not surface the follow-up. Surface the reply instead, and offer to draft the answer with `/follow-up <person>`, which reads the thread and drafts under the voice gates. Never draft the reply inline. Origin: swarm lesson output/lessons-1202/lessons.jsonl:2.
 
 **Ranking logic (todos, after the pins above):**
 1. Overdue items first (due date < today, status ≠ Done/Withdrawn)

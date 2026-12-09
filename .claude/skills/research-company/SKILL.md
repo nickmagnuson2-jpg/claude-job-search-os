@@ -521,7 +521,7 @@ Generate **8-12 conversation starters** tailored to the context type. Each start
 
 #### Step 6.1: Role-title check (mandatory)
 
-List every line in the starters and the dossier that names one of the candidate's employers, and put each beside the exact title and duties in that employer's `data/projects/*.md` file. Cut or reword any line that claims a title, level or duty the project file does not hold. A list of known-bad words catches only known words; putting each line beside the canonical title is what lets a reader judge the duty claim. Origin: swarm lesson output/lessons-1202/lessons.jsonl:19.
+List every line in the starters and the dossier that names one of the candidate's employers, and put each beside the exact title and duties in that employer's `data/projects/*.md` file. Cut or reword any line that claims a title, level or duty the project file does not hold. Run the check again on the Preparation Notes and Suggested To-Dos after Step 8 writes them, since those sections are where duty claims usually appear. A list of known-bad words catches only known words; putting each line beside the canonical title is what lets a reader judge the duty claim. Origin: swarm lesson output/lessons-1202/lessons.jsonl:19.
 
 ### Step 7: Suggest Follow-Up To-Dos
 

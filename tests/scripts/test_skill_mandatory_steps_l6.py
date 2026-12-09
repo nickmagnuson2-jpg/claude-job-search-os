@@ -190,9 +190,10 @@ STEP_PERMISSIONS = [
     ("draft-email", "run `python3 tools/open_draft.py`", "Bash(python3 tools/open_draft.py:*)"),
     ("follow-up", "run `python3 tools/open_draft.py`", "Bash(python3 tools/open_draft.py:*)"),
     ("cold-outreach", "run `python3 tools/open_draft.py`", "Bash(python3 tools/open_draft.py:*)"),
-    ("checkout", "PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py --all-mail", "Bash(PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py:*)"),
+    ("checkout", "PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py --all-mail --search \"from:<their address> after:<YYYY/MM/DD>\"", "Bash(PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py:*)"),
     ("prep-interview", "PYTHONIOENCODING=utf-8 python3 tools/todo_write.py add", "Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py add:*)"),
     ("checkout", "`/follow-up <person>`", "Skill(follow-up)"),
+    ("checkout", "tools/todo_write.py done", "Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py:*)"),
 ]
 
 
@@ -232,3 +233,16 @@ def test_prep_interview_never_writes_todos_by_hand():
     text = _skill("prep-interview")
     assert "Write(data/job-todos.md)" not in text
     assert "Read `data/job-todos.md`" not in text
+
+
+def test_prep_interview_todo_due_is_a_date_not_a_sentence():
+    text = _skill("prep-interview")
+    assert '"<YYYY-MM-DD>"' in text
+    assert "<interview date if known, otherwise today>" not in text
+    assert "never pass the placeholder or a sentence" in text
+
+
+def test_checkout_gmail_failure_is_not_no_reply():
+    text = _skill("checkout")
+    assert "never read a failure as \"no reply\"" in text
+    assert "Write(data/job-todos.md)" not in text
