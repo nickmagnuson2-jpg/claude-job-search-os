@@ -3,7 +3,7 @@ name: checkout
 description: End-of-day close-out — writes daily log, surfaces tomorrow's top 3 priorities, optional reflection prompt. Bookend to /standup.
 argument-hint: ""
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Glob(output/**), Write(data/job-todos-daily-log.md), Write(data/job-todos.md), Bash(python3 tools/todo_daily_metrics.py:*), Bash(python3 tools/granola_cli.py:*), Bash(find:*), Bash(grep:*), Bash(bash tools/backup-data.sh:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/ask_capture.py backfill:*), TaskList
+allowed-tools: Read(*), Glob(data/*), Glob(output/**), Write(data/job-todos-daily-log.md), Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py:*), Bash(python3 tools/todo_daily_metrics.py:*), Bash(python3 tools/granola_cli.py:*), Bash(find:*), Bash(grep:*), Bash(bash tools/backup-data.sh:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/ask_capture.py backfill:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py:*), Skill(follow-up), TaskList
 ---
 
 # Checkout — End-of-Day Close-Out
@@ -33,6 +33,7 @@ Parse the JSON output. The script reads all source files and returns:
 - `metrics{}` — streak, this_week, last_7, last_30, all_time, avg_per_day, overdue_trend, labels. Every count that includes today takes today as the larger of today's log entry and the todo file's completions, so today counts before Step 3 writes the entry. The Overdue arrow reads today's overdue count from the todo file the same way. Limit: on a single run, todos closed after Step 1 (e.g. by Step 4b) are not in today's numbers; a second /checkout the same day picks them up, and a run between midnight and the 04:00 rollover leaves them to the next day's run. `labels{}` names each metric's window; print those labels.
 - `pipeline_snapshot{}` — **BUCKETED**: `{ active_process: [], evaluation_backlog: [], terminal: [] }`. Use `active_process` for the displayed snapshot. `evaluation_backlog` is the "To Evaluate / To Apply / Researching" surface (count it, don't list it). `terminal` is Closed/Rejected/Withdrawn/Skipped/Archived (don't display).
 - `networking_activity[]` — contacts with pending todos (separator rows filtered)
+- `upcoming_scheduled[]`: interviews, screens and calls parsed from the pipeline Next-Action column for the next 3 days, each `{ company, role, date, days_until, is_event, stage, ... }`. Step 5a reads it.
 - `substantive_work{}` — `{ outputs_today, outputs_by_entity{}, outputs_paths_by_entity{}, reflections_today, reflections_paths[], memories_today, memories_names[], inbox_entries_today }`. **Treat this as a first-class progress signal**, not optional decoration — heavy work-up days (deep reviews, agent runs, memory captures, drafts) show up here when `completed_today` undercounts them.
 - `shipped_today{}` — `{ available, items: [{sha, time, pr, branch, title}], ref, fresh, as_of, fetch_error, reason }`: every first-parent commit on `origin/main` in the logical day (04:00 to 04:00), in landing order, merged PRs with number, branch and title, direct pushes with `pr: null`. **`available: false` is never "nothing shipped"**: render `Shipped to main: unavailable (<reason>)`. The script does not fetch by default (the SSH key prompts for Touch ID), so when `fresh` is false add `(origin/main as of <as_of>)`: a PR merged on GitHub after that time is not in the list yet. If `ref` is `main`, there is no remote; say so. Origin 2026-11-03: five PRs merged and the checkout showed none, because System Changes reads only `docs/CHANGELOG.md`.
 - `waiting_to_merge{}` — `{ available, items: [{branch, last_commit, ahead}], older_count, ref, reason }`: local branches not merged into `ref` (same ref as `shipped_today`) with a commit in the last 7 calendar dates. `ahead` is `null` when its count could not be read: render "ahead unknown". **`available: false` is never "nothing waiting"**: render `Waiting to merge: unavailable (<reason>)`. Work held for review lives here, not in open PRs (2026-11-03: zero open PRs, five branches from that day waiting on next-day reviews). List the items; give `older_count` as one number.
@@ -41,14 +42,12 @@ Parse the JSON output. The script reads all source files and returns:
 
 Also read separately (not covered by the metrics script):
 - **Workstreams moved since the morning `/standup`:** run `PYTHONIOENCODING=utf-8 python3 tools/workstream_state.py --json` and read `summary.names` with each row's `previous` and `value`. A name whose row is `typed` (no probe, so no `previous` or `value`) renders as `[name]: typed, no probe`. **Never acknowledge here**: `/standup` owns the ack, so "moved" means moved since the user last saw it. If `/standup` did not run today, say the comparison spans more than a day. A row in `error` is shown, never dropped.
-- `data/weekly-review-log.md` — for tomorrow's top 3 cross-reference (Step 6). Since 2026-10-29 its newest entry is written by Monday's `/standup` (Step 2w); `/weekly-review` was deleted.
+- `data/weekly-review-log.md`: for tomorrow's top 3 cross-reference (Step 5). Monday's `/standup` (Step 2w) writes its newest entry.
 - `data/reflections/_longitudinal.md` (if present) — read the TOP entry only (newest). Surface 1-2 headline lines from its three axes (thinking patterns / decision biases / communication tendencies) as the longitudinal read in the checkout summary. This is the `/my-world` deep-pass output; skip silently if the file does not exist.
 
-### Step 1b: (Deprecated — now in todo_daily_metrics.py)
+### Step 1b: Heavy work-up signal
 
-The artifact scan is now part of the Step 1 metrics script. The `substantive_work` field returns the same data the bash find commands used to produce: outputs by entity, reflection paths, memory names, inbox entries today. Use that directly. No separate `find` invocations needed.
-
-Heavy-work-up signal: if any entity has 3+ files modified today (`substantive_work.outputs_by_entity[entity] >= 3`), list the files individually from `substantive_work.outputs_paths_by_entity[entity]`. Otherwise just show the count.
+The artifact counts come from `substantive_work` in the Step 1 output; do not run `find` for them. If any entity has 3+ files modified today (`substantive_work.outputs_by_entity[entity] >= 3`), list the files individually from `substantive_work.outputs_paths_by_entity[entity]`. Otherwise just show the count.
 
 ### Step 2: Check for Existing Entry
 
@@ -152,8 +151,8 @@ Before computing Tomorrow's Top 3, sweep for `Pending` todos whose trigger event
 
 Patterns to sweep (run each in parallel, treat absent matches as no-op):
 
-1. **Call-prep todos with debrief evidence:** for each file in `coaching/progress/$(PYTHONIOENCODING=utf-8 python3 tools/todo_read.py --logical-date)-*.md`, extract the slug from the filename and run `tools/todo_write.py done "<slug> call"`. Report any closures.
-2. **Morning-starter read todo:** if `data/workbooks/_morning-starter-<D>.md` exists, where D is `$(PYTHONIOENCODING=utf-8 python3 tools/todo_read.py --logical-date)`, run `tools/todo_write.py done "READ FIRST: data/workbooks/_morning-starter-<D>.md"`. If status is "No task found," skip (already closed by `/standup`). If "ok," report closure.
+1. **Call-prep todos with debrief evidence:** for each file in `coaching/progress/$(PYTHONIOENCODING=utf-8 python3 tools/todo_read.py --logical-date)-*.md`, extract the slug from the filename and run `PYTHONIOENCODING=utf-8 python3 tools/todo_write.py done "<slug> call"`. Report any closures.
+2. **Morning-starter read todo:** if `data/workbooks/_morning-starter-<D>.md` exists, where D is `$(PYTHONIOENCODING=utf-8 python3 tools/todo_read.py --logical-date)`, run `PYTHONIOENCODING=utf-8 python3 tools/todo_write.py done "READ FIRST: data/workbooks/_morning-starter-<D>.md"`. If status is "No task found," skip (already closed by `/standup`). If "ok," report closure.
 3. **Print-before-call todos:** if a `Print [Company] [doc] PDF before [Person] call` todo exists and the corresponding call file exists in `coaching/progress/<D>-*.md` (D as above, the logical date), close it.
 
 Display closures under `#### System Changes` in the checkout summary as: `Auto-closed N prep todo(s): [task fragments]`.
@@ -235,12 +234,12 @@ Scan the day's work for milestone-level wins worth logging to `data/accomplishme
 
 **Inputs (all from Step 1 — no new reads):** `substantive_work` (outputs, memories, reflections, inbox), the day's `#### System Changes`, and any win-shaped reflection in `substantive_work.reflections_paths`.
 
-**The milestone bar (apply strictly — default to ZERO candidates).** `data/accomplishments.md` holds *milestone-level job-search-PROCESS wins* — the kind worth a retro or a LinkedIn post. It is NOT a daily-task log and NOT career-history. A candidate qualifies ONLY if it clears all three:
+**The milestone bar.** `data/accomplishments.md` holds milestone-level job-search process wins, the kind worth a retro or a LinkedIn post. It is not a daily-task log and not career history. A candidate qualifies only if it clears all three:
 1. **Milestone, not maintenance.** A landed onsite, a shipped dossier/artifact, a new system or capability that compounds, a relationship ladder built — not "wrote a log entry," "fixed a hook," "triaged todos."
 2. **Process win, not career-history.** About the *search* (or a builder-credibility asset for it), not a resume bullet (those live in `data/projects/`).
 3. **Stands on its own a week from now.** If it reads as routine in seven days, it is daily work, not an accomplishment.
 
-**Anti-inflation is the whole point.** Most days produce ZERO accomplishment candidates — that is the correct, common output. A heavy build day is still usually maintenance. Propose at most 1-2. When unsure, do NOT propose; the silent-failure probe and `/remember` remain the catch-alls. Never auto-write — logging routine work as wins corrupts the retro substrate (CLAUDE.md "never inflate").
+Most days have no candidate, and a heavy build day is usually maintenance. Propose at most 2, and only ones that clear all three tests; when unsure, leave it out (the silent-failure probe and `/remember` still catch it). Never auto-write: logging routine work as wins corrupts the retro record (CLAUDE.md "never inflate"). Origin: 2026-06-13, the commonplace-book launch was a compounding win that was captured only because the user mentioned it after the silent-failure probe; this step proposes from the day's artifacts so a win does not depend on recall (the user's call, 2026-06-13).
 
 **De-dupe:** read the top entries of `data/accomplishments.md` and skip anything already logged today or already proposed this session.
 
@@ -254,6 +253,8 @@ PYTHONIOENCODING=utf-8 python3 tools/remember_apply.py \
 Match the file's entry style: a `What landed:` / `Why it matters:` / `Source:` body. The script writes a bare `## YYYY-MM-DD` header with the title on the next line; after writing, merge them into `## YYYY-MM-DD: <title>` to match the existing entries (sibling-format drift observed 2026-06-13). Wait for explicit approval before writing; if the user declines or edits the wording, honor that verbatim.
 
 ### Step 4f: Resolve day context BEFORE any cadence or displacement line (mandatory)
+
+Run the `date` check and classify the day before Step 3 writes the log entry, so the day context goes into that entry (add a `Day context:` line under the entry's date heading); the State Audit (Step 4c), the Progress block and Tomorrow's Top 3 also depend on it.
 
 Run `date "+%A %Y-%m-%d"` and classify the day: **working day**, **weekend**, **holiday**
 (name it), or **holiday weekend**. Render it on the `**Day context:**` line of the summary.
@@ -281,7 +282,7 @@ On a non-working day:
   compliance to on his own time.
 
 **Also check the session boundary, not just the calendar boundary.** `/checkout` metrics are
-date-bounded. Since 2026-10-29 (todo #31) a run before 04:00 local targets the previous day
+date-bounded. A run before 04:00 local targets the previous day
 (`tools/todo_read.py --logical-date`, used by the Step 1 command and every daily tool's
 default), so a late checkout lands on the day it closes. A session that runs past 04:00 is
 still split.
@@ -300,7 +301,11 @@ From the current Active to-dos in `data/job-todos.md`, rank tomorrow's top 3:
 
 **Step 5a — Pin imminent scheduled events FIRST (mandatory).** Before ranking todos, read `upcoming_scheduled[]` from the Step 1 metrics output. These are interviews/screens/calls parsed from the pipeline **Next-Action** column within the next 3 days — they live in free text, not dated todos, so the todo ranker is blind to them. **Any entry with `is_event: true` is a fixed commitment and outranks every todo: it takes Top-3 slot #1 (earliest date first).** Show it as `[Company] [role] — [event] ([date], [days_until]d)`. A `false` entry (a dated follow-up) is a strong candidate but doesn't auto-pin. If `upcoming_scheduled` is empty, skip and rank from todos only. Origin: a next-day interview sat in the pipeline Next-Action and was invisible to both /standup and /checkout — see `memory/feedback_surface_scheduled_events_in_ranking.md`.
 
-**Step 5b — Reconcile against recent intel before surfacing any "reach out / apply / warm-intro" todo.** If a candidate todo is an outbound action toward a named entity, check `networking_activity[]` (and the pipeline Next-Action) for that entity's most recent touch. If a touch within ~the last few days already covers it (e.g. the warm-intro message was already sent), DO NOT surface the redundant action — surface the actual next move (await reply / nudge on its gate date) or drop it. Generic-stale pipeline stage ("To Apply") must not override specific-recent networking reality. This is the `[[feedback_reconcile_stale_gate_against_specific_intel]]` pattern at the Top-3 surface. Origin 2026-06-11: surfaced a "reach out to [contact] re [company]" warm-intro action when that reach-out had been logged the day before.
+**Step 5b: Reconcile against recent intel before surfacing any "reach out / apply / warm-intro" todo.** If a candidate todo is an outbound action toward a named entity, check `networking_activity[]` (and the pipeline Next-Action) for that entity's most recent touch. If a touch within ~the last few days already covers it (e.g. the warm-intro message was already sent), DO NOT surface the redundant action; surface the actual next move (await reply / nudge on its gate date) or drop it. Generic-stale pipeline stage ("To Apply") must not override specific-recent networking reality. This is the `[[feedback_reconcile_stale_gate_against_specific_intel]]` pattern at the Top-3 surface. Origin 2026-06-11: surfaced a "reach out to [contact] re [company]" warm-intro action when that reach-out had been logged the day before.
+
+#### Step 5b.1: Search Gmail for an unlogged reply before surfacing a follow-up todo
+
+For each follow-up todo that is a Top-3 candidate, search Gmail for an inbound reply from that person since the last outbound (`PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py --all-mail --search "from:<their address> after:<YYYY/MM/DD>"`). Take the address from that person's row in `data/networking.md` (`grep -i "<name>" data/networking.md`; this targeted read is allowed despite the no-re-read rule in Step 1), and write the last outbound date with slashes. With no address on file, search `from:"<First Last>"` instead. If the command exits non-zero, say "Gmail check failed: <error>" beside that follow-up and keep it; never read a failure as "no reply". `networking_activity[]` holds only what was logged, and a reply nobody logged makes the follow-up wrong. If a reply is found, do not surface the follow-up. Surface the reply instead, and offer to draft the answer with `/follow-up <person>`, which reads the thread and drafts under the voice gates. Never draft the reply inline. Origin: swarm lesson output/lessons-1202/lessons.jsonl:2.
 
 **Ranking logic (todos, after the pins above):**
 1. Overdue items first (due date < today, status ≠ Done/Withdrawn)
@@ -309,7 +314,7 @@ From the current Active to-dos in `data/job-todos.md`, rank tomorrow's top 3:
 4. Low priority, earliest due date (rarely surfaces unless nothing higher)
 
 **Cross-reference with this week's priorities:**
-- Read the most recent Top 5 from `data/weekly-review-log.md`: the newest `#### Top 5 Priorities for Coming Week` section (this exact heading; Monday's `/standup` Step 2w writes it, and entries from the deleted `/weekly-review` used the same one).
+- Read the most recent Top 5 from `data/weekly-review-log.md`: the newest `#### Top 5 Priorities for Coming Week` section (this exact heading, which Monday's `/standup` Step 2w writes).
 - **Use it only if it is this week's.** The entry's `### Week of YYYY-MM-DD` header must name this week's Monday. If the newest entry is from an earlier week, treat it as no entry (see Edge Cases: say so in one line); never star last week's priorities.
 - For each item in the Top 5 that hasn't been completed (not in the Done section of today's log), annotate it in the top 3 list if it matches — add `(⭐ weekly priority)`.
 
@@ -392,11 +397,11 @@ Anything to capture? Run `/remember "..."` for insights, contacts, or decisions 
 
 **On the silent-failure probe (Step 6 close):** this is an open-ended, reflective human prompt, not another automated scan. Step 4c audits *known* surfaces (stuck tasks, overdue todos, stalled pipeline); this probe catches what no structured audit can see because the system was never told about it. Ask it plainly, then stop and let the user answer. Don't pre-fill guesses, don't turn it into a checklist. If the user names something, route it via `/remember`, the relevant write script, or the right skill.
 
-**On the accomplishments check (Step 4e / Step 6):** evidence-grounded by design (the user's call, 2026-06-13) — checkout proposes from the day's real artifacts so a win isn't lost to faulty recall. Distinct from the silent-failure probe in valence (wins, not gaps) and method (grounded proposal, not open-ended). But the milestone bar is strict and ZERO candidates is the common, correct output: do NOT manufacture a win to fill the section, and never auto-log. Origin: 2026-06-13 — the commonplace-book launch was a genuine compounding win that only got captured because the user volunteered it after the silent-failure probe; this step makes that capture structural without turning every build into an "accomplishment." Composes with the `accomplishments.md` boundary (milestone-level process wins, not daily tasks) and CLAUDE.md "never inflate."
+**On the accomplishments check (Step 4e / Step 6):** it differs from the silent-failure probe in valence (wins, not gaps) and method (a proposal grounded in the day's artifacts, not an open question). The milestone bar and the origin are in Step 4e.
 
-### Step 6a: Capture today's chat-box answers (mandatory until the ask_capture hook is live, non-blocking)
+### Step 6a: Capture today's chat-box answers (mandatory, non-blocking)
 
-Run before Step 7, so the backup includes what it adds. Every question put to the user in the chat box and their answer becomes one row in `data/run-manifest/asks.jsonl`, which the decision ladder reads (`decision_write.py check`). Until the PostToolUse hook staged in `output/overnight-112926b/S6-staging/` is installed, this backfill is the only capture: from 11-16 to 11-28, 229 chat-box questions were asked while the queue held 56 entries, and none of the 20 answers that went against the recommended option was queued. After the hook is live, keep running it, because it also catches answers the hook missed. It adds nothing twice: rows are keyed by session, tool call and question index.
+Run before Step 7, so the backup includes what it adds. Every question put to the user in the chat box and their answer becomes one row in `data/run-manifest/asks.jsonl`, which the decision ladder reads (`decision_write.py check`). Run it on every checkout, whether or not the PostToolUse hook staged in `output/overnight-112926b/S6-staging/` is installed: the backfill also catches answers the hook missed. It adds nothing twice: rows are keyed by session, tool call and question index.
 
 ```bash
 PYTHONIOENCODING=utf-8 python3 tools/ask_capture.py backfill

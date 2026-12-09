@@ -3,7 +3,7 @@ name: prep-interview
 description: One-command interview prep package — question mapping, company context digest, and tactics/logistics — saved as a single output document
 argument-hint: <company> [role] [context]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Glob(output/**), Glob(coaching/**), Write(output/**), Write(data/job-todos.md), Bash(python3 tools/pipe_write.py:*), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(ls:*), Skill(granola-pull)
+allowed-tools: Read(*), Glob(data/*), Glob(output/**), Glob(coaching/**), Write(output/**), Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py add:*), Bash(python3 tools/pipe_write.py:*), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(ls:*), Skill(granola-pull)
 ---
 
 # Prep Interview — One-Command Interview Prep Package
@@ -73,7 +73,8 @@ Research about the company is not evidence about the interview. The recruiter or
 1. **List every call already held with this company.** Check, in this order: `ls data/voice-corpus/granola/*<slug>*.md` (raw transcripts, the `/granola-pull` path), `ls coaching/progress/*<slug>*.md` (debriefs), the `## YYYY-MM-DD` entries in `data/company-notes/<slug>.md`, and this company's rows in `data/networking.md`. If a call is known but no transcript is on disk, pull it with `/granola-pull` before going on. If `/granola-pull` is not installed, ask the user to paste the transcript (or point to it) and save it as `/debrief` Step 1 does; never skip the call. Print the list, one line per call: date, who, file read (or "no transcript, <reason>").
 2. **Read each transcript or email that describes the process**: format, number and order of rounds, interviewer roles, case or no case, what is being evaluated. Quote the lines verbatim.
 3. **Instructions that live only in Gmail, a DM or a screenshot are saved to `output/<slug>/MMDDYY-process-instructions.md` first, as quoted process lines only:** each line verbatim as a `>` quote, with its sender and date above it. Leave out the greeting, `Subject:` line and sign-off; the file is a record of the process, not a copy of the email (`check_email_via_skill.py` blocks email-shaped writes outside the draft archives). If none are on disk or findable, ask the user where the process was described before choosing any drill content. Do not build a drill plan from company research alone.
-4. **Carry it forward.** The verbatim process lines go into the prep doc's first section (the `Process source` row and `### Governing Instructions` block under At a Glance), and into the Agent 1 and Agent 3 prompts as fixed facts. When the process lines and the research disagree on what will be asked, the process lines win, and the doc says so.
+4. **Check every name in a reused question against the newest source.** Before reusing a question or a suggested ask from a prior debrief, check each person named in it against the newest dossier, intro email or networking row for that company; a debrief can carry a name that a later source corrected. Origin: swarm lesson output/lessons-1202/lessons.jsonl:55.
+5. **Carry it forward.** The verbatim process lines go into the prep doc's first section (the `Process source` row and `### Governing Instructions` block under At a Glance), and into the Agent 1 and Agent 3 prompts as fixed facts. When the process lines and the research disagree on what will be asked, the process lines win, and the doc says so.
 
 Origin: skills-maintenance row SM-16 (a recruiter's description of the round format was not read before the drill plan was built; separately, a take-home brief existed only in email).
 
@@ -89,7 +90,7 @@ Read the following in parallel — skip any that don't exist:
 2b. Interviewer dossier — `data/people/<slug>.md` (if the interviewer is known; slug = interviewer name lowercased, accents folded, spaces→hyphens) — synthesized relationship context (what they care about, pressure points, prior touchpoints, what the user owes them). Feeds the audience-fluency read (Step 1b C1) and the Agent 3 Live-Need Bridge block. Example: `data/people/jane-doe.md`.
 3. `data/profile.md`
 4. `data/professional-identity.md`
-5. **`coaching/coached-answers/`**, if present (a new clone has none until coaching sessions write them; skip if absent) — the directory, ALL of it. Glob `coaching/coached-answers/*.md` and read every match, plus `_backlog.md` to see what is NOT coached yet. These are the validated SPOKEN answers and they outrank `data/projects/*.md` for anything said out loud: they carry the reconciled numbers, the framing that survived a live rep, and a delivery note naming what already went wrong. **Read them BEFORE writing any proof into the doc, and carry a matched answer's delivery note into the prep verbatim.** An older single file, `coaching/coached-answers.md`, was merged into this directory and no longer exists. Origin: a prep doc shipped a proof framed from the project file while a validated coached version said the opposite, per `memory/feedback_coached_answers_has_two_surfaces.md`.
+5. **`coaching/coached-answers/`**, if present (a new clone has none until coaching sessions write them; skip if absent): the directory, ALL of it. Glob `coaching/coached-answers/*.md` and read every match, plus `_backlog.md` to see what is NOT coached yet. These are the validated SPOKEN answers: they carry the framing that survived a live rep and a delivery note naming what already went wrong. **`data/projects/*.md` is the source of truth for facts**: numbers, ownership verbs, titles, scope and dates. A coached answer wins a tie: where it agrees with the project file on the facts, or the project file is silent, use the coached wording. Where they disagree on a fact, the project file wins and the conflict goes in Consistency Warnings (Step 3b item 4). **Read them BEFORE writing any proof into the doc, and carry a matched answer's delivery note into the prep verbatim.** Origin: a prep doc shipped a proof framed from the project file while a validated coached version said the opposite, per `memory/feedback_coached_answers_has_two_surfaces.md`.
 6. `coaching/anti-pattern-tracker.md`, if present (`/debrief` seeds it from `examples/coaching/` on its first run)
 7. `coaching/pressure-points.md`, if present (skip if absent)
 8. `framework/answering-strategies/anti-patterns.md`
@@ -103,7 +104,7 @@ Also Glob `data/projects/*.md` to have project files available for question mapp
 
 If no company dossier was found (neither subfolder nor flat format):
 - Run 2 searches in parallel via Exa MCP (`mcp__exa__web_search_exa`) as primary; fall back to WebSearch only if Exa returns nothing. Exa outperformed web search on primary-source reach for company and interview research in an A/B comparison.
-  1. "[Company] recent news developments 2026" — recent developments
+  1. "news about [Company]'s developments in the last 12 months" (recent developments)
   2. "[Company] [role] interview process Glassdoor first-person" — interview-specific info (this query type is exactly the Glassdoor/paywalled class WebFetch tends to 403 on)
 - Use the results to construct a minimal company context.
 - Note prominently in the output: "⚠️ No dossier found for [Company] — prep is based on quick Exa search. For deeper prep, run `/research-company "[Company]"` first."
@@ -124,6 +125,8 @@ Before launching agents, verify consistency between the data sources loaded in S
 3. **Coached answers vs. professional-identity.md:** If both exist, verify:
    - Strengths claimed in coached answers align with those in professional-identity.md
    - Career direction framing is consistent
+
+4. **Coached answers vs. data/projects/*.md facts (mandatory):** for every coached answer the prep will use, compare each fact (numbers, ownership verbs such as "I set", "I owned", "I led", titles, scope, dates) with the same claim in the project file. Where they differ (for example "I set" against "helped define"), the project file wins and the conflict goes in Consistency Warnings. Agents read coached answers first, so the stronger wording reaches the interview unless this step compares the two. Origin: swarm lesson output/lessons-1202/lessons.jsonl:56.
 
 If inconsistencies are found, include a **Consistency Warnings** section in the output file (after the At a Glance table) listing each discrepancy with:
 - What conflicts (file A says X, file B says Y)
@@ -154,7 +157,7 @@ Pass to each agent:
 - **The governing instructions from Step 1c**, verbatim with their source files, tagged `[SUPPLIED: Step 1c, <file>]` as fixed facts. Agent 1 chooses question types from them before company research; Agent 3 builds format and logistics from them. "None found, the user confirmed" when Step 1c found none.
 - The candidate's key background points (from professional-identity.md and profile.md)
 - The CV used (if available)
-- The coached answers text (if available)
+- The coached answers text (if available). Any agent that states a number, ownership verb, title, scope or date taken from a coached answer marks it `[fact: check project file]`.
 - The anti-pattern tracker text (if available)
 - The company context (from dossier or web search results)
 - Their specific focus and output format instructions below
@@ -185,7 +188,7 @@ For a hiring manager: focus on behavioral STAR questions, strategic thinking, sp
 For a panel: mix of above plus role-specific technical/functional questions.
 Tailor to [Company]'s stage/industry/culture signals from the context.
 
-Step 2: For each question, check EVERY file in coaching/coached-answers/ and the project experience for a good answer. The coached directory outranks the project files for anything spoken.
+Step 2: For each question, check EVERY file in coaching/coached-answers/ and the project experience for a good answer. The project files are the source of truth for facts (numbers, ownership verbs, titles, scope, dates). A coached answer wins a tie: when it agrees with the project file on the facts, or the project file is silent, use the coached wording. When a coached answer states a number, ownership verb, title, scope or date, mark it `[fact: check project file]`; the orchestrator checks it against `data/projects/*.md` in Step 5 and the project file wins any disagreement.
 - If a strong coached answer exists: note the answer framework and key points to hit.
 - If a partial match exists (related but not exact): note what to adapt.
 - If no coached answer exists: flag as GAP.
@@ -319,7 +322,7 @@ The bridge and any story draft use ONLY details the user explicitly provided: th
 
 **What the doc supplies instead:** the raw components — their current role, what the work *actually* was (per the role-title rules in CLAUDE.md Hard Rules), and the seam to the target role. Frame it as a question: *"the bridge is X + Y — what does that sound like in your words?"* Then refine from their language.
 
-Two refinements, both learned the hard way:
+Two refinements from past drills:
 
 1. **Lead with a concrete ownable fact, not an abstraction.** "Operator at the intersection of strategy and implementation" is the tracked generic-self-description anti-pattern: it does not set the user apart. A concrete opener leads with a number or a named thing they actually did, then bridges. "Intersection of X and Y" buries the one differentiator only they can claim.
 2. **When the user is BLOCKED generating** (stuck on a concrete first sentence), give **2-3 concrete, disposable options to react to** — never one line to memorize. Plural options unblock without anchoring. The unlock is optionality plus a model of the shape, not a script.
@@ -340,8 +343,8 @@ Add this pre-call checklist item: "Count my clarifying questions before my first
 | [criterion / metric / rung / threshold] | [the noun, not the reasoning] |
 
 **Rules:**
-- **If a term needs more than eight words, it is not a criterion yet.** It is a mood, and the interviewer will spend the block discovering that.
-- Each definition must name **what is measured**, not why it matters. "<metric A> plus <metric B>" is a definition. "The outcome of those actions" is a rationale wearing a definition's clothes.
+- **If a term needs more than eight words, it is not a criterion yet.** It is undefined, and the interviewer will spend the block finding that out.
+- Each definition must name **what is measured**, not why it matters. "<metric A> plus <metric B>" is a definition. "The outcome of those actions" is a rationale, not a definition.
 - Rehearse them **aloud, as bare definitions** — not as arguments. The live failure is answering *why* when asked *what*.
 - Add the in-call governor to the checklist: *"Asked what something means → lead with the noun in under eight words, then stop. Rationale is the second sentence, only if they ask."*
 
@@ -506,6 +509,8 @@ Per `framework/interview-prep-discipline.md` F3, if present (the steps below are
 
 ### Step 5: Compile Output Document
 
+Before writing any proof, find every `[fact: check project file]` marker in every agent's output and check that fact against `data/projects/*.md`. Where they differ, use the project file's version and add the conflict to Consistency Warnings.
+
 After all 3 agents return, compile their outputs into a single document. Do not just concatenate — synthesize:
 - Ensure question mapping (Agent 1) and company context (Agent 2) don't repeat the same facts
 - Merge any overlapping anti-pattern warnings between Agent 1 and Agent 3 into one unified list
@@ -575,13 +580,13 @@ Do NOT auto-print without the user's confirmation. The offer is the closing beat
 
 ### Step 7: Add Debrief To-Do
 
-1. Read `data/job-todos.md`.
-2. Add a new to-do:
-   - **Task**: `Debrief after [Company] interview — run \`/debrief\``
-   - **Priority**: `High`
-   - **Due**: interview date (if known from context), otherwise today
-   - **Notes**: `From /prep-interview on [today's date]`
-3. Write updated file.
+Add the to-do through the writer, never by editing `data/job-todos.md`:
+
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/todo_write.py add "Debrief after [Company] interview: run /debrief" High "<YYYY-MM-DD>" "From /prep-interview on [today's date]"
+```
+
+Replace `<YYYY-MM-DD>` with the interview date when it is known. With no interview date, pass `--` (the writer reads it as no deadline; see Edge Cases). The writer stores whatever text it is given, so never pass the placeholder or a sentence.
 
 ### Step 7b: Advance Pipeline Stage (deterministic — only when this is a scheduled round)
 
@@ -698,9 +703,7 @@ Example output:
 > this call's anticipated format tag. Inject the behavior-change clause
 > directly.
 >
-> If no hypotheses are Promoted yet: skip this section. (At v1 launch
-> H1 is Active, not Promoted, so this section will likely be empty for
-> the first batch of calls.)
+> If no hypotheses are Promoted yet: skip this section.
 
 ## Section: Last Session's Focus
 
@@ -756,5 +759,5 @@ From 2026-03-04 Acme AI / hiring-manager debrief:
 - **No coached answers file**: Skip coached answer cross-referencing. Note the gap in all question mapping entries.
 - **No company dossier and web search fails**: Proceed with whatever context is available from the pipeline and profile. Flag prominently.
 - **Agent fails**: Proceed with remaining agents' data. Note which section is thin.
-- **No interview date provided**: Omit date from output. Set debrief to-do due date as "—" (no deadline).
+- **No interview date provided**: Omit date from output. Pass `--` as the debrief to-do's due date (no deadline), as Step 7 says.
 - **Multiple pipeline entries for same company**: If role was specified, use the matching one. If not, use the most recently updated entry. Note which entry was matched.
