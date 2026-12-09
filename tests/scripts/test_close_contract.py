@@ -488,7 +488,7 @@ def test_rulings_close_with_no_kind_reopens_as_due(kind):
     assert checks == [{"lane": "rulings", "ref": "questions.jsonl:Q1", "kind": None,
                        "class": "unclassified",
                        "reasons": ["a rulings close names no close kind (RULING Q136)"]}]
-    ll._apply_contract(records, checks)
+    ll._apply_contract(records, REPO_ROOT, REPO_ROOT)
     assert records[0]["due"] is True
     assert records[0]["evidence"] == "contract: a rulings close names no close kind (RULING Q136)"
 
@@ -1204,12 +1204,16 @@ def test_overlay_reopens_exactly_what_the_dry_run_and_close_defects_reopen(world
     assert [r["due"] for r in on["records"]] == want
 
 
-@pytest.mark.parametrize("shape", ["fewer-checks", "more-checks", "other-order"])
-def test_overlay_refuses_checks_that_do_not_pair_with_the_closes(world, shape):
-    recs = (_shared_ref_records(world, "lessons-2", ("pass",))
-            + _shared_ref_records(world, "friction", ("fail",)))
-    checks = ll.contract_check(recs, world["root"], world["mem"])
-    checks = {"fewer-checks": checks[:1], "more-checks": checks + checks[:1],
-              "other-order": checks[::-1]}[shape]
-    with pytest.raises(ValueError, match="do not pair"):
-        ll._apply_contract(recs, checks)
+def test_overlay_judges_the_records_it_is_given_not_a_check_list(world):
+    """Codex switch-on r2 F1: _apply_contract took a check list from its caller and could
+    only test that list's shape (count, (lane, ref), then index). A check list computed over a
+    DIFFERENT record list of the same shape passed, and its verdicts were written onto these
+    records. The overlay now computes its checks from the records it is given, so no check
+    list can be passed in, and each record reads by its own close."""
+    failing = _shared_ref_records(world, "lessons-2", ("fail",))
+    passing = _shared_ref_records(world, "lessons-2", ("pass",))
+    ll._apply_contract(passing, world["root"], world["mem"])
+    assert passing[0]["due"] is False and passing[0]["disposition"] != ll.DISPOSITION_OPEN
+    ll._apply_contract(failing, world["root"], world["mem"])
+    assert failing[0]["due"] is True
+    assert failing[0]["evidence"].startswith("contract: ")

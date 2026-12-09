@@ -1155,20 +1155,19 @@ def contract_check(records: list[dict], repo_root: Path, memory_dir: Path) -> li
     return out
 
 
-def _apply_contract(records: list[dict], checks: list[dict]) -> None:
+def _apply_contract(records: list[dict], repo_root: Path, memory_dir: Path) -> None:
     """The reader check: a close that fails the contract reads as due with its reason; a close
     that passes reads as its class (promoted, memory, pointer, terminal, unclassified).
 
-    `checks` is contract_check(records): one entry per closed record, in order. Each check is
-    paired with its own close by position, never by ref: a ref is not unique (lessons-2
-    `lessons.md:<date>`, friction `surface:date`), and keyed by ref every row of a ref took the
-    last row's verdict (swarm-120726a S1, 2026-12-08). Checks that do not pair are refused."""
+    The checks are computed here, from `records` itself, and never taken from a caller:
+    contract_check returns one entry per closed record of the list it is given, in that list's
+    order, so each check pairs with its own close by construction. A ref is not unique
+    (lessons-2 `lessons.md:<date>`, friction `surface:date`), so keyed by ref every row of a ref
+    took the last row's verdict (swarm-120726a S1, 2026-12-08); a caller-supplied check list
+    could only be tested for shape, and one computed over a different list of the same shape
+    passed and wrote its verdicts here (Grok switch-on r1 F2, Codex r2 F1)."""
     closed = [r for r in records if r.get("_close")]
-    if len(closed) != len(checks) or any(
-            (r["lane"], r["ref"]) != (c["lane"], c["ref"]) for r, c in zip(closed, checks)):
-        raise ValueError(f"contract checks do not pair with the closed records: {len(checks)} "
-                         f"checks for {len(closed)} closes, or not in the same order")
-    for r, c in zip(closed, checks):
+    for r, c in zip(closed, contract_check(closed, repo_root, memory_dir)):
         if c["reasons"]:
             r["disposition"], r["due"] = DISPOSITION_OPEN, True
             r["evidence"] = "contract: " + "; ".join(c["reasons"])
@@ -1504,7 +1503,7 @@ def collect(repo_root: Path, memory_dir: Path, *, contract: bool | None = None) 
     records = _read_all(repo_root, memory_dir)
     on = CONTRACT_READER if contract is None else contract
     if on:
-        _apply_contract(records, contract_check(records, repo_root, memory_dir))
+        _apply_contract(records, repo_root, memory_dir)
     for r in records:
         r.pop("_close", None)
     return _summarize(records, repo_root, memory_dir, on)
