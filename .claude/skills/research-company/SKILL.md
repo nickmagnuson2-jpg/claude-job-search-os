@@ -768,6 +768,8 @@ Then offer print:
 
 Do NOT auto-print without the user's confirmation.
 
+After writing the file, rerun the Step 6.1 role-title check on its Preparation Notes and Suggested To-Dos sections, and fix any line it flags in place.
+
 ### Step 9: Display Summary
 
 After writing the file, display a concise summary to the user. This is derived directly from the Executive Summary — do not duplicate effort:

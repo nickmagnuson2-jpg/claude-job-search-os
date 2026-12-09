@@ -3,7 +3,7 @@ name: checkout
 description: End-of-day close-out — writes daily log, surfaces tomorrow's top 3 priorities, optional reflection prompt. Bookend to /standup.
 argument-hint: ""
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Glob(output/**), Write(data/job-todos-daily-log.md), Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py:*), Bash(python3 tools/todo_daily_metrics.py:*), Bash(python3 tools/granola_cli.py:*), Bash(find:*), Bash(grep:*), Bash(bash tools/backup-data.sh:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/ask_capture.py backfill:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py:*), Skill(follow-up), TaskList
+allowed-tools: Read(*), Glob(data/*), Glob(output/**), Write(data/job-todos-daily-log.md), Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py:*), Bash(tools/todo_write.py:*), Bash(python3 tools/todo_write.py:*), Bash(python3 tools/todo_daily_metrics.py:*), Bash(python3 tools/granola_cli.py:*), Bash(find:*), Bash(grep:*), Bash(bash tools/backup-data.sh:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/ask_capture.py backfill:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py:*), Skill(follow-up), TaskList
 ---
 
 # Checkout — End-of-Day Close-Out

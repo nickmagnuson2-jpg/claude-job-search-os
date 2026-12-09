@@ -240,6 +240,8 @@ def test_prep_interview_todo_due_is_a_date_not_a_sentence():
     assert '"<YYYY-MM-DD>"' in text
     assert "<interview date if known, otherwise today>" not in text
     assert "never pass the placeholder or a sentence" in text
+    assert "otherwise today's date" not in text
+    assert "pass `--`" in text
 
 
 def test_checkout_gmail_failure_is_not_no_reply():

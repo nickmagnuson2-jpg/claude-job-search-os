@@ -509,6 +509,8 @@ Per `framework/interview-prep-discipline.md` F3, if present (the steps below are
 
 ### Step 5: Compile Output Document
 
+Before writing any proof, find every `[fact: check project file]` marker in Agent 1's output and check that fact against `data/projects/*.md`. Where they differ, use the project file's version and add the conflict to Consistency Warnings.
+
 After all 3 agents return, compile their outputs into a single document. Do not just concatenate — synthesize:
 - Ensure question mapping (Agent 1) and company context (Agent 2) don't repeat the same facts
 - Merge any overlapping anti-pattern warnings between Agent 1 and Agent 3 into one unified list
@@ -584,7 +586,7 @@ Add the to-do through the writer, never by editing `data/job-todos.md`:
 PYTHONIOENCODING=utf-8 python3 tools/todo_write.py add "Debrief after [Company] interview: run /debrief" High "<YYYY-MM-DD>" "From /prep-interview on [today's date]"
 ```
 
-Replace `<YYYY-MM-DD>` with a date before running: the interview date when it is known, otherwise today's date from `date +%F`. The writer stores whatever text it is given, so never pass the placeholder or a sentence.
+Replace `<YYYY-MM-DD>` with the interview date when it is known. With no interview date, pass `--` (the writer reads it as no deadline; see Edge Cases). The writer stores whatever text it is given, so never pass the placeholder or a sentence.
 
 ### Step 7b: Advance Pipeline Stage (deterministic — only when this is a scheduled round)
 
@@ -757,5 +759,5 @@ From 2026-03-04 Acme AI / hiring-manager debrief:
 - **No coached answers file**: Skip coached answer cross-referencing. Note the gap in all question mapping entries.
 - **No company dossier and web search fails**: Proceed with whatever context is available from the pipeline and profile. Flag prominently.
 - **Agent fails**: Proceed with remaining agents' data. Note which section is thin.
-- **No interview date provided**: Omit date from output. Set debrief to-do due date as "—" (no deadline).
+- **No interview date provided**: Omit date from output. Pass `--` as the debrief to-do's due date (no deadline), as Step 7 says.
 - **Multiple pipeline entries for same company**: If role was specified, use the matching one. If not, use the most recently updated entry. Note which entry was matched.
