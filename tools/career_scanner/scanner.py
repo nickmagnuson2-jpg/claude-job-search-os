@@ -391,6 +391,17 @@ def _fact_drift(repo_root: Path, today) -> dict:
                 "today": today.isoformat(), "error": f"{type(e).__name__}: {e}"}
 
 
+def _score_into(role: dict, scoring_ctx: dict) -> None:
+    """Set a role's score the one way: score_role on fresh goals, None on stale ones
+    (target-drift-1106), and the demo note when ranked on the demo goals file (O7).
+    The scan's own roles and the merge's rescore of leftovers both call this."""
+    from tools.career_scanner.scorer import score_role
+    role["score"] = None if scoring_ctx["goals_stale"] else score_role(role, scoring_ctx)
+    if scoring_ctx.get("goals_demo"):
+        from tools.career_scanner.scorer import DEMO_NOTE
+        role["goals_note"] = DEMO_NOTE
+
+
 def scan_all_targets(repo_root: Path, dry_run: bool = False, today=None) -> dict:
     """Full pipeline: load targets -> fetch -> score -> dedup -> write the role queue.
 
@@ -403,7 +414,7 @@ def scan_all_targets(repo_root: Path, dry_run: bool = False, today=None) -> dict
         Summary dict with keys: total_fetched, new_roles, skipped_dupes,
         companies_scanned, roles (list of scored/deduped role dicts).
     """
-    from tools.career_scanner.scorer import score_role, load_scoring_context
+    from tools.career_scanner.scorer import load_scoring_context
     from tools.career_scanner.dedup import (
         load_seen, save_seen, split_new_and_standing)
     from tools.career_scanner.dedup import load_closed_entries, tag_previously_closed
@@ -474,7 +485,7 @@ def scan_all_targets(repo_root: Path, dry_run: bool = False, today=None) -> dict
             with _queue_lock(repo_root):
                 _write_role_queue_locked(repo_root, [], [], errors, drift=drift,
                                          location_filter=location_filter,
-                                         fit_overlay=fit_overlay)
+                                         fit_overlay=fit_overlay, scoring_ctx=scoring_ctx)
         return summary
 
     all_roles = []
@@ -501,10 +512,7 @@ def scan_all_targets(repo_root: Path, dry_run: bool = False, today=None) -> dict
     # Score all roles
     demo = bool(scoring_ctx.get("goals_demo"))
     for role in all_roles:
-        role["score"] = None if stale else score_role(role, scoring_ctx)
-        if demo:   # ranked on the demo goals file: every role says so (O7)
-            from tools.career_scanner.scorer import DEMO_NOTE
-            role["goals_note"] = DEMO_NOTE
+        _score_into(role, scoring_ctx)
 
     # Pipeline history (owner ruling, 2026-11-06), the SAME check /scan-jobs runs: every role is
     # labelled; the same role already active in the pipeline is a duplicate (counted in
@@ -585,7 +593,7 @@ def scan_all_targets(repo_root: Path, dry_run: bool = False, today=None) -> dict
         with _queue_lock(repo_root):
             _write_role_queue_locked(repo_root, truly_new, standing, errors, cuts, repeats,
                                      drift=drift, location_filter=location_filter,
-                                     fit_overlay=fit_overlay)
+                                     fit_overlay=fit_overlay, scoring_ctx=scoring_ctx)
             save_seen(repo_root, seen)
         if extra:  # a fetch that cannot report raw counts observed nothing to record
             _flag_empty_boards(repo_root, targets, raw_counts, today, summary, observed_at)
@@ -851,8 +859,15 @@ def _write_role_queue_locked(repo_root: Path, new_roles: list[dict],
                              repeats: list[dict] | None = None,
                              drift: dict | None = None,
                              location_filter: str | None = None,
-                             fit_overlay: str | None = None) -> Path:
-    """The merge itself. Caller MUST already hold _queue_lock."""
+                             fit_overlay: str | None = None,
+                             scoring_ctx: dict | None = None) -> Path:
+    """The merge itself. Caller MUST already hold _queue_lock.
+
+    `scoring_ctx` is the scan's scoring context. On fresh goals every carried-over
+    pending row with no score is scored with it (funnel-scan-1208): a stale-goals scan
+    leaves its roles unscored, and role_queue_read sorts unscored rows first, so they
+    sat ahead of every scored role at /standup until rescored by hand. A row that has a
+    score keeps it; a stale context, or none, scores nothing."""
     from tools.career_scanner.dedup import role_key
 
     # A pending role this scan holds back (R9: its company declined the user; or an exact repeat
@@ -873,6 +888,13 @@ def _write_role_queue_locked(repo_root: Path, new_roles: list[dict],
             role["previously_closed"] = tag
         if role_key(role) in labelled_now:   # the label reflects the pipeline as of THIS scan
             role["history"] = labelled_now[role_key(role)]
+    if scoring_ctx is not None and not scoring_ctx["goals_stale"]:
+        from datetime import datetime, timezone
+        stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        for role in pending:
+            if role.get("score") is None:
+                _score_into(role, scoring_ctx)
+                role["rescored_at"] = stamp
     have = {role_key(r) for r in pending}
     for role in new_roles:
         key = role_key(role)

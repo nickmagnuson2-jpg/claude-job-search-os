@@ -75,9 +75,33 @@ def scanned_today(repo_root: Path, now: datetime | None = None) -> str | None:
         return None
     if future:
         return None
-    if local.date() != now.date() or failures != 0:
+    if local.date() != now.date():
         return None
-    return f"queue already written today ({local.isoformat(timespec='minutes')}, 0 fetch failures)"
+    if failures == 0:
+        return f"queue already written today ({local.isoformat(timespec='minutes')}, 0 fetch failures)"
+    if _only_gone_boards(payload.get("fetch_failure_detail"), failures):
+        return (f"queue already written today ({local.isoformat(timespec='minutes')}); its "
+                f"{failures} fetch failure(s) are all HTTP 404, a board that is gone")
+    return None
+
+
+# The reason ashby.py, greenhouse.py and lever.py write when a board's API answers 404:
+# the board is gone, and it fails the same way on every run. Ashby's 404 whose hosted
+# board is live or unverified writes a different reason and keeps the catch-up. The 404
+# reasons generic.py and yc.py write differ too and are out of scope (funnel-scan-1208).
+GONE_BOARD_REASON = "HTTP 404"
+
+
+def _only_gone_boards(detail, failures: int) -> bool:
+    """True when every one of the queue's `failures` is a board that is gone.
+
+    Before funnel-scan-1208 any failure held the once-a-day skip open, so one board that
+    returned 404 on every run re-ran the scan at every catch-up slot, every day. A
+    detail list that is missing, malformed or does not match the count reads as "scan
+    again", as any other failure does."""
+    return (isinstance(detail, list) and len(detail) == failures and failures > 0
+            and all(isinstance(d, dict) and d.get("reason") == GONE_BOARD_REASON
+                    for d in detail))
 
 
 def main():
