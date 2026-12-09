@@ -43,13 +43,16 @@ MESSAGES = (
     "Pat Owner Magnuson,Riley Fox,2026-10-01 10:00:00 UTC,\"I'd love scoped pieces of work on a consulting project. Thanks for the note.\"\n"
     "Pat Owner Magnuson,Riley Fox,2026-09-30 10:00:00 UTC,\"I'd love scoped pieces of work on a consulting project. The consulting market is busy this quarter overall. Thanks again, I loved hearing about your consulting project.\"\n"
     "Riley Fox,Pat Owner Magnuson,2026-10-02 10:00:00 UTC,\"I have a consulting project for an independent contractor.\"\n"
+    "Sam Owner Magnuson,Riley Fox,2026-10-03 10:00:00 UTC,\"I am a relative sharing a surname and this is my sentence.\"\n"
 )
+PROFILE = "First Name,Last Name,Headline\nPat Owner,Magnuson,x\n"
 
 
 def make_repo(tmp_path: Path) -> Path:
     (tmp_path / "data/linkedin-export/2026-12-01").mkdir(parents=True)
     (tmp_path / "data/networking.md").write_text(NETWORKING, encoding="utf-8")
     (tmp_path / "data/linkedin-export/2026-12-01/messages.csv").write_text(MESSAGES, encoding="utf-8")
+    (tmp_path / "data/linkedin-export/2026-12-01/Profile.csv").write_text(PROFILE, encoding="utf-8")
     (tmp_path / "deny.txt").write_text("# header\nNorthwind\nAcme AI\n", encoding="utf-8")
     return tmp_path
 
@@ -307,3 +310,25 @@ def test_gate_clear_and_refusals(tmp_path):
     problems = rb.gate(root, bad, "Who to meet.", root / "deny.txt")
     assert any("pending: [ASK] Who to meet." in x for x in problems)
     assert rb.gate(root, root / "missing.md", ok, root / "deny.txt")
+
+
+def test_a_relative_with_the_same_surname_is_not_the_owner(tmp_path, capsys):
+    root = make_repo(tmp_path)
+    p = blurb(root, "I am a relative sharing a surname and this is my sentence.")
+    assert check(root, p, capsys=capsys)[0] == 2
+
+
+def test_an_export_with_no_profile_cannot_pass(tmp_path, capsys):
+    root = make_repo(tmp_path)
+    (root / "data/linkedin-export/2026-12-01/Profile.csv").unlink()
+    p = blurb(root, "The part I want is being there when the system launches.")
+    code, out = check(root, p, capsys=capsys)
+    assert code == 1 and "Profile.csv" in out["error"]
+    assert run(root, "mine", "subcontracting", capsys=capsys)[0] == 1
+
+
+def test_a_profile_with_no_name_cannot_pass(tmp_path, capsys):
+    root = make_repo(tmp_path)
+    (root / "data/linkedin-export/2026-12-01/Profile.csv").write_text("First Name,Last Name\n,\n", encoding="utf-8")
+    code, out = check(root, blurb(root, "Anything."), capsys=capsys)
+    assert code == 1 and "First Name" in out["error"]

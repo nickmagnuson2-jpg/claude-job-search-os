@@ -28,7 +28,8 @@ check a gate reads (CLAUDE.md enforcement tier: "a check a gate reads").
       fails on any pending sentence or remaining marker: nothing leaves with an open edit.
 
 The corpus: blockquoted bodies under outbound and two-way entries in data/networking.md,
-LinkedIn messages.csv rows sent by the owner, the "Me:" lines of any transcript passed with
+LinkedIn messages.csv rows whose FROM is exactly the account holder named in that export's
+Profile.csv (no Profile.csv is exit 1), the "Me:" lines of any transcript passed with
 --source, and any other --source file whole. A two-way blockquote can hold the other
 person's words too; that is a known width of the corpus, not a sentence-level attribution.
 
@@ -47,8 +48,6 @@ import json
 import re
 import sys
 from pathlib import Path
-
-OWNER_SURNAME = "Magnuson"  # messages.csv FROM column match for the owner's sends
 
 ROLE_TYPES = {
     "enterprise-deployment": r"deploy|forward[- ]deployed|legacy|way of working|adopt|implementation|AI[- ]native|build(ing)? with AI",
@@ -95,12 +94,35 @@ def networking_sends(path: Path) -> list[tuple[str, str, str]]:
     return out
 
 
+class CorpusError(Exception):
+    pass
+
+
+def export_owner(export_dir: Path) -> str:
+    """The account holder's full name from the export's own Profile.csv.
+
+    A substring match on a surname admitted other senders who share it as the owner
+    (cross-model review F1, 2026-12-09).
+    The FROM column is compared to this exact name, so no name is hard-coded here.
+    """
+    prof = export_dir / "Profile.csv"
+    if not prof.exists():
+        raise CorpusError(f"{export_dir}: messages.csv has no Profile.csv beside it, so the owner is unknown")
+    with open(prof, encoding="utf-8", newline="") as f:
+        row = next(csv.DictReader(f), None) or {}
+    name = f"{(row.get('First Name') or '').strip()} {(row.get('Last Name') or '').strip()}".strip()
+    if not name:
+        raise CorpusError(f"{prof}: no First Name / Last Name")
+    return name
+
+
 def linkedin_sends(root: Path) -> list[tuple[str, str, str]]:
     out = []
     for p in sorted(glob.glob(str(root / "data/linkedin-export/*/messages.csv"))):
+        owner = export_owner(Path(p).parent).lower()
         with open(p, encoding="utf-8", newline="") as f:
             for r in csv.DictReader(f):
-                if OWNER_SURNAME in (r.get("FROM") or ""):
+                if (r.get("FROM") or "").strip().lower() == owner:
                     out.append(((r.get("DATE") or "")[:10], (r.get("TO") or "")[:40],
                                 (r.get("CONTENT") or "").replace("\n", " ")))
     return out
@@ -126,7 +148,10 @@ def cmd_mine(root: Path, role_type: str, since: str | None) -> tuple[int, dict]:
         return 1, {"error": f"unknown role type {role_type!r}", "role_types": sorted(ROLE_TYPES)}
     pat = re.compile(ROLE_TYPES[role_type], re.I)
     rows, seen = [], set()
-    sends = networking_sends(root / "data/networking.md") + linkedin_sends(root)
+    try:
+        sends = networking_sends(root / "data/networking.md") + linkedin_sends(root)
+    except CorpusError as e:
+        return 1, {"error": str(e)}
     for date, who, body in sorted(sends, key=lambda t: t[0], reverse=True):
         if since and date < since:
             continue
@@ -216,7 +241,10 @@ def cmd_check(root: Path, blurb_file: Path, send: bool, approved_path: Path | No
     blurbs = parse_blurbs(raw)
     if not blurbs:
         return 1, {"error": "no blurbs found: expected '## ' sections with '> ' lines"}
-    corp = corpus(root, sources)
+    try:
+        corp = corpus(root, sources)
+    except CorpusError as e:
+        return 1, {"error": str(e)}
     if len(corp) < 200:
         return 1, {"error": "sent-message corpus is empty or near empty; check --repo-root"}
     approved = load_approved(approved_path)
