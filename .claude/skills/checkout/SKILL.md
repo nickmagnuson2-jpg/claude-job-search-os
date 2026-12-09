@@ -254,7 +254,7 @@ Match the file's entry style: a `What landed:` / `Why it matters:` / `Source:` b
 
 ### Step 4f: Resolve day context BEFORE any cadence or displacement line (mandatory)
 
-Run this step before Step 4c: the State Audit, the Progress block and Tomorrow's Top 3 all depend on its result.
+Run the `date` check and classify the day before Step 3 writes the log entry, so the day context goes into that entry; the State Audit (Step 4c), the Progress block and Tomorrow's Top 3 also depend on it.
 
 Run `date "+%A %Y-%m-%d"` and classify the day: **working day**, **weekend**, **holiday**
 (name it), or **holiday weekend**. Render it on the `**Day context:**` line of the summary.

@@ -752,7 +752,7 @@ Create the output directory `output/<slug>/` if needed, then write to `output/<s
 
 **Important:** The Raw Agent Outputs appendix must contain the **complete, unedited output** from each agent. Do not summarize, truncate, or reformat. The double `---` line before the appendix visually separates the authoritative dossier from the audit trail.
 
-After writing the file, and before any PDF in Step 8b, rerun the Step 6.1 role-title check on its Preparation Notes and on the `## Suggested To-Dos` section Step 7 adds at the end of the dossier (add that heading after the template's last section), and fix any line it flags in place.
+After writing the file, and before any PDF in Step 8b, rerun the Step 6.1 role-title check on its Preparation Notes and on the `## Suggested To-Dos` section Step 7 adds at the end of the dossier (add that heading just before the Raw Agent Outputs appendix), and fix any line it flags in place.
 
 ### Step 8b: Offer a PDF (optional)
 
