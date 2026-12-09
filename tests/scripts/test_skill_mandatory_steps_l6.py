@@ -193,7 +193,7 @@ STEP_PERMISSIONS = [
     ("checkout", "PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py --all-mail --search \"from:<their address> after:<YYYY/MM/DD>\"", "Bash(PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py:*)"),
     ("prep-interview", "PYTHONIOENCODING=utf-8 python3 tools/todo_write.py add", "Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py add:*)"),
     ("checkout", "`/follow-up <person>`", "Skill(follow-up)"),
-    ("checkout", "tools/todo_write.py done", "Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py:*)"),
+    ("checkout", "PYTHONIOENCODING=utf-8 python3 tools/todo_write.py done", "Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py:*)"),
 ]
 
 

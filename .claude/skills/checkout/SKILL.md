@@ -3,7 +3,7 @@ name: checkout
 description: End-of-day close-out — writes daily log, surfaces tomorrow's top 3 priorities, optional reflection prompt. Bookend to /standup.
 argument-hint: ""
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Glob(output/**), Write(data/job-todos-daily-log.md), Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py:*), Bash(tools/todo_write.py:*), Bash(python3 tools/todo_write.py:*), Bash(python3 tools/todo_daily_metrics.py:*), Bash(python3 tools/granola_cli.py:*), Bash(find:*), Bash(grep:*), Bash(bash tools/backup-data.sh:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/ask_capture.py backfill:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py:*), Skill(follow-up), TaskList
+allowed-tools: Read(*), Glob(data/*), Glob(output/**), Write(data/job-todos-daily-log.md), Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py:*), Bash(python3 tools/todo_daily_metrics.py:*), Bash(python3 tools/granola_cli.py:*), Bash(find:*), Bash(grep:*), Bash(bash tools/backup-data.sh:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/ask_capture.py backfill:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py:*), Skill(follow-up), TaskList
 ---
 
 # Checkout — End-of-Day Close-Out
@@ -151,8 +151,8 @@ Before computing Tomorrow's Top 3, sweep for `Pending` todos whose trigger event
 
 Patterns to sweep (run each in parallel, treat absent matches as no-op):
 
-1. **Call-prep todos with debrief evidence:** for each file in `coaching/progress/$(PYTHONIOENCODING=utf-8 python3 tools/todo_read.py --logical-date)-*.md`, extract the slug from the filename and run `tools/todo_write.py done "<slug> call"`. Report any closures.
-2. **Morning-starter read todo:** if `data/workbooks/_morning-starter-<D>.md` exists, where D is `$(PYTHONIOENCODING=utf-8 python3 tools/todo_read.py --logical-date)`, run `tools/todo_write.py done "READ FIRST: data/workbooks/_morning-starter-<D>.md"`. If status is "No task found," skip (already closed by `/standup`). If "ok," report closure.
+1. **Call-prep todos with debrief evidence:** for each file in `coaching/progress/$(PYTHONIOENCODING=utf-8 python3 tools/todo_read.py --logical-date)-*.md`, extract the slug from the filename and run `PYTHONIOENCODING=utf-8 python3 tools/todo_write.py done "<slug> call"`. Report any closures.
+2. **Morning-starter read todo:** if `data/workbooks/_morning-starter-<D>.md` exists, where D is `$(PYTHONIOENCODING=utf-8 python3 tools/todo_read.py --logical-date)`, run `PYTHONIOENCODING=utf-8 python3 tools/todo_write.py done "READ FIRST: data/workbooks/_morning-starter-<D>.md"`. If status is "No task found," skip (already closed by `/standup`). If "ok," report closure.
 3. **Print-before-call todos:** if a `Print [Company] [doc] PDF before [Person] call` todo exists and the corresponding call file exists in `coaching/progress/<D>-*.md` (D as above, the logical date), close it.
 
 Display closures under `#### System Changes` in the checkout summary as: `Auto-closed N prep todo(s): [task fragments]`.

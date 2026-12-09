@@ -188,7 +188,7 @@ For a hiring manager: focus on behavioral STAR questions, strategic thinking, sp
 For a panel: mix of above plus role-specific technical/functional questions.
 Tailor to [Company]'s stage/industry/culture signals from the context.
 
-Step 2: For each question, check EVERY file in coaching/coached-answers/ and the project experience for a good answer. The project files are the source of truth for facts (numbers, ownership verbs, titles, scope, dates). A coached answer wins a tie: when it agrees with the project file on the facts, or the project file is silent, use the coached wording. When a coached answer states a number, ownership verb, title, scope or date, mark it `[fact: check project file]`; the orchestrator checks it against `data/projects/*.md` in Step 3b item 4 and the project file wins any disagreement.
+Step 2: For each question, check EVERY file in coaching/coached-answers/ and the project experience for a good answer. The project files are the source of truth for facts (numbers, ownership verbs, titles, scope, dates). A coached answer wins a tie: when it agrees with the project file on the facts, or the project file is silent, use the coached wording. When a coached answer states a number, ownership verb, title, scope or date, mark it `[fact: check project file]`; the orchestrator checks it against `data/projects/*.md` in Step 5 and the project file wins any disagreement.
 - If a strong coached answer exists: note the answer framework and key points to hit.
 - If a partial match exists (related but not exact): note what to adapt.
 - If no coached answer exists: flag as GAP.
