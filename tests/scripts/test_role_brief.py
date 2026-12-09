@@ -40,10 +40,10 @@ NETWORKING = f"""# Networking
 
 MESSAGES = (
     "FROM,TO,DATE,CONTENT\n"
-    "Pat Owner Magnuson,Riley Fox,2026-10-01 10:00:00 UTC,\"I'd love scoped pieces of work on a consulting project. Thanks for the note.\"\n"
-    "Pat Owner Magnuson,Riley Fox,2026-09-30 10:00:00 UTC,\"I'd love scoped pieces of work on a consulting project. The consulting market is busy this quarter overall. Thanks again, I loved hearing about your consulting project.\"\n"
+    "Pat Owner Magnuson,Riley Fox,2026-10-01 10:00:00 UTC,\"I'd love short, well-defined work on a consulting project. Thanks for the note.\"\n"
+    "Pat Owner Magnuson,Riley Fox,2026-09-30 10:00:00 UTC,\"I'd love short, well-defined work on a consulting project. The consulting market is busy overall. Thanks again, I loved hearing about your consulting project.\"\n"
     "Riley Fox,Pat Owner Magnuson,2026-10-02 10:00:00 UTC,\"I have a consulting project for an independent contractor.\"\n"
-    "Sam Owner Magnuson,Riley Fox,2026-10-03 10:00:00 UTC,\"I am a relative sharing a surname and this is my sentence.\"\n"
+    "Sam Owner Magnuson,Riley Fox,2026-10-03 10:00:00 UTC,\"I am another sender with the same surname and this is my sentence.\"\n"
 )
 PROFILE = "First Name,Last Name,Headline\nPat Owner,Magnuson,x\n"
 
@@ -110,7 +110,7 @@ def test_linkedin_rows_sent_by_others_are_not_the_owners(tmp_path, capsys):
     root = make_repo(tmp_path)
     p = blurb(root, "I have a consulting project for an independent contractor.")
     assert check(root, p, capsys=capsys)[0] == 2
-    p = blurb(root, "I'd love scoped pieces of work on a consulting project.")
+    p = blurb(root, "I'd love short, well-defined work on a consulting project.")
     assert check(root, p, capsys=capsys)[0] == 0
 
 
@@ -175,11 +175,11 @@ def test_allow_lifts_a_denylisted_name(tmp_path, capsys):
 def test_a_transcript_source_contributes_only_the_owners_lines(tmp_path, capsys):
     root = make_repo(tmp_path)
     t = root / "call.md"
-    t.write_text("Me: I'm looking for one-off projects in change management.\n"
-                 "Them: We pay a fixed share per scoped project.\n", encoding="utf-8")
-    assert check(root, blurb(root, "I'm looking for one-off projects in change management."),
+    t.write_text("Me: I'm looking for one-off projects in operations.\n"
+                 "Them: We bill by the week.\n", encoding="utf-8")
+    assert check(root, blurb(root, "I'm looking for one-off projects in operations."),
                  "--source", t, capsys=capsys)[0] == 0
-    assert check(root, blurb(root, "We pay a fixed share per scoped project."),
+    assert check(root, blurb(root, "We bill by the week."),
                  "--source", t, capsys=capsys)[0] == 2
 
 
@@ -235,7 +235,7 @@ def test_mine_filters_by_role_type_logistics_and_date(tmp_path, capsys):
     _, out = run(root, "mine", "founder-ops", "--since", "2026-01-01", capsys=capsys)
     assert out["count"] == 0
     _, out = run(root, "mine", "subcontracting", capsys=capsys)
-    assert any("scoped pieces of work" in r["sentence"] for r in out["sentences"])
+    assert any("short, well-defined work" in r["sentence"] for r in out["sentences"])
     assert not any(r["sentence"].startswith("Thanks") for r in out["sentences"])
 
 
@@ -253,7 +253,7 @@ def test_mine_drops_non_first_person_and_logistics_and_duplicates(tmp_path, caps
     root = make_repo(tmp_path)
     _, out = run(root, "mine", "subcontracting", capsys=capsys)
     texts = [r["sentence"] for r in out["sentences"]]
-    assert texts.count("I'd love scoped pieces of work on a consulting project.") == 1
+    assert texts.count("I'd love short, well-defined work on a consulting project.") == 1
     assert not any("consulting market is busy" in t for t in texts)
     assert not any(t.startswith("Thanks again") for t in texts)
 
@@ -312,9 +312,9 @@ def test_gate_clear_and_refusals(tmp_path):
     assert rb.gate(root, root / "missing.md", ok, root / "deny.txt")
 
 
-def test_a_relative_with_the_same_surname_is_not_the_owner(tmp_path, capsys):
+def test_another_sender_with_the_same_surname_is_not_the_owner(tmp_path, capsys):
     root = make_repo(tmp_path)
-    p = blurb(root, "I am a relative sharing a surname and this is my sentence.")
+    p = blurb(root, "I am another sender with the same surname and this is my sentence.")
     assert check(root, p, capsys=capsys)[0] == 2
 
 

@@ -52,7 +52,7 @@ from pathlib import Path
 ROLE_TYPES = {
     "enterprise-deployment": r"deploy|forward[- ]deployed|legacy|way of working|adopt|implementation|AI[- ]native|build(ing)? with AI",
     "founder-ops": r"founder|chief of staff|bizops|biz ops|business operations|strategy and op|strategy & op|operating side|work(ing)? directly with",
-    "subcontracting": r"project|consult|contract|subcontract|independent|change management|one-off|fractional|partner strategy|OKR",
+    "subcontracting": r"project|consult|contract|subcontract|independent|change management|one-off|fractional|advisory",
     "recruiters": r"desk|I'm looking for|I am looking for|what I'm looking for|deployment-style|deployment strategist",
 }
 FIRST_PERSON = re.compile(r"\b(I|I'm|I've|I'd|My|me)\b")
