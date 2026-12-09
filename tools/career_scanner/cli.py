@@ -33,8 +33,9 @@ def scanned_today(repo_root: Path, now: datetime | None = None) -> str | None:
     """Why today's scan is already done, or None when a scan should run.
 
     Done means the role queue was written today (local date) by a scan with zero fetch
-    failures. A scan with any failure does not count, so a catch-up slot still runs
-    after, say, a 06:30 scan that started before the network was up. Anything the guard
+    failures, or whose every failure is a board that is gone (reason exactly "HTTP 404",
+    funnel-scan-1208). A scan with any other failure does not count, so a catch-up slot
+    still runs after, say, a 06:30 scan that started before the network was up. Anything the guard
     cannot read means "scan": a missed skip costs one extra scan, a wrong skip costs a day.
     A scanned_at in the future is unusable too (a hand edit or a clock change).
 
@@ -75,9 +76,35 @@ def scanned_today(repo_root: Path, now: datetime | None = None) -> str | None:
         return None
     if future:
         return None
-    if local.date() != now.date() or failures != 0:
+    if local.date() != now.date():
         return None
-    return f"queue already written today ({local.isoformat(timespec='minutes')}, 0 fetch failures)"
+    if failures == 0:
+        return f"queue already written today ({local.isoformat(timespec='minutes')}, 0 fetch failures)"
+    if _only_gone_boards(payload.get("fetch_failure_detail"), failures):
+        return (f"queue already written today ({local.isoformat(timespec='minutes')}); its "
+                f"{failures} fetch failure(s) are all HTTP 404, a board that is gone")
+    return None
+
+
+# The reason ashby.py, greenhouse.py and lever.py write when a board's API answers 404:
+# the board is gone, and it fails the same way on every run. Ashby's 404 whose hosted
+# board is live or unverified writes a different reason and keeps the catch-up. The 404
+# reasons generic.py and yc.py write differ too and are out of scope (funnel-scan-1208).
+GONE_BOARD_REASON = "HTTP 404"
+
+
+def _only_gone_boards(detail, failures: int) -> bool:
+    """True when every one of the queue's `failures` is a board that is gone.
+
+    Before funnel-scan-1208 any failure held the once-a-day skip open, so one board that
+    returned 404 on every run re-ran the scan at every catch-up slot, every day. A
+    detail list that is missing, malformed or does not match the count reads as "scan
+    again", as any other failure does."""
+    # len(detail) == failures already excludes 0 here (the caller returned on 0 failures)
+    # and any negative count, so no separate `failures > 0` test (Fable F2).
+    return (isinstance(detail, list) and len(detail) == failures
+            and all(isinstance(d, dict) and d.get("reason") == GONE_BOARD_REASON
+                    for d in detail))
 
 
 def main():
@@ -98,7 +125,8 @@ def main():
         "--once-a-day",
         action="store_true",
         help=("Skip the scan when today's queue was already written by a scan with no "
-              "fetch failures. launchd passes it so the 09:00-12:00 catch-up slots run "
+              "fetch failures, or whose only failures are boards that are gone (HTTP 404). "
+              "launchd passes it so the 09:00-12:00 catch-up slots run "
               "only on a day the early scan missed or failed (the user, R11, 2026-11-18). "
               "Manual and --dry-run scans ignore it."),
     )

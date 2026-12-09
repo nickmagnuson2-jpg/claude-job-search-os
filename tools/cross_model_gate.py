@@ -279,7 +279,11 @@ LABEL_ALIASES = {"gpt5": "openai"}
 #               normal rule (no stand-in) returns. The change to this file could itself be
 #               reviewed only by Fable. Every push cleared by Fable alone is recorded in
 #               SOLE_LEDGER so that week's Fable-only reviews can be counted later.
-FABLE_STANDIN_UNTIL = date(2026, 12, 5)
+#   2026-12-08: Grok hit its weekly limit again (resets in 3 days) while Codex is in. The
+#               owner picked "Fable stands in to 12/11" over buying credits or waiting
+#               (orchestration.md RULING, 2026-12-08): the one-slot stand-in returns until
+#               2026-12-11, Codex still required. The sole window below is not reopened.
+FABLE_STANDIN_UNTIL = date(2026, 12, 11)
 # Sole-reviewer window: while active, the author family's row covers every slot a path
 # needs, with no family from outside. Separate from the one-slot stand-in above, so the
 # one-slot rule ("Fable fills one slot, never all") still holds wherever this is off.

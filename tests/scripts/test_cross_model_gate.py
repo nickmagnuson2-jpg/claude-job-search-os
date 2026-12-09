@@ -1541,15 +1541,22 @@ def test_cli_RECORDS_a_waiver_that_bypasses_an_open_P0_on_a_small_push(tmp_path)
 
 # --- Grok-outage exception (Nick, 2026-10-30; again 2026-11-26): Fable stands in for one slot ---
 
-def test_the_fable_standin_and_sole_windows_end_2026_12_05():
-    """Nick 2026-11-29 (L1 c): both windows end 2026-12-05; the normal rule returns 12-06."""
+def test_the_fable_sole_window_ends_2026_12_05():
+    """Nick 2026-11-29 (L1 c): the sole window ends 2026-12-05 and was not reopened 12-08."""
     from datetime import date
     days = [date(2026, 11, d) for d in (28, 29, 30)] + [date(2026, 12, d) for d in range(1, 6)]
     for day in days:             # every day of the window, so `==` cannot pass (Grok r1 F3)
-        assert g.fable_standin_active(day) is True
         assert g.fable_sole_active(day) is True
-    assert g.fable_standin_active(date(2026, 12, 6)) is False
     assert g.fable_sole_active(date(2026, 12, 6)) is False
+
+
+def test_the_fable_standin_window_ends_2026_12_11():
+    """Nick 2026-12-08 (orchestration.md RULING): Fable fills the Grok slot until 12-11."""
+    from datetime import date
+    for day in [date(2026, 11, 28)] + [date(2026, 12, d) for d in range(1, 12)]:
+        assert g.fable_standin_active(day) is True
+    assert g.fable_standin_active(date(2026, 12, 12)) is False
+    assert g.FABLE_STANDIN_UNTIL == date(2026, 12, 11)
 
 
 def test_during_the_sole_window_fable_alone_clears_and_is_recorded(tmp_path, monkeypatch):

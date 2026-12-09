@@ -62,6 +62,58 @@ def test_scan_today_with_fetch_failures_is_not_done(tmp_path, failures):
     assert cli.scanned_today(tmp_path, now=NOW) is None
 
 
+GONE = {"company": "Example Co", "ats": "greenhouse", "reason": "HTTP 404"}
+TIMEOUT = {"company": "Other Co", "ats": "lever", "reason": "TimeoutError: timed out"}
+ASHBY_LIVE = {"company": "Example Co", "ats": "ashby", "live_board": True, "not_found": True,
+              "postings": 0, "reason": "posting API HTTP 404, but the hosted board is live "
+                                      "(0 postings): https://jobs.ashbyhq.com/example"}
+ASHBY_UNVERIFIED = {"company": "Example Co", "ats": "ashby", "not_found": False,
+                    "reason": "posting API HTTP 404; live-board check failed (timed out)"}
+
+
+# A board that is gone (a reason exactly "HTTP 404", as ashby.py, greenhouse.py and
+# lever.py write it) fails on every run; it must not hold the catch-up open all day
+# (funnel-scan-1208). Any other failure still lets the catch-up scan run.
+@pytest.mark.parametrize("detail,failures,skipped", [
+    pytest.param([GONE], 1, True, id="one-gone-board-greenhouse"),
+    pytest.param([{**GONE, "ats": "lever"}], 1, True, id="one-gone-board-lever"),
+    pytest.param([{**GONE, "ats": "ashby"}], 1, True, id="one-gone-board-ashby"),
+    pytest.param([GONE, {**GONE, "company": "Third Co"}], 2, True, id="two-gone-boards"),
+    pytest.param([GONE, TIMEOUT], 2, False, id="gone-plus-timeout"),
+    pytest.param([TIMEOUT, GONE], 2, False, id="timeout-plus-gone"),
+    pytest.param([TIMEOUT], 1, False, id="timeout-only"),
+    pytest.param([{**GONE, "reason": "HTTP 503"}], 1, False, id="server-error"),
+    pytest.param([{**GONE, "reason": "HTTP 404 "}], 1, False, id="near-miss-trailing-space"),
+    pytest.param([{**GONE, "reason": "http 404"}], 1, False, id="near-miss-case"),
+    pytest.param([ASHBY_LIVE], 1, False, id="ashby-live-board-404"),
+    pytest.param([ASHBY_UNVERIFIED], 1, False, id="ashby-unverified-404"),
+    pytest.param([{"company": "Example Co"}], 1, False, id="entry-without-reason"),
+    pytest.param(["HTTP 404"], 1, False, id="entry-not-an-object"),
+    pytest.param([GONE], 2, False, id="detail-shorter-than-count"),
+    pytest.param([GONE, GONE], 1, False, id="detail-longer-than-count"),
+    pytest.param([], 1, False, id="detail-empty"),
+    pytest.param("HTTP 404", 1, False, id="detail-not-a-list"),
+    pytest.param(None, 1, False, id="detail-null"),
+])
+def test_gone_board_failures_table(tmp_path, detail, failures, skipped):
+    _queue(tmp_path, fetch_failures=failures, fetch_failure_detail=detail)
+    reason = cli.scanned_today(tmp_path, now=NOW)
+    assert (reason is not None) is skipped
+    if skipped:
+        assert "HTTP 404" in reason
+
+
+def test_gone_board_detail_missing_means_scan(tmp_path):
+    _queue(tmp_path, fetch_failures=1)   # an older queue with no detail key
+    assert cli.scanned_today(tmp_path, now=NOW) is None
+
+
+def test_gone_board_from_yesterday_still_scans(tmp_path):
+    _queue(tmp_path, scanned_at="2026-11-17T16:30:24+00:00", fetch_failures=1,
+           fetch_failure_detail=[GONE])
+    assert cli.scanned_today(tmp_path, now=NOW) is None
+
+
 def test_today_is_the_local_date_not_the_utc_date(tmp_path):
     # 2026-11-18T03:00Z is 11-17 19:00 PST: yesterday locally, today in UTC.
     _queue(tmp_path, scanned_at="2026-11-18T03:00:00+00:00")
