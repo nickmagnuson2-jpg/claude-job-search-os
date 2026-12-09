@@ -889,11 +889,22 @@ def _write_role_queue_locked(repo_root: Path, new_roles: list[dict],
         if role_key(role) in labelled_now:   # the label reflects the pipeline as of THIS scan
             role["history"] = labelled_now[role_key(role)]
     if scoring_ctx is not None and not scoring_ctx["goals_stale"]:
-        from datetime import datetime, timezone
         stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
         for role in pending:
             if role.get("score") is None:
-                _score_into(role, scoring_ctx)
+                # A stored row score_role cannot score (a null title, department or team)
+                # keeps score None and says why, on the row and on stderr. It must never
+                # stop this write: a queue that stops writing blinds /standup, which is
+                # worse than one unscored row (Fable F1, org ruling 2026-12-09).
+                try:
+                    _score_into(role, scoring_ctx)
+                except Exception as e:   # noqa: BLE001 -- any scorer failure, same answer
+                    role["score"] = None
+                    role["rescore_error"] = f"{type(e).__name__}: {e}"
+                    print(f"  WARNING: could not rescore {role.get('url', '?')}: "
+                          f"{role['rescore_error']}", file=sys.stderr)
+                    continue
+                role.pop("rescore_error", None)
                 role["rescored_at"] = stamp
     have = {role_key(r) for r in pending}
     for role in new_roles:

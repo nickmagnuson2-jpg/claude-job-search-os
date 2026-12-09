@@ -33,8 +33,9 @@ def scanned_today(repo_root: Path, now: datetime | None = None) -> str | None:
     """Why today's scan is already done, or None when a scan should run.
 
     Done means the role queue was written today (local date) by a scan with zero fetch
-    failures. A scan with any failure does not count, so a catch-up slot still runs
-    after, say, a 06:30 scan that started before the network was up. Anything the guard
+    failures, or whose every failure is a board that is gone (reason exactly "HTTP 404",
+    funnel-scan-1208). A scan with any other failure does not count, so a catch-up slot
+    still runs after, say, a 06:30 scan that started before the network was up. Anything the guard
     cannot read means "scan": a missed skip costs one extra scan, a wrong skip costs a day.
     A scanned_at in the future is unusable too (a hand edit or a clock change).
 
@@ -99,7 +100,9 @@ def _only_gone_boards(detail, failures: int) -> bool:
     returned 404 on every run re-ran the scan at every catch-up slot, every day. A
     detail list that is missing, malformed or does not match the count reads as "scan
     again", as any other failure does."""
-    return (isinstance(detail, list) and len(detail) == failures and failures > 0
+    # len(detail) == failures already excludes 0 here (the caller returned on 0 failures)
+    # and any negative count, so no separate `failures > 0` test (Fable F2).
+    return (isinstance(detail, list) and len(detail) == failures
             and all(isinstance(d, dict) and d.get("reason") == GONE_BOARD_REASON
                     for d in detail))
 
@@ -122,7 +125,8 @@ def main():
         "--once-a-day",
         action="store_true",
         help=("Skip the scan when today's queue was already written by a scan with no "
-              "fetch failures. launchd passes it so the 09:00-12:00 catch-up slots run "
+              "fetch failures, or whose only failures are boards that are gone (HTTP 404). "
+              "launchd passes it so the 09:00-12:00 catch-up slots run "
               "only on a day the early scan missed or failed (the user, R11, 2026-11-18). "
               "Manual and --dry-run scans ignore it."),
     )

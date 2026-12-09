@@ -166,3 +166,35 @@ def test_scan_all_targets_passes_its_context_to_the_merge(tmp_path, monkeypatch,
     assert len(seen) == 1
     ctx = seen[0].get("scoring_ctx")
     assert isinstance(ctx, dict) and "goals_stale" in ctx
+
+
+# Fable F1 (round 1, org ruling 2026-12-09): a stored leftover that score_role cannot
+# score (a null title, department or team, as greenhouse.py's job.get("title", "") yields
+# for a null key) must not stop the queue write. It keeps score None, says why on the
+# row and on stderr, and every other row is still scored and written.
+@pytest.mark.parametrize("field", ["title", "department", "team"])
+def test_a_row_score_role_cannot_score_stays_unscored_and_the_queue_still_writes(
+        tmp_path, capsys, field):
+    bad = {**_role(1), field: None}
+    good = _role(2)
+    _seed(tmp_path, [bad, good])
+    with scanner._queue_lock(tmp_path):
+        scanner._write_role_queue_locked(tmp_path, [], [], [],
+                                         scoring_ctx=_ctx(tmp_path, stale=False))
+    by_url = {r["url"]: r for r in _pending(tmp_path)}
+    assert len(by_url) == 2
+    b, g = by_url[bad["url"]], by_url[good["url"]]
+    assert b["score"] is None and "rescored_at" not in b
+    assert b["rescore_error"].startswith("AttributeError")
+    assert g["score"] is not None and "rescore_error" not in g
+    assert bad["url"] in capsys.readouterr().err
+
+
+def test_a_later_good_rescore_clears_the_error(tmp_path):
+    row = {**_role(1), "rescore_error": "AttributeError: old"}
+    _seed(tmp_path, [row])
+    with scanner._queue_lock(tmp_path):
+        scanner._write_role_queue_locked(tmp_path, [], [], [],
+                                         scoring_ctx=_ctx(tmp_path, stale=False))
+    [p] = _pending(tmp_path)
+    assert p["score"] is not None and "rescore_error" not in p
