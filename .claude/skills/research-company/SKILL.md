@@ -111,12 +111,12 @@ First read the user's subagent model (default `haiku`; the user sets it in `data
 PYTHONIOENCODING=utf-8 python3 tools/user_settings.py get research_subagent_model
 ```
 
-Exit 2 means the setting is malformed: show the user the error and stop. Then use the Task tool to launch **six parallel subagents** (`subagent_type: "general-purpose"`, `model:` the printed value, `max_turns: 20`). **Agents 1-5 use Exa MCP as primary retrieval** (`mcp__exa__web_search_exa`, `mcp__exa__web_fetch_exa`); **Agent 6 is the web cross-check** using WebSearch/WebFetch only. This pattern is the post-2026-05-19 A/B verdict: Exa decisively beats web on primary-source reach (company eng blogs, live job posts, paywalled coaching, Glassdoor first-person), but keeping one web agent preserves source diversity (one retrieval source is a single point of failure) and creates an independent corpus the synthesis step can diff for contradictions and coverage gaps.
+Exit 2 means the setting is malformed: show the user the error and stop. Then use the Task tool to launch **six parallel subagents** (`subagent_type: "general-purpose"`, `model:` the printed value, `max_turns: 20`). **Agents 1-5 use Exa MCP as primary retrieval** (`mcp__exa__web_search_exa`, `mcp__exa__web_fetch_exa`); **Agent 6 is the web cross-check** using WebSearch/WebFetch only. Exa reaches more primary sources (company engineering blogs, live job posts, paywalled coaching, first-person Glassdoor posts). The one web agent keeps a second retrieval source, so one source is not a single point of failure, and gives the synthesis step an independent corpus to diff for contradictions and coverage gaps.
 
-**Model tiering — explicit by design:**
-- **The 6 parallel research agents run on the user's setting, Haiku by default.** Right tool for breadth: cheap, fast, parallelizable; every subagent spends the user's plan usage, so a Pro user keeps Haiku. Their job is gather-and-cite, not reason-across-sources.
-- **Synthesis (Step 4) and Executive Summary writing (Step 8) stay on the orchestrator's model (the model of the user's own session).** This is where cross-agent contradiction detection, BLUF authoring, and rubric-application happen — the reasoning that Haiku underperforms on. The orchestrator must not delegate Step 4 or Step 8 to a sub-agent.
-- **`max_turns: 20` is intentional.** Earlier versions used 12; the competitive-landscape agent in particular routinely needs 15-20 tool calls to verify careers pages and triangulate across aggregator sources. Lower caps throttle the most useful agent.
+**Model tiering:**
+- **The six research agents run on the user's setting, Haiku by default.** Their job is gather-and-cite across many sources in parallel, and every subagent spends the user's plan usage, so a Pro user keeps Haiku.
+- **Synthesis (Step 4) and Executive Summary writing (Step 8) stay on the orchestrator's model (the model of the user's own session).** Cross-agent contradiction detection, BLUF writing and rubric application need every agent's output in one context. Do not delegate Step 4 or Step 8 to a subagent.
+- **The competitive-landscape agent (Agent 5) needs the most tool calls**, often 15-20, to verify careers pages and compare aggregator sources. That is why `max_turns` is 20; a lower cap stops it early.
 
 **Each agent receives:**
 - The candidate context summary from Step 2
@@ -128,7 +128,7 @@ Exit 2 means the setting is malformed: show the user the error and stop. Then us
 
 **Mark every fact you supply (mandatory, SM-19).** Any figure or claim you put into an agent prompt comes back in its report phrased as a finding, and agents sharing one prompt then agree because of the prompt. In each prompt, tag every supplied fact `[SUPPLIED: <where it came from>]` and phrase an unverified one as a task: "the listing claims X; confirm or refute it from your own source and say which." The verified posting above is tagged `[SUPPLIED: verified <fetch date>, <URL>]` and is not re-researched. At Step 4, a supplied fact that comes back counts as a finding only when the agent names a source of its own; "per the briefing" or "per research assignment" is the tell. Never count it toward agreement between agents. Origin: skills-maintenance row SM-19 (2026-09-08: a funding figure in all six prompts came back as a finding from an agent that never checked it; the agent that did check it found the figure belonged to another company).
 
-**Important:** Tell Agents 1-5 to use the Exa MCP tools (`mcp__exa__web_search_exa` for search, `mcp__exa__web_fetch_exa` for fetching page content). Agent 6 uses WebSearch + WebFetch as the cross-check (it must NOT use Exa — that's the whole point of having an independent retrieval). Each agent should perform 3-5 targeted searches and follow the most promising results. For Exa queries, write them as semantically rich descriptions of the ideal page (e.g., "blog post explaining [Company]'s business model"), not bare keywords — that's how Exa's neural search performs best.
+**Important:** Tell Agents 1-5 to use the Exa MCP tools (`mcp__exa__web_search_exa` for search, `mcp__exa__web_fetch_exa` for fetching page content). Agent 6 uses WebSearch + WebFetch as the cross-check (it must not use Exa, because its job is an independent retrieval). Each agent should perform 3-5 targeted searches and follow the most promising results. The numbered searches in each agent prompt below are the topics to cover, not literal query strings: for Exa, phrase each one as a description of the ideal page (e.g., "blog post explaining [Company]'s business model"), not bare keywords, because that is how Exa's neural search performs best.
 
 **Shared evidence quality standards (include verbatim in every agent prompt):**
 
@@ -279,7 +279,7 @@ If Glassdoor or review data is unavailable, note it and suggest the candidate as
 **Research instructions:**
 ```
 Research recent news and strategic context for [Company Name]. Prioritize sources from the last 12 months — older sources only if still clearly relevant. Search for:
-1. "[Company] news 2025 2026" — recent developments
+1. "[Company] news from the last 12 months" (recent developments)
 2. "[Company] announcement" OR "[Company] launch" — milestones
 3. "[Company] competitors" OR "[Company] vs" — competitive positioning
 4. "[Company] partnership" OR "[Company] expansion" — strategic moves
@@ -345,7 +345,7 @@ For each: name, one-line description, why they're interesting, size/stage, HQ.
 
 ## Companies to Target — Ranked Shortlist
 
-**CRITICAL: rank by BOTH company-adjacency AND candidate-adjacency. A company that is similar to the anchor company is NOT automatically a fit for the candidate. The adjacency-is-not-fit lesson: a company can be structurally adjacent to the anchor (same vertical, city and stage) while its hiring shape is sales-ops-heavy, which does NOT match a candidate whose target role types (from `data/goals.md`) are elsewhere.**
+**Rank by both company-adjacency and candidate-adjacency: a company that is similar to the anchor company is not automatically a fit for the candidate. The adjacency-is-not-fit lesson: a company can be structurally adjacent to the anchor (same vertical, city and stage) while its hiring shape is sales-ops-heavy, which does NOT match a candidate whose target role types (from `data/goals.md`) are elsewhere.**
 
 Rank the top 8-10 companies on a composite of:
 
@@ -370,7 +370,7 @@ If the industry is niche and competitors are hard to find, broaden the search to
 
 #### Agent 6: Web Cross-Check (Independent Source)
 
-**Focus:** Re-cover the same ground as Agents 1-4 (overview, funding, leadership, recent news/risks) using WebSearch + WebFetch instead of Exa. Purpose is twofold: (1) source diversity against an Exa monoculture, (2) provide an independent corpus the synthesis step can diff against the Exa agents for contradiction detection and coverage gaps. Pattern flipped 2026-05-19 from the prior Exa-cross-check design after the controlled A/B promoted Exa to primary; web stays in the ensemble for diversity, not as primary.
+**Focus:** Re-cover the same ground as Agents 1-4 (overview, funding, leadership, recent news/risks) using WebSearch + WebFetch instead of Exa. Purpose is twofold: (1) source diversity against an Exa monoculture, (2) provide an independent corpus the synthesis step can diff against the Exa agents for contradiction detection and coverage gaps. Web is in the ensemble for source diversity, not as the primary retrieval.
 
 **This agent does NOT use Exa.** It uses only WebSearch and WebFetch. This is enforced by prompt; if Agent 6 uses Exa, this run is contaminated and the cross-check loses its function.
 
@@ -381,7 +381,7 @@ You research [Company Name] using ONLY WebSearch and WebFetch. Do NOT use any mc
 1. WebSearch: "[Company] what they do products business model"
 2. WebSearch: "[Company] funding round valuation investors"
 3. WebSearch: "[Company] founders leadership team executives"
-4. WebSearch: "[Company] news announcement 2026"
+4. WebSearch: "[Company] news announcement [current year]"
 5. WebSearch: "[Company] layoffs lawsuit controversy risk"
 
 Use WebFetch on the most promising 3-5 URLs from these searches to get full-page content. Note: WebFetch may return HTTP 403/429 from sites that block server-side fetches (Glassdoor, paywalled coaching, some JS-rendered pages) — if so, report the URL and the status code, do not fall back to Exa, and continue with the URLs you can read. This pattern is itself diagnostic: pages WebFetch can't read are exactly the source class Exa was promoted to cover.
@@ -402,7 +402,7 @@ Most recent developments, plus any layoffs/legal/controversy signals.
 
 ## Coverage Notes
 - Sources WebSearch surfaced that the Exa agents would likely miss (mainstream press, indexed corporate pages, Wikipedia-style overviews)
-- URLs you tried to WebFetch that returned 403/429/JS-only — list them; these mark where Exa earns its keep
+- URLs you tried to WebFetch that returned 403/429/JS-only: list them; these mark the pages only the Exa agents could read
 - Any query that returned thin results
 - Publication dates of the freshest sources found
 ```
@@ -425,7 +425,7 @@ Before producing the synthesized dossier, emit a Read manifest as an internal-ch
 - Agent 3 (People & Culture)
 - Agent 4 (News & Strategic Context)
 - Agent 5 (Competitive Landscape)
-- Agent 6 (Exa Neural Search)
+- Agent 6 (Web Cross-Check)
 
 **Files/sources referenced by grep/snippet/filename only (NOT Read in full):**
 - [list, or "(none)"]
@@ -433,7 +433,7 @@ Before producing the synthesized dossier, emit a Read manifest as an internal-ch
 
 **Rule:** Do not make claims about candidate fit, existing connections, or pipeline status from files in the third list. If a "Connection to You" claim or alumni-overlap claim requires content from networking.md / project-index.md / education.md that wasn't fully Read, Read it before writing that section. Partial reads count as "snippet only," not "full Read."
 
-Why: the synthesis step is the highest-risk moment for confabulation because the orchestrator is integrating 5 agent outputs + multiple candidate files; the pull to produce a polished dossier can override grounding.
+Why: the synthesis step is the highest-risk moment for confabulation because the orchestrator is integrating 6 agent outputs + multiple candidate files; the pull to produce a polished dossier can override grounding.
 
 After the manifest, synthesize the agent findings:
 
@@ -484,7 +484,7 @@ After the manifest, synthesize the agent findings:
 
    Why: twice a closed company came back as a fresh lead, ranked #1 and #3, because nothing compared the shortlist to the pipeline.
 5. **Contradiction audit** — Before writing the final dossier, scan all agent outputs for numerical claims (funding amounts, headcount, revenue, market size, growth rates). If the same metric appears in multiple agent outputs with different values, treat this as a contradiction and apply the contradiction protocol — report both values with sources and mark `[Needs verification]` — even if individual agents didn't flag it.
-5b. **Web cross-check (mandatory)** — Diff Agent 6 (Web) findings against Agents 1-4 (Exa). Produce a short `### Web Cross-Check` block placed just before the Evidence Summary Table, containing exactly: (a) **New** — material facts/sources Web surfaced that no Exa agent found; (b) **Contradictions** — any fact where Web and an Exa agent disagree (apply the `[Needs verification]` protocol); (c) **Freshness delta** — whether Web's newest source is more or less recent than the Exa agents'; (d) **Blocked URLs** — any Web 403/429/JS-only URLs Agent 6 reported (these mark Exa's structural advantage); (e) **Verdict** — one line: did Web materially change the dossier this run (yes/no + the single biggest delta), or was it redundant. This block is the standing record for whether web is earning its place in the ensemble — keep it even when "redundant this run." Pattern inverted 2026-05-19 from the earlier Exa cross-check, after an A/B run found Exa ahead on primary-source reach.
+5b. **Web cross-check (mandatory)**: Diff Agent 6 (Web) findings against Agents 1-4 (Exa). Produce a short `### Web Cross-Check` block placed just before the Evidence Summary Table, containing exactly: (a) **New**: material facts/sources Web surfaced that no Exa agent found; (b) **Contradictions**: any fact where Web and an Exa agent disagree (apply the `[Needs verification]` protocol); (c) **Freshness delta**: whether Web's newest source is more or less recent than the Exa agents'; (d) **Blocked URLs**: any Web 403/429/JS-only URLs Agent 6 reported (these mark Exa's structural advantage); (e) **Verdict**: one line: did Web materially change the dossier this run (yes/no + the single biggest delta), or was it redundant. This block is the standing record of whether the web agent adds information; keep it even when the verdict is "redundant this run."
 6. **Write BLUFs** — For each major section of the dossier, draft a single bold opening sentence summarizing the key takeaway for the candidate. The BLUF answers: "If the reader only reads this one sentence, what must they know?" Keep BLUFs factual and specific — never generic filler like "The company has an interesting business model."
 7. **Draft Executive Summary** — Distill all findings into the Executive Summary format (see Step 8 template). This is the last synthesis step — do it after all deduplication, conflict resolution, and cross-linking is complete.
 8. **Build Evidence Summary Table** — Compile all high-impact claims from the dossier into a summary table. For each claim, record: the claim, source, source tier, confidence level, and as-of date. Count contradictions found, sources older than 12 months, and Tier C sources used. This table goes at the bottom of the dossier, just before the raw agent appendix.
@@ -519,6 +519,10 @@ Generate **8-12 conversation starters** tailored to the context type. Each start
 
 - **`general`**: Balanced mix of the above.
 
+#### Step 6.1: Role-title check (mandatory)
+
+List every line in the starters and the dossier that names one of the candidate's employers, and put each beside the exact title and duties in that employer's `data/projects/*.md` file. Cut or reword any line that claims a title, level or duty the project file does not hold. A list of known-bad words catches only known words; putting each line beside the canonical title is what lets a reader judge the duty claim. Origin: swarm lesson output/lessons-1202/lessons.jsonl:19.
+
 ### Step 7: Suggest Follow-Up To-Dos
 
 Based on the research findings, write suggested follow-up items into the dossier's `## Suggested To-Dos` section (under `output/`). This skill writes nothing under `data/`: the user adds the ones they want with `/todo add`. Suggest items such as:
@@ -530,7 +534,7 @@ Based on the research findings, write suggested follow-up items into the dossier
 - "Research [similar company] — flagged as strong fit from [Company] competitive landscape" — for the top 2-3 companies from Agent 5's shortlist that have strong hiring signals
 - "Check [similar company] careers page for [relevant role type]" — if Agent 5 found active hiring at a shortlisted company
 
-**Job posting todo rule — critical:** Never write an "Apply to [Role] at [Company]" todo based solely on a URL cited by a research agent. Agents frequently surface stale or cached job listings that no longer exist. The default for any job posting todo is: "Check [Company] careers page for [role type] — [URL]". Only upgrade to "Apply to..." language if Agent 3 explicitly marked the role as [VERIFIED] after fetching the URL. When in doubt, write "Check" not "Apply".
+**Job posting todo rule:** Never write an "Apply to [Role] at [Company]" todo based solely on a URL cited by a research agent. Agents frequently surface stale or cached job listings that no longer exist. The default for any job posting todo is: "Check [Company] careers page for [role type] - [URL]". Use "Apply to..." only for a role on the live list Step 4a recorded (the ATS posting API result, or the JobPosting record the careers page links to). An agent's [VERIFIED] tag alone is not enough, as Step 4a explains. When in doubt, write "Check" not "Apply".
 
 Give each one a suggested priority (`Med` by default, `High` if time-sensitive) and a due date (7 days from today, or earlier if a meeting date is known), so `/todo add` can take it as written.
 
