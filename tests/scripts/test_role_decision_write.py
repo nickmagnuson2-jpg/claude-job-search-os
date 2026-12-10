@@ -487,3 +487,15 @@ def test_export_refuses_a_mark_whose_role_left_its_row(root):
     with pytest.raises(rdw.Refused, match="table changed under the mark"):
         rdw.export(root, DATE)
     assert not (root / rdw.day_dir_rel(DATE) / "apply-rows.json").exists()
+
+
+@pytest.mark.parametrize("cmd", ["decide", "export"])
+def test_replace_is_a_table_only_flag(root, cmd, monkeypatch):
+    rdw.table(root, DATE)
+    extra = ["--row", "1", "--decision", "apply", "--words", "yes"] if cmd == "decide" else []
+    monkeypatch.setattr(sys, "argv", ["role_decision_write.py", "--repo-root", str(root), cmd,
+                                      "--date", DATE, *extra, "--replace"])
+    with pytest.raises(SystemExit) as exc:
+        rdw.main()
+    assert exc.value.code == 2
+    assert _records(root) == []
