@@ -2,6 +2,7 @@
   "allowlist_write.py": "no guard route and no CLAUDE.md Write-Only line names an operation of it (2026-11-25); gap listed for Nick",
   "brief_write.py": "no guard route and no CLAUDE.md Write-Only line names an operation of it (2026-11-28); the adoption gate is the hooks.md next item (PreToolUse block on hand brief edits)",
   "calendar_write.py": "no guard route and no CLAUDE.md Write-Only line names an operation of it (2026-11-25); its Touch ID gate covers the tool, not a data file",
+  "contact_email_write.py": "no guard route and no CLAUDE.md Write-Only line names an operation of it (2026-12-10, S4); owner ruling 2026-12-09 15:31: no cap, no lock, no hook. It writes only output/<slug>/contact-emails.jsonl and refuses any source but clay-work-email or self-published; the /apply and /scan-contacts skill steps call it",
   "decision_write.py": "no guard route and no CLAUDE.md Write-Only line names an operation of it (2026-11-25); gap listed for Nick",
   "finding_write.py": "no guard route and no CLAUDE.md Write-Only line names an operation of it (2026-11-25); gap listed for Nick",
   "frame_write.py": "check_frame_integrity.py names the writer in prose but routes to no operation (2026-11-25); gap listed for Nick",
