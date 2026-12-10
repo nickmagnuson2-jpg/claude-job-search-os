@@ -28,8 +28,12 @@ Usage:
       [--repo-root DIR] [--days N] [--max-queries N] [--num N]
 
 Every queue, seen-set and last-run path resolves under --repo-root. Prints one JSON
-summary with every count. Exit 0 when the run completed (a failed Exa query is counted
-and keeps the window from advancing); 2 on a usage error.
+summary with every count. Exit 0 when the run completed (a failed Exa query is counted,
+printed as "failed F of T tried", and keeps the window from advancing); 1 when every Exa
+query failed; 2 on a usage error, a missing location policy or an unreadable pipeline
+(both refused before any Exa query, writing nothing). The window advances only when
+every planned query ran without error: a --max-queries run never moves it.
+A role with no known location is queued as "location unverified", never passed silently.
 """
 from __future__ import annotations
 
@@ -54,6 +58,15 @@ from count_report import format_line  # noqa: E402 -- every printed count states
 FIRST_RUN_DAYS = 30
 LAST_RUN_REL = Path("output") / "role-research" / "last-run.json"
 LOCATION_REL = Path("data") / "location.yaml"
+
+
+UNVERIFIED_LOCATION = "location unverified"
+
+
+class PipelineRefused(Exception):
+    """data/job-pipeline.md cannot be read or parsed (pipeline_reconcile.load_rows).
+    Without it the pipeline-company and history gates would pass every role, so the run
+    refuses before any Exa query and writes nothing (never fails open)."""
 
 
 class LocationPolicyMissing(Exception):
@@ -356,16 +369,26 @@ def gate(role: dict, includes: list, excludes: list, past: list) -> str | None:
     return None
 
 
-def drop_pipeline_companies(roles: list[dict], pipeline_path: Path) -> tuple[list, int, str | None]:
-    """Drop roles whose company is a pipeline company (open or closed), as
-    agent_collect.reconcile_candidates does; a near match is kept as possible_match."""
-    if not roles:
-        return roles, 0, None
+def check_pipeline(pipeline_path: Path) -> None:
+    """Raise PipelineRefused unless the pipeline reads and parses to at least one row."""
+    import pipeline_reconcile as pr
     try:
-        import pipeline_reconcile as pr
+        pr.load_rows(pipeline_path)
+    except pr.PipelineUnreadable as e:
+        raise PipelineRefused(f"refusing: unreadable pipeline: {e}") from e
+
+
+def drop_pipeline_companies(roles: list[dict], pipeline_path: Path) -> tuple[list, int]:
+    """Drop roles whose company is a pipeline company (open or closed), as
+    agent_collect.reconcile_candidates does; a near match is kept as possible_match.
+    An unreadable pipeline raises PipelineRefused: it never passes every role."""
+    if not roles:
+        return roles, 0
+    import pipeline_reconcile as pr
+    try:
         res = pr.resolve([r["company"] for r in roles], pipeline_path)
-    except Exception as e:  # noqa: BLE001 -- reported, never silent
-        return roles, 0, f"{type(e).__name__}: {e}"
+    except pr.PipelineUnreadable as e:
+        raise PipelineRefused(f"refusing: unreadable pipeline: {e}") from e
     known = {e["name"] for st in (pr.STATE_ACTIVE, pr.STATE_TERMINAL, pr.STATE_MIXED)
              for e in res[st]}
     near = {e["name"]: e["candidates"][0]["pipeline_company"] for e in res[pr.STATE_AMBIGUOUS]}
@@ -376,7 +399,7 @@ def drop_pipeline_companies(roles: list[dict], pipeline_path: Path) -> tuple[lis
         if r["company"] in near:
             r["possible_match"] = near[r["company"]]
         out.append(r)
-    return out, len(roles) - len(out), None
+    return out, len(roles) - len(out)
 
 
 # ----------------------------------------------------------------------------- state
@@ -419,6 +442,7 @@ def run(repo_root: Path, today: date, days: int | None = None, max_queries: int 
     import os
     from tools.career_scanner.company_scorer import LOCATION_CONFIG_ENV
     policy = location_policy(repo_root)  # before any Exa query: a refusal spends nothing
+    check_pipeline(repo_root / "data" / "job-pipeline.md")
     prior = os.environ.get(LOCATION_CONFIG_ENV)
     os.environ[LOCATION_CONFIG_ENV] = str(policy)
     try:
@@ -456,7 +480,7 @@ def _run(repo_root: Path, today: date, days: int | None, max_queries: int | None
          "by_source": {}, "parser_host": 0, "other_host": 0, "unresolved_company": 0,
          "live": 0, "dead": 0, "fetch_failed": 0,
          "cut": {"title": 0, "location": 0, "pipeline_history": 0, "pipeline_company": 0},
-         "pipeline_check_error": None, "to_queue": 0}
+         "location_unverified": 0, "to_queue": 0}
     if not titles:
         s["query_errors"].append("no Family A/B titles found in data/goals.md")
 
@@ -512,9 +536,12 @@ def _run(repo_root: Path, today: date, days: int | None, max_queries: int | None
             s["cut"][cut] += 1
         else:
             kept.append(role)
-    kept, dropped, err = drop_pipeline_companies(kept, repo_root / "data" / "job-pipeline.md")
+    kept, dropped = drop_pipeline_companies(kept, repo_root / "data" / "job-pipeline.md")
     s["cut"]["pipeline_company"] = dropped
-    s["pipeline_check_error"] = err
+    for role in kept:   # geo_ok passes an empty location; say so on the row (F1)
+        if not str(role.get("location") or "").strip():
+            role["location"] = UNVERIFIED_LOCATION
+            s["location_unverified"] += 1
     s["to_queue"] = len(kept)
 
     ctx = load_scoring_context(repo_root, today=today)
@@ -534,7 +561,8 @@ def _run(repo_root: Path, today: date, days: int | None, max_queries: int | None
         format_line("found roles at the gates (research and newsletter)", len(found),
                     s["to_queue"], {f"cut: {k}": v for k, v in s["cut"].items()}),
         news["summary"]["scope"], news["summary"]["strings_scope"]]
-    ok = s["queries_failed"] == 0 and bool(titles)
+    # The window advances only over days actually searched: every planned query ran.
+    ok = s["queries_failed"] == 0 and bool(titles) and s["queries_run"] == planned
     s["last_run_written"] = ok
     if ok:
         state = {"last_success": today.isoformat(),
@@ -597,12 +625,20 @@ def main(argv: list[str] | None = None) -> int:
     try:
         summary = run(Path(a.repo_root).resolve(), today, days=a.days,
                       max_queries=a.max_queries, num=a.num)
-    except LocationPolicyMissing as e:
+    except (LocationPolicyMissing, PipelineRefused) as e:
         print(str(e), file=sys.stderr)
         return 2
     for line in summary.get("scope_lines") or []:
         print(line, file=sys.stderr)
     print(json.dumps(summary, indent=1, ensure_ascii=False, default=str))
+    ran, failed = summary.get("queries_run", 0), summary.get("queries_failed", 0)
+    if ran and failed == ran:
+        print(f"all {ran} Exa queries failed; nothing searched, window not advanced",
+              file=sys.stderr)
+        return 1
+    if failed:
+        print(f"Exa queries failed: {failed} of {ran} tried; window not advanced",
+              file=sys.stderr)
     return 0
 
 

@@ -159,7 +159,7 @@ def test_window_days(last, override, expected):
 
 # ----------------------------------------------------------------------------- end to end
 
-def _root(tmp_path: Path, pipeline: str = "") -> Path:
+def _root(tmp_path: Path, pipeline: str | None = None) -> Path:
     root = tmp_path / "repo"
     (root / "data").mkdir(parents=True)
     (root / "tools").mkdir()
@@ -167,6 +167,8 @@ def _root(tmp_path: Path, pipeline: str = "") -> Path:
     (root / "data" / "scan-targets.yaml").write_text(
         "x-lane-filters: [chief of staff, deployment strategist]\nx-lane-excludes: [intern]\n",
         encoding="utf-8")
+    if pipeline is None:   # a readable pipeline that names none of the fixture companies
+        pipeline = PIPE_HEADER + _pipe_row("Zeta Corp", "Operations Lead", "Applied")
     (root / "data" / "job-pipeline.md").write_text(pipeline, encoding="utf-8")
     (root / "data" / "location.yaml").write_text(SF_POLICY.read_text(encoding="utf-8"),
                                                  encoding="utf-8")
@@ -231,7 +233,7 @@ def test_run_counts_and_queue(tmp_path):
     assert (s["live"], s["dead"], s["fetch_failed"]) == (3, 1, 1)
     assert s["cut"]["title"] == 1 and s["cut"]["location"] == 1
     assert s["to_queue"] == 2 and s["queue"]["added"] == 2
-    assert s["last_run_written"] is True
+    assert s["last_run_written"] is False          # 2 of 28 queries: the window stays (F4)
     assert s["scope_lines"][0].startswith("scope: unique postings from 2 of 28 planned")
     assert "population 7 | included 4" in s["scope_lines"][0]
     assert "population 4 | included 2" in s["scope_lines"][1]
@@ -242,13 +244,14 @@ def test_run_counts_and_queue(tmp_path):
     assert acme["secondary_locations"] == ["San Francisco"] and acme["posted_pay"] == "$180K"
     gamma = new["https://wellfound.com/jobs/1-cos"]
     assert gamma["api_confirmed"] is False and gamma["company"] == "Gamma"
-    last = json.loads((root / rr.LAST_RUN_REL).read_text())
-    assert last["last_success"] == "2026-12-09"
+    assert gamma["location"] == "location unverified"          # F1: never a silent pass
+    assert acme["location"] == "Singapore"                     # a known location is kept
+    assert not (root / rr.LAST_RUN_REL).exists()
 
 
 def test_second_run_proposes_nothing_again(tmp_path):
     root = _root(tmp_path)
-    _run(root, max_queries=1)
+    _run(root)
     s, _ = _run(root, max_queries=1)
     assert s["queue"]["added"] == 0 and s["queue"]["skipped_seen"] == 2
     assert s["window_source"].startswith("since")
@@ -300,7 +303,6 @@ PIPE_CASES = [
 def test_pipeline_checks(tmp_path, row, cut, possible):
     root = _root(tmp_path, pipeline=PIPE_HEADER + row)
     s, _ = _run(root, max_queries=1)
-    assert s["pipeline_check_error"] is None
     queued = {r["url"]: r for r in _queue(root)["new"]}
     gamma = "https://wellfound.com/jobs/1-cos"
     if cut:
@@ -309,10 +311,41 @@ def test_pipeline_checks(tmp_path, row, cut, possible):
         assert gamma in queued and queued[gamma].get("possible_match") == possible
 
 
-def test_unreadable_pipeline_is_reported(tmp_path):
-    root = _root(tmp_path)          # empty job-pipeline.md
-    s, _ = _run(root, max_queries=1)
-    assert s["pipeline_check_error"] and "empty" in s["pipeline_check_error"]
+# (how the pipeline is unreadable, a word the refusal names)
+UNREADABLE_PIPE_CASES = [
+    pytest.param("", "empty", id="empty-file"),
+    pytest.param(None, "cannot read", id="missing-file"),
+    pytest.param("# Pipeline\n\nno table here\n", "no pipeline header", id="no-header"),
+    pytest.param(PIPE_HEADER, "zero rows", id="header-no-rows"),
+]
+
+
+@pytest.mark.parametrize("content,word", UNREADABLE_PIPE_CASES)
+def test_unreadable_pipeline_refuses_and_writes_nothing(tmp_path, capsys, content, word):
+    """F2: an unreadable pipeline never fails open. The run refuses before any Exa
+    query, writes no queue, seen-set or last-run file, and the CLI exits nonzero."""
+    root = _root(tmp_path)
+    pipe = root / "data" / "job-pipeline.md"
+    if content is None:
+        pipe.unlink()
+    else:
+        pipe.write_text(content, encoding="utf-8")
+    calls = []
+    with pytest.raises(rr.PipelineRefused, match=word):
+        rr.run(root, TODAY, exa=lambda q: calls.append(q) or ([], None),
+               boards=rr.Boards(reader=_reader))
+    assert calls == []
+    assert not scanner.role_queue_path(root).exists()
+    assert not (root / rr.LAST_RUN_REL).exists()
+    assert rr.main(["--today", "2026-12-09", "--repo-root", str(root)]) == 2
+    assert word in capsys.readouterr().err
+    assert not scanner.role_queue_path(root).exists()
+
+
+def test_drop_pipeline_companies_unreadable_raises(tmp_path):
+    role = {"company": "Gamma", "title": "Chief of Staff", "url": "u", "source": "s"}
+    with pytest.raises(rr.PipelineRefused):
+        rr.drop_pipeline_companies([role], tmp_path / "none.md")
 
 
 def test_writes_only_under_repo_root(tmp_path):
@@ -369,7 +402,7 @@ def test_newsletter_edition_advances_last_run(tmp_path):
     (root / "inbox").mkdir()
     (root / "inbox" / "20261209-1-alirohdejobs-edition-281-ali-rohde-jobs.md").write_text(
         EDITION, encoding="utf-8")
-    s, _ = _run(root, max_queries=1)
+    s, _ = _run(root)          # a full run: a truncated one writes no last-run (F4)
     assert s["newsletter"]["resolved"] == 1
     assert json.loads((root / rr.LAST_RUN_REL).read_text())["last_alirohde_edition"] == 281
     assert any(r["source"].startswith("newsletter:") for r in _queue(root)["new"])
@@ -557,7 +590,7 @@ def test_lane_filters_missing_and_bad(tmp_path):
 
 
 def test_drop_pipeline_companies_empty(tmp_path):
-    assert rr.drop_pipeline_companies([], tmp_path / "none.md") == ([], 0, None)
+    assert rr.drop_pipeline_companies([], tmp_path / "none.md") == ([], 0)
 
 
 def test_run_clean_has_no_query_errors_and_failed_query_named(tmp_path):
@@ -587,6 +620,57 @@ def test_main_passes_args_and_prints(monkeypatch, capsys, tmp_path):
     assert "scope: x | population 1" in out.err
     rr.main(["--today", "2026-12-09"])
     assert got["root"] == REPO.resolve() and got["days"] is None and got["num"] == 10
+
+
+# (queries run, queries failed, exit code, words on stderr) -- F3
+EXIT_CASES = [
+    pytest.param(4, 4, 1, "all 4 Exa queries failed", id="all-failed"),
+    pytest.param(4, 1, 0, "Exa queries failed: 1 of 4 tried", id="partial"),
+    pytest.param(4, 0, 0, None, id="none-failed"),
+    pytest.param(0, 0, 0, None, id="no-queries-run"),
+]
+
+
+@pytest.mark.parametrize("ran,failed,code,words", EXIT_CASES)
+def test_main_exit_on_failed_queries(monkeypatch, capsys, ran, failed, code, words):
+    monkeypatch.setattr(rr, "run", lambda *a, **k: {"queries_run": ran, "queries_failed": failed,
+                                                    "scope_lines": []})
+    assert rr.main(["--today", "2026-12-09"]) == code
+    err = capsys.readouterr().err
+    if words:
+        assert words in err
+    else:
+        assert "failed" not in err
+
+
+def test_all_queries_failing_end_to_end_exits_nonzero(tmp_path, monkeypatch, capsys):
+    root = _root(tmp_path)
+    real = rr.run
+    monkeypatch.setattr(rr, "run", lambda *a, **k: real(
+        *a, **{**k, "exa": lambda q: ([], "Exa HTTP 500"), "boards": rr.Boards(reader=_reader)}))
+    assert rr.main(["--today", "2026-12-09", "--repo-root", str(root), "--max-queries", "3"]) == 1
+    assert "all 3 Exa queries failed" in capsys.readouterr().err
+
+
+# (--max-queries, whether the window advances) -- F4: only over days actually searched
+TRUNCATION_CASES = [
+    pytest.param(0, False, id="zero-queries"),
+    pytest.param(1, False, id="one-of-28"),
+    pytest.param(27, False, id="all-but-one"),
+    pytest.param(28, True, id="exactly-all"),
+    pytest.param(None, True, id="no-cap"),
+]
+
+
+@pytest.mark.parametrize("cap,advances", TRUNCATION_CASES)
+def test_window_advances_only_when_every_query_ran(tmp_path, cap, advances):
+    root = _root(tmp_path)
+    s, calls = _run(root, max_queries=cap)
+    assert s["last_run_written"] is advances
+    assert (root / rr.LAST_RUN_REL).exists() is advances
+    if advances:
+        last = json.loads((root / rr.LAST_RUN_REL).read_text())
+        assert last["last_success"] == "2026-12-09"
 
 
 def test_main_usage_messages(capsys):
