@@ -300,9 +300,27 @@ def is_touch(record: dict) -> bool:
 
 
 def is_typed(record: dict) -> bool:
-    """run_metrics' user-prompt rule: a human-origin user line, not meta, not a sidechain."""
+    """run_metrics' user-prompt rule: a human-origin user line, not meta, not a sidechain.
+    It is also the typed-turn boundary of the sealed windows (scan_sealed)."""
     return (record.get("type") == "user" and (record.get("origin") or {}).get("kind") == "human"
             and not record.get("isMeta") and not record.get("isSidechain"))
+
+
+def is_queued_typed(record: dict) -> bool:
+    """An owner message typed while the session was busy: Claude Code writes it as an
+    attachment of type queued_command whose own origin is human and whose mode is a prompt
+    (its text is attachment.prompt). A peer message queued the same way has origin "peer",
+    a task notification origin "task-notification"; the enqueue and remove queue-operations
+    around it are not counted, so one message counts once (swarm 120926b RETRO.md F20)."""
+    a = record.get("attachment") if record.get("type") == "attachment" else None
+    return (isinstance(a, dict) and a.get("type") == "queued_command"
+            and (a.get("origin") or {}).get("kind") == "human" and a.get("commandMode") == "prompt"
+            and not record.get("isMeta") and not record.get("isSidechain"))
+
+
+def is_owner_message(record: dict) -> bool:
+    """The one definition of a message the owner typed: a typed line, or one queued while busy."""
+    return is_typed(record) or is_queued_typed(record)
 
 
 @functools.lru_cache(maxsize=None)
@@ -496,6 +514,7 @@ def load_session(path: Path, start: float, end: float, markers=None) -> Session 
     TEXT does not: it is None in human, received, sent and hook_errors, and the session's
     sealed_excluded says how many typed turns were dropped."""
     s = Session(session_id=path.stem)
+    markers = sealed_markers(DEFAULT_SEALED_CONFIG) if markers is None else markers
     scan = scan_sealed(path, markers)
     with open(path, errors="replace") as f:
         for n, line in enumerate(f, 1):
@@ -520,6 +539,14 @@ def load_session(path: Path, start: float, end: float, markers=None) -> Session 
             if t > end:
                 continue
             kind = d.get("type")
+            if is_queued_typed(d):
+                # queued_command is not a touch (NOT_TOUCH_ATTACHMENTS), so the window alone
+                # never sees a marker in its own text: check the text too, as typed text is.
+                text = str(d["attachment"].get("prompt") or "")
+                withheld = sealed or bool(marker_hits(text.lower(), markers))
+                s.human.append((t, None if withheld else text))
+                s.sealed_excluded += withheld
+                continue
             if kind not in ("user", "assistant"):
                 # A busy session receives peer messages as queue operations or attachments,
                 # not as user lines. They are not activity, so they add no timestamp.

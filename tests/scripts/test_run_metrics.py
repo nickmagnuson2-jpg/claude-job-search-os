@@ -804,3 +804,131 @@ def test_cli_defaults_to_the_derived_folder_for_the_repo(tmp_path, monkeypatch, 
     monkeypatch.setattr(rm, "build_report", lambda transcripts, *a, **k: seen.setdefault("t", transcripts) and {"run_id": "r"})
     rm.main(["--repo", str(repo), "--start", WINDOW[0], "--end", WINDOW[1], "--run-id", "r", "--main-ref", "main"])
     assert seen["t"] == rm.transcripts_dir_for(repo)
+
+
+# ---------------------------------------------------------------- owner messages typed while busy
+#
+# A message the owner types while the session is busy is written as three records: a
+# queue-operation enqueue, a queue-operation remove (absorbed_mid_turn) and an attachment of
+# type queued_command whose text is attachment.prompt and whose origin is attachment.origin.
+# A peer message queued while busy is the same attachment with origin kind "peer". Brief
+# output/swarm-121026/brief.md S1; RETRO.md F20 of swarm 120926b. Invented text only.
+
+def queued_cmd(when, text, origin="human", mode="prompt", **kw):
+    a = {"type": "queued_command", "prompt": text, "commandMode": mode, "humanTurn": origin == "human"}
+    if origin is not None:
+        a["origin"] = {"kind": origin}
+    return {"type": "attachment", "timestamp": when, "attachment": a, **kw}
+
+
+def enqueue(when, text):
+    return {"type": "queue-operation", "operation": "enqueue", "timestamp": when, "content": text}
+
+
+def dequeue(when):
+    return {"type": "queue-operation", "operation": "remove", "reason": "absorbed_mid_turn", "timestamp": when}
+
+
+def typed_line(when, text, **kw):
+    return {"type": "user", "timestamp": when, "origin": {"kind": "human"},
+            "message": {"role": "user", "content": text}, **kw}
+
+
+def xsession(from_name, body):
+    return (f'<cross-session-message from="uds:/tmp/x.sock" from-name="{from_name}" from-mode="prompting">\n'
+            f"{body}\n</cross-session-message>")
+
+
+# (id, records built from one timestamp, owner messages they hold). One row per spelling.
+OWNER_ROWS = [
+    ("typed user line", lambda t: [typed_line(t, "placeholder typed note")], 1),
+    ("queued human prompt", lambda t: [queued_cmd(t, "placeholder queued note")], 1),
+    ("queued cross-session message", lambda t: [queued_cmd(t, xsession("proj-a1", "proj-a1 ready"), origin="peer")], 0),
+    ("queued with no origin", lambda t: [queued_cmd(t, "placeholder no origin", origin=None)], 0),
+    ("queued task notification", lambda t: [queued_cmd(t, "<task-notification>x</task-notification>",
+                                                       origin="task-notification", mode="task-notification")], 0),
+    ("queued human, not a prompt", lambda t: [queued_cmd(t, "ls", mode="bash")], 0),
+    ("plain enqueue of a cron prompt", lambda t: [enqueue(t, "placeholder cron tick")], 0),
+    ("enqueue, remove and attachment for one message",
+     lambda t: [enqueue(t, "placeholder one message"), dequeue(t), queued_cmd(t, "placeholder one message")], 1),
+    ("sidechain queued", lambda t: [queued_cmd(t, "placeholder aside", isSidechain=True)], 0),
+    ("meta queued", lambda t: [queued_cmd(t, "placeholder meta", isMeta=True)], 0),
+    ("other attachment type", lambda t: [{"type": "attachment", "timestamp": t, "attachment": {
+        "type": "instructions", "prompt": "x", "commandMode": "prompt", "origin": {"kind": "human"}}}], 0),
+]
+
+
+@pytest.mark.parametrize("rid,build,want", OWNER_ROWS, ids=[r[0] for r in OWNER_ROWS])
+def test_owner_message_rows_count_in_load_session(tmp_path, rid, build, want):
+    records = build(ts(1))
+    assert sum(rm.is_owner_message(r) for r in records) == want
+    write_session(tmp_path, "s1", [assistant(0)] + records + [assistant(2)])
+    s = rm.load_session(tmp_path / "s1.jsonl", *map(rm.parse_ts, WINDOW))
+    assert s.nick_prompts == want
+
+
+def test_is_typed_is_unchanged_and_never_true_for_a_queued_message():
+    assert rm.is_typed(typed_line(ts(1), "x"))
+    assert not rm.is_typed(queued_cmd(ts(1), "x"))
+    assert rm.is_queued_typed(queued_cmd(ts(1), "x")) and not rm.is_queued_typed(typed_line(ts(1), "x"))
+
+
+def test_a_queued_owner_message_text_and_time_reach_the_human_list(tmp_path):
+    write_session(tmp_path, "s1", [assistant(0), queued_cmd(ts(3), "placeholder queued note"), assistant(4)])
+    s = rm.load_session(tmp_path / "s1.jsonl", *map(rm.parse_ts, WINDOW))
+    assert s.human == [(rm.parse_ts(ts(3)), "placeholder queued note")]
+
+
+def test_a_queued_peer_message_with_a_marker_is_received_not_owner(tmp_path):
+    write_session(tmp_path, "s1", [assistant(0), queued_cmd(ts(1), xsession("proj-a1", "proj-a1 ready"),
+                                                            origin="peer"), assistant(2)])
+    s = rm.load_session(tmp_path / "s1.jsonl", *map(rm.parse_ts, WINDOW))
+    assert s.nick_prompts == 0
+    assert [(n, b.strip()) for _, n, b in s.received] == [("proj-a1", "proj-a1 ready")]
+
+
+# Sealed rows: a temporary checkout and config, as in test_run_metrics_sealed.py (whose
+# fixtures import this module, so they cannot be imported back here).
+
+@pytest.fixture
+def sealed_markers_tmp(tmp_path, monkeypatch):
+    import check_sealed_read as csr
+    root = tmp_path / "checkout"
+    (root / csr.PERSONAL / "data/sealed-x").mkdir(parents=True)
+    (root / ".git").mkdir()
+    monkeypatch.setattr(csr, "_root", lambda: root)
+    conf = tmp_path / "sealed.conf"
+    conf.write_text("# placeholder\ndata/sealed-x\n")
+    return rm.sealed_markers(conf), csr
+
+
+def test_a_queued_owner_message_naming_a_sealed_marker_is_counted_with_text_withheld(tmp_path, sealed_markers_tmp):
+    markers, csr = sealed_markers_tmp
+    rows = [typed_line(ts(0), "go"), assistant(0.5), queued_cmd(ts(1), f"look in ../{csr.SEALED_HOME}"), assistant(2)]
+    write_session(tmp_path, "s1", rows)
+    s = rm.load_session(tmp_path / "s1.jsonl", *map(rm.parse_ts, WINDOW), markers)
+    assert s.nick_prompts == 2
+    assert [text for _, text in s.human] == ["go", None]
+
+
+def test_a_queued_owner_message_in_a_window_sealed_by_a_typed_touch_is_withheld(tmp_path, sealed_markers_tmp):
+    markers, csr = sealed_markers_tmp
+    rows = [typed_line(ts(0), f"read ../{csr.SEALED_HOME}"), assistant(0.5),
+            queued_cmd(ts(1), "placeholder harmless aside"), assistant(2)]
+    write_session(tmp_path, "s1", rows)
+    s = rm.load_session(tmp_path / "s1.jsonl", *map(rm.parse_ts, WINDOW), markers)
+    assert s.nick_prompts == 2
+    assert [text for _, text in s.human] == [None, None]
+    assert s.sealed_excluded == 2
+
+
+def test_the_sealed_window_boundary_ignores_a_queued_message(tmp_path, sealed_markers_tmp):
+    markers, csr = sealed_markers_tmp
+    base = [typed_line(ts(k), f"message {k}") for k in range(8)]
+    with_q = base[:4] + [queued_cmd(ts(3.5), "placeholder queued note")] + base[4:]
+    write_session(tmp_path, "a", base)
+    write_session(tmp_path, "b", with_q)
+    sa, sb = rm.scan_sealed(tmp_path / "a.jsonl", markers), rm.scan_sealed(tmp_path / "b.jsonl", markers)
+    assert len(sa.typed_lines) == len(sb.typed_lines) == 8
+    assert 5 not in sb.typed_lines                       # the queued record's line is no turn boundary
+    assert sb.turn_of_line[5] == sa.turn_of_line[4] == 3
