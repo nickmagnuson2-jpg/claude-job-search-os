@@ -295,3 +295,112 @@ def test_standup_step_runs_the_table(text):
 def test_standup_no_longer_acks_the_top_five():
     skill = (REPO / ".claude/skills/standup/SKILL.md").read_text(encoding="utf-8")
     assert "role_queue_read.py --repo-root . --ack" not in skill
+
+
+# --- edges the mutation run found unguarded (rule 4 step 2) ----------------------------
+
+@pytest.mark.parametrize("cmd", ["decide", "export"])
+def test_bad_date_refused_on_decide_and_export(root, cmd):
+    rdw.table(root, DATE)
+    call = (lambda: rdw.decide(root, "2026-02-30", 1, "apply", "yes")) if cmd == "decide" \
+        else (lambda: rdw.export(root, "2026-02-30"))
+    with pytest.raises(rdw.Refused, match="date"):
+        call()
+
+
+# (ledger text before the mark, refused?)
+LEDGER_CASES = [
+    pytest.param("\n\n", False, id="blank-lines-skipped"),
+    pytest.param("[1, 2]\n", True, id="non-object-line-refused"),
+    pytest.param('"text"\n', True, id="string-line-refused"),
+]
+
+
+@pytest.mark.parametrize("text,refused", LEDGER_CASES)
+def test_ledger_lines(root, text, refused):
+    rdw.table(root, DATE)
+    p = root / rdw.DECISIONS_REL
+    p.write_text(text)
+    if refused:
+        with pytest.raises(rdw.Refused, match="unreadable"):
+            rdw.decide(root, DATE, 1, "apply", "yes")
+    else:
+        rdw.decide(root, DATE, 1, "apply", "yes")
+        assert len(_records(root)) == 1
+
+
+def test_decide_creates_data_dir(tmp_path):
+    _seed(tmp_path, [_role(1)])
+    rdw.table(tmp_path, DATE)
+    import shutil
+    shutil.rmtree(tmp_path / "data")
+    rdw.decide(tmp_path, DATE, 1, "apply", "yes")
+    assert len(_records(tmp_path)) == 1
+
+
+def test_decide_returns_ack_counts(root):
+    rdw.table(root, DATE)
+    out = rdw.decide(root, DATE, 2, "apply", "yes")
+    assert (out["acknowledged"], out["remaining"]) == (1, 4)
+    assert out["recorded"]["n"] == 2
+
+
+def test_export_refuses_unknown_decision_in_ledger(root):
+    rdw.table(root, DATE)
+    rdw.decide(root, DATE, 1, "apply", "yes")
+    p = root / rdw.DECISIONS_REL
+    p.write_text(p.read_text().replace('"apply"', '"Apply"'))
+    with pytest.raises(rdw.Refused, match="Apply"):
+        rdw.export(root, DATE)
+
+
+def test_reach_lines_add_up(root):
+    t = rdw.table(root, DATE)
+    assert "population 5" in t["reach"] and "included 5" in t["reach"]
+    rdw.decide(root, DATE, 1, "apply", "yes")
+    rdw.decide(root, DATE, 2, "skip", "no")
+    e = rdw.export(root, DATE)
+    assert "population 5" in e["reach"] and "included 1" in e["reach"]
+    assert "skip 1" in e["reach"] and "unmarked 3" in e["reach"]
+
+
+def test_empty_cells_render_dash_and_no_empty_also(tmp_path):
+    _seed(tmp_path, [_role(1, score=None, location="San Francisco")])
+    rdw.table(tmp_path, DATE)
+    md = (tmp_path / rdw.day_dir_rel(DATE) / "decision-table.md").read_text()
+    row = [x for x in md.splitlines() if x.startswith("| 1 |")][0]
+    cells = [c.strip() for c in row.strip("|").split("|")]
+    assert cells[3] == "San Francisco"           # no "(also: )" without secondaries
+    assert cells[4] == "-" and cells[5] == "-"   # posted pay and score absent
+
+
+def test_secondary_only_location(tmp_path):
+    _seed(tmp_path, [_role(1, location="", secondary_locations=["Remote (US)", "NYC"])])
+    rdw.table(tmp_path, DATE)
+    md = (tmp_path / rdw.day_dir_rel(DATE) / "decision-table.md").read_text()
+    assert "| Remote (US); NYC |" in md
+
+
+def test_failed_write_leaves_no_temp_file(root, monkeypatch):
+    def boom(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(rdw.os, "replace", boom)
+    with pytest.raises(OSError):
+        rdw.table(root, DATE)
+    out_dir = root / rdw.day_dir_rel(DATE)
+    assert [p.name for p in out_dir.iterdir()] == []
+
+
+# (document, problem fragment)
+SHAPE_CASES = [
+    pytest.param([], "not an object", id="doc-is-list"),
+    pytest.param({"schema": "apply-rows/1", "date": DATE, "rows": ["x"]}, "row 0: not an object",
+                 id="row-is-string"),
+    pytest.param({"schema": "apply-rows/1", "date": DATE, "rows": ["x", "y"]}, "row 1: not an object",
+                 id="second-row-checked-too"),
+]
+
+
+@pytest.mark.parametrize("doc,frag", SHAPE_CASES)
+def test_validate_shapes(doc, frag):
+    assert any(frag in p for p in rdw.validate_apply_rows(doc))

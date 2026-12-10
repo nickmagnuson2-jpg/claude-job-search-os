@@ -30,9 +30,9 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
-sys.path.insert(0, str(REPO_ROOT / "tools"))
 
-import inbox_lock  # noqa: E402
+from tools import inbox_lock  # noqa: E402
+from tools.count_report import format_line  # noqa: E402
 from tools.role_queue_read import acknowledge, read_queue  # noqa: E402
 
 # THE one writer of this file (a test greps tools/ for this string and finds only this one).
@@ -61,13 +61,12 @@ def day_dir_rel(day: str) -> str:
     return f"{DAY_DIR}/{day}"
 
 
-def _check_date(day: str) -> str:
+def _check_date(day: str) -> None:
     try:
         if _date.fromisoformat(day).isoformat() != day:
             raise ValueError
     except (TypeError, ValueError):
         raise Refused(f"date must be YYYY-MM-DD, got {day!r}") from None
-    return day
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -114,10 +113,8 @@ def _frozen(root: Path, day: str) -> dict:
 
 
 def _cell(value) -> str:
-    if value is None or value == "" or value == []:
+    if value is None or value == "":
         return "-"
-    if isinstance(value, list):
-        value = "; ".join(str(v) for v in value)
     return str(value).replace("|", "\\|").replace("\n", " ")
 
 
@@ -163,6 +160,8 @@ def table(root: Path, day: str) -> dict:
             r["family_match"], posted, r["source"], r["url"])) + " |")
     _atomic_write(out_dir / "decision-table.md", "\n".join(lines) + "\n")
     return {"rows": len(rows), "pending": q.get("new_count"),
+            "reach": format_line("pending rows in the role queue", q.get("new_count") or 0,
+                                 len(rows)),
             "table": str(out_dir / "decision-table.md"), "fetch_failures": q.get("fetch_failures"),
             "is_stale": q.get("is_stale"), "pending_overflow": q.get("pending_overflow")}
 
@@ -212,18 +211,22 @@ def export(root: Path, day: str) -> dict:
         m = marks.get(r["n"])
         if not m:
             continue
+        if m.get("decision") not in DECISIONS:
+            raise Refused(f"{DECISIONS_REL}: row {r['n']} of {day} has decision "
+                          f"{m.get('decision')!r}; fix the ledger line")
         counts[m["decision"]] += 1
         if m["decision"] in EXPORTED:
             out = {f: r.get(f) for f in FROZEN_FIELDS}
             out.update({f: m[f] for f in MARK_FIELDS})
             rows.append({f: out[f] for f in APPLY_ROW_FIELDS})
     doc = {"schema": APPLY_ROWS_SCHEMA, "date": day, "rows": rows}
-    problems = validate_apply_rows(doc)
-    if problems:
-        raise Refused(f"export would write an invalid file: {problems}")
     path = root / day_dir_rel(day) / "apply-rows.json"
     _atomic_write(path, json.dumps(doc, indent=2, ensure_ascii=False) + "\n")
-    return {**counts, "unmarked": len(frozen["rows"]) - len(marks), "path": str(path)}
+    unmarked = len(frozen["rows"]) - sum(counts.values())
+    reach = format_line(f"rows in the {day} decision table", len(frozen["rows"]),
+                        counts["apply"] + counts["outreach"],
+                        {"skip": counts["skip"], "unmarked": unmarked})
+    return {**counts, "unmarked": unmarked, "path": str(path), "reach": reach}
 
 
 def validate_apply_rows(doc) -> list[str]:
