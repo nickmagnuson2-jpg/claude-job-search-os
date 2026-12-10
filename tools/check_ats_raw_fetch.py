@@ -178,6 +178,7 @@ MESSAGE = (
     "Use the project parser, which reports a failed fetch instead of a silent zero:\n"
     "  PYTHONIOENCODING=utf-8 python3 tools/ats_board.py ashby <slug> [--comp] [--title REGEX] [--json]\n"
     "  PYTHONIOENCODING=utf-8 python3 tools/ats_board.py greenhouse|lever <slug> [--title REGEX] [--json]\n"
+    "  PYTHONIOENCODING=utf-8 python3 tools/ats_board.py yc SLUG [--title REGEX] [--json]\n"
     "  (in Python: tools.career_scanner.ashby.fetch_ashby / fetch_ashby_with_compensation,\n"
     "   greenhouse.fetch_greenhouse, lever.fetch_lever, each with errors=[])\n"
     "If the parser was run and cannot do this, say why and prefix the command with\n"
