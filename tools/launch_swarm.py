@@ -675,6 +675,11 @@ _FIXES_LESSON_LINE_RE = re.compile(rf"^- \*\*{FIXES_LESSON_FIELD}:\*\*[ \t]*(.*)
 FIXES_LESSON_TARGET_RE = re.compile(r"lessons-\d{4}[a-z]?/lessons\.jsonl:[1-9]\d*")
 
 
+def _folder_id(row: dict) -> str:
+    """The swarm id of the folder a lesson row sits in (lessons-<id>), the id dispose takes."""
+    return Path(row["file"]).parent.name[len("lessons-"):]
+
+
 def lesson_row_ref(row: dict) -> str:
     """The name a Fixes lesson line uses for an undisposed row: <folder>/lessons.jsonl:<line>."""
     return f"{Path(row['file']).parent.name}/lessons.jsonl:{row['line']}"
@@ -718,10 +723,12 @@ def lesson_problems(brief: Path, root: Path) -> list:
         if t not in refs:
             problems.append(f"{', '.join(ids)}: '- **{FIXES_LESSON_FIELD}:** {t}' matches no "
                             f"undisposed lesson row; check the folder and line number")
+    # Dated by the FOLDER, as the row is named (lesson_row_ref) and as invalid rows are dated
+    # below: a row's swarm field is not bound to its folder (Codex round 2 F1, Fable 1220 F1).
     rows = [r for r in undone
             if lesson_row_ref(r) not in targets
             and (key is None
-                 or swarm_key(ll.swarm_date(r["swarm"], r["at"]), _id_letter(r["swarm"])) < key)]
+                 or swarm_key(ll.swarm_date(_folder_id(r), r["at"]), _id_letter(_folder_id(r))) < key)]
     # Fail closed (Codex 2207.F1, org ruling 2026-12-02): a row nobody can read cannot show a
     # disposition, so an earlier swarm's corrupt row refuses the launch like an undisposed one.
     # The swarm is the FOLDER's id, dated against the launch (or today, for an undated brief).
@@ -747,7 +754,7 @@ def lesson_problems(brief: Path, root: Path) -> list:
         return problems
     # Named by the FOLDER, as lesson_row_ref does: a Fixes lesson line and dispose both key on it,
     # and validate() does not bind a row's swarm field to its folder (Fable 1220 F1).
-    swarms = sorted({Path(r["file"]).parent.name[len("lessons-"):] for r in rows})
+    swarms = sorted({_folder_id(r) for r in rows})
     first = "; ".join(f"{lesson_row_ref(r)} ({r['session']})" for r in rows[:5])
     scope = ("the brief folder has no date (swarm-MMDDYY), so every swarm since "
              f"{ll.DISPOSITION_REQUIRED_FROM} is checked" if when is None

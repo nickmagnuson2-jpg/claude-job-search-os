@@ -2117,3 +2117,12 @@ def test_the_refusal_names_a_row_by_its_folder_the_name_a_fixes_line_takes(tmp_p
     fixed = write_brief(_swarm_dir(tmp_path, "swarm-120426b"),
                         _fixes(filled_template(), "lessons-1203/lessons.jsonl:1"))
     assert ls.brief_check(fixed, org="proj-org") == []
+
+
+def test_a_row_is_dated_by_its_folder_not_its_swarm_field(tmp_path):
+    # Codex round 2 F1: a row in lessons-1202 whose swarm field reads 1203 was dated 1203, so a
+    # swarm-120326 brief did not count it as earlier and launched past an undisposed row.
+    _lesson_row(tmp_path, "1203", "2026-12-02T23:00:00+00:00", folder="1202")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326"), filled_template())
+    hits = [x for x in ls.brief_check(p, org="proj-org") if "have no disposition" in x]
+    assert len(hits) == 1 and "lessons-1202/lessons.jsonl:1 (" in hits[0]
