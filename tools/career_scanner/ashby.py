@@ -20,6 +20,21 @@ from tools.career_scanner.url_segment import quote_segment
 
 
 HOSTED = "https://jobs.ashbyhq.com/"
+
+
+def _secondary_locations(raw) -> list[str]:
+    """The posting's secondary offices as strings. The API sends a list of
+    {"location": "<name>", "address": {...}}; a plain string is kept as is, and an entry
+    with no usable name is dropped. Read by scanner.location_ok, so a role whose second
+    office is in the policy is not cut on its first (run-evidence.md:68, S2 1209)."""
+    out = []
+    for item in raw if isinstance(raw, list) else []:
+        name = item.get("location") if isinstance(item, dict) else item
+        if isinstance(name, str) and name.strip():
+            out.append(name.strip())
+    return out
+
+
 _APP_DATA = re.compile(r"window\.__appData\s*=\s*")
 
 
@@ -170,6 +185,7 @@ def _fetch_board(slug: str, errors: list | None, include_compensation: bool) -> 
             "department": job.get("department", "") or "",
             "team": job.get("team", "") or "",
             "location": job.get("location", "") or "",
+            "secondary_locations": _secondary_locations(job.get("secondaryLocations")),
             "remote": bool(job.get("isRemote", False)),
             "employment_type": job.get("employmentType", "") or "",
             "url": job.get("jobUrl", "") or "",

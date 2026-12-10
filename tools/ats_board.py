@@ -76,6 +76,10 @@ def format_line(role: dict) -> str:
         v = role.get(key, "")
         return "" if v is None else str(v)
     parts = [s("title"), s("location")]
+    # Ashby's other offices (S2 1209): a Gate answer read from this line needs them.
+    secondary = [str(x) for x in (role.get("secondary_locations") or [])]
+    if secondary:
+        parts.append("also: " + "; ".join(secondary))
     if "compensation_summary" in role:
         parts.append(s("compensation_summary") or "no pay posted")
     parts.append(s("url"))
