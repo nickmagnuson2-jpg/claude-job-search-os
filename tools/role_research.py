@@ -81,15 +81,27 @@ class LocationPolicyMissing(Exception):
     owner cannot take."""
 
 
+class LastRunRefused(Exception):
+    """output/role-research/last-run.json exists but is not the object write_last_run
+    writes. Reading it as a first run would re-search 30 days and re-read every edition;
+    a bad edition number crashed the run after its queries (Codex r4 F2). So it refuses."""
+
+
 def location_policy(repo_root: Path) -> Path:
     """The run's location policy: <repo_root>/data/location.yaml, never the one beside
     the code. company_scorer reads $JOBSEARCH_LOCATION_CONFIG, else its own checkout's
-    file, so a run from a worktree (which has none) passed every location."""
+    file, so a run from a worktree (which has none) passed every location. The file is
+    loaded here, so a malformed one refuses before any Exa query (Fable r4 F2)."""
+    from tools.career_scanner.company_scorer import LocationConfigError, load_policy
     path = repo_root / LOCATION_REL
     if not path.is_file():
         raise LocationPolicyMissing(f"no location policy at {path}: the run would pass every "
                                     "location, so it stops (copy examples/data/location.yaml "
                                     "there and edit it)")
+    try:
+        load_policy(path)
+    except LocationConfigError as e:
+        raise LocationPolicyMissing(f"refusing: malformed location policy: {e}") from e
     return path
 NEWSLETTER = "Ali Rohde Jobs"
 
@@ -166,12 +178,28 @@ def run_exa(q: dict, num: int, repo_root: Path) -> tuple[list[dict], str | None]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=90,
                            env={**__import__("os").environ, "PYTHONIOENCODING": "utf-8"})
-        payload = json.loads(r.stdout or "{}")
-    except (OSError, subprocess.SubprocessError, ValueError) as e:
+    except (OSError, subprocess.SubprocessError) as e:
         return [], f"{type(e).__name__}: {e}"
+    # exa_search.py prints one JSON object and exits 0, or prints {"error": ...} and exits
+    # 1. Anything else (a crash before its JSON, an empty stdout) is a failed query, never
+    # an empty success, so the window does not advance over it (Fable r4 F4).
+    if r.returncode != 0 and not (r.stdout or "").strip():
+        tail = (r.stderr or "").strip().splitlines()[-1:] or [""]
+        return [], f"exa_search.py exit {r.returncode} with no JSON: {tail[0][:200]}"
+    try:
+        payload = json.loads(r.stdout)
+    except ValueError as e:
+        return [], f"exa_search.py printed no JSON (exit {r.returncode}): {type(e).__name__}"
+    if not isinstance(payload, dict):
+        return [], f"exa_search.py output is not a JSON object (exit {r.returncode})"
     if payload.get("error"):
         return [], str(payload["error"])
-    return list(payload.get("results") or []), None
+    if r.returncode != 0:
+        return [], f"exa_search.py exit {r.returncode} with no error message"
+    results = payload.get("results", [])
+    if not isinstance(results, list):
+        return [], "exa_search.py results is not a list"
+    return results, None
 
 
 # ----------------------------------------------------------------------------- URLs
@@ -403,6 +431,7 @@ def lane_filters(repo_root: Path) -> tuple[list, list]:
     """(includes, excludes) from data/scan-targets.yaml. Raises LaneFiltersRefused when
     there is no non-empty x-lane-filters list: without it every title would pass."""
     import yaml
+    from tools.career_scanner.scanner import normalize_title
     path = repo_root / "data" / "scan-targets.yaml"
     try:
         y = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -410,18 +439,24 @@ def lane_filters(repo_root: Path) -> tuple[list, list]:
         raise LaneFiltersRefused(f"refusing: no title filter: cannot read {path}: "
                                  f"{type(e).__name__}") from e
     y = y if isinstance(y, dict) else {}
-    inc, exc = y.get("x-lane-filters"), y.get("x-lane-excludes") or []
+    inc = y.get("x-lane-filters")
     if not isinstance(inc, list) or not inc:
         raise LaneFiltersRefused(f"refusing: no title filter: {path} has no non-empty "
                                  "x-lane-filters list")
-    exc = exc if isinstance(exc, list) else []
-    # A blank item is found in every title (scanner.title_cut_reason) and a non-string
-    # one is skipped there, so either would change the filter silently: refuse.
+    # No excludes key is no excludes; a key present with a non-list or empty value is a
+    # broken edit, not an opt-out, so it refuses (Codex r4 F1).
+    exc = y.get("x-lane-excludes", [])
+    if "x-lane-excludes" in y and (not isinstance(exc, list) or not exc):
+        raise LaneFiltersRefused(f"refusing: title filter: {path} x-lane-excludes is present "
+                                 "but not a non-empty list")
+    # An item that normalizes to nothing (blank, or punctuation only) is found in every
+    # title (scanner.title_cut_reason) and a non-string one is skipped there, so either
+    # would change the filter silently: refuse (Fable r4 F3).
     for key, items in (("x-lane-filters", inc), ("x-lane-excludes", exc)):
-        bad = [x for x in items if not isinstance(x, str) or not x.strip()]
+        bad = [x for x in items if not isinstance(x, str) or not normalize_title(x)]
         if bad:
             raise LaneFiltersRefused(f"refusing: title filter: {path} {key} has "
-                                     f"{len(bad)} blank or non-string item(s): {bad!r}")
+                                     f"{len(bad)} blank, punctuation-only or non-string item(s): {bad!r}")
     return inc, exc
 
 
@@ -475,12 +510,33 @@ def drop_pipeline_companies(roles: list[dict], pipeline_path: Path) -> tuple[lis
 
 # ----------------------------------------------------------------------------- state
 
-def read_last_run(repo_root: Path) -> dict:
-    try:
-        d = json.loads((repo_root / LAST_RUN_REL).read_text(encoding="utf-8"))
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
+def read_last_run(repo_root: Path, today: date) -> dict:
+    """The last-run state, {} when the file does not exist. A file that is not the object
+    write_last_run writes (an ISO last_success no later than today, a non-negative integer
+    last_alirohde_edition) raises LastRunRefused; it is never rewritten over."""
+    path = repo_root / LAST_RUN_REL
+    if not path.exists():
         return {}
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:   # UnicodeDecodeError is a ValueError
+        raise LastRunRefused(f"refusing: unreadable last-run state {path}: "
+                             f"{type(e).__name__}") from e
+    if not isinstance(d, dict):
+        raise LastRunRefused(f"refusing: last-run state {path} is not a JSON object")
+    if "last_success" in d:
+        try:
+            prev = date.fromisoformat(d["last_success"]) if isinstance(d["last_success"], str) else None
+        except ValueError:
+            prev = None
+        if prev is None or prev > today:
+            raise LastRunRefused(f"refusing: last-run state {path}: last_success "
+                                 f"{d['last_success']!r} is not a date on or before {today}")
+    ed = d.get("last_alirohde_edition", 0)
+    if type(ed) is not int or ed < 0:
+        raise LastRunRefused(f"refusing: last-run state {path}: last_alirohde_edition "
+                             f"{ed!r} is not a non-negative integer")
+    return d
 
 
 def window_days(last: dict, today: date, override: int | None) -> tuple[int, str]:
@@ -515,6 +571,7 @@ def run(repo_root: Path, today: date, days: int | None = None, max_queries: int 
     policy = location_policy(repo_root)  # before any Exa query: a refusal spends nothing
     check_pipeline(repo_root / "data" / "job-pipeline.md")
     lane_filters(repo_root)
+    read_last_run(repo_root, today)
     prior = os.environ.get(LOCATION_CONFIG_ENV)
     os.environ[LOCATION_CONFIG_ENV] = str(policy)
     try:
@@ -534,7 +591,7 @@ def _run(repo_root: Path, today: date, days: int | None, max_queries: int | None
 
     exa = exa or (lambda q: run_exa(q, num, repo_root))
     boards = boards or Boards()
-    last = read_last_run(repo_root)
+    last = read_last_run(repo_root, today)
     win, win_src = window_days(last, today, days)
     try:
         goals = (repo_root / "data" / "goals.md").read_text(encoding="utf-8")
@@ -699,7 +756,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         summary = run(Path(a.repo_root).resolve(), today, days=a.days,
                       max_queries=a.max_queries, num=a.num)
-    except (LocationPolicyMissing, PipelineRefused, LaneFiltersRefused) as e:
+    except (LocationPolicyMissing, PipelineRefused, LaneFiltersRefused, LastRunRefused) as e:
         print(str(e), file=sys.stderr)
         return 2
     for line in summary.get("scope_lines") or []:

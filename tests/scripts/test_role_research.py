@@ -508,8 +508,8 @@ def test_family_match(title, default, expected):
 
 
 class _Proc:
-    def __init__(self, out):
-        self.stdout = out
+    def __init__(self, out, returncode=0):
+        self.stdout, self.returncode, self.stderr = out, returncode, ""
 
 
 EXA_CASES = [
@@ -683,8 +683,8 @@ def test_no_title_filter_refuses_before_any_query(tmp_path, capsys, content):
 def test_lane_filters_reads_includes_and_excludes(tmp_path):
     (tmp_path / "data").mkdir()
     (tmp_path / "data" / "scan-targets.yaml").write_text(
-        "x-lane-filters: [chief of staff]\nx-lane-excludes: notalist\n", encoding="utf-8")
-    assert rr.lane_filters(tmp_path) == (["chief of staff"], [])
+        "x-lane-filters: [chief of staff]\nx-lane-excludes: [intern]\n", encoding="utf-8")
+    assert rr.lane_filters(tmp_path) == (["chief of staff"], ["intern"])
 
 
 def test_drop_pipeline_companies_empty(tmp_path):
@@ -909,3 +909,182 @@ def test_newsletter_scope_names_unparsed_lines_apart(tmp_path):
     assert summ["unresolved"] == 2
     assert "not a role line (no title, company and context) 1" in summ["strings_scope"]
     assert "no matching posting on an Ashby, Greenhouse or Lever board 1" in summ["strings_scope"]
+
+
+# ----------------------------------------------------------------------------- round 5 (RULING Q159 a)
+# The five refusal and error paths of round 4: each bad input refuses (exit 2) before any
+# Exa query, and an Exa client crash is a failed query, never an empty success.
+
+# Codex r4 F1 and Fable r4 F3: a non-list or empty excludes value, or an item that
+# normalizes to nothing (punctuation only), refuses instead of changing the filter.
+LANE_REFUSE_R5 = [
+    pytest.param("x-lane-filters: [chief of staff]\nx-lane-excludes: 7\n", id="excludes-number"),
+    pytest.param("x-lane-filters: [chief of staff]\nx-lane-excludes: notalist\n",
+                 id="excludes-string"),
+    pytest.param("x-lane-filters: [chief of staff]\nx-lane-excludes: {a: b}\n",
+                 id="excludes-mapping"),
+    pytest.param("x-lane-filters: [chief of staff]\nx-lane-excludes:\n", id="excludes-left-empty"),
+    pytest.param("x-lane-filters: [chief of staff]\nx-lane-excludes: []\n", id="excludes-empty-list"),
+    pytest.param("x-lane-filters: ['-']\n", id="filter-hyphen"),
+    pytest.param("x-lane-filters: [chief of staff, '...']\n", id="filter-dots"),
+    pytest.param("x-lane-filters: ['/ ,']\n", id="filter-mixed-punct"),
+    pytest.param("x-lane-filters: [chief of staff]\nx-lane-excludes: [intern, '--']\n",
+                 id="exclude-dashes"),
+    pytest.param("x-lane-filters: [chief of staff]\nx-lane-excludes: ['—']\n",
+                 id="exclude-em-dash"),
+]
+
+
+@pytest.mark.parametrize("content", LANE_REFUSE_R5)
+def test_r5_lane_filter_shapes_refuse_before_any_query(tmp_path, capsys, content):
+    root = _root(tmp_path)
+    (root / "data" / "scan-targets.yaml").write_text(content, encoding="utf-8")
+    calls = []
+    with pytest.raises(rr.LaneFiltersRefused):
+        rr.run(root, TODAY, exa=lambda q: calls.append(q) or ([], None),
+               boards=rr.Boards(reader=_reader))
+    assert calls == []
+    assert not scanner.role_queue_path(root).exists()
+    assert not (root / rr.LAST_RUN_REL).exists()
+    assert rr.main(["--today", "2026-12-09", "--repo-root", str(root)]) == 2
+    assert "title filter" in capsys.readouterr().err
+
+
+LANE_OK_R5 = [
+    pytest.param("x-lane-filters: [chief of staff]\n", (["chief of staff"], []),
+                 id="excludes-key-absent"),
+    pytest.param("x-lane-filters: [chief of staff, 'R&D ops']\nx-lane-excludes: [intern]\n",
+                 (["chief of staff", "R&D ops"], ["intern"]), id="ampersand-is-a-word"),
+    pytest.param("x-lane-filters: ['c.o.s.']\nx-lane-excludes: ['- intern -']\n",
+                 (["c.o.s."], ["- intern -"]), id="punct-around-letters"),
+]
+
+
+@pytest.mark.parametrize("content,expected", LANE_OK_R5)
+def test_r5_lane_filter_shapes_accepted(tmp_path, content, expected):
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "scan-targets.yaml").write_text(content, encoding="utf-8")
+    assert rr.lane_filters(tmp_path) == expected
+
+
+# Codex r4 F2: a corrupted output/role-research/last-run.json refuses cleanly (exit 2)
+# before any query, instead of a traceback or a silent first run.
+LAST_RUN_REFUSE_R5 = [
+    pytest.param(b"{not json", id="bad-json"),
+    pytest.param(b"[1, 2]", id="not-an-object"),
+    pytest.param(b'"x"', id="a-string"),
+    pytest.param(b'{"last_success": "2026-12-07", "last_alirohde_edition": "x"}',
+                 id="edition-word"),
+    pytest.param(b'{"last_alirohde_edition": 2.5}', id="edition-float"),
+    pytest.param(b'{"last_alirohde_edition": -1}', id="edition-negative"),
+    pytest.param(b'{"last_alirohde_edition": true}', id="edition-bool"),
+    pytest.param(b'{"last_alirohde_edition": "281"}', id="edition-digit-string"),
+    pytest.param(b'{"last_success": "garbage"}', id="date-word"),
+    pytest.param(b'{"last_success": 20261207}', id="date-number"),
+    pytest.param(b'{"last_success": "2026-12-10"}', id="date-after-today"),
+    pytest.param(b'{"last_success": "2026-12-07"}\xff', id="bad-bytes"),
+]
+
+
+@pytest.mark.parametrize("content", LAST_RUN_REFUSE_R5)
+def test_r5_corrupt_last_run_refuses_before_any_query(tmp_path, capsys, content):
+    root = _root(tmp_path)
+    lr = root / rr.LAST_RUN_REL
+    lr.parent.mkdir(parents=True)
+    lr.write_bytes(content)
+    calls = []
+    with pytest.raises(rr.LastRunRefused):
+        rr.run(root, TODAY, exa=lambda q: calls.append(q) or ([], None),
+               boards=rr.Boards(reader=_reader))
+    assert calls == []
+    assert not scanner.role_queue_path(root).exists()
+    assert lr.read_bytes() == content          # never rewritten over
+    assert rr.main(["--today", "2026-12-09", "--repo-root", str(root)]) == 2
+    assert "last-run" in capsys.readouterr().err
+
+
+LAST_RUN_OK_R5 = [
+    pytest.param(None, {}, id="absent"),
+    pytest.param(b"{}", {}, id="empty-object"),
+    pytest.param(b'{"last_success": "2026-12-07", "last_alirohde_edition": 281}',
+                 {"last_success": "2026-12-07", "last_alirohde_edition": 281}, id="both"),
+    pytest.param(b'{"last_alirohde_edition": 0}', {"last_alirohde_edition": 0}, id="edition-zero"),
+    pytest.param(b'{"last_success": "2026-12-09"}', {"last_success": "2026-12-09"}, id="today"),
+]
+
+
+@pytest.mark.parametrize("content,expected", LAST_RUN_OK_R5)
+def test_r5_last_run_accepted(tmp_path, content, expected):
+    if content is not None:
+        (tmp_path / rr.LAST_RUN_REL).parent.mkdir(parents=True)
+        (tmp_path / rr.LAST_RUN_REL).write_bytes(content)
+    assert rr.read_last_run(tmp_path, TODAY) == expected
+
+
+# Fable r4 F2: a malformed data/location.yaml refuses before any query (the scan catches
+# company_scorer.LocationConfigError; the research job let it crash after the queries).
+LOCATION_REFUSE_R5 = [
+    pytest.param("home: [unclosed\n", id="bad-yaml"),
+    pytest.param("- a\n- list\n", id="not-a-mapping"),
+    pytest.param("nearby: [Oakland]\n", id="no-home"),
+    pytest.param("home:\n  terms: [San Francisco]\nhomme: x\n", id="unknown-key"),
+    pytest.param("home:\n  terms: [San Francisco]\nremote: maybe\n", id="bad-remote"),
+    pytest.param("home:\n  terms: ['']\n", id="blank-term"),
+]
+
+
+@pytest.mark.parametrize("content", LOCATION_REFUSE_R5)
+def test_r5_malformed_location_refuses_before_any_query(tmp_path, capsys, content):
+    root = _root(tmp_path)
+    (root / "data" / "location.yaml").write_text(content, encoding="utf-8")
+    calls = []
+    with pytest.raises(rr.LocationPolicyMissing):
+        rr.run(root, TODAY, exa=lambda q: calls.append(q) or ([], None),
+               boards=rr.Boards(reader=_reader))
+    assert calls == []
+    assert not scanner.role_queue_path(root).exists()
+    assert not (root / rr.LAST_RUN_REL).exists()
+    assert rr.main(["--today", "2026-12-09", "--repo-root", str(root)]) == 2
+    assert "location" in capsys.readouterr().err
+
+
+def test_r5_location_bad_bytes_refuses(tmp_path):
+    root = _root(tmp_path)
+    (root / "data" / "location.yaml").write_bytes(b"home:\n  terms: [San Francisco\xff]\n")
+    with pytest.raises(rr.LocationPolicyMissing):
+        rr.location_policy(root)
+
+
+# Fable r4 F4: exa_search.py exiting nonzero, or printing nothing or not an object, is a
+# failed query (error string), never ([], None); the window then does not advance.
+class _ProcRC:
+    def __init__(self, out, rc, err=""):
+        self.stdout, self.returncode, self.stderr = out, rc, err
+
+
+EXA_FAIL_R5 = [
+    pytest.param("", 1, "Traceback ...\nImportError: x", "exit 1", id="crash-no-stdout"),
+    pytest.param("", 0, "", "no JSON", id="exit-0-empty"),
+    pytest.param("   \n", 0, "", "no JSON", id="exit-0-blank"),
+    pytest.param('{"results": [{"url": "u"}], "error": null}', 1, "", "exit 1",
+                 id="exit-1-with-results"),
+    pytest.param("[1]", 0, "", "not a JSON object", id="json-list"),
+    pytest.param("null", 0, "", "not a JSON object", id="json-null"),
+    pytest.param('{"results": "x", "error": null}', 0, "", "results", id="results-not-list"),
+    pytest.param("", -9, "", "exit -9", id="killed"),
+]
+
+
+@pytest.mark.parametrize("out,rc,err,word", EXA_FAIL_R5)
+def test_r5_exa_crash_is_a_failure(monkeypatch, out, rc, err, word):
+    monkeypatch.setattr(rr.subprocess, "run", lambda cmd, **kw: _ProcRC(out, rc, err))
+    results, e = rr.run_exa({"query": "q", "days": 1, "domains": []}, 5, REPO)
+    assert results == [] and e and word in e
+
+
+def test_r5_exa_crash_keeps_window_and_exits_nonzero(tmp_path, monkeypatch, capsys):
+    root = _root(tmp_path)
+    monkeypatch.setattr(rr.subprocess, "run", lambda cmd, **kw: _ProcRC("", 1, "boom"))
+    assert rr.main(["--today", "2026-12-09", "--repo-root", str(root), "--max-queries", "2"]) == 1
+    assert not (root / rr.LAST_RUN_REL).exists()
+    assert "Exa queries failed" in capsys.readouterr().err
