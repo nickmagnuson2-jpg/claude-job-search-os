@@ -3,7 +3,7 @@ name: scan-contacts
 description: Find contacts at a target company and rank them for outreach — uses Exa search (no LinkedIn login) + a session-side evidence gate and ranking by role proximity, warm-tie, reachability, and personalization surface
 argument-hint: "<company-name> [count]"
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Bash(*), mcp__claude_ai_Clay__run_subroutine, mcp__claude_ai_Clay__get-task-context
+allowed-tools: Read(*), Glob(data/*), Bash(*), mcp__claude_ai_Clay__run_subroutine_direct, mcp__claude_ai_Clay__get-task-context
 ---
 
 # Scan Contacts — Exa-based Outreach Target Finder
@@ -136,13 +136,16 @@ Then the **Top 3**, each with one line on *why* they rank high AND their
 Show its output as printed, `scope:` lines included; a "no warm path" claim without those lines is not made.
 
 **Emails, at most 3 Clay lookups per role (the top 3 only), and only on the user's yes** ("Look up work
-emails for the top 3 in Clay?"): for each person, print the call with
+emails for the top 3 in Clay?"): first run `mkdir -p output/<slug>` (this step can run before /apply made
+the folder, and the recorder refuses a missing one), then for each person print the call with
 `PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py args --name "<Full Name>" --domain <company domain> --company "<Company Name>" --linkedin <profile URL>`
-(it reads the subroutine id from the gitignored `tools/.clay.conf` and refuses when it is missing, and refuses a missing name, domain or company name), pass that object to `run_subroutine` unchanged, poll
-`get-task-context` every 20 seconds, at most 6 polls, then record the outcome with
-`PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py record --folder output/<slug> --company "<Company>" --name "<Full Name>" --task <task id> (--email <address> | --none)`.
-`output/<slug>/` must already exist; if it does not, show the result and skip the record. No result is
-"no verified email" plus the LinkedIn route. Never build an address from a domain pattern.
+(it reads the subroutine id from the gitignored `tools/.clay.conf` and refuses when it is missing, and refuses a missing name, domain or company name), pass that object to `run_subroutine_direct` unchanged (not `run_subroutine`, which needs the taskId of an earlier
+search), poll `get-task-context` with the returned task id every 20 seconds, at most 6 polls, then record the outcome with
+`PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py record --folder output/<slug> --company "<Company>" --name "<Full Name>" --task <task id> (--email <address> | --none | --pending)`:
+`--none` when the waterfall returned nothing or the task errored, `--pending` when it is still in progress
+after the 6th poll (a slow task is not a failed lookup). Before finishing, poll each pending task once more
+and record its outcome as a new row for the same task id. No result is "no verified email" plus the
+LinkedIn route. Never build an address from a domain pattern.
 
 ### Step 6: Record the options in the company note (not networking)
 

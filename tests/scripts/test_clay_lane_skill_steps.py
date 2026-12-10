@@ -36,7 +36,29 @@ PEOPLE_STEP_TABLE = [
     ("cold-outreach brief has a warm path item", COLD, r"\*\*Warm path\*\*"),
     ("cold-outreach warm path runs the tool", COLD, r"warm_path\.py"),
     ("outreach-batch names the warm path item", BATCH, r"Warm path"),
+    # The printed object is a run_subroutine_direct call (run_subroutine needs a search taskId).
+    ("apply calls run_subroutine_direct", APPLY, r"`run_subroutine_direct`"),
+    ("scan-contacts calls run_subroutine_direct", SCAN, r"`run_subroutine_direct`"),
+    ("apply may call run_subroutine_direct", APPLY, r"allowed-tools:.*mcp__claude_ai_Clay__run_subroutine_direct"),
+    ("scan-contacts may call run_subroutine_direct", SCAN,
+     r"allowed-tools:.*mcp__claude_ai_Clay__run_subroutine_direct"),
+    # A task still running after the polls is recorded pending, not failed.
+    ("apply records a slow task as pending", APPLY, r"contact_email_write\.py record[\s\S]{0,400}--pending"),
+    ("scan-contacts records a slow task as pending", SCAN, r"contact_email_write\.py record[\s\S]{0,400}--pending"),
+    # scan-contacts can run before /apply made the folder; the recorder refuses a missing one.
+    ("scan-contacts creates the record folder", SCAN, r"mkdir -p output/<slug>"),
 ]
+
+
+OLD_CALL_TABLE = [
+    ("apply", APPLY),
+    ("scan-contacts", SCAN),
+]
+
+
+@pytest.mark.parametrize("label,path", OLD_CALL_TABLE, ids=[r[0] for r in OLD_CALL_TABLE])
+def test_no_instruction_to_pass_the_object_to_run_subroutine(label, path):
+    assert not re.search(r"to `run_subroutine` unchanged", text(path))
 
 
 @pytest.mark.parametrize("label,path,pattern", PEOPLE_STEP_TABLE, ids=[r[0] for r in PEOPLE_STEP_TABLE])

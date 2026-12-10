@@ -3,7 +3,7 @@ name: apply
 description: Research a role end to end and produce the outreach that actually gets sent - dossier, then the people, then a cold-outreach brief for the hiring manager, then a CV seeded with all of it. Cover letter only when the application demands one.
 argument-hint: "<job-url-or-jd> [context] [--cover-letter] [--no-deep-review] [--skip-research]"
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Glob(framework/*), Glob(plugins/*), Write(output/**), Bash(PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py:*), Bash(curl -s https://jobs.ashbyhq.com/api/non-user-graphql*), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/warm_path.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py:*), mcp__claude_ai_Clay__run_subroutine, mcp__claude_ai_Clay__get-task-context
+allowed-tools: Read(*), Glob(data/*), Glob(framework/*), Glob(plugins/*), Write(output/**), Bash(PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py:*), Bash(curl -s https://jobs.ashbyhq.com/api/non-user-graphql*), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/warm_path.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py:*), mcp__claude_ai_Clay__run_subroutine_direct, mcp__claude_ai_Clay__get-task-context
 ---
 
 # Apply — Research First, Outreach Second, CV Last
@@ -123,11 +123,14 @@ The dossier's people section is the starting point, not the answer. Determine sp
    - **Clay Work Email waterfall.** For each person, print the call with
      `PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py args --name "<Full Name>" --domain <company domain> --company "<Company Name>" --linkedin <profile URL>`
      (it reads the subroutine id from the gitignored `tools/.clay.conf` and refuses when it is missing, and refuses a missing name, domain or company name, the field the 2026-12-09 calls failed on), pass that
-     object to `run_subroutine` unchanged, then poll `get-task-context` every 20 seconds, at most 6 polls.
+     object to `run_subroutine_direct` unchanged (not `run_subroutine`, which needs the taskId of an earlier
+     search), then poll `get-task-context` with the returned task id every 20 seconds, at most 6 polls.
      Record every outcome:
      `PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py record --folder output/<slug> --company "<Company>" --name "<Full Name>" --task <task id> --email <address>`,
-     or `--none` in place of `--email` when the waterfall returns nothing or the task fails. A failed lookup
-     is recorded as failed.
+     or `--none` in place of `--email` when the waterfall returns nothing or the task errors, or `--pending`
+     when it is still in progress after the 6th poll. A failed lookup is recorded as failed; a slow one as
+     pending, never as failed. Before the people step ends, poll each pending task once more and record its
+     outcome as a new row for the same task id.
    - **An address the person published themselves** (their own site, a package manifest, a post), recorded
      with `--self-published <URL>` in place of `--task`.
    No result means "no verified email" plus the LinkedIn route. Never build an address from a domain pattern;

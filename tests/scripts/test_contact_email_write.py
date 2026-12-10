@@ -41,19 +41,72 @@ def test_constants_are_the_one_definition():
 def test_args_prints_full_call_shape(capsys):
     assert cew.main(["args", *FULL]) == 0
     obj = json.loads(capsys.readouterr().out)
-    assert obj["subroutine_id"] == PLACEHOLDER_ID
-    assert obj["inputs"] == {
-        "Full Name": "Jordan Lee",
-        "Company Domain": "acme.example",
-        "Company Name": "Acme AI",
-        "Social Profile URL": "https://www.linkedin.com/in/example-jl",
+    assert obj == {
+        "subroutine_id": PLACEHOLDER_ID,
+        "inputs": [{
+            "Full Name": "Jordan Lee",
+            "Company Domain": "acme.example",
+            "Company Name": "Acme AI",
+            "Social Profile URL": "https://www.linkedin.com/in/example-jl",
+        }],
     }
 
 
 def test_args_linkedin_optional(capsys):
     assert cew.main(["args", *FULL[:6]]) == 0
     obj = json.loads(capsys.readouterr().out)
-    assert "Social Profile URL" not in obj["inputs"]
+    assert obj["inputs"] == [{"Full Name": "Jordan Lee", "Company Domain": "acme.example",
+                              "Company Name": "Acme AI"}]
+
+
+# run_subroutine_direct's input schema as the Clay connector published it on 2026-12-09:
+# required subroutine_id and inputs, optional intent, no other key (additionalProperties
+# false), inputs an array of 1 to 1000 objects. The skill passes the printed object to that
+# tool unchanged, so it must validate here. (run_subroutine is the wrong tool: it requires
+# the taskId of an earlier search.)
+DIRECT_REQUIRED = {"subroutine_id", "inputs"}
+DIRECT_ALLOWED = {"subroutine_id", "inputs", "intent"}
+
+
+def direct_call_problems(obj) -> list[str]:
+    if not isinstance(obj, dict):
+        return ["not an object"]
+    problems = [f"missing {k}" for k in sorted(DIRECT_REQUIRED - obj.keys())]
+    problems += [f"extra key {k}" for k in sorted(obj.keys() - DIRECT_ALLOWED)]
+    sid = obj.get("subroutine_id")
+    if not isinstance(sid, str) or not sid:
+        problems.append("subroutine_id not a non-empty string")
+    inputs = obj.get("inputs")
+    if not isinstance(inputs, list) or not 1 <= len(inputs) <= 1000:
+        problems.append("inputs not an array of 1 to 1000 items")
+    elif not all(isinstance(i, dict) for i in inputs):
+        problems.append("inputs item not an object")
+    return problems
+
+
+DIRECT_SCHEMA_TABLE = [
+    ("the printed call", None, []),
+    ("old shape: name key and an inputs object",
+     {"subroutine_id": "t_x", "subroutine": "Work Email", "inputs": {"Full Name": "a"}},
+     ["extra key subroutine", "inputs not an array of 1 to 1000 items"]),
+    ("inputs an empty array", {"subroutine_id": "t_x", "inputs": []},
+     ["inputs not an array of 1 to 1000 items"]),
+    ("inputs item not an object", {"subroutine_id": "t_x", "inputs": ["a"]},
+     ["inputs item not an object"]),
+    ("a run_subroutine taskId", {"subroutine_id": "t_x", "taskId": "mcp-task-1", "inputs": [{}]},
+     ["extra key taskId"]),
+    ("no subroutine id", {"inputs": [{"Full Name": "a"}]},
+     ["missing subroutine_id", "subroutine_id not a non-empty string"]),
+]
+
+
+@pytest.mark.parametrize("label,obj,expected", DIRECT_SCHEMA_TABLE,
+                         ids=[r[0] for r in DIRECT_SCHEMA_TABLE])
+def test_printed_object_is_a_run_subroutine_direct_call(capsys, label, obj, expected):
+    if obj is None:
+        assert cew.main(["args", *FULL]) == 0
+        obj = json.loads(capsys.readouterr().out)
+    assert direct_call_problems(obj) == expected
 
 
 def _without(flag):
@@ -120,6 +173,8 @@ RECORD_OK_TABLE = [
       "url": "https://acme.example/team"}),
     ("address case is kept, whitespace trimmed", ["--task", "t1", "--email", "  Jordan@Acme.example "],
      {"email": "Jordan@Acme.example"}),
+    ("clay task still running", ["--task", "mcp-task_example3", "--pending"],
+     {"source": "clay-work-email", "status": "pending", "email": None, "task": "mcp-task_example3"}),
 ]
 
 
@@ -145,6 +200,10 @@ RECORD_REFUSE_TABLE = [
     ("task and self-published together", ["--task", "t1", "--email", "jordan@acme.example",
                                           "--self-published", "https://acme.example/team"]),
     ("self-published url not http", ["--email", "jordan@acme.example", "--self-published", "acme team page"]),
+    ("--pending without a task", ["--pending"]),
+    ("--pending with an address", ["--task", "t1", "--pending", "--email", "jordan@acme.example"]),
+    ("--pending with --none", ["--task", "t1", "--pending", "--none"]),
+    ("--pending with self-published", ["--pending", "--self-published", "https://acme.example/team"]),
 ]
 
 
@@ -174,6 +233,13 @@ def test_record_appends(folder):
     assert rec(folder, "--task", "t1", "--email", "a@acme.example") == 0
     assert rec(folder, "--task", "t2", "--none") == 0
     assert [r["status"] for r in rows(folder)] == ["found", "failed"]
+
+
+def test_pending_then_final_outcome_for_the_same_task(folder):
+    """A slow task is recorded as pending, not failed; its later outcome is a second row."""
+    assert rec(folder, "--task", "t9", "--pending") == 0
+    assert rec(folder, "--task", "t9", "--email", "a@acme.example") == 0
+    assert [(r["task"], r["status"]) for r in rows(folder)] == [("t9", "pending"), ("t9", "found")]
 
 
 def test_record_prints_the_row(folder, capsys):
