@@ -27,6 +27,7 @@ Last reviewed: 2026-12-01
 - **Family B, y:** an early chief of staff, BizOps, or strategy and operations role (note, was "x"). Building internally.
 """
 TODAY = date(2026, 12, 9)
+SF_POLICY = REPO / "tests" / "fixtures" / "location" / "sf-policy.yaml"
 
 
 # ----------------------------------------------------------------------------- titles
@@ -167,6 +168,8 @@ def _root(tmp_path: Path, pipeline: str = "") -> Path:
         "x-lane-filters: [chief of staff, deployment strategist]\nx-lane-excludes: [intern]\n",
         encoding="utf-8")
     (root / "data" / "job-pipeline.md").write_text(pipeline, encoding="utf-8")
+    (root / "data" / "location.yaml").write_text(SF_POLICY.read_text(encoding="utf-8"),
+                                                 encoding="utf-8")
     return root
 
 
@@ -612,3 +615,54 @@ def test_resolve_newsletter_role_skips_failed_board_and_empty_title():
     b = rr.Boards(reader=reader)
     assert rr.resolve_newsletter_role("Chief of Staff", "Acme", b) is None
     assert rr.resolve_newsletter_role("", "Acme", b) is None
+
+
+# ----------------------------------------------------------------------------- location policy
+
+SG_BOARD = {("ashby", "acme"): ([{"title": "Deployment Strategist",
+                                  "url": "https://jobs.ashbyhq.com/acme/sg1",
+                                  "location": "Singapore"}], [])}
+SG_HIT = [{"title": "Deployment Strategist @ Acme", "url": "https://jobs.ashbyhq.com/acme/sg1"}]
+
+# (what $JOBSEARCH_LOCATION_CONFIG names before the run, as a worktree or a shell might have it)
+ENV_CASES = [
+    pytest.param("missing", id="worktree-env-names-no-file"),
+    pytest.param("unset", id="worktree-env-unset"),
+    pytest.param("permissive", id="env-names-another-policy"),
+]
+
+
+@pytest.mark.parametrize("env", ENV_CASES)
+def test_run_uses_the_roots_policy_and_cuts_singapore(tmp_path, monkeypatch, env):
+    """A run from a worktree layout (no policy beside the code) still reads the root's
+    data/location.yaml, so a Singapore-only role is cut, and the env is restored after."""
+    from tools.career_scanner.company_scorer import LOCATION_CONFIG_ENV
+    root = _root(tmp_path)
+    before = {"missing": str(tmp_path / "worktree" / "data" / "location.yaml"),
+              "unset": None,
+              "permissive": str(tmp_path / "remote-ok.yaml")}[env]
+    if env == "permissive":
+        Path(before).write_text("home:\n  terms: [singapore]\nremote: pass\n", encoding="utf-8")
+    if before is None:
+        monkeypatch.delenv(LOCATION_CONFIG_ENV, raising=False)
+    else:
+        monkeypatch.setenv(LOCATION_CONFIG_ENV, before)
+    s = rr.run(root, TODAY, max_queries=1, exa=lambda q: (list(SG_HIT), None),
+               boards=rr.Boards(reader=lambda a, sl: SG_BOARD.get((a, sl), ([], []))))
+    assert s["live"] == 1 and s["cut"]["location"] == 1 and s["queue"]["added"] == 0
+    import os
+    assert os.environ.get(LOCATION_CONFIG_ENV) == before
+
+
+def test_no_policy_at_root_refuses_before_any_query(tmp_path, capsys):
+    root = _root(tmp_path)
+    (root / "data" / "location.yaml").unlink()
+    calls = []
+    with pytest.raises(rr.LocationPolicyMissing):
+        rr.run(root, TODAY, exa=lambda q: calls.append(q) or ([], None))
+    assert calls == []
+    assert not scanner.role_queue_path(root).exists()
+    assert not (root / rr.LAST_RUN_REL).exists()
+    assert rr.main(["--today", "2026-12-09", "--repo-root", str(root)]) == 2
+    assert "no location policy" in capsys.readouterr().err
+    assert not (root / rr.LAST_RUN_REL).exists()

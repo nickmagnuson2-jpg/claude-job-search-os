@@ -53,6 +53,25 @@ from count_report import format_line  # noqa: E402 -- every printed count states
 
 FIRST_RUN_DAYS = 30
 LAST_RUN_REL = Path("output") / "role-research" / "last-run.json"
+LOCATION_REL = Path("data") / "location.yaml"
+
+
+class LocationPolicyMissing(Exception):
+    """The repo root has no data/location.yaml. With no policy every location passes
+    (company_scorer.location_band), so the run refuses instead of queueing roles the
+    owner cannot take."""
+
+
+def location_policy(repo_root: Path) -> Path:
+    """The run's location policy: <repo_root>/data/location.yaml, never the one beside
+    the code. company_scorer reads $JOBSEARCH_LOCATION_CONFIG, else its own checkout's
+    file, so a run from a worktree (which has none) passed every location."""
+    path = repo_root / LOCATION_REL
+    if not path.is_file():
+        raise LocationPolicyMissing(f"no location policy at {path}: the run would pass every "
+                                    "location, so it stops (copy examples/data/location.yaml "
+                                    "there and edit it)")
+    return path
 NEWSLETTER = "Ali Rohde Jobs"
 
 # The site groups of the 2026-11-21 method, each with the source label its roles carry.
@@ -395,6 +414,24 @@ def write_last_run(repo_root: Path, data: dict) -> None:
 
 def run(repo_root: Path, today: date, days: int | None = None, max_queries: int | None = None,
         num: int = 10, exa=None, boards: Boards | None = None) -> dict:
+    """One research run. The location policy is <repo_root>/data/location.yaml, set for the
+    run and restored after; a root without one refuses (LocationPolicyMissing)."""
+    import os
+    from tools.career_scanner.company_scorer import LOCATION_CONFIG_ENV
+    policy = location_policy(repo_root)  # before any Exa query: a refusal spends nothing
+    prior = os.environ.get(LOCATION_CONFIG_ENV)
+    os.environ[LOCATION_CONFIG_ENV] = str(policy)
+    try:
+        return _run(repo_root, today, days, max_queries, num, exa, boards)
+    finally:
+        if prior is None:
+            os.environ.pop(LOCATION_CONFIG_ENV, None)
+        else:
+            os.environ[LOCATION_CONFIG_ENV] = prior
+
+
+def _run(repo_root: Path, today: date, days: int | None, max_queries: int | None, num: int,
+         exa, boards: Boards | None) -> dict:
     from tools.career_scanner import scanner
     from tools.career_scanner.scorer import load_scoring_context
     from tools.pipeline_history import load_history
@@ -557,8 +594,12 @@ def main(argv: list[str] | None = None) -> int:
     if a.days is not None and a.days < 1:
         print("--days must be at least 1", file=sys.stderr)
         return 2
-    summary = run(Path(a.repo_root).resolve(), today, days=a.days, max_queries=a.max_queries,
-                  num=a.num)
+    try:
+        summary = run(Path(a.repo_root).resolve(), today, days=a.days,
+                      max_queries=a.max_queries, num=a.num)
+    except LocationPolicyMissing as e:
+        print(str(e), file=sys.stderr)
+        return 2
     for line in summary.get("scope_lines") or []:
         print(line, file=sys.stderr)
     print(json.dumps(summary, indent=1, ensure_ascii=False, default=str))
