@@ -223,6 +223,14 @@ def test_keep_with_matching_entry_suppresses(repo, capsys):
     assert code == 0
     assert data["groups"] == []
     assert len(data["kept"]) == 1
+    assert data["keep_unused"] == []
+
+
+def test_unused_keep_is_named_on_stderr(repo, capsys):
+    pub = _write(repo / "pub.md", "quarterly widget audit trimmed\n")
+    code, out, err = _run(["--public", str(pub), "--keep", f"{pub}:1:deadbeef"], capsys)
+    assert code == 1
+    assert f"--keep matched no group: {pub}:1:deadbeef" in err
 
 
 @pytest.mark.parametrize("bad", ["wronghash", "LINE2", "OTHERFILE"])
@@ -266,11 +274,13 @@ def test_missing_named_owner_file_exits_2(repo, capsys):
     pub = _write(repo / "pub.md", "nothing\n")
     code, _, err = _run(["--public", str(pub), "--owner-file", str(repo / "nope.md")], capsys)
     assert code == 2
+    assert "owner file missing or unreadable" in err
 
 
 def test_missing_public_file_exits_2(repo, capsys):
-    code, _, _ = _run(["--public", str(repo / "absent.md")], capsys)
+    code, _, err = _run(["--public", str(repo / "absent.md")], capsys)
     assert code == 2
+    assert "file to scan missing or unreadable" in err
 
 
 def test_zero_files_scanned_exits_2(repo, capsys):
@@ -291,6 +301,46 @@ def test_binary_public_only_counts_as_zero_scanned(repo, capsys):
     pub.write_bytes(b"\xff\xfe\x00\x01binary")
     code, _, _ = _run(["--public", str(pub)], capsys)
     assert code == 2
+
+
+def test_binary_public_beside_text_is_listed_as_skipped(repo, capsys):
+    blob = repo / "blob.bin"
+    blob.write_bytes(b"\xff\xfe\x00\x01binary")
+    pub = _write(repo / "pub.md", "plain\n")
+    code, data = _groups(["--public", str(blob), str(pub)], capsys)
+    assert code == 0
+    assert data["skipped_binary"] == [str(blob)]
+    assert data["public_files"] == [str(pub)]
+
+
+def test_binary_owner_file_exits_2(repo, capsys):
+    owner = repo / "data" / "blob.bin"
+    owner.write_bytes(b"\xff\xfe\x00\x01binary")
+    pub = _write(repo / "pub.md", "plain\n")
+    code, _, err = _run(["--public", str(pub), "--owner-file", str(owner)], capsys)
+    assert code == 2
+    assert "not UTF-8" in err
+
+
+def test_run_from_a_subdirectory_reads_owner_files_from_the_top(repo, capsys, monkeypatch):
+    sub = repo / "deep" / "er"
+    sub.mkdir(parents=True)
+    _write(sub / "pub.md", "quarterly widget audit trimmed\n")
+    monkeypatch.chdir(sub)
+    code, data = _groups(["--public", "pub.md"], capsys)
+    assert code == 1
+    assert data["owner_files"] == 3
+
+
+def test_outside_a_git_repo_owner_files_come_from_cwd(tmp_path, capsys, monkeypatch):
+    plain = tmp_path / "plain"
+    _owner_tree(plain)
+    _write(plain / "pub.md", "short walk to the bakery\n")
+    monkeypatch.chdir(plain)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    code, data = _groups(["--public", "pub.md"], capsys)
+    assert code == 1
+    assert data["groups"][0]["owner"] == str(plain / "data" / "goals.md")
 
 
 # ---------------------------------------------------------------- --changed
@@ -330,7 +380,7 @@ def test_changed_without_origin_main_exits_2(repo, capsys):
     _write(repo / "x.md", "text\n")
     code, _, err = _run(["--changed"], capsys)
     assert code == 2
-    assert "origin/main" in err
+    assert "failed (does origin/main resolve?)" in err
 
 
 def test_linked_worktree_reads_owner_files_from_main_checkout(repo, tmp_path, capsys,

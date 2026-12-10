@@ -30,8 +30,8 @@ USAGE
     ... --keep tests/x.py:12:1a2b3c4d          # suppress one reviewed group
 
     --changed is the /audit-pii Step 1 public-file set: files added or modified against
-    origin/main...HEAD plus every path `git status --porcelain` lists, each kept only when git
-    does not ignore it and it exists.
+    origin/main...HEAD plus every path `git status --porcelain` lists, each kept when it exists.
+    Neither git command lists an ignored untracked file, so nothing ignored enters the set.
 
 EXIT CODES
     0  no group (every group kept)
@@ -49,7 +49,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vault_paths import main_checkout  # noqa: E402
 
 WINDOW = 4
@@ -179,6 +178,15 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True)
 
 
+def _git_out(root: Path, *args: str) -> str:
+    """stdout of a git command that must succeed; a failure makes the scan untrustworthy."""
+    r = _git(root, *args)
+    if r.returncode != 0:
+        raise ScanError(f"git {' '.join(args)} failed (does {BASE_REF} resolve?): "
+                        f"{r.stderr.strip()}")
+    return r.stdout
+
+
 def repo_root(cwd: Path) -> Path:
     r = _git(cwd, "rev-parse", "--show-toplevel")
     return Path(r.stdout.strip()) if r.returncode == 0 else cwd
@@ -186,40 +194,14 @@ def repo_root(cwd: Path) -> Path:
 
 def changed_public_files(root: Path) -> list[str]:
     """The /audit-pii Step 1 set: committed (added or modified) against origin/main plus
-    every path git status lists, kept when it exists, is a file and git does not ignore it."""
-    if _git(root, "rev-parse", "--verify", "--quiet", BASE_REF).returncode != 0:
-        raise ScanError(f"--changed needs {BASE_REF}; it does not resolve here")
-    diff = _git(root, "diff", "--name-only", "--diff-filter=AM", f"{BASE_REF}...HEAD")
-    if diff.returncode != 0:
-        raise ScanError(f"git diff against {BASE_REF} failed: {diff.stderr.strip()}")
-    paths = [p for p in diff.stdout.splitlines() if p]
-    status = _git(root, "status", "--porcelain", "-z", "--untracked-files=all")
-    if status.returncode != 0:
-        raise ScanError(f"git status failed: {status.stderr.strip()}")
-    entries = status.stdout.split("\0")
-    i = 0
-    while i < len(entries):
-        entry = entries[i]
-        i += 1
-        if len(entry) < 4:
-            continue
-        code, path = entry[:2], entry[3:]
-        paths.append(path)
-        if "R" in code or "C" in code:
-            i += 1          # -z puts a rename's source path in the next field
-    seen: dict[str, None] = {}
-    for p in paths:
-        if p not in seen and (root / p).is_file():
-            seen[p] = None
-    candidates = list(seen)
-    if not candidates:
-        return []
-    ign = subprocess.run(["git", "check-ignore", "--stdin", "-z"], cwd=root,
-                         input="\0".join(candidates) + "\0", capture_output=True, text=True)
-    if ign.returncode not in (0, 1):
-        raise ScanError(f"git check-ignore failed: {ign.stderr.strip()}")
-    ignored = set(ign.stdout.split("\0"))
-    return [p for p in candidates if p not in ignored]
+    every path git status lists, kept when it exists as a file. --no-renames lists a rename
+    as a delete and an add, so each status entry is one path."""
+    paths = _git_out(root, "diff", "--name-only", "--diff-filter=AM",
+                     f"{BASE_REF}...HEAD").splitlines()
+    status = _git_out(root, "status", "--porcelain", "-z", "--untracked-files=all",
+                      "--no-renames")
+    paths += [entry[3:] for entry in status.split("\0")]
+    return [p for p in dict.fromkeys(paths) if (root / p).is_file()]
 
 
 def owner_paths(main: Path, extra: list[str]) -> list[Path]:
@@ -227,11 +209,7 @@ def owner_paths(main: Path, extra: list[str]) -> list[Path]:
     if not projects:
         raise ScanError(f"no owner file matches {main / DEFAULT_OWNER_GLOB}")
     paths = projects + [main / rel for rel in DEFAULT_OWNER_FILES]
-    paths += [Path(p) for p in extra]
-    for p in paths:
-        if not p.is_file():
-            raise ScanError(f"owner file missing or unreadable: {p}")
-    return paths
+    return paths + [Path(p) for p in extra]
 
 
 def owner_index(paths: list[Path]) -> tuple[dict[tuple[str, ...], tuple[str, int]], int]:
@@ -242,7 +220,7 @@ def owner_index(paths: list[Path]) -> tuple[dict[tuple[str, ...], tuple[str, int
         try:
             text = _read(p)
         except OSError as e:
-            raise ScanError(f"owner file unreadable: {p}: {e}") from e
+            raise ScanError(f"owner file missing or unreadable: {p}: {e}") from e
         if text is None:
             raise ScanError(f"owner file is not UTF-8 text: {p}")
         ws = words_with_lines(text)
@@ -318,11 +296,7 @@ def run(args, cwd: Path) -> dict:
     targets: list[tuple[str, Path]] = []
     if args.changed:
         targets += [(p, root / p) for p in changed_public_files(root)]
-    for f in [*args.public, *args.prompt_file]:
-        p = Path(f)
-        if not p.is_file():
-            raise ScanError(f"file to scan missing: {f}")
-        targets.append((f, p))
+    targets += [(f, Path(f)) for f in [*args.public, *args.prompt_file]]
 
     groups, kept, scanned, skipped = [], [], [], []
     public_windows = 0
@@ -330,7 +304,7 @@ def run(args, cwd: Path) -> dict:
         try:
             text = _read(path)
         except OSError as e:
-            raise ScanError(f"file to scan unreadable: {label}: {e}") from e
+            raise ScanError(f"file to scan missing or unreadable: {label}: {e}") from e
         if text is None:
             skipped.append(label)
             continue
