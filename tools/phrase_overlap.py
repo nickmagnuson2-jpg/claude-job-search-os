@@ -3,9 +3,9 @@
 
 WHY
     A denylist matches tokens it already knows; a semantic reviewer judges. Neither sees an
-    owner's sentence copied into a test fixture with the names taken out: in one swarm, four
-    semantic PII passes kept five such phrase groups as "an echo of the shape", and a
-    mechanical comparison of every 4-word phrase found all five. This is that comparison.
+    owner's sentence copied into a test fixture with the names taken out. Semantic PII passes
+    have kept such phrase groups as "an echo of the shape", while a mechanical comparison of
+    every 4-word phrase found them. This is that comparison.
 
 WHAT IT DOES
     Every 4-word window of each public file (or assembled review prompt) is compared with
@@ -49,6 +49,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from count_report import report  # noqa: E402
 from vault_paths import main_checkout  # noqa: E402
 
 WINDOW = 4
@@ -326,6 +327,7 @@ def run(args, cwd: Path) -> dict:
             reported.append(g)
     unused = [k for k, parsed in zip(args.keep, keeps) if parsed not in used]
     return {
+        "files_given": len(targets),
         "groups": reported,
         "kept": kept,
         "keep_unused": unused,
@@ -356,11 +358,12 @@ def main(argv: list[str] | None = None) -> int:
                   f"words={g['words']}  hash={g['hash']}")
         for k in result["keep_unused"]:
             print(f"phrase_overlap: --keep matched no group: {k}", file=sys.stderr)
-    print(f"scope: files scanned {result['files_scanned']} | 4-word windows compared "
-          f"{result['public_windows']} | owner files {result['owner_files']} "
-          f"(windows {result['owner_windows']}) | groups {len(result['groups'])} | "
-          f"kept {len(result['kept'])} | skipped binary {len(result['skipped_binary'])}",
-          file=sys.stderr)
+    report("files given to scan", population=result["files_given"],
+           included=result["files_scanned"],
+           excluded={"not UTF-8 text": len(result["skipped_binary"])}, file=sys.stderr)
+    print(f"phrase_overlap: 4-word windows compared {result['public_windows']} against "
+          f"{result['owner_windows']} in {result['owner_files']} owner files | groups "
+          f"{len(result['groups'])} | kept {len(result['kept'])}", file=sys.stderr)
     return 1 if result["groups"] else 0
 
 

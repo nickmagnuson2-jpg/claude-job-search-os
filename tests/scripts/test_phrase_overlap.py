@@ -313,6 +313,18 @@ def test_binary_public_beside_text_is_listed_as_skipped(repo, capsys):
     assert data["public_files"] == [str(pub)]
 
 
+def test_count_line_states_its_reach(repo, capsys):
+    blob = repo / "blob.bin"
+    blob.write_bytes(b"\xff\xfe\x00\x01binary")
+    pub = _write(repo / "pub.md", "one two three four five\n")
+    code, out, err = _run(["--public", str(blob), str(pub)], capsys)
+    assert code == 0
+    assert ("scope: files given to scan | population 2 | included 1 | "
+            "excluded: not UTF-8 text 1") in err
+    assert "4-word windows compared 2 against" in err
+    assert "in 3 owner files | groups 0 | kept 0" in err
+
+
 def test_binary_owner_file_exits_2(repo, capsys):
     owner = repo / "data" / "blob.bin"
     owner.write_bytes(b"\xff\xfe\x00\x01binary")

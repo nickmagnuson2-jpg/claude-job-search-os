@@ -185,8 +185,8 @@ public line yourself and either:
 
 Exit 0 = no group left; exit 1 = a group is neither rewritten nor kept, and **the verdict is
 not clean**; exit 2 = the scan could not run (a missing owner file, no `origin/main`, zero files
-scanned): fix the cause and rerun, never read it as clean. Copy the stderr `scope:` line into
-the report under "3b — Merge and present", and list kept groups as `KEPT-PHRASE
+scanned): fix the cause and rerun, never read it as clean. Copy both stderr lines (`scope:` and
+`phrase_overlap:`) into the report under "3b — Merge and present", and list kept groups as `KEPT-PHRASE
 PUBLIC:LINE:HASH — <reason>`. Never write a group's words into the report or a public file.
 
 **Before dispatching an outside review** (Codex, Grok, Fable), scan the assembled prompt too:
@@ -194,8 +194,8 @@ write it with `tools/codex_verify.py ... --print-only` to a file outside the rep
 tree and run `PYTHONIOENCODING=utf-8 python3 tools/phrase_overlap.py --prompt-file <that
 file>`; a group in a prompt is replaced with "[omitted]" before the prompt is sent.
 
-Why: 4 of 4 semantic passes kept 5 of 5 owner phrase groups in one swarm's test files as an
-"echo of shape"; a mechanical 4-word comparison found all 5 (RETRO F6 of swarm 120926b).
+Why: semantic passes have kept owner phrase groups in test files as an "echo of shape" that a
+mechanical 4-word comparison found.
 
 ### Step 1c — Scan the branch's unpushed commit messages (always, by script)
 
