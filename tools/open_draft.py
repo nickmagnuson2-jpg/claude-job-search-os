@@ -26,6 +26,12 @@ the file(s) for this draft, so the one to drag in is the only one there.
 An ARTIFACT: line (`ARTIFACT: output/<slug>/BUILD-LOG.md` or `ARTIFACT: none (<reason>)`)
 is read by tools/check_draft_artifact.py before this script runs and is never sent: like
 any header line this parser does not name, it is dropped.
+
+A BLURBS: line names a role-brief blurb file (tools/role_brief.py) that the body carries.
+For a recipient listed in the gitignored data/introducers.txt (one address per line, an agent
+or person who forwards the owner's blurbs), the draft is refused unless it has a BLURBS: line,
+that file passes `role_brief.py check --send`, and every blurb in it appears in the body as
+written. Like ARTIFACT:, the line is never sent.
 """
 
 import os
@@ -40,6 +46,7 @@ import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import draft_capture  # noqa: E402
+import role_brief  # noqa: E402
 
 DRAFT_FILE = os.path.join(os.path.dirname(__file__), ".pending-draft.txt")
 SOURCE_MARKER = os.path.join(os.path.dirname(__file__), ".pending-draft.source")
@@ -53,6 +60,8 @@ DEFAULT_STAGING_DIR = os.path.join("~", "Documents", "to-send")
 # Only a folder carrying this marker is ever emptied, so pointing the override at an
 # ordinary folder cannot delete what is in it.
 STAGING_MARKER = ".open-draft-staging"
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+INTRODUCERS_FILE = os.path.join(REPO_ROOT, "data", "introducers.txt")
 # A problem string that STARTS with this means the files were staged and only the Finder
 # step failed. Matched by prefix, so a path that happens to contain the words cannot trip it.
 FINDER_FAILED = "staged, but Finder could not be opened"
@@ -139,6 +148,41 @@ def parse_draft(path):
         body_lines.pop()
 
     return to, cc, subject, attachments, "\n".join(body_lines)
+
+
+def parse_blurb_lines(path):
+    """BLURBS: header values, in order. Read apart from parse_draft, whose shape callers rely on."""
+    out = []
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f.read().split("\n"):
+            if line.startswith("BODY:"):
+                break
+            if line.startswith("BLURBS:") and line[7:].strip():
+                out.append(line[7:].strip())
+    return out
+
+
+def introducer_addresses(path=None):
+    path = path or INTRODUCERS_FILE
+    if not os.path.exists(path):
+        return set()
+    with open(path, "r", encoding="utf-8") as f:
+        return {ln.strip().lower() for ln in f if ln.strip() and not ln.startswith("#")}
+
+
+def blurb_gate(to, cc, blurb_paths, body, root=None, introducers=None):
+    """Reasons to refuse staging; [] means the draft may open."""
+    root = root or REPO_ROOT
+    listed = introducer_addresses() if introducers is None else introducers
+    recipients = {addr.lower() for _, addr in getaddresses([to or "", cc or ""]) if addr}
+    problems = []
+    if recipients & listed and not blurb_paths:
+        problems.append("this recipient forwards blurbs on the owner's behalf "
+                        "(data/introducers.txt), so the draft needs a BLURBS: line naming the blurb file")
+    for p in blurb_paths:
+        full = p if os.path.isabs(p) else os.path.join(root, p)
+        problems += role_brief.gate(role_brief.Path(root), role_brief.Path(full), body)
+    return problems
 
 
 def copy_file_to_clipboard(file_path):
@@ -358,6 +402,13 @@ def main():
         sys.exit(2)
 
     to, cc, subject, attachments, body = parse_draft(DRAFT_FILE)
+
+    problems = blurb_gate(to, cc, parse_blurb_lines(DRAFT_FILE), body)
+    if problems:
+        print("ERROR: the blurbs in this draft did not pass tools/role_brief.py. Nothing was opened.")
+        for p in problems:
+            print(f"  - {p}")
+        sys.exit(2)
 
     if is_reply(subject) or not (to or cc or subject):
         if is_reply(subject):
