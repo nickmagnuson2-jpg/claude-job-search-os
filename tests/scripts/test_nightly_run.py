@@ -996,3 +996,301 @@ def test_apply_rows_contract_with_s3():
     bad = json.loads(json.dumps(good))
     bad["rows"][0]["decision"] = "skip"
     assert validate(bad) != []
+
+
+# ---------------------------------------------------------------- mutation round 1 (6878975e: 80 survivors)
+# One row per surviving mutant class of output/swarm-120926b/s5-scratch/mut-nightly_run-6878975e.txt.
+
+import subprocess  # noqa: E402
+import threading  # noqa: E402
+import types  # noqa: E402
+
+_REAL_NOW = nr._now          # captured at import, before the autouse clock replaces it
+
+
+def test_script_entry_and_package_import(root, run, tmp_path):
+    out = subprocess.run([sys.executable, str(TOOLS / "nightly_run.py"), "--root", str(root), "next",
+                          "--run", str(run), "--role", "acme"], capture_output=True, text=True, cwd=tmp_path)
+    assert (out.returncode, out.stdout.strip()) == (0, "liveness"), out.stderr
+    imp = subprocess.run([sys.executable, "-E", "-s", "-c", "import tools.nightly_run"],
+                         capture_output=True, text=True, cwd=REPO_ROOT)
+    assert imp.returncode == 0, imp.stderr
+
+
+def test_real_clock_and_default_root():
+    import vault_paths
+    t = _REAL_NOW()
+    assert t.tzinfo is not None and abs((t - datetime.now().astimezone()).total_seconds()) < 60
+    assert nr.default_root() == Path(vault_paths.main_checkout(nr.REPO_ROOT))
+
+
+def test_ruling_add_waits_for_the_lock(capsys, root):
+    target = root / nr.STANDING_REL
+    done = []
+    with nr._locked(target):
+        th = threading.Thread(target=lambda: done.append(nr.main(
+            ["--root", str(root), "ruling", "add", "--standing", "--text", "one ruling"])))
+        th.start()
+        th.join(0.5)
+        assert done == []
+    th.join(5)
+    assert done == [0]
+
+
+def test_write_atomic_leaves_no_temp_file_on_failure(tmp_path, monkeypatch):
+    def boom(*a):
+        raise OSError("disk")
+    monkeypatch.setattr(nr.os, "replace", boom)
+    with pytest.raises(OSError):
+        nr._write_atomic(tmp_path / "x.md", "text")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_ruling_prints_what_it_wrote(capsys, root):
+    code, out, _ = call(capsys, "--root", root, "ruling", "add", "--standing", "--text", "first")
+    assert code == 0 and json.loads(out) == {"file": str(root / nr.STANDING_REL), "id": "R1", "superseded": None}
+    code, out, _ = call(capsys, "--root", root, "ruling", "supersede", "--standing", "--id", "R1", "--text", "second")
+    assert code == 0 and json.loads(out)["superseded"] == "R1" and json.loads(out)["id"] == "R2"
+
+
+def test_section_body_stops_at_the_next_heading():
+    assert nr._section_body("## A\n\nx\n\n## B\ny\n", "## A") == "x"
+
+
+@pytest.mark.parametrize("text,key,heading,needle", [
+    (FULL.replace("## 3. Recipient: verified facts only", "## 3x"), "item 3", "## 3. Recipient", "no `## 3.`"),
+    (FULL.replace(GATE, ""), "gate", "## Gate ...", "no Gate heading anywhere"),
+    (FULL.replace(GATE, "").replace("## 8. Record line", GATE + "## 8. Record line"), "gate", "## Gate ...",
+     "no Gate heading above `## 1.`"),
+])
+def test_check_brief_names_the_right_heading(text, key, heading, needle):
+    got = [p for p in nr.check_brief(text) if p["key"] == key]
+    assert len(got) == 1 and got[0]["heading"] == heading and needle in got[0]["message"], got
+
+
+@pytest.mark.parametrize("args,code,has_post", [
+    (["--print-format", "--s5-landed", "2026-12-10"], 2, None),
+    (["--print-format", "--no-warm-path", "--s4-landed", "2026-12-10"], 2, None),
+    (["--print-format", "--date", "2026-12-09", "--s5-landed", "2026-12-10"], 0, False),
+    (["--print-format", "--date", "2026-12-11", "--s5-landed", "2026-12-10"], 0, True),
+])
+def test_print_format_with_landing_dates(capsys, root, args, code, has_post):
+    c, out, _ = call(capsys, "--root", root, "check-brief", *args)
+    assert c == code
+    if code == 0:
+        lines = out.strip().splitlines()
+        assert ("History with the company" in out) is has_post
+        assert len(lines) == len(nr.BRIEF_FORMAT) - (0 if has_post else 3)
+
+
+def test_s5_landed_needs_a_dated_brief(capsys, root):
+    p = brief(root / "output" / "acme", name="brief.md")
+    code, _, err = call(capsys, "--root", root, "check-brief", p, "--s5-landed", "2026-12-10")
+    assert code == 2 and "needs the brief's date" in err
+
+
+def test_check_brief_text_output(capsys, root):
+    p = brief(root / "output" / "acme")
+    assert call(capsys, "--root", root, "check-brief", p)[:2] == (0, f"PASS {p}\n")
+    code, out, _ = call(capsys, "--root", root, "check-brief", p, "--no-warm-path", "--s4-landed", "2026-12-11")
+    assert (code, out) == (0, f"PASS {p} (waived: warm path)\n")
+    bad = brief(root / "output" / "acme", text=FULL.replace("## 3. Recipient: verified facts only", "## 3x"),
+                name="121026-bad.md")
+    code, out, _ = call(capsys, "--root", root, "check-brief", bad)
+    assert code == 1 and out.startswith("MISSING ## 3. Recipient: ") and "PASS" not in out
+
+
+def _state(run, key="acme"):
+    return json.loads((run / "roles" / key / "state.json").read_text())
+
+
+def test_state_of_another_role_is_unreadable(capsys, root, run):
+    p = run / "roles" / "acme" / "state.json"
+    p.parent.mkdir(parents=True)
+    p.write_text(json.dumps({"role": "beta", "steps": {}}))
+    assert get(capsys, root, run, "acme")[0] == 4
+
+
+def test_state_write_details(capsys, root, run):
+    code, out, _ = call(capsys, "--root", root, "state", "--run", run, "--role", "acme", "--step", "liveness")
+    assert json.loads(out) == {"role": "acme", "step": "liveness", "next": "research"}
+    s = _state(run)
+    assert s["section"] == {"night": None, "morning": None}
+    assert "text" not in s["steps"]["liveness"] and "text" not in s["events"][-1]
+    assert st(capsys, root, run, "acme", "cv-calls", "--text", "   ")[0] == 1
+    st(capsys, root, run, "acme", "cv-calls", "--text", "Keep SQL", "--decision", "2")
+    assert {k: _state(run)["events"][-1].get(k) for k in ("text", "decision")} == {"text": "Keep SQL", "decision": "2"}
+
+
+def test_get_step_view_has_brief_only_for_brief(capsys, root, run):
+    st(capsys, root, run, "acme", "liveness")
+    st(capsys, root, run, "acme", "brief", "--brief", brief(run))
+    code, out, _ = get(capsys, root, run, "acme", "--step", "brief")
+    assert code == 0 and out["brief"].endswith("121026-outreach-brief-sam-roe.md")
+    code, out, _ = get(capsys, root, run, "acme", "--step", "liveness")
+    assert code == 0 and "brief" not in out
+
+
+def test_role_states_skips_folders_without_a_valid_state(run):
+    (run / "roles" / "empty").mkdir(parents=True)
+    (run / "roles" / "Bad_Name").mkdir()
+    (run / "roles" / "Bad_Name" / "state.json").write_text(json.dumps({"role": "Bad_Name", "steps": {}}))
+    assert nr.role_states(run) == {}
+
+
+def test_gate_questions_stop_at_the_next_heading():
+    assert nr.gate_questions("## Gate\n\n1. A?\n\n## 1. Company\n\n1. not a gate\n") == ["A?"]
+
+
+def test_spines_refuses_an_unreadable_standing_file(capsys, root, run):
+    st(capsys, root, run, "acme", "liveness")
+    (root / nr.STANDING_REL).parent.mkdir(parents=True)
+    (root / nr.STANDING_REL).write_text("- hand edit\n")
+    assert call(capsys, "--root", root, "spines", "--run", run)[0] == 4
+
+
+def test_spines_cv_lines_from_the_run_when_no_standing_file(capsys, root, run):
+    st(capsys, root, run, "acme", "liveness")
+    r = ["--root", root, "ruling"]
+    call(capsys, *r, "add", "--run", run, "--tag", "cv-call", "--text", "old call")
+    call(capsys, *r, "supersede", "--run", run, "--id", "R1", "--tag", "cv-call", "--text", "new call")
+    call(capsys, *r, "add", "--run", run, "--tag", "other", "--text", "not a cv call")
+    code, out, _ = call(capsys, "--root", root, "spines", "--run", run)
+    text = (run / nr.SPINES_FILE).read_text()
+    assert code == 0 and out.strip() == str(run / nr.SPINES_FILE)
+    assert "- run:R2: new call" in text and "old call" not in text and "not a cv call" not in text
+
+
+def test_spines_route_line_and_spine_count(capsys, root, run):
+    st(capsys, root, run, "acme", "liveness")
+    st(capsys, root, run, "beta", "liveness")
+    call(capsys, "--root", root, "spine", "--run", run, "--role", "acme", "--text", "my spine")
+    text = (run / nr.SPINES_FILE).read_text()
+    assert "Spines in: 1 of 2." in text and "- **Route:** apply; **next step:** research" in text
+
+
+@pytest.mark.parametrize("name,override,want", [
+    ("swarm-121026a", None, datetime(2026, 12, 10)),
+    ("swarm-121026a", "2026-12-09T11:00", datetime(2026, 12, 9, 11, 0)),
+    ("run-a", None, nr._naive(NOW) - timedelta(days=1)),
+])
+def test_since(name, override, want):
+    assert nr._since(Path("x") / name, override) == want
+
+
+def test_status_text_output_dedup_and_relative_log(capsys, root, run):
+    log = root / "log.md"
+    log.write_text("# Log\n")
+    _log(log, "S1", "working", NOW - timedelta(minutes=10))
+    sect = "## Sections\n\n### S1: a | moves: speed\n\n- **Log file:** `log.md`\n\n### S2: b | moves: speed\n\n- **Log file:** `log.md`\n"
+    (run / "brief.md").write_text(sect)
+    (run / "morning.md").write_text(sect)
+    code, out, _ = call(capsys, "--root", root, "status", "--run", run, "--log", "log.md")
+    lines = out.strip().splitlines()
+    assert code == 1 and len(lines) == 3 and "population 2" in lines[0]
+    assert lines[1].split()[:3] == ["ok", "S1", "10"] and lines[2].split()[:3] == ["STALE", "S2", "-"]
+    code, _, err = call(capsys, "--root", root, "status", "--run", run, "--log", "missing.md")
+    assert code == 2 and "does not exist" in err
+
+
+def test_status_skips_a_state_with_no_events(capsys, root, run):
+    p = run / "roles" / "acme" / "state.json"
+    p.parent.mkdir(parents=True)
+    p.write_text(json.dumps({"role": "acme", "steps": {}, "events": []}))
+    code, out, _ = call(capsys, "--root", root, "status", "--run", run, "--json")
+    assert code == 0 and json.loads(out)["rows"] == []
+
+
+def test_end_refuses_when_a_recorded_brief_is_gone(capsys, root, run, night, monkeypatch):
+    _night(capsys, root, run, "acme", "S1", monkeypatch)
+    (root / "output" / "acme" / "121026-b-acme.md").unlink()
+    code, _, err = call(capsys, "--root", root, "end", "--run", run, "--section", "S1", "--log", night)
+    assert code == 1 and "is gone" in err
+
+
+def test_end_morning_never_moves_the_cron_even_when_nights_are_done(capsys, root, run, night, monkeypatch):
+    _night(capsys, root, run, "acme", "S1", monkeypatch)
+    _night(capsys, root, run, "beta", "S2", monkeypatch)
+    st(capsys, root, run, "gamma", "liveness", "--section", "L1")
+    st(capsys, root, run, "gamma", "draft")
+    code, out, err = call(capsys, "--root", root, "end", "--run", run, "--section", "L1", "--log", night)
+    assert code == 0, err
+    assert (run / "prompts" / nr.ORG_CRON_CURRENT).exists() and not (run / "prompts" / nr.ORG_CRON_NIGHT).exists()
+
+
+def test_end_last_night_section_without_a_cron_file(capsys, root, run, night, monkeypatch):
+    (run / "prompts" / nr.ORG_CRON_CURRENT).unlink()
+    _night(capsys, root, run, "acme", "S1", monkeypatch)
+    _night(capsys, root, run, "beta", "S2", monkeypatch)
+    code, out, err = call(capsys, "--root", root, "end", "--run", run, "--section", "S2", "--log", night)
+    assert code == 0 and "Last night section: no " in out and "to move" in out, err
+
+
+def test_run_returns_code_and_output():
+    assert nr._run(["/usr/bin/true"]) == (0, "")
+    code, out = nr._run(["/nonexistent-nightly-run-probe"])
+    assert code == 127 and out
+
+
+def test_preflight_fail_text(capsys, root, run, monkeypatch):
+    monkeypatch.setattr(nr, "_preflight", lambda brief, org: ["[power] not on AC power"])
+    (run / "brief.md").write_text("x")
+    code, out, _ = call(capsys, "--root", root, "preflight", "--brief", run / "brief.md", "--org", "o")
+    assert code == 1 and out.splitlines() == ["PREFLIGHT FAIL", "  [power] not on AC power"]
+
+
+def test_ledger_root_is_the_given_root(monkeypatch, tmp_path):
+    monkeypatch.setattr(nr, "_REVIEW_REPO", tmp_path)
+    assert nr._ledger_root() == tmp_path
+    monkeypatch.setattr(nr, "_REVIEW_REPO", None)
+    assert nr._ledger_root() == nr.default_root()
+
+
+def test_review_findings_and_problems(monkeypatch, tmp_path):
+    import cross_model_gate as cmg
+    import launch_swarm
+    monkeypatch.setattr(nr, "_REVIEW_REPO", tmp_path)
+    rows = [{"briefs": ["BODY"], "findings": [{"severity": "p0"}, {"severity": "P1"}]},
+            {"briefs": ["BODY"], "waived": True, "findings": [{"severity": "P0"}]},
+            {"briefs": ["OTHER"], "findings": [{"severity": "P0"}]},
+            {"briefs": ["BODY"], "unusable": True, "findings": [{"severity": "P2"}]}]
+    seen = []
+    monkeypatch.setattr(launch_swarm, "_ledger_rows", lambda r: seen.append(r) or (list(enumerate(rows)), None))
+    monkeypatch.setattr(launch_swarm, "framed_briefs", lambda r: r["briefs"])
+    monkeypatch.setattr(launch_swarm, "review_text", lambda s: s.strip())
+    monkeypatch.setattr(cmg, "row_is_usable", lambda r: not r.get("unusable"))
+    monkeypatch.setattr(launch_swarm, "review_check", lambda text, root, path: [text, root, path])
+    f = tmp_path / "brief.md"
+    f.write_text("BODY\n")
+    assert nr._review_findings(f) == {"P0": 1, "P1": 1, "P2": 0} and seen == [tmp_path]
+    assert nr._review_problems(f) == ["BODY\n", tmp_path, f.resolve()]
+
+
+def test_apply_rows_validator_is_s3s(monkeypatch):
+    fn = lambda doc: []  # noqa: E731
+    monkeypatch.setitem(sys.modules, "role_decision_write", types.SimpleNamespace(validate_apply_rows=fn))
+    assert nr._apply_rows_validator() is fn
+
+
+def test_evening_text(capsys, root, run, evening_env, monkeypatch):
+    code, out, err = ev(capsys, root, run)
+    models = ", ".join(nr.review_models(NOW.date()))
+    assert code == 0 and f"review round: {models} on brief.md and morning.md, in parallel" in out
+    assert "population 3" in out and "Reviews and preflight pass. On the owner's go, the org runs:" in out
+    monkeypatch.setattr(nr, "_review_problems", lambda path: ["open finding 12.F1"])
+    code, out, err = ev(capsys, root, run)
+    assert code == 1 and err.splitlines()[:2] == ["NO LAUNCH:", "  [review] brief.md: open finding 12.F1"]
+    monkeypatch.setattr(nr, "_run_review", lambda path, model: 3)
+    code, out, err = ev(capsys, root, run)
+    assert code == 1 and err.startswith("NO LAUNCH: a review did not complete: brief.md by ")
+
+
+def test_evening_nothing_to_run_text(capsys, root, run, evening_env):
+    (root / "output" / "nightly-applications" / "2026-12-10" / "apply-rows.json").write_text(
+        json.dumps(_rows_doc(["skip"])))
+    code, out, err = ev(capsys, root, run)
+    assert code == 1 and "nothing to run tonight: no apply or outreach row" in err
+
+
+def test_next_takes_no_step_flag(capsys, root, run):
+    assert call(capsys, "--root", root, "next", "--run", run, "--role", "acme", "--step", "research")[0] == 2

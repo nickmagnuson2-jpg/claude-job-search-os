@@ -56,8 +56,7 @@ from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
 REPO_ROOT = TOOLS.parent
-if str(TOOLS) not in sys.path:
-    sys.path.insert(0, str(TOOLS))
+sys.path.insert(0, str(TOOLS))   # so `import tools.nightly_run` finds its siblings too
 
 import count_report  # noqa: E402  (counts printed here state their population)
 
@@ -151,15 +150,12 @@ def default_root() -> Path:
 def _locked(path: Path):
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(str(path) + ".lock", "a") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+        fcntl.flock(fh, fcntl.LOCK_EX)    # released when fh closes
+        yield
 
 
 def _write_atomic(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    """Callers hold _locked(path), which made the parent folder."""
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -229,11 +225,10 @@ def path_problems(text: str, root: Path) -> list:
     for m in PATH_TOKEN_RE.finditer(text):
         rel, a, b = m.group(1), m.group(2), m.group(3)
         p = Path(root) / rel
+        last = int(b or a or 0)
         if not p.exists():
             probs.append(f"{rel} does not exist under {root}")
-            continue
-        last = int(b or a or 0)
-        if last and p.is_file():
+        elif last and p.is_file():
             lines = len(p.read_text(encoding="utf-8", errors="replace").splitlines())
             if last > lines:
                 probs.append(f"{rel}:{last} does not exist ({rel} has {lines} lines)")
@@ -300,8 +295,6 @@ def live_rulings(args_run, standing_file: Path, tag: str | None = None) -> list:
 
 def cmd_rulings(args, root: Path) -> int:
     standing = Path(args.standing_file) if args.standing_file else root / STANDING_REL
-    if args.run is not None:
-        _run_dir(args.run)
     rows = live_rulings(args.run, standing, args.tag)
     if args.json:
         print(json.dumps({"standing_file": str(standing), "run": str(args.run) if args.run else None,
@@ -770,8 +763,18 @@ def _brief_sections(run: Path, root: Path, log: str | None) -> tuple[list, dict]
         for s in launch_swarm.parse_brief(p.read_text(encoding="utf-8")).sections:
             if s.id not in ids:
                 ids.append(s.id)
-            logs[s.id] = [Path(log)] if log else ([root / s.log_file] if s.log_file else [])
+            logs[s.id] = [_log_path(root, log)] if log else ([root / s.log_file] if s.log_file else [])
     return ids, logs
+
+
+def _log_path(root: Path, log: str) -> Path:
+    """An explicit --log: a relative path is read from the root, not the shell's folder, and a
+    file that is not there is refused, never read as every section STALE (2026-12-09 replay)."""
+    p = Path(log)
+    p = p if p.is_absolute() else Path(root) / p
+    if not p.is_file():
+        raise Refused(2, f"--log {log}: {p} does not exist")
+    return p
 
 
 def _since(run: Path, override: str | None) -> datetime:
@@ -848,7 +851,7 @@ def section_problems(run: Path, root: Path, section: str, log: str | None, since
                 probs.append(f"{key}: {bp.name} fails check-brief: " + "; ".join(
                     f"{p.get('heading', p['key'])}: {p['message']}" for p in bad))
     _, logs = _brief_sections(run, root, log)
-    files = logs.get(section) or ([Path(log)] if log else [])
+    files = logs.get(section) or ([_log_path(root, log)] if log else [])
     latest = swarm_watch.latest_headings(files, [section], since) if files else {}
     if section not in latest:
         probs.append(f"no log heading '| {section}:' since {since.strftime(STAMP)} in "
@@ -982,7 +985,8 @@ def _run_review(path, model: str) -> int:
 
 
 def _ledger_root() -> Path:
-    return default_root()
+    """The checkout main() was given (--root), as _brief_gate reads: one ledger for the round."""
+    return _REVIEW_REPO or default_root()
 
 
 def _review_findings(path) -> dict:
