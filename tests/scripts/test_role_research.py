@@ -23,7 +23,7 @@ from tools.career_scanner import dedup, scanner  # noqa: E402
 GOALS = """# Goals
 Last reviewed: 2026-12-01
 
-- **Family A, x:** deployment strategist, support lead, partner manager, ops lead. Customer-facing.
+- **Family A, x:** deployment strategist, support lead, partner manager, ops lead. Works with users.
 - **Family B, y:** an early project coordinator, RevOps, or planning and operations role (note, was "x"). Internal.
 """
 TODAY = date(2026, 12, 9)
@@ -39,7 +39,7 @@ TITLE_CASES = [
                  id="both-families"),
     pytest.param("- **Family A, x:** Deployment Lead.", {"A": ["Deployment Lead"]}, id="one-family"),
     pytest.param("no family lines here", {}, id="none"),
-    pytest.param("- **Family A, x:** a Project Coordinator (to the CEO), or an Program Lead",
+    pytest.param("- **Family A, x:** a Project Coordinator (to the CEO), or a Program Lead",
                  {"A": ["Project Coordinator", "Program Lead"]}, id="parenthetical-and-articles"),
     pytest.param("- **Family A, x:** ops lead, Ops Lead.", {"A": ["ops lead"]}, id="dedupe-case"),
     pytest.param("- **Family C, x:** ops lead.", {}, id="family-c-ignored"),

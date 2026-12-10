@@ -25,13 +25,13 @@ EXCL = ["account executive"]
     ("Deployment Strategist", LANE, EXCL, False, None),
     ("Founding Recruiter", LANE, EXCL, False, "title in out-of-lane family 'recruiting'"),
     # title-gate-1118: outside the includes but in no out-of-lane family -> passes to the scorer.
-    ("Founding Project Coordinator", LANE, EXCL, False, None),
+    ("Founding General Manager", LANE, EXCL, False, None),
     ("Account Executive, Deployment", LANE, EXCL, False, "title matches role_excludes 'account executive'"),
     ("Forward Deployed Engineer", LANE, EXCL, False, "engineer title"),
     # allow_engineer lifts only the engineer rule; the out-of-lane families still apply.
     ("Sales Engineer", LANE, EXCL, True, "title in out-of-lane family 'sales'"),
     ("Deployment Engineer", LANE, EXCL, True, None),
-    ("Founding Project Coordinator", [], [], False, None),
+    ("Founding General Manager", [], [], False, None),
     ("Pre-Sales Lead, Deployment Engineering", LANE, EXCL, False, None),
 ])
 def test_title_cut_reason(title, includes, excludes, allow, reason):
@@ -104,7 +104,7 @@ def test_scan_all_targets_passes_cuts_to_the_queue_and_summary(tmp_path, monkeyp
     monkeypatch.setattr(scanner, "load_targets", lambda root: [_target()])
 
     def fake_fetch(target, errors=None, cuts=None):
-        cuts.append({"company": "Placeholder Co", "title": "Founding Project Coordinator", "location": "",
+        cuts.append({"company": "Placeholder Co", "title": "Founding General Manager", "location": "",
                      "url": "u2", "rule": "title_filter", "reason": "title not in the target's role_filters"})
         return []
     monkeypatch.setattr(scanner, "fetch_company_roles", fake_fetch)
@@ -113,7 +113,7 @@ def test_scan_all_targets_passes_cuts_to_the_queue_and_summary(tmp_path, monkeyp
     assert s["cut_at_fetch"] == 1
     payload = scanner.read_queue_payload(tmp_path)
     assert payload["cut_at_fetch_count"] == 1
-    assert payload["cut_at_fetch"][0]["title"] == "Founding Project Coordinator"
+    assert payload["cut_at_fetch"][0]["title"] == "Founding General Manager"
 
 
 def test_role_queue_read_reports_the_cuts_by_reason(tmp_path):
