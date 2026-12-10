@@ -30,8 +30,8 @@ Usage:
 Every queue, seen-set and last-run path resolves under --repo-root. Prints one JSON
 summary with every count. Exit 0 when the run completed (a failed Exa query is counted,
 printed as "failed F of T tried", and keeps the window from advancing); 1 when every Exa
-query failed or goals.md gave no Family A/B titles; 2 on a usage error, a missing location policy or an unreadable pipeline
-(both refused before any Exa query, writing nothing). The window advances only when
+query failed or goals.md gave no Family A/B titles; 2 on a usage error, a missing location policy, an unreadable pipeline or no title
+filter in data/scan-targets.yaml (each refused before any Exa query, writing nothing). The window advances only when
 every planned query ran without error: a --max-queries run never moves it.
 A role with no known location is queued as "location unverified", never passed silently.
 """
@@ -67,6 +67,12 @@ class PipelineRefused(Exception):
     """data/job-pipeline.md cannot be read or parsed (pipeline_reconcile.load_rows).
     Without it the pipeline-company and history gates would pass every role, so the run
     refuses before any Exa query and writes nothing (never fails open)."""
+
+
+class LaneFiltersRefused(Exception):
+    """data/scan-targets.yaml is missing, unreadable, malformed or has no x-lane-filters
+    list. scanner.title_cut_reason reads empty includes as "no title filter", so the run
+    refuses before any Exa query instead of queueing every title (Fable r2 F1)."""
 
 
 class LocationPolicyMissing(Exception):
@@ -301,12 +307,23 @@ def raw_editions(inbox: Path) -> dict[int, Path]:
 
 
 def parse_role_string(s: str) -> tuple[str, str]:
-    """(title, company) from an edition line 'Title, Company (context), Location'."""
-    parts = [p.strip() for p in re.split(r",\s*", re.sub(r"\([^)]*\)", "", s or ""))]
-    parts = [p for p in parts if p]
-    if len(parts) < 2:
-        return "", ""
-    return parts[0], parts[1]
+    """(title, company) from an edition line 'Title, Company (context), Location'.
+
+    The company is the comma field just before the first "(context)" that follows a
+    comma, so a title holding a comma ("Chief of Staff, Marketing, Co (...)") keeps it,
+    and a parenthetical inside the title ("Chief of Staff (CoS), Co (...)") is skipped.
+    A line with no "(context)" after a comma (the newsletter's prose and link lines)
+    is not a role: ("", "")."""
+    s = s or ""
+    for m in re.finditer(r"\(", s):
+        head, comma, company = s[:m.start()].rpartition(",")
+        if not comma:
+            continue
+        title = re.sub(r"\([^)]*\)", "", head)
+        title = ", ".join(x.strip() for x in title.split(",") if x.strip())
+        company = company.strip()
+        return (title, company) if title and company else ("", "")
+    return ("", "")
 
 
 def slug_candidates(company: str) -> list[str]:
@@ -344,14 +361,21 @@ def resolve_newsletter_role(title: str, company: str, boards: Boards) -> dict | 
 # ----------------------------------------------------------------------------- gates
 
 def lane_filters(repo_root: Path) -> tuple[list, list]:
+    """(includes, excludes) from data/scan-targets.yaml. Raises LaneFiltersRefused when
+    there is no non-empty x-lane-filters list: without it every title would pass."""
     import yaml
+    path = repo_root / "data" / "scan-targets.yaml"
     try:
-        y = yaml.safe_load((repo_root / "data" / "scan-targets.yaml").read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError):
-        return [], []
+        y = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as e:
+        raise LaneFiltersRefused(f"refusing: no title filter: cannot read {path}: "
+                                 f"{type(e).__name__}") from e
     y = y if isinstance(y, dict) else {}
-    inc, exc = y.get("x-lane-filters") or [], y.get("x-lane-excludes") or []
-    return (inc if isinstance(inc, list) else []), (exc if isinstance(exc, list) else [])
+    inc, exc = y.get("x-lane-filters"), y.get("x-lane-excludes") or []
+    if not isinstance(inc, list) or not inc:
+        raise LaneFiltersRefused(f"refusing: no title filter: {path} has no non-empty "
+                                 "x-lane-filters list")
+    return inc, (exc if isinstance(exc, list) else [])
 
 
 def gate(role: dict, includes: list, excludes: list, past: list) -> str | None:
@@ -443,6 +467,7 @@ def run(repo_root: Path, today: date, days: int | None = None, max_queries: int 
     from tools.career_scanner.company_scorer import LOCATION_CONFIG_ENV
     policy = location_policy(repo_root)  # before any Exa query: a refusal spends nothing
     check_pipeline(repo_root / "data" / "job-pipeline.md")
+    lane_filters(repo_root)
     prior = os.environ.get(LOCATION_CONFIG_ENV)
     os.environ[LOCATION_CONFIG_ENV] = str(policy)
     try:
@@ -625,7 +650,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         summary = run(Path(a.repo_root).resolve(), today, days=a.days,
                       max_queries=a.max_queries, num=a.num)
-    except (LocationPolicyMissing, PipelineRefused) as e:
+    except (LocationPolicyMissing, PipelineRefused, LaneFiltersRefused) as e:
         print(str(e), file=sys.stderr)
         return 2
     for line in summary.get("scope_lines") or []:

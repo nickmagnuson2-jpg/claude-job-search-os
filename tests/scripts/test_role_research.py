@@ -111,6 +111,30 @@ ROLE_STRING_CASES = [
                  ("Federal Chief of Staff", "Acme"), id="colon-location"),
     pytest.param("Chief of Staff", ("", ""), id="no-company"),
     pytest.param("", ("", ""), id="empty"),
+    # a comma inside the title: the company is the field before the "(context)"
+    pytest.param("Chief of Staff, Growth, Northwind (Robotics, Seed), Denver",
+                 ("Chief of Staff, Growth", "Northwind"), id="comma-title-suffix"),
+    pytest.param("Senior Manager, Chief of Staff, Acme Labs (Logistics, Series D), Austin",
+                 ("Senior Manager, Chief of Staff", "Acme Labs"), id="comma-title-prefix"),
+    pytest.param("Chief of Staff, Sales & Partner Success, Example Co (Retail, Series A), Remote",
+                 ("Chief of Staff, Sales & Partner Success", "Example Co"), id="comma-title-ampersand"),
+    pytest.param("Chief of Staff (Ops), Finance, Northwind (Energy, Series B), Boston",
+                 ("Chief of Staff, Finance", "Northwind"), id="paren-then-comma-title"),
+    pytest.param("Chief of Staff (to the President), Acme (Climate, Seed), Seattle",
+                 ("Chief of Staff", "Acme"), id="paren-in-title"),
+    pytest.param("Chief of Staff (Early Hire), Acme (Robotics, Series A), Austin/ Remote (EU)",
+                 ("Chief of Staff", "Acme"), id="paren-in-location"),
+    pytest.param("Chief of Staff / COO, Northwind (Agtech, Pre-seed), Columbus, OH / Remote",
+                 ("Chief of Staff / COO", "Northwind"), id="slash-title-comma-location"),
+    pytest.param("Chief of Staff, Acme (Gaming, Pre-se", ("Chief of Staff", "Acme"),
+                 id="truncated-context"),
+    # noise-shaped lines (invented): no "(context)" after a comma, so no role
+    pytest.param("A monthly digest of new operator, finance, and strategy openings.",
+                 ("", ""), id="noise-boilerplate"),
+    pytest.param("This week, I spoke with Jane Doe, who runs Example Co, about hiring.",
+                 ("", ""), id="noise-sentence-commas"),
+    pytest.param("Mastodon.", ("", ""), id="noise-link-word"),
+    pytest.param("#2: A new interview is out:", ("", ""), id="noise-podcast"),
 ]
 
 
@@ -582,11 +606,41 @@ def test_resolve_newsletter_role_paths():
     assert rr.resolve_newsletter_role("Head of Ops", "Acme Labs", b) is None
 
 
-def test_lane_filters_missing_and_bad(tmp_path):
-    assert rr.lane_filters(tmp_path) == ([], [])
+# (scan-targets.yaml content, None = no file) -- Fable r2 F1: no title filter is a refusal
+LANE_REFUSE_CASES = [
+    pytest.param(None, id="missing-file"),
+    pytest.param("x-lane-filters: [unclosed\n", id="malformed-yaml"),
+    pytest.param("- just\n- a list\n", id="not-a-mapping"),
+    pytest.param("x-lane-excludes: [intern]\n", id="no-filters-key"),
+    pytest.param("x-lane-filters: []\n", id="empty-filters"),
+    pytest.param("x-lane-filters: notalist\n", id="filters-not-a-list"),
+]
+
+
+@pytest.mark.parametrize("content", LANE_REFUSE_CASES)
+def test_no_title_filter_refuses_before_any_query(tmp_path, capsys, content):
+    root = _root(tmp_path)
+    st = root / "data" / "scan-targets.yaml"
+    if content is None:
+        st.unlink()
+    else:
+        st.write_text(content, encoding="utf-8")
+    calls = []
+    with pytest.raises(rr.LaneFiltersRefused):
+        rr.run(root, TODAY, exa=lambda q: calls.append(q) or ([], None),
+               boards=rr.Boards(reader=_reader))
+    assert calls == []
+    assert not scanner.role_queue_path(root).exists()
+    assert not (root / rr.LAST_RUN_REL).exists()
+    assert rr.main(["--today", "2026-12-09", "--repo-root", str(root)]) == 2
+    assert "title filter" in capsys.readouterr().err
+
+
+def test_lane_filters_reads_includes_and_excludes(tmp_path):
     (tmp_path / "data").mkdir()
-    (tmp_path / "data" / "scan-targets.yaml").write_text("x-lane-filters: notalist\n", encoding="utf-8")
-    assert rr.lane_filters(tmp_path) == ([], [])
+    (tmp_path / "data" / "scan-targets.yaml").write_text(
+        "x-lane-filters: [chief of staff]\nx-lane-excludes: notalist\n", encoding="utf-8")
+    assert rr.lane_filters(tmp_path) == (["chief of staff"], [])
 
 
 def test_drop_pipeline_companies_empty(tmp_path):
