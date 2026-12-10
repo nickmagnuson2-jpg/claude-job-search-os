@@ -27,7 +27,7 @@ sys.path.insert(0, str(TOOLS))
 
 import nightly_run as nr  # noqa: E402
 
-NOW = datetime(2026, 12, 9, 22, 0).astimezone()
+NOW = datetime(2026, 12, 10, 22, 0).astimezone()   # the night of folder swarm-121026a
 
 
 @pytest.fixture(autouse=True)
