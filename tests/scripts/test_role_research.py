@@ -643,6 +643,16 @@ def test_main_exit_on_failed_queries(monkeypatch, capsys, ran, failed, code, wor
         assert "failed" not in err
 
 
+def test_no_family_titles_exits_nonzero(tmp_path, capsys):
+    """F3: a goals.md with no Family A/B titles plans 0 queries; the nightly job must not
+    exit 0 on that, or it is a silent no-op every night."""
+    root = _root(tmp_path)
+    (root / "data" / "goals.md").write_text("# Goals\n", encoding="utf-8")
+    assert rr.main(["--today", "2026-12-09", "--repo-root", str(root)]) == 1
+    assert "no Family A/B titles" in capsys.readouterr().err
+    assert not (root / rr.LAST_RUN_REL).exists()
+
+
 def test_all_queries_failing_end_to_end_exits_nonzero(tmp_path, monkeypatch, capsys):
     root = _root(tmp_path)
     real = rr.run

@@ -30,7 +30,7 @@ Usage:
 Every queue, seen-set and last-run path resolves under --repo-root. Prints one JSON
 summary with every count. Exit 0 when the run completed (a failed Exa query is counted,
 printed as "failed F of T tried", and keeps the window from advancing); 1 when every Exa
-query failed; 2 on a usage error, a missing location policy or an unreadable pipeline
+query failed or goals.md gave no Family A/B titles; 2 on a usage error, a missing location policy or an unreadable pipeline
 (both refused before any Exa query, writing nothing). The window advances only when
 every planned query ran without error: a --max-queries run never moves it.
 A role with no known location is queued as "location unverified", never passed silently.
@@ -632,6 +632,10 @@ def main(argv: list[str] | None = None) -> int:
         print(line, file=sys.stderr)
     print(json.dumps(summary, indent=1, ensure_ascii=False, default=str))
     ran, failed = summary.get("queries_run", 0), summary.get("queries_failed", 0)
+    if summary.get("queries_planned") == 0:
+        print("no Family A/B titles in data/goals.md: no Exa query planned, window not "
+              "advanced", file=sys.stderr)
+        return 1
     if ran and failed == ran:
         print(f"all {ran} Exa queries failed; nothing searched, window not advanced",
               file=sys.stderr)
