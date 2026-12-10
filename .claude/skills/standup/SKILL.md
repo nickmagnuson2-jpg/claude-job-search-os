@@ -105,58 +105,64 @@ Render `Sent artifacts unexplained: [N] · <date> <to> <subject>` per flag. Each
 send with no record: name it, and Nick either opens its BUILD-LOG after the fact or writes one
 ack line with a reason. An auth error is a failed source, never `0 flags`.
 
-**New roles (from `role_queue_read.py`) — surface directly under the outcome metric.**
+**New roles: the daily apply/skip/outreach table (`role_decision_write.py`) — directly under the outcome metric.**
 
-Already run by `standup_collect.py`: read `results.role_queue.data`.
+This is THE drain for the role queue, and the owner's fit call before any research
+(ruling 2026-12-09 14:23 and 14:37): every pending role, numbered, with its source and fit
+lines; he marks rows apply, skip or outreach; only the apply and outreach rows go into that
+night's applications batch. From 2026-08-11 to 2026-09-02 the scanner wrote ~30 roles a
+night that nobody saw (it wrote `data/inbox.md` while this skill globbed a directory that
+never existed); pinned by `tests/scripts/test_role_queue_path_contract.py`.
 
-This is THE drain for the nightly career scan. From 2026-08-11 to 2026-09-02 the
-scanner ran daily, scored ~30 roles a night, and **nobody ever saw one**: it wrote
-`data/inbox.md` while this skill globbed the `inbox/` DIRECTORY for `*career-scan*`
-files that have never existed. Producer healthy, consumer pointing elsewhere, no error
-anywhere, for three weeks. Pinned by `tests/scripts/test_role_queue_path_contract.py`.
+First the queue-health lines, from `results.role_queue.data` (already run by `standup_collect.py`),
+every day whatever the count:
 
-Render, newest-posted first, only when `new_count` is non-zero:
+- **`exists: false` is NOT zero.** Render `⚠️ career scan has not produced a queue — check
+  the job`, never "0 new roles", and skip the table.
+- **`is_stale: true`** → `⚠️ scan is [N]h old`. A daily job silent for 36h is broken, not quiet.
+- **`fetch_failures > 0`** → `⚠️ [N] board(s) failed to fetch: [companies]`, always. Every ATS
+  parser returns `[]` on HTTP error; a scan that examined nothing must never look like a scan
+  that found nothing.
+- **`pending_overflow: true`** → `⚠️ [N] roles pending acknowledgement`: the queue fills
+  faster than this step drains it.
+- **`fit_overlay_warning`** is rendered in the Drift step below, every day (115.F3).
 
-```
-🆕 **New roles:** [N] new · [M] standing
-- [7/10] Deployment Strategist — Acme AI (SF) · posted 6d ago · `/apply <url>`
-```
-
-Five rules, all mandatory:
-
-- **`exists: false` is NOT zero.** A missing queue means the scan has not run; render
-  `⚠️ career scan has not produced a queue — check the job`, never "0 new roles". The
-  same null-vs-zero discipline as the Queues block.
-- **`is_stale: true` is surfaced** as `⚠️ scan is [N]h old`. A daily job silent for 36h
-  is broken, not quiet.
-- **`fetch_failures > 0` is surfaced always**, as `⚠️ [N] board(s) failed to fetch:
-  [companies]`. Every ATS parser returns `[]` on HTTP error, so without this a scan in
-  which every board 404s reports a clean zero. A scan that examined nothing must never
-  look like a scan that found nothing.
-- **`fit_overlay_warning` is rendered in the Drift step below**, every day (115.F3).
-- **Every role carries its literal `/apply <url>`.** The handoff is the point: surfaced
-  → dossier → hiring manager → outreach brief → CV is one copy-paste, with no
-  re-derivation of what the scan already knew.
-- **`pending_overflow: true` is surfaced** as `⚠️ [N] roles pending acknowledgement`.
-  It means the queue is accumulating faster than it is being read, i.e. this step has
-  been skipped or failing.
-- **A role with `previously_closed` says so on its line**, as `(previously: Rejected,
-  2026-07-01)`. It matches a closed pipeline row at that company: worth a look if it
-  was relisted, never new to Nick.
-
-**ACKNOWLEDGE, and only AFTER the roles are rendered above.** The queue is a pending
-log: reading does not consume it. If this step is skipped the same roles re-appear
-tomorrow (mild noise, deliberate); if it were done BEFORE rendering, a crash mid-render
-would lose them for good.
+Then the table (date = today, `YYYY-MM-DD`):
 
 ```bash
-# Pass the ack_keys from the read above, one --ack per key. Never --ack-all unless
-# new_count <= the --top you rendered.
-PYTHONIOENCODING=utf-8 python3 tools/role_queue_read.py --repo-root . --ack '<key>'
+PYTHONIOENCODING=utf-8 python3 tools/role_decision_write.py --repo-root . table --date <today>
 ```
 
-Ack **by key, never by count**: keys identify what was actually put in front of Nick,
-so a role a scan inserted between the read and the ack is not silently consumed.
+Show `output/nightly-applications/<today>/decision-table.md` as written: one row per pending
+role (number, company, role, location with secondary locations, posted pay, score, fit,
+posted, source, link), ordered by score with no score cut. A role matching a closed pipeline
+row carries `(previously: <stage>, <date>)`. Exit 2 is a refusal: print its `error` and do not
+build a table by hand. Ask the owner for row numbers with a, s or o in his own words; rows he
+does not name stay in the queue for tomorrow.
+
+For each row he marks, record it with his words verbatim (one call per row):
+
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/role_decision_write.py --repo-root . decide --date <today> \
+  --row <N> --decision apply|skip|outreach --words '<his words for that row>'
+```
+
+`decide` writes the mark to `data/role-decisions.jsonl` FIRST and then acks that one row out
+of the queue BY KEY (`role_queue_read.acknowledge`), never by count, so a role a scan inserted
+after the table was read is never consumed unseen. It refuses a row not in today's table, empty
+words, and a second mark on a row; a changed mind is `--supersede`. Never use
+`role_queue_read.py --ack-all` here.
+
+Then export, and print the counts for the evening ask:
+
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/role_decision_write.py --repo-root . export --date <today>
+```
+
+Render `🎯 Tonight's batch: [apply] apply · [outreach] outreach ([skip] skipped, [unmarked]
+left for tomorrow)`. `output/nightly-applications/<today>/apply-rows.json` (schema
+`apply-rows/1`) is what the evening applications brief reads; with 0 apply and 0 outreach
+rows there is no batch tonight.
 
 **Drift (from `results.role_queue.data.target_drift`) — EVERY day, whatever `new_count` is.**
 The scan writes its drift report into the queue every night; before kb-drift-1128 this

@@ -42,14 +42,27 @@ STALE_AFTER_HOURS = 36
 # of it puts tens of kilobytes of job-description prose into the briefing for no gain.
 # The full record stays in the queue file for /apply to use.
 SUMMARY_FIELDS = ("title", "company", "location", "url", "apply_url",
-                  "score", "published_at", "first_seen", "previously_closed", "history")
+                  "score", "published_at", "first_seen", "previously_closed", "history",
+                  "family_match", "posted_pay", "board_slug")
+
+# A row written before S2's research job (swarm 120926b) has no `source`: every such row
+# came from the nightly career scan. The daily table (tools/role_decision_write.py) shows
+# each row's source, so the reader fills it rather than leaving a blank cell (2703.F5).
+DEFAULT_SOURCE = "career-scan"
 
 
 def _summarise(role: dict) -> dict:
-    return {k: role[k] for k in SUMMARY_FIELDS if k in role}
+    out = {k: role[k] for k in SUMMARY_FIELDS if k in role}
+    out["source"] = role.get("source") or DEFAULT_SOURCE
+    sec = role.get("secondary_locations")
+    out["secondary_locations"] = [x for x in sec if isinstance(x, str)] \
+        if isinstance(sec, list) else []
+    out["role_key"] = role_key(role)
+    return out
 
 
-def read_queue(repo_root: Path, top: int = 5) -> dict:
+def read_queue(repo_root: Path, top: int = 5, all_rows: bool = False) -> dict:
+    """all_rows returns every pending row (the daily table); otherwise the top `top`."""
     path = role_queue_path(repo_root)
     if not path.is_file():
         return {"exists": False, "reason": f"no queue at {path}; has the scan run?",
@@ -123,6 +136,8 @@ def read_queue(repo_root: Path, top: int = 5) -> dict:
                                 r.get("published_at") or r.get("first_seen") or ""),
                  reverse=True)
 
+    shown = new if all_rows else new[:top]
+
     # A corrupt cut list reads as unavailable (count None), never as a smaller count.
     # An absent list is an old queue: 0 cuts, no error.
     cut_error = cut_list_problem(payload) if "cut_at_fetch" in payload else None
@@ -163,10 +178,10 @@ def read_queue(repo_root: Path, top: int = 5) -> dict:
         "fit_overlay": payload.get("fit_overlay"),
         "fit_overlay_warning": fit_overlay_warning(payload.get("fit_overlay")),
         "order": order,
-        "roles": [_summarise(r) for r in new[:top]],
+        "roles": [_summarise(r) for r in shown],
         # The reader acknowledges BY KEY, never by count. Acking "the top 5" would
         # silently consume whatever a scan inserted between the read and the ack.
-        "ack_keys": [role_key(r) for r in new[:top]],
+        "ack_keys": [role_key(r) for r in shown],
     }
 
 
@@ -218,6 +233,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--repo-root", default=str(REPO_ROOT))
     ap.add_argument("--top", type=int, default=5)
+    ap.add_argument("--all", action="store_true", dest="all_rows",
+                    help="return every pending role (the daily table), ignoring --top")
     ap.add_argument("--ack", action="append", metavar="KEY", default=[],
                     help="acknowledge one rendered role by its ack_keys value; "
                          "repeatable. Run AFTER the roles have been rendered.")
@@ -229,7 +246,7 @@ def main() -> int:
     if args.ack or args.ack_all:
         result = acknowledge(root, None if args.ack_all else args.ack)
     else:
-        result = read_queue(root, args.top)
+        result = read_queue(root, args.top, all_rows=args.all_rows)
     print(json.dumps(result, indent=2, default=str))
     return 0
 

@@ -80,6 +80,8 @@ CELL_CASES = [
     pytest.param({"posted_pay": "$180-275K"}, "$180-275K", id="pay-shown"),
     pytest.param({"family_match": "Family A"}, "Family A", id="fit-shown"),
     pytest.param({"title": "Ops | Strategy"}, "Ops \\| Strategy", id="pipe-escaped"),
+    pytest.param({"previously_closed": "Rejected, 2026-07-01"},
+                 "(previously: Rejected, 2026-07-01)", id="previously-closed-shown"),
 ]
 
 
@@ -275,3 +277,21 @@ def test_only_one_writer_names_the_ledger():
     hits = sorted(p.name for p in (REPO / "tools").rglob("*.py")
                   if "data/role-decisions.jsonl" in p.read_text(encoding="utf-8", errors="ignore"))
     assert hits == ["role_decision_write.py"]
+
+
+# (text the /standup new-roles step must carry): the surface the owner runs daily.
+SKILL_CASES = ["role_decision_write.py --repo-root . table --date",
+               "role_decision_write.py --repo-root . decide --date",
+               "role_decision_write.py --repo-root . export --date",
+               "`exists: false` is NOT zero", "`is_stale: true`", "`fetch_failures > 0`",
+               "`pending_overflow: true`", "BY KEY"]
+
+
+@pytest.mark.parametrize("text", SKILL_CASES)
+def test_standup_step_runs_the_table(text):
+    assert text in (REPO / ".claude/skills/standup/SKILL.md").read_text(encoding="utf-8")
+
+
+def test_standup_no_longer_acks_the_top_five():
+    skill = (REPO / ".claude/skills/standup/SKILL.md").read_text(encoding="utf-8")
+    assert "role_queue_read.py --repo-root . --ack" not in skill
