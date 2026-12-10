@@ -681,7 +681,7 @@ def test_one_family_alone_is_refused(run_dir, tmp_ledger, model, family, missing
     assert len(ls.brief_check(p, org="proj-org")) == 1
 
 
-# 2026-11-26 (Nick): while Grok is out, the gate's dated stand-in lets Fable fill the xai slot
+# 2026-11-26 (owner ruling): while Grok is out, the gate's dated stand-in lets Fable fill the xai slot
 # for a brief, as it does for a push. Codex is still required.
 def test_during_the_standin_codex_plus_fable_launches_and_says_so(run_dir, tmp_ledger, monkeypatch):
     monkeypatch.setattr(ls.cmg, "fable_standin_active", lambda today=None: True)

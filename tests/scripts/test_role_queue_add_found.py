@@ -24,13 +24,13 @@ SCAN_FIELDS = ("scanned_at", "fetch_failures", "fetch_failure_detail")
 
 
 def _ctx(stale: bool) -> dict:
-    return {"goals_stale": stale, "goals_demo": False, "target_titles": ["chief of staff"],
+    return {"goals_stale": stale, "goals_demo": False, "target_titles": ["project coordinator"],
             "target_seniority": "", "target_industries": [], "skills": [],
             "fit_spec": {}, "fit_overlay": "absent"}
 
 
 def _role(n: int, **kw) -> dict:
-    r = {"title": f"Chief of Staff {n}", "company": f"Example Co {n}",
+    r = {"title": f"Project Coordinator {n}", "company": f"Example Co {n}",
          "url": f"https://jobs.example/{n}", "source": "research: exa ats",
          "board_slug": f"exampleco{n}", "location": "San Francisco"}
     r.update(kw)
@@ -100,7 +100,7 @@ def test_scan_fields_byte_identical(tmp_path):
 
 def test_every_pinned_key_present_with_defaults(tmp_path):
     _seed_queue(tmp_path, [])
-    bare = {"title": "Chief of Staff", "company": "Example Co", "url": "https://jobs.example/1",
+    bare = {"title": "Project Coordinator", "company": "Example Co", "url": "https://jobs.example/1",
             "source": "newsletter: Example edition 1"}
     scanner.add_found_roles(tmp_path, [bare], scoring_ctx=_ctx(stale=True), today="2026-12-09")
     row = _queue(tmp_path)["new"][0]
@@ -160,7 +160,7 @@ def test_research_write_between_scan_load_and_save_survives(tmp_path, monkeypatc
     (tmp_path / "data").mkdir()
     monkeypatch.setattr(scanner, "load_targets", lambda root: [{"name": "Acme", "ats": "ashby",
                                                                 "slug": "acme"}])
-    scan_role = {"title": "Chief of Staff", "company": "Acme", "url": "https://jobs.example/scan",
+    scan_role = {"title": "Project Coordinator", "company": "Acme", "url": "https://jobs.example/scan",
                  "location": "San Francisco"}
 
     monkeypatch.setattr(scanner, "fetch_company_roles",

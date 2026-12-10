@@ -41,7 +41,7 @@ Thesis text.
 
 TARGETS = """x-lane-filters: &lane_filters
   - "strategist"
-  - "chief of staff"
+  - "project coordinator"
 x-lane-excludes: &lane_excludes
   - "account executive"
 companies:
@@ -57,13 +57,13 @@ companies:
 
 SPEC = """positive_title_patterns:
   - "strategist"
-  - "chief of staff"
+  - "project coordinator"
 not_fit_title_patterns:
   - "head of growth"
 """
 
 
-def make(tmp_path, titles="Deployment Strategist; Chief of Staff", reviewed="2026-11-10",
+def make(tmp_path, titles="Deployment Strategist; Project Coordinator", reviewed="2026-11-10",
          targets=TARGETS, spec=SPEC):
     (tmp_path / "data" / "calibration").mkdir(parents=True)
     (tmp_path / "data" / "goals.md").write_text(GOALS.format(titles=titles, reviewed=reviewed), encoding="utf-8")
@@ -77,7 +77,7 @@ def make(tmp_path, titles="Deployment Strategist; Chief of Staff", reviewed="202
 def test_titles_come_from_the_open_to_work_line_only(tmp_path):
     root = make(tmp_path)
     text = (root / "data" / "goals.md").read_text()
-    assert scorer._extract_target_titles(text) == ["Deployment Strategist", "Chief of Staff"]
+    assert scorer._extract_target_titles(text) == ["Deployment Strategist", "Project Coordinator"]
 
 
 def test_a_role_types_list_outside_target_criteria_is_never_read(tmp_path):
@@ -153,14 +153,14 @@ def test_a_title_not_in_lane_is_drift(tmp_path):
     spec = 'positive_title_patterns:\n  - "strategist"\nnot_fit_title_patterns: []\n'
     code, out = run(make(tmp_path, spec=spec))
     assert code == 1
-    assert [x["title"] for x in out["titles"] if not x["in_lane"]] == ["Chief of Staff"]
+    assert [x["title"] for x in out["titles"] if not x["in_lane"]] == ["Project Coordinator"]
 
 
 def test_a_not_fit_hit_is_drift(tmp_path):
-    spec = SPEC + '  - "chief of staff"\n'
+    spec = SPEC + '  - "project coordinator"\n'
     code, out = run(make(tmp_path, spec=spec))
     assert code == 1
-    assert [x["title"] for x in out["titles"] if x["not_fit"]] == ["Chief of Staff"]
+    assert [x["title"] for x in out["titles"] if x["not_fit"]] == ["Project Coordinator"]
 
 
 def test_stale_goals_is_drift(tmp_path):
@@ -344,8 +344,8 @@ def test_nightly_records_an_unreadable_input_as_drift(tmp_path):
 # ---------- review r1 (Codex F1-F4 / Grok F1, F4-F7) ----------
 
 @pytest.mark.parametrize("line,expected", [
-    ("Sr. Director of Operations; Chief of Staff", ["Sr. Director of Operations", "Chief of Staff"]),
-    ("Chief of Staff; Sr. Director", ["Chief of Staff", "Sr. Director"]),
+    ("Sr. Director of Operations; Project Coordinator", ["Sr. Director of Operations", "Project Coordinator"]),
+    ("Project Coordinator; Sr. Director", ["Project Coordinator", "Sr. Director"]),
     ("A; B.", ["A", "B"]),
 ])
 def test_periods_inside_titles_are_kept(line, expected):
@@ -426,8 +426,8 @@ def test_on_fresh_goals_the_queue_is_ranked_by_score(tmp_path):
 
 
 def test_todo_placeholders_are_not_titles():
-    text = "## Target Criteria\n\n- **Open to Work titles (LinkedIn):** TODO; Chief of Staff; todo (e.g., X).\n"
-    assert scorer._extract_target_titles(text) == ["Chief of Staff"]
+    text = "## Target Criteria\n\n- **Open to Work titles (LinkedIn):** TODO; Project Coordinator; todo (e.g., X).\n"
+    assert scorer._extract_target_titles(text) == ["Project Coordinator"]
 
 
 def test_the_template_and_the_example_parse():
@@ -442,11 +442,11 @@ def test_the_template_and_the_example_parse():
 
 @pytest.mark.parametrize("line,expected", [
     # The live shape: titles, then a sentence about them after a sentence-ending period.
-    ("A Strategist; Operations Lead. Every scanner must pass each one; the check reads this line.",
+    ("A Strategist; Operations Lead. The rest of this sentence is a note.",
      ["A Strategist", "Operations Lead"]),
-    ("Sr. Director; U.S. Operations Lead. Every scanner must pass each one.",
+    ("Sr. Director; U.S. Operations Lead. The rest is a note.",
      ["Sr. Director", "U.S. Operations Lead"]),
-    ("Mgr. Partnerships; Chief of Staff", ["Mgr. Partnerships", "Chief of Staff"]),
+    ("Mgr. Partnerships; Project Coordinator", ["Mgr. Partnerships", "Project Coordinator"]),
 ])
 def test_trailing_prose_ends_the_list_but_an_abbreviation_does_not(line, expected):
     text = f"## Target Criteria\n\n- **Open to Work titles (LinkedIn):** {line}\n"
@@ -498,9 +498,9 @@ def test_on_stale_goals_an_undated_new_role_sorts_by_first_seen(tmp_path):
 
 
 @pytest.mark.parametrize("line,expected", [
-    ("Exec. Director of Operations; Chief of Staff", ["Exec. Director of Operations", "Chief of Staff"]),
-    ("Asst. Chief of Staff; Dept. Operations Lead; Corp. Strategy Lead. Every scanner must pass each one.",
-     ["Asst. Chief of Staff", "Dept. Operations Lead", "Corp. Strategy Lead"]),
+    ("Exec. Director of Operations; Project Coordinator", ["Exec. Director of Operations", "Project Coordinator"]),
+    ("Asst. Project Coordinator; Dept. Operations Lead; Corp. Strategy Lead. The rest is a note.",
+     ["Asst. Project Coordinator", "Dept. Operations Lead", "Corp. Strategy Lead"]),
     ("Assoc. Director; Intl. Operations Lead", ["Assoc. Director", "Intl. Operations Lead"]),
 ])
 def test_four_letter_title_abbreviations_do_not_end_the_list(line, expected):
