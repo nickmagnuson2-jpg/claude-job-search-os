@@ -1,0 +1,573 @@
+#!/usr/bin/env python3
+"""role_research.py - the nightly research job: find in-lane roles outside the scan list
+and put each one, with its source, in the one role queue /standup reads.
+
+S2 of swarm 120926b (role-research-1209). The 2026-11-21 role-research method
+(output/overnight-112126/brief.md:93-103, brief-2.md:18-34), made deterministic:
+
+  1. Queries: the Family A and B titles of data/goals.md, read at run time, one query per
+     title per site group (ATS domains; YC and Work at a Startup; Wellfound; VC boards),
+     through tools/exa_search.py (the repo's one Exa client) over the run's window.
+  2. Live check: an Ashby, Greenhouse, Lever or YC posting is confirmed on its board
+     through the repo parsers; any other host is kept with `api_confirmed: false`.
+  3. Gates, before anything else: the scan's title gate (scan-targets.yaml lane
+     filters), the scan's location gate (scanner.location_ok: primary or any secondary
+     location), pipeline history (pipeline_history.history) and pipeline company names
+     (pipeline_reconcile.resolve). The score only ranks; it never cuts.
+  4. Newsletters: new Ali Rohde Jobs editions in inbox/, each role string resolved to a
+     posting through the same parsers; a string with no posting URL is counted, not queued.
+  5. Survivors go through scanner.add_found_roles, which shares the scan's seen-set, so
+     no role is proposed twice across sources.
+
+Window: 30 days on the first run, then the days since the last successful run
+(output/role-research/last-run.json); --days overrides it. No Exa cap (owner, 2026-12-09
+15:41); --max-queries bounds one run for scratch use.
+
+Usage:
+  PYTHONIOENCODING=utf-8 python3 tools/role_research.py --today YYYY-MM-DD
+      [--repo-root DIR] [--days N] [--max-queries N] [--num N]
+
+Every queue, seen-set and last-run path resolves under --repo-root. Prints one JSON
+summary with every count. Exit 0 when the run completed (a failed Exa query is counted
+and keeps the window from advancing); 2 on a usage error.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from datetime import date
+from pathlib import Path
+from urllib.parse import urlsplit
+
+_TOOLS = Path(__file__).resolve().parent
+_REPO = _TOOLS.parent
+for p in (str(_REPO), str(_TOOLS)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+from count_report import format_line  # noqa: E402 -- every printed count states its reach
+
+FIRST_RUN_DAYS = 30
+LAST_RUN_REL = Path("output") / "role-research" / "last-run.json"
+NEWSLETTER = "Ali Rohde Jobs"
+
+# The site groups of the 2026-11-21 method, each with the source label its roles carry.
+SITE_GROUPS = (
+    ("research: exa ats", ("jobs.ashbyhq.com", "boards.greenhouse.io",
+                           "job-boards.greenhouse.io", "jobs.lever.co", "apply.workable.com",
+                           "jobs.gem.com", "ats.rippling.com")),
+    ("research: yc", ("ycombinator.com", "workatastartup.com")),
+    ("research: wellfound", ("wellfound.com",)),
+    ("research: vc board", ("jobs.sequoiacap.com", "jobs.a16z.com", "jobs.greylock.com",
+                            "jobs.generalcatalyst.com", "jobs.accel.com", "jobs.firstround.com")),
+)
+
+_FAMILY_LINE = re.compile(r"^\s*-\s*\*\*Family\s+([AB])\b[^*]*\*\*\s*(.*)$")
+_LEAD_WORDS = {"a", "an", "the", "early", "or", "and"}
+
+
+# ----------------------------------------------------------------------------- titles
+
+def family_titles(goals_text: str) -> dict[str, list[str]]:
+    """The titles on goals.md's `**Family A ...:**` and `**Family B ...:**` lines.
+
+    Each line's list runs to its first sentence end; parentheticals are dropped; items
+    split on commas and "or"; leading articles and "early" are dropped, and an item that
+    ends in "role ..." keeps only what precedes "role"."""
+    out: dict[str, list[str]] = {}
+    for line in goals_text.splitlines():
+        m = _FAMILY_LINE.match(line)
+        if not m:
+            continue
+        body = re.sub(r"\([^)]*\)", "", m.group(2))
+        body = re.split(r"\.(?:\s|$)", body, maxsplit=1)[0]
+        titles = []
+        for item in re.split(r",|\bor\b", body):
+            words = item.split()
+            while words and words[0].lower() in _LEAD_WORDS:
+                words.pop(0)
+            if "role" in [w.lower() for w in words]:
+                words = words[:[w.lower() for w in words].index("role")]
+            t = " ".join(words).strip()
+            if t and t.lower() not in {x.lower() for x in titles}:
+                titles.append(t)
+        out.setdefault(m.group(1), titles)
+    return out
+
+
+def build_queries(titles: dict[str, list[str]], days: int) -> list[dict]:
+    """One query per title per site group, group-major (the ATS group runs first)."""
+    qs = []
+    for source, domains in SITE_GROUPS:
+        for fam in sorted(titles):
+            for t in titles[fam]:
+                qs.append({"source": source, "family": fam, "title": t,
+                           "query": f"{t} job San Francisco", "domains": list(domains),
+                           "days": days})
+    return qs
+
+
+def family_match(title: str, titles: dict[str, list[str]], default: str = "") -> str:
+    from tools.career_scanner.scanner import normalize_title
+    norm = normalize_title(title)
+    for fam in sorted(titles):
+        if any(normalize_title(t) and normalize_title(t) in norm for t in titles[fam]):
+            return fam
+    return default
+
+
+# ----------------------------------------------------------------------------- exa
+
+def run_exa(q: dict, num: int, repo_root: Path) -> tuple[list[dict], str | None]:
+    """One Exa search through tools/exa_search.py. Returns (results, error)."""
+    cmd = [sys.executable, str(_TOOLS / "exa_search.py"), q["query"], "--num", str(num),
+           "--days", str(q["days"]), "--snippet-chars", "300",
+           "--include-domains", ",".join(q["domains"])]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=90,
+                           env={**__import__("os").environ, "PYTHONIOENCODING": "utf-8"})
+        payload = json.loads(r.stdout or "{}")
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        return [], f"{type(e).__name__}: {e}"
+    if payload.get("error"):
+        return [], str(payload["error"])
+    return list(payload.get("results") or []), None
+
+
+# ----------------------------------------------------------------------------- URLs
+
+def norm_url(url: str) -> str:
+    s = urlsplit((url or "").strip())
+    path = s.path.rstrip("/")
+    if path.endswith("/application"):
+        path = path[: -len("/application")]
+    return f"{s.netloc.lower()}{path}".lower()
+
+
+def classify_url(url: str) -> dict | None:
+    """{ats, slug, posting_id} for a posting the repo parsers can read, else None."""
+    s = urlsplit((url or "").strip())
+    host = s.netloc.lower()
+    if host.startswith("www."):
+        host = host[4:]
+    seg = [x for x in s.path.split("/") if x]
+    if host == "jobs.ashbyhq.com" and len(seg) >= 2:
+        return {"ats": "ashby", "slug": seg[0], "posting_id": seg[1]}
+    if host in ("boards.greenhouse.io", "job-boards.greenhouse.io") and len(seg) >= 3 \
+            and seg[1] == "jobs":
+        return {"ats": "greenhouse", "slug": seg[0], "posting_id": seg[2]}
+    if host == "jobs.lever.co" and len(seg) >= 2:
+        return {"ats": "lever", "slug": seg[0], "posting_id": seg[1]}
+    if host == "ycombinator.com" and len(seg) >= 4 and seg[0] == "companies" \
+            and seg[2] == "jobs":
+        return {"ats": "yc", "slug": seg[1], "posting_id": seg[3].split("-")[0]}
+    return None
+
+
+def split_result_title(text: str, ats: str | None = None) -> tuple[str, str]:
+    """(posting title, company display name) from a search result's page title, or
+    ("", "") when the shape is not one of the known ones. Never guesses a company."""
+    t = re.split(r"\s+[|•·]\s+", (text or "").strip())[0].strip()
+    for rx, ti, ci in ((r"^Job Application for (.+?) at (.+)$", 1, 2),
+                       (r"^(.+?) @ (.+)$", 1, 2),
+                       (r"^(.+) at (.+)$", 1, 2)):
+        m = re.match(rx, t)
+        if m:
+            return m.group(ti).strip(), m.group(ci).strip()
+    if ats == "lever":
+        m = re.match(r"^(.+?) - (.+)$", t)
+        if m:
+            return m.group(2).strip(), m.group(1).strip()
+    return "", ""
+
+
+# ----------------------------------------------------------------------------- boards
+
+class Boards:
+    """Reads each board once per run through the repo parsers. `reader(ats, slug)`
+    returns (roles, errors); injectable for tests."""
+
+    def __init__(self, reader=None):
+        self.reader = reader or _read_board
+        self.cache: dict = {}
+
+    def get(self, ats: str, slug: str) -> tuple[list[dict], list[dict]]:
+        k = (ats, slug.lower())
+        if k not in self.cache:
+            self.cache[k] = self.reader(ats, slug)
+        return self.cache[k]
+
+
+def _read_board(ats: str, slug: str) -> tuple[list[dict], list[dict]]:
+    if ats == "yc":
+        from tools.career_scanner.yc import fetch_yc_detailed
+        errors: list = []
+        try:
+            roles = fetch_yc_detailed(slug, errors, descriptions=False)
+        except Exception as e:  # noqa: BLE001 -- a parser raising past its error channel
+            roles, errors = [], [{"reason": f"{type(e).__name__}: {e}"}]
+        return roles, errors
+    from ats_board import read_board
+    return read_board(ats, slug, comp=(ats == "ashby"))
+
+
+def find_posting(roles: list[dict], url: str, posting_id: str) -> dict | None:
+    want = norm_url(url)
+    for r in roles:
+        if norm_url(r.get("url", "")) == want:
+            return r
+    if posting_id:
+        for r in roles:
+            if posting_id.lower() in (r.get("url") or "").lower():
+                return r
+    return None
+
+
+def posted_pay(role: dict) -> str:
+    return str(role.get("compensation_summary") or role.get("salary_range") or "")
+
+
+def live_role(hit: dict, ref: dict, company: str, boards: Boards) -> tuple[str, dict | None]:
+    """('live', role) | ('dead', None) | ('fetch_failed', None) for a parser host."""
+    roles, errors = boards.get(ref["ats"], ref["slug"])
+    if errors:
+        return "fetch_failed", None
+    r = find_posting(roles, hit["url"], ref["posting_id"])
+    if r is None:
+        return "dead", None
+    return "live", {
+        "title": r.get("title", ""), "company": company, "url": r.get("url") or hit["url"],
+        "board_slug": ref["slug"], "ats": ref["ats"], "location": r.get("location", "") or "",
+        "secondary_locations": list(r.get("secondary_locations") or []),
+        "posted_pay": posted_pay(r), "published_at": r.get("published_at", "") or "",
+        "department": r.get("department", ""), "team": r.get("team", ""),
+        "description_plain": r.get("description_plain", ""), "api_confirmed": True}
+
+
+# ----------------------------------------------------------------------------- newsletter
+
+def raw_editions(inbox: Path) -> dict[int, Path]:
+    """Raw Ali Rohde editions in inbox/: alirohde_nudge's own name rules, minus its
+    `-triage.md` outputs (find_editions returns those too; filed 2026-12-09 as a next item
+    in funnel-intake.md). Raw files are kept 48 h (gmail_fetch.py:1577)."""
+    import alirohde_nudge as an
+    out: dict[int, Path] = {}
+    if not inbox.is_dir():
+        return out
+    for f in sorted(inbox.glob("*.md")):
+        name = f.name.lower()
+        if "triage" in name or not an.NAME_RE.search(name):
+            continue
+        m = an.EDITION_RE.search(name)
+        if m:
+            ed = int(m.group(1))
+            if ed not in out or "full" in name:
+                out[ed] = f
+    return out
+
+
+def parse_role_string(s: str) -> tuple[str, str]:
+    """(title, company) from an edition line 'Title, Company (context), Location'."""
+    parts = [p.strip() for p in re.split(r",\s*", re.sub(r"\([^)]*\)", "", s or ""))]
+    parts = [p for p in parts if p]
+    if len(parts) < 2:
+        return "", ""
+    return parts[0], parts[1]
+
+
+def slug_candidates(company: str) -> list[str]:
+    base = re.sub(r"[^a-z0-9 ]", "", (company or "").lower()).split()
+    if not base:
+        return []
+    out = ["".join(base), "-".join(base)]
+    return list(dict.fromkeys(out))
+
+
+def resolve_newsletter_role(title: str, company: str, boards: Boards) -> dict | None:
+    from tools.career_scanner.scanner import normalize_title
+    want = normalize_title(title)
+    if not want:
+        return None
+    for slug in slug_candidates(company):
+        for ats in ("ashby", "greenhouse", "lever"):
+            roles, errors = boards.get(ats, slug)
+            if errors:
+                continue
+            for r in roles:
+                if normalize_title(r.get("title", "")) == want and r.get("url"):
+                    return {"title": r["title"], "company": company, "url": r["url"],
+                            "board_slug": slug, "ats": ats,
+                            "location": r.get("location", "") or "",
+                            "secondary_locations": list(r.get("secondary_locations") or []),
+                            "posted_pay": posted_pay(r),
+                            "published_at": r.get("published_at", "") or "",
+                            "department": r.get("department", ""), "team": r.get("team", ""),
+                            "description_plain": r.get("description_plain", ""),
+                            "api_confirmed": True}
+    return None
+
+
+# ----------------------------------------------------------------------------- gates
+
+def lane_filters(repo_root: Path) -> tuple[list, list]:
+    import yaml
+    try:
+        y = yaml.safe_load((repo_root / "data" / "scan-targets.yaml").read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return [], []
+    y = y if isinstance(y, dict) else {}
+    inc, exc = y.get("x-lane-filters") or [], y.get("x-lane-excludes") or []
+    return (inc if isinstance(inc, list) else []), (exc if isinstance(exc, list) else [])
+
+
+def gate(role: dict, includes: list, excludes: list, past: list) -> str | None:
+    """The cut a role takes, or None when it survives: title, then location, then history."""
+    from tools.career_scanner.scanner import location_ok, title_cut_reason
+    from tools.pipeline_history import history
+    if title_cut_reason(role.get("title", ""), includes, excludes):
+        return "title"
+    if not location_ok(role):
+        return "location"
+    h = history(role, past)
+    role["history"] = h["label"]
+    if h["held_back"] or h["already_in_pipeline"]:
+        return "pipeline_history"
+    return None
+
+
+def drop_pipeline_companies(roles: list[dict], pipeline_path: Path) -> tuple[list, int, str | None]:
+    """Drop roles whose company is a pipeline company (open or closed), as
+    agent_collect.reconcile_candidates does; a near match is kept as possible_match."""
+    if not roles:
+        return roles, 0, None
+    try:
+        import pipeline_reconcile as pr
+        res = pr.resolve([r["company"] for r in roles], pipeline_path)
+    except Exception as e:  # noqa: BLE001 -- reported, never silent
+        return roles, 0, f"{type(e).__name__}: {e}"
+    known = {e["name"] for st in (pr.STATE_ACTIVE, pr.STATE_TERMINAL, pr.STATE_MIXED)
+             for e in res[st]}
+    near = {e["name"]: e["candidates"][0]["pipeline_company"] for e in res[pr.STATE_AMBIGUOUS]}
+    out = []
+    for r in roles:
+        if r["company"] in known:
+            continue
+        if r["company"] in near:
+            r["possible_match"] = near[r["company"]]
+        out.append(r)
+    return out, len(roles) - len(out), None
+
+
+# ----------------------------------------------------------------------------- state
+
+def read_last_run(repo_root: Path) -> dict:
+    try:
+        d = json.loads((repo_root / LAST_RUN_REL).read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def window_days(last: dict, today: date, override: int | None) -> tuple[int, str]:
+    if override is not None:
+        return override, "--days"
+    try:
+        prev = date.fromisoformat(str(last.get("last_success", "")))
+    except ValueError:
+        return FIRST_RUN_DAYS, "first run"
+    return max(1, (today - prev).days), f"since last successful run {prev.isoformat()}"
+
+
+def write_last_run(repo_root: Path, data: dict) -> None:
+    import os
+    import tempfile
+    path = repo_root / LAST_RUN_REL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    os.replace(tmp, path)
+
+
+# ----------------------------------------------------------------------------- run
+
+def run(repo_root: Path, today: date, days: int | None = None, max_queries: int | None = None,
+        num: int = 10, exa=None, boards: Boards | None = None) -> dict:
+    from tools.career_scanner import scanner
+    from tools.career_scanner.scorer import load_scoring_context
+    from tools.pipeline_history import load_history
+
+    exa = exa or (lambda q: run_exa(q, num, repo_root))
+    boards = boards or Boards()
+    last = read_last_run(repo_root)
+    win, win_src = window_days(last, today, days)
+    try:
+        goals = (repo_root / "data" / "goals.md").read_text(encoding="utf-8")
+    except OSError:
+        goals = ""
+    titles = family_titles(goals)
+    queries = build_queries(titles, win)
+    planned = len(queries)
+    if max_queries is not None:
+        queries = queries[:max(0, max_queries)]
+
+    s = {"today": today.isoformat(), "window_days": win, "window_source": win_src,
+         "titles": titles, "queries_planned": planned, "queries_run": 0,
+         "queries_failed": 0, "query_errors": [], "results": 0, "unique_postings": 0,
+         "by_source": {}, "parser_host": 0, "other_host": 0, "unresolved_company": 0,
+         "live": 0, "dead": 0, "fetch_failed": 0,
+         "cut": {"title": 0, "location": 0, "pipeline_history": 0, "pipeline_company": 0},
+         "pipeline_check_error": None, "to_queue": 0}
+    if not titles:
+        s["query_errors"].append("no Family A/B titles found in data/goals.md")
+
+    found: list[dict] = []
+    seen_urls: set = set()
+    for q in queries:
+        results, err = exa(q)
+        s["queries_run"] += 1
+        if err:
+            s["queries_failed"] += 1
+            s["query_errors"].append(f"{q['source']} / {q['title']}: {err}")
+            continue
+        s["results"] += len(results)
+        for hit in results:
+            url = (hit.get("url") or "").strip()
+            key = norm_url(url)
+            if not url or key in seen_urls:
+                continue
+            seen_urls.add(key)
+            s["unique_postings"] += 1
+            s["by_source"][q["source"]] = s["by_source"].get(q["source"], 0) + 1
+            ref = classify_url(url)
+            ptitle, company = split_result_title(hit.get("title", ""), ref and ref["ats"])
+            if not company:
+                s["unresolved_company"] += 1
+                continue
+            if ref:
+                s["parser_host"] += 1
+                state, role = live_role({"url": url}, ref, company, boards)
+                s[state] += 1
+                if role is None:
+                    continue
+            else:
+                s["other_host"] += 1
+                role = {"title": ptitle, "company": company, "url": url, "location": "",
+                        "secondary_locations": [], "api_confirmed": False,
+                        "published_at": hit.get("published") or ""}
+            role["source"] = q["source"]
+            role["family_match"] = family_match(role["title"], titles, q["family"])
+            found.append(role)
+
+    news = newsletter_roles(repo_root, last, boards, titles)
+    s["newsletter"] = news["summary"]
+    found.extend(news["roles"])
+
+    includes, excludes = lane_filters(repo_root)
+    s["lane_filters"] = {"includes": len(includes), "excludes": len(excludes)}
+    past = load_history(repo_root)
+    kept = []
+    for role in found:
+        cut = gate(role, includes, excludes, past)
+        if cut:
+            s["cut"][cut] += 1
+        else:
+            kept.append(role)
+    kept, dropped, err = drop_pipeline_companies(kept, repo_root / "data" / "job-pipeline.md")
+    s["cut"]["pipeline_company"] = dropped
+    s["pipeline_check_error"] = err
+    s["to_queue"] = len(kept)
+
+    ctx = load_scoring_context(repo_root, today=today)
+    s["queue"] = scanner.add_found_roles(repo_root, kept, scoring_ctx=ctx,
+                                         today=today.isoformat())
+    s["goals_stale"] = ctx.get("goals_stale")
+
+    # Conservation: every unique posting and every newsletter string lands in one bucket.
+    research_in = s["unique_postings"]
+    research_out = (s["unresolved_company"] + s["dead"] + s["fetch_failed"]
+                    + (len(found) - len(news["roles"])))
+    s["conservation_ok"] = research_in == research_out
+    if s["conservation_ok"]:
+        s["scope_lines"] = [
+            format_line(f"unique postings from {s['queries_run']} of {planned} planned Exa "
+                        "queries", research_in, s["live"] + s["other_host"],
+                        {"company not resolvable from the result title": s["unresolved_company"],
+                         "posting gone from its board": s["dead"],
+                         "board fetch failed": s["fetch_failed"]}),
+            format_line("found roles at the gates (research and newsletter)", len(found),
+                        s["to_queue"], {f"cut: {k}": v for k, v in s["cut"].items()}),
+            news["summary"]["scope"], news["summary"]["strings_scope"]]
+    ok = s["queries_failed"] == 0 and bool(titles) and s["conservation_ok"]
+    s["last_run_written"] = ok
+    if ok:
+        state = {"last_success": today.isoformat(),
+                 "last_alirohde_edition": max([int(last.get("last_alirohde_edition") or 0)]
+                                              + news["summary"]["edition_numbers"])}
+        write_last_run(repo_root, state)
+    return s
+
+
+def newsletter_roles(repo_root: Path, last: dict, boards: Boards, titles: dict) -> dict:
+    done = int(last.get("last_alirohde_edition") or 0)
+    eds = raw_editions(repo_root / "inbox")
+    new = {k: v for k, v in eds.items() if k > done}
+    summ = {"newsletter": NEWSLETTER, "raw_editions_in_inbox": len(eds),
+            "edition_numbers": sorted(new), "editions_read": len(new),
+            "role_strings": 0, "resolved": 0, "unresolved": 0,
+            "scope": format_line(
+                f"raw {NEWSLETTER} editions in inbox/ (raw files are kept 48 h, "
+                "gmail_fetch.py:1577, so a window longer than 2 days reads only the "
+                "editions still there)", len(eds), len(new),
+                {"read on an earlier run": len(eds) - len(new)})}
+    roles = []
+    import alirohde_nudge as an
+    for ed in sorted(new):
+        text = new[ed].read_text(encoding="utf-8", errors="replace")
+        for line in an.extract_roles(text, limit=200):
+            summ["role_strings"] += 1
+            title, company = parse_role_string(line)
+            role = resolve_newsletter_role(title, company, boards) if company else None
+            if role is None:
+                summ["unresolved"] += 1
+                continue
+            summ["resolved"] += 1
+            role["source"] = f"newsletter: {NEWSLETTER} edition {ed}"
+            role["family_match"] = family_match(role["title"], titles)
+            roles.append(role)
+    summ["strings_scope"] = format_line(
+        f"role strings in the {len(new)} edition(s) read", summ["role_strings"],
+        summ["resolved"], {"no matching posting on an Ashby, Greenhouse or Lever board":
+                           summ["unresolved"]})
+    return {"roles": roles, "summary": summ}
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--today", required=True, help="YYYY-MM-DD")
+    p.add_argument("--repo-root", default=str(_REPO))
+    p.add_argument("--days", type=int, default=None)
+    p.add_argument("--max-queries", type=int, default=None)
+    p.add_argument("--num", type=int, default=10, help="results per Exa query (max 25)")
+    a = p.parse_args(argv)
+    try:
+        today = date.fromisoformat(a.today)
+    except ValueError:
+        print(f"--today is not YYYY-MM-DD: {a.today}", file=sys.stderr)
+        return 2
+    if a.days is not None and a.days < 1:
+        print("--days must be at least 1", file=sys.stderr)
+        return 2
+    summary = run(Path(a.repo_root).resolve(), today, days=a.days, max_queries=a.max_queries,
+                  num=a.num)
+    for line in summary.get("scope_lines") or []:
+        print(line, file=sys.stderr)
+    print(json.dumps(summary, indent=1, ensure_ascii=False, default=str))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

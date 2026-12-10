@@ -303,8 +303,8 @@ def fetch_company_roles(target: dict, errors: list | None = None,
             from tools.career_scanner.lever import fetch_lever
             roles = fetch_lever(slug, errors=parser_errors)
         elif ats == "ashby":
-            from tools.career_scanner.ashby import fetch_ashby
-            roles = fetch_ashby(slug, errors=parser_errors)
+            from tools.career_scanner.ashby import fetch_ashby_detailed
+            roles = fetch_ashby_detailed(slug, errors=parser_errors)
         elif ats == "generic":
             from tools.career_scanner.generic import fetch_generic
             careers_url = target.get("careers_url", "")

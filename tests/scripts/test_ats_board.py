@@ -68,7 +68,8 @@ def test_comp_fetch_requests_pay_and_adds_two_keys(seen_urls):
     assert [r["id"] for r in roles] == ["id-1", "id-2", "id-3"]
     assert [r["compensation_summary"] for r in roles] == ["$150K – $200K", "", ""]
     plain = set(ashby.fetch_ashby("acme", [])[0])
-    assert set(roles[0]) - plain == {"id", "compensation_summary"}
+    # secondary_locations: the offices fetch_ashby_detailed adds (S2 2026-12-09).
+    assert set(roles[0]) - plain == {"id", "compensation_summary", "secondary_locations"}
 
 
 def test_comp_fetch_reports_failure_on_the_error_channel(http_404):
@@ -139,7 +140,7 @@ def test_fetcher_dispatch():
     from tools.career_scanner.lever import fetch_lever
     assert ats_board._fetcher("greenhouse", False) is fetch_greenhouse
     assert ats_board._fetcher("lever", False) is fetch_lever
-    assert ats_board._fetcher("ashby", False) is ashby.fetch_ashby
+    assert ats_board._fetcher("ashby", False) is ashby.fetch_ashby_detailed
     assert ats_board._fetcher("ashby", True) is ashby.fetch_ashby_with_compensation
 
 

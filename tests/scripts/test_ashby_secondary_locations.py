@@ -52,8 +52,13 @@ def test_parser_keeps_secondary_locations(monkeypatch, raw, expected):
     job = _job() if raw is _job else _job(secondaryLocations=raw)
     body = json.dumps({"jobs": [job]}).encode()
     monkeypatch.setattr(ashby.urllib.request, "urlopen", lambda req, timeout=30: _Resp(body))
-    roles = ashby.fetch_ashby("example", [])
+    roles = ashby.fetch_ashby_detailed("example", [])
     assert roles[0]["secondary_locations"] == expected
+    comp = ashby.fetch_ashby_with_compensation("example", [])
+    assert comp[0]["secondary_locations"] == expected
+    # fetch_ashby keeps the shared parser contract exactly (tests/scripts/test_parsers.py).
+    from tools.career_scanner import ROLE_KEYS
+    assert set(ashby.fetch_ashby("example", [])[0]) == ROLE_KEYS
 
 
 # (primary, secondary list, passes the gate?) -- policy stubbed: only "San Francisco" passes
@@ -82,7 +87,7 @@ def test_fetch_gate_uses_secondary(monkeypatch, primary, secondary, passes):
     role = {"title": "Deployment Strategist", "location": primary, "url": "u"}
     if secondary is not None:
         role["secondary_locations"] = secondary
-    monkeypatch.setattr(ashby, "fetch_ashby", lambda slug, errors=None: [dict(role)])
+    monkeypatch.setattr(ashby, "fetch_ashby_detailed", lambda slug, errors=None: [dict(role)])
     cuts: list = []
     kept = scanner.fetch_company_roles({"name": "Example", "ats": "ashby", "slug": "example"},
                                        errors=[], cuts=cuts)

@@ -34,7 +34,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 
-from tools.career_scanner.ashby import fetch_ashby, fetch_ashby_with_compensation  # noqa: E402
+from tools.career_scanner.ashby import fetch_ashby_detailed, fetch_ashby_with_compensation  # noqa: E402
 from tools.career_scanner.greenhouse import fetch_greenhouse  # noqa: E402
 from tools.career_scanner.lever import fetch_lever  # noqa: E402
 from tools.count_report import report  # noqa: E402
@@ -42,7 +42,7 @@ from tools.count_report import report  # noqa: E402
 
 def _fetcher(ats: str, comp: bool):
     if ats == "ashby":
-        return fetch_ashby_with_compensation if comp else fetch_ashby
+        return fetch_ashby_with_compensation if comp else fetch_ashby_detailed
     if ats == "greenhouse":
         return fetch_greenhouse
     return fetch_lever

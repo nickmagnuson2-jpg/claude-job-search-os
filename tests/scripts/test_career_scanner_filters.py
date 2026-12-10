@@ -143,7 +143,7 @@ def fake_ashby(monkeypatch):
         # `errors` is accepted and ignored: these fakes model a SUCCESSFUL fetch.
         # The signature must match the real parser or the dispatch would break here
         # rather than in production, which is the point of pinning it.
-        monkeypatch.setattr(mod, "fetch_ashby",
+        monkeypatch.setattr(mod, "fetch_ashby_detailed",
                             lambda slug, errors=None: list(roles))
     return _install
 
@@ -247,7 +247,7 @@ def test_parser_exception_is_caught_and_warns(monkeypatch, capsys):
     def boom(slug, errors=None):
         raise RuntimeError("network exploded")
 
-    monkeypatch.setattr(mod, "fetch_ashby", boom)
+    monkeypatch.setattr(mod, "fetch_ashby_detailed", boom)
     assert fetch_company_roles(_target()) == []
     assert "Error fetching" in capsys.readouterr().err
 
@@ -349,7 +349,7 @@ def test_a_parser_that_records_then_raises_keeps_both_signals(monkeypatch):
             errors.append({"reason": "HTTP 404"})
         raise RuntimeError("and then the socket died")
 
-    monkeypatch.setattr(mod, "fetch_ashby", record_then_boom)
+    monkeypatch.setattr(mod, "fetch_ashby_detailed", record_then_boom)
     errors = []
     assert fetch_company_roles(_target(), errors=errors) == []
     reasons = " ".join(e["reason"] for e in errors)

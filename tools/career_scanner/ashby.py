@@ -107,6 +107,17 @@ def fetch_ashby(slug: str, errors: list | None = None) -> list[dict]:
     Returns:
         List of standardized role dicts, or [] on error.
     """
+    from tools.career_scanner import ROLE_KEYS
+    return [{k: r[k] for k in ROLE_KEYS}
+            for r in _fetch_board(slug, errors, include_compensation=False)]
+
+
+def fetch_ashby_detailed(slug: str, errors: list | None = None) -> list[dict]:
+    """fetch_ashby plus ``secondary_locations`` (the posting's other offices, a list of
+    strings). The nightly scan calls this, so its location gate sees every office
+    (scanner.location_ok; run-evidence.md:68, S2 2026-12-09). A separate function for the
+    same reason as fetch_ashby_with_compensation and yc.fetch_yc_detailed: one ROLE_KEYS
+    contract across parsers."""
     return _fetch_board(slug, errors, include_compensation=False)
 
 
