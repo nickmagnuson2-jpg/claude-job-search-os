@@ -745,9 +745,10 @@ def lesson_problems(brief: Path, root: Path) -> list:
                         f"check and take each line to the swarm's org or to Nick")
     if not rows:
         return problems
-    swarms = sorted({r["swarm"] for r in rows})
-    first = "; ".join(f"lessons-{r['swarm']}/lessons.jsonl:{r['line']} ({r['session']})"
-                      for r in rows[:5])
+    # Named by the FOLDER, as lesson_row_ref does: a Fixes lesson line and dispose both key on it,
+    # and validate() does not bind a row's swarm field to its folder (Fable 1220 F1).
+    swarms = sorted({Path(r["file"]).parent.name[len("lessons-"):] for r in rows})
+    first = "; ".join(f"{lesson_row_ref(r)} ({r['session']})" for r in rows[:5])
     scope = ("the brief folder has no date (swarm-MMDDYY), so every swarm since "
              f"{ll.DISPOSITION_REQUIRED_FROM} is checked" if when is None
              else f"swarms before {when}{key[1]}")

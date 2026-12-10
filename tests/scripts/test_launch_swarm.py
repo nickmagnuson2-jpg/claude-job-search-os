@@ -1681,7 +1681,8 @@ def test_write_org_cron_says_what_it_did(tmp_path):
 # swarm cannot launch while the previous one left a lesson without one. Old rows are exempt by
 # swarm id (before 1202), never by the field being absent (org note 2199.F12).
 
-def _lesson_row(root: Path, swarm: str, at: str, disposed: bool = False) -> None:
+def _lesson_row(root: Path, swarm: str, at: str, disposed: bool = False,
+                folder: str | None = None) -> None:
     import json
     sys.path.insert(0, str(ROOT / "tools"))
     import learning_ledger as ll
@@ -1690,7 +1691,7 @@ def _lesson_row(root: Path, swarm: str, at: str, disposed: bool = False) -> None
     if disposed:
         row["disposition"] = ll.make_disposition("drop", "a recurrence of an existing rule",
                                                  "proj-a1-abc123", at)
-    f = root / "output" / f"lessons-{swarm}" / "lessons.jsonl"
+    f = root / "output" / f"lessons-{folder or swarm}" / "lessons.jsonl"
     f.parent.mkdir(parents=True, exist_ok=True)
     with f.open("a") as fh:
         fh.write(json.dumps(row) + "\n")
@@ -2104,3 +2105,15 @@ def test_the_launch_output_names_each_exempted_row_and_the_fixed_dispose_command
         assert (f"swarm_lessons_write.py dispose --swarm 1202 --line {n} --session <name-ref> "
                 f"--disposition fixed") in out
     assert "still undisposed" in out
+
+
+def test_the_refusal_names_a_row_by_its_folder_the_name_a_fixes_line_takes(tmp_path):
+    # Fable 1220 F1: a row whose swarm field differs from its folder was refused under the field's
+    # name, which a Fixes lesson line then could not match; dispose also keys by the folder.
+    _lesson_row(tmp_path, "1202", "2026-12-02T23:00:00+00:00", folder="1203")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120426"), filled_template())
+    hit = [x for x in ls.brief_check(p, org="proj-org") if "have no disposition" in x][0]
+    assert "lessons-1203/lessons.jsonl:1 (" in hit and "lessons-1202/" not in hit
+    fixed = write_brief(_swarm_dir(tmp_path, "swarm-120426b"),
+                        _fixes(filled_template(), "lessons-1203/lessons.jsonl:1"))
+    assert ls.brief_check(fixed, org="proj-org") == []
