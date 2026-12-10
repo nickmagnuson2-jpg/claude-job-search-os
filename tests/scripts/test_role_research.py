@@ -128,6 +128,29 @@ ROLE_STRING_CASES = [
                  ("Chief of Staff / COO", "Northwind"), id="slash-title-comma-location"),
     pytest.param("Chief of Staff, Acme (Gaming, Pre-se", ("Chief of Staff", "Acme"),
                  id="truncated-context"),
+    # round 3 (Codex 2734.F1/F2, Fable 2735.F1), RULING Q156 b: the "(context)" is the
+    # LAST parenthetical followed by a comma (the location) or ending the line, so a
+    # title's own parenthetical never becomes the company; a company ending in a legal
+    # suffix keeps the field before it
+    pytest.param("Chief of Staff, Operations (Ops, Strategy), Acme (Climate, Seed), Seattle",
+                 ("Chief of Staff, Operations", "Acme"), id="comma-title-own-paren"),
+    pytest.param("Chief of Staff, Growth (B2B), Northwind (Robotics), Denver",
+                 ("Chief of Staff, Growth", "Northwind"), id="comma-title-own-paren-short"),
+    pytest.param("Chief of Staff, (Stealth) Acme (Fintech), NYC",
+                 ("Chief of Staff", "Acme"), id="paren-before-company"),
+    pytest.param("Chief of Staff, Acme, Inc. (Software, Series A), San Francisco",
+                 ("Chief of Staff", "Acme, Inc."), id="company-comma-inc"),
+    pytest.param("Head of Operations, Northwind, LLC (Energy, Seed), Austin",
+                 ("Head of Operations", "Northwind, LLC"), id="company-comma-llc"),
+    pytest.param("Chief of Staff, Growth, Acme Labs, Ltd. (Retail, Series B), London",
+                 ("Chief of Staff, Growth", "Acme Labs, Ltd."), id="comma-title-and-company-ltd"),
+    pytest.param("Chief of Staff, Acme Inc. (Software, Series A), Remote",
+                 ("Chief of Staff", "Acme Inc."), id="company-suffix-no-comma"),
+    pytest.param("Chief of Staff (CEO Office), Growth, Acme (AI, Seed), SF/ Remote (US)",
+                 ("Chief of Staff, Growth", "Acme"), id="paren-title-comma-paren-location"),
+    pytest.param("Chief of Staff, Acme (Gaming)", ("Chief of Staff", "Acme"),
+                 id="context-ends-line"),
+    pytest.param("Inc. (Software), Remote", ("", ""), id="suffix-only-no-title"),
     # noise-shaped lines (invented): no "(context)" after a comma, so no role
     pytest.param("A monthly digest of new operator, finance, and strategy openings.",
                  ("", ""), id="noise-boilerplate"),
@@ -614,6 +637,17 @@ LANE_REFUSE_CASES = [
     pytest.param("x-lane-excludes: [intern]\n", id="no-filters-key"),
     pytest.param("x-lane-filters: []\n", id="empty-filters"),
     pytest.param("x-lane-filters: notalist\n", id="filters-not-a-list"),
+    # round 3 (Codex 2734.F3, Fable 2735.F2/F3), RULING Q156 b: every filter item must be
+    # a non-blank string; a blank one is found in every title and passes them all
+    pytest.param("x-lane-filters: ['']\n", id="blank-item"),
+    pytest.param("x-lane-filters: ['   ']\n", id="whitespace-item"),
+    pytest.param("x-lane-filters:\n- chief of staff\n-\n", id="null-item"),
+    pytest.param("x-lane-filters: [chief of staff, 7]\n", id="number-item"),
+    pytest.param("x-lane-filters: [[chief of staff]]\n", id="list-item"),
+    pytest.param("x-lane-filters: [chief of staff]\nx-lane-excludes: ['']\n", id="blank-exclude"),
+    pytest.param("x-lane-filters: [chief of staff]\nx-lane-excludes: [intern, ~]\n",
+                 id="null-exclude"),
+    pytest.param(b"x-lane-filters: [chief of staff\xff]\n", id="bad-bytes"),
 ]
 
 
@@ -623,6 +657,8 @@ def test_no_title_filter_refuses_before_any_query(tmp_path, capsys, content):
     st = root / "data" / "scan-targets.yaml"
     if content is None:
         st.unlink()
+    elif isinstance(content, bytes):
+        st.write_bytes(content)
     else:
         st.write_text(content, encoding="utf-8")
     calls = []
@@ -828,3 +864,40 @@ def test_no_policy_at_root_refuses_before_any_query(tmp_path, capsys):
     assert rr.main(["--today", "2026-12-09", "--repo-root", str(root)]) == 2
     assert "no location policy" in capsys.readouterr().err
     assert not (root / rr.LAST_RUN_REL).exists()
+
+
+def test_pipeline_bad_bytes_refuses(tmp_path, capsys):
+    # RULING Q156 b, same rule as the title filter: an input file in a bad encoding is a
+    # refusal (exit 2), never a traceback (exit 1)
+    root = _root(tmp_path)
+    (root / "data" / "job-pipeline.md").write_bytes(b"| Company |\n|\xff|\n")
+    calls = []
+    with pytest.raises(rr.PipelineRefused):
+        rr.run(root, TODAY, exa=lambda q: calls.append(q) or ([], None),
+               boards=rr.Boards(reader=_reader))
+    assert calls == []
+    assert rr.main(["--today", "2026-12-09", "--repo-root", str(root)]) == 2
+    assert "pipeline" in capsys.readouterr().err
+
+
+def test_goals_bad_bytes_is_no_titles(tmp_path, capsys):
+    root = _root(tmp_path)
+    (root / "data" / "goals.md").write_bytes(b"- **Family A \xff** Chief of Staff\n")
+    assert rr.main(["--today", "2026-12-09", "--repo-root", str(root)]) == 1
+    assert "no Family A/B titles" in capsys.readouterr().err
+
+
+def test_newsletter_scope_names_unparsed_lines_apart(tmp_path):
+    # Fable 2735.F4: a line that is not a role never reached a board, so the scope line
+    # counts it apart from "no matching posting"
+    root = _root(tmp_path)
+    (root / "inbox").mkdir()
+    (root / "inbox" / "20261209-1-alirohdejobs-edition-281-ali-rohde-jobs.md").write_text(
+        EDITION + "Mastodon. [ https://substack.com/redirect/3 ]\n", encoding="utf-8")
+    out = rr.newsletter_roles(root, {"last_alirohde_edition": 0},
+                              rr.Boards(reader=_reader), {"B": ["chief of staff"]})
+    summ = out["summary"]
+    assert (summ["role_strings"], summ["resolved"], summ["unparsed"]) == (3, 1, 1)
+    assert summ["unresolved"] == 2
+    assert "not a role line (no title, company and context) 1" in summ["strings_scope"]
+    assert "no matching posting on an Ashby, Greenhouse or Lever board 1" in summ["strings_scope"]

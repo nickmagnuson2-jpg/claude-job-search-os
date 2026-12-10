@@ -306,24 +306,66 @@ def raw_editions(inbox: Path) -> dict[int, Path]:
     return out
 
 
+_LEGAL_SUFFIX = re.compile(r"(inc|llc|ltd|corp|co|plc|pbc|gmbh|s\.?a|l\.?p)\.?", re.I)
+
+
+def _top_level(s: str) -> tuple[list[tuple[int, int]], list[int]]:
+    """Parenthetical groups (start, end) and comma positions outside any parenthetical.
+    An unclosed group (a truncated line) runs to the end of the string."""
+    groups, commas, depth, start = [], [], 0, 0
+    for i, ch in enumerate(s):
+        if ch == "(":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == ")" and depth:
+            depth -= 1
+            if depth == 0:
+                groups.append((start, i + 1))
+        elif ch == "," and depth == 0:
+            commas.append(i)
+    if depth:
+        groups.append((start, len(s)))
+    return groups, commas
+
+
+def _clean(field: str) -> str:
+    """A field with its parentheticals removed and its spaces collapsed."""
+    groups, _ = _top_level(field)
+    for a, b in reversed(groups):
+        field = field[:a] + " " + field[b:]
+    return " ".join(field.split())
+
+
 def parse_role_string(s: str) -> tuple[str, str]:
     """(title, company) from an edition line 'Title, Company (context), Location'.
 
-    The company is the comma field just before the first "(context)" that follows a
-    comma, so a title holding a comma ("Chief of Staff, Marketing, Co (...)") keeps it,
-    and a parenthetical inside the title ("Chief of Staff (CoS), Co (...)") is skipped.
-    A line with no "(context)" after a comma (the newsletter's prose and link lines)
-    is not a role: ("", "")."""
+    The "(context)" is the LAST parenthetical that is followed by a comma (the
+    location), or, on a line with none, the parenthetical that ends it, so a title's own parenthetical ("Chief of Staff,
+    Growth (B2B), Co (...)") and a location's ("SF/ Remote (US)") are never taken for
+    it. The company is the comma field just before the context, counting only commas
+    outside parentheticals; when that field is a legal suffix alone ("Inc.", "LLC")
+    it keeps the field before it ("Acme, Inc."). The title is every field before the
+    company, parentheticals removed. A line with no context after a comma field (the
+    newsletter's prose and link lines) is not a role: ("", "")."""
     s = s or ""
-    for m in re.finditer(r"\(", s):
-        head, comma, company = s[:m.start()].rpartition(",")
-        if not comma:
-            continue
-        title = re.sub(r"\([^)]*\)", "", head)
-        title = ", ".join(x.strip() for x in title.split(",") if x.strip())
-        company = company.strip()
-        return (title, company) if title and company else ("", "")
-    return ("", "")
+    groups, commas = _top_level(s)
+    before_comma = [g for g in groups if s[g[1]:].lstrip().startswith(",")]
+    at_end = [g for g in groups if not s[g[1]:].strip()]
+    ctx = (before_comma or at_end or [None])[-1]
+    if ctx is None:
+        return ("", "")
+    cuts = [c for c in commas if c < ctx[0]]
+    if not cuts:
+        return ("", "")
+    bounds = [-1] + cuts + [ctx[0]]
+    fields = [s[bounds[i] + 1:bounds[i + 1]] for i in range(len(bounds) - 1)]
+    title_fields, company_fields = fields[:-1], fields[-1:]
+    while len(title_fields) > 1 and _LEGAL_SUFFIX.fullmatch(_clean(company_fields[0])):
+        company_fields.insert(0, title_fields.pop())
+    title = ", ".join(f for f in map(_clean, title_fields) if f)
+    company = ", ".join(f for f in map(_clean, company_fields) if f)
+    return (title, company) if title and company else ("", "")
 
 
 def slug_candidates(company: str) -> list[str]:
@@ -367,7 +409,7 @@ def lane_filters(repo_root: Path) -> tuple[list, list]:
     path = repo_root / "data" / "scan-targets.yaml"
     try:
         y = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as e:
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as e:
         raise LaneFiltersRefused(f"refusing: no title filter: cannot read {path}: "
                                  f"{type(e).__name__}") from e
     y = y if isinstance(y, dict) else {}
@@ -375,7 +417,15 @@ def lane_filters(repo_root: Path) -> tuple[list, list]:
     if not isinstance(inc, list) or not inc:
         raise LaneFiltersRefused(f"refusing: no title filter: {path} has no non-empty "
                                  "x-lane-filters list")
-    return inc, (exc if isinstance(exc, list) else [])
+    exc = exc if isinstance(exc, list) else []
+    # A blank item is found in every title (scanner.title_cut_reason) and a non-string
+    # one is skipped there, so either would change the filter silently: refuse.
+    for key, items in (("x-lane-filters", inc), ("x-lane-excludes", exc)):
+        bad = [x for x in items if not isinstance(x, str) or not x.strip()]
+        if bad:
+            raise LaneFiltersRefused(f"refusing: title filter: {path} {key} has "
+                                     f"{len(bad)} blank or non-string item(s): {bad!r}")
+    return inc, exc
 
 
 def gate(role: dict, includes: list, excludes: list, past: list) -> str | None:
@@ -398,7 +448,7 @@ def check_pipeline(pipeline_path: Path) -> None:
     import pipeline_reconcile as pr
     try:
         pr.load_rows(pipeline_path)
-    except pr.PipelineUnreadable as e:
+    except (pr.PipelineUnreadable, UnicodeDecodeError) as e:
         raise PipelineRefused(f"refusing: unreadable pipeline: {e}") from e
 
 
@@ -491,7 +541,7 @@ def _run(repo_root: Path, today: date, days: int | None, max_queries: int | None
     win, win_src = window_days(last, today, days)
     try:
         goals = (repo_root / "data" / "goals.md").read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         goals = ""
     titles = family_titles(goals)
     queries = build_queries(titles, win)
@@ -603,7 +653,7 @@ def newsletter_roles(repo_root: Path, last: dict, boards: Boards, titles: dict) 
     new = {k: v for k, v in eds.items() if k > done}
     summ = {"newsletter": NEWSLETTER, "raw_editions_in_inbox": len(eds),
             "edition_numbers": sorted(new), "editions_read": len(new),
-            "role_strings": 0, "resolved": 0, "unresolved": 0,
+            "role_strings": 0, "resolved": 0, "unresolved": 0, "unparsed": 0,
             "scope": format_line(
                 f"raw {NEWSLETTER} editions in inbox/ (raw files are kept 48 h, "
                 "gmail_fetch.py:1577, so a window longer than 2 days reads only the "
@@ -619,6 +669,7 @@ def newsletter_roles(repo_root: Path, last: dict, boards: Boards, titles: dict) 
             role = resolve_newsletter_role(title, company, boards) if company else None
             if role is None:
                 summ["unresolved"] += 1
+                summ["unparsed"] += 0 if company else 1
                 continue
             summ["resolved"] += 1
             role["source"] = f"newsletter: {NEWSLETTER} edition {ed}"
@@ -626,8 +677,9 @@ def newsletter_roles(repo_root: Path, last: dict, boards: Boards, titles: dict) 
             roles.append(role)
     summ["strings_scope"] = format_line(
         f"role strings in the {len(new)} edition(s) read", summ["role_strings"],
-        summ["resolved"], {"no matching posting on an Ashby, Greenhouse or Lever board":
-                           summ["unresolved"]})
+        summ["resolved"], {"not a role line (no title, company and context)": summ["unparsed"],
+                           "no matching posting on an Ashby, Greenhouse or Lever board":
+                           summ["unresolved"] - summ["unparsed"]})
     return {"roles": roles, "summary": summ}
 
 
