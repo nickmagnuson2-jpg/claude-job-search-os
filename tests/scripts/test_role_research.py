@@ -151,6 +151,11 @@ ROLE_STRING_CASES = [
     pytest.param("Chief of Staff, Acme (Gaming)", ("Chief of Staff", "Acme"),
                  id="context-ends-line"),
     pytest.param("Inc. (Software), Remote", ("", ""), id="suffix-only-no-title"),
+    pytest.param("Chief of Staff (Office (EMEA) of the CEO), Acme (AI, Seed), SF",
+                 ("Chief of Staff", "Acme"), id="nested-paren-in-title"),
+    pytest.param("Chief of Staff, Acme (AI (agents), Seed), SF",
+                 ("Chief of Staff", "Acme"), id="nested-paren-in-context"),
+    pytest.param("Acme (AI, Seed), SF", ("", ""), id="no-title-field"),
     # noise-shaped lines (invented): no "(context)" after a comma, so no role
     pytest.param("A monthly digest of new operator, finance, and strategy openings.",
                  ("", ""), id="noise-boilerplate"),

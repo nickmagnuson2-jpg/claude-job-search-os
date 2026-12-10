@@ -355,13 +355,10 @@ def parse_role_string(s: str) -> tuple[str, str]:
     ctx = (before_comma or at_end or [None])[-1]
     if ctx is None:
         return ("", "")
-    cuts = [c for c in commas if c < ctx[0]]
-    if not cuts:
-        return ("", "")
-    bounds = [-1] + cuts + [ctx[0]]
+    bounds = [-1] + [c for c in commas if c < ctx[0]] + [ctx[0]]
     fields = [s[bounds[i] + 1:bounds[i + 1]] for i in range(len(bounds) - 1)]
     title_fields, company_fields = fields[:-1], fields[-1:]
-    while len(title_fields) > 1 and _LEGAL_SUFFIX.fullmatch(_clean(company_fields[0])):
+    if len(title_fields) > 1 and _LEGAL_SUFFIX.fullmatch(_clean(company_fields[0])):
         company_fields.insert(0, title_fields.pop())
     title = ", ".join(f for f in map(_clean, title_fields) if f)
     company = ", ".join(f for f in map(_clean, company_fields) if f)
