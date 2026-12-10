@@ -241,3 +241,72 @@ def test_text_output_states_the_match_rule(tmp_path, capsys):
     wp.main(["Initech", "--repo-root", str(repo)])
     last = capsys.readouterr().out.splitlines()[-1]
     assert last == "Match: whole-word, case-insensitive; CSV: Company and First + Last Name only."
+
+
+# A missing source is not a searched source: the headline never reads "0 hits" while any
+# source is missing, and with every source missing the search did not happen (exit 3).
+# Org ruling 2026-12-09 on Fable r2 F1 (a worktree has no data/, and printed "0 hits").
+HEADLINE_TABLE = [
+    ("all present, no hit", dict(), "Umbrella Corp", 0,
+     ["Warm path for Umbrella Corp: 0 hits"], []),
+    ("export missing, no hit", dict(csv_dates=()), "Umbrella Corp", 0,
+     ["1 of 3 sources missing: data/linkedin-export/*/Connections.csv"], ["0 hits"]),
+    ("export missing, a hit", dict(csv_dates=()), "Acme AI", 0,
+     ["3 hits", "1 of 3 sources missing: data/linkedin-export/*/Connections.csv"], []),
+    ("networking and export missing", dict(csv_dates=(), networking=False), "Umbrella Corp", 0,
+     ["2 of 3 sources missing: data/networking.md, data/linkedin-export/*/Connections.csv"], ["0 hits"]),
+    ("all missing", dict(csv_dates=(), networking=False, people=False), "Acme AI", 3,
+     ["not searched: all 3 sources missing"], ["0 hits"]),
+]
+
+
+@pytest.mark.parametrize("label,kw,company,code,present,absent", HEADLINE_TABLE,
+                         ids=[r[0] for r in HEADLINE_TABLE])
+def test_headline_names_missing_sources(tmp_path, capsys, label, kw, company, code, present, absent):
+    repo = make_repo(tmp_path, **kw)
+    assert wp.main([company, "--repo-root", str(repo)]) == code
+    head = capsys.readouterr().out.splitlines()[0]
+    for s in present:
+        assert s in head, head
+    for s in absent:
+        assert s not in head, head
+
+
+def test_json_all_missing_exits_3_and_lists_them(tmp_path, capsys):
+    repo = make_repo(tmp_path, csv_dates=(), networking=False, people=False)
+    assert wp.main(["Acme AI", "--json", "--repo-root", str(repo)]) == 3
+    res = json.loads(capsys.readouterr().out)
+    assert res["missing"] == ["data/networking.md", "data/people/*.md",
+                              "data/linkedin-export/*/Connections.csv"]
+
+
+def _worktree_of(main: Path, wt: Path) -> Path:
+    """A linked worktree as git lays it out: wt/.git is a file naming main/.git/worktrees/<name>."""
+    (main / ".git" / "worktrees" / wt.name).mkdir(parents=True)
+    wt.mkdir()
+    (wt / ".git").write_text(f"gitdir: {main / '.git' / 'worktrees' / wt.name}\n", encoding="utf-8")
+    return wt
+
+
+WORKTREE_TABLE = [
+    ("absolute gitdir", "Initech", "data/linkedin-export/2026-12-01/Connections.csv"),
+    ("a person file", "Acme AI", "data/people/riley-chen.md"),
+]
+
+
+@pytest.mark.parametrize("label,company,path", WORKTREE_TABLE, ids=[r[0] for r in WORKTREE_TABLE])
+def test_worktree_reads_the_main_checkouts_data(tmp_path, capsys, label, company, path):
+    (tmp_path / "main").mkdir()
+    main = make_repo(tmp_path / "main")
+    wt = _worktree_of(main, tmp_path / "wt")
+    assert not (wt / "data").exists()
+    assert wp.main([company, "--json", "--repo-root", str(wt)]) == 0
+    res = json.loads(capsys.readouterr().out)
+    assert res["missing"] == []
+    assert path in {h["path"] for h in res["hits"]}
+
+
+def test_default_root_is_the_main_checkout():
+    """Run from a worktree, the default still reads the main checkout's gitignored data/."""
+    root = wp.data_root(wp.REPO_ROOT)
+    assert (root / ".git").is_dir()

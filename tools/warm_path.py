@@ -9,13 +9,17 @@ Searches, case-insensitive and whole-word (a short name inside a longer word is 
 
 Each hit prints as path:line, and one count_report line per source names what was searched,
 how many lines (or CSV rows) that was, and how many had a hit, so "0 hits" always says what was
-searched. A missing source is named as missing, not an error.
+searched. A missing source is named as missing in its scope line and in the headline, which
+never reads "0 hits" while any source is missing; with every source missing the headline says
+the search did not happen and the exit is 3 (org ruling 2026-12-09: a linked worktree has no
+data/, and an all-missing run once printed a false "0 hits"). The data/ tree is read from the
+main checkout (vault_paths.main_checkout), so a run from a worktree searches the real files.
 Reads only; writes nothing and copies nothing out of the gitignored files it reads.
 
 Usage:
     PYTHONIOENCODING=utf-8 python3 tools/warm_path.py "Acme AI" [--name "Jordan Lee" ...] [--json]
 
-Exit: 0 on a search (hits or not), 2 on an empty company.
+Exit: 0 on a search (hits or not), 2 on an empty company, 3 when every source is missing.
 """
 from __future__ import annotations
 
@@ -29,6 +33,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from count_report import format_line  # noqa: E402  (one reach line per source)
+from vault_paths import main_checkout  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 NETWORKING = "data/networking.md"
@@ -111,7 +116,25 @@ def search(root: Path, company: str, names: list[str] | None = None) -> dict:
     else:
         scope.append({"source": EXPORT_GLOB, "rows": 0, "hits": 0, "missing": True})
 
-    return {"company": company, "names": terms[1:], "hits": hits, "scope": scope}
+    missing = [s["source"] for s in scope if s["missing"]]
+    return {"company": company, "names": terms[1:], "hits": hits, "scope": scope, "missing": missing}
+
+
+def data_root(root: Path) -> Path:
+    """Where data/ lives: the main checkout when `root` is a linked worktree, else `root`."""
+    return main_checkout(Path(root))
+
+
+def headline(res: dict) -> str:
+    terms = ", ".join([res["company"], *res["names"]])
+    n, missing, total = len(res["hits"]), res["missing"], len(res["scope"])
+    if len(missing) == total:
+        return f"Warm path for {terms}: not searched: all {total} sources missing"
+    if missing:
+        found = "no hits" if n == 0 else f"{n} hit{'' if n == 1 else 's'}"
+        return (f"Warm path for {terms}: {found} in the sources present; "
+                f"{len(missing)} of {total} sources missing: {', '.join(missing)}")
+    return f"Warm path for {terms}: {n} hits"
 
 
 def _scope_line(s: dict) -> str:
@@ -128,8 +151,7 @@ def _scope_line(s: dict) -> str:
 
 
 def render(res: dict) -> str:
-    terms = ", ".join([res["company"], *res["names"]])
-    out = [f"Warm path for {terms}: {len(res['hits'])} hits"]
+    out = [headline(res)]
     for h in res["hits"]:
         out.append(f"  {h['path']}:{h['line']}  {h['text']}")
     out += [_scope_line(s) for s in res["scope"]]
@@ -147,9 +169,9 @@ def main(argv: list[str] | None = None) -> int:
     if not a.company.strip():
         print("warm_path: empty company", file=sys.stderr)
         return 2
-    res = search(Path(a.repo_root), a.company.strip(), a.name)
+    res = search(data_root(Path(a.repo_root)), a.company.strip(), a.name)
     print(json.dumps(res, indent=2) if a.json else render(res))
-    return 0
+    return 3 if len(res["missing"]) == len(res["scope"]) else 0
 
 
 if __name__ == "__main__":
