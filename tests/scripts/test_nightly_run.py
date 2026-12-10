@@ -1335,6 +1335,10 @@ def test_evening_runs_only_reviews_the_ledger_lacks(capsys, root, run, evening_e
     assert "launch_swarm.py" in out
     if not want:
         assert "no new review round" in out
+    elif len(want) < 4:
+        assert f"({len(want)} of 4 not yet in the ledger)" in out
+    else:
+        assert "not yet in the ledger" not in out and "no new review round" not in out
 
 
 def test_evening_after_dispositions_prints_launch_line_without_a_second_round(capsys, root, run, evening_env,
@@ -1413,3 +1417,14 @@ def test_status_reads_only_the_running_phase(capsys, root, run, phase, want_ok, 
         assert code == 0
     else:
         assert rows == {"L1": "STALE"} and code == 1
+
+
+def test_brief_sections_both_files_lists_each_id_once(root, run):
+    # end reads both briefs (it looks up one named section); a section in both is listed once
+    sect = "## Sections\n\n### S1: a | moves: speed\n\n- **Log file:** `log.md`\n"
+    (run / "brief.md").write_text(sect)
+    (run / "morning.md").write_text(sect + "\n### L1: b | moves: speed\n\n- **Log file:** `log.md`\n")
+    ids, logs = nr._brief_sections(run, root, None)
+    assert ids == ["S1", "L1"] and logs["S1"] == [root / "log.md"]
+    assert nr._brief_sections(run, root, None, "night")[0] == ["S1"]
+    assert nr._brief_sections(run, root, None, "morning")[0] == ["S1", "L1"]
