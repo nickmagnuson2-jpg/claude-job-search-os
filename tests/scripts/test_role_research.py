@@ -600,3 +600,15 @@ def test_script_entry_from_another_directory(tmp_path):
                        env={"PYTHONIOENCODING": "utf-8", "PATH": "/usr/bin:/bin"})
     assert r.returncode == 2, r.stderr
     assert "--today is not YYYY-MM-DD" in r.stderr
+
+
+def test_resolve_newsletter_role_skips_failed_board_and_empty_title():
+    def reader(ats, slug):
+        if ats == "ashby":   # a failed read that still returned rows must not be used
+            return [{"title": "Chief of Staff", "url": "https://bad/1"}], [{"reason": "HTTP 500"}]
+        if ats == "greenhouse":
+            return [{"title": "", "url": "https://gh/empty"}], []
+        return [], [{"reason": "HTTP 404"}]
+    b = rr.Boards(reader=reader)
+    assert rr.resolve_newsletter_role("Chief of Staff", "Acme", b) is None
+    assert rr.resolve_newsletter_role("", "Acme", b) is None
