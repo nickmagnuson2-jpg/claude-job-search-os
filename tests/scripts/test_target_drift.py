@@ -538,7 +538,7 @@ def test_a_filter_field_that_is_not_a_list_exits_2(tmp_path, field):
 def test_a_filter_field_that_is_not_a_list_is_a_fetch_failure_not_a_crash(monkeypatch):
     from tools.career_scanner import scanner
     import tools.career_scanner.ashby as ashby   # the parser fetch_company_roles imports
-    monkeypatch.setattr(ashby, "fetch_ashby", lambda slug, errors=None: [
+    monkeypatch.setattr(ashby, "fetch_ashby_detailed", lambda slug, errors=None: [
         {"title": "Strategist", "company": "X", "location": "San Francisco", "url": "u"}])
     errors, cuts = [], []
     roles = scanner.fetch_company_roles({"name": "X", "ats": "ashby", "slug": "x", "role_filters": 7},
@@ -612,7 +612,7 @@ def test_a_filter_list_with_a_non_string_element_exits_2(tmp_path, field, value)
 def test_a_filter_list_with_a_non_string_element_is_a_fetch_failure_not_a_crash(monkeypatch, field, value):
     from tools.career_scanner import scanner
     import tools.career_scanner.ashby as ashby
-    monkeypatch.setattr(ashby, "fetch_ashby", lambda slug, errors=None: [
+    monkeypatch.setattr(ashby, "fetch_ashby_detailed", lambda slug, errors=None: [
         {"title": "Strategist", "company": "X", "location": "San Francisco", "url": "u"}])
     errors, cuts = [], []
     roles = scanner.fetch_company_roles({"name": "X", "ats": "ashby", "slug": "x", field: value},

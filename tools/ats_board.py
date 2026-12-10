@@ -34,7 +34,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 
-from tools.career_scanner.ashby import fetch_ashby, fetch_ashby_with_compensation  # noqa: E402
+from tools.career_scanner.ashby import fetch_ashby_detailed, fetch_ashby_with_compensation  # noqa: E402
 from tools.career_scanner.greenhouse import fetch_greenhouse  # noqa: E402
 from tools.career_scanner.lever import fetch_lever  # noqa: E402
 from tools.count_report import report  # noqa: E402
@@ -42,7 +42,7 @@ from tools.count_report import report  # noqa: E402
 
 def _fetcher(ats: str, comp: bool):
     if ats == "ashby":
-        return fetch_ashby_with_compensation if comp else fetch_ashby
+        return fetch_ashby_with_compensation if comp else fetch_ashby_detailed
     if ats == "greenhouse":
         return fetch_greenhouse
     return fetch_lever
@@ -76,6 +76,10 @@ def format_line(role: dict) -> str:
         v = role.get(key, "")
         return "" if v is None else str(v)
     parts = [s("title"), s("location")]
+    # Ashby's other offices (S2 1209): a Gate answer read from this line needs them.
+    secondary = [str(x) for x in (role.get("secondary_locations") or [])]
+    if secondary:
+        parts.append("also: " + "; ".join(secondary))
     if "compensation_summary" in role:
         parts.append(s("compensation_summary") or "no pay posted")
     parts.append(s("url"))

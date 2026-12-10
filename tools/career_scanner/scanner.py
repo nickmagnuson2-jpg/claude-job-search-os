@@ -234,6 +234,16 @@ def geo_ok(location: str) -> bool:
     return band in ROLE_LOCATION_PASS or (band == "remote" and remote_passes())
 
 
+def location_ok(role: dict) -> bool:
+    """The location gate for one role: its primary location or any of its
+    `secondary_locations` (Ashby lists extra offices there) passes geo_ok. Reading only
+    the primary cut a role whose second office is in the policy (run-evidence.md:68)."""
+    if geo_ok(role.get("location", "")):
+        return True
+    return any(geo_ok(s) for s in (role.get("secondary_locations") or [])
+               if isinstance(s, str) and s.strip())
+
+
 # The boards whose raw count is a count of postings (empty-board-drop-1121).
 RAW_COUNT_ATS = ("ashby", "greenhouse", "lever")
 
@@ -293,8 +303,8 @@ def fetch_company_roles(target: dict, errors: list | None = None,
             from tools.career_scanner.lever import fetch_lever
             roles = fetch_lever(slug, errors=parser_errors)
         elif ats == "ashby":
-            from tools.career_scanner.ashby import fetch_ashby
-            roles = fetch_ashby(slug, errors=parser_errors)
+            from tools.career_scanner.ashby import fetch_ashby_detailed
+            roles = fetch_ashby_detailed(slug, errors=parser_errors)
         elif ats == "generic":
             from tools.career_scanner.generic import fetch_generic
             careers_url = target.get("careers_url", "")
@@ -366,7 +376,7 @@ def fetch_company_roles(target: dict, errors: list | None = None,
         reason, rule = title_cut_reason(r.get("title", ""), filters, excludes, allow_eng), "title_filter"
         # Geography. On by default per the goals.md SF hard filter; a target can opt
         # out with geo_filter: false if it should be watched regardless of location.
-        if reason is None and geo and not geo_ok(r.get("location", "")):
+        if reason is None and geo and not location_ok(r):
             reason, rule = f"location: {location_band(r.get('location', ''))}", "location"
         if reason is None:
             kept.append(r)
@@ -594,7 +604,13 @@ def scan_all_targets(repo_root: Path, dry_run: bool = False, today=None) -> dict
             _write_role_queue_locked(repo_root, truly_new, standing, errors, cuts, repeats,
                                      drift=drift, location_filter=location_filter,
                                      fit_overlay=fit_overlay, scoring_ctx=scoring_ctx)
-            save_seen(repo_root, seen)
+            # The seen-set was loaded above, outside this lock. Re-load it here and add
+            # this scan's entries, so a research write (add_found_roles) that landed
+            # between the load and now is kept, not overwritten (S2, role-research-1209).
+            on_disk = load_seen(repo_root)
+            for key, entry in seen.items():
+                on_disk.setdefault(key, entry)
+            save_seen(repo_root, on_disk)
         if extra:  # a fetch that cannot report raw counts observed nothing to record
             _flag_empty_boards(repo_root, targets, raw_counts, today, summary, observed_at)
 
@@ -851,6 +867,78 @@ def write_role_queue(repo_root: Path, new_roles: list[dict],
     # are last-writer-wins by design (they describe one scan); `new` must never be.
     with _queue_lock(repo_root):
         return _write_role_queue_locked(repo_root, new_roles, standing, errors)
+
+
+# The keys every row add_found_roles writes carries (S2, role-research-1209; read by S3's
+# daily table). A key the caller did not supply gets the empty value of its type.
+FOUND_ROLE_DEFAULTS = {"board_slug": "", "family_match": "", "location": "",
+                       "secondary_locations": [], "posted_pay": "", "published_at": ""}
+FOUND_ROLE_REQUIRED = ("title", "company", "url", "source")
+
+
+def add_found_roles(repo_root: Path, roles: list[dict], scoring_ctx: dict | None = None,
+                    today: str | None = None) -> dict:
+    """Put roles found outside the nightly scan (a research run, a newsletter) in the queue.
+
+    THE entry point for every non-scan source (one-queue-1209). Under _queue_lock:
+      - a role missing title, company, url or source is refused (counted, never written);
+      - a role whose dedup.role_key is already in the scan's seen-set is skipped, so a role
+        the owner saw or skipped is never proposed again by either source (settled #4);
+      - a role already pending is skipped;
+      - the rest are appended to `new` and to the seen-set, queue first, seen second (the
+        crash-order rule of scan_all_targets).
+    In the queue it changes only `new`, `new_count` and `pending_overflow`: the scan's own
+    fields (scanned_at, fetch_failures, fetch_failure_detail) feed cli.py's once-a-day guard
+    and must never be restamped by a research write. The score is set the one way,
+    _score_into (score_role on fresh goals, None on stale)."""
+    from datetime import date
+    from tools.career_scanner.dedup import load_seen, role_key, save_seen
+    from tools.career_scanner.scorer import load_scoring_context
+
+    today = today or date.today().isoformat()
+    if scoring_ctx is None:
+        scoring_ctx = load_scoring_context(repo_root)
+    counts = {"roles_in": len(roles), "added": 0, "skipped_pending": 0, "skipped_seen": 0,
+              "refused": 0, "refused_detail": []}
+    with _queue_lock(repo_root):
+        payload = read_queue_payload(repo_root)
+        pending = read_pending(repo_root)
+        seen = load_seen(repo_root)
+        have = {role_key(r) for r in pending}
+        added = []
+        for role in roles:
+            missing = [k for k in FOUND_ROLE_REQUIRED
+                       if not isinstance(role.get(k), str) or not role.get(k).strip()]
+            if missing:
+                counts["refused"] += 1
+                counts["refused_detail"].append(
+                    {"url": role.get("url", ""), "missing": missing})
+                continue
+            key = role_key(role)
+            if key in seen:
+                counts["skipped_seen"] += 1
+                continue
+            if key in have:
+                counts["skipped_pending"] += 1
+                continue
+            row = {**FOUND_ROLE_DEFAULTS, **role}
+            row["secondary_locations"] = list(row.get("secondary_locations") or [])
+            row["first_seen"] = today
+            _score_into(row, scoring_ctx)
+            have.add(key)
+            added.append(row)
+        counts["added"] = len(added)
+        if added:
+            pending.extend(added)
+            payload["new"] = pending
+            payload["new_count"] = len(pending)
+            payload["pending_overflow"] = len(pending) > PENDING_WARN_AT
+            write_queue_payload(repo_root, payload)
+            for row in added:
+                seen[role_key(row)] = {"first_seen": today, "company": row["company"],
+                                       "title": row["title"], "source": row["source"]}
+            save_seen(repo_root, seen)
+    return counts
 
 
 def _write_role_queue_locked(repo_root: Path, new_roles: list[dict],

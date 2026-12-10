@@ -44,7 +44,7 @@ def test_title_cut_reason(title, includes, excludes, allow, reason):
 def fake_ashby(monkeypatch):
     def _install(roles):
         import tools.career_scanner.ashby as mod
-        monkeypatch.setattr(mod, "fetch_ashby", lambda slug, errors=None: [dict(r) for r in roles])
+        monkeypatch.setattr(mod, "fetch_ashby_detailed", lambda slug, errors=None: [dict(r) for r in roles])
     return _install
 
 

@@ -20,6 +20,21 @@ from tools.career_scanner.url_segment import quote_segment
 
 
 HOSTED = "https://jobs.ashbyhq.com/"
+
+
+def _secondary_locations(raw) -> list[str]:
+    """The posting's secondary offices as strings. The API sends a list of
+    {"location": "<name>", "address": {...}}; a plain string is kept as is, and an entry
+    with no usable name is dropped. Read by scanner.location_ok, so a role whose second
+    office is in the policy is not cut on its first (run-evidence.md:68, S2 1209)."""
+    out = []
+    for item in raw if isinstance(raw, list) else []:
+        name = item.get("location") if isinstance(item, dict) else item
+        if isinstance(name, str) and name.strip():
+            out.append(name.strip())
+    return out
+
+
 _APP_DATA = re.compile(r"window\.__appData\s*=\s*")
 
 
@@ -92,6 +107,17 @@ def fetch_ashby(slug: str, errors: list | None = None) -> list[dict]:
     Returns:
         List of standardized role dicts, or [] on error.
     """
+    from tools.career_scanner import ROLE_KEYS
+    return [{k: r[k] for k in ROLE_KEYS}
+            for r in _fetch_board(slug, errors, include_compensation=False)]
+
+
+def fetch_ashby_detailed(slug: str, errors: list | None = None) -> list[dict]:
+    """fetch_ashby plus ``secondary_locations`` (the posting's other offices, a list of
+    strings). The nightly scan calls this, so its location gate sees every office
+    (scanner.location_ok; run-evidence.md:68, S2 2026-12-09). A separate function for the
+    same reason as fetch_ashby_with_compensation and yc.fetch_yc_detailed: one ROLE_KEYS
+    contract across parsers."""
     return _fetch_board(slug, errors, include_compensation=False)
 
 
@@ -170,6 +196,7 @@ def _fetch_board(slug: str, errors: list | None, include_compensation: bool) -> 
             "department": job.get("department", "") or "",
             "team": job.get("team", "") or "",
             "location": job.get("location", "") or "",
+            "secondary_locations": _secondary_locations(job.get("secondaryLocations")),
             "remote": bool(job.get("isRemote", False)),
             "employment_type": job.get("employmentType", "") or "",
             "url": job.get("jobUrl", "") or "",
