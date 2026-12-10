@@ -1,0 +1,1234 @@
+#!/usr/bin/env python3
+"""nightly_run.py -- the nightly applications run as commands, not org hand work.
+
+WHY (swarm 120926b S5, 2026-12-09). On the first by-hand run the org relayed rulings by
+message, wrote SPINES.md by hand, chased a stale section by hand, and carried the owner's CV
+calls and apply confirmations by message, while parked sessions spent their time on check-in
+calls (output/swarm-120926a/run-evidence.md:92-100). Each of those is a
+subcommand here, and this file is the ONE writer of the files they touch:
+
+    RUN/RULINGS.md, output/nightly-applications/STANDING-RULINGS.md   ruling add|supersede
+    RUN/roles/<key>/state.json                                       state, spine
+    RUN/SPINES.md                                                    spines, spine
+    RUN/prompts/ORG-cron-current.txt -> ORG-cron-night.txt           end (last night section)
+
+Readers: the night workers (`rulings`, `check-brief`, `state`, `get`, `next`), the org
+(`status`, `end`, `preflight`, `evening`), the owner (SPINES.md each morning).
+
+Subcommands (all take --root, the repo checkout whose output/ holds the run; default the main
+checkout):
+  ruling add|supersede (--run DIR | --standing) --text T [--tag T] [--id RN]
+  rulings [--run DIR] [--tag T] [--json]          exit 1 when no live standing ruling exists
+  check-brief PATH [--no-warm-path] [--s4-landed D] [--s5-landed D] [--date D] [--json]
+  check-brief --print-format [...same date flags]
+  state --run DIR --role KEY --step STEP [--route R] [--section SN|LN] [--text T]
+        [--decision D] [--final] [--reason T] [--brief PATH] [check-brief date flags]
+  get --run DIR --role KEY [--step STEP] [--json]  exit 0 recorded, 3 not recorded, 4 unreadable
+  next --run DIR --role KEY [--json]
+  spine --run DIR --role KEY --text T              stores the owner's words, rebuilds SPINES.md
+  spines --run DIR
+  status --run DIR [--log FILE] [--since ISO] [--json]   exit 1 when anything is STALE;
+      reads only the running phase's brief (morning.md once ORG-cron-night.txt exists)
+  end --run DIR --section SN|LN [--log FILE]
+  preflight --brief PATH --org NAME
+  evening --date D --brief PATH --org NAME [--morning PATH] [--rows-file PATH]
+      runs only the reviews the ledger lacks for the current text; dispositioned findings
+      do not block, so a rerun after the org dispositions prints the launch line
+
+ONE DEFINITION. The Outreach Brief format (BRIEF_FORMAT) and the role steps (STEPS) are
+constants here; the night brief template calls `check-brief` and `state`, never copies them.
+The launch gates are launch_swarm.brief_check (imported), staleness is swarm_watch.classify
+(imported, stale_min 55 = 30 minutes plus 25 for crons that fired up to 22 minutes late,
+run-evidence.md:72), the review command is launch_swarm.review_command, and the apply-rows
+document is validated by S3's role_decision_write.validate_apply_rows (lazy import).
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parent
+REPO_ROOT = TOOLS.parent
+sys.path.insert(0, str(TOOLS))   # so `import tools.nightly_run` finds its siblings too
+
+import count_report  # noqa: E402  (counts printed here state their population)
+
+# ---------------------------------------------------------------- constants (one definition)
+
+STEPS = ("liveness", "research", "contacts", "brief", "spine", "cv", "cv-calls", "applied",
+         "pipeline", "draft")
+OUTREACH_SKIPS = ("cv", "cv-calls", "applied", "pipeline")      # org ruling 17:11
+TEXT_STEPS = ("spine", "applied")                               # owner's words, verbatim
+WORKER_STEPS = {"liveness", "research", "contacts", "brief", "cv", "draft"}   # can go stale
+ROUTES = ("apply", "outreach")
+PHASES = {"S": "night", "L": "morning"}
+PHASE_DONE_STEP = {"night": "brief", "morning": "draft"}
+ROLE_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+SECTION_RE = re.compile(r"^([SL])(\d+)$")
+TAG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+STATE_FILE = "state.json"
+ROLES_DIR = "roles"
+RULINGS_FILE = "RULINGS.md"
+SPINES_FILE = "SPINES.md"
+STANDING_REL = Path("output") / "nightly-applications" / "STANDING-RULINGS.md"
+ROWS_REL = Path("output") / "nightly-applications"
+ORG_CRON_CURRENT = "ORG-cron-current.txt"
+ORG_CRON_NIGHT = "ORG-cron-night.txt"
+STALE_MIN = 30 + 25
+STAMP = "%Y-%m-%d %H:%M"
+S3_BRANCH = "daily-table-1209"
+
+# The Outreach Brief format. `show` is what a worker sees; `rule` is the one-line content rule;
+# `group` decides when it is required (core always; warm from S4's landing; post from S5's).
+BRIEF_FORMAT = [
+    dict(key="gate", group="core", show="## Gate ...",
+         rule="a heading with the word Gate above `## 1.`: the questions for Nick, numbered"),
+    dict(key="warm path", group="warm", show="## Warm path",
+         rule="after the Gate, before `## 1.`: warm_path.py's text output verbatim "
+              "(a 'Warm path for ...' line and a 'scope: ' line)"),
+    dict(key="item 1", group="core", show="## 1. Company", rule="what changed recently, dated"),
+    dict(key="item 2", group="core", show="## 2. Role", rule="the JD lines that matter, verbatim"),
+    dict(key="item 3", group="core", show="## 3. Recipient", rule="verified facts only, each sourced"),
+    dict(key="item 4", group="core", show="## 4. What Nick would bring",
+         rule="candidate proofs, each with its source line"),
+    dict(key="item 5", group="core", show="## 5. Positioning",
+         rule="one sentence for Nick to accept or replace"),
+    dict(key="item 6", group="core", show="## 6. ... hooks", rule="cited hooks, Nick picks one"),
+    dict(key="item 7", group="core", show="## 7. Hard don'ts", rule="what the message must not do"),
+    dict(key="item 8", group="core", show="## 8. Record line", rule="the outreach log line"),
+    dict(key="spine needed", group="core", show="## Spine needed",
+         rule="four numbered items: 1. **Organizing claim** 2. **Hook** 3. **Proofs and order** 4. **Ask**"),
+    dict(key="history", group="post", show="## History with the company",
+         rule="after Spine needed: pipeline row, networking entries, earlier briefs with recipients "
+              "and dates, open to-dos ('none found' is valid)"),
+    dict(key="background", group="post", show="## Background",
+         rule="after Spine needed: about 8 lines (company, what changed, the role in the JD's words, "
+              "the recipient's post with URL and date, sourced proofs, hooks lettered)"),
+    dict(key="alternate recipients", group="post", show="## Alternate recipients",
+         rule="after Spine needed: every earlier brief for the company, one line each "
+              "(name, title, brief path, date)"),
+]
+ITEM_KEYWORDS = {1: r"company", 2: r"role", 3: r"recipient", 4: r"what nick would bring",
+                 5: r"positioning", 6: r"hook", 7: r"hard don.?t", 8: r"record line"}
+SPINE_ITEMS = ("Organizing claim", "Hook", "Proofs and order", "Ask")
+POST_HEADINGS = {"history": "## History with the company", "background": "## Background",
+                 "alternate recipients": "## Alternate recipients"}
+
+
+class Refused(Exception):
+    """A refusal with its exit code: 1 refused, 2 usage, 3 not recorded, 4 unreadable."""
+
+    def __init__(self, code: int, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def _now() -> datetime:
+    """Local time, offset-aware (tests replace it)."""
+    return datetime.now().astimezone()
+
+
+def _naive(dt: datetime) -> datetime:
+    return dt.astimezone().replace(tzinfo=None) if dt.tzinfo else dt
+
+
+def default_root() -> Path:
+    import vault_paths
+    return Path(vault_paths.main_checkout(REPO_ROOT))
+
+
+# ---------------------------------------------------------------- file helpers
+
+@contextlib.contextmanager
+def _locked(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(path) + ".lock", "a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)    # released when fh closes
+        yield
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    """Callers hold _locked(path), which made the parent folder."""
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def _run_dir(run) -> Path:
+    p = Path(run)
+    if not p.is_dir():
+        raise Refused(2, f"run folder {p} does not exist")
+    return p
+
+
+def _parse_date(s: str | None, flag: str) -> date | None:
+    if s is None:
+        return None
+    try:
+        return date.fromisoformat(s)
+    except ValueError:
+        raise Refused(2, f"{flag} {s!r} is not a date (YYYY-MM-DD)")
+
+
+# ---------------------------------------------------------------- rulings
+
+RULING_LINE_RE = re.compile(
+    r"^- R(\d+) \| (live|superseded by R\d+ \d{4}-\d\d-\d\d \d\d:\d\d) \| "
+    r"(\d{4}-\d\d-\d\d \d\d:\d\d) \| ([a-z0-9][a-z0-9-]*|-) \| (.+)$")
+PATH_TOKEN_RE = re.compile(
+    r"(?<![\w/.:~-])((?:[\w.-]+/)+(?:[\w.-]+\.[A-Za-z][A-Za-z0-9]{0,7})?)(?::(\d+)(?:-(\d+))?)?(?![\w/])")
+
+
+def read_rulings(path: Path) -> list:
+    """Every ruling in a rulings file, superseded ones included. A line that starts '- ' and is
+    not a ruling line means the file was edited by hand: Refused(4)."""
+    rows = []
+    if not Path(path).is_file():
+        return rows
+    for n, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
+        if not line.startswith("- "):
+            continue
+        m = RULING_LINE_RE.match(line)
+        if not m:
+            raise Refused(4, f"{path}:{n} is unreadable (not written by nightly_run.py): {line[:80]}")
+        rows.append({"id": f"R{m.group(1)}", "n": int(m.group(1)), "status": m.group(2),
+                     "recorded_at": m.group(3), "tag": None if m.group(4) == "-" else m.group(4),
+                     "text": m.group(5)})
+    return rows
+
+
+def _render_rulings(scope: str, rows: list) -> str:
+    out = [f"# Rulings ({scope})", "",
+           "Written only by tools/nightly_run.py (`ruling add`, `ruling supersede`); read with "
+           "`nightly_run.py rulings`. A superseded ruling stays here, marked; none is deleted.", ""]
+    for r in rows:
+        out.append(f"- {r['id']} | {r['status']} | {r['recorded_at']} | {r['tag'] or '-'} | {r['text']}")
+    return "\n".join(out) + "\n"
+
+
+def path_problems(text: str, root: Path) -> list:
+    """Each repo path the text names that does not exist, or names a line past the file's end."""
+    probs = []
+    for m in PATH_TOKEN_RE.finditer(text):
+        rel, a, b = m.group(1), m.group(2), m.group(3)
+        p = Path(root) / rel
+        last = int(b or a or 0)
+        if not p.exists():
+            probs.append(f"{rel} does not exist under {root}")
+        elif last and p.is_file():
+            lines = len(p.read_text(encoding="utf-8", errors="replace").splitlines())
+            if last > lines:
+                probs.append(f"{rel}:{last} does not exist ({rel} has {lines} lines)")
+    return probs
+
+
+def _rulings_target(args, root: Path) -> tuple[Path, str]:
+    if args.standing:
+        return Path(args.standing_file) if args.standing_file else root / STANDING_REL, "standing"
+    return _run_dir(args.run) / RULINGS_FILE, f"run {Path(args.run).name}"
+
+
+def _check_text(text: str) -> None:
+    if not text.strip():
+        raise Refused(2, "--text is empty")
+    if "\n" in text or "\r" in text:
+        raise Refused(2, "--text must be one line (one ruling per line)")
+
+
+def cmd_ruling(args, root: Path) -> int:
+    _check_text(args.text)
+    if args.tag is not None and not TAG_RE.match(args.tag):
+        raise Refused(2, f"--tag {args.tag!r} must be lowercase letters, digits and hyphens")
+    path, scope = _rulings_target(args, root)
+    probs = path_problems(args.text, root)
+    if probs:
+        raise Refused(1, "ruling refused: " + "; ".join(probs))
+    stamp = _now().strftime(STAMP)
+    with _locked(path):
+        rows = read_rulings(path)
+        new_id = f"R{max([r['n'] for r in rows], default=0) + 1}"
+        if args.action == "supersede":
+            old = next((r for r in rows if r["id"] == args.id), None)
+            if old is None:
+                raise Refused(1, f"no ruling {args.id} in {path}")
+            if old["status"] != "live":
+                raise Refused(1, f"{args.id} is already {old['status']}")
+            old["status"] = f"superseded by {new_id} {stamp}"
+        rows.append({"id": new_id, "n": int(new_id[1:]), "status": "live", "recorded_at": stamp,
+                     "tag": args.tag, "text": args.text})
+        _write_atomic(path, _render_rulings(scope, rows))
+    print(json.dumps({"file": str(path), "id": new_id, "superseded": args.id if args.action == "supersede"
+                      else None}))
+    return 0
+
+
+def live_rulings(args_run, standing_file: Path, tag: str | None = None) -> list:
+    """Live standing rulings, then the run's own; Refused(1) when no standing ruling is live."""
+    standing = [dict(r, scope="standing") for r in read_rulings(standing_file) if r["status"] == "live"]
+    if not standing:
+        why = "file missing" if not standing_file.is_file() else "no live ruling in the file"
+        raise Refused(1, f"no standing rulings: {standing_file} ({why}); a brief is never generated "
+                         f"from an empty rulings set. Write them with `nightly_run.py ruling add --standing`")
+    run_rows = []
+    if args_run is not None:
+        run_rows = [dict(r, scope="run") for r in read_rulings(_run_dir(args_run) / RULINGS_FILE)
+                    if r["status"] == "live"]
+    rows = standing + run_rows
+    if tag is not None:
+        rows = [r for r in rows if r["tag"] == tag]
+    return [{"ref": f"{r['scope']}:{r['id']}", "scope": r["scope"], "id": r["id"], "tag": r["tag"],
+             "text": r["text"], "recorded_at": r["recorded_at"]} for r in rows]
+
+
+def cmd_rulings(args, root: Path) -> int:
+    standing = Path(args.standing_file) if args.standing_file else root / STANDING_REL
+    rows = live_rulings(args.run, standing, args.tag)
+    if args.json:
+        print(json.dumps({"standing_file": str(standing), "run": str(args.run) if args.run else None,
+                          "rulings": rows}, indent=1))
+    else:
+        for r in rows:
+            print(f"- {r['ref']}{' [' + r['tag'] + ']' if r['tag'] else ''}: {r['text']}")
+    return 0
+
+
+# ---------------------------------------------------------------- check-brief
+
+def _headings(text: str) -> list:
+    """(line index, heading line) for every '## ' heading."""
+    return [(i, ln) for i, ln in enumerate(text.splitlines()) if ln.startswith("## ")]
+
+
+def _section_body(text: str, heading_prefix: str) -> str | None:
+    """The body under the first heading starting with heading_prefix, up to the next '## ',
+    with only leading and trailing blank lines removed (spaces kept)."""
+    lines = text.splitlines(keepends=True)
+    for i, ln in enumerate(lines):
+        if ln.startswith(heading_prefix):
+            body = []
+            for nxt in lines[i + 1:]:
+                if nxt.startswith("## "):
+                    break
+                body.append(nxt)
+            return "".join(body).strip("\n")
+    return None
+
+
+def _gate_index(heads: list) -> int | None:
+    return next((i for i, h in heads if re.search(r"\bGate\b", h)), None)
+
+
+def check_brief(text: str, warm_path: bool = True, post_spine: bool = True) -> list:
+    """Every missing or misplaced part of BRIEF_FORMAT, as [{key, heading, message}], in format order."""
+    heads = _headings(text)
+    first_item = next((i for i, h in heads if re.match(r"^## 1\.", h)), None)
+    limit = first_item if first_item is not None else float("inf")
+    gate = next((i for i, h in heads if re.search(r"\bGate\b", h) and i < limit), None)
+    spine = next((i for i, h in heads if h.startswith("## Spine needed")), None)
+    problems = []
+
+    def miss(key, message):
+        req = next(r for r in BRIEF_FORMAT if r["key"] == key)
+        problems.append({"key": key, "heading": req["show"], "message": message})
+
+    for req in BRIEF_FORMAT:
+        key = req["key"]
+        if req["group"] == "warm" and not warm_path or req["group"] == "post" and not post_spine:
+            continue
+        if key == "gate":
+            if gate is None:
+                where = "anywhere" if _gate_index(heads) is None else "above `## 1.`"
+                miss(key, f"no Gate heading {where}; the Gate questions open the brief")
+        elif key == "warm path":
+            w = next((i for i, h in heads if h.startswith("## Warm path")), None)
+            body = _section_body(text, "## Warm path") or ""
+            lines = body.splitlines()
+            if w is None:
+                miss(key, "no `## Warm path` heading (S4's warm_path.py output)")
+            elif not (w < limit and (gate is None or w > gate)):
+                miss(key, "`## Warm path` must sit after the Gate and before `## 1.`")
+            elif not any(ln.startswith("Warm path for ") for ln in lines) \
+                    or not any(ln.startswith("scope: ") for ln in lines):
+                miss(key, "`## Warm path` lacks warm_path.py's 'Warm path for ...' or 'scope: ' line")
+        elif key.startswith("item "):
+            n = int(key.split()[1])
+            h = next((h for _, h in heads if re.match(rf"^## {n}\. ", h)), None)
+            if h is None:
+                miss(key, f"no `## {n}.` heading ({req['show']})")
+            elif not re.search(ITEM_KEYWORDS[n], h[len(f"## {n}. "):], re.I):
+                miss(key, f"`{h.strip()}` is not {req['show']}")
+        elif key == "spine needed":
+            body = _section_body(text, "## Spine needed")
+            if body is None:
+                miss(key, "no `## Spine needed` heading with the four spine items")
+            else:
+                lines = body.splitlines()
+                absent = [f"{k}. **{lab}" for k, lab in enumerate(SPINE_ITEMS, 1)
+                          if not any(ln.startswith(f"{k}. **{lab}") for ln in lines)]
+                if absent:
+                    miss(key, "`## Spine needed` lacks " + ", ".join(absent))
+        else:
+            heading = POST_HEADINGS[key]
+            h = next((i for i, hh in heads if hh.startswith(heading)), None)
+            if h is None:
+                miss(key, f"no `{heading}` heading")
+            elif spine is not None and h < spine:
+                miss(key, f"`{heading}` must come after `## Spine needed`")
+    return problems
+
+
+def check_brief_file(path, warm_path: bool = True, post_spine: bool = True) -> list:
+    return check_brief(Path(path).read_text(encoding="utf-8"), warm_path=warm_path, post_spine=post_spine)
+
+
+BRIEF_DATE_RE = re.compile(r"^(\d\d)(\d\d)(\d\d)-")
+
+
+def brief_date(path: Path | None, override: str | None) -> date | None:
+    if override:
+        return _parse_date(override, "--date")
+    m = BRIEF_DATE_RE.match(path.name) if path is not None else None
+    if not m:
+        return None
+    try:
+        return date(2000 + int(m.group(3)), int(m.group(1)), int(m.group(2)))
+    except ValueError:
+        return None
+
+
+def requirements(bdate: date | None, no_warm_path: bool, s4: str | None, s5: str | None) -> dict:
+    """Which optional groups a brief of this date must carry. Waivers rest only on the explicit
+    landing dates (org ruling 2703.F3): nothing is inferred."""
+    s4d, s5d = _parse_date(s4, "--s4-landed"), _parse_date(s5, "--s5-landed")
+    post = True
+    if s5d is not None:
+        if bdate is None:
+            raise Refused(2, "--s5-landed needs the brief's date: an MMDDYY- file name or --date")
+        post = not (bdate < s5d)
+    warm = True
+    if no_warm_path:
+        if s4d is None:
+            raise Refused(2, "--no-warm-path needs --s4-landed DATE (it waives only a brief dated before S4 landed)")
+        if bdate is None:
+            raise Refused(2, "--no-warm-path needs the brief's date: an MMDDYY- file name or --date")
+        if not bdate < s4d:
+            raise Refused(2, f"--no-warm-path refused: the brief is dated {bdate}, not before S4 landed ({s4d})")
+        warm = False
+    return {"warm_path": warm, "post_spine": post}
+
+
+def cmd_check_brief(args, root: Path) -> int:
+    if args.print_format:
+        bdate = brief_date(None, args.date)
+        if bdate is None and (args.s5_landed or args.no_warm_path):
+            raise Refused(2, "--print-format with a landing date needs --date")
+        req = requirements(bdate, args.no_warm_path, args.s4_landed, args.s5_landed) if bdate else \
+            {"warm_path": True, "post_spine": True}
+        shown = [r for r in BRIEF_FORMAT if not (r["group"] == "warm" and not req["warm_path"]
+                                                or r["group"] == "post" and not req["post_spine"])]
+        for i, r in enumerate(shown, 1):
+            print(f"{i}. {r['show']} : {r['rule']}")
+        return 0
+    if args.path is None:
+        raise Refused(2, "check-brief needs a brief PATH or --print-format")
+    path = Path(args.path)
+    if not path.is_file():
+        raise Refused(2, f"{path} does not exist")
+    bdate = brief_date(path, args.date)
+    req = requirements(bdate, args.no_warm_path, args.s4_landed, args.s5_landed)
+    problems = check_brief_file(path, **req)
+    waived = [g for g, on in (("warm path", req["warm_path"]), ("post-spine blocks", req["post_spine"])) if not on]
+    if args.json:
+        print(json.dumps({"path": str(path), "date": bdate.isoformat() if bdate else None,
+                          "missing": problems, "waived": waived}, indent=1))
+    else:
+        for p in problems:
+            print(f"MISSING {p['heading']}: {p['message']}")
+        if not problems:
+            print(f"PASS {path}" + (f" (waived: {', '.join(waived)})" if waived else ""))
+    return 1 if problems else 0
+
+
+# ---------------------------------------------------------------- role state
+
+def _role_key(key: str) -> str:
+    if not ROLE_KEY_RE.match(key or ""):
+        raise Refused(2, f"role key {key!r} is not an output/ company folder name (^[a-z0-9][a-z0-9-]*$)")
+    return key
+
+
+def _state_path(run: Path, key: str) -> Path:
+    return run / ROLES_DIR / key / STATE_FILE
+
+
+def load_state(run: Path, key: str) -> dict | None:
+    p = _state_path(run, key)
+    if not p.is_file():
+        return None
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        raise Refused(4, f"{p} is unreadable: {e}")
+    if not isinstance(doc, dict) or doc.get("role") != key or not isinstance(doc.get("steps"), dict):
+        raise Refused(4, f"{p} is unreadable: not a role state for {key}")
+    return doc
+
+
+def _new_state(key: str) -> dict:
+    return {"schema": "nightly-role-state/1", "role": key, "route": None,
+            "section": {"night": None, "morning": None}, "steps": {}, "cv_calls": [],
+            "cv_calls_closed_at": None, "stopped": None, "events": []}
+
+
+def route_steps(route: str) -> list:
+    return [s for s in STEPS if not (route == "outreach" and s in OUTREACH_SKIPS)]
+
+
+def step_done(state: dict, step: str) -> bool:
+    if step == "cv-calls":
+        return bool(state.get("cv_calls_closed_at"))
+    return step in state["steps"]
+
+
+def next_step(state: dict | None) -> str:
+    if state is None:
+        return STEPS[0]
+    if state.get("stopped"):
+        return "stopped"
+    return next((s for s in route_steps(state.get("route") or "apply") if not step_done(state, s)), "done")
+
+
+def write_step(run, key, step, *, route=None, section=None, text=None, decision=None, final=False,
+               reason=None, brief=None, check_flags=None) -> dict:
+    """Validate everything, then write the role state once. A refused write changes nothing."""
+    run = _run_dir(run)
+    key = _role_key(key)
+    phase = None
+    if section is not None:
+        m = SECTION_RE.match(section)
+        if not m:
+            raise Refused(2, f"--section {section!r} must be S<n> (night) or L<n> (morning)")
+        phase = PHASES[m.group(1)]
+    if final and step != "cv-calls":
+        raise Refused(2, "--final closes cv-calls only")
+    if step == "cv-calls" and text is None and not final:
+        raise Refused(2, "cv-calls needs --text (one call) and/or --final (close the calls)")
+    path = _state_path(run, key)
+    with _locked(path):
+        state = load_state(run, key) or _new_state(key)
+        if state.get("stopped"):
+            raise Refused(1, f"{key} is stopped ({state['stopped']['reason']}); no further steps")
+        if state["route"] is not None and route is not None and route != state["route"]:
+            raise Refused(1, f"{key} has route {state['route']}; --route {route} conflicts")
+        eff_route = state["route"] or route or "apply"
+        if phase is not None and state["section"].get(phase) not in (None, section):
+            raise Refused(1, f"{key} has {phase} section {state['section'][phase]}; --section {section} conflicts")
+        now = _now().isoformat(timespec="seconds")
+        event = {"at": now, "step": step}
+        if step == "stopped":
+            if not (reason or "").strip():
+                raise Refused(1, "stopped needs --reason")
+        elif eff_route == "outreach" and step in OUTREACH_SKIPS:
+            raise Refused(1, f"{key} is an outreach role; {step} is not one of its steps "
+                             f"({', '.join(route_steps('outreach'))})")
+        elif step in TEXT_STEPS and not (text or "").strip():
+            raise Refused(1, f"{step} needs --text: the owner's words, stored verbatim")
+        elif step == "cv-calls":
+            if state.get("cv_calls_closed_at"):
+                raise Refused(1, f"{key}'s cv-calls were closed at {state['cv_calls_closed_at']}")
+            if text is not None and not text.strip():
+                raise Refused(1, "cv-calls --text is empty")
+        elif step == "brief":
+            if brief is None:
+                raise Refused(1, "brief needs --brief PATH")
+            bp = Path(brief)
+            if not bp.is_file():
+                raise Refused(1, f"{bp} does not exist")
+            flags = check_flags or {"warm_path": True, "post_spine": True}
+            probs = check_brief_file(bp, **flags)
+            if probs:
+                raise Refused(1, f"{bp} fails check-brief: " + "; ".join(
+                    f"{p.get('heading', p['key'])}: {p['message']}" for p in probs))
+        # every check passed: apply
+        state["route"] = eff_route
+        if phase is not None:
+            state["section"][phase] = section
+        if step == "stopped":
+            state["stopped"] = {"reason": reason, "recorded_at": now}
+            event["reason"] = reason
+        elif step == "cv-calls":
+            if text is not None:
+                call = {"n": len(state["cv_calls"]) + 1, "decision": decision, "call": text, "recorded_at": now}
+                state["cv_calls"].append(call)
+                event.update(text=text, decision=decision)
+            if final:
+                state["cv_calls_closed_at"] = now
+                event["final"] = True
+        else:
+            rec = {"recorded_at": now}
+            if text is not None:
+                rec["text"] = text
+                event["text"] = text
+            if step == "brief":
+                rec["brief"] = str(Path(brief).resolve())
+                rec["check"] = flags
+                event["brief"] = rec["brief"]
+            state["steps"][step] = rec
+        state["events"].append(event)
+        _write_atomic(path, json.dumps(state, indent=1, ensure_ascii=False) + "\n")
+    return state
+
+
+def _check_flags(args, brief_path) -> dict:
+    return requirements(brief_date(Path(brief_path), args.date) if brief_path else None,
+                        args.no_warm_path, args.s4_landed, args.s5_landed)
+
+
+def cmd_state(args, root: Path) -> int:
+    flags = _check_flags(args, args.brief) if args.step == "brief" and args.brief else None
+    state = write_step(args.run, args.role, args.step, route=args.route, section=args.section,
+                       text=args.text, decision=args.decision, final=args.final, reason=args.reason,
+                       brief=args.brief, check_flags=flags)
+    print(json.dumps({"role": state["role"], "step": args.step, "next": next_step(state)}))
+    return 0
+
+
+def step_view(state: dict | None, key: str, step: str) -> dict:
+    if step == "cv-calls":
+        calls = list((state or {}).get("cv_calls") or [])
+        return {"role": key, "step": step, "status": "done" if state and step_done(state, step) else "pending",
+                "calls": calls, "recorded_at": calls[-1]["recorded_at"] if calls else None,
+                "closed_at": (state or {}).get("cv_calls_closed_at")}
+    rec = (state or {}).get("steps", {}).get(step)
+    view = {"role": key, "step": step, "status": "done" if rec else "pending",
+            "text": rec.get("text") if rec else None, "recorded_at": rec.get("recorded_at") if rec else None}
+    if step == "brief":
+        view["brief"] = rec.get("brief") if rec else None
+    return view
+
+
+def cmd_get(args, root: Path) -> int:
+    run = _run_dir(args.run)
+    key = _role_key(args.role)
+    state = load_state(run, key)
+    if args.step:
+        view = step_view(state, key, args.step)
+        print(json.dumps(view, indent=1, ensure_ascii=False))
+        if view["status"] != "done":
+            print(f"not-recorded: {args.step} for {key}", file=sys.stderr)
+            return 3
+        return 0
+    if state is None:
+        print(f"not-recorded: state for {key}", file=sys.stderr)
+        return 3
+    print(json.dumps({"role": key, "route": state["route"], "section": state["section"],
+                      "steps": state["steps"], "cv_calls": state["cv_calls"],
+                      "cv_calls_closed_at": state["cv_calls_closed_at"], "stopped": state["stopped"],
+                      "next": next_step(state)}, indent=1, ensure_ascii=False))
+    return 0
+
+
+def cmd_next(args, root: Path) -> int:
+    run = _run_dir(args.run)
+    key = _role_key(args.role)
+    state = load_state(run, key)
+    nxt = next_step(state)
+    if args.json:
+        events = (state or {}).get("events") or []
+        print(json.dumps({"role": key, "next": nxt, "last_done": events[-1]["step"] if events else None,
+                          "stopped": (state or {}).get("stopped"), "route": (state or {}).get("route") or "apply",
+                          "section": (state or {}).get("section") or {"night": None, "morning": None}}))
+    else:
+        print(nxt)
+    return 0
+
+
+def role_states(run: Path) -> dict:
+    d = run / ROLES_DIR
+    out = {}
+    if d.is_dir():
+        for p in sorted(d.iterdir()):
+            if (p / STATE_FILE).is_file() and ROLE_KEY_RE.match(p.name):
+                out[p.name] = load_state(run, p.name)
+    return out
+
+
+# ---------------------------------------------------------------- spines
+
+def gate_questions(text: str) -> list:
+    """The numbered lines under the brief's Gate heading, in order, across its lists."""
+    heads = _headings(text)
+    g = _gate_index(heads)
+    if g is None:
+        return []
+    out = []
+    for ln in text.splitlines()[g + 1:]:
+        if ln.startswith("## "):
+            break
+        m = re.match(r"^\s*\d+\.\s+(.*\S)\s*$", ln)
+        if m:
+            out.append(m.group(1))
+    return out
+
+
+def _cv_ruling_lines(run: Path, standing: Path) -> list:
+    try:
+        rows = live_rulings(run, standing, "cv-call")
+    except Refused as e:
+        if e.code == 1:
+            rows = [dict(r, ref=f"run:{r['id']}") for r in read_rulings(run / RULINGS_FILE)
+                    if r["status"] == "live" and r["tag"] == "cv-call"]
+        else:
+            raise
+    return [f"- {r['ref']}: {r['text']}" for r in rows]
+
+
+def build_spines(run: Path, standing: Path) -> str:
+    states = role_states(run)
+    cv_rulings = _cv_ruling_lines(run, standing)
+    blocks, briefs, spines = [], 0, 0
+    for key, state in states.items():
+        rec = state["steps"].get("brief")
+        bpath = Path(rec["brief"]) if rec else None
+        text = bpath.read_text(encoding="utf-8") if bpath and bpath.is_file() else None
+        title = next((ln[2:].strip() for ln in (text or "").splitlines() if ln.startswith("# ")), "")
+        briefs += text is not None
+        b = [f"## {key}: {title or '(no title)'}", ""]
+        b.append(f"- **Brief:** `{bpath}`" if text is not None else "- **Brief:** _(no brief recorded)_")
+        b.append(f"- **Route:** {state['route']}; **next step:** {next_step(state)}")
+        if text is not None:
+            for label, heading in (("History with the company", "## History with the company"),
+                                   ("Background", "## Background"),
+                                   ("Alternate recipients", "## Alternate recipients")):
+                body = _section_body(text, heading)
+                b += ["", f"### {label}", "", body if body is not None else "_(not in this brief)_"]
+            qs = gate_questions(text)
+            b += ["", "### Gate questions", ""] + ([f"{i}. {q}" for i, q in enumerate(qs, 1)] or ["_(none found)_"])
+        calls = [f"- call {c['n']}" + (f" (decision {c['decision']})" if c.get("decision") else "") + f": {c['call']}"
+                 for c in state.get("cv_calls") or []]
+        b += ["", "### CV calls already settled", ""] + ((cv_rulings + calls) or ["_(none)_"])
+        spine = state["steps"].get("spine")
+        spines += spine is not None
+        b += ["", "### Your spine", ""]
+        b += ([f"Recorded {spine['recorded_at']}, the owner's words verbatim:", "", spine["text"]]
+              if spine else ["_(blank)_"])
+        blocks.append("\n".join(b))
+    n = len(states)
+    head = [f"# Spines for {run.name}", "",
+            f"Generated by tools/nightly_run.py spines at {_now().strftime(STAMP)}. Do not edit by hand: "
+            f"record a spine with `nightly_run.py spine --run {run} --role KEY --text '...'`.", "",
+            f"Briefs recorded: {briefs} of {n}. Spines in: {spines} of {n}.",
+            count_report.format_line(f"role state files under {run / ROLES_DIR}", n, n), ""]
+    return "\n".join(head) + "\n" + "\n\n".join(blocks) + ("\n" if blocks else "")
+
+
+def cmd_spines(args, root: Path) -> int:
+    run = _run_dir(args.run)
+    standing = Path(args.standing_file) if args.standing_file else root / STANDING_REL
+    path = run / SPINES_FILE
+    with _locked(path):
+        _write_atomic(path, build_spines(run, standing))
+    print(str(path))
+    return 0
+
+
+def cmd_spine(args, root: Path) -> int:
+    write_step(args.run, args.role, "spine", text=args.text)
+    return cmd_spines(args, root)
+
+
+# ---------------------------------------------------------------- status and end
+
+def running_phase(run: Path) -> str:
+    """night until the last night `end` moves the org cron to ORG-cron-night.txt, then morning."""
+    return "morning" if (run / "prompts" / ORG_CRON_NIGHT).is_file() else "night"
+
+
+PHASE_BRIEF = {"night": "brief.md", "morning": "morning.md"}
+
+
+def _brief_sections(run: Path, root: Path, log: str | None, phase: str | None = None) -> tuple[list, dict]:
+    """Section ids of the run's brief.md and morning.md (only the given phase's brief when
+    `phase` is set), and id -> log file paths. `status` passes the running phase: a morning
+    section is not live during the night, and listing it read STALE every tick (2721.F3)."""
+    import launch_swarm
+    ids, logs = [], {}
+    for name in ((PHASE_BRIEF[phase],) if phase else ("brief.md", "morning.md")):
+        p = run / name
+        if not p.is_file():
+            continue
+        for s in launch_swarm.parse_brief(p.read_text(encoding="utf-8")).sections:
+            if s.id not in ids:
+                ids.append(s.id)
+            logs[s.id] = [_log_path(root, log)] if log else ([root / s.log_file] if s.log_file else [])
+    return ids, logs
+
+
+def _log_path(root: Path, log: str) -> Path:
+    """An explicit --log: a relative path is read from the root, not the shell's folder, and a
+    file that is not there is refused, never read as every section STALE (2026-12-09 replay)."""
+    p = Path(log)
+    p = p if p.is_absolute() else Path(root) / p
+    if not p.is_file():
+        raise Refused(2, f"--log {log}: {p} does not exist")
+    return p
+
+
+def _since(run: Path, override: str | None) -> datetime:
+    if override:
+        return _naive(datetime.fromisoformat(override))
+    m = re.match(r"^swarm-(\d\d)(\d\d)(\d\d)", run.name)
+    if m:
+        with contextlib.suppress(ValueError):
+            return datetime(2000 + int(m.group(3)), int(m.group(1)), int(m.group(2)))
+    return _naive(_now()) - timedelta(days=1)
+
+
+def cmd_status(args, root: Path) -> int:
+    import swarm_watch
+    run = _run_dir(args.run)
+    since = _since(run, args.since)
+    now = _naive(_now())
+    ids, logs = _brief_sections(run, root, args.log, running_phase(run))
+    files = sorted({f for fs in logs.values() for f in fs})
+    latest = swarm_watch.latest_headings(files, ids, since) if ids else {}
+    live = set(ids) - set(swarm_watch.finished_labels(latest, ids, []))
+    labels, nexts = list(ids), {}
+    for key, state in role_states(run).items():
+        events = state.get("events") or []
+        if not events:
+            continue
+        lab = f"role:{key}"
+        labels.append(lab)
+        nexts[lab] = next_step(state)
+        latest[lab] = swarm_watch.Heading(_naive(datetime.fromisoformat(events[-1]["at"])), STATE_FILE,
+                                          f"{key}: {events[-1]['step']}")
+        if nexts[lab] in WORKER_STEPS:
+            live.add(lab)
+    rows = swarm_watch.classify(latest, labels, live, [], now, stale_min=STALE_MIN, org_stale_min=STALE_MIN)
+    for r in rows:
+        if r["label"] in nexts:
+            r["next"] = nexts[r["label"]]
+    stale = [r for r in rows if r["flag"] == "STALE"]
+    if args.json:
+        print(json.dumps({"run": str(run), "since": since.strftime(STAMP), "stale_min": STALE_MIN,
+                          "rows": rows}, indent=1, default=str))
+    else:
+        print(count_report.format_line(f"sections and roles of {run.name}", len(rows), len(rows) - len(stale),
+                                       {"STALE": len(stale)}))
+        for r in rows:
+            age = f"{r['age_min']:.0f} min" if r["age_min"] is not None else "-"
+            print(f"{r['flag']:<9} {r['label']:<24} {age:>8}  {r.get('next') or r.get('title') or ''}")
+    return 1 if stale else 0
+
+
+def section_problems(run: Path, root: Path, section: str, log: str | None, since: datetime) -> tuple[list, int]:
+    """Why `section` may not end yet, and how many roles it has."""
+    import swarm_watch
+    phase = PHASES[SECTION_RE.match(section).group(1)]
+    done_step = PHASE_DONE_STEP[phase]
+    roles = {k: s for k, s in role_states(run).items() if s["section"].get(phase) == section}
+    probs = []
+    if not roles:
+        probs.append(f"no role has {phase} section {section} (write it with state --section {section})")
+    for key, s in roles.items():
+        if s.get("stopped"):
+            continue
+        if not (done_step == "draft" and step_done(s, "draft") or done_step == "brief" and "brief" in s["steps"]):
+            probs.append(f"{key}: at {next_step(s)}, not at {done_step} or stopped")
+            continue
+        if done_step == "brief":
+            rec = s["steps"]["brief"]
+            bp = Path(rec["brief"])
+            if not bp.is_file():
+                probs.append(f"{key}: brief {bp} is gone")
+                continue
+            bad = check_brief_file(bp, **(rec.get("check") or {}))
+            if bad:
+                probs.append(f"{key}: {bp.name} fails check-brief: " + "; ".join(
+                    f"{p.get('heading', p['key'])}: {p['message']}" for p in bad))
+    _, logs = _brief_sections(run, root, log)
+    files = logs.get(section) or ([_log_path(root, log)] if log else [])
+    latest = swarm_watch.latest_headings(files, [section], since) if files else {}
+    if section not in latest:
+        probs.append(f"no log heading '| {section}:' since {since.strftime(STAMP)} in "
+                     f"{', '.join(map(str, files)) or '(no log file named)'}")
+    return probs, len(roles)
+
+
+def cmd_end(args, root: Path) -> int:
+    run = _run_dir(args.run)
+    m = SECTION_RE.match(args.section or "")
+    if not m:
+        raise Refused(2, f"--section {args.section!r} must be S<n> (night) or L<n> (morning)")
+    since = _since(run, None)
+    probs, n = section_problems(run, root, args.section, args.log, since)
+    if probs:
+        raise Refused(1, f"end {args.section} refused:\n  - " + "\n  - ".join(probs))
+    phase = PHASES[m.group(1)]
+    note = ""
+    if phase == "night":
+        ids, _ = _brief_sections(run, root, args.log)
+        others = [s for s in ids if s.startswith("S") and s != args.section]
+        if all(not section_problems(run, root, s, args.log, since)[0] for s in others):
+            cur, night = run / "prompts" / ORG_CRON_CURRENT, run / "prompts" / ORG_CRON_NIGHT
+            if night.exists():
+                raise Refused(1, f"last night section ended, but {night} already exists; "
+                                 f"move it aside before {ORG_CRON_CURRENT} can take its name")
+            if cur.exists():
+                os.replace(cur, night)
+                note = f" Last night section: moved {cur.name} to {night.name}, so the morning launch writes a fresh org cron."
+            else:
+                note = f" Last night section: no {cur} to move."
+    print(f"END OK {args.section}: {n} role(s) at {PHASE_DONE_STEP[phase]} or stopped, briefs pass check-brief, "
+          f"log heading present.{note} Org: SIGTERM the {args.section} session by the pid mapped from its socket "
+          f"and confirmed in its launch prompt, after its close-out entry and lessons file exist.")
+    return 0
+
+
+# ---------------------------------------------------------------- preflight and evening
+
+def _run(cmd: list, timeout: int = 60) -> tuple[int, str]:
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, (p.stdout or "") + (p.stderr or "")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 127, str(e)
+
+
+NIGHTLY_LINE = "Generated-from: framework/templates/nightly-applications-brief.md"
+
+
+def is_nightly(path: Path) -> bool:
+    """A brief generated from the nightly template: S1's Generated-from line in the run-level
+    block (above the first '## ' heading)."""
+    head = Path(path).read_text(encoding="utf-8").split("\n## ", 1)[0]
+    return any(ln.startswith(NIGHTLY_LINE) for ln in head.splitlines())
+
+
+def _brief_gate(path, org: str) -> list:
+    import launch_swarm
+    # The ledger is the main checkout's (root), also when this runs from a worktree: the
+    # 2026-12-09 real-data preflight from a worktree read that worktree's empty ledger.
+    return list(launch_swarm.brief_check(Path(path), org, ledger_root=_REVIEW_REPO))
+
+
+def _preflight(brief: Path, org: str) -> list:
+    """Every reason tonight may not launch: the launch gates of the brief (and of morning.md
+    beside it), a logged-in desktop, AC power, no system sleep, and a calendar read."""
+    brief = Path(brief)
+    probs = []
+    m = brief.parent / "morning.md"
+    files = [brief] + ([m] if brief.name != "morning.md" and m.is_file() and is_nightly(m) else [])
+    for f in files:
+        for g in _brief_gate(f, org):
+            probs.append(f"[launch gate] {f.name}: {g}")
+    rc, out = _run(["stat", "-f", "%Su", "/dev/console"])
+    user = out.strip()
+    if rc != 0 or user in ("", "root"):
+        probs.append(f"[desktop] no logged-in desktop session (console user {user or 'none'!r}); "
+                     f"leave the Mac logged in on a night you say go")
+    rc, out = _run(["pmset", "-g", "batt"])
+    if "AC Power" not in out:
+        probs.append("[power] not on AC power; plug the Mac in")
+    rc, out = _run(["pmset", "-g"])
+    m = re.search(r"^\s*sleep\s+(\d+)(.*)$", out, re.M)
+    if not m:
+        probs.append("[sleep] pmset -g shows no sleep setting")
+    elif m.group(1) != "0" and "prevented by" not in m.group(2):
+        probs.append(f"[sleep] system sleep is {m.group(1)} min and nothing prevents it; "
+                     f"set it to 0 on AC power or keep caffeinate running")
+    # The root's copy: its token is gitignored and lives beside the main checkout's tools/,
+    # so a worktree's copy reports "no calendar token" (real-data preflight, 2026-12-09 17:24).
+    cal = (_REVIEW_REPO or REPO_ROOT) / "tools" / "calendar_fetch.py"
+    rc, out = _run([sys.executable, str(cal), "--days", "1"], timeout=120)
+    if rc != 0:
+        last = (out.strip().splitlines() or ["no output"])[-1]
+        probs.append(f"[calendar] tools/calendar_fetch.py --days 1 exited {rc}: {last[:160]}")
+    return probs
+
+
+def cmd_preflight(args, root: Path) -> int:
+    brief = Path(args.brief)
+    if not brief.is_file():
+        raise Refused(2, f"{brief} does not exist")
+    probs = _preflight(brief, args.org)
+    if probs:
+        print("PREFLIGHT FAIL")
+        for p in probs:
+            print(f"  {p}")
+        return 1
+    print(f"PREFLIGHT PASS ({brief})")
+    return 0
+
+
+def review_models(today: date) -> list:
+    """The /verify models the launch gate needs today: Codex, plus Grok or, while the
+    owner's stand-in is active, Fable in Grok's slot (launch_swarm.with_standin)."""
+    import cross_model_gate as cmg
+    import launch_swarm
+    fams = launch_swarm.REVIEW_FAMILIES
+    second = "fable" if cmg.fable_standin_active(today) else fams["xai"]
+    return [fams["openai"], second]
+
+
+_REVIEW_REPO: Path | None = None     # set by main(): the checkout whose ledger the reviews write
+
+
+def _run_review(path, model: str) -> int:
+    import launch_swarm
+    cmd = launch_swarm.review_command(Path(path), model, repo=_REVIEW_REPO)
+    return subprocess.run(["/bin/bash", "-c", cmd]).returncode
+
+
+def _ledger_root() -> Path:
+    """The checkout main() was given (--root), as _brief_gate reads: one ledger for the round."""
+    return _REVIEW_REPO or default_root()
+
+
+def _covering_rows(path) -> list:
+    """Usable, unwaived ledger rows that cover this file's current text (review_check's test)."""
+    import cross_model_gate as cmg
+    import launch_swarm
+    body = launch_swarm.review_text(Path(path).read_text(encoding="utf-8"))
+    rows, _ = launch_swarm._ledger_rows(_ledger_root())
+    return [r for _, r in rows
+            if body and body in launch_swarm.framed_briefs(r) and not r.get("waived") and cmg.row_is_usable(r)]
+
+
+def _reviewed_families(path) -> set:
+    """Model families that already reviewed this file's current text: `evening` never pays for
+    a second round of the same text (owner ruling 2026-12-09 14:37; 2721.F1)."""
+    import cross_model_gate as cmg
+    return {cmg.row_model(r) for r in _covering_rows(path)}
+
+
+def _review_findings(path) -> dict:
+    """Count by severity of the findings with no disposition yet, on the ledger rows covering
+    this file's current text. A finding fixed, rejected or parked with a reason no longer
+    stops the night (org ruling 2026-12-09 18:20); review_check reads dispositions the same way."""
+    import launch_swarm
+    out = {"P0": 0, "P1": 0, "P2": 0}
+    for r in _covering_rows(path):
+        for f in launch_swarm._open(r):
+            sev = str(f.get("severity") or "?").upper()
+            out[sev] = out.get(sev, 0) + 1
+    return out
+
+
+def _review_problems(path) -> list:
+    import launch_swarm
+    p = Path(path)
+    return launch_swarm.review_check(p.read_text(encoding="utf-8"), _ledger_root(), p.resolve())
+
+
+def _apply_rows_validator():
+    import role_decision_write        # S3's one definition (branch daily-table-1209)
+    return role_decision_write.validate_apply_rows
+
+
+def count_rows(doc: dict) -> dict:
+    rows = doc.get("rows") or []
+    return {"apply": sum(r.get("decision") == "apply" for r in rows),
+            "outreach": sum(r.get("decision") == "outreach" for r in rows), "total": len(rows)}
+
+
+def cmd_evening(args, root: Path) -> int:
+    brief = Path(args.brief)
+    morning = Path(args.morning) if args.morning else brief.parent / "morning.md"
+    for f in (brief, morning):
+        if not f.is_file():
+            raise Refused(2, f"{f} does not exist; the evening round reviews the night brief and morning.md together")
+    day = _parse_date(args.date, "--date")
+    rows_path = Path(args.rows_file) if args.rows_file else root / ROWS_REL / day.isoformat() / "apply-rows.json"
+    if not rows_path.is_file():
+        raise Refused(2, f"{rows_path} does not exist (the daily table's export)")
+    try:
+        doc = json.loads(rows_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        raise Refused(2, f"{rows_path} is not JSON: {e}")
+    try:
+        validate = _apply_rows_validator()
+    except ImportError as e:
+        raise Refused(2, f"cannot read apply rows: tools/role_decision_write.py is not here ({e}); "
+                         f"it lands with S3's branch {S3_BRANCH}")
+    bad = validate(doc)
+    if bad:
+        raise Refused(2, f"{rows_path} fails role_decision_write.validate_apply_rows:\n  - " + "\n  - ".join(map(str, bad)))
+    c = count_rows(doc)
+    print(f"rows: {c['apply']} apply, {c['outreach']} outreach (of {c['total']} rows) from {rows_path}")
+    print(count_report.format_line(f"rows of {rows_path}", c["total"], c["apply"] + c["outreach"],
+                                   {"other decision": c["total"] - c["apply"] - c["outreach"]}))
+    if c["apply"] + c["outreach"] == 0:
+        print("nothing to run tonight: no apply or outreach row", file=sys.stderr)
+        return 1
+    import cross_model_gate as cmg
+    models = review_models(_now().date())
+    done = {f: _reviewed_families(f) for f in (brief, morning)}
+    jobs = [(f, m) for f in (brief, morning) for m in models if cmg.row_model({"model": m}) not in done[f]]
+    if jobs:
+        print(f"review round: {', '.join(models)} on {brief.name} and {morning.name}, in parallel"
+              + (f" ({len(jobs)} of {2 * len(models)} not yet in the ledger)" if len(jobs) < 2 * len(models) else ""))
+    else:
+        print(f"review round: {', '.join(models)} already in the ledger for the current text of "
+              f"{brief.name} and {morning.name}; no new review round")
+    rcs = []
+    if jobs:
+        with ThreadPoolExecutor(max_workers=len(jobs)) as ex:
+            rcs = list(ex.map(lambda j: _run_review(j[0], j[1]), jobs))
+    failed = [f"{f.name} by {m} exited {rc}" for (f, m), rc in zip(jobs, rcs) if rc != 0]
+    if failed:
+        print("NO LAUNCH: a review did not complete: " + "; ".join(failed), file=sys.stderr)
+        return 1
+    p0 = []
+    for f in (brief, morning):
+        sev = _review_findings(f)
+        print(f"{f.name}: " + ", ".join(f"{k} {v}" for k, v in sev.items()))
+        if sev.get("P0"):
+            p0.append(f"{f.name} ({sev['P0']})")
+    if p0:
+        print(f"NIGHT STOPPED: open P0 finding(s) on {', '.join(p0)}. Disposition each with finding_write.py, "
+              f"regenerate the brief, or skip the night; there is no second review round "
+              f"(owner ruling 2026-12-09 14:37).", file=sys.stderr)
+        return 1
+    probs = [f"[review] {f.name}: {p}" for f in (brief, morning) for p in _review_problems(f)]
+    probs += _preflight(brief, args.org)
+    if probs:
+        print("NO LAUNCH:", file=sys.stderr)
+        for p in probs:
+            print(f"  {p}", file=sys.stderr)
+        return 1
+    print("Reviews and preflight pass. On the owner's go, the org runs:")
+    print(f"cd {root} && PYTHONIOENCODING=utf-8 python3 tools/launch_swarm.py --org {args.org} {brief}")
+    return 0
+
+
+# ---------------------------------------------------------------- CLI
+
+def _date_flags(p) -> None:
+    p.add_argument("--no-warm-path", action="store_true")
+    p.add_argument("--s4-landed", default=None, help="the date S4's warm path landed (YYYY-MM-DD)")
+    p.add_argument("--s5-landed", default=None, help="the date S5 landed (YYYY-MM-DD)")
+    p.add_argument("--date", default=None, help="the brief's date, when its file name has no MMDDYY- prefix")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="nightly_run.py", description=__doc__.split("\n\n")[0])
+    ap.add_argument("--root", type=Path, default=None, help="repo checkout holding output/ (default: main checkout)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    r = sub.add_parser("ruling")
+    r.add_argument("action", choices=("add", "supersede"))
+    g = r.add_mutually_exclusive_group(required=True)
+    g.add_argument("--run", type=Path)
+    g.add_argument("--standing", action="store_true")
+    r.add_argument("--standing-file", type=Path, default=None)
+    r.add_argument("--text", required=True)
+    r.add_argument("--tag", default=None)
+    r.add_argument("--id", default=None)
+
+    rs = sub.add_parser("rulings")
+    rs.add_argument("--run", type=Path, default=None)
+    rs.add_argument("--standing-file", type=Path, default=None)
+    rs.add_argument("--tag", default=None)
+    rs.add_argument("--json", action="store_true")
+
+    cb = sub.add_parser("check-brief")
+    cb.add_argument("path", nargs="?", type=Path)
+    cb.add_argument("--print-format", action="store_true")
+    cb.add_argument("--json", action="store_true")
+    _date_flags(cb)
+
+    s = sub.add_parser("state")
+    s.add_argument("--run", type=Path, required=True)
+    s.add_argument("--role", required=True)
+    s.add_argument("--step", required=True, choices=STEPS + ("stopped",))
+    s.add_argument("--route", choices=ROUTES, default=None)
+    s.add_argument("--section", default=None)
+    s.add_argument("--text", default=None)
+    s.add_argument("--decision", default=None)
+    s.add_argument("--final", action="store_true")
+    s.add_argument("--reason", default=None)
+    s.add_argument("--brief", type=Path, default=None)
+    _date_flags(s)
+
+    for name in ("get", "next"):
+        q = sub.add_parser(name)
+        q.add_argument("--run", type=Path, required=True)
+        q.add_argument("--role", required=True)
+        q.add_argument("--json", action="store_true")
+        if name == "get":
+            q.add_argument("--step", choices=STEPS, default=None)
+
+    sp = sub.add_parser("spine")
+    sp.add_argument("--run", type=Path, required=True)
+    sp.add_argument("--role", required=True)
+    sp.add_argument("--text", required=True)
+    sp.add_argument("--standing-file", type=Path, default=None)
+
+    ss = sub.add_parser("spines")
+    ss.add_argument("--run", type=Path, required=True)
+    ss.add_argument("--standing-file", type=Path, default=None)
+
+    st = sub.add_parser("status")
+    st.add_argument("--run", type=Path, required=True)
+    st.add_argument("--log", default=None)
+    st.add_argument("--since", default=None)
+    st.add_argument("--json", action="store_true")
+
+    e = sub.add_parser("end")
+    e.add_argument("--run", type=Path, required=True)
+    e.add_argument("--section", required=True)
+    e.add_argument("--log", default=None)
+
+    pf = sub.add_parser("preflight")
+    pf.add_argument("--brief", type=Path, required=True)
+    pf.add_argument("--org", required=True)
+
+    ev = sub.add_parser("evening")
+    ev.add_argument("--date", required=True)
+    ev.add_argument("--brief", type=Path, required=True)
+    ev.add_argument("--org", required=True)
+    ev.add_argument("--morning", type=Path, default=None)
+    ev.add_argument("--rows-file", type=Path, default=None)
+    return ap
+
+
+COMMANDS = {"ruling": cmd_ruling, "rulings": cmd_rulings, "check-brief": cmd_check_brief, "state": cmd_state,
+            "get": cmd_get, "next": cmd_next, "spine": cmd_spine, "spines": cmd_spines, "status": cmd_status,
+            "end": cmd_end, "preflight": cmd_preflight, "evening": cmd_evening}
+
+
+def main(argv=None) -> int:
+    try:
+        args = build_parser().parse_args(argv)
+    except SystemExit as e:
+        return int(e.code or 0)
+    root = Path(args.root) if args.root else default_root()
+    global _REVIEW_REPO
+    _REVIEW_REPO = root
+    try:
+        return COMMANDS[args.cmd](args, root)
+    except Refused as e:
+        print(str(e), file=sys.stderr)
+        return e.code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
