@@ -1082,6 +1082,13 @@ def test_r5_exa_crash_is_a_failure(monkeypatch, out, rc, err, word):
     assert results == [] and e and word in e
 
 
+def test_r5_exa_crash_names_stderr_last_line(monkeypatch):
+    monkeypatch.setattr(rr.subprocess, "run",
+                        lambda cmd, **kw: _ProcRC("", 1, "Traceback ...\nImportError: no x\n"))
+    _, e = rr.run_exa({"query": "q", "days": 1, "domains": []}, 5, REPO)
+    assert e.endswith("JSONDecodeError: ImportError: no x")
+
+
 def test_r5_exa_crash_keeps_window_and_exits_nonzero(tmp_path, monkeypatch, capsys):
     root = _root(tmp_path)
     monkeypatch.setattr(rr.subprocess, "run", lambda cmd, **kw: _ProcRC("", 1, "boom"))

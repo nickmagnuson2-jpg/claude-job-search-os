@@ -183,13 +183,12 @@ def run_exa(q: dict, num: int, repo_root: Path) -> tuple[list[dict], str | None]
     # exa_search.py prints one JSON object and exits 0, or prints {"error": ...} and exits
     # 1. Anything else (a crash before its JSON, an empty stdout) is a failed query, never
     # an empty success, so the window does not advance over it (Fable r4 F4).
-    if r.returncode != 0 and not (r.stdout or "").strip():
-        tail = (r.stderr or "").strip().splitlines()[-1:] or [""]
-        return [], f"exa_search.py exit {r.returncode} with no JSON: {tail[0][:200]}"
     try:
         payload = json.loads(r.stdout)
     except ValueError as e:
-        return [], f"exa_search.py printed no JSON (exit {r.returncode}): {type(e).__name__}"
+        tail = (r.stderr or "").strip().splitlines()[-1:] or [""]
+        return [], (f"exa_search.py printed no JSON (exit {r.returncode}): "
+                    f"{type(e).__name__}: {tail[0][:200]}")
     if not isinstance(payload, dict):
         return [], f"exa_search.py output is not a JSON object (exit {r.returncode})"
     if payload.get("error"):
@@ -571,7 +570,6 @@ def run(repo_root: Path, today: date, days: int | None = None, max_queries: int 
     policy = location_policy(repo_root)  # before any Exa query: a refusal spends nothing
     check_pipeline(repo_root / "data" / "job-pipeline.md")
     lane_filters(repo_root)
-    read_last_run(repo_root, today)
     prior = os.environ.get(LOCATION_CONFIG_ENV)
     os.environ[LOCATION_CONFIG_ENV] = str(policy)
     try:
@@ -591,7 +589,7 @@ def _run(repo_root: Path, today: date, days: int | None, max_queries: int | None
 
     exa = exa or (lambda q: run_exa(q, num, repo_root))
     boards = boards or Boards()
-    last = read_last_run(repo_root, today)
+    last = read_last_run(repo_root, today)   # refuses before any query (LastRunRefused)
     win, win_src = window_days(last, today, days)
     try:
         goals = (repo_root / "data" / "goals.md").read_text(encoding="utf-8")
