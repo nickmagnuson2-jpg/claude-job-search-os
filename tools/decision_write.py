@@ -627,7 +627,10 @@ def cmd_add(p: dict, a) -> dict:
     if len(set(labels)) != len(labels):
         raise Refusal("duplicate_option", "option labels must be distinct")
     if a.predict not in labels:
-        raise Refusal("bad_prediction", f"--predict must be one of {labels}")
+        m = OPTION_RE.match(a.predict.strip())
+        hint = (f"; pass the label before the colon: --predict {m.group(1)}"
+                if m and m.group(1) in labels else "")
+        raise Refusal("bad_prediction", f"--predict must be one of {labels}{hint}")
     usd = parse_usd(a.cls, a.usd)
     lean = lean_fields(p, a, labels)
 
@@ -1553,12 +1556,17 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--repo-root", default=".")
     sub = ap.add_subparsers(dest="cmd", required=True)
     add = sub.add_parser("add")
-    add.add_argument("--owner", required=True)
-    add.add_argument("--class", dest="cls", required=True)
+    add.add_argument("--owner", required=True,
+                     help="a workstream slug (a file stem in data/workstreams/) or 'org', never a "
+                          "person; see the slugs with: ls data/workstreams/")
+    add.add_argument("--class", dest="cls", required=True,
+                     help=f"one of the codified classes: {', '.join(CLASSES)}")
     add.add_argument("--question", required=True)
     add.add_argument("--option", action="append", default=[])
     add.add_argument("--acts", required=True, help="what the owner will do with the answer")
-    add.add_argument("--predict", required=True, help="the organizer's option label (hidden until resolve)")
+    add.add_argument("--predict", required=True,
+                     help="the organizer's option label, the label before the colon "
+                          "(e.g. 'a' for --option 'a: <text>'); hidden until resolve")
     add.add_argument("--predict-reason", required=True)
     add.add_argument("--usd", default=None, help="spend only: total USD the decision commits, or 'unknown'")
     add.add_argument("--commitment", action="store_true", help="spend only: credits or a subscription")
