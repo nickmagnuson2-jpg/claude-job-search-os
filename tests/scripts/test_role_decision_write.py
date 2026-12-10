@@ -199,7 +199,7 @@ def test_marks_on_another_date_do_not_count(root):
 
 @pytest.mark.parametrize("bad", ["2026-13-01", "12/10/2026", "", "2026-12-1x"])
 def test_bad_date_refused(root, bad):
-    with pytest.raises(rdw.Refused, match="date"):
+    with pytest.raises(rdw.Refused, match="YYYY-MM-DD, got"):
         rdw.table(root, bad)
 
 
@@ -304,7 +304,7 @@ def test_bad_date_refused_on_decide_and_export(root, cmd):
     rdw.table(root, DATE)
     call = (lambda: rdw.decide(root, "2026-02-30", 1, "apply", "yes")) if cmd == "decide" \
         else (lambda: rdw.export(root, "2026-02-30"))
-    with pytest.raises(rdw.Refused, match="date"):
+    with pytest.raises(rdw.Refused, match="YYYY-MM-DD, got"):
         call()
 
 
