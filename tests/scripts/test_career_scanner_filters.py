@@ -522,7 +522,7 @@ def test_closed_entries_degrade_to_empty_without_a_pipeline(tmp_path):
 
 
 def test_a_role_matching_a_closed_row_is_tagged_not_dropped(tmp_path):
-    """362.F4: a role Nick already rejected came back with no sign it had been closed."""
+    """362.F4: a role the owner already rejected came back with no sign it had been closed."""
     from tools.career_scanner.dedup import load_closed_entries, tag_previously_closed
     roles = [_role(title="Deployment Strategist"), _role(title="Project Coordinator"),
              _role(company="Beacon", title="Ops Lead")]

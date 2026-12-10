@@ -1,8 +1,8 @@
-"""Target titles have one source, goals are fresh, and the tools accept what Nick advertises.
+"""Target titles have one source, goals are fresh, and the tools accept what the owner advertises.
 
 target-drift-1106 (2026-11-06). Spec: output/infra-backlog/110626-target-drift-spec.md.
 A thesis refresh updated goals.md and LinkedIn but none of the tools that read them: the
-scorer kept reading a superseded role list, and the fetch filters cut half the titles Nick
+scorer kept reading a superseded role list, and the fetch filters cut half the titles the owner
 advertises.
 """
 import json
