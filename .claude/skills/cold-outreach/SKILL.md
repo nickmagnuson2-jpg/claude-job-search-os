@@ -213,6 +213,13 @@ The pre-August flow, where the agent chose the spine and wrote the message in on
 **The Outreach Brief — deliberately stops where the writing starts.** No subject line, no opener, no
 sentences to edit. Anything the user could paste is a violation of this step.
 
+**Warm path** (unnumbered, so items 1-8 keep their numbers): the Brief's first section after any Gate
+section, as the heading `## Warm path`, holding the verbatim text output of
+`PYTHONIOENCODING=utf-8 python3 tools/warm_path.py "<Company>" --name "<Recipient>"`. Its first line is
+the tool's header `Warm path for ...: N hits`, and it always carries the tool's `scope:` lines (one per source), so a Brief
+never says "no warm path" without naming what was searched. A hit is a lead to judge, not a tie: say in
+one line whether it is a usable intro.
+
 1. **Company** — what they do, stage, and **the one thing that changed recently**. This is the why-now
    and it is the beat most often missing (an earlier email had several recent, citable company events available
    and used none of them).
