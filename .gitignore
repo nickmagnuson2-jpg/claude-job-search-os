@@ -138,6 +138,7 @@ tools/.pii-manual-additions.txt
 
 # Gmail label IDs — account-specific identifiers, never commit.
 tools/.gmail-labels.conf
+tools/.clay.conf
 
 # Owner identity (live email address; the public name is compiled in as the default)
 tools/.owner-identity.txt

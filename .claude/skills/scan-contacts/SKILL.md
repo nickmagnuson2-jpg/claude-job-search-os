@@ -3,7 +3,7 @@ name: scan-contacts
 description: Find contacts at a target company and rank them for outreach — uses Exa search (no LinkedIn login) + a session-side evidence gate and ranking by role proximity, warm-tie, reachability, and personalization surface
 argument-hint: "<company-name> [count]"
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Bash(*)
+allowed-tools: Read(*), Glob(data/*), Bash(*), mcp__claude_ai_Clay__run_subroutine, mcp__claude_ai_Clay__get-task-context
 ---
 
 # Scan Contacts — Exa-based Outreach Target Finder
@@ -129,6 +129,20 @@ Rank | Name | Role | Prox | Warm | Reach | Pers | **Total** | LinkedIn
 
 Then the **Top 3**, each with one line on *why* they rank high AND their
 `evidence` quote (proof of current employment). Note the top `overall`.
+
+### Step 5b: Warm path and work emails for the top 3
+
+**Warm path, one command:** `PYTHONIOENCODING=utf-8 python3 tools/warm_path.py "<Company>" --name "<Name 1>" --name "<Name 2>" --name "<Name 3>"`.
+Show its output as printed, `scope:` lines included; a "no warm path" claim without those lines is not made.
+
+**Emails, at most 3 Clay lookups per role (the top 3 only), and only on the user's yes** ("Look up work
+emails for the top 3 in Clay?"): for each person, print the call with
+`PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py args --name "<Full Name>" --domain <company domain> --company "<Company Name>" --linkedin <profile URL>`
+(it reads the subroutine id from the gitignored `tools/.clay.conf` and refuses when it is missing, and refuses a missing name, domain or company name), pass that object to `run_subroutine` unchanged, poll
+`get-task-context` every 20 seconds, at most 6 polls, then record the outcome with
+`PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py record --folder output/<slug> --company "<Company>" --name "<Full Name>" --task <task id> (--email <address> | --none)`.
+`output/<slug>/` must already exist; if it does not, show the result and skip the record. No result is
+"no verified email" plus the LinkedIn route. Never build an address from a domain pattern.
 
 ### Step 6: Record the options in the company note (not networking)
 

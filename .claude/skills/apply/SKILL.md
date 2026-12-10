@@ -3,7 +3,7 @@ name: apply
 description: Research a role end to end and produce the outreach that actually gets sent - dossier, then the people, then a cold-outreach brief for the hiring manager, then a CV seeded with all of it. Cover letter only when the application demands one.
 argument-hint: "<job-url-or-jd> [context] [--cover-letter] [--no-deep-review] [--skip-research]"
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Glob(framework/*), Glob(plugins/*), Write(output/**), Bash(PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py:*), Bash(curl -s https://jobs.ashbyhq.com/api/non-user-graphql*), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*)
+allowed-tools: Read(*), Glob(data/*), Glob(framework/*), Glob(plugins/*), Write(output/**), Bash(PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py:*), Bash(curl -s https://jobs.ashbyhq.com/api/non-user-graphql*), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/warm_path.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py:*), mcp__claude_ai_Clay__run_subroutine, mcp__claude_ai_Clay__get-task-context
 ---
 
 # Apply — Research First, Outreach Second, CV Last
@@ -109,14 +109,29 @@ The dossier's people section is the starting point, not the answer. Determine sp
    available and it expires.
 2. **Who else is a legitimate door?** A vertical lead, a functional peer already in the seat, someone with a
    shared institution. Rank by whether they can actually decide, not by how reachable they are.
-3. **Check `data/networking.md` and `data/people/` for existing ties** before treating anyone as cold. Use an
-   explicit grep; a matcher's negative is an absence assertion.
+3. **Check for existing ties with one command** before treating anyone as cold:
+   `PYTHONIOENCODING=utf-8 python3 tools/warm_path.py "<Company>" --name "<Person>" ...`. It searches
+   `data/networking.md`, every `data/people/*.md` and the newest LinkedIn `Connections.csv` (Company and
+   name columns), whole-word, and prints one `scope:` line per source with its size. Its output goes into the
+   Outreach Brief's `## Warm path` section verbatim; "no warm path" is only ever stated with those scope lines.
 4. **Verify every person fact against a primary source.** Agent-drip entries in `data/inbox.md` are
    unreviewed and have been wrong: on 2026-08-17 a scan stamped the company HQ onto two people who were
    actually eight time zones away, and both sat unquestioned until checked.
-5. **Find the contact route.** If email, establish the domain pattern from a public source rather than
-   guessing blind, and tell the user the confidence and the fallback. If the person named a channel themselves
-   ("message me"), that channel wins.
+5. **Find the contact route.** If the person named a channel themselves ("message me"), that channel wins.
+   Otherwise an email comes from exactly one of two sources, at most 3 Clay lookups per role (the top 3
+   hiring-side people):
+   - **Clay Work Email waterfall.** For each person, print the call with
+     `PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py args --name "<Full Name>" --domain <company domain> --company "<Company Name>" --linkedin <profile URL>`
+     (it reads the subroutine id from the gitignored `tools/.clay.conf` and refuses when it is missing, and refuses a missing name, domain or company name, the field the 2026-12-09 calls failed on), pass that
+     object to `run_subroutine` unchanged, then poll `get-task-context` every 20 seconds, at most 6 polls.
+     Record every outcome:
+     `PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py record --folder output/<slug> --company "<Company>" --name "<Full Name>" --task <task id> --email <address>`,
+     or `--none` in place of `--email` when the waterfall returns nothing or the task fails. A failed lookup
+     is recorded as failed.
+   - **An address the person published themselves** (their own site, a package manifest, a post), recorded
+     with `--self-published <URL>` in place of `--task`.
+   No result means "no verified email" plus the LinkedIn route. Never build an address from a domain pattern;
+   the recorder refuses an address with no Clay task and no published URL.
 
 **If no named person can be found**, say so plainly and ask the user whether to submit cold or hold. Do not
 default to submitting into a portal because the research was inconclusive.
@@ -289,7 +304,7 @@ Use `tools/pipe_write.py` (never Edit — rows exceed the Edit-safe length).
 [stage, and the follow-up date]
 
 ### Open
-[Anything unresolved, stated plainly. Guessed email addresses, unverified facts, untested changes.]
+[Anything unresolved, stated plainly. People with no verified email (recorded `--none`), unverified facts, untested changes.]
 ```
 
 ## Edge cases
