@@ -39,6 +39,7 @@ import re
 import subprocess
 import sys
 from datetime import date
+from itertools import dropwhile
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -86,9 +87,7 @@ def family_titles(goals_text: str) -> dict[str, list[str]]:
         body = re.split(r"\.(?:\s|$)", body, maxsplit=1)[0]
         titles = []
         for item in re.split(r",|\bor\b", body):
-            words = item.split()
-            while words and words[0].lower() in _LEAD_WORDS:
-                words.pop(0)
+            words = list(dropwhile(lambda w: w.lower() in _LEAD_WORDS, item.split()))
             if "role" in [w.lower() for w in words]:
                 words = words[:[w.lower() for w in words].index("role")]
             t = " ".join(words).strip()
@@ -486,22 +485,19 @@ def run(repo_root: Path, today: date, days: int | None = None, max_queries: int 
                                          today=today.isoformat())
     s["goals_stale"] = ctx.get("goals_stale")
 
-    # Conservation: every unique posting and every newsletter string lands in one bucket.
-    research_in = s["unique_postings"]
-    research_out = (s["unresolved_company"] + s["dead"] + s["fetch_failed"]
-                    + (len(found) - len(news["roles"])))
-    s["conservation_ok"] = research_in == research_out
-    if s["conservation_ok"]:
-        s["scope_lines"] = [
-            format_line(f"unique postings from {s['queries_run']} of {planned} planned Exa "
-                        "queries", research_in, s["live"] + s["other_host"],
-                        {"company not resolvable from the result title": s["unresolved_company"],
-                         "posting gone from its board": s["dead"],
-                         "board fetch failed": s["fetch_failed"]}),
-            format_line("found roles at the gates (research and newsletter)", len(found),
-                        s["to_queue"], {f"cut: {k}": v for k, v in s["cut"].items()}),
-            news["summary"]["scope"], news["summary"]["strings_scope"]]
-    ok = s["queries_failed"] == 0 and bool(titles) and s["conservation_ok"]
+    # Conservation is format_line's job: it raises ValueError when population != included +
+    # excluded, so a posting dropped without being counted fails the run before the window
+    # advances (the queue write above has already kept every role that passed).
+    s["scope_lines"] = [
+        format_line(f"unique postings from {s['queries_run']} of {planned} planned Exa "
+                    "queries", s["unique_postings"], s["live"] + s["other_host"],
+                    {"company not resolvable from the result title": s["unresolved_company"],
+                     "posting gone from its board": s["dead"],
+                     "board fetch failed": s["fetch_failed"]}),
+        format_line("found roles at the gates (research and newsletter)", len(found),
+                    s["to_queue"], {f"cut: {k}": v for k, v in s["cut"].items()}),
+        news["summary"]["scope"], news["summary"]["strings_scope"]]
+    ok = s["queries_failed"] == 0 and bool(titles)
     s["last_run_written"] = ok
     if ok:
         state = {"last_success": today.isoformat(),

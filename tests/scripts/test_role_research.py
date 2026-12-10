@@ -228,7 +228,7 @@ def test_run_counts_and_queue(tmp_path):
     assert (s["live"], s["dead"], s["fetch_failed"]) == (3, 1, 1)
     assert s["cut"]["title"] == 1 and s["cut"]["location"] == 1
     assert s["to_queue"] == 2 and s["queue"]["added"] == 2
-    assert s["conservation_ok"] is True and s["last_run_written"] is True
+    assert s["last_run_written"] is True
     assert s["scope_lines"][0].startswith("scope: unique postings from 2 of 28 planned")
     assert "population 7 | included 4" in s["scope_lines"][0]
     assert "population 4 | included 2" in s["scope_lines"][1]
