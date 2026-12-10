@@ -338,6 +338,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `rederivation_log.py` | the ledger of things we rebuilt that already existed. |
 | `render_slides.py` | Render each .slide in a deck HTML to its own PNG, one page per file. |
 | `replay_coverage.py` | say which command shapes a hook replay actually measured. |
+| `role_decision_write.py` | the daily apply/skip/outreach table of every queued role for /standup: `table`, `decide` (records the owner's words in `data/role-decisions.jsonl`, acks the row by key), `export` (apply-rows/1 for the nightly brief). |
 | `role_queue_read.py` | read the career-scan role queue for /standup. |
 | `run_metrics.py` | rebuild one run's metrics from Claude Code session transcripts. |
 | `scan_commit_messages.py` | scan the messages of unpushed commits for denylisted names (`commit_msg_pii_guard.judge`); `/audit-pii` Step 1c runs it and feeds `--messages-out` to the semantic pass. Exit 2 names the commit sha; 1 when it cannot scan. |
