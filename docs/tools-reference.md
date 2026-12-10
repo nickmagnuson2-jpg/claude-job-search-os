@@ -339,7 +339,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `render_slides.py` | Render each .slide in a deck HTML to its own PNG, one page per file. |
 | `replay_coverage.py` | say which command shapes a hook replay actually measured. |
 | `role_queue_read.py` | read the career-scan role queue for /standup. |
-| `role_research.py` | nightly research job (04:30, optional plist): Exa searches for goals.md Family A/B titles per site group, live check through the ATS parsers, the scan's title, location and pipeline gates, new Ali Rohde editions; survivors enter the role queue with a `source` through `scanner.add_found_roles`. `--today` required; `--repo-root`, `--days`, `--max-queries`. |
+| `role_research.py` | nightly research job (04:30, optional plist): Exa searches for goals.md Family A/B titles per site group, live check through the ATS parsers, the scan's title, location and pipeline gates, new Ali Rohde editions; survivors enter the role queue with a `source` through `scanner.add_found_roles`. `--today` required; `--repo-root`, `--days`, `--max-queries`, `--num` (results per Exa query, default 10, max 25). |
 | `run_metrics.py` | rebuild one run's metrics from Claude Code session transcripts. |
 | `scan_commit_messages.py` | scan the messages of unpushed commits for denylisted names (`commit_msg_pii_guard.judge`); `/audit-pii` Step 1c runs it and feeds `--messages-out` to the semantic pass. Exit 2 names the commit sha; 1 when it cannot scan. |
 | `schema_guard.py` | Shared column-schema guard for positional markdown-table parsers. |
