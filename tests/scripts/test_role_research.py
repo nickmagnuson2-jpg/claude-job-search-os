@@ -673,6 +673,20 @@ def test_window_advances_only_when_every_query_ran(tmp_path, cap, advances):
         assert last["last_success"] == "2026-12-09"
 
 
+# (--max-queries) a run that searched less than the plan leaves an existing last-run as it was
+@pytest.mark.parametrize("cap", [pytest.param(0, id="zero"), pytest.param(1, id="one")])
+def test_truncated_run_leaves_existing_last_run_byte_identical(tmp_path, cap):
+    root = _root(tmp_path)
+    path = root / rr.LAST_RUN_REL
+    path.parent.mkdir(parents=True)
+    path.write_text('{"last_success": "2026-12-01", "last_alirohde_edition": 280}', encoding="utf-8")
+    before = path.read_bytes()
+    s, calls = _run(root, max_queries=cap)
+    assert len(calls) == cap and s["queries_planned"] == 28 and s["queries_run"] == cap
+    assert s["window_days"] == 8 and s["last_run_written"] is False
+    assert path.read_bytes() == before
+
+
 def test_main_usage_messages(capsys):
     assert rr.main(["--today", "bad"]) == 2
     assert "--today is not YYYY-MM-DD" in capsys.readouterr().err
