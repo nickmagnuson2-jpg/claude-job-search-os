@@ -178,3 +178,60 @@ def test_research_write_between_scan_load_and_save_survives(tmp_path, monkeypatc
     seen = dedup.load_seen(tmp_path)
     assert "https://jobs.example/1" in seen, "the research write was lost by the scan's save"
     assert "https://jobs.example/scan" in seen
+
+
+def test_no_context_given_loads_it_from_the_repo(tmp_path, monkeypatch):
+    """add_found_roles with no scoring_ctx loads it from repo_root, so the score is still set."""
+    from tools.career_scanner import scorer
+    seen_roots = []
+    monkeypatch.setattr(scorer, "load_scoring_context",
+                        lambda root, today=None: seen_roots.append(root) or _ctx(stale=False))
+    monkeypatch.setattr(scorer, "score_role", lambda role, ctx: 7)
+    _seed_queue(tmp_path, [])
+    scanner.add_found_roles(tmp_path, [_role(1)], today="2026-12-09")
+    assert seen_roots == [tmp_path]
+    assert _queue(tmp_path)["new"][0]["score"] == 7
+
+
+# (role in, the missing keys reported)
+REFUSED_CASES = [
+    pytest.param(_role(1, source=""), ["source"], id="refused-names-source"),
+    pytest.param(_role(1, title="", url=""), ["title", "url"], id="refused-names-two-keys"),
+]
+
+
+@pytest.mark.parametrize("role,missing", REFUSED_CASES)
+def test_refused_detail_names_url_and_missing_keys(tmp_path, role, missing):
+    _seed_queue(tmp_path, [])
+    out = scanner.add_found_roles(tmp_path, [role], scoring_ctx=_ctx(stale=True),
+                                  today="2026-12-09")
+    assert out["refused_detail"] == [{"url": role.get("url", ""), "missing": missing}]
+
+
+def test_nothing_added_writes_nothing(tmp_path, monkeypatch):
+    """A call that adds no role writes neither the queue nor the seen-set."""
+    _seed_queue(tmp_path, [_role(1, source="scan")])
+    writes = []
+    monkeypatch.setattr(scanner, "write_queue_payload", lambda *a, **k: writes.append("queue"))
+    monkeypatch.setattr(dedup, "save_seen", lambda *a, **k: writes.append("seen"))
+    out = scanner.add_found_roles(tmp_path, [_role(1), _role(2, source="")],
+                                  scoring_ctx=_ctx(stale=True), today="2026-12-09")
+    assert out["added"] == 0 and writes == []
+
+
+# (pending before, roles added, pending_overflow after); PENDING_WARN_AT is the threshold
+OVERFLOW_CASES = [
+    pytest.param(0, 1, False, id="far-below-threshold"),
+    pytest.param(scanner.PENDING_WARN_AT - 1, 1, False, id="lands-exactly-on-threshold"),
+    pytest.param(scanner.PENDING_WARN_AT, 1, True, id="one-past-threshold"),
+]
+
+
+@pytest.mark.parametrize("before,adds,overflow", OVERFLOW_CASES)
+def test_pending_overflow_follows_the_threshold(tmp_path, before, adds, overflow):
+    _seed_queue(tmp_path, [_role(1000 + i, source="scan") for i in range(before)])
+    scanner.add_found_roles(tmp_path, [_role(i) for i in range(1, adds + 1)],
+                            scoring_ctx=_ctx(stale=True), today="2026-12-09")
+    q = _queue(tmp_path)
+    assert len(q["new"]) == before + adds
+    assert q["pending_overflow"] is overflow
