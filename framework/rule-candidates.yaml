@@ -911,4 +911,79 @@ candidates:
     promoted: no
     rejected: no
 
+  - id: C038
+    rule: >
+      When the problem statement is locked (D1), name two readers: the principal evaluator (who decides the hire, whether they will be in the room, and which hiring question they are answering) and the audience presented to (who is in the room and which role each plays, including an interviewer playing the client).
+    source: post_hoc
+    source_detail: "Owner review 2026-12 of a take-home post-mortem (a take-home engagement; private findings file, not in this repo)."
+    why_it_matters: >
+      In the recorded case the person who decided was not in the room and received only the deck; the build had listed them as a reader without asking whether they would be present. When the evaluator also plays the client, one person grades both the client answer and the hire.
+    occurrences: 1
+    first_seen: 2026-12-10
+    last_seen: 2026-12-10
+    target_tier: analysis-method
+    falsification: {attempted: no, by: null, counter_case: null, survived: null}
+    promoted: no
+    rejected: no
+
+  - id: C039
+    rule: >
+      A gap the evaluator is known to weigh (from the posting or the dossier) gets one specific proof written into the artifact itself, on a slide or in the sent document, not only in a talk track or cheat sheet. Keep it to one line or one sidebar so the artifact stays on the brief.
+    source: post_hoc
+    source_detail: "Owner review 2026-12 of a take-home post-mortem (a take-home engagement; private findings file, not in this repo)."
+    why_it_matters: >
+      In the recorded case the experience gap was known before the build started, the deck held no evidence of the owner's own experience, none of the three prepared proofs was told in the room, and the outcome cited a known gap.
+    occurrences: 1
+    first_seen: 2026-12-10
+    last_seen: 2026-12-10
+    target_tier: analysis-method
+    falsification: {attempted: no, by: null, counter_case: null, survived: null}
+    promoted: no
+    rejected: no
+
+  - id: C040
+    rule: >
+      The pre-room prediction also names the likeliest reason for a no that the method cannot change (for example, a stated experience requirement). When the outcome arrives, grade the artifact's quality separately from the fit result, so a strong take-home is recorded as strong even when the answer is a fit no, and the method is not rewritten after a fit rejection.
+    source: post_hoc
+    source_detail: "Owner review 2026-12 of a take-home post-mortem (a take-home engagement; private findings file, not in this repo)."
+    why_it_matters: >
+      In the recorded case the outcome gave a fit reason and no comment on the work. The build could separate the two only because it had written down in advance what would change the method; it had not written down the fit risk it already held.
+    occurrences: 1
+    first_seen: 2026-12-10
+    last_seen: 2026-12-10
+    target_tier: analysis-method
+    falsification: {attempted: no, by: null, counter_case: null, survived: null}
+    promoted: no
+    rejected: no
+
+  - id: C041
+    rule: >
+      Every fix names its source: the file and line, data cell, or quote the corrected claim traces to. A fix that names no source is not closed, whatever the reviewer's flagged wording now says.
+    source: post_hoc
+    source_detail: "Owner review 2026-12 of a take-home post-mortem (a take-home engagement; private findings file, not in this repo)."
+    why_it_matters: >
+      In the recorded case an answer that was wrong in substance survived a fix because the fix matched the flagged wording, not the question; a named source would have shown the claim still had none.
+    occurrences: 1
+    first_seen: 2026-12-10
+    last_seen: 2026-12-10
+    target_tier: analysis-method
+    falsification: {attempted: no, by: null, counter_case: null, survived: null}
+    promoted: no
+    rejected: no
+
+  - id: C042
+    rule: >
+      A fit risk does not cap the quality of the work; it caps the owner's judgment calls. Every build step that needs no owner judgment runs automated at full quality; the owner is asked only for the judgment calls that are his. A stated time budget is a target, not a limit.
+    source: post_hoc
+    source_detail: "Owner review 2026-12 of a take-home post-mortem (a take-home engagement; private findings file, not in this repo)."
+    why_it_matters: >
+      Owner ruling 2026-12: do every take-home at the highest quality regardless of fit, and reduce the judgment asked of him rather than the effort spent. The recorded build ran many steps and several review rounds; the question raised was whether that effort was owed, and the owner's answer was that effort is fine and judgment load is what to cap.
+    occurrences: 1
+    first_seen: 2026-12-10
+    last_seen: 2026-12-10
+    target_tier: workflow
+    falsification: {attempted: no, by: null, counter_case: null, survived: null}
+    promoted: no
+    rejected: no
+
 demotion_candidates: []
