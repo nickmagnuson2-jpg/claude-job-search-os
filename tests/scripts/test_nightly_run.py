@@ -822,10 +822,38 @@ def test_preflight_runs_morning_too(capsys, root, run, monkeypatch):
     monkeypatch.setattr(nr, "_brief_gate", lambda path, org: seen.append(Path(path).name) or
                         (["morning refused after 12:00"] if Path(path).name == "morning.md" else []))
     (run / "brief.md").write_text("x")
-    (run / "morning.md").write_text("y")
+    (run / "morning.md").write_text("Organizer: **o**\n" + nr.NIGHTLY_LINE + "; phase morning\n\n## Sections\n")
     code, out, err = call(capsys, "--root", root, "preflight", "--brief", run / "brief.md", "--org", "o")
     assert seen == ["brief.md", "morning.md"]
     assert code == 1 and "morning.md" in out + err and "morning refused after 12:00" in out + err
+
+
+@pytest.mark.parametrize("morning,checked", [
+    (None, ["brief.md"]),
+    ("# notes, not a brief\n", ["brief.md"]),
+    ("x\n\n## Sections\n" + "Generated-from: framework/templates/nightly-applications-brief.md\n", ["brief.md"]),
+    ("Generated-from: framework/templates/nightly-applications-brief.md; phase morning\n", ["brief.md", "morning.md"]),
+    ("Generated-from: framework/templates/overnight-brief.md\n", ["brief.md"]),
+])
+def test_preflight_checks_only_a_nightly_morning(capsys, root, run, monkeypatch, morning, checked):
+    seen = []
+    monkeypatch.setattr(nr, "_run", fake_probes())
+    monkeypatch.setattr(nr, "_brief_gate", lambda path, org: seen.append(Path(path).name) or [])
+    (run / "brief.md").write_text("x")
+    if morning is not None:
+        (run / "morning.md").write_text(morning)
+    call(capsys, "--root", root, "preflight", "--brief", run / "brief.md", "--org", "o")
+    assert seen == checked
+
+
+def test_brief_gate_reads_the_root_ledger(monkeypatch, capsys, root, run):
+    import launch_swarm
+    seen = {}
+    monkeypatch.setattr(launch_swarm, "brief_check", lambda path, org, **k: seen.update(k) or [])
+    monkeypatch.setattr(nr, "_run", fake_probes())
+    (run / "brief.md").write_text("x")
+    call(capsys, "--root", root, "preflight", "--brief", run / "brief.md", "--org", "o")
+    assert seen.get("ledger_root") == root
 
 
 def test_preflight_missing_brief(capsys, root, run):

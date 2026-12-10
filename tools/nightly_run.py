@@ -896,9 +896,21 @@ def _run(cmd: list, timeout: int = 60) -> tuple[int, str]:
         return 127, str(e)
 
 
+NIGHTLY_LINE = "Generated-from: framework/templates/nightly-applications-brief.md"
+
+
+def is_nightly(path: Path) -> bool:
+    """A brief generated from the nightly template: S1's Generated-from line in the run-level
+    block (above the first '## ' heading)."""
+    head = Path(path).read_text(encoding="utf-8").split("\n## ", 1)[0]
+    return any(ln.startswith(NIGHTLY_LINE) for ln in head.splitlines())
+
+
 def _brief_gate(path, org: str) -> list:
     import launch_swarm
-    return list(launch_swarm.brief_check(Path(path), org))
+    # The ledger is the main checkout's (root), also when this runs from a worktree: the
+    # 2026-12-09 real-data preflight from a worktree read that worktree's empty ledger.
+    return list(launch_swarm.brief_check(Path(path), org, ledger_root=_REVIEW_REPO))
 
 
 def _preflight(brief: Path, org: str) -> list:
@@ -906,8 +918,8 @@ def _preflight(brief: Path, org: str) -> list:
     beside it), a logged-in desktop, AC power, no system sleep, and a calendar read."""
     brief = Path(brief)
     probs = []
-    files = [brief] + ([brief.parent / "morning.md"]
-                       if brief.name != "morning.md" and (brief.parent / "morning.md").is_file() else [])
+    m = brief.parent / "morning.md"
+    files = [brief] + ([m] if brief.name != "morning.md" and m.is_file() and is_nightly(m) else [])
     for f in files:
         for g in _brief_gate(f, org):
             probs.append(f"[launch gate] {f.name}: {g}")
@@ -926,7 +938,10 @@ def _preflight(brief: Path, org: str) -> list:
     elif m.group(1) != "0" and "prevented by" not in m.group(2):
         probs.append(f"[sleep] system sleep is {m.group(1)} min and nothing prevents it; "
                      f"set it to 0 on AC power or keep caffeinate running")
-    rc, out = _run([sys.executable, str(TOOLS / "calendar_fetch.py"), "--days", "1"], timeout=120)
+    # The root's copy: its token is gitignored and lives beside the main checkout's tools/,
+    # so a worktree's copy reports "no calendar token" (real-data preflight, 2026-12-09 17:24).
+    cal = (_REVIEW_REPO or REPO_ROOT) / "tools" / "calendar_fetch.py"
+    rc, out = _run([sys.executable, str(cal), "--days", "1"], timeout=120)
     if rc != 0:
         last = (out.strip().splitlines() or ["no output"])[-1]
         probs.append(f"[calendar] tools/calendar_fetch.py --days 1 exited {rc}: {last[:160]}")
