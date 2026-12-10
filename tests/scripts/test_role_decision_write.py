@@ -404,3 +404,59 @@ SHAPE_CASES = [
 @pytest.mark.parametrize("doc,frag", SHAPE_CASES)
 def test_validate_shapes(doc, frag):
     assert any(frag in p for p in rdw.validate_apply_rows(doc))
+
+
+# --- Codex r1 F1: a table rewrite interleaved with decide (org ruling: fix, 2026-12-09) ---
+
+def test_table_rewrite_and_decide_are_serialized(root, monkeypatch):
+    """The reproduction: a second table run pauses inside its queue read while decide marks
+    row 1. Before the fix the mark landed, the paused table then froze the shortened queue
+    (old row 2 became row 1) and export sent the mark with the wrong role. Now decide waits
+    for the table run to finish and marks the row the finished table holds."""
+    import threading
+    rdw.table(root, DATE)
+    real_read = rdw.read_queue
+    entered, release = threading.Event(), threading.Event()
+
+    def paused_read(*a, **k):
+        out = real_read(*a, **k)
+        entered.set()
+        release.wait(5)
+        return out
+    monkeypatch.setattr(rdw, "read_queue", paused_read)
+    errors = []
+    t_table = threading.Thread(target=lambda: rdw.table(root, DATE))
+    t_table.start()
+    assert entered.wait(5)
+
+    def mark():
+        try:
+            rdw.decide(root, DATE, 1, "apply", "apply, strong fit")
+        except Exception as exc:  # pragma: no cover - reported below
+            errors.append(exc)
+    t_decide = threading.Thread(target=mark)
+    t_decide.start()
+    t_decide.join(0.5)
+    assert t_decide.is_alive(), "decide must wait for the table run holding the lock"
+    release.set()
+    t_table.join(5)
+    t_decide.join(5)
+    assert not errors
+    rec = _records(root)[0]
+    frozen = json.loads((root / rdw.day_dir_rel(DATE) / "decision-table.json").read_text())
+    assert frozen["rows"][0]["role_key"] == rec["role_key"]
+    rdw.export(root, DATE)
+    doc = json.loads((root / rdw.day_dir_rel(DATE) / "apply-rows.json").read_text())
+    assert [r["url"] for r in doc["rows"]] == [rec["role_key"]]
+
+
+def test_export_refuses_a_mark_whose_role_left_its_row(root):
+    rdw.table(root, DATE)
+    rdw.decide(root, DATE, 1, "apply", "yes")
+    p = root / rdw.day_dir_rel(DATE) / "decision-table.json"
+    frozen = json.loads(p.read_text())
+    frozen["rows"][0]["role_key"] = "https://jobs.example/other"
+    p.write_text(json.dumps(frozen))
+    with pytest.raises(rdw.Refused, match="table changed under the mark"):
+        rdw.export(root, DATE)
+    assert not (root / rdw.day_dir_rel(DATE) / "apply-rows.json").exists()

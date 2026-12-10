@@ -118,26 +118,38 @@ def _cell(value) -> str:
     return str(value).replace("|", "\\|").replace("\n", " ")
 
 
+def _ledger_lock(root: Path):
+    """The one lock over the ledger AND the frozen table. table holds it across its
+    no-marks check, the queue read and the frozen write; decide holds it across reading
+    the frozen row and appending the mark. Without it a second table run interleaved with
+    a decide renumbered the frozen rows after the mark was recorded, and export attached
+    the mark to the next role (Codex r1 F1, reproduced)."""
+    path = root / DECISIONS_REL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return inbox_lock.file_lock(path)
+
+
 def table(root: Path, day: str) -> dict:
     _check_date(day)
-    if _marks_for(root, day):
-        raise Refused(f"marks are already recorded for {day}; rewriting the table would "
-                      f"renumber its rows under them")
-    q = read_queue(root, all_rows=True)
-    if not q.get("exists"):
-        raise Refused(f"role queue unavailable: {q.get('reason')}")
-    rows = []
-    for n, r in enumerate(q["roles"], 1):
-        row = {"n": n}
-        for f in FROZEN_FIELDS[1:]:
-            row[f] = r.get(f)
-        for f in DISPLAY_FIELDS:
-            row[f] = r.get(f)
-        rows.append(row)
-    frozen = {"schema": "decision-table/1", "date": day, "scanned_at": q.get("scanned_at"),
-              "order": q.get("order"), "rows": rows}
     out_dir = root / day_dir_rel(day)
-    _atomic_write(out_dir / "decision-table.json", json.dumps(frozen, indent=2) + "\n")
+    with _ledger_lock(root):
+        if _marks_for(root, day):
+            raise Refused(f"marks are already recorded for {day}; rewriting the table would "
+                          f"renumber its rows under them")
+        q = read_queue(root, all_rows=True)
+        if not q.get("exists"):
+            raise Refused(f"role queue unavailable: {q.get('reason')}")
+        rows = []
+        for n, r in enumerate(q["roles"], 1):
+            row = {"n": n}
+            for f in FROZEN_FIELDS[1:]:
+                row[f] = r.get(f)
+            for f in DISPLAY_FIELDS:
+                row[f] = r.get(f)
+            rows.append(row)
+        frozen = {"schema": "decision-table/1", "date": day, "scanned_at": q.get("scanned_at"),
+                  "order": q.get("order"), "rows": rows}
+        _atomic_write(out_dir / "decision-table.json", json.dumps(frozen, indent=2) + "\n")
 
     lines = [f"# Roles to decide, {day}", "",
              f"{len(rows)} roles waiting, ordered by {q.get('order')}. Reply with row numbers "
@@ -169,18 +181,18 @@ def table(root: Path, day: str) -> dict:
 def decide(root: Path, day: str, n: int, decision: str, words: str,
            supersede: bool = False) -> dict:
     _check_date(day)
-    frozen = _frozen(root, day)
     if decision not in DECISIONS:
         raise Refused(f"decision must be one of {', '.join(DECISIONS)}, got {decision!r}")
     if not isinstance(words, str) or not words.strip():
         raise Refused("words are required: record the owner's own words for the mark")
-    by_n = {r["n"]: r for r in frozen["rows"]}
-    if n not in by_n:
-        raise Refused(f"row {n} is not in the {day} table (rows 1-{len(by_n)})")
-    row = by_n[n]
     path = root / DECISIONS_REL
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with inbox_lock.file_lock(path):
+    with _ledger_lock(root):
+        # The frozen row is read under the lock, so the role_key recorded is the one the
+        # table holds when the mark lands, never one a concurrent table run replaced.
+        by_n = {r["n"]: r for r in _frozen(root, day)["rows"]}
+        if n not in by_n:
+            raise Refused(f"row {n} is not in the {day} table (rows 1-{len(by_n)})")
+        row = by_n[n]
         prior = _marks_for(root, day).get(n)
         if prior and not supersede:
             raise Refused(f"row {n} already marked {prior['decision']!r}; pass --supersede "
@@ -211,6 +223,10 @@ def export(root: Path, day: str) -> dict:
         m = marks.get(r["n"])
         if not m:
             continue
+        if m.get("role_key") != r.get("role_key"):
+            raise Refused(f"{DECISIONS_REL}: the mark on row {r['n']} of {day} is for "
+                          f"{m.get('role_key')!r} but the table's row {r['n']} is "
+                          f"{r.get('role_key')!r}; the table changed under the mark")
         if m.get("decision") not in DECISIONS:
             raise Refused(f"{DECISIONS_REL}: row {r['n']} of {day} has decision "
                           f"{m.get('decision')!r}; fix the ledger line")
