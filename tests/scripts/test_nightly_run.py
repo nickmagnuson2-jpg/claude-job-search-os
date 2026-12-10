@@ -1073,13 +1073,18 @@ def test_check_brief_names_the_right_heading(text, key, heading, needle):
     (["--print-format", "--no-warm-path", "--s4-landed", "2026-12-10"], 2, None),
     (["--print-format", "--date", "2026-12-09", "--s5-landed", "2026-12-10"], 0, False),
     (["--print-format", "--date", "2026-12-11", "--s5-landed", "2026-12-10"], 0, True),
+    (["--print-format", "--date", "2026-12-09", "--no-warm-path", "--s4-landed", "2026-12-10"], 0, "no warm"),
 ])
 def test_print_format_with_landing_dates(capsys, root, args, code, has_post):
     c, out, _ = call(capsys, "--root", root, "check-brief", *args)
     assert c == code
     if code == 0:
         lines = out.strip().splitlines()
-        assert ("History with the company" in out) is has_post
+        if has_post == "no warm":
+            assert "Warm path" not in out and "History with the company" in out
+            assert len(lines) == len(nr.BRIEF_FORMAT) - 1
+            return
+        assert ("History with the company" in out) is has_post and "Warm path" in out
         assert len(lines) == len(nr.BRIEF_FORMAT) - (0 if has_post else 3)
 
 
@@ -1164,9 +1169,10 @@ def test_spines_cv_lines_from_the_run_when_no_standing_file(capsys, root, run):
 def test_spines_route_line_and_spine_count(capsys, root, run):
     st(capsys, root, run, "acme", "liveness")
     st(capsys, root, run, "beta", "liveness")
+    st(capsys, root, run, "gamma", "liveness")
     call(capsys, "--root", root, "spine", "--run", run, "--role", "acme", "--text", "my spine")
     text = (run / nr.SPINES_FILE).read_text()
-    assert "Spines in: 1 of 2." in text and "- **Route:** apply; **next step:** research" in text
+    assert "Spines in: 1 of 3." in text and "- **Route:** apply; **next step:** research" in text
 
 
 @pytest.mark.parametrize("name,override,want", [
@@ -1202,7 +1208,9 @@ def test_status_skips_a_state_with_no_events(capsys, root, run):
 
 
 def test_end_refuses_when_a_recorded_brief_is_gone(capsys, root, run, night, monkeypatch):
+    real = nr.check_brief_file
     _night(capsys, root, run, "acme", "S1", monkeypatch)
+    monkeypatch.setattr(nr, "check_brief_file", real)     # a gone brief is never read
     (root / "output" / "acme" / "121026-b-acme.md").unlink()
     code, _, err = call(capsys, "--root", root, "end", "--run", run, "--section", "S1", "--log", night)
     assert code == 1 and "is gone" in err
