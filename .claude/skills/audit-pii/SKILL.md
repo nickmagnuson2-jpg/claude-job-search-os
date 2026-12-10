@@ -3,7 +3,7 @@ name: audit-pii
 description: Pre-commit PII gate for the public repo. Regenerates the denylist, runs the deterministic scan over changed public files, then dispatches a fresh subagent for a semantic PII pass that catches real names/companies/emails the denylist misses. Run before committing or pushing public artifacts (tests, skills, framework, docs, tool code).
 argument-hint: "(no args — scans staged + unstaged changes to public files)"
 user-invocable: true
-allowed-tools: Read(*), Glob(*), Grep(*), Bash(PYTHONIOENCODING=utf-8 python3 tools/gen_pii_denylist.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/check_public_pii.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/sweep.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/scan_commit_messages.py:*), Bash(git status:*), Bash(git diff:*), Bash(git ls-files:*), Bash(git check-ignore:*), Task
+allowed-tools: Read(*), Glob(*), Grep(*), Bash(PYTHONIOENCODING=utf-8 python3 tools/gen_pii_denylist.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/check_public_pii.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/sweep.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/scan_commit_messages.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/phrase_overlap.py:*), Bash(git status:*), Bash(git diff:*), Bash(git ls-files:*), Bash(git check-ignore:*), Task
 ---
 
 # Audit PII — Pre-Commit Public-Repo Leak Gate
@@ -161,6 +161,41 @@ genuinely must grep, use word boundaries: `grep -E '\b(tok1|tok2)\b'`. See
 [[feedback_replace_all_substring_check]].
 
 Collect the `hits[]` entries into the findings list.
+
+### Step 1b — Scan the changed public files for 4-word phrases shared with owner files (mandatory)
+
+Run this whenever Step 1 found at least one public file, before the Step 2 semantic pass:
+
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/phrase_overlap.py --changed [--owner-file <file> ...]
+```
+
+`--changed` takes the same public-file set as Step 1 (committed changes against
+`origin/main...HEAD` plus `git status --porcelain`, ignored paths dropped). The owner files are
+`data/projects/*.md`, `data/profile.md` and `data/goals.md` of the main checkout, read at run
+time. Add one `--owner-file` for each NEEDS-OWNER or rulings file the run named.
+
+Each output line is one group of overlapping 4-word phrases: `PUBLIC:LINE  OWNER:LINE  words=N
+hash=XXXXXXXX`. The words are never printed. For every group, open the owner line and the
+public line yourself and either:
+
+- rewrite the public text into invented placeholder text and rerun, or
+- keep it (an ordinary phrase, or text already public) by rerunning with
+  `--keep PUBLIC:LINE:HASH`, and give the reason for each kept group in the report.
+
+Exit 0 = no group left; exit 1 = a group is neither rewritten nor kept, and **the verdict is
+not clean**; exit 2 = the scan could not run (a missing owner file, no `origin/main`, zero files
+scanned): fix the cause and rerun, never read it as clean. Copy the stderr `scope:` line into
+the report under "3b — Merge and present", and list kept groups as `KEPT-PHRASE
+PUBLIC:LINE:HASH — <reason>`. Never write a group's words into the report or a public file.
+
+**Before dispatching an outside review** (Codex, Grok, Fable), scan the assembled prompt too:
+write it with `tools/codex_verify.py ... --print-only` to a file outside the repo's public
+tree and run `PYTHONIOENCODING=utf-8 python3 tools/phrase_overlap.py --prompt-file <that
+file>`; a group in a prompt is replaced with "[omitted]" before the prompt is sent.
+
+Why: 4 of 4 semantic passes kept 5 of 5 owner phrase groups in one swarm's test files as an
+"echo of shape"; a mechanical 4-word comparison found all 5 (RETRO F6 of swarm 120926b).
 
 ### Step 1c — Scan the branch's unpushed commit messages (always, by script)
 
