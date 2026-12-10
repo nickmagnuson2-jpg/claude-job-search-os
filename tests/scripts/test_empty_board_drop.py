@@ -172,7 +172,7 @@ def fake_board(monkeypatch):
             if err and errors is not None:
                 errors.append({"reason": err})
             return [dict(r) for r in roles]
-        monkeypatch.setattr(mod, "fetch_ashby", fetch)
+        monkeypatch.setattr(mod, "fetch_ashby_detailed", fetch)
     return _install
 
 

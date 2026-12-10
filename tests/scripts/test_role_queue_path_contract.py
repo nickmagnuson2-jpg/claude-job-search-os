@@ -564,7 +564,7 @@ def test_a_parser_caught_failure_without_an_error_list_does_not_crash(tmp_path,
             errors.append({"reason": "HTTP 404"})
         return []
 
-    monkeypatch.setattr(mod, "fetch_ashby", dead)
+    monkeypatch.setattr(mod, "fetch_ashby_detailed", dead)
     assert fetch_company_roles(
         {"name": "Acme", "ats": "ashby", "slug": "a"}) == []
 

@@ -9,7 +9,7 @@ Usage:
   PYTHONIOENCODING=utf-8 python3 tools/exa_search.py "<query>" \
       [--num 6] [--type auto|neural|keyword] [--days 365] \
       [--category company|news|research paper|financial report] \
-      [--snippet-chars 1200]
+      [--snippet-chars 1200] [--include-domains a.com,b.com]
 
 Exit codes: 0 ok, 1 config/HTTP error (JSON error body still printed).
 """
@@ -53,6 +53,8 @@ def main() -> None:
     p.add_argument("--category", default="",
                    help="Exa category filter, e.g. 'company', 'news', 'financial report'")
     p.add_argument("--snippet-chars", type=int, default=1200)
+    p.add_argument("--include-domains", default="",
+                   help="Comma-separated domains; Exa returns results from these only")
     args = p.parse_args()
 
     _load_dotenv()
@@ -68,6 +70,9 @@ def main() -> None:
     }
     if args.category:
         body["category"] = args.category
+    domains = [d.strip() for d in args.include_domains.split(",") if d.strip()]
+    if domains:
+        body["includeDomains"] = domains
     if args.days and args.days > 0:
         from datetime import datetime, timedelta, timezone
         start = (datetime.now(timezone.utc) - timedelta(days=args.days)).strftime(

@@ -68,8 +68,8 @@ contradicted `/cold-outreach` Step 5b and is closed as of 2026-10-06.
 For EACH selected contact:
 
 - **Research-personalization gate** (`/cold-outreach` Step 4, item 1 below).
-- **Outreach Brief** (`/cold-outreach` Step 5b): why-now, verified recipient facts, sourced proofs,
-  positioning, the hook, hard don'ts. Write every Brief to the queue file (Step 5) with status
+- **Outreach Brief** (`/cold-outreach` Step 5b): the Warm path section (`tools/warm_path.py` output with
+  its scope lines), why-now, verified recipient facts, sourced proofs, positioning, the hook, hard don'ts. Write every Brief to the queue file (Step 5) with status
   `AWAITING-SPINE`.
 
 Then **stop and ask the user for the spine**: the organizing claim, the hook, the proofs, the ask. He
@@ -124,7 +124,7 @@ Write all Briefs, and later the drafts, to `output/outreach-queue/MMDDYY-<compan
 **Status:** AWAITING-SPINE | DRAFTED | NEEDS-RESEARCH | NEEDS-SPINE
 **CV:** attached | ready to send on reply, not attached (the /cold-outreach CV rule's answer for this contact)
 
-**Outreach Brief:** <why-now · verified recipient facts · sourced proofs · positioning · hook · hard don'ts>
+**Outreach Brief:** <Warm path (warm_path.py output with its scope lines) · why-now · verified recipient facts · sourced proofs · positioning · hook · hard don'ts>
 
 **Spine (the user's, verbatim):** <organizing claim · hook · proofs · ask, or blank while AWAITING-SPINE>
 

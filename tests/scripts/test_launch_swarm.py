@@ -1681,7 +1681,8 @@ def test_write_org_cron_says_what_it_did(tmp_path):
 # swarm cannot launch while the previous one left a lesson without one. Old rows are exempt by
 # swarm id (before 1202), never by the field being absent (org note 2199.F12).
 
-def _lesson_row(root: Path, swarm: str, at: str, disposed: bool = False) -> None:
+def _lesson_row(root: Path, swarm: str, at: str, disposed: bool = False,
+                folder: str | None = None) -> None:
     import json
     sys.path.insert(0, str(ROOT / "tools"))
     import learning_ledger as ll
@@ -1690,7 +1691,7 @@ def _lesson_row(root: Path, swarm: str, at: str, disposed: bool = False) -> None
     if disposed:
         row["disposition"] = ll.make_disposition("drop", "a recurrence of an existing rule",
                                                  "proj-a1-abc123", at)
-    f = root / "output" / f"lessons-{swarm}" / "lessons.jsonl"
+    f = root / "output" / f"lessons-{folder or swarm}" / "lessons.jsonl"
     f.parent.mkdir(parents=True, exist_ok=True)
     with f.open("a") as fh:
         fh.write(json.dumps(row) + "\n")
@@ -1974,3 +1975,154 @@ def test_verify_step_0b_points_at_rule_4_and_the_round_cap():
     skill = (ROOT / ".claude" / "skills" / "verify" / "SKILL.md").read_text()
     step = skill[skill.index("0b. "):skill.index("0c. ")]
     assert "rule 4" in step and "overnight-brief.md" in step and "3 rounds" in step
+
+
+# --- Owner ruling 2026-12-10 (funnel-intake.md, RULINGS swarm 121026: lesson gate): a row that a
+# section of the brief names on a '- **Fixes lesson:**' line does not refuse THAT brief. ---
+
+def _fixes(text: str, *values: str) -> str:
+    """The filled template with one '- **Fixes lesson:**' line per value under S1's Owns line."""
+    lines = "".join(f"\n- **Fixes lesson:** {v}" for v in values)
+    return re.sub(r"^(- \*\*Owns:\*\*.*)$", lambda m: m.group(1) + lines, text, count=1, flags=re.M)
+
+
+def _two_rows(root: Path) -> None:
+    _lesson_row(root, "1202", "2026-12-02T23:00:00+00:00")
+    _lesson_row(root, "1202", "2026-12-02T23:30:00+00:00")
+
+
+def test_a_named_target_exempts_its_row_and_launches(tmp_path):
+    _lesson_row(tmp_path, "1202", "2026-12-02T23:00:00+00:00")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326"),
+                    _fixes(filled_template(), "lessons-1202/lessons.jsonl:1"))
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_a_named_target_exempts_only_its_own_row(tmp_path):
+    _two_rows(tmp_path)
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326"),
+                    _fixes(filled_template(), "lessons-1202/lessons.jsonl:1"))
+    hits = [x for x in ls.brief_check(p, org="proj-org") if "have no disposition" in x]
+    assert len(hits) == 1
+    assert hits[0].startswith("1 lesson row(s)")
+    assert "lessons-1202/lessons.jsonl:2" in hits[0] and "lessons.jsonl:1 " not in hits[0]
+
+
+def test_two_target_lines_exempt_both_rows(tmp_path):
+    _two_rows(tmp_path)
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326"),
+                    _fixes(filled_template(), "lessons-1202/lessons.jsonl:1",
+                           "lessons-1202/lessons.jsonl:2"))
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+@pytest.mark.parametrize("value", [
+    "`lessons-1202/lessons.jsonl:1`",            # backticked
+    "lessons-1202/lessons.jsonl:1, lessons-1202/lessons.jsonl:2",   # a list
+    "output/lessons-1202/lessons.jsonl:1",       # a longer path
+    "lessons-1202/lessons.jsonl line 1",         # prose
+    "lessons-1202/lessons.jsonl:01",             # a padded line number
+    "1202:1",
+])
+def test_a_malformed_target_line_names_nothing_and_is_a_problem(tmp_path, value):
+    _lesson_row(tmp_path, "1202", "2026-12-02T23:00:00+00:00")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326"), _fixes(filled_template(), value))
+    problems = ls.brief_check(p, org="proj-org")
+    assert [x for x in problems if "have no disposition" in x and "lessons-1202/lessons.jsonl:1" in x]
+    assert [x for x in problems if x.startswith("S1: '- **Fixes lesson:**") and "names no lesson row" in x]
+
+
+def test_a_target_in_prose_or_a_comment_names_nothing(tmp_path):
+    _lesson_row(tmp_path, "1202", "2026-12-02T23:00:00+00:00")
+    text = re.sub(r"^(- \*\*Owns:\*\*.*)$",
+                  lambda m: m.group(1) + "\nFixes lesson: lessons-1202/lessons.jsonl:1"
+                  "\n<!-- - **Fixes lesson:** lessons-1202/lessons.jsonl:1 -->",
+                  filled_template(), count=1, flags=re.M)
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326"), text)
+    hits = [x for x in ls.brief_check(p, org="proj-org") if "have no disposition" in x]
+    assert len(hits) == 1 and "lessons-1202/lessons.jsonl:1" in hits[0]
+
+
+@pytest.mark.parametrize("value", ["lessons-1202/lessons.jsonl:9",     # no such line
+                                   "lessons-1203/lessons.jsonl:1"])    # no such folder
+def test_a_target_matching_no_undisposed_row_is_a_problem(tmp_path, value):
+    _lesson_row(tmp_path, "1202", "2026-12-02T23:00:00+00:00", disposed=True)
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326"), _fixes(filled_template(), value))
+    hits = [x for x in ls.brief_check(p, org="proj-org") if "matches no undisposed lesson row" in x]
+    assert len(hits) == 1 and hits[0].startswith("S1: ") and value in hits[0]
+
+
+def test_a_target_naming_an_already_disposed_row_is_a_problem(tmp_path):
+    _lesson_row(tmp_path, "1202", "2026-12-02T23:00:00+00:00", disposed=True)
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326"),
+                    _fixes(filled_template(), "lessons-1202/lessons.jsonl:1"))
+    assert [x for x in ls.brief_check(p, org="proj-org") if "matches no undisposed lesson row" in x]
+
+
+def test_a_target_in_one_brief_does_not_exempt_another_brief(tmp_path):
+    _lesson_row(tmp_path, "1202", "2026-12-02T23:00:00+00:00")
+    write_brief(_swarm_dir(tmp_path, "swarm-120326"),
+                _fixes(filled_template(), "lessons-1202/lessons.jsonl:1"))
+    other = write_brief(_swarm_dir(tmp_path, "swarm-120326b"), filled_template())
+    hits = [x for x in ls.brief_check(other, org="proj-org") if "have no disposition" in x]
+    assert len(hits) == 1 and "lessons-1202/lessons.jsonl:1" in hits[0]
+
+
+def test_the_exemption_writes_no_disposition(tmp_path):
+    import swarm_lessons_write as sw
+    _lesson_row(tmp_path, "1202", "2026-12-02T23:00:00+00:00")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326"),
+                    _fixes(filled_template(), "lessons-1202/lessons.jsonl:1"))
+    assert ls.brief_check(p, org="proj-org") == []
+    assert [ls.lesson_row_ref(r) for r in sw.undisposed(tmp_path)] == ["lessons-1202/lessons.jsonl:1"]
+
+
+def test_the_refusal_names_the_fixes_lesson_form(tmp_path):
+    _lesson_row(tmp_path, "1202", "2026-12-02T23:00:00+00:00")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326"), filled_template())
+    hit = [x for x in ls.brief_check(p, org="proj-org") if "have no disposition" in x][0]
+    assert "- **Fixes lesson:** lessons-<MMDD[x]>/lessons.jsonl:<line>" in hit
+
+
+def test_exempt_lessons_lists_each_named_undisposed_row_with_its_sections(tmp_path):
+    _two_rows(tmp_path)
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326"),
+                    _fixes(filled_template(), "lessons-1202/lessons.jsonl:2"))
+    assert ls.exempt_lessons(p, tmp_path) == [("lessons-1202/lessons.jsonl:2", ["S1"])]
+
+
+def test_the_launch_output_names_each_exempted_row_and_the_fixed_dispose_command(tmp_path, capsys,
+                                                                                 monkeypatch):
+    monkeypatch.setattr(ls, "open_window", lambda cmd: None)
+    _two_rows(tmp_path)
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326"),
+                    _fixes(filled_template(), "lessons-1202/lessons.jsonl:1",
+                           "lessons-1202/lessons.jsonl:2"))
+    assert ls.main([str(p), "--org", "proj-org", "--dry-run", "--repo", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    for n in (1, 2):
+        assert f"lesson row lessons-1202/lessons.jsonl:{n} is exempt for this brief only" in out
+        assert (f"swarm_lessons_write.py dispose --swarm 1202 --line {n} --session <name-ref> "
+                f"--disposition fixed") in out
+    assert "still undisposed" in out
+
+
+def test_the_refusal_names_a_row_by_its_folder_the_name_a_fixes_line_takes(tmp_path):
+    # Fable 1220 F1: a row whose swarm field differs from its folder was refused under the field's
+    # name, which a Fixes lesson line then could not match; dispose also keys by the folder.
+    _lesson_row(tmp_path, "1202", "2026-12-02T23:00:00+00:00", folder="1203")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120426"), filled_template())
+    hit = [x for x in ls.brief_check(p, org="proj-org") if "have no disposition" in x][0]
+    assert "lessons-1203/lessons.jsonl:1 (" in hit and "lessons-1202/" not in hit
+    fixed = write_brief(_swarm_dir(tmp_path, "swarm-120426b"),
+                        _fixes(filled_template(), "lessons-1203/lessons.jsonl:1"))
+    assert ls.brief_check(fixed, org="proj-org") == []
+
+
+def test_a_row_is_dated_by_its_folder_not_its_swarm_field(tmp_path):
+    # Codex round 2 F1: a row in lessons-1202 whose swarm field reads 1203 was dated 1203, so a
+    # swarm-120326 brief did not count it as earlier and launched past an undisposed row.
+    _lesson_row(tmp_path, "1203", "2026-12-02T23:00:00+00:00", folder="1202")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-120326"), filled_template())
+    hits = [x for x in ls.brief_check(p, org="proj-org") if "have no disposition" in x]
+    assert len(hits) == 1 and "lessons-1202/lessons.jsonl:1 (" in hits[0]
