@@ -2107,3 +2107,77 @@ def test_close_candidate_without_a_kind_is_refused_and_writes_nothing(main, caps
     assert "--close-kind" in data.get("error", "") + data.get("message", "") + json.dumps(data)
     assert len(events(main)) == before
     assert dw.rule_candidates(dw.load_events(dw.paths(main)["questions"]))[0]["closed"] is False
+
+
+# ------------------------------------------------------------------ add --help (friction log)
+# `--owner <person>` failed 10 times with unknown_owner; --class and --predict each failed once
+# because --help did not say what they take. These pin the help text that now says it.
+
+def add_help(capsys):
+    with pytest.raises(SystemExit):
+        dw.main(["add", "--help"])
+    return " ".join(capsys.readouterr().out.split())
+
+
+def test_add_help_says_owner_is_a_workstream_slug_or_org_never_a_person(capsys):
+    text = add_help(capsys)
+    assert "workstream slug" in text and "'org'" in text and "never a person" in text
+    assert "ls data/workstreams/" in text
+
+
+def test_add_help_lists_every_codified_class_from_the_validator_constant(capsys, monkeypatch):
+    text = add_help(capsys)
+    for cls in dw.CLASSES:
+        assert cls in text
+    # Built from the constant, not a copy: a class added to CLASSES shows up in --help.
+    monkeypatch.setitem(dw.CLASSES, "zz-new-class", "design")
+    assert "zz-new-class" in add_help(capsys)
+
+
+def test_add_help_says_predict_takes_the_label_before_the_colon(capsys):
+    assert "label before the colon" in add_help(capsys)
+
+
+def test_predict_given_full_option_text_names_the_label_to_use(main, capsys):
+    code, data, _, _ = add(main, capsys, predict="a: ship it now")
+    assert code == 1 and data["code"] == "bad_prediction"
+    assert "--predict a" in data["message"]
+
+
+def _queue_len(root):
+    """Rows in the decision queue, 0 when nothing has been written yet."""
+    p = root / "data" / "run-manifest" / "questions.jsonl"
+    return len(events(root)) if p.exists() else 0
+
+
+# One row per spelling of a --predict value that is not a bare label. A spelling whose label is
+# one of the options gets the hint; one whose label is not gets the plain refusal, no hint.
+@pytest.mark.parametrize("predict,hint", [
+    ("a: ship it now", "--predict a"),          # the full option text
+    ("b: wait for part two", "--predict b"),    # the other option
+    ("a:ship it now", "--predict a"),           # no space after the colon
+    ("  a: ship it now  ", "--predict a"),      # surrounding whitespace
+    ("c: not an option", None),                 # label is not one of the options
+    ("A: ship it now", None),                   # labels are case-sensitive
+    ("ship it now", None),                      # option text without its label
+])
+def test_predict_hint_table(main, capsys, predict, hint):
+    before = _queue_len(main)
+    code, data, _, _ = add(main, capsys, predict=predict)
+    assert code == 1 and data["code"] == "bad_prediction"
+    assert data["message"].startswith("--predict must be one of ['a', 'b']")
+    if hint:
+        assert data["message"].endswith(f"; pass the label before the colon: {hint}")
+    else:
+        assert "label before the colon" not in data["message"]
+    assert _queue_len(main) == before
+
+
+# The help change must not change what add accepts: a person's name, in any spelling, is still
+# refused with the same code and writes nothing.
+@pytest.mark.parametrize("owner", ["jane", "Jane", "Jane Doe", "jane-doe", "JANE"])
+def test_add_still_refuses_a_person_as_owner(main, capsys, owner):
+    before = _queue_len(main)
+    code, data, _, _ = add(main, capsys, owner=owner)
+    assert code == 1 and data["code"] == "unknown_owner"
+    assert _queue_len(main) == before
