@@ -27,10 +27,13 @@ checkout):
   next --run DIR --role KEY [--json]
   spine --run DIR --role KEY --text T              stores the owner's words, rebuilds SPINES.md
   spines --run DIR
-  status --run DIR [--log FILE] [--since ISO] [--json]   exit 1 when anything is STALE
+  status --run DIR [--log FILE] [--since ISO] [--json]   exit 1 when anything is STALE;
+      reads only the running phase's brief (morning.md once ORG-cron-night.txt exists)
   end --run DIR --section SN|LN [--log FILE]
   preflight --brief PATH --org NAME
   evening --date D --brief PATH --org NAME [--morning PATH] [--rows-file PATH]
+      runs only the reviews the ledger lacks for the current text; dispositioned findings
+      do not block, so a rerun after the org dispositions prints the launch line
 
 ONE DEFINITION. The Outreach Brief format (BRIEF_FORMAT) and the role steps (STEPS) are
 constants here; the night brief template calls `check-brief` and `state`, never copies them.
@@ -752,11 +755,21 @@ def cmd_spine(args, root: Path) -> int:
 
 # ---------------------------------------------------------------- status and end
 
-def _brief_sections(run: Path, root: Path, log: str | None) -> tuple[list, dict]:
-    """Section ids of the run's brief.md and morning.md, and id -> log file paths."""
+def running_phase(run: Path) -> str:
+    """night until the last night `end` moves the org cron to ORG-cron-night.txt, then morning."""
+    return "morning" if (run / "prompts" / ORG_CRON_NIGHT).is_file() else "night"
+
+
+PHASE_BRIEF = {"night": "brief.md", "morning": "morning.md"}
+
+
+def _brief_sections(run: Path, root: Path, log: str | None, phase: str | None = None) -> tuple[list, dict]:
+    """Section ids of the run's brief.md and morning.md (only the given phase's brief when
+    `phase` is set), and id -> log file paths. `status` passes the running phase: a morning
+    section is not live during the night, and listing it read STALE every tick (2721.F3)."""
     import launch_swarm
     ids, logs = [], {}
-    for name in ("brief.md", "morning.md"):
+    for name in ((PHASE_BRIEF[phase],) if phase else ("brief.md", "morning.md")):
         p = run / name
         if not p.is_file():
             continue
@@ -792,7 +805,7 @@ def cmd_status(args, root: Path) -> int:
     run = _run_dir(args.run)
     since = _since(run, args.since)
     now = _naive(_now())
-    ids, logs = _brief_sections(run, root, args.log)
+    ids, logs = _brief_sections(run, root, args.log, running_phase(run))
     files = sorted({f for fs in logs.values() for f in fs})
     latest = swarm_watch.latest_headings(files, ids, since) if ids else {}
     live = set(ids) - set(swarm_watch.finished_labels(latest, ids, []))
@@ -989,18 +1002,33 @@ def _ledger_root() -> Path:
     return _REVIEW_REPO or default_root()
 
 
-def _review_findings(path) -> dict:
-    """Finding count by severity across the ledger rows that cover this file's current text."""
+def _covering_rows(path) -> list:
+    """Usable, unwaived ledger rows that cover this file's current text (review_check's test)."""
     import cross_model_gate as cmg
     import launch_swarm
     body = launch_swarm.review_text(Path(path).read_text(encoding="utf-8"))
     rows, _ = launch_swarm._ledger_rows(_ledger_root())
+    return [r for _, r in rows
+            if body and body in launch_swarm.framed_briefs(r) and not r.get("waived") and cmg.row_is_usable(r)]
+
+
+def _reviewed_families(path) -> set:
+    """Model families that already reviewed this file's current text: `evening` never pays for
+    a second round of the same text (owner ruling 2026-12-09 14:37; 2721.F1)."""
+    import cross_model_gate as cmg
+    return {cmg.row_model(r) for r in _covering_rows(path)}
+
+
+def _review_findings(path) -> dict:
+    """Count by severity of the findings with no disposition yet, on the ledger rows covering
+    this file's current text. A finding fixed, rejected or parked with a reason no longer
+    stops the night (org ruling 2026-12-09 18:20); review_check reads dispositions the same way."""
+    import launch_swarm
     out = {"P0": 0, "P1": 0, "P2": 0}
-    for _, r in rows:
-        if body and body in launch_swarm.framed_briefs(r) and not r.get("waived") and cmg.row_is_usable(r):
-            for f in r.get("findings") or []:
-                sev = str((f or {}).get("severity") or "?").upper()
-                out[sev] = out.get(sev, 0) + 1
+    for r in _covering_rows(path):
+        for f in launch_swarm._open(r):
+            sev = str(f.get("severity") or "?").upper()
+            out[sev] = out.get(sev, 0) + 1
     return out
 
 
@@ -1050,11 +1078,20 @@ def cmd_evening(args, root: Path) -> int:
     if c["apply"] + c["outreach"] == 0:
         print("nothing to run tonight: no apply or outreach row", file=sys.stderr)
         return 1
+    import cross_model_gate as cmg
     models = review_models(_now().date())
-    jobs = [(f, m) for f in (brief, morning) for m in models]
-    print(f"review round: {', '.join(models)} on {brief.name} and {morning.name}, in parallel")
-    with ThreadPoolExecutor(max_workers=len(jobs)) as ex:
-        rcs = list(ex.map(lambda j: _run_review(j[0], j[1]), jobs))
+    done = {f: _reviewed_families(f) for f in (brief, morning)}
+    jobs = [(f, m) for f in (brief, morning) for m in models if cmg.row_model({"model": m}) not in done[f]]
+    if jobs:
+        print(f"review round: {', '.join(models)} on {brief.name} and {morning.name}, in parallel"
+              + (f" ({len(jobs)} of {2 * len(models)} not yet in the ledger)" if len(jobs) < 2 * len(models) else ""))
+    else:
+        print(f"review round: {', '.join(models)} already in the ledger for the current text of "
+              f"{brief.name} and {morning.name}; no new review round")
+    rcs = []
+    if jobs:
+        with ThreadPoolExecutor(max_workers=len(jobs)) as ex:
+            rcs = list(ex.map(lambda j: _run_review(j[0], j[1]), jobs))
     failed = [f"{f.name} by {m} exited {rc}" for (f, m), rc in zip(jobs, rcs) if rc != 0]
     if failed:
         print("NO LAUNCH: a review did not complete: " + "; ".join(failed), file=sys.stderr)
@@ -1066,8 +1103,9 @@ def cmd_evening(args, root: Path) -> int:
         if sev.get("P0"):
             p0.append(f"{f.name} ({sev['P0']})")
     if p0:
-        print(f"NIGHT STOPPED: P0 finding(s) on {', '.join(p0)}. Regenerate the brief or skip the night; "
-              f"there is no second review round (owner ruling 2026-12-09 14:37).", file=sys.stderr)
+        print(f"NIGHT STOPPED: open P0 finding(s) on {', '.join(p0)}. Disposition each with finding_write.py, "
+              f"regenerate the brief, or skip the night; there is no second review round "
+              f"(owner ruling 2026-12-09 14:37).", file=sys.stderr)
         return 1
     probs = [f"[review] {f.name}: {p}" for f in (brief, morning) for p in _review_problems(f)]
     probs += _preflight(brief, args.org)

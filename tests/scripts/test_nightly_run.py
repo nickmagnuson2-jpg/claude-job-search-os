@@ -885,6 +885,7 @@ def evening_env(root, run, monkeypatch):
     monkeypatch.setattr(nr, "_run_review", lambda path, model: calls.append((Path(path).name, model)) or 0)
     monkeypatch.setattr(nr, "_review_findings", lambda path: {"P0": 0, "P1": 1, "P2": 0})
     monkeypatch.setattr(nr, "_review_problems", lambda path: [])
+    monkeypatch.setattr(nr, "_reviewed_families", lambda path: set())
     monkeypatch.setattr(nr, "_preflight", lambda brief, org: [])
     return calls
 
@@ -1258,7 +1259,10 @@ def test_review_findings_and_problems(monkeypatch, tmp_path):
     import cross_model_gate as cmg
     import launch_swarm
     monkeypatch.setattr(nr, "_REVIEW_REPO", tmp_path)
-    rows = [{"briefs": ["BODY"], "findings": [{"severity": "p0"}, {"severity": "P1"}]},
+    rows = [{"briefs": ["BODY"], "findings": [{"severity": "p0"}, {"severity": "P1"},
+                                              {"severity": "P0", "disposition": "rejected: by design"},
+                                              {"severity": "P1", "disposition": "parked: later"},
+                                              {"severity": "P2", "disposition": "  "}]},
             {"briefs": ["BODY"], "waived": True, "findings": [{"severity": "P0"}]},
             {"briefs": ["OTHER"], "findings": [{"severity": "P0"}]},
             {"briefs": ["BODY"], "unusable": True, "findings": [{"severity": "P2"}]}]
@@ -1270,7 +1274,8 @@ def test_review_findings_and_problems(monkeypatch, tmp_path):
     monkeypatch.setattr(launch_swarm, "review_check", lambda text, root, path: [text, root, path])
     f = tmp_path / "brief.md"
     f.write_text("BODY\n")
-    assert nr._review_findings(f) == {"P0": 1, "P1": 1, "P2": 0} and seen == [tmp_path]
+    # only findings with no disposition count (2721.F1, org ruling 2026-12-09 18:20)
+    assert nr._review_findings(f) == {"P0": 1, "P1": 1, "P2": 1} and seen == [tmp_path]
     assert nr._review_problems(f) == ["BODY\n", tmp_path, f.resolve()]
 
 
@@ -1302,3 +1307,109 @@ def test_evening_nothing_to_run_text(capsys, root, run, evening_env):
 
 def test_next_takes_no_step_flag(capsys, root, run):
     assert call(capsys, "--root", root, "next", "--run", run, "--role", "acme", "--step", "research")[0] == 2
+
+
+# ---------------------------------------------------------------- round 1 fixes (org ruling 2026-12-09 18:20)
+
+def _fam(model):
+    import cross_model_gate as cmg
+    return cmg.row_model({"model": model})
+
+
+@pytest.mark.parametrize("covered,want", [
+    # nothing in the ledger yet: the whole round runs
+    ({}, [(f, m) for f in ("brief.md", "morning.md") for m in ("codex", "fable")]),
+    # both files covered by both families: a rerun after dispositioning runs no new round
+    ({"brief.md": {"codex", "fable"}, "morning.md": {"codex", "fable"}}, []),
+    # one file covered by one family: only the missing reviews run
+    ({"brief.md": {"codex"}}, [("brief.md", "fable"), ("morning.md", "codex"), ("morning.md", "fable")]),
+    ({"brief.md": {"codex", "fable"}, "morning.md": {"fable"}}, [("morning.md", "codex")]),
+])
+def test_evening_runs_only_reviews_the_ledger_lacks(capsys, root, run, evening_env, monkeypatch, covered, want):
+    monkeypatch.setattr(nr, "review_models", lambda day: ["codex", "fable"])
+    monkeypatch.setattr(nr, "_reviewed_families",
+                        lambda path: {_fam(m) for m in covered.get(Path(path).name, set())})
+    code, out, err = ev(capsys, root, run)
+    assert code == 0, out + err
+    assert sorted(evening_env) == sorted(want)
+    assert "launch_swarm.py" in out
+    if not want:
+        assert "no new review round" in out
+
+
+def test_evening_after_dispositions_prints_launch_line_without_a_second_round(capsys, root, run, evening_env,
+                                                                              monkeypatch):
+    open_ = ["open finding 12.F1"]
+    monkeypatch.setattr(nr, "_review_problems", lambda path: list(open_))
+    code, out, err = ev(capsys, root, run)
+    assert code == 1 and "NO LAUNCH:" in err and len(evening_env) == 4
+    # the org dispositions the finding; the ledger now covers both files with both families
+    open_.clear()
+    monkeypatch.setattr(nr, "_reviewed_families", lambda path: {_fam(m) for m in nr.review_models(NOW.date())})
+    code, out, err = ev(capsys, root, run)
+    assert code == 0 and "launch_swarm.py" in out and len(evening_env) == 4, out + err
+
+
+def test_evening_open_p0_still_stops_without_a_new_round(capsys, root, run, evening_env, monkeypatch):
+    monkeypatch.setattr(nr, "_reviewed_families", lambda path: {_fam(m) for m in nr.review_models(NOW.date())})
+    monkeypatch.setattr(nr, "_review_findings", lambda path: {"P0": 1, "P1": 0, "P2": 0})
+    code, out, err = ev(capsys, root, run)
+    assert code == 1 and "NIGHT STOPPED" in err and evening_env == [] and "launch_swarm.py" not in out
+
+
+def test_reviewed_families_reads_usable_covering_rows(monkeypatch, tmp_path):
+    import cross_model_gate as cmg
+    import launch_swarm
+    monkeypatch.setattr(nr, "_REVIEW_REPO", tmp_path)
+    rows = [{"briefs": ["BODY"], "model": "codex"},
+            {"briefs": ["BODY"], "model": "grok", "waived": True},
+            {"briefs": ["OTHER"], "model": "grok"},
+            {"briefs": ["BODY"], "model": "grok", "unusable": True},
+            {"briefs": ["BODY"], "model": "fable"}]
+    seen = []
+    monkeypatch.setattr(launch_swarm, "_ledger_rows", lambda r: seen.append(r) or (list(enumerate(rows)), None))
+    monkeypatch.setattr(launch_swarm, "framed_briefs", lambda r: r["briefs"])
+    monkeypatch.setattr(launch_swarm, "review_text", lambda s: s.strip())
+    monkeypatch.setattr(cmg, "row_is_usable", lambda r: not r.get("unusable"))
+    f = tmp_path / "brief.md"
+    f.write_text("BODY\n")
+    assert nr._reviewed_families(f) == {_fam("codex"), _fam("fable")} and seen == [tmp_path]
+    assert _fam("grok") not in nr._reviewed_families(f)
+    f.write_text("\n")
+    assert nr._reviewed_families(f) == set()
+
+
+@pytest.mark.parametrize("marker,phase", [(None, "night"), ("ORG-cron-night.txt", "morning"),
+                                          ("ORG-cron-current.txt", "night")])
+def test_running_phase_follows_the_last_night_end(run, marker, phase):
+    if marker:
+        (run / "prompts").mkdir()
+        (run / "prompts" / marker).write_text("cron")
+    assert nr.running_phase(run) == phase
+
+
+@pytest.mark.parametrize("phase,want_ok,want_absent", [
+    # night: morning.md's L sections are not live yet, so they never read STALE (2721.F3)
+    ("night", ["S1"], ["L1"]),
+    # morning (after the last night end moved the org cron): only morning.md's sections count
+    ("morning", [], ["S1"]),
+])
+def test_status_reads_only_the_running_phase(capsys, root, run, phase, want_ok, want_absent):
+    log = root / "log.md"
+    log.write_text("# Log\n")
+    _log(log, "S1", "working", NOW - timedelta(minutes=10))
+    (run / "brief.md").write_text("## Sections\n\n### S1: a | moves: speed\n\n- **Log file:** `log.md`\n")
+    (run / "morning.md").write_text("## Sections\n\n### L1: b | moves: speed\n\n- **Log file:** `log.md`\n")
+    if phase == "morning":
+        (run / "prompts").mkdir()
+        (run / "prompts" / nr.ORG_CRON_NIGHT).write_text("cron")
+    code, out, _ = call(capsys, "--root", root, "status", "--run", run, "--log", "log.md")
+    rows = {ln.split()[1]: ln.split()[0] for ln in out.strip().splitlines()[1:]}
+    for s in want_absent:
+        assert s not in rows
+    for s in want_ok:
+        assert rows[s] == "ok"
+    if phase == "night":
+        assert code == 0
+    else:
+        assert rows == {"L1": "STALE"} and code == 1
