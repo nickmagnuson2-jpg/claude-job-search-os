@@ -398,3 +398,205 @@ def test_plist_shape():
     assert "install: default" not in text          # it spends money: optional, armed by hand
     assert p["StandardOutPath"].startswith("__REPO_ROOT__/tools/launchd/logs/")
     assert p["RunAtLoad"] is False
+
+
+# ----------------------------------------------------------------------------- mutation rows
+
+FAMILY_MATCH_CASES = [
+    pytest.param("Senior Deployment Strategist", "", "A", id="family-a"),
+    pytest.param("Chief of Staff to the CEO", "", "B", id="family-b"),
+    pytest.param("Office Manager", "B", "B", id="no-match-default"),
+    pytest.param("Office Manager", "", "", id="no-match-empty"),
+]
+
+
+@pytest.mark.parametrize("title,default,expected", FAMILY_MATCH_CASES)
+def test_family_match(title, default, expected):
+    t = {"A": ["deployment strategist"], "B": ["chief of staff"]}
+    assert rr.family_match(title, t, default) == expected
+
+
+class _Proc:
+    def __init__(self, out):
+        self.stdout = out
+
+
+EXA_CASES = [
+    pytest.param('{"results": [{"url": "u"}], "error": null}', ([{"url": "u"}], None), id="ok"),
+    pytest.param('{"results": [], "error": "Exa HTTP 500"}', ([], "Exa HTTP 500"), id="error"),
+    pytest.param("not json", ([], "JSONDecodeError"), id="bad-json"),
+    pytest.param('{"error": null}', ([], None), id="no-results-key"),
+]
+
+
+@pytest.mark.parametrize("out,expected", EXA_CASES)
+def test_run_exa(monkeypatch, out, expected):
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen["cmd"] = cmd
+        return _Proc(out)
+    monkeypatch.setattr(rr.subprocess, "run", fake_run)
+    q = {"query": "chief of staff job San Francisco", "days": 7, "domains": ["a.com", "b.com"]}
+    results, err = rr.run_exa(q, 5, REPO)
+    assert results == expected[0]
+    assert (err is None) if expected[1] is None else expected[1] in err
+    cmd = seen["cmd"]
+    assert cmd[1].endswith("tools/exa_search.py") and cmd[2] == q["query"]
+    assert cmd[cmd.index("--include-domains") + 1] == "a.com,b.com"
+    assert cmd[cmd.index("--days") + 1] == "7" and cmd[cmd.index("--num") + 1] == "5"
+
+
+def test_run_exa_subprocess_failure(monkeypatch):
+    def boom(cmd, **kw):
+        raise rr.subprocess.TimeoutExpired(cmd, 90)
+    monkeypatch.setattr(rr.subprocess, "run", boom)
+    results, err = rr.run_exa({"query": "q", "days": 1, "domains": []}, 5, REPO)
+    assert results == [] and "TimeoutExpired" in err
+
+
+NORM_CASES = [
+    pytest.param("https://jobs.ashbyhq.com/acme/p1/application", "jobs.ashbyhq.com/acme/p1", id="application"),
+    pytest.param("https://Jobs.AshbyHQ.com/acme/P1/?x=1#y", "jobs.ashbyhq.com/acme/p1", id="case-query-slash"),
+]
+
+
+@pytest.mark.parametrize("url,expected", NORM_CASES)
+def test_norm_url(url, expected):
+    assert rr.norm_url(url) == expected
+
+
+def test_split_result_title_lever_bare_title_unresolved():
+    assert rr.split_result_title("Deployment Strategist", "lever") == ("", "")
+
+
+def test_boards_reads_each_board_once():
+    calls = []
+    b = rr.Boards(reader=lambda ats, slug: calls.append((ats, slug)) or ([], []))
+    b.get("ashby", "Acme")
+    b.get("ashby", "acme")
+    b.get("lever", "acme")
+    assert calls == [("ashby", "Acme"), ("lever", "acme")]
+
+
+def test_read_board_dispatch(monkeypatch):
+    import ats_board
+    from tools.career_scanner import yc
+    got = {}
+    monkeypatch.setattr(ats_board, "read_board",
+                        lambda ats, slug, comp=False: got.setdefault("rb", (ats, slug, comp)) and ([{"t": 1}], []))
+    monkeypatch.setattr(yc, "fetch_yc_detailed",
+                        lambda slug, errors, descriptions=True: got.setdefault("yc", (slug, descriptions)) and [{"t": 2}])
+    assert rr._read_board("ashby", "acme") == ([{"t": 1}], [])
+    assert got["rb"] == ("ashby", "acme", True)
+    got.clear()
+    rr._read_board("lever", "acme")
+    assert got["rb"] == ("lever", "acme", False)
+    assert rr._read_board("yc", "acme") == ([{"t": 2}], [])
+    assert got["yc"] == ("acme", False)
+
+    def raises(slug, errors, descriptions=True):
+        raise ValueError("bad page")
+    monkeypatch.setattr(yc, "fetch_yc_detailed", raises)
+    roles, errors = rr._read_board("yc", "acme")
+    assert roles == [] and "ValueError" in errors[0]["reason"]
+
+
+FIND_MORE = [
+    pytest.param([{"url": "https://x.example/a"}, {"url": "https://jobs.ashbyhq.com/acme/p1"}],
+                 "https://jobs.ashbyhq.com/acme/p1", "", 1, id="exact-url-no-id"),
+    pytest.param([{"url": "https://x.example/a"}], "https://jobs.ashbyhq.com/acme/p1", "", None,
+                 id="no-id-no-match"),
+]
+
+
+@pytest.mark.parametrize("roles,url,pid,index", FIND_MORE)
+def test_find_posting_more(roles, url, pid, index):
+    got = rr.find_posting(roles, url, pid)
+    assert got is (roles[index] if index is not None else None)
+
+
+def test_raw_editions_shapes(tmp_path):
+    assert rr.raw_editions(tmp_path / "missing") == {}
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    for name in ("1-alirohdejobs-edition-281-a.md", "2-alirohdejobs-edition-281-full.md",
+                 "3-alirohdejobs-edition-282-x.md", "4-alirohdejobs-edition-282-y.md",
+                 "alirohde-notes.md", "other-edition-5.md"):
+        (inbox / name).write_text("x", encoding="utf-8")
+    eds = rr.raw_editions(inbox)
+    assert sorted(eds) == [281, 282]
+    assert eds[281].name == "2-alirohdejobs-edition-281-full.md"
+    assert eds[282].name == "3-alirohdejobs-edition-282-x.md"
+
+
+def test_resolve_newsletter_role_paths():
+    def reader(ats, slug):
+        if (ats, slug) == ("ashby", "acmelabs"):
+            return [], [{"reason": "HTTP 404"}]
+        if (ats, slug) == ("greenhouse", "acmelabs"):
+            return [{"title": "Chief of Staff", "url": ""},
+                    {"title": "Office Manager", "url": "https://gh/1"},
+                    {"title": "Chief of Staff", "url": "https://gh/2"}], []
+        return [], [{"reason": "HTTP 404"}]
+    b = rr.Boards(reader=reader)
+    r = rr.resolve_newsletter_role("Chief of Staff", "Acme Labs", b)
+    assert r["url"] == "https://gh/2" and r["ats"] == "greenhouse" and r["board_slug"] == "acmelabs"
+    assert rr.resolve_newsletter_role("", "Acme Labs", b) is None
+    assert rr.resolve_newsletter_role("Head of Ops", "Acme Labs", b) is None
+
+
+def test_lane_filters_missing_and_bad(tmp_path):
+    assert rr.lane_filters(tmp_path) == ([], [])
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "scan-targets.yaml").write_text("x-lane-filters: notalist\n", encoding="utf-8")
+    assert rr.lane_filters(tmp_path) == ([], [])
+
+
+def test_drop_pipeline_companies_empty(tmp_path):
+    assert rr.drop_pipeline_companies([], tmp_path / "none.md") == ([], 0, None)
+
+
+def test_run_clean_has_no_query_errors_and_failed_query_named(tmp_path):
+    root = _root(tmp_path)
+    s, _ = _run(root, max_queries=1)
+    assert s["query_errors"] == []
+    root2 = _root(tmp_path / "b")
+    s2, _ = _run(root2, max_queries=2, exa=(lambda q: ([], "Exa HTTP 500"), []))
+    assert s2["query_errors"] == ["research: exa ats / deployment strategist: Exa HTTP 500",
+                                  "research: exa ats / solutions lead: Exa HTTP 500"]
+    assert s2["results"] == 0 and s2["unique_postings"] == 0
+
+
+def test_main_passes_args_and_prints(monkeypatch, capsys, tmp_path):
+    got = {}
+
+    def fake_run(root, today, days=None, max_queries=None, num=10):
+        got.update(root=root, today=today, days=days, max_queries=max_queries, num=num)
+        return {"scope_lines": ["scope: x | population 1 | included 1"], "n": 1}
+    monkeypatch.setattr(rr, "run", fake_run)
+    code = rr.main(["--today", "2026-12-09", "--repo-root", str(tmp_path), "--days", "3",
+                    "--max-queries", "4", "--num", "7"])
+    assert code == 0
+    assert got == {"root": tmp_path.resolve(), "today": TODAY, "days": 3, "max_queries": 4, "num": 7}
+    out = capsys.readouterr()
+    assert json.loads(out.out) == {"scope_lines": ["scope: x | population 1 | included 1"], "n": 1}
+    assert "scope: x | population 1" in out.err
+    rr.main(["--today", "2026-12-09"])
+    assert got["root"] == REPO.resolve() and got["days"] is None and got["num"] == 10
+
+
+def test_main_usage_messages(capsys):
+    assert rr.main(["--today", "bad"]) == 2
+    assert "--today is not YYYY-MM-DD" in capsys.readouterr().err
+    assert rr.main(["--today", "2026-12-09", "--days", "0"]) == 2
+    assert "--days must be at least 1" in capsys.readouterr().err
+
+
+def test_script_entry_from_another_directory(tmp_path):
+    import subprocess
+    r = subprocess.run([sys.executable, str(REPO / "tools" / "role_research.py"), "--today", "bad"],
+                       cwd=str(tmp_path), capture_output=True, text=True, timeout=60,
+                       env={"PYTHONIOENCODING": "utf-8", "PATH": "/usr/bin:/bin"})
+    assert r.returncode == 2, r.stderr
+    assert "--today is not YYYY-MM-DD" in r.stderr
