@@ -23,7 +23,7 @@ from tools.career_scanner import dedup, scanner  # noqa: E402
 GOALS = """# Goals
 Last reviewed: 2026-12-01
 
-- **Family A, x:** deployment strategist, solutions lead, partner manager, ops lead. Customer-facing.
+- **Family A, x:** deployment strategist, support lead, partner manager, ops lead. Customer-facing.
 - **Family B, y:** an early project coordinator, RevOps, or planning and operations role (note, was "x"). Internal.
 """
 TODAY = date(2026, 12, 9)
@@ -33,14 +33,14 @@ SF_POLICY = REPO / "tests" / "fixtures" / "location" / "sf-policy.yaml"
 # ----------------------------------------------------------------------------- titles
 
 TITLE_CASES = [
-    pytest.param(GOALS, {"A": ["deployment strategist", "solutions lead", "partner manager",
+    pytest.param(GOALS, {"A": ["deployment strategist", "support lead", "partner manager",
                                "ops lead"],
                          "B": ["project coordinator", "RevOps", "planning and operations"]},
                  id="both-families"),
     pytest.param("- **Family A, x:** Deployment Lead.", {"A": ["Deployment Lead"]}, id="one-family"),
     pytest.param("no family lines here", {}, id="none"),
-    pytest.param("- **Family A, x:** a Project Coordinator (to the CEO), or an Outcomes Lead",
-                 {"A": ["Project Coordinator", "Outcomes Lead"]}, id="parenthetical-and-articles"),
+    pytest.param("- **Family A, x:** a Project Coordinator (to the CEO), or an Program Lead",
+                 {"A": ["Project Coordinator", "Program Lead"]}, id="parenthetical-and-articles"),
     pytest.param("- **Family A, x:** ops lead, Ops Lead.", {"A": ["ops lead"]}, id="dedupe-case"),
     pytest.param("- **Family C, x:** ops lead.", {}, id="family-c-ignored"),
 ]
@@ -698,7 +698,7 @@ def test_run_clean_has_no_query_errors_and_failed_query_named(tmp_path):
     root2 = _root(tmp_path / "b")
     s2, _ = _run(root2, max_queries=2, exa=(lambda q: ([], "Exa HTTP 500"), []))
     assert s2["query_errors"] == ["research: exa ats / deployment strategist: Exa HTTP 500",
-                                  "research: exa ats / solutions lead: Exa HTTP 500"]
+                                  "research: exa ats / support lead: Exa HTTP 500"]
     assert s2["results"] == 0 and s2["unique_postings"] == 0
 
 
