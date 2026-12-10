@@ -136,15 +136,23 @@ PYTHONIOENCODING=utf-8 python3 tools/role_decision_write.py --repo-root . table 
 Show `output/nightly-applications/<today>/decision-table.md` as written: one row per pending
 role (number, company, role, location with secondary locations, posted pay, score, fit,
 posted, source, link), ordered by score with no score cut. A role matching a closed pipeline
-row carries `(previously: <stage>, <date>)`. Exit 2 is a refusal: print its `error` and do not
-build a table by hand. Ask the owner for row numbers with a, s or o in his own words; rows he
+row carries `(previously: <stage>, <date>)`. **A second /standup the same day** gets exit 2
+with `a table for <today> already exists`: show the existing
+`output/nightly-applications/<today>/decision-table.md` and keep deciding on ITS row numbers,
+the ones the owner already read. Never pass `--replace` once he has seen the table: a rewrite
+after a new scan renumbers the rows under him. Any other exit 2 is a refusal: print its
+`error` and do not build a table by hand. Ask the owner for row numbers with a, s or o in his own words; rows he
 does not name stay in the queue for tomorrow.
 
-For each row he marks, record it with his words verbatim (one call per row):
+For each row he marks, record it with his words verbatim (one call per row). The words go
+through a quoted heredoc, so an apostrophe in them ("I'd", "don't") cannot end the string:
 
 ```bash
 PYTHONIOENCODING=utf-8 python3 tools/role_decision_write.py --repo-root . decide --date <today> \
-  --row <N> --decision apply|skip|outreach --words '<his words for that row>'
+  --row <N> --decision apply|skip|outreach --words "$(cat <<'WORDS'
+<his words for that row>
+WORDS
+)"
 ```
 
 `decide` writes the mark to `data/role-decisions.jsonl` FIRST and then acks that one row out

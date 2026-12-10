@@ -129,10 +129,17 @@ def _ledger_lock(root: Path):
     return inbox_lock.file_lock(path)
 
 
-def table(root: Path, day: str) -> dict:
+def table(root: Path, day: str, replace: bool = False) -> dict:
     _check_date(day)
     out_dir = root / day_dir_rel(day)
     with _ledger_lock(root):
+        # The owner marks by the numbers he was shown. A rewrite after a new scan would
+        # renumber them under him before his first mark (Fable r2 F2), so an existing table
+        # stands; /standup shows it again. --replace is for a table nobody has read.
+        if (out_dir / "decision-table.json").exists() and not replace:
+            raise Refused(f"a table for {day} already exists; show {day_dir_rel(day)}/"
+                          f"decision-table.md and keep deciding on its row numbers, or pass "
+                          f"--replace if nobody has read it")
         if _marks_for(root, day):
             raise Refused(f"marks are already recorded for {day}; rewriting the table would "
                           f"renumber its rows under them")
@@ -279,6 +286,10 @@ def main() -> int:
     for name in ("table", "decide", "export"):
         p = sub.add_parser(name)
         p.add_argument("--date", required=True)
+        if name == "table":
+            p.add_argument("--replace", action="store_true",
+                           help="rewrite an existing table nobody has read; refused once a "
+                                "mark is recorded")
         if name == "decide":
             p.add_argument("--row", type=int, required=True)
             p.add_argument("--decision", required=True)
@@ -288,7 +299,7 @@ def main() -> int:
     root = Path(a.repo_root)
     try:
         if a.cmd == "table":
-            out = table(root, a.date)
+            out = table(root, a.date, a.replace)
         elif a.cmd == "decide":
             out = decide(root, a.date, a.row, a.decision, a.words, a.supersede)
         else:

@@ -103,16 +103,38 @@ def test_table_refuses_missing_queue(tmp_path):
         rdw.table(tmp_path, DATE)
 
 
-def test_table_rewrite_allowed_before_any_mark(root):
+def test_table_replace_allowed_before_any_mark(root):
     rdw.table(root, DATE)
-    assert rdw.table(root, DATE)["rows"] == 5
+    assert rdw.table(root, DATE, replace=True)["rows"] == 5
 
 
-def test_table_refuses_rewrite_after_a_mark(root):
+# (replace?, mark first?, error fragment): Fable r2 F2, a second table run must not renumber
+REWRITE_CASES = [
+    pytest.param(False, False, "already exists", id="second-run-no-mark-refused"),
+    pytest.param(False, True, "already exists", id="second-run-after-mark-refused"),
+    pytest.param(True, True, "marks are already recorded", id="replace-after-mark-refused"),
+]
+
+
+@pytest.mark.parametrize("replace,mark,frag", REWRITE_CASES)
+def test_table_rewrite_refusals(root, replace, mark, frag):
     rdw.table(root, DATE)
-    rdw.decide(root, DATE, 1, "apply", "yes, in lane")
-    with pytest.raises(rdw.Refused, match="already"):
+    if mark:
+        rdw.decide(root, DATE, 1, "apply", "yes, in lane")
+    before = (root / rdw.day_dir_rel(DATE) / "decision-table.json").read_text()
+    with pytest.raises(rdw.Refused, match=frag):
+        rdw.table(root, DATE, replace=replace)
+    assert (root / rdw.day_dir_rel(DATE) / "decision-table.json").read_text() == before
+
+
+def test_second_run_after_new_scan_keeps_the_numbers_the_owner_read(root):
+    rdw.table(root, DATE)
+    shown = json.loads((root / rdw.day_dir_rel(DATE) / "decision-table.json").read_text())
+    _seed(root, [_role(0, score=99)] + [_role(i) for i in range(1, 6)])  # a scan adds a top row
+    with pytest.raises(rdw.Refused):
         rdw.table(root, DATE)
+    rdw.decide(root, DATE, 1, "apply", "yes")
+    assert _records(root)[0]["role_key"] == shown["rows"][0]["role_key"]
 
 
 # --- decide -----------------------------------------------------------------------------
@@ -265,6 +287,9 @@ def test_cli_round_trip(root):
                               capture_output=True, text=True, env={"PYTHONIOENCODING": "utf-8",
                                                                    "PATH": "/usr/bin:/bin"})
     assert run("table", "--date", DATE).returncode == 0
+    again = run("table", "--date", DATE)
+    assert again.returncode == 2 and "already exists" in json.loads(again.stdout)["error"]
+    assert run("table", "--date", DATE, "--replace").returncode == 0
     assert run("decide", "--date", DATE, "--row", "1", "--decision", "apply",
                "--words", "yes").returncode == 0
     bad = run("decide", "--date", DATE, "--row", "1", "--decision", "skip", "--words", "no")
@@ -284,7 +309,9 @@ SKILL_CASES = ["role_decision_write.py --repo-root . table --date",
                "role_decision_write.py --repo-root . decide --date",
                "role_decision_write.py --repo-root . export --date",
                "`exists: false` is NOT zero", "`is_stale: true`", "`fetch_failures > 0`",
-               "`pending_overflow: true`", "BY KEY"]
+               "`pending_overflow: true`", "BY KEY",
+               "a table for <today> already exists", "Never pass `--replace` once he has seen",
+               "--words \"$(cat <<'WORDS'"]
 
 
 @pytest.mark.parametrize("text", SKILL_CASES)
@@ -425,7 +452,7 @@ def test_table_rewrite_and_decide_are_serialized(root, monkeypatch):
         return out
     monkeypatch.setattr(rdw, "read_queue", paused_read)
     errors = []
-    t_table = threading.Thread(target=lambda: rdw.table(root, DATE))
+    t_table = threading.Thread(target=lambda: rdw.table(root, DATE, replace=True))
     t_table.start()
     assert entered.wait(5)
 
