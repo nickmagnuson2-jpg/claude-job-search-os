@@ -184,3 +184,106 @@ def test_non_string_fields_do_not_crash(monkeypatch, capsys):
     monkeypatch.setattr(ashby.urllib.request, "urlopen", lambda req, timeout=None: _Resp(body))
     assert ats_board.main(["ashby", "acme", "--title", "7"]) == 0
     assert "- 7 |  | u" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# yc choice (swarm 121026 S2): a YC company jobs page read through
+# tools/career_scanner/yc.py. Synthetic HTML only: invented slugs, titles and
+# urls in the real page SHAPE (a data-page attribute holding escaped JSON).
+# ---------------------------------------------------------------------------
+import html as _html  # noqa: E402
+
+from tools.career_scanner import yc  # noqa: E402
+
+YC_BOARD_URL = "https://www.ycombinator.com/companies/placeholder-co/jobs"
+
+
+def _yc_page(component: str, postings) -> str:
+    data = {"component": component, "props": {"jobPostings": postings}}
+    return f'<div id="app" data-page="{_html.escape(json.dumps(data), quote=True)}"></div>'
+
+
+def _posting(n: int, **extra) -> dict:
+    p = {"title": f"Example Role {n}", "url": f"/companies/placeholder-co/jobs/role-{n}",
+         "location": "Example City"}
+    p.update(extra)
+    return p
+
+
+YC_CASES = {
+    # name: (page body, or an exception to raise for the board url;
+    #        argv tail; exit; substrings in stdout; substrings in stderr; WARNING lines)
+    "board_read": (_yc_page("WaasShowJobsPage", [_posting(1), _posting(2)]),
+                   [], 0, ["Example Role 1", "Example Role 2"], [], 0),
+    "fetch_error": (urllib.error.HTTPError(YC_BOARD_URL, 404, "Not Found", {}, None),
+                    [], 1, [], ["FETCH FAILED", "HTTP 404"], 0),
+    "optional_field_drift": (_yc_page("WaasShowJobsPage", [_posting(1, salaryRange=150000)]),
+                             [], 0, ["Example Role 1"], ["salaryRange"], 1),
+    "only_posting_has_no_url": (_yc_page("WaasShowJobsPage", [{"title": "Example Role 1"}]),
+                                [], 1, [], ["FETCH FAILED", "missing title or url"], 0),
+    "page_shape_changed": (_yc_page("SomeOtherPage", [_posting(1)]),
+                           [], 1, [], ["FETCH FAILED", "not a YC jobs page"], 0),
+    "title_filter": (_yc_page("WaasShowJobsPage", [_posting(1), _posting(2)]),
+                     ["--title", "role 2"], 0, ["Example Role 2"], [], 0),
+}
+
+
+@pytest.mark.parametrize("name", sorted(YC_CASES))
+def test_yc_table(name, monkeypatch, capsys):
+    body, tail, code, out_has, err_has, warnings = YC_CASES[name]
+    seen = []
+
+    def fake_urlopen(req, timeout=None):
+        seen.append(req.full_url)
+        if isinstance(body, Exception):
+            raise body
+        return _Resp(body.encode("utf-8"))
+    monkeypatch.setattr(yc.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(yc, "_sleep", lambda s: None)
+
+    assert ats_board.main(["yc", "placeholder-co", *tail]) == code
+    out, err = capsys.readouterr()
+    # only the board is requested: no job page per role (descriptions off)
+    assert seen == [YC_BOARD_URL]
+    for s in out_has:
+        assert s in out
+    for s in err_has:
+        assert s in err
+    assert sum(1 for line in err.splitlines() if line.startswith("WARNING")) == warnings
+    if code == 1:
+        assert "0 roles" not in out and "roles on the" not in out
+    if name == "title_filter":
+        assert "Example Role 1" not in out
+
+
+def test_yc_json(monkeypatch, capsys):
+    page = _yc_page("WaasShowJobsPage", [_posting(1)])
+    monkeypatch.setattr(yc.urllib.request, "urlopen",
+                        lambda req, timeout=None: _Resp(page.encode("utf-8")))
+    assert ats_board.main(["yc", "placeholder-co", "--json"]) == 0
+    roles = json.loads(capsys.readouterr().out)
+    assert [r["title"] for r in roles] == ["Example Role 1"]
+    assert roles[0]["ats"] == "yc"
+    assert roles[0]["url"] == "https://www.ycombinator.com/companies/placeholder-co/jobs/role-1"
+
+
+def test_yc_comp_is_a_usage_error(capsys):
+    assert ats_board.main(["yc", "placeholder-co", "--comp"]) == 2
+    assert "Ashby only" in capsys.readouterr().err
+
+
+def test_yc_fetcher_reads_the_board_only():
+    calls = []
+
+    def fake_fetch_yc(slug, errors=None, descriptions=True):
+        calls.append((slug, descriptions))
+        return []
+    import unittest.mock as _mock
+    with _mock.patch.object(ats_board, "fetch_yc", fake_fetch_yc):
+        ats_board._fetcher("yc", False)("placeholder-co", [])
+    assert calls == [("placeholder-co", False)]
+
+
+def test_yc_is_one_of_the_board_choices():
+    assert ats_board.ATS_CHOICES == ("ashby", "greenhouse", "lever", "yc")
+    assert "ats_board.py yc" in ats_board.__doc__
