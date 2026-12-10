@@ -156,6 +156,9 @@ ROLE_STRING_CASES = [
     pytest.param("Chief of Staff, Acme (AI (agents), Seed), SF",
                  ("Chief of Staff", "Acme"), id="nested-paren-in-context"),
     pytest.param("Acme (AI, Seed), SF", ("", ""), id="no-title-field"),
+    # an inner parenthetical followed by a comma is not a context: only a whole group is
+    pytest.param("Chief of Staff, Acme (AI (agents), Seed) hiring now", ("", ""),
+                 id="nested-inner-comma-not-context"),
     # noise-shaped lines (invented): no "(context)" after a comma, so no role
     pytest.param("A monthly digest of new operator, finance, and strategy openings.",
                  ("", ""), id="noise-boilerplate"),
