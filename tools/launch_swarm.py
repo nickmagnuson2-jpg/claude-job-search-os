@@ -662,16 +662,73 @@ def launch_date(brief: Path) -> str | None:
     return k[0] if k else None
 
 
+# A section names the lesson row it fixes with one line per row, in exactly this form:
+#   - **Fixes lesson:** lessons-1209b/lessons.jsonl:18
+# That row does not refuse THIS brief; every other undisposed row still does, and the row stays
+# undisposed everywhere else (learning_ledger, /standup) until the org disposes it as fixed with
+# the commit. Owner ruling 2026-12-10, data/workstreams/funnel-intake.md "RULINGS swarm 121026:
+# lesson gate": a swarm that fixes lessons could not launch, because `fixed` needs the fix's
+# commit. Fail closed: a Fixes lesson line in any other form names nothing and is itself a
+# problem, and so is a target that matches no undisposed row (a typo must not pass silently).
+FIXES_LESSON_FIELD = "Fixes lesson"
+_FIXES_LESSON_LINE_RE = re.compile(rf"^- \*\*{FIXES_LESSON_FIELD}:\*\*[ \t]*(.*)$", re.M)
+FIXES_LESSON_TARGET_RE = re.compile(r"lessons-\d{4}[a-z]?/lessons\.jsonl:[1-9]\d*")
+
+
+def _folder_id(row: dict) -> str:
+    """The swarm id of the folder a lesson row sits in (lessons-<id>), the id dispose takes."""
+    return Path(row["file"]).parent.name[len("lessons-"):]
+
+
+def lesson_row_ref(row: dict) -> str:
+    """The name a Fixes lesson line uses for an undisposed row: <folder>/lessons.jsonl:<line>."""
+    return f"{Path(row['file']).parent.name}/lessons.jsonl:{row['line']}"
+
+
+def lesson_targets(text: str) -> tuple:
+    """({row ref: [section ids]}, problems) from the brief's '- **Fixes lesson:**' lines."""
+    targets, problems = {}, []
+    for s in parse_brief(text).sections:
+        for value in _FIXES_LESSON_LINE_RE.findall(s.body):
+            v = value.strip()
+            if FIXES_LESSON_TARGET_RE.fullmatch(v):
+                targets.setdefault(v, []).append(s.id)
+            else:
+                problems.append(f"{s.id}: '- **{FIXES_LESSON_FIELD}:** {v}' names no lesson row; "
+                                f"the only form is '- **{FIXES_LESSON_FIELD}:** "
+                                f"lessons-<MMDD[x]>/lessons.jsonl:<line>', one row per line")
+    return targets, problems
+
+
+def exempt_lessons(brief: Path, root: Path) -> list:
+    """(row ref, [section ids]) for each undisposed row this brief names as a section's target,
+    so the launch can tell the org which rows to dispose as fixed when those sections land."""
+    import swarm_lessons_write as sw
+    targets, _ = lesson_targets(Path(brief).read_text())
+    refs = {lesson_row_ref(r) for r in sw.undisposed(root)}
+    return [(t, ids) for t, ids in targets.items() if t in refs]
+
+
 def lesson_problems(brief: Path, root: Path) -> list:
-    """One problem naming every undisposed lesson of an earlier swarm, or []."""
+    """One problem naming every undisposed lesson of an earlier swarm, or []. A row a section
+    names on a Fixes lesson line does not count for this brief (see FIXES_LESSON_FIELD)."""
     import learning_ledger as ll
     import swarm_lessons_write as sw
     key = launch_key(brief)
     when = key[0] if key else None
-    rows = [r for r in sw.undisposed(root)
-            if key is None
-            or swarm_key(ll.swarm_date(r["swarm"], r["at"]), _id_letter(r["swarm"])) < key]
-    problems = []
+    targets, problems = lesson_targets(Path(brief).read_text())
+    undone = sw.undisposed(root)
+    refs = {lesson_row_ref(r) for r in undone}
+    for t, ids in targets.items():
+        if t not in refs:
+            problems.append(f"{', '.join(ids)}: '- **{FIXES_LESSON_FIELD}:** {t}' matches no "
+                            f"undisposed lesson row; check the folder and line number")
+    # Dated by the FOLDER, as the row is named (lesson_row_ref) and as invalid rows are dated
+    # below: a row's swarm field is not bound to its folder (Codex round 2 F1, Fable 1220 F1).
+    rows = [r for r in undone
+            if lesson_row_ref(r) not in targets
+            and (key is None
+                 or swarm_key(ll.swarm_date(_folder_id(r), r["at"]), _id_letter(_folder_id(r))) < key)]
     # Fail closed (Codex 2207.F1, org ruling 2026-12-02): a row nobody can read cannot show a
     # disposition, so an earlier swarm's corrupt row refuses the launch like an undisposed one.
     # The swarm is the FOLDER's id, dated against the launch (or today, for an undated brief).
@@ -695,9 +752,10 @@ def lesson_problems(brief: Path, root: Path) -> list:
                         f"check and take each line to the swarm's org or to Nick")
     if not rows:
         return problems
-    swarms = sorted({r["swarm"] for r in rows})
-    first = "; ".join(f"lessons-{r['swarm']}/lessons.jsonl:{r['line']} ({r['session']})"
-                      for r in rows[:5])
+    # Named by the FOLDER, as lesson_row_ref does: a Fixes lesson line and dispose both key on it,
+    # and validate() does not bind a row's swarm field to its folder (Fable 1220 F1).
+    swarms = sorted({_folder_id(r) for r in rows})
+    first = "; ".join(f"{lesson_row_ref(r)} ({r['session']})" for r in rows[:5])
     scope = ("the brief folder has no date (swarm-MMDDYY), so every swarm since "
              f"{ll.DISPOSITION_REQUIRED_FROM} is checked" if when is None
              else f"swarms before {when}{key[1]}")
@@ -705,7 +763,9 @@ def lesson_problems(brief: Path, root: Path) -> list:
             f"{first}. Dispose each: PYTHONIOENCODING=utf-8 python3 tools/swarm_lessons_write.py "
             f"dispose --swarm <S> --line <N> --session <name-ref> --disposition "
             f"<{'|'.join(ll.DISPOSITION_KINDS)}> --detail '<rule file, reason or evidence>' "
-            f"(or tools/learning_ledger.py dispose for a markdown lesson)"]
+            f"(or tools/learning_ledger.py dispose for a markdown lesson). A row that a section "
+            f"of this brief fixes: add '- **{FIXES_LESSON_FIELD}:** lessons-<MMDD[x]>/lessons.jsonl:"
+            f"<line>' to that section, and dispose it as fixed when the section lands"]
 
 
 def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Path | None = None) -> list:
@@ -953,6 +1013,14 @@ def main(argv=None) -> int:
     if unknown:
         print(f"launch_swarm: no such section(s) in the brief: {', '.join(unknown)}", file=sys.stderr)
         return 2
+
+    for ref, ids in exempt_lessons(a.brief, repo_root_of(a.brief, ledger_root)):
+        folder, _, line = ref.partition("/lessons.jsonl:")
+        print(f"lesson row {ref} is exempt for this brief only ({', '.join(ids)} names it on a "
+              f"'{FIXES_LESSON_FIELD}' line); it is still undisposed. When {', '.join(ids)} lands: "
+              f"PYTHONIOENCODING=utf-8 python3 tools/swarm_lessons_write.py dispose "
+              f"--swarm {folder[len('lessons-'):]} --line {line} --session <name-ref> "
+              f"--disposition fixed --detail '<commit sha or quoted file line>'")
 
     repo = a.repo.resolve()
     main_root = Path(main_checkout(repo)).resolve()   # where swarm_events writes the rows
