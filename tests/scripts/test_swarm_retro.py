@@ -791,3 +791,54 @@ def test_a_relative_out_lands_in_the_main_checkout(tmp_path, monkeypatch):
     absolute = tmp_path / "abs"
     sr.main(["claims", "--swarm", "1203", "--package", "p.md", "--repo", str(main), "--out", str(absolute)])
     assert got["out"] == absolute
+
+
+# ------------------------------------------------------------------ owner messages typed while busy
+# Brief output/swarm-121026/brief.md S1: one definition, run_metrics.is_owner_message. The rows
+# are test_run_metrics.OWNER_ROWS, so both tools are held to the same table.
+from test_run_metrics import OWNER_ROWS, queued_cmd  # noqa: E402
+
+import run_metrics as rm  # noqa: E402
+
+
+@pytest.mark.parametrize("rid,build,want", OWNER_ROWS, ids=[r[0] for r in OWNER_ROWS])
+def test_owner_message_rows_count_in_scan_source(tmp_path, rid, build, want):
+    records = build("2026-12-04T01:09:00Z")
+    for r in records:
+        assert sr.is_owner_message(r) is rm.is_owner_message(r)
+    p = _write(tmp_path / "org.jsonl", [_asst("2026-12-04T01:08:00Z", "t1", "Bash", {"command": "ls"})] + records)
+    out = sr.scan_source(p, "org", SINCE, UNTIL, True, markers=(), owner=True)
+    assert out["source"]["owner_messages"] == want
+    assert [e["kind"] for e in out["events"]].count("owner-message") == want
+
+
+def test_a_queued_owner_message_event_carries_its_prompt_text(tmp_path):
+    p = _write(tmp_path / "org.jsonl", [queued_cmd("2026-12-04T01:09:00Z", "placeholder queued note")])
+    out = sr.scan_source(p, "org", SINCE, UNTIL, True, markers=(), owner=True)
+    assert [e["detail"] for e in out["events"] if e["kind"] == "owner-message"] == ["placeholder queued note"]
+
+
+def test_a_queued_owner_message_text_is_redacted_without_markers(tmp_path):
+    p = _write(tmp_path / "org.jsonl", [queued_cmd("2026-12-04T01:09:00Z", "placeholder queued note")])
+    out = sr.scan_source(p, "org", SINCE, UNTIL, True, markers=None, owner=True)
+    assert [e["detail"] for e in out["events"]] == [sr._WITHHELD]
+
+
+def test_a_queued_message_is_not_an_owner_message_outside_the_org_transcript(tmp_path):
+    p = _write(tmp_path / "w.jsonl", [queued_cmd("2026-12-04T01:09:00Z", "placeholder queued note")])
+    assert sr.scan_source(p, "w", SINCE, UNTIL, True, markers=(), owner=False)["source"]["owner_messages"] == 0
+
+
+def test_evidence_counts_a_typed_and_a_queued_owner_message_and_names_the_rule(tmp_path):
+    org = _org(tmp_path / "p", [
+        _asst("2026-12-04T01:00:00Z", "o1", "Bash", {"command": "ls"}),
+        _owner("2026-12-04T01:05:00Z", "placeholder typed note"),
+        {"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-12-04T01:06:00Z",
+         "content": "placeholder queued note"},
+        queued_cmd("2026-12-04T01:06:01Z", "placeholder queued note")])
+    c = sr.evidence("1203", SINCE, UNTIL, [str(org)], [], tmp_path, tmp_path / "ev", with_run_metrics=False)
+    assert c["owner_messages"] == 2
+    assert "run_metrics.is_owner_message" in c["how"] and "is_typed" not in c["how"]
+    timeline = (tmp_path / "ev" / "timeline.md").read_text()
+    assert "Owner messages (run_metrics.is_owner_message, org transcript): 2" in timeline
+    assert "is_typed" not in timeline

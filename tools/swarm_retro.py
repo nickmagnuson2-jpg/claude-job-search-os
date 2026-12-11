@@ -22,7 +22,7 @@ Subcommands:
       Sidechain records inside a top-level transcript are skipped, and a tool_use id is counted
       once across all sources. Refuses a window under MIN_WINDOW_S or a run that read no org
       record. Writes DIR/counts.json (with the arguments, so `check` can recount), events.jsonl,
-      timeline.md and said.jsonl. Owner messages are run_metrics.is_typed records. Every text
+      timeline.md and said.jsonl. Owner messages are run_metrics.is_owner_message records. Every text
       field (owner text, commands, tool output, replies) goes through run_metrics' sealed markers;
       without markers all text is withheld.
   claims --swarm ID --package FILE [--package FILE ...] [--repo ROOT] [--ref main] --out DIR
@@ -245,9 +245,10 @@ def redact(text: str, markers) -> str:
 
 
 def is_owner_message(d: dict) -> bool:
-    """run_metrics.is_typed: the one rule for what counts as the owner typing (Fable F5)."""
+    """run_metrics.is_owner_message: the one rule for what counts as the owner typing (Fable F5),
+    a typed line or one queued while the session was busy (swarm 120926b RETRO.md F20)."""
     import run_metrics as rm
-    return rm.is_typed(d)
+    return rm.is_owner_message(d)
 
 
 def _text_of(content) -> str:
@@ -327,14 +328,17 @@ def scan_source(path: Path, label: str, since: datetime, until: datetime, top_le
                 if c.get("heavy"):
                     src["heavy"].append({"ts": ts, "kind": c["heavy"], "outcome": status,
                                          "desc": redact(c.get("desc", "")[:160], markers)})
+        owner_msg = owner and is_owner_message(d)
+        if owner_msg:
+            # A typed line's text is message.content; a message queued while busy, attachment.prompt.
+            text = (str(d["attachment"].get("prompt") or "") if typ == "attachment"
+                    else _text_of(content)).strip()
+            if text:
+                src["owner_messages"] += 1
+                events.append({"ts": ts, "source": label, "kind": "owner-message", "tool": "",
+                               "detail": redact(text[:600], markers)})
         if typ == "user":
-            if owner and is_owner_message(d):
-                text = _text_of(content).strip()
-                if text:
-                    src["owner_messages"] += 1
-                    events.append({"ts": ts, "source": label, "kind": "owner-message", "tool": "",
-                                   "detail": redact(text[:600], markers)})
-            elif owner and not side and isinstance(content, str) \
+            if not owner_msg and owner and not side and isinstance(content, str) \
                     and content.lstrip().startswith("<bash-input>"):
                 events.append({"ts": ts, "source": label, "kind": "owner-shell", "tool": "",
                                "detail": redact(content.strip()[:600], markers)})
@@ -568,7 +572,7 @@ def evidence(swarm: str, since: datetime, until: datetime, org: list, workflows:
                 "friction_surface.hook_block/hook_crash/harness_kind, exit codes "
                 f"{sorted(KILL_CODES)} are 'killed', 'N failed' is 'test-failed', a status error JSON is "
                 "'tool-error', is_error otherwise 'error'; background tasks by task-notification "
-                "status, deduped by (task id, status); owner messages by run_metrics.is_typed"),
+                "status, deduped by (task id, status); owner messages by run_metrics.is_owner_message"),
         **col["summary"],
         "hook_blocks_by_hook": dict(blocks.most_common()),
         "heavy_runs": {f"{k}:{o}": n for (k, o), n in sorted(heavy.items())},
@@ -619,7 +623,7 @@ def render_timeline(c: dict, events: list) -> str:
              f"How counted: {c['how']}.", "",
              f"- Sources with records in the window: {c['sources']} (org {c['org_sources']})",
              f"- Tool calls: {c['tool_calls']}; tool results: {c['tool_results']}",
-             f"- Owner messages (run_metrics.is_typed, org transcript): {c['owner_messages']}",
+             f"- Owner messages (run_metrics.is_owner_message, org transcript): {c['owner_messages']}",
              "- Notable events by kind: " + ", ".join(f"{k} {n}" for k, n in c["events_by_kind"].items()),
              "- Hook blocks by hook: " + (", ".join(f"{k} {n}" for k, n in c["hook_blocks_by_hook"].items()) or "none"),
              "- Bash calls naming a heavy tool, by kind:outcome (a call is one launch, poll or read; not one run): "
