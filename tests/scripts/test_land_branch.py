@@ -3402,4 +3402,38 @@ def test_check_refuses_when_main_keeps_data_but_no_workstreams(repo):
     assert r["steps"]["commit_log"]["ok"] is False
     hit = [x for x in r["refusals"] if x.startswith("commit log not checked")]
     assert len(hit) == 1 and "workstream_write.py add-section" in hit[0]
+    assert "`tools/workstream_write.py create`" in hit[0]        # fable r1 F1
     assert "commit_log=FAIL" in lb.render(rep)
+    # fable r1 F3: the refusal replaces the skip note, it does not sit beside it
+    step = r["steps"]["commit_log"]
+    assert "note" not in step and step["problem"] == hit[0]
+    assert "commit log check skipped" not in lb.render(rep)
+
+
+def test_render_merge_push_shows_a_skipped_commit_log(mp):
+    """codex r1 F1 (2026-12-11): the landing renderer, not only render(), names the skip."""
+    ready_branch(mp, "one", {"one.py": "x = 1\n"})
+    text = lb.render_merge_push(run_mp(mp, ["one"]))
+    assert "BUILT  one" in text
+    assert "NOTE   one  commit log check skipped: no data/workstreams/" in text
+
+
+def test_render_merge_push_note_line_exact():
+    rep = _rep(check={"branches": [
+        {"branch": "a", "steps": {"commit_log": {"ok": True, "skipped": True, "note": "N"}}},
+        {"branch": "b", "steps": {"commit_log": {"ok": True, "checked": 1, "unlogged": []}}},
+        {"branch": "c", "steps": {}}]})
+    lines = lb.render_merge_push(rep).splitlines()
+    assert [ln for ln in lines if ln.startswith("NOTE")] == ["NOTE   a  N"]
+
+
+def test_merge_push_builds_a_logged_branch_and_holds_an_unlogged_one(mp):
+    """fable r1 F7: the scan path through merge_push, not only the skip path."""
+    _, logged = ready_branch(mp, "logged", {"l.py": "x = 1\n"})
+    _, unlogged = ready_branch(mp, "unlogged", {"u.py": "y = 1\n"})
+    _ws(mp, f"- {logged[:8]} built\n")
+    rep = run_mp(mp, ["logged", "unlogged"])
+    assert [b["branch"] for b in rep["built"]] == ["logged"]
+    reasons = held(rep)["unlogged"]
+    assert any(unlogged[:8] in x and "workstream_write.py add-section" in x for x in reasons)
+    assert "NOTE" not in lb.render_merge_push(rep)

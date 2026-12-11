@@ -65,7 +65,8 @@ def run_check(g, tip=None):
     ("nothing logged", "no shas here\n", False),
     ("sha8 inside a longer hex string", "{a8}ff00 {b8}ff00\n", False),
     ("sha8 after a hex prefix", "ff{a8} 0{b8}\n", False),
-    ("sha8 glued to a word char", "x{a8} {b8}_\n", False),
+    ("sha8 glued to a letter", "x{a8} {b8}g\n", False),
+    ("underscore italics are a boundary", "_{a8}_ and _{b8}_\n", True),
     ("6 chars is not a mention", "{a6} {b6}\n", False),
     ("diverging longer prefix", "{a8}{wrong} {b8}{wrong}\n", False),
     ("upper case mention", "{A8} {B8}\n", True),
@@ -185,3 +186,34 @@ def test_a_tip_equal_to_main_checks_nothing(g):
     log(g["root"], "x\n")
     r = lb.commit_log_check(g["root"], g["root"], "main", g["later"])
     assert r["ok"] and r["checked"] == 0
+
+
+def test_an_archived_workstream_still_logs_its_commits(g):
+    """fable r1 F2: `workstream_write.py archive` moves a file to a subfolder."""
+    log(g["root"], "live, no shas\n")
+    arch = g["root"] / "data" / "workstreams" / "archive"
+    arch.mkdir()
+    (arch / "done.md").write_text(f"{g['a'][:8]} {g['b'][:8]}\n", encoding="utf-8")
+    assert run_check(g)["ok"]
+
+
+def test_the_candidate_worktrees_log_is_not_read(g, tmp_path):
+    """fable r1 F6: main and root differ; only main's data/workstreams counts."""
+    log(g["root"], "main logs nothing\n")
+    wt = tmp_path / "wt"
+    sh(g["root"], "worktree", "add", "-q", str(wt), "feat")
+    ws = wt / "data" / "workstreams"
+    ws.mkdir(parents=True)
+    (ws / "x.md").write_text(f"{g['a'][:8]} {g['b'][:8]}\n", encoding="utf-8")
+    r = lb.commit_log_check(g["root"], wt, "main", g["tip"])
+    assert not r["ok"] and len(r["unlogged"]) == 2
+    r = lb.commit_log_check(wt, wt, "main", g["tip"])     # the same text, read as main
+    assert r["ok"]
+
+
+def test_branch_commits_is_the_one_range_rule(g):
+    """fable r1 F4: commit_subjects and the gate list the same commits."""
+    commits, _ = lb.branch_commits(g["root"], "main", g["tip"])
+    assert commits == [(g["b"], "feat: add b"), (g["a"], "feat: add a")]
+    assert lb.commit_subjects(g["root"], "main", g["tip"]) == ["feat: add b", "feat: add a"]
+    assert lb.branch_commits(g["root"], "no-such-ref", g["tip"])[0] is None
