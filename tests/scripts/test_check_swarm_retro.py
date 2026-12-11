@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -140,11 +142,34 @@ def test_main_blocks_a_swarm_with_problems_and_passes_the_rest(monkeypatch, caps
     assert _run_main(monkeypatch, bash, ["x"]) == (0, [])
 
 
+def _isolated_repo(tmp_path):
+    """A copy of this branch's tools/ under a root with no .git, so swarm_retro.main_checkout
+    resolves the root to tmp_path and the gate reads tmp_path/output, never the live output/."""
+    shutil.copytree(ROOT / "tools", tmp_path / "tools",
+                    ignore=shutil.ignore_patterns("__pycache__", ".*", "launchd"))
+    # gate_problems reads output/swarm-<today>/brief.md unconditionally (it raises
+    # FileNotFoundError when the brief is missing), so the fixture holds one. Tomorrow's too,
+    # in case the gate's clock crosses midnight after this one is read.
+    now = datetime.now().astimezone()
+    for day in (now, now + timedelta(days=1)):
+        brief = tmp_path / "output" / f"swarm-{day:%m%d%y}" / "brief.md"
+        brief.parent.mkdir(parents=True, exist_ok=True)
+        brief.write_text("# brief\n")
+    return tmp_path
+
+
 def test_the_hook_runs_end_to_end_against_the_real_gate(tmp_path):
-    """Live smoke: the hook process reads a payload on stdin, runs the branch's swarm_retro.py gate,
-    and blocks an impossible name (whatever the live retro state is)."""
+    """Smoke: the hook process reads a payload on stdin, runs a copy of the branch's swarm_retro.py
+    gate in an isolated root (no live output/, no live date), and blocks an impossible name."""
+    repo = _isolated_repo(tmp_path)
     payload = {"tool_name": "Workflow", "tool_input": {"script": SCRIPT % "swarm-139926"}}
-    r = subprocess.run([sys.executable, str(ROOT / "tools" / "check_swarm_retro.py")],
+    r = subprocess.run([sys.executable, str(repo / "tools" / "check_swarm_retro.py")],
                        input=json.dumps(payload), capture_output=True, text=True, timeout=120,
-                       env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+                       cwd=str(repo), env={**os.environ, "PYTHONIOENCODING": "utf-8",
+                                           "CLAUDE_PROJECT_DIR": str(repo)})
     assert r.returncode == 2 and "no valid MMDDYY" in r.stderr, r.stderr
+    # A refused launch records nothing: the only files under output/ are the fixture briefs
+    # (the gate's record is output/swarm-events.jsonl; any new file fails this).
+    written = sorted(str(f.relative_to(repo / "output")) for f in (repo / "output").rglob("*")
+                     if f.is_file())
+    assert all(w.startswith("swarm-") and w.endswith("/brief.md") for w in written), written
