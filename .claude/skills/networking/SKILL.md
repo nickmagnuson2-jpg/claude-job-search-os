@@ -130,9 +130,10 @@ Create a per-person relationship dossier for an active relationship. The roster 
 9. Call `networking_write.py log`:
    ```bash
    PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "<name>" \
-     --date YYYY-MM-DD --type TYPE --summary "Summary line" --direction in|out|both|none \
+     --date YYYY-MM-DD [--time "H:MM AM"] --type TYPE --summary "Summary line" --direction in|out|both|none \
      [--followup "Action text"] [--content "Full message text"]
    ```
+   Pass `--time` whenever the message's time is known (an email timestamp, a call start). It places the entry among that day's entries by time, so backfilling an earlier message on a day that already has entries does not put it on top. Without it, the entry goes on top of its day. When one entry covers several messages, use the time of the latest one.
    The script writes the interaction entry (newest-first), updates Last Interaction in Contacts table, and shells out to `todo_write.py` for follow-up todos automatically.
 10. If `code == "not_found"`: ask if user wants to add the contact first.
     If `code == "possible_duplicate_reply"` (on `in` or `both`): nothing was written. The contact's newest entry is already a reply with no message from the user after it (`existing`), most often the same reply logged by `/follow-up` or `/remember`. Show it to the user. Rerun with `--new-reply` only if he says this is a new message from them. Otherwise the reply is already counted; if the refused direction was `both`, rerun with `--direction out` so the user's message is still logged.
