@@ -1639,6 +1639,11 @@ def _repo_with_worktree(tmp_path, where):
     return main, wt
 
 
+def _bash_hits(g, cmd, cwd):
+    """What the Bash branch finds, from both passes main() ORs together."""
+    return g.bash_guard_writes(cmd, cwd) + g.bash_guard_writes(cmd, cwd, _wide=True)
+
+
 def test_bash_a_linked_worktree_path_to_a_guard_blocks(tmp_path, monkeypatch):
     """The hook running from a linked worktree (outside the main checkout's folder): that
     worktree is the checkout, judged from its root through _linked_worktree_of, so its
@@ -1654,6 +1659,11 @@ def test_bash_a_linked_worktree_path_to_a_guard_blocks(tmp_path, monkeypatch):
     assert g._names_a_guard("tools/check_x.py", str(wt)) is True
     assert g._names_a_guard(str(wt / _STAGED), str(wt)) is False
     assert g._names_a_guard(_STAGED, str(wt)) is False
+    # Through the Bash code path itself (Codex round 2 F1 of this branch), both passes:
+    assert _bash_hits(g, f"cp /tmp/check_x.py {wt}/tools/check_x.py", str(wt))
+    assert _bash_hits(g, "echo x > tools/check_x.py", str(wt))
+    assert _bash_hits(g, f"cp /tmp/check_x.py {wt}/{_STAGED}", str(wt)) == []
+    assert _bash_hits(g, f"echo x > {_STAGED}", str(wt)) == []
 
 
 def test_bash_nested_worktree_inside_the_checkout_is_judged_from_its_root(tmp_path, monkeypatch):
@@ -1668,6 +1678,8 @@ def test_bash_nested_worktree_inside_the_checkout_is_judged_from_its_root(tmp_pa
     assert g._names_a_guard(str(main / "tools" / "check_x.py"), str(main)) is True
     assert g._names_a_guard(str(main / "output" / "s" / "tools" / "check_x.py"),
                             str(main)) is False
+    assert _bash_hits(g, f"cp /tmp/check_x.py {nested}/tools/check_x.py", str(main))
+    assert _bash_hits(g, "cp /tmp/check_x.py output/s/tools/check_x.py", str(main)) == []
 
 
 @pytest.mark.parametrize("name", ["settings.json", "settings.local.json"])
