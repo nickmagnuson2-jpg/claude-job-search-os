@@ -889,13 +889,63 @@ def test_a_queued_peer_message_with_a_marker_is_received_not_owner(tmp_path):
 
 
 def test_a_queued_owner_message_quoting_a_peer_block_is_owner_text_not_a_receipt(tmp_path):
-    """The owner pasting a peer message while busy: origin human decides, so it is the owner's
-    message and is not also recorded as received from that peer."""
-    write_session(tmp_path, "s1", [assistant(0), queued_cmd(ts(1), xsession("proj-a1", "pasted note")),
-                                   assistant(2)])
+    """The owner pasting a peer message while busy, in the three records real data writes:
+    origin human decides, so the attachment is the owner's message once and adds no receipt.
+    The enqueue before it carries the same text and no origin, so the queue-operation branch
+    records the peer block as received once (behaviour from before this branch; Fable r1 F3)."""
+    block = xsession("proj-a1", "pasted note")
+    write_session(tmp_path, "s1", [assistant(0), enqueue(ts(1), block), dequeue(ts(1)),
+                                   queued_cmd(ts(1), block), assistant(2)])
     s = rm.load_session(tmp_path / "s1.jsonl", *map(rm.parse_ts, WINDOW))
     assert s.nick_prompts == 1
-    assert s.received == []
+    assert s.human == [(rm.parse_ts(ts(1)), block)]
+    assert [(n, b.strip()) for _, n, b in s.received] == [("proj-a1", "pasted note")]
+
+
+def test_a_queued_owner_message_adds_no_user_minutes(tmp_path):
+    # Fable r1 F1 (P1): the message is absorbed mid-turn, so the previous assistant stamp is
+    # the tool call the owner was waiting on, not output the owner was reading.
+    write_session(tmp_path, "s1", [assistant(0), queued_cmd(ts(8), "placeholder queued note"), assistant(9),
+                                   typed_line(ts(11), "placeholder typed note")])
+    s = rm.load_session(tmp_path / "s1.jsonl", *map(rm.parse_ts, WINDOW))
+    assert s.nick_prompts == 2
+    assert s.nick_minutes(cap_min=10) == pytest.approx(2.0)
+
+
+def test_a_queued_owner_message_spelled_only_in_the_guards_form_is_withheld(tmp_path, monkeypatch):
+    # Codex r1 claim 2 and Fable r1 F2 (P1): a typed line's own text also asks the guard's
+    # matcher, so a queued one must too, with no marker supplied.
+    import check_sealed_read as csr
+    monkeypatch.setattr(csr, "_names_sealed", lambda text: "MARK-Z" in text)
+    write_session(tmp_path, "s1", [typed_line(ts(0), "go"), assistant(0.5),
+                                   queued_cmd(ts(1), "look in MARK-Z/b"), assistant(2)])
+    s = rm.load_session(tmp_path / "s1.jsonl", *map(rm.parse_ts, WINDOW), ())
+    assert s.nick_prompts == 2
+    assert [text for _, text in s.human] == ["go", None]
+    assert s.sealed_excluded == 1
+
+
+def test_a_session_whose_only_in_window_record_is_a_queued_owner_message_is_kept(tmp_path):
+    # Codex r1 F1 (P1), Fable r1 F6: the window starts after the last assistant line.
+    write_session(tmp_path, "s1", [assistant(-1), queued_cmd(ts(5), "placeholder queued note")])
+    s = rm.load_session(tmp_path / "s1.jsonl", rm.parse_ts(ts(0)), rm.parse_ts(ts(600)))
+    assert s is not None and s.nick_prompts == 1
+    assert s.first == s.last == rm.parse_ts(ts(5))
+    assert s.stamps == []
+
+
+def test_a_queued_owner_message_sets_first_and_last_but_is_not_activity(tmp_path):
+    write_session(tmp_path, "s1", [queued_cmd(ts(1), "placeholder early"), assistant(2), assistant(30),
+                                   queued_cmd(ts(31), "placeholder late")])
+    s = rm.load_session(tmp_path / "s1.jsonl", *map(rm.parse_ts, WINDOW))
+    assert (s.first, s.last) == (rm.parse_ts(ts(1)), rm.parse_ts(ts(31)))
+    assert rm.active_minutes(s.stamps, 10) == 0
+
+
+def test_the_report_counts_a_queued_owner_message_that_is_alone_in_the_window(tmp_path, repo):
+    write_session(tmp_path, "s1", [assistant(-1), queued_cmd(ts(5), "placeholder queued note")])
+    r = rm.build_report(tmp_path, repo, ts(0), ts(600), org_names=set(), run_id="r", main_ref="main")
+    assert r["nick_prompts_total"] == 1 and r["sessions_count"] == 1
 
 
 # Sealed rows: a temporary checkout and config, as in test_run_metrics_sealed.py (whose

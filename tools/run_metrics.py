@@ -19,11 +19,19 @@ WHAT IT REPORTS for a time window (one run):
   * run fields (RUN_FIELDS), which the overnight brief template asks every run to write.
 
 DEFINITIONS (stated here because each one is a choice):
-  * The user prompt: a user line whose `origin.kind` is "human". Peer messages, task
-    notifications, tool results and meta lines are not the user.
-  * user-minutes: for each the user prompt, the time since the session's previous assistant
-    line, capped at --user-cap-min (default 10). A first prompt with no earlier output
-    counts 0. This measures reading-and-replying time, not wall-clock attention.
+  * The user prompt: a record is_owner_message accepts. That is a typed line (a user line
+    whose `origin.kind` is "human", not meta), or a message typed while the session was
+    busy, which Claude Code writes as a queued_command attachment with a human origin
+    (is_queued_typed). Peer messages, task notifications, tool results and meta lines are
+    not the user.
+  * user-minutes: for each typed user prompt, the time since the session's previous
+    assistant line, capped at --user-cap-min (default 10). A first prompt with no earlier
+    output counts 0. A queued prompt counts 0: it is absorbed mid-turn, so the previous
+    assistant line is the running tool call, not output the user was reading. This
+    measures reading-and-replying time, not wall-clock attention.
+  * Activity: user and assistant lines. A queued prompt is not activity (active minutes
+    leave it out) but it sets the session's first and last time, so a session whose only
+    record in the window is a queued prompt is still reported.
   * Session name: found by matching the body of a SendMessage this session sent to a
     cross-session message another session received (which carries `from-name`). A session
     that sent nothing anyone received is named "sid:<first 8 chars>".
@@ -160,23 +168,24 @@ class Session:
     session_id: str
     stamps: list = field(default_factory=list)
     assistant_stamps: list = field(default_factory=list)
-    human: list = field(default_factory=list)      # (t, text)
+    human: list = field(default_factory=list)      # (t, text): typed and queued user prompts
+    queued: set = field(default_factory=set)       # indexes into human of queued prompts
     received: list = field(default_factory=list)   # (t, from_name, body)
     sent: list = field(default_factory=list)       # (t, to, body)
     hook_errors: list = field(default_factory=list)  # (t, text)
     branches: set = field(default_factory=set)
     worktrees: set = field(default_factory=set)
     lookbehind: float | None = None
-    sealed_excluded: int = 0     # typed turns in the window whose text was dropped (sealed filter)
+    sealed_excluded: int = 0     # user prompts (typed or queued) whose text was dropped (sealed filter)
     _seen_received: set = field(default_factory=set, repr=False)
 
     @property
     def first(self):
-        return min(self.stamps)
+        return min(self.stamps + [t for t, _ in self.human])
 
     @property
     def last(self):
-        return max(self.stamps)
+        return max(self.stamps + [t for t, _ in self.human])
 
     @property
     def nick_prompts(self):
@@ -185,7 +194,9 @@ class Session:
     def nick_minutes(self, cap_min: float = 10) -> float:
         prior = sorted(self.assistant_stamps + ([self.lookbehind] if self.lookbehind else []))
         total = 0.0
-        for t, _ in self.human:
+        for i, (t, _) in enumerate(self.human):
+            if i in self.queued:
+                continue
             before = [a for a in prior if a < t]
             if before:
                 total += min(t - before[-1], cap_min * 60)
@@ -512,7 +523,8 @@ def sealed_text(text: str, meetings_config: dict | None, sealed_config: Path | N
 def load_session(path: Path, start: float, end: float, markers=None) -> Session | None:
     """One session's activity in [start, end]. Counts include sealed-window turns; their
     TEXT does not: it is None in human, received, sent and hook_errors, and the session's
-    sealed_excluded says how many typed turns were dropped."""
+    sealed_excluded says how many user prompts (typed, or queued per is_owner_message) were
+    dropped. None when the window holds no activity and no user prompt."""
     s = Session(session_id=path.stem)
     markers = sealed_markers(DEFAULT_SEALED_CONFIG) if markers is None else markers
     scan = scan_sealed(path, markers)
@@ -541,9 +553,11 @@ def load_session(path: Path, start: float, end: float, markers=None) -> Session 
             kind = d.get("type")
             if is_queued_typed(d):
                 # queued_command is not a touch (NOT_TOUCH_ATTACHMENTS), so the window alone
-                # never sees a marker in its own text: check the text too, as typed text is.
+                # never sees a sealed name in its own text: check the text as _touch_hits checks
+                # typed text, markers and the guard's own matcher (Fable r1 F2).
                 text = str(d["attachment"].get("prompt") or "")
-                withheld = sealed or bool(marker_hits(text.lower(), markers))
+                withheld = sealed or bool(marker_hits(text.lower(), markers)) or _guard_names(d, line)
+                s.queued.add(len(s.human))
                 s.human.append((t, None if withheld else text))
                 s.sealed_excluded += withheld
                 continue
@@ -584,7 +598,7 @@ def load_session(path: Path, start: float, end: float, markers=None) -> Session 
                         et = _text_of([b])
                         if HOOK_RE.search(et) and re.search(r"BLOCKED|hook error", et):
                             s.hook_errors.append((t, None if sealed else et))
-    return s if s.stamps else None
+    return s if s.stamps or s.human else None
 
 
 def resolve_names(sessions: list[Session]) -> dict:
