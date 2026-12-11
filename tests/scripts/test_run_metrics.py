@@ -902,6 +902,16 @@ def test_a_queued_owner_message_quoting_a_peer_block_is_owner_text_not_a_receipt
     assert [(n, b.strip()) for _, n, b in s.received] == [("proj-a1", "pasted note")]
 
 
+def test_the_queued_owner_attachment_itself_adds_no_receipt(tmp_path):
+    # Mutation on b569842f: with the enqueue present, the receipt dedupe hid a queued owner
+    # attachment that fell through to the receipt scan. Alone, it must add none.
+    write_session(tmp_path, "s1", [assistant(0), queued_cmd(ts(1), xsession("proj-a1", "pasted note")),
+                                   assistant(2)])
+    s = rm.load_session(tmp_path / "s1.jsonl", *map(rm.parse_ts, WINDOW))
+    assert s.nick_prompts == 1
+    assert s.received == []
+
+
 def test_a_queued_owner_message_adds_no_user_minutes(tmp_path):
     # Fable r1 F1 (P1): the message is absorbed mid-turn, so the previous assistant stamp is
     # the tool call the owner was waiting on, not output the owner was reading.
