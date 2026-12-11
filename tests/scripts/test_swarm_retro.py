@@ -805,7 +805,7 @@ import run_metrics as rm  # noqa: E402
 def test_owner_message_rows_count_in_scan_source(tmp_path, rid, build, want):
     records = build("2026-12-04T01:09:00Z")
     for r in records:
-        assert sr.is_owner_message(r) == rm.is_owner_message(r)
+        assert sr.is_owner_message(r) is rm.is_owner_message(r)
     p = _write(tmp_path / "org.jsonl", [_asst("2026-12-04T01:08:00Z", "t1", "Bash", {"command": "ls"})] + records)
     out = sr.scan_source(p, "org", SINCE, UNTIL, True, markers=(), owner=True)
     assert out["source"]["owner_messages"] == want

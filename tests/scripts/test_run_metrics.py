@@ -861,7 +861,8 @@ OWNER_ROWS = [
 @pytest.mark.parametrize("rid,build,want", OWNER_ROWS, ids=[r[0] for r in OWNER_ROWS])
 def test_owner_message_rows_count_in_load_session(tmp_path, rid, build, want):
     records = build(ts(1))
-    assert sum(rm.is_owner_message(r) for r in records) == want
+    assert [rm.is_owner_message(r) for r in records].count(True) == want
+    assert all(rm.is_owner_message(r) in (True, False) for r in records)
     write_session(tmp_path, "s1", [assistant(0)] + records + [assistant(2)])
     s = rm.load_session(tmp_path / "s1.jsonl", *map(rm.parse_ts, WINDOW))
     assert s.nick_prompts == want
@@ -885,6 +886,16 @@ def test_a_queued_peer_message_with_a_marker_is_received_not_owner(tmp_path):
     s = rm.load_session(tmp_path / "s1.jsonl", *map(rm.parse_ts, WINDOW))
     assert s.nick_prompts == 0
     assert [(n, b.strip()) for _, n, b in s.received] == [("proj-a1", "proj-a1 ready")]
+
+
+def test_a_queued_owner_message_quoting_a_peer_block_is_owner_text_not_a_receipt(tmp_path):
+    """The owner pasting a peer message while busy: origin human decides, so it is the owner's
+    message and is not also recorded as received from that peer."""
+    write_session(tmp_path, "s1", [assistant(0), queued_cmd(ts(1), xsession("proj-a1", "pasted note")),
+                                   assistant(2)])
+    s = rm.load_session(tmp_path / "s1.jsonl", *map(rm.parse_ts, WINDOW))
+    assert s.nick_prompts == 1
+    assert s.received == []
 
 
 # Sealed rows: a temporary checkout and config, as in test_run_metrics_sealed.py (whose
