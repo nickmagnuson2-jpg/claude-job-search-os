@@ -1575,3 +1575,87 @@ def test_a1_an_error_in_the_wide_pass_leaves_mains_verdict_and_says_so(
         g.main()
     assert e.value.code == code
     assert "wide check error" in capsys.readouterr().err
+
+
+# --- Bash staging copies (Nick 2026-12-10, funnel-intake RULINGS S2 staging) -------------
+# The Bash branch judged an in-checkout path with the unanchored `(^|/)tools/check_*.py`, so
+# a staging copy inside the checkout (output/<run>/S2-staging/tools/check_x.py) was read as a
+# guard and blocked, while the Write/Edit branch (D6) let it pass. The Bash branch now judges
+# an in-checkout path as is_repo_guard does: relative to the root of the checkout holding it.
+
+_STAGED = "output/overnight-x/S2-staging/tools/check_x.py"
+
+
+@pytest.mark.parametrize("cmd", [
+    f"cp /tmp/check_x.py {_STAGED}",
+    f"mkdir -p output/overnight-x/S2-staging/tools && cp /tmp/check_x.py {_STAGED}",
+    f"echo x > {_STAGED}",
+    f"sed -i '' 's/a/b/' {_STAGED}",
+    f"cp /tmp/check_x.py {_ROOT}/{_STAGED}",                        # absolute, in the checkout
+    f"python3 -c \"open('{_STAGED}', 'w').write('')\"",
+    "cp /tmp/x.py output/overnight-x/S2-staging/tools/shell_tokens.py",
+    "cp /tmp/x.json output/overnight-x/S2-staging/.claude/settings.json",
+])
+def test_bash_staging_copy_inside_the_checkout_passes(cmd):
+    assert _bash_in(_ROOT, cmd) == 0, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "sed -i '' 's/a/b/' tools/check_x.py",                         # an edit of the guard
+    "echo x >> tools/check_x.py",
+    f"cp {_STAGED} tools/check_x.py",                               # the copy INTO tools/
+    f"cp {_STAGED} tools/",
+    f"cp /tmp/check_x.py {_ROOT}/tools/check_x.py",                 # this checkout, absolute
+    f"cp /tmp/check_x.py {_ROOT}/TOOLS/CHECK_X.PY",                 # case-insensitive disk
+    "cp /tmp/x.py tools/shell_tokens.py",
+    "cp /tmp/x.json .claude/settings.json",
+    f"cp /tmp/check_x.py $UNSET_STAGE/{_STAGED}",                   # unresolved: as written
+    "cp /tmp/check_x.py $UNSET_STAGE/tools/check_x.py",
+])
+def test_bash_guard_writes_in_the_checkout_still_block(cmd):
+    assert _bash_in(_ROOT, cmd) == 2, cmd
+
+
+def test_bash_a_linked_worktree_path_to_a_guard_blocks():
+    """When the hook runs from a linked worktree (this suite, run from one), that worktree is
+    the checkout, and its tools/check_x.py is a guard. A worktree nested inside the checkout
+    is judged from its own root, as is_repo_guard does."""
+    assert _bash_in(_ROOT, f"cp /tmp/check_x.py {_ROOT}/tools/check_x.py") == 2
+    g = _hook_module()
+    assert g._names_a_guard(str(_ROOT / "tools" / "check_x.py"), str(_ROOT)) is True
+    assert g._names_a_guard(str(_ROOT / _STAGED), str(_ROOT)) is False
+
+
+def test_bash_nested_worktree_inside_the_checkout_is_judged_from_its_root(tmp_path, monkeypatch):
+    """A linked worktree placed inside the checkout folder (.claude/worktrees/<name>) is its
+    own checkout: its tools/check_x.py is a guard there, as on the Write/Edit branch. The
+    unanchored pattern blocked it before this change; the anchored one must keep it."""
+    git = ["git", "-c", "user.email=t@example.com", "-c", "user.name=t"]
+    main = tmp_path / "main"
+    (main / "tools").mkdir(parents=True)
+    subprocess.run(git + ["init", "-q", str(main)], check=True)
+    (main / "tools" / "check_x.py").write_text("")
+    subprocess.run(git + ["-C", str(main), "add", "-A"], check=True)
+    subprocess.run(git + ["-C", str(main), "commit", "-qm", "init"], check=True)
+    nested = main / ".claude" / "worktrees" / "w"
+    subprocess.run(git + ["-C", str(main), "worktree", "add", "-q", "-b", "w", str(nested)],
+                   check=True)
+    g = _hook_module()
+    monkeypatch.setattr(g, "_REPO_ROOT", str(main))
+    monkeypatch.setattr(g, "_TOOLS_DIR", str(main / "tools"))
+    assert g._names_a_guard(str(nested / "tools" / "check_x.py"), str(main)) is True
+    assert g._names_a_guard(str(main / "tools" / "check_x.py"), str(main)) is True
+    assert g._names_a_guard(str(main / "output" / "s" / "tools" / "check_x.py"),
+                            str(main)) is False
+
+
+@pytest.mark.parametrize("name", ["settings.json", "settings.local.json"])
+def test_bash_user_level_claude_settings_still_block(tmp_path, name):
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    payload = json.dumps({"tool_name": "Bash", "cwd": str(_ROOT),
+                          "tool_input": {"command": f"cp /tmp/x ~/.claude/{name}"}})
+    r = subprocess.run([sys.executable, str(SCRIPT)], input=payload, capture_output=True,
+                       text=True, cwd=str(_ROOT),
+                       env={**__import__("os").environ, "HOME": str(home)})
+    assert r.returncode == 2, r.stderr
