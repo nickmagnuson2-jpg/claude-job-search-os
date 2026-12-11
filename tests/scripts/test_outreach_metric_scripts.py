@@ -26,6 +26,8 @@ ROWS = [
     "| 2026-03-20 | cold-outreach | email | Pat Yu | Omega | Intro | Sent |",
     "| 2026-04-01 | cold-outreach | email | Ann Lo | Theta | Intro | Sent |",
     "| TBD | cold-outreach | email | Ray Ox | Zeta | Intro | Sent |",
+    "| 01/05/2026 | follow-up | email | Ray Ox | Zeta | Nudge | Sent |",
+    "| 2026-02-12 | follow-up | email | Gus Ho | Rho | Checking in | Replied |",
 ]
 NET = """\
 # Networking
@@ -81,16 +83,16 @@ def run(tool, root, *args):
 
 
 SPLIT_EXPECTED = """\
-sent rows (Drafted excluded) 11 email rows 10
+sent rows (Drafted excluded) 13 email rows 12
   cold-outreach: 4/8 = 50.0%
-  follow-up: 0/1 = 0.0%
+  follow-up: 1/3 = 33.3%
   thank-you: 0/1 = 0.0%
-email touch-level 4/10 = 40.0%
+email touch-level 5/12 = 41.7%
 cold-emailed people ever replied (any later touch/networking): 4/8 = 50.0%
 email date range 2026-01-05 2026-04-01
 cold email range 2026-01-05 TBD
 cold email statuses {'Sent': 5, 'No': 1, 'Bounced': 1, 'Replied': 1}
-cold emails sent <=2026-02-04, excl bounced: 2/3 = 66.7%
+cold emails sent <=2026-02-10, excl bounced: 2/4 = 50.0%
     2026-01-05 Sent | True
     2026-01-10 No reply | False
     2026-01-12 Bounced | False
@@ -101,12 +103,12 @@ cold emails sent <=2026-02-04, excl bounced: 2/3 = 66.7%
     TBD Sent | False
 --- strict person-level: email rows only, on/after the person's first cold email
 strict: 4/8 = 50.0%
-strict, first cold email on/before 2026-02-04: 2/4 = 50.0%
+strict, first cold email on/before 2026-02-10: 2/5 = 40.0%
 """
 
 
 def test_reply_split_full_report(tmp_path):
-    r = run("outreach_reply_split.py", make_root(tmp_path), "--mature-before", "2026-02-04")
+    r = run("outreach_reply_split.py", make_root(tmp_path), "--mature-before", "2026-02-10")
     assert r.returncode == 0, r.stderr
     assert r.stdout == SPLIT_EXPECTED
 
@@ -128,11 +130,11 @@ def test_reply_split_refuses_missing_outreach_log(tmp_path):
 
 
 MONTHLY_EXPECTED = """\
-undated outreach rows: 1
+undated outreach rows: 2
 
 (a) month | all-channel touches | email cold sent/replied (rate) | email follow-up sent/replied (rate) | email other sent/replied
 2026-01 | 4 | cold sent 3, replied 1, 1/3 (33%) | fu sent 1, replied 0, 0/1 (0%) | other replied/sent 0/0
-2026-02 | 4 | cold sent 2, replied 1, 1/2 (50%) | fu sent 0, replied 0, 0 | other replied/sent 0/1
+2026-02 | 5 | cold sent 2, replied 1, 1/2 (50%) | fu sent 1, replied 1, 1/1 (100%) | other replied/sent 0/1
 2026-03 | 1 | cold sent 1, replied 0, 0/1 (0%) | fu sent 0, replied 0, 0 | other replied/sent 0/0
 
 (b) month | networking live conversations | interview debriefs (non-drill) | sum   [progress files with no stage: tag, excluded: 1]
@@ -141,9 +143,9 @@ undated outreach rows: 1
 
 (c) month of first outreach | people with a dated reply | median days | people with no dated reply
 2026-01 | 1 | 3 | 2
-2026-02 | 2 | 0.5 | 1
+2026-02 | 2 | 0.5 | 2
 2026-03 | 0 | - | 1
-overall median 1 n 3 of 7 people
+overall median 1 n 3 of 8 people
 """
 
 
@@ -169,3 +171,11 @@ def test_monthly_series_refuses_empty_source(tmp_path):
     assert r.returncode == 1
     assert r.stdout == ""
     assert "source unavailable" in r.stderr
+
+
+def test_importing_either_script_runs_nothing():
+    """The body runs only as a script: a package import prints nothing and does not exit."""
+    for name in ("outreach_reply_split", "outreach_monthly_series"):
+        r = subprocess.run([sys.executable, "-c", f"import tools.{name}"], cwd=TOOLS_DIR.parent,
+                           capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        assert (r.returncode, r.stdout, r.stderr) == (0, "", ""), name
