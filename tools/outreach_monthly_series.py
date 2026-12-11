@@ -57,10 +57,10 @@ for line in net.splitlines():
     h=re.match(r"^###\s+(.+?)(?:\s+[—–]\s+(.+))?$",line)
     if h: cur=reconcile_key(h.group(1),h.group(2) or ""); continue
     e=re.match(r"^####\s+(\d{4}-\d{2}-\d{2})\s*\|([^|]*)",line)
-    if cur and e and is_reply(e.group(2).strip()) and d(e.group(1)): replies[cur].append(d(e.group(1)))
+    if cur and e and is_reply(e.group(2).strip()) and d(e.group(1)) and e.group(1)<=END: replies[cur].append(d(e.group(1)))
 first={}
 for r in rows:
-    if d(r["date"]) and r["recipient"] not in ("","—"):
+    if d(r["date"]) and r["date"]<=END and r["recipient"] not in ("","—"):
         k=reconcile_key(r["recipient"],r["company"]); first[k]=min(first.get(k,d(r["date"])),d(r["date"]))
 C=defaultdict(list); noreply=defaultdict(int)
 for k,f0 in first.items():
@@ -71,4 +71,4 @@ print("\n(c) month of first outreach | people with a dated reply | median days |
 alld=[]
 for m in sorted(set(C)|set(noreply)):
     v=C[m]; alld+=v; print(f"{m} | {len(v)} | {statistics.median(v) if v else '-'} | {noreply[m]}")
-print("overall median",statistics.median(alld),"n",len(alld),"of",len(first),"people")
+print("overall median",statistics.median(alld) if alld else "-","n",len(alld),"of",len(first),"people")
