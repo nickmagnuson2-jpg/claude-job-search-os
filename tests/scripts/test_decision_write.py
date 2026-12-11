@@ -2164,9 +2164,25 @@ def test_predict_given_full_option_text_names_the_label_to_use(main, capsys):
 
 
 def _queue_len(root):
-    """Rows in the decision queue, 0 when nothing has been written yet."""
-    p = root / "data" / "run-manifest" / "questions.jsonl"
-    return len(events(root)) if p.exists() else 0
+    """Non-blank lines across every file under data/run-manifest/, 0 when none exists yet.
+    Every file, not only questions.jsonl: add appends predictions.jsonl FIRST (cmd_add), so a
+    refusal that wrote a prediction would be missed by a questions-only count (Codex 2800 r2 F2)."""
+    d = root / "data" / "run-manifest"
+    if not d.is_dir():
+        return 0
+    return sum(1 for f in sorted(d.rglob("*")) if f.is_file()
+               for line in f.read_text(encoding="utf-8").splitlines() if line.strip())
+
+
+# One row per file add can write: a row in any of them counts, so "writes nothing" sees each.
+@pytest.mark.parametrize("name", ["questions.jsonl", "predictions.jsonl", "other.jsonl"])
+def test_queue_len_counts_a_row_in_every_run_manifest_file(main, name):
+    before = _queue_len(main)
+    f = main / "data" / "run-manifest" / name
+    f.parent.mkdir(parents=True, exist_ok=True)
+    with f.open("a", encoding="utf-8") as fh:
+        fh.write('{"x": 1}\n')
+    assert _queue_len(main) == before + 1
 
 
 # One row per spelling of a --predict value that is not a bare label. A spelling whose label is
