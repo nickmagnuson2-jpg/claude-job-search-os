@@ -306,6 +306,31 @@ def test_binary_public_beside_text_is_listed_as_skipped(repo, capsys):
     assert data["public_files"] == [str(pub)]
 
 
+def test_invalid_utf8_text_is_scanned_not_skipped(repo, capsys):
+    pub = _write(repo / "pub.md", "plain\n")
+    bad = repo / "latin.md"
+    bad.write_bytes(b"caf\xe9 note\nquarterly widget audit trimmed\n")
+    code, data = _groups(["--public", str(pub), str(bad)], capsys)
+    assert code == 1
+    assert data["skipped_binary"] == []
+    assert [(g["public"], g["public_line"]) for g in data["groups"]] == [(str(bad), 2)]
+
+
+def test_invalid_utf8_owner_file_is_read(repo, capsys):
+    owner = repo / "data" / "latin.md"
+    owner.write_bytes(b"caf\xe9 the harbor lamp was lit\n")
+    pub = _write(repo / "pub.md", "so the harbor lamp was lit\n")
+    code, data = _groups(["--public", str(pub), "--owner-file", str(owner)], capsys)
+    assert code == 1
+
+
+def test_unused_keep_is_named_on_stderr_in_json_mode(repo, capsys):
+    pub = _write(repo / "pub.md", "quarterly widget audit trimmed\n")
+    code, out, err = _run(["--public", str(pub), "--keep", f"{pub}:1:deadbeef", "--json"], capsys)
+    assert code == 1
+    assert f"--keep matched no group: {pub}:1:deadbeef" in err
+
+
 def test_count_line_states_its_reach(repo, capsys):
     blob = repo / "blob.bin"
     blob.write_bytes(b"\xff\xfe\x00\x01binary")
@@ -313,7 +338,7 @@ def test_count_line_states_its_reach(repo, capsys):
     code, out, err = _run(["--public", str(blob), str(pub)], capsys)
     assert code == 0
     assert ("scope: files given to scan | population 2 | included 1 | "
-            "excluded: not UTF-8 text 1") in err
+            "excluded: binary (NUL byte) 1") in err
     assert "4-word windows compared 2 against" in err
     assert "in 3 owner files | groups 0 | kept 0" in err
 
@@ -324,7 +349,7 @@ def test_binary_owner_file_exits_2(repo, capsys):
     pub = _write(repo / "pub.md", "plain\n")
     code, _, err = _run(["--public", str(pub), "--owner-file", str(owner)], capsys)
     assert code == 2
-    assert "not UTF-8" in err
+    assert "binary (holds a NUL byte)" in err
 
 
 def test_run_from_a_subdirectory_reads_owner_files_from_the_top(repo, capsys, monkeypatch):

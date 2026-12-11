@@ -170,8 +170,9 @@ Run this whenever Step 1 found at least one public file, before the Step 2 seman
 PYTHONIOENCODING=utf-8 python3 tools/phrase_overlap.py --changed [--owner-file <file> ...]
 ```
 
-`--changed` takes the same public-file set as Step 1 (committed changes against
-`origin/main...HEAD` plus `git status --porcelain`, ignored paths dropped). The owner files are
+`--changed` takes Step 1's public-file set (committed changes against `origin/main...HEAD` plus
+`git status --porcelain`, ignored paths dropped) and also a committed rename-with-edits and a
+non-ASCII path, which Step 1's diff command misses. The owner files are
 `data/projects/*.md`, `data/profile.md` and `data/goals.md` of the main checkout, read at run
 time. Add one `--owner-file` for each NEEDS-OWNER or rulings file the run named.
 

@@ -168,11 +168,12 @@ def words_with_lines(text: str) -> list[tuple[str, int]]:
 
 
 def _read(path: Path) -> str | None:
-    """File text, or None for a file that is not UTF-8 text (binary)."""
-    try:
-        return path.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
+    """File text, or None for a binary file (one holding a NUL byte). Text that is not valid
+    UTF-8 is decoded with replacement and scanned: it ships, so skipping it would fail open."""
+    data = path.read_bytes()
+    if b"\0" in data:
         return None
+    return data.decode("utf-8", errors="replace")
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
@@ -224,7 +225,7 @@ def owner_index(paths: list[Path]) -> tuple[dict[tuple[str, ...], tuple[str, int
         except OSError as e:
             raise ScanError(f"owner file missing or unreadable: {p}: {e}") from e
         if text is None:
-            raise ScanError(f"owner file is not UTF-8 text: {p}")
+            raise ScanError(f"owner file is binary (holds a NUL byte): {p}")
         ws = words_with_lines(text)
         for i in range(len(ws) - WINDOW + 1):
             count += 1
@@ -357,11 +358,11 @@ def main(argv: list[str] | None = None) -> int:
         for g in result["groups"]:
             print(f"{g['public']}:{g['public_line']}  {g['owner']}:{g['owner_line']}  "
                   f"words={g['words']}  hash={g['hash']}")
-        for k in result["keep_unused"]:
-            print(f"phrase_overlap: --keep matched no group: {k}", file=sys.stderr)
+    for k in result["keep_unused"]:
+        print(f"phrase_overlap: --keep matched no group: {k}", file=sys.stderr)
     report("files given to scan", population=result["files_given"],
            included=result["files_scanned"],
-           excluded={"not UTF-8 text": len(result["skipped_binary"])}, file=sys.stderr)
+           excluded={"binary (NUL byte)": len(result["skipped_binary"])}, file=sys.stderr)
     print(f"phrase_overlap: 4-word windows compared {result['public_windows']} against "
           f"{result['owner_windows']} in {result['owner_files']} owner files | groups "
           f"{len(result['groups'])} | kept {len(result['kept'])}", file=sys.stderr)
