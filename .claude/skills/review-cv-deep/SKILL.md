@@ -83,6 +83,7 @@ Perspectives 1-5 simulate external readers who only see the CV. Perspective 6 is
 - **Do NOT include** professional-identity data, underselling patterns, or pre-digested findings in any agent prompt — the review is a pure external-eyes assessment
 - **Only the Source Data Auditor** (Perspective 6) gets the list of source project file paths. Provide all file paths as **absolute paths**. All other agents work from the CV alone.
 - **Set `max_turns` to at least 10** for each agent to ensure they have enough turns to read files and produce their full assessment.
+- **Every prompt asks the agent to grade each finding** CRITICAL / IMPORTANT / MINOR / NITPICK, with the Severity Definitions below pasted in. Without this, the ledger's "Their severity" column is the orchestrator's own guess and Step 5b's comparison proves nothing (2026-12-11: no agent graded, so the column had to be inferred).
 
 #### Perspective 1: Recruiter / Agency Filter
 
