@@ -463,6 +463,10 @@ REGISTRY: dict[tuple[str, str, str | None], object] = {
     # 2026-11-23). The CLI exits 1 on it, so a replay that never saw the shape cannot pass.
     ("replay_coverage.py", "unmeasured", None): [
         Branch("replay_coverage.py", "main", reads="unmeasured", closes="exit")],
+    # land_branch commit log (2026-12-11): commit_log_check found no data/workstreams/;
+    # check_branch refuses it unless the main checkout has no data/ at all (a public clone).
+    ("land_branch.py", "skipped", None): [
+        Branch("land_branch.py", "check_branch", reads="skipped")],
     ("calibration_review.py", "skipped", None): [
         Branch("calibration_review.py", "main", reads="status", literal="ok", closes="exit")],
 

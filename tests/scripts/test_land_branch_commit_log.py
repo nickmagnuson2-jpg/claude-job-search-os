@@ -143,8 +143,14 @@ def test_a_file_outside_workstreams_does_not_count(g):
 
 def test_no_workstreams_dir_skips_with_a_stated_note(g):
     r = run_check(g)
-    assert r["ok"] is True and r["skipped"] is True
+    assert r["ok"] is True and r["skipped"] is True and r["data_dir"] is False
     assert "data/workstreams" in r["note"] and "skipped" in r["note"]
+
+
+def test_data_dir_without_workstreams_is_reported_for_the_caller(g):
+    (g["root"] / "data").mkdir()
+    r = run_check(g)
+    assert r["skipped"] is True and r["data_dir"] is True
 
 
 def test_empty_workstreams_dir_refuses_every_commit(g):

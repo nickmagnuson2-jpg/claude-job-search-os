@@ -3391,3 +3391,15 @@ def test_check_without_workstreams_states_the_skip_in_render(repo):
     assert r["ready"], r["refusals"]
     assert r["steps"]["commit_log"]["skipped"] is True
     assert "commit log: commit log check skipped" in lb.render(rep)
+
+
+def test_check_refuses_when_main_keeps_data_but_no_workstreams(repo):
+    branch(repo, "feat", {"f.py": "x = 1\n"})
+    (repo["root"] / "data").mkdir()
+    rep = lb.check(repo["root"], ["feat"], gh=gh_local_main(repo))
+    r = by_name(rep)["feat"]
+    assert not r["ready"]
+    assert r["steps"]["commit_log"]["ok"] is False
+    hit = [x for x in r["refusals"] if x.startswith("commit log not checked")]
+    assert len(hit) == 1 and "workstream_write.py add-section" in hit[0]
+    assert "commit_log=FAIL" in lb.render(rep)

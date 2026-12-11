@@ -803,7 +803,9 @@ def commit_log_check(main: Path | None, root: Path, base: str, tip: str) -> dict
         return {"ok": False, "problem": f"commit log not checked: {NO_TRUSTED}"}
     ws = main / WORKSTREAMS
     if not ws.is_dir():
-        return {"ok": True, "skipped": True,
+        # Not measured. check_branch decides: a public clone (no data/ at all) passes with
+        # this note; a checkout that keeps data/ but no workstreams/ is refused.
+        return {"ok": True, "skipped": True, "data_dir": (main / "data").is_dir(),
                 "note": f"commit log check skipped: no {WORKSTREAMS}/ in the main checkout "
                         f"{main} (a public clone has none)"}
     rc, mb, err = git(["merge-base", base, tip], root)
@@ -938,7 +940,12 @@ def check_branch(root: Path, branch: str, worktrees: dict, gh_state: dict | None
         r.setdefault("notes", []).extend(mr["notes"])
     cl = r["steps"]["commit_log"] = commit_log_check(tools.parent if tools else None, root,
                                                      main_ref or "origin/main", tip)
-    if not cl["ok"]:
+    if cl.get("skipped") and cl["data_dir"]:
+        cl["ok"] = False
+        r["refusals"].append(f"commit log not checked: the main checkout keeps data/ but has "
+                             f"no {WORKSTREAMS}/, so no commit of this branch is logged. "
+                             f"Fix: {LOG_FIX}")
+    elif not cl["ok"]:
         r["refusals"].append(cl["problem"])
     rr = r["steps"]["review_rounds"] = review_round_check(tools, wt, branch, tip)
     if not rr["ok"]:
