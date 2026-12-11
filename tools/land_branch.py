@@ -785,6 +785,51 @@ def tail(text: str, n: int = 6) -> str:
     return "\n".join(text.strip().splitlines()[-n:])
 
 
+WORKSTREAMS = Path("data") / "workstreams"
+# A sha mention is a run of 7 to 40 hex chars with no letter, digit or underscore on either
+# side, so a sha prefix inside a longer hex string or word is not a mention (2026-12-11).
+SHA_MENTION = re.compile(r"(?<![0-9A-Za-z_])[0-9a-fA-F]{7,40}(?![0-9A-Za-z_])")
+LOG_FIX = ("log each with `tools/workstream_write.py add-section` (or add-next) in the "
+           "workstream that owns the branch")
+
+
+def commit_log_check(main: Path | None, root: Path, base: str, tip: str) -> dict:
+    """Every non-merge commit in <merge-base(base, tip)>..tip must be named by its short sha
+    in some data/workstreams/*.md of the MAIN checkout (owner request, 2026-12-11: an org
+    helper's 8 commits on 3 branches were in no workstream log). A mention counts when it is
+    a prefix of the commit's sha of 7 to 40 chars. Merge commits are exempt; the commits a
+    merge brings in are not. No data/workstreams/ (a fresh public clone) skips with a note."""
+    if main is None:
+        return {"ok": False, "problem": f"commit log not checked: {NO_TRUSTED}"}
+    ws = main / WORKSTREAMS
+    if not ws.is_dir():
+        return {"ok": True, "skipped": True,
+                "note": f"commit log check skipped: no {WORKSTREAMS}/ in the main checkout "
+                        f"{main} (a public clone has none)"}
+    rc, mb, err = git(["merge-base", base, tip], root)
+    rc2, out, err2 = (git(["log", "--no-merges", "--format=%H%x09%s", f"{mb.strip()}..{tip}"],
+                          root) if rc == 0 else (rc, "", err))
+    if rc2 != 0:
+        return {"ok": False, "problem": f"commit log check could not list the branch's commits "
+                                        f"against {base}: {(err2 or err).strip()[:200]}"}
+    mentions: set[str] = set()
+    for p in sorted(ws.glob("*.md")):
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError as e:
+            return {"ok": False, "problem": f"commit log check could not read {p}: {e}"}
+        mentions.update(m.lower() for m in SHA_MENTION.findall(text))
+    commits = [ln.split("\t", 1) for ln in out.splitlines() if ln.strip()]
+    unlogged = [{"sha": short(sha), "subject": subj} for sha, subj in commits
+                if not any(sha[:n] in mentions for n in range(7, len(sha) + 1))]
+    r = {"ok": not unlogged, "checked": len(commits), "unlogged": unlogged}
+    if unlogged:
+        r["problem"] = (f"{len(unlogged)} commit(s) named in no {WORKSTREAMS}/*.md log: "
+                        + "; ".join(f"{u['sha']} {u['subject']}" for u in unlogged)
+                        + f". Fix: {LOG_FIX}")
+    return r
+
+
 def check_branch(root: Path, branch: str, worktrees: dict, gh_state: dict | None,
                  main_ref: str | None, remote_url: str, want_suite: bool,
                  stale_base: str | None = None, allowlist_ok: bool = False) -> dict:
@@ -891,6 +936,10 @@ def check_branch(root: Path, branch: str, worktrees: dict, gh_state: dict | None
     r["refusals"] += mr["problems"]
     if mr["notes"]:
         r.setdefault("notes", []).extend(mr["notes"])
+    cl = r["steps"]["commit_log"] = commit_log_check(tools.parent if tools else None, root,
+                                                     main_ref or "origin/main", tip)
+    if not cl["ok"]:
+        r["refusals"].append(cl["problem"])
     rr = r["steps"]["review_rounds"] = review_round_check(tools, wt, branch, tip)
     if not rr["ok"]:
         r["refusals"].append(rr["problem"])
@@ -1069,6 +1118,8 @@ def render(rep: dict) -> str:
             out.append(f"           ambiguous PII ({settled}): {', '.join(p['ambiguous'])}")
         if s.get("suite", {}).get("note"):
             out.append(f"           suite: {s['suite']['note']}")
+        if s.get("commit_log", {}).get("note"):
+            out.append(f"           commit log: {s['commit_log']['note']}")
     out.append("")
     out.append("Pairwise conflicts:" if rep["conflicts"] else "Pairwise conflicts: none")
     for c in rep["conflicts"]:

@@ -3354,3 +3354,40 @@ def test_cli_refused_run_leaves_no_push_line_file(mp, monkeypatch, capsys):
 def test_cli_push_line_file_needs_a_merge_push_dry_run(mp, argv, capsys):
     assert lb.main(["--repo-root", str(mp["root"]), *argv]) == 2
     assert "--push-line-file needs --merge-push --dry-run" in capsys.readouterr().err
+
+
+# ------------------------------------------------- commit log (owner request, 2026-12-11)
+
+def _ws(repo, text):
+    ws = repo["root"] / "data" / "workstreams"
+    ws.mkdir(parents=True, exist_ok=True)
+    (ws / "orchestration.md").write_text(text, encoding="utf-8")
+
+
+def test_check_refuses_a_branch_with_an_unlogged_commit(repo):
+    _, tip = branch(repo, "feat", {"f.py": "x = 1\n"})
+    _ws(repo, "no shas\n")
+    rep = lb.check(repo["root"], ["feat"], gh=gh_local_main(repo))
+    r = by_name(rep)["feat"]
+    assert not r["ready"] and not rep["all_ready"]
+    assert r["steps"]["commit_log"]["ok"] is False
+    hit = [x for x in r["refusals"] if tip[:8] in x]
+    assert len(hit) == 1 and "feat" in hit[0] and "workstream_write.py add-section" in hit[0]
+    assert "commit_log=FAIL" in lb.render(rep)
+
+
+def test_check_passes_a_branch_whose_commits_are_logged(repo):
+    _, tip = branch(repo, "feat", {"f.py": "x = 1\n"})
+    _ws(repo, f"- landed {tip[:8]}\n")
+    r = by_name(lb.check(repo["root"], ["feat"], gh=gh_local_main(repo)))["feat"]
+    assert r["ready"], r["refusals"]
+    assert r["steps"]["commit_log"] == {"ok": True, "checked": 1, "unlogged": []}
+
+
+def test_check_without_workstreams_states_the_skip_in_render(repo):
+    branch(repo, "feat", {"f.py": "x = 1\n"})
+    rep = lb.check(repo["root"], ["feat"], gh=gh_local_main(repo))
+    r = by_name(rep)["feat"]
+    assert r["ready"], r["refusals"]
+    assert r["steps"]["commit_log"]["skipped"] is True
+    assert "commit log: commit log check skipped" in lb.render(rep)
