@@ -1577,7 +1577,7 @@ def test_a1_an_error_in_the_wide_pass_leaves_mains_verdict_and_says_so(
     assert "wide check error" in capsys.readouterr().err
 
 
-# --- Bash staging copies (Nick 2026-12-10, funnel-intake RULINGS S2 staging) -------------
+# --- Bash staging copies (owner 2026-12-10, funnel-intake RULINGS S2 staging) -------------
 # The Bash branch judged an in-checkout path with the unanchored `(^|/)tools/check_*.py`, so
 # a staging copy inside the checkout (output/<run>/S2-staging/tools/check_x.py) was read as a
 # guard and blocked, while the Write/Edit branch (D6) let it pass. The Bash branch now judges
