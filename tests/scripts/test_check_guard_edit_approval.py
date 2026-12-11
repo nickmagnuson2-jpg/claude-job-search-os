@@ -1606,7 +1606,6 @@ def test_bash_staging_copy_inside_the_checkout_passes(cmd):
     f"cp {_STAGED} tools/check_x.py",                               # the copy INTO tools/
     f"cp {_STAGED} tools/",
     f"cp /tmp/check_x.py {_ROOT}/tools/check_x.py",                 # this checkout, absolute
-    f"cp /tmp/check_x.py {_ROOT}/TOOLS/CHECK_X.PY",                 # case-insensitive disk
     "cp /tmp/x.py tools/shell_tokens.py",
     "cp /tmp/x.json .claude/settings.json",
     f"cp /tmp/check_x.py $UNSET_STAGE/{_STAGED}",                   # unresolved: as written
@@ -1616,20 +1615,17 @@ def test_bash_guard_writes_in_the_checkout_still_block(cmd):
     assert _bash_in(_ROOT, cmd) == 2, cmd
 
 
-def test_bash_a_linked_worktree_path_to_a_guard_blocks():
-    """When the hook runs from a linked worktree (this suite, run from one), that worktree is
-    the checkout, and its tools/check_x.py is a guard. A worktree nested inside the checkout
-    is judged from its own root, as is_repo_guard does."""
-    assert _bash_in(_ROOT, f"cp /tmp/check_x.py {_ROOT}/tools/check_x.py") == 2
-    g = _hook_module()
-    assert g._names_a_guard(str(_ROOT / "tools" / "check_x.py"), str(_ROOT)) is True
-    assert g._names_a_guard(str(_ROOT / _STAGED), str(_ROOT)) is False
+def test_bash_a_differently_cased_guard_path_now_blocks():
+    """NEW block, not a kept one: base d0152b70 judged the Bash path with the case-sensitive
+    is_guarded, so TOOLS/CHECK_X.PY passed. is_repo_guard matches case-insensitively (Fable r2
+    F3, 2026-11-29: on a case-insensitive disk that spelling IS the guard), and the Bash branch
+    now judges as it does (Fable round 1 F1 of this branch asked for the label)."""
+    assert _bash_in(_ROOT, f"cp /tmp/check_x.py {_ROOT}/TOOLS/CHECK_X.PY") == 2
 
 
-def test_bash_nested_worktree_inside_the_checkout_is_judged_from_its_root(tmp_path, monkeypatch):
-    """A linked worktree placed inside the checkout folder (.claude/worktrees/<name>) is its
-    own checkout: its tools/check_x.py is a guard there, as on the Write/Edit branch. The
-    unanchored pattern blocked it before this change; the anchored one must keep it."""
+def _repo_with_worktree(tmp_path, where):
+    """A real main checkout holding tools/check_x.py, and a linked worktree of it at
+    `where` (a path relative to tmp_path)."""
     git = ["git", "-c", "user.email=t@example.com", "-c", "user.name=t"]
     main = tmp_path / "main"
     (main / "tools").mkdir(parents=True)
@@ -1637,9 +1633,34 @@ def test_bash_nested_worktree_inside_the_checkout_is_judged_from_its_root(tmp_pa
     (main / "tools" / "check_x.py").write_text("")
     subprocess.run(git + ["-C", str(main), "add", "-A"], check=True)
     subprocess.run(git + ["-C", str(main), "commit", "-qm", "init"], check=True)
-    nested = main / ".claude" / "worktrees" / "w"
-    subprocess.run(git + ["-C", str(main), "worktree", "add", "-q", "-b", "w", str(nested)],
+    wt = tmp_path / where
+    subprocess.run(git + ["-C", str(main), "worktree", "add", "-q", "-b", "w", str(wt)],
                    check=True)
+    return main, wt
+
+
+def test_bash_a_linked_worktree_path_to_a_guard_blocks(tmp_path, monkeypatch):
+    """The hook running from a linked worktree (outside the main checkout's folder): that
+    worktree is the checkout, judged from its root through _linked_worktree_of, so its
+    tools/check_x.py is a guard and its staging copy is not. Built with a real `git worktree
+    add`, so it exercises the linked-worktree branch wherever the suite runs (Fable round 1
+    F2 of this branch: the earlier form passed through the main-checkout branch)."""
+    _, wt = _repo_with_worktree(tmp_path, "linked")
+    assert (wt / ".git").is_file()                        # it IS a linked worktree
+    g = _hook_module()
+    monkeypatch.setattr(g, "_REPO_ROOT", str(wt))
+    monkeypatch.setattr(g, "_TOOLS_DIR", str(wt / "tools"))
+    assert g._names_a_guard(str(wt / "tools" / "check_x.py"), str(wt)) is True
+    assert g._names_a_guard("tools/check_x.py", str(wt)) is True
+    assert g._names_a_guard(str(wt / _STAGED), str(wt)) is False
+    assert g._names_a_guard(_STAGED, str(wt)) is False
+
+
+def test_bash_nested_worktree_inside_the_checkout_is_judged_from_its_root(tmp_path, monkeypatch):
+    """A linked worktree placed inside the checkout folder (.claude/worktrees/<name>) is its
+    own checkout: its tools/check_x.py is a guard there, as on the Write/Edit branch. The
+    unanchored pattern blocked it before this change; the anchored one must keep it."""
+    main, nested = _repo_with_worktree(tmp_path, "main/.claude/worktrees/w")
     g = _hook_module()
     monkeypatch.setattr(g, "_REPO_ROOT", str(main))
     monkeypatch.setattr(g, "_TOOLS_DIR", str(main / "tools"))
