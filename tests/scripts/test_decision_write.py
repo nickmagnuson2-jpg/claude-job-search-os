@@ -2113,29 +2113,48 @@ def test_close_candidate_without_a_kind_is_refused_and_writes_nothing(main, caps
 # `--owner <person>` failed 10 times with unknown_owner; --class and --predict each failed once
 # because --help did not say what they take. These pin the help text that now says it.
 
-def add_help(capsys):
+def add_help(capsys, monkeypatch):
+    # argparse wraps help at the terminal width (COLUMNS) and breaks on hyphens, so at most
+    # widths a class like "live-data-write" renders as "live- data-write" with the help intact
+    # (Fable 2801.F3: 8 of 10 widths failed). Render unwrapped so the text is width-independent.
+    monkeypatch.setenv("COLUMNS", "100000")
     with pytest.raises(SystemExit):
         dw.main(["add", "--help"])
     return " ".join(capsys.readouterr().out.split())
 
 
-def test_add_help_says_owner_is_a_workstream_slug_or_org_never_a_person(capsys):
-    text = add_help(capsys)
+def test_add_help_says_owner_is_a_workstream_slug_or_org_never_a_person(capsys, monkeypatch):
+    text = add_help(capsys, monkeypatch)
     assert "workstream slug" in text and "'org'" in text and "never a person" in text
     assert "ls data/workstreams/" in text
 
 
 def test_add_help_lists_every_codified_class_from_the_validator_constant(capsys, monkeypatch):
-    text = add_help(capsys)
+    text = add_help(capsys, monkeypatch)
     for cls in dw.CLASSES:
         assert cls in text
     # Built from the constant, not a copy: a class added to CLASSES shows up in --help.
     monkeypatch.setitem(dw.CLASSES, "zz-new-class", "design")
-    assert "zz-new-class" in add_help(capsys)
+    assert "zz-new-class" in add_help(capsys, monkeypatch)
 
 
-def test_add_help_says_predict_takes_the_label_before_the_colon(capsys):
-    assert "label before the colon" in add_help(capsys)
+def test_add_help_says_predict_takes_the_label_before_the_colon(capsys, monkeypatch):
+    assert "label before the colon" in add_help(capsys, monkeypatch)
+
+
+# One row per terminal width the suite may run under, including unset: the help text the
+# tests read must not depend on it.
+@pytest.mark.parametrize("columns", [None, "40", "60", "71", "80", "90", "120", "200"])
+def test_add_help_text_does_not_depend_on_the_callers_terminal_width(capsys, monkeypatch,
+                                                                     columns):
+    if columns is None:
+        monkeypatch.delenv("COLUMNS", raising=False)
+    else:
+        monkeypatch.setenv("COLUMNS", columns)
+    text = add_help(capsys, monkeypatch)
+    for cls in dw.CLASSES:
+        assert f" {cls}," in text or f" {cls} " in text or text.endswith(f" {cls}")
+    assert "workstream slug" in text and "label before the colon" in text
 
 
 def test_predict_given_full_option_text_names_the_label_to_use(main, capsys):
