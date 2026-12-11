@@ -2,9 +2,10 @@
 """ats_board.py - read one company's public job board through the project parsers.
 
 The supported way to look at an Ashby, Greenhouse, Lever or YC company board from a session.
-`tools/check_ats_raw_fetch.py` blocks hand-rolled curl / urllib fetches of those
-APIs and points here, because a hand-rolled fetch loses the parsers' error channel:
-a dead slug returns an empty or unparseable body and reads as "no openings".
+`tools/check_ats_raw_fetch.py` blocks hand-rolled curl / urllib fetches of the Ashby,
+Greenhouse and Lever posting APIs (not YC pages, whose host it does not match) and
+points here, because a hand-rolled fetch loses the parsers' error channel: a dead slug
+returns an empty or unparseable body and reads as "no openings".
 
 Usage:
     PYTHONIOENCODING=utf-8 python3 tools/ats_board.py ashby <slug> [--comp] [--title REGEX] [--json]
@@ -44,6 +45,9 @@ from tools.career_scanner.lever import fetch_lever  # noqa: E402
 from tools.career_scanner.yc import fetch_yc  # noqa: E402
 from tools.count_report import report  # noqa: E402
 
+# tools/career_scanner/yc.py records a posting it drops (no title or url) with this reason.
+YC_DROPPED = "posting missing title or url"
+
 # The one list of boards this CLI reads; check_ats_raw_fetch.py's message names each.
 ATS_CHOICES = ("ashby", "greenhouse", "lever", "yc")
 
@@ -54,15 +58,18 @@ def _fetcher(ats: str, comp: bool):
     if ats == "greenhouse":
         return fetch_greenhouse
     if ats == "yc":
-        # Board only: with descriptions on, one failed job page lands in errors while
-        # the board's roles are kept, and a readable board would read as FETCH FAILED.
+        # Board only: liveness needs the board page, and descriptions cost one request
+        # per role, each of whose failures would add a WARNING line to a readable board.
         return lambda slug, errors: fetch_yc(slug, errors, descriptions=False)
     return fetch_lever
 
 
 def read_board(ats: str, slug: str, comp: bool = False,
                title: str | None = None) -> tuple[list[dict], list[dict]]:
-    """Return (roles, errors). errors is non-empty exactly when the fetch failed."""
+    """Return (roles, errors). For ashby, greenhouse and lever, errors is non-empty exactly
+    when the fetch failed. For yc, errors can also be non-empty when roles came back: a
+    posting with an optional field of another type (kept) or with no title or url
+    (dropped). main() treats yc errors with at least one role as warnings."""
     errors: list[dict] = []
     try:
         roles = _fetcher(ats, comp)(slug, errors)
@@ -108,7 +115,8 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     if args.comp and args.ats != "ashby":
-        print("--comp is Ashby only (Greenhouse, Lever and YC boards publish no pay field here)",
+        print("--comp is Ashby only (Greenhouse and Lever boards publish no pay field here; "
+              "YC pay is in career_scanner.yc.fetch_yc_detailed, not this command)",
               file=sys.stderr)
         return 2
     if args.title:
@@ -119,7 +127,9 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
     board, errors = read_board(args.ats, args.slug, comp=args.comp)
+    dropped = 0
     if errors and args.ats == "yc" and board:
+        dropped = sum(1 for e in errors if str(e.get("reason", "")).startswith(YC_DROPPED))
         # yc.py keeps a role whose optional field changed type and drops a posting with
         # no title or url, recording each in errors. The board itself was read, so the
         # roles are printed and each error is a warning, not a failed fetch.
@@ -135,11 +145,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print(json.dumps(roles, ensure_ascii=False, indent=1))
     else:
-        # The count carries its population (every role on the board) and the title
-        # filter as a named exclusion, so "1 role" cannot be read as "1 role posted".
+        # The count carries its population (every role on the board, with yc postings
+        # the parser dropped) and each filter as a named exclusion, so "1 role" cannot be
+        # read as "1 role posted".
         excluded = {f"title not matching /{args.title}/": len(board) - len(roles)} \
             if args.title else {}
-        report(f"roles on the {args.ats}/{args.slug} board", population=len(board),
+        if dropped:
+            excluded["posting unreadable (no title or url; see WARNING)"] = dropped
+        report(f"roles on the {args.ats}/{args.slug} board", population=len(board) + dropped,
                included=len(roles), excluded=excluded)
         for r in roles:
             print("- " + format_line(r))

@@ -226,6 +226,18 @@ YC_CASES = {
                            [], 1, [], ["FETCH FAILED", "not a YC jobs page"], 0),
     "title_filter": (_yc_page("WaasShowJobsPage", [_posting(1), _posting(2)]),
                      ["--title", "role 2"], 0, ["Example Role 2"], [], 0),
+    "empty_board": (_yc_page("WaasShowJobsPage", []),
+                    [], 0, ["population 0 | included 0"], [], 0),
+    "no_jobpostings_list": ('<div data-page="' + _html.escape(json.dumps(
+        {"component": "WaasShowJobsPage", "props": {}}), quote=True) + '"></div>',
+        [], 1, [], ["FETCH FAILED", "no 'jobPostings' list"], 0),
+    "one_posting_dropped": (_yc_page("WaasShowJobsPage", [_posting(1), {"title": "Example Role 2"}]),
+                            [], 0, ["population 2 | included 1",
+                                    "posting unreadable (no title or url; see WARNING) 1"],
+                            ["missing title or url"], 1),
+    "dropped_and_title_filter": (_yc_page("WaasShowJobsPage",
+                                          [_posting(1), _posting(2), {"url": "/x"}]),
+                                 ["--title", "role 2"], 0, ["population 3 | included 1"], [], 1),
 }
 
 
@@ -288,3 +300,19 @@ def test_yc_fetcher_reads_the_board_only():
 def test_yc_is_one_of_the_board_choices():
     assert ats_board.ATS_CHOICES == ("ashby", "greenhouse", "lever", "yc")
     assert "ats_board.py yc" in ats_board.__doc__
+
+
+def test_yc_dropped_reason_matches_the_parser():
+    """YC_DROPPED is how main() counts a dropped posting; it must match yc.py's own reason."""
+    errors = []
+    yc.parse_board_html(_yc_page("WaasShowJobsPage", [{"title": "Example Role 1"}]),
+                        "placeholder-co", errors)
+    assert [e["reason"].startswith(ats_board.YC_DROPPED) for e in errors] == [True]
+
+
+def test_yc_comp_message_names_where_yc_pay_is():
+    import contextlib
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        assert ats_board.main(["yc", "placeholder-co", "--comp"]) == 2
+    assert "fetch_yc_detailed" in err.getvalue()
