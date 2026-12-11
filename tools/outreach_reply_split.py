@@ -6,6 +6,7 @@ people first reached by a cold email (one per outreach_pending.reconcile_key), c
 replied if any email row to them on or after that first cold email shows a reply under
 outreach_metrics.replied: status Replied, or a networking reply dated AFTER that row's send
 (a same-day networking reply does not count).
+A Drafted row was never sent and is left out of every count below.
 
 Saved from a session scratchpad. Usage:
     PYTHONIOENCODING=utf-8 python3 tools/outreach_reply_split.py [--repo-root .] [--mature-before YYYY-MM-DD]
@@ -23,12 +24,13 @@ def main(argv=None):
     _a=ap.parse_args(argv); repo=Path(_a.repo_root); MB=_a.mature_before; sys.path.insert(0,str(repo/"tools"))
     from outreach_metrics import replied, parse_rows
     from outreach_pending import parse_networking_interactions, read_file, reconcile_key
-    rows=parse_rows(read_file(repo/"data/outreach-log.md"))
+    rows=[r for r in parse_rows(read_file(repo/"data/outreach-log.md"))
+          if not r["status"].strip().lower().startswith("drafted")]
     inter=parse_networking_interactions(read_file(repo/"data/networking.md"))
     if not rows or not inter:
         sys.exit("source unavailable: data/outreach-log.md or data/networking.md parsed empty; no counts printed")
     em=[r for r in rows if r["channel"].strip().lower()=="email"]
-    print("all rows",len(rows),"email rows",len(em))
+    print("sent rows (Drafted excluded)",len(rows),"email rows",len(em))
     t=defaultdict(lambda:[0,0])
     for r in em:
         k=r["skill"] or "unspecified"; t[k][0]+=1; t[k][1]+=replied(r,inter)

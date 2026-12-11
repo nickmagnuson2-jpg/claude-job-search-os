@@ -4,7 +4,10 @@ Saved from a session scratchpad. Usage:
     PYTHONIOENCODING=utf-8 python3 tools/outreach_monthly_series.py [--repo-root .] [--end YYYY-MM-DD]
  Reuses the repo's own parsers:
 outreach_metrics.replied (reply = status Replied, or a recorded inbound/two-way networking
-entry dated after the send, for unresolved statuses), conversations_metric classifiers."""
+entry dated after the send, for unresolved statuses), conversations_metric classifiers.
+A Drafted row was never sent: it is not a touch, a send or a first outreach anywhere below.
+--end bounds every dated input, networking replies included; a status cell has no date, so
+a row whose status was set to Replied after --end still counts as replied."""
 import argparse, re, sys, statistics
 from pathlib import Path
 from collections import defaultdict
@@ -22,7 +25,12 @@ def main(argv=None):
     out=read_file(repo/"data/outreach-log.md"); net=read_file(repo/"data/networking.md")
     if not out.strip() or not net.strip():
         sys.exit("source unavailable: data/outreach-log.md or data/networking.md is missing or empty; no counts printed")
-    rows=parse_rows(out); inter=parse_networking_interactions(net)
+    def upto_end(text):
+        """networking text without the entries dated after --end."""
+        return "\n".join(l for l in text.splitlines()
+                         if not (m := re.match(r"^####\s+(\d{4}-\d{2}-\d{2})", l)) or m.group(1) <= END)
+    rows=[r for r in parse_rows(out) if not r["status"].strip().lower().startswith("drafted")]
+    inter=parse_networking_interactions(upto_end(net))
     def d(s):
         try: return datetime.strptime(s,"%Y-%m-%d").date()
         except Exception: return None

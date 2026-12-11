@@ -1,9 +1,9 @@
 """tools/outreach_reply_split.py and tools/outreach_monthly_series.py on a fixture repo root.
 
 Both are read-only scripts that print a report, so the tests compare the whole report with a
-hand-checked expected text. The fixture holds no Drafted rows and no reply dated after --end
-for an email sent before it: Codex review r3 (output/analysis/121126-codex-metric-scripts-r3.md,
-F1-F5, parked) found those two cases counted wrongly, and these tests do not pin that behavior.
+hand-checked expected text. The fixture holds a Drafted row with a later networking reply (Dee Wu) and an email sent
+before --end whose reply is dated after it (Pat Yu): the two cases Codex review r3
+(output/analysis/121126-codex-metric-scripts-r3.md, F1-F5) found counted wrongly.
 Names are placeholders.
 """
 import subprocess
@@ -18,10 +18,12 @@ ROWS = [
     "| 2026-01-10 | cold-outreach | email | Sol Poe | Beta | Intro | No reply |",
     "| 2026-01-12 | cold-outreach | email | Bo Kim | Iota | Intro | Bounced |",
     "| 2026-01-20 | follow-up | email | Jane Roe | Acme | Nudge | Sent |",
+    "| 2026-01-25 | cold-outreach | email | Dee Wu | Sigma | Intro | Drafted |",
     "| 2026-02-03 | cold-outreach | linkedin | Lev Fox | Gamma | Note | Sent |",
     "| 2026-02-04 | cold-outreach | email | Kim Day | Delta | Intro | Replied |",
     "| 2026-02-06 | thank-you | email | Kim Day | Delta | Thanks | Sent |",
     "| 2026-02-10 | cold-outreach | email | Uma Ng | Kappa | Intro | Sent |",
+    "| 2026-03-20 | cold-outreach | email | Pat Yu | Omega | Intro | Sent |",
     "| 2026-04-01 | cold-outreach | email | Ann Lo | Theta | Intro | Sent |",
     "| TBD | cold-outreach | email | Ray Ox | Zeta | Intro | Sent |",
 ]
@@ -47,6 +49,14 @@ NET = """\
 ### Ann Lo — Theta
 
 #### 2026-04-03 | email (inbound) | answered after the end date
+
+### Pat Yu — Omega
+
+#### 2026-04-05 | email (inbound) | answered after the end date
+
+### Dee Wu — Sigma
+
+#### 2026-01-28 | email (inbound) | wrote first; the cold email was never sent
 """
 PROGRESS = {
     "2026-01-15-1000-acme.md": "---\nstage: recruiter screen\n---\n",
@@ -71,25 +81,26 @@ def run(tool, root, *args):
 
 
 SPLIT_EXPECTED = """\
-all rows 10 email rows 9
-  cold-outreach: 3/7 = 42.9%
+sent rows (Drafted excluded) 11 email rows 10
+  cold-outreach: 4/8 = 50.0%
   follow-up: 0/1 = 0.0%
   thank-you: 0/1 = 0.0%
-email touch-level 3/9 = 33.3%
-cold-emailed people ever replied (any later touch/networking): 3/7 = 42.9%
+email touch-level 4/10 = 40.0%
+cold-emailed people ever replied (any later touch/networking): 4/8 = 50.0%
 email date range 2026-01-05 2026-04-01
 cold email range 2026-01-05 TBD
-cold email statuses {'Sent': 4, 'No': 1, 'Bounced': 1, 'Replied': 1}
+cold email statuses {'Sent': 5, 'No': 1, 'Bounced': 1, 'Replied': 1}
 cold emails sent <=2026-02-04, excl bounced: 2/3 = 66.7%
     2026-01-05 Sent | True
     2026-01-10 No reply | False
     2026-01-12 Bounced | False
     2026-02-04 Replied | True
     2026-02-10 Sent | False
+    2026-03-20 Sent | True
     2026-04-01 Sent | True
     TBD Sent | False
 --- strict person-level: email rows only, on/after the person's first cold email
-strict: 3/7 = 42.9%
+strict: 4/8 = 50.0%
 strict, first cold email on/before 2026-02-04: 2/4 = 50.0%
 """
 
@@ -122,6 +133,7 @@ undated outreach rows: 1
 (a) month | all-channel touches | email cold sent/replied (rate) | email follow-up sent/replied (rate) | email other sent/replied
 2026-01 | 4 | cold sent 3, replied 1, 1/3 (33%) | fu sent 1, replied 0, 0/1 (0%) | other replied/sent 0/0
 2026-02 | 4 | cold sent 2, replied 1, 1/2 (50%) | fu sent 0, replied 0, 0 | other replied/sent 0/1
+2026-03 | 1 | cold sent 1, replied 0, 0/1 (0%) | fu sent 0, replied 0, 0 | other replied/sent 0/0
 
 (b) month | networking live conversations | interview debriefs (non-drill) | sum   [progress files with no stage: tag, excluded: 1]
 2026-01 | 1 | 1 | 2
@@ -130,7 +142,8 @@ undated outreach rows: 1
 (c) month of first outreach | people with a dated reply | median days | people with no dated reply
 2026-01 | 1 | 3 | 2
 2026-02 | 2 | 0.5 | 1
-overall median 1 n 3 of 6 people
+2026-03 | 0 | - | 1
+overall median 1 n 3 of 7 people
 """
 
 
