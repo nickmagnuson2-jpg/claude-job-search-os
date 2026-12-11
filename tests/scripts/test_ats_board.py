@@ -217,11 +217,12 @@ YC_CASES = {
     "board_read": (_yc_page("WaasShowJobsPage", [_posting(1), _posting(2)]),
                    [], 0, ["Example Role 1", "Example Role 2"], [], 0),
     "fetch_error": (urllib.error.HTTPError(YC_BOARD_URL, 404, "Not Found", {}, None),
-                    [], 1, [], ["FETCH FAILED", "HTTP 404"], 0),
+                    [], 1, [], ["FETCH FAILED", "HTTP 404", "A wrong slug fails this way"], 0),
     "optional_field_drift": (_yc_page("WaasShowJobsPage", [_posting(1, salaryRange=150000)]),
                              [], 0, ["Example Role 1"], ["salaryRange"], 1),
     "only_posting_has_no_url": (_yc_page("WaasShowJobsPage", [{"title": "Example Role 1"}]),
-                                [], 1, [], ["FETCH FAILED", "missing title or url"], 0),
+                                [], 1, [], ["FETCH FAILED", "missing title or url",
+                                            "no posting on it could be parsed"], 0),
     "page_shape_changed": (_yc_page("SomeOtherPage", [_posting(1)]),
                            [], 1, [], ["FETCH FAILED", "not a YC jobs page"], 0),
     "title_filter": (_yc_page("WaasShowJobsPage", [_posting(1), _posting(2)]),
@@ -282,7 +283,9 @@ def test_yc_json(monkeypatch, capsys):
 
 def test_yc_comp_is_a_usage_error(capsys):
     assert ats_board.main(["yc", "placeholder-co", "--comp"]) == 2
-    assert "Ashby only" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "Ashby only" in err
+    assert "fetch_yc_detailed" in err
 
 
 def test_yc_fetcher_reads_the_board_only():
@@ -308,11 +311,3 @@ def test_yc_dropped_reason_matches_the_parser():
     yc.parse_board_html(_yc_page("WaasShowJobsPage", [{"title": "Example Role 1"}]),
                         "placeholder-co", errors)
     assert [e["reason"].startswith(ats_board.YC_DROPPED) for e in errors] == [True]
-
-
-def test_yc_comp_message_names_where_yc_pay_is():
-    import contextlib
-    err = io.StringIO()
-    with contextlib.redirect_stderr(err):
-        assert ats_board.main(["yc", "placeholder-co", "--comp"]) == 2
-    assert "fetch_yc_detailed" in err.getvalue()

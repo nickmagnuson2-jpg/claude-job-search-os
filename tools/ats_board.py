@@ -138,8 +138,13 @@ def main(argv: list[str] | None = None) -> int:
         errors = []
     if errors:
         reasons = "; ".join(e.get("reason", "?") for e in errors)
-        print(f"FETCH FAILED for {args.ats}/{args.slug}: {reasons}. "
-              f"A wrong slug fails this way; it is not an empty board.", file=sys.stderr)
+        trailer = "A wrong slug fails this way; it is not an empty board."
+        if args.ats == "yc" and all(
+                str(e.get("reason", "")).startswith(YC_DROPPED) for e in errors):
+            trailer = ("The page was read, but no posting on it could be parsed; "
+                       "it is not an empty board.")
+        print(f"FETCH FAILED for {args.ats}/{args.slug}: {reasons}. {trailer}",
+              file=sys.stderr)
         return 1
     roles = filter_title(board, args.title)
     if args.json:
