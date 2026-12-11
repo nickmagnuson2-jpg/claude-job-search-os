@@ -15,49 +15,56 @@ import sys
 from pathlib import Path
 from collections import defaultdict
 import datetime as _dt
-ap=argparse.ArgumentParser(); ap.add_argument("--repo-root",default=str(Path(__file__).resolve().parent.parent))
-ap.add_argument("--mature-before",default=(_dt.date.today()-_dt.timedelta(days=15)).isoformat(),help="cold emails on or before this date count as mature (default: 15 days ago)")
-_a=ap.parse_args(); repo=Path(_a.repo_root); MB=_a.mature_before; sys.path.insert(0,str(repo/"tools"))
-from outreach_metrics import replied, parse_rows
-from outreach_pending import parse_networking_interactions, read_file, reconcile_key
-rows=parse_rows(read_file(repo/"data/outreach-log.md"))
-inter=parse_networking_interactions(read_file(repo/"data/networking.md"))
-if not rows or not inter:
-    sys.exit("source unavailable: data/outreach-log.md or data/networking.md parsed empty; no counts printed")
-em=[r for r in rows if r["channel"].strip().lower()=="email"]
-print("all rows",len(rows),"email rows",len(em))
-t=defaultdict(lambda:[0,0])
-for r in em:
-    k=r["skill"] or "unspecified"; t[k][0]+=1; t[k][1]+=replied(r,inter)
-for k,(n,rp) in sorted(t.items(),key=lambda x:-x[1][0]): print(f"  {k}: {rp}/{n} = {rp/n*100:.1f}%")
-n=len(em); rp=sum(replied(r,inter) for r in em); print(f"email touch-level {rp}/{n} = {rp/n*100:.1f}%")
-# person-level: recipients first reached by a cold-outreach email; did any later touch reply?
-def key(r): return reconcile_key(r["recipient"],r["company"])
-cold_people={key(r) for r in em if r["skill"]=="cold-outreach"}
-anyrep=defaultdict(bool)
-for r in rows: anyrep[key(r)] |= bool(replied(r,inter))
-cr=sum(anyrep[k] for k in cold_people); print(f"cold-emailed people ever replied (any later touch/networking): {cr}/{len(cold_people)} = {cr/len(cold_people)*100:.1f}%")
-# date range
-ds=sorted(r["date"] for r in em if r["date"][:2]=="20"); print("email date range",ds[0],ds[-1])
-cds=sorted(r["date"] for r in em if r["skill"]=="cold-outreach"); print("cold email range",cds[0],cds[-1])
-# status of cold emails
-st=defaultdict(int)
-for r in em:
-    if r["skill"]=="cold-outreach": st[r["status"].split()[0] if r["status"] else ""]+=1
-print("cold email statuses",dict(st))
-mature=[r for r in em if r["skill"]=="cold-outreach" and r["date"]<=MB and not r["status"].lower().startswith("bounced")]
-m=sum(replied(r,inter) for r in mature); print(f"cold emails sent <={MB}, excl bounced: {m}/{len(mature)} = {m/len(mature)*100:.1f}%")
-for r in em:
-    if r["skill"]=="cold-outreach": print("   ",r["date"],r["status"][:30],"|",replied(r,inter))
-print("--- strict person-level: email rows only, on/after the person's first cold email")
-first={}
-for r in em:
-    if r["skill"]=="cold-outreach":
-        k=key(r); first[k]=min(first.get(k,"9"),r["date"])
-got=0
-for k,d in first.items():
-    if any(replied(r,inter) for r in em if key(r)==k and r["date"]>=d): got+=1
-print(f"strict: {got}/{len(first)} = {got/len(first)*100:.1f}%")
-old={k:d for k,d in first.items() if d<=MB}
-g2=sum(any(replied(r,inter) for r in em if key(r)==k and r["date"]>=d) for k,d in old.items())
-print(f"strict, first cold email on/before {MB}: {g2}/{len(old)} = {g2/len(old)*100:.1f}%")
+
+
+def main(argv=None):
+    ap=argparse.ArgumentParser(); ap.add_argument("--repo-root",default=str(Path(__file__).resolve().parent.parent))
+    ap.add_argument("--mature-before",default=(_dt.date.today()-_dt.timedelta(days=15)).isoformat(),help="cold emails on or before this date count as mature (default: 15 days ago)")
+    _a=ap.parse_args(argv); repo=Path(_a.repo_root); MB=_a.mature_before; sys.path.insert(0,str(repo/"tools"))
+    from outreach_metrics import replied, parse_rows
+    from outreach_pending import parse_networking_interactions, read_file, reconcile_key
+    rows=parse_rows(read_file(repo/"data/outreach-log.md"))
+    inter=parse_networking_interactions(read_file(repo/"data/networking.md"))
+    if not rows or not inter:
+        sys.exit("source unavailable: data/outreach-log.md or data/networking.md parsed empty; no counts printed")
+    em=[r for r in rows if r["channel"].strip().lower()=="email"]
+    print("all rows",len(rows),"email rows",len(em))
+    t=defaultdict(lambda:[0,0])
+    for r in em:
+        k=r["skill"] or "unspecified"; t[k][0]+=1; t[k][1]+=replied(r,inter)
+    for k,(n,rp) in sorted(t.items(),key=lambda x:-x[1][0]): print(f"  {k}: {rp}/{n} = {rp/n*100:.1f}%")
+    n=len(em); rp=sum(replied(r,inter) for r in em); print(f"email touch-level {rp}/{n} = {rp/n*100:.1f}%")
+    # person-level: recipients first reached by a cold-outreach email; did any later touch reply?
+    def key(r): return reconcile_key(r["recipient"],r["company"])
+    cold_people={key(r) for r in em if r["skill"]=="cold-outreach"}
+    anyrep=defaultdict(bool)
+    for r in rows: anyrep[key(r)] |= bool(replied(r,inter))
+    cr=sum(anyrep[k] for k in cold_people); print(f"cold-emailed people ever replied (any later touch/networking): {cr}/{len(cold_people)} = {cr/len(cold_people)*100:.1f}%")
+    # date range
+    ds=sorted(r["date"] for r in em if r["date"][:2]=="20"); print("email date range",ds[0],ds[-1])
+    cds=sorted(r["date"] for r in em if r["skill"]=="cold-outreach"); print("cold email range",cds[0],cds[-1])
+    # status of cold emails
+    st=defaultdict(int)
+    for r in em:
+        if r["skill"]=="cold-outreach": st[r["status"].split()[0] if r["status"] else ""]+=1
+    print("cold email statuses",dict(st))
+    mature=[r for r in em if r["skill"]=="cold-outreach" and r["date"]<=MB and not r["status"].lower().startswith("bounced")]
+    m=sum(replied(r,inter) for r in mature); print(f"cold emails sent <={MB}, excl bounced: {m}/{len(mature)} = {m/len(mature)*100:.1f}%")
+    for r in em:
+        if r["skill"]=="cold-outreach": print("   ",r["date"],r["status"][:30],"|",replied(r,inter))
+    print("--- strict person-level: email rows only, on/after the person's first cold email")
+    first={}
+    for r in em:
+        if r["skill"]=="cold-outreach":
+            k=key(r); first[k]=min(first.get(k,"9"),r["date"])
+    got=0
+    for k,d in first.items():
+        if any(replied(r,inter) for r in em if key(r)==k and r["date"]>=d): got+=1
+    print(f"strict: {got}/{len(first)} = {got/len(first)*100:.1f}%")
+    old={k:d for k,d in first.items() if d<=MB}
+    g2=sum(any(replied(r,inter) for r in em if key(r)==k and r["date"]>=d) for k,d in old.items())
+    print(f"strict, first cold email on/before {MB}: {g2}/{len(old)} = {g2/len(old)*100:.1f}%")
+
+
+if __name__ == "__main__":
+    main()
