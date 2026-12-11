@@ -160,10 +160,10 @@ def words_with_lines(text: str) -> list[tuple[str, int]]:
     out = []
     line = 1
     pos = 0
-    for m in WORD_RE.finditer(text.lower()):
+    for m in WORD_RE.finditer(text):     # offsets from the text itself, so lines never drift
         line += text.count("\n", pos, m.start())
         pos = m.start()
-        out.append((m.group(), line))
+        out.append((m.group().lower(), line))
     return out
 
 
@@ -196,9 +196,10 @@ def repo_root(cwd: Path) -> Path:
 def changed_public_files(root: Path) -> list[str]:
     """The /audit-pii Step 1 set: committed (added or modified) against origin/main plus
     every path git status lists, kept when it exists as a file. --no-renames lists a rename
-    as a delete and an add, so each status entry is one path."""
-    paths = _git_out(root, "diff", "--name-only", "--diff-filter=AM",
-                     f"{BASE_REF}...HEAD").splitlines()
+    as a delete and an add, so a renamed-and-edited file is an add and each entry is one path;
+    -z keeps a non-ASCII path unquoted."""
+    paths = _git_out(root, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=AM",
+                     f"{BASE_REF}...HEAD").split("\0")
     status = _git_out(root, "status", "--porcelain", "-z", "--untracked-files=all",
                       "--no-renames")
     paths += [entry[3:] for entry in status.split("\0")]

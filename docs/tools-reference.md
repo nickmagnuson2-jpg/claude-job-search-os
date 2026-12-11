@@ -328,6 +328,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `outreach_pending.py` | Pre-process outreach follow-up status for /standup. |
 | `outreach_read.py` | the one reader for data/outreach-log.md table rows. |
 | `person_history.py` | the whole record on a person or company, ORIGIN FIRST. |
+| `phrase_overlap.py` | report every 4-word phrase a public file or an assembled review prompt shares with the owner-fact files (`data/projects/*.md`, `data/profile.md`, `data/goals.md` of the main checkout, plus `--owner-file`), as file:line pairs and an 8-hex hash, never the words. `/audit-pii` Step 1b runs `--changed`; `--prompt-file` scans a `codex_verify.py --print-only` prompt; `--keep FILE:LINE:HASH` suppresses one reviewed group. Exit 1 on a group; 2 when it cannot scan or scanned zero files. |
 | `pipeline_history.py` | one pipeline-history check for both role scanners. |
 | `population_probe.py` | The FOUNDATION PROBE: is a comparison's denominator commensurable on both sides? |
 | `prepush_pii_guard.py` | public-repo pre-push PII gate. |
@@ -342,7 +343,6 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `role_decision_write.py` | the daily apply/skip/outreach table of every queued role for /standup: `table`, `decide` (records the owner's words in `data/role-decisions.jsonl`, acks the row by key), `export` (apply-rows/1 for the nightly brief). |
 | `role_queue_read.py` | read the career-scan role queue for /standup. |
 | `run_metrics.py` | rebuild one run's metrics from Claude Code session transcripts. |
-| `phrase_overlap.py` | report every 4-word phrase a public file or an assembled review prompt shares with the owner-fact files (`data/projects/*.md`, `data/profile.md`, `data/goals.md` of the main checkout, plus `--owner-file`), as file:line pairs and an 8-hex hash, never the words. `/audit-pii` Step 1b runs `--changed`; `--prompt-file` scans a `codex_verify.py --print-only` prompt; `--keep FILE:LINE:HASH` suppresses one reviewed group. Exit 1 on a group; 2 when it cannot scan or scanned zero files. |
 | `scan_commit_messages.py` | scan the messages of unpushed commits for denylisted names (`commit_msg_pii_guard.judge`); `/audit-pii` Step 1c runs it and feeds `--messages-out` to the semantic pass. Exit 2 names the commit sha; 1 when it cannot scan. |
 | `schema_guard.py` | Shared column-schema guard for positional markdown-table parsers. |
 | `scorer_eval.py` | read-only evaluation harness for the job-search scoring systems. |

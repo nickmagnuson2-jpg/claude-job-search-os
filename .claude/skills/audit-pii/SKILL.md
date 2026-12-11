@@ -185,8 +185,9 @@ public line yourself and either:
 
 Exit 0 = no group left; exit 1 = a group is neither rewritten nor kept, and **the verdict is
 not clean**; exit 2 = the scan could not run (a missing owner file, no `origin/main`, zero files
-scanned): fix the cause and rerun, never read it as clean. Copy both stderr lines (`scope:` and
-`phrase_overlap:`) into the report under "3b — Merge and present", and list kept groups as `KEPT-PHRASE
+scanned): fix the cause and rerun, never read it as clean. Copy every stderr line (`scope:`,
+`phrase_overlap:`, and any `--keep matched no group` line, which means a typed `--keep` did
+nothing) into the report under "3b — Merge and present", and list kept groups as `KEPT-PHRASE
 PUBLIC:LINE:HASH — <reason>`. Never write a group's words into the report or a public file.
 
 **Before dispatching an outside review** (Codex, Grok, Fable), scan the assembled prompt too:
@@ -297,6 +298,7 @@ a placeholder) is not listed. Present grouped by file:
 ```
 ## PII Audit — N file(s) scanned
 scope: commit messages scanned, range ... | population N | included N | excluded: none
+Step 1b: <its stderr lines, verbatim> | exit <0|1|2> | KEPT-PHRASE: <PUBLIC:LINE:HASH — reason, one per kept group, or none>
 
 ### <commit SHA8 message>
 - ⛔ SCRUB  "<text>"  (<type>) → reword the unpushed commit
@@ -391,7 +393,9 @@ right six times out of six has not been observed yet (2026-08-14: two of six wer
   the subagent's say-so — the failure mode this guards against is a confidently-wrong
   all-clear, which is worse than no check at all. See
   `memory/feedback_pii_subagents_rationalize_examples.md`.
-- **All clean** → report `✅ PII audit clean — safe to commit.`, then do Step 3c.
+- **All clean** → report `✅ PII audit clean — safe to commit.`, then do Step 3c. All clean
+  requires the Step 1b line in the report with `exit 0` (or "No public files changed" from
+  Step 1); a report without that line is not clean.
 
 ### Step 3c — Record the clean pass (mandatory, and ONLY on an all-clean verdict)
 

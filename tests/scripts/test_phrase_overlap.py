@@ -87,24 +87,17 @@ def _groups(argv, capsys):
 # (row id, public text, expected group word counts)
 OVERLAP_ROWS = [
     ("no-overlap", "Nothing here matches any of the private words at all.\n", []),
-    ("one-4-word", "we saw a quarterly widget audit trimmed once\n", None),
-    ("seven-word-joined", "notes: eleven spare cogs from the gearbox line, later\n", None),
-    ("case-and-punctuation", "PAINTING, Blue -- fences ON sunny afternoons!\n", None),
-    ("spans-two-lines", "a short walk\nto the bakery\n", None),
+    ("one-4-word", "we saw a quarterly widget audit trimmed once\n", [4]),
+    ("seven-word-joined", "notes: eleven spare cogs from the gearbox line, later\n", [7]),
+    ("case-and-punctuation", "PAINTING, Blue -- fences ON sunny afternoons!\n", [6]),
+    ("spans-two-lines", "a short walk\nto the bakery\n", [6]),
 ]
-EXPECTED_WORDS = {
-    "one-4-word": [4],            # "quarterly widget audit trimmed"
-    "seven-word-joined": [7],     # "eleven spare cogs from the gearbox line"
-    "case-and-punctuation": [6],  # "painting blue fences on sunny afternoons"
-    "spans-two-lines": [6],       # "a short walk to the bakery"
-}
 
 
-@pytest.mark.parametrize("row,text,_", OVERLAP_ROWS, ids=[r[0] for r in OVERLAP_ROWS])
-def test_overlap_table(repo, capsys, row, text, _):
+@pytest.mark.parametrize("row,text,want", OVERLAP_ROWS, ids=[r[0] for r in OVERLAP_ROWS])
+def test_overlap_table(repo, capsys, row, text, want):
     pub = _write(repo / "pub.md", text)
     code, data = _groups(["--public", str(pub)], capsys)
-    want = EXPECTED_WORDS.get(row, [])
     assert [g["words"] for g in data["groups"]] == want
     assert code == (1 if want else 0)
 
@@ -385,6 +378,45 @@ def test_changed_handles_a_rename(repo, capsys):
     code, data = _groups(["--changed"], capsys)
     assert data["files_scanned"] == 1
     assert data["public_files"] == ["RENAMED.md"]
+
+
+def test_changed_takes_a_committed_rename_with_edits(repo, capsys):
+    _write(repo / "other.md", "plain text only\n")
+    _git(repo, "add", "other.md")
+    _git(repo, "commit", "-q", "-m", "other")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _write(repo / "README.md", "line one of a long file\n" * 20)
+    _git(repo, "commit", "-q", "-am", "long readme")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(repo, "mv", "README.md", "MOVED.md")
+    with open(repo / "MOVED.md", "a", encoding="utf-8") as f:
+        f.write("quarterly widget audit trimmed\n")
+    _write(repo / "side.md", "plain side text\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "rename with an edit")
+    code, data = _groups(["--changed"], capsys)
+    assert code == 1
+    assert sorted(data["public_files"]) == ["MOVED.md", "side.md"]
+    assert [g["public"] for g in data["groups"]] == ["MOVED.md"]
+
+
+def test_changed_takes_a_committed_non_ascii_path(repo, capsys):
+    _write(repo / "caf\u00e9.md", "quarterly widget audit trimmed\n")
+    _write(repo / "side.md", "plain side text\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "non-ascii name")
+    code, data = _groups(["--changed"], capsys)
+    assert code == 1
+    assert sorted(data["public_files"]) == ["caf\u00e9.md", "side.md"]
+
+
+def test_line_numbers_do_not_drift_after_a_long_lowercase_character(repo, capsys):
+    # U+0130 lowercases to two code points; lines must still come from the original text.
+    pub = _write(repo / "pub.md",
+                 "\u0130" * 40 + "\nquarterly widget audit trimmed\n\n\n\n")
+    code, data = _groups(["--public", str(pub)], capsys)
+    assert code == 1
+    assert data["groups"][0]["public_line"] == 2
 
 
 def test_changed_without_origin_main_exits_2(repo, capsys):
