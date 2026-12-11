@@ -327,6 +327,8 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `name_dedup.py` | Fuzzy name-duplicate detection for contact/entity adds. |
 | `note_divergence.py` | find pipeline rows whose artifacts are NEWER than the row. |
 | `outreach_metrics.py` | Analytics projection of the outreach log, for the console dashboard. |
+| `outreach_monthly_series.py` | Read-only monthly series: email sends and replies by cold vs follow-up, live conversations, days to first reply. `--end` bounds it. |
+| `outreach_reply_split.py` | Read-only email reply rates by skill, per email and per person (the `strict:` line). |
 | `outreach_pending.py` | Pre-process outreach follow-up status for /standup. |
 | `outreach_read.py` | the one reader for data/outreach-log.md table rows. |
 | `person_history.py` | the whole record on a person or company, ORIGIN FIRST. |

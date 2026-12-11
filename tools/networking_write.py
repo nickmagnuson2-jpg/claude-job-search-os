@@ -162,6 +162,46 @@ def section_entry_dates(lines: list, start: int, end: int) -> list:
             if (m := entry_header(lines[i])) and is_date(m.group(1))]
 
 
+# Time of day for an interaction, so same-date entries sort by time (friction ledger
+# 2026-12-11: backfilling an 8:51 AM email put it above the 9:34 AM one already logged).
+# `log --time` writes it as a marker line right under the heading; Obsidian's reading view
+# hides it and every header reader ignores it. Entries without one fall back to the first
+# "H:MM AM/PM" in the heading's summary; entries with neither have no known time.
+TIME_MARK_RE = re.compile(r"^<!--\s*time:\s*(\d{2}:\d{2})\s*-->\s*$")
+SUMMARY_TIME_RE = re.compile(r"\b(\d{1,2}):(\d{2})\s*([AaPp])\.?[Mm]\b")
+TIME_ARG_RE = re.compile(r"^\s*(\d{1,2}):(\d{2})\s*(?:([AaPp])\.?[Mm]\.?)?\s*$")
+
+
+def parse_time_arg(s: str) -> str | None:
+    """'14:05', '2:05 PM', '2:05pm' -> '14:05'. None when it is not a real time of day."""
+    m = TIME_ARG_RE.match(s or "")
+    if not m:
+        return None
+    h, mi, ap = int(m.group(1)), int(m.group(2)), m.group(3)
+    if ap:
+        if not 1 <= h <= 12:
+            return None
+        h = h % 12 + (12 if ap.lower() == "p" else 0)
+    if not (0 <= h <= 23 and 0 <= mi <= 59):
+        return None
+    return f"{h:02d}:{mi:02d}"
+
+
+def time_marker(hhmm: str) -> str:
+    return f"<!-- time: {hhmm} -->"
+
+
+def entry_time(lines: list, i: int) -> str | None:
+    """The time of the entry whose heading is lines[i] as 'HH:MM': its marker line, else the
+    first H:MM AM/PM in its summary, else None."""
+    if i + 1 < len(lines) and (m := TIME_MARK_RE.match(lines[i + 1])):
+        return m.group(1)
+    h = entry_header(lines[i])
+    if h and (m := SUMMARY_TIME_RE.search(h.group(3))):
+        return parse_time_arg(f"{m.group(1)}:{m.group(2)} {m.group(3)}M")
+    return None
+
+
 def newest_entry_date(lines: list, name: str) -> str | None:
     """The newest real interaction date across EVERY ### section for the contact, archived ones
     included (reply_classify.contact_lines, the reader the duplicate-reply check uses), or None.
@@ -331,7 +371,7 @@ def cmd_add(args, networking_path: Path, dry_run: bool) -> None:
 
 
 def apply_log(lines: list, name: str, log_date: str, entry_lines: list, direction: str,
-              new_reply: bool) -> dict | None:
+              new_reply: bool, log_time: str | None = None) -> dict | None:
     """The writer's whole in-memory decision for one `log`, shared by every caller.
 
     Returns the refusal ({"code", "message", ...}) and leaves `lines` untouched, or returns None
@@ -397,8 +437,22 @@ def apply_log(lines: list, name: str, log_date: str, entry_lines: list, directio
         # below every newer entry even in a section that is already out of order (11 of 190 on
         # 2026-11-06). With no newer entry it goes on top, right after the heading (+ blank
         # line), so a same-day entry still lands above that day's earlier ones.
+        # With log_time and entries already on that date, placement is decided inside that
+        # day's entries only: directly below the last one with a known LATER time, else on top
+        # of the first one. Other dates are never the boundary, so a section that is already
+        # out of order cannot pull the entry away from its day (Codex review 2026-12-11, F1).
+        # Same-date entries with no known time are not compared. Without log_time, or with no
+        # entry on that date yet, the date-only rule below applies, as before.
+        same = [k for k, (_, d) in enumerate(dated) if d == log_date] if log_time else []
+        later = [k for k in same
+                 if (t := entry_time(lines, dated[k][0])) is not None and t > log_time]
         newer = [k for k, (_, d) in enumerate(dated) if d > log_date]
-        if newer:
+        if later:
+            k = later[-1] + 1
+            insert_at = dated[k][0] if k < len(dated) else log_sec_end
+        elif same:
+            insert_at = dated[same[0]][0]
+        elif newer:
             k = newer[-1] + 1
             insert_at = dated[k][0] if k < len(dated) else log_sec_end
         else:
@@ -459,10 +513,17 @@ def cmd_log(args, networking_path: Path, repo_root: Path, dry_run: bool) -> None
     except ValueError as e:
         out_error(str(e), "direction_conflict")
 
+    log_time = None
+    if args.time is not None:
+        log_time = parse_time_arg(args.time)
+        if log_time is None:
+            out_error(f"--time {args.time!r} is not a time of day (use 14:05 or 2:05 PM); "
+                      f"nothing was logged", "invalid_time")
+
     # Build the entry block
     header = f"#### {log_date} | {kind} | {args.summary}"
     followup = args.followup if args.followup else "—"
-    entry_lines = [header, ""]
+    entry_lines = [header] + ([time_marker(log_time)] if log_time else []) + [""]
     if args.content:
         for content_line in args.content.splitlines():
             entry_lines.append(f"> {content_line}" if content_line else ">")
@@ -477,7 +538,8 @@ def cmd_log(args, networking_path: Path, repo_root: Path, dry_run: bool) -> None
     prior_newest = newest_entry_date(lines, args.name)
     backdated = prior_newest is not None and log_date < prior_newest
 
-    refusal = apply_log(lines, args.name, log_date, entry_lines, args.direction, args.new_reply)
+    refusal = apply_log(lines, args.name, log_date, entry_lines, args.direction, args.new_reply,
+                        log_time)
     if refusal:
         out_error(refusal["message"], refusal["code"],
                   **({"existing": refusal["existing"]} if "existing" in refusal else {}))
@@ -787,6 +849,9 @@ def parse_args():
     log_p = sub.add_parser("log")
     log_p.add_argument("name")
     log_p.add_argument("--date",     default=None)
+    log_p.add_argument("--time",     default=None,
+                       help="Time of day (14:05 or 2:05 PM). Sorts the entry among same-date "
+                            "entries and is stored as a hidden marker under the heading.")
     log_p.add_argument("--type",     default="other")
     log_p.add_argument("--summary",  required=True)
     log_p.add_argument("--followup", default=None)
