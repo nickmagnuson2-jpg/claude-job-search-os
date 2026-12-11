@@ -785,6 +785,72 @@ def tail(text: str, n: int = 6) -> str:
     return "\n".join(text.strip().splitlines()[-n:])
 
 
+WORKSTREAMS = Path("data") / "workstreams"
+# A sha mention is a run of 7 to 40 hex chars with no ASCII letter or digit on either side,
+# so a sha prefix inside a longer hex string or word is not a mention (2026-12-11). An
+# underscore is a boundary: `_<sha>_` is markdown italics (fable r1 F5).
+SHA_MENTION = re.compile(r"(?<![0-9A-Za-z])[0-9a-fA-F]{7,40}(?![0-9A-Za-z])")
+LOG_FIX = ("log each with `tools/workstream_write.py add-section` (or add-next) in the "
+           "workstream that owns the branch (if none does, make it first with "
+           "`tools/workstream_write.py create`)")
+
+
+def branch_commits(root: Path, base: str, tip: str) -> tuple[list[tuple[str, str]] | None,
+                                                               str]:
+    """(full sha, subject) of the branch's own non-merge commits, newest first: the commits in
+    <merge-base(base, tip)>..tip. None and git's error when the range cannot be listed. The
+    one range rule for the commit-log gate and the PR body (fable r1 F4)."""
+    rc, mb, err = git(["merge-base", base, tip], root)
+    if rc != 0:
+        return None, err
+    # -z: NUL between records, so a subject holding a str.splitlines separator (U+2028, FF,
+    # VT) stays one record; --no-show-signature keeps gpg lines out (fable r2 F1).
+    rc, out, err = git(["log", "-z", "--no-merges", "--no-show-signature", "--format=%H%x09%s",
+                        f"{mb.strip()}..{tip}"], root)
+    if rc != 0:
+        return None, err
+    return [(rec.partition("\t")[0], rec.partition("\t")[2])
+            for rec in out.split("\0") if rec.strip()], ""
+
+
+def commit_log_check(main: Path | None, root: Path, base: str, tip: str) -> dict:
+    """Every non-merge commit in <merge-base(base, tip)>..tip must be named by its short sha
+    in some .md under data/workstreams/ (archive folders included) of the MAIN checkout (owner request, 2026-12-11: an org
+    helper's 8 commits on 3 branches were in no workstream log). A mention counts when it is
+    a prefix of the commit's sha of 7 to 40 chars. Merge commits are exempt; the commits a
+    merge brings in are not. No data/workstreams/ (a fresh public clone) skips with a note."""
+    if main is None:
+        return {"ok": False, "problem": f"commit log not checked: {NO_TRUSTED}"}
+    ws = main / WORKSTREAMS
+    if not ws.is_dir():
+        # Not measured. check_branch decides: a public clone (no data/ at all) passes with
+        # this note; a checkout that keeps data/ but no workstreams/ is refused.
+        return {"ok": True, "skipped": True, "data_dir": (main / "data").is_dir(),
+                "note": f"commit log check skipped: no {WORKSTREAMS}/ in the main checkout "
+                        f"{main} (a public clone has none)"}
+    commits, err = branch_commits(root, base, tip)
+    if commits is None:
+        return {"ok": False, "problem": f"commit log check could not list the branch's commits "
+                                        f"against {base}: {err.strip()[:200]}"}
+    mentions: set[str] = set()
+    # rglob: `workstream_write.py archive` moves a finished workstream to a subfolder, and
+    # its log still records the commits (fable r1 F2).
+    for p in sorted(ws.rglob("*.md")):
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError as e:
+            return {"ok": False, "problem": f"commit log check could not read {p}: {e}"}
+        mentions.update(m.lower() for m in SHA_MENTION.findall(text))
+    unlogged = [{"sha": short(sha), "subject": subj} for sha, subj in commits
+                if not any(sha[:n] in mentions for n in range(7, len(sha) + 1))]
+    r = {"ok": not unlogged, "checked": len(commits), "unlogged": unlogged}
+    if unlogged:
+        r["problem"] = (f"{len(unlogged)} commit(s) named in no {WORKSTREAMS}/ log: "
+                        + "; ".join(f"{u['sha']} {u['subject']}" for u in unlogged)
+                        + f". Fix: {LOG_FIX}")
+    return r
+
+
 def check_branch(root: Path, branch: str, worktrees: dict, gh_state: dict | None,
                  main_ref: str | None, remote_url: str, want_suite: bool,
                  stale_base: str | None = None, allowlist_ok: bool = False) -> dict:
@@ -891,6 +957,16 @@ def check_branch(root: Path, branch: str, worktrees: dict, gh_state: dict | None
     r["refusals"] += mr["problems"]
     if mr["notes"]:
         r.setdefault("notes", []).extend(mr["notes"])
+    cl = r["steps"]["commit_log"] = commit_log_check(tools.parent if tools else None, root,
+                                                     main_ref or "origin/main", tip)
+    if cl.get("skipped") and cl["data_dir"]:
+        cl.pop("note", None)
+        cl.update(ok=False, problem=(
+            f"commit log not checked: the main checkout keeps data/ but has no "
+            f"{WORKSTREAMS}/, so no commit of this branch is logged. Fix: {LOG_FIX}"))
+        r["refusals"].append(cl["problem"])
+    elif not cl["ok"]:
+        r["refusals"].append(cl["problem"])
     rr = r["steps"]["review_rounds"] = review_round_check(tools, wt, branch, tip)
     if not rr["ok"]:
         r["refusals"].append(rr["problem"])
@@ -916,11 +992,8 @@ PR_FOOTER = "🤖 Generated with [Claude Code](https://claude.com/claude-code)"
 
 def commit_subjects(root: Path, base: str, tip: str) -> list[str]:
     """Subjects of the branch's own commits, newest first."""
-    rc, mb, _ = git(["merge-base", base, tip], root)
-    if rc != 0:
-        return []
-    rc, out, _ = git(["log", "--no-merges", "--format=%s", f"{mb.strip()}..{tip}"], root)
-    return [s for s in out.splitlines() if s.strip()] if rc == 0 else []
+    commits, _ = branch_commits(root, base, tip)
+    return [subj for _, subj in commits or [] if subj.strip()]
 
 
 def pr_text(r: dict, main: dict, subjects: list[str], conflicts: list[dict],
@@ -1069,6 +1142,8 @@ def render(rep: dict) -> str:
             out.append(f"           ambiguous PII ({settled}): {', '.join(p['ambiguous'])}")
         if s.get("suite", {}).get("note"):
             out.append(f"           suite: {s['suite']['note']}")
+        if s.get("commit_log", {}).get("note"):
+            out.append(f"           commit log: {s['commit_log']['note']}")
     out.append("")
     out.append("Pairwise conflicts:" if rep["conflicts"] else "Pairwise conflicts: none")
     for c in rep["conflicts"]:
@@ -1727,6 +1802,9 @@ def render_merge_push(rep: dict) -> str:
     for b in rep["built"]:
         extra = "  (allowlist resolved by key)" if b.get("resolved_allowlist") else ""
         out.append(f"BUILT  {b['branch']}  {short(b['tip'])} -> merge {short(b['merge'])}{extra}")
+    for r in rep.get("check", {}).get("branches", []):
+        if r.get("steps", {}).get("commit_log", {}).get("note"):
+            out.append(f"NOTE   {r['branch']}  {r['steps']['commit_log']['note']}")
     for b, r in rep.get("branch_suites", {}).items():
         out.append(f"SUITE  {b}  {r['state']}" + (f" (rc {r['rc']})" if r["rc"] is not None
                                                   else "") + (f"  log {r['log']}" if r["log"]
