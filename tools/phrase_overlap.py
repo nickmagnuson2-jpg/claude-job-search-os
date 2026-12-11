@@ -49,6 +49,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # so `import tools.phrase_overlap` finds siblings too
 from count_report import report  # noqa: E402
 from vault_paths import main_checkout  # noqa: E402
 

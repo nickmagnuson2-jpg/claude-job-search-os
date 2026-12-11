@@ -524,3 +524,11 @@ def test_cli_entrypoint_runs(repo):
                        env={"PYTHONIOENCODING": "utf-8", "PATH": "/usr/bin:/bin"})
     assert r.returncode == 1
     assert "words=4" in r.stdout
+
+
+def test_imports_as_part_of_the_tools_package():
+    # Named here so mutation_check maps this file to the tool's sys.path line; the glob test
+    # in test_shared_module_package_import.py names no tool.
+    r = subprocess.run([sys.executable, "-c", "import tools.phrase_overlap"], cwd=REPO,
+                       capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    assert r.returncode == 0, r.stderr[-800:]
