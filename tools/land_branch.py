@@ -791,9 +791,8 @@ WORKSTREAMS = Path("data") / "workstreams"
 # underscore is a boundary: `_<sha>_` is markdown italics (fable r1 F5).
 SHA_MENTION = re.compile(r"(?<![0-9A-Za-z])[0-9a-fA-F]{7,40}(?![0-9A-Za-z])")
 LOG_FIX = ("log each with `tools/workstream_write.py add-section` (or add-next) in the "
-           "workstream that owns the branch")
-NO_WS_FIX = ("create the workstream that owns the branch with `tools/workstream_write.py "
-             "create`, then " + LOG_FIX)
+           "workstream that owns the branch (if none does, make it first with "
+           "`tools/workstream_write.py create`)")
 
 
 def branch_commits(root: Path, base: str, tip: str) -> tuple[list[tuple[str, str]] | None,
@@ -804,11 +803,14 @@ def branch_commits(root: Path, base: str, tip: str) -> tuple[list[tuple[str, str
     rc, mb, err = git(["merge-base", base, tip], root)
     if rc != 0:
         return None, err
-    rc, out, err = git(["log", "--no-merges", "--format=%H%x09%s", f"{mb.strip()}..{tip}"],
-                       root)
+    # -z: NUL between records, so a subject holding a str.splitlines separator (U+2028, FF,
+    # VT) stays one record; --no-show-signature keeps gpg lines out (fable r2 F1).
+    rc, out, err = git(["log", "-z", "--no-merges", "--no-show-signature", "--format=%H%x09%s",
+                        f"{mb.strip()}..{tip}"], root)
     if rc != 0:
         return None, err
-    return [tuple(ln.split("\t", 1)) for ln in out.splitlines() if ln.strip()], ""
+    return [(rec.partition("\t")[0], rec.partition("\t")[2])
+            for rec in out.split("\0") if rec.strip()], ""
 
 
 def commit_log_check(main: Path | None, root: Path, base: str, tip: str) -> dict:
@@ -961,7 +963,7 @@ def check_branch(root: Path, branch: str, worktrees: dict, gh_state: dict | None
         cl.pop("note", None)
         cl.update(ok=False, problem=(
             f"commit log not checked: the main checkout keeps data/ but has no "
-            f"{WORKSTREAMS}/, so no commit of this branch is logged. Fix: {NO_WS_FIX}"))
+            f"{WORKSTREAMS}/, so no commit of this branch is logged. Fix: {LOG_FIX}"))
         r["refusals"].append(cl["problem"])
     elif not cl["ok"]:
         r["refusals"].append(cl["problem"])

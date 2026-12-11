@@ -217,3 +217,33 @@ def test_branch_commits_is_the_one_range_rule(g):
     assert commits == [(g["b"], "feat: add b"), (g["a"], "feat: add a")]
     assert lb.commit_subjects(g["root"], "main", g["tip"]) == ["feat: add b", "feat: add a"]
     assert lb.branch_commits(g["root"], "no-such-ref", g["tip"])[0] is None
+
+
+@pytest.mark.parametrize("subject", ["sep line", "form\x0cfeed", "vert\x0btab",
+                                     "next\x85line", "tab\tin subject"])
+def test_a_subject_with_a_line_separator_does_not_crash(g, subject):
+    """fable r2 F1: records are NUL-separated, so str.splitlines cannot split one."""
+    root = g["root"]
+    sh(root, "checkout", "-q", "feat")
+    (root / "c.txt").write_text("c\n")
+    sh(root, "add", "-A")
+    sh(root, "commit", "-qm", subject)
+    c = sh(root, "rev-parse", "HEAD")
+    log(root, f"{g['a'][:8]} {g['b'][:8]}\n")
+    r = lb.commit_log_check(root, root, "main", c)
+    assert [u["sha"] for u in r["unlogged"]] == [c[:8]]
+    assert r["unlogged"][0]["subject"] == subject
+
+
+def test_show_signature_config_does_not_break_the_listing(g):
+    """fable r2 F1: log.showSignature would add gpg lines to every record."""
+    sh(g["root"], "config", "log.showSignature", "true")
+    log(g["root"], f"{g['a'][:8]} {g['b'][:8]}\n")
+    r = run_check(g)
+    assert r["ok"] and r["checked"] == 2, r
+
+
+def test_the_fix_names_create_for_a_branch_no_workstream_owns(g):
+    """fable r2 F5: add-section refuses a file that does not exist."""
+    log(g["root"], "x\n")
+    assert "`tools/workstream_write.py create`" in run_check(g)["problem"]
