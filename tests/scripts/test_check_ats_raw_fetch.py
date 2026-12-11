@@ -312,3 +312,22 @@ def test_aliased_or_from_imported_requests_blocks(command):
 ])
 def test_requests_import_needs_the_host_and_the_real_module(command):
     assert hook.is_raw_ats_fetch(command) is False
+
+
+# --- swarm 121026 S2: one definition of the boards -----------------------------
+
+def test_message_names_every_board_choice():
+    """Every board tools/ats_board.py reads (its ATS_CHOICES tuple) is named in the block
+    message, so a blocked session is pointed at a command that exists (RETRO F19)."""
+    import re
+    if str(REPO) not in sys.path:
+        sys.path.insert(0, str(REPO))
+    from tools.ats_board import ATS_CHOICES
+    named = set()
+    for line in hook.MESSAGE.splitlines():
+        m = re.search(r"tools/ats_board\.py (\S+)", line)
+        if m:
+            named.update(m.group(1).split("|"))
+    assert named == set(ATS_CHOICES)
+    assert ("  PYTHONIOENCODING=utf-8 python3 tools/ats_board.py yc SLUG [--title REGEX] [--json]"
+            in hook.MESSAGE.splitlines())
