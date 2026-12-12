@@ -175,6 +175,7 @@ def test_append_row_creates_missing_directory(tmp_path):
 
 
 def test_sample_fields(monkeypatch):
+    monkeypatch.setattr(cp.time, "sleep", lambda s: None)  # sample(2, 0) sleeps once between readings
     monkeypatch.setattr(cp, "read_free_pct", lambda: None)
     monkeypatch.setattr(cp, "_ps", lambda f: ["claude", "zsh"] if f == "comm" else
                         ["python3 -m pytest -q", "python3 tools/mutation_check.py t.py", "grep pytest"])

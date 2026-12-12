@@ -32,7 +32,8 @@ Usage:
 
 --interval 0 (default) takes one sample and exits; a positive value loops. The tsv's columns
 match capacity_probe.sh, so an existing file keeps appending; a file with any other header is
-refused (exit 2) rather than misaligned. Exit 0 ok, 1 ps failed (the row records ps_failed), 2 usage or header error.
+refused (exit 2) rather than misaligned, as is an --out that is a directory or not text.
+Exit 0 ok, 1 ps failed (the row records ps_failed), 2 usage, header or --out error.
 """
 from __future__ import annotations
 
@@ -79,7 +80,8 @@ def read_free_pct() -> int | None:
 
 
 def min_free_pct(reader: Callable[[], int | None], n: int, gap: float,
-                 sleep: Callable[[float], None] = time.sleep) -> int | None:
+                 sleep: Callable[[float], None] | None = None) -> int | None:
+    sleep = sleep or time.sleep  # looked up per call, not bound at import (Fable narrow F1)
     vals = []
     for i in range(n):
         v = reader()
@@ -105,8 +107,9 @@ def classify_argv(argv: list[str]) -> str | None:
     i = 1
     while i < len(argv):
         a = argv[i]
-        if a == "-m":
-            mod = argv[i + 1] if i + 1 < len(argv) else ""
+        if a.startswith("-m") and not a.startswith("--"):
+            # `-m mod` or the attached form `-mmod` (Fable r2 F4)
+            mod = a[2:] or (argv[i + 1] if i + 1 < len(argv) else "")
             if mod == "pytest":
                 return "pytest"
             if mod.rsplit(".", 1)[-1] == "mutation_check":
@@ -133,6 +136,19 @@ SCOPE = "processes in ps -axo pid=,ppid=,args="
 NOT_A_RUN = "not a pytest or mutation run"
 PS_FAILED = "ps_failed"
 WT_CHILD = "--in-worktree child of a counted run"
+UNDER_PYTEST = "under a pytest run (a test fixture or nested pytest)"
+
+
+def _has_pytest_ancestor(pid: int, parent: dict, kind: dict, limit: int = 64) -> bool:
+    """True if a strict ancestor of `pid` is a pytest process (walks ppid; stops on a cycle)."""
+    seen = set()
+    cur = parent.get(pid)
+    while cur is not None and cur not in seen and len(seen) < limit:
+        if kind.get(cur) == "pytest":
+            return True
+        seen.add(cur)
+        cur = parent.get(cur)
+    return False
 
 
 def job_counts(rows: list[str]) -> tuple[dict[str, int], int, dict[str, int]]:
@@ -143,7 +159,13 @@ def job_counts(rows: list[str]) -> tuple[dict[str, int], int, dict[str, int]]:
     A mutation process whose parent is itself a mutation process is the --in-worktree child
     of a run already counted (mutation_check.py runs the worktree's copy and waits on it), so
     it is not counted again (Fable r2 F1, P0: one run read as 2). Its pytest children still
-    count as pytest processes."""
+    count as pytest processes.
+
+    A process with a pytest ancestor, through a shell or not, is a test fixture or a nested
+    pytest started by a suite, not a run (org 9f 12:56: a suite started mutation_check as a
+    fixture and it counted as a run). The pytest a mutation run starts still counts.
+    LIMIT: an orphaned fixture whose suite has exited (ppid 1) is counted; matching its cwd
+    under a pytest basetemp would need lsof per process, which this probe does not run."""
     procs = []
     for line in rows:
         parts = line.split()
@@ -152,14 +174,18 @@ def job_counts(rows: list[str]) -> tuple[dict[str, int], int, dict[str, int]]:
         else:
             pid, ppid, argv = None, None, parts
         procs.append((pid, ppid, classify_argv(argv)))
-    mutation_pids = {pid for pid, _, k in procs if k == "mutation" and pid is not None}
+    parent = {pid: ppid for pid, ppid, _ in procs if pid is not None}
+    kind = {pid: k for pid, _, k in procs if pid is not None}
+    mutation_pids = {pid for pid, k in kind.items() if k == "mutation"}
     out = {"pytest": 0, "mutation": 0}
-    excluded = {NOT_A_RUN: 0, WT_CHILD: 0}
+    excluded = {NOT_A_RUN: 0, WT_CHILD: 0, UNDER_PYTEST: 0}
     for pid, ppid, k in procs:
         if not k:
             excluded[NOT_A_RUN] += 1
         elif k == "mutation" and ppid in mutation_pids:
             excluded[WT_CHILD] += 1
+        elif pid is not None and _has_pytest_ancestor(pid, parent, kind):
+            excluded[UNDER_PYTEST] += 1
         else:
             out[k] += 1
     return out, len(procs), {r: n for r, n in excluded.items() if n}
@@ -251,6 +277,9 @@ def main(argv: list[str] | None = None) -> int:
             append_row(a.out, row)
         except HeaderMismatch as e:
             print(json.dumps({"status": "error", "code": "header_mismatch", "message": str(e)}))
+            return 2
+        except (OSError, UnicodeDecodeError) as e:  # --out is a directory, unwritable or not text (Grok r2 F3)
+            print(json.dumps({"status": "error", "code": "out_unusable", "message": str(e)}))
             return 2
         mem = row["mem_free_min_pct"]
         n = slots(None if mem == "" else int(mem), float(row["load1"]), **policy)
