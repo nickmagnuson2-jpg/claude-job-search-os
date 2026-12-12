@@ -36,7 +36,7 @@ bash tools/hooks/install.sh                    # git hooks: pre-commit, commit-m
 
 Git does not copy hooks on clone, so `install.sh` copies the tracked ones from `tools/hooks/` into place (`--check` reports any that are missing or out of date). The pre-push hook runs the PII check and the cross-model review gate described in [maintaining.md](maintaining.md).
 
-Open the repo in Claude Code. The session loads `CLAUDE.md` (the project's operating rules). Claude Code also loads its auto-memory `MEMORY.md` from `~/.claude/projects/<slug>/memory/` once you have one. As your memory corpus grows, `MEMORY.md` can become a small router pointing to topic-shard files (`index-<topic>.md` in the same directory) instead of holding every entry directly. See `docs/methodology.md` for the pattern.
+Open the repo in Claude Code. The session loads `CLAUDE.md` (the project's operating rules). Claude Code also loads its auto-memory `MEMORY.md` from `~/.claude/projects/<slug>/memory/` once you have one. `MEMORY.md` stays small: it holds critical context, and the memory rule files beside it are found with `grep`. Older `index-<topic>.md` shard files in that directory are a frozen archive; do not add entries to them.
 
 > **You should see:** Claude Code start a session in the repo with no errors. If you skipped `pip install`, install at least `pyyaml` before running the CV pipeline or company discovery; the optional packages only add PDF rendering and integrations.
 
