@@ -1,4 +1,4 @@
-Last updated: 2026-10-23
+Last updated: 2026-12-11
 
 # Getting Started
 
@@ -20,6 +20,8 @@ The system runs without these, but several skills unlock more when they are conn
 - **Wispr Flow** (voice-dictation desktop app): powers the `/wispr` capture path, so a voice dump routes into the right files. Install the app; `/wispr` reads its recent transcripts.
 - **Granola** (meeting-notes app): powers the transcript sourcing in `/debrief` and `/follow-up` and the auto-debrief background job. `/granola-pull` is an optional global skill that is not in this repo. Needs the Granola app and its local auth.
 - **Exa**: the primary retrieval source for the research skills. `/research-company` and `/research-industry` send five of their six agents to Exa and keep one plain-web-search agent as an independent cross-check. `/discover-companies` (Exa Agent API) and `/scan-contacts` (Exa search) cannot run without `EXA_API_KEY`. Put `EXA_API_KEY` in `.env` at the repo root for `/scan-contacts` and `/discover-companies`. Add the Exa MCP server to Claude Code for `/research-company` and `/research-industry`.
+- **Gmail API** (Google OAuth credentials): `tools/gmail_fetch.py` fetches job-related email into the system for `/act` to process. Setup steps are in that script's docstring; the credentials file is gitignored. Drafts open in Gmail compose in your browser without it.
+- **Codex CLI**: the second model for `tools/codex_verify.py` and the pre-push cross-model gate. You need it to push a code change of 120+ lines or 6+ files, or any change to a skill, hook, framework doc or data writer (those need a second model too: Grok, or a Fable review alongside Codex); the gate explains what it refuses and why. See [maintaining.md](maintaining.md).
 
 ---
 
@@ -29,7 +31,10 @@ The system runs without these, but several skills unlock more when they are conn
 git clone https://github.com/nickmagnuson2-jpg/claude-job-search-os.git
 cd claude-job-search-os
 python3 -m pip install -r requirements.txt   # pyyaml is required; the rest is optional
+bash tools/hooks/install.sh                    # git hooks: pre-commit, commit-msg, pre-push
 ```
+
+Git does not copy hooks on clone, so `install.sh` copies the tracked ones from `tools/hooks/` into place (`--check` reports any that are missing or out of date). The pre-push hook runs the PII check and the cross-model review gate described in [maintaining.md](maintaining.md).
 
 Open the repo in Claude Code. The session loads `CLAUDE.md` (the project's operating rules). Claude Code also loads its auto-memory `MEMORY.md` from `~/.claude/projects/<slug>/memory/` once you have one. As your memory corpus grows, `MEMORY.md` can become a small router pointing to topic-shard files (`index-<topic>.md` in the same directory) instead of holding every entry directly. See `docs/methodology.md` for the pattern.
 
