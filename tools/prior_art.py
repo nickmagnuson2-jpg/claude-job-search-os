@@ -43,6 +43,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import count_report  # noqa: E402
 from vault_paths import main_checkout  # noqa: E402
 
 MAIN = "main"
@@ -162,6 +163,7 @@ def overlap(root: Path, branch: str, paths: list[str] | None = None,
         skip = SHARED_FILES - set(targets)
     return {"branch": branch, "paths": targets,
             "not_compared": sorted(f for f in skip if _is_target(f, targets)),
+            "other_branches": len(set(names) - {MAIN, branch}),
             **_compare(repo, branch, branch in names, targets, skip)}
 
 
@@ -215,8 +217,10 @@ def commit_note(root: Path, staged: list[str], seconds: float) -> str:
 
 
 def render(report: dict) -> str:
-    out = [f"{report['branch']}: {len(report['paths'])} path(s) against "
-           f"{report['branches_checked']} unmerged branch(es) checked"]
+    others, checked = report["other_branches"], report["branches_checked"]
+    out = [f"{report['branch']}: {len(report['paths'])} path(s)",
+           count_report.format_line("other local branches", others, checked,
+                                    {f"already in {MAIN} or in this branch": others - checked})]
     out += [f"not compared: {f} (branches add rows to it; name it in --paths to compare it)" for f in report["not_compared"]]
     out += [f"  {o['branch']}: {', '.join(o['files'])} ({o['commits']} commit(s) not in "
             f"{MAIN})" for o in report["overlap"]]

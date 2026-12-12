@@ -2009,7 +2009,7 @@ def test_a_closed_stderr_does_not_block_the_commit(overlapping, monkeypatch):
 
 def test_a_real_commit_in_a_linked_worktree_prints_the_note(overlapping, tmp_path):
     """Through git and the tracked hook, with the environment git gives a hook."""
-    for name in ("prior_art.py", "vault_paths.py"):
+    for name in ("prior_art.py", "vault_paths.py", "count_report.py"):
         (overlapping / "tools" / name).write_bytes((REPO_ROOT / "tools" / name).read_bytes())
     _git(overlapping, "checkout", "-q", "main", "--", "seed.txt")
     _git(overlapping, "add", "tools")

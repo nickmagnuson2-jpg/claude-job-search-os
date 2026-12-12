@@ -15,6 +15,7 @@ import pytest
 
 TOOLS = Path(__file__).resolve().parents[2] / "tools"
 sys.path.insert(0, str(TOOLS))
+import count_report  # noqa: E402
 import prior_art as pa  # noqa: E402
 
 A, B = "tools/alpha.py", "tools/beta.py"
@@ -371,10 +372,13 @@ def cli(root, *args):
 def test_cli_reports_the_overlap_and_its_denominator(repo):
     change(repo, "first-try", {A: "x\n"})
     change(repo, "second-try", {A: "y\n", SHARED: "{}\n"})
+    git(repo, "branch", "landed", "main")
     r = cli(repo, "overlap", "--branch", "second-try")
     assert r.returncode == 2, r.stderr
     assert f"first-try: {A} (1 commit(s) not in main)" in r.stdout
-    assert "1 unmerged branch(es) checked" in r.stdout
+    assert "second-try: 2 path(s)" in r.stdout
+    assert count_report.format_line("other local branches", 2, 1,
+                                    {"already in main or in this branch": 1}) in r.stdout
     assert f"not compared: {SHARED}" in r.stdout
 
 
