@@ -221,6 +221,93 @@ def test_append_reports_fires_and_variant_only_when_it_is_one(tmp_path):
     assert var["variant_of"] == "r1" and var["surface_fires"] == 2
 
 
+PIPE_PROSE = "| surface | rebuilt | this is prose, not a table\n"
+
+
+@pytest.mark.parametrize("before_table", [
+    PIPE_PROSE + "\n",
+    PIPE_PROSE,
+    PIPE_PROSE + PIPE_PROSE + "\n",
+    rl.MAIN_HEAD.splitlines(keepends=True)[0] + "\n",
+], ids=["blank-line-between", "touching", "two-lines", "full-header-no-separator"])
+def test_a_main_header_line_without_a_separator_is_prose(tmp_path, before_table):
+    """2862.F1: such a line was taken as the main table, so the real rows were not read."""
+    start = "# Ledger\n\n" + before_table
+    _write(tmp_path, start + rl.MAIN_HEAD + MAIN_ROW)
+    assert [r["surface"] for r in run(tmp_path, "list")["rows"]] == ["s1"]
+    append(tmp_path, surface="s2")
+    text = ledger(tmp_path).read_text(encoding="utf-8")
+    assert text.startswith(start + rl.MAIN_HEAD)
+    assert text.count("|---|---|---|---|---|---|---|") == 1
+    assert [r["surface"] for r in run(tmp_path, "list")["rows"]] == ["s1", "s2"]
+
+
+@pytest.mark.parametrize("sep", [
+    "| --- | --- | --- | --- | --- | --- | --- |\n",
+    "|:---|:---:|---:|---|---|---|---|\n",
+    "| - | - | - | - | - | - | - |\n",
+], ids=["spaced", "aligned", "one-dash"])
+def test_every_markdown_separator_spelling_marks_a_table(tmp_path, sep):
+    head = rl.MAIN_HEAD.splitlines(keepends=True)[0]
+    p = _write(tmp_path, rl.HEADER + head + sep + MAIN_ROW)
+    assert [r["surface"] for r in rl.read_rows(p)] == ["s1"]
+
+
+@pytest.mark.parametrize("heading,head,row", [
+    (rl.WIRED_HEADING, rl.WIRED_TABLE_HEAD, "| s1 | h | 2026-01-02 | 1 |\n"),
+    (rl.HISTORY_HEADING, rl.HISTORY_TABLE_HEAD, "| s1 | h | 2026-01-02 |\n"),
+], ids=["wired", "history"])
+def test_a_pipe_line_under_a_managed_heading_is_prose_and_is_kept(tmp_path, heading, head, row):
+    """It was taken as the managed table and overwritten by the next write. It is prose, so it
+    unmanages the table after it, like any sentence there does."""
+    note = "| surface | how | a note, not a table\n"
+    _write(tmp_path, rl.HEADER + rl.MAIN_HEAD + MAIN_ROW + f"\n{heading}\n\n" + note + "\n"
+           + head + row)
+    run(tmp_path, "wire", "s1", "--how", "h2", "--date", "2026-01-03")
+    run(tmp_path, "wire", "s1", "--how", "h3", "--date", "2026-01-04")
+    text = ledger(tmp_path).read_text(encoding="utf-8")
+    assert f"\n{heading}\n\n{note}\n{head}{row}" in text
+    assert [w["how"] for w in rl.read_wired(ledger(tmp_path))] == ["h2"]
+    assert [h["how"] for h in rl.read_wiring_history(ledger(tmp_path))] == ["h3"]
+
+
+WIRED_ONLY = "# L\n\n## Retrieval wired\n\n" + rl.WIRED_TABLE_HEAD + "| s9 | h | 2026-01-02 | 0 |"
+
+
+@pytest.mark.parametrize("start", [
+    "# My ledger\n\nOnly prose here.",
+    "# My ledger\n\nOnly prose here.\n",
+    "# My ledger\n\nOnly prose here.\n\n",
+    "# L\n\n| note | by |\n|---|---|\n| x | y |",
+    "# L\n\n| note | by |\n|---|---|\n| x | y |\n",
+    WIRED_ONLY,
+    WIRED_ONLY + "\n",
+    "",
+], ids=["prose-no-newline", "prose-newline", "prose-blank-line", "table-no-newline",
+        "table-newline", "wired-no-newline", "wired-newline", "empty"])
+@pytest.mark.parametrize("first", ["append", "wire"])
+def test_a_main_table_added_to_a_ledger_without_one_is_readable(tmp_path, start, first):
+    """2867.F1: append said ok, but the new table was joined to the last line and read as 0 rows."""
+    _write(tmp_path, start)
+    if first == "wire":
+        run(tmp_path, "wire", "s1", "--how", "h1", "--date", "2026-01-01")
+    append(tmp_path)
+    append(tmp_path, surface="s2")
+    text = ledger(tmp_path).read_text(encoding="utf-8")
+    assert text.startswith(start)
+    assert text.count(rl.MAIN_HEAD) == 1
+    assert [r["surface"] for r in run(tmp_path, "list")["rows"]] == ["s1", "s2"]
+    wired = [w["surface"] for w in rl.read_wired(ledger(tmp_path))]
+    assert wired == (["s9"] if start.startswith(WIRED_ONLY) else []) + (["s1"] if first == "wire" else [])
+
+
+def test_a_main_table_is_added_after_exactly_one_blank_line(tmp_path):
+    for start in ("Prose.", "Prose.\n", "Prose.\n\n"):
+        _write(tmp_path, start)
+        append(tmp_path)
+        assert ledger(tmp_path).read_text(encoding="utf-8").startswith("Prose.\n\n" + rl.MAIN_HEAD)
+
+
 # ---- second mutation round: the write path, the ladder, list filters, errors ------------
 
 def test_second_managed_looking_tables_survive_a_write(tmp_path):

@@ -138,10 +138,16 @@ HISTORY_HEADING = "## Wiring history"
 HISTORY_TABLE_HEAD = "| surface | how | date |\n|---|---|---|\n"
 
 
+def _is_separator(line: str) -> bool:
+    """The `|---|---|` line that makes the line above it a table header."""
+    return re.fullmatch(r"\|(\s*:?-+:?\s*\|)+", line.strip()) is not None
+
+
 def _regions(text: str) -> list[list]:
     """Split the ledger into segments: [kind, text], kind in text|main|wired|history.
 
-    A table is a run of lines starting with `|`. It is MANAGED only if it is the first table
+    A table is a run of lines starting with `|` whose second line is a separator. A line
+    starting with `|` that no separator follows is prose. A table is MANAGED only if it is the first table
     whose header is the main header, or the first table directly under the wired or history
     heading (blank lines allowed between heading and table). Everything else is `text`.
     """
@@ -152,8 +158,8 @@ def _regions(text: str) -> list[list]:
     i = 0
     while i < len(lines):
         ln = lines[i]
-        if ln.startswith("|"):
-            j = i + 1       # line i is a table line, so the scan always moves forward
+        if ln.startswith("|") and i + 1 < len(lines) and _is_separator(lines[i + 1]):
+            j = i + 2       # the header and its separator
             while j < len(lines) and lines[j].startswith("|"):
                 j += 1
             block = "".join(lines[i:j])
@@ -191,7 +197,7 @@ def _table_rows(path: Path, kind: str) -> list[list[str]]:
         if k != kind:
             continue
         for line in block.splitlines():
-            if line.startswith("|---"):
+            if _is_separator(line):
                 continue
             out.append(_split_row(line))
         return out[1:]          # drop the header row
@@ -253,12 +259,15 @@ def write_rows(path: Path, rows: list[dict], wired: list[dict] | None = None,
     segs = (_regions(path.read_text(encoding="utf-8")) if path.exists()
             else [["text", HEADER], ["main", ""]])
     present = {k for k, _ in segs}
-    if "main" not in present:
-        segs.append(["main", ""])
     for seg in segs:
         if seg[0] in new:
             seg[1] = new[seg[0]]
     body = "".join(s[1] for s in segs)
+    if "main" not in present:
+        # A blank line first: joined to the last line, the new table would not be read back.
+        while body and not body.endswith("\n\n"):
+            body += "\n"
+        body += main
     if "wired" not in present:
         body += f"\n{WIRED_HEADING}\n\n" + wtab
     if "history" not in present and history:
