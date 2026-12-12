@@ -234,3 +234,25 @@ def test_cli_refuses_tracked_output_without_repo_root(tmp_path, monkeypatch):
         fc.main(["requests", "--messages", str(msgs), "--model", "m",
                  "--out", str(repo / "tools" / "fact_candidates.py")])
     assert e.value.code == 2
+
+
+def _line(i, text, **kw):
+    return {"type": "user", "uuid": f"u-{i}", "timestamp": f"2026-03-01T00:{i:02d}:00Z",
+            "origin": {"kind": "human"}, "message": {"content": text}, **kw}
+
+
+def test_messages_runs_the_real_sealed_filter(tmp_path):
+    """No stub: a sealed read in turn 8 of 16 removes turns 3 to 13 and nothing else."""
+    marker = dict(fc.run_metrics.sealed_markers())["sibling"]
+    rows = []
+    for i in range(16):
+        rows.append(_line(i, f"Placeholder statement number {i}, long enough."))
+        if i == 8:
+            rows.append({"type": "assistant", "timestamp": "2026-03-01T00:08:30Z", "message": {
+                "content": [{"type": "tool_use", "name": "Read",
+                             "input": {"file_path": f"/x/{marker}/note.md"}}]}})
+    (tmp_path / "abcdef12-0.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    got, summary = fc.collect_messages([tmp_path], None, 15)
+    assert [r["uuid"] for r in got] == [f"u-{i}" for i in (0, 1, 2, 14, 15)]
+    assert got[0]["mid"] == "abcdef12:u-0" and got[0]["line"] == 1
+    assert (summary["typed_total"], summary["excluded"]) == (16, {"sealed_window": 11})

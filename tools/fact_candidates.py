@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """fact_candidates.py: transcripts -> typed operator messages -> candidate facts with provenance.
 
-RESEARCH TOOL (KB swarm S4, 2026-11-26). It lands only if the KB design adopts it and names
-the surface that runs it. Until then nothing invokes it.
+RESEARCH TOOL, run by hand: no skill, hook or launchd job invokes it. It was carried to main
+(owner ruling Q-J, 2026-12-11) so the knowledge-base plan can measure transcript extraction.
+Messages the owner queued while a session was busy are not extracted or counted: the loader
+returns typed user lines only.
 
 FOUR STAGES, each a subcommand, each writing JSONL and printing a JSON summary:
 
