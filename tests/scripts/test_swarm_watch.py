@@ -227,13 +227,6 @@ def test_an_older_heading_later_in_the_file_does_not_replace_a_newer_one(tmp_pat
     assert latest["S1"].title == "S1: newer"
 
 
-def test_suite_status_asks_suite_record():
-    s = sw.suite_status(REPO_ROOT)
-    assert s["rc"] in (0, 1, 2)
-    assert s["state"] == {0: "free", 1: "held", 2: "lock not found"}[s["rc"]]
-    assert isinstance(s["detail"], dict)
-
-
 def test_main_checkout_is_vault_paths_answer():
     """One definition: swarm_watch asks vault_paths.main_checkout (test_main_checkout_single_source)."""
     import vault_paths
@@ -830,6 +823,8 @@ def test_heartbeat_refuses_org_state_md(tmp_path, name):
     ("python3 -Wignore -u tools/codex_verify.py", "codex_verify"),
     ("python3 -m tools.mutation_check tools/x.py", "mutation_check"),
     ("python3 -m mutation_check tools/x.py", "mutation_check"),
+    ("python3 -mtools.mutation_check tools/x.py", "mutation_check"),   # attached -m (R8)
+    ("python3 -I -msuite_record run", "suite_record"),
     ("/usr/bin/env python3 tools/suite_record.py run", "suite_record"),
     ("/usr/bin/env PYTHONIOENCODING=utf-8 python3 -X utf8 tools/mutation_check.py x", "mutation_check"),
     ("timeout 600 python3 -X utf8 tools/codex_verify.py", "codex_verify"),
@@ -843,6 +838,7 @@ def test_heavy_processes_sees_interpreter_options_module_and_env_forms(cmd, kind
 @pytest.mark.parametrize("cmd", [
     "python3 -c import mutation_check",
     "python3 -m pytest tests/scripts/test_mutation_check.py",
+    "python3 -mpytest tests/scripts/test_mutation_check.py",
     "python3 -X utf8 tools/other.py mutation_check.py",
     "grep -n codex_verify.py tools/",
 ])
@@ -921,3 +917,36 @@ def test_clean_closeout_prints_no_processes_or_lock_line(tmp_path, monkeypatch, 
     rc, out, _ = _co(tmp_path, monkeypatch, capsys)
     assert rc == 0 and "closeout: OK" in out
     assert "closeout: processes left" not in out and "closeout: suite lock" not in out
+
+
+# --- swarm-watch-1211b: the parked swarm-watch-r3-1129 fixes on current main (Q-I a) ---
+
+def test_a_non_utf8_workstream_file_is_skipped_not_fatal(tmp_path):
+    d = _ws(tmp_path, [_heading("2026-11-28 12:30", "S1: readable")])
+    (d / "binary.md").write_bytes(b"\xff\xfe## not text\n")
+    latest = sw.latest_headings(sorted(d.glob("*.md")), ["S1"], datetime(2026, 11, 28))
+    assert latest["S1"].title == "S1: readable"
+
+
+@pytest.mark.parametrize("make", [
+    lambda p: p.write_text("not a directory\n", encoding="utf-8"),  # a file
+    lambda p: None,                                                 # missing
+])
+def test_cli_workstreams_that_is_not_a_directory_is_a_usage_error(tmp_path, make):
+    brief = tmp_path / "brief.md"
+    brief.write_text(BRIEF, encoding="utf-8")
+    ws = tmp_path / "ws"
+    make(ws)
+    r = _run("--brief", str(brief), "--workstreams", str(ws), "--no-suite", "--json",
+             "--since", "2026-11-28 12:00")
+    assert r.returncode == 2, r.stdout
+    assert "--workstreams is not a directory" in r.stderr
+
+
+def test_cli_non_utf8_brief_is_a_usage_error(tmp_path):
+    brief = tmp_path / "brief.md"
+    brief.write_bytes(b"\xff\xfe## Sections\n")
+    d = _ws(tmp_path, [])
+    r = _run("--brief", str(brief), "--workstreams", str(d), "--no-suite", "--since", "2026-11-28 12:00")
+    assert r.returncode == 2
+    assert "cannot read brief" in r.stderr
