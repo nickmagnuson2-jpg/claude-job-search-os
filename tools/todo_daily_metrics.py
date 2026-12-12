@@ -312,14 +312,13 @@ def parse_changelog_today(content: str, today: date) -> list:
 
 
 EVALUATION_BACKLOG_STAGES = {"to evaluate", "to apply", "researching"}
-TERMINAL_STAGES = {"closed", "rejected", "withdrawn", "skipped", "archived", "accepted"}
 
 
 def _bucket_for_stage(stage: str) -> str:
     s = stage.strip().lower()
     if s in EVALUATION_BACKLOG_STAGES:
         return "evaluation_backlog"
-    if s in TERMINAL_STAGES:
+    if is_terminal_stage(stage):
         return "terminal"
     # Active stages (applied, interviewing, offer, ...) and any unknown stage
     # are active (don't lose real entries)
