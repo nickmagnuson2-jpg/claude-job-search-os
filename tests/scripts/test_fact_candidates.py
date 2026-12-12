@@ -125,14 +125,23 @@ def test_messages_drops_short_and_early_and_keeps_loader_exclusions(monkeypatch,
     assert summary["typed_total"] == 8
 
 
-def test_cli_refuses_tracked_output_path(tmp_path):
+@pytest.fixture
+def no_write(monkeypatch):
+    """These tests aim --out at a tracked file. If the refusal ever breaks, record the write
+    instead of making it: a mutation run on 2026-12-11 overwrote the tool itself this way."""
+    writes = []
+    monkeypatch.setattr(fc, "_write_jsonl", lambda path, rows: writes.append(path) or 0)
+    return writes
+
+
+def test_cli_refuses_tracked_output_path(tmp_path, no_write):
     repo = Path(__file__).resolve().parents[2]
     msgs = tmp_path / "m.jsonl"
     msgs.write_text(json.dumps(MSG) + "\n")
     with pytest.raises(SystemExit) as e:
         fc.main(["--repo-root", str(repo), "requests", "--messages", str(msgs),
                  "--model", "m", "--out", str(repo / "tools" / "fact_candidates.py")])
-    assert e.value.code == 2
+    assert e.value.code == 2 and no_write == []
 
 
 def _rec(text, **kw):
@@ -225,7 +234,7 @@ def test_custom_id_meets_the_batch_pattern_and_parse_maps_it_back():
     assert cands[0]["mid"] == MSG["mid"]
 
 
-def test_cli_refuses_tracked_output_without_repo_root(tmp_path, monkeypatch):
+def test_cli_refuses_tracked_output_without_repo_root(tmp_path, monkeypatch, no_write):
     repo = Path(__file__).resolve().parents[2]
     monkeypatch.chdir(tmp_path)
     msgs = tmp_path / "m.jsonl"
@@ -233,7 +242,7 @@ def test_cli_refuses_tracked_output_without_repo_root(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as e:
         fc.main(["requests", "--messages", str(msgs), "--model", "m",
                  "--out", str(repo / "tools" / "fact_candidates.py")])
-    assert e.value.code == 2
+    assert e.value.code == 2 and no_write == []
 
 
 def _line(i, text, **kw):
@@ -256,3 +265,150 @@ def test_messages_runs_the_real_sealed_filter(tmp_path):
     assert [r["uuid"] for r in got] == [f"u-{i}" for i in (0, 1, 2, 14, 15)]
     assert got[0]["mid"] == "abcdef12:u-0" and got[0]["line"] == 1
     assert (summary["typed_total"], summary["excluded"]) == (16, {"sealed_window": 11})
+
+
+# ---------------------------------------------------------------- CLI, whole stages
+
+def _jsonl(path, rows):
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n\n")   # a blank line is skipped
+    return path
+
+
+def test_cli_messages_writes_rows_and_prints_the_summary(tmp_path, capsys):
+    folder = tmp_path / "t"
+    folder.mkdir()
+    _jsonl(folder / "abcdef12-0.jsonl", [_line(1, "A placeholder statement."), _line(2, "short")])
+    out = tmp_path / "out.jsonl"
+    assert fc.main(["messages", "--transcripts", str(folder), "--out", str(out)]) == 0
+    assert [r["uuid"] for r in fc._read_jsonl(out)] == ["u-1"]
+    text = capsys.readouterr()
+    assert json.loads(text.out[text.out.index("{"):])["excluded"] == {
+        "sealed_window": 0, "under_15_chars": 1}
+    assert "population 2" in text.out + text.err
+
+
+def test_cli_requests_writes_one_line_per_message(tmp_path, capsys):
+    msgs, out = _jsonl(tmp_path / "m.jsonl", [MSG, {**MSG, "mid": "m2"}]), tmp_path / "r.jsonl"
+    assert fc.main(["requests", "--messages", str(msgs), "--model", "model-x", "--out", str(out)]) == 0
+    rows = fc._read_jsonl(out)
+    assert [r["custom_id"] for r in rows] == ["abcd1234_u-1", "m2"]
+    assert rows[0]["params"]["model"] == "model-x"
+    assert json.loads(capsys.readouterr().out) == {
+        "requests": 2, "model": "model-x", "instruction_chars": len(fc.INSTRUCTIONS),
+        "message_chars": 2 * len(MSG["text"])}
+
+
+def test_cli_parse_then_score(tmp_path, capsys):
+    good = {"type": "ruling", "subject": "s", "attribute": "a", "value": "v",
+            "source_span": "Never use em dashes"}
+    msgs = _jsonl(tmp_path / "m.jsonl", [MSG])
+    res = _jsonl(tmp_path / "res.jsonl", [_result(MSG["mid"], json.dumps([good, "junk"]))])
+    out = tmp_path / "c.jsonl"
+    assert fc.main(["parse", "--messages", str(msgs), "--results", str(res), "--out", str(out)]) == 0
+    text = capsys.readouterr()
+    assert json.loads(text.out[text.out.index("{"):]) == {
+        "candidates": 1, "counts": {"kept_ruling": 1, "rejected_not_object": 1}}
+    assert "population 2" in text.out + text.err
+    assert fc.main(["score", "--gold", str(out), "--candidates", str(out)]) == 0
+    assert json.loads(capsys.readouterr().out)["matched"] == 1
+
+
+def test_cli_score_reports_a_row_without_mid_as_bad_input(tmp_path, capsys):
+    bad = _jsonl(tmp_path / "g.jsonl", [{"type": "ruling", "source_span": "x"}])
+    assert fc.main(["score", "--gold", str(bad), "--candidates", str(bad)]) == 1
+    got = capsys.readouterr()
+    assert "record without mid" in got.err and got.out == ""
+
+
+def test_read_jsonl_names_the_bad_line(tmp_path):
+    p = tmp_path / "x.jsonl"
+    p.write_text('{"a": 1}\nnot json\n')
+    with pytest.raises(SystemExit) as e:
+        fc._read_jsonl(p)
+    assert "x.jsonl:2: bad JSON" in str(e.value)
+
+
+# ---------------------------------------------------------------- small functions
+
+@pytest.mark.parametrize("mid", ["", "x" * 65])
+def test_custom_id_refuses_a_length_the_api_rejects(mid):
+    with pytest.raises(ValueError):
+        fc.custom_id(mid)
+
+
+def test_custom_id_accepts_the_longest_length():
+    assert fc.custom_id("x" * 64) == "x" * 64
+
+
+@pytest.mark.parametrize("text,want", [
+    ('here: [{"type": "NONE"}] done', [{"type": "NONE"}]), ("[not json]", None), (None, None),
+    ("{}", None)])
+def test_parse_model_text(text, want):
+    assert fc.parse_model_text(text) == want
+
+
+def test_two_mids_on_one_custom_id_are_refused():
+    with pytest.raises(ValueError):
+        fc.candidates_from([], {"a:b": {**MSG, "mid": "a:b"}, "a_b": {**MSG, "mid": "a_b"}})
+
+
+def test_a_stated_valid_from_is_kept_and_sensitive_gets_no_date():
+    recs = [{"type": "ruling", "subject": "s", "attribute": "a", "value": "v",
+             "valid_from": "2025-05-05", "source_span": "Never use em dashes"}, {"type": "NONE"}]
+    cands, counts = fc.candidates_from([_result(MSG["mid"], json.dumps(recs))], {MSG["mid"]: MSG})
+    assert cands[0]["valid_from"] == "2025-05-05"
+    assert counts == {"kept_ruling": 1, "kept_NONE": 1}
+
+
+@pytest.mark.parametrize("a,b,want", [
+    ({"source_span": "use main"}, {"source_span": "always use main"}, 8 / 15),   # containment
+    ({"source_span": "always use main"}, {"source_span": "use main"}, 8 / 15),
+    ({"source_span": "one two"}, {"source_span": "two three"}, 1 / 3),           # token overlap
+    ({"source_span": ""}, {"source_span": "two"}, 0.0),
+    ({"value": "x y"}, {"value": "x y"}, 1.0),
+])
+def test_similarity(a, b, want):
+    base = {"subject": "", "attribute": "", "value": ""}
+    x, y = {**base, "value": "left", **a}, {**base, "value": "right", **b}
+    assert fc.similarity(x, y) == pytest.approx(want)
+
+
+def test_match_takes_the_best_pair_first_and_honours_the_threshold():
+    def r(span, value):
+        return {"mid": "m", "type": "ruling", "subject": "", "attribute": "", "value": value,
+                "source_span": span}
+    gold = [r("alpha beta", "g1"), r("gamma delta", "g2")]
+    cand = [r("gamma delta", "c1"), r("alpha beta", "c2"), r("unrelated", "c3")]
+    pairs, ng, nc = fc.match(gold, cand)
+    assert {(g["value"], c["value"]) for g, c, _ in pairs} == {("g1", "c2"), ("g2", "c1")}
+    assert (ng, nc) == (2, 3)
+    half = [r("one two", "g")], [r("two three", "c")]         # similarity 1/3
+    assert len(fc.match(*half, threshold=0.33)[0]) == 1
+    assert fc.match(*half, threshold=0.34)[0] == []
+
+
+def test_score_figures_with_type_disagreement_and_empty_input():
+    g = [{"mid": "m", "type": "ruling", "source_span": "a b"},
+         {"mid": "m", "type": "ruling", "source_span": "c d"},
+         {"mid": "m", "type": "ruling", "source_span": "e f"}]
+    c = [{**g[0]}, {**g[1], "type": "preference"}]
+    for i, row in enumerate(g):
+        row["value"] = f"v{i}"
+    for i, row in enumerate(c):
+        row["value"] = f"v{i}"
+    s = fc.score(g, c)
+    assert (s["matched"], s["precision"], s["recall"], s["f1"]) == (2, 1.0, 0.667, 0.8)
+    assert s["type_agreement_on_matched"] == 0.5
+    e = fc.score([], [])
+    assert (e["precision"], e["recall"], e["f1"], e["type_agreement_on_matched"]) == (0, 0, 0, 0)
+
+
+@pytest.mark.parametrize("rec", [
+    _rec("fine", isSidechain=True), _rec("fine", isCompactSummary=True),
+    _rec("fine", toolUseResult={}), {"type": "user", "message": {"content": "  "}}])
+def test_more_records_that_are_not_operator_typed(rec):
+    assert fc.is_operator_typed(rec) is False
+
+
+def test_plain_string_content_without_an_origin_is_operator_typed():
+    assert fc.is_operator_typed({"type": "user", "message": {"content": "fine"}}) is True
