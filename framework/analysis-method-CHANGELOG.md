@@ -1,5 +1,32 @@
 # Analysis Method — Changelog
 
+## 2026-12-11 — Schema v4: a computed fact names its reproducing script
+
+**What was missing.** A number in the frame could not be traced to code. In one engagement's
+review, two robustness figures computed from nearly the same rows could not both be right, and one
+share appeared as two different percentages with no record of which script produced which
+(findings 62.F3, 62.F7, 71.F9, 72.F9, 74.F15; proposal 4 in the 2026-11-06 method-gap
+proposals). Five findings meet the two-occurrence promotion gate.
+
+**The change.** Fact `tier` gains the value `computed`. At `schema_version` 4 a computed fact
+must carry `script` (a key of `scripts`) and `output_key` (the name the script prints the
+value under). `supports_frames_at` gains 4; v1-v3 frames validate unchanged. No rerun mode
+(owner, 2026-11-06): `output_key` is not compared against a fresh run. Design decided by the
+owner 2026-11-06, carried to main's text 2026-12-11.
+
+**Not enforced yet.** `tools/check_frame_integrity.py` does not read the new fields. Its check,
+`validate_computed_facts`, plus the F14 rows that look for the named script, is a separate guarded
+change. Until that is installed, the requirement is documentation.
+
+**Same change, delivery record.** `delivery` is a derived field, so `set` and `patch` cannot
+rewrite it. A second `record-delivery` needs `--retrospective` and `--basis`, and the earlier
+records are kept in `delivery.history` (findings 144.F1, 146.F4).
+
+**Same change, rule owners.** The schema's `delegated:` block is the one source for who enforces
+each delegated Section F rule, and the rubric's `[owner: ...]` tags are tested against it
+(89.F1, 90.F8). F11 moves from the author to a blind agent, and A10 keeps one tier vocabulary
+(owner, 2026-11-06).
+
 ## 2026-11-06 — `deck`: the frame names its deck, so F15 runs on governed writes
 
 **No rule changed.** F15 needs the rendered deck. `frame_write.py` ran the checker without

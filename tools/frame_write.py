@@ -145,6 +145,12 @@ DERIVED_FIELDS = {
     # `unlocks` is the record of every write made to a locked frame. Written only by
     # --unlock, so the reason cannot be authored or erased by a caller.
     "unlocks",
+    # `delivery` is written only by record-delivery (frame-schema.yaml: class derived).
+    # Missing until 2026-11-06 (finding 144.F1): `set`/`patch` could rewrite or delete it,
+    # and `lock` refuses only when current.delivery is a dict, so deleting it re-opened a
+    # post-room prediction. tests/scripts/test_frame_write.py pins every subcommand-owned
+    # field here.
+    "delivery",
 }
 
 
@@ -929,11 +935,24 @@ def main(argv=None):
             die(f"--delivered-version {a.delivered_version} is ahead of the current "
                 f"version {current.get('version')}; a version that does not exist yet "
                 "cannot have shipped")
+        prior = current.get("delivery")
+        # A SECOND RECORD MOVES THE CUT (finding 146.F4). It is allowed only as a stated
+        # correction: --retrospective with a basis. Every earlier record is kept, in order,
+        # in delivery.history (Codex 938.F3: one `replaced` snapshot loses the first record
+        # on the third correction).
+        if isinstance(prior, dict) and not a.retrospective:
+            die(f"REFUSED: a delivery is already recorded (version {prior.get('version')} "
+                f"at {prior.get('at')}). Re-recording moves the pre/post-delivery cut; pass "
+                "--retrospective with --basis to correct it. Nothing was written.")
         delivery = {"version": a.delivered_version, "at": a.at}
         if a.basis.strip():
             delivery["basis"] = a.basis.strip()
         if a.retrospective:
             delivery["retrospective"] = True
+        if isinstance(prior, dict):
+            history = list(prior.get("history") or [])
+            history.append({k: v for k, v in prior.items() if k != "history"})
+            delivery["history"] = history
         new["delivery"] = delivery
 
     elif a.cmd == "append":
