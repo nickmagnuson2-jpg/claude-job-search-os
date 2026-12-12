@@ -30,6 +30,7 @@ def filled_template() -> str:
     t = TEMPLATE.read_text()
     t = re.sub(r"<!--.*?-->", "", t, flags=re.S)
     t = t.replace("<org-session-name>", "proj-org").replace("<standby-session-name>", "proj-standby")
+    t = t.replace("<second-standby-session-name>", "proj-standby-b")
     t = t.replace("<MMDDYY>", "010126").replace("<MMDD>", "0101").replace("YYYY-MM-DD", "2026-01-01", 2)  # title and date lines; rule 12 keeps the format text
     t = t.replace("<conversations / applications / speed>", "speed")  # Codex r1 F2: a real value, not "filled"
     t = t.replace("| <S1> |", "| S1 |")  # Codex r2 F1: a backlog row names a real section
@@ -125,6 +126,29 @@ def test_the_shipped_template_unfilled_fails_on_placeholders(run_dir):
     p = write_brief(run_dir, TEMPLATE.read_text().replace("<org-session-name>", "proj-org"))
     problems = ls.brief_check(p, org="proj-org")
     assert any("placeholder" in x for x in problems)
+
+
+# Takeover without one session (org-admin-1129 items carried, Q-L d, 2026-12-11): one row per
+# item, so an edit that drops any one of them fails.
+_LINES = TEMPLATE.read_text().splitlines()
+_HEADER = {ln.split(":", 1)[0]: ln for ln in _LINES if re.match(r"^(Standby org|Handover):", ln)}
+_HANDOVER_BULLET = next((ln for ln in _LINES if ln.startswith("- **At every handover:**")), "")
+
+
+@pytest.mark.parametrize("line, needle", [
+    ("Standby org", "<second-standby-session-name>"),
+    ("Standby org", "only if both the org and the first standby are silent"),
+    ("Handover", "/prompts/"),  # the folder launch_swarm.write_org_cron writes ORG-cron-current.txt to
+    ("Handover", "prompts/ORG-successor-current.txt"),
+    ("handover bullet", "opens only when its next step is near"),
+])
+def test_the_template_carries_the_takeover_items(line, needle):
+    text = _HANDOVER_BULLET if line == "handover bullet" else _HEADER.get(line, "")
+    assert needle in text
+
+
+def test_a_second_standby_does_not_change_the_parsed_standby():
+    assert ls.parse_brief(filled_template()).standby == "proj-standby"
 
 
 def test_the_template_carries_rules_1_to_18():
