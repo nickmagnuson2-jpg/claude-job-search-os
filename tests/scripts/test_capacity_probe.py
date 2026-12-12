@@ -175,6 +175,7 @@ def test_append_row_creates_missing_directory(tmp_path):
 
 
 def test_sample_fields(monkeypatch):
+    monkeypatch.setattr(cp.time, "sleep", lambda s: None)  # sample(2, 0) sleeps once between readings
     monkeypatch.setattr(cp, "read_free_pct", lambda: None)
     monkeypatch.setattr(cp, "_ps", lambda f: ["claude", "zsh"] if f == "comm" else
                         ["python3 -m pytest -q", "python3 tools/mutation_check.py t.py", "grep pytest"])
@@ -380,3 +381,104 @@ def test_imports_as_part_of_the_tools_package():
     r = subprocess.run([sys.executable, "-c", "import tools.capacity_probe"], cwd=REPO_ROOT,
                        capture_output=True, text=True, env=env)
     assert r.returncode == 0, r.stderr[-600:]
+
+
+# --- swarm-watch-1211b: the parked swarm-watch-r3-1129 fixes on current main (Q-I a) ---
+
+@pytest.mark.parametrize("cmd,want", [
+    ("python3 -mpytest tests", "pytest"),
+    ("/usr/local/bin/python3.11 -I -mpytest -x", "pytest"),
+    ("python3 -mmutation_check tools/x.py", "mutation"),
+    ("python3 -mtools.mutation_check tools/x.py", "mutation"),
+    ("python3 -mjson.tool f.json", None),
+    ("python3 -m", None),
+])
+def test_attached_m_form_is_classified_like_the_spaced_form(cmd, want):
+    assert cp.classify_argv(cmd.split()) == want
+
+
+@pytest.mark.parametrize("rows,want", [
+    # a mutation_check started by a suite as a fixture, direct child of pytest
+    (["10 1 python3 -m pytest tests", "11 10 python3 tools/mutation_check.py x.py"],
+     {"pytest": 1, "mutation": 0}),
+    # the same through a shell
+    (["10 1 python3 -m pytest tests", "11 10 /bin/zsh -c run", "12 11 python3 tools/mutation_check.py x.py"],
+     {"pytest": 1, "mutation": 0}),
+    # a nested pytest inside a suite is not a second run
+    (["10 1 /Users/u/.venv/bin/pytest -q", "11 10 python3 -m pytest inner"],
+     {"pytest": 1, "mutation": 0}),
+    # the pytest a mutation run starts still counts, and so does the run
+    (["20 1 python3 tools/mutation_check.py x.py", "21 20 python3 -m pytest t"],
+     {"pytest": 1, "mutation": 1}),
+    # a ppid cycle ends the walk; nothing above is pytest, so the run counts
+    (["30 31 sh", "31 30 sh", "32 30 python3 tools/mutation_check.py x.py"],
+     {"pytest": 0, "mutation": 1}),
+    # bare args rows (no pid) have no ancestry and count as before
+    (["python3 -m pytest a", "python3 tools/mutation_check.py x.py"],
+     {"pytest": 1, "mutation": 1}),
+])
+def test_a_process_under_a_pytest_run_is_a_fixture_not_a_run(rows, want):
+    jobs, population, excluded = cp.job_counts(rows)
+    assert jobs == want
+    assert population == sum(jobs.values()) + sum(excluded.values())  # count_report conserves
+    fixtures = population - sum(jobs.values()) - excluded.get(cp.NOT_A_RUN, 0) - excluded.get(cp.WT_CHILD, 0)
+    assert excluded.get(cp.UNDER_PYTEST, 0) == fixtures
+
+
+def test_min_free_pct_looks_up_sleep_per_call(monkeypatch):
+    slept = []
+    monkeypatch.setattr(cp.time, "sleep", slept.append)
+    vals = iter([50, 45])
+    assert cp.min_free_pct(lambda: next(vals), n=2, gap=0.01) == 45
+    assert slept == [0.01]
+
+
+def test_sample_asks_ps_for_pid_ppid_args(monkeypatch):
+    """Asked for args alone, every row is a bare args line with no ancestry, and the
+    --in-worktree child and fixture exclusions silently stop working (Fable r3 F1)."""
+    asked = []
+    monkeypatch.setattr(cp, "read_free_pct", lambda: None)
+    monkeypatch.setattr(cp, "_ps", lambda f: asked.append(f) or [])
+    monkeypatch.setattr(cp.os, "getloadavg", lambda: (0.0, 0.0, 0.0))
+    cp.sample(1, 0)
+    assert "pid,ppid,args" in asked
+
+
+@pytest.mark.parametrize("make", [
+    lambda p: p.mkdir(),                                   # --out is a directory
+    lambda p: p.write_bytes(b"\xff\xfe\x00not text\n"),    # --out exists and is not UTF-8
+])
+def test_unusable_out_exits_2_and_says_so(monkeypatch, tmp_path, capsys, make):
+    _fake_sample(monkeypatch)
+    out = tmp_path / "cap.tsv"
+    make(out)
+    assert cp.main(["--out", str(out), "--json"]) == 2
+    assert '"code": "out_unusable"' in capsys.readouterr().out
+
+
+def _chain(depth: int, top: str | None) -> tuple[dict, dict]:
+    """pid 0 with `depth` ancestors 1..depth; the topmost is of kind `top`."""
+    parent = {i: i + 1 for i in range(depth)}
+    kind = {i: None for i in range(depth + 1)}
+    kind[depth] = top
+    return parent, kind
+
+
+@pytest.mark.parametrize("depth,top,limit,want", [
+    (1, "pytest", 64, True),       # parent is pytest
+    (1, "mutation", 64, False),    # parent is not
+    (0, None, 64, False),          # no parent at all
+    (3, "pytest", 3, True),        # pytest exactly `limit` steps up is reached
+    (4, "pytest", 3, False),       # one step further is not
+    (64, "pytest", 64, True),      # the default bound reaches 64 levels
+    (65, "pytest", 64, False),
+])
+def test_pytest_ancestor_walk_returns_a_bool_within_its_step_bound(depth, top, limit, want):
+    parent, kind = _chain(depth, top)
+    got = cp._has_pytest_ancestor(0, parent, kind) if limit == 64 else \
+        cp._has_pytest_ancestor(0, parent, kind, limit=limit)
+    assert got is want
+
+
+def test_pytest_ancestor_walk_ends_on_a_ppid_cycle():
+    assert cp._has_pytest_ancestor(1, {1: 2, 2: 3, 3: 2}, {1: None, 2: None, 3: None}) is False

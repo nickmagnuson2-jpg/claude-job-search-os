@@ -104,7 +104,7 @@ def latest_headings(files: list[Path], labels: list[str], since: datetime,
     for f in files:
         try:
             text = f.read_text(encoding="utf-8")
-        except OSError:
+        except (OSError, UnicodeDecodeError):  # unreadable or not UTF-8: skip the file (Grok r2 F2)
             continue
         for n, line in enumerate(text.splitlines(), 1):
             m = pat.match(line)
@@ -260,8 +260,9 @@ def _script_kind(argv: list[str], scripts: tuple) -> tuple[str | None, int]:
         i += 1
         while i < len(argv):
             a = argv[i]
-            if a == "-m":
-                mod = argv[i + 1].rsplit(".", 1)[-1] if i + 1 < len(argv) else ""
+            if a.startswith("-m") and not a.startswith("--"):
+                # `-m mod` or the attached form `-mmod` (org R8, as capacity_probe.classify_argv)
+                mod = (a[2:] or (argv[i + 1] if i + 1 < len(argv) else "")).rsplit(".", 1)[-1]
                 return (mod, i) if mod in scripts else (None, 0)
             if a == "-c":
                 return None, 0
@@ -466,7 +467,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         sections = section_labels(a.brief.read_text(encoding="utf-8"))
-    except OSError as e:
+    except (OSError, UnicodeDecodeError) as e:
         ap.error(f"cannot read brief: {e}")
     if not sections:
         ap.error(f"no sections in the '## Sections' block of {a.brief}")
@@ -483,6 +484,8 @@ def main(argv: list[str] | None = None) -> int:
 
     root = main_checkout()
     wsdir = a.workstreams or root / "data" / "workstreams"
+    if not wsdir.is_dir():  # a file or a missing path read as "no headings": every section STALE (Grok r2 F1)
+        ap.error(f"--workstreams is not a directory: {wsdir}")
     now = a.now or datetime.now()
     bad: list[str] = []
     latest = latest_headings(sorted(wsdir.glob("*.md")), sections + a.org, a.since, bad=bad)
