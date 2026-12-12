@@ -943,8 +943,7 @@ def overlap_note(root: Path, staged: list[str]) -> str:
         here = os.path.dirname(os.path.abspath(__file__))
         if not os.path.isfile(os.path.join(here, "prior_art.py")):
             raise RuntimeError("this checkout has no tools/prior_art.py")
-        if here not in sys.path:
-            sys.path.insert(0, here)
+        sys.path.insert(0, here)
         import prior_art
         if merge_heads(root):
             return ""

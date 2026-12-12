@@ -2029,3 +2029,16 @@ def test_the_overlap_note_works_when_python_runs_isolated(overlapping):
                        cwd="/", env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     assert "    first-try: seed.txt\n" in r.stderr, r.stderr
+
+
+def test_the_overlap_note_finds_prior_art_without_the_stale_review_note(overlapping):
+    """main() prints the stale-review note first, and that one adds tools/ to sys.path only
+    when the checkout has a cross_model_gate.py, so the overlap note adds it itself."""
+    code = ("import runpy, sys; from pathlib import Path; "
+            "note = runpy.run_path(sys.argv[1])['overlap_note']; "
+            "print(note(Path(sys.argv[2]), ['seed.txt']))")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    r = subprocess.run([sys.executable, "-I", "-c", code, str(GUARD), str(overlapping)],
+                       cwd="/", env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "    first-try: seed.txt\n" in r.stdout, r.stdout
