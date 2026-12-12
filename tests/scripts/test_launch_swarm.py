@@ -30,6 +30,7 @@ def filled_template() -> str:
     t = TEMPLATE.read_text()
     t = re.sub(r"<!--.*?-->", "", t, flags=re.S)
     t = t.replace("<org-session-name>", "proj-org").replace("<standby-session-name>", "proj-standby")
+    t = t.replace("<second-standby-session-name>", "proj-standby-b")
     t = t.replace("<MMDDYY>", "010126").replace("<MMDD>", "0101").replace("YYYY-MM-DD", "2026-01-01", 2)  # title and date lines; rule 12 keeps the format text
     t = t.replace("<conversations / applications / speed>", "speed")  # Codex r1 F2: a real value, not "filled"
     t = t.replace("| <S1> |", "| S1 |")  # Codex r2 F1: a backlog row names a real section

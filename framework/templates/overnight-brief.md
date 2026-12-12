@@ -36,8 +36,8 @@ Keep the headings exactly as written; the checker reads them.
 -->
 
 Organizer: **<org-session-name>**
-Standby org: **<standby-session-name>** (takes over on a stale heartbeat, per the Handover line; named before launch)
-Handover: Nothing lives only in an organizer's session: every cron and one-shot prompt is written to output/overnight-<MMDDYY>/org-prompts/, state to org-state.md, and liveness to org-heartbeat.txt each tick; the standby takes over only when the heartbeat is older than <N> minutes.
+Standby org: **<standby-session-name>** (takes over on a stale heartbeat, per the Handover line; named before launch); second standby **<second-standby-session-name>**, with a later threshold: it acts only if both the org and the first standby are silent
+Handover: Nothing lives only in an organizer's session: every cron and one-shot prompt is written to output/overnight-<MMDDYY>/prompts/ (where launch_swarm.py writes ORG-cron-current.txt), state to org-state.md, and liveness to org-heartbeat.txt each tick; the standby takes over only when the heartbeat is older than <N> minutes. The org also keeps the successor prompt at prompts/ORG-successor-current.txt (launch_swarm.py does not write it): it reads org-state.md and the heartbeat, then recreates the cron, the after-midnight next items and the capacity probe.
 Needs owner: `output/overnight-<MMDDYY>/NEEDS-OWNER.md` (exists before the first dispatch; every question for the owner is listed there as it arises)
 Job-search output: <what this run produces that the job search uses (drafts stopped before send, applications prepared, targets researched), with counts; none is refused (the owner, 2026-11-29)>
 Review bar: <every review's bar for this run: threat model, what counts as a finding, when review stops>
@@ -134,7 +134,7 @@ landing: a design_checklist.py mutation-record row for the branch, 0 unexplained
 
 - **Before launch:** NEEDS-OWNER.md created; the Job-search output line names what the run produces; the backlog ranked; the standby org named; file ownership checked for overlaps.
 - **Before launch and before any irreversible step:** read every peer message queued during the turn; a hold from a peer stops the step.
-- **At every handover:** the incoming org checks each item it keeps against the sections' Owns lines and the owner's rulings.
+- **At every handover:** the incoming org checks each item it keeps against the sections' Owns lines and the owner's rulings. A handed-over session's successor opens only when its next step is near, so idle windows do not hold memory.
 - **During the run:** the suite slot; installs of staged guard changes under the owner's logged approval; the check-in cron.
 - **Commands only the owner may run** (pushes, waivers, `--force`, installs, `--verify-landed`): each is sent as one ready line: a `! ` prefix, steps chained with `&&`, subshells for `cd`, put on the owner's clipboard with `printf %s "LINE" | pbcopy` and confirmed with `pbpaste`.
 - **Landing a held branch after main moves:** merge main into that branch, never build a new combined branch. A new combined branch has no records of its own, and `tools/land_branch.py`'s per-branch preview already refuses that (push gate rows keyed to the tip's tree, `audit_pii_record check`, `suite_record check`).
