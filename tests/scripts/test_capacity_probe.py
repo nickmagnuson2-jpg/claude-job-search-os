@@ -454,3 +454,31 @@ def test_unusable_out_exits_2_and_says_so(monkeypatch, tmp_path, capsys, make):
     make(out)
     assert cp.main(["--out", str(out), "--json"]) == 2
     assert '"code": "out_unusable"' in capsys.readouterr().out
+
+
+def _chain(depth: int, top: str | None) -> tuple[dict, dict]:
+    """pid 0 with `depth` ancestors 1..depth; the topmost is of kind `top`."""
+    parent = {i: i + 1 for i in range(depth)}
+    kind = {i: None for i in range(depth + 1)}
+    kind[depth] = top
+    return parent, kind
+
+
+@pytest.mark.parametrize("depth,top,limit,want", [
+    (1, "pytest", 64, True),       # parent is pytest
+    (1, "mutation", 64, False),    # parent is not
+    (0, None, 64, False),          # no parent at all
+    (3, "pytest", 3, True),        # pytest exactly `limit` steps up is reached
+    (4, "pytest", 3, False),       # one step further is not
+    (64, "pytest", 64, True),      # the default bound reaches 64 levels
+    (65, "pytest", 64, False),
+])
+def test_pytest_ancestor_walk_returns_a_bool_within_its_step_bound(depth, top, limit, want):
+    parent, kind = _chain(depth, top)
+    got = cp._has_pytest_ancestor(0, parent, kind) if limit == 64 else \
+        cp._has_pytest_ancestor(0, parent, kind, limit=limit)
+    assert got is want
+
+
+def test_pytest_ancestor_walk_ends_on_a_ppid_cycle():
+    assert cp._has_pytest_ancestor(1, {1: 2, 2: 3, 3: 2}, {1: None, 2: None, 3: None}) is False

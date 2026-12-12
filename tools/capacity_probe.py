@@ -140,13 +140,14 @@ UNDER_PYTEST = "under a pytest run (a test fixture or nested pytest)"
 
 
 def _has_pytest_ancestor(pid: int, parent: dict, kind: dict, limit: int = 64) -> bool:
-    """True if a strict ancestor of `pid` is a pytest process (walks ppid; stops on a cycle)."""
-    seen = set()
+    """True if one of the first `limit` ancestors of `pid` (walked through ppid) is a pytest
+    process. The step bound also ends a ppid cycle, which a stale ps table can contain."""
     cur = parent.get(pid)
-    while cur is not None and cur not in seen and len(seen) < limit:
+    for _ in range(limit):
+        if cur is None:
+            return False
         if kind.get(cur) == "pytest":
             return True
-        seen.add(cur)
         cur = parent.get(cur)
     return False
 
