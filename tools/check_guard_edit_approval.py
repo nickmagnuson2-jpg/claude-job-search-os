@@ -316,7 +316,11 @@ def _names_a_guard(c: str, cwd: str, wide: bool = False) -> bool:
         # A bare name also behind `./` (`cd tools && echo x > ./shell_tokens.py`, and the
         # `./name` a `cp x .` destination becomes): NEEDS-NICK N8, 2026-11-28.
         c = re.sub(r"^(?:\./)+", "", c)
-    return is_guarded(rel) or ("/" not in c and bool(_GUARD_BASENAME.match(c)))
+    # Judged as is_repo_guard judges it (owner 2026-12-10, funnel-intake "RULINGS S2 staging
+    # via Write/Edit; guard-edit hook Bash fix approved"): relative to the root of the
+    # checkout holding it, so a staging copy (output/<run>/S2-staging/tools/check_x.py) is
+    # not a guard, while tools/check_x.py and a nested worktree's tools/ still are.
+    return is_repo_guard(full) or ("/" not in c and bool(_GUARD_BASENAME.match(c)))
 
 
 def _non_options(args: list[str]) -> list[str]:
