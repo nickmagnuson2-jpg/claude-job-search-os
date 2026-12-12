@@ -127,6 +127,29 @@ def test_the_shipped_template_unfilled_fails_on_placeholders(run_dir):
     assert any("placeholder" in x for x in problems)
 
 
+# Takeover without one session (org-admin-1129 items carried, Q-L d, 2026-12-11): one row per
+# item, so an edit that drops any one of them fails.
+_LINES = TEMPLATE.read_text().splitlines()
+_HEADER = {ln.split(":", 1)[0]: ln for ln in _LINES if re.match(r"^(Standby org|Handover):", ln)}
+_HANDOVER_BULLET = next((ln for ln in _LINES if ln.startswith("- **At every handover:**")), "")
+
+
+@pytest.mark.parametrize("line, needle", [
+    ("Standby org", "<second-standby-session-name>"),
+    ("Standby org", "only if both the org and the first standby are silent"),
+    ("Handover", "/prompts/"),  # the folder launch_swarm.write_org_cron writes ORG-cron-current.txt to
+    ("Handover", "prompts/ORG-successor-current.txt"),
+    ("handover bullet", "opens only when its next step is near"),
+])
+def test_the_template_carries_the_takeover_items(line, needle):
+    text = _HANDOVER_BULLET if line == "handover bullet" else _HEADER.get(line, "")
+    assert needle in text
+
+
+def test_a_second_standby_does_not_change_the_parsed_standby():
+    assert ls.parse_brief(filled_template()).standby == "proj-standby"
+
+
 def test_the_template_carries_rules_1_to_18():
     body = TEMPLATE.read_text().split("## Rules for every session", 1)[1].split("\n## ", 1)[0]
     assert [int(n) for n in re.findall(r"^(\d+)\. ", body, re.M)] == list(range(1, 19))
