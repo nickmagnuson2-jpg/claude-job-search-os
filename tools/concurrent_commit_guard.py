@@ -120,6 +120,15 @@ prints one re-review command for all of them, at commit time.
     branch). tests/scripts/test_concurrent_commit_guard.py holds a parity test against
     check(); source fix filed: a coverage_at() in cross_model_gate that both call.
 
+OPEN-BRANCH OVERLAP NOTE (added 2026-12-11, D4; exit code unchanged)
+------------------------------------------------------------------
+After the guard passes, it prints a NOTE on stderr when another open branch already changes
+a file this branch commits for the first time (tools/prior_art.py commit_note). The caller
+is the commit because the branch that repeated p26-install-1203's work was cut by a
+hand-typed `git worktree add`, which no script sees, and the files are known only here.
+Silence means no overlap, a merge in progress, or nothing new in this commit. A check that
+could not run, or that passed OVERLAP_SECONDS, prints one line saying so.
+
 WHAT IT CANNOT DETECT (read before trusting a pass)
 ---------------------------------------------------
   * A path this session named in ANY Bash command counts, including `cat <path>` or
@@ -922,6 +931,36 @@ def stale_review_note(root: Path) -> str:
         return f"(stale-review note skipped: {exc})\n"
 
 
+# ---------------------------------------------------------------- open-branch overlap note
+
+OVERLAP_SECONDS = 10     # total for the note; the replay of the incident took 0.5 s
+
+
+def overlap_note(root: Path, staged: list[str]) -> str:
+    """prior_art.commit_note's text, or one line saying why it could not check. Never
+    raises. Nothing during a merge: those staged files are the other side's."""
+    try:
+        here = os.path.dirname(os.path.abspath(__file__))
+        if not os.path.isfile(os.path.join(here, "prior_art.py")):
+            raise RuntimeError("this checkout has no tools/prior_art.py")
+        sys.path.insert(0, here)
+        import prior_art
+        if merge_heads(root):
+            return ""
+        return prior_art.commit_note(root, staged, OVERLAP_SECONDS)
+    except Exception as exc:  # noqa: BLE001 -- a note must never change the commit
+        why = " ".join(str(exc).split())[:120]
+        return f"(open-branch overlap not checked: {why})\n"
+
+
+def _print_overlap_note(root: Path, staged: list[str]) -> None:
+    note = overlap_note(root, staged)
+    try:
+        print(note, end="", file=sys.stderr)
+    except Exception:  # noqa: BLE001 -- main() would turn a failed print into a refusal
+        pass
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--repo-root", default=".")
@@ -949,12 +988,14 @@ def main(argv=None) -> int:
                    picked=_picked_or_empty(root) if replayed else "")
         if not v.blocked:
             print(stale_review_note(root), end="", file=sys.stderr)
+            _print_overlap_note(root, staged)
             return 0
         if waive:
             log = record_waiver(root, v.paths, waive, v.mode)
             print(f"concurrent-session commit guard WAIVED: {waive}\n"
                   f"  {len(v.paths)} path(s) recorded in {log}", file=sys.stderr)
             print(stale_review_note(root), end="", file=sys.stderr)
+            _print_overlap_note(root, staged)
             return 0
         if not need_peers:
             peers = peer_sessions(live_process_rows(), os.getpid(), root)
