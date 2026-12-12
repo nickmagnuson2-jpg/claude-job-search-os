@@ -17,8 +17,11 @@ it left main (`git diff main...<b>`, renames shown as a deletion and an addition
 the files. A branch whose every commit is already on main as an equal patch (`git cherry`) is
 left out too. Newest commit first.
 
-NOT COMPARED. The files in SHARED_FILES: every mutation run edits tools/mutation-allow.json, so
-on 2026-12-11 that file alone named 12 of 25 unmerged branches.
+NOT COMPARED, unless --paths names the file itself. The files in SHARED_FILES, where each branch
+adds its own row. On 2026-12-11, of the 325 pairs of the 26 unmerged branches, 107 shared a
+file, 69 without tools/mutation-allow.json and 59 without the two docs indexes as well; the 10
+pairs the indexes account for had each added a row for a different tool or hook. So two
+branches that rewrite the same prose in an index, and share nothing else, are not named.
 
 CANNOT SEE. Work that is not committed, branches only on a remote, and the same change made in
 a different file.
@@ -44,7 +47,8 @@ from vault_paths import main_checkout  # noqa: E402
 
 MAIN = "main"
 HEADS = "refs/heads/"      # full names, so a tag of the same name is never read instead
-SHARED_FILES = frozenset({"tools/mutation-allow.json"})
+SHARED_FILES = frozenset({"tools/mutation-allow.json", "docs/tools-reference.md",
+                          "docs/hooks.md"})
 CLI_SECONDS = 60
 MAX_BRANCHES = 8           # the commit note's caps; the CLI lists everything
 MAX_FILES = 3
@@ -117,14 +121,15 @@ def _is_target(path: str, targets: list[str]) -> bool:
     return any(t in (".", path) or path.startswith(t + "/") for t in targets)
 
 
-def _compare(repo: Repo, branch: str, has_tip: bool, targets: list[str]) -> dict:
+def _compare(repo: Repo, branch: str, has_tip: bool, targets: list[str],
+             skip: frozenset) -> dict:
     """The branches that overlap `targets`, how many were compared, and what failed."""
     not_in = [f"--no-merged={HEADS}{b}" for b in [MAIN] + [branch] * has_tip]
     others = [b for b in repo.branches(*not_in) if b != branch]
     overlap, errors = [], []
     for b in others:
         try:
-            files = sorted(f for f in repo.changed(b) - SHARED_FILES if _is_target(f, targets))
+            files = sorted(f for f in repo.changed(b) - skip if _is_target(f, targets))
             if not files:
                 continue
             marks = [ln[0] for ln in
@@ -151,12 +156,13 @@ def overlap(root: Path, branch: str, paths: list[str] | None = None,
     if paths is None:
         if branch not in names:
             raise CheckError(f"no branch {branch!r}; give --paths for one not cut yet")
-        targets = sorted(repo.changed(branch))
+        targets, skip = sorted(repo.changed(branch)), SHARED_FILES
     else:
         targets = normalize(repo.root, paths)
+        skip = SHARED_FILES - set(targets)
     return {"branch": branch, "paths": targets,
-            "not_compared": sorted(f for f in SHARED_FILES if _is_target(f, targets)),
-            **_compare(repo, branch, branch in names, targets)}
+            "not_compared": sorted(f for f in skip if _is_target(f, targets)),
+            **_compare(repo, branch, branch in names, targets, skip)}
 
 
 def exit_code(report: dict) -> int:
@@ -187,7 +193,7 @@ def commit_note(root: Path, staged: list[str], seconds: float) -> str:
     new = sorted(set(staged) - repo.changed(own))
     if not new:
         return ""
-    report = _compare(repo, own, True, new)
+    report = _compare(repo, own, True, new, SHARED_FILES)
     found, lines = report["overlap"], []
     if found:
         lines.append(f"NOTE (commit proceeds): {len(found)} other open branch(es) already "
@@ -211,7 +217,7 @@ def commit_note(root: Path, staged: list[str], seconds: float) -> str:
 def render(report: dict) -> str:
     out = [f"{report['branch']}: {len(report['paths'])} path(s) against "
            f"{report['branches_checked']} unmerged branch(es) checked"]
-    out += [f"not compared: {f} (most branches edit it)" for f in report["not_compared"]]
+    out += [f"not compared: {f} (branches add rows to it; name it in --paths to compare it)" for f in report["not_compared"]]
     out += [f"  {o['branch']}: {', '.join(o['files'])} ({o['commits']} commit(s) not in "
             f"{MAIN})" for o in report["overlap"]]
     out += report["errors"]

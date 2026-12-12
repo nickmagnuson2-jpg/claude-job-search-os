@@ -19,6 +19,7 @@ import prior_art as pa  # noqa: E402
 
 A, B = "tools/alpha.py", "tools/beta.py"
 SHARED = "tools/mutation-allow.json"
+INDEXES = [SHARED, "docs/tools-reference.md", "docs/hooks.md"]     # a row per tool or hook
 
 
 @pytest.fixture(autouse=True)
@@ -105,14 +106,34 @@ def test_the_branch_need_not_exist_yet_when_paths_are_given(repo):
     ({"tools/café x.py": "x\n"}, ["tools/café x.py"], ["tools/café x.py"]),
     ({A: "x\n"}, [B], None),                                     # another file
     ({"tools/alpha.pyx": "x\n"}, [A], None),                     # a name prefix is not a path
-    ({SHARED: "{}\n"}, [SHARED], None),                          # every branch edits it
-    ({SHARED: "{}\n"}, ["tools/"], None),
+    ({SHARED: "{}\n"}, ["tools/"], None),                        # every branch edits it
+    ({SHARED: "{}\n"}, [SHARED], [SHARED]),                      # unless asked for by name
+    ({SHARED: "{}\n", A: "x\n"}, ["tools/", SHARED], [A, SHARED]),
 ])
 def test_shared_files(repo, theirs, paths, files):
     change(repo, "theirs", theirs)
     report = pa.overlap(repo, "mine", paths)
     assert named(report) == ({"theirs": files} if files else {})
     assert pa.exit_code(report) == (2 if files else 0)
+
+
+@pytest.mark.parametrize("index", INDEXES)
+def test_an_index_file_counts_only_when_named(repo, index):
+    """Two branches that each add their own row are not doing the same work."""
+    change(repo, "theirs", {index: "their row\n"})
+    change(repo, "mine", {index: "my row\n", B: "x\n"})
+    report = pa.overlap(repo, "mine")
+    assert named(report) == {} and report["not_compared"] == [index]
+    report = pa.overlap(repo, "mine", [index])
+    assert named(report) == {"theirs": [index]} and report["not_compared"] == []
+    git(repo, "checkout", "-q", "-b", "third")
+    assert pa.commit_note(repo, [index], 10) == ""
+
+
+def test_an_index_file_is_left_off_the_row_of_a_real_overlap(repo):
+    change(repo, "theirs", {**{i: "row\n" for i in INDEXES}, A: "x\n"})
+    git(repo, "checkout", "-q", "-b", "mine")
+    assert f"    theirs: {A}\n" in pa.commit_note(repo, [*INDEXES, A], 10)
 
 
 def test_a_rename_on_their_side_still_counts_for_the_old_name(repo):
