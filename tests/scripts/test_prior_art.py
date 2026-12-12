@@ -166,6 +166,12 @@ def test_an_absolute_path_in_either_checkout_names_the_same_file(repo, tmp_path)
         assert named(pa.overlap(wt, "mine", [str(path)])) == {"theirs": [A]}
 
 
+def test_a_relative_path_is_read_from_the_repository_root_not_from_here(repo, monkeypatch):
+    change(repo, "theirs", {A: "x\n"})
+    monkeypatch.chdir(repo / "tools")
+    assert named(pa.overlap(repo, "mine", [A])) == {"theirs": [A]}
+
+
 # ---------------------------------------------------------------- which branches count
 
 def test_a_merged_branch_is_not_open_work(repo):
@@ -300,6 +306,7 @@ def test_note_names_the_branch_and_the_file(repo):
     assert f"    first-try: {A}\n" in note
     assert B not in note and "second-try:" not in note and "guide.md" not in note
     assert note.startswith("\n") and note.endswith("\n")
+    assert "more branch(es)" not in note
 
 
 def test_note_is_given_once_per_file(repo):
@@ -321,6 +328,20 @@ def test_note_is_empty_when_nothing_overlaps(repo):
 def test_note_in_a_repo_with_one_branch_is_empty_even_before_the_first_commit(tmp_path):
     git(tmp_path, "init", "-q", "-b", "main")
     assert pa.commit_note(tmp_path, [A], 10) == ""
+
+
+def test_note_is_empty_when_the_only_branch_is_not_main(repo):
+    git(repo, "branch", "-m", "main", "trunk")
+    assert pa.commit_note(repo, [A], 10) == ""
+
+
+def test_note_is_empty_when_no_file_is_new_even_if_a_branch_cannot_be_compared(repo):
+    git(repo, "checkout", "-q", "--orphan", "island")
+    git(repo, "commit", "-q", "-m", "island")
+    git(repo, "checkout", "-q", "-f", "main")
+    change(repo, "mine", {A: "x\n"})
+    on(repo, "mine")
+    assert pa.commit_note(repo, [A], 10) == ""
 
 
 def test_note_on_a_detached_head_says_it_did_not_check(repo):
@@ -365,7 +386,8 @@ def test_note_prints_no_control_characters_from_a_file_name(repo):
 # --------------------------------------------------------------------------------- CLI
 
 def cli(root, *args):
-    return subprocess.run([sys.executable, str(TOOLS / "prior_art.py"), *args,
+    """-I leaves the script's folder off sys.path, so the tool has to add it itself."""
+    return subprocess.run([sys.executable, "-I", str(TOOLS / "prior_art.py"), *args,
                            "--repo-root", str(root)], capture_output=True, text=True)
 
 

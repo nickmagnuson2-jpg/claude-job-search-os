@@ -72,9 +72,7 @@ class Repo:
         self.deadline = time.monotonic() + seconds
 
     def git(self, *args: str) -> str:
-        left = self.deadline - time.monotonic()
-        if left <= 0:
-            raise TimeLimit(f"the {self.seconds:g} s time limit is spent")
+        left = self.deadline - time.monotonic()      # below 0, run() raises TimeoutExpired
         try:
             r = subprocess.run(["git", *args], cwd=str(self.root), capture_output=True,
                                timeout=left)
