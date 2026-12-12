@@ -206,8 +206,8 @@ def test_the_prompt_carries_the_logging_block_with_the_sections_log_file(run_dir
 
 
 def test_the_prompt_carries_the_sections_workarounds_line(run_dir):
-    """A workaround needs a filed source fix in the same report (Nick, 2026-11-25: "always
-    fix at the source"); the line reaches every session in its own dispatch text."""
+    """A workaround needs a filed source fix in the same report (owner ruling, 2026-11-25: fix
+    at the source); the line reaches every session in its own dispatch text."""
     p = write_brief(run_dir, filled_template())
     brief = ls.parse_brief(p.read_text())
     assert brief.sections[0].workarounds
@@ -216,7 +216,7 @@ def test_the_prompt_carries_the_sections_workarounds_line(run_dir):
 
 
 def test_the_prompt_routes_logging_to_the_writer_not_cat(run_dir):
-    """Router fix (Nick via org dc, 2026-11-27; red team E row 1): this prompt reached every
+    """Router fix (owner ruling via org dc, 2026-11-27; red team E row 1): this prompt reached every
     section and said "append only, with cat >>", so sessions hand-wrote 1,953 workstream
     sections in 30 days while tools/workstream_write.py add-section existed. The prompt must
     name the writer command for the section's own log file and never offer cat >>."""
@@ -705,7 +705,7 @@ def test_one_family_alone_is_refused(run_dir, tmp_ledger, model, family, missing
     assert len(ls.brief_check(p, org="proj-org")) == 1
 
 
-# 2026-11-26 (Nick): while Grok is out, the gate's dated stand-in lets Fable fill the xai slot
+# 2026-11-26 (owner ruling): while Grok is out, the gate's dated stand-in lets Fable fill the xai slot
 # for a brief, as it does for a push. Codex is still required.
 def test_during_the_standin_codex_plus_fable_launches_and_says_so(run_dir, tmp_ledger, monkeypatch):
     monkeypatch.setattr(ls.cmg, "fable_standin_active", lambda today=None: True)
@@ -751,7 +751,7 @@ def test_codex_plus_grok_does_not_mention_the_standin(run_dir, tmp_ledger, monke
     assert not any("Fable stood in" in w for w in ls.review_warnings(t, tmp_ledger))
 
 
-# 2026-11-28 (Nick, org 9f): "let fable fill in for codex as well". While Codex is out the
+# 2026-11-28 (owner ruling, org 9f): Fable may fill the Codex slot too. While Codex is out the
 # stand-in fills the openai slot the same way, still one slot only: the other review family
 # must be present, so Fable never clears a brief alone (cross_model_gate.families_cover).
 def test_during_the_standin_grok_plus_fable_launches_and_says_so(run_dir, tmp_ledger, monkeypatch):
@@ -1012,7 +1012,7 @@ def test_a_governing_workstream_that_does_not_exist_is_refused(run_dir):
 
 
 def test_a_governing_workstream_outside_data_workstreams_is_refused(run_dir):
-    p = _section_brief(run_dir, Governing_workstream="`output/overnight-010126/NEEDS-NICK.md`")
+    p = _section_brief(run_dir, Governing_workstream="`output/overnight-010126/NEEDS-OWNER.md`")
     assert any("S1:" in x and "Governing workstream" in x for x in ls.brief_check(p, org="proj-org"))
 
 
@@ -1382,7 +1382,7 @@ def test_sandbox_profile_grants_no_git_dir_that_does_not_exist(tmp_path):
     assert str(tmp_path.resolve() / ".git") not in prof
 
 
-# 2026-11-29 (Nick, L1 c): Codex and Grok both out; Fable fills both brief review slots until
+# 2026-11-29 (owner ruling, L1 c): Codex and Grok both out; Fable fills both brief review slots until
 # 2026-12-05 (cmg.FABLE_SOLE_UNTIL). On 12-06 the one-slot rule returns.
 def test_during_the_sole_window_fable_alone_launches(run_dir, tmp_ledger, monkeypatch):
     monkeypatch.setattr(ls.cmg, "fable_sole_active", lambda today=None: True)
@@ -1655,7 +1655,7 @@ def test_launch_writes_the_org_cron_tick_calling_swarm_watch_with_heartbeat(run_
     assert "--org-id 'proj-org overnight-010126'" in c
     assert "--write-state output/overnight-010126/org-watch.md" in c and "--processes" in c
     assert re.search(r"--since '\d{4}-\d{2}-\d{2} \d{2}:\d{2}'", c)
-    # Usage budget (Nick, 2026-12-01): the coordination tick runs every 30 minutes, logs only on change.
+    # Usage budget (owner ruling, 2026-12-01): the coordination tick runs every 30 minutes, logs only on change.
     assert "every 30 minutes" in text and "log only on change" in text
     m = re.search(r"cron '(\d+),(\d+) \* \* \* \*'", text)
     assert m and int(m.group(2)) - int(m.group(1)) == 30
@@ -1701,7 +1701,7 @@ def test_write_org_cron_says_what_it_did(tmp_path):
 
 
 # ---------------------------------------------------------------- L3 unit 7 (swarm 120226)
-# Nick 2026-12-02 14:22 item 5: a disposition for every lesson at swarm close-out, and the next
+# Owner ruling 2026-12-02 item 5: a disposition for every lesson at swarm close-out, and the next
 # swarm cannot launch while the previous one left a lesson without one. Old rows are exempt by
 # swarm id (before 1202), never by the field being absent (org note 2199.F12).
 
