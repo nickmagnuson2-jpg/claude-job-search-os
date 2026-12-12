@@ -3,7 +3,7 @@ name: audit-pii
 description: Pre-commit PII gate for the public repo. Regenerates the denylist, runs the deterministic scan over changed public files, then dispatches a fresh subagent for a semantic PII pass that catches real names/companies/emails the denylist misses. Run before committing or pushing public artifacts (tests, skills, framework, docs, tool code).
 argument-hint: "(no args — scans staged + unstaged changes to public files)"
 user-invocable: true
-allowed-tools: Read(*), Glob(*), Grep(*), Bash(PYTHONIOENCODING=utf-8 python3 tools/gen_pii_denylist.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/check_public_pii.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/sweep.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/scan_commit_messages.py:*), Bash(git status:*), Bash(git diff:*), Bash(git ls-files:*), Bash(git check-ignore:*), Task
+allowed-tools: Read(*), Glob(*), Grep(*), Bash(PYTHONIOENCODING=utf-8 python3 tools/gen_pii_denylist.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/check_public_pii.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/sweep.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/scan_commit_messages.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/phrase_overlap.py:*), Bash(git status:*), Bash(git diff:*), Bash(git ls-files:*), Bash(git check-ignore:*), Task
 ---
 
 # Audit PII — Pre-Commit Public-Repo Leak Gate
@@ -162,6 +162,43 @@ genuinely must grep, use word boundaries: `grep -E '\b(tok1|tok2)\b'`. See
 
 Collect the `hits[]` entries into the findings list.
 
+### Step 1b — Scan the changed public files for 4-word phrases shared with owner files (mandatory)
+
+Run this whenever Step 1 found at least one public file, before the Step 2 semantic pass:
+
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/phrase_overlap.py --changed [--owner-file <file> ...]
+```
+
+`--changed` takes Step 1's public-file set (committed changes against `origin/main...HEAD` plus
+`git status --porcelain`, ignored paths dropped) and also a committed rename-with-edits and a
+non-ASCII path, which Step 1's diff command misses. The owner files are
+`data/projects/*.md`, `data/profile.md` and `data/goals.md` of the main checkout, read at run
+time. Add one `--owner-file` for each NEEDS-OWNER or rulings file the run named.
+
+Each output line is one group of overlapping 4-word phrases: `PUBLIC:LINE  OWNER:LINE  words=N
+hash=XXXXXXXX`. The words are never printed. For every group, open the owner line and the
+public line yourself and either:
+
+- rewrite the public text into invented placeholder text and rerun, or
+- keep it (an ordinary phrase, or text already public) by rerunning with
+  `--keep PUBLIC:LINE:HASH`, and give the reason for each kept group in the report.
+
+Exit 0 = no group left; exit 1 = a group is neither rewritten nor kept, and **the verdict is
+not clean**; exit 2 = the scan could not run (a missing owner file, no `origin/main`, zero files
+scanned): fix the cause and rerun, never read it as clean. Copy every stderr line (`scope:`,
+`phrase_overlap:`, and any `--keep matched no group` line, which means a typed `--keep` did
+nothing) into the report under "3b — Merge and present", and list kept groups as `KEPT-PHRASE
+PUBLIC:LINE:HASH — <reason>`. Never write a group's words into the report or a public file.
+
+**Before dispatching an outside review** (Codex, Grok, Fable), scan the assembled prompt too:
+write it with `tools/codex_verify.py ... --print-only` to a file outside the repo's public
+tree and run `PYTHONIOENCODING=utf-8 python3 tools/phrase_overlap.py --prompt-file <that
+file>`; a group in a prompt is replaced with "[omitted]" before the prompt is sent.
+
+Why: semantic passes have kept owner phrase groups in test files as an "echo of shape" that a
+mechanical 4-word comparison found.
+
 ### Step 1c — Scan the branch's unpushed commit messages (always, by script)
 
 Commit messages are published with the push, exactly as files are. Run the scanner on
@@ -262,6 +299,7 @@ a placeholder) is not listed. Present grouped by file:
 ```
 ## PII Audit — N file(s) scanned
 scope: commit messages scanned, range ... | population N | included N | excluded: none
+Step 1b: <its stderr lines, verbatim> | exit <0|1|2> | KEPT-PHRASE: <PUBLIC:LINE:HASH — reason, one per kept group, or none>
 
 ### <commit SHA8 message>
 - ⛔ SCRUB  "<text>"  (<type>) → reword the unpushed commit
@@ -356,7 +394,9 @@ right six times out of six has not been observed yet (2026-08-14: two of six wer
   the subagent's say-so — the failure mode this guards against is a confidently-wrong
   all-clear, which is worse than no check at all. See
   `memory/feedback_pii_subagents_rationalize_examples.md`.
-- **All clean** → report `✅ PII audit clean — safe to commit.`, then do Step 3c.
+- **All clean** → report `✅ PII audit clean — safe to commit.`, then do Step 3c. All clean
+  requires the Step 1b line in the report with `exit 0` (or "No public files changed" from
+  Step 1); a report without that line is not clean.
 
 ### Step 3c — Record the clean pass (mandatory, and ONLY on an all-clean verdict)
 
