@@ -55,21 +55,13 @@ CVs are generated as **YAML, not markdown**, and rendered to PDF by RenderCV (Ty
 
 **Filenames** standardise on `MMDDYY-<cv_stem>.*` for all CV artifacts, where `<cv_stem>` is the user's surname as `PYTHONIOENCODING=utf-8 python3 tools/facts.py owner` prints it from `data/profile.md` (yaml, content.yaml, pdf, md, DEEP-REVIEW.md). Cheat sheets keep their role-slug since they are role-specific (`MMDDYY-[role-slug]-cheatsheet.md`). Collision on same-day same-company multi-app → `-v2`, `-v3` suffix on the four CV files.
 
-**To re-render after edits** (no skill needed):
-```bash
-rendercv render output/<slug>/MMDDYY-<cv_stem>.yaml \
-  --pdf-path MMDDYY-<cv_stem>.pdf \
-  --markdown-path MMDDYY-<cv_stem>.md \
-  --output-folder output/<slug>/rendercv_output \
-  --dont-generate-html --dont-generate-png
-rm -rf output/<slug>/rendercv_output/
-```
+**To re-render after edits** (no skill needed): run the commands in `.claude/skills/generate-cv/SKILL.md`, Step 9b (delete the old PDF, then render). That is the one executable copy. A second copy here drifted: it passed `--output-folder output/<slug>/rendercv_output`, which RenderCV resolves relative to the input file, so the PNGs landed in a nested folder that Step 9b-verify does not read (finding 146.F3, 2026-11-06). Delete `output/<slug>/rendercv_output/` only after Step 9b-verify.
 
 ### Render & verify (do this before presenting any CV)
 
 Do not reason about layout from the markdown alone — rendercv quirks are only visible in the actual render.
 
-1. **Render a PNG and `Read` it.** Drop `--dont-generate-png`, then open the PNG (`rendercv_output/*_1.png`) with the Read tool to visually confirm italics, line breaks, spacing, and page fill. This catches broken emphasis, stray asterisks, and awkward wraps that the markdown hides.
+1. **Render a PNG and `Read` it.** The Step 9b command already writes one; open the PNG (`rendercv_output/*_1.png`) with the Read tool to visually confirm italics, line breaks, spacing, and page fill. This catches broken emphasis, stray asterisks, and awkward wraps that the markdown hides.
 2. **Count pages.** `PYTHONIOENCODING=utf-8 python3 -c "from pypdf import PdfReader; print(len(PdfReader('output/<slug>/MMDDYY-<cv_stem>.pdf').pages))"`. For the candidate this must be 1; trim per Length & One-Page Verification if over. **Delete the PDF before each render** (`rm -f output/<slug>/MMDDYY-<cv_stem>.pdf`): a failed render writes no PDF, and a leftover one from the previous run then counts as a pass.
 3. **Clean up** `rm -rf rendercv_output/` once verified.
 

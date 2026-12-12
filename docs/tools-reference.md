@@ -341,7 +341,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `provenance_probe.py` | THE PROVENANCE PROBE: which printed numbers have no formula behind them? |
 | `reader_review.py` | three-question cross-model review of a finished document for a named reader. |
 | `recruiter_views.py` | ledger of LinkedIn "Recruiter Views" and what was done about each. |
-| `rederivation_log.py` | the ledger of things we rebuilt that already existed. |
+| `rederivation_log.py` | the ledger of things we rebuilt that already existed (`append` / `wire` / `list` / `query` / `ladder`), at `memory/rederivation-log.md`. Not the friction log: nothing errored. `wire` keeps the first wiring as the baseline and logs later ones under `## Wiring history`. Writes replace only its three managed tables; other text in the file is kept. |
 | `render_slides.py` | Render each .slide in a deck HTML to its own PNG, one page per file. |
 | `replay_coverage.py` | say which command shapes a hook replay actually measured. |
 | `role_decision_write.py` | the daily apply/skip/outreach table of every queued role for /standup: `table`, `decide` (records the owner's words in `data/role-decisions.jsonl`, acks the row by key), `export` (apply-rows/1 for the nightly brief). |

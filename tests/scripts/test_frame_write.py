@@ -104,6 +104,8 @@ def test_concurrent_writers_produce_exactly_one_success(tmp_path):
 @pytest.mark.parametrize("field", [
     "version=99", "checks_fired=fake", "stages_run=fake",
     "operator_answer_count=0", "re_ask_count=0", "schema_version=9",
+    # 144.F1: delivery is owned by record-delivery; `set` could rewrite or delete it.
+    "delivery.version=1", "delivery=gone",
 ])
 def test_derived_fields_are_refused(tmp_path, field):
     """The model being scored does not get to score itself."""
@@ -113,6 +115,27 @@ def test_derived_fields_are_refused(tmp_path, field):
     assert code != 0
     assert "DERIVED" in res["message"]
     assert md5(f) == before
+
+
+def test_patch_payload_cannot_smuggle_a_delivery(tmp_path):
+    """144.F1: a patch could replace or delete the recorded delivery, and lock would then
+    stamp a post-room prediction because its refusal only looks at current.delivery."""
+    f = frame(tmp_path)
+    payload = tmp_path / "p.json"
+    payload.write_text(json.dumps({"delivery": {"version": 1, "at": "2026-01-01"}}))
+    code, res = run("patch", "--frame", f, "--expect-version", 1, "--json", payload)
+    assert code != 0
+    assert "delivery" in res["message"]
+
+
+def test_every_subcommand_owned_field_is_derived():
+    """A field that only a dedicated subcommand may write must be in DERIVED_FIELDS, or
+    set/patch can bypass that subcommand's refusals. `delivery` was the one missing."""
+    owned = {"delivery": "record-delivery", "prediction": "lock", "unlocks": "--unlock",
+             "segment_completed": "--complete-segment"}
+    import frame_write as fw
+    missing = sorted(k for k in owned if k not in fw.DERIVED_FIELDS)
+    assert not missing, f"subcommand-owned fields settable via set/patch: {missing}"
 
 
 def test_patch_payload_cannot_smuggle_a_derived_field(tmp_path, ):
@@ -913,6 +936,31 @@ def test_record_delivery_requires_its_version_and_date(tmp_path):
                        capture_output=True, text=True)
     assert r.returncode == 2 and "invalid int value" in json.loads(r.stdout)["message"]
     assert f.read_bytes() == before
+
+
+def test_a_second_delivery_is_refused_without_retrospective(tmp_path):
+    """146.F4: a second record-delivery silently moved the pre/post-delivery cut."""
+    f = frame(tmp_path)
+    assert _deliver(f)[0] == 0
+    before = f.read_bytes()
+    code, res = _deliver(f, expect=2)
+    assert code != 0 and "already recorded" in res["message"]
+    assert f.read_bytes() == before
+    code, res = _deliver(f, "--basis", "  ", "--retrospective", expect=2)
+    assert code != 0 and f.read_bytes() == before
+
+
+def test_corrections_keep_every_prior_delivery_in_order(tmp_path):
+    """Codex 938.F3: one `replaced` snapshot would lose the first record on the third."""
+    f = frame(tmp_path)
+    assert run("set", "--frame", f, "--expect-version", 1, "--field", "engagement=b")[0] == 0
+    assert _deliver(f, version=1, expect=2)[0] == 0
+    assert _deliver(f, "--retrospective", "--basis", "send log", version=2, expect=3)[0] == 0
+    code, res = _deliver(f, "--retrospective", "--basis", "recipient", version=1, expect=4)
+    assert code == 0, res
+    d = yaml.safe_load(f.read_text())["delivery"]
+    assert d["version"] == 1 and d["basis"] == "recipient" and d["retrospective"] is True
+    assert [(h["version"], h.get("basis")) for h in d["history"]] == [(1, None), (2, "send log")]
 
 
 def test_record_delivery_takes_the_shared_write_flags(tmp_path):
