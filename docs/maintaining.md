@@ -61,7 +61,7 @@ Pushes need the owner: Claude Code is blocked from network git commands (`tools/
 
 **Landing.** `tools/land_branch.py --json --suite <branch> ...` checks each branch read-only: clean worktree, clean merge against the current main, the push gate's dry run, the audit-pii record, the PII scan and the suite record. To land several branches, `land_branch.py --merge-push --dry-run --suite --push-line-file <file> <b1> <b2> ...` builds one merge chain, runs the suite on the chain's tree and saves one push line; the owner runs it. `tools/merge_chain.py` and `tools/stack_check.py` handle branches that depend on other unlanded branches.
 
-**Guard files are staged, not edited in place.** `tools/check_guard_edit_approval.py` blocks edits to the hooks, the hook libraries, `.claude/settings.json` and `CLAUDE.md` without the owner's approval. A change to one of them is written as a staged copy with an install note and a hash, under `output/overnight-<MMDDYY>/<section>-staging/` (the build-log hook exempts staging only under that prefix), and the owner installs it.
+**Guard files are staged, not edited in place.** `tools/check_guard_edit_approval.py` blocks edits to the hooks (`tools/check_*.py`), the hook libraries and `.claude/settings.json` without the owner's approval. A change to one of them is written as a staged copy with an install note and a hash, under `output/overnight-<MMDDYY>/<section>-staging/` (the build-log hook exempts staging only under that prefix), and the owner installs it.
 
 ---
 
@@ -92,7 +92,7 @@ The loop turns a failure that recurs into a check. It has several capture lanes,
 
 **Promoting a rule.** A rule leaves the queue by one of four exits, recorded in its frontmatter and validated by `tools/promotion_schema.py`:
 - `exit1`: a check that blocks (a hook, a schema field, a test). Try this first. The record names the gate and a test that proves it blocks the original failure.
-- `exit2`: the rule becomes always-loaded text (`MEMORY.md` or `CLAUDE.md`). This costs context in every session, so it requires a detector signature that shows when the rule would have fired, and space has to be made for it.
+- `exit2`: the rule becomes always-loaded text in `MEMORY.md` (a `CLAUDE.md` Hard Rule is a separate promotion). This costs context in every session, so it requires a detector signature that shows when the rule would have fired, and space has to be made for it.
 - `skill`: the rule becomes a step in a named skill. Only worth it if that skill is run often.
 - `terminal`: retired, superseded, merged into another rule, or parked, each with a pointer to where.
 
