@@ -8,7 +8,8 @@ Design (Nick, 2026-11-05):
   - prepush_pii_guard BLOCKS a push whose pushed tip tree has no clean record, unless
     AUDIT_PII_WAIVE='<reason>' is set; a waiver is appended to the same ledger.
   - Deletion-only pushes pass. A missing denylist blocks; PUSH_PII_OVERRIDE passes that
-    scan only, and the record check still applies. A manual run (no hook stdin) reports, never blocks.
+    scan only, and the record check still applies. The record check never blocks a manual
+    run (no hook stdin): it only reports.
 
 Limit (also in the tool docstring): Claude writes the record, so it proves the pass RAN,
 not that it was good.

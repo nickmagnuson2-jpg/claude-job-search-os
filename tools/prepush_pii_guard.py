@@ -416,7 +416,8 @@ def deterministic_scan(root: Path, stdin_present: bool, pairs, url: str | None =
             "tools/gen_pii_denylist.py --repo-root "
             f"{shlex.quote(str(cp.list_path(root, '.').resolve()))}. If that writes 0 "
             "tokens (no contacts or pipeline yet), add a name to protect under [block] in "
-            "tools/.pii-manual-additions.txt and run it again.")
+            f"{cp.list_path(root, 'tools/.pii-manual-additions.txt').resolve()} "
+            "and run it again.")
 
     target_words = cp.load_target_words(root)
     pf = prefilter(tokens)

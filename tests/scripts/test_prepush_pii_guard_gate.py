@@ -25,6 +25,7 @@ Token fixtures are invented (`Zorptech`, `Pat Zorp`) and never real, per the pub
 PII rule -- this file is itself a public artifact.
 """
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -289,6 +290,28 @@ def test_a_worktree_push_with_no_main_denylist_names_the_main_checkout(repo, tmp
     r = run(wt, push_line(sha))
     assert r.returncode == 1, r.stderr
     assert f"--repo-root {repo.resolve()}" in r.stderr
+
+
+def test_a_worktree_user_can_clear_the_block_as_the_message_says(repo, tmp_path):
+    """The generator reads the main checkout's manual additions. The message must name that
+    file: an edit to a file of the same name in the worktree never clears the block."""
+    commit(repo, "README.md", "x\n")
+    wt = tmp_path / "wt"
+    _git(repo, "worktree", "add", "-q", str(wt))
+    _set_denylist(repo, None)
+    sha = commit(wt, "framework/fine.md", "nothing here\n")
+    gen = [sys.executable, str(GUARD.parent / "gen_pii_denylist.py"), "--repo-root", str(repo)]
+    subprocess.run(gen, check=True, capture_output=True)
+    r = run(wt, push_line(sha))
+    assert r.returncode == 1, r.stderr
+    named = re.search(r"under \[block\] in (\S+\.txt)", r.stderr)
+    assert named, r.stderr
+    # A relative path resolves against the worktree, where the user is standing.
+    with (wt / named.group(1)).open("a", encoding="utf-8") as f:
+        f.write("Pat Zorp\n")          # [block] is the template's last section
+    subprocess.run(gen, check=True, capture_output=True)
+    r = run(wt, push_line(sha))
+    assert r.returncode == 0 and "scan clean (1 tokens)" in r.stderr, r.stderr
 
 
 # --- 4. what gets scanned ----------------------------------------------------
