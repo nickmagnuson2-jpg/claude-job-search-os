@@ -8,7 +8,7 @@ Navigation for all project documentation. The reader-facing docs are organized b
 |------|---------|
 | [CLAUDE.md](../CLAUDE.md) | Project instructions, loaded every session |
 | `MEMORY.md` (Claude Code's auto-memory folder, outside the repo) | Loaded every session: critical context and pointers to the memory rule files |
-| `memory/index-<topic>.md` (private, outside the repo) | Memory index split into topic shards (outreach, coaching, research, tools, and so on), loaded on demand. Lives in Claude Code's auto-memory folder, not in the public repo |
+| `memory/index-<topic>.md` (private, outside the repo) | Topic shards of an older memory index, frozen and kept as an archive. Memory rule files are found with `grep`, not through an index. Lives in Claude Code's auto-memory folder, not in the public repo |
 | `memory/lessons.md` (gitignored, created on first use) | Correction tracking, reviewed before skill edits, data ops, CV generation |
 
 ---
@@ -27,7 +27,9 @@ Task-oriented. Read these when you are trying to get a specific thing done.
 
 | File | Purpose |
 |------|---------|
-| [workflows.md](workflows.md) | The four end-to-end flows: the daily loop, applying, interviewing, the outreach ladder |
+| [workflows.md](workflows.md) | The five end-to-end flows: the daily loop, applying, interviewing, the outreach ladder, building something a reader will open |
+| [maintaining.md](maintaining.md) | Take over the system: architecture, where state lives, branches and landing, the swarm, the learning loop, adding a skill or a hook |
+| [mutation-baseline-runbook.md](mutation-baseline-runbook.md) | Run, resume and read a mutation baseline across the tools |
 | [customization.md](customization.md) | Extend it: plugins, CV format rules, coaching behavior |
 | [privacy.md](privacy.md) | Keep data safe: gitignore layout, public-vs-private repos, pre-push checklist |
 
