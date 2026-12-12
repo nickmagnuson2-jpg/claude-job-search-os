@@ -400,7 +400,7 @@ def main(argv=None) -> int:
         print(json.dumps({"requests": n, "model": args.model,
                           "instruction_chars": len(INSTRUCTIONS),
                           "message_chars": sum(len(m["text"]) for m in msgs)}, indent=1))
-    elif args.cmd == "parse":
+    else:  # parse
         msgs = {m["mid"]: m for m in _read_jsonl(args.messages)}
         cands, counts = candidates_from(_read_jsonl(args.results), msgs)
         n = _write_jsonl(args.out, cands)

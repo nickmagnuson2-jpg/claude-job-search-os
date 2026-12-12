@@ -69,7 +69,7 @@ def test_sensitive_is_counted_with_every_field_blanked():
 
 
 def test_failed_unknown_and_unparseable_are_counted():
-    res = [_result(MSG["mid"], "no json here"), _result("nope", "[]"),
+    res = [_result(MSG["mid"], "no json here"), _result("nope", '[{"type": "NONE"}]'),
            _result(MSG["mid"], "", kind="errored")]
     cands, counts = fc.candidates_from(res, {MSG["mid"]: MSG})
     assert cands == []
@@ -96,6 +96,7 @@ def test_match_is_one_to_one():
     c = [dict(g[0]), dict(g[0])]
     pairs, ng, nc = fc.match(g, c)
     assert len(pairs) == 1 and (ng, nc) == (1, 2)
+    assert len(fc.match(c, g)[0]) == 1
 
 
 def test_none_records_do_not_count():
@@ -134,7 +135,7 @@ def no_write(monkeypatch):
     return writes
 
 
-def test_cli_refuses_tracked_output_path(tmp_path, no_write):
+def test_cli_refuses_tracked_output_path(tmp_path, no_write, capsys):
     repo = Path(__file__).resolve().parents[2]
     msgs = tmp_path / "m.jsonl"
     msgs.write_text(json.dumps(MSG) + "\n")
@@ -142,6 +143,7 @@ def test_cli_refuses_tracked_output_path(tmp_path, no_write):
         fc.main(["--repo-root", str(repo), "requests", "--messages", str(msgs),
                  "--model", "m", "--out", str(repo / "tools" / "fact_candidates.py")])
     assert e.value.code == 2 and no_write == []
+    assert "refusing --out" in capsys.readouterr().err
 
 
 def _rec(text, **kw):
@@ -216,6 +218,8 @@ def test_sensitive_is_out_of_both_denominators_and_counted():
     s = fc.score(g, c)
     assert (s["gold_records"], s["candidate_records"], s["matched"]) == (1, 1, 1)
     assert (s["sensitive_gold"], s["sensitive_candidates"]) == (1, 1)
+    s = fc.score([g[0], g[1], g[1]], [])
+    assert (s["sensitive_gold"], s["gold_records"]) == (1, 2)
 
 
 def test_null_optional_fields_are_accepted():
@@ -399,12 +403,16 @@ def test_score_figures_with_type_disagreement_and_empty_input():
     s = fc.score(g, c)
     assert (s["matched"], s["precision"], s["recall"], s["f1"]) == (2, 1.0, 0.667, 0.8)
     assert s["type_agreement_on_matched"] == 0.5
+    c.append({**g[2]})
+    assert fc.score(g, c)["type_agreement_on_matched"] == 0.667
     e = fc.score([], [])
     assert (e["precision"], e["recall"], e["f1"], e["type_agreement_on_matched"]) == (0, 0, 0, 0)
 
 
 @pytest.mark.parametrize("rec", [
     _rec("fine", isSidechain=True), _rec("fine", isCompactSummary=True),
+    {"type": "user", "message": {"content": [{"type": "tool_result", "content": "x"},
+                                             {"type": "text", "text": "fine"}]}},
     _rec("fine", toolUseResult={}), {"type": "user", "message": {"content": "  "}}])
 def test_more_records_that_are_not_operator_typed(rec):
     assert fc.is_operator_typed(rec) is False
@@ -412,3 +420,16 @@ def test_more_records_that_are_not_operator_typed(rec):
 
 def test_plain_string_content_without_an_origin_is_operator_typed():
     assert fc.is_operator_typed({"type": "user", "message": {"content": "fine"}}) is True
+
+
+def test_the_script_runs_from_any_folder_and_returns_its_exit_code(tmp_path):
+    import subprocess
+    tool = Path(fc.__file__).resolve()
+    bad = _jsonl(tmp_path / "g.jsonl", [{"type": "ruling", "source_span": "x"}])
+    run = subprocess.run([sys.executable, str(tool), "score", "--gold", str(bad),
+                          "--candidates", str(bad)], cwd=tmp_path, capture_output=True, text=True)
+    assert run.returncode == 1 and "record without mid" in run.stderr
+    load = ("import importlib.util as u; s = u.spec_from_file_location('fc', %r); "
+            "m = u.module_from_spec(s); s.loader.exec_module(m); print(m.SOURCE_RANK)" % str(tool))
+    run = subprocess.run([sys.executable, "-c", load], cwd=tmp_path, capture_output=True, text=True)
+    assert run.stdout.strip() == fc.SOURCE_RANK, run.stderr
