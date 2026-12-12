@@ -143,9 +143,7 @@ def _has_pytest_ancestor(pid: int, parent: dict, kind: dict, limit: int = 64) ->
     """True if one of the first `limit` ancestors of `pid` (walked through ppid) is a pytest
     process. The step bound also ends a ppid cycle, which a stale ps table can contain."""
     cur = parent.get(pid)
-    for _ in range(limit):
-        if cur is None:
-            return False
+    for _ in range(limit):  # past the top (cur None) every lookup is None, so no early exit
         if kind.get(cur) == "pytest":
             return True
         cur = parent.get(cur)
