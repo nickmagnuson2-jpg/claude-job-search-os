@@ -7,8 +7,8 @@ Design (Nick, 2026-11-05):
     message-only rewrite keeps its record.
   - prepush_pii_guard BLOCKS a push whose pushed tip tree has no clean record, unless
     AUDIT_PII_WAIVE='<reason>' is set; a waiver is appended to the same ledger.
-  - Deletion-only pushes pass. A missing denylist skips only the deterministic scan; the
-    record check still applies. A manual run (no hook stdin) reports, never blocks.
+  - Deletion-only pushes pass. A missing denylist blocks; PUSH_PII_OVERRIDE passes that
+    scan only, and the record check still applies. A manual run (no hook stdin) reports, never blocks.
 
 Limit (also in the tool docstring): Claude writes the record, so it proves the pass RAN,
 not that it was good.
@@ -212,11 +212,15 @@ def test_a_denylist_hit_still_blocks_even_with_a_record(repo):
 
 
 def test_a_missing_denylist_still_requires_the_record(repo):
+    """A missing denylist blocks on its own. The override passes that scan only."""
     (repo / "tools" / ".pii-denylist.txt").unlink()
     sha = commit(repo, "a.md", "ok\n")
-    assert guard(repo, push_line(sha)).returncode == 1
+    over = {"PUSH_PII_OVERRIDE": "1"}
+    r = guard(repo, push_line(sha), over)
+    assert r.returncode == 1 and "no clean /audit-pii record" in r.stderr
     record_tool(repo, "record", "--tip", sha)
-    r = guard(repo, push_line(sha))
+    assert guard(repo, push_line(sha)).returncode == 1, "a record does not excuse no denylist"
+    r = guard(repo, push_line(sha), over)
     assert r.returncode == 0 and "no denylist" in r.stderr
 
 
@@ -295,11 +299,12 @@ def test_the_pii_override_on_a_hit_still_needs_the_record(repo):
     assert guard(repo, push_line(sha), {"PUSH_PII_OVERRIDE": "1"}).returncode == 0
 
 
-def test_a_pushed_sha_that_is_not_a_commit_is_named(repo):
-    (repo / "tools" / ".pii-denylist.txt").unlink()
+def test_a_pushed_sha_that_is_not_a_commit_blocks(repo):
+    """With a denylist the scan itself cannot read the sha and blocks. The record check's
+    own message for it is pinned under the override below."""
     commit(repo, "a.md", "ok\n")
     r = guard(repo, push_line("ab" * 20))
-    assert r.returncode == 1 and "is not a commit" in r.stderr
+    assert r.returncode == 1 and "BLOCKED" in r.stderr
 
 
 def test_a_manual_run_names_an_unreadable_ledger(repo):
@@ -321,7 +326,7 @@ def test_a_missing_denylist_never_claims_the_scan_was_clean(repo):
     sha = commit(repo, "a.md", "ok\n")
     record_tool(repo, "record", "--tip", sha)
     r = guard(repo, push_line(sha))
-    assert r.returncode == 0 and "scan clean" not in r.stderr
+    assert r.returncode == 1 and "scan clean" not in r.stderr
 
 
 # --- Codex r1 F1 (P0, 2026-11-05): an error inside the record check must block -------------
