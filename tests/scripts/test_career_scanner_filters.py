@@ -291,6 +291,24 @@ def test_fetch_without_an_error_list_still_works():
     assert fetch_company_roles(_target(ats="workday")) == []
 
 
+@pytest.mark.parametrize("ats,warning", [("generic", "No careers_url"),
+                                         ("workday", "Unknown ATS")])
+def test_a_config_error_without_an_error_list_raises_nothing_inside(capsys, ats, warning):
+    """With no errors list a config-error branch returns by itself. An append to None there
+    would be caught by the outer handler and still return [], so only stderr shows it."""
+    assert fetch_company_roles(_target(ats=ats)) == []
+    err = capsys.readouterr().err
+    assert warning in err
+    assert "Error fetching" not in err
+
+
+@pytest.mark.parametrize("field", ["role_filters", "role_excludes"])
+def test_a_malformed_filter_field_without_an_error_list_returns_empty(fake_ashby, field):
+    """A caller that passes no errors list gets [], not a crash, on a malformed filter."""
+    fake_ashby([_sf_role("Generic Strategist")])
+    assert fetch_company_roles(_target(**{field: 7})) == []
+
+
 def test_a_genuinely_empty_board_is_not_recorded_as_an_error(fake_ashby):
     """Guard on the guard. If every empty board logged an error, the signal would be
     noise and would be ignored -- which is how the stderr warning already failed.
