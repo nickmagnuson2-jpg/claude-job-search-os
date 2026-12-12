@@ -21,7 +21,9 @@ must be gated.
 
 Two checks, in order:
   1. Deterministic denylist scan (high precision). Override a confirmed false
-     positive with PUSH_PII_OVERRIDE=1. A missing denylist skips only this scan.
+     positive with PUSH_PII_OVERRIDE=1. A denylist that is missing or holds no tokens
+     BLOCKS and names the regenerate command; the override passes it as an unscanned
+     push.
   2. The /audit-pii record (owner ruling, 2026-11-05). Every pushed tip's TREE must have a
      clean record from tools/audit_pii_record.py, written by /audit-pii on a clean
      semantic pass, which catches NEW names the denylist does not carry. Waive one
@@ -39,6 +41,7 @@ remote). Reuses check_public_pii.py's denylist + matcher (single source of truth
 """
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -397,20 +400,28 @@ def _found(content: str, tokens, pf, target_words) -> list[str]:
 
 
 def deterministic_scan(root: Path, stdin_present: bool, pairs, url: str | None = None) -> int:
-    """Check 1. 1 = block (a denylist hit not overridden), 0 = continue to check 2."""
+    """Check 1. 1 = block (a denylist hit not overridden), 0 = continue to check 2.
+    Raises when there is no denylist to scan with; main() blocks on any raise."""
+    if stdin_present and not pairs:
+        # Deletion-only push (all-zero shas): nothing is sent, so nothing to scan.
+        return 0
     tokens = cp.load_denylist(root)
     if not tokens:
-        # No denylist: skip ONLY the deterministic scan (warn loudly; a missing denylist
-        # is itself suspicious). The /audit-pii record check below still applies.
-        print("prepush_pii_guard: no denylist found — skipping deterministic gate "
-              "(regenerate with tools/gen_pii_denylist.py).", file=sys.stderr)
+        # Fail CLOSED (Q-C, 2026-12-11; first built 2026-11-25). Until then this warned and
+        # the push went out unscanned. The path named is the one load_denylist reads: a
+        # linked worktree reads the main checkout's list.
+        raise RuntimeError(
+            f"no denylist tokens at {cp.list_path(root, cp.DENYLIST_REL).resolve()} "
+            "(missing, unreadable or empty). Regenerate it: PYTHONIOENCODING=utf-8 python3 "
+            "tools/gen_pii_denylist.py --repo-root "
+            f"{shlex.quote(str(cp.list_path(root, '.').resolve()))}. If that writes 0 "
+            "tokens (no contacts or pipeline yet), add a name to protect under [block] in "
+            "tools/.pii-manual-additions.txt and run it again.")
 
-    target_words = cp.load_target_words(root) if tokens else []
-    pf = prefilter(tokens) if tokens else None
+    target_words = cp.load_target_words(root)
+    pf = prefilter(tokens)
     hits = {}
-    if not tokens:
-        pass
-    elif pairs:
+    if pairs:
         # Scan what is actually being pushed: every new blob in every pushed commit.
         for rel, data in new_blobs(root, pairs, url):
             content = _text(data)
@@ -420,9 +431,6 @@ def deterministic_scan(root: Path, stdin_present: bool, pairs, url: str | None =
             found = _found(content, tokens, pf, target_words)
             if found:
                 hits[rel] = sorted(set(hits.get(rel, []) + found))
-    elif stdin_present:
-        # Deletion-only push (all-zero shas): nothing being added, allow.
-        pass
     else:
         # Manual invocation (no pre-push stdin): fall back to the working-tree scan.
         for raw in tracked_paths(root):
@@ -444,9 +452,8 @@ def deterministic_scan(root: Path, stdin_present: bool, pairs, url: str | None =
                 hits[rel] = sorted(set(found))
 
     if not hits:
-        if tokens:
-            print("prepush_pii_guard: deterministic PII scan clean "
-                  f"({len(tokens)} tokens).", file=sys.stderr)
+        print("prepush_pii_guard: deterministic PII scan clean "
+              f"({len(tokens)} tokens).", file=sys.stderr)
         return 0
 
     if os.environ.get("PUSH_PII_OVERRIDE") == "1":
