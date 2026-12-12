@@ -39,7 +39,11 @@ CONSUMERS = ["pipe_read.py", "pipeline_staleness.py", "networking_read.py", "out
              # that day. networking_followup.py had no stage awareness at all, so a
              # closed pipeline row never silenced its networking children — first
              # reported 2026-05-13 (4 ghost nudges in one standup), parked 3 months.
-             "networking_followup.py"]
+             "networking_followup.py",
+             # Enrolled 2026-12-11. todo_daily_metrics.py (the counts /checkout shows) kept
+             # its own exact-match TERMINAL_STAGES, so a freeform closed stage ("Closed -
+             # they passed") counted as an active process there and nowhere else.
+             "todo_daily_metrics.py"]
 
 # Local re-definitions that used to cause the drift — none of these may reappear in a
 # consumer (they belong only in stage_vocab.py).
@@ -120,6 +124,26 @@ def test_pipe_read_and_pipeline_staleness_agree_on_rich_fixture(tmp_path):
     assert pr == (4, 1), pr
 
 
+def _daily_metrics_buckets(repo_root):
+    """{bucket: [company, ...]} from todo_daily_metrics.parse_pipeline on repo_root's pipeline."""
+    import todo_daily_metrics
+    content = (Path(repo_root) / "data" / "job-pipeline.md").read_text(encoding="utf-8")
+    return {k: [e["company"] for e in v]
+            for k, v in todo_daily_metrics.parse_pipeline(content).items()}
+
+
+def test_daily_metrics_and_pipe_read_agree_on_rich_fixture(tmp_path):
+    """/checkout's snapshot splits pipe_read's active count into active_process and
+    evaluation_backlog; the two together must be the rows pipe_read calls active."""
+    write_fixture(tmp_path, "data/job-pipeline.md", RICH_PIPELINE)
+    b = _daily_metrics_buckets(tmp_path)
+    assert b == {"active_process": ["ActiveFresh", "ActiveStale", "Paused"],
+                 "evaluation_backlog": ["Backlog"],
+                 "terminal": ["ClosedExact", "ClosedDesc", "Declined", "SelfPass"]}
+    assert len(b["active_process"]) + len(b["evaluation_backlog"]) == _metrics(
+        "pipe_read.py", tmp_path)[0]
+
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -133,3 +157,11 @@ def test_pipe_read_and_pipeline_staleness_agree_on_live_pipeline():
     pr = _metrics("pipe_read.py", REPO_ROOT, target="2026-07-14")
     ps = _metrics("pipeline_staleness.py", REPO_ROOT, target="2026-07-14")
     assert pr == ps, f"pipe_read {pr} != pipeline_staleness {ps} on the LIVE pipeline"
+
+
+@pytest.mark.skipif(not (REPO_ROOT / "data" / "job-pipeline.md").exists(),
+                    reason="live pipeline not present (public/CI env)")
+def test_daily_metrics_and_pipe_read_agree_on_live_pipeline():
+    b = _daily_metrics_buckets(REPO_ROOT)
+    active = len(b["active_process"]) + len(b["evaluation_backlog"])
+    assert active == _metrics("pipe_read.py", REPO_ROOT)[0]

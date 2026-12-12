@@ -130,14 +130,14 @@ def test_in_process_carries_next_action_from_pipe_read(repo):
     assert in_process[0]["next_action"].startswith("Panel interview Thu 2026-03-12")
 
 
-def test_in_process_is_metrics_bucket_minus_stage_vocab_terminal(repo):
-    # todo_daily_metrics buckets unknown stages as active, so "Closed - they passed"
-    # lands in its active_process; the stage_vocab guard is what removes it.
+def test_in_process_is_the_metrics_active_bucket(repo):
+    # "Closed - they passed" (Umbrella) is terminal in both: todo_daily_metrics buckets
+    # through stage_vocab, so it never reaches active_process.
     from todo_daily_metrics import parse_pipeline
     content = (repo / "data" / "job-pipeline.md").read_text(encoding="utf-8")
     bucket = [e["company"] for e in parse_pipeline(content)["active_process"]]
     in_process, _ = ds.build_pipeline(content, TODAY)
-    assert bucket == ["Acme AI", "Globex", "Umbrella"]
+    assert bucket == ["Acme AI", "Globex"]
     assert [e["company"] for e in in_process] == ["Acme AI", "Globex"]
 
 
