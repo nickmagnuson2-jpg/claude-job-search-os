@@ -649,7 +649,7 @@ def test_the_reader_first_name_must_be_a_whole_word_in_the_row(tmp_path):
     (repo / "data" / "outreach-log.md").write_text(
         "| 2026-03-01 | x | email | Casey Doe | Acme | a | Sent | |\n"
         "| 2026-03-02 | x | email | Jordan Roe | Beta | b | Sent | |\n", encoding="utf-8")
-    log = _edit(FILLED, "reader: Casey Doe,", "reader: Dan Lee,")
+    log = _edit(FILLED, "reader: Casey Doe,", "reader: Dan Doe,")
     assert any("does not name the reader" in c for c in _check(log, repo)["failed_checks"])
 
 
