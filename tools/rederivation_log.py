@@ -153,7 +153,7 @@ def _regions(text: str) -> list[list]:
     while i < len(lines):
         ln = lines[i]
         if ln.startswith("|"):
-            j = i
+            j = i + 1       # line i is a table line, so the scan always moves forward
             while j < len(lines) and lines[j].startswith("|"):
                 j += 1
             block = "".join(lines[i:j])
