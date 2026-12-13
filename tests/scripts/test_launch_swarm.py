@@ -2269,9 +2269,9 @@ def test_a_carries_line_naming_no_open_item_is_refused(tmp_path, line):
     assert len(hits) == 1 and line in hits[0] and hits[0].startswith("S1:")
 
 
-def _launched(root: Path, stem: str, text: str, retro: bool = False) -> None:
+def _launched(root: Path, stem: str, text: str, retro: bool = False, folder_name: str = "") -> None:
     import json
-    folder = root / "output" / f"swarm-{stem}"
+    folder = root / "output" / (folder_name or f"swarm-{stem}")
     (folder / "prompts").mkdir(parents=True, exist_ok=True)
     copy = folder / "prompts" / "brief-20260101T000000-abcdef12.md"
     copy.write_text(text)
@@ -2407,3 +2407,23 @@ def test_a_worktree_launch_sees_the_main_checkouts_retro(tmp_path):
     assert _unowned(ls.brief_check(p, org="proj-org", ledger_root=wt)) == []
     (main / "output" / "swarm-121226" / "RETRO.md").write_text("# retro\n")
     assert len(_unowned(ls.brief_check(p, org="proj-org", ledger_root=wt))) == 2
+
+
+@pytest.mark.parametrize("folder_name", [
+    "swarm-121226",          # the canonical name retro_path checks without a folder list
+    "overnight-121226",      # the template's name, also canonical
+    "swarm-121226-night",    # a suffixed folder swarm_retro.swarm_folders keys to stem 121226
+    "swarm-1212",            # MMDD: swarm_folders expands it to stem 121226
+])
+def test_a_retrod_launched_brief_in_any_folder_spelling_stops_carrying(tmp_path, folder_name):
+    """Grok r2 F1: a swarm whose RETRO.md sits in a folder spelling swarm_retro.check accepts
+    (swarm_folders) no longer owns the items, as for swarm-{stem}/. Without the folder list
+    retro_path only probes swarm-{stem}/ and overnight-{stem}/, so a finished swarm kept
+    carrying and the next brief launched with the P0 unowned (fail open)."""
+    _case_1212(tmp_path)
+    _launched(tmp_path, "121226", _carrying(filled_template(), P0_TASK, BATCH_TASK),
+              folder_name=folder_name)
+    p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), filled_template())
+    assert _unowned(ls.brief_check(p, org="proj-org")) == []      # open: it carries both
+    (tmp_path / "output" / folder_name / "RETRO.md").write_text("# retro\n")
+    assert len(_unowned(ls.brief_check(p, org="proj-org"))) == 2  # closed: it carries nothing

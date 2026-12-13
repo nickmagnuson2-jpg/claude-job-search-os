@@ -848,14 +848,18 @@ def open_security_todos(entries: list) -> list:
 
 def launched_carriers(root: Path) -> dict:
     """{task text: [stem/section]} carried by launched briefs whose swarm has no RETRO.md yet.
-    Launches and their brief copies are swarm_events launch rows on the main checkout."""
+    Launches and their brief copies are swarm_events launch rows on the main checkout. "Has a
+    RETRO.md" is swarm_retro's one definition: retro_path with the swarm's folders from
+    swarm_folders, as swarm_retro.check reads it, so a retro in swarm-<stem>-night/ or
+    swarm-<MMDD>/ counts too (Grok r2 F1)."""
     import swarm_retro
     main_root = Path(main_checkout(Path(root)))
+    folders = swarm_retro.swarm_folders(main_root)
     out = {}
     for row in swarm_events.read(main_root, "launch"):
         key = swarm_events.parse_stem(row.get("stem"))
         rel = row.get("brief_path")
-        if not key or not rel or swarm_retro.retro_path(main_root, key) is not None:
+        if not key or not rel or swarm_retro.retro_path(main_root, key, folders.get(key, [])) is not None:
             continue
         p = Path(rel) if Path(rel).is_absolute() else main_root / rel
         try:
