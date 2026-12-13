@@ -44,6 +44,7 @@ it is added there: the safe direction, since the other way lets a real build thr
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -69,6 +70,13 @@ WORK_PREFIXES = ("codify-",)
 # end in -staging. Replay since 11-21: 10 blocks, 0 under such a folder.
 STAGING_SLUG_PREFIX = "overnight-"
 STAGING_FOLDER_SUFFIX = "-staging"
+# Swarm scratch (NEEDS-OWNER item 15 of swarm 121126, ruled by Nick 2026-12-13): a swarm run
+# saves helper scripts under output/swarm-<id>/s<N>-scratch/, and swarm-<id> read as a company
+# slug, so a saved .py there was blocked (S1 22:42; S3 bar reader). Narrow on purpose: the slug
+# must start with swarm- AND the first inner folder must be exactly s<digits>-scratch. Any other
+# folder under swarm-<id> stays gated.
+SWARM_SLUG_PREFIX = "swarm-"
+SWARM_SCRATCH_FOLDER = re.compile(r"s\d+-scratch")
 
 # The field that names the target file, per tool.
 TARGET_FIELD = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path",
@@ -84,6 +92,9 @@ def build_slug(rel: str) -> str | None:
         return None
     if (slug.startswith(STAGING_SLUG_PREFIX) and inner
             and inner[0].endswith(STAGING_FOLDER_SUFFIX)):
+        return None
+    if (slug.startswith(SWARM_SLUG_PREFIX) and inner
+            and SWARM_SCRATCH_FOLDER.fullmatch(inner[0])):
         return None
     ext = os.path.splitext(name)[1].lower()
     if ext not in BUILD_EXT:
