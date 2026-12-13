@@ -2150,3 +2150,175 @@ def test_a_row_is_dated_by_its_folder_not_its_swarm_field(tmp_path):
     p = write_brief(_swarm_dir(tmp_path, "swarm-120326"), filled_template())
     hits = [x for x in ls.brief_check(p, org="proj-org") if "have no disposition" in x]
     assert len(hits) == 1 and "lessons-1202/lessons.jsonl:1 (" in hits[0]
+
+
+# ---------------------------------------------------------------- swarm 121326 S9: unowned P0
+# The 2026-12-12 case (orchestration.md next item 2026-12-13): a SECURITY P0 ruled into "the
+# next overnight batch" sat open all night because no launched brief carried it as a section.
+# Every to-do below is a placeholder; the task texts are not the real to-do's.
+
+P0_TASK = "SECURITY P0: outside text can run as a command; decide Q901 and Q902 on their own"
+BATCH_TASK = "Fix the example widget parser"
+BATCH_NOTE = "Ruled into the next overnight batch by the owner"
+
+
+def _todos(root: Path, active_rows: list, completed_rows: list = ()) -> None:
+    """data/job-todos.md in the shape todo_write.py reads: (task, priority, due, status, notes)."""
+    lines = ["# Job Search To-Dos", "", "## Active", "",
+             "| Task | Priority | Due | Status | Notes |", "| --- | --- | --- | --- | --- |"]
+    lines += [f"| {t} | {p} | {d} | {s} | {n} |" for t, p, d, s, n in active_rows]
+    lines += ["", "## Completed", "", "| Task | Priority | Completed | Notes |", "| --- | --- | --- | --- |"]
+    lines += [f"| {t} | {p} | {d} | {n} |" for t, p, d, n in completed_rows]
+    f = root / "data" / "job-todos.md"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("\n".join(lines) + "\n")
+
+
+def _case_1212(root: Path) -> None:
+    """The 2026-12-12 shape: an open SECURITY P0 and an item deferred to the next batch."""
+    _todos(root, [(P0_TASK, "High", "2026-12-12", "Pending", "Record: output/example/record.md"),
+                  (BATCH_TASK, "High", "2026-12-12", "Pending", BATCH_NOTE),
+                  ("Call the example contact", "Med", "2026-12-12", "Pending", "—")])
+
+
+def _carrying(text: str, *tasks: str, section: str = "S1") -> str:
+    """The brief with a '- **Carries to-do:**' line per task under `section`'s Owns line."""
+    head, sep, rest = text.partition(f"### {section}:")
+    owns_at = rest.index("- **Owns:**")
+    line_end = rest.index("\n", owns_at) + 1
+    extra = "".join(f"- **{ls.CARRIES_TODO_FIELD}:** {t}\n" for t in tasks)
+    return head + sep + rest[:line_end] + extra + rest[line_end:]
+
+
+def _unowned(problems: list) -> list:
+    return [p for p in problems if ls.CARRIES_TODO_FIELD in p or "to-do" in p]
+
+
+@pytest.mark.parametrize("row,is_open", [
+    ((P0_TASK, "High", "—", "Pending", "—"), True),
+    (("security p0: lower-case spelling", "High", "—", "Pending", "—"), True),
+    (("SECURITY  P0 with two spaces", "High", "—", "In Progress", "—"), True),
+    ((BATCH_TASK, "High", "—", "Pending", BATCH_NOTE), True),
+    (("Defer to the Next Overnight Batch in the task", "Low", "—", "Pending", "—"), True),
+    (("SECURITY review of the example tool, no severity", "High", "—", "Pending", "—"), False),
+    (("SECURITY P0 already closed in Active", "High", "—", "Done", "—"), False),
+    (("SECURITY P0 withdrawn in Active", "High", "—", "Withdrawn", "—"), False),
+    (("Call the example contact", "Med", "—", "Pending", "—"), False),
+])
+def test_open_security_todos_table(tmp_path, row, is_open):
+    _todos(tmp_path, [row])
+    entries, problem = ls.read_todos(tmp_path)
+    assert problem is None
+    assert (ls.open_security_todos(entries) == [row[0]]) is is_open
+
+
+def test_a_completed_security_p0_is_not_open(tmp_path):
+    _todos(tmp_path, [], [(P0_TASK, "High", "2026-12-12", "next overnight batch")])
+    entries, problem = ls.read_todos(tmp_path)
+    assert problem is None and len(entries) == 1
+    assert ls.open_security_todos(entries) == []
+
+
+def test_the_1212_case_is_refused(tmp_path):
+    """RED: Q184/Q185 sat unowned overnight. A brief that carries neither item may not launch."""
+    _case_1212(tmp_path)
+    p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), filled_template())
+    hits = _unowned(ls.brief_check(p, org="proj-org"))
+    assert len(hits) == 2, hits
+    assert any(P0_TASK in h for h in hits) and any(BATCH_TASK in h for h in hits)
+    assert all("carried by no section" in h for h in hits)
+
+
+def test_a_brief_carrying_the_1212_items_passes(tmp_path):
+    _case_1212(tmp_path)
+    text = _carrying(filled_template(), P0_TASK, BATCH_TASK)
+    p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), text)
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_carrying_one_item_still_refuses_the_other(tmp_path):
+    _case_1212(tmp_path)
+    p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), _carrying(filled_template(), P0_TASK))
+    hits = _unowned(ls.brief_check(p, org="proj-org"))
+    assert len(hits) == 1 and BATCH_TASK in hits[0]
+
+
+def test_a_brief_that_only_cites_the_record_does_not_carry_it(tmp_path):
+    """121126 carried only a rule telling sections to avoid the hazard; that is not the fix."""
+    _case_1212(tmp_path)
+    text = filled_template().replace("## Sections", f"Avoid the hazard of: {P0_TASK}\n\n## Sections", 1)
+    p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), text)
+    assert any(P0_TASK in h for h in _unowned(ls.brief_check(p, org="proj-org")))
+
+
+@pytest.mark.parametrize("line", [
+    P0_TASK + " (typo)",
+    P0_TASK.lower(),
+    "SECURITY P0",
+    "Call the example contact",   # a real open to-do, but not one this gate covers
+])
+def test_a_carries_line_naming_no_open_item_is_refused(tmp_path, line):
+    _case_1212(tmp_path)
+    text = _carrying(filled_template(), P0_TASK, BATCH_TASK, line)
+    p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), text)
+    hits = [h for h in ls.brief_check(p, org="proj-org") if "names no open" in h]
+    assert len(hits) == 1 and line in hits[0] and hits[0].startswith("S1:")
+
+
+def _launched(root: Path, stem: str, text: str, retro: bool = False) -> None:
+    import json
+    folder = root / "output" / f"swarm-{stem}"
+    (folder / "prompts").mkdir(parents=True, exist_ok=True)
+    copy = folder / "prompts" / "brief-20260101T000000-abcdef12.md"
+    copy.write_text(text)
+    if retro:
+        (folder / "RETRO.md").write_text("# retro\n")
+    ev = root / "output" / "swarm-events.jsonl"
+    with ev.open("a") as fh:
+        fh.write(json.dumps({"kind": "launch", "stem": stem, "section": "S1", "session": "x",
+                             "prompt_sha": "0", "source": "launch",
+                             "brief_path": str(copy.relative_to(root))}) + "\n")
+
+
+def test_an_open_launched_brief_carrying_the_items_lets_another_brief_launch(tmp_path):
+    _case_1212(tmp_path)
+    _launched(tmp_path, "121226", _carrying(filled_template(), P0_TASK, BATCH_TASK))
+    p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), filled_template())
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_a_retrod_launched_brief_no_longer_carries_the_items(tmp_path):
+    """A swarm that closed (RETRO.md) without fixing the item does not own it any more."""
+    _case_1212(tmp_path)
+    _launched(tmp_path, "121226", _carrying(filled_template(), P0_TASK, BATCH_TASK), retro=True)
+    p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), filled_template())
+    assert len(_unowned(ls.brief_check(p, org="proj-org"))) == 2
+
+
+def test_an_unreadable_todo_list_refuses_the_launch(tmp_path):
+    f = tmp_path / "data" / "job-todos.md"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("")   # todo_write.py list refuses an empty file ("File not found or empty")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), filled_template())
+    hits = [h for h in ls.brief_check(p, org="proj-org") if "todo_write.py list failed" in h]
+    assert len(hits) == 1
+
+
+def test_a_checkout_without_a_todo_file_has_no_open_items(tmp_path):
+    """data/ is gitignored, so a fresh clone of the public repo has no to-do list."""
+    (tmp_path / ".git").mkdir()
+    assert ls.read_todos(tmp_path) == ([], None)
+    p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), filled_template())
+    assert _unowned(ls.brief_check(p, org="proj-org", ledger_root=tmp_path)) == []
+
+
+@pytest.mark.parametrize("make", [
+    lambda f: f.write_text(""),                       # empty: todo_write.py list refuses it
+    lambda f: f.mkdir(),                              # a folder where the file should be
+])
+def test_a_todo_list_that_exists_but_cannot_be_read_refuses(tmp_path, make):
+    f = tmp_path / "data" / "job-todos.md"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    make(f)
+    entries, problem = ls.read_todos(tmp_path)
+    assert entries == [] and "todo_write.py list failed" in problem

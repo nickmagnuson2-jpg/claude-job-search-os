@@ -63,6 +63,14 @@ have an output/swarm-MMDDYY[x]/RETRO.md that passes `tools/swarm_retro.py check`
 swarm_retro.launch_problems; only a brief dated today (or yesterday before noon) excuses its own
 swarm, so an old or impossible folder name excuses nothing.
 
+THE UNOWNED SECURITY CHECK (swarm 121326 S9). An open to-do whose task names SECURITY P0, or
+whose task or notes name the next overnight batch, refuses the launch unless a section of this
+brief, or of a launched brief whose swarm has no RETRO.md, carries it on a line
+`- **Carries to-do:** <exact task text>`. A Carries line naming no open to-do refuses too, and so
+does a to-do list that exists but cannot be read (unowned_security_problems). Origin: on
+2026-12-12 a SECURITY P0 ruled into "the next overnight batch" sat open all night because no
+brief carried it.
+
 ADOPTION: a swarm opened by hand skips all of this. A swarm launched with the Workflow tool
 skipped it on 2026-12-03 (swarm-120326: no brief, no review, 95 undisposed lessons of 1202).
 tools/check_swarm_retro.py is the Workflow hook that runs the same gate (swarm_retro.py gate); it
@@ -768,6 +776,120 @@ def lesson_problems(brief: Path, root: Path) -> list:
             f"<line>' to that section, and dispose it as fixed when the section lands"]
 
 
+# ---------------------------------------------------------------- unowned security work
+# Swarm 121326 S9 (orchestration.md next item 2026-12-13; memory
+# feedback_a_ruling_that_defers_to_the_next_batch_needs_a_named_brief): on 2026-12-12 the owner
+# ruled a SECURITY P0 (Q184, Q185) into "the next overnight batch". No brief carried it as a
+# section, so it stayed open all night while other swarms ran. A brief that only CITES the
+# record (as a rule telling sections to avoid the hazard) does not carry the fix, so matching is
+# on an explicit line, one open to-do per line, in exactly this form:
+#   - **Carries to-do:** <the to-do's task text, exactly as todo_write.py list prints it>
+# An open to-do of either kind below refuses the launch unless this brief, or a launched brief
+# whose swarm has no RETRO.md yet, carries it. Fail closed: a Carries line naming no open to-do
+# is a problem (a typo must not pass), and so is a to-do list that cannot be read.
+CARRIES_TODO_FIELD = "Carries to-do"
+_CARRIES_TODO_LINE_RE = re.compile(rf"^- \*\*{CARRIES_TODO_FIELD}:\*\*[ \t]*(.*)$", re.M)
+SECURITY_P0_RE = re.compile(r"security\s+p0", re.I)
+NEXT_BATCH_RE = re.compile(r"next\s+overnight\s+batch", re.I)
+OPEN_TODO_STATUSES_DONE = ("done", "withdrawn")
+
+
+def carried_todos(text: str) -> dict:
+    """{task text: [section ids]} from a brief's '- **Carries to-do:**' lines."""
+    out = {}
+    for s in parse_brief(text).sections:
+        for value in _CARRIES_TODO_LINE_RE.findall(s.body):
+            if value.strip():
+                out.setdefault(value.strip(), []).append(s.id)
+    return out
+
+
+def read_todos(root: Path) -> tuple:
+    """(entries, problem or None) from `todo_write.py list` on the main checkout of `root`.
+    The list is read through the writer's own reader, never parsed here (one definition)."""
+    main_root = Path(main_checkout(Path(root)))
+    todos = main_root / "data" / "job-todos.md"
+    if not todos.exists():
+        # data/ is gitignored (public repo), so a fresh clone has no to-do list and so no open
+        # to-do. A list that exists but cannot be read refuses below (fail closed).
+        return [], None
+    tool = Path(__file__).resolve().parent / "todo_write.py"
+    r = subprocess.run([sys.executable, str(tool), "--repo-root", str(main_root), "list"],
+                       capture_output=True, text=True, env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    try:
+        d = json.loads(r.stdout)
+    except (json.JSONDecodeError, ValueError):
+        d = None
+    if r.returncode != 0 or not isinstance(d, dict) or d.get("status") != "ok" \
+            or not isinstance(d.get("entries"), list):
+        return [], (f"todo_write.py list failed (exit {r.returncode}), so open SECURITY P0 "
+                    f"to-dos cannot be checked: {(r.stdout or r.stderr).strip()[:200]}")
+    return d["entries"], None
+
+
+def open_security_todos(entries: list) -> list:
+    """Task texts of open to-dos this gate covers: a task naming SECURITY P0, or a task or note
+    naming the next overnight batch."""
+    out = []
+    for e in entries:
+        if not isinstance(e, dict) or e.get("section") != "Active":
+            continue
+        if str(e.get("status", "")).strip().lower() in OPEN_TODO_STATUSES_DONE:
+            continue
+        task, notes = str(e.get("task", "")), str(e.get("notes", ""))
+        if SECURITY_P0_RE.search(task) or NEXT_BATCH_RE.search(task) or NEXT_BATCH_RE.search(notes):
+            out.append(task.strip())
+    return list(dict.fromkeys(out))
+
+
+def launched_carriers(root: Path) -> dict:
+    """{task text: [stem/section]} carried by launched briefs whose swarm has no RETRO.md yet.
+    Launches and their brief copies are swarm_events launch rows on the main checkout."""
+    import swarm_retro
+    main_root = Path(main_checkout(Path(root)))
+    out = {}
+    for row in swarm_events.read(main_root, "launch"):
+        key = swarm_events.parse_stem(row.get("stem"))
+        rel = row.get("brief_path")
+        if not key or not rel or swarm_retro.retro_path(main_root, key) is not None:
+            continue
+        p = Path(rel) if Path(rel).is_absolute() else main_root / rel
+        try:
+            text = p.read_text()
+        except OSError:
+            continue
+        for task, ids in carried_todos(text).items():
+            for sid in ids:
+                ref = f"{row.get('stem')}/{sid}"
+                if ref not in out.setdefault(task, []):
+                    out[task].append(ref)
+    return out
+
+
+def unowned_security_problems(text: str, root: Path) -> list:
+    """One problem per open SECURITY P0 / next-overnight-batch to-do that no section carries,
+    and one per Carries line that names no open to-do; [] means every such to-do has an owner."""
+    entries, problem = read_todos(root)
+    if problem:
+        return [problem]
+    open_tasks = open_security_todos(entries)
+    mine = carried_todos(text)
+    problems = [f"{', '.join(ids)}: '- **{CARRIES_TODO_FIELD}:** {task}' names no open SECURITY P0 "
+                f"or next-overnight-batch to-do; copy the task text exactly as "
+                f"PYTHONIOENCODING=utf-8 python3 tools/todo_write.py list prints it"
+                for task, ids in mine.items() if task not in open_tasks]
+    elsewhere = launched_carriers(root) if any(t not in mine for t in open_tasks) else {}
+    for task in open_tasks:
+        if task in mine or elsewhere.get(task):
+            continue
+        problems.append(f"open to-do {task!r} is carried by no section of this brief or of a "
+                        f"launched brief whose swarm has no RETRO.md: give the section that fixes "
+                        f"it a line '- **{CARRIES_TODO_FIELD}:** {task}' (a rule telling sections "
+                        f"to avoid the hazard does not carry the fix), or close the to-do through "
+                        f"todo_write.py")
+    return problems
+
+
 def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Path | None = None) -> list:
     """Every reason this brief may not launch; [] means it may."""
     path = Path(path)
@@ -877,6 +999,7 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
     problems += review_check(raw, LEDGER_ROOT if ledger_root is None else ledger_root, path.resolve())
     problems += lesson_problems(path, root)
     problems += retro_problems(path, root)
+    problems += unowned_security_problems(raw, root)
     return problems
 
 
