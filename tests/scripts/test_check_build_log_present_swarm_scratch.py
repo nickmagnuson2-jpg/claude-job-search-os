@@ -68,3 +68,15 @@ def test_a_scratch_folder_under_a_company_slug_is_still_blocked(repo):
 
 def test_a_scratch_folder_deeper_than_the_first_level_is_still_blocked(repo):
     assert write(repo, "output/swarm-121126/other/s3-scratch/x.py")
+
+
+def test_a_lettered_swarm_run_folder_is_allowed(repo):
+    assert write(repo, "output/swarm-120826b/s3-scratch/x.py") is None
+
+
+@pytest.mark.parametrize("slug", ["swarm-acme", "swarm-ai", "swarm-planning", "swarm121126",
+                                  "swarmy-121126", "SWARM-121126", "swarm-12112", "swarm-1211263",
+                                  "swarm-121126-acme", "swarm-121126bc", "overnight-121126"])
+def test_a_slug_that_is_not_a_swarm_run_folder_is_still_blocked(repo, slug):
+    """Codex and Grok F1/F2 on 0ef0e441: only swarm-<6 digits><optional letter> is exempt."""
+    assert write(repo, f"output/{slug}/s3-scratch/x.py")

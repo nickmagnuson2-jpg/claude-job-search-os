@@ -73,9 +73,12 @@ STAGING_FOLDER_SUFFIX = "-staging"
 # Swarm scratch (NEEDS-OWNER item 15 of swarm 121126, ruled by Nick 2026-12-13): a swarm run
 # saves helper scripts under output/swarm-<id>/s<N>-scratch/, and swarm-<id> read as a company
 # slug, so a saved .py there was blocked (S1 22:42; S3 bar reader). Narrow on purpose: the slug
-# must start with swarm- AND the first inner folder must be exactly s<digits>-scratch. Any other
-# folder under swarm-<id> stays gated.
-SWARM_SLUG_PREFIX = "swarm-"
+# must be a swarm run folder, swarm-<6 digits><optional letter> (the swarm half of
+# launch_swarm._BRIEF_FOLDER_RE), AND the first inner folder must be exactly s<digits>-scratch.
+# A company slug that only starts with swarm- (swarm-acme), other swarm folders and other inner
+# folders stay gated (Codex and Grok review of 0ef0e441, F1). Not imported from swarm_events:
+# its _FOLDER_RE also accepts overnight-, 4-digit ids, any suffix after - _ . and any case.
+SWARM_RUN_SLUG = re.compile(r"swarm-\d{6}[a-z]?")
 SWARM_SCRATCH_FOLDER = re.compile(r"s\d+-scratch")
 
 # The field that names the target file, per tool.
@@ -93,7 +96,7 @@ def build_slug(rel: str) -> str | None:
     if (slug.startswith(STAGING_SLUG_PREFIX) and inner
             and inner[0].endswith(STAGING_FOLDER_SUFFIX)):
         return None
-    if (slug.startswith(SWARM_SLUG_PREFIX) and inner
+    if (SWARM_RUN_SLUG.fullmatch(slug) and inner
             and SWARM_SCRATCH_FOLDER.fullmatch(inner[0])):
         return None
     ext = os.path.splitext(name)[1].lower()
