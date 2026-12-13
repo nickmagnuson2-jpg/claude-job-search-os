@@ -100,6 +100,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # so `import tools.<na
 import cross_model_gate as cmg  # tools/ is sys.path[0] when this runs as a script
 from finding_write import read_lines
 from vault_paths import main_checkout
+from stage_vocab import is_closed_todo_status  # closed to-do: one definition
 import design_checklist  # the 13 items: one definition, read at launch and at landing
 import swarm_events  # the one event writer; LAUNCH_SENTENCE is the prompt's first sentence
 
@@ -791,7 +792,6 @@ CARRIES_TODO_FIELD = "Carries to-do"
 _CARRIES_TODO_LINE_RE = re.compile(rf"^- \*\*{CARRIES_TODO_FIELD}:\*\*[ \t]*(.*)$", re.M)
 SECURITY_P0_RE = re.compile(r"security\s+p0", re.I)
 NEXT_BATCH_RE = re.compile(r"next\s+overnight\s+batch", re.I)
-OPEN_TODO_STATUSES_DONE = ("done", "withdrawn")
 
 
 def carried_todos(text: str) -> dict:
@@ -809,9 +809,10 @@ def read_todos(root: Path) -> tuple:
     The list is read through the writer's own reader, never parsed here (one definition)."""
     main_root = Path(main_checkout(Path(root)))
     todos = main_root / "data" / "job-todos.md"
-    if not todos.exists():
+    if not todos.exists() and not todos.is_symlink():
         # data/ is gitignored (public repo), so a fresh clone has no to-do list and so no open
-        # to-do. A list that exists but cannot be read refuses below (fail closed).
+        # to-do. A list that exists but cannot be read refuses below (fail closed); a dangling
+        # link is present, not absent, so it reaches the reader and refuses (Codex r1 F1).
         return [], None
     tool = Path(__file__).resolve().parent / "todo_write.py"
     r = subprocess.run([sys.executable, str(tool), "--repo-root", str(main_root), "list"],
@@ -832,11 +833,12 @@ def open_security_todos(entries: list) -> list:
     naming the next overnight batch."""
     out = []
     for e in entries:
-        # todo_write.py list marks every Completed row Done or Withdrawn, so the status test
-        # below is the whole openness rule; a malformed entry is skipped.
+        # Closed is stage_vocab's one rule, imported: todo_write.py list stamps Completed rows
+        # Done or Withdrawn, and a dated closure left in Active ("Withdrawn 2026-01-02 (...)")
+        # is closed too (Grok r1 F1). A malformed entry is skipped.
         if not isinstance(e, dict):
             continue
-        if str(e.get("status", "")).strip().lower() in OPEN_TODO_STATUSES_DONE:
+        if is_closed_todo_status(str(e.get("status", ""))):
             continue
         task, notes = str(e.get("task", "")), str(e.get("notes", ""))
         if SECURITY_P0_RE.search(task) or NEXT_BATCH_RE.search(task) or NEXT_BATCH_RE.search(notes):

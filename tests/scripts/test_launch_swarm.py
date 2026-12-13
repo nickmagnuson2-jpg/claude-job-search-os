@@ -2203,6 +2203,10 @@ def _unowned(problems: list) -> list:
     (("SECURITY review of the example tool, no severity", "High", "—", "Pending", "—"), False),
     (("SECURITY P0 already closed in Active", "High", "—", "Done", "—"), False),
     (("SECURITY P0 withdrawn in Active", "High", "—", "Withdrawn", "—"), False),
+    # Dated closures left in Active are closed too (stage_vocab.is_closed_todo_status; Grok r1 F1).
+    (("SECURITY P0 withdrawn with a date", "High", "—", "Withdrawn 2026-01-02 (role dropped)", "—"), False),
+    (("SECURITY P0 done with a note", "High", "—", "Done - shipped", "—"), False),
+    (("Ruled into the batch, dated done", "Low", "—", "Done 2026-01-03", BATCH_NOTE), False),
     (("Call the example contact", "Med", "—", "Pending", "—"), False),
 ])
 def test_open_security_todos_table(tmp_path, row, is_open):
@@ -2315,6 +2319,7 @@ def test_a_checkout_without_a_todo_file_has_no_open_items(tmp_path):
 @pytest.mark.parametrize("make", [
     lambda f: f.write_text(""),                       # empty: todo_write.py list refuses it
     lambda f: f.mkdir(),                              # a folder where the file should be
+    lambda f: f.symlink_to(f.parent / "gone.md"),     # a dangling link (Codex r1 F1, 973e1be6)
 ])
 def test_a_todo_list_that_exists_but_cannot_be_read_refuses(tmp_path, make):
     f = tmp_path / "data" / "job-todos.md"
@@ -2358,3 +2363,47 @@ def test_a_launch_row_whose_brief_copy_is_missing_carries_nothing(tmp_path):
     assert ls.launched_carriers(tmp_path) == {}
     p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), filled_template())
     assert len(_unowned(ls.brief_check(p, org="proj-org"))) == 2
+
+
+def _worktree_of(main: Path) -> Path:
+    """A linked worktree of `main`, as `git worktree add` makes it (its .git is a gitdir FILE)."""
+    import subprocess
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+    subprocess.run(git + ["init", "-q", "-b", "main", str(main)], check=True)
+    (main / "README.md").write_text("x\n")
+    subprocess.run(git + ["-C", str(main), "add", "README.md"], check=True)
+    subprocess.run(git + ["-C", str(main), "commit", "-q", "-m", "init"], check=True)
+    wt = main.parent / "wt"
+    subprocess.run(git + ["-C", str(main), "worktree", "add", "-q", "-b", "wt", str(wt)], check=True)
+    assert (wt / ".git").is_file()
+    return wt
+
+
+def test_a_worktree_launch_reads_the_main_checkouts_todos(tmp_path):
+    """Grok r1 F2: data/ is gitignored and lives only on the main checkout, so a launch from a
+    linked worktree must read MAIN's to-do list. Without main_checkout the worktree has no list
+    and both 2026-12-12 items would read as absent (fail open)."""
+    main = tmp_path / "main"
+    main.mkdir()
+    wt = _worktree_of(main)
+    _case_1212(main)
+    assert not (wt / "data" / "job-todos.md").exists()
+    entries, problem = ls.read_todos(wt)
+    assert problem is None
+    assert ls.open_security_todos(entries) == [P0_TASK, BATCH_TASK]
+    p = write_brief(_swarm_dir(wt, "swarm-121326"), filled_template())
+    assert len(_unowned(ls.brief_check(p, org="proj-org", ledger_root=wt))) == 2
+
+
+def test_a_worktree_launch_sees_the_main_checkouts_retro(tmp_path):
+    """Grok r1 F2: RETRO.md is written on the main checkout's output/; a swarm that closed there
+    stops carrying the items even when the launch runs from a linked worktree."""
+    main = tmp_path / "main"
+    main.mkdir()
+    wt = _worktree_of(main)
+    _case_1212(main)
+    _launched(main, "121226", _carrying(filled_template(), P0_TASK, BATCH_TASK), retro=False)
+    p = write_brief(_swarm_dir(wt, "swarm-121326"), filled_template())
+    assert _unowned(ls.brief_check(p, org="proj-org", ledger_root=wt)) == []
+    (main / "output" / "swarm-121226" / "RETRO.md").write_text("# retro\n")
+    assert len(_unowned(ls.brief_check(p, org="proj-org", ledger_root=wt))) == 2
