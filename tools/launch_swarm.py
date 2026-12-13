@@ -799,8 +799,8 @@ def carried_todos(text: str) -> dict:
     out = {}
     for s in parse_brief(text).sections:
         for value in _CARRIES_TODO_LINE_RE.findall(s.body):
-            if value.strip():
-                out.setdefault(value.strip(), []).append(s.id)
+            # An empty line is kept as "", which names no open to-do and so refuses (fail closed).
+            out.setdefault(value.strip(), []).append(s.id)
     return out
 
 
@@ -832,7 +832,9 @@ def open_security_todos(entries: list) -> list:
     naming the next overnight batch."""
     out = []
     for e in entries:
-        if not isinstance(e, dict) or e.get("section") != "Active":
+        # todo_write.py list marks every Completed row Done or Withdrawn, so the status test
+        # below is the whole openness rule; a malformed entry is skipped.
+        if not isinstance(e, dict):
             continue
         if str(e.get("status", "")).strip().lower() in OPEN_TODO_STATUSES_DONE:
             continue

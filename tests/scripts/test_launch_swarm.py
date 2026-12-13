@@ -2322,3 +2322,39 @@ def test_a_todo_list_that_exists_but_cannot_be_read_refuses(tmp_path, make):
     make(f)
     entries, problem = ls.read_todos(tmp_path)
     assert entries == [] and "todo_write.py list failed" in problem
+
+
+# Mutation survivors of 80c34c64 (output/swarm-121326/s9-scratch/mutation-launch_swarm-80c34c64.json).
+
+@pytest.mark.parametrize("blank", ["", "   ", "\t"])
+def test_an_empty_carries_line_is_refused(tmp_path, blank):
+    """Survivor :802. An empty Carries line names nothing; fail closed, as for a typo."""
+    _case_1212(tmp_path)
+    text = _carrying(filled_template(), P0_TASK, BATCH_TASK)
+    text = text.replace(f"- **{ls.CARRIES_TODO_FIELD}:** {P0_TASK}\n",
+                        f"- **{ls.CARRIES_TODO_FIELD}:** {P0_TASK}\n- **{ls.CARRIES_TODO_FIELD}:**{blank}\n", 1)
+    p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), text)
+    hits = [h for h in ls.brief_check(p, org="proj-org") if "names no open" in h]
+    assert len(hits) == 1 and hits[0].startswith("S1:")
+
+
+@pytest.mark.parametrize("junk", [None, "a string", 7, ["a", "list"]])
+def test_open_security_todos_skips_entries_that_are_not_records(junk):
+    """Survivors :835-836. A malformed entry is skipped, and the real one after it still counts."""
+    real = {"section": "Active", "task": P0_TASK, "status": "Pending", "notes": "—"}
+    assert ls.open_security_todos([junk, real]) == [P0_TASK]
+
+
+def test_a_launch_row_whose_brief_copy_is_missing_carries_nothing(tmp_path):
+    """Survivor :860. The missing copy comes first, so dropping the skip would crash or reuse text."""
+    import json
+    _case_1212(tmp_path)
+    ev = tmp_path / "output" / "swarm-events.jsonl"
+    ev.parent.mkdir(parents=True, exist_ok=True)
+    ev.write_text(json.dumps({"kind": "launch", "stem": "121226", "section": "S1", "session": "x",
+                              "prompt_sha": "0", "source": "launch",
+                              "brief_path": "output/swarm-121226/prompts/brief-gone.md"}) + "\n")
+    _launched(tmp_path, "121126", filled_template())   # a readable copy that carries nothing
+    assert ls.launched_carriers(tmp_path) == {}
+    p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), filled_template())
+    assert len(_unowned(ls.brief_check(p, org="proj-org"))) == 2
