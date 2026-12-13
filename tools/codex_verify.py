@@ -79,6 +79,19 @@ those returns a value about YOUR SANDBOX, not about the system. The facts you ne
 been gathered in the real shell and are given below; treat them as authoritative and do
 not re-derive them. Reason about code, recorded data, and dataflow."""
 
+# Added only when the review root is a linked worktree. Two reviews run from one reported the
+# landing description and scratch files, which the author keeps in the main checkout's
+# gitignored output/, as missing, each time as a false P0 (2779.F1, 2804.F1, 2026-12-11).
+WORKTREE_WARNING = """\
+THIS REPO IS A LINKED GIT WORKTREE. The top-level output/, data/ and memory/ folders are
+gitignored and not on the branch. A file there that the work refers to, such as a landing
+description, a suite output or scratch evidence, is usually in the main checkout, which
+you cannot read. So do NOT report such a file as missing, and do not call a step undone
+because you cannot find it: name it in the prose body as something you could not check.
+This covers those three top-level folders only. Folders with the same names deeper in the
+tree, such as examples/data/ and tests/fixtures/, are tracked, and a file missing from
+them or from anywhere else is still a finding."""
+
 REPORT_RULES = """\
 OUTPUT RULES.
 1. Write your report to {report}. Write the FILE yourself; do not rely on your closing
@@ -686,6 +699,15 @@ def refuse_unknown_paths(repo_root: Path, paths: list[str]) -> str:
     return "\n".join(lines)
 
 
+def environment_blocks(repo_root: Path) -> list[str]:
+    """What the reviewer cannot see, then the facts gathered for it. One list for both
+    modes: diverge withholds the diff, not the files, so it needs the same notes."""
+    blocks = [SANDBOX_WARNING]
+    if vault_paths.main_checkout(repo_root) != Path(repo_root):
+        blocks.append(WORKTREE_WARNING)
+    return blocks + [gather_env_facts(repo_root)]
+
+
 def build_prompt(repo_root: Path, target: str, question: str, report: Path,
                  prior: str | None, mode: str = "verify",
                  paths: list[str] | None = None,
@@ -706,8 +728,7 @@ def build_prompt(repo_root: Path, target: str, question: str, report: Path,
             f"GOAL: {target}",
             DIVERGE_FRAMING,
             *( [f"SPECIFIC QUESTIONS:\n{question}"] if question else [] ),
-            SANDBOX_WARNING,
-            gather_env_facts(repo_root),
+            *environment_blocks(repo_root),
             REPORT_RULES.format(report=report),
         ])
 
@@ -735,8 +756,7 @@ def build_prompt(repo_root: Path, target: str, question: str, report: Path,
         parts.append(f"SPECIFIC QUESTIONS:\n{question}")
     # Warning FIRST, then the facts it points at: it says "given below", and a prompt
     # whose own cross-reference is backwards invites the model to go probing anyway.
-    parts.append(SANDBOX_WARNING)
-    parts.append(gather_env_facts(repo_root))
+    parts.extend(environment_blocks(repo_root))
     parts.append(REPORT_RULES.format(report=report))
     return "\n\n".join(parts)
 
