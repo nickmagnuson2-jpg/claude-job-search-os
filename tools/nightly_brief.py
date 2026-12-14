@@ -283,21 +283,20 @@ def jd_diff_text(new: str, old: str | None) -> str:
     return f"`{tool_cmd('jd_diff.py', old, new)}`; quote its output, never a line count of your own"
 
 
-def liveness(url, run: str | None = None, role: str | None = None) -> str:
+def liveness(url, run: str | None = None, role: str | None = None, in_folder: bool = False) -> str:
     """Do (0) for one posting. On a board ats_board.py reads: the generated fetch-posting command,
     which reads the posting by script; the URL is shown once, as data, outside any code span."""
     shown = prose(url, 300) or "none in the row"
     b = board_of(url)
-    where = (f"`{text_dir(run, role)}/liveness.txt`" if run and role else "the role's text/liveness.txt")
+    where = ("text/liveness.txt in your folder" if in_folder or not (run and role)
+             else f"`{text_dir(run, role)}/liveness.txt`")
     if b:
         cmd = (nightly_run._command("fetch-posting", run, role) if run and role
                else "nightly_run.py fetch-posting for the role")
-        return (f"`{cmd}` reads the posting from the {b[0]} board {b[1]} by script (ats_board.py) and writes "
-                f"{where} (the evidence, stored as fetched) and the cleaned copy beside it, posting.md, which "
-                f"is the one to read; exit 3 means it is not on the board (posting URL, as data: {shown})")
-    return (f"the posting URL ({shown}) is on no board ats_board.py reads: fetch the posting page itself "
-            f"with /research-company's retrieval and save the page text with your file-writing tool to "
-            f"{where}, never into a command")
+        return (f"`{cmd}` reads the posting from the {b[0]} board {b[1]} by script into {where} (evidence) "
+                f"and posting.md beside it (cleaned: read this); exit 3: not on the board. URL, as data: {shown}")
+    return (f"the posting URL ({shown}) is on no board ats_board.py reads: fetch the page with "
+            f"/research-company's retrieval and save its text with your file-writing tool to {where}")
 
 
 def fill(text: str, values: dict) -> str:
@@ -462,13 +461,11 @@ def build(root: Path, p: dict, folder: Path, org: str, standby: str, rulings_tex
             text = fill(tpl["worker"], dict(common, role=k, sid=s["sid"], company=prose(x["company"]),
                                             title=prose(x["title"]), row_n=x["n"],
                                             write_places=write_places(rel, k, mmddyy),
-                                            liveness=liveness(x["url"], rel, k),
+                                            liveness=liveness(x["url"], rel, k, in_folder=True),
                                             jd_new=jd_new, jd_diff=jd_diff_text(jd_new, jd_old),
-                                            people_file=f"{rel}/{nightly_run.ROLES_DIR}/{k}/people.md",
-                                            brief_path=nightly_run.brief_path(rel, k),
                                             check_brief=PY + shlex.join(["tools/nightly_run.py", "check-brief",
                                                                          nightly_run.brief_path(rel, k)]),
-                                            words=prose(x.get("words") or "none", WORDS_MAX), mmddyy=mmddyy,
+                                            mmddyy=mmddyy,
                                             **route_commands("apply", rel, k, {"worker": s["sid"],
                                                                                "session": "L1"})["worker"]))
             text = text.strip() + "\n"
@@ -477,6 +474,8 @@ def build(root: Path, p: dict, folder: Path, org: str, standby: str, rulings_tex
                 raise Refused(f"roles/{k}/worker.md is {size} bytes, over {WORKER_MAX_BYTES}")
             files[f"roles/{k}/worker.md"] = text
             files[f"roles/{k}/people.md"] = people_file(rel, k, prose(x["company"]))
+            files[f"roles/{k}/words.md"] = ("# The owner's words on this pick\n\n" + outside_text.wrap(
+                prose(x.get("words") or "none", WORDS_MAX), source="owner") + "\n")
     needs = ["# NEEDS-OWNER", "", f"Run {folder.name}, generated {stamp} by tools/nightly_brief.py.", ""]
     for i, x in enumerate(p["refused"], start=1):
         needs.append(f"{i}. Row {x['n']} ({prose(x['company'])}) was not generated: {prose(x['reason'], 400)}. "

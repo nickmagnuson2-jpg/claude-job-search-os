@@ -572,7 +572,7 @@ def test_scope_line_and_scratch_line_render_the_same_list(stub, tmp_path):
     brief = (folder / "brief.md").read_text()
     scratch = next(ln for ln in brief.splitlines() if ln.startswith("- **Scratch isolation:**"))
     assert scratch.endswith(nb.write_places(rel, "ROLE", "120926"))
-    jd = "output/acme/120926-jd-TITLE-SLUG.md"
+    jd = "output/acme/120926-jd.md"
     assert jd in scope and f"Save the JD as {jd}" in w
     assert "output/acme/acme.md" in scope and "output/acme/contact-emails.jsonl" in scope
 
@@ -775,7 +775,9 @@ def test_company_file_holds_the_exact_name_and_people_commands_read_it(stub, tmp
     role = next(folder.glob("roles/*")).name
     company = folder / "roles" / role / "text" / "company.txt"
     assert company.read_bytes() == HOSTILE_COMPANY.encode("utf-8")
-    people = [ln for ln in shell_lines(w) if re.search(r"tools/(warm_path|contact_email_write)\.py", ln)]
+    assert "people.md" in w                  # worker.md names the file; the commands live there (size)
+    people_md = (folder / "roles" / role / "people.md").read_text()
+    people = [ln for ln in shell_lines(people_md) if re.search(r"tools/(warm_path|contact_email_write)\.py", ln)]
     assert len(people) >= 4          # warm_path, and args + record for each contact
     for ln in people:
         rest = re.sub(r"\"\$\(cat (?:-- )?'?[^')]+'?\)\"", "", ln)
@@ -870,3 +872,19 @@ def test_every_role_reaches_done_by_files_and_writes_nothing_under_data(stub, tm
         if "text" in r:
             assert r["text"] == HOSTILE_TEXT, s
     assert data_writes == []
+
+
+def test_worst_case_worker_fits_the_byte_limit(stub, tmp_path):
+    """Org -9 (rule 14, 2026-12-13): a 40-character key with company, title and words at their caps
+    must still give a worker.md of at most WORKER_MAX_BYTES. This row, not the hostile one, decides
+    whether the worker text is short enough."""
+    company = ("Q" * nb.ROLE_KEY_MAX) + " " + "w" * (nb.PROSE_MAX * 2)
+    r = row(1, company)
+    r.update(title="T " * nb.PROSE_MAX, words="v " * nb.WORDS_MAX,
+             url="https://jobs.ashbyhq.com/" + "b" * 60 + "/" + "9" * 40)
+    folder = gen(make_repo(tmp_path, [r]))["folder"]
+    key = next(folder.glob("roles/*")).name
+    assert len(key) == nb.ROLE_KEY_MAX
+    w = (folder / "roles" / key / "worker.md").read_bytes()
+    assert len(w) <= nb.WORKER_MAX_BYTES
+    assert nb.prose(company) in w.decode() and nb.prose("T " * nb.PROSE_MAX) in w.decode()

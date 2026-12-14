@@ -295,25 +295,25 @@ Stop the role, run by this session; the text is the reason:
 <!-- PHASE worker -->
 # Night worker: {{company}}, {{title}} (row {{row_n}}, {{sid}})
 
-Role key `{{role}}`; run `{{folder}}`; company folder output/{{role}}/. Write only in these places: {{write_places}}. Before writing any file, add its repo-relative path as a line of {{folder}}/roles/{{role}}/provenance.txt. No sends, no applications, no data/ writes.
+Role key `{{role}}`; company folder output/{{role}}/. Your folder is {{folder}}/roles/{{role}}/: text/, brief.md, people.md and words.md below are in it. Write only in these places: {{write_places}}. Before writing any file, add its repo-relative path as a line of {{folder}}/roles/{{role}}/provenance.txt. No sends, no applications, no data/ writes.
 
-At the start of each step: `PYTHONIOENCODING=utf-8 python3 tools/nightly_run.py rulings`. A ruling there overrides this file.
+At the start of each step: `PYTHONIOENCODING=utf-8 python3 tools/nightly_run.py rulings`; a ruling there overrides this file.
 
-Record each step as it ends, in this order, from the repo root, each command exactly as printed. A command that carries text names its file after --text-file or --reason-file: write the text into that file first with your file-writing tool, exactly as it is; never put text into a command.
+Record each step as it ends, in order, from the repo root, as printed. A command naming --text-file or --reason-file reads its text from that file: write it there first with your file-writing tool, never into a command.
 ```
 {{record_liveness}}
 ```
 Research: `{{record_research}}`
 Contacts: `{{record_contacts}}`
-To stop the role, with the reason as the text:
+Stop, the reason as the text:
 ```
 {{stop}}
 ```
 
-- **Do (0) Liveness.** {{liveness}}. Then record liveness with its command above. Gone: stop the role with the evidence.
-- **Do (1) Dossier.** /research-company's own retrieval (Exa MCP primary, web cross-check); refresh the dossier in place at output/{{role}}/{{role}}.md; one 14 or more days old gets `## What Changed`. Save the JD as {{jd_new}} and compare it to the last saved JD: {{jd_diff}}.
-- **Do (2) People.** The first command is warm_path for the company; paste its output verbatim into the brief. Then the Clay step for each of 3 contacts: write the name and domain to the files its args command names, run it, call run_subroutine_direct on the object it prints, write the address found to the email file, then run its record command (it appends output/{{role}}/contact-emails.jsonl). Every command is generated in {{people_file}}: read it at this step and run them as printed. A failed lookup is reported as failed; no guessed address.
-- **Do (3) Outreach Brief.** Run `PYTHONIOENCODING=utf-8 python3 tools/nightly_run.py check-brief --print-format` and write the brief in that format to {{brief_path}}; the owner's words on his pick ({{words}}) and any fit doubt are questions in it. Then `{{check_brief}}` must pass, then `{{record_brief}}`. Stop: the spine is the owner's.
+- **Do (0) Liveness.** {{liveness}}. Then record liveness. Gone: stop the role with the evidence.
+- **Do (1) Dossier.** /research-company's retrieval (Exa MCP primary, web cross-check); refresh output/{{role}}/{{role}}.md in place, adding `## What Changed` when it is 14 or more days old. Save the JD as {{jd_new}}; then {{jd_diff}}.
+- **Do (2) People.** Run the commands in people.md as printed: warm_path first, its output pasted verbatim into the brief; then for each of 3 contacts the Clay lookup (args, run_subroutine_direct on the object it prints, record). A failed lookup is reported as failed; no guessed address.
+- **Do (3) Outreach Brief.** Write brief.md in the format `PYTHONIOENCODING=utf-8 python3 tools/nightly_run.py check-brief --print-format` prints; the owner's words on his pick (words.md) and any fit doubt are questions in it. Then `{{check_brief}}` must pass, then `{{record_brief}}`. Stop: the spine is the owner's.
 
 Hand back: the brief path, its hooks, and anything not run with the reason.
 <!-- /PHASE -->
