@@ -46,6 +46,16 @@ COLON_KEYS = frozenset(SPACE_KEYS) | {
     "company", "role", "apply", "apply_url", "posting_url", "website", "hm", "batch",
     "comp", "compensation", "equity", "min_exp", "created", "team_size",
     "department", "employment_type", "type", "timeline_note"}
+# Bold `**Key:**` header spellings: COLON_KEYS plus the 21 bold spellings measured as capture
+# header fields over 166 saved captures on 2026-12-13 (swarm 121326 S8,
+# output/swarm-121326/s8-scratch/saved/scripts/bold_meta_keys.py), keyed with any trailing
+# parenthetical removed: "Salary (YC field)" is "salary". A bold body line such as
+# "- **Responsibilities:** own the rollout." is a sentence (2743.F1).
+BOLD_KEYS = COLON_KEYS | {
+    "department_/_team", "status", "title", "compensation_field", "role_family", "salary",
+    "min_experience", "hiring_manager", "founders", "live_check", "list_url", "retrieved",
+    "hiring_contact", "workplace_type", "industries", "functions", "company_type", "skill_level"}
+PAREN_TAIL_RE = re.compile(r"\s*\([^()]*\)\s*$")
 BARE_KEYS = ("title", "location")              # bare short lines before the body, in order
 BARE_MAX_WORDS = 7
 
@@ -78,7 +88,8 @@ def _meta_pairs(line: str) -> list | None:
     s = line.strip()
     bold = BOLD_KV_RE.findall(s)
     if bold and re.match(r"^(?:[-*+]\s+)?\*\*", s):
-        return [(_key(k), v.strip().rstrip("·").strip()) for k, v in bold]
+        pairs = [(_key(PAREN_TAIL_RE.sub("", k)), v.strip().rstrip("·").strip()) for k, v in bold]
+        return pairs if all(k in BOLD_KEYS for k, _ in pairs) else None
     low = s.lower()
     for prefix, key in PREFIX_KEYS.items():
         if low.startswith(prefix + " "):
