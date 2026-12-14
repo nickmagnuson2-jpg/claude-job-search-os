@@ -97,7 +97,7 @@ from hook_runtime import read_payload  # noqa: E402
 HOOK_LIBRARIES = ("shell_tokens", "hook_runtime", "hook_command_lint", "approval_signing",
                   "calendar_approval", "vault_paths", "eic_review", "shell_writes",
                   "memory_frontmatter", "learning_state", "facts", "source_corrections",
-                  "heavy_grant", "decision_write")
+                  "heavy_grant", "decision_write", "outside_text")
 # Imported by a guard but deliberately NOT guarded (Nick's call, 2026-10-01: "just the
 # hook libraries"). Each is domain logic or tooling that ordinary work edits.
 NOT_HOOK_LIBRARIES = {
