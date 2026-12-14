@@ -944,6 +944,9 @@ NOT_ALLOWLISTED = [
     ("backslash_then_space", 'tools/x.py "$(cat -- <file:company>)" \\ '),
     ("open_dq_on_line_before", 'eval "echo\ntools/x.py "$(cat -- <file:company>)""'),
     ("open_sq_on_line_before", "eval 'echo\n' tools/x.py \"$(cat -- <file:company>)\""),
+    # Mutation survivor at 1e262ddb: only the parity of the lines above fires here; the form's
+    # own line is balanced and allowlisted.
+    ("open_dq_above_balanced_line", 'eval "echo\ntools/x.py "$(cat -- <file:company>)" x\n"'),
     ("odd_dq_on_line", 'tools/x.py "$(cat -- <file:company>)" a"b'),
 ]
 
@@ -1024,6 +1027,7 @@ def test_balanced_quotes_on_lines_before_keep_the_form():
 @pytest.mark.parametrize("name,form", [
     ("prev_line_backslash", 'eval \\\ntools/x.py "$(cat -- {f})"'),
     ("open_quote_line_before", 'eval "echo\ntools/x.py "$(cat -- {f})""'),
+    ("open_quote_above_balanced_line", 'eval "echo\ntools/x.py "$(cat -- {f})" x\n"'),
 ])
 def test_control_joined_lines_run_the_file(tmp_path, shell, name, form):
     """Permanent control rows: each joined spelling runs the file in bash and zsh (measured)."""

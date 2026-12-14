@@ -230,13 +230,10 @@ def _form_allowed(command: str, before: list[str] | None = None) -> bool:
     nothing more. `before` is the code-region lines above it (none for an inline span)."""
     before = before or []
     rest = BLANK.sub(" ", FILE_FORM.sub(_FORM_WORD, command))
-    if _LINE_REFUSED.search(rest) or _odd_quotes(rest):
-        return False
-    if command.rstrip().endswith("\\") or (before and before[-1].rstrip().endswith("\\")):
-        return False
-    if _odd_quotes("\n".join(FILE_FORM.sub(_FORM_WORD, line) for line in before)):
-        return False
-    return bool(_PRINTF_LINE.match(rest) or _TOOL_LINE.match(rest))
+    joined = command.rstrip().endswith("\\") or bool(before and before[-1].rstrip().endswith("\\"))
+    open_above = _odd_quotes("\n".join(FILE_FORM.sub(_FORM_WORD, line) for line in before))
+    return (not (_LINE_REFUSED.search(rest) or _odd_quotes(rest) or joined or open_above)
+            and bool(_PRINTF_LINE.match(rest) or _TOOL_LINE.match(rest)))
 
 
 def _blanks(code: str, before: list[str] | None = None, one_line: bool = True) -> list[str]:
