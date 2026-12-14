@@ -63,6 +63,14 @@ have an output/swarm-MMDDYY[x]/RETRO.md that passes `tools/swarm_retro.py check`
 swarm_retro.launch_problems; only a brief dated today (or yesterday before noon) excuses its own
 swarm, so an old or impossible folder name excuses nothing.
 
+THE UNOWNED SECURITY CHECK (swarm 121326 S9). An open to-do whose task names SECURITY P0, or
+whose task or notes name the next overnight batch, refuses the launch unless a section of this
+brief, or of a launched brief whose swarm has no RETRO.md, carries it on a line
+`- **Carries to-do:** <exact task text>`. A Carries line naming no open to-do refuses too, and so
+does a to-do list that exists but cannot be read (unowned_security_problems). Origin: on
+2026-12-12 a SECURITY P0 ruled into "the next overnight batch" sat open all night because no
+brief carried it.
+
 ADOPTION: a swarm opened by hand skips all of this. A swarm launched with the Workflow tool
 skipped it on 2026-12-03 (swarm-120326: no brief, no review, 95 undisposed lessons of 1202).
 tools/check_swarm_retro.py is the Workflow hook that runs the same gate (swarm_retro.py gate); it
@@ -92,6 +100,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # so `import tools.<na
 import cross_model_gate as cmg  # tools/ is sys.path[0] when this runs as a script
 from finding_write import read_lines
 from vault_paths import main_checkout
+from stage_vocab import is_closed_todo_status  # closed to-do: one definition
 import design_checklist  # the 13 items: one definition, read at launch and at landing
 import swarm_events  # the one event writer; LAUNCH_SENTENCE is the prompt's first sentence
 
@@ -228,13 +237,26 @@ def _field(body: str, name: str) -> str | None:
     return m.group(1).strip() if m and m.group(1).strip() else None
 
 
+def _blank_fenced(text: str) -> str:
+    """`text` with every line inside a code fence blanked to spaces, same length, so a match
+    found here slices the original at the same offsets. A heading-shaped line in a fenced
+    example is not a heading (Codex P0 on c2b5e3de: a fenced '### S2:' opened a section whose
+    carry line counted). Where a fence starts and ends is context_file_audit's one CommonMark
+    definition, imported; an unclosed fence runs to the end of the text."""
+    from context_file_audit import _fence_mask  # noqa: PLC0415  one definition of a fence
+    lines = text.split("\n")
+    mask, _ = _fence_mask(lines)
+    return "\n".join(" " * len(line) if fenced else line for line, fenced in zip(lines, mask))
+
+
 def _h2_block(text: str, heading: str) -> str:
-    m = re.search(rf"^## {re.escape(heading)}\s*$", text, re.M)
+    """The text under '## <heading>' up to the next '## ', with headings inside fences ignored."""
+    plain = _blank_fenced(text)
+    m = re.search(rf"^## {re.escape(heading)}\s*$", plain, re.M)
     if not m:
         return ""
-    rest = text[m.end():]
-    n = re.search(r"^## ", rest, re.M)
-    return rest[: n.start()] if n else rest
+    n = re.search(r"^## ", plain[m.end():], re.M)
+    return text[m.end(): m.end() + n.start()] if n else text[m.end():]
 
 
 def parse_brief(text: str) -> Brief:
@@ -244,10 +266,11 @@ def parse_brief(text: str) -> Brief:
     needs = re.search(rf"^({needs_labels_re()}): `([^`]+)`", text, re.M)
     head = text.split("\n## ", 1)[0]   # run-level lines sit above the first heading
     job = re.search(rf"^{re.escape(JOB_OUTPUT_FIELD)}:[ \t]*(.*)$", head, re.M)
-    headings = re.findall(r"^## (.+?)\s*$", text, re.M)
+    headings = re.findall(r"^## (.+?)\s*$", _blank_fenced(text), re.M)
     sections_block = _h2_block(text, "Sections")
     sections = []
-    matches = list(SECTION_RE.finditer(sections_block))
+    # Split on the blanked copy (same offsets), so a fenced '### S<n>:' never opens a section.
+    matches = list(SECTION_RE.finditer(_blank_fenced(sections_block)))
     for i, m in enumerate(matches):
         body = sections_block[m.end(): matches[i + 1].start() if i + 1 < len(matches) else len(sections_block)]
         head = m.group(2)
@@ -768,6 +791,129 @@ def lesson_problems(brief: Path, root: Path) -> list:
             f"<line>' to that section, and dispose it as fixed when the section lands"]
 
 
+# ---------------------------------------------------------------- unowned security work
+# Swarm 121326 S9 (orchestration.md next item 2026-12-13; memory
+# feedback_a_ruling_that_defers_to_the_next_batch_needs_a_named_brief): on 2026-12-12 the owner
+# ruled a SECURITY P0 (Q184, Q185) into "the next overnight batch". No brief carried it as a
+# section, so it stayed open all night while other swarms ran. A brief that only CITES the
+# record (as a rule telling sections to avoid the hazard) does not carry the fix, so matching is
+# on an explicit line, one open to-do per line, in exactly this form:
+#   - **Carries to-do:** <the to-do's task text, exactly as todo_write.py list prints it>
+# An open to-do of either kind below refuses the launch unless this brief, or a launched brief
+# whose swarm has no RETRO.md yet, carries it. Fail closed: a Carries line naming no open to-do
+# is a problem (a typo must not pass), and so is a to-do list that cannot be read.
+CARRIES_TODO_FIELD = "Carries to-do"
+_CARRIES_TODO_LINE_RE = re.compile(rf"^- \*\*{CARRIES_TODO_FIELD}:\*\*[ \t]*(.*)$", re.M)
+SECURITY_P0_RE = re.compile(r"security\s+p0", re.I)
+NEXT_BATCH_RE = re.compile(r"next\s+overnight\s+batch", re.I)
+
+
+def carried_todos(text: str) -> dict:
+    """{task text: [section ids]} from a brief's '- **Carries to-do:**' lines. A line inside a
+    code fence is an example, not a carrier (Codex r3 F1): _blank_fenced, the same fence rule
+    parse_brief splits sections with, so an unclosed fence runs to the end of the section."""
+    out = {}
+    for s in parse_brief(text).sections:
+        for value in _CARRIES_TODO_LINE_RE.findall(_blank_fenced(s.body)):
+            # An empty line is kept as "", which names no open to-do and so refuses (fail closed).
+            out.setdefault(value.strip(), []).append(s.id)
+    return out
+
+
+def read_todos(root: Path) -> tuple:
+    """(entries, problem or None) from `todo_write.py list` on the main checkout of `root`.
+    The list is read through the writer's own reader, never parsed here (one definition)."""
+    main_root = Path(main_checkout(Path(root)))
+    todos = main_root / "data" / "job-todos.md"
+    if not todos.exists() and not todos.is_symlink():
+        # data/ is gitignored (public repo), so a fresh clone has no to-do list and so no open
+        # to-do. A list that exists but cannot be read refuses below (fail closed); a dangling
+        # link is present, not absent, so it reaches the reader and refuses (Codex r1 F1).
+        return [], None
+    tool = Path(__file__).resolve().parent / "todo_write.py"
+    r = subprocess.run([sys.executable, str(tool), "--repo-root", str(main_root), "list"],
+                       capture_output=True, text=True, env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    try:
+        d = json.loads(r.stdout)
+    except (json.JSONDecodeError, ValueError):
+        d = None
+    if r.returncode != 0 or not isinstance(d, dict) or d.get("status") != "ok" \
+            or not isinstance(d.get("entries"), list):
+        return [], (f"todo_write.py list failed (exit {r.returncode}), so open SECURITY P0 "
+                    f"to-dos cannot be checked: {(r.stdout or r.stderr).strip()[:200]}")
+    return d["entries"], None
+
+
+def open_security_todos(entries: list) -> list:
+    """Task texts of open to-dos this gate covers: a task naming SECURITY P0, or a task or note
+    naming the next overnight batch."""
+    out = []
+    for e in entries:
+        # Closed is stage_vocab's one rule, imported: todo_write.py list stamps Completed rows
+        # Done or Withdrawn, and a dated closure left in Active ("Withdrawn 2026-01-02 (...)")
+        # is closed too (Grok r1 F1). A malformed entry is skipped.
+        if not isinstance(e, dict):
+            continue
+        if is_closed_todo_status(str(e.get("status", ""))):
+            continue
+        task, notes = str(e.get("task", "")), str(e.get("notes", ""))
+        if SECURITY_P0_RE.search(task) or NEXT_BATCH_RE.search(task) or NEXT_BATCH_RE.search(notes):
+            out.append(task.strip())
+    return list(dict.fromkeys(out))
+
+
+def launched_carriers(root: Path) -> dict:
+    """{task text: [stem/section]} carried by launched briefs whose swarm has no RETRO.md yet.
+    Launches and their brief copies are swarm_events launch rows on the main checkout. "Has a
+    RETRO.md" is swarm_retro's one definition: retro_path with the swarm's folders from
+    swarm_folders, as swarm_retro.check reads it, so a retro in swarm-<stem>-night/ or
+    swarm-<MMDD>/ counts too (Grok r2 F1)."""
+    import swarm_retro
+    main_root = Path(main_checkout(Path(root)))
+    folders = swarm_retro.swarm_folders(main_root)
+    out = {}
+    for row in swarm_events.read(main_root, "launch"):
+        key = swarm_events.parse_stem(row.get("stem"))
+        rel = row.get("brief_path")
+        if not key or not rel or swarm_retro.retro_path(main_root, key, folders.get(key, [])) is not None:
+            continue
+        p = Path(rel) if Path(rel).is_absolute() else main_root / rel
+        try:
+            text = p.read_text()
+        except OSError:
+            continue
+        for task, ids in carried_todos(text).items():
+            for sid in ids:
+                ref = f"{row.get('stem')}/{sid}"
+                if ref not in out.setdefault(task, []):
+                    out[task].append(ref)
+    return out
+
+
+def unowned_security_problems(text: str, root: Path) -> list:
+    """One problem per open SECURITY P0 / next-overnight-batch to-do that no section carries,
+    and one per Carries line that names no open to-do; [] means every such to-do has an owner."""
+    entries, problem = read_todos(root)
+    if problem:
+        return [problem]
+    open_tasks = open_security_todos(entries)
+    mine = carried_todos(text)
+    problems = [f"{', '.join(ids)}: '- **{CARRIES_TODO_FIELD}:** {task}' names no open SECURITY P0 "
+                f"or next-overnight-batch to-do; copy the task text exactly as "
+                f"PYTHONIOENCODING=utf-8 python3 tools/todo_write.py list prints it"
+                for task, ids in mine.items() if task not in open_tasks]
+    elsewhere = launched_carriers(root) if any(t not in mine for t in open_tasks) else {}
+    for task in open_tasks:
+        if task in mine or elsewhere.get(task):
+            continue
+        problems.append(f"open to-do {task!r} is carried by no section of this brief or of a "
+                        f"launched brief whose swarm has no RETRO.md: give the section that fixes "
+                        f"it a line '- **{CARRIES_TODO_FIELD}:** {task}' (a rule telling sections "
+                        f"to avoid the hazard does not carry the fix), or close the to-do through "
+                        f"todo_write.py")
+    return problems
+
+
 def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Path | None = None) -> list:
     """Every reason this brief may not launch; [] means it may."""
     path = Path(path)
@@ -877,6 +1023,7 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
     problems += review_check(raw, LEDGER_ROOT if ledger_root is None else ledger_root, path.resolve())
     problems += lesson_problems(path, root)
     problems += retro_problems(path, root)
+    problems += unowned_security_problems(raw, root)
     return problems
 
 
