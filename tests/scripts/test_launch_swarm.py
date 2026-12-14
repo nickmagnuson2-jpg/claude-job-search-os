@@ -2150,3 +2150,373 @@ def test_a_row_is_dated_by_its_folder_not_its_swarm_field(tmp_path):
     p = write_brief(_swarm_dir(tmp_path, "swarm-120326"), filled_template())
     hits = [x for x in ls.brief_check(p, org="proj-org") if "have no disposition" in x]
     assert len(hits) == 1 and "lessons-1202/lessons.jsonl:1 (" in hits[0]
+
+
+# ---------------------------------------------------------------- swarm 121326 S9: unowned P0
+# The 2026-12-12 case (orchestration.md next item 2026-12-13): a SECURITY P0 ruled into "the
+# next overnight batch" sat open all night because no launched brief carried it as a section.
+# Every to-do below is a placeholder; the task texts are not the real to-do's.
+
+P0_TASK = "SECURITY P0: outside text can run as a command; decide Q901 and Q902 on their own"
+BATCH_TASK = "Fix the example widget parser"
+BATCH_NOTE = "Ruled into the next overnight batch by the owner"
+
+
+def _todos(root: Path, active_rows: list, completed_rows: list = ()) -> None:
+    """data/job-todos.md in the shape todo_write.py reads: (task, priority, due, status, notes)."""
+    lines = ["# Job Search To-Dos", "", "## Active", "",
+             "| Task | Priority | Due | Status | Notes |", "| --- | --- | --- | --- | --- |"]
+    lines += [f"| {t} | {p} | {d} | {s} | {n} |" for t, p, d, s, n in active_rows]
+    lines += ["", "## Completed", "", "| Task | Priority | Completed | Notes |", "| --- | --- | --- | --- |"]
+    lines += [f"| {t} | {p} | {d} | {n} |" for t, p, d, n in completed_rows]
+    f = root / "data" / "job-todos.md"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("\n".join(lines) + "\n")
+
+
+def _case_1212(root: Path) -> None:
+    """The 2026-12-12 shape: an open SECURITY P0 and an item deferred to the next batch."""
+    _todos(root, [(P0_TASK, "High", "2026-12-12", "Pending", "Record: output/example/record.md"),
+                  (BATCH_TASK, "High", "2026-12-12", "Pending", BATCH_NOTE),
+                  ("Call the example contact", "Med", "2026-12-12", "Pending", "—")])
+
+
+def _carrying(text: str, *tasks: str, section: str = "S1") -> str:
+    """The brief with a '- **Carries to-do:**' line per task under `section`'s Owns line."""
+    head, sep, rest = text.partition(f"### {section}:")
+    owns_at = rest.index("- **Owns:**")
+    line_end = rest.index("\n", owns_at) + 1
+    extra = "".join(f"- **{ls.CARRIES_TODO_FIELD}:** {t}\n" for t in tasks)
+    return head + sep + rest[:line_end] + extra + rest[line_end:]
+
+
+def _unowned(problems: list) -> list:
+    return [p for p in problems if ls.CARRIES_TODO_FIELD in p or "to-do" in p]
+
+
+@pytest.mark.parametrize("row,is_open", [
+    ((P0_TASK, "High", "—", "Pending", "—"), True),
+    (("security p0: lower-case spelling", "High", "—", "Pending", "—"), True),
+    (("SECURITY  P0 with two spaces", "High", "—", "In Progress", "—"), True),
+    ((BATCH_TASK, "High", "—", "Pending", BATCH_NOTE), True),
+    (("Defer to the Next Overnight Batch in the task", "Low", "—", "Pending", "—"), True),
+    (("SECURITY review of the example tool, no severity", "High", "—", "Pending", "—"), False),
+    (("SECURITY P0 already closed in Active", "High", "—", "Done", "—"), False),
+    (("SECURITY P0 withdrawn in Active", "High", "—", "Withdrawn", "—"), False),
+    # Dated closures left in Active are closed too (stage_vocab.is_closed_todo_status; Grok r1 F1).
+    (("SECURITY P0 withdrawn with a date", "High", "—", "Withdrawn 2026-01-02 (role dropped)", "—"), False),
+    (("SECURITY P0 done with a note", "High", "—", "Done - shipped", "—"), False),
+    (("Ruled into the batch, dated done", "Low", "—", "Done 2026-01-03", BATCH_NOTE), False),
+    (("Call the example contact", "Med", "—", "Pending", "—"), False),
+])
+def test_open_security_todos_table(tmp_path, row, is_open):
+    _todos(tmp_path, [row])
+    entries, problem = ls.read_todos(tmp_path)
+    assert problem is None
+    assert (ls.open_security_todos(entries) == [row[0]]) is is_open
+
+
+def test_a_completed_security_p0_is_not_open(tmp_path):
+    _todos(tmp_path, [], [(P0_TASK, "High", "2026-12-12", "next overnight batch")])
+    entries, problem = ls.read_todos(tmp_path)
+    assert problem is None and len(entries) == 1
+    assert ls.open_security_todos(entries) == []
+
+
+def test_the_1212_case_is_refused(tmp_path):
+    """RED: Q184/Q185 sat unowned overnight. A brief that carries neither item may not launch."""
+    _case_1212(tmp_path)
+    p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), filled_template())
+    hits = _unowned(ls.brief_check(p, org="proj-org"))
+    assert len(hits) == 2, hits
+    assert any(P0_TASK in h for h in hits) and any(BATCH_TASK in h for h in hits)
+    assert all("carried by no section" in h for h in hits)
+
+
+def test_a_brief_carrying_the_1212_items_passes(tmp_path):
+    _case_1212(tmp_path)
+    text = _carrying(filled_template(), P0_TASK, BATCH_TASK)
+    p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), text)
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_carrying_one_item_still_refuses_the_other(tmp_path):
+    _case_1212(tmp_path)
+    p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), _carrying(filled_template(), P0_TASK))
+    hits = _unowned(ls.brief_check(p, org="proj-org"))
+    assert len(hits) == 1 and BATCH_TASK in hits[0]
+
+
+def test_a_brief_that_only_cites_the_record_does_not_carry_it(tmp_path):
+    """121126 carried only a rule telling sections to avoid the hazard; that is not the fix."""
+    _case_1212(tmp_path)
+    text = filled_template().replace("## Sections", f"Avoid the hazard of: {P0_TASK}\n\n## Sections", 1)
+    p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), text)
+    assert any(P0_TASK in h for h in _unowned(ls.brief_check(p, org="proj-org")))
+
+
+@pytest.mark.parametrize("line", [
+    P0_TASK + " (typo)",
+    P0_TASK.lower(),
+    "SECURITY P0",
+    "Call the example contact",   # a real open to-do, but not one this gate covers
+])
+def test_a_carries_line_naming_no_open_item_is_refused(tmp_path, line):
+    _case_1212(tmp_path)
+    text = _carrying(filled_template(), P0_TASK, BATCH_TASK, line)
+    p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), text)
+    hits = [h for h in ls.brief_check(p, org="proj-org") if "names no open" in h]
+    assert len(hits) == 1 and line in hits[0] and hits[0].startswith("S1:")
+
+
+def _launched(root: Path, stem: str, text: str, retro: bool = False, folder_name: str = "") -> None:
+    import json
+    folder = root / "output" / (folder_name or f"swarm-{stem}")
+    (folder / "prompts").mkdir(parents=True, exist_ok=True)
+    copy = folder / "prompts" / "brief-20260101T000000-abcdef12.md"
+    copy.write_text(text)
+    if retro:
+        (folder / "RETRO.md").write_text("# retro\n")
+    ev = root / "output" / "swarm-events.jsonl"
+    with ev.open("a") as fh:
+        fh.write(json.dumps({"kind": "launch", "stem": stem, "section": "S1", "session": "x",
+                             "prompt_sha": "0", "source": "launch",
+                             "brief_path": str(copy.relative_to(root))}) + "\n")
+
+
+def test_an_open_launched_brief_carrying_the_items_lets_another_brief_launch(tmp_path):
+    _case_1212(tmp_path)
+    _launched(tmp_path, "121226", _carrying(filled_template(), P0_TASK, BATCH_TASK))
+    p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), filled_template())
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def test_a_retrod_launched_brief_no_longer_carries_the_items(tmp_path):
+    """A swarm that closed (RETRO.md) without fixing the item does not own it any more."""
+    _case_1212(tmp_path)
+    _launched(tmp_path, "121226", _carrying(filled_template(), P0_TASK, BATCH_TASK), retro=True)
+    p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), filled_template())
+    assert len(_unowned(ls.brief_check(p, org="proj-org"))) == 2
+
+
+def test_an_unreadable_todo_list_refuses_the_launch(tmp_path):
+    f = tmp_path / "data" / "job-todos.md"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("")   # todo_write.py list refuses an empty file ("File not found or empty")
+    p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), filled_template())
+    hits = [h for h in ls.brief_check(p, org="proj-org") if "todo_write.py list failed" in h]
+    assert len(hits) == 1
+
+
+def test_a_checkout_without_a_todo_file_has_no_open_items(tmp_path):
+    """data/ is gitignored, so a fresh clone of the public repo has no to-do list."""
+    (tmp_path / ".git").mkdir()
+    assert ls.read_todos(tmp_path) == ([], None)
+    p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), filled_template())
+    assert _unowned(ls.brief_check(p, org="proj-org", ledger_root=tmp_path)) == []
+
+
+@pytest.mark.parametrize("make", [
+    lambda f: f.write_text(""),                       # empty: todo_write.py list refuses it
+    lambda f: f.mkdir(),                              # a folder where the file should be
+    lambda f: f.symlink_to(f.parent / "gone.md"),     # a dangling link (Codex r1 F1, 973e1be6)
+])
+def test_a_todo_list_that_exists_but_cannot_be_read_refuses(tmp_path, make):
+    f = tmp_path / "data" / "job-todos.md"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    make(f)
+    entries, problem = ls.read_todos(tmp_path)
+    assert entries == [] and "todo_write.py list failed" in problem
+
+
+# Mutation survivors of 80c34c64 (output/swarm-121326/s9-scratch/mutation-launch_swarm-80c34c64.json).
+
+@pytest.mark.parametrize("blank", ["", "   ", "\t"])
+def test_an_empty_carries_line_is_refused(tmp_path, blank):
+    """Survivor :802. An empty Carries line names nothing; fail closed, as for a typo."""
+    _case_1212(tmp_path)
+    text = _carrying(filled_template(), P0_TASK, BATCH_TASK)
+    text = text.replace(f"- **{ls.CARRIES_TODO_FIELD}:** {P0_TASK}\n",
+                        f"- **{ls.CARRIES_TODO_FIELD}:** {P0_TASK}\n- **{ls.CARRIES_TODO_FIELD}:**{blank}\n", 1)
+    p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), text)
+    hits = [h for h in ls.brief_check(p, org="proj-org") if "names no open" in h]
+    assert len(hits) == 1 and hits[0].startswith("S1:")
+
+
+@pytest.mark.parametrize("junk", [None, "a string", 7, ["a", "list"]])
+def test_open_security_todos_skips_entries_that_are_not_records(junk):
+    """Survivors :835-836. A malformed entry is skipped, and the real one after it still counts."""
+    real = {"section": "Active", "task": P0_TASK, "status": "Pending", "notes": "—"}
+    assert ls.open_security_todos([junk, real]) == [P0_TASK]
+
+
+def test_a_launch_row_whose_brief_copy_is_missing_carries_nothing(tmp_path):
+    """Survivor :860. The missing copy comes first, so dropping the skip would crash or reuse text."""
+    import json
+    _case_1212(tmp_path)
+    ev = tmp_path / "output" / "swarm-events.jsonl"
+    ev.parent.mkdir(parents=True, exist_ok=True)
+    ev.write_text(json.dumps({"kind": "launch", "stem": "121226", "section": "S1", "session": "x",
+                              "prompt_sha": "0", "source": "launch",
+                              "brief_path": "output/swarm-121226/prompts/brief-gone.md"}) + "\n")
+    _launched(tmp_path, "121126", filled_template())   # a readable copy that carries nothing
+    assert ls.launched_carriers(tmp_path) == {}
+    p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), filled_template())
+    assert len(_unowned(ls.brief_check(p, org="proj-org"))) == 2
+
+
+def _worktree_of(main: Path) -> Path:
+    """A linked worktree of `main`, as `git worktree add` makes it (its .git is a gitdir FILE)."""
+    import subprocess
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+    subprocess.run(git + ["init", "-q", "-b", "main", str(main)], check=True)
+    (main / "README.md").write_text("x\n")
+    subprocess.run(git + ["-C", str(main), "add", "README.md"], check=True)
+    subprocess.run(git + ["-C", str(main), "commit", "-q", "-m", "init"], check=True)
+    wt = main.parent / "wt"
+    subprocess.run(git + ["-C", str(main), "worktree", "add", "-q", "-b", "wt", str(wt)], check=True)
+    assert (wt / ".git").is_file()
+    return wt
+
+
+def test_a_worktree_launch_reads_the_main_checkouts_todos(tmp_path):
+    """Grok r1 F2: data/ is gitignored and lives only on the main checkout, so a launch from a
+    linked worktree must read MAIN's to-do list. Without main_checkout the worktree has no list
+    and both 2026-12-12 items would read as absent (fail open)."""
+    main = tmp_path / "main"
+    main.mkdir()
+    wt = _worktree_of(main)
+    _case_1212(main)
+    assert not (wt / "data" / "job-todos.md").exists()
+    entries, problem = ls.read_todos(wt)
+    assert problem is None
+    assert ls.open_security_todos(entries) == [P0_TASK, BATCH_TASK]
+    p = write_brief(_swarm_dir(wt, "swarm-121326"), filled_template())
+    assert len(_unowned(ls.brief_check(p, org="proj-org", ledger_root=wt))) == 2
+
+
+def test_a_worktree_launch_sees_the_main_checkouts_retro(tmp_path):
+    """Grok r1 F2: RETRO.md is written on the main checkout's output/; a swarm that closed there
+    stops carrying the items even when the launch runs from a linked worktree."""
+    main = tmp_path / "main"
+    main.mkdir()
+    wt = _worktree_of(main)
+    _case_1212(main)
+    _launched(main, "121226", _carrying(filled_template(), P0_TASK, BATCH_TASK), retro=False)
+    p = write_brief(_swarm_dir(wt, "swarm-121326"), filled_template())
+    assert _unowned(ls.brief_check(p, org="proj-org", ledger_root=wt)) == []
+    (main / "output" / "swarm-121226" / "RETRO.md").write_text("# retro\n")
+    assert len(_unowned(ls.brief_check(p, org="proj-org", ledger_root=wt))) == 2
+
+
+@pytest.mark.parametrize("folder_name", [
+    "swarm-121226",          # the canonical name retro_path checks without a folder list
+    "overnight-121226",      # the template's name, also canonical
+    "swarm-121226-night",    # a suffixed folder swarm_retro.swarm_folders keys to stem 121226
+    "swarm-1212",            # MMDD: swarm_folders expands it to stem 121226
+])
+def test_a_retrod_launched_brief_in_any_folder_spelling_stops_carrying(tmp_path, folder_name):
+    """Grok r2 F1: a swarm whose RETRO.md sits in a folder spelling swarm_retro.check accepts
+    (swarm_folders) no longer owns the items, as for swarm-{stem}/. Without the folder list
+    retro_path only probes swarm-{stem}/ and overnight-{stem}/, so a finished swarm kept
+    carrying and the next brief launched with the P0 unowned (fail open)."""
+    _case_1212(tmp_path)
+    _launched(tmp_path, "121226", _carrying(filled_template(), P0_TASK, BATCH_TASK),
+              folder_name=folder_name)
+    p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), filled_template())
+    assert _unowned(ls.brief_check(p, org="proj-org")) == []      # open: it carries both
+    (tmp_path / "output" / folder_name / "RETRO.md").write_text("# retro\n")
+    assert len(_unowned(ls.brief_check(p, org="proj-org"))) == 2  # closed: it carries nothing
+
+
+# Codex r3 F1 (4f89136f): a '- **Carries to-do:**' line inside a code fence is an example, not a
+# carrier. Each row puts the P0 carry line in one block shape under S1's Owns line; the batch item
+# is carried normally. carried=False means the fence hid the line, so the P0 is refused.
+
+def _with_block(text: str, block: str, section: str = "S1") -> str:
+    head, sep, rest = text.partition(f"### {section}:")
+    owns_at = rest.index("- **Owns:**")
+    line_end = rest.index("\n", owns_at) + 1
+    return head + sep + rest[:line_end] + block + rest[line_end:]
+
+
+_CARRY = f"- **{ls.CARRIES_TODO_FIELD}:** {P0_TASK}\n"
+
+FENCE_ROWS = [
+    ("backtick fence", f"```\n{_CARRY}```\n", False),
+    ("tilde fence", f"~~~\n{_CARRY}~~~\n", False),
+    ("longer backtick fence", f"````\n{_CARRY}````\n", False),
+    ("fence with an info string", f"```markdown\n{_CARRY}```\n", False),
+    ("indented fence", f"   ```\n{_CARRY}   ```\n", False),
+    ("fence left open to the end", f"```\n{_CARRY}", False),
+    ("tilde inside a backtick fence does not close it", f"```\n~~~\n{_CARRY}~~~\n```\n", False),
+    ("shorter run does not close a longer fence", f"````\n```\n{_CARRY}````\n", False),
+    # Codex P0 / Grok P1 on c2b5e3de: a fenced heading must not open a section of its own.
+    ("fenced section heading", f"```\n### S2: example\n{_CARRY}```\n", False),
+    ("fenced L-section heading, tilde", f"~~~\n### L3: example | moves: speed\n{_CARRY}~~~\n", False),
+    ("fenced h2 and section heading", f"```\n## Sections\n### S2: example\n{_CARRY}```\n", False),
+    ("fenced section heading left open", f"```\n### S2: example\n{_CARRY}", False),
+    ("line after a closed fence", f"```\nexample\n```\n{_CARRY}", True),
+    ("no fence", _CARRY, True),
+]
+
+
+def _fence_brief(block: str) -> str:
+    # The batch line goes right under Owns, BEFORE the block: an open fence hides all after it.
+    return _carrying(_with_block(filled_template(), block), BATCH_TASK)
+
+
+@pytest.mark.parametrize("name,block,carried", FENCE_ROWS, ids=[r[0] for r in FENCE_ROWS])
+def test_a_fenced_carries_line_does_not_carry_in_this_brief(tmp_path, name, block, carried):
+    _case_1212(tmp_path)
+    p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), _fence_brief(block))
+    problems = ls.brief_check(p, org="proj-org")
+    if carried:
+        assert problems == [], problems
+    else:
+        hits = _unowned(problems)
+        assert len(hits) == 1 and P0_TASK in hits[0] and "carried by no section" in hits[0], hits
+
+
+@pytest.mark.parametrize("name,block,carried", FENCE_ROWS, ids=[r[0] for r in FENCE_ROWS])
+def test_a_fenced_carries_line_does_not_carry_in_a_launched_brief(tmp_path, name, block, carried):
+    _case_1212(tmp_path)
+    _launched(tmp_path, "121226", _fence_brief(block))
+    p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), filled_template())
+    hits = _unowned(ls.brief_check(p, org="proj-org"))
+    assert [h for h in hits if P0_TASK in h] == ([] if carried else [hits[0]]), hits
+    assert any(BATCH_TASK in h for h in hits) is False, hits
+
+
+@pytest.mark.parametrize("name,block,carried", FENCE_ROWS, ids=[r[0] for r in FENCE_ROWS])
+def test_carried_todos_skips_fenced_lines(name, block, carried):
+    got = ls.carried_todos(_fence_brief(block))
+    assert (P0_TASK in got) is carried and got.get(BATCH_TASK) == ["S1"], got
+
+
+# The section split itself (parse_brief) ignores heading-shaped lines inside a fence, so every
+# parse_brief reader sees the same sections (Codex P0 on c2b5e3de, ruled fixed at the source).
+
+@pytest.mark.parametrize("block", [
+    "```\n### S2: example\n- **Owns:** `tools/example.py`\n```\n",
+    "~~~\n### S2: example\n~~~\n",
+    "```\n## Org work\n```\n",                      # a fenced h2 must not end the Sections block
+    "```\n## Sections\n### S2: example\n```\n",
+])
+def test_parse_brief_ignores_fenced_headings_inside_a_section(block):
+    b = ls.parse_brief(_with_block(filled_template(), block))
+    assert [s.id for s in b.sections] == ["S1"]
+    assert b.sections[0].log_file and b.sections[0].done_when   # fields after the block still read
+    assert b.headings == ls.parse_brief(filled_template()).headings
+
+
+def test_a_fenced_sections_example_before_the_real_sections_is_not_the_sections_block(tmp_path):
+    """A fenced '## Sections' example higher in the brief must not stand in for the real one."""
+    example = f"```\n## Sections\n### S7: example\n{_CARRY}```\n"
+    text = _carrying(filled_template(), BATCH_TASK).replace(
+        "## Ranked backlog\n", "## Ranked backlog\n" + example, 1)
+    assert [s.id for s in ls.parse_brief(text).sections] == ["S1"]
+    assert P0_TASK not in ls.carried_todos(text)
+    _case_1212(tmp_path)
+    hits = _unowned(ls.brief_check(write_brief(_swarm_dir(tmp_path, "swarm-121326"), text), org="proj-org"))
+    assert len(hits) == 1 and P0_TASK in hits[0], hits
