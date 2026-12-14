@@ -979,3 +979,27 @@ def test_wrap_escapes_tag_with_invisible_gap(gap, slash):
     inner = out.split("\n", 1)[1].rsplit("\n", 1)[0]
     assert re.search(r"<[\s\u200b\u200d\ufeff\u2060]*/?[\s\u200b\u200d\ufeff\u2060]*email-content", inner,
                      re.IGNORECASE) is None
+
+
+# Mutation survivors at a6bb016c (S7 [f75cb9]): one row per uncovered path.
+SURVIVOR_ROWS = [
+    # (id, text, slots as (line, placeholder, context), end-marker delimiters)
+    ("heredoc_opener_inside_a_body", "```bash\ncat <<'EOF'\nx <<Z\n<name>\nEOF\n```\n",
+     [(4, "<name>", "fence:bash")], ["EOF"]),
+    ("html_entity_not_in_raw", "<code>a &amp; <name></code>\n", [(1, "<name>", "html")], []),
+    ("span_on_second_paragraph_line", "Prose line.\nRun `x <name>` now.\n", [(2, "<name>", "inline")], []),
+    ("prose_after_closed_code", "<code>x</code> then x <name> here\n", [], []),
+    ("backtick_span_inside_code", "<code>`x <name>`</code>\n", [(1, "<name>", "html")], []),
+    ("pre_html_block", "<pre>\nx <name>\n</pre>\n", [(2, "<name>", "html")], []),
+    ("code_html_block_with_attr", "<pre class=\"x\"><code>\ny <id>\n</code></pre>\n", [(2, "<id>", "html")], []),
+    # Codex 121426 F1: a multi-line opening tag keeps line numbers; a blank in an attribute stays a slot.
+    ("multiline_pre_opener", "<pre\n class=\"x\">\nx <name>\n</pre>\n", [(3, "<name>", "html")], []),
+    ("blank_in_pre_attribute", "<pre title=\"<name>\">\nx\n</pre>\n", [(1, "<name>", "html")], []),
+]
+
+
+@pytest.mark.parametrize("name,text,want,marks", SURVIVOR_ROWS, ids=[r[0] for r in SURVIVOR_ROWS])
+def test_survivor_rows(name, text, want, marks):
+    got = [(s.line, s.placeholder, s.context) for s in outside_text.find_shell_slots(text)]
+    assert got == want
+    assert [m.placeholder for m in outside_text.find_end_markers(text)] == marks

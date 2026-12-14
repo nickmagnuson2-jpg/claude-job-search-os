@@ -43,6 +43,7 @@ tests/scripts/test_shared_module_package_import.py's list.
 """
 from __future__ import annotations
 
+import functools
 import re
 import shlex
 from dataclasses import dataclass
@@ -200,17 +201,14 @@ _INLINE_SHELL_CHARS = re.compile(r"[\s$;|&()'\"`]")
 _HEREDOC = re.compile(r"<<(-?)\s*(?:(['\"])([A-Za-z_][\w-]*)\2|\\([A-Za-z_][\w-]*)|([A-Za-z_][\w-]*))")
 _HTML_CODE_OPEN = re.compile(r"<(?:code|pre)(?:\s[^>]*)?>", re.IGNORECASE)
 _HTML_CODE_CLOSE = re.compile(r"</(?:code|pre)\s*>", re.IGNORECASE)
-_PARSER = None
 
 
+@functools.lru_cache(maxsize=1)
 def _parser():
     """markdown-it-py, CommonMark. Imported here so the sanitizer works without it; the
     check itself refuses to run without it (ImportError), never guesses."""
-    global _PARSER
-    if _PARSER is None:
-        from markdown_it import MarkdownIt
-        _PARSER = MarkdownIt("commonmark")
-    return _PARSER
+    from markdown_it import MarkdownIt
+    return MarkdownIt("commonmark")
 
 
 def _blanks(code: str) -> list[str]:
@@ -221,9 +219,8 @@ def _blanks(code: str) -> list[str]:
 
 
 def _closed(lines: list[str], tok) -> bool:
-    """A fence is closed when the last line of its range is a closing fence."""
-    if tok.map[1] - tok.map[0] < 2:
-        return False
+    """A fence is closed when the last line of its range is a closing fence. A one-line range
+    ends on its labelled opener, which is never all fence characters."""
     last = lines[tok.map[1] - 1].strip()
     ch = tok.markup[0]
     return len(last) >= len(tok.markup) and set(last) == {ch}
@@ -325,8 +322,11 @@ def _scan(text: str) -> tuple[list[Slot], list[Slot]]:
         elif tok.type == "code_block":
             _scan_block(tok.content.split("\n"), tok.map[0] + 1, "indented", slots, marks)
         elif tok.type == "html_block" and _HTML_CODE_OPEN.search(tok.content):
-            _scan_block(tok.content.split("\n"), tok.map[0] + 1, "html", slots, marks)
-        elif tok.type == "inline":
+            # An opening <pre>/<code> tag is not a blank: only its "<" is blanked, so newlines
+            # inside the tag and any blank in its attributes stay where they were.
+            body = _HTML_CODE_OPEN.sub(lambda m: " " + m.group(0)[1:], tok.content)
+            _scan_block(body.split("\n"), tok.map[0] + 1, "html", slots, marks)
+        else:  # inline tokens; every other token type has no children, so this is a no-op
             _scan_inline(tok, slots, marks)
     return slots, marks
 
