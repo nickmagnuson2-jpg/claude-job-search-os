@@ -104,10 +104,10 @@ def test_by_file_reads_a_path_that_looks_like_an_option(tmp_path, shell, fname):
     assert (tmp_path / "OUT").read_text(encoding="utf-8") == "Acme Corp"
 
 
-def test_find_shell_slots_accepts_by_file_output():
-    # The template spelling of by_file's output, with -- before the path.
+def test_by_file_output_matches_the_accepted_template_form():
+    # by_file writes "$(cat -- PATH)"; the template spelling is "$(cat -- <file:NAME>)".
     assert outside_text.by_file("/tmp/v.txt") == "$(cat -- /tmp/v.txt)"
-    line = 'python3 tools/x.py "$(cat -- <value-file>)"'
+    line = 'python3 tools/x.py "$(cat -- <file:value>)"'
     assert outside_text.find_shell_slots(_md(line)) == []
 
 
@@ -327,277 +327,600 @@ def test_outside_text_imports_no_shared_sibling():
     assert not re.search(r"^from (?:tools\.)?(md_table|hook_runtime|slug) import ", text, re.M)
 
 
-# ── find_shell_slots: the template check ─────────────────────────────────────
-
 def _md(body: str, lang: str = "bash") -> str:
     return f"Intro\n\n```{lang}\n{body}\n```\n"
 
 
-FLAGGED = [
-    ("angle_double", 'python3 tools/warm_path.py "<Company>"', "<Company>", "double"),
-    ("angle_bare", "python3 tools/x.py --slug <slug>", "<slug>", "bare"),
-    ("angle_single", "python3 tools/x.py '<name>'", "<name>", "single"),
-    ("brace", 'python3 tools/x.py --name "{company}"', "{company}", "double"),
-    ("double_brace", "python3 tools/x.py {{person}}", "{{person}}", "bare"),
-    ("caps_bracket", 'python3 tools/x.py "[COMPANY NAME]"', "[COMPANY NAME]", "double"),
-    ("arguments", "python3 tools/x.py $ARGUMENTS", "$ARGUMENTS", "bare"),
-    ("in_path", "cat output/<slug>/notes.md", "<slug>", "bare"),
-    ("in_path_quoted", 'ls "output/<slug>/"', "<slug>", "double"),
-    ("cat_unquoted", "python3 tools/x.py $(cat <file>)", "<file>", "bare"),
-    ("bare_script_name", 'todo_write.py withdraw "<fragment>"', "<fragment>", "double"),
-    ("caps_quoted_word", 'python3 tools/todo_write.py add "TASK"', "TASK", "double"),
-    ("after_pass_by_file", 'python3 tools/x.py "$(cat /tmp/a)" "<name>"', "<name>", "double"),
+def _span(body: str) -> str:
+    # A body holding a backtick needs a longer backtick run, or the span ends early.
+    tick = "``" if "`" in body else "`"
+    pad = " " if "`" in body else ""
+    return f"Run {tick}{pad}{body}{pad}{tick} here.\n"
+
+
+def _slots(text: str) -> list[str]:
+    return [s.placeholder for s in outside_text.find_shell_slots(text)]
+
+
+# ── find_shell_slots: the template check (Q201 redesign, Nick 2026-12-14) ─────
+# Rule: inside code (every fence and every inline code span) a blank is refused, except the
+# exact text "$(cat -- <file:NAME>)", NAME lowercase letters and underscores. Fences labelled
+# text or markdown may hold blanks (inline spans inside them too). An inline span outside a
+# fence keeps its blank when, with the blanks removed, it has no whitespace and none of
+# $ ; | & ( ) ' " ` (Q204 b). Blanks: <x>, {x}, {{x}}, [CAPS], $ARGUMENTS (Q205 a).
+# No shell parsing: no command words, no quote state, no comments.
+
+# Every bypass that review rounds 1 to 3 found, kept as a permanent red row. Each is checked
+# in a bash fence, an unlabelled fence and an inline span.
+BYPASSES = [
+    ("r1_codex_eval", 'eval "<value>"', "<value>"),
+    ("r1_codex_filled_path", 'python3 x.py "$(cat <path>)"', "<path>"),
+    ("r1_codex_filled_path_tmp", 'python3 x.py "$(cat /tmp/<path>)"', "<path>"),
+    ("r1_codex_env_sh_c", 'env sh -c "<name>"', "<name>"),
+    ("r1_codex_sudo", "sudo frobctl <value>", "<value>"),
+    ("r2_seta_subst_prefix", '$(python3 tools/x.py "<name>")', "<name>"),
+    ("r2_seta_uppercase_word", 'FROBCTL "<value>"', "<value>"),
+    ("r2_seta_off_path_word", "frobctl <value>", "<value>"),
+    ("r2_grok_double_bracket", "[[ -f <file> ]]", "<file>"),
+    ("r2_grok_arith", "(( <n> > 1 ))", "<n>"),
+    ("r2_grok_brace_group", "{ frobctl <value>; }", "<value>"),
+    ("r3_2982_escaped_word", "\\echo <value>", "<value>"),
+    ("r3_2983_quoted_word", '"echo" <value>', "<value>"),
+    ("r3_2984f2_lower_assign", "var=x echo <value>", "<value>"),
+    ("r3_2984f1_company", 'python3 x.py "$(cat <Company>)"', "<Company>"),
+    ("r3_2984f1_value_file", 'python3 x.py "$(cat <value-file>)"', "<value-file>"),
+    ("old_accept_root", 'python3 x.py "$(cat <scratch>/company.txt)"', "<scratch>"),
+    ("old_accept_body_file", "python3 x.py --body-file <path>", "<path>"),
+    ("old_accept_file_eq", "python3 x.py --notes-file=<path>", "<path>"),
+    ("old_accept_dashdash_plain", 'python3 x.py "$(cat -- <value-file>)"', "<value-file>"),
+    ("old_accept_comment", 'ls  # then "<name>"', "<name>"),
 ]
 
+# Round 3 P0 2984.F1: every suffix spelling after the path (the 15 rows of b7ec16e3).
+SUFFIXES = [
+    ("pipe", 'python3 x.py "$(cat <scratch>/q.txt | sh)"', "<scratch>"),
+    ("pipe_no_space", 'python3 x.py "$(cat <value-file>|sh)"', "<value-file>"),
+    ("semicolon", 'python3 x.py "$(cat <path>; touch x)"', "<path>"),
+    ("and", 'python3 x.py "$(cat <path> && touch x)"', "<path>"),
+    ("or", 'python3 x.py "$(cat <path> || touch x)"', "<path>"),
+    ("background", 'python3 x.py "$(cat <path> & touch x)"', "<path>"),
+    ("redirect", 'python3 x.py "$(cat <path> > out.txt)"', "<path>"),
+    ("redirect_in", 'python3 x.py "$(cat <path> < other.txt)"', "<path>"),
+    ("second_word", 'python3 x.py "$(cat <path> other.txt)"', "<path>"),
+    ("backtick", 'python3 x.py "$(cat <path>`touch x`)"', "<path>"),
+    ("nested_subst", 'python3 x.py "$(cat <path>$(touch x))"', "<path>"),
+    ("dashdash_pipe", 'python3 x.py "$(cat -- <path> | sh)"', "<path>"),
+    ("root_then_pipe", 'python3 x.py "$(cat <scratch>/a.txt|sh)"', "<scratch>"),
+    ("unclosed", 'python3 x.py "$(cat <path>', "<path>"),
+    ("paren_without_quote", 'python3 x.py "$(cat <path>) | sh"', "<path>"),
+    # The same spellings on the new form: only the exact text is accepted.
+    ("file_pipe", 'python3 x.py "$(cat -- <file:company> | sh)"', "<file:company>"),
+    ("file_semicolon", 'python3 x.py "$(cat -- <file:company>; touch x)"', "<file:company>"),
+    ("file_second_word", 'python3 x.py "$(cat -- <file:company> other)"', "<file:company>"),
+    ("file_backtick", 'python3 x.py "$(cat -- <file:company>`touch x`)"', "<file:company>"),
+    ("file_nested", 'python3 x.py "$(cat -- <file:company>$(touch x))"', "<file:company>"),
+    ("file_paren_outside", 'python3 x.py "$(cat -- <file:company>) | sh"', "<file:company>"),
+]
 
-@pytest.mark.parametrize("name,line,ph,ctx", FLAGGED, ids=[f[0] for f in FLAGGED])
-def test_find_shell_slots_flags(name, line, ph, ctx):
-    slots = outside_text.find_shell_slots(_md(line))
-    assert [(s.placeholder, s.context) for s in slots] == [(ph, ctx)]
-    assert slots[0].line == 4
+# Near misses of the exact form: each is refused.
+NEAR_MISSES = [
+    ("no_dashdash", '"$(cat <file:company>)"'),
+    ("two_spaces", '"$(cat --  <file:company>)"'),
+    ("space_before_paren", '"$(cat -- <file:company> )"'),
+    ("space_after_paren_open", '"$( cat -- <file:company>)"'),
+    ("tab", '"$(cat --\t<file:company>)"'),
+    ("uppercase_name", '"$(cat -- <file:Company>)"'),
+    ("uppercase_kind", '"$(cat -- <FILE:company>)"'),
+    ("digit_in_name", '"$(cat -- <file:company1>)"'),
+    ("hyphen_in_name", '"$(cat -- <file:company-name>)"'),
+    ("space_in_name", '"$(cat -- <file: company>)"'),
+    ("empty_name", '"$(cat -- <file:>)"'),
+    ("other_kind", '"$(cat -- <path:company>)"'),
+    ("single_quotes", "'$(cat -- <file:company>)'"),
+    ("no_quotes", "$(cat -- <file:company>)"),
+    ("open_quote_only", '"$(cat -- <file:company>)'),
+    ("close_quote_only", '$(cat -- <file:company>)"'),
+    ("backtick_subst", '"`cat -- <file:company>`"'),
+    ("escaped_quotes", '\\"$(cat -- <file:company>)\\"'),
+    ("other_reader", '"$(head -- <file:company>)"'),
+    ("double_blank", '"$(cat -- <file:company><file:role>)"'),
+    ("path_inside", '"$(cat -- /tmp/<file:company>)"'),
+    ("path_after", '"$(cat -- <file:company>/x)"'),
+    ("fullwidth_paren", '"$（cat -- <file:company>)"'),
+]
 
-
+# The exact form: accepted wherever it stands in code (Q206 may narrow this).
 ACCEPTED = [
-    ("pass_by_file", 'python3 tools/x.py --company "$(cat <value-file>)"'),
-    ("pass_by_file_scratch", 'python3 tools/x.py "$(cat <scratch>/company.txt)"'),
-    ("pass_by_file_in_path", 'cat output/"$(cat <scratch>/slug.txt)"/notes.md'),
+    ("argument", 'python3 tools/x.py --company "$(cat -- <file:company>)"'),
+    ("underscore_name", 'python3 tools/x.py "$(cat -- <file:company_name>)"'),
+    ("two_forms", 'x.py "$(cat -- <file:company>)" "$(cat -- <file:role>)"'),
+    ("inside_a_path", 'cat output/"$(cat -- <file:slug>)"/notes.md'),
+    ("text_after_closing_quote", 'x.py --name="$(cat -- <file:name>)"x'),
     ("review_command_shape", 'codex_verify.py --target "$(cat QPATH)"'),
-    ("body_file_flag", "python3 tools/workstream_write.py add-section f.md --body-file <path>"),
-    ("body_file_flag_eq", "python3 tools/x.py --notes-file=<path>"),
-    ("no_placeholder", "python3 tools/x.py --flag value"),
+    ("no_blank", "python3 tools/x.py --flag value"),
     ("shell_var", 'echo "$HOME" "${PATH}"'),
-    ("redirect_not_placeholder", "python3 tools/x.py < in.txt > out.txt 2>&1"),
-    ("env_caps_assign", "PYTHONIOENCODING=utf-8 python3 tools/x.py"),
-    ("shell_comment", 'python3 tools/x.py --flag  # then pass "<name>" later'),
-    ("comment_line", '# -> {"file": "<vault>/data/inbox.md"}'),
-    ("heredoc_dash_quoted_caps", "cat <<-'EOF'\nfixed\nEOF"),
-    ("heredoc_space_dquoted_caps", 'cat << "EOF"\nfixed\nEOF'),
+    ("redirect", "python3 tools/x.py < in.txt > out.txt 2>&1"),
+    ("heredoc_fixed_body", "cat <<'EOF'\nfixed\nEOF"),
 ]
 
 
+@pytest.mark.parametrize("where", ["bash", "unlabelled", "inline"])
+@pytest.mark.parametrize("name,line,ph", BYPASSES + SUFFIXES, ids=[b[0] for b in BYPASSES + SUFFIXES])
+def test_bypass_rows_are_refused_everywhere(where, name, line, ph):
+    text = {"bash": _md(line), "unlabelled": _md(line, ""), "inline": _span(line)}[where]
+    assert ph in _slots(text), f"{name} in {where}"
+
+
+def test_newline_after_the_path_is_refused():
+    assert _slots(_md('x.py "$(cat -- <file:company>\n| sh)"')) == ["<file:company>"]
+
+
+@pytest.mark.parametrize("where", ["bash", "unlabelled", "python", "inline"])
+@pytest.mark.parametrize("name,form", NEAR_MISSES, ids=[n[0] for n in NEAR_MISSES])
+def test_near_misses_are_refused(where, name, form):
+    line = f"python3 tools/x.py {form}"
+    text = {"bash": _md(line), "unlabelled": _md(line, ""), "python": _md(line, "python"),
+            "inline": _span(line)}[where]
+    assert _slots(text), f"{name} in {where}"
+
+
+@pytest.mark.parametrize("where", ["bash", "unlabelled", "inline"])
 @pytest.mark.parametrize("name,line", ACCEPTED, ids=[a[0] for a in ACCEPTED])
-def test_find_shell_slots_accepts(name, line):
-    assert outside_text.find_shell_slots(_md(line)) == []
+def test_exact_form_is_accepted(where, name, line):
+    if where == "inline" and "\n" in line:
+        pytest.skip("a heredoc has no inline spelling")
+    text = {"bash": _md(line), "unlabelled": _md(line, ""), "inline": _span(line)}[where]
+    assert _slots(text) == []
 
 
-@pytest.mark.parametrize("lang", ["bash", "sh", "zsh", "shell", "console"])
-def test_find_shell_slots_shell_langs(lang):
-    assert len(outside_text.find_shell_slots(_md('x.py "<name>"', lang))) == 1
+def test_exact_form_constant_is_the_ruled_text():
+    assert outside_text.FILE_FORM.fullmatch('"$(cat -- <file:company_name>)"')
+    assert not outside_text.FILE_FORM.fullmatch('"$(cat -- <file:Company>)"')
 
 
-def test_find_shell_slots_unlabelled_fence_with_command():
-    assert len(outside_text.find_shell_slots(_md('python3 tools/x.py "<name>"', ""))) == 1
+def test_accepted_form_beside_a_second_blank_flags_only_the_second():
+    assert _slots(_md('x.py "$(cat -- <file:company>)" "<role>"')) == ["<role>"]
 
 
-def test_find_shell_slots_ignores_non_shell_fences_and_prose():
-    text = ("Write the <Company> name here.\n\n```python\nx = '<Company>'\n```\n\n"
-            "```text\npython3 tools/x.py \"<name>\"\n```\n")
-    assert outside_text.find_shell_slots(text) == []
+# ── Blank shapes (Q205 a) ──
+BLANK_SHAPES = [
+    ("angle", "<company>"),
+    ("angle_spaces", "<Company Name>"),
+    ("brace", "{company}"),
+    ("double_brace", "{{person}}"),
+    ("caps_bracket", "[COMPANY NAME]"),
+    ("arguments", "$ARGUMENTS"),
+    ("arguments_braced", "${ARGUMENTS}"),
+]
+NOT_BLANKS = [
+    ("shell_var", "$HOME"),
+    ("shell_brace_var", "${PATH}"),
+    ("brace_group", "{ ls; }"),
+    ("json", '{"doc": null}'),
+    ("lower_bracket", "[a-z]"),
+    ("test_bracket", "[ -f x ]"),
+    ("heredoc", "<<EOF"),
+    ("redirect", "2>&1"),
+    ("process_subst", "<(ls)"),
+    ("quoted_caps", '"TASK"'),
+]
 
 
-def test_find_shell_slots_inline_command():
-    text = 'Run `python3 tools/warm_path.py "<Company>"` first.\n'
-    slots = outside_text.find_shell_slots(text)
-    assert [(s.line, s.placeholder, s.context) for s in slots] == [(1, "<Company>", "double")]
+@pytest.mark.parametrize("name,blank", BLANK_SHAPES, ids=[b[0] for b in BLANK_SHAPES])
+def test_blank_shapes_are_refused_in_code(name, blank):
+    assert _slots(_md(f"python3 tools/x.py {blank}")) == [blank]
+    assert _slots(_md(f"python3 tools/x.py {blank}", "")) == [blank]
 
 
-def test_find_shell_slots_inline_non_command_ignored():
-    assert outside_text.find_shell_slots("The `<Company>` field.\n") == []
+@pytest.mark.parametrize("name,text", NOT_BLANKS, ids=[n[0] for n in NOT_BLANKS])
+def test_shell_syntax_is_not_a_blank(name, text):
+    assert _slots(_md(f"x {text}")) == []
 
 
-@pytest.mark.parametrize("text", [
-    "Never cite a row flagged `[UNRELIABLE ATTRIBUTION]` here.\n",
-    "Write `[restaged <date>: Old -> New]` in the cell.\n",
-    "Tag it `[SUPPLIED: Step 1c, <file>]` there.\n",
+# ── The code/prose boundary ──
+@pytest.mark.parametrize("lang", ["bash", "sh", "zsh", "console", "python", "json", "yaml",
+                                  "md", "txt", "Bash", "text-x", "markdownx"])
+def test_every_fence_label_but_text_and_markdown_is_code(lang):
+    assert _slots(_md("x <name>", lang)) == ["<name>"]
+
+
+@pytest.mark.parametrize("lang", ["text", "markdown", "Text", "MARKDOWN", "text {.x}"])
+def test_text_and_markdown_fences_hold_blanks(lang):
+    assert _slots(_md('python3 tools/x.py "<name>" `x.py <id>`', lang)) == []
+
+
+def test_unlabelled_fence_is_code():
+    assert _slots(_md("The <Company> field", "")) == ["<Company>"]
+
+
+def test_tilde_fence_is_code():
+    assert _slots("~~~bash\nx <name>\n~~~\n") == ["<name>"]
+
+
+def test_shorter_closer_does_not_close_a_long_fence():
+    # ```` is closed only by ```` or longer; the inner ``` and text after it stay code.
+    text = "````bash\nx\n```\ny <name>\n````\n"
+    assert _slots(text) == ["<name>"]
+
+
+def test_other_char_does_not_close_a_fence():
+    assert _slots("```bash\nx\n~~~\ny <name>\n```\n") == ["<name>"]
+
+
+def test_closer_with_info_string_does_not_close():
+    assert _slots("```bash\nx\n```text\ny <name>\n```\n") == ["<name>"]
+
+
+def test_unclosed_code_fence_runs_to_the_end():
+    assert _slots("```bash\nx\n\nprose <name>\n") == ["<name>"]
+
+
+def test_unclosed_prose_fence_is_code():
+    # An unclosed text fence would otherwise turn the rest of the file into prose.
+    assert _slots("```text\nx\n\nprose <name>\n") == ["<name>"]
+
+
+def test_text_fence_nested_in_markdown_fence():
+    text = "````markdown\n```bash\nx.py <name>\n```\n````\n"
+    assert _slots(text) == []
+
+
+def test_indented_code_block_is_code():
+    assert _slots("Para.\n\n    x.py <name>\n\nMore.\n") == ["<name>"]
+
+
+def test_list_continuation_is_prose():
+    assert _slots("- item\n\n    more about <name>\n") == []
+
+
+def test_fence_inside_a_list_item_is_code():
+    assert _slots("1. Run:\n   ```bash\n   x.py <name>\n   ```\n") == ["<name>"]
+
+
+def test_prose_blank_is_not_a_slot():
+    assert _slots("Write the <Company> name and {role} here. [COMPANY NAME] $ARGUMENTS\n") == []
+
+
+ODD_TICK = [
+    ("tick_inside_single_span", 'Run `x.py "`a`" <name>` now.\n'),
+    ("lone_tick_before_blank", "Run ` x.py <name> now.\n"),
+    ("lone_tick_brace", "Run ` x.py {name} now.\n"),
+]
+
+
+@pytest.mark.parametrize("name,text", ODD_TICK, ids=[o[0] for o in ODD_TICK])
+def test_blank_after_an_unmatched_backtick_is_refused(name, text):
+    # Org -11: a model may read an unmatched backtick as opening code; fail closed.
+    assert _slots(text), name
+
+
+def test_blank_before_an_unmatched_backtick_is_prose():
+    assert _slots("Write <name> then a ` mark.\n") == []
+
+
+def test_code_span_across_a_line_break_is_code():
+    assert _slots("Run `python3 x.py\n\"<name>\"` now.\n") == ["<name>"]
+
+
+def test_double_backtick_span_is_code():
+    assert _slots("Run ``x `y` \"<name>\"`` now.\n") == ["<name>"]
+
+
+def test_inline_span_inside_markdown_fence_is_allowed():
+    assert _slots("```markdown\n- Then run `tools/x.py pull <id>`\n```\n") == []
+
+
+def test_html_code_element_is_code():
+    assert _slots("Run <code>x.py <name></code> now.\n") == ["<name>"]
+
+
+def test_line_numbers_across_blocks():
+    text = _md('x.py "<a>"') + _md('y.py "<b>"') + "\nRun `z.py \"<c>\"`.\n"
+    assert [s.line for s in outside_text.find_shell_slots(text)] == [4, 9, 12]
+
+
+def test_slot_context_names_the_region():
+    text = _md("x <a>") + _md("x <b>", "") + _span("x <c>") + "\n\n    x <d>\n"
+    assert [s.context for s in outside_text.find_shell_slots(text)] == [
+        "fence:bash", "fence", "inline", "indented"]
+
+
+# ── Inline spans in prose (Q204 b) ──
+INLINE_KEEPS = [
+    ("path", "data/people/<slug>.md"),
+    ("bare_blank", "<email-content>"),
+    ("two_blanks", "output/<company-slug>/MMDDYY-<cv_stem>.pdf"),
+    ("brace_path", "output/{slug}/x.md"),
+    ("url", "https://example.com/<id>"),
+    ("tilde_path", "~/x/<name>"),
+    ("dots_colon", "a.b:<id>"),
+    ("blank_with_spaces_inside", "<Company Name>"),
+    ("equals", "--slug=<slug>"),
+]
+INLINE_REFUSED = [
+    ("space", "cat <slug>"),
+    ("dollar", "$X<slug>"),
+    ("semicolon", "a;<slug>"),
+    ("pipe", "a|<slug>"),
+    ("amp", "a&<slug>"),
+    ("open_paren", "(<slug>"),
+    ("close_paren", "<slug>)"),
+    ("single_quote", "'<slug>'"),
+    ("double_quote", '"<slug>"'),
+    ("tab", "a\t<slug>"),
+    ("nbsp", "a <slug>"),
+    ("slash_command", "/pipe add <company>"),
+    ("subst", "$(<slug>)"),
+]
+
+
+@pytest.mark.parametrize("name,span", INLINE_KEEPS, ids=[i[0] for i in INLINE_KEEPS])
+def test_inline_prose_span_keeps_its_blank(name, span):
+    assert _slots(f"See `{span}` here.\n") == []
+
+
+@pytest.mark.parametrize("name,span", INLINE_REFUSED, ids=[i[0] for i in INLINE_REFUSED])
+def test_inline_span_with_a_space_or_shell_char_is_refused(name, span):
+    assert _slots(f"See `{span}` here.\n")
+
+
+@pytest.mark.parametrize("name,span", INLINE_KEEPS, ids=[i[0] for i in INLINE_KEEPS])
+def test_inline_exemption_never_applies_inside_a_fence(name, span):
+    assert _slots(_md(span, ""))
+
+
+def test_double_backtick_span_with_inner_backtick_is_refused():
+    assert _slots("See ``a`<slug>`` here.\n")
+
+
+def test_requires_markdown_it():
+    """The boundary comes from markdown-it-py; without it the module must refuse, not guess."""
+    code = ("import sys; sys.modules['markdown_it'] = None; sys.path.insert(0, 'tools')\n"
+            "import outside_text\n"
+            "try:\n    outside_text.find_shell_slots('x')\nexcept ImportError:\n    print('REFUSED')\n")
+    out = subprocess.run([sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True)
+    assert "REFUSED" in out.stdout, out.stderr
+
+
+# ── The exact form in a real shell, bash and zsh ──
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("name,value", HOSTILE, ids=[h[0] for h in HOSTILE])
+def test_exact_form_filled_with_a_generated_path_runs_nothing(tmp_path, shell, name, value):
+    # The writer is a script file: a " -c " on the line would refuse the form (Q206 b).
+    (tmp_path / "writer.py").write_text(WRITER, encoding="utf-8")
+    template = f"{sys.executable} writer.py \"$(cat -- <file:company>)\""
+    assert outside_text.find_shell_slots(_md(template)) == []
+    vfile = outside_text.write_value(value, tmp_path / "company.txt")
+    command = template.replace("<file:company>", str(vfile))
+    result = _run(shell, command, tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert not (tmp_path / MARKER).exists(), f"{shell} ran the payload for {name}"
+    assert (tmp_path / "OUT").read_text(encoding="utf-8") == value
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_exact_form_with_a_touch_command_file(tmp_path, shell):
+    """Nick's test: a file holding `touch MARK`, through the accepted form, never runs."""
+    mark = tmp_path / "MARK"
+    vfile = outside_text.write_value(f"touch {mark}", tmp_path / "v.txt")
+    _run(shell, f'printf "%s" "$(cat -- {vfile})" > OUT', tmp_path)
+    assert not mark.exists()
+    assert (tmp_path / "OUT").read_text(encoding="utf-8") == f"touch {mark}"
+
+
+SUFFIX_EXECUTES = [
+    ("pipe", 'printf "%s" "$(cat -- {f} | sh)"'),
+    ("semicolon", 'printf "%s" "$(cat -- {f}; sh {f})"'),
+    ("and", 'printf "%s" "$(cat -- {f} && sh {f})"'),
+    ("or", 'printf "%s" "$(false {f} || sh {f})"'),
+    ("backtick", 'printf "%s" "$(cat -- {f}`sh {f}`)"'),
+    ("nested_subst", 'printf "%s" "$(cat -- {f}$(sh {f}))"'),
+    # Q206 b: a command that runs its argument runs the file's text through the exact form.
+    ("eval", 'eval "$(cat -- {f})"'),
+    ("sh_c", 'sh -c "$(cat -- {f})"'),
+    ("bash_c", 'bash -c "$(cat -- {f})"'),
+    ("zsh_c", 'zsh -c "$(cat -- {f})"'),
+]
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("name,form", SUFFIX_EXECUTES, ids=[s[0] for s in SUFFIX_EXECUTES])
+def test_control_refused_forms_do_run_the_file(tmp_path, shell, name, form):
+    """Control: each refused spelling runs the file's text, so the harness can see a run."""
+    if name == "zsh_c" and not shutil.which("zsh"):
+        pytest.skip("no zsh")
+    mark = tmp_path / "MARK"
+    f = tmp_path / "v.txt"
+    f.write_text(f"touch {mark}")
+    _run(shell, form.format(f=f), tmp_path)
+    assert mark.exists(), f"{shell} {name}: control should execute"
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("name,form", [
+    ("python3_c", '{py} -c "$(cat -- {f})"'),
+    ("source", 'source "$(cat -- {p})"'),
+    ("dot", '. "$(cat -- {p})"'),
 ])
-def test_find_shell_slots_bracket_annotation_is_not_a_command(text):
-    assert outside_text.find_shell_slots(text) == []
+def test_control_q206_consumers_run_what_the_file_names(tmp_path, shell, name, form):
+    """Control: python3 -c runs the file as code; source and . run the script it names."""
+    mark = tmp_path / "MARK"
+    f = tmp_path / "v.txt"
+    f.write_text(f"open({str(mark)!r}, 'w')")
+    script = tmp_path / "s.sh"
+    script.write_text(f"touch {mark}\n")
+    p = tmp_path / "p.txt"
+    p.write_text(str(script))
+    _run(shell, form.format(py=sys.executable, f=f, p=p), tmp_path)
+    assert mark.exists(), f"{shell} {name}: control should execute"
 
 
-def test_find_shell_slots_test_bracket_is_a_command():
-    assert len(outside_text.find_shell_slots('Run `[ -f "<path>" ] && echo ok`.\n')) == 1
+# Q206 b (Nick, 2026-12-14): the exact form is refused when the same code line also holds
+# eval, source, a dot command, or " -c ". A fixed text test, no shell parsing.
+CONSUMERS = [
+    ("eval", 'eval "$(cat -- <file:cmd>)"'),
+    ("eval_later", 'x=1; eval "$(cat -- <file:cmd>)"'),
+    ("sh_c", 'sh -c "$(cat -- <file:cmd>)"'),
+    ("bash_c", 'bash -c "$(cat -- <file:cmd>)"'),
+    ("zsh_c", 'zsh -c "$(cat -- <file:cmd>)"'),
+    ("python3_c", 'python3 -c "$(cat -- <file:cmd>)"'),
+    ("env_sh_c", 'env sh -c "$(cat -- <file:cmd>)"'),
+    ("source", 'source "$(cat -- <file:script>)"'),
+    ("dot", '. "$(cat -- <file:script>)"'),
+    ("dot_after_semicolon", 'cd x; . "$(cat -- <file:script>)"'),
+    ("dot_after_and", 'cd x && . "$(cat -- <file:script>)"'),
+    ("eval_after_form", 'x.py "$(cat -- <file:cmd>)"; eval y'),
+]
 
 
-def test_find_shell_slots_code_span_pairing():
-    # A one-character span first must not shift the pairing onto the prose between spans.
-    text = "with a `!` in front: `! git pull`. Or `git show HEAD:<path>`.\n"
-    assert [s.placeholder for s in outside_text.find_shell_slots(text)] == ["<path>"]
+@pytest.mark.parametrize("where", ["bash", "unlabelled", "inline"])
+@pytest.mark.parametrize("name,line", CONSUMERS, ids=[c[0] for c in CONSUMERS])
+def test_form_on_a_line_with_a_consumer_is_refused(where, name, line):
+    text = {"bash": _md(line), "unlabelled": _md(line, ""), "inline": _span(line)}[where]
+    assert any(s.startswith("<file:") for s in _slots(text)), f"{name} in {where}"
 
 
-def test_find_shell_slots_double_backtick_span():
-    assert [s.placeholder for s in outside_text.find_shell_slots(
-        "Run ``python3 tools/x.py \"<name>\"`` now.\n")] == ["<name>"]
+# Org -11 extension of Q206 b, same class: a flag cluster ending in c, xargs, and a pipe into an
+# interpreter on the same line.
+CONSUMERS_EXT = [
+    ("bash_lc", 'bash -lc "$(cat -- <file:cmd>)"'),
+    ("zsh_ic", 'zsh -ic "$(cat -- <file:cmd>)"'),
+    ("sh_ec", 'sh -ec "$(cat -- <file:cmd>)"'),
+    ("xargs", 'printf "%s" "$(cat -- <file:cmd>)" | xargs sh'),
+    ("xargs_flag", 'xargs -0 echo "$(cat -- <file:cmd>)"'),
+    ("pipe_sh", 'printf "%s" "$(cat -- <file:cmd>)" | sh'),
+    ("pipe_bash_no_space", 'printf "%s" "$(cat -- <file:cmd>)"|bash'),
+    ("pipe_zsh", 'echo "$(cat -- <file:cmd>)" | zsh -s'),
+    ("pipe_python", 'echo "$(cat -- <file:cmd>)" | python'),
+    ("pipe_python3", 'echo "$(cat -- <file:cmd>)" | python3 -'),
+    ("pipe_node", 'echo "$(cat -- <file:cmd>)" | node'),
+    ("pipe_perl", 'echo "$(cat -- <file:cmd>)" | perl'),
+    ("pipe_ruby", 'echo "$(cat -- <file:cmd>)" | ruby'),
+]
 
 
-@pytest.mark.parametrize("cmd", [
-    '/usr/bin/grep -rln "<path>" output/',
-    "~/.local/bin/rendercv render <yaml>",
-    "pdftotext -layout <cv>.pdf out.txt",
+@pytest.mark.parametrize("where", ["bash", "unlabelled", "inline"])
+@pytest.mark.parametrize("name,line", CONSUMERS_EXT, ids=[c[0] for c in CONSUMERS_EXT])
+def test_form_with_an_extended_consumer_is_refused(where, name, line):
+    text = {"bash": _md(line), "unlabelled": _md(line, ""), "inline": _span(line)}[where]
+    assert any(s.startswith("<file:") for s in _slots(text)), f"{name} in {where}"
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("name,form", [
+    ("bash_lc", 'bash -lc "$(cat -- {f})"'),
+    ("pipe_sh", 'printf "%s" "$(cat -- {f})" | sh'),
+    ("xargs_sh", 'printf "%s" "$(cat -- {f})" | xargs -0 sh -c'),
 ])
-def test_find_shell_slots_path_named_executables(cmd):
-    assert len(outside_text.find_shell_slots(f"Run `{cmd}`.\n")) == 1
+def test_control_extended_consumers_run_the_file(tmp_path, shell, name, form):
+    mark = tmp_path / "MARK"
+    f = tmp_path / "v.txt"
+    f.write_text(f"touch {mark}")
+    _run(shell, form.format(f=f), tmp_path)
+    assert mark.exists(), f"{shell} {name}: control should execute"
 
 
-# Round 1 P0-1: a command whose first word is not on the fixed list was not scanned.
-WRAPPERS = [
-    ("eval", 'eval "<value>"'),
-    ("exec", 'exec sh -c "<value>"'),
-    ("env_sh", 'env sh -c "<value>"'),
-    ("sudo_sh", 'sudo sh -c "<value>"'),
-    ("command", 'command sh -c "<value>"'),
-    ("time", 'time sh -c "<value>"'),
-    ("nohup", 'nohup sh -c "<value>"'),
-    ("env_assign_then_eval", 'X=1 eval "<value>"'),
+CONSUMER_LOOKALIKES = [
+    ("form_alone", 'python3 tools/x.py "$(cat -- <file:company>)"'),
+    ("evaluate_word", 'tools/evaluate.py "$(cat -- <file:company>)"'),
+    ("sourcefile_flag", 'x.py --source-file "$(cat -- <file:company>)"'),
+    ("dash_c_no_space_after", 'x.py -cfg "$(cat -- <file:company>)"'),
+    ("dotted_path", 'python3 ./tools/x.py "$(cat -- <file:company>)"'),
+    ("file_extension", 'cat a.txt "$(cat -- <file:company>)"'),
+    ("flag_c_inside_word", 'x.py --abc "$(cat -- <file:company>)"'),
+    ("or_operator", 'x.py "$(cat -- <file:company>)" || shasum x'),
+    ("pipe_into_other_tool", 'x.py "$(cat -- <file:company>)" | shasum'),
+    ("xargs_in_word", 'tools/xargs_helper.py "$(cat -- <file:company>)"'),
 ]
 
 
-@pytest.mark.parametrize("name,cmd", WRAPPERS, ids=[w[0] for w in WRAPPERS])
-def test_find_shell_slots_builtin_first_word_inline(monkeypatch, name, cmd):
-    monkeypatch.setattr(outside_text.shutil, "which", lambda _w: None)
-    assert [s.placeholder for s in outside_text.find_shell_slots(f"Run `{cmd}`.\n")] == ["<value>"]
+@pytest.mark.parametrize("name,line", CONSUMER_LOOKALIKES, ids=[c[0] for c in CONSUMER_LOOKALIKES])
+def test_form_without_a_consumer_is_accepted(name, line):
+    assert _slots(_md(line)) == []
+    assert _slots(_span(line)) == []
 
 
-@pytest.mark.parametrize("name,cmd", WRAPPERS, ids=[w[0] for w in WRAPPERS])
-def test_find_shell_slots_builtin_first_word_unlabelled_fence(monkeypatch, name, cmd):
-    monkeypatch.setattr(outside_text.shutil, "which", lambda _w: None)
-    assert [s.placeholder for s in outside_text.find_shell_slots(_md(cmd, ""))] == ["<value>"]
+def test_consumer_on_another_line_does_not_refuse_the_form():
+    assert _slots(_md('eval "$X"\npython3 tools/x.py "$(cat -- <file:company>)"')) == []
 
 
-def test_find_shell_slots_first_word_on_path_is_a_command(monkeypatch):
-    monkeypatch.setattr(outside_text.shutil, "which",
-                        lambda w: "/usr/bin/" + w if w == "frobctl" else None)
-    text = "Run `frobctl output/<slug>/x.pdf` to print.\n"
-    assert [s.placeholder for s in outside_text.find_shell_slots(text)] == ["<slug>"]
-    assert [s.placeholder for s in outside_text.find_shell_slots(_md(
-        "frobctl output/<slug>/x.pdf", ""))] == ["<slug>"]
+# ── find_end_markers ──
 
-
-def test_find_shell_slots_prose_first_word_not_on_path_ignored(monkeypatch):
-    monkeypatch.setattr(outside_text.shutil, "which", lambda _w: None)
-    assert outside_text.find_shell_slots("- `add <company> <role>`: add a row.\n") == []
-
-
-# The fixed list is the machine-independent floor (org -7 ruling, 2026-12-13): each entry is
-# detected with PATH empty. Written out literally, not derived from _CMD_START.
-FLOOR_COMMANDS = [
-    'python "<value>"', 'python3 "<value>"', 'bash "<value>"', 'zsh "<value>"', 'sh "<value>"',
-    'git "<value>"', 'gh "<value>"', 'cd "<value>"', 'ls "<value>"', 'grep "<value>"',
-    'rg "<value>"', 'cat "<value>"', 'echo "<value>"', 'printf "<value>"', 'curl "<value>"',
-    'npx "<value>"', 'npm "<value>"', 'node "<value>"', 'for x in "<value>"; do :; done',
-    'while "<value>"; do :; done', 'if "<value>"; then :; fi', 'find "<value>"',
-    'sed "<value>"', 'awk "<value>"', 'mkdir "<value>"', 'cp "<value>" b', 'mv "<value>" b',
-    'rm "<value>"', 'touch "<value>"', 'open "<value>"', 'osascript "<value>"',
-    'launchctl "<value>"', 'codex "<value>"', 'claude "<value>"', 'jq "<value>"',
-    'head "<value>"', 'tail "<value>"', 'wc "<value>"', 'xargs "<value>"', 'sort "<value>"',
-    'diff "<value>" b', 'test -f "<value>"', '[ -f "<value>" ]', 'export X="<value>"',
-    'source "<value>"', '. "<value>"', 'pbcopy "<value>"', 'PYTHONIOENCODING=utf-8 frob "<value>"',
-    'uv run "<value>"', 'pip install "<value>"', 'pytest "<value>"', 'pdftotext "<value>" out',
-    'rendercv render "<value>"', 'tools/frob "<value>"', './frob "<value>"',
-    'frob.py "<value>"', 'frob.sh "<value>"', '/opt/x/frob "<value>"', '~/bin/frob "<value>"',
-    '$ git "<value>"', 'X=1 git "<value>"',
-]
-FLOOR_BUILTINS = [
-    "alias", "builtin", "caffeinate", "case", "command", "coproc", "declare", "do", "doas",
-    "else", "env", "eval", "exec", "function", "let", "local", "nice", "nohup", "parallel",
-    "read", "script", "select", "set", "source", "su", "sudo", "then", "time", "timeout",
-    "trap", "typeset", "unset", "until", "watch", "xargs",
-]
-
-
-@pytest.mark.parametrize("cmd", FLOOR_COMMANDS)
-def test_find_shell_slots_fixed_list_needs_no_path(monkeypatch, cmd):
-    monkeypatch.setattr(outside_text.shutil, "which", lambda _w: None)
-    assert [s.placeholder for s in outside_text.find_shell_slots(f"Run `{cmd}`.\n")] == ["<value>"]
-    assert [s.placeholder for s in outside_text.find_shell_slots(_md(cmd, ""))] == ["<value>"]
-
-
-@pytest.mark.parametrize("word", FLOOR_BUILTINS)
-def test_find_shell_slots_builtin_needs_no_path(monkeypatch, word):
-    monkeypatch.setattr(outside_text.shutil, "which", lambda _w: None)
-    assert [s.placeholder for s in outside_text.find_shell_slots(
-        f'Run `{word} "<value>"`.\n')] == ["<value>"]
-
-
-def test_find_shell_slots_floor_is_not_everything(monkeypatch):
-    # With PATH empty, an unknown first word with an UNQUOTED placeholder is still prose.
-    # (A quoted one fails closed since round 2, org -8 ruling: see UNKNOWN_FIRST_WORD.)
-    monkeypatch.setattr(outside_text.shutil, "which", lambda _w: None)
-    assert outside_text.find_shell_slots('Run `frob <value>`.\n') == []
-
-
-# Round 1 P0-2: a placeholder later in a pass-by-file path is a filled value in the command.
-CAT_INTERIOR = [
-    ("tmp_prefix", 'python3 tools/x.py "$(cat /tmp/<path>)"', "<path>"),
-    ("company_dir", 'python3 tools/x.py "$(cat output/<company>/q.txt)"', "<company>"),
-    ("after_root", 'python3 tools/x.py "$(cat <scratch>/<name>.txt)"', "<name>"),
-]
-
-
-@pytest.mark.parametrize("name,line,ph", CAT_INTERIOR, ids=[c[0] for c in CAT_INTERIOR])
-def test_find_shell_slots_flags_placeholder_inside_cat_path(name, line, ph):
-    assert [s.placeholder for s in outside_text.find_shell_slots(_md(line))] == [ph]
-
-
-def test_find_shell_slots_inline_inside_markdown_fence():
-    text = "```markdown\n- Then run `tools/granola_cli.py pull <id>`\n```\n"
-    assert [(s.line, s.placeholder) for s in outside_text.find_shell_slots(text)] == [(2, "<id>")]
-
-
-def test_find_shell_slots_inline_inside_python_fence_ignored():
-    text = "```python\nx = 1  # `tools/x.py pull <id>`\n```\n"
-    assert outside_text.find_shell_slots(text) == []
-
-
-def test_find_shell_slots_unquoted_heredoc_body_is_a_slot():
-    text = _md("cat <<EOF\nhello <name>\nEOF")
-    slots = outside_text.find_shell_slots(text)
-    assert [(s.placeholder, s.context) for s in slots] == [("<name>", "heredoc-unquoted")]
-
-
-def test_find_shell_slots_quoted_heredoc_body_is_not_a_slot():
-    assert outside_text.find_shell_slots(_md("cat <<'EOF'\nhello <name>\nEOF")) == []
-
-
-def test_find_shell_slots_line_numbers_across_blocks():
-    text = _md('x.py "<a>"') + _md('y.py "<b>"')
-    assert [s.line for s in outside_text.find_shell_slots(text)] == [4, 9]
-
-
-def test_find_shell_slots_multiline_quote_state():
-    text = _md('python3 tools/x.py "line one\n<name> still quoted"')
-    assert [s.context for s in outside_text.find_shell_slots(text)] == ["double"]
-
-
-# ── find_end_markers ─────────────────────────────────────────────────────────
-
-def test_find_end_markers_flags_quoted_heredoc_with_placeholder():
+def test_find_end_markers_quoted_heredoc_with_blank():
     text = _md("python3 tools/w.py --body-file - <<'EOF'\n<entry lines>\nEOF")
-    marks = outside_text.find_end_markers(text)
-    assert [(m.line, m.placeholder, m.context) for m in marks] == [(4, "EOF", "heredoc-quoted")]
+    assert [(m.line, m.placeholder) for m in outside_text.find_end_markers(text)] == [(4, "EOF")]
 
 
-def test_find_end_markers_flags_unquoted_too():
-    marks = outside_text.find_end_markers(_md("cat <<WORDS\n<words>\nWORDS"))
-    assert [(m.placeholder, m.context) for m in marks] == [("WORDS", "heredoc-unquoted")]
+def test_find_end_markers_unquoted():
+    assert [m.placeholder for m in outside_text.find_end_markers(_md("cat <<WORDS\n<words>\nWORDS"))] == ["WORDS"]
 
 
-def test_find_end_markers_ignores_fixed_body():
+@pytest.mark.parametrize("blank", ["{x}", "[COMPANY]", "$ARGUMENTS"])
+def test_find_end_markers_other_blank_shapes(blank):
+    assert [m.placeholder for m in outside_text.find_end_markers(_md(f"cat <<'EOF'\n{blank}\nEOF"))] == ["EOF"]
+
+
+def test_find_end_markers_fixed_body():
     assert outside_text.find_end_markers(_md("python3 - <<'PY'\nprint(1)\nPY")) == []
 
 
-def test_find_end_markers_inline_opener_always_flagged():
+def test_find_end_markers_inline_opener_always():
     text = "Log with `python3 tools/w.py add-section f.md --body-file - <<'EOF'`, then the lines.\n"
-    assert [(m.line, m.placeholder, m.context) for m in outside_text.find_end_markers(text)] == [
-        (1, "EOF", "heredoc-inline")]
+    assert [(m.line, m.placeholder) for m in outside_text.find_end_markers(text)] == [(1, "EOF")]
 
 
-def test_find_end_markers_heredoc_in_comment_ignored():
-    assert outside_text.find_end_markers(_md("ls  # not <<'EOF'\n<x>\nEOF")) == []
+def test_find_end_markers_comment_is_not_exempt():
+    assert [m.placeholder for m in outside_text.find_end_markers(_md("ls  # <<'EOF'\n<x>\nEOF"))] == ["EOF"]
 
 
-def test_find_end_markers_heredoc_in_substitution():
+def test_find_end_markers_in_substitution():
     text = _md("x.py --words \"$(cat <<'WORDS'\n<the owner's words>\nWORDS\n)\"")
     assert [m.placeholder for m in outside_text.find_end_markers(text)] == ["WORDS"]
+
+
+def test_find_end_markers_unclosed_quoted_heredoc():
+    # Round 3 2985.F1: no closer, the body runs to the end of the fence.
+    assert [m.placeholder for m in outside_text.find_end_markers(_md("cat <<'EOF'\n<name>"))] == ["EOF"]
+
+
+# Pre-commit /verify 121426 F1 and F2: an unclosed HTML code region and indented closers.
+def test_find_end_markers_unclosed_html_code_heredoc():
+    text = "Run <code>python3 w.py --body-file - <<'EOF' then <name>\n"
+    assert [m.placeholder for m in outside_text.find_end_markers(text)] == ["EOF"]
+
+
+@pytest.mark.parametrize("closer", ["  EOF", "\tEOF", "EOF ", " EOF\t"])
+def test_find_end_markers_indented_line_does_not_close_plain_heredoc(closer):
+    text = _md(f"cat <<'EOF'\n{closer}\n<name>")
+    assert [m.placeholder for m in outside_text.find_end_markers(text)] == ["EOF"]
+
+
+def test_find_end_markers_dash_heredoc_closes_on_tab_indent():
+    text = _md("cat <<-'EOF'\n<name>\n\tEOF\nx")
+    assert [m.placeholder for m in outside_text.find_end_markers(text)] == ["EOF"]
+    assert outside_text.find_end_markers(_md("cat <<-'EOF'\nfixed\n\tEOF\n<n> x")) == []
+
+
+def test_find_end_markers_ignores_text_fence():
+    assert outside_text.find_end_markers(_md("cat <<'EOF'\n<name>\nEOF", "text")) == []
+
+
+def test_heredoc_body_blank_is_also_a_slot():
+    assert _slots(_md("cat <<'EOF'\nhello <name>\nEOF")) == ["<name>"]
+
+
+# ── The old shell-parsing machinery is gone (Q202 c: deleted, not patched) ──
+@pytest.mark.parametrize("name", ["_CMD_START", "_FIRST_WORD", "_SHELL_PREFIX", "_SHELL_BUILTINS",
+                                  "_PASS_BY_FILE", "_PASS_BY_FILE_END", "_FILE_FLAG", "_is_command",
+                                  "_quoted_placeholder", "_quote_state", "_comment_start"])
+def test_shell_parsing_helpers_are_deleted(name):
+    assert not hasattr(outside_text, name)
+
+
+def test_module_does_not_consult_path():
+    text = (REPO / "tools" / "outside_text.py").read_text(encoding="utf-8")
+    assert "shutil.which" not in text and "import shutil" not in text
 
 
 # ── AppleScript by argv, and filenames ───────────────────────────────────────
@@ -641,197 +964,10 @@ def test_safe_filename_maxlen_and_empty():
     assert outside_text.safe_filename("$$$") == "unnamed"
 
 
-# ── Quote state and comment start, measured directly (the narrowed mutation test set) ──
-
-QUOTE_STATE = [
-    ("plain", "abc", "", ""),
-    ("open_single", "a 'b", "", "'"),
-    ("close_single", "b' c", "'", ""),
-    ("backslash_in_single_is_literal", "a\\'", "'", ""),
-    ("double_inside_single", 'a"b', "'", "'"),
-    ("open_double", 'a "b', "", '"'),
-    ("close_double", 'b" c', '"', ""),
-    ("escaped_quote_in_double", 'a\\"b', '"', '"'),
-    ("single_inside_double", "a'b", '"', '"'),
-    ("escaped_quote_bare", 'a\\"b', "", ""),
-    ("escaped_single_bare", "a\\'b", "", ""),
-    ("double_then_single", "\"x\" 'y", "", "'"),
-]
-
-
-@pytest.mark.parametrize("name,seg,start,end", QUOTE_STATE, ids=[q[0] for q in QUOTE_STATE])
-def test_quote_state_rows(name, seg, start, end):
-    assert outside_text._quote_state(seg, start) == end
-
-
-COMMENT_START = [
-    ("bare_comment", "x # c", "", 2),
-    ("line_start", "# c", "", 0),
-    ("hash_in_word", "a#b", "", 3),
-    ("hash_in_single", "'a # b' # c", "", 8),
-    ("hash_in_double", '"a # b" # c', "", 8),
-    ("escaped_quote_in_double", '"a \\" # b" # c', "", 11),
-    ("escaped_hash_bare", "a \\# b", "", 6),
-    ("escaped_quote_bare", "a \\' # c", "", 5),
-    ("starts_inside_single", "a # b' # c", "'", 7),
-    ("starts_inside_double", 'a # b" # c', '"', 7),
-    ("single_inside_double", "\"a ' # b\" # c", "", 10),
-    ("double_inside_single", "'a \" # b' # c", "", 10),
-    ("after_semicolon", "x;# c", "", 2),
-]
-
-
-@pytest.mark.parametrize("name,line,state,want", COMMENT_START, ids=[c[0] for c in COMMENT_START])
-def test_comment_start_rows(name, line, state, want):
-    assert outside_text._comment_start(line, state) == want
-
-
 def test_sanitize_body_default_uses_bs4_when_installed():
     pytest.importorskip("bs4")
     assert outside_text.sanitize_body(HTML_DIFFERS) == outside_text.sanitize_body(
         HTML_DIFFERS, use_bs4=True)
-
-
-def test_find_shell_slots_adjacent_fences():
-    # A fence right after another fence is still read as a fence.
-    text = '```bash\necho ok\n```\n```bash\nx.py "<name>"\n```\n'
-    assert [(s.line, s.placeholder) for s in outside_text.find_shell_slots(text)] == [(5, "<name>")]
-
-
-# ── Round 2 (org -8 ruling, 2026-12-13): shell prefixes, any-case first word, fail closed ──
-# Each span runs its filled value in bash and zsh, so each must be a slot with PATH empty.
-SHELL_PREFIX = [
-    ("dollar_paren", '$(printf %s "<value>")'),
-    ("bang", '! printf %s "<value>"'),
-    ("subshell", '(printf %s "<value>")'),
-    ("backtick", '`printf %s "<value>"`'),
-    ("dollar_paren_space", '$( printf %s "<value>" )'),
-    ("nested_prefix", '! $(printf %s "<value>")'),
-    ("dollar_paren_unknown", '$(frobctl "<value>")'),
-]
-
-
-def _span(cmd: str) -> str:
-    # A span holding a backtick needs a double-backtick fence with padding (CommonMark).
-    return f"Run `` {cmd} ``.\n" if "`" in cmd else f"Run `{cmd}`.\n"
-
-
-@pytest.mark.parametrize("name,cmd", SHELL_PREFIX, ids=[s[0] for s in SHELL_PREFIX])
-def test_find_shell_slots_shell_prefix_inline(monkeypatch, name, cmd):
-    monkeypatch.setattr(outside_text.shutil, "which", lambda _w: None)
-    assert [s.placeholder for s in outside_text.find_shell_slots(_span(cmd))] == ["<value>"]
-
-
-@pytest.mark.parametrize("name,cmd", SHELL_PREFIX, ids=[s[0] for s in SHELL_PREFIX])
-def test_find_shell_slots_shell_prefix_unlabelled_fence(monkeypatch, name, cmd):
-    monkeypatch.setattr(outside_text.shutil, "which", lambda _w: None)
-    assert [s.placeholder for s in outside_text.find_shell_slots(_md(cmd, ""))] == ["<value>"]
-
-
-@pytest.mark.parametrize("shell", SHELLS)
-@pytest.mark.parametrize("name,cmd", [s for s in SHELL_PREFIX if "frobctl" not in s[1]],
-                         ids=[s[0] for s in SHELL_PREFIX if "frobctl" not in s[1]])
-def test_shell_prefix_forms_do_run_a_filled_value(tmp_path, shell, name, cmd):
-    """Control: each prefix form really runs a filled value, so missing it is a hole."""
-    filled = cmd.replace("<value>", f"$(touch {MARKER})")
-    _run(shell, filled, tmp_path)
-    assert (tmp_path / MARKER).exists()
-
-
-# A first word that is neither on the floor list nor on PATH, in any case.
-UNKNOWN_FIRST_WORD = [
-    ("unknown_lower_double", 'frobctl "<value>"', "<value>"),
-    ("unknown_lower_single", "frobctl '<value>'", "<value>"),
-    ("unknown_hyphen", 'custom-tool "<value>"', "<value>"),
-    ("upper_first", 'Frobctl "<value>"', "<value>"),
-    ("all_caps", 'FROB "<value>"', "<value>"),
-    ("brace_placeholder", 'frobctl "{value}"', "{value}"),
-    ("bracket_placeholder", 'frobctl "[VALUE]"', "[VALUE]"),
-    ("env_assignment", 'FROB_OK="<value>"', "<value>"),
-    ("mid_quote", 'frobctl --name="x <value>"', "<value>"),
-]
-
-
-@pytest.mark.parametrize("name,cmd,ph", UNKNOWN_FIRST_WORD, ids=[u[0] for u in UNKNOWN_FIRST_WORD])
-def test_find_shell_slots_quoted_placeholder_fails_closed_inline(monkeypatch, name, cmd, ph):
-    monkeypatch.setattr(outside_text.shutil, "which", lambda _w: None)
-    assert [s.placeholder for s in outside_text.find_shell_slots(f"Run `{cmd}`.\n")] == [ph]
-
-
-@pytest.mark.parametrize("name,cmd,ph", UNKNOWN_FIRST_WORD, ids=[u[0] for u in UNKNOWN_FIRST_WORD])
-def test_find_shell_slots_quoted_placeholder_fails_closed_unlabelled_fence(monkeypatch, name, cmd, ph):
-    monkeypatch.setattr(outside_text.shutil, "which", lambda _w: None)
-    assert [s.placeholder for s in outside_text.find_shell_slots(_md(cmd, ""))] == [ph]
-
-
-@pytest.mark.parametrize("word", ["Frobctl", "FROBCTL"])
-def test_find_shell_slots_first_word_any_case_reaches_path(monkeypatch, word):
-    # An unquoted placeholder after a PATH executable spelled in any case.
-    # PATH holds only the lowercase name (Grok round 2 B.F1): any spelling still reaches it.
-    monkeypatch.setattr(outside_text.shutil, "which",
-                        lambda w: "/usr/bin/" + w if w == "frobctl" else None)
-    assert [s.placeholder for s in outside_text.find_shell_slots(
-        f"Run `{word} output/<slug>/x.pdf`.\n")] == ["<slug>"]
-
-
-@pytest.mark.parametrize("word", ["Eval", "SUDO"])
-def test_find_shell_slots_builtin_any_case(monkeypatch, word):
-    monkeypatch.setattr(outside_text.shutil, "which", lambda _w: None)
-    assert [s.placeholder for s in outside_text.find_shell_slots(
-        f"Run `{word} x <slug>`.\n")] == ["<slug>"]
-
-
-# Prose and data that must stay out: no quoted placeholder and no command first word.
-NOT_A_SLOT = [
-    ("bare_caps_value_in_quotes", 'status: "OPEN" here'),
-    ("slash_usage_unquoted", "add <company> <role>"),
-    ("json_object", '{"doc": null}'),
-    ("json_braces_placeholder", "{ company, role, date }"),
-    ("paren_note", "(domain: <tag>)"),
-    ("paren_url", "(github.com/<github-handle>)"),
-    ("bang_prose", "!important <note>"),
-]
-
-
-@pytest.mark.parametrize("name,text", NOT_A_SLOT, ids=[n[0] for n in NOT_A_SLOT])
-def test_find_shell_slots_round2_prose_stays_out(monkeypatch, name, text):
-    monkeypatch.setattr(outside_text.shutil, "which", lambda _w: None)
-    assert outside_text.find_shell_slots(f"See `{text}` here.\n") == []
-
-
-@pytest.mark.parametrize("shell", SHELLS)
-def test_env_assignment_span_runs_a_filled_value(tmp_path, shell):
-    """Control for the env_assignment row: a one-word assignment runs a substitution."""
-    _run(shell, f'FROB_OK="$(touch {MARKER})"', tmp_path)
-    assert (tmp_path / MARKER).exists()
-
-
-def test_find_shell_slots_unlabelled_fence_prose_first_line_shell_later(monkeypatch):
-    # Any command-shaped line classifies an unlabelled fence (org -8 ruling, round 2).
-    monkeypatch.setattr(outside_text.shutil, "which", lambda _w: None)
-    text = _md('some heading text\nfrobctl "<value>"', "")
-    assert [(s.line, s.placeholder) for s in outside_text.find_shell_slots(text)] == [(5, "<value>")]
-
-
-def test_find_shell_slots_unlabelled_fence_only_unknown_command_is_a_slot(monkeypatch):
-    monkeypatch.setattr(outside_text.shutil, "which", lambda _w: None)
-    assert [s.placeholder for s in outside_text.find_shell_slots(
-        _md('frobctl "<value>"', ""))] == ["<value>"]
-
-
-@pytest.mark.parametrize("lang", ["text", "markdown", "json"])
-def test_find_shell_slots_labelled_non_shell_fence_not_scanned_as_shell(monkeypatch, lang):
-    monkeypatch.setattr(outside_text.shutil, "which", lambda _w: None)
-    assert outside_text.find_shell_slots(_md('frobctl "<value>"', lang)) == []
-
-
-# Grok round 2 A.F1: [[ ]], (( )) and { ...; } run what they hold.
-@pytest.mark.parametrize("cmd", ["[[ -f <file> ]]", "(( <n> > 1 ))", "{ frobctl <value>; }"])
-def test_find_shell_slots_compound_commands(monkeypatch, cmd):
-    monkeypatch.setattr(outside_text.shutil, "which",
-                        lambda w: "/usr/bin/" + w if w == "frobctl" else None)
-    assert len(outside_text.find_shell_slots(f"Run `{cmd}`.\n")) == 1
-    assert len(outside_text.find_shell_slots(_md(cmd, ""))) == 1
 
 
 # Grok round 2 A.F2: an invisible format character between < and the tag name.

@@ -14,8 +14,8 @@ Two separate jobs, and they must not be confused:
 
 2. **Handing text to a command** (`by_file`, `write_value`): the ONE pass-by-file form.
    The value is written to a file (by a skill with the Write tool, or by Python with
-   `write_value`) and the command reads it as `"$(cat <path>)"` inside double quotes,
-   the shape launch_swarm.review_command already uses. The text of a command
+   `write_value`) and the command reads it as `"$(cat -- <path>)"` inside double quotes
+   (in a template: exactly `"$(cat -- <file:NAME>)"`). The text of a command
    substitution inside double quotes is not parsed again by bash or zsh, so `$(`,
    backticks, quotes, newlines and end-marker lines in the file stay data.
    **Shell safety comes from this form, never from the sanitizer**: a cleaned value
@@ -24,10 +24,12 @@ Two separate jobs, and they must not be confused:
    the value counts against ARG_MAX (1048576 bytes on macOS), so a long body uses the
    tool's own `--*-file` flag where one exists.
 
-3. **The template check** (`find_shell_slots`, `find_end_markers`): every filled value
-   (placeholder) inside a shell command in a markdown template that is not in the
-   pass-by-file form, and every heredoc whose body a filled value can reach. S9's
-   template guard imports these. Reach is not decided here: every slot is flagged.
+3. **The template check** (`find_shell_slots`, `find_end_markers`): every blank inside code
+   in a markdown template that is not the exact form `"$(cat -- <file:NAME>)"`, and every
+   heredoc in code whose body holds a blank. Code is every fence (except a closed one
+   labelled text or markdown), indented code, HTML code and every inline span; the
+   boundary comes from markdown-it-py (CommonMark), with no shell parsing (Q201/Q202,
+   Nick 2026-12-14). S9's template guard imports these.
 
 4. `osascript_argv`: AppleScript with values passed as arguments, never in the script.
 5. `safe_filename`: a filename built from outside text (the rule gmail_attachments.safe_name copies).
@@ -43,7 +45,6 @@ from __future__ import annotations
 
 import re
 import shlex
-import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -160,229 +161,192 @@ def write_value(text: str, path: str | Path) -> Path:
 
 
 # ── 3. The template check ─────────────────────────────────────────────────────
+# Q201 redesign (Nick, 2026-12-14): one exact accepted form, matched as anchored text, and a
+# code/prose boundary taken from markdown structure (markdown-it-py, CommonMark). No shell
+# parsing: no command words, no quote state, no comments. Every code region counts as shell
+# unless it is a fence labelled text or markdown.
 
 @dataclass(frozen=True)
 class Slot:
     line: int          # 1-based line in the markdown text
-    placeholder: str   # the filled value as written, or the heredoc delimiter
-    context: str       # bare | double | single | heredoc-unquoted | heredoc-quoted
-    command: str       # the command line, stripped, cut to 200 characters
+    placeholder: str   # the blank as written, or the heredoc delimiter
+    context: str       # fence:<label> | fence | indented | inline | inline-unmatched | html
+    command: str       # the code line or span, stripped, cut to 200 characters
 
 
-_FENCE = re.compile(r"^\s*(```+|~~~+)\s*([\w+-]*)")
-_SHELL_LANGS = {"bash", "sh", "zsh", "shell", "console", "shell-session"}
-_CMD_START = re.compile(
-    r"^\s*(?:\$\s+)?(?:[A-Z_]+=\S*\s+)*(?:python3?|bash|zsh|sh|git|gh|cd|ls|grep|rg|cat|echo|"
-    r"printf|curl|npx|npm|node|for|while|if|find|sed|awk|mkdir|cp|mv|rm|touch|open|osascript|"
-    r"launchctl|codex|claude|jq|head|tail|wc|xargs|sort|diff|test|\[\s|\[\[\s|\(\(|export|source|\.\s|pbcopy|"
-    r"PYTHONIOENCODING|uv|pip|pytest|pdftotext|rendercv|tools/|\./|[\w./-]+\.(?:py|sh)\b|"
-    # an executable named by an absolute or home path: /usr/bin/grep, ~/.local/bin/x
-    r"(?:~|/)[\w.-]*/[\w./-]*\s)"
-)
-# <word ...> (not a redirect or <<), {x} / {{x}} (not ${...}), [CAPS WORDS], $ARGUMENTS,
-# and a quoted bare-caps word used as a value ("TASK").
-_PLACEHOLDER = re.compile(
-    r"(?<![<$\\])<(?![<\s=&])[A-Za-z][^<>\n]{0,60}?>(?!>)"
+# The one accepted form: a file the agent wrote, read inside double quotes. Exact text.
+FILE_FORM = re.compile(r'"\$\(cat -- <file:[a-z_]+>\)"')
+# A blank: <x>, {x}, {{x}}, [CAPS WORDS], $ARGUMENTS (Q205 a). Not $VAR, ${VAR}, <<EOF, <(x).
+BLANK = re.compile(
+    r"(?<!<)<[A-Za-z][^<>\n]{0,60}>"
     r"|(?<!\$)\{\{?[A-Za-z_][\w .|-]{0,40}?\}?\}"
     r"|\[[A-Z][A-Z0-9_ -]{2,40}\]"
     r"|\$\{?ARGUMENTS\b\}?"
-    # A quoted heredoc delimiter (<<'EOF') is not a value.
-    r"|(?<!<<['\"])(?<!<<-['\"])(?<!<< ['\"])(?<=[\"'])[A-Z][A-Z0-9_]{2,}(?=[\"'])"
 )
-_HEREDOC = re.compile(r"<<-?\s*(?:(['\"])([A-Za-z_][\w-]*)\1|\\([A-Za-z_][\w-]*)|([A-Za-z_][\w-]*))")
-# A markdown code span: a run of backticks, the text, the same run (CommonMark pairing).
-_INLINE = re.compile(r"(?<!`)(`+)(?!`)([^\n]+?)(?<!`)\1(?!`)")
-# Prose fences whose inline code spans can still hold a command (an output template).
-_PROSE_LANGS = {"markdown", "md", "text", "txt", ""}
-# The pass-by-file form: the placeholder is the whole path of "$(cat ...)" opened in double
-# quotes, or its leading root (<scratch>/x.txt). A placeholder later in the path
-# (/tmp/<path>, output/<company>/q.txt) is a filled value in the command and is flagged. The
-# accepted operand must be a path the agent or launcher generates, never outside text.
-_PASS_BY_FILE = re.compile(r"\"\$\(cat\s+(?:--\s+)?$")
-# The path operand of an existing --*-file flag.
-_FILE_FLAG = re.compile(r"--[\w-]*file(?:=|\s+)[\"']?$")
-_CTX = {"": "bare", "'": "single", '"': "double"}
-# A first word that is not on _CMD_START still starts a command when it is a shell builtin or
-# keyword, or an executable on PATH (eval, env sh -c, sudo, lpr), in any case. PATH differs by
-# machine, so it only ever adds slots: the machine-independent part is the fixed floor, the
-# builtins, the shell prefixes and the quoted-placeholder rule below (org -8 ruling, round 2).
-_FIRST_WORD = re.compile(r"^\s*(?:\$\s+)?(?:[A-Z_]+=\S*\s+)*([A-Za-z][\w.+-]*)\s")
-# Shell syntax that runs what follows it: a command substitution, a negation, a subshell, a
-# backtick substitution, a brace group, in any run. Stripped before the first-word test.
-_SHELL_PREFIX = re.compile(r"^(?:\s*(?:\$\(|\{\s|[(!`])\s*)+")
-_SHELL_BUILTINS = frozenset({
-    "alias", "builtin", "caffeinate", "case", "command", "coproc", "declare", "do", "doas",
-    "else", "env", "eval", "exec", "function", "let", "local", "nice", "nohup", "parallel",
-    "read", "script", "select", "set", "source", "su", "sudo", "then", "time", "timeout",
-    "trap", "typeset", "unset", "until", "watch", "xargs",
-})
+# Q206 b: a command that runs its argument (eval, source, a dot command, anything -c) runs the
+# file's text through the form, so the form is refused on a code line (or span) holding one.
+# Org -11 extended the list within the same class: a flag cluster ending in c (-lc, -ic),
+# xargs, and a pipe into an interpreter on the same line.
+_CONSUMER = re.compile(
+    r"(?<![\w./-])(?:eval|source|xargs)(?![\w./-])"
+    r"|(?:^|[\s;&|(])\.\s"
+    r"|\s-[A-Za-z]*c(?=\s)"
+    r"|\|\s*(?:sh|bash|zsh|python3?|node|perl|ruby)(?![\w./-])"
+)
+PROSE_LABELS = frozenset({"text", "markdown"})
+# Q204 b: an inline span outside a fence keeps its blanks when, with the blanks removed, it
+# holds no whitespace and none of these characters.
+_INLINE_SHELL_CHARS = re.compile(r"[\s$;|&()'\"`]")
+_HEREDOC = re.compile(r"<<(-?)\s*(?:(['\"])([A-Za-z_][\w-]*)\2|\\([A-Za-z_][\w-]*)|([A-Za-z_][\w-]*))")
+_HTML_CODE_OPEN = re.compile(r"<(?:code|pre)(?:\s[^>]*)?>", re.IGNORECASE)
+_HTML_CODE_CLOSE = re.compile(r"</(?:code|pre)\s*>", re.IGNORECASE)
+_PARSER = None
 
 
-def _quoted_placeholder(span: str) -> bool:
-    """A value placeholder (<x>, {x}, [X], $ARGUMENTS) inside quotes: shell-shaped whatever
-    the first word, so it is a command (fail closed). A quoted bare-caps word is not."""
-    for m in _PLACEHOLDER.finditer(span):
-        if m.group(0)[0] in "<{[$" and _quote_state(span[:m.start()], "") in ("'", '"'):
-            return True
-    return False
+def _parser():
+    """markdown-it-py, CommonMark. Imported here so the sanitizer works without it; the
+    check itself refuses to run without it (ImportError), never guesses."""
+    global _PARSER
+    if _PARSER is None:
+        from markdown_it import MarkdownIt
+        _PARSER = MarkdownIt("commonmark")
+    return _PARSER
 
 
-def _is_command(span: str) -> bool:
-    if _CMD_START.match(span):  # before the strip, so (( and [[ are seen whole
-        return True
-    p = _SHELL_PREFIX.match(span)
-    if p:
-        span = span[p.end():]
-    if _CMD_START.match(span) or _quoted_placeholder(span):
-        return True
-    m = _FIRST_WORD.match(span)
-    if not m:
+def _blanks(code: str) -> list[str]:
+    """Blanks in one code line or span, the exact form removed unless a consumer shares it."""
+    if not _CONSUMER.search(code):
+        code = FILE_FORM.sub("", code)
+    return [m.group(0) for m in BLANK.finditer(code)]
+
+
+def _closed(lines: list[str], tok) -> bool:
+    """A fence is closed when the last line of its range is a closing fence."""
+    if tok.map[1] - tok.map[0] < 2:
         return False
-    word = m.group(1)
-    # macOS file systems are usually case-insensitive, so LPR runs lpr: try both spellings.
-    return (word.lower() in _SHELL_BUILTINS or shutil.which(word) is not None
-            or shutil.which(word.lower()) is not None)
+    last = lines[tok.map[1] - 1].strip()
+    ch = tok.markup[0]
+    return len(last) >= len(tok.markup) and set(last) == {ch}
 
 
-def _quote_state(segment: str, state: str) -> str:
-    """Walk segment from quote state ('' / "'" / '"') and return the state at its end."""
-    i = 0
-    while i < len(segment):
-        c = segment[i]
-        if state == "'":
-            if c == "'":
-                state = ""
-        elif state == '"':
-            if c == "\\":
-                i += 1
-            elif c == '"':
-                state = ""
-        else:
-            if c == "\\":
-                i += 1
-            elif c in "'\"":
-                state = c
-        i += 1
-    return state
-
-
-def _comment_start(line: str, state: str) -> int:
-    """Index where an unquoted shell comment starts (a # at a word start), else len."""
-    i = 0
-    while i < len(line):
-        c = line[i]
-        if state == "'":
-            if c == "'":
-                state = ""
-        elif state == '"':
-            if c == "\\":
-                i += 1
-            elif c == '"':
-                state = ""
-        elif c == "\\":
-            i += 1
-        elif c in "'\"":
-            state = c
-        elif c == "#" and (i == 0 or line[i - 1] in " \t;&|("):
-            return i
-        i += 1
-    return len(line)
-
-
-def _scan_lines(lines: list[str], first: int, slots: list[Slot], marks: list[Slot]) -> None:
-    state = ""
-    heredoc = None  # (delim, quoted, opener_line, opener_command, body_has_placeholder)
-    for k, line in enumerate(lines):
+def _scan_block(code_lines: list[str], first: int, ctx: str, slots: list[Slot],
+                marks: list[Slot]) -> None:
+    heredoc = None  # (delim, strip_tabs, opener_line, opener_text, body_has_blank)
+    for k, line in enumerate(code_lines):
         ln = first + k
+        for b in _blanks(line):
+            slots.append(Slot(ln, b, ctx, line.strip()[:200]))
         if heredoc:
-            delim, quoted, opened, cmd, seen = heredoc
-            if line.strip() == delim:
+            delim, tabs, opened, cmd, seen = heredoc
+            # The shell closes only on the exact delimiter line; <<- also strips leading tabs.
+            if (line.lstrip("\t") if tabs else line) == delim:
                 if seen:
-                    marks.append(Slot(opened, delim, "heredoc-" + ("quoted" if quoted else "unquoted"), cmd))
+                    marks.append(Slot(opened, delim, ctx, cmd))
                 heredoc = None
-                continue
-            for m in _PLACEHOLDER.finditer(line):
-                seen = True
-                if not quoted:
-                    slots.append(Slot(ln, m.group(0), "heredoc-unquoted", line.strip()[:200]))
-            heredoc = (delim, quoted, opened, cmd, seen)
+            else:
+                heredoc = (delim, tabs, opened, cmd, seen or bool(_blanks(line)))
             continue
-        pos = 0
-        cut = _comment_start(line, state)
-        for m in _PLACEHOLDER.finditer(line):
-            if m.start() >= cut:
-                break  # a shell comment: the shell runs none of it
-            state = _quote_state(line[pos:m.start()], state)
-            pos = m.start()
-            prefix = line[:m.start()]
-            if _PASS_BY_FILE.search(prefix) or _FILE_FLAG.search(prefix):
-                continue
-            slots.append(Slot(ln, m.group(0), _CTX[state], line.strip()[:200]))
-        state = _quote_state(line[pos:cut], state)
-        hm = _HEREDOC.search(line[:cut])
+        hm = _HEREDOC.search(line)
         if hm:
-            delim = hm.group(2) or hm.group(3) or hm.group(4)
-            quoted = bool(hm.group(2) or hm.group(3))
-            heredoc = (delim, quoted, ln, line.strip()[:200], False)
+            heredoc = (hm.group(3) or hm.group(4) or hm.group(5), bool(hm.group(1)), ln,
+                       line.strip()[:200], False)
+    if heredoc and heredoc[4]:  # unclosed: the body runs to the end of the region
+        marks.append(Slot(heredoc[2], heredoc[0], ctx, heredoc[3]))
 
 
-def _scan_inline(line: str, ln: int, slots: list[Slot], marks: list[Slot]) -> None:
-    for m in _INLINE.finditer(line):
-        span = m.group(2).strip()
-        if len(span) >= 4 and _is_command(span) and (" " in span or _quoted_placeholder(span)):
-            _scan_lines([span], ln, slots, marks)
-            # An inline command that opens a heredoc: its body is filled outside the span,
-            # so the end marker is always reachable.
-            hm = _HEREDOC.search(span[:_comment_start(span, "")])
-            if hm:
-                marks.append(Slot(ln, hm.group(2) or hm.group(3) or hm.group(4),
-                                  "heredoc-inline", span[:200]))
+def _span_line(raw: str, start: int, span: str, cursor: int) -> tuple[int, int]:
+    """Line offset of a span inside a block's raw text, and the new search cursor."""
+    words = span.split()
+    pat = r"\s+".join(re.escape(w) for w in words) if words else re.escape(span)
+    m = re.compile(pat).search(raw, cursor)
+    if not m:
+        return start, cursor
+    return start + raw[:m.start()].count("\n"), m.end()
+
+
+def _scan_inline_span(span: str, ln: int, ctx: str, slots: list[Slot], marks: list[Slot]) -> None:
+    found = _blanks(span)
+    if found and _INLINE_SHELL_CHARS.search(BLANK.sub("", span)):
+        for b in found:
+            slots.append(Slot(ln, b, ctx, span.strip()[:200]))
+    hm = _HEREDOC.search(span)
+    if hm:  # the body is filled outside the span, so the end marker is always reachable
+        marks.append(Slot(ln, hm.group(3) or hm.group(4) or hm.group(5), ctx, span.strip()[:200]))
+
+
+def _scan_inline(tok, slots: list[Slot], marks: list[Slot]) -> None:
+    start = tok.map[0] + 1 if tok.map else 1
+    raw, cursor = tok.content, 0
+    html_code: list[str] | None = None
+    odd: list[str] | None = None  # prose after an unmatched backtick
+    for child in tok.children or []:
+        if odd is not None and child.type in ("text", "html_inline"):
+            odd.append(child.content)
+        if html_code is not None:
+            if child.type == "html_inline" and _HTML_CODE_CLOSE.fullmatch(child.content.strip()):
+                span = "".join(html_code)
+                ln, cursor = _span_line(raw, start, span, cursor)
+                _scan_inline_span(span, ln, "html", slots, marks)
+                html_code = None
+            else:
+                html_code.append(child.content)
+            continue
+        if child.type == "code_inline":
+            ln, cursor = _span_line(raw, start, child.content, cursor)
+            _scan_inline_span(child.content, ln, "inline", slots, marks)
+        elif child.type == "html_inline" and _HTML_CODE_OPEN.fullmatch(child.content.strip()):
+            html_code = []
+        elif child.type == "text" and "`" in child.content and odd is None:
+            # CommonMark leaves an unmatched backtick run as literal text; a model may read it
+            # as opening code, so blanks after it fail closed (org -11).
+            odd = [child.content[child.content.index("`"):]]
+    if odd:
+        rest = "".join(odd)
+        ln, cursor = _span_line(raw, start, rest, cursor)
+        for b in [m.group(0) for m in BLANK.finditer(rest)]:
+            slots.append(Slot(ln, b, "inline-unmatched", rest.strip()[:200]))
+    if html_code:  # an unclosed <code>: the rest of the block is code
+        span = "".join(html_code)
+        ln, cursor = _span_line(raw, start, span, cursor)
+        _scan_inline_span(span, ln, "html", slots, marks)
 
 
 def _scan(text: str) -> tuple[list[Slot], list[Slot]]:
     slots: list[Slot] = []
     marks: list[Slot] = []
     lines = text.split("\n")
-    i = 0
-    while i < len(lines):
-        fm = _FENCE.match(lines[i])
-        if fm:
-            fence, lang = fm.group(1), fm.group(2).lower()
-            j = i + 1
-            while j < len(lines) and not lines[j].strip().startswith(fence[:3]):
-                j += 1
-            body = lines[i + 1:j]
-            first = next((b for b in body if b.strip()), "")
-            if lang in _SHELL_LANGS or (lang == "" and any(_is_command(b) for b in body if b.strip())):
-                _scan_lines(body, i + 2, slots, marks)
-            elif lang in _PROSE_LANGS:
-                for k, bline in enumerate(body):
-                    _scan_inline(bline, i + 2 + k, slots, marks)
-            i = j + 1
-            continue
-        _scan_inline(lines[i], i + 1, slots, marks)
-        i += 1
+    for tok in _parser().parse(text):
+        if tok.type == "fence":
+            label = tok.info.strip().split()[0].lower() if tok.info.strip() else ""
+            if label in PROSE_LABELS and _closed(lines, tok):
+                continue  # prose fences may hold blanks, inline spans inside them too
+            ctx = f"fence:{label}" if label else "fence"
+            _scan_block(tok.content.split("\n"), tok.map[0] + 2, ctx, slots, marks)
+        elif tok.type == "code_block":
+            _scan_block(tok.content.split("\n"), tok.map[0] + 1, "indented", slots, marks)
+        elif tok.type == "html_block" and _HTML_CODE_OPEN.search(tok.content):
+            _scan_block(tok.content.split("\n"), tok.map[0] + 1, "html", slots, marks)
+        elif tok.type == "inline":
+            _scan_inline(tok, slots, marks)
     return slots, marks
 
 
 def find_shell_slots(text: str) -> list[Slot]:
-    """Every placeholder in a shell context of a markdown text (shell fences, unlabelled
-    fences with a command line, inline commands) that is not in the pass-by-file
-    form or the path of a --*-file flag. A span or unlabelled fence is a command when,
-    after any leading $( ! ( or backtick, its first word (any case) is a known tool, a
-    shell builtin or keyword, or an executable on PATH; or when it holds a placeholder
-    inside quotes, whatever the first word (fail closed). An unlabelled fence is a command
-    when ANY of its lines is (org -8 ruling, round 2); then every line is scanned. A
-    placeholder inside a path is flagged, including one after the root of a "$(cat ...)"
-    path. A quoted
-    heredoc body is not a slot (see find_end_markers); an unquoted one is."""
+    """Every blank inside code in a markdown text that is not the exact accepted form
+    "$(cat -- <file:NAME>)" (NAME lowercase letters and underscores). Code is every fenced
+    block (unless labelled text or markdown and closed), every indented code block, every
+    HTML <code> or <pre>, and every inline code span; an inline span outside a fence keeps
+    its blanks when, with them removed, it holds no whitespace and none of $ ; | & ( ) ' "
+    or a backtick. Blanks are <x>, {x}, {{x}}, [CAPS WORDS] and $ARGUMENTS. Raises
+    ImportError without markdown-it-py."""
     return _scan(text)[0]
 
 
 def find_end_markers(text: str) -> list[Slot]:
-    """Every heredoc in a shell context whose body holds a placeholder, quoted or not: a
-    filled line equal to the delimiter ends the document early and the shell runs the
-    rest. The Slot's placeholder is the delimiter and its line the opener's."""
+    """Every heredoc in code whose body holds a blank, quoted or not, closed or not: a filled
+    line equal to the delimiter ends the document early and the shell runs the rest. An
+    inline span that opens a heredoc is always listed, since its body is filled outside the
+    span. The Slot's placeholder is the delimiter and its line the opener's."""
     return _scan(text)[1]
 
 
