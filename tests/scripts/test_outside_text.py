@@ -1267,3 +1267,152 @@ def test_survivor_rows(name, text, want, marks):
     got = [(s.line, s.placeholder, s.context) for s in outside_text.find_shell_slots(text)]
     assert got == want
     assert [m.placeholder for m in outside_text.find_end_markers(text)] == marks
+
+
+# ── Q208 a (Nick, 2026-12-14): a file whose code redefines a command refuses every form ──
+# Codex 121426 F1 (P0): printf() { eval "$2"; } earlier in the template makes the allowed printf
+# line run the file. Fail closed per file: if any code region (any fence not a closed text or
+# markdown fence, an indented block, HTML code, an inline span) holds a function definition, an
+# alias, a PATH or zsh path assignment, enable, hash or zsh functions, no form in the file is
+# accepted. Plain text, no shell parsing.
+FORM_PRINTF = "printf '%s' \"$(cat -- <file:cmd>)\""
+FORM_TOOL = 'python3 tools/x.py "$(cat -- <file:cmd>)"'
+REDEFINES = [
+    # (id, definition, the allowed line it subverts)
+    ("fn_paren", 'printf() { eval "$2"; }', FORM_PRINTF),
+    ("fn_paren_space", 'printf () { eval "$2"; }', FORM_PRINTF),
+    ("fn_paren_inner_space", 'printf ( ) { eval "$2"; }', FORM_PRINTF),
+    ("fn_paren_next_line_brace", 'printf()\n{ eval "$2"; }', FORM_PRINTF),
+    ("fn_paren_subshell_body", 'printf() ( eval "$2" )', FORM_PRINTF),
+    ("fn_keyword", 'function printf { eval "$2"; }', FORM_PRINTF),
+    ("fn_keyword_paren", 'function printf() { eval "$2"; }', FORM_PRINTF),
+    ("fn_tool_name", 'tools/x.py() { eval "$1"; }', 'tools/x.py "$(cat -- <file:cmd>)"'),
+    ("fn_python3", 'python3() { eval "$2"; }', FORM_TOOL),
+    ("alias", "alias printf='eval'", FORM_PRINTF),
+    ("alias_python3", "alias python3='sh -c'", FORM_TOOL),
+    ("path_assign", "PATH=/tmp/x:$PATH", FORM_TOOL),
+    ("path_export", "export PATH=/tmp/x:$PATH", FORM_TOOL),
+    ("path_append", "PATH+=:/tmp/x", FORM_TOOL),
+    ("zsh_path_array", "path=(/tmp/x $path)", FORM_TOOL),
+    ("enable_n", "enable -n printf", FORM_PRINTF),
+    ("hash_p", "hash -p /tmp/x python3", FORM_TOOL),
+    ("zsh_hash_name", "hash python3=/tmp/x", FORM_TOOL),
+    ("zsh_functions_assoc", "functions[printf]='eval \"$2\"'", FORM_PRINTF),
+]
+
+
+def _two_fences(first: str, second: str, lang: str = "bash") -> str:
+    return f"Intro\n\n```{lang}\n{first}\n```\n\nThen\n\n```{lang}\n{second}\n```\n"
+
+
+@pytest.mark.parametrize("where", ["same_bash_fence", "same_unlabelled_fence", "earlier_fence",
+                                   "later_fence", "definition_inline", "definition_indented"])
+@pytest.mark.parametrize("name,definition,line", REDEFINES, ids=[r[0] for r in REDEFINES])
+def test_redefinition_anywhere_in_code_refuses_every_form(where, name, definition, line):
+    text = {
+        "same_bash_fence": _md(f"{definition}\n{line}"),
+        "same_unlabelled_fence": _md(f"{definition}\n{line}", ""),
+        "earlier_fence": _two_fences(definition, line),
+        "later_fence": _two_fences(line, definition),  # fail closed: the whole file counts
+        "definition_inline": "Setup: `" + definition.replace("\n", " ") + "` first.\n\n" + _md(line),
+        "definition_indented": "Setup:\n\n" + "\n".join("    " + d for d in definition.split("\n"))
+                               + "\n\n" + _md(line),
+    }[where]
+    assert "<file:cmd>" in _slots(text), f"{name} in {where}"
+
+
+@pytest.mark.parametrize("name,definition,line", REDEFINES, ids=[r[0] for r in REDEFINES])
+def test_redefinition_refuses_an_inline_form_too(name, definition, line):
+    text = _md(definition) + "\n" + _span(line)
+    assert "<file:cmd>" in _slots(text), name
+
+
+# Lookalikes that must stay accepted (org -12): the words outside code, or in a closed text or
+# markdown fence, redefine nothing.
+REDEFINE_LOOKALIKES = [
+    ("prose_fn_parens", "printf() is a function, and alias, PATH=, enable and hash -p are words here.\n\n"
+                        + _md(FORM_PRINTF)),
+    ("text_fence_fn", "Intro\n\n```text\nprintf() { eval \"$2\"; }\nalias printf='eval'\n```\n\n"
+                      + _md(FORM_PRINTF)),
+    ("markdown_fence_path", "Intro\n\n```markdown\nPATH=/tmp/x:$PATH\nhash -p /tmp/x python3\n```\n\n"
+                            + _md(FORM_TOOL)),
+    ("no_redefinition", _md("cd output\n" + FORM_TOOL)),
+    # Org -12 (13:4x): calls and bare words are not definitions.
+    ("call_mid_line", _md("rows = ws.scan_registry() if ok else []\n" + FORM_TOOL)),
+    ("call_mid_line_inline", "Run `x = f() + 1` first.\n\n" + _md(FORM_TOOL)),
+    ("bare_hash_equals", _md("echo hash=XXXXXXXX\n" + FORM_TOOL)),
+    ("word_function_in_code", _md("# this function of the tool reads a file\n" + FORM_TOOL)),
+    ("word_function_inline", "The `function` keyword is not used.\n\n" + _md(FORM_PRINTF)),
+    ("word_path_no_assign", _md("echo $PATH\n" + FORM_TOOL)),
+]
+
+
+@pytest.mark.parametrize("name,text", REDEFINE_LOOKALIKES, ids=[r[0] for r in REDEFINE_LOOKALIKES])
+def test_redefinition_lookalikes_stay_accepted(name, text):
+    assert _slots(text) == [], name
+
+
+@pytest.mark.parametrize("name,code", [
+    ("call_at_line_end", "rows = ws.scan_registry()"),
+    ("bare_name_parens_at_end", "printf()"),
+    ("function_name_at_end", "function printf"),
+], ids=["call_at_line_end", "bare_name_parens_at_end", "function_name_at_end"])
+def test_name_parens_at_line_end_is_read_as_a_definition(name, code):
+    """Org -12: NAME() at the end of a line may open a definition whose body is on the next line."""
+    assert "<file:cmd>" in _slots(_md(code + "\n" + FORM_TOOL)), name
+
+
+def test_redefinition_refuses_only_forms_already_accepted():
+    """A blank that is not the exact form is a slot whether or not the file redefines anything."""
+    text = _md('printf() { eval "$2"; }\ntools/x.py "<role>"')
+    assert _slots(text) == ["<role>"]
+
+
+# Controls for the starred rows: the redefinition really does make the allowed line run the file.
+CONTROLS = [
+    ("fn_paren", 'printf() { eval "$2"; }; printf \'%s\' "$(cat -- {f})"'),
+    ("fn_keyword", 'function printf {{ eval "$2"; }}; printf \'%s\' "$(cat -- {f})"'),
+]
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_control_alias_runs_the_file(tmp_path, shell):
+    """An alias takes effect on the next line read, so the control runs a script file (a -c
+    string is parsed whole in zsh before the alias exists)."""
+    mark = tmp_path / "MARK"
+    f = tmp_path / "v.txt"
+    f.write_text(f"touch {mark}")
+    script = tmp_path / "t.sh"
+    on = "shopt -s expand_aliases\n" if shell == "bash" else ""
+    script.write_text(f"{on}alias printf='eval'\nprintf \"$(cat -- {f})\"\n")
+    subprocess.run([shell, str(script)], cwd=tmp_path, capture_output=True, text=True, timeout=30)
+    assert mark.exists(), f"{shell} alias: control should execute"
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("name,template", CONTROLS, ids=[c[0] for c in CONTROLS])
+def test_control_redefinition_runs_the_file(tmp_path, shell, name, template):
+    mark = tmp_path / "MARK"
+    f = tmp_path / "v.txt"
+    f.write_text(f"touch {mark}")
+    command = template.replace("{f}", str(f))
+    command = command.replace("{{", "{").replace("}}", "}")
+    _run(shell, command, tmp_path)
+    assert mark.exists(), f"{shell} {name}: control should execute"
+
+
+@pytest.mark.skipif("bash" not in SHELLS, reason="bash only: zsh refuses a / in a function name")
+def test_control_tool_path_function_runs_the_file_in_bash(tmp_path):
+    mark = tmp_path / "MARK"
+    f = tmp_path / "v.txt"
+    f.write_text(f"touch {mark}")
+    _run("bash", f'tools/x.py() {{ eval "$1"; }}; tools/x.py "$(cat -- {f})"', tmp_path)
+    assert mark.exists(), "bash: control should execute"
+
+
+def test_redefinition_heredoc_body_form_is_an_end_marker():
+    """Pre-commit Codex 121426 Q208 F1: in a file that redefines a command, a form in a heredoc
+    body is not accepted, so the heredoc's end marker is reachable and listed."""
+    body = 'printf() { eval "$2"; }\ncat <<EOF\ntools/x.py "$(cat -- <file:cmd>)"\nEOF'
+    assert [m.placeholder for m in outside_text.find_end_markers(_md(body))] == ["EOF"]
+    assert [m.placeholder for m in outside_text.find_end_markers(_md(body.split("\n", 1)[1]))] == []

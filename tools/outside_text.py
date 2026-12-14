@@ -206,6 +206,21 @@ _TOOL_LINE = re.compile(_ALLOWED_PREFIX + r"(?:python3\s+)?tools/[\w-]+(?:/[\w-]
 # expansion ($[ ], ${x}, $x, $'..', $"..", $?), so a $ refuses the line.
 _LINE_REFUSED = re.compile(r"[|;&`()<>$\n\r]")
 PROSE_LABELS = frozenset({"text", "markdown"})
+# Q208 a (Nick, 2026-12-14; org -12 reading 13:4x): a file whose code, anywhere, redefines a
+# command can make an allowed printf or tools line run the file, so no form in that file is
+# accepted. Definitions, not calls: NAME() then { or ( or the end of the line (a brace on the next
+# line counts), "function NAME", alias, a PATH or zsh path assignment, enable, "hash -p", zsh
+# "hash NAME=", and zsh functions[...]=. Plain text over every code region.
+_NAME = r"[^\s()<>;&|'\"`$=]+"
+_REDEFINES = re.compile(
+    r"(?:^|[\s;&|{(])" + _NAME + r"\s*\(\s*\)\s*(?:[{(]|$)"
+    r"|\bfunction\s+" + _NAME + r"\s*(?:\(\s*\)\s*)?(?:[{(]|$)"
+    r"|\balias\s+\S"
+    r"|\b(?:PATH|path)\+?="
+    r"|\benable\s+\S"
+    r"|\bhash\s+(?:-\w*p|[^\s=-][^\s=]*=)"
+    r"|\bfunctions\s*\[[^\]]*\]\s*\+?=",
+    re.MULTILINE)
 # Q204 b: an inline span outside a fence keeps its blanks when, with the blanks removed, it
 # holds no whitespace and none of these characters.
 _INLINE_SHELL_CHARS = re.compile(r"[\s$;|&()'\"`]")
@@ -248,10 +263,11 @@ def _tool_ok(command: str) -> bool:
     return bool(_TOOL_LINE.match(BLANK.sub(" ", FILE_FORM.sub(_PATH_STOP, command))))
 
 
-def _blanks(code: str, before: list[str] | None = None, one_line: bool = True) -> list[str]:
+def _blanks(code: str, before: list[str] | None = None, one_line: bool = True,
+            allow: bool = True) -> list[str]:
     """Blanks in one code line or span; the exact form is removed only when _form_allowed and
     the span sits on one source line (a span across a line break can hold a second command)."""
-    if one_line and _form_allowed(code, before):
+    if allow and one_line and _form_allowed(code, before):
         code = FILE_FORM.sub("", code)
     return [m.group(0) for m in BLANK.finditer(code)]
 
@@ -265,11 +281,11 @@ def _closed(lines: list[str], tok) -> bool:
 
 
 def _scan_block(code_lines: list[str], first: int, ctx: str, slots: list[Slot],
-                marks: list[Slot]) -> None:
+                marks: list[Slot], allow: bool = True) -> None:
     heredoc = None  # (delim, strip_tabs, opener_line, opener_text, body_has_blank)
     for k, line in enumerate(code_lines):
         ln = first + k
-        for b in _blanks(line, code_lines[:k]):
+        for b in _blanks(line, code_lines[:k], allow=allow):
             slots.append(Slot(ln, b, ctx, line.strip()[:200]))
         if heredoc:
             delim, tabs, opened, cmd, seen = heredoc
@@ -279,7 +295,7 @@ def _scan_block(code_lines: list[str], first: int, ctx: str, slots: list[Slot],
                     marks.append(Slot(opened, delim, ctx, cmd))
                 heredoc = None
             else:
-                heredoc = (delim, tabs, opened, cmd, seen or bool(_blanks(line)))
+                heredoc = (delim, tabs, opened, cmd, seen or bool(_blanks(line, allow=allow)))
             continue
         hm = _HEREDOC.search(line)
         if hm:
@@ -301,8 +317,8 @@ def _span_line(raw: str, start: int, span: str, cursor: int) -> tuple[int, int, 
 
 
 def _scan_inline_span(span: str, ln: int, ctx: str, slots: list[Slot], marks: list[Slot],
-                      crosses: bool = False) -> None:
-    found = _blanks(span, one_line=not crosses)
+                      crosses: bool = False, allow: bool = True) -> None:
+    found = _blanks(span, one_line=not crosses, allow=allow)
     if found and _INLINE_SHELL_CHARS.search(BLANK.sub("", span)):
         for b in found:
             slots.append(Slot(ln, b, ctx, span.strip()[:200]))
@@ -311,7 +327,7 @@ def _scan_inline_span(span: str, ln: int, ctx: str, slots: list[Slot], marks: li
         marks.append(Slot(ln, hm.group(3) or hm.group(4) or hm.group(5), ctx, span.strip()[:200]))
 
 
-def _scan_inline(tok, slots: list[Slot], marks: list[Slot]) -> None:
+def _scan_inline(tok, slots: list[Slot], marks: list[Slot], allow: bool = True) -> None:
     start = tok.map[0] + 1 if tok.map else 1
     raw, cursor = tok.content, 0
     html_code: list[str] | None = None
@@ -323,7 +339,7 @@ def _scan_inline(tok, slots: list[Slot], marks: list[Slot]) -> None:
             if child.type == "html_inline" and _HTML_CODE_CLOSE.fullmatch(child.content.strip()):
                 span = "".join(html_code)
                 ln, cursor, crosses = _span_line(raw, start, span, cursor)
-                _scan_inline_span(span, ln, "html", slots, marks, crosses)
+                _scan_inline_span(span, ln, "html", slots, marks, crosses, allow)
                 html_code = None
             elif child.type in ("softbreak", "hardbreak"):
                 html_code.append("\n")  # a line break is whitespace for Q204 b
@@ -332,7 +348,7 @@ def _scan_inline(tok, slots: list[Slot], marks: list[Slot]) -> None:
             continue
         if child.type == "code_inline":
             ln, cursor, crosses = _span_line(raw, start, child.content, cursor)
-            _scan_inline_span(child.content, ln, "inline", slots, marks, crosses)
+            _scan_inline_span(child.content, ln, "inline", slots, marks, crosses, allow)
         elif child.type == "html_inline" and _HTML_CODE_OPEN.fullmatch(child.content.strip()):
             html_code = []
         elif child.type == "text" and "`" in child.content and odd is None:
@@ -347,29 +363,47 @@ def _scan_inline(tok, slots: list[Slot], marks: list[Slot]) -> None:
     if html_code:  # an unclosed <code>: the rest of the block is code
         span = "".join(html_code)
         ln, cursor, crosses = _span_line(raw, start, span, cursor)
-        _scan_inline_span(span, ln, "html", slots, marks, crosses)
+        _scan_inline_span(span, ln, "html", slots, marks, crosses, allow)
+
+
+def _code(tok, lines: list[str]) -> list[str]:
+    """The code text of one token, as _scan reads it: a fence unless a closed text or markdown
+    fence, an indented block, an HTML code block, and every inline span. An inline token holding
+    HTML or an unmatched backtick counts whole (fail closed)."""
+    if tok.type == "fence":
+        label = tok.info.strip().split()[0].lower() if tok.info.strip() else ""
+        return [] if label in PROSE_LABELS and _closed(lines, tok) else [tok.content]
+    if tok.type == "code_block" or (tok.type == "html_block" and _HTML_CODE_START.search(tok.content)):
+        return [tok.content]
+    children = tok.children or []
+    if any(c.type == "html_inline" or (c.type == "text" and "`" in c.content) for c in children):
+        return [tok.content]
+    return [c.content for c in children if c.type == "code_inline"]
 
 
 def _scan(text: str) -> tuple[list[Slot], list[Slot]]:
     slots: list[Slot] = []
     marks: list[Slot] = []
     lines = text.split("\n")
-    for tok in _parser().parse(text):
+    tokens = _parser().parse(text)
+    # Q208 a: one redefinition anywhere in the file's code and no form in it is accepted.
+    allow = not any(_REDEFINES.search(FILE_FORM.sub(" ", c)) for t in tokens for c in _code(t, lines))
+    for tok in tokens:
         if tok.type == "fence":
             label = tok.info.strip().split()[0].lower() if tok.info.strip() else ""
             if label in PROSE_LABELS and _closed(lines, tok):
                 continue  # prose fences may hold blanks, inline spans inside them too
             ctx = f"fence:{label}" if label else "fence"
-            _scan_block(tok.content.split("\n"), tok.map[0] + 2, ctx, slots, marks)
+            _scan_block(tok.content.split("\n"), tok.map[0] + 2, ctx, slots, marks, allow)
         elif tok.type == "code_block":
-            _scan_block(tok.content.split("\n"), tok.map[0] + 1, "indented", slots, marks)
+            _scan_block(tok.content.split("\n"), tok.map[0] + 1, "indented", slots, marks, allow)
         elif tok.type == "html_block" and _HTML_CODE_START.search(tok.content):
             # An opening <pre>/<code> tag is not a blank: only its "<" is blanked, so newlines
             # inside the tag and any blank in its attributes stay where they were.
             body = _HTML_CODE_OPEN.sub(lambda m: " " + m.group(0)[1:], tok.content)
-            _scan_block(body.split("\n"), tok.map[0] + 1, "html", slots, marks)
+            _scan_block(body.split("\n"), tok.map[0] + 1, "html", slots, marks, allow)
         else:  # inline tokens; every other token type has no children, so this is a no-op
-            _scan_inline(tok, slots, marks)
+            _scan_inline(tok, slots, marks, allow)
     return slots, marks
 
 
