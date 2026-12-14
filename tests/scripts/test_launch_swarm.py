@@ -2451,6 +2451,11 @@ FENCE_ROWS = [
     ("fence left open to the end", f"```\n{_CARRY}", False),
     ("tilde inside a backtick fence does not close it", f"```\n~~~\n{_CARRY}~~~\n```\n", False),
     ("shorter run does not close a longer fence", f"````\n```\n{_CARRY}````\n", False),
+    # Codex P0 / Grok P1 on c2b5e3de: a fenced heading must not open a section of its own.
+    ("fenced section heading", f"```\n### S2: example\n{_CARRY}```\n", False),
+    ("fenced L-section heading, tilde", f"~~~\n### L3: example | moves: speed\n{_CARRY}~~~\n", False),
+    ("fenced h2 and section heading", f"```\n## Sections\n### S2: example\n{_CARRY}```\n", False),
+    ("fenced section heading left open", f"```\n### S2: example\n{_CARRY}", False),
     ("line after a closed fence", f"```\nexample\n```\n{_CARRY}", True),
     ("no fence", _CARRY, True),
 ]
@@ -2487,3 +2492,31 @@ def test_a_fenced_carries_line_does_not_carry_in_a_launched_brief(tmp_path, name
 def test_carried_todos_skips_fenced_lines(name, block, carried):
     got = ls.carried_todos(_fence_brief(block))
     assert (P0_TASK in got) is carried and got.get(BATCH_TASK) == ["S1"], got
+
+
+# The section split itself (parse_brief) ignores heading-shaped lines inside a fence, so every
+# parse_brief reader sees the same sections (Codex P0 on c2b5e3de, ruled fixed at the source).
+
+@pytest.mark.parametrize("block", [
+    "```\n### S2: example\n- **Owns:** `tools/example.py`\n```\n",
+    "~~~\n### S2: example\n~~~\n",
+    "```\n## Org work\n```\n",                      # a fenced h2 must not end the Sections block
+    "```\n## Sections\n### S2: example\n```\n",
+])
+def test_parse_brief_ignores_fenced_headings_inside_a_section(block):
+    b = ls.parse_brief(_with_block(filled_template(), block))
+    assert [s.id for s in b.sections] == ["S1"]
+    assert b.sections[0].log_file and b.sections[0].done_when   # fields after the block still read
+    assert b.headings == ls.parse_brief(filled_template()).headings
+
+
+def test_a_fenced_sections_example_before_the_real_sections_is_not_the_sections_block(tmp_path):
+    """A fenced '## Sections' example higher in the brief must not stand in for the real one."""
+    example = f"```\n## Sections\n### S7: example\n{_CARRY}```\n"
+    text = _carrying(filled_template(), BATCH_TASK).replace(
+        "## Ranked backlog\n", "## Ranked backlog\n" + example, 1)
+    assert [s.id for s in ls.parse_brief(text).sections] == ["S1"]
+    assert P0_TASK not in ls.carried_todos(text)
+    _case_1212(tmp_path)
+    hits = _unowned(ls.brief_check(write_brief(_swarm_dir(tmp_path, "swarm-121326"), text), org="proj-org"))
+    assert len(hits) == 1 and P0_TASK in hits[0], hits

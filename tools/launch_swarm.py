@@ -237,13 +237,26 @@ def _field(body: str, name: str) -> str | None:
     return m.group(1).strip() if m and m.group(1).strip() else None
 
 
+def _blank_fenced(text: str) -> str:
+    """`text` with every line inside a code fence blanked to spaces, same length, so a match
+    found here slices the original at the same offsets. A heading-shaped line in a fenced
+    example is not a heading (Codex P0 on c2b5e3de: a fenced '### S2:' opened a section whose
+    carry line counted). Where a fence starts and ends is context_file_audit's one CommonMark
+    definition, imported; an unclosed fence runs to the end of the text."""
+    from context_file_audit import _fence_mask  # noqa: PLC0415  one definition of a fence
+    lines = text.split("\n")
+    mask, _ = _fence_mask(lines)
+    return "\n".join(" " * len(line) if fenced else line for line, fenced in zip(lines, mask))
+
+
 def _h2_block(text: str, heading: str) -> str:
-    m = re.search(rf"^## {re.escape(heading)}\s*$", text, re.M)
+    """The text under '## <heading>' up to the next '## ', with headings inside fences ignored."""
+    plain = _blank_fenced(text)
+    m = re.search(rf"^## {re.escape(heading)}\s*$", plain, re.M)
     if not m:
         return ""
-    rest = text[m.end():]
-    n = re.search(r"^## ", rest, re.M)
-    return rest[: n.start()] if n else rest
+    n = re.search(r"^## ", plain[m.end():], re.M)
+    return text[m.end(): m.end() + n.start()] if n else text[m.end():]
 
 
 def parse_brief(text: str) -> Brief:
@@ -253,10 +266,11 @@ def parse_brief(text: str) -> Brief:
     needs = re.search(rf"^({needs_labels_re()}): `([^`]+)`", text, re.M)
     head = text.split("\n## ", 1)[0]   # run-level lines sit above the first heading
     job = re.search(rf"^{re.escape(JOB_OUTPUT_FIELD)}:[ \t]*(.*)$", head, re.M)
-    headings = re.findall(r"^## (.+?)\s*$", text, re.M)
+    headings = re.findall(r"^## (.+?)\s*$", _blank_fenced(text), re.M)
     sections_block = _h2_block(text, "Sections")
     sections = []
-    matches = list(SECTION_RE.finditer(sections_block))
+    # Split on the blanked copy (same offsets), so a fenced '### S<n>:' never opens a section.
+    matches = list(SECTION_RE.finditer(_blank_fenced(sections_block)))
     for i, m in enumerate(matches):
         body = sections_block[m.end(): matches[i + 1].start() if i + 1 < len(matches) else len(sections_block)]
         head = m.group(2)
@@ -796,16 +810,11 @@ NEXT_BATCH_RE = re.compile(r"next\s+overnight\s+batch", re.I)
 
 def carried_todos(text: str) -> dict:
     """{task text: [section ids]} from a brief's '- **Carries to-do:**' lines. A line inside a
-    code fence is an example, not a carrier (Codex r3 F1); where a fence starts and ends is
-    context_file_audit's one CommonMark definition, imported, so an unclosed fence runs to the
-    end of the section."""
-    from context_file_audit import _fence_mask  # noqa: PLC0415  one definition of a fence
+    code fence is an example, not a carrier (Codex r3 F1): _blank_fenced, the same fence rule
+    parse_brief splits sections with, so an unclosed fence runs to the end of the section."""
     out = {}
     for s in parse_brief(text).sections:
-        lines = s.body.split("\n")
-        mask, _ = _fence_mask(lines)
-        unfenced = "\n".join(line for line, fenced in zip(lines, mask) if not fenced)
-        for value in _CARRIES_TODO_LINE_RE.findall(unfenced):
+        for value in _CARRIES_TODO_LINE_RE.findall(_blank_fenced(s.body)):
             # An empty line is kept as "", which names no open to-do and so refuses (fail closed).
             out.setdefault(value.strip(), []).append(s.id)
     return out
