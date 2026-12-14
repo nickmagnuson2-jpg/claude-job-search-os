@@ -478,6 +478,10 @@ class SealedResult:
     typed_total: int
     excluded: int
     touches_by_class: dict
+    # uuids of the excluded typed turns, no text. A resumed or forked session copies history
+    # under the same uuids into a file whose own scan may not seal them, so a caller that
+    # reads several files drops these uuids from all of them.
+    excluded_uuids: list = field(default_factory=list)
 
 
 def nick_messages(path: Path, sealed_config: Path | None = None, window: int = SEALED_WINDOW,
@@ -487,16 +491,18 @@ def nick_messages(path: Path, sealed_config: Path | None = None, window: int = S
     into the result."""
     scan = scan_sealed(path, sealed_markers(sealed_config), window, is_typed)
     want = {n for n in scan.typed_lines if not scan.sealed(n)}
-    kept = []
+    kept, excluded_uuids, typed = [], [], set(scan.typed_lines)
     with open(path, errors="replace") as f:
         for n, raw in enumerate(f, 1):
             if n not in want:
+                if n in typed:
+                    excluded_uuids.append(json.loads(raw).get("uuid"))
                 continue
             d = json.loads(raw)
             kept.append({"uuid": d.get("uuid"), "ts": d.get("timestamp"),
                          "text": _text_of((d.get("message") or {}).get("content")), "line": n})
     return SealedResult(kept, len(scan.typed_lines), len(scan.typed_lines) - len(kept),
-                        scan.touches_by_class)
+                        scan.touches_by_class, excluded_uuids)
 
 
 def sealed_text(text: str, meetings_config: dict | None, sealed_config: Path | None = None,

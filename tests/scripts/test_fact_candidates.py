@@ -116,7 +116,7 @@ def test_messages_drops_short_and_early_and_keeps_loader_exclusions(monkeypatch,
     def fake(path, is_typed=None):
         assert is_typed is fc.is_operator_typed
         return SimpleNamespace(kept=kept[path.stem], typed_total=len(kept[path.stem]) + 2,
-                               excluded=2, touches_by_class={"sibling": 1})
+                               excluded=2, touches_by_class={"sibling": 1}, excluded_uuids=[])
     monkeypatch.setattr(fc.run_metrics, "nick_messages", fake)
     rows, summary = fc.collect_messages([tmp_path], "2026-02-01", 15)
     assert [(r["session"], r["line"], r["uuid"]) for r in rows] == [("s1", 3, "c")]
@@ -180,7 +180,8 @@ def test_messages_measures_length_after_cleaning(monkeypatch, tmp_path):
              "text": "ok<system-reminder>" + "z" * 50 + "</system-reminder>"}]
     monkeypatch.setattr(fc.run_metrics, "nick_messages",
                         lambda p, is_typed=None: SimpleNamespace(kept=kept, typed_total=1,
-                                                                 excluded=0, touches_by_class={}),
+                                                                 excluded=0, touches_by_class={},
+                                                                 excluded_uuids=[]),
                         )
     rows, summary = fc.collect_messages([tmp_path], None, 15)
     assert rows == [] and summary["excluded"]["under_15_chars"] == 1
@@ -298,8 +299,27 @@ def test_cli_requests_writes_one_line_per_message(tmp_path, capsys):
     assert [r["custom_id"] for r in rows] == ["abcd1234_u-1", "m2"]
     assert rows[0]["params"]["model"] == "model-x"
     assert json.loads(capsys.readouterr().out) == {
-        "requests": 2, "model": "model-x", "instruction_chars": len(fc.INSTRUCTIONS),
-        "message_chars": 2 * len(MSG["text"])}
+        "requests": 2, "model": "model-x", "max_tokens": fc.MAX_TOKENS,
+        "instruction_chars": len(fc.INSTRUCTIONS), "message_chars": 2 * len(MSG["text"])}
+    assert rows[0]["params"]["max_tokens"] == fc.MAX_TOKENS > 1024
+
+
+def test_cli_requests_takes_max_tokens(tmp_path, capsys):
+    msgs, out = _jsonl(tmp_path / "m.jsonl", [MSG]), tmp_path / "r.jsonl"
+    assert fc.main(["requests", "--messages", str(msgs), "--model", "m", "--out", str(out),
+                    "--max-tokens", "8000"]) == 0
+    assert fc._read_jsonl(out)[0]["params"]["max_tokens"] == 8000
+    assert json.loads(capsys.readouterr().out)["max_tokens"] == 8000
+
+
+def test_a_reply_cut_off_at_the_cap_is_counted_as_truncated():
+    """Review finding 3: a cut-off reply was counted as unparseable, hiding the cause."""
+    res = _result(MSG["mid"], '[{"type": "NONE"}]')
+    res["result"]["message"]["stop_reason"] = "max_tokens"
+    cands, counts = fc.candidates_from([res], {MSG["mid"]: MSG})
+    assert cands == [] and counts == {"truncated_reply": 1}
+    res["result"]["message"]["stop_reason"] = "end_turn"
+    assert fc.candidates_from([res], {MSG["mid"]: MSG})[1] == {"kept_NONE": 1}
 
 
 def test_cli_parse_then_score(tmp_path, capsys):
@@ -433,3 +453,61 @@ def test_the_script_runs_from_any_folder_and_returns_its_exit_code(tmp_path):
             "m = u.module_from_spec(s); s.loader.exec_module(m); print(m.SOURCE_RANK)" % str(tool))
     run = subprocess.run([sys.executable, "-c", load], cwd=tmp_path, capture_output=True, text=True)
     assert run.stdout.strip() == fc.SOURCE_RANK, run.stderr
+
+
+# ---------------------------------------------------------------- resumed and forked sessions
+
+def _session_with_subagent_touch(folder, stem):
+    """Turns 0..11; a subagent of this session reads the sealed set during turn 6, so only
+    the subagent file, under `<stem>/`, shows the touch."""
+    marker = dict(fc.run_metrics.sealed_markers())["sibling"]
+    rows = [_line(i, f"Placeholder statement number {i}, long enough.") for i in range(12)]
+    _jsonl(folder / f"{stem}.jsonl", rows)
+    (folder / stem).mkdir()
+    _jsonl(folder / stem / "agent-1.jsonl", [{"type": "assistant", "timestamp": "2026-03-01T00:06:30Z",
+        "message": {"content": [{"type": "tool_use", "name": "Read",
+                                 "input": {"file_path": f"/x/{marker}/note.md"}}]}}])
+    return rows
+
+
+@pytest.mark.parametrize("copy_stem", ["00000000-copy", "ffffffff-copy"])
+def test_a_turn_sealed_in_the_original_is_not_kept_from_a_copy(tmp_path, copy_stem):
+    """Review finding 1: the copy has no subagent folder, so its own scan seals nothing.
+    Either sort order must still drop turns 1 to 11."""
+    rows = _session_with_subagent_touch(tmp_path, "abcdef12-orig")
+    _jsonl(tmp_path / f"{copy_stem}.jsonl", rows)
+    got, summary = fc.collect_messages([tmp_path], None, 15)
+    assert [r["uuid"] for r in got] == ["u-0"]
+    assert summary["excluded"]["sealed_in_another_copy"] == 11
+
+
+def test_scoring_does_not_depend_on_which_copy_of_a_message_sorted_first(tmp_path):
+    """Review finding 2: adding a copy that sorts first renamed every mid, so gold drawn
+    before the copy existed matched nothing."""
+    rows = [_line(i, f"Placeholder statement number {i}, long enough.") for i in range(3)]
+    _jsonl(tmp_path / "c3aaaaaa-orig.jsonl", rows)
+    before, _ = fc.collect_messages([tmp_path], None, 15)
+    _jsonl(tmp_path / "5abbbbbb-copy.jsonl", rows)
+    after, _ = fc.collect_messages([tmp_path], None, 15)
+    assert before[0]["mid"] != after[0]["mid"]
+    as_records = lambda ms: [{"type": "story", "mid": m["mid"], "value": m["text"],
+                              "source_span": m["text"]} for m in ms]
+    s = fc.score(as_records(before), as_records(after))
+    assert (s["matched"], s["f1"]) == (3, 1.0)
+
+
+def test_match_key_is_the_uuid():
+    assert fc.match_key("abcd1234:u-1") == fc.match_key("ffff0000:u-1") == "u-1"
+    assert fc.match_key("m1") == "m1"
+
+
+def test_a_turn_without_a_uuid_is_never_kept(tmp_path):
+    """Codex review F1 (2026-12-14): an excluded turn with no uuid could not be matched to its
+    copy in another file, so a copy without the touch was kept."""
+    rows = _session_with_subagent_touch(tmp_path, "abcdef12-orig")
+    rows[7].pop("uuid")
+    _jsonl(tmp_path / "abcdef12-orig.jsonl", rows)
+    _jsonl(tmp_path / "ffffffff-copy.jsonl", rows)
+    got, summary = fc.collect_messages([tmp_path], None, 15)
+    assert [r["uuid"] for r in got] == ["u-0"]
+    assert summary["excluded"]["no_uuid"] == 1

@@ -47,6 +47,7 @@ FIELDS = ("type", "subject", "attribute", "value", "form", "source_span", "valid
           "supersedes")
 MIN_CHARS = 15
 MATCH_THRESHOLD = 0.35
+MAX_TOKENS = 4096   # a 1024 cap cut off fact-dense replies, which then lost every record
 # NONE has no content; SENSITIVE is blank by design, so it can never match. Both are left out
 # of precision and recall, and score() reports how many there were (Fable r1 F1).
 UNSCORED = ("NONE", "SENSITIVE", None)
@@ -104,7 +105,7 @@ def custom_id(mid: str) -> str:
     return cid
 
 
-def build_request(msg: dict, model: str, max_tokens: int = 1024) -> dict:
+def build_request(msg: dict, model: str, max_tokens: int = MAX_TOKENS) -> dict:
     return {
         "custom_id": custom_id(msg["mid"]),
         "params": {
@@ -171,7 +172,11 @@ def candidates_from(results: list[dict], messages: dict[str, dict]) -> tuple[lis
         if body.get("type") != "succeeded":
             counts["request_" + str(body.get("type"))] += 1
             continue
-        content = (body.get("message") or {}).get("content") or []
+        reply = body.get("message") or {}
+        if reply.get("stop_reason") == "max_tokens":
+            counts["truncated_reply"] += 1     # re-request with a larger --max-tokens
+            continue
+        content = reply.get("content") or []
         text = "".join(b.get("text", "") for b in content if isinstance(b, dict))
         recs = parse_model_text(text)
         if recs is None:
@@ -215,10 +220,18 @@ def similarity(x: dict, y: dict) -> float:
     return max(_jac(key(x), key(y)), span)
 
 
+def match_key(mid) -> str:
+    """The message uuid in a `mid`. The session-file prefix names whichever copy of a message
+    sorted first, which changes when a resumed or forked session is added, so pairing on it
+    would turn identical extractions into misses."""
+    return str(mid).rsplit(":", 1)[-1]
+
+
 def match(gold: list[dict], cand: list[dict], threshold: float = MATCH_THRESHOLD):
-    """Greedy one-to-one pairing within each message. Both sides are keyed by `mid`
-    (<session-file prefix>:<message uuid>, the id parse emits and the gold set carries).
-    A row without `mid` is an error, never a silent non-match (Codex r1 F1)."""
+    """Greedy one-to-one pairing within each message. Both sides carry `mid`
+    (<session-file prefix>:<message uuid>, the id parse emits and the gold set carries) and
+    are paired on its uuid (match_key). A row without `mid` is an error, never a silent
+    non-match (Codex r1 F1)."""
     def by_msg(rows):
         d = collections.defaultdict(list)
         for r in rows:
@@ -226,7 +239,7 @@ def match(gold: list[dict], cand: list[dict], threshold: float = MATCH_THRESHOLD
                 continue
             if not r.get("mid"):
                 raise ValueError(f"record without mid: {sorted(r)[:6]}")
-            d[str(r["mid"])].append(r)
+            d[match_key(r["mid"])].append(r)
         return d
     G, C = by_msg(gold), by_msg(cand)
     pairs = []
@@ -319,29 +332,41 @@ def collect_messages(transcript_dirs: list[Path], since: str | None, min_chars: 
     """Typed operator messages with the sealed filter applied by run_metrics.
     Returns (rows, summary)."""
     rows, excluded, touches = [], collections.Counter(), collections.Counter()
-    typed_total, seen = 0, set()
+    typed_total, seen, sealed, loaded = 0, set(), set(), []
+    # Pass 1: every file's sealed scan. A resumed or forked session copies history under the
+    # same uuids into a file whose own scan need not seal them (a subagent's read is found only
+    # beside the original file), so a uuid sealed in ANY file is dropped from all of them.
     for d in transcript_dirs:
         for path in sorted(Path(d).glob("*.jsonl")):
             res = run_metrics.nick_messages(path, is_typed=is_operator_typed)
             typed_total += res.typed_total
             excluded["sealed_window"] += res.excluded
             touches.update(res.touches_by_class)
-            for m in res.kept:
-                if m["uuid"] in seen:          # resumed/forked sessions copy history
-                    excluded["duplicate_uuid"] += 1
-                    continue
-                seen.add(m["uuid"])
-                text = clean_text(m["text"])
-                date = str(m.get("ts") or "")[:10]
-                if since and date < since:
-                    excluded["before_since"] += 1
-                    continue
-                if len(text) < min_chars:
-                    excluded[f"under_{min_chars}_chars"] += 1
-                    continue
-                rows.append({"mid": f"{path.stem[:8]}:{m['uuid']}", "session": path.stem,
-                             "line": m.get("line"), "uuid": m["uuid"], "date": date,
-                             "text": text})
+            sealed.update(u for u in res.excluded_uuids if u)
+            loaded.append((path, res.kept))
+    for path, kept in loaded:
+        for m in kept:
+            if not m["uuid"]:              # no id to carry an exclusion across copies: fail closed
+                excluded["no_uuid"] += 1
+                continue
+            if m["uuid"] in sealed:
+                excluded["sealed_in_another_copy"] += 1
+                continue
+            if m["uuid"] in seen:          # resumed/forked sessions copy history
+                excluded["duplicate_uuid"] += 1
+                continue
+            seen.add(m["uuid"])
+            text = clean_text(m["text"])
+            date = str(m.get("ts") or "")[:10]
+            if since and date < since:
+                excluded["before_since"] += 1
+                continue
+            if len(text) < min_chars:
+                excluded[f"under_{min_chars}_chars"] += 1
+                continue
+            rows.append({"mid": f"{path.stem[:8]}:{m['uuid']}", "session": path.stem,
+                         "line": m.get("line"), "uuid": m["uuid"], "date": date,
+                         "text": text})
     return rows, {"typed_total": typed_total, "kept": len(rows),
                   "excluded": dict(excluded), "sealed_touches_by_class": dict(touches)}
 
@@ -369,6 +394,7 @@ def main(argv=None) -> int:
     b.add_argument("--messages", type=Path, required=True)
     b.add_argument("--model", required=True)
     b.add_argument("--out", type=Path, required=True)
+    b.add_argument("--max-tokens", type=int, default=MAX_TOKENS)
     c = sub.add_parser("parse")
     c.add_argument("--messages", type=Path, required=True)
     c.add_argument("--results", type=Path, required=True)
@@ -396,8 +422,8 @@ def main(argv=None) -> int:
         print(json.dumps(summary, indent=1))
     elif args.cmd == "requests":
         msgs = _read_jsonl(args.messages)
-        n = _write_jsonl(args.out, (build_request(m, args.model) for m in msgs))
-        print(json.dumps({"requests": n, "model": args.model,
+        n = _write_jsonl(args.out, (build_request(m, args.model, args.max_tokens) for m in msgs))
+        print(json.dumps({"requests": n, "model": args.model, "max_tokens": args.max_tokens,
                           "instruction_chars": len(INSTRUCTIONS),
                           "message_chars": sum(len(m["text"]) for m in msgs)}, indent=1))
     else:  # parse
