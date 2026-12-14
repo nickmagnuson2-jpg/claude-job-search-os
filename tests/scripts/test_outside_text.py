@@ -519,9 +519,10 @@ def test_find_shell_slots_builtin_needs_no_path(monkeypatch, word):
 
 
 def test_find_shell_slots_floor_is_not_everything(monkeypatch):
-    # With PATH empty, an unknown lowercase first word is still prose.
+    # With PATH empty, an unknown first word with an UNQUOTED placeholder is still prose.
+    # (A quoted one fails closed since round 2, org -8 ruling: see UNKNOWN_FIRST_WORD.)
     monkeypatch.setattr(outside_text.shutil, "which", lambda _w: None)
-    assert outside_text.find_shell_slots('Run `frob "<value>"`.\n') == []
+    assert outside_text.find_shell_slots('Run `frob <value>`.\n') == []
 
 
 # Round 1 P0-2: a placeholder later in a pass-by-file path is a filled value in the command.
@@ -695,3 +696,150 @@ def test_find_shell_slots_adjacent_fences():
     # A fence right after another fence is still read as a fence.
     text = '```bash\necho ok\n```\n```bash\nx.py "<name>"\n```\n'
     assert [(s.line, s.placeholder) for s in outside_text.find_shell_slots(text)] == [(5, "<name>")]
+
+
+# ── Round 2 (org -8 ruling, 2026-12-13): shell prefixes, any-case first word, fail closed ──
+# Each span runs its filled value in bash and zsh, so each must be a slot with PATH empty.
+SHELL_PREFIX = [
+    ("dollar_paren", '$(printf %s "<value>")'),
+    ("bang", '! printf %s "<value>"'),
+    ("subshell", '(printf %s "<value>")'),
+    ("backtick", '`printf %s "<value>"`'),
+    ("dollar_paren_space", '$( printf %s "<value>" )'),
+    ("nested_prefix", '! $(printf %s "<value>")'),
+    ("dollar_paren_unknown", '$(frobctl "<value>")'),
+]
+
+
+def _span(cmd: str) -> str:
+    # A span holding a backtick needs a double-backtick fence with padding (CommonMark).
+    return f"Run `` {cmd} ``.\n" if "`" in cmd else f"Run `{cmd}`.\n"
+
+
+@pytest.mark.parametrize("name,cmd", SHELL_PREFIX, ids=[s[0] for s in SHELL_PREFIX])
+def test_find_shell_slots_shell_prefix_inline(monkeypatch, name, cmd):
+    monkeypatch.setattr(outside_text.shutil, "which", lambda _w: None)
+    assert [s.placeholder for s in outside_text.find_shell_slots(_span(cmd))] == ["<value>"]
+
+
+@pytest.mark.parametrize("name,cmd", SHELL_PREFIX, ids=[s[0] for s in SHELL_PREFIX])
+def test_find_shell_slots_shell_prefix_unlabelled_fence(monkeypatch, name, cmd):
+    monkeypatch.setattr(outside_text.shutil, "which", lambda _w: None)
+    assert [s.placeholder for s in outside_text.find_shell_slots(_md(cmd, ""))] == ["<value>"]
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("name,cmd", [s for s in SHELL_PREFIX if "frobctl" not in s[1]],
+                         ids=[s[0] for s in SHELL_PREFIX if "frobctl" not in s[1]])
+def test_shell_prefix_forms_do_run_a_filled_value(tmp_path, shell, name, cmd):
+    """Control: each prefix form really runs a filled value, so missing it is a hole."""
+    filled = cmd.replace("<value>", f"$(touch {MARKER})")
+    _run(shell, filled, tmp_path)
+    assert (tmp_path / MARKER).exists()
+
+
+# A first word that is neither on the floor list nor on PATH, in any case.
+UNKNOWN_FIRST_WORD = [
+    ("unknown_lower_double", 'frobctl "<value>"', "<value>"),
+    ("unknown_lower_single", "frobctl '<value>'", "<value>"),
+    ("unknown_hyphen", 'custom-tool "<value>"', "<value>"),
+    ("upper_first", 'Frobctl "<value>"', "<value>"),
+    ("all_caps", 'FROB "<value>"', "<value>"),
+    ("brace_placeholder", 'frobctl "{value}"', "{value}"),
+    ("bracket_placeholder", 'frobctl "[VALUE]"', "[VALUE]"),
+    ("env_assignment", 'FROB_OK="<value>"', "<value>"),
+    ("mid_quote", 'frobctl --name="x <value>"', "<value>"),
+]
+
+
+@pytest.mark.parametrize("name,cmd,ph", UNKNOWN_FIRST_WORD, ids=[u[0] for u in UNKNOWN_FIRST_WORD])
+def test_find_shell_slots_quoted_placeholder_fails_closed_inline(monkeypatch, name, cmd, ph):
+    monkeypatch.setattr(outside_text.shutil, "which", lambda _w: None)
+    assert [s.placeholder for s in outside_text.find_shell_slots(f"Run `{cmd}`.\n")] == [ph]
+
+
+@pytest.mark.parametrize("name,cmd,ph", UNKNOWN_FIRST_WORD, ids=[u[0] for u in UNKNOWN_FIRST_WORD])
+def test_find_shell_slots_quoted_placeholder_fails_closed_unlabelled_fence(monkeypatch, name, cmd, ph):
+    monkeypatch.setattr(outside_text.shutil, "which", lambda _w: None)
+    assert [s.placeholder for s in outside_text.find_shell_slots(_md(cmd, ""))] == [ph]
+
+
+@pytest.mark.parametrize("word", ["Frobctl", "FROBCTL"])
+def test_find_shell_slots_first_word_any_case_reaches_path(monkeypatch, word):
+    # An unquoted placeholder after a PATH executable spelled in any case.
+    # PATH holds only the lowercase name (Grok round 2 B.F1): any spelling still reaches it.
+    monkeypatch.setattr(outside_text.shutil, "which",
+                        lambda w: "/usr/bin/" + w if w == "frobctl" else None)
+    assert [s.placeholder for s in outside_text.find_shell_slots(
+        f"Run `{word} output/<slug>/x.pdf`.\n")] == ["<slug>"]
+
+
+@pytest.mark.parametrize("word", ["Eval", "SUDO"])
+def test_find_shell_slots_builtin_any_case(monkeypatch, word):
+    monkeypatch.setattr(outside_text.shutil, "which", lambda _w: None)
+    assert [s.placeholder for s in outside_text.find_shell_slots(
+        f"Run `{word} x <slug>`.\n")] == ["<slug>"]
+
+
+# Prose and data that must stay out: no quoted placeholder and no command first word.
+NOT_A_SLOT = [
+    ("bare_caps_value_in_quotes", 'status: "OPEN" here'),
+    ("slash_usage_unquoted", "add <company> <role>"),
+    ("json_object", '{"doc": null}'),
+    ("json_braces_placeholder", "{ company, role, date }"),
+    ("paren_note", "(domain: <tag>)"),
+    ("paren_url", "(github.com/<github-handle>)"),
+    ("bang_prose", "!important <note>"),
+]
+
+
+@pytest.mark.parametrize("name,text", NOT_A_SLOT, ids=[n[0] for n in NOT_A_SLOT])
+def test_find_shell_slots_round2_prose_stays_out(monkeypatch, name, text):
+    monkeypatch.setattr(outside_text.shutil, "which", lambda _w: None)
+    assert outside_text.find_shell_slots(f"See `{text}` here.\n") == []
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_env_assignment_span_runs_a_filled_value(tmp_path, shell):
+    """Control for the env_assignment row: a one-word assignment runs a substitution."""
+    _run(shell, f'FROB_OK="$(touch {MARKER})"', tmp_path)
+    assert (tmp_path / MARKER).exists()
+
+
+def test_find_shell_slots_unlabelled_fence_prose_first_line_shell_later(monkeypatch):
+    # Any command-shaped line classifies an unlabelled fence (org -8 ruling, round 2).
+    monkeypatch.setattr(outside_text.shutil, "which", lambda _w: None)
+    text = _md('some heading text\nfrobctl "<value>"', "")
+    assert [(s.line, s.placeholder) for s in outside_text.find_shell_slots(text)] == [(5, "<value>")]
+
+
+def test_find_shell_slots_unlabelled_fence_only_unknown_command_is_a_slot(monkeypatch):
+    monkeypatch.setattr(outside_text.shutil, "which", lambda _w: None)
+    assert [s.placeholder for s in outside_text.find_shell_slots(
+        _md('frobctl "<value>"', ""))] == ["<value>"]
+
+
+@pytest.mark.parametrize("lang", ["text", "markdown", "json"])
+def test_find_shell_slots_labelled_non_shell_fence_not_scanned_as_shell(monkeypatch, lang):
+    monkeypatch.setattr(outside_text.shutil, "which", lambda _w: None)
+    assert outside_text.find_shell_slots(_md('frobctl "<value>"', lang)) == []
+
+
+# Grok round 2 A.F1: [[ ]], (( )) and { ...; } run what they hold.
+@pytest.mark.parametrize("cmd", ["[[ -f <file> ]]", "(( <n> > 1 ))", "{ frobctl <value>; }"])
+def test_find_shell_slots_compound_commands(monkeypatch, cmd):
+    monkeypatch.setattr(outside_text.shutil, "which",
+                        lambda w: "/usr/bin/" + w if w == "frobctl" else None)
+    assert len(outside_text.find_shell_slots(f"Run `{cmd}`.\n")) == 1
+    assert len(outside_text.find_shell_slots(_md(cmd, ""))) == 1
+
+
+# Grok round 2 A.F2: an invisible format character between < and the tag name.
+@pytest.mark.parametrize("gap", ["\u200b", "\u200d", "\ufeff", "\u2060", "\t"])
+@pytest.mark.parametrize("slash", ["", "/"])
+def test_wrap_escapes_tag_with_invisible_gap(gap, slash):
+    text = f"x <{gap}{slash}email-content> y"
+    out = outside_text.wrap(text)
+    inner = out.split("\n", 1)[1].rsplit("\n", 1)[0]
+    assert re.search(r"<[\s\u200b\u200d\ufeff\u2060]*/?[\s\u200b\u200d\ufeff\u2060]*email-content", inner,
+                     re.IGNORECASE) is None

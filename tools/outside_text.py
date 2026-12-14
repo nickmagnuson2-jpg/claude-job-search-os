@@ -86,7 +86,10 @@ XML_OPEN = f'<{_TAG} {SOURCE_MARKER.format(source="gmail")} sanitized="true">'
 XML_CLOSE = f"</{_TAG}>"
 # Any opening or closing delimiter tag inside the text: escaped so the text can neither
 # close the wrap early nor open a fake block carrying another source.
-_TAG_IN_TEXT = re.compile(rf"<(\s*/?\s*{_TAG})", re.IGNORECASE)
+# Whitespace or an invisible format character (zero-width space, joiners, BOM) may sit
+# between the < and the tag name and still be read as the tag (Grok round 2 F2).
+_TAG_GAP = r"[\s\u00ad\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2064\ufeff]*"
+_TAG_IN_TEXT = re.compile(rf"<({_TAG_GAP}/?{_TAG_GAP}{_TAG})", re.IGNORECASE)
 
 
 def sanitize_text(text: str, max_chars: int) -> str:
@@ -171,7 +174,7 @@ _SHELL_LANGS = {"bash", "sh", "zsh", "shell", "console", "shell-session"}
 _CMD_START = re.compile(
     r"^\s*(?:\$\s+)?(?:[A-Z_]+=\S*\s+)*(?:python3?|bash|zsh|sh|git|gh|cd|ls|grep|rg|cat|echo|"
     r"printf|curl|npx|npm|node|for|while|if|find|sed|awk|mkdir|cp|mv|rm|touch|open|osascript|"
-    r"launchctl|codex|claude|jq|head|tail|wc|xargs|sort|diff|test|\[\s|export|source|\.\s|pbcopy|"
+    r"launchctl|codex|claude|jq|head|tail|wc|xargs|sort|diff|test|\[\s|\[\[\s|\(\(|export|source|\.\s|pbcopy|"
     r"PYTHONIOENCODING|uv|pip|pytest|pdftotext|rendercv|tools/|\./|[\w./-]+\.(?:py|sh)\b|"
     # an executable named by an absolute or home path: /usr/bin/grep, ~/.local/bin/x
     r"(?:~|/)[\w.-]*/[\w./-]*\s)"
@@ -200,9 +203,13 @@ _PASS_BY_FILE = re.compile(r"\"\$\(cat\s+(?:--\s+)?$")
 _FILE_FLAG = re.compile(r"--[\w-]*file(?:=|\s+)[\"']?$")
 _CTX = {"": "bare", "'": "single", '"': "double"}
 # A first word that is not on _CMD_START still starts a command when it is a shell builtin or
-# keyword, or an executable on PATH (eval, env sh -c, sudo, lpr). PATH differs by machine, so
-# this errs toward more slots where more is installed; the builtins are fixed.
-_FIRST_WORD = re.compile(r"^\s*(?:\$\s+)?(?:[A-Z_]+=\S*\s+)*([a-z][\w.+-]*)\s")
+# keyword, or an executable on PATH (eval, env sh -c, sudo, lpr), in any case. PATH differs by
+# machine, so it only ever adds slots: the machine-independent part is the fixed floor, the
+# builtins, the shell prefixes and the quoted-placeholder rule below (org -8 ruling, round 2).
+_FIRST_WORD = re.compile(r"^\s*(?:\$\s+)?(?:[A-Z_]+=\S*\s+)*([A-Za-z][\w.+-]*)\s")
+# Shell syntax that runs what follows it: a command substitution, a negation, a subshell, a
+# backtick substitution, a brace group, in any run. Stripped before the first-word test.
+_SHELL_PREFIX = re.compile(r"^(?:\s*(?:\$\(|\{\s|[(!`])\s*)+")
 _SHELL_BUILTINS = frozenset({
     "alias", "builtin", "caffeinate", "case", "command", "coproc", "declare", "do", "doas",
     "else", "env", "eval", "exec", "function", "let", "local", "nice", "nohup", "parallel",
@@ -211,11 +218,30 @@ _SHELL_BUILTINS = frozenset({
 })
 
 
+def _quoted_placeholder(span: str) -> bool:
+    """A value placeholder (<x>, {x}, [X], $ARGUMENTS) inside quotes: shell-shaped whatever
+    the first word, so it is a command (fail closed). A quoted bare-caps word is not."""
+    for m in _PLACEHOLDER.finditer(span):
+        if m.group(0)[0] in "<{[$" and _quote_state(span[:m.start()], "") in ("'", '"'):
+            return True
+    return False
+
+
 def _is_command(span: str) -> bool:
-    if _CMD_START.match(span):
+    if _CMD_START.match(span):  # before the strip, so (( and [[ are seen whole
+        return True
+    p = _SHELL_PREFIX.match(span)
+    if p:
+        span = span[p.end():]
+    if _CMD_START.match(span) or _quoted_placeholder(span):
         return True
     m = _FIRST_WORD.match(span)
-    return bool(m) and (m.group(1) in _SHELL_BUILTINS or shutil.which(m.group(1)) is not None)
+    if not m:
+        return False
+    word = m.group(1)
+    # macOS file systems are usually case-insensitive, so LPR runs lpr: try both spellings.
+    return (word.lower() in _SHELL_BUILTINS or shutil.which(word) is not None
+            or shutil.which(word.lower()) is not None)
 
 
 def _quote_state(segment: str, state: str) -> str:
@@ -303,7 +329,7 @@ def _scan_lines(lines: list[str], first: int, slots: list[Slot], marks: list[Slo
 def _scan_inline(line: str, ln: int, slots: list[Slot], marks: list[Slot]) -> None:
     for m in _INLINE.finditer(line):
         span = m.group(2).strip()
-        if len(span) >= 4 and _is_command(span) and " " in span:
+        if len(span) >= 4 and _is_command(span) and (" " in span or _quoted_placeholder(span)):
             _scan_lines([span], ln, slots, marks)
             # An inline command that opens a heredoc: its body is filled outside the span,
             # so the end marker is always reachable.
@@ -327,7 +353,7 @@ def _scan(text: str) -> tuple[list[Slot], list[Slot]]:
                 j += 1
             body = lines[i + 1:j]
             first = next((b for b in body if b.strip()), "")
-            if lang in _SHELL_LANGS or (lang == "" and _is_command(first)):
+            if lang in _SHELL_LANGS or (lang == "" and any(_is_command(b) for b in body if b.strip())):
                 _scan_lines(body, i + 2, slots, marks)
             elif lang in _PROSE_LANGS:
                 for k, bline in enumerate(body):
@@ -341,9 +367,12 @@ def _scan(text: str) -> tuple[list[Slot], list[Slot]]:
 
 def find_shell_slots(text: str) -> list[Slot]:
     """Every placeholder in a shell context of a markdown text (shell fences, unlabelled
-    fences that start with a command, inline commands) that is not in the pass-by-file
-    form or the path of a --*-file flag. A span or unlabelled fence is a command when its
-    first word is a known tool, a shell builtin or keyword, or an executable on PATH. A
+    fences with a command line, inline commands) that is not in the pass-by-file
+    form or the path of a --*-file flag. A span or unlabelled fence is a command when,
+    after any leading $( ! ( or backtick, its first word (any case) is a known tool, a
+    shell builtin or keyword, or an executable on PATH; or when it holds a placeholder
+    inside quotes, whatever the first word (fail closed). An unlabelled fence is a command
+    when ANY of its lines is (org -8 ruling, round 2); then every line is scanned. A
     placeholder inside a path is flagged, including one after the root of a "$(cat ...)"
     path. A quoted
     heredoc body is not a slot (see find_end_markers); an unquoted one is."""
