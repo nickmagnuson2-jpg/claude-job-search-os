@@ -477,6 +477,53 @@ def test_find_shell_slots_prose_first_word_not_on_path_ignored(monkeypatch):
     assert outside_text.find_shell_slots("- `add <company> <role>`: add a row.\n") == []
 
 
+# The fixed list is the machine-independent floor (org -7 ruling, 2026-12-13): each entry is
+# detected with PATH empty. Written out literally, not derived from _CMD_START.
+FLOOR_COMMANDS = [
+    'python "<value>"', 'python3 "<value>"', 'bash "<value>"', 'zsh "<value>"', 'sh "<value>"',
+    'git "<value>"', 'gh "<value>"', 'cd "<value>"', 'ls "<value>"', 'grep "<value>"',
+    'rg "<value>"', 'cat "<value>"', 'echo "<value>"', 'printf "<value>"', 'curl "<value>"',
+    'npx "<value>"', 'npm "<value>"', 'node "<value>"', 'for x in "<value>"; do :; done',
+    'while "<value>"; do :; done', 'if "<value>"; then :; fi', 'find "<value>"',
+    'sed "<value>"', 'awk "<value>"', 'mkdir "<value>"', 'cp "<value>" b', 'mv "<value>" b',
+    'rm "<value>"', 'touch "<value>"', 'open "<value>"', 'osascript "<value>"',
+    'launchctl "<value>"', 'codex "<value>"', 'claude "<value>"', 'jq "<value>"',
+    'head "<value>"', 'tail "<value>"', 'wc "<value>"', 'xargs "<value>"', 'sort "<value>"',
+    'diff "<value>" b', 'test -f "<value>"', '[ -f "<value>" ]', 'export X="<value>"',
+    'source "<value>"', '. "<value>"', 'pbcopy "<value>"', 'PYTHONIOENCODING=utf-8 frob "<value>"',
+    'uv run "<value>"', 'pip install "<value>"', 'pytest "<value>"', 'pdftotext "<value>" out',
+    'rendercv render "<value>"', 'tools/frob "<value>"', './frob "<value>"',
+    'frob.py "<value>"', 'frob.sh "<value>"', '/opt/x/frob "<value>"', '~/bin/frob "<value>"',
+    '$ git "<value>"', 'X=1 git "<value>"',
+]
+FLOOR_BUILTINS = [
+    "alias", "builtin", "caffeinate", "case", "command", "coproc", "declare", "do", "doas",
+    "else", "env", "eval", "exec", "function", "let", "local", "nice", "nohup", "parallel",
+    "read", "script", "select", "set", "source", "su", "sudo", "then", "time", "timeout",
+    "trap", "typeset", "unset", "until", "watch", "xargs",
+]
+
+
+@pytest.mark.parametrize("cmd", FLOOR_COMMANDS)
+def test_find_shell_slots_fixed_list_needs_no_path(monkeypatch, cmd):
+    monkeypatch.setattr(outside_text.shutil, "which", lambda _w: None)
+    assert [s.placeholder for s in outside_text.find_shell_slots(f"Run `{cmd}`.\n")] == ["<value>"]
+    assert [s.placeholder for s in outside_text.find_shell_slots(_md(cmd, ""))] == ["<value>"]
+
+
+@pytest.mark.parametrize("word", FLOOR_BUILTINS)
+def test_find_shell_slots_builtin_needs_no_path(monkeypatch, word):
+    monkeypatch.setattr(outside_text.shutil, "which", lambda _w: None)
+    assert [s.placeholder for s in outside_text.find_shell_slots(
+        f'Run `{word} "<value>"`.\n')] == ["<value>"]
+
+
+def test_find_shell_slots_floor_is_not_everything(monkeypatch):
+    # With PATH empty, an unknown lowercase first word is still prose.
+    monkeypatch.setattr(outside_text.shutil, "which", lambda _w: None)
+    assert outside_text.find_shell_slots('Run `frob "<value>"`.\n') == []
+
+
 # Round 1 P0-2: a placeholder later in a pass-by-file path is a filled value in the command.
 CAT_INTERIOR = [
     ("tmp_prefix", 'python3 tools/x.py "$(cat /tmp/<path>)"', "<path>"),
