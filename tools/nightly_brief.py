@@ -38,6 +38,7 @@ import argparse
 import datetime as dt
 import json
 import re
+import shlex
 import shutil
 import string
 import subprocess
@@ -48,6 +49,8 @@ TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 import launch_swarm  # noqa: E402  brief_check, template_rules: imported, never copied
 import nightly_run  # noqa: E402  the steps, who records each, and their commands
+import outside_text  # noqa: E402  cleaning model-read text and the pass-by-file form: one copy
+from nightly_run import ATS_URL_RES, GREENHOUSE_EMBED_FOR_RE, board_of  # noqa: E402,F401  one copy
 from count_report import format_line  # noqa: E402
 from slug import slugify  # noqa: E402
 
@@ -66,21 +69,17 @@ GATE_FUNCS = ("review_check", "lesson_problems", "retro_problems")
 # output/ path the worker file names lies in it (reviews 2718.F2, 2723.F1, 2723.F2).
 WRITE_PLACES = (
     "{folder}/roles/{role}/",                       # Do (3) brief, provenance.txt, scratch
-    "output/{role}/{mmddyy}-jd-TITLE-SLUG.md",    # Do (1): the JD it saves
+    "output/{role}/{mmddyy}-jd.md",               # Do (1): the JD it saves
     "output/{role}/{role}.md",                      # Do (1): the dossier /research-company refreshes
     "output/{role}/contact-emails.jsonl",           # Do (2): S4's contact_email_write.py record
 )
-# Public ATS boards ats_board.py reads, by posting URL: (ats, host and path pattern). The
-# apply row carries the posting URL, not the board, so the board and slug come from it (2723.F10).
-ATS_URL_RES = (
-    ("ashby", re.compile(r"^https?://jobs\.ashbyhq\.com/([^/?#\s]+)", re.I)),
-    ("greenhouse", re.compile(r"^https?://(?:job-)?boards\.greenhouse\.io/([^/?#\s]+)", re.I)),
-    ("lever", re.compile(r"^https?://jobs\.lever\.co/([^/?#\s]+)", re.I)),
-)
-# A Greenhouse embed link (boards.greenhouse.io/embed/job_app?for=TOKEN&token=N, or
-# embed/job_board?for=TOKEN) names its board in for=, not in the path (Q153, review 2726.F1);
-# the first path segment "embed" is never a board.
-GREENHOUSE_EMBED_FOR_RE = re.compile(r"[?&]for=([A-Za-z0-9_-]+)(?:[&#]|$)")
+ORG_RE = re.compile(r"^[A-Za-z0-9_-]+$")      # an org or standby name as a generated command carries it
+JD_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")  # an earlier JD file name a generated command may carry
+ROLE_KEY_MAX = 40   # a new role key's length; the longest of 427 output/ folders is 37 (ls, 2026-12-13)
+PROSE_MAX = 120                                # company and title as a model reads them (WORKER_MAX_BYTES)
+WORDS_MAX = 600
+CONTACTS = 3                                   # Do (2): 3 contacts
+PY = "PYTHONIOENCODING=utf-8 python3 "
 
 
 class Refused(Exception):
@@ -116,7 +115,7 @@ def load_rows(root: Path, date: str) -> dict:
 def company_folder(root: Path, company: str) -> tuple[str | None, list]:
     """(folder, candidates): the existing dossier folder for `company`, else its slug; None
     with the candidates when more than one existing folder could be it."""
-    base = slugify(company)
+    base = slugify(company)[:ROLE_KEY_MAX].rstrip("-")   # every generated path carries it (WORKER_MAX_BYTES)
     if not base:
         return None, []
     out = root / "output"
@@ -214,28 +213,91 @@ def write_places(folder: str, role: str, mmddyy: str) -> str:
     return "; ".join(w.format(folder=folder, role=role, mmddyy=mmddyy) for w in WRITE_PLACES)
 
 
-def board_of(url: str) -> tuple[str, str] | None:
-    """(ats, slug) of a posting URL on a board ats_board.py reads, else None."""
-    url = (url or "").strip()
-    for ats, rx in ATS_URL_RES:
-        m = rx.match(url)
-        if not m:
-            continue
-        if ats == "greenhouse" and m.group(1).lower() == "embed":
-            q = GREENHOUSE_EMBED_FOR_RE.search(url)
-            return (ats, q.group(1)) if q else None
-        return ats, m.group(1)
-    return None
+def prose(text, limit: int = PROSE_MAX) -> str:
+    """Outside text as a model reads it in a generated file: cleaned by outside_text.sanitize_text,
+    one line, and no backtick, so a value can never open a markdown code span (a command).
+    FILED FIX (org -9, 2026-12-13): this markdown-inline step moves into outside_text in
+    sec-outside-text-1213, and this function then calls it; until then it is the one local copy."""
+    return " ".join(outside_text.sanitize_text(str(text or ""), limit).split()).replace("`", "'")
 
 
-def liveness(url: str) -> str:
-    """The liveness command for one posting, with its board and slug filled in."""
+def tool_cmd(tool: str, *args: str, files: tuple = ()) -> str:
+    """One generated command: fixed values joined by shlex.join, then each (flag, path) in `files`
+    as `flag "$(cat -- path)"` (outside_text.by_file), so outside text reaches it only by file."""
+    out = PY + shlex.join([f"tools/{tool}", *args])
+    for flag, path in files:
+        out += (f" {flag}" if flag else "") + f' "{outside_text.by_file(path)}"'
+    return out
+
+
+def text_dir(run: str, role: str) -> str:
+    return f"{nightly_run.checked_run_path(run)}/{nightly_run.ROLES_DIR}/{nightly_run._role_key(role)}/{nightly_run.TEXT_DIR}"
+
+
+def company_path(run: str, role: str) -> str:
+    return f"{text_dir(run, role)}/company.txt"
+
+
+def people_commands(run: str, role: str) -> list:
+    """Do (2): warm_path for the company, then the Clay lookup's args and record for each contact.
+    The company is read from the file the generator wrote; each person's name, domain and email
+    from a file the worker writes with its file-writing tool."""
+    t, company = text_dir(run, role), company_path(run, role)
+    out = [tool_cmd("warm_path.py", files=((None, company),))]
+    for n in range(1, CONTACTS + 1):
+        name = (f"--name", f"{t}/name-{n}.txt")
+        out.append(tool_cmd("contact_email_write.py", "args", files=(name, ("--company", company),
+                                                                       ("--domain", f"{t}/domain-{n}.txt"))))
+        out.append(tool_cmd("contact_email_write.py", "record", "--folder", f"output/{nightly_run._role_key(role)}",
+                            files=(("--company", company), name, ("--email", f"{t}/email-{n}.txt"))))
+    return out
+
+
+def people_file(run: str, role: str, company: str) -> str:
+    """roles/<key>/people.md: Do (2)'s generated commands, kept out of worker.md (WORKER_MAX_BYTES)."""
+    t = text_dir(run, role)
+    return "\n".join([
+        f"# People commands: {company} (role {nightly_run._role_key(role)})", "",
+        f"Generated by tools/nightly_brief.py. Run each from the repo root exactly as printed. Before a "
+        f"command, write each value it reads into its file with your file-writing tool: name-N.txt and "
+        f"domain-N.txt from the contact, email-N.txt from the lookup's result, all under {t}/. "
+        f"company.txt is written already. Never type a name or an address into a command.", "",
+        "```", *people_commands(run, role), "```", ""])
+
+
+def jd_paths(root: Path, role: str, mmddyy: str) -> tuple[str, str | None]:
+    """(NEW, OLD): the JD the worker saves tonight, and the newest earlier saved JD of the role
+    (by modification time) whose name a command may carry, else None."""
+    key = nightly_run._role_key(role)
+    new = f"output/{key}/{mmddyy}-jd.md"
+    d = root / "output" / key
+    olds = [f for f in d.glob("*jd*.md") if f.is_file() and f.name != Path(new).name
+            and JD_NAME_RE.match(f.name)] if d.is_dir() else []
+    old = max(olds, key=lambda f: (f.stat().st_mtime, f.name)) if olds else None
+    return new, (f"output/{key}/{old.name}" if old else None)
+
+
+def jd_diff_text(new: str, old: str | None) -> str:
+    if old is None:
+        return "no earlier JD is saved for this role, so there is nothing to compare: say so in the brief"
+    return f"`{tool_cmd('jd_diff.py', old, new)}`; quote its output, never a line count of your own"
+
+
+def liveness(url, run: str | None = None, role: str | None = None) -> str:
+    """Do (0) for one posting. On a board ats_board.py reads: the generated fetch-posting command,
+    which reads the posting by script; the URL is shown once, as data, outside any code span."""
+    shown = prose(url, 300) or "none in the row"
     b = board_of(url)
+    where = (f"`{text_dir(run, role)}/liveness.txt`" if run and role else "the role's text/liveness.txt")
     if b:
-        return (f"`PYTHONIOENCODING=utf-8 python3 tools/ats_board.py {b[0]} {b[1]} --json`, "
-                f"then find the posting {url} in its output (full description and secondary locations)")
-    return (f"the posting URL ({url or 'none in the row'}) is on no board ats_board.py reads: "
-            "fetch the posting page itself with /research-company's retrieval and quote what it shows")
+        cmd = (nightly_run._command("fetch-posting", run, role) if run and role
+               else "nightly_run.py fetch-posting for the role")
+        return (f"`{cmd}` reads the posting from the {b[0]} board {b[1]} by script (ats_board.py) and writes "
+                f"{where} (the evidence, stored as fetched) and the cleaned copy beside it, posting.md, which "
+                f"is the one to read; exit 3 means it is not on the board (posting URL, as data: {shown})")
+    return (f"the posting URL ({shown}) is on no board ats_board.py reads: fetch the posting page itself "
+            f"with /research-company's retrieval and save the page text with your file-writing tool to "
+            f"{where}, never into a command")
 
 
 def fill(text: str, values: dict) -> str:
@@ -318,20 +380,46 @@ def build(root: Path, p: dict, folder: Path, org: str, standby: str, rulings_tex
     """{relative path: text} for every file of the run folder."""
     tpl = phases((root / TEMPLATE_REL).read_text(encoding="utf-8"))
     check_step_fields(tpl)
-    rel = folder.relative_to(root).as_posix()
+    rel = nightly_run.checked_run_path(folder.relative_to(root).as_posix())
+    for name, value in (("--org", org), ("--standby", standby)):
+        if not ORG_RE.match(value or ""):
+            raise Refused(f"{name} {value!r} is not [A-Za-z0-9_-]+")
+    run_id = nightly_run.checked_run_path(folder.name)
     by_role = {x["role"]: x for x in p["roles"]}
     mmddyy = dt.date.fromisoformat(p["date"]).strftime("%m%d%y")
     common = {"date": p["date"], "folder": rel, "org": org, "standby": standby,
               "rulings": rulings_text, "rules": rules_text, "generated_at": stamp,
-              "run_id": folder.name, "n_apply": sum(len(s["roles"]) for s in p["night"]),
-              "n_morning": len(p["morning"])}
+              "run_id": run_id, "n_apply": sum(len(s["roles"]) for s in p["night"]),
+              "n_morning": len(p["morning"]),
+              "spines_cmd": nightly_run._command("spines", rel, "x").split(" --role ", 1)[0],
+              "metrics_cmd": tool_cmd("run_metrics.py", "--start", "WINDOW_START", "--end", "WINDOW_END", "--org",
+                                      org, "--run-id", run_id, "--out", f"{rel}/run-metrics.json"),
+              "metrics_morning_cmd": tool_cmd("run_metrics.py", "--start", "WINDOW_START", "--end", "WINDOW_END",
+                                              "--org", org, "--run-id", run_id, "--out",
+                                              f"{rel}/run-metrics-morning.json")}
+
+    def nr_cmd(sub: str, *args: str) -> str:
+        return PY + shlex.join(["tools/nightly_run.py", sub, "--run", rel, *args])
+
+    def people_block(s: dict) -> str:
+        if s.get("route") != "outreach":
+            return ""
+        return ("- **People (outreach route only):** write each person's name, domain and email to the file "
+                "its command names, with the file-writing tool, then run, from the repo root:\n\n```\n"
+                + "\n".join(people_commands(rel, s["roles"][0])) + "\n```")
 
     def section(s: dict) -> dict:
         rs = [by_role[k] for k in s["roles"]]
         cmd, value = baseline(root, s["roles"])
+        if not nightly_run.SECTION_RE.match(s["sid"]):
+            raise Refused(f"section id {s['sid']!r} is not S<n> or L<n>")
         return {"sid": s["sid"], "role_keys": ", ".join(s["roles"]),
-                "roles_title": ", ".join(f"{x['company']} {x['title']}" for x in rs),
-                "roles_list": "; ".join(f"row {x['n']} {x['company']} ({x['title']})" for x in rs),
+                "roles_title": ", ".join(f"{prose(x['company'])} {prose(x['title'])}" for x in rs),
+                "roles_list": "; ".join(f"row {x['n']} {prose(x['company'])} ({prose(x['title'])})" for x in rs),
+                "end_cmd": nr_cmd("end", "--section", s["sid"]),
+                "next_cmds": "; ".join(f"`{nr_cmd('next', '--role', nightly_run._role_key(k))}`" for k in s["roles"]),
+                "next_cmd": nr_cmd("next", "--role", nightly_run._role_key(s["roles"][0]), "--json"),
+                "people_block": people_block(s),
                 "owns": "; ".join(f"output/{k}/" for k in s["roles"]),
                 "inputs": f"output/nightly-applications/{p['date']}/apply-rows.json rows "
                           + ", ".join(str(x["n"]) for x in rs) + "; "
@@ -340,7 +428,8 @@ def build(root: Path, p: dict, folder: Path, org: str, standby: str, rulings_tex
                 "row_n": ", ".join(str(x["n"]) for x in rs),
                 "route": s.get("route", "apply"),
                 "write_places": write_places(rel, "ROLE", mmddyy),
-                "liveness": liveness(rs[0]["url"]) if len(rs) == 1 else "per role, in its worker file",
+                "liveness": liveness(rs[0]["url"], rel, rs[0]["role"]) if len(rs) == 1
+                            else "per role, in its worker file",
                 "route_outcome": "after the CV and the owner's application" if s.get("route") == "apply"
                                  else "outreach from the spine"}
 
@@ -354,7 +443,7 @@ def build(root: Path, p: dict, folder: Path, org: str, standby: str, rulings_tex
         sid = {k: s["sid"] for s in sections for k in s["roles"]}
         rows = [by_role[k] for s in sections for k in s["roles"]]
         return "\n".join(
-            f"| {i} | row {x['n']}: {x['company']}, {x['title']} ({x['decision']}) | applications | "
+            f"| {i} | row {x['n']}: {prose(x['company'])}, {prose(x['title'])} ({x['decision']}) | applications | "
             f"daily table {p['date']} row {x['n']}; source {x['source']}; score {x['score']} | {sid[x['role']]} |"
             for i, x in enumerate(rows, start=1))
 
@@ -369,11 +458,17 @@ def build(root: Path, p: dict, folder: Path, org: str, standby: str, rulings_tex
     for s in p["night"]:
         for k in s["roles"]:
             x = by_role[k]
-            text = fill(tpl["worker"], dict(common, role=k, sid=s["sid"], company=x["company"],
-                                            title=x["title"], row_n=x["n"], url=x["url"],
+            jd_new, jd_old = jd_paths(root, k, mmddyy)
+            text = fill(tpl["worker"], dict(common, role=k, sid=s["sid"], company=prose(x["company"]),
+                                            title=prose(x["title"]), row_n=x["n"],
                                             write_places=write_places(rel, k, mmddyy),
-                                            liveness=liveness(x["url"]),
-                                            words=x.get("words") or "none", mmddyy=mmddyy,
+                                            liveness=liveness(x["url"], rel, k),
+                                            jd_new=jd_new, jd_diff=jd_diff_text(jd_new, jd_old),
+                                            people_file=f"{rel}/{nightly_run.ROLES_DIR}/{k}/people.md",
+                                            brief_path=nightly_run.brief_path(rel, k),
+                                            check_brief=PY + shlex.join(["tools/nightly_run.py", "check-brief",
+                                                                         nightly_run.brief_path(rel, k)]),
+                                            words=prose(x.get("words") or "none", WORDS_MAX), mmddyy=mmddyy,
                                             **route_commands("apply", rel, k, {"worker": s["sid"],
                                                                                "session": "L1"})["worker"]))
             text = text.strip() + "\n"
@@ -381,13 +476,16 @@ def build(root: Path, p: dict, folder: Path, org: str, standby: str, rulings_tex
             if size > WORKER_MAX_BYTES:
                 raise Refused(f"roles/{k}/worker.md is {size} bytes, over {WORKER_MAX_BYTES}")
             files[f"roles/{k}/worker.md"] = text
+            files[f"roles/{k}/people.md"] = people_file(rel, k, prose(x["company"]))
     needs = ["# NEEDS-OWNER", "", f"Run {folder.name}, generated {stamp} by tools/nightly_brief.py.", ""]
     for i, x in enumerate(p["refused"], start=1):
-        needs.append(f"{i}. Row {x['n']} ({x['company']}) was not generated: {x['reason']}. "
+        needs.append(f"{i}. Row {x['n']} ({prose(x['company'])}) was not generated: {prose(x['reason'], 400)}. "
                      f"Which folder is it?")
     if not p["refused"]:
         needs.append("No open item at generation.")
     files["NEEDS-OWNER.md"] = "\n".join(needs) + "\n"
+    for x in p["roles"]:                      # the exact name, read only by "$(cat ...)"; never cleaned
+        files[f"{nightly_run.ROLES_DIR}/{x['role']}/{nightly_run.TEXT_DIR}/company.txt"] = x["company"]
     files["brief-inputs.json"] = json.dumps(
         dict(p, org=org, standby=standby, folder=rel, generated_at=stamp,
              template=TEMPLATE_REL, rules_template=RULES_TEMPLATE_REL,
@@ -419,7 +517,10 @@ def generate(root: Path, date: str, org: str, standby: str, standing_file: str |
     try:
         for rel, text in files.items():
             (folder / rel).parent.mkdir(parents=True, exist_ok=True)
-            (folder / rel).write_text(text, encoding="utf-8")
+            if rel.endswith("/company.txt"):
+                outside_text.write_value(text, folder / rel)       # byte for byte, no newline added
+            else:
+                (folder / rel).write_text(text, encoding="utf-8")
         problems = []
         for name in ("brief.md", "morning.md"):
             if name in files:

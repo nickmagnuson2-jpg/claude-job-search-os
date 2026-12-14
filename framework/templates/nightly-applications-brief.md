@@ -10,8 +10,11 @@ numbered rule line), reads the standing owner rulings from `nightly_run.py rulin
 holds no ruling text), and refuses to write a brief launch_swarm.brief_check refuses for any
 reason other than the review, retro and lesson gates. No nightly_run.py command that records,
 waits for or stops a step is typed here: each is a field nightly_run.py fills, and the generator
-refuses a template that lacks one. TEXT-GOES-HERE and BRIEF-PATH-GOES-HERE in a filled command are the slots its
-runner replaces.
+refuses a template that lacks one. Every other command is a whole field too ({{end_cmd}},
+{{spines_cmd}} and the rest), built by shlex.join from checked values, so no value is ever filled
+into a command here. Text reaches a command only by file: a record command names its
+--text-file, and the session writes the text into that file with its file-writing tool, never
+into a command; the people commands read names as "$(cat -- PATH)" of generated paths.
 
 Phases: NIGHT is brief.md (apply rows only, Do (0) to (3), one worker subagent per role, ends at
 the spine). MORNING is morning.md beside it (one fresh session per role, from the CV through the
@@ -58,7 +61,7 @@ Ranked in the daily table's row order, which is the owner's order of picks.
 | rulings-in-file | output/swarm-120926a/run-evidence.md:70: a ruling relayed by message went stale | every worker reads `nightly_run.py rulings` at the start of each step |
 | ends-at-spine | output/swarm-120926a/run-evidence.md:179: parked sessions cost hours | the night section ends at `nightly_run.py end` once every role is at brief or stopped |
 | warm-path-every-brief | funnel-intake.md, the RULING dated 2026-12-09 14:02: a standard warm-path check in every brief | Do (2) pastes `warm_path.py` output verbatim |
-| ats-raw-fetch | output/swarm-120926a/run-evidence.md:68: a summarized fetch dropped a secondary location | Do (0) reads the posting with `ats_board.py --json` |
+| ats-raw-fetch | output/swarm-120926a/run-evidence.md:68: a summarized fetch dropped a secondary location | Do (0) reads the posting by script (`nightly_run.py fetch-posting`, through ats_board.py), stored as fetched |
 | no-caps-1541 | funnel-intake.md, the RULINGs dated 2026-12-09 15:31 (Clay) and 15:41 (Exa): both caps are dropped | no cap, ledger or spend check; rule 9 still applies per session |
 | rule-3-no-data-writes | rule 3: no sends, no applications, no pipeline, scan-target, queue or inbox writes | no section writes data/; the org writes the pipeline row after the owner's yes |
 | spine-is-owner | .claude/skills/apply/SKILL.md, Step 5: the spine is the owner's | every role stops at the brief until the owner's spine |
@@ -71,7 +74,7 @@ Ranked in the daily table's row order, which is the owner's order of picks.
 
 ## The night worker (every role)
 
-Each role gets one worker subagent. Its whole instruction is its own file, {{folder}}/roles/ROLE/worker.md (generated, at most 4,000 bytes); it does not read this brief. The section's main session dispatches the workers (at most 3 at once), reviews each Outreach Brief, copies it into the company folder, logs, then runs `nightly_run.py end --run {{folder}} --section SECTION` and closes out.
+Each role gets one worker subagent. Its whole instruction is its own file, {{folder}}/roles/ROLE/worker.md (generated, at most 4,000 bytes); it does not read this brief. The section's main session dispatches the workers (at most 3 at once), reviews each Outreach Brief, copies it into the company folder, logs, then runs the section's end command (last in its Do line) and closes out.
 
 ## Sections
 
@@ -80,7 +83,7 @@ Each role gets one worker subagent. Its whole instruction is its own file, {{fol
 
 - **Outcome:** {{roles_list}} each reach an Outreach Brief that passes `nightly_run.py check-brief` (state step brief), or a recorded stop with its reason
 - **Baseline:** `{{baseline_cmd}}` = {{baseline_value}} (run {{baseline_at}} by `date`, at generation)
-- **Target:** `nightly_run.py next --run {{folder}} --role ROLE` prints spine or stopped for each of {{role_keys}}
+- **Target:** each of {{next_cmds}} prints spine or stopped
 - **Simplifies:** one worker per role from a generated instruction file; no brief written by hand
 - **Needs owner:** none; the spines come in the morning (morning.md)
 - **Governing workstream:** `data/workstreams/applications.md`
@@ -88,7 +91,7 @@ Each role gets one worker subagent. Its whole instruction is its own file, {{fol
 - **Requirements:** apply rows only (daily-pick, fit-before-research); one worker per role (one-agent-per-role); rulings read at each step (rulings-in-file); ends at the spine (ends-at-spine, spine-is-owner); warm path in every brief (warm-path-every-brief); postings read raw (ats-raw-fetch); no caps (no-caps-1541); no data writes (rule-3-no-data-writes); titles as written (title-ban)
 - **Branch:** none
 - **Input:** {{inputs}}
-- **Do:** for each of {{role_keys}}, in that order: dispatch one worker subagent on {{folder}}/roles/ROLE/worker.md; review its Outreach Brief; copy it into the role's company folder; log. Then `PYTHONIOENCODING=utf-8 python3 tools/nightly_run.py end --run {{folder}} --section {{sid}}`.
+- **Do:** for each of {{role_keys}}, in that order: dispatch one worker subagent on {{folder}}/roles/ROLE/worker.md; review its Outreach Brief; copy it into the role's company folder; log. Then `{{end_cmd}}`.
 - **Owns:** {{owns}}
 - **Scratch isolation:** each worker writes only in these places, ROLE being its role key, and adds every path it writes, repo-relative, as a line of {{folder}}/roles/ROLE/provenance.txt before writing it: {{write_places}}
 - **Log file:** `data/workstreams/applications.md`
@@ -107,12 +110,12 @@ Each role gets one worker subagent. Its whole instruction is its own file, {{fol
 
 - **Before launch:** the owner said go this evening; S5's evening preflight passed and its one review round ran; a next item dated today is in data/workstreams/applications.md (`workstream_write.py add-next`); NEEDS-OWNER.md exists.
 - **During the run:** the check-in cron; every owner question the sections send, asked in the org window.
-- **After the last night section ends:** `PYTHONIOENCODING=utf-8 python3 tools/nightly_run.py spines --run {{folder}}` builds SPINES.md for the morning, with each role's own command to record its spine; the morning brief is {{folder}}/morning.md.
+- **After the last night section ends:** `{{spines_cmd}}` builds SPINES.md for the morning, with each role's own command to record its spine; the morning brief is {{folder}}/morning.md.
 - **Ending a session:** the org ends a closed-out session by SIGTERM to the pid mapped from its socket and confirmed in its launch prompt, only after its close-out entry exists; never by a name pattern.
 
 ## Close-out: run metrics
 
-The org runs `PYTHONIOENCODING=utf-8 python3 tools/run_metrics.py --start WINDOW_START --end WINDOW_END --org {{org}} --run-id {{run_id}} --out {{folder}}/run-metrics.json` after the last session answers the close-out; the 7-day retro covers this run.
+The org runs `{{metrics_cmd}}` (WINDOW_START and WINDOW_END replaced by the window's times) after the last session answers the close-out; the 7-day retro covers this run.
 <!-- /PHASE -->
 
 <!-- PHASE morning -->
@@ -166,7 +169,7 @@ Ranked in the daily table's row order.
 
 ## The morning session (every role)
 
-Start: `PYTHONIOENCODING=utf-8 python3 tools/nightly_run.py next --run {{folder}} --role ROLE --json` and begin at the step it names. When it prints stopped and its morning section is null, the role was stopped in the night and takes no more writes: write one log entry naming the stop and its reason, tell the org that entry is this section's end, and do nothing else (`end` cannot exit 0 for it). Record and wait for each step with the commands in your section's Step commands list: run them from the repo root, change only the slot (TEXT-GOES-HERE or BRIEF-PATH-GOES-HERE), and put the text on its own lines exactly as it is, with no quoting. Each waited-for step is recorded by the org; until then its wait command exits 3. Read `nightly_run.py rulings` at the start of each step.
+Start: run the next command in your section's Target line and begin at the step it names. When it prints stopped and its morning section is null, the role was stopped in the night and takes no more writes: write one log entry naming the stop and its reason, tell the org that entry is this section's end, and do nothing else (`end` cannot exit 0 for it). Record and wait for each step with the commands in your section's Step commands list, run from the repo root exactly as printed. A command that carries text names its file after --text-file or --reason-file: write the text into that file first with the file-writing tool, exactly as it is; never put text into a command. Each waited-for step is recorded by the org; until then its wait command exits 3. Read `nightly_run.py rulings` at the start of each step.
 
 Apply route, in order:
 - **(a) CV.** /generate-cv on the saved JD's text, every step and gate, its deep review (Step 10b) included, except one: its [context] says "skip Step 10", the update of data/job-pipeline.md (rule 3: the section does not write it). That skip is an instruction, not a gate: /generate-cv has no switch for it. Read the role's row in data/job-pipeline.md before and after the run, and report any change to the org. Apply every CV call in `nightly_run.py rulings --tag cv-call`; report one numbered list of remaining decisions, each with a lean and its source line. Run the cv record command, its text the CV file path, so the org has it at (d). When cv-base-1209 lands, its redesign is meant to replace this per-role build, the deep review on every CV, and the unenforced skip.
@@ -176,7 +179,7 @@ Apply route, in order:
 - **(e) Email.** /cold-outreach from the spine in the role's state, opening with the applied line (one sentence naming the role and the company; its wording is a draft-default ruling), with the final CV PDF as ATTACH (cold-outreach Step 8 carve-out).
 - **(f) Draft.** The draft slot from the org, then open_draft.py; run the draft record command.
 
-Outreach route: liveness (the command in the section's Do line), research, contacts, brief (as the night worker does), each recorded before the next; then `PYTHONIOENCODING=utf-8 python3 tools/nightly_run.py spines --run {{folder}}` so the owner's SPINES.md shows the brief; then stop until the spine wait command exits 0, then (e) and (f) without the applied line and without ATTACH.
+Outreach route: liveness (the command in the section's Do line), research, contacts, brief (as the night worker does), each recorded before the next; then `{{spines_cmd}}` so the owner's SPINES.md shows the brief; then stop until the spine wait command exits 0, then (e) and (f) without the applied line and without ATTACH.
 
 Draft defaults (the owner's send-time edits): read `nightly_run.py rulings --tag draft-default` and apply each one; they hold his subject, scheduling and wording choices, which are private and so are not written here. If it returns none, say so in the draft's report to the org. Proposed times come from one list built from `PYTHONIOENCODING=utf-8 python3 tools/calendar_fetch.py --days 7`, a different slot for each draft of the morning; the hook names its source and platform with the URL from the brief; the ask keeps the owner's spine words.
 
@@ -187,7 +190,7 @@ Draft defaults (the owner's send-time edits): read `nightly_run.py rulings --tag
 
 - **Outcome:** {{roles_list}} reaches a saved draft ({{route_outcome}}), or a recorded stop with its reason
 - **Baseline:** `{{baseline_cmd}}` = {{baseline_value}} (run {{baseline_at}} by `date`, at generation)
-- **Target:** `PYTHONIOENCODING=utf-8 python3 tools/nightly_run.py next --run {{folder}} --role {{role_keys}} --json` prints done or stopped
+- **Target:** `{{next_cmd}}` prints done or stopped
 - **Simplifies:** a fresh session per role resumes from its state file; no brief written by hand
 - **Needs owner:** the spine, the CV calls and the application are the owner's (NEEDS-OWNER.md)
 - **Governing workstream:** `data/workstreams/applications.md`
@@ -196,10 +199,11 @@ Draft defaults (the owner's send-time edits): read `nightly_run.py rulings --tag
 - **Branch:** none
 - **Input:** {{inputs}}
 - **Do:** The morning session, {{route}} route, for {{role_keys}}. Liveness, outreach route only: {{liveness}}. The commands are in Step commands, at the end of this section.
+{{people_block}}
 - **Owns:** {{owns}}
 - **Scratch isolation:** the session writes only under {{folder}}/roles/{{role_keys}}/ and the role's company folder
 - **Log file:** `data/workstreams/applications.md`
-- **Done when:** `nightly_run.py next` prints done or stopped for {{role_keys}}, and `PYTHONIOENCODING=utf-8 python3 tools/nightly_run.py end --run {{folder}} --section {{sid}}` exited 0; for a role stopped in the night, the log entry of its stop is written, without `end`
+- **Done when:** `nightly_run.py next` prints done or stopped for {{role_keys}}, and `{{end_cmd}}` exited 0; for a role stopped in the night, the log entry of its stop is written, without `end`
 - **Workarounds:** a workaround needs a filed source fix in the same report, or a NEEDS-OWNER item when the fix is the owner's call.
 - **One definition:** the role is row {{row_n}} of output/nightly-applications/{{date}}/apply-rows.json; its state is {{folder}}/roles/{{role_keys}}/state.json, written only by nightly_run.py
 - **Writer:** the skills write the files in the section's Owns folder; nightly_run.py writes the state; workstream_write.py writes the log entries
@@ -215,7 +219,7 @@ Draft defaults (the owner's send-time edits): read `nightly_run.py rulings --tag
 
 ## Org work
 
-The org types in the owner's words and its own pipeline record with the commands in each section's Step commands list.
+The org records the owner's words and its own pipeline record with the commands in each section's Step commands list: it writes the words into the file each command names after --text-file, with its file-writing tool, then runs the command as printed. Words never go into a command.
 
 - **Before launch:** every apply role's spine is in its state (the spine wait command of its section exits 0); the night sections ended, so prompts/ORG-cron-current.txt was moved to ORG-cron-night.txt by `nightly_run.py end` and this launch writes a fresh org cron.
 - **During the run:** the owner's spine, each CV call (add `--decision N` for a numbered one) and the close of the calls, and the owner's application, recorded as he gives them; the pipeline row written with pipe_write.py and then the pipeline step recorded, which the section waits for at (d); the draft slot granted one section at a time.
@@ -224,7 +228,7 @@ The org types in the owner's words and its own pipeline record with the commands
 
 ## Close-out: run metrics
 
-The org runs `PYTHONIOENCODING=utf-8 python3 tools/run_metrics.py --start WINDOW_START --end WINDOW_END --org {{org}} --run-id {{run_id}} --out {{folder}}/run-metrics-morning.json` after the last session answers the close-out; the 7-day retro covers this run.
+The org runs `{{metrics_morning_cmd}}` (WINDOW_START and WINDOW_END replaced by the window's times) after the last session answers the close-out; the 7-day retro covers this run.
 <!-- /PHASE -->
 
 <!-- PHASE steps_apply -->
@@ -295,7 +299,7 @@ Role key `{{role}}`; run `{{folder}}`; company folder output/{{role}}/. Write on
 
 At the start of each step: `PYTHONIOENCODING=utf-8 python3 tools/nightly_run.py rulings`. A ruling there overrides this file.
 
-Record each step as it ends, in this order, from the repo root. Change only the slot; TEXT-GOES-HERE takes the evidence on its own lines, with no quoting:
+Record each step as it ends, in this order, from the repo root, each command exactly as printed. A command that carries text names its file after --text-file or --reason-file: write the text into that file first with your file-writing tool, exactly as it is; never put text into a command.
 ```
 {{record_liveness}}
 ```
@@ -306,10 +310,10 @@ To stop the role, with the reason as the text:
 {{stop}}
 ```
 
-- **Do (0) Liveness.** {{liveness}}. Gone: stop the role with the evidence.
-- **Do (1) Dossier.** /research-company's own retrieval (Exa MCP primary, web cross-check); refresh the dossier in place at output/{{role}}/{{role}}.md; one 14 or more days old gets `## What Changed`. Save the JD as output/{{role}}/{{mmddyy}}-jd-TITLE-SLUG.md (TITLE-SLUG: the posting title, slugified) and compare it to the last saved JD with `PYTHONIOENCODING=utf-8 python3 tools/jd_diff.py OLD NEW`; quote its output, never a line count of your own.
-- **Do (2) People.** `PYTHONIOENCODING=utf-8 python3 tools/warm_path.py` for the company, pasted verbatim into the brief; then the Clay step: `contact_email_write.py args`, run_subroutine_direct on the object it prints, `contact_email_write.py record --folder output/{{role}}` (it appends output/{{role}}/contact-emails.jsonl); 3 contacts. A failed lookup is reported as failed; no guessed address.
-- **Do (3) Outreach Brief.** Run `PYTHONIOENCODING=utf-8 python3 tools/nightly_run.py check-brief --print-format` and write the brief in that format under {{folder}}/roles/{{role}}/; the owner's words on his pick ({{words}}) and any fit doubt are questions in it. Then `nightly_run.py check-brief <path>` must pass, then `{{record_brief}}`. Stop: the spine is the owner's.
+- **Do (0) Liveness.** {{liveness}}. Then record liveness with its command above. Gone: stop the role with the evidence.
+- **Do (1) Dossier.** /research-company's own retrieval (Exa MCP primary, web cross-check); refresh the dossier in place at output/{{role}}/{{role}}.md; one 14 or more days old gets `## What Changed`. Save the JD as {{jd_new}} and compare it to the last saved JD: {{jd_diff}}.
+- **Do (2) People.** The first command is warm_path for the company; paste its output verbatim into the brief. Then the Clay step for each of 3 contacts: write the name and domain to the files its args command names, run it, call run_subroutine_direct on the object it prints, write the address found to the email file, then run its record command (it appends output/{{role}}/contact-emails.jsonl). Every command is generated in {{people_file}}: read it at this step and run them as printed. A failed lookup is reported as failed; no guessed address.
+- **Do (3) Outreach Brief.** Run `PYTHONIOENCODING=utf-8 python3 tools/nightly_run.py check-brief --print-format` and write the brief in that format to {{brief_path}}; the owner's words on his pick ({{words}}) and any fit doubt are questions in it. Then `{{check_brief}}` must pass, then `{{record_brief}}`. Stop: the spine is the owner's.
 
 Hand back: the brief path, its hooks, and anything not run with the reason.
 <!-- /PHASE -->
