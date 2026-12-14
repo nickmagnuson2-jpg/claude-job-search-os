@@ -300,3 +300,50 @@ def test_main_text_mode_and_return(tmp_path, capsys):
         json.loads(out)
     assert jd_diff.main([str(a), str(b), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["title"]["changed"]
+
+
+# --- 2743.F1 (S8, swarm 121326): the bold form takes only header keys -------------------------
+# The bold rule took any **Key:** line, so a bold first body line was dropped from the body. The
+# allowed keys are COLON_KEYS plus the 21 bold header spellings measured over 166 saved captures
+# on 2026-12-13 (output/swarm-121326/s8-scratch/saved/scripts/bold_meta_keys.py), with any
+# trailing parenthetical removed before the lookup.
+BOLD_META_ROWS = [
+    ("- **Department / Team:** Sales", [("department_/_team", "Sales")]),
+    ("**Status:** open", [("status", "open")]),
+    ("**Title:** Widget Lead", [("title", "Widget Lead")]),
+    ("- **Salary (YC field):** $1 - $2", [("salary", "$1 - $2")]),
+    ("- **Hiring manager (YC field):** a placeholder", [("hiring_manager", "a placeholder")]),
+    ("**Company (Wellfound panel):** Acme", [("company", "Acme")]),
+    ("- **Workplace type:** Remote · **Skill level:** Senior",
+     [("workplace_type", "Remote"), ("skill_level", "Senior")]),
+    ("**Compensation (posting text):** $1 - $2", [("compensation", "$1 - $2")]),
+]
+
+
+@pytest.mark.parametrize("line,want", BOLD_META_ROWS)
+def test_bold_header_keys_stay_metadata(line, want):
+    assert jd_diff._meta_pairs(line) == want
+
+
+@pytest.mark.parametrize("line", [
+    "- **Responsibilities:** own the rollout.",
+    "**Responsibilities:** own the rollout end to end.",
+    "- **What you'll do:** run deployments.",
+    "**Skills:** SQL and widgets.",
+    "- **Technical fluency:** read the code.",
+    "**About Acme:** we build widgets.",
+])
+def test_bold_body_line_is_not_metadata(line):
+    assert jd_diff._meta_pairs(line) is None
+
+
+@pytest.mark.parametrize("first", [
+    "- **Responsibilities:** own the rollout.",
+    "**Skills:** SQL and widgets.",
+])
+def test_bold_first_body_line_stays_in_body(first):
+    """2743.F1's repro."""
+    head = "# Widget Lead\n\nLast updated: 2026-01-01\n- **Location:** Springfield\n\n"
+    parsed = jd_diff.parse(head + first + "\n\n" + BODY)
+    assert set(parsed["meta"]) == {"last_updated", "location"}
+    assert len(parsed["body"]) == 1 + len(jd_diff.parse(BODY)["body"])
