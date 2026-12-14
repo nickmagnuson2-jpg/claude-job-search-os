@@ -1306,7 +1306,10 @@ def _two_fences(first: str, second: str, lang: str = "bash") -> str:
 
 
 @pytest.mark.parametrize("where", ["same_bash_fence", "same_unlabelled_fence", "earlier_fence",
-                                   "later_fence", "definition_inline", "definition_indented"])
+                                   "later_fence", "definition_inline", "definition_indented",
+                                   "definition_html_pre", "definition_html_inline",
+                                   "definition_after_unmatched_backtick", "definition_html_pre_one_line",
+                                   "definition_right_after_unmatched_backtick"])
 @pytest.mark.parametrize("name,definition,line", REDEFINES, ids=[r[0] for r in REDEFINES])
 def test_redefinition_anywhere_in_code_refuses_every_form(where, name, definition, line):
     text = {
@@ -1317,6 +1320,17 @@ def test_redefinition_anywhere_in_code_refuses_every_form(where, name, definitio
         "definition_inline": "Setup: `" + definition.replace("\n", " ") + "` first.\n\n" + _md(line),
         "definition_indented": "Setup:\n\n" + "\n".join("    " + d for d in definition.split("\n"))
                                + "\n\n" + _md(line),
+        # Mutation survivors at 5a6b49b7: an HTML <pre> block, inline <code>, and the text after
+        # an unmatched backtick are code too (outside_text._code).
+        "definition_html_pre": "Setup:\n\n<pre>\n" + definition + "\n</pre>\n\n" + _md(line),
+        "definition_html_inline": "Setup <code>" + definition.replace("\n", " ") + "</code> first.\n\n"
+                                  + _md(line),
+        "definition_after_unmatched_backtick": "Note the ` mark. Setup " + definition.replace("\n", " ")
+                                               + " first.\n\n" + _md(line),
+        # The definition right after a tag's > or a backtick (the prefix class of _REDEFINES).
+        "definition_html_pre_one_line": "<pre>" + definition.replace("\n", " ") + "</pre>\n\n" + _md(line),
+        "definition_right_after_unmatched_backtick": "Note: `" + definition.replace("\n", " ")
+                                                     + "\n\n" + _md(line),
     }[where]
     assert "<file:cmd>" in _slots(text), f"{name} in {where}"
 
@@ -1344,6 +1358,9 @@ REDEFINE_LOOKALIKES = [
     ("word_function_in_code", _md("# this function of the tool reads a file\n" + FORM_TOOL)),
     ("word_function_inline", "The `function` keyword is not used.\n\n" + _md(FORM_PRINTF)),
     ("word_path_no_assign", _md("echo $PATH\n" + FORM_TOOL)),
+    # Prose (no HTML, no backtick) is not code even when a line ends in NAME(): kills the
+    # html_inline -> != mutant in outside_text._code.
+    ("prose_name_parens_line_end", "The helper is setup()\nand it reads a file.\n\n" + _md(FORM_TOOL)),
 ]
 
 

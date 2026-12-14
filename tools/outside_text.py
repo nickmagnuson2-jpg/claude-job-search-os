@@ -213,7 +213,7 @@ PROSE_LABELS = frozenset({"text", "markdown"})
 # "hash NAME=", and zsh functions[...]=. Plain text over every code region.
 _NAME = r"[^\s()<>;&|'\"`$=]+"
 _REDEFINES = re.compile(
-    r"(?:^|[\s;&|{(])" + _NAME + r"\s*\(\s*\)\s*(?:[{(]|$)"
+    r"(?:^|[\s;&|{(>`])" + _NAME + r"\s*\(\s*\)\s*(?:[{(]|$)"
     r"|\bfunction\s+" + _NAME + r"\s*(?:\(\s*\)\s*)?(?:[{(]|$)"
     r"|\balias\s+\S"
     r"|\b(?:PATH|path)\+?="
