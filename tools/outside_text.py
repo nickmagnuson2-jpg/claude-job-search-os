@@ -30,7 +30,7 @@ Two separate jobs, and they must not be confused:
    template guard imports these. Reach is not decided here: every slot is flagged.
 
 4. `osascript_argv`: AppleScript with values passed as arguments, never in the script.
-5. `safe_filename`: a filename built from outside text (gmail_attachments.safe_name).
+5. `safe_filename`: a filename built from outside text (the rule gmail_attachments.safe_name copies).
 
 MECHANISM only (every consumer wants the same answer). Policy redactors (which tokens are
 private), markdown pipe-cell escaping (tools/md_table.py) and the hooks' command
@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import re
 import shlex
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -85,7 +86,7 @@ XML_OPEN = f'<{_TAG} {SOURCE_MARKER.format(source="gmail")} sanitized="true">'
 XML_CLOSE = f"</{_TAG}>"
 # Any opening or closing delimiter tag inside the text: escaped so the text can neither
 # close the wrap early nor open a fake block carrying another source.
-_TAG_IN_TEXT = re.compile(rf"<(/?\s*{_TAG})", re.IGNORECASE)
+_TAG_IN_TEXT = re.compile(rf"<(\s*/?\s*{_TAG})", re.IGNORECASE)
 
 
 def sanitize_text(text: str, max_chars: int) -> str:
@@ -107,12 +108,16 @@ def wrap(text: str, source: str = "gmail") -> str:
     return f"{opening}\n{inner}\n{XML_CLOSE}"
 
 
-def sanitize_body(raw_body: str, max_chars: int = MAX_BODY_CHARS, source: str = "gmail") -> str:
+def sanitize_body(raw_body: str, max_chars: int = MAX_BODY_CHARS, source: str = "gmail",
+                  use_bs4: bool | None = None) -> str:
     """Strip HTML, sanitize_text, then wrap. The default output for gmail is byte-identical
     to gmail_fetch's before the move, except that a delimiter tag inside the text is now
-    escaped."""
+    escaped. use_bs4 None means "use BeautifulSoup when it is installed"; False forces the
+    regex path (gmail_fetch passes its own flag, so a test patching it still works)."""
+    if use_bs4 is None:
+        use_bs4 = _BS4_AVAILABLE
     has_html = bool(re.search(r"<(html|body|p|div|span|table|br)\b", raw_body, re.IGNORECASE))
-    if has_html and _BS4_AVAILABLE:
+    if has_html and use_bs4:
         text = BeautifulSoup(raw_body, "html.parser").get_text(separator="\n")
     elif has_html:
         text = re.sub(r"<[^>]+>", " ", raw_body)
@@ -129,8 +134,13 @@ def sanitize_body(raw_body: str, max_chars: int = MAX_BODY_CHARS, source: str = 
 # ── 2. Handing text to a command: the one pass-by-file form ───────────────────
 
 def by_file(path: str | Path) -> str:
-    """`$(cat <quoted path>)`, to place INSIDE double quotes in a command."""
-    return f"$(cat {shlex.quote(str(path))})"
+    """`$(cat -- <quoted path>)`, to place INSIDE double quotes in a command. `--` ends cat's
+    options, and a path starting with "-" gets "./" in front, since `cat -- -` still reads
+    stdin."""
+    p = str(path)
+    if p.startswith("-"):
+        p = "./" + p
+    return f"$(cat -- {shlex.quote(p)})"
 
 
 def write_value(text: str, path: str | Path) -> Path:
@@ -181,11 +191,31 @@ _HEREDOC = re.compile(r"<<-?\s*(?:(['\"])([A-Za-z_][\w-]*)\1|\\([A-Za-z_][\w-]*)
 _INLINE = re.compile(r"(?<!`)(`+)(?!`)([^\n]+?)(?<!`)\1(?!`)")
 # Prose fences whose inline code spans can still hold a command (an output template).
 _PROSE_LANGS = {"markdown", "md", "text", "txt", ""}
-# The pass-by-file form: the placeholder is the path of "$(cat ...)" opened in double quotes.
-_PASS_BY_FILE = re.compile(r"\"\$\(cat\s+[^)]*$")
+# The pass-by-file form: the placeholder is the whole path of "$(cat ...)" opened in double
+# quotes, or its leading root (<scratch>/x.txt). A placeholder later in the path
+# (/tmp/<path>, output/<company>/q.txt) is a filled value in the command and is flagged. The
+# accepted operand must be a path the agent or launcher generates, never outside text.
+_PASS_BY_FILE = re.compile(r"\"\$\(cat\s+(?:--\s+)?$")
 # The path operand of an existing --*-file flag.
 _FILE_FLAG = re.compile(r"--[\w-]*file(?:=|\s+)[\"']?$")
 _CTX = {"": "bare", "'": "single", '"': "double"}
+# A first word that is not on _CMD_START still starts a command when it is a shell builtin or
+# keyword, or an executable on PATH (eval, env sh -c, sudo, lpr). PATH differs by machine, so
+# this errs toward more slots where more is installed; the builtins are fixed.
+_FIRST_WORD = re.compile(r"^\s*(?:\$\s+)?(?:[A-Z_]+=\S*\s+)*([a-z][\w.+-]*)\s")
+_SHELL_BUILTINS = frozenset({
+    "alias", "builtin", "caffeinate", "case", "command", "coproc", "declare", "do", "doas",
+    "else", "env", "eval", "exec", "function", "let", "local", "nice", "nohup", "parallel",
+    "read", "script", "select", "set", "source", "su", "sudo", "then", "time", "timeout",
+    "trap", "typeset", "unset", "until", "watch", "xargs",
+})
+
+
+def _is_command(span: str) -> bool:
+    if _CMD_START.match(span):
+        return True
+    m = _FIRST_WORD.match(span)
+    return bool(m) and (m.group(1) in _SHELL_BUILTINS or shutil.which(m.group(1)) is not None)
 
 
 def _quote_state(segment: str, state: str) -> str:
@@ -273,7 +303,7 @@ def _scan_lines(lines: list[str], first: int, slots: list[Slot], marks: list[Slo
 def _scan_inline(line: str, ln: int, slots: list[Slot], marks: list[Slot]) -> None:
     for m in _INLINE.finditer(line):
         span = m.group(2).strip()
-        if len(span) >= 4 and _CMD_START.match(span) and " " in span:
+        if len(span) >= 4 and _is_command(span) and " " in span:
             _scan_lines([span], ln, slots, marks)
             # An inline command that opens a heredoc: its body is filled outside the span,
             # so the end marker is always reachable.
@@ -297,7 +327,7 @@ def _scan(text: str) -> tuple[list[Slot], list[Slot]]:
                 j += 1
             body = lines[i + 1:j]
             first = next((b for b in body if b.strip()), "")
-            if lang in _SHELL_LANGS or (lang == "" and _CMD_START.match(first)):
+            if lang in _SHELL_LANGS or (lang == "" and _is_command(first)):
                 _scan_lines(body, i + 2, slots, marks)
             elif lang in _PROSE_LANGS:
                 for k, bline in enumerate(body):
@@ -312,7 +342,10 @@ def _scan(text: str) -> tuple[list[Slot], list[Slot]]:
 def find_shell_slots(text: str) -> list[Slot]:
     """Every placeholder in a shell context of a markdown text (shell fences, unlabelled
     fences that start with a command, inline commands) that is not in the pass-by-file
-    form or the path of a --*-file flag. A placeholder inside a path is flagged. A quoted
+    form or the path of a --*-file flag. A span or unlabelled fence is a command when its
+    first word is a known tool, a shell builtin or keyword, or an executable on PATH. A
+    placeholder inside a path is flagged, including one after the root of a "$(cat ...)"
+    path. A quoted
     heredoc body is not a slot (see find_end_markers); an unquoted one is."""
     return _scan(text)[0]
 

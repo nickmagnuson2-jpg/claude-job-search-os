@@ -87,9 +87,9 @@ from outside_text import (  # noqa: E402,F401
     MAX_BODY_CHARS,
     XML_CLOSE,
     XML_OPEN,
-    sanitize_body,
     sanitize_text,
 )
+import outside_text as _outside_text  # noqa: E402
 
 # ── Optional dep: BeautifulSoup (better HTML stripping; falls back to regex) ──
 try:
@@ -97,6 +97,11 @@ try:
     _BS4_AVAILABLE = True
 except ImportError:
     _BS4_AVAILABLE = False
+
+
+def sanitize_body(raw_body: str, max_chars: int = MAX_BODY_CHARS, source: str = "gmail") -> str:
+    """outside_text.sanitize_body, passing this module's _BS4_AVAILABLE at call time."""
+    return _outside_text.sanitize_body(raw_body, max_chars, source, use_bs4=_BS4_AVAILABLE)
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 
