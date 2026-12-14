@@ -198,9 +198,13 @@ _ALLOWED_PREFIX = r"^\s*(?:PYTHONIOENCODING=utf-8\s+)?"
 # A form is judged as the word FORM, so one glued to a word (tools/x.py"$(..)", '%s'"$(..)")
 # changes that word and fails the pattern.
 _FORM_WORD = "FORM"
+# Read in place of a form when the tools path is matched (never a path character).
+_PATH_STOP = "\x00"
 _PRINTF_LINE = re.compile(_ALLOWED_PREFIX + r"printf\s+(?:'%s(?:\\n)?'|\"%s(?:\\n)?\")(?:\s+FORM)*\s*$")
 _TOOL_LINE = re.compile(_ALLOWED_PREFIX + r"(?:python3\s+)?tools/[\w-]+(?:/[\w-]+)*\.py(?=\s|$)")
-_LINE_REFUSED = re.compile(r"[|;&`()<>\n\r]")
+# Grok 121426 F1 (org -11 ruling 13:06): once every form is FORM, any $ left is another
+# expansion ($[ ], ${x}, $x, $'..', $"..", $?), so a $ refuses the line.
+_LINE_REFUSED = re.compile(r"[|;&`()<>$\n\r]")
 PROSE_LABELS = frozenset({"text", "markdown"})
 # Q204 b: an inline span outside a fence keeps its blanks when, with the blanks removed, it
 # holds no whitespace and none of these characters.
@@ -233,7 +237,15 @@ def _form_allowed(command: str, before: list[str] | None = None) -> bool:
     joined = command.rstrip().endswith("\\") or bool(before and before[-1].rstrip().endswith("\\"))
     open_above = _odd_quotes("\n".join(FILE_FORM.sub(_FORM_WORD, line) for line in before))
     return (not (_LINE_REFUSED.search(rest) or _odd_quotes(rest) or joined or open_above)
-            and bool(_PRINTF_LINE.match(rest) or _TOOL_LINE.match(rest)))
+            and bool(_PRINTF_LINE.match(rest) or _tool_ok(command)))
+
+
+def _tool_ok(command: str) -> bool:
+    """Grok 121426 F2: a form inside the tools path would choose the script that runs. The path is
+    matched with each form read as a NUL, which no path character class matches, so a form in or
+    glued to the path fails the match, while a tool whose own name holds the word FORM still
+    passes (pre-commit Codex 121426 F1)."""
+    return bool(_TOOL_LINE.match(BLANK.sub(" ", FILE_FORM.sub(_PATH_STOP, command))))
 
 
 def _blanks(code: str, before: list[str] | None = None, one_line: bool = True) -> list[str]:

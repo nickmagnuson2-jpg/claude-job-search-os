@@ -451,6 +451,16 @@ ACCEPTED = [
     ("shell_var", 'echo "$HOME" "${PATH}"'),
     ("redirect", "python3 tools/x.py < in.txt > out.txt 2>&1"),
     ("heredoc_fixed_body", "cat <<'EOF'\nfixed\nEOF"),
+    # Lookalikes for Grok 121426 F1/F2 (org -12): the fixes must not be met by refusing every line.
+    ("lookalike_tool_form_no_other_dollar", 'python3 tools/x.py --company "$(cat -- <file:company>)"'),
+    ("lookalike_printf_form_no_other_dollar", "printf '%s\\n' \"$(cat -- <file:company>)\""),
+    ("lookalike_tool_named_form_lower", 'python3 tools/formatter.py "$(cat -- <file:company>)"'),
+    ("lookalike_dollar_on_line_without_form", 'python3 tools/x.py --home "$HOME"'),
+    # Pre-commit Codex 121426 F1 (P1): a real tool whose own path holds the word FORM, with the
+    # form only as an argument, stays accepted.
+    ("tool_named_form_upper", 'python3 tools/FORM.py "$(cat -- <file:company>)"'),
+    ("tool_name_ends_form", 'python3 tools/foo-FORM.py "$(cat -- <file:company>)"'),
+    ("tool_dir_named_form", 'python3 tools/FORM/x.py "$(cat -- <file:company>)"'),
 ]
 
 
@@ -948,6 +958,27 @@ NOT_ALLOWLISTED = [
     # own line is balanced and allowlisted.
     ("open_dq_above_balanced_line", 'eval "echo\ntools/x.py "$(cat -- <file:company>)" x\n"'),
     ("odd_dq_on_line", 'tools/x.py "$(cat -- <file:company>)" a"b'),
+    # Grok 121426 F1 (P0, org -11 ruling 13:06): any $ left on the line once the forms are FORM is
+    # another expansion, refused whatever its spelling.
+    ("dollar_bracket_arith", 'python3 tools/x.py $[ "$(cat -- <file:company>)" ]'),
+    ("dollar_brace_var", 'python3 tools/x.py "$(cat -- <file:company>)" ${x}'),
+    ("dollar_brace_default", 'python3 tools/x.py "$(cat -- <file:company>)" ${x:-y}'),
+    ("dollar_brace_indirect", 'python3 tools/x.py "$(cat -- <file:company>)" ${!x}'),
+    ("dollar_brace_subscript", 'python3 tools/x.py "$(cat -- <file:company>)" ${a[$x]}'),
+    ("dollar_plain_var", 'python3 tools/x.py "$(cat -- <file:company>)" $x'),
+    ("dollar_home", 'python3 tools/x.py "$(cat -- <file:company>)" "$HOME"'),
+    ("dollar_ansi_c", "python3 tools/x.py \"$(cat -- <file:company>)\" $'\\x41'"),
+    ("dollar_locale", 'python3 tools/x.py "$(cat -- <file:company>)" $"x"'),
+    ("dollar_special", 'python3 tools/x.py "$(cat -- <file:company>)" $?'),
+    ("dollar_bare", 'python3 tools/x.py "$(cat -- <file:company>)" $'),
+    ("dollar_printf_arg", "printf '%s' \"$(cat -- <file:company>)\" $x"),
+    ("dollar_brace_in_printf", "printf '%s' $[ \"$(cat -- <file:company>)\" ]"),
+    # Grok 121426 F2 (P1, ruled a fix): the form inside the tools path picks the executed script.
+    ("form_is_tool_name", 'python3 tools/"$(cat -- <file:company>)".py'),
+    ("form_is_tool_dir", 'python3 tools/"$(cat -- <file:company>)"/x.py'),
+    ("form_in_subdir_name", 'python3 tools/a/"$(cat -- <file:company>)".py x'),
+    ("form_glued_after_dash", 'tools/x-"$(cat -- <file:company>)".py'),
+    ("form_glued_before_dash", 'tools/"$(cat -- <file:company>)"-x.py "$(cat -- <file:b>)"'),
 ]
 
 
