@@ -2427,3 +2427,63 @@ def test_a_retrod_launched_brief_in_any_folder_spelling_stops_carrying(tmp_path,
     assert _unowned(ls.brief_check(p, org="proj-org")) == []      # open: it carries both
     (tmp_path / "output" / folder_name / "RETRO.md").write_text("# retro\n")
     assert len(_unowned(ls.brief_check(p, org="proj-org"))) == 2  # closed: it carries nothing
+
+
+# Codex r3 F1 (4f89136f): a '- **Carries to-do:**' line inside a code fence is an example, not a
+# carrier. Each row puts the P0 carry line in one block shape under S1's Owns line; the batch item
+# is carried normally. carried=False means the fence hid the line, so the P0 is refused.
+
+def _with_block(text: str, block: str, section: str = "S1") -> str:
+    head, sep, rest = text.partition(f"### {section}:")
+    owns_at = rest.index("- **Owns:**")
+    line_end = rest.index("\n", owns_at) + 1
+    return head + sep + rest[:line_end] + block + rest[line_end:]
+
+
+_CARRY = f"- **{ls.CARRIES_TODO_FIELD}:** {P0_TASK}\n"
+
+FENCE_ROWS = [
+    ("backtick fence", f"```\n{_CARRY}```\n", False),
+    ("tilde fence", f"~~~\n{_CARRY}~~~\n", False),
+    ("longer backtick fence", f"````\n{_CARRY}````\n", False),
+    ("fence with an info string", f"```markdown\n{_CARRY}```\n", False),
+    ("indented fence", f"   ```\n{_CARRY}   ```\n", False),
+    ("fence left open to the end", f"```\n{_CARRY}", False),
+    ("tilde inside a backtick fence does not close it", f"```\n~~~\n{_CARRY}~~~\n```\n", False),
+    ("shorter run does not close a longer fence", f"````\n```\n{_CARRY}````\n", False),
+    ("line after a closed fence", f"```\nexample\n```\n{_CARRY}", True),
+    ("no fence", _CARRY, True),
+]
+
+
+def _fence_brief(block: str) -> str:
+    # The batch line goes right under Owns, BEFORE the block: an open fence hides all after it.
+    return _carrying(_with_block(filled_template(), block), BATCH_TASK)
+
+
+@pytest.mark.parametrize("name,block,carried", FENCE_ROWS, ids=[r[0] for r in FENCE_ROWS])
+def test_a_fenced_carries_line_does_not_carry_in_this_brief(tmp_path, name, block, carried):
+    _case_1212(tmp_path)
+    p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), _fence_brief(block))
+    problems = ls.brief_check(p, org="proj-org")
+    if carried:
+        assert problems == [], problems
+    else:
+        hits = _unowned(problems)
+        assert len(hits) == 1 and P0_TASK in hits[0] and "carried by no section" in hits[0], hits
+
+
+@pytest.mark.parametrize("name,block,carried", FENCE_ROWS, ids=[r[0] for r in FENCE_ROWS])
+def test_a_fenced_carries_line_does_not_carry_in_a_launched_brief(tmp_path, name, block, carried):
+    _case_1212(tmp_path)
+    _launched(tmp_path, "121226", _fence_brief(block))
+    p = write_brief(_swarm_dir(tmp_path, "swarm-121326"), filled_template())
+    hits = _unowned(ls.brief_check(p, org="proj-org"))
+    assert [h for h in hits if P0_TASK in h] == ([] if carried else [hits[0]]), hits
+    assert any(BATCH_TASK in h for h in hits) is False, hits
+
+
+@pytest.mark.parametrize("name,block,carried", FENCE_ROWS, ids=[r[0] for r in FENCE_ROWS])
+def test_carried_todos_skips_fenced_lines(name, block, carried):
+    got = ls.carried_todos(_fence_brief(block))
+    assert (P0_TASK in got) is carried and got.get(BATCH_TASK) == ["S1"], got

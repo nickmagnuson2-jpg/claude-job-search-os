@@ -795,10 +795,17 @@ NEXT_BATCH_RE = re.compile(r"next\s+overnight\s+batch", re.I)
 
 
 def carried_todos(text: str) -> dict:
-    """{task text: [section ids]} from a brief's '- **Carries to-do:**' lines."""
+    """{task text: [section ids]} from a brief's '- **Carries to-do:**' lines. A line inside a
+    code fence is an example, not a carrier (Codex r3 F1); where a fence starts and ends is
+    context_file_audit's one CommonMark definition, imported, so an unclosed fence runs to the
+    end of the section."""
+    from context_file_audit import _fence_mask  # noqa: PLC0415  one definition of a fence
     out = {}
     for s in parse_brief(text).sections:
-        for value in _CARRIES_TODO_LINE_RE.findall(s.body):
+        lines = s.body.split("\n")
+        mask, _ = _fence_mask(lines)
+        unfenced = "\n".join(line for line, fenced in zip(lines, mask) if not fenced)
+        for value in _CARRIES_TODO_LINE_RE.findall(unfenced):
             # An empty line is kept as "", which names no open to-do and so refuses (fail closed).
             out.setdefault(value.strip(), []).append(s.id)
     return out
