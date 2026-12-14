@@ -1748,8 +1748,7 @@ def test_ruling_text_file(capsys, root, run, text):
         assert code == 1
         return
     assert code == 0, err
-    rulings = json.loads(call(capsys, "--root", root, "rulings", "--run", run, "--json")[1])["rulings"]
-    assert any(r["text"] == text for r in rulings)
+    assert any(r["text"] == text for r in nr.read_rulings(run / nr.RULINGS_FILE))
 
 
 def _all_generated_commands(run="output/nightly-applications/2026-12-09", role="acme"):

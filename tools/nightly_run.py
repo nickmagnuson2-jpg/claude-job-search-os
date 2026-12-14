@@ -67,6 +67,7 @@ REPO_ROOT = TOOLS.parent
 sys.path.insert(0, str(TOOLS))   # so `import tools.nightly_run` finds its siblings too
 
 import count_report  # noqa: E402  (counts printed here state their population)
+import outside_text  # noqa: E402  (cleaning text a model reads; one copy, never duplicated here)
 
 # ---------------------------------------------------------------- constants (one definition)
 
@@ -95,9 +96,21 @@ if set(RECORDERS) != set(STEPS):
 # owner's words, verbatim (cv-calls has its own check: it may close with none)
 TEXT_STEPS = tuple(s for s in STEPS if RECORDERS[s]["words"] == "owner" and s != "cv-calls")
 WORKER_STEPS = {s for s in STEPS if RECORDERS[s]["by"] in ("worker", "session")}   # can go stale
-# What a generated command leaves to replace; never <...>, which launch_swarm reads as unfilled.
-TEXT_SLOT, BRIEF_SLOT = "TEXT-GOES-HERE", "BRIEF-PATH-GOES-HERE"
-HEREDOC_END = "END_TEXT"
+# Text reaches a generated command only by file (swarm 121326 S8): the command names a generated
+# path under roles/<role>/text/, the session writes the text there with its file-writing tool (or
+# fetch-posting writes it), and the command reads it. No text is ever typed into a command.
+TEXT_DIR = "text"
+SOURCE_SUFFIX = ".source"          # beside a text file: who wrote it (fetch-posting writes "posting")
+RUN_PATH_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]*$")
+# Public ATS boards ats_board.py reads, by posting URL. The board name is held to
+# [A-Za-z0-9_.-]+ and must end the path segment; any other URL is on no board (DESIGN-2 hole 2).
+ATS_URL_RES = (
+    ("ashby", re.compile(r"^https?://jobs\.ashbyhq\.com/([A-Za-z0-9_.-]+)(?:[/?#]|$)", re.I)),
+    ("greenhouse", re.compile(r"^https?://(?:job-)?boards\.greenhouse\.io/([A-Za-z0-9_.-]+)(?:[/?#]|$)", re.I)),
+    ("lever", re.compile(r"^https?://jobs\.lever\.co/([A-Za-z0-9_.-]+)(?:[/?#]|$)", re.I)),
+)
+# A Greenhouse embed link names its board in for=, not in the path (Q153, review 2726.F1).
+GREENHOUSE_EMBED_FOR_RE = re.compile(r"[?&]for=([A-Za-z0-9_-]+)(?:[&#]|$)")
 ROUTES = ("apply", "outreach")
 PHASES = {"S": "night", "L": "morning"}
 PHASE_DONE_STEP = {"night": "brief", "morning": "done"}         # morning: next_step's own "done"
@@ -280,6 +293,8 @@ def _check_text(text: str) -> None:
 
 
 def cmd_ruling(args, root: Path) -> int:
+    if args.text_file is not None:            # the generated form; --text stays for the org's typed rulings
+        args.text = read_text_file(args.text_file)
     _check_text(args.text)
     if args.tag is not None and not TAG_RE.match(args.tag):
         raise Refused(2, f"--tag {args.tag!r} must be lowercase letters, digits and hyphens")
@@ -534,12 +549,27 @@ def recorder(step: str, route: str) -> str:
     return "session" if route == "outreach" and by == "worker" else by
 
 
-def _command(sub: str, run, role: str, *args: str, slot_flag: str | None = None) -> str:
-    """One runnable command. With slot_flag its text comes from a quoted heredoc on stdin, which
-    bash 3.2 and zsh both pass through unread ("$(cat <<'EOF')" fails there on an apostrophe)."""
-    cmd = "PYTHONIOENCODING=utf-8 python3 tools/nightly_run.py " + shlex.join(
-        [sub, "--run", str(run), "--role", role, *args])
-    return cmd if slot_flag is None else f"{cmd} {slot_flag} - <<'{HEREDOC_END}'\n{TEXT_SLOT}\n{HEREDOC_END}"
+def checked_run_path(run) -> str:
+    """A run folder as a generated command may carry it: repo-relative, [A-Za-z0-9_./-], no `..`."""
+    s = str(run)
+    if not RUN_PATH_RE.match(s) or ".." in s.split("/"):
+        raise Refused(2, f"run folder {s!r} is not a repo-relative path of [A-Za-z0-9_./-] without '..'")
+    return s
+
+
+def text_path(run, role: str, step: str) -> str:
+    """The generated file a step's text is read from."""
+    return f"{checked_run_path(run)}/{ROLES_DIR}/{_role_key(role)}/{TEXT_DIR}/{step}.txt"
+
+
+def brief_path(run, role: str) -> str:
+    return f"{checked_run_path(run)}/{ROLES_DIR}/{_role_key(role)}/brief.md"
+
+
+def _command(sub: str, run, role: str, *args: str) -> str:
+    """One runnable command: every value checked, then joined by shlex.join."""
+    return "PYTHONIOENCODING=utf-8 python3 tools/nightly_run.py " + shlex.join(
+        [sub, "--run", checked_run_path(run), "--role", _role_key(role), *args])
 
 
 def record_command(step: str, run, role: str, route: str, section: str | None, *, final: bool = False) -> str:
@@ -560,18 +590,22 @@ def record_command(step: str, run, role: str, route: str, section: str | None, *
     if step == STEPS[0]:
         args += ["--route", route]
     if row["brief"]:
-        args += ["--brief", BRIEF_SLOT]
+        args += ["--brief", brief_path(run, role)]
     if final:
         return _command("state", run, role, *args, "--final")
     if step == "spine":                       # its own subcommand, which also rebuilds SPINES.md
-        return _command("spine", run, role, slot_flag="--text")
-    return _command("state", run, role, *args, slot_flag="--text" if row["words"] else None)
+        return _command("spine", run, role, "--text-file", text_path(run, role, step))
+    if row["words"]:
+        args += ["--text-file", text_path(run, role, step)]
+    return _command("state", run, role, *args)
 
 
 def stop_command(run, role: str, route: str, section: str) -> str:
     """The command that stops the role, with its reason."""
+    if not SECTION_RE.match(section or ""):
+        raise Refused(2, f"--section {section!r} must be S<n> or L<n>")
     return _command("state", run, role, "--step", "stopped", "--section", section, "--route", route,
-                    slot_flag="--reason")
+                    "--reason-file", text_path(run, role, "stopped"))
 
 
 def wait_command(step: str, run, role: str) -> str:
@@ -594,14 +628,10 @@ def next_step(state: dict | None) -> str:
 
 
 def write_step(run, key, step, *, route=None, section=None, text=None, decision=None, final=False,
-               reason=None, brief=None, check_flags=None) -> dict:
+               reason=None, brief=None, check_flags=None, source=None) -> dict:
     """Validate everything, then write the role state once. A refused write changes nothing."""
     run = _run_dir(run)
     key = _role_key(key)
-    for flag, value in (("--text", text), ("--reason", reason), ("--brief", brief)):
-        slot = next((s for s in (TEXT_SLOT, BRIEF_SLOT) if s in str(value or "")), None)
-        if slot:
-            raise Refused(2, f"{flag} still holds the slot {slot}; replace it with the {step} text or path")
     phase = None
     if section is not None:
         m = SECTION_RE.match(section)
@@ -667,6 +697,7 @@ def write_step(run, key, step, *, route=None, section=None, text=None, decision=
             rec = {"recorded_at": now}
             if text is not None:
                 rec["text"] = text
+                rec["source"] = source or "typed"
                 event["text"] = text
             if step == "brief":
                 rec["brief"] = str(Path(brief).resolve())
@@ -683,22 +714,55 @@ def _check_flags(args, brief_path) -> dict:
                         args.no_warm_path, args.s4_landed, args.s5_landed)
 
 
-def _stdin_text(value: str | None) -> str | None:
-    """`-` reads stdin, less the one newline a heredoc adds; any other value is the text itself."""
-    if value != "-":
-        return value
-    text = sys.stdin.read().removesuffix("\n")
+def read_text_file(path) -> str:
+    """The exact text of a generated text file. A missing or blank file is refused."""
+    p = Path(path)
+    if not p.is_file():
+        raise Refused(1, f"{p} does not exist: write the text there with the file-writing tool first")
+    text = p.read_bytes().decode("utf-8")
     if not text.strip():
-        raise Refused(1, "stdin is empty: the text goes between the heredoc's two lines")
+        raise Refused(1, f"{p} is empty")
     return text
+
+
+def text_source(path, step: str) -> str:
+    """Who wrote a text file: its .source sidecar (fetch-posting), else the step's own writer."""
+    side = Path(str(path) + SOURCE_SUFFIX)
+    if side.is_file():
+        return side.read_text(encoding="utf-8").strip() or "unknown"
+    if step == "liveness":
+        return "page"                      # the worker saved the page it fetched
+    if step == "stopped":
+        return "reason"
+    return RECORDERS[step]["words"] or "unknown"
+
+
+def retire_text_file(path) -> None:
+    """Rename a recorded text file (and its sidecar) so a later record cannot reuse it."""
+    stamp = _now().strftime("%Y%m%dT%H%M%S")
+    for p in (Path(path), Path(str(path) + SOURCE_SUFFIX)):
+        if p.exists():
+            p.rename(p.with_name(f"{p.name}.{stamp}.used"))
+
+
+def _file_or_value(value, path, step):
+    """(text, source, path to retire) from a typed value or a generated file."""
+    if path is None:
+        return value, ("typed" if value is not None else None), None
+    return read_text_file(path), text_source(path, step), path
 
 
 def cmd_state(args, root: Path) -> int:
     flags = _check_flags(args, args.brief) if args.step == "brief" and args.brief else None
+    text, source, tpath = _file_or_value(args.text, args.text_file, args.step)
+    reason, _, rpath = _file_or_value(args.reason, args.reason_file, args.step)
     state = write_step(args.run, args.role, args.step, route=args.route, section=args.section,
-                       text=_stdin_text(args.text), decision=args.decision, final=args.final,
-                       reason=_stdin_text(args.reason),
+                       text=text, decision=args.decision, final=args.final, source=source,
+                       reason=reason,
                        brief=args.brief, check_flags=flags)
+    for path in (tpath, rpath):
+        if path is not None:
+            retire_text_file(path)
     print(json.dumps({"role": state["role"], "step": args.step, "next": next_step(state)}))
     return 0
 
@@ -793,7 +857,17 @@ def _cv_ruling_lines(run: Path, standing: Path) -> list:
     return [f"- {r['ref']}: {r['text']}" for r in rows]
 
 
-def build_spines(run: Path, standing: Path) -> str:
+def _rel_run(run: Path, root: Path | None) -> str:
+    """The run folder as a repo-relative path, the form a generated command carries."""
+    if root is not None:
+        try:
+            return Path(run).resolve().relative_to(Path(root).resolve()).as_posix()
+        except ValueError:
+            pass
+    return Path(run).as_posix()
+
+
+def build_spines(run: Path, standing: Path, root: Path | None = None) -> str:
     states = role_states(run)
     cv_rulings = _cv_ruling_lines(run, standing)
     blocks, briefs, spines = [], 0, 0
@@ -822,7 +896,7 @@ def build_spines(run: Path, standing: Path) -> str:
         b += ["", "### Your spine", ""]
         b += ([f"Recorded {spine['recorded_at']}, the owner's words verbatim:", "", spine["text"]]
               if spine else ["_(blank)_ To record it, replace the slot line and run:", "", "```",
-                             record_command("spine", run, key, state["route"], None), "```"])
+                             record_command("spine", _rel_run(run, root), key, state["route"], None), "```"])
         blocks.append("\n".join(b))
     n = len(states)
     head = [f"# Spines for {run.name}", "",
@@ -838,13 +912,16 @@ def cmd_spines(args, root: Path) -> int:
     standing = Path(args.standing_file) if args.standing_file else root / STANDING_REL
     path = run / SPINES_FILE
     with _locked(path):
-        _write_atomic(path, build_spines(run, standing))
+        _write_atomic(path, build_spines(run, standing, root))
     print(str(path))
     return 0
 
 
 def cmd_spine(args, root: Path) -> int:
-    write_step(args.run, args.role, "spine", text=_stdin_text(args.text))
+    text, source, tpath = _file_or_value(args.text, args.text_file, "spine")
+    write_step(args.run, args.role, "spine", text=text, source=source)
+    if tpath is not None:
+        retire_text_file(tpath)
     return cmd_spines(args, root)
 
 
@@ -950,6 +1027,11 @@ def section_problems(run: Path, root: Path, section: str, log: str | None, since
             probs.append(f"{key}: at {at}, not at {done_step} or stopped")
             continue
         if phase == "night":
+            data_lines = provenance_data_paths(run, key)
+            if data_lines:
+                probs.append(f"{key}: provenance.txt names {', '.join(data_lines)}, a data/ path; "
+                             f"the nightly run writes nothing under data/")
+                continue
             rec = s["steps"]["brief"]
             bp = Path(rec["brief"])
             if not bp.is_file():
@@ -966,6 +1048,77 @@ def section_problems(run: Path, root: Path, section: str, log: str | None, since
         probs.append(f"no log heading '| {section}:' since {since.strftime(STAMP)} in "
                      f"{', '.join(map(str, files)) or '(no log file named)'}")
     return probs, len(roles)
+
+
+def provenance_data_paths(run: Path, key: str) -> list:
+    """Lines of a role's provenance.txt that name a path under data/ once normalized."""
+    p = run / ROLES_DIR / key / "provenance.txt"
+    if not p.is_file():
+        return []
+    out = []
+    for line in p.read_text(encoding="utf-8").splitlines():
+        s = line.strip()
+        norm = os.path.normpath(s) if s else ""
+        if norm == "data" or norm.startswith("data/") or norm.startswith("data" + os.sep):
+            out.append(s)
+    return out
+
+
+def board_of(url: str) -> tuple[str, str] | None:
+    """(ats, board) of a posting URL on a board ats_board.py reads, else None."""
+    url = (url or "").strip()
+    for ats, rx in ATS_URL_RES:
+        m = rx.match(url)
+        if not m:
+            continue
+        if ats == "greenhouse" and m.group(1).lower() == "embed":
+            q = GREENHOUSE_EMBED_FOR_RE.search(url)
+            return (ats, q.group(1)) if q else None
+        return ats, m.group(1)
+    return None
+
+
+POSTING_READ_MAX = 20000
+
+
+def cmd_fetch_posting(args, root: Path) -> int:
+    """Fetch the role's posting from its board by script: the evidence goes to text/liveness.txt
+    byte for byte as stored, a cleaned copy for the model to read to text/posting.md. The URL is
+    read from brief-inputs.json, never from a command. Exit 3, writing nothing, when the posting
+    is on no known board or not on its board."""
+    run = _run_dir(args.run)
+    key = _role_key(args.role)
+    try:
+        inputs = json.loads((run / "brief-inputs.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        raise Refused(1, f"{run / 'brief-inputs.json'} is not readable: {e}")
+    url = next((r.get("url") or "" for r in inputs.get("roles", []) if r.get("role") == key), None)
+    if url is None:
+        raise Refused(1, f"no role {key} in {run / 'brief-inputs.json'}")
+    out_dir = run / ROLES_DIR / key / TEXT_DIR
+    evidence = out_dir / "liveness.txt"
+    board = board_of(url)
+    if board is None:
+        raise Refused(3, f"the posting URL is on no board ats_board.py reads: fetch the page with "
+                         f"/research-company's retrieval and save its text with your file-writing tool to "
+                         f"{evidence}; never type it into a command")
+    import ats_board
+    roles, errors = ats_board.read_board(*board)
+    want = url.strip().rstrip("/")
+    match = next((r for r in roles if str(r.get("url") or "").strip().rstrip("/") == want), None)
+    if match is None:
+        why = "the board read failed" if errors and not roles else f"the posting is not among {len(roles)} roles on the board"
+        raise Refused(3, f"{why}: treat it as gone with that evidence, or fetch the page and save it to {evidence}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(match, ensure_ascii=False, indent=2, sort_keys=True)
+    outside_text.write_value(text, evidence)
+    outside_text.write_value("posting\n", str(evidence) + SOURCE_SUFFIX)
+    read = "\n".join(str(match.get(k) or "") for k in ("title", "location"))
+    body = match.get("description") or match.get("descriptionPlain") or match.get("content") or ""
+    copy = out_dir / "posting.md"
+    outside_text.write_value(outside_text.sanitize_body(f"{read}\n\n{body}", POSTING_READ_MAX, source="posting"), copy)
+    print(json.dumps({"role": key, "evidence": str(evidence), "read_copy": str(copy)}))
+    return 0
 
 
 def cmd_end(args, root: Path) -> int:
@@ -1236,7 +1389,9 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--run", type=Path)
     g.add_argument("--standing", action="store_true")
     r.add_argument("--standing-file", type=Path, default=None)
-    r.add_argument("--text", required=True)
+    rt = r.add_mutually_exclusive_group(required=True)
+    rt.add_argument("--text")
+    rt.add_argument("--text-file", type=Path)
     r.add_argument("--tag", default=None)
     r.add_argument("--id", default=None)
 
@@ -1258,10 +1413,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--step", required=True, choices=STEPS + ("stopped",))
     s.add_argument("--route", choices=ROUTES, default=None)
     s.add_argument("--section", default=None)
-    s.add_argument("--text", default=None)
+    st_text = s.add_mutually_exclusive_group()
+    st_text.add_argument("--text", default=None)
+    st_text.add_argument("--text-file", type=Path, default=None)
     s.add_argument("--decision", default=None)
     s.add_argument("--final", action="store_true")
-    s.add_argument("--reason", default=None)
+    st_reason = s.add_mutually_exclusive_group()
+    st_reason.add_argument("--reason", default=None)
+    st_reason.add_argument("--reason-file", type=Path, default=None)
     s.add_argument("--brief", type=Path, default=None)
     _date_flags(s)
 
@@ -1276,8 +1435,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("spine")
     sp.add_argument("--run", type=Path, required=True)
     sp.add_argument("--role", required=True)
-    sp.add_argument("--text", required=True)
+    sp_text = sp.add_mutually_exclusive_group(required=True)
+    sp_text.add_argument("--text")
+    sp_text.add_argument("--text-file", type=Path)
     sp.add_argument("--standing-file", type=Path, default=None)
+
+    fp = sub.add_parser("fetch-posting")
+    fp.add_argument("--run", type=Path, required=True)
+    fp.add_argument("--role", required=True)
 
     ss = sub.add_parser("spines")
     ss.add_argument("--run", type=Path, required=True)
@@ -1309,6 +1474,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 COMMANDS = {"ruling": cmd_ruling, "rulings": cmd_rulings, "check-brief": cmd_check_brief, "state": cmd_state,
             "get": cmd_get, "next": cmd_next, "spine": cmd_spine, "spines": cmd_spines, "status": cmd_status,
+            "fetch-posting": cmd_fetch_posting,
             "end": cmd_end, "preflight": cmd_preflight, "evening": cmd_evening}
 
 
