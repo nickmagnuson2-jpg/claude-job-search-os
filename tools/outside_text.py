@@ -184,22 +184,31 @@ BLANK = re.compile(
     r"|\[[A-Z][A-Z0-9_ -]{2,40}\]"
     r"|\$\{?ARGUMENTS\b\}?"
 )
-# Q206 b: a command that runs its argument (eval, source, a dot command, anything -c) runs the
-# file's text through the form, so the form is refused on a code line (or span) holding one.
-# Org -11 extended the list within the same class: a flag cluster ending in c (-lc, -ic),
-# xargs, and a pipe into an interpreter on the same line.
-_CONSUMER = re.compile(
-    r"(?<![\w./-])(?:eval|source|xargs)(?![\w./-])"
-    r"|(?:^|[\s;&|(])\.\s"
-    r"|\s-[A-Za-z]*c(?=\s)"
-    r"|\|\s*(?:sh|bash|zsh|python3?|node|perl|ruby)(?![\w./-])"
-)
+# Q207 b (Nick, 2026-12-14; org -11 reading 11:37): the form is accepted only as an argument of a
+# short fixed list of commands, matched as anchored text on the code line with every form and every
+# other blank removed: printf with the format '%s' or '%s\n' and nothing but forms after it, or a
+# tools/*.py script (optionally after python3 and PYTHONIOENCODING=utf-8). The line is refused if it
+# also holds | ; & a backtick ( ) < > (so no pipe, list, substitution, subshell, process
+# substitution or redirect a filled value could steer). Plain text, no shell parsing (org -11,
+# 12-14): the form is also refused when its line or the line before it ends in a backslash
+# (a continuation joins another command), or when its line, or the code-region lines before it,
+# hold an odd number of ' or of " (a quote left open joins lines). tee is held out (its
+# arguments are write paths). Everything else is refused.
+_ALLOWED_PREFIX = r"^\s*(?:PYTHONIOENCODING=utf-8\s+)?"
+# A form is judged as the word FORM, so one glued to a word (tools/x.py"$(..)", '%s'"$(..)")
+# changes that word and fails the pattern.
+_FORM_WORD = "FORM"
+_PRINTF_LINE = re.compile(_ALLOWED_PREFIX + r"printf\s+(?:'%s(?:\\n)?'|\"%s(?:\\n)?\")(?:\s+FORM)*\s*$")
+_TOOL_LINE = re.compile(_ALLOWED_PREFIX + r"(?:python3\s+)?tools/[\w-]+(?:/[\w-]+)*\.py(?=\s|$)")
+_LINE_REFUSED = re.compile(r"[|;&`()<>\n\r]")
 PROSE_LABELS = frozenset({"text", "markdown"})
 # Q204 b: an inline span outside a fence keeps its blanks when, with the blanks removed, it
 # holds no whitespace and none of these characters.
 _INLINE_SHELL_CHARS = re.compile(r"[\s$;|&()'\"`]")
 _HEREDOC = re.compile(r"<<(-?)\s*(?:(['\"])([A-Za-z_][\w-]*)\2|\\([A-Za-z_][\w-]*)|([A-Za-z_][\w-]*))")
 _HTML_CODE_OPEN = re.compile(r"<(?:code|pre)(?:\s[^>]*)?>", re.IGNORECASE)
+# The CommonMark start condition: a <pre or <code tag name, then whitespace, > or the end.
+_HTML_CODE_START = re.compile(r"<(?:code|pre)(?=[\s>]|$)", re.IGNORECASE)
 _HTML_CODE_CLOSE = re.compile(r"</(?:code|pre)\s*>", re.IGNORECASE)
 
 
@@ -211,9 +220,29 @@ def _parser():
     return MarkdownIt("commonmark")
 
 
-def _blanks(code: str) -> list[str]:
-    """Blanks in one code line or span, the exact form removed unless a consumer shares it."""
-    if not _CONSUMER.search(code):
+def _odd_quotes(text: str) -> bool:
+    return text.count("'") % 2 == 1 or text.count('"') % 2 == 1
+
+
+def _form_allowed(command: str, before: list[str] | None = None) -> bool:
+    """Q207 b: the forms on this code line (or span) are accepted only if the line, with every
+    form read as the word FORM and every other blank removed, is an allowlisted command and
+    nothing more. `before` is the code-region lines above it (none for an inline span)."""
+    before = before or []
+    rest = BLANK.sub(" ", FILE_FORM.sub(_FORM_WORD, command))
+    if _LINE_REFUSED.search(rest) or _odd_quotes(rest):
+        return False
+    if command.rstrip().endswith("\\") or (before and before[-1].rstrip().endswith("\\")):
+        return False
+    if _odd_quotes("\n".join(FILE_FORM.sub(_FORM_WORD, line) for line in before)):
+        return False
+    return bool(_PRINTF_LINE.match(rest) or _TOOL_LINE.match(rest))
+
+
+def _blanks(code: str, before: list[str] | None = None, one_line: bool = True) -> list[str]:
+    """Blanks in one code line or span; the exact form is removed only when _form_allowed and
+    the span sits on one source line (a span across a line break can hold a second command)."""
+    if one_line and _form_allowed(code, before):
         code = FILE_FORM.sub("", code)
     return [m.group(0) for m in BLANK.finditer(code)]
 
@@ -231,7 +260,7 @@ def _scan_block(code_lines: list[str], first: int, ctx: str, slots: list[Slot],
     heredoc = None  # (delim, strip_tabs, opener_line, opener_text, body_has_blank)
     for k, line in enumerate(code_lines):
         ln = first + k
-        for b in _blanks(line):
+        for b in _blanks(line, code_lines[:k]):
             slots.append(Slot(ln, b, ctx, line.strip()[:200]))
         if heredoc:
             delim, tabs, opened, cmd, seen = heredoc
@@ -251,18 +280,20 @@ def _scan_block(code_lines: list[str], first: int, ctx: str, slots: list[Slot],
         marks.append(Slot(heredoc[2], heredoc[0], ctx, heredoc[3]))
 
 
-def _span_line(raw: str, start: int, span: str, cursor: int) -> tuple[int, int]:
-    """Line offset of a span inside a block's raw text, and the new search cursor."""
+def _span_line(raw: str, start: int, span: str, cursor: int) -> tuple[int, int, bool]:
+    """Line offset of a span inside a block's raw text, the new search cursor, and whether the
+    span's source crosses a line break (True when it cannot be found: fail closed)."""
     words = span.split()
     pat = r"\s+".join(re.escape(w) for w in words) if words else re.escape(span)
     m = re.compile(pat).search(raw, cursor)
     if not m:
-        return start, cursor
-    return start + raw[:m.start()].count("\n"), m.end()
+        return start, cursor, True
+    return start + raw[:m.start()].count("\n"), m.end(), "\n" in m.group(0)
 
 
-def _scan_inline_span(span: str, ln: int, ctx: str, slots: list[Slot], marks: list[Slot]) -> None:
-    found = _blanks(span)
+def _scan_inline_span(span: str, ln: int, ctx: str, slots: list[Slot], marks: list[Slot],
+                      crosses: bool = False) -> None:
+    found = _blanks(span, one_line=not crosses)
     if found and _INLINE_SHELL_CHARS.search(BLANK.sub("", span)):
         for b in found:
             slots.append(Slot(ln, b, ctx, span.strip()[:200]))
@@ -282,15 +313,17 @@ def _scan_inline(tok, slots: list[Slot], marks: list[Slot]) -> None:
         if html_code is not None:
             if child.type == "html_inline" and _HTML_CODE_CLOSE.fullmatch(child.content.strip()):
                 span = "".join(html_code)
-                ln, cursor = _span_line(raw, start, span, cursor)
-                _scan_inline_span(span, ln, "html", slots, marks)
+                ln, cursor, crosses = _span_line(raw, start, span, cursor)
+                _scan_inline_span(span, ln, "html", slots, marks, crosses)
                 html_code = None
+            elif child.type in ("softbreak", "hardbreak"):
+                html_code.append("\n")  # a line break is whitespace for Q204 b
             else:
                 html_code.append(child.content)
             continue
         if child.type == "code_inline":
-            ln, cursor = _span_line(raw, start, child.content, cursor)
-            _scan_inline_span(child.content, ln, "inline", slots, marks)
+            ln, cursor, crosses = _span_line(raw, start, child.content, cursor)
+            _scan_inline_span(child.content, ln, "inline", slots, marks, crosses)
         elif child.type == "html_inline" and _HTML_CODE_OPEN.fullmatch(child.content.strip()):
             html_code = []
         elif child.type == "text" and "`" in child.content and odd is None:
@@ -299,13 +332,13 @@ def _scan_inline(tok, slots: list[Slot], marks: list[Slot]) -> None:
             odd = [child.content[child.content.index("`"):]]
     if odd:
         rest = "".join(odd)
-        ln, cursor = _span_line(raw, start, rest, cursor)
+        ln, cursor, _ = _span_line(raw, start, rest, cursor)
         for b in [m.group(0) for m in BLANK.finditer(rest)]:
             slots.append(Slot(ln, b, "inline-unmatched", rest.strip()[:200]))
     if html_code:  # an unclosed <code>: the rest of the block is code
         span = "".join(html_code)
-        ln, cursor = _span_line(raw, start, span, cursor)
-        _scan_inline_span(span, ln, "html", slots, marks)
+        ln, cursor, crosses = _span_line(raw, start, span, cursor)
+        _scan_inline_span(span, ln, "html", slots, marks, crosses)
 
 
 def _scan(text: str) -> tuple[list[Slot], list[Slot]]:
@@ -321,7 +354,7 @@ def _scan(text: str) -> tuple[list[Slot], list[Slot]]:
             _scan_block(tok.content.split("\n"), tok.map[0] + 2, ctx, slots, marks)
         elif tok.type == "code_block":
             _scan_block(tok.content.split("\n"), tok.map[0] + 1, "indented", slots, marks)
-        elif tok.type == "html_block" and _HTML_CODE_OPEN.search(tok.content):
+        elif tok.type == "html_block" and _HTML_CODE_START.search(tok.content):
             # An opening <pre>/<code> tag is not a blank: only its "<" is blanked, so newlines
             # inside the tag and any blank in its attributes stay where they were.
             body = _HTML_CODE_OPEN.sub(lambda m: " " + m.group(0)[1:], tok.content)

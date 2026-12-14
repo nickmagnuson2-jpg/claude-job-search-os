@@ -429,13 +429,23 @@ NEAR_MISSES = [
     ("fullwidth_paren", '"$（cat -- <file:company>)"'),
 ]
 
-# The exact form: accepted wherever it stands in code (Q206 may narrow this).
+# The exact form, on a line the Q207 b allowlist accepts (printf '%s' / '%s\\n', or a tools/*.py
+# script, optionally after python3 and PYTHONIOENCODING=utf-8). Rows with no form are accepted anywhere.
 ACCEPTED = [
     ("argument", 'python3 tools/x.py --company "$(cat -- <file:company>)"'),
     ("underscore_name", 'python3 tools/x.py "$(cat -- <file:company_name>)"'),
-    ("two_forms", 'x.py "$(cat -- <file:company>)" "$(cat -- <file:role>)"'),
-    ("inside_a_path", 'cat output/"$(cat -- <file:slug>)"/notes.md'),
-    ("text_after_closing_quote", 'x.py --name="$(cat -- <file:name>)"x'),
+    ("two_forms", 'tools/x.py "$(cat -- <file:company>)" "$(cat -- <file:role>)"'),
+    ("text_after_closing_quote", 'tools/x.py --name="$(cat -- <file:name>)"x'),
+    ("bare_tool", 'tools/x.py "$(cat -- <file:company>)"'),
+    ("subdir_tool", 'python3 tools/career_scanner/ashby.py "$(cat -- <file:company>)"'),
+    ("encoding_prefix", 'PYTHONIOENCODING=utf-8 python3 tools/x.py --a "$(cat -- <file:company>)"'),
+    ("leading_space", '  python3 tools/x.py "$(cat -- <file:company>)"'),
+    ("printf_sq", "printf '%s' \"$(cat -- <file:company>)\""),
+    ("printf_sq_newline", "printf '%s\\n' \"$(cat -- <file:company>)\""),
+    ("printf_dq", 'printf "%s" "$(cat -- <file:company>)"'),
+    ("printf_dq_newline", 'printf "%s\\n" "$(cat -- <file:company>)"'),
+    ("printf_two_forms", "printf '%s' \"$(cat -- <file:a>)\" \"$(cat -- <file:b>)\""),
+    ("encoding_printf", "PYTHONIOENCODING=utf-8 printf '%s' \"$(cat -- <file:company>)\""),
     ("review_command_shape", 'codex_verify.py --target "$(cat QPATH)"'),
     ("no_blank", "python3 tools/x.py --flag value"),
     ("shell_var", 'echo "$HOME" "${PATH}"'),
@@ -479,7 +489,7 @@ def test_exact_form_constant_is_the_ruled_text():
 
 
 def test_accepted_form_beside_a_second_blank_flags_only_the_second():
-    assert _slots(_md('x.py "$(cat -- <file:company>)" "<role>"')) == ["<role>"]
+    assert _slots(_md('tools/x.py "$(cat -- <file:company>)" "<role>"')) == ["<role>"]
 
 
 # ── Blank shapes (Q205 a) ──
@@ -687,12 +697,13 @@ def test_requires_markdown_it():
 @pytest.mark.parametrize("shell", SHELLS)
 @pytest.mark.parametrize("name,value", HOSTILE, ids=[h[0] for h in HOSTILE])
 def test_exact_form_filled_with_a_generated_path_runs_nothing(tmp_path, shell, name, value):
-    # The writer is a script file: a " -c " on the line would refuse the form (Q206 b).
-    (tmp_path / "writer.py").write_text(WRITER, encoding="utf-8")
-    template = f"{sys.executable} writer.py \"$(cat -- <file:company>)\""
+    # The writer is a tools/*.py script, the shape the Q207 b allowlist accepts.
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "writer.py").write_text(WRITER, encoding="utf-8")
+    template = 'python3 tools/writer.py "$(cat -- <file:company>)"'
     assert outside_text.find_shell_slots(_md(template)) == []
     vfile = outside_text.write_value(value, tmp_path / "company.txt")
-    command = template.replace("<file:company>", str(vfile))
+    command = template.replace("<file:company>", str(vfile)).replace("python3", sys.executable, 1)
     result = _run(shell, command, tmp_path)
     assert result.returncode == 0, result.stderr
     assert not (tmp_path / MARKER).exists(), f"{shell} ran the payload for {name}"
@@ -797,6 +808,36 @@ CONSUMERS_EXT = [
     ("pipe_node", 'echo "$(cat -- <file:cmd>)" | node'),
     ("pipe_perl", 'echo "$(cat -- <file:cmd>)" | perl'),
     ("pipe_ruby", 'echo "$(cat -- <file:cmd>)" | ruby'),
+    # Grok 121426 F1 (P0): every spelling of an execute-string -c flag (verify 0c input class).
+    ("c_attached_dq", 'python3 -c"$(cat -- <file:cmd>)"'),
+    ("c_attached_sq_form", "bash -c'x'\"$(cat -- <file:cmd>)\""),
+    ("c_attached_bash", 'bash -c"$(cat -- <file:cmd>)"'),
+    ("c_attached_cluster", 'bash -lc"$(cat -- <file:cmd>)"'),
+    ("c_attached_subst", 'sh -c$(cat -- <file:cmd>)'),
+    ("c_quoted_dq", 'python3 "-c" "$(cat -- <file:cmd>)"'),
+    ("c_quoted_sq", "python3 '-c' \"$(cat -- <file:cmd>)\""),
+    ("c_quoted_cluster", 'bash "-lc" "$(cat -- <file:cmd>)"'),
+    ("c_tab_before", 'bash\t-c "$(cat -- <file:cmd>)"'),
+    ("c_end_of_span", 'x "$(cat -- <file:cmd>)"; bash -c'),
+    # Grok 121426 F2 (P0): every spelling of a pipe into an interpreter on the same line.
+    ("pipe_abs_sh", 'printf "%s" "$(cat -- <file:cmd>)" | /bin/sh'),
+    ("pipe_abs_bash", 'printf "%s" "$(cat -- <file:cmd>)" | /usr/bin/bash'),
+    ("pipe_rel_sh", 'printf "%s" "$(cat -- <file:cmd>)" | ./sh'),
+    ("pipe_env_python3", 'printf "%s" "$(cat -- <file:cmd>)" | /usr/bin/env python3'),
+    ("pipe_env_bare", 'printf "%s" "$(cat -- <file:cmd>)" | env -i sh'),
+    ("pipe_amp_sh", 'printf "%s" "$(cat -- <file:cmd>)" |& sh'),
+    ("pipe_amp_nospace", 'printf "%s" "$(cat -- <file:cmd>)"|&bash'),
+    ("pipe_python_version", 'echo "$(cat -- <file:cmd>)" | python3.14'),
+    ("pipe_python2", 'echo "$(cat -- <file:cmd>)" | python2'),
+    ("pipe_perl5", 'echo "$(cat -- <file:cmd>)" | perl5.30'),
+    ("pipe_dash", 'echo "$(cat -- <file:cmd>)" | dash'),
+    ("pipe_ksh", 'echo "$(cat -- <file:cmd>)" | ksh'),
+    # Org -11: -e execute-string consumers, same threat (rows permanent; Q207 decides the fix shape).
+    ("e_node", 'node -e "$(cat -- <file:cmd>)"'),
+    ("e_ruby", 'ruby -e "$(cat -- <file:cmd>)"'),
+    ("e_perl", 'perl -e "$(cat -- <file:cmd>)"'),
+    ("e_perl_attached", 'perl -e"$(cat -- <file:cmd>)"'),
+    ("e_node_print", 'node -p "$(cat -- <file:cmd>)"'),
 ]
 
 
@@ -812,6 +853,8 @@ def test_form_with_an_extended_consumer_is_refused(where, name, line):
     ("bash_lc", 'bash -lc "$(cat -- {f})"'),
     ("pipe_sh", 'printf "%s" "$(cat -- {f})" | sh'),
     ("xargs_sh", 'printf "%s" "$(cat -- {f})" | xargs -0 sh -c'),
+    ("pipe_abs_sh", 'printf "%s" "$(cat -- {f})" | /bin/sh'),
+    ("c_quoted_dq", 'sh "-c" "$(cat -- {f})"'),
 ])
 def test_control_extended_consumers_run_the_file(tmp_path, shell, name, form):
     mark = tmp_path / "MARK"
@@ -821,17 +864,18 @@ def test_control_extended_consumers_run_the_file(tmp_path, shell, name, form):
     assert mark.exists(), f"{shell} {name}: control should execute"
 
 
+# Words that look like a consumer inside an allowlisted tools/*.py line: accepted (Q207 b trusts
+# the tool with its arguments).
 CONSUMER_LOOKALIKES = [
     ("form_alone", 'python3 tools/x.py "$(cat -- <file:company>)"'),
     ("evaluate_word", 'tools/evaluate.py "$(cat -- <file:company>)"'),
-    ("sourcefile_flag", 'x.py --source-file "$(cat -- <file:company>)"'),
-    ("dash_c_no_space_after", 'x.py -cfg "$(cat -- <file:company>)"'),
-    ("dotted_path", 'python3 ./tools/x.py "$(cat -- <file:company>)"'),
-    ("file_extension", 'cat a.txt "$(cat -- <file:company>)"'),
-    ("flag_c_inside_word", 'x.py --abc "$(cat -- <file:company>)"'),
-    ("or_operator", 'x.py "$(cat -- <file:company>)" || shasum x'),
-    ("pipe_into_other_tool", 'x.py "$(cat -- <file:company>)" | shasum'),
+    ("sourcefile_flag", 'tools/x.py --source-file "$(cat -- <file:company>)"'),
+    ("cluster_not_ending_in_c", 'tools/x.py -cfg "$(cat -- <file:company>)"'),
+    ("quoted_flag_not_c", 'tools/x.py "-v" "$(cat -- <file:company>)"'),
+    ("long_flag_ending_c", 'tools/x.py --spec="$(cat -- <file:company>)"'),
+    ("flag_c_inside_word", 'tools/x.py --abc "$(cat -- <file:company>)"'),
     ("xargs_in_word", 'tools/xargs_helper.py "$(cat -- <file:company>)"'),
+    ("eval_in_path", 'tools/eval/x.py "$(cat -- <file:company>)"'),
 ]
 
 
@@ -839,6 +883,184 @@ CONSUMER_LOOKALIKES = [
 def test_form_without_a_consumer_is_accepted(name, line):
     assert _slots(_md(line)) == []
     assert _slots(_span(line)) == []
+
+
+# Q207 b: the form on any line the allowlist does not accept is refused. The first block was
+# accepted under the Q206 word list; the rest pin each edge of the anchored pattern.
+NOT_ALLOWLISTED = [
+    ("q206_other_script", 'x.py "$(cat -- <file:company>)"'),
+    ("q206_dotted_path", 'python3 ./tools/x.py "$(cat -- <file:company>)"'),
+    ("q206_cat", 'cat a.txt "$(cat -- <file:company>)"'),
+    ("q206_or_operator", 'tools/x.py "$(cat -- <file:company>)" || shasum x'),
+    ("q206_pipe_other_tool", 'tools/x.py "$(cat -- <file:company>)" | shasum'),
+    ("q206_pipe_path_tool", 'tools/x.py "$(cat -- <file:company>)" | /usr/bin/shasum'),
+    ("q206_inside_a_path", 'cat output/"$(cat -- <file:slug>)"/notes.md'),
+    ("echo", 'echo "$(cat -- <file:company>)"'),
+    ("tee_held_out", 'tee "$(cat -- <file:company>)"'),
+    ("tee_after_printf", "printf '%s' \"$(cat -- <file:a>)\" | tee \"$(cat -- <file:b>)\""),
+    ("python_not_python3", 'python tools/x.py "$(cat -- <file:company>)"'),
+    ("python3_c_tool", 'python3 -c tools/x.py "$(cat -- <file:company>)"'),
+    ("env_prefix", 'env python3 tools/x.py "$(cat -- <file:company>)"'),
+    ("other_env_var", 'FOO=1 python3 tools/x.py "$(cat -- <file:company>)"'),
+    ("dotdot_path", 'python3 tools/../x.py "$(cat -- <file:company>)"'),
+    ("dotdot_segment", 'python3 tools/a/../x.py "$(cat -- <file:company>)"'),
+    ("absolute_tools", 'python3 /tools/x.py "$(cat -- <file:company>)"'),
+    ("dot_slash_tools", './tools/x.py "$(cat -- <file:company>)"'),
+    ("pyc", 'python3 tools/x.pyc "$(cat -- <file:company>)"'),
+    ("py_suffix_word", 'python3 tools/x.pyz "$(cat -- <file:company>)"'),
+    ("tools_dir_only", 'tools/ "$(cat -- <file:company>)"'),
+    ("tool_word_attached", 'tools/x.py"$(cat -- <file:company>)"'),
+    ("printfx", 'printfx "%s" "$(cat -- <file:company>)"'),
+    ("printf_v", 'printf -v "$(cat -- <file:company>)" "%s" x'),
+    ("printf_v_after_fmt", 'printf "%s" -v "$(cat -- <file:company>)"'),
+    ("printf_form_as_format", 'printf "$(cat -- <file:company>)"'),
+    ("printf_d", 'printf "%d" "$(cat -- <file:company>)"'),
+    ("printf_b", 'printf "%b" "$(cat -- <file:company>)"'),
+    ("printf_two_specs", 'printf "%s%s" "$(cat -- <file:company>)"'),
+    ("printf_extra_word", "printf '%s' x \"$(cat -- <file:company>)\""),
+    ("printf_redirect", "printf '%s' \"$(cat -- <file:company>)\" > out.txt"),
+    ("printf_no_format", 'printf "$(cat -- <file:a>)" "$(cat -- <file:b>)"'),
+    ("printf_form_glued_to_format", "printf '%s'\"$(cat -- <file:company>)\""),
+    ("printf_form_word", "printf '%s' FORM \"$(cat -- <file:company>)\" x"),
+    ("semicolon", 'tools/x.py "$(cat -- <file:company>)"; ls'),
+    ("and_list", 'tools/x.py "$(cat -- <file:company>)" && ls'),
+    ("background", 'tools/x.py "$(cat -- <file:company>)" & ls'),
+    ("backtick", 'tools/x.py "$(cat -- <file:company>)" `ls`'),
+    ("other_subst", 'tools/x.py "$(cat -- <file:company>)" "$(date)"'),
+    ("arith", 'tools/x.py "$(cat -- <file:company>)" $((1+1))'),
+    ("proc_subst_in", 'tools/x.py <(sh "$(cat -- <file:company>)")'),
+    ("proc_subst_out", 'tools/x.py "$(cat -- <file:company>)" >(sh)'),
+    ("subshell", '(tools/x.py "$(cat -- <file:company>)")'),
+    ("redirect_to_form", 'tools/x.py > "$(cat -- <file:company>)"'),
+    ("redirect_in", 'tools/x.py "$(cat -- <file:company>)" < in.txt'),
+    ("here_string", 'tools/x.py <<< "$(cat -- <file:company>)"'),
+    ("open_single_quote", "tools/x.py \"$(cat -- <file:company>)\" '"),
+    ("open_double_quote", 'tools/x.py "$(cat -- <file:company>)" "'),
+    ("continued_into_pipe", "printf '%s' \"$(cat -- <file:company>)\" \\\n| sh"),
+    ("continued_from_sh_c", 'sh -c \\\n  "$(cat -- <file:company>)"'),
+    ("continued_into_semicolon", 'tools/x.py "$(cat -- <file:company>)" \\\n; sh x'),
+    ("continued_tool", 'python3 tools/x.py \\\n  --company "$(cat -- <file:company>)"'),
+    ("continued_from_eval", 'eval \\\ntools/x.py "$(cat -- <file:company>)"'),
+    ("backslash_then_space", 'tools/x.py "$(cat -- <file:company>)" \\ '),
+    ("open_dq_on_line_before", 'eval "echo\ntools/x.py "$(cat -- <file:company>)""'),
+    ("open_sq_on_line_before", "eval 'echo\n' tools/x.py \"$(cat -- <file:company>)\""),
+    ("odd_dq_on_line", 'tools/x.py "$(cat -- <file:company>)" a"b'),
+]
+
+
+@pytest.mark.parametrize("where", ["bash", "unlabelled", "inline"])
+@pytest.mark.parametrize("name,line", NOT_ALLOWLISTED, ids=[n[0] for n in NOT_ALLOWLISTED])
+def test_form_on_a_line_the_allowlist_refuses(where, name, line):
+    if where == "inline" and "\n" in line:
+        pytest.skip("a continuation has no inline spelling")
+    text = {"bash": _md(line), "unlabelled": _md(line, ""), "inline": _span(line)}[where]
+    assert any(s.startswith("<file:") for s in _slots(text)), f"{name} in {where}"
+
+
+def test_open_quote_continued_on_the_next_line_is_refused():
+    """A quote opened on line 1 closes on line 2, then | sh runs (plain-text parity check)."""
+    text = _md("tools/x.py \"$(cat -- <file:company>)\" '\n'| sh")
+    assert _slots(text) == ["<file:company>"]
+
+
+def test_continuation_slot_is_reported_on_its_own_line():
+    text = _md('sh -c \\\n  "$(cat -- <file:company>)"')
+    assert [(s.line, s.placeholder) for s in outside_text.find_shell_slots(text)] == [(5, "<file:company>")]
+
+
+def test_allowlist_constants_hold_no_tee():
+    assert "tee" not in outside_text._TOOL_LINE.pattern
+    assert "tee" not in outside_text._PRINTF_LINE.pattern
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_control_printf_v_runs_a_subscript(tmp_path, shell):
+    """Org -11 (11:37): printf -v takes a variable name and the shell evaluates a subscript in it,
+    so a value file holding x[$(touch MARK)] runs: zsh does (measured 2026-12-14), and bash 4.2+.
+    macOS bash 3.2 refuses the name, so it is skipped there. Why printf is allowed only as '%s'."""
+    if shell == "bash" and subprocess.run([shell, "-c", "((BASH_VERSINFO[0] >= 5))"]).returncode:
+        pytest.skip("bash before 5 refuses an array name in printf -v")
+    mark = tmp_path / "MARK"
+    f = tmp_path / "v.txt"
+    f.write_text(f"x[$(touch {mark})]")
+    _run(shell, f'printf -v "$(cat -- {f})" "%s" y', tmp_path)
+    assert mark.exists(), "control should execute"
+
+
+# Pre-commit Codex 121426 q207b F1 (P1): a span across a source line break can hold a second
+# command after an allowlisted prefix. Every spelling: backtick, double backtick, <code>, a
+# blank line inside <code>, CRLF, and a span whose second line is itself allowlisted.
+SPAN_ACROSS_LINES = [
+    ("backtick", 'Run `tools/x.py "$(cat -- <file:company>)"\nsh -c "$(cat -- <file:cmd>)"` here.\n'),
+    ("double_backtick", 'Run ``tools/x.py "$(cat -- <file:company>)"\nsh -c "$(cat -- <file:cmd>)"`` here.\n'),
+    ("html_code", 'Run <code>tools/x.py "$(cat -- <file:company>)"\nsh -c "$(cat -- <file:cmd>)"</code> here.\n'),
+    ("crlf", 'Run `tools/x.py "$(cat -- <file:company>)"\r\nsh -c "$(cat -- <file:cmd>)"` here.\r\n'),
+    ("second_line_allowed", 'Run `tools/x.py "$(cat -- <file:company>)"\ntools/y.py "$(cat -- <file:cmd>)"` here.\n'),
+    ("form_on_second_line", 'Run `tools/x.py a\ntools/y.py "$(cat -- <file:cmd>)"` here.\n'),
+]
+
+
+@pytest.mark.parametrize("name,text", SPAN_ACROSS_LINES, ids=[r[0] for r in SPAN_ACROSS_LINES])
+def test_form_in_a_span_across_lines_is_refused(name, text):
+    assert any(s.startswith("<file:") for s in _slots(text)), name
+
+
+def test_one_line_span_keeps_the_form():
+    assert _slots('Run `tools/x.py "$(cat -- <file:company>)"` here.\nNext line.\n') == []
+
+
+def test_module_does_not_tokenize_shell():
+    """Org -11, 12-14: no shell parsing; the quote test is a parity count."""
+    text = (REPO / "tools" / "outside_text.py").read_text(encoding="utf-8")
+    assert "shlex.split" not in text and "shlex.shlex" not in text
+
+
+def test_balanced_quotes_on_lines_before_keep_the_form():
+    text = _md("ls 'a b' \"c\"\ntools/x.py \"$(cat -- <file:company>)\"")
+    assert _slots(text) == []
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("name,form", [
+    ("prev_line_backslash", 'eval \\\ntools/x.py "$(cat -- {f})"'),
+    ("open_quote_line_before", 'eval "echo\ntools/x.py "$(cat -- {f})""'),
+])
+def test_control_joined_lines_run_the_file(tmp_path, shell, name, form):
+    """Permanent control rows: each joined spelling runs the file in bash and zsh (measured)."""
+    mark = tmp_path / "MARK"
+    f = tmp_path / "v.txt"
+    f.write_text(f"x; touch {mark}")
+    _run(shell, form.format(f=f), tmp_path)
+    assert mark.exists(), f"{shell} {name}: control should execute"
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_control_continuation_into_a_pipe_runs_the_file(tmp_path, shell):
+    mark = tmp_path / "MARK"
+    f = tmp_path / "v.txt"
+    f.write_text(f"touch {mark}")
+    _run(shell, f"printf '%s' \"$(cat -- {f})\" \\\n| sh", tmp_path)
+    assert mark.exists(), f"{shell}: control should execute"
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("fmt", ["'%s'", "'%s\\n'", '"%s"', '"%s\\n"'])
+@pytest.mark.parametrize("name,value", HOSTILE, ids=[h[0] for h in HOSTILE])
+def test_allowed_printf_shapes_run_nothing(tmp_path, shell, fmt, name, value):
+    vfile = outside_text.write_value(value, tmp_path / "v.txt")
+    _run(shell, f'printf {fmt} "$(cat -- {vfile})" > OUT', tmp_path)
+    assert not (tmp_path / MARKER).exists()
+    assert (tmp_path / "OUT").exists()
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_control_attached_c_runs_the_file_in_python(tmp_path, shell):
+    """Grok 121426 F1: python3 takes -c's argument attached, so -c"$(cat FILE)" runs FILE."""
+    mark = tmp_path / "MARK"
+    f = tmp_path / "v.txt"
+    f.write_text(f"open({str(mark)!r}, 'w')")
+    _run(shell, f'python3 -c"$(cat -- {f})"', tmp_path)
+    assert mark.exists(), f"{shell}: control should execute"
 
 
 def test_consumer_on_another_line_does_not_refuse_the_form():
@@ -995,6 +1217,13 @@ SURVIVOR_ROWS = [
     # Codex 121426 F1: a multi-line opening tag keeps line numbers; a blank in an attribute stays a slot.
     ("multiline_pre_opener", "<pre\n class=\"x\">\nx <name>\n</pre>\n", [(3, "<name>", "html")], []),
     ("blank_in_pre_attribute", "<pre title=\"<name>\">\nx\n</pre>\n", [(1, "<name>", "html")], []),
+    # Grok 121426 F3: a line break inside inline <code> is whitespace for Q204 b.
+    ("html_code_softbreak", "See <code>frobctl\n{value}</code> here.\n", [(1, "{value}", "html")], []),
+    # Grok 121426 F4: a <pre opener with no > anywhere still opens a CommonMark code block.
+    ("pre_opener_without_gt", "<pre\nfrobctl {name}\n", [(2, "{name}", "html")], []),
+    # Grok 121426 F5: <<- strips tabs only; a space-indented EOF does not close it.
+    ("dash_heredoc_space_indent_is_not_a_closer", "```bash\ncat <<-EOF\n  EOF\n<name>\nEOF\n```\n",
+     [(4, "<name>", "fence:bash")], ["EOF"]),
 ]
 
 
