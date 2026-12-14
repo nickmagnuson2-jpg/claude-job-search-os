@@ -293,7 +293,7 @@ def liveness(url, run: str | None = None, role: str | None = None, in_folder: bo
     if b:
         cmd = (nightly_run._command("fetch-posting", run, role) if run and role
                else "nightly_run.py fetch-posting for the role")
-        return (f"`{cmd}` reads the posting from the {b[0]} board {b[1]} by script into {where} (evidence) "
+        return (f"`{cmd}` reads the {b[0]} posting by script into {where} (evidence) "
                 f"and posting.md beside it (cleaned: read this); exit 3: not on the board. URL, as data: {shown}")
     return (f"the posting URL ({shown}) is on no board ats_board.py reads: fetch the page with "
             f"/research-company's retrieval and save its text with your file-writing tool to {where}")
@@ -463,8 +463,6 @@ def build(root: Path, p: dict, folder: Path, org: str, standby: str, rulings_tex
                                             write_places=write_places(rel, k, mmddyy),
                                             liveness=liveness(x["url"], rel, k, in_folder=True),
                                             jd_new=jd_new, jd_diff=jd_diff_text(jd_new, jd_old),
-                                            check_brief=PY + shlex.join(["tools/nightly_run.py", "check-brief",
-                                                                         nightly_run.brief_path(rel, k)]),
                                             mmddyy=mmddyy,
                                             **route_commands("apply", rel, k, {"worker": s["sid"],
                                                                                "session": "L1"})["worker"]))

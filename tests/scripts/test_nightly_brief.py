@@ -346,7 +346,7 @@ def test_night_stopped_role_has_a_way_to_end_its_morning_section(stub, tmp_path,
     monkeypatch.setattr(nr, "default_root", lambda: tmp_path / "repo")
     argv = next(a for a in nr_cmds_in((folder / "roles/acme/worker.md").read_text())
                 if opt(a, "--step") == "stopped")
-    reason = tmp_path / "repo" / opt(argv, "--reason-file")
+    reason = tmp_path / "repo" / generated_file(argv)
     reason.parent.mkdir(parents=True, exist_ok=True)
     reason.write_text("posting gone")
     assert nr.main(argv) == 0
@@ -620,14 +620,18 @@ def test_worker_liveness_names_board_and_slug(stub, tmp_path):
     line = next(ln for ln in w.splitlines() if ln.startswith("- **Do (0) Liveness.**"))
     folder = next((tmp_path / "repo" / "output").glob("swarm-*")).relative_to(tmp_path / "repo").as_posix()
     assert f"`PYTHONIOENCODING=utf-8 python3 tools/nightly_run.py fetch-posting --run {folder} --role acme`" in line
-    assert "greenhouse board acme" in line
+    assert "reads the greenhouse posting by script" in line   # the slug is fetch-posting's (BOARD_ROWS); shown in the URL
     assert "https://boards.greenhouse.io/acme/jobs/7" in line.split("`")[-1]      # the URL is data, outside code
 
 
 def test_worker_liveness_greenhouse_embed_names_the_for_board(stub, tmp_path):
     _, _, w = _worker(tmp_path, "https://boards.greenhouse.io/embed/job_app?for=acme&token=7")
     line = next(ln for ln in w.splitlines() if ln.startswith("- **Do (0) Liveness.**"))
-    assert "fetch-posting" in line and "greenhouse board acme" in line and "board embed" not in line
+    assert "fetch-posting" in line and "reads the greenhouse posting" in line and "embed" not in line.split("URL, as data:")[0]
+
+
+def _rel_folder(tmp_path):
+    return next((tmp_path / "repo" / "output").glob("swarm-*")).relative_to(tmp_path / "repo").as_posix()
 
 
 def test_worker_records_each_path_before_writing_it(stub, tmp_path):
@@ -635,7 +639,8 @@ def test_worker_records_each_path_before_writing_it(stub, tmp_path):
     already a line of the folder's provenance.txt, so the worker is told that order."""
     folder, _, w = _worker(tmp_path, "https://jobs.ashbyhq.com/acme/1")
     assert "Before writing any file, add its repo-relative path as a line of" in w
-    assert "/roles/" in w and "/provenance.txt" in w
+    assert "add its repo-relative path as a line of provenance.txt in your folder" in w
+    assert f"Your folder is {_rel_folder(tmp_path)}/roles/acme/:" in w
 
 
 def test_worker_liveness_off_board_says_so(stub, tmp_path):
@@ -656,7 +661,7 @@ def test_morning_outreach_section_carries_its_liveness(stub, tmp_path):
     m = (folder / "morning.md").read_text()
     folder = next((tmp_path / "repo" / "output").glob("swarm-*")).relative_to(tmp_path / "repo").as_posix()
     assert (f"Liveness, outreach route only: `PYTHONIOENCODING=utf-8 python3 tools/nightly_run.py fetch-posting "
-            f"--run {folder} --role acme` reads the posting from the lever board acme") in m
+            f"--run {folder} --role acme` reads the lever posting by script") in m
 
 
 # --- S8 (swarm 121326): no run-time text in any shell slot, on the Gmail air gap ----------------
@@ -724,15 +729,23 @@ def test_template_holds_no_shell_slot_and_no_heredoc():
     assert outside_text.find_end_markers(t) == []
 
 
+def generated_file(argv):
+    """The repo-relative file a `--generated` nightly_run argv reads, else None (rule-14 option (i))."""
+    if "--generated" not in argv:
+        return None
+    step = "spine" if argv[0] == "spine" else opt(argv, "--step")
+    return nr.generated_path(opt(argv, "--run"), opt(argv, "--role"), step)
+
+
 STUB_TOOL = ("import json, os, sys\n"
              "with open(os.environ['ARGV_LOG'], 'a') as f:\n"
              "    f.write(json.dumps([os.path.basename(sys.argv[0])] + sys.argv[1:]) + '\\n')\n")
 
 
 def _cat_paths(line):
-    return re.findall(r"\"\$\(cat (?:-- )?'?([^')]+)'?\)\"", line) + \
-        [shlex.split(line)[i + 1] for i, a in enumerate(shlex.split(line))
-         if a in ("--text-file", "--reason-file")]
+    argv = shlex.split(line)
+    gen_file = generated_file(argv[argv.index("tools/nightly_run.py") + 1:]) if "tools/nightly_run.py" in argv else None
+    return re.findall(r"\"\$\(cat (?:-- )?'?([^')]+)'?\)\"", line) + ([gen_file] if gen_file else [])
 
 
 @pytest.mark.parametrize("shell", ["bash", "zsh"])
@@ -841,11 +854,10 @@ def test_every_role_reaches_done_by_files_and_writes_nothing_under_data(stub, tm
                 if "tools/nightly_run.py " in ln] if p.is_file() else []
 
     def run(argv):
-        for flag in ("--text-file", "--reason-file", "--brief"):
-            if flag in argv:
-                p = repo / argv[argv.index(flag) + 1]
-                p.parent.mkdir(parents=True, exist_ok=True)
-                real_open(p, "w").write("# Brief\n" if flag == "--brief" else HOSTILE_TEXT)
+        if (rel := generated_file(argv)) is not None:
+            p = repo / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            real_open(p, "w").write("# Brief\n" if p.name == "brief.md" else HOSTILE_TEXT)
         code = nr.main(argv)
         out = capsys.readouterr()
         return code, out.out.strip(), out.err

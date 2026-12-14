@@ -295,11 +295,11 @@ Stop the role, run by this session; the text is the reason:
 <!-- PHASE worker -->
 # Night worker: {{company}}, {{title}} (row {{row_n}}, {{sid}})
 
-Role key `{{role}}`; company folder output/{{role}}/. Your folder is {{folder}}/roles/{{role}}/: text/, brief.md, people.md and words.md below are in it. Write only in these places: {{write_places}}. Before writing any file, add its repo-relative path as a line of {{folder}}/roles/{{role}}/provenance.txt. No sends, no applications, no data/ writes.
+Role key `{{role}}`; company folder output/{{role}}/. Your folder is {{folder}}/roles/{{role}}/: text/, brief.md, people.md and words.md below are in it. Write only in these places: {{write_places}}. Before writing any file, add its repo-relative path as a line of provenance.txt in your folder. No sends, no applications, no data/ writes.
 
 At the start of each step: `PYTHONIOENCODING=utf-8 python3 tools/nightly_run.py rulings`; a ruling there overrides this file.
 
-Record each step as it ends, in order, from the repo root, as printed. A command naming --text-file or --reason-file reads its text from that file: write it there first with your file-writing tool, never into a command.
+Record each step as it ends, in order, from the repo root, as printed. A command with --generated reads its step's file in your folder (text/<step>.txt, or brief.md): write it there first with your file-writing tool, never into a command.
 ```
 {{record_liveness}}
 ```
@@ -313,7 +313,7 @@ Stop, the reason as the text:
 - **Do (0) Liveness.** {{liveness}}. Then record liveness. Gone: stop the role with the evidence.
 - **Do (1) Dossier.** /research-company's retrieval (Exa MCP primary, web cross-check); refresh output/{{role}}/{{role}}.md in place, adding `## What Changed` when it is 14 or more days old. Save the JD as {{jd_new}}; then {{jd_diff}}.
 - **Do (2) People.** Run the commands in people.md as printed: warm_path first, its output pasted verbatim into the brief; then for each of 3 contacts the Clay lookup (args, run_subroutine_direct on the object it prints, record). A failed lookup is reported as failed; no guessed address.
-- **Do (3) Outreach Brief.** Write brief.md in the format `PYTHONIOENCODING=utf-8 python3 tools/nightly_run.py check-brief --print-format` prints; the owner's words on his pick (words.md) and any fit doubt are questions in it. Then `{{check_brief}}` must pass, then `{{record_brief}}`. Stop: the spine is the owner's.
+- **Do (3) Outreach Brief.** Write brief.md in the format `PYTHONIOENCODING=utf-8 python3 tools/nightly_run.py check-brief --print-format` prints; the owner's words on his pick (words.md) and any fit doubt are questions in it. Then `{{record_brief}}`: it runs check-brief and refuses a brief that fails, naming what is missing. Stop: the spine is the owner's.
 
 Hand back: the brief path, its hooks, and anything not run with the reason.
 <!-- /PHASE -->

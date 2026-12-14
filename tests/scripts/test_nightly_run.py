@@ -1491,22 +1491,22 @@ def argv_of(cmd):
 
 # step, route, section, final -> the whole command after PRE
 COMMAND_ROWS = [
-    ("liveness", "apply", "S1", False, f"state {RK} --step liveness --section S1 --route apply --text-file {TXT}/liveness.txt"),
+    ("liveness", "apply", "S1", False, f"state {RK} --step liveness --section S1 --route apply --generated"),
     ("research", "apply", "S1", False, f"state {RK} --step research --section S1"),
     ("contacts", "apply", "S1", False, f"state {RK} --step contacts --section S1"),
-    ("brief", "apply", "S1", False, f"state {RK} --step brief --section S1 --brief {BRIEF}"),
-    ("spine", "apply", None, False, f"spine {RK} --text-file {TXT}/spine.txt"),
-    ("cv", "apply", "L1", False, f"state {RK} --step cv --section L1 --text-file {TXT}/cv.txt"),
-    ("cv-calls", "apply", None, False, f"state {RK} --step cv-calls --text-file {TXT}/cv-calls.txt"),
+    ("brief", "apply", "S1", False, f"state {RK} --step brief --section S1 --generated"),
+    ("spine", "apply", None, False, f"spine {RK} --generated"),
+    ("cv", "apply", "L1", False, f"state {RK} --step cv --section L1 --generated"),
+    ("cv-calls", "apply", None, False, f"state {RK} --step cv-calls --generated"),
     ("cv-calls", "apply", None, True, f"state {RK} --step cv-calls --final"),
-    ("applied", "apply", None, False, f"state {RK} --step applied --text-file {TXT}/applied.txt"),
-    ("pipeline", "apply", None, False, f"state {RK} --step pipeline --text-file {TXT}/pipeline.txt"),
+    ("applied", "apply", None, False, f"state {RK} --step applied --generated"),
+    ("pipeline", "apply", None, False, f"state {RK} --step pipeline --generated"),
     ("draft", "apply", "L1", False, f"state {RK} --step draft --section L1"),
-    ("liveness", "outreach", "L2", False, f"state {RK} --step liveness --section L2 --route outreach --text-file {TXT}/liveness.txt"),
+    ("liveness", "outreach", "L2", False, f"state {RK} --step liveness --section L2 --route outreach --generated"),
     ("research", "outreach", "L2", False, f"state {RK} --step research --section L2"),
     ("contacts", "outreach", "L2", False, f"state {RK} --step contacts --section L2"),
-    ("brief", "outreach", "L2", False, f"state {RK} --step brief --section L2 --brief {BRIEF}"),
-    ("spine", "outreach", "L2", False, f"spine {RK} --text-file {TXT}/spine.txt"),     # an owner step carries no section
+    ("brief", "outreach", "L2", False, f"state {RK} --step brief --section L2 --generated"),
+    ("spine", "outreach", "L2", False, f"spine {RK} --generated"),     # an owner step carries no section
     ("draft", "outreach", "L2", False, f"state {RK} --step draft --section L2"),
 ]
 
@@ -1578,7 +1578,7 @@ def test_wait_command_exits_0_only_once_the_step_is_recorded(capsys, root, run, 
 def test_stop_command_carries_the_section_and_route(capsys, root, run, monkeypatch):
     monkeypatch.chdir(root)
     cmd = nr.stop_command(REL_RUN, "acme", "outreach", "L2")
-    assert cmd == PRE + f"state {RK} --step stopped --section L2 --route outreach --reason-file {TXT}/stopped.txt"
+    assert cmd == PRE + f"state {RK} --step stopped --section L2 --route outreach --generated"
     _text_file(run, "acme", "stopped.txt", "posting closed")
     assert call(capsys, "--root", root, *argv_of(cmd))[0] == 0
     state = nr.load_state(run, "acme")
@@ -1587,6 +1587,9 @@ def test_stop_command_carries_the_section_and_route(capsys, root, run, monkeypat
 
 
 FILE_FLAGS = ("--text-file", "--reason-file", "--brief")
+# the one file each step's --generated reads (rule-14 option (i), org -9, 2026-12-13)
+GENERATED = {**{s: f"{TXT}/{s}.txt" for s in ("liveness", "spine", "cv", "cv-calls", "applied", "pipeline",
+                                              "stopped")}, "brief": BRIEF}
 
 
 # one row per step whose generated command reads a generated file, plus `stopped`, whose
@@ -1602,8 +1605,8 @@ def test_generated_command_run_before_its_file_exists_is_refused_and_changes_not
     cmd = (nr.stop_command(REL_RUN, "acme", "apply", section) if step == "stopped"
            else nr.record_command(step, REL_RUN, "acme", "apply", section))
     argv = argv_of(cmd)
-    flag = next(f for f in FILE_FLAGS if f in argv)
-    assert not (root / argv[argv.index(flag) + 1]).exists()
+    assert "--generated" in argv and not any(f in argv for f in FILE_FLAGS)
+    assert not (root / GENERATED[step]).exists()
     code, _, err = call(capsys, "--root", root, *argv)
     assert code == 1 and "does not exist" in err, err
     assert (run / "roles/acme/state.json").read_bytes() == before
@@ -1790,10 +1793,8 @@ def test_generated_commands_carry_text_only_by_generated_file():
         assert "\n" not in c and "<<" not in c, c
         assert "--text" not in argv and "--reason" not in argv, c
         assert not re.search(r"GOES-HERE|<[A-Za-z_-]+>", c), c
-        for flag in ("--text-file", "--reason-file", "--brief"):
-            if flag in argv:
-                path = argv[argv.index(flag) + 1]
-                assert path.startswith("output/nightly-applications/2026-12-09/roles/acme/"), c
+        # no path is printed at all: --generated reads the step's own file (rule-14 option (i))
+        assert not any(f in argv for f in ("--text-file", "--reason-file", "--brief")), c
 
 
 def test_each_text_step_names_its_own_file():
@@ -1804,9 +1805,10 @@ def test_each_text_step_names_its_own_file():
         route = "apply"
         who = nr.recorder(step, route)
         argv = shlex.split(nr.record_command(step, run, "acme", route, {"worker": "S1", "session": "L1"}.get(who)))
-        assert argv[argv.index("--text-file") + 1] == f"{run}/roles/acme/text/{step}.txt"
-    argv = shlex.split(nr.stop_command(run, "acme", "apply", "L1"))
-    assert argv[argv.index("--reason-file") + 1] == f"{run}/roles/acme/text/stopped.txt"
+        assert "--generated" in argv
+        assert nr.generated_path(run, "acme", step) == f"{run}/roles/acme/text/{step}.txt"
+    assert "--generated" in shlex.split(nr.stop_command(run, "acme", "apply", "L1"))
+    assert nr.generated_path(run, "acme", "stopped") == f"{run}/roles/acme/text/stopped.txt"
 
 
 @pytest.mark.parametrize("run,role,section", [
@@ -1897,3 +1899,68 @@ def test_end_night_refuses_a_role_whose_provenance_names_data(capsys, root, run,
     assert c == code, out + err
     if code:
         assert "data/" in err
+
+
+# --- --generated: a file flag with no value that reads the step's own generated path -------------
+# (rule-14 option (i), org -9, 2026-12-13). It cuts the path out of every printed command
+# (WORKER_MAX_BYTES), and it must never become a way to pass a path the command did not generate.
+
+def test_generated_reads_the_steps_own_path_for_every_step(capsys, root, run, monkeypatch):
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(nr, "check_brief_file", lambda *a, **k: [])
+    for step, rel in GENERATED.items():
+        assert nr.generated_path(REL_RUN, "acme", step) == rel
+
+
+@pytest.mark.parametrize("argv_tail,why", [
+    (["--generated", "output/elsewhere/x.txt"], "unrecognized arguments"),       # a value is not taken
+    (["--generated=output/elsewhere/x.txt"], "ignored explicit argument"),
+    (["--generated", "--text-file", "output/elsewhere/x.txt"], "--generated"),     # no mixing with a file flag
+    (["--generated", "--text", "typed"], "--generated"),
+    (["--generated", "--reason-file", "output/elsewhere/x.txt"], "--generated"),
+    (["--generated", "--brief", "output/elsewhere/brief.md"], "--generated"),
+])
+def test_generated_cannot_carry_a_path_the_command_did_not_generate(capsys, root, run, monkeypatch,
+                                                                     argv_tail, why):
+    monkeypatch.chdir(root)
+    (root / "output/elsewhere").mkdir(parents=True)
+    (root / "output/elsewhere/x.txt").write_text("planted")
+    (root / "output/elsewhere/brief.md").write_text("planted")
+    _text_file(run, "acme", "liveness.txt", "the real page")
+    argv = ["--root", root, "state", "--run", REL_RUN, "--role", "acme", "--step", "liveness",
+            "--section", "S1", "--route", "apply", *argv_tail]
+    try:
+        code, _, err = call(capsys, *argv)
+    except SystemExit as e:                       # argparse refuses before main runs
+        code, err = e.code, capsys.readouterr().err
+    assert code == 2 and why in err, err
+    assert not (run / "roles/acme/state.json").exists()
+
+
+@pytest.mark.parametrize("run_arg", ["/abs/output/swarm-121026a", "output/../output/swarm-121026a",
+                                     "output/swarm-121026a;touch x", "-output"])
+def test_generated_checks_the_run_path_like_a_generated_command(capsys, root, run, monkeypatch, run_arg):
+    monkeypatch.chdir(root)
+    with pytest.raises(nr.Refused, match="repo-relative path"):
+        nr.generated_path(run_arg, "acme", "liveness")
+
+
+def test_generated_refuses_a_link_that_leaves_the_role_folder(capsys, root, run, monkeypatch):
+    monkeypatch.chdir(root)
+    (root / "output/elsewhere").mkdir(parents=True)
+    (root / "output/elsewhere/x.txt").write_text("planted")
+    link = run / "roles/acme/text/liveness.txt"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(root / "output/elsewhere/x.txt")
+    code, _, err = st(capsys, root, REL_RUN, "acme", "liveness", "--section", "S1", "--route", "apply",
+                      "--generated")
+    assert code == 2 and "outside" in err, err
+    assert not (run / "roles/acme/state.json").exists()
+
+
+@pytest.mark.parametrize("step", ["research", "contacts", "draft"])
+def test_generated_on_a_step_that_reads_no_file_is_refused(capsys, root, run, monkeypatch, step):
+    monkeypatch.chdir(root)
+    section = "L1" if step == "draft" else "S1"
+    code, _, err = st(capsys, root, REL_RUN, "acme", step, "--section", section, "--generated")
+    assert code == 2 and "reads no generated file" in err, err

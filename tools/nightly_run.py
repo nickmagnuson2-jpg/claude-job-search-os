@@ -569,6 +569,39 @@ def brief_path(run, role: str) -> str:
     return f"{checked_run_path(run)}/{ROLES_DIR}/{_role_key(role)}/brief.md"
 
 
+def generated_path(run, role: str, step: str) -> str:
+    """The one file `--generated` reads for `step`: the brief for brief, else the step's text file
+    (the reason for stopped). A step that reads no file is refused. --generated takes no value, so
+    it can only ever name this path (rule-14 option (i), org -9, 2026-12-13)."""
+    if step == "brief":
+        return brief_path(run, role)
+    if step == "stopped" or step == "spine" or (step in RECORDERS and RECORDERS[step]["words"]):
+        return text_path(run, role, step)
+    raise Refused(2, f"{step} reads no generated file, so --generated does not apply")
+
+
+def _resolve_generated(args) -> None:
+    """Fill the file flag that `--generated` stands for, after the same run-path check a
+    generated command gets, and refuse a link that resolves outside the role's folder."""
+    if not getattr(args, "generated", False):
+        return
+    for flag in ("text", "text_file", "reason", "reason_file", "brief"):
+        if getattr(args, flag, None) is not None:
+            raise Refused(2, f"--generated reads the step's own file; it cannot be combined with "
+                             f"--{flag.replace('_', '-')}")
+    step = getattr(args, "step", "spine")
+    rel = generated_path(args.run, args.role, step)
+    home = Path(checked_run_path(args.run), ROLES_DIR, _role_key(args.role)).resolve()
+    if Path(rel).exists() and not Path(rel).resolve().is_relative_to(home):
+        raise Refused(2, f"{rel} resolves outside {home}: --generated reads only the role's own folder")
+    if step == "brief":
+        args.brief = Path(rel)
+    elif step == "stopped":
+        args.reason_file = Path(rel)
+    else:
+        args.text_file = Path(rel)
+
+
 def _command(sub: str, run, role: str, *args: str) -> str:
     """One runnable command: every value checked, then joined by shlex.join."""
     return "PYTHONIOENCODING=utf-8 python3 tools/nightly_run.py " + shlex.join(
@@ -593,13 +626,13 @@ def record_command(step: str, run, role: str, route: str, section: str | None, *
     if step == STEPS[0]:
         args += ["--route", route]
     if row["brief"]:
-        args += ["--brief", brief_path(run, role)]
+        args += ["--generated"]
     if final:
         return _command("state", run, role, *args, "--final")
     if step == "spine":                       # its own subcommand, which also rebuilds SPINES.md
-        return _command("spine", run, role, "--text-file", text_path(run, role, step))
+        return _command("spine", run, role, "--generated")
     if row["words"]:
-        args += ["--text-file", text_path(run, role, step)]
+        args += ["--generated"]
     return _command("state", run, role, *args)
 
 
@@ -608,7 +641,7 @@ def stop_command(run, role: str, route: str, section: str) -> str:
     if not SECTION_RE.match(section or ""):
         raise Refused(2, f"--section {section!r} must be S<n> or L<n>")
     return _command("state", run, role, "--step", "stopped", "--section", section, "--route", route,
-                    "--reason-file", text_path(run, role, "stopped"))
+                    "--generated")
 
 
 def wait_command(step: str, run, role: str) -> str:
@@ -756,6 +789,7 @@ def _file_or_value(value, path, step):
 
 
 def cmd_state(args, root: Path) -> int:
+    _resolve_generated(args)
     flags = _check_flags(args, args.brief) if args.step == "brief" and args.brief else None
     text, source, tpath = _file_or_value(args.text, args.text_file, args.step)
     reason, _, rpath = _file_or_value(args.reason, args.reason_file, args.step)
@@ -922,6 +956,7 @@ def cmd_spines(args, root: Path) -> int:
 
 
 def cmd_spine(args, root: Path) -> int:
+    _resolve_generated(args)
     text, source, tpath = _file_or_value(args.text, args.text_file, "spine")
     write_step(args.run, args.role, "spine", text=text, source=source)
     if tpath is not None:
@@ -1426,6 +1461,8 @@ def build_parser() -> argparse.ArgumentParser:
     st_reason.add_argument("--reason", default=None)
     st_reason.add_argument("--reason-file", type=Path, default=None)
     s.add_argument("--brief", type=Path, default=None)
+    s.add_argument("--generated", action="store_true",
+                   help="read the step's own generated file (text/<step>.txt, or brief.md); takes no value")
     _date_flags(s)
 
     for name in ("get", "next"):
@@ -1442,6 +1479,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_text = sp.add_mutually_exclusive_group(required=True)
     sp_text.add_argument("--text")
     sp_text.add_argument("--text-file", type=Path)
+    sp_text.add_argument("--generated", action="store_true", help="read text/spine.txt; takes no value")
     sp.add_argument("--standing-file", type=Path, default=None)
 
     fp = sub.add_parser("fetch-posting")
