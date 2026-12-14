@@ -295,6 +295,9 @@ def _check_text(text: str) -> None:
 def cmd_ruling(args, root: Path) -> int:
     if args.text_file is not None:            # the generated form; --text stays for the org's typed rulings
         args.text = read_text_file(args.text_file)
+        if "\n" in args.text or "\r" in args.text:
+            raise Refused(1, f"{args.text_file} holds a line break: one ruling per line, so write one "
+                             "ruling per file")
     _check_text(args.text)
     if args.tag is not None and not TAG_RE.match(args.tag):
         raise Refused(2, f"--tag {args.tag!r} must be lowercase letters, digits and hyphens")
@@ -895,7 +898,8 @@ def build_spines(run: Path, standing: Path, root: Path | None = None) -> str:
         spines += spine is not None
         b += ["", "### Your spine", ""]
         b += ([f"Recorded {spine['recorded_at']}, the owner's words verbatim:", "", spine["text"]]
-              if spine else ["_(blank)_ To record it, replace the slot line and run:", "", "```",
+              if spine else [f"_(blank)_ To record it, write the owner's words to `{text_path(_rel_run(run, root), key, 'spine')}` "
+                             "with the file-writing tool, never into a command, then run:", "", "```",
                              record_command("spine", _rel_run(run, root), key, state["route"], None), "```"])
         blocks.append("\n".join(b))
     n = len(states)

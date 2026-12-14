@@ -18,6 +18,7 @@ import io
 import json
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from datetime import date, datetime, timedelta
@@ -1477,43 +1478,44 @@ def test_brief_sections_both_files_lists_each_id_once(root, run):
 # ---------------------------------------------------------------- who records each step, and how
 
 PRE = "PYTHONIOENCODING=utf-8 python3 tools/nightly_run.py "
-RK = "--run output/swarm-121026a --role acme"
-DOC = "- <<'END_TEXT'\nTEXT-GOES-HERE\nEND_TEXT"           # text comes on stdin, so no shell reads it
+REL_RUN = "output/swarm-121026a"                 # the `run` fixture, relative to the `root` fixture
+RK = f"--run {REL_RUN} --role acme"
+TXT = f"{REL_RUN}/roles/acme/text"                # where each step's generated text file lives
+BRIEF = f"{REL_RUN}/roles/acme/brief.md"
 
 
 def argv_of(cmd):
-    """(argv after nightly_run.py, stdin text or None) of one generated command."""
-    first, _, doc = cmd.partition("\n")
-    argv = shlex.split(first.split("nightly_run.py ", 1)[1].replace(" <<'END_TEXT'", ""))
-    return argv, doc.removesuffix("END_TEXT") if doc else None
+    """The argv after nightly_run.py of one generated command (always one line)."""
+    assert "\n" not in cmd
+    return shlex.split(cmd.split("nightly_run.py ", 1)[1])
 
 # step, route, section, final -> the whole command after PRE
 COMMAND_ROWS = [
-    ("liveness", "apply", "S1", False, f"state {RK} --step liveness --section S1 --route apply --text {DOC}"),
+    ("liveness", "apply", "S1", False, f"state {RK} --step liveness --section S1 --route apply --text-file {TXT}/liveness.txt"),
     ("research", "apply", "S1", False, f"state {RK} --step research --section S1"),
     ("contacts", "apply", "S1", False, f"state {RK} --step contacts --section S1"),
-    ("brief", "apply", "S1", False, f"state {RK} --step brief --section S1 --brief BRIEF-PATH-GOES-HERE"),
-    ("spine", "apply", None, False, f"spine {RK} --text {DOC}"),
-    ("cv", "apply", "L1", False, f"state {RK} --step cv --section L1 --text {DOC}"),
-    ("cv-calls", "apply", None, False, f"state {RK} --step cv-calls --text {DOC}"),
+    ("brief", "apply", "S1", False, f"state {RK} --step brief --section S1 --brief {BRIEF}"),
+    ("spine", "apply", None, False, f"spine {RK} --text-file {TXT}/spine.txt"),
+    ("cv", "apply", "L1", False, f"state {RK} --step cv --section L1 --text-file {TXT}/cv.txt"),
+    ("cv-calls", "apply", None, False, f"state {RK} --step cv-calls --text-file {TXT}/cv-calls.txt"),
     ("cv-calls", "apply", None, True, f"state {RK} --step cv-calls --final"),
-    ("applied", "apply", None, False, f"state {RK} --step applied --text {DOC}"),
-    ("pipeline", "apply", None, False, f"state {RK} --step pipeline --text {DOC}"),
+    ("applied", "apply", None, False, f"state {RK} --step applied --text-file {TXT}/applied.txt"),
+    ("pipeline", "apply", None, False, f"state {RK} --step pipeline --text-file {TXT}/pipeline.txt"),
     ("draft", "apply", "L1", False, f"state {RK} --step draft --section L1"),
-    ("liveness", "outreach", "L2", False, f"state {RK} --step liveness --section L2 --route outreach --text {DOC}"),
+    ("liveness", "outreach", "L2", False, f"state {RK} --step liveness --section L2 --route outreach --text-file {TXT}/liveness.txt"),
     ("research", "outreach", "L2", False, f"state {RK} --step research --section L2"),
     ("contacts", "outreach", "L2", False, f"state {RK} --step contacts --section L2"),
-    ("brief", "outreach", "L2", False, f"state {RK} --step brief --section L2 --brief BRIEF-PATH-GOES-HERE"),
-    ("spine", "outreach", "L2", False, f"spine {RK} --text {DOC}"),     # an owner step carries no section
+    ("brief", "outreach", "L2", False, f"state {RK} --step brief --section L2 --brief {BRIEF}"),
+    ("spine", "outreach", "L2", False, f"spine {RK} --text-file {TXT}/spine.txt"),     # an owner step carries no section
     ("draft", "outreach", "L2", False, f"state {RK} --step draft --section L2"),
 ]
 
 
 @pytest.mark.parametrize("step,route,section,final,want", COMMAND_ROWS)
 def test_record_command(step, route, section, final, want):
-    got = nr.record_command(step, "output/swarm-121026a", "acme", route, section, final=final)
+    got = nr.record_command(step, REL_RUN, "acme", route, section, final=final)
     assert got == PRE + want
-    nr.build_parser().parse_args(argv_of(got)[0])
+    nr.build_parser().parse_args(argv_of(got))
 
 
 def test_command_rows_cover_every_step_of_both_routes():
@@ -1563,44 +1565,47 @@ def test_step_groups_come_from_the_recorder_table():
     assert nr.WORKER_STEPS == {"liveness", "research", "contacts", "brief", "cv", "draft"}
 
 
-def test_wait_command_exits_0_only_once_the_step_is_recorded(capsys, root, run):
-    cmd = nr.wait_command("pipeline", run, "acme")
-    assert cmd == PRE + f"get --run {shlex.quote(str(run))} --role acme --step pipeline --json"
-    argv = ["--root", str(root), *argv_of(cmd)[0]]
+def test_wait_command_exits_0_only_once_the_step_is_recorded(capsys, root, run, monkeypatch):
+    monkeypatch.chdir(root)
+    cmd = nr.wait_command("pipeline", REL_RUN, "acme")
+    assert cmd == PRE + f"get {RK} --step pipeline --json"
+    argv = ["--root", str(root), *argv_of(cmd)]
     assert call(capsys, *argv)[0] == 3
     st(capsys, root, run, "acme", "pipeline", "--text", "row written")
     assert call(capsys, *argv)[0] == 0
 
 
 def test_stop_command_carries_the_section_and_route(capsys, root, run, monkeypatch):
-    cmd = nr.stop_command(run, "acme", "outreach", "L2")
-    assert cmd.startswith(PRE) and cmd.endswith(f"--step stopped --section L2 --route outreach --reason {DOC}")
-    argv, doc = argv_of(cmd)
-    monkeypatch.setattr(sys, "stdin", io.StringIO(doc.replace("TEXT-GOES-HERE", "posting closed")))
-    assert call(capsys, "--root", root, *argv)[0] == 0
+    monkeypatch.chdir(root)
+    cmd = nr.stop_command(REL_RUN, "acme", "outreach", "L2")
+    assert cmd == PRE + f"state {RK} --step stopped --section L2 --route outreach --reason-file {TXT}/stopped.txt"
+    _text_file(run, "acme", "stopped.txt", "posting closed")
+    assert call(capsys, "--root", root, *argv_of(cmd))[0] == 0
     state = nr.load_state(run, "acme")
     assert state["section"]["morning"] == "L2" and state["route"] == "outreach"
     assert state["stopped"]["reason"] == "posting closed"
 
 
-# one row per step whose command has a slot, plus `stopped`, whose --reason has one
+FILE_FLAGS = ("--text-file", "--reason-file", "--brief")
+
+
+# one row per step whose generated command reads a generated file, plus `stopped`, whose
+# --reason-file is one. Replaces 1209's unreplaced-slot rows: there is no slot left to leave in.
 @pytest.mark.parametrize("step", ["liveness", "brief", "spine", "cv", "cv-calls", "applied", "pipeline", "stopped"])
-@pytest.mark.parametrize("wrap", ["{}", "the text: {} end"])
-def test_unreplaced_slot_is_refused_and_changes_nothing(capsys, root, run, monkeypatch, step, wrap):
+def test_generated_command_run_before_its_file_exists_is_refused_and_changes_nothing(
+        capsys, root, run, monkeypatch, step):
+    monkeypatch.chdir(root)
     monkeypatch.setattr(nr, "check_brief_file", lambda *a, **k: [])
     assert st(capsys, root, run, "acme", "research")[0] == 0
     before = (run / "roles/acme/state.json").read_bytes()
     section = {"worker": "S1", "session": "L1"}.get(nr.recorder(step, "apply") if step != "stopped" else "worker")
-    cmd = (nr.stop_command(run, "acme", "apply", section) if step == "stopped"
-           else nr.record_command(step, run, "acme", "apply", section))
-    argv, doc = argv_of(cmd)
-    argv = [wrap.format(a) if a == "BRIEF-PATH-GOES-HERE" else a for a in argv]
-    monkeypatch.setattr(sys, "stdin", io.StringIO(wrap.format(doc)))
-    if step == "brief":                       # a file of that name must not get it past the slot check
-        monkeypatch.chdir(root)
-        (root / argv[-1]).write_text("x")
+    cmd = (nr.stop_command(REL_RUN, "acme", "apply", section) if step == "stopped"
+           else nr.record_command(step, REL_RUN, "acme", "apply", section))
+    argv = argv_of(cmd)
+    flag = next(f for f in FILE_FLAGS if f in argv)
+    assert not (root / argv[argv.index(flag) + 1]).exists()
     code, _, err = call(capsys, "--root", root, *argv)
-    assert code == 2 and "still holds the slot" in err
+    assert code == 1 and "does not exist" in err, err
     assert (run / "roles/acme/state.json").read_bytes() == before
 
 
@@ -1614,59 +1619,69 @@ def test_import_refuses_a_recorder_table_that_differs_from_steps(tmp_path, old, 
     assert changed.count(new) == 1
     (tmp_path / "nightly_run.py").write_text(changed)
     (tmp_path / "count_report.py").write_text("")
+    shutil.copy(TOOLS / "outside_text.py", tmp_path / "outside_text.py")    # the real module: a stub hides an import break
     r = subprocess.run([sys.executable, str(tmp_path / "nightly_run.py"), "--help"], capture_output=True, text=True)
     assert r.returncode != 0 and "RECORDERS" in r.stderr and needle in r.stderr
 
 
-def test_spines_prints_each_roles_own_spine_command(capsys, root, run):
+def test_spines_prints_each_roles_own_spine_command(capsys, root, run, monkeypatch):
+    monkeypatch.chdir(root)
     _setup_role(capsys, root, run)
     assert call(capsys, "--root", root, "spines", "--run", run)[0] == 0
     text = (run / nr.SPINES_FILE).read_text()
-    cmd = nr.record_command("spine", run, "acme", "apply", None)
+    cmd = nr.record_command("spine", REL_RUN, "acme", "apply", None)
     assert text.count(f"\n{cmd}\n") == 1 and "KEY" not in text
-    assert call(capsys, "--root", root, "spine", "--run", run, "--role", "acme", "--text", "words")[0] == 0
-    assert cmd not in (run / nr.SPINES_FILE).read_text()          # recorded: nothing left to type
+    assert f"`{TXT}/spine.txt`" in text and "slot" not in text      # names the file to write, not a slot
+    _text_file(run, "acme", "spine.txt", "words")
+    assert call(capsys, "--root", root, *argv_of(cmd))[0] == 0
+    assert cmd not in (run / nr.SPINES_FILE).read_text()          # recorded: nothing left to run
 
 
-# Any text must reach the state unchanged through a real shell. /bin/bash here is 3.2, which
-# refuses an apostrophe inside "$(cat <<'EOF' ... EOF)"; a heredoc on stdin has no such limit.
+# Any text must reach the state byte-identical when it travels by file through a real shell: the
+# shell sees only the generated path, never the text. MARK rows prove nothing in the text ran.
 SHELL_TEXTS = {
     "apostrophe": "I don't know", "double quote": 'say "yes"', "command": "$(echo ran) and $HOME",
     "backtick": "`echo ran`", "backslash": "a\\nb \\ c\\", "newline": "one\n\ntwo",
-    "dash": "-", "accent": "r\u00e9sum\u00e9", "own newline": "kept\n",
+    "dash": "-", "accent": "résumé", "own newline": "kept\n",
+    "heredoc end": "END_TEXT\ntouch MARK\nEOF\n$(touch MARK)\n`touch MARK`",
 }
 
 
 @pytest.mark.parametrize("text", SHELL_TEXTS.values(), ids=SHELL_TEXTS.keys())
 @pytest.mark.parametrize("shell", ["/bin/bash", "/bin/zsh"])
-def test_generated_text_survives_a_real_shell(run, shell, text):
+def test_generated_text_survives_a_real_shell(root, run, shell, text):
     if not Path(shell).exists():
         pytest.skip(f"{shell} is not on this machine")
     env = {"PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin"}
-    for cmd in (nr.record_command("applied", run, "acme", "apply", None),
-                nr.record_command("spine", run, "acme", "apply", None),
-                nr.stop_command(run, "acme", "apply", "L1")):
-        r = subprocess.run([shell, "-c", cmd.replace("TEXT-GOES-HERE", text)], cwd=REPO_ROOT, env=env,
-                           capture_output=True, text=True, encoding="utf-8")
+    script = shlex.quote(str(TOOLS / "nightly_run.py"))
+    for name, cmd in (("applied", nr.record_command("applied", REL_RUN, "acme", "apply", None)),
+                      ("spine", nr.record_command("spine", REL_RUN, "acme", "apply", None)),
+                      ("stopped", nr.stop_command(REL_RUN, "acme", "apply", "L1"))):
+        _text_file(run, "acme", f"{name}.txt", text)
+        cmd = cmd.replace("tools/nightly_run.py ", f"{script} --root {shlex.quote(str(root))} ", 1)
+        r = subprocess.run([shell, "-c", cmd], cwd=root, env=env, capture_output=True, text=True, encoding="utf-8")
         assert r.returncode == 0, r.stderr
     state = nr.load_state(run, "acme")
-    # the heredoc's own final newline is dropped, and only that one
     assert state["steps"]["applied"]["text"] == text
     assert state["steps"]["spine"]["text"] == text
     assert state["stopped"]["reason"] == text
+    assert not list(root.rglob("MARK")) and not (REPO_ROOT / "MARK").exists()
 
 
-@pytest.mark.parametrize("stdin", ["", "\n", "  \n"])
+# Replaces 1209's empty-stdin rows: `--text -` is gone, and a blank generated file is the same input.
+@pytest.mark.parametrize("content", ["", "\n", "  \n"])
 @pytest.mark.parametrize("step", ["liveness", "spine", "cv", "cv-calls", "applied", "pipeline", "stopped"])
-def test_empty_stdin_is_refused_and_changes_nothing(capsys, root, run, monkeypatch, step, stdin):
+def test_empty_text_file_is_refused_and_changes_nothing(capsys, root, run, step, content):
     assert st(capsys, root, run, "acme", "research")[0] == 0
     before = (run / "roles/acme/state.json").read_bytes()
-    monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
-    argv = (["spine", "--run", run, "--role", "acme", "--text", "-"] if step == "spine" else
-            ["state", "--run", run, "--role", "acme", "--step", step, "--reason" if step == "stopped" else "--text", "-"])
+    p = _text_file(run, "acme", f"{step}.txt", content)
+    argv = (["spine", "--run", run, "--role", "acme", "--text-file", p] if step == "spine" else
+            ["state", "--run", run, "--role", "acme", "--step", step,
+             "--reason-file" if step == "stopped" else "--text-file", p])
     code, _, err = call(capsys, "--root", root, *argv)
-    assert code == 1 and "stdin is empty" in err
+    assert code == 1 and "is empty" in err, err
     assert (run / "roles/acme/state.json").read_bytes() == before
+    assert p.exists(), "a refused file is not retired"
 
 
 @pytest.mark.parametrize("text", ["a - b", "--", "plain words"])
@@ -1744,8 +1759,9 @@ def test_ruling_text_file(capsys, root, run, text):
     p = root / "ruling.txt"
     p.write_bytes(text.encode("utf-8"))
     code, _, err = call(capsys, "--root", root, "ruling", "add", "--run", run, "--text-file", p)
-    if not text.strip():
-        assert code == 1
+    if "\n" in text or "\r" in text:          # RULINGS.md holds one ruling per line (org -8 ruling)
+        assert code == 1 and "one ruling per line" in err, err
+        assert not (run / nr.RULINGS_FILE).exists()
         return
     assert code == 0, err
     assert any(r["text"] == text for r in nr.read_rulings(run / nr.RULINGS_FILE))
