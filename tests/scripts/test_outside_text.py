@@ -638,3 +638,60 @@ def test_safe_filename_maxlen_and_empty():
     assert outside_text.safe_filename("abcdef", maxlen=3) == "abc"
     assert outside_text.safe_filename("") == "unnamed"
     assert outside_text.safe_filename("$$$") == "unnamed"
+
+
+# ── Quote state and comment start, measured directly (the narrowed mutation test set) ──
+
+QUOTE_STATE = [
+    ("plain", "abc", "", ""),
+    ("open_single", "a 'b", "", "'"),
+    ("close_single", "b' c", "'", ""),
+    ("backslash_in_single_is_literal", "a\\'", "'", ""),
+    ("double_inside_single", 'a"b', "'", "'"),
+    ("open_double", 'a "b', "", '"'),
+    ("close_double", 'b" c', '"', ""),
+    ("escaped_quote_in_double", 'a\\"b', '"', '"'),
+    ("single_inside_double", "a'b", '"', '"'),
+    ("escaped_quote_bare", 'a\\"b', "", ""),
+    ("escaped_single_bare", "a\\'b", "", ""),
+    ("double_then_single", "\"x\" 'y", "", "'"),
+]
+
+
+@pytest.mark.parametrize("name,seg,start,end", QUOTE_STATE, ids=[q[0] for q in QUOTE_STATE])
+def test_quote_state_rows(name, seg, start, end):
+    assert outside_text._quote_state(seg, start) == end
+
+
+COMMENT_START = [
+    ("bare_comment", "x # c", "", 2),
+    ("line_start", "# c", "", 0),
+    ("hash_in_word", "a#b", "", 3),
+    ("hash_in_single", "'a # b' # c", "", 8),
+    ("hash_in_double", '"a # b" # c', "", 8),
+    ("escaped_quote_in_double", '"a \\" # b" # c', "", 11),
+    ("escaped_hash_bare", "a \\# b", "", 6),
+    ("escaped_quote_bare", "a \\' # c", "", 5),
+    ("starts_inside_single", "a # b' # c", "'", 7),
+    ("starts_inside_double", 'a # b" # c', '"', 7),
+    ("single_inside_double", "\"a ' # b\" # c", "", 10),
+    ("double_inside_single", "'a \" # b' # c", "", 10),
+    ("after_semicolon", "x;# c", "", 2),
+]
+
+
+@pytest.mark.parametrize("name,line,state,want", COMMENT_START, ids=[c[0] for c in COMMENT_START])
+def test_comment_start_rows(name, line, state, want):
+    assert outside_text._comment_start(line, state) == want
+
+
+def test_sanitize_body_default_uses_bs4_when_installed():
+    pytest.importorskip("bs4")
+    assert outside_text.sanitize_body(HTML_DIFFERS) == outside_text.sanitize_body(
+        HTML_DIFFERS, use_bs4=True)
+
+
+def test_find_shell_slots_adjacent_fences():
+    # A fence right after another fence is still read as a fence.
+    text = '```bash\necho ok\n```\n```bash\nx.py "<name>"\n```\n'
+    assert [(s.line, s.placeholder) for s in outside_text.find_shell_slots(text)] == [(5, "<name>")]
