@@ -496,3 +496,36 @@ def test_provenance_cli_exits_4_on_an_unreadable_output(tmp_path):
     deck = tmp_path / "deck.html"
     deck.write_text('<div class="slide"><p>470</p></div>', encoding="utf-8")
     assert sc.main(["provenance", str(deck), "--outputs", str(tmp_path / "no.txt")]) == 4
+
+
+def test_provenance_cli_text_report_names_the_count_and_each_untraced_number(tmp_path, capsys):
+    deck = tmp_path / "deck.html"
+    deck.write_text('<div class="slide"><p>380 widgets</p></div>'
+                    '<div class="slide"><p>383 widgets</p></div>', encoding="utf-8")
+    out = tmp_path / "out.txt"
+    out.write_text("widgets=380\n", encoding="utf-8")
+    assert sc.main(["provenance", str(deck), "--outputs", str(out)]) == 2
+    text = capsys.readouterr().out
+    assert not text.lstrip().startswith("{")
+    assert "1 of 2 printed numbers trace to a script output" in text
+    assert "  page 2: 383 is in no output" in text
+
+
+def test_provenance_cli_says_why_on_an_unreadable_output(tmp_path, capsys):
+    deck = tmp_path / "deck.html"
+    deck.write_text('<div class="slide"><p>380</p></div>', encoding="utf-8")
+    assert sc.main(["provenance", str(deck), "--outputs", str(tmp_path / "gone.txt")]) == 4
+    assert "cannot read:" in capsys.readouterr().err
+
+
+def test_provenance_runs_as_a_script_and_returns_the_exit_code(tmp_path):
+    import subprocess
+    deck = tmp_path / "deck.html"
+    deck.write_text('<div class="slide"><p>383 widgets</p></div>', encoding="utf-8")
+    out = tmp_path / "out.txt"
+    out.write_text("widgets=380\n", encoding="utf-8")
+    script = Path(__file__).resolve().parents[2] / "tools" / "slide_check.py"
+    r = subprocess.run([sys.executable, str(script), "provenance", str(deck),
+                        "--outputs", str(out)], capture_output=True, text=True)
+    assert r.returncode == 2, r.stderr
+    assert "page 1: 383 is in no output" in r.stdout

@@ -757,3 +757,16 @@ def test_titles_only_refuses_a_deck_with_no_titles(monkeypatch, tmp_path, capsys
     assert rr.main([str(doc), "--reader", "r", "--purpose", "p", "--repo-root",
                     str(tmp_path), "--titles-only", "--dry-run"]) == 2
     assert "no lede" in capsys.readouterr().err
+
+
+def test_titles_only_dry_run_prints_the_titles_prompt_not_the_page_prompt(
+        monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(rr, "run_one", lambda *a, **k: pytest.fail("dry run dispatched"))
+    monkeypatch.setattr(rr, "render", lambda *a, **k: pytest.fail("pages rendered"))
+    doc = _title_deck(tmp_path)
+    assert rr.main([str(doc), "--reader", "plant manager", "--purpose", "which line",
+                    "--repo-root", str(tmp_path), "--slug", "demo", "--titles-only",
+                    "--dry-run", "--models", "codex"]) == 0
+    out = capsys.readouterr().out
+    assert rr.TITLES_ONLY_LABEL in out and "T1 ANSWERS" in out
+    assert "Q1 ACCURACY" not in out
