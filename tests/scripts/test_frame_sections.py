@@ -35,11 +35,31 @@ def frame(**extra):
 # ------------------------------------------------------------------ the closable table
 @pytest.mark.parametrize("rule,kind", [
     ("F8b", "closable"), ("F14", "closable"), ("F15", "closable"),
-    ("F9", "event"), ("F13", "event"), ("F16", "event"),
+    ("F1a", "closable"), ("F1b", "closable"), ("F2a", "closable"), ("F3", "closable"),
+    ("F8a", "closable"), ("F10struct", "closable"), ("F12", "closable"),
+    ("F9", "event"), ("F13", "event"), ("F16", "event"), ("F2b", "event"),
 ])
 def test_the_table_classifies_each_cannot_run_check(rule, kind):
     assert fs.CHECKS[rule].kind == kind
     assert fs.CHECKS[rule].reason.strip()
+
+
+CANNOT_RUN_SITE_RE = re.compile(r"""Result\(\s*["']([A-Za-z0-9]+)["']\s*,\s*CANNOT_RUN\b""")
+
+
+def test_every_rule_the_checker_can_return_cannot_run_for_is_in_the_table():
+    """Grok r1 F1 (P0): a rule the checker emits as CANNOT_RUN and the table lacks refuses the
+    whole launch, so the table must classify every one. Read from the checker's own source."""
+    src = (ROOT / "tools" / "check_frame_integrity.py").read_text(encoding="utf-8")
+    emitted = set(CANNOT_RUN_SITE_RE.findall(src))
+    assert {"F2b", "F9", "F15"} <= emitted                  # the scan itself finds the sites
+    assert sorted(emitted - set(fs.CHECKS)) == []
+
+
+@pytest.mark.parametrize("rule", ["F1a", "F1b", "F2a", "F3", "F8a", "F10struct", "F12"])
+def test_each_new_closable_rule_has_a_frame_write_task_and_does_not_touch_the_deck(rule):
+    c = fs.CHECKS[rule]
+    assert "tools/frame_write.py" in c.task and "--json" in c.task and not c.touches_deck
 
 
 def test_only_f15_touches_the_deck():
@@ -71,8 +91,8 @@ def test_sections_are_numbered_s1_up_in_order():
 
 
 def test_a_cannot_run_missing_from_the_table_refuses():
-    d = fs.derive(frame(), [res("F1a", "CANNOT_RUN")])
-    assert d.sections == [] and any("F1a" in p and "table" in p for p in d.problems)
+    d = fs.derive(frame(), [res("F99", "CANNOT_RUN")])
+    assert d.sections == [] and any("F99" in p and "table" in p for p in d.problems)
 
 
 def test_a_state_the_checker_never_emits_refuses():
@@ -175,6 +195,21 @@ def test_derive_file_runs_the_checker_on_the_frame(tmp_path):
     assert d.results and all("rule" in r and "state" in r for r in d.results)
 
 
+def test_derive_file_on_the_checkers_clean_frame_has_no_problems(tmp_path):
+    """Grok r1 F1 + F4: the checker's own passing fixture (F2b CANNOT_RUN, every first_seen equal)
+    derives with no problems, and F2b prints as waiting."""
+    import yaml
+    sys.path.insert(0, str(ROOT / "tests" / "scripts"))
+    import test_check_frame_integrity as tcfi
+    p = tmp_path / "frame.yaml"
+    p.write_text(yaml.safe_dump(tcfi.clean_frame(), sort_keys=False))
+    d = fs.derive_file(p)
+    states = {r["rule"]: r["state"] for r in d.results}
+    assert states.get("F2b") == "CANNOT_RUN"
+    assert d.problems == []
+    assert "F2b" in [w.rule for w in d.waiting]
+
+
 def test_derive_file_refuses_an_unreadable_frame(tmp_path):
     p = tmp_path / "frame.yaml"
     p.write_text("- just a list\n")
@@ -203,14 +238,19 @@ def test_the_closable_table_has_one_copy_in_tools():
     assert hits == []
 
 
-@pytest.mark.parametrize("text,copy", [
-    ('X = ("F8b", "F14", "F15")', True),
-    ("X = {'F15': 1, 'F8b': 2,\n 'F14': 3}", True),
-    ('X = ["F14", "F15"]', False),
-    ('f("F8b")\ng("F14")\nh("F15")', False),
+def _closable():
+    return [r for r, c in fs.CHECKS.items() if c.kind == "closable"]
+
+
+@pytest.mark.parametrize("make,copy", [
+    (lambda ids: "X = (" + ", ".join(f'"{i}"' for i in ids) + ")", True),
+    (lambda ids: "X = {" + ",\n ".join(f"'{i}': 1" for i in reversed(ids)) + "}", True),
+    (lambda ids: "X = [" + ", ".join(f'"{i}"' for i in ids[1:]) + "]", False),
+    (lambda ids: "\n".join(f'f("{i}")' for i in ids), False),
 ])
-def test_the_one_definition_scan_finds_a_copy_in_any_order(text, copy):
-    ids = [r for r, c in fs.CHECKS.items() if c.kind == "closable"]
+def test_the_one_definition_scan_finds_a_copy_in_any_order(make, copy):
+    ids = _closable()
+    text = make(ids)
     found = any(all(re.search(rf"[\"']{i}[\"']", lit) for i in ids) for lit in fs.LITERAL_RE.findall(text))
     assert found is copy
 
@@ -251,11 +291,15 @@ def test_an_element_without_an_id_is_skipped():
     assert d.sections[0].surfaces == ["slide-1"] and d.problems == []
 
 
-def test_a_fail_on_a_closable_check_gets_its_table_task_and_others_a_generic_one():
-    d = fs.derive(frame(), [res("F14", "FAIL"), res("F3", "FAIL")])
-    assert d.sections[0].task == fs.CHECKS["F14"].task
-    assert "so F3 passes" in d.sections[1].task and d.sections[1].kind == "fail"
-    assert not d.sections[1].touches_deck
+def test_a_fail_gets_the_generic_fix_task_and_only_the_deck_rule_keeps_its_table_task():
+    """The table's tasks close a CANNOT_RUN; a FAIL on a closable rule (F3: an input load-bearing
+    twice) is not closed by declaring inputs, so it gets the generic task with the detail."""
+    d = fs.derive(frame(), [res("F14", "FAIL"), res("F3", "FAIL"), res("F15", "FAIL"), res("F99", "FAIL")])
+    for s, rule in zip(d.sections[:2], ("F14", "F3")):
+        assert f"so {rule} passes: {rule} FAIL" in s.task and s.task != fs.CHECKS[rule].task
+        assert s.kind == "fail" and not s.touches_deck
+    assert d.sections[2].task == fs.CHECKS["F15"].task and d.sections[2].touches_deck
+    assert "so F99 passes" in d.sections[3].task and not d.sections[3].touches_deck
 
 
 def test_a_data_request_section_carries_its_text():

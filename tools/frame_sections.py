@@ -55,6 +55,25 @@ CHECKS = {
                      "Run `PYTHONIOENCODING=utf-8 python3 tools/check_frame_integrity.py <frame> --deck <deck> "
                      "--json`; this section reads the deck and writes no deck file; record each number the deck prints that no "
                      f"cited fact carries; {_FRAME_WRITE}.", touches_deck=True),
+    "F1a": CheckRule("closable", "the frame declares no elements; a session can write the element set",
+                     f"Write the frame's elements, each with a measure; {_FRAME_WRITE}."),
+    "F1b": CheckRule("closable", "no element declares its surfaces, or the frame is below schema v3; a "
+                     "session can declare name_surface and measure_surface",
+                     f"Declare name_surface and measure_surface on every element (schema v3 or later); "
+                     f"{_FRAME_WRITE}."),
+    "F2a": CheckRule("closable", "the frame has no elements or no facts block; a session can write the one "
+                     "that is missing", f"Write the missing elements or facts block, every element citing "
+                     f"facts in `because`; {_FRAME_WRITE}."),
+    "F3": CheckRule("closable", "no element declares its inputs; a session can declare them",
+                    f"Declare each element's inputs; {_FRAME_WRITE}."),
+    "F8a": CheckRule("closable", "the frame has no elements or no facts block; a session can write the one "
+                     "that is missing", f"Write the missing elements or facts block; {_FRAME_WRITE}."),
+    "F10struct": CheckRule("closable", "the frame has no unknowns block; a session can write it",
+                           f"Write the unknowns block, one disposition per open unknown; {_FRAME_WRITE}."),
+    "F12": CheckRule("closable", "the frame has no recommendation block; a session can write it",
+                     f"Write the recommendation with its confidence and next action; {_FRAME_WRITE}."),
+    "F2b": CheckRule("event", "needs version history (first_seen stamps that differ); runs once a later "
+                     "version of the frame exists"),
     "F9": CheckRule("event", "needs a prior locked version of the frame; runs after a second lock"),
     "F13": CheckRule("event", "needs the frame locked or a delivery recorded"),
     "F16": CheckRule("event", "needs a delivery record; runs once the artifact has gone out"),
@@ -145,8 +164,11 @@ def derive(frame: dict, results: list, deck_sections_launched: int = 0) -> Deriv
         if state not in STATES:
             d.problems.append(f"{rule}: state {state!r} is not one the checker emits")
         elif state == cfi.FAIL:
-            task = (f"Fix the frame so {rule} passes: {r.get('detail', '')}; {_FRAME_WRITE}." if not rule_entry
-                    or rule_entry.kind != "closable" or not rule_entry.task else rule_entry.task)
+            # The table's tasks close a CANNOT_RUN (write a missing block); a FAIL needs its own
+            # fix, so it gets the generic task with the checker's detail. Only the deck-reading
+            # rule keeps its table task, which carries the reads-the-deck-writes-no-deck limit.
+            task = (rule_entry.task if rule_entry and rule_entry.touches_deck else
+                    f"Fix the frame so {rule} passes: {r.get('detail', '')}; {_FRAME_WRITE}.")
             opened.append(("fail", rule, f"{rule} FAIL", task,
                            bool(rule_entry and rule_entry.touches_deck), _surfaces(frame, r.get("offenders"))))
         elif state == cfi.CANNOT_RUN:

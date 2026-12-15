@@ -232,10 +232,49 @@ def test_a_cut_surface_naming_a_deck_path_refuses(repo, opened, capsys, monkeypa
 
 def test_a_second_deck_section_in_the_same_run_refuses(repo, opened, capsys):
     reviewed(repo)
-    assert run(repo) == 0                     # S3 touches the deck
+    assert run(repo, dry=False, owner_yes="Q900") == 0      # S3 touches the deck, launched
     assert run(repo) == 2
     assert "one deck-touching section per run" in capsys.readouterr().err
     assert len(plans(repo)) == 1
+
+
+def test_a_dry_run_does_not_use_the_runs_deck_slot(repo, opened):
+    """Grok r1 F2 (P0): dry run then launch is the intended order; the dry run's plan is no
+    launch, so the real launch that follows in the same run folder opens every section."""
+    reviewed(repo)
+    assert run(repo) == 0 and len(plans(repo)) == 1
+    assert run(repo, dry=False, owner_yes="Q900") == 0
+    assert len(opened) == 3
+
+
+def test_a_launch_event_for_a_section_that_does_not_touch_the_deck_leaves_the_slot(repo, opened, monkeypatch):
+    reviewed(repo)
+    set_results(monkeypatch, [res("F14", "CANNOT_RUN")])
+    assert run(repo, dry=False, owner_yes="Q900") == 0
+    set_results(monkeypatch, [res("F15", "CANNOT_RUN")])
+    assert run(repo, dry=False, owner_yes="Q900") == 0
+    assert len(opened) == 2
+
+
+def test_a_deck_launch_in_another_run_folder_leaves_this_runs_slot(repo, opened):
+    reviewed(repo)
+    (repo / "output" / "swarm-010226").mkdir()
+    assert run(repo, dry=False, owner_yes="Q900", run_dir="output/swarm-010226") == 0
+    assert run(repo, dry=False, owner_yes="Q900") == 0
+    assert len(opened) == 6
+
+
+@pytest.mark.parametrize("old,new", [
+    ("Organizer: **alpha**\n", "Organizer: **beta**\n"),
+    ("Org address: alpha [abc123]\n", "Org address: beta [def456]\n"),
+])
+def test_a_frame_edit_on_an_organizer_or_org_address_line_voids_its_reviews(repo, opened, capsys, old, new):
+    """Codex r1 F1 (P0): brief mode blanks the org's name on these lines; frame mode compares the
+    frame's exact stripped text, so an edit there is an edit."""
+    reviewed(repo, FRAME_TEXT + old)
+    frame_path(repo).write_text(FRAME_TEXT + new)
+    assert run(repo) == 2
+    assert "no codex review" in capsys.readouterr().err
 
 
 def test_a_run_without_an_earlier_deck_section_allows_one(repo, opened, monkeypatch):

@@ -354,11 +354,11 @@ def review_text(text: str) -> str:
     return t.strip()
 
 
-def framed_briefs(row: dict, marker_re: re.Pattern = BRIEF_FRAME_RE) -> list:
-    """The text a review row carries between its START/END markers, if any, as review_text.
-    marker_re is BRIEF_FRAME_RE in brief mode and FRAME_REVIEW_RE in frame mode."""
+def framed_briefs(row: dict, marker_re: re.Pattern = BRIEF_FRAME_RE, normalize=review_text) -> list:
+    """The text a review row carries between its START/END markers, if any, as `normalize` reads
+    it. marker_re is BRIEF_FRAME_RE in brief mode and FRAME_REVIEW_RE in frame mode."""
     m = marker_re.search(row.get("target") or "")
-    return [review_text(m.group(1))] if m else []
+    return [normalize(m.group(1))] if m else []
 
 
 def with_standin(have: set) -> set:
@@ -393,18 +393,21 @@ def standin_slot(have: set) -> str | None:
 
 
 def review_check(text: str, ledger_root: Path, brief_path: Path | None = None,
-                 marker_re: re.Pattern = BRIEF_FRAME_RE, noun: str = "brief", command=None) -> list:
+                 marker_re: re.Pattern = BRIEF_FRAME_RE, noun: str = "brief", command=None,
+                 normalize=review_text) -> list:
     """Every reason the ledger does not show this text reviewed and dispositioned. Brief mode
-    reads ===BRIEF START/END===; frame mode passes FRAME_REVIEW_RE, noun 'frame' and
-    frame_review_command, so a review of one kind never covers the other."""
+    reads ===BRIEF START/END===; frame mode passes FRAME_REVIEW_RE, noun 'frame',
+    frame_review_command and normalize=str.strip, so a review of one kind never covers the other
+    and a frame is matched on its exact text (brief mode's Organizer/Org address exemptions are
+    for a brief's standby lines; a frame has none, Codex S5 r1 F1)."""
     command = command or review_command
-    body = review_text(text)
+    body = normalize(text)
     rows, corrupt = _ledger_rows(ledger_root)
     if corrupt:
         return [f"{cmg.ledger_path(ledger_root)} has {corrupt} unreadable line(s); "
                 f"a corrupt ledger cannot show the {noun} was reviewed"]
     covering = [(n, r) for n, r in rows
-                if body and body in framed_briefs(r, marker_re)
+                if body and body in framed_briefs(r, marker_re, normalize)
                 and not r.get("waived") and cmg.row_is_usable(r)]
     problems = []
     have = with_standin({cmg.row_model(r) for _, r in covering})
@@ -1200,10 +1203,27 @@ def run_folder_problems(run: Path | None) -> list:
     return []
 
 
-def deck_sections_launched(run: Path) -> int:
-    """Deck-touching sections in plans already written to this run's folder."""
-    rx = re.compile(rf"^- \*\*{TOUCHES_DECK_FIELD}:\*\* yes\s*$", re.M)
-    return sum(len(rx.findall(p.read_text(encoding="utf-8"))) for p in sorted(run.glob(FRAME_PLAN_GLOB)))
+def deck_sections_launched(run: Path, repo: Path) -> int:
+    """Deck-touching sections already LAUNCHED from this run's folder: swarm_events launch rows
+    whose plan is a frame plan in `run` and whose section is marked touching the deck there. A dry
+    run writes a plan and no launch row, so it uses no slot (Grok S5 r1 F2)."""
+    main_root = Path(main_checkout(Path(repo))).resolve()
+    n = 0
+    for row in swarm_events.read(main_root, "launch"):
+        rel = row.get("brief_path")
+        if not rel:
+            continue
+        p = (Path(rel) if Path(rel).is_absolute() else main_root / rel).resolve()
+        if p.parent != run.resolve() or not p.match(FRAME_PLAN_GLOB):
+            continue
+        try:
+            sections = {s.id: s for s in parse_brief(p.read_text(encoding="utf-8")).sections}
+        except OSError:
+            continue
+        s = sections.get(row.get("section"))
+        if s is not None and _field(s.body, TOUCHES_DECK_FIELD) == "yes":
+            n += 1
+    return n
 
 
 def _workarounds() -> str:
@@ -1267,7 +1287,7 @@ def frame_main(a) -> int:
     run = a.run.resolve()
     # Derive and print first, so the org sees what the frame would open even while the gate
     # below refuses; nothing is written and no window opens until every check passes.
-    d = frame_sections.derive_file(frame, deck_sections_launched(run))
+    d = frame_sections.derive_file(frame, deck_sections_launched(run, repo))
     frame_rel, run_rel = _rel(frame, repo), _rel(run, repo)
 
     for s in d.sections:
@@ -1282,7 +1302,8 @@ def frame_main(a) -> int:
     if d.assumptions:
         print(f"assumptions (open nothing): {', '.join(u.id for u in d.assumptions)}")
     text = frame.read_text(encoding="utf-8")
-    problems = (d.problems + review_check(text, repo, a.frame, FRAME_REVIEW_RE, "frame", frame_review_command)
+    problems = (d.problems + review_check(text, repo, a.frame, FRAME_REVIEW_RE, "frame", frame_review_command,
+                                          normalize=str.strip)
                 + owner_yes_problems(a.owner_yes, repo, a.dry_run))
     if problems:
         return _refuse(problems)
