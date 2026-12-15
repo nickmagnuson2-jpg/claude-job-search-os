@@ -562,6 +562,25 @@ def _from_hand(d: dict, wt: Path, head: str) -> dict:
 ISOLATION_RUN_STATUSES = ("ok", "no_changed_mutants")
 
 
+def _require_committed_blobs(run: dict, wt: Path, run_commit: str, paths: list) -> None:
+    """The isolation run must record the blob it measured for the target and every test file
+    it ran, each equal to run_commit's: test bytes edited during the run and restored after
+    are refused (Grok 3021.F1, P0). Hand isolation_run path only (org -16 ruling,
+    2026-12-14): a standalone mutation_check record is not changed by this."""
+    blobs = run.get("blobs")
+    if not isinstance(blobs, dict) or not blobs:
+        raise RowError("from", "isolation_run records no blobs, so its test bytes cannot be "
+                               "matched to the run commit")
+    got = {_rel(k, wt): v for k, v in blobs.items() if isinstance(k, str)}
+    for x in paths:
+        if x not in got:
+            raise RowError("from", f"isolation_run blobs do not record {x}")
+        if got[x] != _blob_id(wt, run_commit, x):
+            raise RowError("from", f"isolation_run blobs record {x} as {str(got[x])[:12]}, not "
+                                   f"its blob at run commit {run_commit[:8]}: it ran on "
+                                   "uncommitted content")
+
+
 def _hand_isolation(d: dict, wt: Path, head: str, target: str, tests: list) -> tuple:
     """(isolation, tests) for a hand record. Isolation keys typed into the hand JSON are
     self-reported and ignored; only `isolation_run`, the path of a mutation_check
@@ -569,6 +588,14 @@ def _hand_isolation(d: dict, wt: Path, head: str, target: str, tests: list) -> t
     include every test file the hand rows ran, and the row lists the union."""
     if "isolation_run" not in d:
         return None, tests
+    if not tests:
+        # An empty set is a subset of any run's tests: it would prove nothing ran alone
+        # (Codex 3015.F1, P0).
+        raise RowError("from", "the hand rows name no test file (tests/...py) in any cmd, so "
+                               "an isolation_run cannot show they ran alone")
+    gone = [t for t in tests if _blob_id(wt, head, t) is None]
+    if gone:
+        raise RowError("from", f"{', '.join(gone)} named by the hand rows does not exist at HEAD")
     p = d["isolation_run"]
     if not isinstance(p, str) or not p.strip():
         raise RowError("from", f"isolation_run {p!r} is not a path")
@@ -588,6 +615,7 @@ def _hand_isolation(d: dict, wt: Path, head: str, target: str, tests: list) -> t
     if run_commit is None:
         raise RowError("from", "isolation_run records no 40-hex run_commit")
     _, run_tests = _run_tree(run, src, wt, head, run_commit)
+    _require_committed_blobs(run, wt, run_commit, [target, *run_tests])
     missing = [t for t in tests if t not in run_tests]
     if missing:
         raise RowError("from", f"{', '.join(missing)} never ran alone in isolation_run {p}")
