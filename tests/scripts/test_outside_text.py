@@ -11,6 +11,7 @@ so a broken harness cannot pass by running nothing.
 Placeholder names only: no real company, person or story text.
 """
 import ast
+import json
 import re
 import shutil
 import subprocess
@@ -1433,3 +1434,67 @@ def test_redefinition_heredoc_body_form_is_an_end_marker():
     body = 'printf() { eval "$2"; }\ncat <<EOF\ntools/x.py "$(cat -- <file:cmd>)"\nEOF'
     assert [m.placeholder for m in outside_text.find_end_markers(_md(body))] == ["EOF"]
     assert [m.placeholder for m in outside_text.find_end_markers(_md(body.split("\n", 1)[1]))] == []
+
+
+# ── Part 2a templates (sec-outside-text-1213a): the shapes the rewrite writes ──────────────────
+# Each row is a tools line in the exact shape the 2a commit writes into a template, with F and G
+# standing for <file:NAME> paths. The line must be accepted by find_shell_slots as written, and
+# run in bash and zsh against a stub tools/x.py it must run nothing and hand the tool the value
+# where `want` says. zsh refuses an unmatched [ word as a bad pattern before running anything,
+# so the bracketed row checks only that nothing ran there.
+TEMPLATE_SHAPES = [
+    ("form_glued_into_a_path", 'tools/x.py --out output/"$(cat -- F)"/run.json', "output/{v}/run.json"),
+    ("form_glued_to_a_suffix", 'tools/x.py --transcript "$(cat -- F)".jsonl', "{v}.jsonl"),
+    ("two_forms_glued_with_a_dash", 'tools/x.py --session "$(cat -- F)"-"$(cat -- G)"', "{v}-ref"),
+    ("bracketed_optional_form", 'tools/x.py [--org "$(cat -- F)"]', "{v}]"),
+    ("subcommand_line_rebuilt", 'PYTHONIOENCODING=utf-8 python3 tools/x.py rotate "$(cat -- F)" --due YYYY-MM-DD', "{v}"),
+]
+STUB = "import json, sys; open('ARGV', 'w', encoding='utf-8', newline='').write(json.dumps(sys.argv[1:]))"
+
+
+@pytest.mark.parametrize("name,line,want", TEMPLATE_SHAPES, ids=[t[0] for t in TEMPLATE_SHAPES])
+def test_2a_template_shape_is_accepted(name, line, want):
+    form = line.replace("F)", "<file:value>)").replace("G)", "<file:ref>)")
+    assert outside_text.find_shell_slots(f"Intro `{form}` end.\n") == []
+    assert outside_text.find_shell_slots(_md(form)) == []
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("name,line,want", TEMPLATE_SHAPES, ids=[t[0] for t in TEMPLATE_SHAPES])
+@pytest.mark.parametrize("hname,value", HOSTILE, ids=[h[0] for h in HOSTILE])
+def test_2a_template_shape_runs_nothing(tmp_path, shell, name, line, want, hname, value):
+    (tmp_path / "tools").mkdir()
+    stub = tmp_path / "tools" / "x.py"
+    stub.write_text(f"#!{sys.executable}\n{STUB}\n", encoding="utf-8")
+    stub.chmod(0o755)
+    f = outside_text.write_value(value, tmp_path / "v.txt")
+    g = outside_text.write_value("ref", tmp_path / "g.txt")
+    cmd = line.replace("python3", sys.executable).replace(" F)", f" {f})").replace(" G)", f" {g})")
+    result = _run(shell, cmd, tmp_path)
+    assert not (tmp_path / MARKER).exists(), f"{shell} ran the payload for {name}/{hname}"
+    if shell == "zsh" and name == "bracketed_optional_form":
+        return
+    assert result.returncode == 0, result.stderr
+    argv = json.loads((tmp_path / "ARGV").read_text(encoding="utf-8"))
+    assert want.format(v=value) in argv
+
+
+# Slots each 2a file still holds after the commit (K8 on, Q231 a): the K2/K4/K5/K7/K0/K1 set,
+# the 19 held for Q232 and overnight-brief.md:76 (S9). A value inlined back into a rewritten
+# line raises the count and turns its row red. Saved listing: s7-scratch done-check output.
+TEMPLATE_DONE_2A = [
+    ("docs/tools-reference.md", 27),
+    ("docs/usage.md", 29),
+    ("framework/templates/overnight-brief.md", 14),
+    ("framework/templates/swarm-retro.md", 17),
+    ("docs/maintaining.md", 11),
+    ("docs/guardrails/check_todo_write_kwargs.md", 0),
+    ("docs/hooks.md", 2),
+    ("docs/guardrails/check_banned_phrase.md", 0),
+]
+
+
+@pytest.mark.parametrize("path,left", TEMPLATE_DONE_2A, ids=[t[0] for t in TEMPLATE_DONE_2A])
+def test_2a_template_slots_left(path, left):
+    text = (REPO / path).read_text(encoding="utf-8")
+    assert len(outside_text.find_shell_slots(text)) == left
