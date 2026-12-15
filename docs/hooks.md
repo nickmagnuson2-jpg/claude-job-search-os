@@ -2,6 +2,8 @@ Last updated: 2026-12-01
 
 # Hooks
 
+Values reach commands only by file: write each value to a file of its own with the Write tool, then put that file's path where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
+
 Hooks are Python scripts that Claude Code runs before or after a tool call (`PreToolUse`, `PostToolUse`) or at the end of a turn (`Stop`). They are wired in [`.claude/settings.json`](../.claude/settings.json) and live in `tools/check_*.py`.
 
 Most hooks block the tool call outright (exit code 2), and Claude sees the reason and corrects course. A few are warn-only, marked below. The usual path to a new hook is a failure that recurs: it is logged, then written up as a rule, then turned into a check that blocks it.
@@ -62,7 +64,7 @@ Most hooks block the tool call outright (exit code 2), and Claude sees the reaso
 
 ## Git hooks
 
-Two more gates are git hooks, tracked in `tools/hooks/` and installed with `bash tools/hooks/install.sh` (`--check` reports drift). `pre-commit` runs `tools/concurrent_commit_guard.py` (refuses staged paths no tool call of the committing session named; also prints a note, never a block, when another open branch already changes a file being committed for the first time, from `tools/prior_art.py` (not during a merge, and not for the three index files listed there)) and `tools/precommit_pii_guard.py` (refuses a known real name on a line the commit adds to a public file, and prints a warning for an ordinary word that is also a pipeline company name). `pre-push` runs the PII scan against the public remote, the cross-model verification gate, and the suite record gate (`tools/suite_record.py check --tip <pushed sha> --base origin/main`: the pushed tip merged onto origin/main needs a PASS row written by `suite_record.py run`).
+Two more gates are git hooks, tracked in `tools/hooks/` and installed with `bash tools/hooks/install.sh` (`--check` reports drift). `pre-commit` runs `tools/concurrent_commit_guard.py` (refuses staged paths no tool call of the committing session named; also prints a note, never a block, when another open branch already changes a file being committed for the first time, from `tools/prior_art.py` (not during a merge, and not for the three index files listed there)) and `tools/precommit_pii_guard.py` (refuses a known real name on a line the commit adds to a public file, and prints a warning for an ordinary word that is also a pipeline company name). `pre-push` runs the PII scan against the public remote, the cross-model verification gate, and the suite record gate (`tools/suite_record.py check --tip "$(cat -- <file:pushed_sha>)" --base origin/main`: the pushed tip merged onto origin/main needs a PASS row written by `suite_record.py run`).
 
 ## Friction capture
 

@@ -1,5 +1,7 @@
 # check_banned_phrase
 
+Values reach commands only by file: write each value to a file of its own with the Write tool, then put that file's path where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
+
 Last updated: 2026-12-01
 
 **What it stops:** writing a file that contains a phrase on one of three lists:
@@ -14,7 +16,7 @@ A clean pass means no listed phrase was found. It does not mean the writing is g
 
 **Why it exists:** on 2026-08-20 Claude used a phrase the owner had banned six times across three files, while the rule against it was marked as done. A rule that only lives in notes depends on the model remembering it while it writes, and that is the moment it forgets. A list it is checked against does not.
 
-**What to do instead:** Claude rewrites the sentence with the replacement the block names. To add your own phrase after correcting it twice: `/new-guard` (its first step adds it to your list), or directly `PYTHONIOENCODING=utf-8 python3 tools/user_phrases_write.py add --phrase "<phrase>" --replacement "<what to write instead>"`.
+**What to do instead:** Claude rewrites the sentence with the replacement the block names. To add your own phrase after correcting it twice: `/new-guard` (its first step adds it to your list), or directly `PYTHONIOENCODING=utf-8 python3 tools/user_phrases_write.py add --phrase "$(cat -- <file:phrase>)" --replacement "$(cat -- <file:what_to_write_instead>)"`.
 
 **The general point:** a model has favourite phrasings. A list it is checked against catches them reliably; asking it to avoid them does not.
 

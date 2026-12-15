@@ -1,9 +1,11 @@
 # Swarm retro template
 
+Values reach commands only by file: write each value to a file of its own with the Write tool, then put that file's path where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
+
 Copy this file to `output/swarm-<MMDDYY>[x]/RETRO.md` (the swarm's own folder; a swarm launched
 by `tools/launch_swarm.py` may use `output/overnight-<MMDDYY>[x]/RETRO.md`). Every swarm since
 2026-12-03 must have a RETRO.md that passes
-`PYTHONIOENCODING=utf-8 python3 tools/swarm_retro.py check --swarm <MMDD>[x]` before the next swarm
+`PYTHONIOENCODING=utf-8 python3 tools/swarm_retro.py check --swarm "$(cat -- <file:swarm_mmdd_with_optional_letter>)"` before the next swarm
 starts. Two places refuse a launch while one is missing: `tools/launch_swarm.py` (brief_check), and
 the Workflow hook `tools/check_swarm_retro.py` once the owner has wired it into
 `.claude/settings.json` (it is not wired until then). Each section below says what `check` reads;
@@ -21,13 +23,8 @@ before the evidence files exist is recollection, and the retro exists to replace
 ## Step 1: build the evidence with the script (deterministic, no judgment)
 
 ```
-PYTHONIOENCODING=utf-8 python3 tools/swarm_retro.py evidence --swarm <MMDD>[x] \
-  --since <launch, ISO with offset> --until <end of the morning landing, ISO with offset> \
-  --transcript <org session>.jsonl \
-  --out output/overnight-<MMDDYY>/retro/evidence-<MMDD>
-PYTHONIOENCODING=utf-8 python3 tools/swarm_retro.py claims --swarm <MMDD>[x] \
-  --package output/swarm-<MMDDYY>/morning/SUMMARY.md --package <every other morning file the owner was told to act on> \
-  --out output/overnight-<MMDDYY>/retro/evidence-<MMDD>
+PYTHONIOENCODING=utf-8 python3 tools/swarm_retro.py evidence --swarm "$(cat -- <file:swarm_mmdd_with_optional_letter>)" --since "$(cat -- <file:launch_iso_with_offset>)" --until "$(cat -- <file:end_of_the_morning_landing_iso_with_offset>)" --transcript "$(cat -- <file:org_session>)".jsonl --out output/overnight-"$(cat -- <file:mmddyy>)"/retro/evidence-"$(cat -- <file:mmdd>)"
+PYTHONIOENCODING=utf-8 python3 tools/swarm_retro.py claims --swarm "$(cat -- <file:swarm_mmdd_with_optional_letter>)" --package output/swarm-"$(cat -- <file:mmddyy>)"/morning/SUMMARY.md --package "$(cat -- <file:every_other_morning_file_the_owner_was_told_to_act_on>)" --out output/overnight-"$(cat -- <file:mmddyy>)"/retro/evidence-"$(cat -- <file:mmdd>)"
 ```
 
 `evidence` reads the org transcript, its subagents and workflow agents, and every other session
@@ -116,7 +113,7 @@ Column rules, each read by `swarm_retro.py check`:
   (`swarm_lessons_write.py dispose ... --disposition bump|new-rule|skill|drop|fixed`). the owner's
   review path is that disposition step, not the retro author's judgment.
 - **A tooling failure** (a script rejected valid input, a hook false positive) also goes to the
-  friction ledger: `tools/friction_log.py append <surface> "<nature>" --fix "<what was done instead>"`.
+  friction ledger: `tools/friction_log.py append "$(cat -- <file:surface>)" "$(cat -- <file:nature>)" --fix "$(cat -- <file:what_was_done_instead>)"`.
 - **A fire of an existing memory rule** is named with `--rule`, so the bump happens through
   `memory_write.py bump-from-lessons` after disposition, never by hand.
 - **A decision the owner must make** (install a staged gate, approve a waiver) is registered blind with
