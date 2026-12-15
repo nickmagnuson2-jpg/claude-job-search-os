@@ -256,6 +256,34 @@ def test_a_launch_event_for_a_section_that_does_not_touch_the_deck_leaves_the_sl
     assert len(opened) == 2
 
 
+def _launch_row(repo: Path, **fields) -> None:
+    base = dict(stem="010126", section="S1", session="00000000-0000-0000-0000-000000000000",
+                prompt_sha="0" * 64, source="launch", branch="none", prompt_path="x.txt",
+                rulings=["Q900"], opened=True)
+    base.update(fields)
+    swarm_events.append(repo, "launch", **base)
+
+
+def test_a_launch_row_whose_plan_was_deleted_is_skipped_not_fatal(repo, opened):
+    reviewed(repo)
+    _launch_row(repo, brief_path="output/swarm-010126/frame-plan-20260101T000000-gone.md")
+    assert run(repo, dry=False, owner_yes="Q900") == 0
+    assert len(opened) == 3
+
+
+@pytest.mark.parametrize("brief_path", [None, ""])
+def test_a_launch_row_with_no_brief_path_is_skipped_not_fatal(repo, opened, brief_path):
+    """The writer requires brief_path (no real launch row lacks one, 2026-12-15), but the
+    reader returns a hand-edited row as it is; the deck count must skip it, not crash the launch."""
+    reviewed(repo)
+    ev = repo / "output" / "swarm-events.jsonl"
+    with ev.open("a") as fh:
+        fh.write(json.dumps({"kind": "launch", "stem": "010126", "section": "S3",
+                             "brief_path": brief_path}) + "\n")
+    assert run(repo, dry=False, owner_yes="Q900") == 0
+    assert len(opened) == 3
+
+
 def test_a_deck_launch_in_another_run_folder_leaves_this_runs_slot(repo, opened):
     reviewed(repo)
     (repo / "output" / "swarm-010226").mkdir()
