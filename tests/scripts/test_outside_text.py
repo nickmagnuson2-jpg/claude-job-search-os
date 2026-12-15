@@ -1522,3 +1522,115 @@ def test_q236_rebuilt_lines_are_complete(path, span):
     text = (REPO / path).read_text(encoding="utf-8")
     assert "`" + span in text
     assert not outside_text.find_shell_slots(span.rstrip("`").join("``"))
+
+
+# ── Part C (2a): callers moved onto outside_text (PLAN-PARTC-2a.md) ───────────
+# AppleScript: outside text goes to osascript as argv after "--", never into the -e
+# script text. One row per spelling of the hostile class.
+_OSA_HOSTILE = [
+    ("applescript_breakout", 'a" & (do shell script "touch MARK") & "'),
+    ("backtick", "Example `touch MARK` Corp"),
+    ("command_substitution", "Example $(touch MARK) Corp"),
+    ("newline", "Example Corp\ntouch MARK"),
+    ("end_run_line", "end run"),
+    ("double_quote_alone", '"'),
+    ("backslash", "Example \\ Corp"),
+    ("curly_quotes", "Example “Corp”"),
+]
+
+
+class _RunRecorder:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, argv, *a, **k):
+        self.calls.append(list(argv))
+
+        class _R:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+        return _R()
+
+
+def _osa_parts(argv):
+    """(script lines, values after --) of one osascript argv."""
+    assert argv[0] == "osascript"
+    assert "--" in argv, f"no -- in {argv}"
+    head = argv[1:argv.index("--")]
+    assert head[0::2] == ["-e"] * (len(head) // 2) and len(head) % 2 == 0
+    return head[1::2], argv[argv.index("--") + 1:]
+
+
+@pytest.mark.parametrize("name,value", _OSA_HOSTILE, ids=[r[0] for r in _OSA_HOSTILE])
+def test_partc_notify_new_emails_passes_sender_by_argv(monkeypatch, name, value):
+    import datetime as _dt
+    rec = _RunRecorder()
+    monkeypatch.setattr(subprocess, "run", rec)
+    gmail_fetch._notify_new_emails(1, [value], now=_dt.datetime(2026, 1, 1, 12, 0))
+    assert len(rec.calls) == 1
+    scripts, values = _osa_parts(rec.calls[0])
+    who = gmail_fetch._friendly_sender(value)
+    want = f"1 new job email ({who}) - run /act to triage"
+    assert values == [want]                      # byte for byte, no quote replacement
+    assert all(who not in s for s in scripts)
+
+
+def test_partc_auth_failure_notification_uses_argv(monkeypatch, tmp_path):
+    rec = _RunRecorder()
+    monkeypatch.setattr(subprocess, "run", rec)
+    (tmp_path / "tools").mkdir()
+    gmail_fetch._emit_auth_failure_alert(tmp_path / "tools", "example error")
+    assert len(rec.calls) == 1
+    scripts, values = _osa_parts(rec.calls[0])
+    assert not any('display notification "' in s for s in scripts)
+    assert len(values) == 1 and "re-auth required" in values[0]
+
+
+_PATH_HOSTILE = [
+    ("double_quote", 'draft "x" & (do shell script "touch MARK") & ".md'),
+    ("backslash", "draft \\ x.md"),
+    ("newline", "draft\nx.md"),
+    ("curly_quotes", "draft “x”.md"),
+]
+
+
+@pytest.mark.parametrize("name,fname", _PATH_HOSTILE, ids=[r[0] for r in _PATH_HOSTILE])
+def test_partc_open_draft_clipboard_path_by_argv(monkeypatch, tmp_path, name, fname):
+    import open_draft
+    f = tmp_path / fname
+    f.write_text("x", encoding="utf-8")
+    rec = _RunRecorder()
+    monkeypatch.setattr(open_draft.subprocess, "run", rec)
+    ok, got = open_draft.copy_file_to_clipboard(str(f))
+    assert ok and got == str(f)
+    scripts, values = _osa_parts(rec.calls[0])
+    assert values == [str(f)]
+    assert all(str(f) not in s and fname not in s for s in scripts)
+
+
+def test_partc_callers_import_the_module_names():
+    import calendar_fetch
+    import daily_stoic
+    import gmail_attachments
+    import voice_extract
+    assert calendar_fetch.sanitize_text is outside_text.sanitize_text
+    assert daily_stoic.sanitize_body is outside_text.sanitize_body
+    assert voice_extract.INJECTION_REGEX is outside_text.INJECTION_REGEX
+    assert voice_extract.INVISIBLE_UNICODE_REGEX is outside_text.INVISIBLE_UNICODE_REGEX
+    assert gmail_attachments.safe_name is outside_text.safe_filename
+
+
+_GMAIL_FETCH_OLD_NAMES = ("INJECTION_PHRASES", "INJECTION_REGEX", "INVISIBLE_UNICODE_REGEX", "MAX_BODY_CHARS",
+                          "XML_CLOSE", "XML_OPEN", "sanitize_text", "sanitize_body", "get_or_refresh_creds",
+                          "extract_plain_text", "_parse_email_date", "_process_message", "_write_token_atomic")
+
+
+@pytest.mark.parametrize("name", _GMAIL_FETCH_OLD_NAMES)
+def test_partc_gmail_fetch_old_names_still_import(name):
+    assert hasattr(gmail_fetch, name)
+
+
+def test_partc_gmail_attachments_holds_no_second_filename_rule():
+    src = (REPO / "tools" / "gmail_attachments.py").read_text(encoding="utf-8")
+    assert "[^A-Za-z0-9._-]" not in src
