@@ -1872,6 +1872,45 @@ C16_ROWS = [
     ("average: money with a space", ["<p>about $ 0.07 per call</p>"], None, cdc.PASS, ""),
     ("average: not a noun", ["<p>-0.42 to -0.06 across 5 runs</p>"], None, cdc.PASS, ""),
     ("average: multiplier", ["<p>2.5x faster lines</p>"], None, cdc.PASS, ""),
+    # Round-2 review: the adverb spellings of a time unit (one definition for dollars
+    # and counts), a modifier before the counted noun, a lowercase dollar scale and
+    # scaled bare counts.
+    ("time: adverb units, money", ["<p>$8K monthly</p>", "<p>$96K yearly</p>"], None,
+     cdc.FAIL, "time"),
+    ("time: adverb 'annually'", ["<p>$7K a month</p>", "<p>$84K annually</p>"], None,
+     cdc.FAIL, "time"),
+    ("time: adverbs 'daily' and 'quarterly'", ["<p>$600 daily</p>", "<p>$54K quarterly</p>"],
+     None, cdc.FAIL, "time"),
+    ("time: adverb units, counts",
+     ["<p>420 pallets weekly</p>", "<p>1,800 pallets monthly</p>"], None, cdc.FAIL, "time"),
+    ("time: adverb against the brief", ["<p>$84K annually</p>"], "month", cdc.FAIL, "time"),
+    ("time: adverb, other unit in brackets", ["<p>$7K monthly ($84K yearly)</p>"], None,
+     cdc.PASS, ""),
+    ("time: adverb and article, one unit", ["<p>$7K monthly</p>", "<p>$3K a month</p>"],
+     None, cdc.PASS, ""),
+    ("time: count key skips 'extra'",
+     ["<p>210 extra bolts a week</p>", "<p>11,000 bolts a year</p>"], None, cdc.FAIL, "time"),
+    ("time: count key skips 'additional'",
+     ["<p>95 additional pallets a day</p>", "<p>2,900 pallets a month</p>"], None, cdc.FAIL,
+     "time"),
+    ("time: modifier, different nouns",
+     ["<p>210 more bolts a week</p>", "<p>11,000 nuts a year</p>"], None, cdc.PASS, ""),
+    ("time: modifier before a span noun", ["<p>2 more days a week</p>", "<p>9 days a month</p>"],
+     None, cdc.PASS, ""),
+    ("rounding: money, lowercase k", ["<p>$64k</p>", "<p>$64.2k</p>"], None, cdc.FAIL,
+     "rounding"),
+    ("rounding: money, lowercase m", ["<p>$2.4m</p>", "<p>$2,405,000</p>"], None, cdc.FAIL,
+     "rounding"),
+    ("rounding: lowercase k, one value two spellings", ["<p>$64k</p>", "<p>$64,000</p>"],
+     None, cdc.PASS, ""),
+    ("rounding: K-scaled counts", ["<p>540K bolts</p>", "<p>541K bolts</p>"], None, cdc.FAIL,
+     "rounding"),
+    ("rounding: M-scaled count beside a plain count",
+     ["<p>1.2M bolts</p>", "<p>1,203,000 bolts</p>"], None, cdc.FAIL, "rounding"),
+    ("rounding: scaled counts far apart", ["<p>540K bolts</p>", "<p>610K bolts</p>"], None,
+     cdc.PASS, ""),
+    ("rounding: scaled count and money do not meet", ["<p>$540K</p>", "<p>541K bolts</p>"],
+     None, cdc.PASS, ""),
 ]
 
 
@@ -1928,6 +1967,11 @@ E11_ROWS = [
     ("money asked, no time unit, a question unanswered",
      ["What is Line C worth?", "Which supplier should the plant drop?"],
      ["Line C is worth $9K a month"], None, cdc.FAIL),
+    # Round-2 review: an adverb unit is the same unit as its article spelling.
+    ("money asked, adverb unit", ["What is Press D worth?"],
+     ["Press D is worth $6K monthly"], "month", cdc.PASS),
+    ("money asked, adverb in the wrong unit", ["What is Press D worth?"],
+     ["Press D is worth $72K yearly"], "month", cdc.FAIL),
 ]
 
 

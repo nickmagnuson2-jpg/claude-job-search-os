@@ -1185,12 +1185,20 @@ def check_b13(slides, banned_rows=None):
 ROUNDING_MIN = 100
 ROUNDING_TOL = 0.005
 _TIME_UNITS = {"month": "month", "mo": "month", "year": "year", "yr": "year",
-               "week": "week", "wk": "week", "quarter": "quarter", "day": "day"}
+               "week": "week", "wk": "week", "quarter": "quarter", "day": "day",
+               "monthly": "month", "yearly": "year", "annually": "year",
+               "weekly": "week", "quarterly": "quarter", "daily": "day"}
+# One definition of "per unit of time" for dollars and counts: "a month", "per yr",
+# "/mo", or the adverb "monthly". The unit word is the last group of each pattern.
+_UNIT_WORDS = "month|mo|year|yr|week|wk|quarter|day"
+_UNIT_ADVERBS = "monthly|yearly|annually|weekly|quarterly|daily"
+_PER_TIME = (r"(?:\s*(?:,\s*)?(?:a|an|per|each|/)\s*(?=(?:" + _UNIT_WORDS + r")\b)"
+             r"|\s+(?=(?:" + _UNIT_ADVERBS + r")\b))"
+             r"(" + _UNIT_WORDS + "|" + _UNIT_ADVERBS + r")\b")
 _MONEY = r"\$\d[\d,]*(?:\.\d+)?\s?[KMB]?"
 _MONEY_TIME_RE = re.compile(
     r"(" + _MONEY + r"(?:\s*(?:to|-|–)\s*\$?\d[\d,]*(?:\.\d+)?\s?[KMB]?)?|\$[KMB]\b)"
-    r"\s*(?:,\s*)?(?:a|an|per|each|/)\s*(month|mo|year|yr|week|wk|quarter|day)\b",
-    re.IGNORECASE)
+    + _PER_TIME, re.IGNORECASE)
 # Not after a letter: "L867" and "v6" are references and versions, not quantities.
 _INT_RE = re.compile(
     r"(?<![\$\d.,A-Za-z])(\d{1,3}(?:,\d{3})+|\d{3,})(?![\d.,]*\d)(?!\s?[%KMBkx])")
@@ -1220,12 +1228,14 @@ def _bracketed(text, pos):
 # A count over time: "1,340 crates a month", "310 crates per week". The noun keys the
 # comparison: crates a month are compared with crates a year, never with shifts a day.
 # A noun that is itself a span of time ("5 days a week") is a schedule, not a quantity.
+# A modifier before the noun ("1,340 more crates a month") is skipped: the key is crates.
 _COUNT_TIME_RE = re.compile(
-    r"(?<![\$\d.,A-Za-z])(\d[\d,]*(?:\.\d+)?\s?[KMB]?)\s+([a-z]+)(?:\s+[a-z]+)?"
-    r"\s*(?:,\s*)?(?:a|an|per|each|/)\s*(month|mo|year|yr|week|wk|quarter|day)\b",
-    re.IGNORECASE)
+    r"(?<![\$\d.,A-Za-z])(\d[\d,]*(?:\.\d+)?\s?[KMB]?)\s+([a-z]+)(?:\s+([a-z]+))?"
+    + _PER_TIME, re.IGNORECASE)
 _SPAN_NOUNS = frozenset("""day days week weeks month months year years quarter quarters
 hour hours minute minutes hr hrs min mins time times a an per each""".split())
+_COUNT_MODIFIERS = frozenset(
+    "more fewer new extra additional other total net gross".split())
 
 
 def _odd_units(lead, want=None):
@@ -1249,9 +1259,11 @@ def _time_axis(pages, time_unit=None):
             lead.setdefault(u, []).append("page " + str(i) + ": " + m.group(0))
         for m in _COUNT_TIME_RE.finditer(text):
             noun = m.group(2).lower()
+            if noun in _COUNT_MODIFIERS and m.group(3):
+                noun = m.group(3).lower()
             if noun in _SPAN_NOUNS or _bracketed(text, m.start()):
                 continue
-            u = _TIME_UNITS[m.group(3).lower()]
+            u = _TIME_UNITS[m.group(4).lower()]
             counts.setdefault(_stem(noun), {}).setdefault(u, []).append(
                 "page " + str(i) + ": " + m.group(0))
     want = _TIME_UNITS.get(time_unit.lower(), time_unit.lower()) if time_unit else None
@@ -1261,9 +1273,11 @@ def _time_axis(pages, time_unit=None):
 
 
 _SCALE = {"": 1, "K": 10 ** 3, "M": 10 ** 6, "B": 10 ** 9}
-# A dollar value, scaled: "$1,340", "$52.1K", "$1.5M". Counts and dollars are kept
-# apart, so "$1,340" never meets "1,341 crates".
-_MONEY_VAL_RE = re.compile(r"\$\s?(\d[\d,]*(?:\.\d+)?)(?:\s?([KMB])\b)?")
+# A dollar value, scaled: "$1,340", "$52.1K", "$52.1k", "$1.5M", "$1.5m". Counts and
+# dollars are kept apart, so "$1,340" never meets "1,341 crates".
+_MONEY_VAL_RE = re.compile(r"\$\s?(\d[\d,]*(?:\.\d+)?)(?:\s?([KMBkm])\b)?")
+# A scaled count, "830K crates": capitals only, since a bare "5m" is a length.
+_SCALED_COUNT_RE = re.compile(r"(?<![\$\d.,A-Za-z])(\d[\d,]*(?:\.\d+)?)\s?([KMB])\b")
 
 
 def _near(where, label):
@@ -1288,8 +1302,15 @@ def _rounding_axis(pages):
             v = int(raw.replace(",", ""))
             if v >= ROUNDING_MIN:
                 where.setdefault(v, set()).add(i)
+        for m in _SCALED_COUNT_RE.finditer(text):
+            if text[:m.start()].rstrip().endswith("$"):
+                continue
+            v = round(float(m.group(1).replace(",", "")) * _SCALE[m.group(2)])
+            if v >= ROUNDING_MIN:
+                where.setdefault(v, set()).add(i)
         for m in _MONEY_VAL_RE.finditer(text):
-            v = round(float(m.group(1).replace(",", "")) * _SCALE[m.group(2) or ""], 2)
+            v = round(float(m.group(1).replace(",", ""))
+                      * _SCALE[(m.group(2) or "").upper()], 2)
             if v >= ROUNDING_MIN:
                 money.setdefault(v, set()).add(i)
     return (_near(where, str)
