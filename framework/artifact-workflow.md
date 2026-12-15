@@ -66,6 +66,8 @@ Written as the header of `output/<slug>/BUILD-LOG.md` (template: `framework/temp
 
 **When `frame.yaml` exists** for the build (written by `tools/frame_write.py`, its only sanctioned writer), `inputs`, decisions and status point at it and the BUILD-LOG holds only the fields the frame lacks.
 
+**A V2 assigned exercise opens its frame at Phase 0:** it runs under `framework/analysis-method.md`, `tools/frame_write.py` writes `output/<slug>/frame.yaml` before any draft, and the `frame:` line names that file; `tools/build_check.py --open` refuses `frame: none` on a V2 log opened on or after the gate date set in that script.
+
 **Defaults have stable IDs (D1-D6).** A build that applies one writes `defaults_applied: D2, D3` in its Ship block. Run counts and outcomes per default are derived from those lines and never typed; the hand-frozen table in the appendix is history as of 2026-10-24 and marks every default with no run as `unrun`.
 
 **Verdict** after the fields: `build | reshape (name the change) | don't build (name what would have to be true)`. Filled G1-G8 gate records under `output/<slug>/` are superseded by this section: each is re-answered with Q0-Q4 and the result written into the BUILD-LOG, with a field-by-field comparison of its G7 (time box, access) against Phase 0 and every conflict listed for the user. The old record stays in place with a one-line pointer.
