@@ -286,3 +286,25 @@ def test_an_unknown_disposition_is_no_assumption_question_or_section(disp):
     f = frame(unknowns={"u1": {"text": "t", "disposition": disp, "owner": "claude"}})
     d = fs.derive(f, [])
     assert d.sections == [] and d.questions == [] and d.assumptions == [] and d.owner_requests == []
+
+
+# ------------------------------------------------------------------ row for the survivor of the 59b0f899 run
+LOAD_BY_PATH = ("import importlib.util, sys\n"
+                "spec = importlib.util.spec_from_file_location('fs_by_path', sys.argv[1])\n"
+                "m = importlib.util.module_from_spec(spec)\n"
+                "sys.modules['fs_by_path'] = m   # @dataclass looks its module up here\n"
+                "spec.loader.exec_module(m)\n"
+                "print('loaded', m.cfi.__name__)\n")
+
+
+def load_by_path(path: Path, cwd: Path):
+    import subprocess
+    return subprocess.run([sys.executable, "-I", "-c", LOAD_BY_PATH, str(path)], cwd=cwd,
+                          capture_output=True, text=True)
+
+
+def test_the_module_loads_by_path_from_outside_tools(tmp_path):
+    # -I keeps tools/ off sys.path, so only the module's own path line can find the checker.
+    r = load_by_path(ROOT / "tools" / "frame_sections.py", tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "loaded check_frame_integrity"
