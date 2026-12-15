@@ -1483,11 +1483,11 @@ def test_2a_template_shape_runs_nothing(tmp_path, shell, name, line, want, hname
 # the 19 held for Q232 and overnight-brief.md:76 (S9). A value inlined back into a rewritten
 # line raises the count and turns its row red. Saved listing: s7-scratch done-check output.
 TEMPLATE_DONE_2A = [
-    ("docs/tools-reference.md", 27),
+    ("docs/tools-reference.md", 21),
     ("docs/usage.md", 29),
-    ("framework/templates/overnight-brief.md", 14),
+    ("framework/templates/overnight-brief.md", 11),
     ("framework/templates/swarm-retro.md", 17),
-    ("docs/maintaining.md", 11),
+    ("docs/maintaining.md", 8),
     ("docs/guardrails/check_todo_write_kwargs.md", 0),
     ("docs/hooks.md", 2),
     ("docs/guardrails/check_banned_phrase.md", 0),
