@@ -818,6 +818,17 @@ def _full_coverage_ctx():
             "origin": "test frame", "problem": None}
 
 
+# E11 needs the brief's questions to run at all. This one is answered by the
+# full-coverage deck's lede and asks for no money, so E11 can PASS on it.
+FULL_COVERAGE_BRIEF = ["Where did widget output land in March?"]
+
+
+def _full_brief_file(tmp_path):
+    p = tmp_path / "full-brief.txt"
+    p.write_text("\n".join(FULL_COVERAGE_BRIEF) + "\n", encoding="utf-8")
+    return p
+
+
 def _with_fresh_render(tmp_path, html, name="deck.html"):
     """Write a deck AND a render newer than it, so R1 is satisfied.
 
@@ -833,7 +844,8 @@ def _with_fresh_render(tmp_path, html, name="deck.html"):
 
 def test_the_full_coverage_deck_executes_every_in_memory_check():
     slides, styles = _parse(FULL_COVERAGE_DECK)
-    results = cdc.run_checks(slides, styles, frame_ctx=_full_coverage_ctx())
+    results = cdc.run_checks(slides, styles, frame_ctx=_full_coverage_ctx(),
+                             brief_questions=FULL_COVERAGE_BRIEF)
     assert "B11" in [r.rule for r in results]
     assert [r.rule for r in results if r.state == cdc.CANNOT_RUN] == []
     assert all(r.state == cdc.PASS for r in results), [
@@ -844,10 +856,15 @@ def test_fully_covered_is_true_only_when_nothing_was_skipped(tmp_path):
     full = _with_fresh_render(tmp_path, FULL_COVERAGE_DECK, "full.html")
     # A frame with no elements cannot run F15, so full coverage needs one that declares slide-1.
     frame = _f15_frame_file(tmp_path / "full-frame.yaml", "slide-1")
-    assert json.loads(_run_cli(full, "--json", "--frame", str(frame)).stdout)[
-        "fully_covered"] is True
+    brief = _full_brief_file(tmp_path)
+    assert json.loads(_run_cli(full, "--json", "--frame", str(frame),
+                               "--brief", str(brief)).stdout)["fully_covered"] is True
     # The same deck with no register is NOT fully covered: B11 could not run.
-    assert json.loads(_run_cli(full, "--json").stdout)["fully_covered"] is False
+    assert json.loads(_run_cli(full, "--json", "--brief", str(brief)).stdout)[
+        "fully_covered"] is False
+    # Nor with no brief: E11 could not run.
+    assert json.loads(_run_cli(full, "--json", "--frame", str(frame)).stdout)[
+        "fully_covered"] is False
 
     partial = _with_fresh_render(tmp_path, CLEAN_DECK, "clean.html")
     assert json.loads(_run_cli(partial, "--json").stdout)["fully_covered"] is False
@@ -858,7 +875,9 @@ def test_the_cannot_run_note_is_suppressed_when_every_check_ran(tmp_path):
     full = _with_fresh_render(tmp_path, FULL_COVERAGE_DECK, "full.html")
     # A frame with no elements cannot run F15, so full coverage needs one that declares slide-1.
     frame = _f15_frame_file(tmp_path / "full-frame.yaml", "slide-1")
-    assert "CANNOT_RUN is not a pass" not in _run_cli(full, "--frame", str(frame)).stdout
+    brief = _full_brief_file(tmp_path)
+    assert "CANNOT_RUN is not a pass" not in _run_cli(
+        full, "--frame", str(frame), "--brief", str(brief)).stdout
 
 
 def test_result_as_dict_carries_all_four_fields():
@@ -872,7 +891,9 @@ def test_json_results_carry_the_detail_for_every_rule(tmp_path):
     deck = tmp_path / "bad.html"
     deck.write_text(DEFECTIVE_DECK, encoding="utf-8")
     payload = json.loads(_run_cli(deck, "--json").stdout)
-    assert len(payload["results"]) == 14  # 13 rules plus F15, which runs whenever a deck file is given
+    # 17 rules (B12, B13, C16 and E11 added 2026-12-14) plus F15, which runs whenever a
+    # deck file is given
+    assert len(payload["results"]) == 18
     for row in payload["results"]:
         assert row["detail"].strip()
         assert set(row) == {"rule", "state", "detail", "offenders"}
@@ -1687,3 +1708,228 @@ def test_f15_is_absent_when_no_deck_path_is_supplied():
     slides, styles = _parse(FULL_COVERAGE_DECK)
     assert "F15" not in [r.rule for r in cdc.run_checks(
         slides, styles, frame_ctx=_full_coverage_ctx())]
+
+
+# ==========================================================================
+# B12, B13, C16, E11 and the logo fix (added 2026-12-14). Each row is one spelling of
+# its input class. Fixtures are an invented widget plant; no real deck text.
+# ==========================================================================
+
+def _deck(*pages):
+    """pages: (lede, body_html). lede None means the page has no lede element."""
+    out = []
+    for lede, body in pages:
+        head = "" if lede is None else '<p class="lede">' + lede + "</p>"
+        out.append('<div class="slide">' + head + body + "</div>")
+    return _parse("\n".join(out))[0]
+
+
+B12_ROWS = [
+    ("verb, past tense", "Widget output reached 1,200 units in March", cdc.PASS),
+    ("irregular verb", "Scrap fell to 40 units", cdc.PASS),
+    ("verb, -s form", "Line B outpaces Line A on uptime", cdc.PASS),
+    ("verb that is also a noun", "The plant books 40 more orders than plan", cdc.PASS),
+    ("pseudo-cleft claim", "What the plant needs next is a second supplier", cdc.PASS),
+    ("noun phrase label", "Widget output by month", cdc.FAIL),
+    ("label with a unit", "Scrap by line, units", cdc.FAIL),
+    ("topic: what + if-clause", "What happens if the supplier slips", cdc.FAIL),
+    ("topic: how", "How fast the line can grow", cdc.FAIL),
+    ("question: what is", "What is the plan", cdc.FAIL),
+    ("unfilled placeholder", "⟨GOVERNING THOUGHT: one sentence⟩", cdc.FAIL),
+]
+
+
+@pytest.mark.parametrize("label,lede,want", B12_ROWS, ids=[r[0] for r in B12_ROWS])
+def test_b12_title_is_a_claim(label, lede, want):
+    r = cdc.check_b12(_deck((lede, "<p>body</p>")))
+    assert r.state == want, (r.detail, r.offenders)
+    if want == cdc.FAIL:
+        assert lede in r.offenders[0]
+
+
+def test_b12_a_divider_title_owes_no_claim():
+    r = cdc.check_b12(_deck(("Appendix", ""), ("Scrap fell to 40 units", "")))
+    assert r.state == cdc.PASS and "all 1 titles" in r.detail
+
+
+@pytest.mark.parametrize("pages", [[(None, "<p>x</p>")], [("Appendix", "")]],
+                         ids=["no lede element", "only a divider"])
+def test_b12_cannot_run_without_a_title_to_read(pages):
+    assert cdc.check_b12(_deck(*pages)).state == cdc.CANNOT_RUN
+
+
+B13_ROWS = [
+    ("single word", "<p>We delve into the scrap data.</p>", cdc.FAIL),
+    ("hyphenated tell", "<p>A best-in-class line.</p>", cdc.FAIL),
+    ("capitalised", "<p>Seamless handoffs between shifts.</p>", cdc.FAIL),
+    ("verb form", "<p>The new press unlocks capacity.</p>", cdc.FAIL),
+    ("contrast frame", "<p>Not only faster, but cheaper per unit.</p>", cdc.FAIL),
+    ("contrast frame, just", "<p>It is not just cheaper but faster.</p>", cdc.FAIL),
+    ("plain 'not only'", "<p>We do not only sell parts, we fit them.</p>", cdc.PASS),
+    ("technical 'robust'", "<p>The estimate is robust to the discount rate.</p>", cdc.PASS),
+    ("tell inside a longer word", "<p>A landscaped yard beside the plant.</p>", cdc.PASS),
+    ("clean prose", "<p>Scrap fell to 40 units in March.</p>", cdc.PASS),
+]
+
+
+@pytest.mark.parametrize("label,body,want", B13_ROWS, ids=[r[0] for r in B13_ROWS])
+def test_b13_ai_tell_phrases(label, body, want):
+    r = cdc.check_b13(_deck(("Scrap fell to 40 units", body)), banned_rows=[])
+    assert r.state == want, (r.detail, r.offenders)
+
+
+def test_b13_reads_rows_from_the_banned_phrase_tables_it_is_given():
+    import re as _re
+    rows = [(_re.compile(r"\bwidgetry\b", _re.IGNORECASE), "user")]
+    r = cdc.check_b13(_deck(("Scrap fell", "<p>Pure widgetry.</p>")), banned_rows=rows)
+    assert r.state == cdc.FAIL
+    assert r.offenders == ["page 1: 'widgetry' (user banned-phrase table)"]
+
+
+def test_b13_loads_the_hook_tables_through_the_hook_loaders():
+    rows, note = cdc._banned_rows()
+    assert isinstance(rows, list) and isinstance(note, str)
+    assert all(hasattr(p, "finditer") and t in ("shipped", "private", "user")
+               for p, t in rows)
+
+
+C16_ROWS = [
+    # time axis
+    ("time: both units lead", ["<p>$10K a month</p>", "<p>$120K a year</p>"], None,
+     cdc.FAIL, "time"),
+    ("time: year in brackets", ["<p>$10K a month ($120K a year)</p>"], None, cdc.PASS, ""),
+    ("time: semicolon is not a bracket", ["<p>$10K a month; $120K a year</p>"], None,
+     cdc.FAIL, "time"),
+    ("time: slash spellings", ["<p>$10K/mo</p>", "<p>$120K/yr</p>"], None, cdc.FAIL, "time"),
+    ("time: unit header", ["<p>Output value, $K a year</p>", "<p>$10K a month</p>"], None,
+     cdc.FAIL, "time"),
+    ("time: year leads against the brief", ["<p>$120K a year</p>"], "month", cdc.FAIL, "time"),
+    ("time: month leads, brief is monthly", ["<p>$10K a month</p>"], "month", cdc.PASS, ""),
+    ("time: bold year first, month in brackets",
+     ["<ul><li><b>$120K a year</b> ($10K a month) for the plant</li><li>x</li></ul>"],
+     "month", cdc.FAIL, "time"),
+    ("time: bold month first, year in brackets",
+     ["<ul><li><b>$10K a month</b> ($120K a year) for the plant</li><li>x</li></ul>"],
+     "month", cdc.PASS, ""),
+    # rounding axis
+    ("rounding: off by one", ["<p>470 units</p>", "<p>471 units</p>"], None, cdc.FAIL,
+     "rounding"),
+    ("rounding: with commas", ["<p>2,746 units</p>", "<p>2,747 units</p>"], None, cdc.FAIL,
+     "rounding"),
+    ("rounding: far apart", ["<p>470 units</p>", "<p>610 units</p>"], None, cdc.PASS, ""),
+    ("rounding: line references", ["<p>See L867, L868, L869.</p>"], None, cdc.PASS, ""),
+    ("rounding: years", ["<p>From 2025 to 2026.</p>"], None, cdc.PASS, ""),
+    ("rounding: money", ["<p>$470 and $471</p>"], None, cdc.PASS, ""),
+    # threshold axis
+    ("threshold: per-unit money beside a rate",
+     ["<p>Reorder if cost exceeds $13 per bin.</p>", "<p>Halt under 17.4%.</p>"], None,
+     cdc.FAIL, "threshold"),
+    ("threshold: 'an' spelling",
+     ["<p>Reorder once cost is above $13 an item.</p>", "<p>Halt below 9%.</p>"], None,
+     cdc.FAIL, "threshold"),
+    ("threshold: all rates",
+     ["<p>Halt under 17.4%.</p>", "<p>Continue above 41.8%.</p>"], None, cdc.PASS, ""),
+    ("threshold: 'under C' names an option",
+     ["<p>$8.5K under C 9 days later.</p>", "<p>Halt under 17.4%.</p>"], None, cdc.PASS, ""),
+    # average axis
+    ("average: unlabeled count", ["<p>4.75 parts per order</p>"], None, cdc.FAIL, "average"),
+    ("average: per-unit spelling", ["<p>Under 3.9 per bin.</p>"], None, cdc.FAIL,
+     "average"),
+    ("average: labeled", ["<p>An average of 4.75 parts per order.</p>"], None, cdc.PASS, ""),
+    ("average: a measure, not a count", ["<p>Gain of 12.9 points.</p>"], None, cdc.PASS, ""),
+    ("average: version number", ["<p>Parts guide v3.18 Parts</p>"], None, cdc.PASS, ""),
+    ("average: money with a space", ["<p>about $ 0.07 per call</p>"], None, cdc.PASS, ""),
+    ("average: not a noun", ["<p>-0.42 to -0.06 across 5 runs</p>"], None, cdc.PASS, ""),
+    ("average: multiplier", ["<p>2.5x faster lines</p>"], None, cdc.PASS, ""),
+]
+
+
+@pytest.mark.parametrize("label,bodies,unit,want,axis", C16_ROWS,
+                         ids=[r[0] for r in C16_ROWS])
+def test_c16_like_for_like(label, bodies, unit, want, axis):
+    r = cdc.check_c16(_deck(*[("Scrap fell", b) for b in bodies]), time_unit=unit)
+    assert r.state == want, (r.detail, r.offenders)
+    if want == cdc.FAIL:
+        assert r.offenders and all(o.startswith(axis + ": ") for o in r.offenders)
+
+
+def test_c16_cannot_run_when_no_page_prints_a_number():
+    assert cdc.check_c16(_deck(("Scrap fell", "<p>none</p>"))).state == cdc.CANNOT_RUN
+
+
+E11_ROWS = [
+    ("answered, money in month",
+     ["Which widget line should expand?", "What is it worth a month?"],
+     ["Line B widget output should expand next quarter", "Line B is worth $10K a month"],
+     "month", cdc.PASS),
+    ("money asked, no dollar title", ["What is Line B worth?"],
+     ["Line B is worth keeping"], None, cdc.FAIL),
+    ("money asked, year leads", ["What is Line B worth?"],
+     ["Line B is worth $120K a year"], "month", cdc.FAIL),
+    ("money asked, month leads", ["What is Line B worth?"],
+     ["Line B is worth $10K a month ($120K a year)"], "month", cdc.PASS),
+    ("question no title answers", ["Which supplier should the plant drop?"],
+     ["Scrap fell to 40 units"], None, cdc.FAIL),
+    ("no money asked", ["Where did widget output land in March?"],
+     ["Widget output reached 1,200 units in March"], None, cdc.PASS),
+    ("plural meets singular", ["Which molds to replace?"],
+     ["Line B needs a new mold"], None, cdc.PASS),
+    ("three-letter word", ["What to oil first?"], ["Line B needs oil on its press"],
+     None, cdc.PASS),
+    ("-ing meets base", ["Which label format?"],
+     ["Format D labeling puts the tag beside the output count"], None, cdc.PASS),
+    ("one shared word answers", ["Which label format?"],
+     ["Format D puts the tag beside the output count"], None, cdc.PASS),
+]
+
+
+@pytest.mark.parametrize("label,brief,ledes,unit,want", E11_ROWS,
+                         ids=[r[0] for r in E11_ROWS])
+def test_e11_titles_answer_the_brief(label, brief, ledes, unit, want):
+    r = cdc.check_e11(_deck(*[(t, "") for t in ledes]), brief, unit)
+    assert r.state == want, (r.detail, r.offenders)
+
+
+@pytest.mark.parametrize("brief,pages", [(None, [("Scrap fell", "")]),
+                                         ([], [("Scrap fell", "")]),
+                                         (["What fell?"], [(None, "<p>x</p>")])],
+                         ids=["no brief", "empty brief", "no lede"])
+def test_e11_cannot_run(brief, pages):
+    assert cdc.check_e11(_deck(*pages), brief).state == cdc.CANNOT_RUN
+
+
+LOGO_ROWS = [
+    ("own class", '<svg class="corner-logo" viewBox="0 0 9 9"></svg>'),
+    ("ancestor class", '<div class="brand-logo"><svg viewBox="0 0 9 9"></svg></div>'),
+    ("use href", '<svg viewBox="0 0 9 9"><use href="#plant-logo"/></svg>'),
+    ("xlink href", '<svg viewBox="0 0 9 9"><use xlink:href="#plant-logo"/></svg>'),
+]
+
+
+@pytest.mark.parametrize("label,svg", LOGO_ROWS, ids=[r[0] for r in LOGO_ROWS])
+def test_a_logo_svg_is_not_a_chart(label, svg):
+    slides = _deck(("Scrap fell to 40 units", "<p>prose</p>" + svg))
+    assert cdc._charts(slides[0]) == []
+    assert cdc.check_c7(slides).state != cdc.FAIL
+    assert cdc.check_a8(slides).state != cdc.FAIL
+
+
+def test_a_real_chart_beside_a_logo_still_needs_its_takeaway():
+    slides = _deck(("Scrap fell to 40 units",
+                    '<svg class="corner-logo"></svg><svg viewBox="0 0 9 9"></svg>'))
+    assert len(cdc._charts(slides[0])) == 1
+    assert cdc.check_c7(slides).state == cdc.FAIL
+
+
+def test_the_new_rules_run_in_every_gate_run():
+    slides, styles = _parse(CLEAN_DECK)
+    rules = [r.rule for r in cdc.run_checks(slides, styles, banned_rows=[])]
+    assert {"B12", "B13", "C16", "E11"} <= set(rules)
+
+
+def test_the_gate_writes_no_file(tmp_path):
+    deck = _with_fresh_render(tmp_path, FULL_COVERAGE_DECK, "deck.html")
+    brief = _full_brief_file(tmp_path)
+    before = {p: p.stat().st_mtime_ns for p in tmp_path.rglob("*")}
+    cdc.main([str(deck), "--json", "--brief", str(brief), "--time-unit", "month"])
+    assert {p: p.stat().st_mtime_ns for p in tmp_path.rglob("*")} == before
