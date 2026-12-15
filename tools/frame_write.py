@@ -91,8 +91,8 @@ CANONICAL_DIR = "output"
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
 
 # SHELL EXPANSION. A value typed inside double quotes on the command line reaches this
-# script AFTER the shell expanded every `$`: "$40K-$90K" arrives as "K-K" ($1 and $2 are
-# empty), "$0" as "/bin/zsh" (or "-zsh" in a login shell), "$SHELL" as "/bin/zsh". The
+# script AFTER the shell expanded every `$`: "$40K-$90K" arrives as "K-K" (zsh reads
+# every digit after `$` as one parameter number, so $40 and $90 are empty), "$0" as "/bin/zsh" (or "-zsh" in a login shell), "$SHELL" as "/bin/zsh". The
 # writer is the first place the damage is visible, so it refuses here. Values damaged
 # this way have reached stored frames before.
 # The spellings are the EXPANDED results only; the literal "$40K-$90K", "$0" and
@@ -129,6 +129,28 @@ def refuse_shell_expansion(label: str, value) -> None:
             for i, x in enumerate(v):
                 walk(x, f"{where}[{i}]")
     walk(value, label)
+
+
+# Caller arguments the shell-expansion check does NOT read, each with its reason.
+# Every other string argument is checked after parsing, so a flag added later is
+# covered without being wired by hand (round 1 found three that were missed when the
+# check was a list of call sites). A test fails if a new flag is neither checked nor
+# named here.
+SHELL_CHECK_EXEMPT = {
+    "--frame": "a file path, opened, never written into the frame as a value",
+    "--answers": "a file path, opened, never written into the frame as a value",
+    "--json": "a file path or -; the parsed payload is walked leaf by leaf instead",
+    "--field": "k=v pairs; each value is checked under its own key in `set`",
+}
+
+
+def refuse_shell_expansion_in_args(a) -> None:
+    """Check every string argument of the parsed CLI call except the exempt ones."""
+    exempt = {f[2:].replace("-", "_") for f in SHELL_CHECK_EXEMPT}
+    for name, value in sorted(vars(a).items()):
+        if name == "cmd" or name in exempt or not isinstance(value, (str, list)):
+            continue
+        refuse_shell_expansion("--" + name.replace("_", "-"), value)
 
 
 def enforce_canonical_location(frame_path: Path) -> None:
@@ -886,6 +908,7 @@ def main(argv=None):
     p_s.add_argument("--frame", required=True)
 
     a = ap.parse_args(argv)
+    refuse_shell_expansion_in_args(a)
 
     # Location gate: runs for EVERY subcommand that names a frame, before any read or
     # write, so a non-canonical path cannot be created, mutated, or even shown.
@@ -897,8 +920,6 @@ def main(argv=None):
         out(init_frame(Path(a.frame), a.engagement, a.today))
 
     if a.cmd == "answers-add":
-        refuse_shell_expansion("--asked", a.asked)
-        refuse_shell_expansion("--answer", a.answer)
         out(answers_add(Path(a.answers), Path(a.frame), a.segment, a.question_id,
                         a.asked, a.answer, a.answered_at))
 
@@ -911,9 +932,6 @@ def main(argv=None):
              "segment_completed": d.get("segment_completed"),
              "locked": d.get("locked"), "engagement": d.get("engagement"),
              "run_status": d.get("status")})
-
-    if getattr(a, "unlock", None):
-        refuse_shell_expansion("--unlock", a.unlock)
 
     frame_path = Path(a.frame)
     current = load_frame(frame_path)
@@ -967,7 +985,6 @@ def main(argv=None):
             die("REFUSED: this frame is already locked; its pre-room prediction is "
                 "write-once and cannot be re-stamped, with or without --unlock. "
                 "Nothing was written.")
-        refuse_shell_expansion("--will-be-probed", a.will_be_probed)
         a.segment = "LOCK"
         new["locked"] = True
         new["locked_at"] = a.today
@@ -983,7 +1000,6 @@ def main(argv=None):
         # whose artifact already shipped cannot honestly claim one. This records the fact
         # instead, which is what F9 needs a baseline for and what separates
         # post-delivery authoring from backfill.
-        refuse_shell_expansion("--basis", a.basis)
         if a.retrospective and not a.basis.strip():
             die("--retrospective requires --basis: how the delivered version was "
                 "determined. Without it the number is a guess with the authority of "

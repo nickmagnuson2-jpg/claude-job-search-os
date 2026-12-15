@@ -1067,6 +1067,7 @@ def test_patch_refuses_an_expanded_value_at_any_depth(tmp_path, payload):
     code, res = run("patch", "--frame", f, "--expect-version", 1,
                     "--json", _json_file(tmp_path, payload))
     assert code != 0, res
+    assert "shell" in res["message"].lower(), res
     assert "--json" in res["message"]
     assert md5(f) == before
 
@@ -1088,15 +1089,17 @@ def test_append_refuses_an_expanded_value(tmp_path, item):
     code, res = run("append", "--frame", f, "--expect-version", 1, "--list", "exclusions",
                     "--json", _json_file(tmp_path, item))
     assert code != 0, res
+    assert "shell" in res["message"].lower(), res
     assert md5(f) == before
 
 
 def test_lock_refuses_an_expanded_prediction(tmp_path):
-    f = frame(tmp_path)
+    f = frame(tmp_path, {**MINIMAL, "segment_completed": "D"})
     before = md5(f)
     code, res = run("lock", "--frame", f, "--expect-version", 1, "--today", "2026-01-01",
                     "--will-be-probed", "whether K-K holds")
     assert code != 0, res
+    assert "shell" in res["message"].lower(), res
     assert md5(f) == before
 
 
@@ -1107,6 +1110,7 @@ def test_record_delivery_refuses_an_expanded_basis(tmp_path):
                     "--delivered-version", 1, "--at", "2026-01-01", "--retrospective",
                     "--basis", "sent at /bin/zsh")
     assert code != 0, res
+    assert "shell" in res["message"].lower(), res
     assert md5(f) == before
 
 
@@ -1131,6 +1135,7 @@ def test_answers_add_refuses_an_expanded_value(tmp_path, flag):
                     "--question-id", "q1", "--asked", args["--asked"],
                     "--answer", args["--answer"], "--answered-at", "2026-01-01")
     assert code != 0, res
+    assert "shell" in res["message"].lower(), res
     assert not a.exists()
 
 
@@ -1146,7 +1151,7 @@ def test_the_pattern_is_defined_once():
     src = SCRIPT.read_text(encoding="utf-8")
     assert src.count("re.compile(") >= 1
     assert src.count("SHELL_EXPANSION_RE = ") == 1
-    others = [p for p in (REPO / "tools").glob("*.py")
+    others = [p for p in (REPO / "tools").rglob("*.py")
               if p.name != "frame_write.py" and "K-K" in p.read_text(encoding="utf-8")]
     assert others == [], f"a second copy of the shell-expansion pattern: {others}"
 
@@ -1154,3 +1159,86 @@ def test_the_pattern_is_defined_once():
 def test_docstring_examples_pass_values_by_json_file():
     doc = SCRIPT.read_text(encoding="utf-8").split('"""')[1]
     assert "<<'EOF'" in doc, "the CLI help shows a quoted heredoc for values with $"
+
+
+# Every caller-supplied string is checked unless it is on the exemption list, so a
+# flag added later is covered without anyone remembering to wire it (round 1 found
+# `init --engagement`, `lock --today` and `record-delivery --at` unchecked).
+# One row per non-exempt flag. Each row builds a valid call and puts one expanded
+# spelling into exactly that flag.
+
+def _argv_for(flag, tmp_path, bad):
+    # LOCK needs segment D complete, or `lock` refuses for an unrelated reason and the
+    # row passes without ever reaching the shell check.
+    f = frame(tmp_path, {**MINIMAL, "segment_completed": "D"})
+    vals = {"--engagement": "acme", "--today": "2026-01-01", "--at": "2026-01-01",
+            "--basis": "a sent-mail timestamp", "--will-be-probed": "the range",
+            "--unlock": "a correction", "--asked": "Which?", "--answer": "That one",
+            "--answered-at": "2026-01-01", "--question-id": "q1"}
+    vals[flag] = bad
+    if flag == "--engagement":
+        return ["init", "--frame", tmp_path / "new" / "frame.yaml",
+                "--engagement", vals["--engagement"], "--today", "2026-01-01"], tmp_path / "new" / "frame.yaml"
+    if flag == "--today":
+        return ["lock", "--frame", f, "--expect-version", 1, "--today", vals["--today"],
+                "--will-be-probed", "the range"], f
+    if flag == "--will-be-probed":
+        return ["lock", "--frame", f, "--expect-version", 1, "--today", "2026-01-01",
+                "--will-be-probed", vals["--will-be-probed"]], f
+    if flag in ("--at", "--basis"):
+        return ["record-delivery", "--frame", f, "--expect-version", 1,
+                "--delivered-version", 1, "--at", vals["--at"], "--retrospective",
+                "--basis", vals["--basis"]], f
+    if flag == "--unlock":
+        frame(tmp_path, dict(MINIMAL, locked=True))
+        return ["set", "--frame", f, "--expect-version", 1, "--unlock", vals["--unlock"],
+                "--field", "closure=fine"], f
+    a = tmp_path / "answers.yaml"
+    return ["answers-add", "--answers", a, "--frame", f, "--segment", "A",
+            "--question-id", vals["--question-id"], "--asked", vals["--asked"],
+            "--answer", vals["--answer"], "--answered-at", vals["--answered-at"]], a
+
+
+CHECKED_FLAGS = ["--engagement", "--today", "--at", "--basis", "--will-be-probed",
+                 "--unlock", "--asked", "--answer", "--answered-at"]
+
+
+@pytest.mark.parametrize("bad", ["K-K", "/bin/zsh", "-bash"])
+@pytest.mark.parametrize("flag", CHECKED_FLAGS)
+def test_every_caller_string_flag_refuses_an_expanded_value(tmp_path, flag, bad):
+    argv, written = _argv_for(flag, tmp_path, bad)
+    # A value that starts with "-" is read by argparse as an option unless it is
+    # attached with "=", so join it to its flag: the row must reach the shell check,
+    # not die early on a usage error.
+    i = argv.index(flag)
+    argv[i:i + 2] = [f"{flag}={bad}"]
+    before = md5(written) if written.exists() else None
+    code, res = run(*argv)
+    assert code != 0, (flag, res)
+    assert "shell" in res.get("message", "").lower(), (flag, res)
+    assert flag in res["message"], "the refusal names the flag"
+    after = md5(written) if written.exists() else None
+    assert after == before, f"{flag}: refused input must write nothing"
+
+
+@pytest.mark.parametrize("flag", CHECKED_FLAGS)
+def test_every_caller_string_flag_accepts_an_ordinary_value(tmp_path, flag):
+    argv, _ = _argv_for(flag, tmp_path, {"--engagement": "acme", "--today": "2026-01-01",
+                                         "--at": "2026-01-01", "--answered-at": "2026-01-01"}
+                        .get(flag, "a $40K-$90K range, fee $0"))
+    code, res = run(*argv)
+    assert code == 0, (flag, res)
+
+
+def test_no_flag_is_unchecked_by_omission():
+    # Every add_argument flag must be exempt by name (with its reason in the source),
+    # non-string by type or choices, or covered by the table above. A new string flag
+    # fails here until someone decides which.
+    import re as _re
+    src = SCRIPT.read_text(encoding="utf-8")
+    flags = set(_re.findall(r'add_argument\(\s*"(--[a-z-]+)"', src))
+    exempt = set(_re.findall(r'"(--[a-z-]+)"', src.split("SHELL_CHECK_EXEMPT = ", 1)[1].split("}", 1)[0]))
+    non_string = {"--expect-version", "--delivered-version", "--segment", "--list",
+                  "--complete-segment", "--retrospective", "--question-id"}
+    missing = flags - exempt - non_string - set(CHECKED_FLAGS)
+    assert missing == set(), f"flags neither checked nor exempt: {sorted(missing)}"
