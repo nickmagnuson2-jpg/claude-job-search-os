@@ -659,3 +659,90 @@ def test_s1_close_refusal_judges_a_close_the_update_makes(mem):
     import memory_write as mw
     why = mw.close_refusal(mem / "feedback_example_rule.md", {"promoted": "skill"}, mem)
     assert why and all(w.startswith("closure contract: ") for w in why)
+
+
+# ------------------------------------------------------------------ start-count (S14, RULING Q233 a)
+# A rule file written without the counting keys could not be bumped: set refuses occurrences
+# and bump needs an existing integer. start-count gives it the keys once, with occurrences 0.
+
+BARE = """---
+name: feedback_bare_rule
+description: "An invented rule with no counting keys."
+metadata:
+  node_type: memory
+  type: feedback
+  last_cited: 2026-11-01
+---
+
+**Rule:** an invented rule.
+"""
+START = ["start-count", "feedback_bare_rule.md", "--promoted", "no",
+         "--reopen-gate", "REOPEN on the 3rd fire", "--reopen-at", "3"]
+
+
+@pytest.fixture
+def bare(mem):
+    (mem / "feedback_bare_rule.md").write_text(BARE, encoding="utf-8")
+    return mem
+
+
+def _bare_text(mem):
+    return (mem / "feedback_bare_rule.md").read_text(encoding="utf-8")
+
+
+def test_start_count_then_one_bump_gives_one(bare):
+    rc, out, p = run(START, bare)
+    assert rc == 0, p.stdout + p.stderr
+    assert out["action"] == "started"
+    assert out["set"] == {"occurrences": 0, "promoted": "no",
+                          "reopen_gate": "REOPEN on the 3rd fire", "reopen_at": 3}
+    rc, out, p = run(["bump", "feedback_bare_rule.md", "--fire", "a placeholder fire, 2026-12-15"],
+                     bare)
+    assert rc == 0 and out["occurrences"] == 1, p.stdout + p.stderr
+    assert "- Fire 1 recorded" in _bare_text(bare)
+
+
+def test_start_count_leaves_every_other_line_as_it_was(bare):
+    run(START, bare)
+    after = _bare_text(bare)
+    for line in BARE.splitlines():
+        assert line in after.splitlines(), line
+
+
+def test_start_count_twice_is_refused_and_the_file_unchanged(bare):
+    assert run(START, bare)[0] == 0
+    once = _bare_text(bare)
+    rc, out, _ = run(START, bare)
+    assert rc == 1 and out["action"] == "refused"
+    assert "already" in out["reasons"][0]
+    assert _bare_text(bare) == once
+
+
+def test_start_count_on_a_file_that_already_counts_is_refused(mem):
+    before = text(mem)
+    rc, out, _ = run(["start-count", "feedback_example_rule.md", "--promoted", "no",
+                      "--reopen-gate", "REOPEN on the 3rd fire", "--reopen-at", "3"], mem)
+    assert rc == 1 and "occurrences: already 2" in out["reasons"][0]
+    assert text(mem) == before
+
+
+@pytest.mark.parametrize("args,rc,needle", [
+    (["--promoted", "no", "--reopen-gate", "g 3rd", "--reopen-at", "0"], 1, "reopen_at"),
+    (["--promoted", "no", "--reopen-gate", "g 3rd", "--reopen-at", "-2"], 1, "reopen_at"),
+    (["--promoted", "no", "--reopen-gate", " ", "--reopen-at", "3"], 1, "reopen_gate"),
+    (["--promoted", "", "--reopen-gate", "g 3rd", "--reopen-at", "3"], 1, "promoted"),
+    (["--promoted", "bogus-token", "--reopen-gate", "g 3rd", "--reopen-at", "3"], 1, None),
+    (["--promoted", "no", "--reopen-gate", "g 3rd", "--reopen-at", "x"], 2, None),
+    (["--reopen-gate", "g 3rd", "--reopen-at", "3"], 2, None),
+])
+def test_start_count_bad_values_are_refused_and_nothing_written(bare, args, rc, needle):
+    code, out, p = run(["start-count", "feedback_bare_rule.md", *args], bare)
+    assert code == rc, p.stdout + p.stderr
+    if needle:
+        assert any(needle in r for r in out["reasons"])
+    assert _bare_text(bare) == BARE
+
+
+def test_start_count_refuses_without_claudecode(bare):
+    rc, out, _ = run(START, bare, claudecode=None)
+    assert rc == 1 and _bare_text(bare) == BARE
