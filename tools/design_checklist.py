@@ -422,6 +422,21 @@ def _from_mutation_check(d: dict, src: Path, wt: Path, head: str, run_commit: st
     survivors = d.get("survivors")
     if not isinstance(survivors, list) or len(survivors) != d["survived"]:
         raise RowError("from", "survivors list does not match the survived count")
+    target, tests = _run_tree(d, src, wt, head, run_commit)
+    unfinished = int(d.get("unfinished") or 0)
+    return {"kind": "mutation_check", "target": target, "run_commit": run_commit,
+            "tests": tests, "isolation": _isolation_of(d),
+            "mutants": d["killed"] + d["survived"] + d["allowlisted"] + unfinished,
+            "killed": d["killed"], "survived": d["survived"], "explained": d["allowlisted"],
+            "unfinished": unfinished, "unexplained": d["survived"] + unfinished}
+
+
+def _run_tree(d: dict, src: Path, wt: Path, head: str, run_commit: str) -> tuple:
+    """(target, tests) of a mutation_check run JSON, after proving it measured the tree at
+    HEAD: started with the target matching HEAD, run commit resolves, measured blob is the
+    committed one, the file postdates the last commit to the target or its tests, and none
+    of them moved since. One definition for a mutation_check record and for a hand record's
+    isolation_run (Q218 b, 2026-12-14)."""
     if d.get("target_matched_head_at_start") is not True:
         raise RowError("from", "the run did not start with the target matching HEAD")
     target = _rel(d.get("target") or "", wt)
@@ -451,12 +466,7 @@ def _from_mutation_check(d: dict, src: Path, wt: Path, head: str, run_commit: st
     if moved:
         raise RowError("from", f"{', '.join(moved)} differ between run commit {run_commit[:8]} "
                                f"and HEAD; it names another tree")
-    unfinished = int(d.get("unfinished") or 0)
-    return {"kind": "mutation_check", "target": target, "run_commit": run_commit,
-            "tests": tests, "isolation": _isolation_of(d),
-            "mutants": d["killed"] + d["survived"] + d["allowlisted"] + unfinished,
-            "killed": d["killed"], "survived": d["survived"], "explained": d["allowlisted"],
-            "unfinished": unfinished, "unexplained": d["survived"] + unfinished}
+    return target, tests
 
 
 # mutation_check's --isolation fields, as stored on a record row (C3, 120426 ready-by-morning
@@ -540,10 +550,76 @@ def _from_hand(d: dict, wt: Path, head: str) -> dict:
         raise RowError("from", "hand-mutation JSON has no mutant rows")
     if not n["baseline_pass"]:
         raise RowError("from", "hand-mutation JSON has no baseline_pass row (tests green on the original)")
-    return {"kind": "hand", "target": target, "tests": sorted(tests),
+    isolation, tests = _hand_isolation(d, wt, head, target, sorted(tests))
+    return {"kind": "hand", "target": target, "tests": tests, "isolation": isolation,
             "mutants": n["killed"] + n["survived"], "killed": n["killed"],
             "survived": n["survived"], "explained": explained, "unfinished": 0,
             "unexplained": n["survived"] - explained}
+
+
+# Statuses a hand record's isolation_run may carry. no_changed_mutants is accepted only here:
+# the hand rows are the mutants, the run supplies only the isolation pass (Q218 b).
+ISOLATION_RUN_STATUSES = ("ok", "no_changed_mutants")
+
+
+def _require_committed_blobs(run: dict, wt: Path, run_commit: str, paths: list) -> None:
+    """The isolation run must record the blob it measured for the target and every test file
+    it ran, each equal to run_commit's: test bytes edited during the run and restored after
+    are refused (Grok 3021.F1, P0). Hand isolation_run path only (org -16 ruling,
+    2026-12-14): a standalone mutation_check record is not changed by this."""
+    blobs = run.get("blobs")
+    if not isinstance(blobs, dict) or not blobs:
+        raise RowError("from", "isolation_run records no blobs, so its test bytes cannot be "
+                               "matched to the run commit")
+    got = {_rel(k, wt): v for k, v in blobs.items() if isinstance(k, str)}
+    for x in paths:
+        if x not in got:
+            raise RowError("from", f"isolation_run blobs do not record {x}")
+        if got[x] != _blob_id(wt, run_commit, x):
+            raise RowError("from", f"isolation_run blobs record {x} as {str(got[x])[:12]}, not "
+                                   f"its blob at run commit {run_commit[:8]}: it ran on "
+                                   "uncommitted content")
+
+
+def _hand_isolation(d: dict, wt: Path, head: str, target: str, tests: list) -> tuple:
+    """(isolation, tests) for a hand record. Isolation keys typed into the hand JSON are
+    self-reported and ignored; only `isolation_run`, the path of a mutation_check
+    --isolation JSON for the same target on the same tree, supplies one. Its tests must
+    include every test file the hand rows ran, and the row lists the union."""
+    if "isolation_run" not in d:
+        return None, tests
+    if not tests:
+        # An empty set is a subset of any run's tests: it would prove nothing ran alone
+        # (Codex 3015.F1, P0).
+        raise RowError("from", "the hand rows name no test file (tests/...py) in any cmd, so "
+                               "an isolation_run cannot show they ran alone")
+    gone = [t for t in tests if _blob_id(wt, head, t) is None]
+    if gone:
+        raise RowError("from", f"{', '.join(gone)} named by the hand rows does not exist at HEAD")
+    p = d["isolation_run"]
+    if not isinstance(p, str) or not p.strip():
+        raise RowError("from", f"isolation_run {p!r} is not a path")
+    src = Path(p)
+    try:
+        run = json.loads(src.read_text())
+    except (OSError, json.JSONDecodeError) as e:
+        raise RowError("from", f"isolation_run {p} is not readable JSON: {e}")
+    if not isinstance(run, dict):
+        raise RowError("from", f"isolation_run {p} is not a JSON object")
+    if run.get("status") not in ISOLATION_RUN_STATUSES:
+        raise RowError("from", f"isolation_run status is {run.get('status')!r}, not one of "
+                               f"{ISOLATION_RUN_STATUSES}")
+    if _rel(run.get("target") or "", wt) != target:
+        raise RowError("from", f"isolation_run target {run.get('target')!r} is not {target}")
+    run_commit = _json_commit(run)
+    if run_commit is None:
+        raise RowError("from", "isolation_run records no 40-hex run_commit")
+    _, run_tests = _run_tree(run, src, wt, head, run_commit)
+    _require_committed_blobs(run, wt, run_commit, [target, *run_tests])
+    missing = [t for t in tests if t not in run_tests]
+    if missing:
+        raise RowError("from", f"{', '.join(missing)} never ran alone in isolation_run {p}")
+    return _isolation_of(run), sorted(set(tests) | set(run_tests))
 
 
 def parse_not_mutated(items: list) -> dict:

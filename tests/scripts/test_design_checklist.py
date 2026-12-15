@@ -1488,6 +1488,206 @@ def test_landing_refuses_a_hand_record_without_isolation(repo):
     assert not out["ok"] and ISO_NONE in out["problems"][0]
 
 
+# --- Q218 b (2026-12-14): a hand record may name an isolation run --------------------------
+# A hand-mutation JSON carries no isolation pass of its own. It may name `isolation_run`: the
+# path of a mutation_check --isolation JSON for the same target on the same tree, validated
+# with the same tree checks a mutation_check record gets. Typed isolation keys are ignored.
+
+def _iso_json(repo, **over):
+    """What `mutation_check --changed-lines-only --isolation` writes when the changed lines
+    make no mutant: status no_changed_mutants, every mapped test file run alone."""
+    d = {"status": "no_changed_mutants", "target": str(repo / "tools" / "t.py"),
+         "killed": 0, "survived": 0, "allowlisted": 0, "survivors": [], "unfinished": 0,
+         "target_matched_head_at_start": True, "run_commit": _g(repo, "rev-parse", "HEAD"),
+         "tests": [str(repo / "tests" / "test_t.py")], "isolation_failures": [],
+         "blobs": {x: _g(repo, "rev-parse", f"HEAD:{x}") for x in ("tools/t.py", "tests/test_t.py")}}
+    d.update(over)
+    for k in [k for k, v in d.items() if v is _DROP]:
+        del d[k]
+    p = repo.parent / "iso.json"
+    p.write_text(json.dumps(d))
+    return p
+
+
+@pytest.mark.parametrize("over,needle", [
+    ({}, None),                                                    # the sec-module-1213-rd case
+    ({"status": "ok"}, None),
+    ({"isolation_failures": [], "isolation_timed_out": [], "isolation_refused": []}, None),
+    ({"isolation_failures": ["tests/test_t.py"]}, ISO_FAILS),
+    ({"isolation_timed_out": ["tests/test_t.py"]}, ISO_UNMEASURED),
+    ({"isolation_refused": ["tests/test_t.py"]}, ISO_UNMEASURED),
+    ({"isolation_failures": _DROP}, ISO_NONE),                     # run without --isolation
+    ({"isolation_failures": "x"}, ISO_NONE),
+])
+def test_hand_record_with_isolation_run_lands_by_its_result(repo, over, needle):
+    row = _rec(repo, _hand_json(repo, isolation_run=str(_iso_json(repo, **over))))
+    assert row["kind"] == "hand" and row["killed"] == 2
+    out = _land(repo)
+    if needle is None:
+        assert out["ok"], out
+        assert row["isolation"] == {"failures": [], "timed_out": [], "refused": []}
+    else:
+        assert not out["ok"] and len(out["problems"]) == 1 and needle in out["problems"][0], out
+
+
+@pytest.mark.parametrize("over,needle", [
+    ({"status": "error"}, "status"),
+    ({"status": "baseline_timeout"}, "status"),
+    ({"status": "isolation_unmeasured"}, "status"),
+    ({"status": _DROP}, "status"),
+    ({"target": "tools/other.py"}, "target"),
+    ({"target": _DROP}, "target"),
+    ({"run_commit": _DROP}, "run_commit"),
+    ({"run_commit": "abc123"}, "run_commit"),
+    ({"run_commit": "0" * 40}, "does not resolve"),
+    ({"target_matched_head_at_start": False}, "HEAD"),
+    ({"target_matched_head_at_start": _DROP}, "HEAD"),
+    ({"tests": []}, "never ran alone"),                            # hand's test not in the run
+    ({"tests": _DROP}, "never ran alone"),
+    ({"blobs": {"tools/t.py": "0" * 40}}, "uncommitted"),
+])
+def test_hand_record_refuses_a_bad_isolation_run(repo, over, needle):
+    with pytest.raises(dc.RowError) as e:
+        _rec(repo, _hand_json(repo, isolation_run=str(_iso_json(repo, **over))))
+    assert needle in str(e.value), str(e.value)
+
+
+def test_hand_record_refuses_an_isolation_run_on_another_tree(repo):
+    """The run measured the base commit; the target changed on feat since then."""
+    old = _g(repo, "rev-parse", "main")
+    blobs = {x: _g(repo, "rev-parse", f"{old}:{x}") for x in ("tools/t.py", "tests/test_t.py")}
+    with pytest.raises(dc.RowError) as e:
+        _rec(repo, _hand_json(repo, isolation_run=str(_iso_json(repo, run_commit=old,
+                                                                blobs=blobs))))
+    assert "another tree" in str(e.value), str(e.value)
+
+
+def test_hand_record_refuses_an_isolation_run_older_than_a_test_commit(repo):
+    """A test-only commit after the run file was written: the run never saw those tests."""
+    iso = _iso_json(repo)
+    os.utime(iso, (1, 1))
+    with pytest.raises(dc.RowError) as e:
+        _rec(repo, _hand_json(repo, isolation_run=str(iso)))
+    assert "older than" in str(e.value), str(e.value)
+
+
+@pytest.mark.parametrize("path", ["/nonexistent/iso.json", "", 7, ["x"]])
+def test_hand_record_refuses_an_unreadable_isolation_run(repo, path):
+    with pytest.raises(dc.RowError) as e:
+        _rec(repo, _hand_json(repo, isolation_run=path))
+    assert "isolation_run" in str(e.value), str(e.value)
+
+
+def test_hand_record_refuses_an_isolation_run_that_is_not_an_object(repo):
+    p = repo.parent / "iso.json"
+    p.write_text("[]")
+    with pytest.raises(dc.RowError) as e:
+        _rec(repo, _hand_json(repo, isolation_run=str(p)))
+    assert "isolation_run" in str(e.value), str(e.value)
+
+
+def test_hand_record_ignores_typed_isolation_keys(repo):
+    """Isolation keys typed into the hand JSON are self-reported: the row stores none."""
+    row = _rec(repo, _hand_json(repo, isolation_failures=[], isolation_timed_out=[],
+                                isolation_refused=[], isolation={"failures": []}))
+    assert row["isolation"] is None
+    out = _land(repo)
+    assert not out["ok"] and ISO_NONE in out["problems"][0]
+
+
+def test_hand_record_tests_include_the_isolation_runs_tests(repo):
+    """The row lists every test file the isolation run measured, so a later change to any of
+    them voids the record at landing."""
+    (repo / "tests" / "test_u.py").write_text("def test_u(): pass\n")
+    _g(repo, "add", "-A")
+    _g(repo, "commit", "-qm", "u")
+    iso = _iso_json(repo, tests=[str(repo / "tests" / "test_t.py"),
+                                 str(repo / "tests" / "test_u.py")],
+                    blobs=_blobs(repo, **{"tests/test_u.py": _g(repo, "rev-parse",
+                                                                "HEAD:tests/test_u.py")}))
+    row = _rec(repo, _hand_json(repo, isolation_run=str(iso)))
+    assert row["tests"] == ["tests/test_t.py", "tests/test_u.py"]
+    assert _land(repo)["ok"]
+    (repo / "tests" / "test_u.py").write_text("def test_u(): assert 1\n")
+    _g(repo, "commit", "-qam", "u2")
+    out = _land(repo)
+    assert not out["ok"] and "changed since the record" in out["problems"][0], out
+
+
+_NO_TEST_ROWS = [  # hand rows whose commands name no tests/*.py file (3015.F1)
+    {"id": "B", "old": None, "new": None, "cmd": "pytest", "rc": 0, "verdict": "baseline_pass"},
+    {"id": "M1", "old": "x + 1", "new": "x - 1", "cmd": "pytest", "rc": 1, "verdict": "killed"},
+]
+
+
+@pytest.mark.parametrize("cmd", ["pytest", 'pytest "$TEST_FILE"', "pytest tests/",
+                                 "python3 -m pytest -q", "pytest tests/test_t.txt"])
+def test_hand_isolation_refuses_hand_rows_naming_no_test_file(repo, cmd):
+    """3015.F1 (Codex P0): an empty hand test set is a subset of any run's tests, so it
+    proved nothing ran alone. One row per spelling of a command that names no test file."""
+    rows = [dict(r, cmd=cmd) for r in _NO_TEST_ROWS]
+    with pytest.raises(dc.RowError) as e:
+        _rec(repo, _hand_json(repo, rows=rows, isolation_run=str(_iso_json(repo, tests=[]))))
+    assert "no test file" in str(e.value), str(e.value)
+
+
+def test_hand_isolation_refuses_a_test_path_missing_at_head(repo):
+    """3015.F1: a test file named by the hand rows and repeated in the run, but absent."""
+    rows = [dict(r, cmd="pytest tests/test_gone.py") for r in _NO_TEST_ROWS]
+    iso = _iso_json(repo, tests=[str(repo / "tests" / "test_gone.py")])
+    with pytest.raises(dc.RowError) as e:
+        _rec(repo, _hand_json(repo, rows=rows, isolation_run=str(iso)))
+    assert "does not exist" in str(e.value), str(e.value)
+
+
+def _blobs(repo, **over):
+    b = {x: _g(repo, "rev-parse", f"HEAD:{x}") for x in ("tools/t.py", "tests/test_t.py")}
+    b.update(over)
+    return {k: v for k, v in b.items() if v is not _DROP}
+
+
+@pytest.mark.parametrize("blobs,needle", [
+    (_DROP, "blobs"),                                              # run JSON without blobs
+    (None, "blobs"),
+    ("x", "blobs"),
+    ({}, "blobs"),
+    ("no-test", "blobs"),                                          # test file not recorded
+    ("dirty-test", "blobs"),                                       # test bytes not committed
+    ("no-target", "blobs"),
+])
+def test_hand_isolation_refuses_a_run_without_committed_test_blobs(repo, blobs, needle):
+    """3021.F1 (Grok P0): the run must record the blob of the target and of every test file
+    it ran, each equal to run_commit's; dirty test bytes restored after the run are refused."""
+    if blobs == "no-test":
+        blobs = _blobs(repo, **{"tests/test_t.py": _DROP})
+    elif blobs == "dirty-test":
+        blobs = _blobs(repo, **{"tests/test_t.py": "0" * 40})
+    elif blobs == "no-target":
+        blobs = _blobs(repo, **{"tools/t.py": _DROP})
+    with pytest.raises(dc.RowError) as e:
+        _rec(repo, _hand_json(repo, isolation_run=str(_iso_json(repo, blobs=blobs))))
+    assert needle in str(e.value), str(e.value)
+
+
+def test_hand_isolation_accepts_absolute_blob_keys(repo):
+    """mutation_check may key blobs by absolute path; the same file under either spelling."""
+    blobs = {str(repo / k): v for k, v in _blobs(repo).items()}
+    row = _rec(repo, _hand_json(repo, isolation_run=str(_iso_json(repo, blobs=blobs))))
+    assert row["isolation"] == {"failures": [], "timed_out": [], "refused": []}
+
+
+def test_standalone_record_without_test_blobs_unchanged(repo):
+    """Org -16 ruling: the per-test blob check is on the isolation_run path only; a
+    standalone mutation_check record with no blobs records as before."""
+    assert _rec(repo, _mc_json(repo))["kind"] == "mutation_check"
+
+
+def test_standalone_no_changed_mutants_record_still_refused(repo):
+    with pytest.raises(dc.RowError) as e:
+        _rec(repo, _iso_json(repo))
+    assert "no_changed_mutants" in str(e.value)
+
+
 def _append_row(repo, **row):
     path = dc.records_path(_main_root(repo), "feat")
     path.parent.mkdir(parents=True, exist_ok=True)
