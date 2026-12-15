@@ -298,6 +298,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `filler_baseline.py` | Compute the FULL ranked filler-density baseline over the Granola voice corpus. |
 | `finding_write.py` | disposition a cross-model finding, atomically. |
 | `fit_chart_viewbox.py` | Tighten a chart's viewBox to its own ink, vertically, by MEASURING it. |
+| `frame_sections.py` | the swarm sections a frame.yaml opens, for launch_swarm.py --frame. |
 | `frame_write.py` | the ONLY sanctioned mutation path for output/<slug>/frame.yaml. |
 | `friction_surface.py` | shared surface/nature derivation for the friction-log auto-capture hooks (log_tool_failure.py PostToolUseFailure + scan_transcript_failures.py Stop). |
 | `funnel_state.py` | the numbers the morning page's funnel section shows. |
