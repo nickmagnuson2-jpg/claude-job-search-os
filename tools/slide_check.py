@@ -244,3 +244,104 @@ class SlideCheck:
             print(f"\nAll {self.slide} values reproduce from the source workbook "
                   f"({self._n} checks).")
         return 0
+
+
+# ---------------------------------------------------------------------------
+# NUMBER PROVENANCE (S7)
+#
+# bind_deck is driven by the LABEL, so a number the page prints and no check names is
+# invisible to it (see the module docstring). provenance() turns the question round:
+# start from EVERY number the deck prints and ask whether some script output contains
+# it. A printed number found in no output was typed by hand, which is how two integers
+# one apart came to describe one quantity on one deck while every check stayed green.
+# ---------------------------------------------------------------------------
+
+PRINTED_NUM_RE = re.compile(
+    r"(?<![\w.])(\$?)(\d[\d,]*(?:\.\d+)?)\s?(%|[KMB](?![a-z]))?", re.IGNORECASE)
+OUTPUT_NUM_RE = re.compile(r"-?\d[\d,]*(?:\.\d+)?(?:[eE]-?\d+)?")
+# Integers below this are ordinals, footnote marks and band labels far more often than
+# quantities; reporting them buries the real finding. Years are not quantities either.
+PROVENANCE_MIN_INT = 10
+_YEAR_TOKEN = re.compile(r"^(19|20)\d\d$")
+_SCALE = {"k": 1e3, "m": 1e6, "b": 1e9}
+
+
+def _output_values(paths) -> list[float]:
+    vals = []
+    for p in paths:
+        text = Path(p).read_text(encoding="utf-8")
+        for tok in OUTPUT_NUM_RE.findall(text):
+            try:
+                vals.append(float(tok.replace(",", "")))
+            except ValueError:
+                continue
+    return vals
+
+
+def _traces(raw: str, suffix: str, outputs: list[float]) -> bool:
+    """A printed figure traces when some output value, rounded to the printed
+    precision, equals it: '61.4%' traces to 61.37 or to 0.6137; '$27.4K' to 27400 or
+    to 27.4."""
+    digits = raw.replace(",", "")
+    places = len(digits.split(".")[1]) if "." in digits else 0
+    printed = float(digits)
+    scales = [1.0]
+    s = (suffix or "").lower()
+    if s == "%":
+        scales.append(100.0)
+    elif s in _SCALE:
+        scales.append(1 / _SCALE[s])
+    for o in outputs:
+        for k in scales:
+            if round(o * k, places) == printed:
+                return True
+    return False
+
+
+def provenance(path: Path | str, outputs) -> list[dict]:
+    """One row per printed number: page, the token as printed, and whether a script
+    output contains it. Reads the deck and the outputs; writes nothing."""
+    values = _output_values(outputs)
+    rows = []
+    for i, text in enumerate(deck_pages(path), 1):
+        for m in PRINTED_NUM_RE.finditer(text):
+            dollar, raw, suffix = m.group(1), m.group(2), m.group(3) or ""
+            digits = raw.replace(",", "")
+            if not dollar and not suffix and "." not in digits:
+                if int(digits) < PROVENANCE_MIN_INT or (
+                        "," not in raw and _YEAR_TOKEN.match(digits)):
+                    continue
+            rows.append({"page": i, "printed": m.group(0).strip(),
+                         "traced": _traces(raw, suffix, values)})
+    return rows
+
+
+def main(argv=None) -> int:
+    import argparse
+    ap = argparse.ArgumentParser(description="slide_check: number provenance")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("provenance", help="every printed number against script outputs")
+    p.add_argument("deck")
+    p.add_argument("--outputs", nargs="+", required=True,
+                   help="files the analysis scripts wrote (text, CSV, JSON, Markdown)")
+    p.add_argument("--json", action="store_true")
+    a = ap.parse_args(argv)
+    try:
+        rows = provenance(a.deck, a.outputs)
+    except OSError as e:
+        print(f"cannot read: {e}", file=sys.stderr)
+        return 4
+    untraced = [r for r in rows if not r["traced"]]
+    if a.json:
+        print(json.dumps({"deck": a.deck, "printed": len(rows),
+                          "untraced": untraced}, indent=2))
+    else:
+        print(f"{len(rows) - len(untraced)} of {len(rows)} printed numbers trace to a "
+              f"script output")
+        for r in untraced:
+            print(f"  page {r['page']}: {r['printed']} is in no output")
+    return 2 if untraced else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
