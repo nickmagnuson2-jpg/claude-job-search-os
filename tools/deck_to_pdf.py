@@ -5,13 +5,24 @@ PROMOTED from an engagement's scripts/ directory on 2026-09-21. It carried its o
 byte-identical copy of Chrome discovery; that mechanism now lives in
 tools/chrome_runner.py and this module keeps only its POLICY: the print CSS that turns
 1280x720 screen boxes into pages, and what counts as a produced PDF.
+
+THE CRAFT REFUSAL (S6, swarm 121426). A real deck was printed with raw Chrome and
+never ran check_deck_craft.py; its exit 2 was found after the deck was built. This is the one tool that writes a deck PDF,
+so the refusal lives here and every caller gets it: craft must exit 0, or the caller
+passes --override-reason with a written reason, which is appended to
+deck-overrides.jsonl beside the PDF. Exit 2 with no PDF written otherwise.
 """
 
 
 from __future__ import annotations
 
 import argparse
+import datetime
+import hashlib
+import json
+import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -44,31 +55,98 @@ PRINT_CSS = """
 
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("deck")
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--chrome")
-    args = ap.parse_args()
+CRAFT = Path(__file__).resolve().parent / "check_deck_craft.py"
+OVERRIDE_LOG = "deck-overrides.jsonl"
 
-    # Relative paths resolve from the CALLER'S cwd. The engagement-local original
-    # resolved them against its own directory, which was right when the script lived
-    # beside the deck and produces a doubled path now that it lives in tools/.
-    deck = Path(args.deck)
-    if not deck.exists():
-        print("cannot read " + str(deck), file=sys.stderr)
-        return 4
 
+def find_frame(deck: Path) -> Path | None:
+    """The frame.yaml that craft's B11 and F15 read for this deck, or None.
+
+    Craft on its own looks only beside the deck, so a deck built from a folder below
+    output/<slug>/ (deck/, renders/, a v2/ copy) ran both rules CANNOT_RUN. This looks
+    in the deck's folder, then each parent, and stops at output/<slug>/: a frame above
+    the slug belongs to no one deck. A deck outside any output/ folder gets only its
+    own folder, which is what craft already does.
+    """
+    here = deck.resolve().parent
+    chain = [here, *here.parents]
+    stop = next((i for i, p in enumerate(chain) if p.parent.name == "output"), 0)
+    for folder in chain[: stop + 1]:
+        candidate = folder / "frame.yaml"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def run_craft(deck: Path, frame: Path | None = None) -> tuple[int, list[str], str]:
+    """Run check_deck_craft.py on the deck. Returns (exit code, FAIL rule ids, output).
+
+    frame is passed as --frame; when it is None, find_frame(deck) supplies it, and with
+    no frame found no flag is passed (craft then reports B11 and F15 CANNOT_RUN).
+
+    The rule ids come from its --json output. When that output does not parse, the list
+    is empty and the exit code still decides: the gate never reads a missing list as a
+    pass.
+    """
+    if frame is None:
+        frame = find_frame(deck)
+    frame_args = ["--frame", str(frame)] if frame is not None else []
+    proc = subprocess.run(
+        [sys.executable, str(CRAFT), str(deck), *frame_args, "--json"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+    )
+    failed: list[str] = []
     try:
-        chrome = require_chrome(args.chrome)
-    except ChromeNotFound as exc:
-        print(str(exc), file=sys.stderr)
-        return 4
+        data = json.loads(proc.stdout)
+        failed = [r["rule"] for r in data.get("results", []) if r.get("state") == "FAIL"]
+    except (ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return proc.returncode, failed, proc.stdout + proc.stderr
 
-    out = Path(args.out)
-    if not out.is_absolute():
-        out = deck.parent / out
 
+def gate_decision(craft_exit: int, override_reason: str | None) -> tuple[bool, bool]:
+    """Return (allowed, overridden). The one place the refusal is decided.
+
+    Craft exit 0 prints. Any other exit (2: a FAIL; 4: craft could not read the deck)
+    prints only with a non-blank written reason, and that print is an override.
+    """
+    if craft_exit == 0:
+        return True, False
+    if override_reason is not None and override_reason.strip():
+        return True, True
+    return False, False
+
+
+def log_override(out_pdf: Path, deck: Path, craft_exit: int, failed: list[str],
+                 reason: str) -> Path:
+    """Append one JSON line recording the override beside the PDF; return the log path."""
+    log = out_pdf.parent / OVERRIDE_LOG
+    row = {
+        "time": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "deck": str(deck),
+        "deck_sha256": hashlib.sha256(deck.read_bytes()).hexdigest(),
+        "pdf": str(out_pdf),
+        "craft_exit": craft_exit,
+        "failed_rules": failed,
+        "reason": reason.strip(),
+    }
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row) + "\n")
+    return log
+
+
+def refusal_message(craft_exit: int, failed: list[str], out: Path) -> str:
+    return (
+        "REFUSED: check_deck_craft.py exited %d (FAIL: %s); no PDF written to %s. "
+        "Fix the deck, or rerun with --override-reason \"<why this deck ships anyway>\", "
+        "which is logged to %s beside the PDF."
+        % (craft_exit, ", ".join(failed) or "see craft output", out, OVERRIDE_LOG))
+
+
+def print_pdf(deck: Path, out: Path, chrome: str) -> int:
+    """Print the deck to `out` with Chrome. 0 when a non-empty PDF exists afterwards."""
     proc, tmpdir, _src = render_with_injection(
         deck, PRINT_CSS, chrome,
         ["--no-pdf-header-footer", "--virtual-time-budget=6000",
@@ -81,10 +159,62 @@ def main() -> int:
             print("Chrome produced no PDF (exit %d)\n%s"
                   % (proc.returncode, proc.stderr[-800:]), file=sys.stderr)
             return 1
-        print("wrote %s, %.1f KB" % (out, out.stat().st_size / 1024))
         return 0
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("deck")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--chrome")
+    ap.add_argument("--override-reason", default=None,
+                    help="print even though check_deck_craft.py did not exit 0; "
+                         "the reason is logged to deck-overrides.jsonl beside the PDF")
+    ap.add_argument("--frame", default=None,
+                    help="the frame.yaml craft's B11 and F15 read; default: the nearest "
+                         "frame.yaml from the deck's folder up to output/<slug>/")
+    args = ap.parse_args(argv)
+
+    # Relative paths resolve from the CALLER'S cwd. The engagement-local original
+    # resolved them against its own directory, which was right when the script lived
+    # beside the deck and produces a doubled path now that it lives in tools/.
+    deck = Path(args.deck)
+    if not deck.exists():
+        print("cannot read " + str(deck), file=sys.stderr)
+        return 4
+
+    out = Path(args.out)
+    if not out.is_absolute():
+        out = deck.parent / out
+
+    frame = Path(args.frame) if args.frame else None
+    if frame is not None and not frame.is_file():
+        print("cannot read --frame " + str(frame), file=sys.stderr)
+        return 4
+
+    craft_exit, failed, _ = run_craft(deck, frame=frame)
+    allowed, overridden = gate_decision(craft_exit, args.override_reason)
+    if not allowed:
+        print(refusal_message(craft_exit, failed, out), file=sys.stderr)
+        return 2
+
+    try:
+        chrome = require_chrome(args.chrome)
+    except ChromeNotFound as exc:
+        print(str(exc), file=sys.stderr)
+        return 4
+
+    rc = print_pdf(deck, out, chrome)
+    if rc != 0:
+        return rc
+    if overridden:
+        log = log_override(out, deck, craft_exit, failed, args.override_reason)
+        print("OVERRIDE: craft exit %d (FAIL: %s) printed anyway; reason logged to %s"
+              % (craft_exit, ", ".join(failed) or "-", log), file=sys.stderr)
+    print("wrote %s, %.1f KB" % (out, out.stat().st_size / 1024))
+    return 0
 
 
 if __name__ == "__main__":

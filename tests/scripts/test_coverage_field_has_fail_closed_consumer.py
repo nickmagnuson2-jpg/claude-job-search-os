@@ -428,6 +428,10 @@ REGISTRY: dict[tuple[str, str, str | None], object] = {
         Branch("profile_ready.py", "check", reads="status", literal="ready")],
     ("sweep.py", "unreadable", None): [
         Branch("sweep.py", "main", reads="unreadable", closes="exit")],
+    ("deck_sync.py", "skipped", None): NotCoverage(
+        "numbers the scan excludes by a written rule (calendar years, list markers, slide or "
+        "step references, digits joined to a date or id or glued to letters); each is "
+        "counted by reason in the summary's excluded field, never silently dropped"),
     ("sweep.py", "skipped", None): NotCoverage(
         "directories and binary files, which a text sweep is not meant to read"),
     ("source_corrections.py", "unreadable", None): [
