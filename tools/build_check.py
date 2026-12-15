@@ -63,6 +63,11 @@ WAIVED = re.compile(r"^\s*waived:\s*nick\s+\d{4}-\d{2}-\d{2}", re.M)
 REACH_SCOPE = ("BUILD-LOG.md files under output/, recursive by os.walk;"
                " node_modules, .next, .vercel and .git pruned")
 DEFAULT_IDS = {f"D{i}" for i in range(1, 7)}
+# Frame at Phase 0 (framework/artifact-workflow.md section 2, frame row): a V2 assigned
+# exercise opened on or after this date must name its frame.yaml, never `frame: none`.
+# The one copy of the gate date; logs opened before it are exempt.
+FRAME_GATE = dt.date(2026, 12, 15)
+_FRAME_NONE_RE = re.compile(r"^none\b", re.I)
 VARIANTS = {"V1", "V2", "V3", "new"}
 
 # Phase 0 fields each tier requires (section 2, "Tiers"). V1 fills every row; V2 every row
@@ -281,6 +286,10 @@ def check_log(log: dict, today: dt.date, repo: Path) -> dict:
     if missing:
         flags.append("incomplete")
 
+    frame_gap = frame_gate_failure(log)
+    if frame_gap:
+        failed.append(frame_gap)
+
     need, send = _date(tb.get("need_expires")), _date(tb.get("send_date"))
     sent = not is_blank(ship.get("sent"))
     if need and send and send > need:
@@ -347,6 +356,25 @@ def check_log(log: dict, today: dt.date, repo: Path) -> dict:
     if workflow_edit_due(log, repo):
         flags.append("workflow edit due")
     return {"flags": flags, "failed_checks": failed, "missing_fields": missing}
+
+
+def frame_gate_failure(log: dict) -> str:
+    """The failed-check text when a V2 log opened on or after FRAME_GATE has no frame, else "".
+
+    Opened = the earliest dated Entry. A V2 log with no dated Entry cannot show it predates
+    the gate, so it is gated (fails closed). No frame = a blank or placeholder value, a
+    missing line, or any value that starts with `none`, in any case."""
+    if log["variant"] != "V2":
+        return ""
+    dates = [d for d in (_date(e["date"]) for e in log["entries"]) if d]
+    if dates and min(dates) < FRAME_GATE:
+        return ""
+    value = (log["fields"].get("frame") or "").strip()
+    if not is_blank(value) and not _FRAME_NONE_RE.match(value):
+        return ""
+    return (f"frame: {value or '(blank)'} is not valid for a V2 assigned exercise opened on or "
+            f"after {FRAME_GATE.isoformat()}; open output/<slug>/frame.yaml with "
+            "tools/frame_write.py and name it on the frame: line")
 
 
 def defaults_applied(log: dict) -> list[str]:
