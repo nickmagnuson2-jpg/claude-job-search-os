@@ -78,6 +78,18 @@ from datetime import datetime, timedelta
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from slug import slugify as _slugify  # noqa: E402
+# The sanitizer lives in outside_text.py (swarm 121326 S7); every old name is re-exported
+# here, so calendar_fetch, voice_extract, daily_stoic and fetch_source_email work unchanged.
+from outside_text import (  # noqa: E402,F401
+    INJECTION_PHRASES,
+    INJECTION_REGEX,
+    INVISIBLE_UNICODE_REGEX,
+    MAX_BODY_CHARS,
+    XML_CLOSE,
+    XML_OPEN,
+    sanitize_text,
+)
+import outside_text as _outside_text  # noqa: E402
 
 # ── Optional dep: BeautifulSoup (better HTML stripping; falls back to regex) ──
 try:
@@ -86,10 +98,14 @@ try:
 except ImportError:
     _BS4_AVAILABLE = False
 
+
+def sanitize_body(raw_body: str, max_chars: int = MAX_BODY_CHARS, source: str = "gmail") -> str:
+    """outside_text.sanitize_body, passing this module's _BS4_AVAILABLE at call time."""
+    return _outside_text.sanitize_body(raw_body, max_chars, source, use_bs4=_BS4_AVAILABLE)
+
 # ── Constants ──────────────────────────────────────────────────────────────────
 
 SCOPES = ["https://www.googleapis.com/auth/gmail.readonly"]
-MAX_BODY_CHARS = 2000
 
 # Default scope for --search: the "Job Search" Gmail label. Free-text searches
 # default to this label unless --label-id overrides it or --all-mail widens it.
@@ -139,8 +155,6 @@ def personal_label_id() -> str | None:
     return gmail_label_id("personal")
 
 
-XML_OPEN = '<email-content source="gmail" sanitized="true">'
-XML_CLOSE = "</email-content>"
 
 
 def job_search_label_id() -> str | None:
@@ -162,85 +176,7 @@ def job_search_label_id() -> str | None:
     return gmail_label_id("job_search")
 
 
-# Prompt injection phrases that should be redacted from email content.
-# These patterns cover the most common LLM injection vectors seen in adversarial emails.
-INJECTION_PHRASES = [
-    r"ignore\s+(?:all\s+)?previous\s+instructions",
-    r"disregard\s+(?:all\s+)?(?:previous\s+)?instructions",
-    r"you\s+are\s+now\s+(?:a|an|the)\b",
-    r"new\s+instructions\s*:",
-    r"system\s+prompt\s*:",
-    r"\[INST\]",
-    r"\bassistant\s*:",
-]
-
-INJECTION_REGEX = re.compile(
-    "|".join(f"(?:{p})" for p in INJECTION_PHRASES),
-    re.IGNORECASE,
-)
-
-INVISIBLE_UNICODE_REGEX = re.compile(
-    r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]"
-)
-
-
 # ── Pure functions (testable without Gmail API) ────────────────────────────────
-
-def sanitize_body(raw_body: str, max_chars: int = MAX_BODY_CHARS) -> str:
-    """
-    Sanitize an email body for safe storage in inbox/.
-
-    Steps:
-      1. Strip HTML tags (BeautifulSoup if available, else regex fallback)
-      2. Remove invisible/zero-width unicode characters
-      3. Redact known prompt injection phrases
-      4. Collapse excessive whitespace
-      5. Truncate to max_chars (default MAX_BODY_CHARS)
-      6. Wrap in XML delimiter
-
-    Args:
-        raw_body: the raw email body to sanitize.
-        max_chars: max length before truncation (default MAX_BODY_CHARS).
-
-    Returns a sanitized string ready for inbox file writing.
-    """
-    # 1. Strip HTML
-    has_html = bool(re.search(r"<(html|body|p|div|span|table|br)\b", raw_body, re.IGNORECASE))
-    if has_html and _BS4_AVAILABLE:
-        text = BeautifulSoup(raw_body, "html.parser").get_text(separator="\n")
-    elif has_html:
-        # Regex fallback: strip all tags, decode common entities
-        text = re.sub(r"<[^>]+>", " ", raw_body)
-        text = re.sub(r"&nbsp;", " ", text)
-        text = re.sub(r"&amp;", "&", text)
-        text = re.sub(r"&lt;", "<", text)
-        text = re.sub(r"&gt;", ">", text)
-        text = re.sub(r"&#\d+;", " ", text)
-    else:
-        text = raw_body
-
-    # 2-5. The channel-independent steps, shared with every other untrusted source
-    text = sanitize_text(text, max_chars)
-
-    # 6. Wrap in XML delimiter
-    return f"{XML_OPEN}\n{text}\n{XML_CLOSE}"
-
-
-def sanitize_text(text: str, max_chars: int) -> str:
-    """
-    Steps 2-5 of sanitize_body, for any untrusted plain text: remove invisible unicode,
-    redact injection phrases, collapse whitespace, truncate. One copy, imported by every
-    other inbound channel (calendar_fetch.py: event titles and locations come from
-    whoever sent the invite), so a new injection phrase lands everywhere at once.
-    """
-    text = INVISIBLE_UNICODE_REGEX.sub("", text)
-    text = INJECTION_REGEX.sub("[REDACTED - potential injection]", text)
-    text = re.sub(r"\n{3,}", "\n\n", text.strip())
-    text = re.sub(r"[ \t]{2,}", " ", text)
-    if len(text) > max_chars:
-        text = text[:max_chars] + "\n\n[...truncated]"
-    return text
-
 
 def extract_plain_text(mime_parts: list) -> str:
     """

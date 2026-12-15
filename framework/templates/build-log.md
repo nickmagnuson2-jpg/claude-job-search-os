@@ -26,7 +26,7 @@ not_a_copy (V1): tells them something they lack and the first screen shows it: y
 prior_outcomes: <variant: sends N, written replies N, conversations N; source: outreach_status query, date>
 prediction: <reply yes/no by YYYY-MM-DD; what would change the method>
 lessons_printed: <N [artifact] rows in memory/lessons.md Section 2; 0 = stop, command, date>   rows_that_change_this_build: <AR ids | none>
-frame: <output/<slug>/frame.yaml | none>
+frame: <output/<slug>/frame.yaml | none; never none for a V2 assigned exercise (tools/build_check.py --open refuses it)>
 verdict: build | reshape (<change>) | don't build (<what would have to be true>)   nick_confirmed: YYYY-MM-DD | pending
 
 ## Entries

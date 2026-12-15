@@ -4,6 +4,7 @@ pyyaml>=6.0
 
 # Optional — for prep-doc PDF generation (tools/md_to_pdf_doc.py, weasyprint backend)
 markdown>=3.5
+markdown-it-py==4.0.0
 weasyprint>=60.0
 
 # CV PDFs use RenderCV (pipx-installed binary at ~/.local/bin/rendercv) — no Python deps required here.
