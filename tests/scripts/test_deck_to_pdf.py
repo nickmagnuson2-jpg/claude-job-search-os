@@ -148,10 +148,17 @@ def test_override_not_logged_when_chrome_prints_nothing(monkeypatch, deck):
     assert not (deck.parent / deck_to_pdf.OVERRIDE_LOG).exists()
 
 
-def test_relative_out_resolves_beside_the_deck(monkeypatch, deck, stub_chrome):
+def test_relative_out_resolves_beside_the_deck(monkeypatch, tmp_path, stub_chrome):
+    """The deck sits in a subfolder of the cwd, so beside-the-deck and cwd-relative
+    are different places and a mutant that skips the resolution is seen."""
     _craft(monkeypatch, 0, [])
+    deck = tmp_path / "decks" / "deck.html"
+    deck.parent.mkdir()
+    deck.write_text('<section class="slide"><h2>Placeholder</h2></section>', encoding="utf-8")
     assert deck_to_pdf.main([str(deck), "--out", "rel.pdf"]) == 0
     assert (deck.parent / "rel.pdf").exists()
+    assert not (tmp_path / "rel.pdf").exists()
+    assert stub_chrome == [deck.parent / "rel.pdf"]
 
 
 def test_missing_deck_exits_4_before_craft(monkeypatch, tmp_path):
