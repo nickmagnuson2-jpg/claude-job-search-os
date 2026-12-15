@@ -17,10 +17,19 @@ A number's kind is money ($), percent (%) or plain, and only like kinds are comp
 "80" never matches "80%". Precision comes from the digits written: decimals give 10^-d, an
 integer's trailing zeros give 10^t, scaled by a K or M suffix.
 
+SIGNS: a leading - or U+2212 is a minus sign (-5% is not 5%), unless a letter or digit
+stands right before it, in which case it joins two parts (2026-01-05, pre-5).
+
+BANDS: a hyphen pair is a band, and both ends are compared, when either end carries $, %,
+K or M (10-20%, $10-20K) or the joiner is an en dash (10–20). % and K/M carry to the left
+end, $ to the right. A bare hyphen pair (12-14) is a date as often as a band, so it stays
+skipped as joined and is counted in the summary.
+
 WHAT IT SKIPS, and counts as skipped (never silently dropped): calendar years written
 alone, numbers that are part of a date, id or hyphen-joined digit run (2026-01-05,
-20260101-000000), numbers glued to letters (v4, Q1, 9cc0de), and numbers after the
-words slide, page, step, row, column or section.
+20260101-000000), numbers glued to letters (v4, Q1, 9cc0de), numbers after the
+words slide, page, step, row, column or section, and list markers (a line starting
+"1." or "3)").
 
 The direction is downstream to deck only. A deck number the email never mentions is not a
 defect; an email number the deck does not support is.
@@ -49,8 +58,15 @@ from render_slides import slide_texts
 # decimals, optional K/M suffix or %. The lookarounds and the skip rules below decide
 # whether it is a quantity at all.
 NUMBER = re.compile(
+    r"(?:(?<![^\W_])(?P<sign>[-\u2212]))?"
     r"(?P<approx>~)?(?P<money>\$)?(?P<int>\d{1,3}(?:,\d{3})+|\d+)(?:\.(?P<dec>\d+))?"
     r"(?P<suffix>[KkMm](?![A-Za-z]))?(?P<pct>%)?"
+)
+# Two unsigned numbers joined by a hyphen or en dash, not part of a longer run.
+_BODY = r"~?\$?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[KkMm](?![A-Za-z]))?%?"
+BAND = re.compile(
+    rf"(?<![\w./:\-\u2013\u2212])(?P<lo>{_BODY})(?P<dash>[-\u2013])(?P<hi>{_BODY})"
+    r"(?![\w/:]|[-\u2013\u2212.]\d)"
 )
 REF_WORDS = ("slide", "slides", "page", "pages", "step", "steps", "row", "rows",
              "column", "columns", "section", "sections", "p.", "pp.")
@@ -58,6 +74,7 @@ SKIP_YEAR = "calendar year"
 SKIP_JOINED = "part of a date, id or digit run"
 SKIP_GLUED = "glued to letters"
 SKIP_REF = "a slide/page/step reference"
+SKIP_LIST = "a list marker"
 REL_TOL = 0.05
 
 
@@ -71,16 +88,21 @@ class Num:
     approx: bool = False   # written with a leading ~
 
 
-def _skip_reason(text: str, m: re.Match) -> str | None:
+def _skip_reason(text: str, m: re.Match, in_band: bool = False) -> str | None:
     s, e = m.start(), m.end()
     before = text[s - 1] if s > 0 else ""
     after = text[e] if e < len(text) else ""
     after2 = text[e + 1] if e + 1 < len(text) else ""
-    if before.isalpha() or before.isdigit() or after.isalpha() or after.isdigit():
-        return SKIP_GLUED
-    if (before in "-/:" and s > 1 and text[s - 2].isdigit()) or \
-            (after in "-/:" and after2.isalnum()):
-        return SKIP_JOINED
+    if not in_band:
+        if before.isalpha() or before.isdigit() or after.isalpha() or after.isdigit():
+            return SKIP_GLUED
+        if (before in "-/:\u2013" and s > 1 and text[s - 2].isdigit()) or \
+                (after in "-/:\u2013" and after2.isalnum()):
+            return SKIP_JOINED
+    bare = not any(m.group(g) for g in ("sign", "approx", "money", "dec", "suffix", "pct"))
+    if (bare and after != "" and after in ".)" and (after2 == "" or after2.isspace())
+            and text[text.rfind("\n", 0, s) + 1:s].strip() == ""):
+        return SKIP_LIST
     words = text[:s].split()
     if words and words[-1].lower().rstrip(".") in {w.rstrip(".") for w in REF_WORDS}:
         return SKIP_REF
@@ -91,17 +113,23 @@ def _skip_reason(text: str, m: re.Match) -> str | None:
     return None
 
 
-def _to_num(m: re.Match, line: int) -> Num:
+def _to_num(m: re.Match, line: int, carry: dict | None = None) -> Num:
+    carry = carry or {}
     digits = m.group("int").replace(",", "")
     dec = m.group("dec")
-    mult = {"k": 1e3, "m": 1e6}.get((m.group("suffix") or "").lower(), 1.0)
+    suffix = m.group("suffix") or carry.get("suffix") or ""
+    mult = {"k": 1e3, "m": 1e6}.get(suffix.lower(), 1.0)
     value = float(digits + ("." + dec if dec else "")) * mult
+    if m.group("sign"):
+        value = -value
     if dec:
         unit = 10.0 ** -len(dec)
     else:
         trailing = len(digits) - len(digits.rstrip("0"))
         unit = 10.0 ** trailing if digits.strip("0") else 1.0
-    kind = "percent" if m.group("pct") else "money" if m.group("money") else "plain"
+    pct = m.group("pct") or carry.get("pct")
+    money = m.group("money") or carry.get("money")
+    kind = "percent" if pct else "money" if money else "plain"
     return Num(m.group(0), value, kind, unit * mult, line, bool(m.group("approx")))
 
 
@@ -109,12 +137,21 @@ def extract(text: str) -> tuple[list[Num], dict[str, int]]:
     """Every quantity in `text`, and a count of what was skipped by reason."""
     nums: list[Num] = []
     skipped: dict[str, int] = {}
+    carry: dict[int, dict] = {}   # band end start offset -> units carried from the other end
+    for b in BAND.finditer(text):
+        lo, hi = NUMBER.fullmatch(b.group("lo")), NUMBER.fullmatch(b.group("hi"))
+        unit = any(x.group(g) for x in (lo, hi) for g in ("money", "suffix", "pct"))
+        if not (unit or b.group("dash") == "\u2013"):
+            continue
+        carry[b.start("lo")] = {"pct": hi.group("pct"), "suffix": hi.group("suffix")}
+        carry[b.start("hi")] = {"money": lo.group("money")}
     for m in NUMBER.finditer(text):
-        reason = _skip_reason(text, m)
+        in_band = m.start() in carry
+        reason = _skip_reason(text, m, in_band)
         if reason:
             skipped[reason] = skipped.get(reason, 0) + 1
             continue
-        nums.append(_to_num(m, text.count("\n", 0, m.start()) + 1))
+        nums.append(_to_num(m, text.count("\n", 0, m.start()) + 1, carry.get(m.start())))
     return nums, skipped
 
 

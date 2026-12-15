@@ -276,3 +276,118 @@ def test_script_entry_point_runs_main(tmp_path):
                           env={**os.environ, "PYTHONIOENCODING": "utf-8"})
     assert proc.returncode == 4
     assert "cannot read:" in proc.stderr
+
+
+# --- Review round 1 (S6d): signs, hyphen bands, list markers. Placeholder text only. ---
+
+# (text, value, kind)
+SIGN_ROWS = [
+    ("fell -5% here", -5.0, "percent"),
+    ("fell −5% here", -5.0, "percent"),
+    ("a -12 unit drop", -12.0, "plain"),
+    ("a -$4K loss", -4000.0, "money"),
+    ("(-3.5) net", -3.5, "plain"),
+]
+
+
+@pytest.mark.parametrize("text,value,kind", SIGN_ROWS)
+def test_leading_minus_is_a_sign(text, value, kind):
+    n = one(text)
+    assert (n.value, n.kind) == (pytest.approx(value), kind)
+
+
+# (downstream, deck, state)
+SIGN_CLASSIFY_ROWS = [
+    ("5%", "-5%", "missing"),
+    ("-5%", "5%", "missing"),
+    ("12", "-12", "missing"),
+    ("-12", "12", "missing"),
+    ("-5%", "-5%", "same"),
+    ("−5%", "-5%", "same"),
+    ("-$60K", "-$59.6K", "rounded"),
+]
+
+
+@pytest.mark.parametrize("text,deck,state", SIGN_CLASSIFY_ROWS)
+def test_sign_decides_agreement(text, deck, state):
+    assert deck_sync.classify(one(text), deck_sync.extract(deck)[0])[0] == state
+
+
+def test_codex_repro_signs_are_mismatches():
+    r = deck_sync.compare('<section class="slide"><p>Margin fell -5% and 12 units</p></section>',
+                          {"n.md": "Margin fell 5% and -12 units"})
+    assert r["counts"] == {"same": 0, "rounded": 0, "missing": 2}
+
+
+@pytest.mark.parametrize("text", ["on 2026-01-05 we", "pre-5 build", "run 20260101-000000 ok"])
+def test_hyphen_inside_a_run_is_not_a_sign(text):
+    assert all(n.value >= 0 for n in deck_sync.extract(text)[0])
+
+
+def test_two_negatives_in_a_range_sentence():
+    assert [n.value for n in deck_sync.extract("from -5 to -10 units")[0]] == [-5.0, -10.0]
+
+
+# (text, [(value, kind)]) -- a hyphen pair is a band when either end carries $, %, K or M,
+# or the joiner is an en dash. Both ends are compared; % and K/M carry left, $ carries right.
+BAND_ROWS = [
+    ("grew 10-20% a year", [(10.0, "percent"), (20.0, "percent")]),
+    ("costs $10-20K each", [(10000.0, "money"), (20000.0, "money")]),
+    ("costs $10-$20 each", [(10.0, "money"), (20.0, "money")]),
+    ("a 10–20 band", [(10.0, "plain"), (20.0, "plain")]),
+    ("a 1.5-2M lift", [(1500000.0, "plain"), (2000000.0, "plain")]),
+]
+
+
+@pytest.mark.parametrize("text,want", BAND_ROWS)
+def test_unit_or_en_dash_band_counts_both_ends(text, want):
+    nums, skipped = deck_sync.extract(text)
+    assert [(n.value, n.kind) for n in nums] == [(pytest.approx(v), k) for v, k in want]
+    assert deck_sync.SKIP_JOINED not in skipped
+
+
+def test_stale_band_is_listed():
+    deck = deck_sync.extract("15% to 25%")[0]
+    states = [deck_sync.classify(n, deck)[0] for n in deck_sync.extract("still 10-20%")[0]]
+    assert states == ["missing", "missing"]
+
+
+def test_year_band_with_en_dash_is_still_years():
+    nums, skipped = deck_sync.extract("over 2025–2026 the")
+    assert nums == [] and skipped.get(deck_sync.SKIP_YEAR) == 2
+
+
+def test_bare_hyphen_pair_stays_skipped_and_counted():
+    # "12-14" is a day as often as a band; without a unit it stays skipped, and the skip
+    # is counted in the summary line, never dropped.
+    nums, skipped = deck_sync.extract("on 12-14 we")
+    assert nums == [] and skipped.get(deck_sync.SKIP_JOINED) == 2
+
+
+def test_band_inside_a_longer_run_is_not_a_band():
+    nums, skipped = deck_sync.extract("id 10-20-30% x")
+    assert skipped.get(deck_sync.SKIP_JOINED, 0) >= 2
+
+
+# (text, quantities left, list markers skipped)
+LIST_ROWS = [
+    ("1. First point\n2. Second $5", ["$5"], 2),
+    ("  3) third item", [], 1),
+    ("12. twelfth", [], 1),
+    ("We had 3. Then more", ["3"], 0),
+    ("1.5 points up", ["1.5"], 0),
+    ("4.\n", [], 1),
+    ("5.Next", ["5"], 0),
+]
+
+
+@pytest.mark.parametrize("text,raws,markers", LIST_ROWS)
+def test_list_markers_are_not_quantities(text, raws, markers):
+    nums, skipped = deck_sync.extract(text)
+    assert [n.raw for n in nums] == raws
+    assert skipped.get(deck_sync.SKIP_LIST, 0) == markers
+
+
+def test_numbered_notes_match_cleanly():
+    r = deck_sync.compare(HTML, {"notes.md": "1. Reorder at 80.2%\n2. 373 stores"})
+    assert r["counts"] == {"same": 2, "rounded": 0, "missing": 0}
