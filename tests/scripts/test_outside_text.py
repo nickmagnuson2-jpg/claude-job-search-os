@@ -1636,3 +1636,25 @@ def test_partc_gmail_fetch_old_names_still_import(name):
 def test_partc_gmail_attachments_holds_no_second_filename_rule():
     src = (REPO / "tools" / "gmail_attachments.py").read_text(encoding="utf-8")
     assert "[^A-Za-z0-9._-]" not in src
+
+
+# The `is` test above cannot see WHERE a caller imports from: gmail_fetch re-exports the
+# same objects, so `from gmail_fetch import sanitize_text` passes it too. This table reads
+# each caller's source: every moved name comes from outside_text, none from gmail_fetch.
+_PARTC_IMPORTS = [
+    ("tools/calendar_fetch.py", {"sanitize_text"}),
+    ("tools/daily_stoic.py", {"sanitize_body"}),
+    ("tools/voice_extract.py", {"INJECTION_REGEX", "INVISIBLE_UNICODE_REGEX"}),
+    ("tools/gmail_attachments.py", {"safe_filename"}),
+]
+
+
+@pytest.mark.parametrize("path,names", _PARTC_IMPORTS, ids=[r[0] for r in _PARTC_IMPORTS])
+def test_partc_callers_import_moved_names_from_outside_text(path, names):
+    tree = ast.parse((REPO / path).read_text(encoding="utf-8"))
+    by_module = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            by_module.setdefault(node.module, set()).update(a.name for a in node.names)
+    assert names <= by_module.get("outside_text", set())
+    assert not names & by_module.get("gmail_fetch", set())
