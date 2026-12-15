@@ -41,6 +41,13 @@ The model being scored does not get to score itself.
 CLI:
   frame_write.py set    --frame <path> --expect-version N --field k=v [--field k=v ...]
   frame_write.py patch  --frame <path> --expect-version N --json <file|->
+
+  Any value holding `$` goes by --json from a QUOTED heredoc, never by --field:
+    frame_write.py patch --frame <path> --expect-version N --json - <<'EOF'
+    {"closure": "a budget of $40K-$90K a year"}
+    EOF
+  Inside double quotes the shell expands "$40K-$90K" to "K-K" and "$0" to "/bin/zsh"
+  before this script runs; those expanded spellings are refused.
   frame_write.py lock   --frame <path> --expect-version N --will-be-probed "<text>"
   frame_write.py append --frame <path> --expect-version N --list proposals --json <file|->
   frame_write.py answers-metrics --answers <path>          # derived metrics, read-only
@@ -82,6 +89,46 @@ REPO = Path(__file__).resolve().parents[1]
 # suite, which writes to pytest tmp dirs, able to run at all).
 CANONICAL_DIR = "output"
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
+
+# SHELL EXPANSION. A value typed inside double quotes on the command line reaches this
+# script AFTER the shell expanded every `$`: "$40K-$90K" arrives as "K-K" ($1 and $2 are
+# empty), "$0" as "/bin/zsh" (or "-zsh" in a login shell), "$SHELL" as "/bin/zsh". The
+# writer is the first place the damage is visible, so it refuses here. Values damaged
+# this way have reached stored frames before.
+# The spellings are the EXPANDED results only; the literal "$40K-$90K", "$0" and
+# "$SHELL" pass. Replayed over every stored frame before wiring: the only matches were
+# values already known to be damaged.
+# This is the single definition; nothing else in tools/ carries a copy.
+SHELL_EXPANSION_RE = re.compile(
+    r"(?<![\w$])K-K(?![\w-])"                         # "$40K-$90K"
+    r"|(?<![\w/.-])/bin/(?:zsh|bash)(?![\w/-])"       # "$0", "$SHELL" non-interactive
+    r"|(?<![\w/-])-(?:zsh|bash)(?![\w-])"             # "$0" in a login shell
+)
+
+
+def refuse_shell_expansion(label: str, value) -> None:
+    """Refuse caller input in which the shell already expanded a `$`.
+
+    Walks every string leaf of `value` (a str, or parsed JSON). Checks the CALLER'S
+    INPUT only, never the stored frame, so an older damaged value cannot block the
+    write that repairs it.
+    """
+    def walk(v, where):
+        if isinstance(v, str):
+            m = SHELL_EXPANSION_RE.search(v)
+            if m:
+                die(f"REFUSED: {where} contains {m.group(0)!r}, which is what the shell "
+                    "leaves after expanding a `$` (\"$40K-$90K\" -> \"K-K\", \"$0\" -> "
+                    "\"/bin/zsh\"). Pass the value by --json file written from a quoted "
+                    "heredoc (<<'EOF') so the shell does not touch it. Nothing was written.",
+                    field=where, match=m.group(0))
+        elif isinstance(v, dict):
+            for k, x in v.items():
+                walk(x, f"{where}.{k}")
+        elif isinstance(v, list):
+            for i, x in enumerate(v):
+                walk(x, f"{where}[{i}]")
+    walk(value, label)
 
 
 def enforce_canonical_location(frame_path: Path) -> None:
@@ -850,6 +897,8 @@ def main(argv=None):
         out(init_frame(Path(a.frame), a.engagement, a.today))
 
     if a.cmd == "answers-add":
+        refuse_shell_expansion("--asked", a.asked)
+        refuse_shell_expansion("--answer", a.answer)
         out(answers_add(Path(a.answers), Path(a.frame), a.segment, a.question_id,
                         a.asked, a.answer, a.answered_at))
 
@@ -863,6 +912,9 @@ def main(argv=None):
              "locked": d.get("locked"), "engagement": d.get("engagement"),
              "run_status": d.get("status")})
 
+    if getattr(a, "unlock", None):
+        refuse_shell_expansion("--unlock", a.unlock)
+
     frame_path = Path(a.frame)
     current = load_frame(frame_path)
     new = dict(current)
@@ -874,6 +926,7 @@ def main(argv=None):
             if "=" not in f:
                 die(f"--field must be k=v, got {f!r}")
             k, v = f.split("=", 1)
+            refuse_shell_expansion(k, v)
             if k.split(".")[0] in DERIVED_FIELDS:
                 die(f"`{k}` is DERIVED and cannot be set by a caller. "
                     "The model being scored does not get to score itself.")
@@ -887,6 +940,8 @@ def main(argv=None):
             die(f"--json did not parse: {exc}")
         if not isinstance(payload, dict):
             die("patch payload must be an object")
+        for k, v in payload.items():
+            refuse_shell_expansion(k, v)
         # Compare on the DOTTED ROOT, exactly as `set` does. An exact-key test let
         # {"checks_fired.F5": ...} straight past the guard, because set_dotted then
         # nests it under the derived field regardless. It happened to be caught
@@ -912,6 +967,7 @@ def main(argv=None):
             die("REFUSED: this frame is already locked; its pre-room prediction is "
                 "write-once and cannot be re-stamped, with or without --unlock. "
                 "Nothing was written.")
+        refuse_shell_expansion("--will-be-probed", a.will_be_probed)
         a.segment = "LOCK"
         new["locked"] = True
         new["locked_at"] = a.today
@@ -927,6 +983,7 @@ def main(argv=None):
         # whose artifact already shipped cannot honestly claim one. This records the fact
         # instead, which is what F9 needs a baseline for and what separates
         # post-delivery authoring from backfill.
+        refuse_shell_expansion("--basis", a.basis)
         if a.retrospective and not a.basis.strip():
             die("--retrospective requires --basis: how the delivered version was "
                 "determined. Without it the number is a guess with the authority of "
@@ -961,6 +1018,7 @@ def main(argv=None):
             item = json.loads(raw)
         except Exception as exc:
             die(f"--json did not parse: {exc}")
+        refuse_shell_expansion(a.list, item)
         cur = new.get(a.list)
         if cur is None:
             cur = []

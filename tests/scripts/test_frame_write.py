@@ -984,3 +984,173 @@ def test_missing_pyyaml_prints_the_install_hint_and_exits_3(tmp_path):
                        env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONPATH": str(tmp_path)})
     assert r.returncode == 3
     assert r.stdout == '{"status": "error", "message": "PyYAML required: pip install pyyaml"}\n'
+
+
+# ------------------------------------------------------------- shell expansion
+# A value typed as "$40K-$90K" or "$0" inside double quotes reaches the writer AFTER the
+# shell expanded it: "K-K", "/bin/zsh", "-zsh". The writer is the first place the
+# damaged value is visible, so it refuses there. Values damaged this way have
+# reached stored frames before.
+
+EXPANDED = [
+    ("dollar_range_both_args", "a budget of K-K a year"),
+    ("dollar_range_at_start", "K-K is the budget"),
+    ("dollar_range_at_end", "the range is K-K"),
+    ("dollar_zero_noninteractive_zsh", "sets the fee at /bin/zsh"),
+    ("dollar_zero_noninteractive_bash", "sets the fee at /bin/bash"),
+    ("dollar_zero_login_zsh", "sets the fee at -zsh"),
+    ("dollar_zero_login_bash", "sets the fee at -bash"),
+    ("dollar_zero_alone_zsh", "/bin/zsh"),
+    ("dollar_zero_alone_login", "-zsh"),
+    ("dollar_zero_parenthesised", "a cost of (/bin/zsh)"),
+]
+
+LITERAL_OK = [
+    ("literal_dollar_range", "a budget of $40K-$90K a year"),
+    ("literal_dollar_zero", "sets the fee at $0"),
+    ("literal_dollar_shell", "the value of $SHELL"),
+    ("prose_zsh", "the zsh shell expands dollars"),
+    ("prose_bash", "a bash script"),
+    ("real_other_path", "run /usr/local/bin/python3"),
+    ("kk_inside_word", "the OK-Ks were filed"),
+    ("kk_with_digits", "40K-90K a year"),
+    ("hyphenated_word", "zsh-compatible and bash-like"),
+    ("flag_like_word", "pass --zsh-mode"),
+    ("oh_my_zsh", "install oh-my-zsh first"),
+    ("use_bash", "use-bash is the default"),
+    ("path_suffix_zsh", "see /opt/homebrew/bin/zsh-completions"),
+    ("longer_path_zsh", "the shell at /usr/local/bin/zsh"),
+    ("empty", ""),
+]
+
+
+def _set(f, value, field="closure"):
+    return run("set", "--frame", f, "--expect-version", 1, "--field", f"{field}={value}")
+
+
+def _json_file(tmp_path, payload):
+    p = tmp_path / "payload.json"
+    p.write_text(json.dumps(payload), encoding="utf-8")
+    return p
+
+
+@pytest.mark.parametrize("name,value", EXPANDED, ids=[n for n, _ in EXPANDED])
+def test_set_refuses_an_expanded_value_and_writes_nothing(tmp_path, name, value):
+    f = frame(tmp_path)
+    before = md5(f)
+    code, res = _set(f, value)
+    assert code != 0, res
+    assert res["status"] == "error"
+    assert "shell" in res["message"].lower() and "--json" in res["message"], res
+    assert "closure" in res["message"], "the refusal names the field"
+    assert md5(f) == before
+    assert not (tmp_path / "frame.v1.yaml").exists()
+
+
+@pytest.mark.parametrize("name,value", LITERAL_OK, ids=[n for n, _ in LITERAL_OK])
+def test_set_accepts_a_literal_or_ordinary_value(tmp_path, name, value):
+    f = frame(tmp_path)
+    code, res = _set(f, value)
+    assert code == 0, res
+    assert yaml.safe_load(f.read_text())["closure"] == value
+
+
+@pytest.mark.parametrize("payload", [
+    {"closure": "a budget of K-K a year"},
+    {"d1": {"problem_statement": "a fee of /bin/zsh"}},
+    {"facts": {"f2": {"text": "fee of -zsh", "tier": "A", "first_seen": 1}}},
+    {"exclusions": [{"element": "x", "reason": "costs K-K"}]},
+], ids=["top", "nested_map", "deep_map", "inside_list"])
+def test_patch_refuses_an_expanded_value_at_any_depth(tmp_path, payload):
+    f = frame(tmp_path)
+    before = md5(f)
+    code, res = run("patch", "--frame", f, "--expect-version", 1,
+                    "--json", _json_file(tmp_path, payload))
+    assert code != 0, res
+    assert "--json" in res["message"]
+    assert md5(f) == before
+
+
+def test_patch_accepts_literal_dollars(tmp_path):
+    f = frame(tmp_path)
+    code, res = run("patch", "--frame", f, "--expect-version", 1, "--json",
+                    _json_file(tmp_path, {"closure": "a budget of $40K-$90K a year, fee $0"}))
+    assert code == 0, res
+
+
+@pytest.mark.parametrize("item", [
+    {"element": "x", "reason": "fee /bin/bash"},
+    [{"element": "x", "reason": "fine"}, {"element": "y", "reason": "budget K-K"}],
+], ids=["one_item", "second_of_list"])
+def test_append_refuses_an_expanded_value(tmp_path, item):
+    f = frame(tmp_path)
+    before = md5(f)
+    code, res = run("append", "--frame", f, "--expect-version", 1, "--list", "exclusions",
+                    "--json", _json_file(tmp_path, item))
+    assert code != 0, res
+    assert md5(f) == before
+
+
+def test_lock_refuses_an_expanded_prediction(tmp_path):
+    f = frame(tmp_path)
+    before = md5(f)
+    code, res = run("lock", "--frame", f, "--expect-version", 1, "--today", "2026-01-01",
+                    "--will-be-probed", "whether K-K holds")
+    assert code != 0, res
+    assert md5(f) == before
+
+
+def test_record_delivery_refuses_an_expanded_basis(tmp_path):
+    f = frame(tmp_path)
+    before = md5(f)
+    code, res = run("record-delivery", "--frame", f, "--expect-version", 1,
+                    "--delivered-version", 1, "--at", "2026-01-01", "--retrospective",
+                    "--basis", "sent at /bin/zsh")
+    assert code != 0, res
+    assert md5(f) == before
+
+
+def test_unlock_refuses_an_expanded_reason(tmp_path):
+    data = dict(MINIMAL, locked=True)
+    f = frame(tmp_path, data)
+    before = md5(f)
+    code, res = run("set", "--frame", f, "--expect-version", 1, "--unlock", "cost -zsh",
+                    "--field", "closure=fine")
+    assert code != 0, res
+    assert "shell" in res["message"].lower(), res
+    assert md5(f) == before
+
+
+@pytest.mark.parametrize("flag", ["--asked", "--answer"])
+def test_answers_add_refuses_an_expanded_value(tmp_path, flag):
+    f = frame(tmp_path)
+    a = tmp_path / "answers.yaml"
+    args = {"--asked": "Which range?", "--answer": "the $40K-$90K one"}
+    args[flag] = "the K-K one"
+    code, res = run("answers-add", "--answers", a, "--frame", f, "--segment", "A",
+                    "--question-id", "q1", "--asked", args["--asked"],
+                    "--answer", args["--answer"], "--answered-at", "2026-01-01")
+    assert code != 0, res
+    assert not a.exists()
+
+
+def test_an_old_damaged_value_does_not_block_an_unrelated_write(tmp_path):
+    # Only the caller's input is checked. A frame that already holds damage (as stored
+    # frames have) must still accept the write that repairs or works around it.
+    f = frame(tmp_path, dict(MINIMAL, closure="old K-K damage"))
+    code, res = _set(f, "repaired $40K-$90K", field="closure")
+    assert code == 0, res
+
+
+def test_the_pattern_is_defined_once():
+    src = SCRIPT.read_text(encoding="utf-8")
+    assert src.count("re.compile(") >= 1
+    assert src.count("SHELL_EXPANSION_RE = ") == 1
+    others = [p for p in (REPO / "tools").glob("*.py")
+              if p.name != "frame_write.py" and "K-K" in p.read_text(encoding="utf-8")]
+    assert others == [], f"a second copy of the shell-expansion pattern: {others}"
+
+
+def test_docstring_examples_pass_values_by_json_file():
+    doc = SCRIPT.read_text(encoding="utf-8").split('"""')[1]
+    assert "<<'EOF'" in doc, "the CLI help shows a quoted heredoc for values with $"
