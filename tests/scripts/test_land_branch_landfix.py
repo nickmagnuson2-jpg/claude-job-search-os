@@ -65,6 +65,15 @@ def _judge(m: Path, act) -> list[str]:
     return lb.snapshot_changes(before, lb.data_snapshot(m), m, saved)
 
 
+def _swap_rows(text: str, a: str, b: str) -> str:
+    """The ledger with the two table rows naming a and b exchanged, every other line kept."""
+    lines = text.splitlines(keepends=True)
+    i = next(n for n, ln in enumerate(lines) if ln.startswith("|") and a in ln)
+    j = next(n for n, ln in enumerate(lines) if ln.startswith("|") and b in ln)
+    lines[i], lines[j] = lines[j], lines[i]
+    return "".join(lines)
+
+
 def _rewrite(rel, fn):
     def act(m):
         p = m / rel
@@ -114,6 +123,13 @@ REFUSES = [
         "|---|---|---|---|---|---|---|\n",
         "|---|---|---|---|---|---|---|\n| 2026-12-15 | t.py | new thing | x | 3 | x | friction |\n"))),
     ("friction marker removed", FL, _rewrite(FL, lambda t: t.replace("## Entries", "## E"))),
+    # Codex r1 F3: the writer keeps the old rows' order; only a bumped row moves to the top.
+    ("friction two old rows swapped", FL, _rewrite(FL, lambda t: _swap_rows(t, "tool_a.py", "tool_c.py"))),
+    # Grok r1 F1: bytes read_ledger drops (header, separator, the gap after the marker).
+    ("friction header edited", FL, _rewrite(FL, lambda t: t.replace("| Kind |", "| Type |", 1))),
+    ("friction separator edited", FL,
+     _rewrite(FL, lambda t: t.replace("|---|---|---|---|---|---|---|", "|--|---|---|---|---|---|---|", 1))),
+    ("friction gap after marker", FL, _rewrite(FL, lambda t: t.replace("## Entries\n", "## Entries\n\n\n", 1))),
     ("friction log deleted", FL, lambda m: (m / FL).unlink()),
 ]
 

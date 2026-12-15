@@ -116,3 +116,77 @@ def test_one_definition_of_the_global_option_skip():
     assert '"--git-dir", "--work-tree")' not in code and "while g < len(rest)" not in code
     lib = (TOOLS / "shell_writes.py").read_text()
     assert lib.count("def git_subcommand(") == 1
+
+
+# ---- Codex r1 F1 / Grok r1 F2 (org ruling 2026-12-15): `--output` on a read-listed git command
+# is a write to its value, judged by the normal target rules: a guard target blocks, a known
+# non-guard target passes. -O / --open-files-in-pager run a program, so a script carrying one
+# is judged as running an unknown program.
+_NG = "/private/tmp/s14-out.txt"
+PREFIXES = {
+    "plain": "",
+    "--no-pager": "'--no-pager'",
+    "-P": "'-P'",
+    "-C literal": "'-C', '.'",
+    "-c color.ui=never": "'-c', 'color.ui=never'",
+}
+OUTPUT_FORMS = {"glued": lambda t: f"'--output={t}'", "separate": lambda t: f"'--output', '{t}'"}
+
+
+def _out_script(globals_: str, sub: str, out: str) -> str:
+    items = ", ".join(x for x in ["'git'", globals_, f"'{sub}'", out, "'HEAD'"] if x)
+    return (f"python3 - <<'PY'\nimport os, subprocess\n"
+            f"subprocess.run([{items}])\nopen('/private/tmp/o.json', 'w')\nPY")
+
+
+OUTPUT_ROWS = [(p, s, f) for p in PREFIXES for s in ("show", "log", "diff") for f in OUTPUT_FORMS]
+
+
+@pytest.mark.parametrize("prefix,sub,form", OUTPUT_ROWS)
+def test_a_script_git_output_to_a_guard_blocks(prefix, sub, form):
+    code, _ = _bash(_out_script(PREFIXES[prefix], sub, OUTPUT_FORMS[form](_G)))
+    assert code == 2, (prefix, sub, form)
+
+
+@pytest.mark.parametrize("prefix,sub,form", OUTPUT_ROWS)
+def test_a_script_git_output_to_a_non_guard_still_passes(prefix, sub, form):
+    code, err = _bash(_out_script(PREFIXES[prefix], sub, OUTPUT_FORMS[form](_NG)))
+    assert code == 0, (prefix, sub, form, err)
+
+
+def test_a_script_git_output_resolves_against_dash_c():
+    """`git -C tools diff --output=check_public_pii.py` writes tools/check_public_pii.py."""
+    code, _ = _bash(_out_script("'-C', 'tools'", "diff", "'--output=check_public_pii.py'"))
+    assert code == 2
+
+
+@pytest.mark.parametrize("opt", ["'-Ocat'", "'-O', 'cat'", "'--open-files-in-pager=cat'",
+                                 "'--open-files-in-pager'"])
+def test_a_script_git_grep_that_opens_a_pager_program_blocks(opt):
+    code, _ = _bash(_out_script("", "grep", f"{opt}, 'needle'"))
+    assert code == 2, opt
+
+
+BASH_OUTPUT = [f"git {g}{sub} {o}" for g in ("", "--no-pager ", "-C . ", "-c color.ui=never ")
+               for sub in ("show", "log -1", "diff")
+               for o in (f"--output={_G}", f"--output {_G}")]
+
+
+@pytest.mark.parametrize("cmd", BASH_OUTPUT)
+def test_a_bash_git_output_to_a_guard_blocks(cmd):
+    assert _bash(cmd)[0] == 2, cmd
+
+
+@pytest.mark.parametrize("cmd", [c.replace(_G, _NG) for c in BASH_OUTPUT]
+                         + ["git -C tools log -1 --output=/private/tmp/s14-out.txt"])
+def test_a_bash_git_output_to_a_non_guard_passes(cmd):
+    assert _bash(cmd)[0] == 0, cmd
+
+
+def test_a_bash_git_output_resolves_against_dash_c():
+    assert _bash("git -C tools diff --output=check_public_pii.py")[0] == 2
+
+
+def test_after_a_double_dash_output_is_a_pathspec_not_an_option():
+    code, err = _bash(_out_script("", "log", f"'--', '--output={_G}'"))
+    assert code == 0, err

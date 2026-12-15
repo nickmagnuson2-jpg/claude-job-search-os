@@ -718,6 +718,23 @@ def test_start_count_twice_is_refused_and_the_file_unchanged(bare):
     assert _bare_text(bare) == once
 
 
+@pytest.mark.parametrize("present", [
+    "  promoted: skill, 2026-11-01",
+    '  reopen_gate: "REOPEN on the 2nd fire"',
+    "  reopen_at: 2",
+])
+def test_start_count_refuses_a_file_that_has_another_counting_key(mem, present):
+    """Grok r1 F3, org ruling: fail closed. A file with promoted, reopen_gate or reopen_at but
+    no occurrences is refused, and its existing value is never overwritten."""
+    f = mem / "feedback_bare_rule.md"
+    f.write_text(BARE.replace("  last_cited:", present + "\n  last_cited:"), encoding="utf-8")
+    before = f.read_text(encoding="utf-8")
+    rc, out, p = run(START, mem)
+    assert rc == 1 and out["action"] == "refused", p.stdout + p.stderr
+    assert present.split(":")[0].strip() in out["reasons"][0]
+    assert f.read_text(encoding="utf-8") == before
+
+
 def test_start_count_on_a_file_that_already_counts_is_refused(mem):
     before = text(mem)
     rc, out, _ = run(["start-count", "feedback_example_rule.md", "--promoted", "no",
