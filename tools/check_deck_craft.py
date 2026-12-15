@@ -1040,6 +1040,14 @@ def _verb_forms():
 
 
 VERB_FORMS = _verb_forms()
+# A finding needs a finite verb. An -ing form alone ("Raising uptime on Line C") is a
+# topic, so it does not count; a base that ends in -ing ("bring") still does.
+FINITE_VERBS = frozenset(w for w in VERB_FORMS
+                         if not w.endswith("ing") or w in _VERB_BASES) - {"being"}
+# A title that opens on one of these is a yes/no question ("Should the plant add a
+# shift"), not a finding.
+QUESTION_OPENERS = frozenset("""is are was were do does did can could should will would
+has have had may might must shall""".split())
 # A title that only names a section is a divider, not a page that owes a claim.
 DIVIDER_TITLES = frozenset({"appendix", "backup", "agenda", "contents", "questions",
                             "thank you", "q&a", "next steps", "annex"})
@@ -1066,7 +1074,11 @@ def _pseudo_cleft(words):
 
 
 def check_b12(slides):
-    """Each lede is a claim: it has a verb, and it does not open on a question word."""
+    """Each lede is a claim: a subject, then a finite verb; it does not open on a
+    question word. The first word is the subject's place, so a verb there with no
+    verb after it is a label ("Plan for the next quarter"), not a finding. A word
+    that is both noun and verb later in the title ("shift") still counts as a verb:
+    the list can miss a label, it cannot invent one."""
     seen, bad = 0, []
     for i, s in enumerate(slides, 1):
         for lede in _ledes(s):
@@ -1077,7 +1089,10 @@ def check_b12(slides):
             if words and words[0] in TOPIC_OPENERS and not _pseudo_cleft(words):
                 bad.append("page " + str(i) + ": opens on '" + words[0]
                            + "', a topic, not a finding: " + lede)
-            elif not any(w in VERB_FORMS for w in words):
+            elif words and words[0] in QUESTION_OPENERS:
+                bad.append("page " + str(i) + ": opens on '" + words[0]
+                           + "', a question, not a finding: " + lede)
+            elif not any(w in FINITE_VERBS for w in words[1:]):
                 bad.append("page " + str(i) + ": no verb, a label, not a claim: " + lede)
     if not seen:
         return Result("B12", CANNOT_RUN, "no lede on any page (looked for class in "
@@ -1202,16 +1217,19 @@ def _bracketed(text, pos):
     return text.count("(", 0, pos) > text.count(")", 0, pos)
 
 
-def _time_axis(pages, time_unit=None):
-    lead = {}
-    for i, text in pages:
-        for m in _MONEY_TIME_RE.finditer(text):
-            if _bracketed(text, m.start()):
-                continue
-            u = _TIME_UNITS[m.group(2).lower()]
-            lead.setdefault(u, []).append("page " + str(i) + ": " + m.group(0))
-    if time_unit:
-        want = _TIME_UNITS.get(time_unit.lower(), time_unit.lower())
+# A count over time: "1,340 crates a month", "310 crates per week". The noun keys the
+# comparison: crates a month are compared with crates a year, never with shifts a day.
+# A noun that is itself a span of time ("5 days a week") is a schedule, not a quantity.
+_COUNT_TIME_RE = re.compile(
+    r"(?<![\$\d.,A-Za-z])(\d[\d,]*(?:\.\d+)?\s?[KMB]?)\s+([a-z]+)(?:\s+[a-z]+)?"
+    r"\s*(?:,\s*)?(?:a|an|per|each|/)\s*(month|mo|year|yr|week|wk|quarter|day)\b",
+    re.IGNORECASE)
+_SPAN_NOUNS = frozenset("""day days week weeks month months year years quarter quarters
+hour hours minute minutes hr hrs min mins time times a an per each""".split())
+
+
+def _odd_units(lead, want=None):
+    if want:
         return [o + " leads in " + u + "s; the brief's unit is " + want
                 for u, offs in sorted(lead.items()) if u != want for o in offs]
     if len(lead) < 2:
@@ -1221,8 +1239,47 @@ def _time_axis(pages, time_unit=None):
             + main + "s" for u, offs in sorted(lead.items()) if u != main for o in offs]
 
 
+def _time_axis(pages, time_unit=None):
+    lead, counts = {}, {}
+    for i, text in pages:
+        for m in _MONEY_TIME_RE.finditer(text):
+            if _bracketed(text, m.start()):
+                continue
+            u = _TIME_UNITS[m.group(2).lower()]
+            lead.setdefault(u, []).append("page " + str(i) + ": " + m.group(0))
+        for m in _COUNT_TIME_RE.finditer(text):
+            noun = m.group(2).lower()
+            if noun in _SPAN_NOUNS or _bracketed(text, m.start()):
+                continue
+            u = _TIME_UNITS[m.group(3).lower()]
+            counts.setdefault(_stem(noun), {}).setdefault(u, []).append(
+                "page " + str(i) + ": " + m.group(0))
+    want = _TIME_UNITS.get(time_unit.lower(), time_unit.lower()) if time_unit else None
+    # The brief's unit governs the dollar answers; counts need only agree with each other.
+    return _odd_units(lead, want) + [o for _, c in sorted(counts.items())
+                                     for o in _odd_units(c)]
+
+
+_SCALE = {"": 1, "K": 10 ** 3, "M": 10 ** 6, "B": 10 ** 9}
+# A dollar value, scaled: "$1,340", "$52.1K", "$1.5M". Counts and dollars are kept
+# apart, so "$1,340" never meets "1,341 crates".
+_MONEY_VAL_RE = re.compile(r"\$\s?(\d[\d,]*(?:\.\d+)?)(?:\s?([KMB])\b)?")
+
+
+def _near(where, label):
+    vals = sorted(where)
+    out = []
+    for a, b in zip(vals, vals[1:]):
+        if (b - a) / b <= ROUNDING_TOL:
+            out.append(label(a) + " (pages " + ", ".join(map(str, sorted(where[a])))
+                       + ") and " + label(b) + " (pages "
+                       + ", ".join(map(str, sorted(where[b])))
+                       + "): one quantity printed two ways?")
+    return out
+
+
 def _rounding_axis(pages):
-    where = {}
+    where, money = {}, {}
     for i, text in pages:
         for m in _INT_RE.finditer(text):
             raw = m.group(1)
@@ -1231,15 +1288,12 @@ def _rounding_axis(pages):
             v = int(raw.replace(",", ""))
             if v >= ROUNDING_MIN:
                 where.setdefault(v, set()).add(i)
-    vals = sorted(where)
-    out = []
-    for a, b in zip(vals, vals[1:]):
-        if (b - a) / b <= ROUNDING_TOL:
-            out.append(str(a) + " (pages " + ", ".join(map(str, sorted(where[a])))
-                       + ") and " + str(b) + " (pages "
-                       + ", ".join(map(str, sorted(where[b])))
-                       + "): one quantity printed two ways?")
-    return out
+        for m in _MONEY_VAL_RE.finditer(text):
+            v = round(float(m.group(1).replace(",", "")) * _SCALE[m.group(2) or ""], 2)
+            if v >= ROUNDING_MIN:
+                money.setdefault(v, set()).add(i)
+    return (_near(where, str)
+            + _near(money, lambda v: "$" + format(v, ",.2f").rstrip("0").rstrip(".")))
 
 
 def _threshold_kind(val):
@@ -1332,6 +1386,18 @@ def _content_words(text):
             if len(w) >= 3 and w not in _STOP and w not in _SHORT_STOP}
 
 
+# A dollar figure LEADS a title when it sits in the title's first clause: before any
+# comma, semicolon or dash. "Line C is worth $9K a month, from a second shift" leads;
+# "Line C should run a second shift, worth $9K a month" trails. A thousands comma
+# ("1,340") is not a break.
+_CLAUSE_BREAK = re.compile(r",(?!\d)|;|\s[–—-]\s")
+
+
+def _in_first_clause(title, pos):
+    br = _CLAUSE_BREAK.search(title)
+    return br is None or pos < br.start()
+
+
 def check_e11(slides, brief_questions=None, time_unit=None):
     titles = [(i, t) for i, s in enumerate(slides, 1) for t in _ledes(s)]
     if not brief_questions:
@@ -1348,19 +1414,27 @@ def check_e11(slides, brief_questions=None, time_unit=None):
             bad.append("no title answers: " + q)
     money_asked = any(_MONEY_ASK.search(q) for q in brief_questions)
     money = [(i, t) for i, t in titles if re.search(r"\$\d", t)]
+    unit_unknown = False
     if money_asked and not money:
         bad.append("the brief asks for money and no title carries a dollar figure")
-    elif money_asked and time_unit:
+    elif money_asked and not time_unit:
+        unit_unknown = True
+    elif money_asked:
         want = _TIME_UNITS.get(time_unit.lower(), time_unit.lower())
         ok = [(i, t) for i, t in money
               if any(_TIME_UNITS[m.group(2).lower()] == want and not _bracketed(t, m.start())
+                     and _in_first_clause(t, m.start())
                      for m in _MONEY_TIME_RE.finditer(t))]
         if not ok:
             bad.append("no title leads with a dollar figure " + "a " + want
-                       + " (the brief's unit); titles with dollars: "
+                       + " (the brief's unit) in its first clause; titles with dollars: "
                        + "; ".join("page " + str(i) + ": " + t for i, t in money))
     if bad:
         return Result("E11", FAIL, str(len(bad)) + " brief check(s) the titles miss", bad)
+    if unit_unknown:
+        return Result("E11", CANNOT_RUN, "the brief asks for money and no time unit was "
+                      "given (--time-unit), so 'a title leads with a dollar figure in the "
+                      "brief's unit' cannot be tested; every question has a title")
     return Result("E11", PASS, "every one of " + str(len(brief_questions)) + " brief "
                   "questions has a title"
                   + (", and a title leads with a dollar figure" if money_asked else

@@ -1736,6 +1736,16 @@ B12_ROWS = [
     ("topic: how", "How fast the line can grow", cdc.FAIL),
     ("question: what is", "What is the plan", cdc.FAIL),
     ("unfilled placeholder", "⟨GOVERNING THOUGHT: one sentence⟩", cdc.FAIL),
+    # Round-1 review: a verb-list word as the head noun, a gerund topic, and a yes/no
+    # question each carried a verb form and passed.
+    ("label: verb-list noun opens it", "Plan for the next quarter", cdc.FAIL),
+    ("topic: gerund", "Raising press uptime on Line C", cdc.FAIL),
+    ("question: should", "Should the plant add a shift", cdc.FAIL),
+    ("question: does", "Does Line C cover its cost", cdc.FAIL),
+    ("verb-list word first, no verb after", "Expand the press floor", cdc.FAIL),
+    ("gerund subject, finite verb", "Adding a shift lifts output 12%", cdc.PASS),
+    ("base verb that ends in -ing", "New molds bring scrap down", cdc.PASS),
+    ("verb-list noun as subject", "Plan costs rose in March", cdc.PASS),
 ]
 
 
@@ -1819,7 +1829,28 @@ C16_ROWS = [
     ("rounding: far apart", ["<p>470 units</p>", "<p>610 units</p>"], None, cdc.PASS, ""),
     ("rounding: line references", ["<p>See L867, L868, L869.</p>"], None, cdc.PASS, ""),
     ("rounding: years", ["<p>From 2025 to 2026.</p>"], None, cdc.PASS, ""),
-    ("rounding: money", ["<p>$470 and $471</p>"], None, cdc.PASS, ""),
+    # Money is one quantity printed two ways too (round-1 review: this row was a PASS).
+    ("rounding: money off by one",
+     ["<p>Line C saves $1,340 a month</p>", "<p>Line C saves $1,341 a month</p>"], None,
+     cdc.FAIL, "rounding"),
+    ("rounding: money in K", ["<p>$52K</p>", "<p>$52.1K</p>"], None, cdc.FAIL, "rounding"),
+    ("rounding: money far apart", ["<p>$52K</p>", "<p>$61K</p>"], None, cdc.PASS, ""),
+    ("rounding: one value, two spellings", ["<p>$1.5M</p>", "<p>$1,500,000</p>"], None,
+     cdc.PASS, ""),
+    ("rounding: money and a count do not meet", ["<p>$1,340</p>", "<p>1,341 crates</p>"],
+     None, cdc.PASS, ""),
+    # time axis, non-money (round-1 review: counts in two time units passed)
+    ("time: counts lead in two units",
+     ["<p>1,340 crates a month</p>", "<p>16,100 crates a year</p>"], None, cdc.FAIL, "time"),
+    ("time: counts, per spelling",
+     ["<p>310 crates per week</p>", "<p>1,340 crates per month</p>"], None, cdc.FAIL,
+     "time"),
+    ("time: count, other unit in brackets", ["<p>1,340 crates a month (16,100 a year)</p>"],
+     None, cdc.PASS, ""),
+    ("time: different things, different units",
+     ["<p>2 shifts a day</p>", "<p>1,340 crates a month</p>"], None, cdc.PASS, ""),
+    ("time: a schedule, not a quantity", ["<p>5 days a week</p>", "<p>20 days a month</p>"],
+     None, cdc.PASS, ""),
     # threshold axis
     ("threshold: per-unit money beside a rate",
      ["<p>Reorder if cost exceeds $13 per bin.</p>", "<p>Halt under 17.4%.</p>"], None,
@@ -1880,6 +1911,23 @@ E11_ROWS = [
      ["Format D labeling puts the tag beside the output count"], None, cdc.PASS),
     ("one shared word answers", ["Which label format?"],
      ["Format D puts the tag beside the output count"], None, cdc.PASS),
+    # Round-1 review: the dollar figure must LEAD (sit in the title's first clause),
+    # and without --time-unit the money half cannot run.
+    ("money asked, figure after a comma", ["What is Line C worth?"],
+     ["Line C should run a second shift, worth $9K a month"], "month", cdc.FAIL),
+    ("money asked, figure after a dash", ["What is Line C worth?"],
+     ["Line C should run a second shift – $9K a month"], "month", cdc.FAIL),
+    ("money asked, figure after a semicolon", ["What is Line C worth?"],
+     ["Line C should run a second shift; $9K a month"], "month", cdc.FAIL),
+    ("money asked, figure in the first clause", ["What is Line C worth?"],
+     ["Line C is worth $9K a month, from a second shift"], "month", cdc.PASS),
+    ("money asked, a thousands comma is not a break", ["What is Line C worth?"],
+     ["Line C adds 1,340 crates worth $9K a month"], "month", cdc.PASS),
+    ("money asked, no time unit given", ["What is Line C worth?"],
+     ["Line C is worth $9K a month"], None, cdc.CANNOT_RUN),
+    ("money asked, no time unit, a question unanswered",
+     ["What is Line C worth?", "Which supplier should the plant drop?"],
+     ["Line C is worth $9K a month"], None, cdc.FAIL),
 ]
 
 
