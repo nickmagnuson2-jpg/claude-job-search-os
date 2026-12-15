@@ -353,6 +353,49 @@ _READ_ONLY_COMMANDS = {"ls", "cat", "grep", "rg", "head", "tail", "wc", "echo", 
                        "diff", "stat", "du", "file", "which", "pwd", "date", "true"}
 _READ_ONLY_GIT = {"status", "diff", "log", "show", "rev-parse", "ls-files", "ls-remote",
                   "branch", "remote", "blame", "grep"}
+# git's global options, before the subcommand (S14, 2026-12-15): `git -C DIR show` and
+# `git --no-pager show` read a file as plainly as `git show`. ONE definition: this hook library
+# and tools/check_guard_edit_approval.py both find the subcommand with git_subcommand().
+# Options git reads the NEXT word for (git.c handle_options). A bare --exec-path takes none
+# (it prints the path), so it is not here: listing it would skip past the subcommand.
+GIT_GLOBAL_WITH_VALUE = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env",
+                         "--super-prefix", "--attr-source")
+# What a read may carry. -C, --git-dir and --work-tree only say where to read, so their value
+# may be unknown. -c sets config, and config can run a program (diff.<x>.textconv, core.pager,
+# alias.*, log.showSignature runs gpg), so -c passes only for these keys (org ruling,
+# 2026-12-15); any other key, or a -c with no '=', blocks. --exec-path, --config-env and every
+# other global option block: the list fails closed.
+_GIT_READ_PLACES = ("-C", "--git-dir", "--work-tree")
+_GIT_READ_FLAGS = ("--no-pager", "-P", "--literal-pathspecs", "--no-optional-locks")
+_GIT_READ_CONFIG = re.compile(r"(?:color\.[A-Za-z0-9_.-]+|core\.quotepath|i18n\.[A-Za-z0-9_.-]+"
+                              r"|safe\.directory)=", re.IGNORECASE)
+
+
+def git_subcommand(words: list[str], start: int = 0) -> tuple[int, list[list[str]]]:
+    """(index of git's subcommand in `words`, the global options skipped before it, each as
+    [opt] or [opt, value]). words[start] is the first word after `git`. An option glued to its
+    value (--git-dir=x) is one word."""
+    g, opts = start, []
+    while g < len(words) and words[g].startswith("-"):
+        n = 2 if words[g] in GIT_GLOBAL_WITH_VALUE else 1
+        opts.append(words[g:g + n])
+        g = min(g + n, len(words))
+    return g, opts
+
+
+def git_read_options(opts: list[list[str]]) -> bool:
+    """May a read carry these global options? Anything not listed fails closed."""
+    for o in opts:
+        name, glued = o[0].split("=", 1)[0], "=" in o[0]
+        if name in _GIT_READ_PLACES and (len(o) == 2 or (glued and name != "-C")):
+            continue
+        if o[0] in _GIT_READ_FLAGS:
+            continue
+        if o[0] == "-c" and len(o) == 2 and _UNKNOWN not in o[1] \
+                and _GIT_READ_CONFIG.match(o[1]):
+            continue
+        return False
+    return True
 # Modules whose every file-writing call the analysis below knows. Anything else imported
 # leaves the script to the heuristic, which blocks.
 _PY_SAFE_MODULES = {
@@ -751,8 +794,15 @@ class _PyWrites:
                 return [_UNKNOWN]
             words = [next(iter(p)) for p in parts]
             head = os.path.basename(words[0])
-            sub = words[1] if len(words) > 1 else ""
-            read_only = head in _READ_ONLY_COMMANDS or (head == "git" and sub in _READ_ONLY_GIT)
+            if head == "git":
+                # Global options come first (S14): `git -C DIR show`, `git --no-pager show`.
+                # They are judged here, then dropped, so a place's unknown value does not block.
+                g, opts = git_subcommand(words, 1)
+                read_only = words[g:g + 1] != [] and words[g] in _READ_ONLY_GIT \
+                    and git_read_options(opts)
+                words = [words[0], *words[g:]]
+            else:
+                read_only = head in _READ_ONLY_COMMANDS
             # An unknown word could be an option that writes (`git log --output=<f>`), so it
             # blocks, EXCEPT after git's literal `--`, where every word is a pathspec and
             # cannot be an option (S2c, 2026-11-25: `git log -1 -- <loop variable>`).

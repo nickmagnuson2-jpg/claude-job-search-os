@@ -375,6 +375,51 @@ def record_fire(path: Path, evidence: str, *, today: _dt.date | None = None,
     return n
 
 
+def start_count(path: Path, *, promoted: str, reopen_gate: str, reopen_at: int,
+                expect_sha256: str | None = None, memory_dir: Path | None = None,
+                repo_root: Path | None = None, skills_home: Path | None = None) -> dict:
+    """Give a rule file with no `occurrences` the counting keys, once: occurrences 0, and
+    promoted, reopen_gate and reopen_at as given. Returns the new fields. Each witnessed fire
+    after it is one record_fire. (RULING Q233 a, 2026-12-15: a rule file written without the
+    counting keys could not be bumped, because write() refuses occurrences and record_fire
+    needs an existing integer.)
+
+    The one other path that writes `occurrences`, and only its first value, 0: no fire is
+    counted here. Refuses (WriteRefused, file untouched) when: CLAUDECODE is not "1"; the
+    file's sha256 is not expect_sha256 (when given); the frontmatter has a defect; the file
+    already has `occurrences` (record_fire counts from there); reopen_at is not a positive
+    int; reopen_gate or promoted is blank; or the result does not re-read with exactly these
+    keys changed, or learning_state finds a defect in them."""
+    if os.environ.get("CLAUDECODE") != "1":
+        raise WriteRefused(["start_count runs only inside a Claude Code session "
+                            "(CLAUDECODE=1); a detector or scheduled job never starts a count"])
+    reasons = []
+    if type(reopen_at) is not int or reopen_at < 1:
+        reasons.append(f"reopen_at: {reopen_at!r} is not a positive integer")
+    for k, v in (("promoted", promoted), ("reopen_gate", reopen_gate)):
+        if not isinstance(v, str) or not v.strip():
+            reasons.append(f"{k}: must be a non-blank string")
+    if reasons:
+        raise WriteRefused(reasons)
+    text = _read_checked(path, expect_sha256)
+    fields, defect = read(text)
+    if defect:
+        raise WriteRefused([f"frontmatter: {defect.code}: {defect.detail}"])
+    if "occurrences" in fields:
+        raise WriteRefused([f"occurrences: already {fields['occurrences']!r}; a count is "
+                            "started once, and each fire after it is record_fire"])
+    updates = {"occurrences": 0, "promoted": promoted, "reopen_gate": reopen_gate,
+               "reopen_at": reopen_at}
+    new_text = _set_keys(text, updates)
+    new = _refuse_unless_consistent(fields, new_text, updates)
+    folder = Path(memory_dir) if memory_dir is not None else Path(path).parent
+    invalid = _validate(new, set(updates), folder, repo_root, skills_home)
+    if invalid:
+        raise WriteRefused(invalid)
+    _atomic_write(path, new_text)
+    return new
+
+
 def repair(path: Path, *, expect_sha256: str, new_block: str, intended: dict,
            body_note: str | None = None, memory_dir: Path | None = None,
            repo_root: Path | None = None, skills_home: Path | None = None) -> dict:

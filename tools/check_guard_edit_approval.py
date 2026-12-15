@@ -449,7 +449,7 @@ def _script_rewrites_a_guard(text: str, cwd: str = ".", argv: list[str] | None =
 
 # The Python write-target analysis lives in shell_writes (D5, one definition); these
 # names are re-exported for this hook and its tests.
-from shell_writes import _GUARD_HIT, _UNKNOWN, _PyWrites  # noqa: E402,F401
+from shell_writes import _GUARD_HIT, _UNKNOWN, _PyWrites, git_subcommand  # noqa: E402,F401
 
 
 def _may_be_guard(value: str, cwd: str, wide: bool = False) -> bool:
@@ -704,9 +704,7 @@ def bash_guard_writes(command: str, cwd: str = ".", _depth: int = 0,
             elif name == "git":
                 # Global options come first (`git -C . restore`, `git --no-pager
                 # checkout`: Grok review of 2ffecb1, F1).
-                g = 0
-                while g < len(rest) and rest[g].startswith("-"):
-                    g += 2 if rest[g] in ("-C", "-c", "--git-dir", "--work-tree") else 1
+                g = git_subcommand(rest)[0]      # one definition, in shell_writes (S14)
                 if rest[g:g + 1] and rest[g] in ("checkout", "restore", "rm", "mv", "stash"):
                     paths = _non_options(rest[g + 1:])
             elif name in ("perl", "ruby") and any(a.startswith("-i") or a.startswith("-pi")
