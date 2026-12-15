@@ -774,3 +774,14 @@ def test_the_shipped_template_frame_line_is_refused_for_a_v2(tmp_path):
     assert len(frame) == 1
     assert "never none for a V2" in frame[0]
     assert len(_frame_failures(_v2(frame[0], "2026-12-16"), tmp_path)) == 1
+
+
+@pytest.mark.parametrize("frame_line,entry_date,variant", [
+    ("frame: none", "2026-12-16", "V1"),                           # not a V2
+    ("frame: none", "2026-12-14", "V2"),                           # opened before the gate
+    ("frame: output/acme/frame.yaml", "2026-12-16", "V2"),         # names a frame
+])
+def test_frame_gate_failure_returns_an_empty_string_when_not_gated(frame_line, entry_date, variant):
+    """The function is typed -> str: an exempt log gets "", never None, on each exempt branch."""
+    out = bc.frame_gate_failure(bc.parse_log(_v2(frame_line, entry_date, variant)))
+    assert out == "" and isinstance(out, str)
