@@ -141,11 +141,10 @@ def derive(frame: dict, results: list, deck_sections_launched: int = 0) -> Deriv
     opened = []
     for r in results:
         rule, state = r.get("rule"), r.get("state")
+        rule_entry = CHECKS.get(rule)
         if state not in STATES:
             d.problems.append(f"{rule}: state {state!r} is not one the checker emits")
-            continue
-        rule_entry = CHECKS.get(rule)
-        if state == cfi.FAIL:
+        elif state == cfi.FAIL:
             task = (f"Fix the frame so {rule} passes: {r.get('detail', '')}; {_FRAME_WRITE}." if not rule_entry
                     or rule_entry.kind != "closable" or not rule_entry.task else rule_entry.task)
             opened.append(("fail", rule, f"{rule} FAIL", task,

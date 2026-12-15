@@ -272,3 +272,17 @@ def test_derive_file_refuses_an_unreadable_schema(tmp_path):
 
 def test_derive_file_refuses_a_missing_frame(tmp_path):
     assert any("cannot read" in x for x in fs.derive_file(tmp_path / "nope.yaml").problems)
+
+
+# ------------------------------------------------------------------ rows added after mutation survivors (a5eb7d33 run)
+@pytest.mark.parametrize("unknowns", [5, 3.5, True])
+def test_unknowns_of_a_scalar_shape_open_nothing_and_do_not_crash(unknowns):
+    d = fs.derive(frame(unknowns=unknowns), [])
+    assert d.sections == [] and d.questions == [] and d.assumptions == []
+
+
+@pytest.mark.parametrize("disp", ["other", "", "Assumption", "data request"])
+def test_an_unknown_disposition_is_no_assumption_question_or_section(disp):
+    f = frame(unknowns={"u1": {"text": "t", "disposition": disp, "owner": "claude"}})
+    d = fs.derive(f, [])
+    assert d.sections == [] and d.questions == [] and d.assumptions == [] and d.owner_requests == []
