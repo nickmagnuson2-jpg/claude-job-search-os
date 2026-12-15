@@ -1498,3 +1498,27 @@ TEMPLATE_DONE_2A = [
 def test_2a_template_slots_left(path, left):
     text = (REPO / path).read_text(encoding="utf-8")
     assert len(outside_text.find_shell_slots(text)) == left
+
+
+# RULING Q236 b: a tools line rebuilt from a bare flag carries every argument its subcommand
+# requires, as file-form blanks, so the line is a complete command. One row per rebuilt span.
+_F = '"$(cat -- <file:{}>)"'
+_SL = ("PYTHONIOENCODING=utf-8 python3 tools/swarm_lessons_write.py add --swarm " + _F.format("mmdd")
+       + " --session " + _F.format("session") + "-" + _F.format("ref") + " --kind " + _F.format("kind")
+       + " --lesson " + _F.format("text"))
+TEMPLATE_COMPLETE_Q236 = [
+    ("framework/templates/overnight-brief.md", _SL + " --rule " + _F.format("rule_file") + "`"),
+    ("framework/templates/overnight-brief.md", _SL + " --new-rule " + _F.format("rule_file") + "`"),
+    ("docs/tools-reference.md", "PYTHONIOENCODING=utf-8 python3 tools/networking_write.py log " + _F.format("name")
+     + " --summary " + _F.format("summary") + " --direction " + _F.format("direction")
+     + " --capture " + _F.format("id") + "`"),
+    ("docs/tools-reference.md", "PYTHONIOENCODING=utf-8 python3 tools/facts.py sweep --copy " + _F.format("path") + "`"),
+]
+
+
+@pytest.mark.parametrize("path,span", TEMPLATE_COMPLETE_Q236,
+                         ids=[f"{t[0]}:{i}" for i, t in enumerate(TEMPLATE_COMPLETE_Q236)])
+def test_q236_rebuilt_lines_are_complete(path, span):
+    text = (REPO / path).read_text(encoding="utf-8")
+    assert "`" + span in text
+    assert not outside_text.find_shell_slots(span.rstrip("`").join("``"))
