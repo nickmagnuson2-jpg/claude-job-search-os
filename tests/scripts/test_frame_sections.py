@@ -213,3 +213,62 @@ def test_the_one_definition_scan_finds_a_copy_in_any_order(text, copy):
     ids = [r for r, c in fs.CHECKS.items() if c.kind == "closable"]
     found = any(all(re.search(rf"[\"']{i}[\"']", lit) for i in ids) for lit in fs.LITERAL_RE.findall(text))
     assert found is copy
+
+
+# ------------------------------------------------------------------ rows added before the mutation run
+@pytest.mark.parametrize("surface", ["old.ppt", "deck.odp", " rendered "])
+def test_more_deck_spellings_refuse(surface):
+    assert fs.is_deck_path(surface, "rendered")
+
+
+def test_a_list_unknown_without_an_id_gets_a_numbered_id():
+    f = frame(unknowns=[{"text": "t", "disposition": "data_request", "owner": "claude"}])
+    assert [s.source for s in fs.derive(f, []).sections] == ["unknown-1"]
+
+
+def test_unknowns_of_another_shape_open_nothing():
+    assert fs.derive(frame(unknowns="none"), []).sections == []
+    assert fs.derive(frame(unknowns={"u": "not a mapping"}), []).sections == []
+
+
+def test_also_printed_on_surfaces_are_carried_and_checked():
+    f = frame()
+    f["elements"][1]["also_printed_on"] = ["slide-9", "appendix.pdf"]
+    d = fs.derive(f, [res("F1b", "FAIL", ["e_two"])])
+    assert d.sections[0].surfaces == ["slide-4", "slide-9", "appendix.pdf"]
+    assert any("appendix.pdf" in p for p in d.problems)
+
+
+def test_an_element_named_inside_a_longer_id_is_not_matched():
+    f = frame()
+    d = fs.derive(f, [res("F1b", "FAIL", ["e_one_more"])])
+    assert d.sections[0].surfaces == []
+
+
+def test_an_element_without_an_id_is_skipped():
+    f = frame(elements=[{"name_surface": "x.html"}, {"id": "e_one", "name_surface": "slide-1"}])
+    d = fs.derive(f, [res("F1b", "FAIL", ["e_one"])])
+    assert d.sections[0].surfaces == ["slide-1"] and d.problems == []
+
+
+def test_a_fail_on_a_closable_check_gets_its_table_task_and_others_a_generic_one():
+    d = fs.derive(frame(), [res("F14", "FAIL"), res("F3", "FAIL")])
+    assert d.sections[0].task == fs.CHECKS["F14"].task
+    assert "so F3 passes" in d.sections[1].task and d.sections[1].kind == "fail"
+    assert not d.sections[1].touches_deck
+
+
+def test_a_data_request_section_carries_its_text():
+    f = frame(unknowns={"u1": {"text": "pull the vendor file", "disposition": "data_request", "owner": "claude"}})
+    s = fs.derive(f, []).sections[0]
+    assert s.kind == "data_request" and "pull the vendor file" in s.task and not s.touches_deck
+
+
+def test_derive_file_refuses_an_unreadable_schema(tmp_path):
+    p = tmp_path / "frame.yaml"
+    p.write_text("schema_version: 3\nunknowns: {}\n")
+    assert any("schema" in x for x in fs.derive_file(p, schema=tmp_path / "missing.yaml").problems)
+
+
+def test_derive_file_refuses_a_missing_frame(tmp_path):
+    assert any("cannot read" in x for x in fs.derive_file(tmp_path / "nope.yaml").problems)

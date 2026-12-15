@@ -298,6 +298,8 @@ def test_each_launch_gate_refuses_a_frame_launch_and_leaves_no_plan(repo, opened
 @pytest.mark.parametrize("run_dir", ["output/placeholder", "output/swarm-notadate", "output/swarm-020226"])
 def test_the_run_folder_must_be_an_existing_swarm_folder(repo, opened, run_dir):
     reviewed(repo)
+    if run_dir != "output/swarm-020226":
+        (repo / run_dir).mkdir(parents=True, exist_ok=True)     # exists, but is no swarm folder
     assert run(repo, run_dir=run_dir) == 2
 
 
@@ -316,3 +318,69 @@ def test_a_brief_and_a_frame_together_refuse(repo, opened):
 def test_neither_a_brief_nor_a_frame_refuses():
     with pytest.raises(SystemExit):
         ls.main(["--org", "proj-org"])
+
+
+# ------------------------------------------------------------------ rows added before the mutation run
+def test_a_missing_frame_file_refuses(repo, opened, capsys):
+    frame_path(repo).unlink()
+    assert run(repo) == 2
+    assert "is not a file" in capsys.readouterr().err
+
+
+def test_a_window_that_fails_to_open_is_logged_and_the_rest_still_open(repo, monkeypatch, capsys):
+    reviewed(repo)
+    calls = []
+
+    def flaky(cmd):
+        calls.append(cmd)
+        if len(calls) == 1:
+            raise RuntimeError("no terminal")
+    monkeypatch.setattr(ls, "open_window", flaky)
+    assert run(repo, dry=False, owner_yes="Q900") == 0
+    assert len(calls) == 3 and "S1 did not open" in capsys.readouterr().err
+    rows = [json.loads(x) for x in (repo / "output" / "swarm-events.jsonl").read_text().splitlines()]
+    assert [r["opened"] for r in rows] == [False, True, True]
+
+
+def test_the_plan_records_the_ruling_waiting_queue_and_assumptions(repo, opened):
+    reviewed(repo)
+    assert run(repo, dry=False, owner_yes="Q900") == 0
+    plan = plans(repo)[0].read_text()
+    for want in ("Organizer: **proj-org**", "Owner yes: RULING Q900", "- F9:", "- q1 (Owner Name):",
+                 "- d1 (Owner Name):", "- a1:", "frame_write.py --json", "reports F8b PASS"):
+        assert want in plan, want
+
+
+def test_a_dry_run_plan_says_no_ruling(repo, opened):
+    reviewed(repo)
+    run(repo)
+    assert "Owner yes: none (dry run)" in plans(repo)[0].read_text()
+
+
+def test_a_data_request_section_is_done_when_the_frame_records_it(repo, opened, monkeypatch):
+    reviewed(repo)
+    set_results(monkeypatch, [], {"unknowns": {"u1": {"text": "t", "disposition": "data_request",
+                                                      "owner": "claude"}}})
+    assert run(repo) == 0
+    assert "the frame records what data request u1 found" in plans(repo)[0].read_text()
+
+
+def test_the_launch_writes_the_org_cron_once(repo, opened):
+    reviewed(repo)
+    run(repo)
+    cron = repo / "output" / "swarm-010126" / "prompts" / ls.ORG_CRON_FILE
+    assert cron.exists() and "frame-plan-" in cron.read_text()
+
+
+def test_dry_run_prints_each_window_command(repo, opened, capsys):
+    reviewed(repo)
+    run(repo)
+    assert capsys.readouterr().out.count("[dry-run] S") == 3
+
+
+def test_a_surface_list_is_printed(repo, opened, capsys, monkeypatch):
+    reviewed(repo)
+    set_results(monkeypatch, [res("F1b", "FAIL", ["e1"])],
+                {"elements": [{"id": "e1", "name_surface": "slide-7"}], "unknowns": {}})
+    assert run(repo) == 0
+    assert "surfaces slide-7" in capsys.readouterr().out
