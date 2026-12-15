@@ -1573,7 +1573,8 @@ def test_partc_notify_new_emails_passes_sender_by_argv(monkeypatch, name, value)
     who = gmail_fetch._friendly_sender(value)
     want = f"1 new job email ({who}) - run /act to triage"
     assert values == [want]                      # byte for byte, no quote replacement
-    assert all(who not in s for s in scripts)
+    assert scripts == ["on run argv", 'display notification (item 1 of argv) with title "Job Search" '
+                       'sound name "Glass"', "end run"]   # the value never reaches the script text
 
 
 def test_partc_auth_failure_notification_uses_argv(monkeypatch, tmp_path):
@@ -1606,7 +1607,8 @@ def test_partc_open_draft_clipboard_path_by_argv(monkeypatch, tmp_path, name, fn
     assert ok and got == str(f)
     scripts, values = _osa_parts(rec.calls[0])
     assert values == [str(f)]
-    assert all(str(f) not in s and fname not in s for s in scripts)
+    assert scripts == ["on run argv", 'tell app "Finder" to set the clipboard to (POSIX file (item 1 of argv))',
+                       "end run"]
 
 
 def test_partc_callers_import_the_module_names():

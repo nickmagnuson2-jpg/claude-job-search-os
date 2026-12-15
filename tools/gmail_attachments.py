@@ -15,7 +15,7 @@ Writes <out>/<YYYY-MM-DD>-<msgid8>-<original-filename> so repeated runs are
 idempotent and provenance stays attached to the file name. Also writes
 <out>/MANIFEST.md recording message id, date, sender, subject, and sha256 per file.
 """
-import argparse, base64, hashlib, io, re, sys
+import argparse, base64, hashlib, io, sys
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -23,9 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
-def safe_name(name: str) -> str:
-    name = re.sub(r"[^A-Za-z0-9._-]+", "-", name or "unnamed").strip("-")
-    return name[:120] or "unnamed"
+from outside_text import safe_filename as safe_name  # noqa: E402  (the one filename rule)
 
 
 def walk_parts(payload):

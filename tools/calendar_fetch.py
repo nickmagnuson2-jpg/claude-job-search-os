@@ -22,7 +22,7 @@ Run:
 
 Prints {"source", "sanitized", "private_hosts_configured", "generated_at", "window_start", "window_end", "events": [...]}
 to stdout. Each event: start, end (ISO), all_day, summary, location, calendar; summary and
-location are sanitized (gmail_fetch.sanitize_text) because invites are stranger-written, and
+location are sanitized (outside_text.sanitize_text) because invites are stranger-written, and
 `private` is true for an event redacted to "Private appointment" (is_private). A refusal
 from Google prints one ERROR line to stderr and exits 1. Nothing is written
 to disk except the refreshed token. Caller: the read-only morning page producer
@@ -39,7 +39,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # so `import tools.<name>` finds siblings too (S2b, 2026-11-25)
-from gmail_fetch import _write_token_atomic, sanitize_text  # one copy of each, not a copy
+from gmail_fetch import _write_token_atomic  # one copy, not a copy
+from outside_text import sanitize_text  # noqa: E402
 
 SCOPES = ["https://www.googleapis.com/auth/calendar.readonly"]
 # Event text is untrusted: anyone can send an invite, so its title and location are
