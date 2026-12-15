@@ -361,6 +361,17 @@ def framed_briefs(row: dict, marker_re: re.Pattern = BRIEF_FRAME_RE, normalize=r
     return [normalize(m.group(1))] if m else []
 
 
+def frame_reviews(row: dict, marker_re: re.Pattern, normalize=str.strip) -> list:
+    """framed_briefs for frame mode: a row counts only when its target opens with FRAME_REVIEW_ASK
+    and carries no BRIEF marker, so a review of a brief never covers a frame, even one that
+    quotes the frame between FRAME markers (Grok S5 r2 F1)."""
+    target = row.get("target") or ""
+    if (not target.startswith(FRAME_REVIEW_ASK)
+            or "===BRIEF START===" in target or "===BRIEF END===" in target):
+        return []
+    return framed_briefs(row, marker_re, normalize)
+
+
 def with_standin(have: set) -> set:
     """The families a brief's reviews count as, with the gate's outage stand-in applied.
 
@@ -394,11 +405,11 @@ def standin_slot(have: set) -> str | None:
 
 def review_check(text: str, ledger_root: Path, brief_path: Path | None = None,
                  marker_re: re.Pattern = BRIEF_FRAME_RE, noun: str = "brief", command=None,
-                 normalize=review_text) -> list:
+                 normalize=review_text, row_text=framed_briefs) -> list:
     """Every reason the ledger does not show this text reviewed and dispositioned. Brief mode
     reads ===BRIEF START/END===; frame mode passes FRAME_REVIEW_RE, noun 'frame',
-    frame_review_command and normalize=str.strip, so a review of one kind never covers the other
-    and a frame is matched on its exact text (brief mode's Organizer/Org address exemptions are
+    frame_review_command, normalize=str.strip and row_text=frame_reviews, so a review of one
+    kind never covers the other and a frame is matched on its exact text (brief mode's Organizer/Org address exemptions are
     for a brief's standby lines; a frame has none, Codex S5 r1 F1)."""
     command = command or review_command
     body = normalize(text)
@@ -407,7 +418,7 @@ def review_check(text: str, ledger_root: Path, brief_path: Path | None = None,
         return [f"{cmg.ledger_path(ledger_root)} has {corrupt} unreadable line(s); "
                 f"a corrupt ledger cannot show the {noun} was reviewed"]
     covering = [(n, r) for n, r in rows
-                if body and body in framed_briefs(r, marker_re, normalize)
+                if body and body in row_text(r, marker_re, normalize)
                 and not r.get("waived") and cmg.row_is_usable(r)]
     problems = []
     have = with_standin({cmg.row_model(r) for _, r in covering})
@@ -1303,7 +1314,7 @@ def frame_main(a) -> int:
         print(f"assumptions (open nothing): {', '.join(u.id for u in d.assumptions)}")
     text = frame.read_text(encoding="utf-8")
     problems = (d.problems + review_check(text, repo, a.frame, FRAME_REVIEW_RE, "frame", frame_review_command,
-                                          normalize=str.strip)
+                                          normalize=str.strip, row_text=frame_reviews)
                 + owner_yes_problems(a.owner_yes, repo, a.dry_run))
     if problems:
         return _refuse(problems)

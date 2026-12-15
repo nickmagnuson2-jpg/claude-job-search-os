@@ -73,10 +73,13 @@ def frame_path(repo: Path) -> Path:
 
 
 def add_row(repo: Path, text: str, model: str, family: str, start="===FRAME START===",
-            end="===FRAME END===", **extra) -> int:
+            end="===FRAME END===", ask=None, target=None, **extra) -> int:
+    """A ledger row. Its target opens with the frame review ask the printed command uses, unless
+    `ask` or a whole `target` is given."""
     f = repo / "tools" / ".cross-model-ledger.jsonl"
     f.parent.mkdir(parents=True, exist_ok=True)
-    row = {"recorded": "2026-01-01T00:00:00+00:00", "target": f"Frame review. {start}{text}{end}",
+    ask = ls.FRAME_REVIEW_ASK if ask is None else ask
+    row = {"recorded": "2026-01-01T00:00:00+00:00", "target": target or f"{ask} {start}{text}{end}",
            "paths": [], "findings": [], "waived": False, "model": model, "family": family, "rc": 0,
            "report_written": True, "verified": True, "tree": None}
     row.update(extra)
@@ -197,6 +200,51 @@ def test_a_review_framed_as_a_brief_does_not_cover_a_frame(repo, opened):
     assert run(repo) == 2
 
 
+_FRAMED = f"===FRAME START==={FRAME_TEXT}===FRAME END==="
+
+
+@pytest.mark.parametrize("target", [
+    # a brief review whose brief quotes the current frame between FRAME markers
+    f"{ls.REVIEW_ASK} ===BRIEF START===# Brief\n{_FRAMED}\n===BRIEF END===",
+    # FRAME markers with no frame review ask
+    f"Frame review. {_FRAMED}",
+    # the frame review ask, but the target also carries a brief block
+    f"{ls.FRAME_REVIEW_ASK} {_FRAMED} ===BRIEF START===x===BRIEF END===",
+    # the ask with only one BRIEF marker, start or end
+    f"{ls.FRAME_REVIEW_ASK} ===BRIEF START=== {_FRAMED}",
+    f"{ls.FRAME_REVIEW_ASK} {_FRAMED} ===BRIEF END===",
+    # the ask not at the start of the target
+    f"Plan review. {ls.FRAME_REVIEW_ASK} {_FRAMED}",
+], ids=["brief-quotes-frame", "no-ask", "ask-plus-brief-block", "ask-plus-brief-start",
+        "ask-plus-brief-end", "ask-not-first"])
+def test_only_a_frame_review_ask_with_no_brief_marker_covers_a_frame(repo, opened, capsys, target):
+    add_row(repo, FRAME_TEXT, "codex", "openai", target=target)
+    add_row(repo, FRAME_TEXT, "grok", "xai", target=target)
+    assert run(repo) == 2
+    err = capsys.readouterr().err
+    assert "no codex review" in err and "no grok review" in err
+
+
+def test_a_frame_review_row_with_the_bar_appended_still_covers(repo, opened):
+    target = f"{ls.FRAME_REVIEW_ASK} {_FRAMED}\n\nBAR (threat model): x"
+    add_row(repo, FRAME_TEXT, "codex", "openai", target=target)
+    add_row(repo, FRAME_TEXT, "grok", "xai", target=target)
+    assert run(repo) == 0
+
+
+def test_brief_mode_still_counts_a_brief_row_without_the_ask(tmp_path):
+    text = "# Brief\nbody\n"
+    f = tmp_path / "tools" / ".cross-model-ledger.jsonl"
+    f.parent.mkdir(parents=True)
+    for model, fam in (("codex", "openai"), ("grok", "xai")):
+        f.open("a").write(json.dumps({"recorded": "2026-01-01T00:00:00+00:00",
+                                      "target": f"Plan review. ===BRIEF START==={text}===BRIEF END===",
+                                      "paths": [], "findings": [], "waived": False, "model": model,
+                                      "family": fam, "rc": 0, "report_written": True, "verified": True,
+                                      "tree": None}) + "\n")
+    assert ls.review_check(text, tmp_path) == []
+
+
 def test_an_open_finding_on_a_frame_review_refuses(repo, opened, capsys):
     add_row(repo, FRAME_TEXT, "codex", "openai", findings=[{"id": "F1", "severity": "P1", "summary": "x"}])
     add_row(repo, FRAME_TEXT, "grok", "xai")
@@ -219,6 +267,12 @@ def test_the_refusal_prints_the_frame_review_command(repo, opened, capsys):
 def test_the_printed_frame_review_command_frames_what_the_check_reads():
     cmd = ls.frame_review_command("x/frame.yaml", "codex")
     assert ls.FRAME_REVIEW_RE.search(cmd.replace("$(cat x/frame.yaml)", FRAME_TEXT)).group(1) == FRAME_TEXT
+
+
+def test_the_printed_frame_review_command_writes_a_target_frame_mode_counts():
+    cmd = ls.frame_review_command("x/frame.yaml", "codex")
+    target = cmd.split('--target "', 1)[1].rsplit('"', 1)[0].replace("$(cat x/frame.yaml)", FRAME_TEXT)
+    assert ls.frame_reviews({"target": target}, ls.FRAME_REVIEW_RE) == [FRAME_TEXT.strip()]
 
 
 # ------------------------------------------------------------------ derivation refusals
