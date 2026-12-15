@@ -410,6 +410,9 @@ BODY:
 
 `ATTACH:` is optional and almost always omitted for cold outreach. Default behavior: do NOT attach a resume on first contact — offer to send if interested. Only include `ATTACH:` when the recipient has already asked for a CV/portfolio, or under the carve-out. **CV carve-out (the user's ruling 2026-11-22, item 8.1):** after the user has applied to a role at the company, a note to someone there carries the CV (add an `ATTACH:` line with the rendered CV). Before they have applied, attach it only if the recipient asked for it. Check `data/job-pipeline.md` for an applied row before deciding. When included, `open_draft.py` copies the file to the macOS clipboard so Cmd+V in Gmail compose attaches it.
 
+1. **`TO:` address (mandatory source check).** For an email, the `TO:` address comes from the user, a primary source, or a Clay Work Email lookup (`search-contacts-by-name`, then `run_subroutine` Work Email, then `get-task-context`). Run the Clay lookup before telling the user an address cannot be found or offering a generic inbox (`info@`) instead. Never build an address from a company pattern (content rule J6).
+   Recipe: `reference_clay_work_email_lookup`. Origin: `feedback_run_clay_before_declaring_no_email`, 2nd fire 2026-12-15 (a founder's address was reported unverified, and Clay returned it in about 30 seconds once the user asked).
+
 **2. Write the marker.** Immediately after writing `.pending-draft.txt`, write `tools/.pending-draft.source` with two lines:
 
 ```
