@@ -163,8 +163,19 @@ def test_a_script_git_output_resolves_against_dash_c():
 @pytest.mark.parametrize("opt", ["'-Ocat'", "'-O', 'cat'", "'--open-files-in-pager=cat'",
                                  "'--open-files-in-pager'"])
 def test_a_script_git_grep_that_opens_a_pager_program_blocks(opt):
-    code, _ = _bash(_out_script("", "grep", f"{opt}, 'needle'"))
+    """Judged as the hook judges any unknown program a script runs (org ruling): once the
+    script names a guard, as _script's scripts do, the run is not a known read."""
+    code, _ = _bash(_out_script("", "grep", f"{opt}, 'needle'").replace(
+        "import os, subprocess\n", f"import os, subprocess\nprint('{_G}')\n"))
     assert code == 2, opt
+
+
+@pytest.mark.parametrize("opt", ["'-Ocat'", "'--open-files-in-pager=cat'"])
+def test_a_script_git_log_or_diff_order_file_is_a_read(opt):
+    """Only grep runs a program from -O; for diff, -O<file> reads an order file."""
+    code, err = _bash(_out_script("", "diff", opt).replace(
+        "import os, subprocess\n", f"import os, subprocess\nprint('{_G}')\n"))
+    assert code == 0, (opt, err)
 
 
 BASH_OUTPUT = [f"git {g}{sub} {o}" for g in ("", "--no-pager ", "-C . ", "-c color.ui=never ")
