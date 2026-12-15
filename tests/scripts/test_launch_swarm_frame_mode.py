@@ -384,3 +384,68 @@ def test_a_surface_list_is_printed(repo, opened, capsys, monkeypatch):
                 {"elements": [{"id": "e1", "name_surface": "slide-7"}], "unknowns": {}})
     assert run(repo) == 0
     assert "surfaces slide-7" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------ rows for the 9 survivors of the 08d64b32 run
+@pytest.mark.parametrize("noun,placeholder", [("brief", "<brief.md>"), ("frame", "<frame>")])
+def test_a_review_command_with_no_path_names_a_placeholder_for_its_noun(tmp_path, noun, placeholder):
+    probs = ls.review_check("text with no review", tmp_path, None, ls.FRAME_REVIEW_RE, noun,
+                            lambda path, model, root=None: f"REVIEW {path} WITH {model}")
+    cmds = [p for p in probs if "REVIEW " in p]
+    assert cmds and all(f"REVIEW {placeholder} WITH" in p for p in cmds)
+
+
+def test_a_malformed_owner_yes_is_named_as_not_a_ruling_id(repo, opened, capsys):
+    reviewed(repo)
+    assert run(repo, dry=False, owner_yes="approve") == 2
+    assert "'approve' is not a RULING id" in capsys.readouterr().err
+
+
+def test_the_plan_carries_the_template_workarounds_field(repo, opened):
+    want = ls._field(ls.TEMPLATE.read_text(), "Workarounds")
+    assert want and ls._workarounds() == want
+    reviewed(repo)
+    run(repo)
+    assert f"- **Workarounds:** {want}" in plans(repo)[0].read_text()
+
+
+def test_a_refusal_starts_with_the_frame_refusal_line(repo, opened, capsys):
+    assert run(repo) == 2                                   # no review rows
+    assert capsys.readouterr().err.startswith("launch_swarm: refusing to launch from the frame:\n")
+
+
+def test_a_brief_and_a_frame_together_say_which_to_drop(repo, opened, capsys):
+    with pytest.raises(SystemExit) as e:
+        ls.main(
+            ["brief.md", "--frame", str(frame_path(repo)), "--org", "proj-org", "--repo", str(repo)])
+    assert e.value.code == 2
+    assert "give a brief or --frame, not both" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("frame,shown", [
+    ({"elements": [], "unknowns": {}}, False),
+    ({"elements": [], "unknowns": {"a1": {"text": "rates hold", "disposition": "assumption"}}}, True),
+])
+def test_the_assumptions_line_prints_only_when_there_are_assumptions(repo, opened, capsys, monkeypatch,
+                                                                    frame, shown):
+    reviewed(repo)
+    set_results(monkeypatch, [res("F8b", "CANNOT_RUN")], frame)
+    assert run(repo) == 0
+    assert ("assumptions (open nothing)" in capsys.readouterr().out) is shown
+
+
+def test_a_run_folder_without_a_prompts_folder_gets_one(repo, opened):
+    (repo / "output" / "swarm-010126" / "prompts").rmdir()
+    reviewed(repo)
+    assert run(repo) == 0
+    assert sorted((repo / "output" / "swarm-010126" / "prompts").glob("S*.txt"))
+
+
+def test_a_launch_prints_each_opened_section_and_waits_between_windows(repo, opened, capsys, monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(ls.time, "sleep", lambda s: sleeps.append(s))
+    reviewed(repo)
+    assert run(repo, dry=False, owner_yes="Q900") == 0
+    out = capsys.readouterr().out
+    assert [ln for ln in out.splitlines() if ln.startswith("opened ")] == ["opened S1", "opened S2", "opened S3"]
+    assert sleeps == [2, 2, 2]
