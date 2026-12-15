@@ -1572,27 +1572,40 @@ def _friction_ledger(text: bytes):
 
 
 def _friction_append_only(old: bytes, new: bytes) -> bool:
-    """True when new differs from old only as friction_log append makes it: the same preamble
-    and trailing text, every old row kept, except a row replaced by exactly one row with the
-    same surface and nature and a higher count, and any other new row a first fire (count 1)."""
+    """True when new is exactly what friction_log append makes from old, once or more: the
+    same preamble and trailing text, the header, separator and gap as friction_log.assemble
+    writes them (byte for byte, Grok r1 F1), and the rows as cmd_append orders them (Codex r1
+    F3): new rows on top, under them every old row in its old order, less each row that one
+    of the new rows bumps (same surface and nature, a higher count). Any other new row is a
+    first fire (count 1)."""
     import friction_log as fl
     a, b = _friction_ledger(old), _friction_ledger(new)
     if a is None or b is None or a[0] != b[0] or a[1] != b[1]:
         return False
-    added = list(b[2])
-    removed = []
-    for row in a[2]:
-        if row in added:
-            added.remove(row)
+    if fl.assemble(b[0], fl.HEADER, b[2], b[1]).encode("utf-8") != new:
+        return False
+    old_rows, new_rows = a[2], b[2]
+    for h in range(len(new_rows) + 1):
+        top, rest = new_rows[:h], new_rows[h:]
+        kept, i = [], 0                  # rest must be old_rows in order, some rows left out
+        for row in old_rows:
+            if i < len(rest) and rest[i] == row:
+                i += 1
+            else:
+                kept.append(row)
+        if i != len(rest):
+            continue
+        left = list(top)
+        for row in kept:                 # each left-out old row is bumped by one top row
+            o = fl.parse_row(row)
+            match = [x for x in left if _bumps(fl.parse_row(x), o)]
+            if not match:
+                break
+            left.remove(match[0])
         else:
-            removed.append(row)
-    for row in removed:
-        o = fl.parse_row(row)
-        match = [x for x in added if _bumps(fl.parse_row(x), o)]
-        if len(match) != 1:
-            return False
-        added.remove(match[0])
-    return all((r := fl.parse_row(x)) and r["occurrences"] == "1" for x in added)
+            if all((r := fl.parse_row(x)) and r["occurrences"] == "1" for x in left):
+                return True
+    return False
 
 
 def _bumps(new: dict, old: dict) -> bool:
