@@ -283,9 +283,15 @@ _TEMPLATE_HEADING = re.compile(
 # networking_write.py `log --direction none --capture <id>`, and draft_capture.py confirm marks
 # the entry outbound when the send is confirmed (tests/scripts/test_networking_write_send_confirm.py).
 DRAFTING_SKILLS = ("follow-up", "cold-outreach", "draft-email")
+# The capture argument is the capture id, either as the literal placeholder or as the file
+# form naming the capture_id file. Built from the shared FILE_FORM, narrowed to that one name,
+# so a template passing another file (`<file:name>`) as its capture fails (round 5, 3116.F1).
+_ANY_NAME = "[a-z_]+"
+assert outside_text.FILE_FORM.pattern.count(_ANY_NAME) == 1, outside_text.FILE_FORM.pattern
+_CAPTURE_FORM = outside_text.FILE_FORM.pattern.replace(_ANY_NAME, "capture_id")
+_CAPTURE_ARG = r"--capture (?:<capture-id>|" + _CAPTURE_FORM + r")(?![^\s])"
 _DRAFT_LOG = re.compile(
-    r"networking_write\.py --repo-root \. log .*?--direction none --capture "
-    r"(?:<capture-id>|" + outside_text.FILE_FORM.pattern + ")", re.S)
+    r"networking_write\.py --repo-root \. log .*?--direction none " + _CAPTURE_ARG, re.S)
 
 
 def _templates():
@@ -314,7 +320,27 @@ def test_the_drafting_skills_write_no_heading_by_hand():
 def test_the_drafting_skills_log_a_draft_plain_and_linked_to_its_capture(skill):
     text = (SKILLS_DIR / skill / "SKILL.md").read_text(encoding="utf-8")
     assert _DRAFT_LOG.search(text), skill
+    # Every draft-log line, not only the first that matches (round 5, 3116.F1 family).
+    lines = [ln for ln in text.splitlines()
+             if "networking_write.py --repo-root . log " in ln and "--direction none" in ln]
+    assert lines, skill
+    bad = [ln for ln in lines if not re.search(_CAPTURE_ARG, ln)]
+    assert not bad, (skill, bad)
     assert "draft_capture.py confirm <capture-id> unchanged|edited|not-sent" in text, skill
+
+
+@pytest.mark.parametrize("arg, ok", [
+    ("--capture <capture-id>", True),
+    ('--capture "$(cat -- <file:capture_id>)"', True),
+    ('--capture "$(cat -- <file:name>)"', False),
+    ('--capture "$(cat -- <file:capture_id_extra>)"', False),
+    ('--capture "$(cat -- <file:capture_id>)"x', False),
+    ("--capture <capture-id-x>", False),
+])
+def test_the_capture_argument_is_the_capture_id(arg, ok):
+    line = 'networking_write.py --repo-root . log "X" --direction none ' + arg + " --no-todo"
+    assert bool(_DRAFT_LOG.search(line)) is ok, arg
+    assert bool(re.search(_CAPTURE_ARG, line)) is ok, arg
 
 
 def test_the_draft_log_pattern_would_catch_an_outbound_draft_log():
