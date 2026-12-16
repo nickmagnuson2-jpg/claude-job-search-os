@@ -19,7 +19,7 @@ WHAT brief_check REQUIRES (framework/templates/overnight-brief.md is the shape):
     heading, not none and not a placeholder (owner ruling, 2026-11-29);
   * the headings Ranked backlog, Rules for every session, Sections and Close-out: run
     metrics, with the backlog before the sections;
-  * rules numbered 1 to 18 under Rules for every session;
+  * rules numbered 1 to 19 under Rules for every session;
   * at least one `### <ID>: <title> | moves: <...>` section, each with Owns, Log file
     (a backticked path) and Done when lines; no two sections owning the same backticked path;
   * each section's Outcome, Baseline, Target, Needs owner, Governing workstream, Requires and
@@ -108,7 +108,7 @@ import swarm_events  # the one event writer; LAUNCH_SENTENCE is the prompt's fir
 import frame_sections  # the closable table and the derivation, one definition (frame mode)
 
 REQUIRED_HEADINGS = ("Ranked backlog", "Rules for every session", "Sections", "Close-out: run metrics")
-RULE_COUNT = 18
+RULE_COUNT = 19
 LOGGING_BLOCK_MARK = "LOGGING IS MANDATORY"
 SECTION_RE = re.compile(r"^### ([SL]\d+): (.*?)\s*$", re.M)
 PLACEHOLDER_RE = re.compile(r"<[^<>\n]+>")
@@ -1177,7 +1177,7 @@ FRAME_REVIEW_ASK = ("Content review of this analysis frame (shape: framework/fra
 # Template rules a frame section keeps, by number. Left out: 4 (code in a worktree), 5 (guard
 # files), 10 (READY and landing), 14 (plan before building), 16 (suite slot), 17 (code review
 # rounds): a frame section writes no code, only the frame through frame_write.py --json.
-FRAME_RULES = (1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 15, 18)
+FRAME_RULES = (1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 15, 18, 19)
 TOUCHES_DECK_FIELD = "Touches deck"
 FRAME_PLAN_GLOB = "frame-plan-*.md"
 
