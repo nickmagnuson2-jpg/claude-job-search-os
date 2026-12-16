@@ -1933,7 +1933,10 @@ def test_2b_rewritten_files_hold_form_spans(path):
 # A repeat marker (`[more...]`, a bare `...`) in a span that holds a form asks the model to add
 # more values by hand, with no form for them, so they reach the shell inline. Each further value is
 # another form, said in prose beside the command. (round-1 Grok F2-F4, round-2 Codex F1/F2)
-_REPEAT = re.compile(r"(?<!\S)(?:\[[^\]\s`]*\.\.\.[^\]\s`]*\]|\.\.\.)(?!\S)")
+# Spellings: a bracket holding ... or the Unicode ellipsis (spaces allowed inside), a ... that ends
+# a word (glued or not), and the Unicode ellipsis anywhere (Fable 2b r3 F1). A ... inside a word
+# (a glob such as a...b) is not a marker.
+_REPEAT = re.compile(r"\[[^\]`]*(?:\.\.\.|…)[^\]`]*\]|\.\.\.(?=\s|$)|…")
 
 
 @pytest.mark.parametrize("span,hit", [
