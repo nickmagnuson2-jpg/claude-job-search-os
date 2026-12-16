@@ -14,6 +14,7 @@ import re
 import shutil
 import sys
 import tempfile
+from html.parser import HTMLParser
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # so `import tools.<name>` finds siblings too (S2b, 2026-11-25)
 from chrome_runner import ChromeNotFound, require_chrome, run as chrome_run
@@ -24,19 +25,111 @@ from chrome_runner import ChromeNotFound, require_chrome, run as chrome_run
 W, H = 1280, 720
 
 
+# An opening tag of any element. A slide is the element whose class attribute carries the
+# TOKEN "slide": a real deck used <section class="slide">, and its slide-head, slide-foot,
+# slide-body and slide-counter children all start with the same five letters. The old
+# pattern `class="slide[^"]*"` counted every slide-* child as a slide too, and isolate() only
+# looked at <div>, so it marked none of them (S6, swarm 121426, org ruling on Owns).
+_OPEN_TAG = re.compile(r"<([A-Za-z][\w-]*)(\s[^<>]*?)?/?>")
+_CLASS_ATTR = re.compile(r"""\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+
+
+def is_slide_tag(attrs: str) -> bool:
+    """True when this tag's class attribute has "slide" as one of its tokens."""
+    m = _CLASS_ATTR.search(attrs or "")
+    if not m:
+        return False
+    return "slide" in (m.group(1) if m.group(1) is not None else m.group(2)).split()
+
+
+def slide_tags(html: str) -> list[re.Match]:
+    """Every opening tag that starts a slide, in document order."""
+    return [m for m in _OPEN_TAG.finditer(html) if is_slide_tag(m.group(2))]
+
+
 def slide_count(html: str) -> int:
-    return len(re.findall(r'class="slide[^"]*"', html))
+    return len(slide_tags(html))
+
+
+class _SlideText(HTMLParser):
+    """Collect the text inside each slide element, script and style excluded.
+
+    Superscripts are footnote marks, and two readers want them differently. A number
+    reader (deck_sync) wants them DROPPED: "10 to 20<sup>1</sup>" is the band 20, not 201.
+    A PDF text reader wants them GLUED to the text before them, because that is how
+    pdftotext extracts them ("test1", "201").
+    """
+
+    VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+            "param", "source", "track", "wbr"}
+
+    def __init__(self, sup: str = "drop"):
+        super().__init__(convert_charrefs=True)
+        if sup not in ("drop", "glue"):
+            raise ValueError(f"sup must be 'drop' or 'glue', got {sup!r}")
+        self.sup_mode = sup
+        self.sup = 0
+        self.depth = 0
+        self.skip = 0
+        self.slides: list[list[str]] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style"):
+            self.skip += 1
+        if tag == "sup":
+            self.sup += 1
+        if tag in self.VOID:
+            return
+        if self.depth:
+            self.depth += 1
+            return
+        cls = dict(attrs).get("class") or ""
+        if "slide" in cls.split():
+            self.depth = 1
+            self.slides.append([])
+
+    def handle_startendtag(self, tag, attrs):
+        pass  # a self-closed element (<path/>, <use/>) opens nothing
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style") and self.skip:
+            self.skip -= 1
+        if tag == "sup" and self.sup:
+            self.sup -= 1
+        if tag in self.VOID:
+            return
+        if self.depth:
+            self.depth -= 1
+
+    def handle_data(self, data):
+        if not self.depth or self.skip:
+            return
+        parts = self.slides[-1]
+        if self.sup:
+            if self.sup_mode == "glue" and parts:
+                parts[-1] += data
+            elif self.sup_mode == "glue":
+                parts.append(data)
+            return
+        parts.append(data)
+
+
+def slide_texts(html: str, sup: str = "drop") -> list[str]:
+    """The text of each slide, in order. `sup`: "drop" or "glue" superscripts (see above)."""
+    p = _SlideText(sup)
+    p.feed(html)
+    p.close()
+    return [" ".join(parts) for parts in p.slides]
 
 
 def isolate(html: str, index: int) -> str:
     """Return the deck with only slide `index` (1-based) visible."""
-    n = [0]
-
-    def tag(m):
-        n[0] += 1
-        return f'{m.group(0)[:-1]} data-page="{n[0]}">'
-
-    marked = re.sub(r'<div class="slide[^"]*"[^>]*>', tag, html, count=0)
+    pieces, last = [], 0
+    for n, m in enumerate(slide_tags(html), start=1):
+        end = m.end() - (2 if m.group(0).endswith("/>") else 1)
+        pieces.append(html[last:end] + f' data-page="{n}"')
+        last = end
+    marked = "".join(pieces) + html[last:]
     css = (
         "<style>html,body{margin:0;padding:0;background:#fff}"
         ".slide{margin:0 !important}"

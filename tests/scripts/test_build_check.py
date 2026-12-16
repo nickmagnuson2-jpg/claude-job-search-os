@@ -663,3 +663,125 @@ def test_a_template_log_reads_reader_ask_from_phase_0_only():
 def test_a_pre_template_log_is_read_whole():
     assert bc.ask_state('# old\nnotes\nreader_ask: "the intake" (s)\n') == "filled"
 
+
+
+# --- frame gate: a V2 assigned exercise opened on or after the gate needs a frame -------------
+
+def _v2(frame_line, entry_date="2026-12-16", variant="V2 (assigned exercise)"):
+    """FILLED as a V2 log whose Entries all carry `entry_date`, with `frame_line` in Phase 0
+    (None leaves no frame line at all)."""
+    import re as _re
+    text = _edit(FILLED, "Variant: V1", f"Variant: {variant}")
+    text = _re.sub(r"^### 2026-03-0\d", f"### {entry_date}", text, flags=_re.M)
+    if frame_line is not None:
+        text = _edit(text, "verdict: build", f"{frame_line}\nverdict: build")
+    return text
+
+
+def _frame_failures(text, tmp_path):
+    repo = _repo(tmp_path, {})
+    return [c for c in _check(text, repo, dt.date(2026, 12, 20))["failed_checks"] if "frame" in c]
+
+
+@pytest.mark.parametrize("frame_line,entry_date,variant,refused", [
+    # V2 on or after the gate with no frame: refused, every spelling of "none"
+    ("frame: none", "2026-12-16", "V2 (assigned exercise)", True),
+    ("frame: none", "2026-12-15", "V2 (assigned exercise)", True),    # the gate date itself
+    ("Frame: None", "2026-12-16", "V2 (assigned exercise)", True),    # mixed case key and value
+    ("frame: NONE (no time tonight)", "2026-12-16", "V2", True),      # upper case, with a reason
+    ("frame:", "2026-12-16", "V2", True),                             # blank value
+    ("frame: <output/<slug>/frame.yaml | none>", "2026-12-16", "V2", True),  # template placeholder
+    (None, "2026-12-16", "V2", True),                                 # no frame line at all
+    # V2 with a frame path: passes
+    ("frame: output/acme/frame.yaml", "2026-12-16", "V2 (assigned exercise)", False),
+    ("frame: output/acme/nonexistent-dir/frame.yaml", "2026-12-16", "V2", False),  # path, not none
+    ("frame: nonesuch/frame.yaml", "2026-12-16", "V2", False),  # starts with "none" but is a path
+    # V2 opened before the gate: exempt
+    ("frame: none", "2026-12-14", "V2 (assigned exercise)", False),
+    ("frame: none", "2026-03-01", "V2", False),
+    # other variants: never gated
+    ("frame: none", "2026-12-16", "V1", False),
+    ("frame: none", "2026-12-16", "V3", False),
+    ("frame: none", "2026-12-16", "new", False),
+])
+def test_frame_gate_table(tmp_path, frame_line, entry_date, variant, refused):
+    failures = _frame_failures(_v2(frame_line, entry_date, variant), tmp_path)
+    assert bool(failures) is refused, failures
+    if refused:
+        assert len(failures) == 1
+        assert "V2" in failures[0] and "frame_write.py" in failures[0]
+        assert bc.FRAME_GATE.isoformat() in failures[0]
+
+
+def test_frame_gate_is_one_constant_at_the_landing_date():
+    assert bc.FRAME_GATE == dt.date(2026, 12, 15)
+
+
+def test_frame_gate_uses_the_earliest_entry_date(tmp_path):
+    """A log opened before the gate stays exempt even when later Entries fall after it."""
+    text = _v2("frame: none", "2026-12-16")
+    text = text.replace("### 2026-12-16 09:00", "### 2026-12-10 09:00", 1)
+    assert _frame_failures(text, tmp_path) == []
+
+
+def test_frame_gate_fails_closed_without_a_dated_entry(tmp_path):
+    """A V2 log with no dated Entry cannot show it predates the gate, so it is gated."""
+    import re as _re
+    text = _v2("frame: none")
+    text = _re.sub(r"^### .*\n", "", text, flags=_re.M)
+    assert bc.parse_log(text)["entries"] == []
+    assert len(_frame_failures(text, tmp_path)) == 1
+
+
+def test_frame_gate_waived_v2_is_not_gated(tmp_path):
+    text = _v2("frame: none") + "\nwaived: nick 2026-12-16 (not for a reader)\n"
+    assert _frame_failures(text, tmp_path) == []
+
+
+def test_open_exits_1_and_names_the_frame_for_a_gated_v2(tmp_path, capsys):
+    """The Phase 0 check itself refuses: --open exits 1 on the gate alone."""
+    repo = _repo(tmp_path, {"acme": _v2("frame: none", "2026-12-16")})
+    log = repo / "output" / "acme" / "BUILD-LOG.md"
+    clean = _repo(tmp_path / "c", {"acme": _v2("frame: output/acme/frame.yaml", "2026-12-16")})
+    assert bc.main(["--repo-root", str(clean), "--today", "2026-12-16", "--open",
+                    str(clean / "output" / "acme" / "BUILD-LOG.md")]) == 0
+    capsys.readouterr()
+    assert bc.main(["--repo-root", str(repo), "--today", "2026-12-16", "--open", str(log)]) == 1
+    out = capsys.readouterr().out
+    assert "failed checks: " in out and "frame" in out
+
+
+def test_open_does_not_write_any_file(tmp_path, capsys):
+    """build_check.py is read-only: the repo tree is byte-identical after a run."""
+    repo = _repo(tmp_path, {"acme": _v2("frame: none", "2026-12-16")})
+
+    def snap():
+        return {p.relative_to(repo).as_posix(): p.read_bytes()
+                for p in sorted(repo.rglob("*")) if p.is_file()}
+    before = snap()
+    bc.main(["--repo-root", str(repo), "--today", "2026-12-16", "--open",
+             str(repo / "output" / "acme" / "BUILD-LOG.md")])
+    bc.main(["--repo-root", str(repo), "--today", "2026-12-16", "--json"])
+    capsys.readouterr()
+    assert snap() == before
+
+
+def test_the_shipped_template_frame_line_is_refused_for_a_v2(tmp_path):
+    """The template's own unfilled frame: line is a placeholder the gate refuses for a V2."""
+    lines = (REPO_ROOT / "framework" / "templates" / "build-log.md").read_text(
+        encoding="utf-8").splitlines()
+    frame = [ln for ln in lines if ln.startswith("frame:")]
+    assert len(frame) == 1
+    assert "never none for a V2" in frame[0]
+    assert len(_frame_failures(_v2(frame[0], "2026-12-16"), tmp_path)) == 1
+
+
+@pytest.mark.parametrize("frame_line,entry_date,variant", [
+    ("frame: none", "2026-12-16", "V1"),                           # not a V2
+    ("frame: none", "2026-12-14", "V2"),                           # opened before the gate
+    ("frame: output/acme/frame.yaml", "2026-12-16", "V2"),         # names a frame
+])
+def test_frame_gate_failure_returns_an_empty_string_when_not_gated(frame_line, entry_date, variant):
+    """The function is typed -> str: an exempt log gets "", never None, on each exempt branch."""
+    out = bc.frame_gate_failure(bc.parse_log(_v2(frame_line, entry_date, variant)))
+    assert out == "" and isinstance(out, str)
