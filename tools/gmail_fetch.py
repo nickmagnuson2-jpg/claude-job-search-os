@@ -616,12 +616,9 @@ def _emit_auth_failure_alert(tools_dir: Path, error_msg: str) -> None:
     # macOS desktop notification — best-effort, never raises
     try:
         subprocess.run(
-            [
-                "osascript",
-                "-e",
-                'display notification "Gmail fetch is broken — re-auth required. See inbox/GMAIL-AUTH-FAILURE.md" '
-                'with title "Gmail Auth FAILED" sound name "Basso"',
-            ],
+            _outside_text.osascript_argv(
+                ['display notification (item 1 of argv) with title "Gmail Auth FAILED" sound name "Basso"'],
+                "Gmail fetch is broken — re-auth required. See inbox/GMAIL-AUTH-FAILURE.md"),
             check=False,
             timeout=5,
         )
@@ -671,18 +668,14 @@ def _notify_new_emails(written: int, senders: list, *, now: datetime | None = No
     who = top if extra <= 0 else f"{top} +{extra}"
     noun = "email" if written == 1 else "emails"
     body = f"{written} new job {noun} ({who}) - run /act to triage"
-    # AppleScript string is double-quoted; neutralize embedded quotes/backslashes.
-    body = body.replace("\\", "").replace('"', "'")
+    # The text goes to osascript as argv, never into the script text, so it needs no quoting.
 
     import subprocess
 
     try:
         subprocess.run(
-            [
-                "osascript",
-                "-e",
-                f'display notification "{body}" with title "Job Search" sound name "Glass"',
-            ],
+            _outside_text.osascript_argv(
+                ['display notification (item 1 of argv) with title "Job Search" sound name "Glass"'], body),
             check=False,
             timeout=5,
         )

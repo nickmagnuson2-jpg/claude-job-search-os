@@ -28,9 +28,8 @@ from gmail_fetch import (
     get_or_refresh_creds,
     extract_plain_text,
     _parse_email_date,
-    INJECTION_REGEX,
-    INVISIBLE_UNICODE_REGEX,
 )
+from outside_text import INJECTION_REGEX, INVISIBLE_UNICODE_REGEX  # noqa: E402
 
 
 SENDER_EMAIL = "you@example.com"  # set to your own sender address

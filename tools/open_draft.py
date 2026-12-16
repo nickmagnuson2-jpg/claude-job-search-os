@@ -46,6 +46,7 @@ import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import draft_capture  # noqa: E402
+import outside_text  # noqa: E402
 import role_brief  # noqa: E402
 
 DRAFT_FILE = os.path.join(os.path.dirname(__file__), ".pending-draft.txt")
@@ -190,9 +191,10 @@ def copy_file_to_clipboard(file_path):
     abs_path = os.path.abspath(os.path.expanduser(file_path))
     if not os.path.exists(abs_path):
         return False, f"file not found: {abs_path}"
-    script = f'tell app "Finder" to set the clipboard to (POSIX file "{abs_path}")'
+    # The path goes to osascript as argv, never into the script text (outside_text.osascript_argv).
     result = subprocess.run(
-        ["osascript", "-e", script],
+        outside_text.osascript_argv(
+            ['tell app "Finder" to set the clipboard to (POSIX file (item 1 of argv))'], abs_path),
         capture_output=True,
         text=True,
     )

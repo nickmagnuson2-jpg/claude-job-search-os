@@ -16,9 +16,9 @@ from slug import slugify as _slugify  # noqa: E402
 from gmail_fetch import (  # noqa: E402
     get_or_refresh_creds,
     _process_message,
-    sanitize_body,
     _parse_email_date,
 )
+from outside_text import sanitize_body  # noqa: E402
 
 DAILY_STOIC_LABEL_ID = "Label_5143964124298337021"
 DAILY_STOIC_SENDER = "info@dailystoic.com"
