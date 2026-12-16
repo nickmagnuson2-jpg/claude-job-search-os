@@ -2051,6 +2051,29 @@ def test_argv_problems_table(label, span, argv, ok):
     assert (not _argv_problems(span, "V", argv)) is ok, label
 
 
+# The argv checks take every form from outside_text.FILE_FORM, so a change to FILE_FORM (here its
+# name class widened to digits) moves them with it instead of switching them off (Fable 2b r3 F2).
+def _widened_form():
+    wide = outside_text.FILE_FORM.pattern.replace("[a-z_]", "[a-z0-9_]")
+    assert wide != outside_text.FILE_FORM.pattern
+    return re.compile(wide)
+
+
+_WIDE_SPAN = 'tools/x.py --a "$(cat -- <file:a2>)" "$(cat -- <file:b>)"'
+
+
+@pytest.mark.parametrize("label,argv,ok", [
+    ("right", ["--a", "V|a2", "V|b"], True),
+    ("dropped", ["--a", "V|b"], False),
+    ("split", ["--a", "V", "|a2", "V|b"], False),
+    ("merged", ["--a", "V|a2 V|b"], False),
+])
+def test_argv_checks_follow_file_form(monkeypatch, label, argv, ok):
+    monkeypatch.setattr(outside_text, "FILE_FORM", _widened_form())
+    assert _expected_argv(_WIDE_SPAN, "V") == ["--a", "V|a2", "V|b"]
+    assert (not _argv_problems(_WIDE_SPAN, "V", argv)) is ok, label
+
+
 # Rule O (org -25): an optional flag is a line without it plus a line with it; a file whose name
 # says "or omit" makes the model write the omit phrase as the value (Grok 2b r1 F1).
 @pytest.mark.parametrize("path", SENTENCE_2B)
