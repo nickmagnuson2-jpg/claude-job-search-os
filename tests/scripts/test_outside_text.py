@@ -1930,6 +1930,31 @@ def test_2b_rewritten_files_hold_form_spans(path):
     assert _form_spans(path)
 
 
+# A repeat marker (`[more...]`, a bare `...`) in a span that holds a form asks the model to add
+# more values by hand, with no form for them, so they reach the shell inline. Each further value is
+# another form, said in prose beside the command. (round-1 Grok F2-F4, round-2 Codex F1/F2)
+_REPEAT = re.compile(r"(?<!\S)(?:\[[^\]\s`]*\.\.\.[^\]\s`]*\]|\.\.\.)(?!\S)")
+
+
+@pytest.mark.parametrize("span,hit", [
+    ('tools/x.py data/projects/"$(cat -- <file:file>)".md [more...]', True),
+    ('tools/x.py "$(cat -- <file:company>)" --name "$(cat -- <file:person>)" ...', True),
+    ('tools/x.py "$(cat -- <file:a>)" [...] --json', True),
+    ('tools/x.py "$(cat -- <file:a>)" ... --json', True),
+    ('tools/x.py data/projects/"$(cat -- <file:file>)".md', False),
+    ('tools/x.py "$(cat -- <file:a>)" --note "$(cat -- <file:b>)"', False),
+    ('tools/x.py "$(cat -- <file:a>)" --glob "a...b"', False),
+])
+def test_repeat_marker_pattern(span, hit):
+    assert bool(_REPEAT.search(span)) is hit
+
+
+@pytest.mark.parametrize("path", FILES_2B)
+def test_2b_no_repeat_marker_in_a_form_span(path):
+    hits = [f"{n}: {s[:160]}" for n, s in _form_spans(path) if _REPEAT.search(s)]
+    assert not hits, hits
+
+
 @pytest.mark.parametrize("shell", SHELLS)
 @pytest.mark.parametrize("path", SENTENCE_2B)
 def test_2b_real_form_spans_run_nothing(tmp_path, shell, path):
