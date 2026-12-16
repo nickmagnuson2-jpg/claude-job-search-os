@@ -112,7 +112,7 @@ The dossier's people section is the starting point, not the answer. Determine sp
 2. **Who else is a legitimate door?** A vertical lead, a functional peer already in the seat, someone with a
    shared institution. Rank by whether they can actually decide, not by how reachable they are.
 3. **Check for existing ties with one command** before treating anyone as cold:
-   `PYTHONIOENCODING=utf-8 python3 tools/warm_path.py "$(cat -- <file:company>)" --name "$(cat -- <file:person>)" ...`. It searches
+   `PYTHONIOENCODING=utf-8 python3 tools/warm_path.py "$(cat -- <file:company>)" --name "$(cat -- <file:person>)"`. Each further person is one more `--name` in the same form, the name read from a file of its own. It searches
    `data/networking.md`, every `data/people/*.md` and the newest LinkedIn `Connections.csv` (Company and
    name columns), whole-word, and prints one `scope:` line per source with its size. Its output goes into the
    Outreach Brief's `## Warm path` section verbatim; "no warm path" is only ever stated with those scope lines.

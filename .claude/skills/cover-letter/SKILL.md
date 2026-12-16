@@ -92,8 +92,9 @@ This is the most important step. You need proof points that **mirror the company
 2. Read those project files from `data/projects/`.
 2b. **Reconcile against source corrections (mandatory, before drafting any prose):**
    ```bash
-   PYTHONIOENCODING=utf-8 python3 tools/source_corrections.py data/projects/"$(cat -- <file:file>)".md [more...]
+   PYTHONIOENCODING=utf-8 python3 tools/source_corrections.py data/projects/"$(cat -- <file:file>)".md
    ```
+   Each further project file is one more argument on the same command, in the same `data/projects/` form as the first, its name read from a file of its own.
    Those files carry their honesty history in HTML comments pinned to the bullet they correct, and the comment is invisible while you read the claim you're about to paraphrase. Draft from the **corrected** wording. This has fired twice on external-facing prose (a CV and an application answer), both times with the file already read in full in the same session. See `memory/feedback_cv_em_dash_and_source_verb_regression.md`.
 3. For each, extract:
    - The **problem** you faced (analogous to theirs)

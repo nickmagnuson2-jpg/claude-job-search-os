@@ -195,8 +195,10 @@ yourself pasting a sentence from `output/<other-company>/*.content.yaml`, stop a
 Run this against every source project file you drew bullets from in Step 5/6:
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/source_corrections.py data/projects/"$(cat -- <file:file>)".md [more...]
+PYTHONIOENCODING=utf-8 python3 tools/source_corrections.py data/projects/"$(cat -- <file:file>)".md
 ```
+
+Each further project file is one more argument on the same command, in the same `data/projects/` form as the first, its name read from a file of its own.
 
 Source files carry their honesty history in HTML comments pinned to the bullet they correct. Those comments are invisible while you are reading the claim text you're paraphrasing, which is exactly how this has failed more than once, each time with the source file already read in full in the same session: a drafted bullet reintroduced an overclaimed verb that the source file had carried a dated correction against for months. Owner-specific examples: `framework/interview-prep-discipline.md` (private; skip if absent).
 
