@@ -1546,7 +1546,7 @@ def _value_problems(rest: str, flags: set[str]) -> list[str]:
     one file named twice for the same value (a path and its echo) is allowed."""
     marked = outside_text.FILE_FORM.sub(
         lambda m: _VALUE + "<" + re.search(r"<file:([a-z_]+)>", m.group(0)).group(1) + ">", rest)
-    toks = [t.strip("[]") for t in marked.split()]
+    toks = marked.split()
     problems, read_by = [], {}
     for i, t in enumerate(toks):
         if t in flags:
@@ -1588,6 +1588,57 @@ def test_2a_no_bracket_or_ellipsis_touches_a_form(path):
     lines = (REPO / path).read_text(encoding="utf-8").splitlines()
     hits = {n: l.strip()[:160] for n, l in enumerate(lines, 1) if _GLUED.search(l)}
     assert not hits, hits
+
+
+# Codex r2 F1 and F2 (org -22): a square bracket touching a flag inside a runnable tools span is
+# passed to the tool as text (`[--undo]`, or `[--scope` and `authored]`), and argparse refuses it.
+# Only tools that exist are checked; a retired tool's row describes what it was. An optional flag
+# is a second full line instead (RULING Q232 a: one full line per alternative).
+_FLAG_BRACKET = re.compile(r"\[\s*-{1,2}[\w-]|-{1,2}[\w-]+[^\s\[\]`]*\s*\]")
+
+
+def _tools_spans(path: str):
+    for n, line in enumerate((REPO / path).read_text(encoding="utf-8").splitlines(), 1):
+        for m in _CALL.finditer(line):
+            if (REPO / "tools" / f"{m.group(1)}.py").exists():
+                yield n, m.group(1), m.group(2) or "", line[m.end():].split("`")[0]
+
+
+@pytest.mark.parametrize("path", [t[0] for t in TEMPLATE_DONE_2A])
+def test_2a_no_bracket_touches_a_flag_in_a_tools_span(path):
+    hits = [f"{n}:{tool} {sub}: {h.group(0)!r}" for n, tool, sub, span in _tools_spans(path)
+            for h in _FLAG_BRACKET.finditer(span)]
+    assert not hits, hits
+
+
+@pytest.mark.parametrize("span, hit", [
+    (' --summary "$(cat -- <file:summary>)" [--undo]', True),
+    (' --phrase "$(cat -- <file:phrase>)" [--scope authored]', True),
+    (' [ --scope authored ]', True),
+    (' [-q]', True),
+    (' --scope authored', False),
+    (' "$(cat -- <file:root>)" --list', False),
+])
+def test_flag_bracket_pattern(span, hit):
+    assert bool(_FLAG_BRACKET.search(span)) is hit
+
+
+# Grok r2 F1 and F2 (org -22): a tool form whose only line passes optional flags makes a literal
+# copy run a different command (role_brief check in send mode; a filtered count_report walk).
+# Each row: the file, the tool form, and its optional flags; the file must hold at least one line
+# of that form that passes none of them. facts get is the control: it already has one.
+OPTIONAL_DEFAULT_LINE = [
+    ("docs/tools-reference.md", "role_brief", "check", {"--send", "--approved", "--source"}),
+    ("docs/tools-reference.md", "count_report", "files", {"--glob", "--newer-than-days", "--grep", "--list"}),
+    ("docs/tools-reference.md", "facts", "get", {"--audience"}),
+]
+
+
+@pytest.mark.parametrize("path, tool, sub, optional", OPTIONAL_DEFAULT_LINE)
+def test_2a_tool_form_has_a_line_without_its_optional_flags(path, tool, sub, optional):
+    spans = [span for _, t, s, span in _tools_spans(path) if (t, s) == (tool, sub)]
+    assert spans, (tool, sub)
+    assert any(not (set(span.split()) & optional) for span in spans), spans
 
 
 @pytest.mark.parametrize("shell", SHELLS)
