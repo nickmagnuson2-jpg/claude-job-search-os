@@ -230,7 +230,9 @@ Pass the raw inbox content as `--content`. The script writes both the contacts t
 
 **Unclassifiable → notes:**
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . notes-add --content "RAW_CONTENT" [--company-slug "SLUG"] --source-file "FILENAME"
+PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . notes-add --content "RAW_CONTENT" --source-file "FILENAME"
+# or:
+PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . notes-add --content "RAW_CONTENT" --company-slug "SLUG" --source-file "FILENAME"
 ```
 Include `--company-slug` if a company name is identifiable (converts to lowercase-hyphen slug). Without it, routes to `data/notes.md` under `## From Inbox`.
 
@@ -271,11 +273,10 @@ Parse the reply:
 
 `company-note-add` format:
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . company-note-add "<slug>" \
-  --content "From: <sender>\nSubject: <subject>\n\n<key content from email>" \
-  --context "inbound email" \
-  --source-file "<inbox filename>"
+PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . company-note-add "$(cat -- <file:slug>)" --content "$(cat -- <file:content>)" --context "inbound email" --source-file "$(cat -- <file:inbox_filename>)"
 ```
+
+Files for the command above: `content` holds From: \<sender\>\nSubject: \<subject\>\n\n\<key content from email\>.
 Pass the email's From, Subject, and a 2-3 sentence content summary as `--content`. Do NOT dump the full raw email body — summarize to preserve readability in company-notes.
 
 For each approved item: check `status: ok` in JSON response for every call → delete inbox file only after ALL calls for that item succeed; on any error, leave file in place and surface the error message to the user.

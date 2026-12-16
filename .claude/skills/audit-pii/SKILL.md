@@ -169,8 +169,12 @@ Collect the `hits[]` entries into the findings list.
 Run this whenever Step 1 found at least one public file, before the Step 2 semantic pass:
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/phrase_overlap.py --changed [--owner-file "$(cat -- <file:file>)" ...]
+PYTHONIOENCODING=utf-8 python3 tools/phrase_overlap.py --changed
+# or:
+PYTHONIOENCODING=utf-8 python3 tools/phrase_overlap.py --changed --owner-file "$(cat -- <file:file>)"
 ```
+
+Files for the command above: repeat `--owner-file` once for each value.
 
 `--changed` takes Step 1's public-file set (committed changes against `origin/main...HEAD` plus
 `git status --porcelain`, ignored paths dropped) and also a committed rename-with-edits and a
@@ -407,9 +411,16 @@ pushed tip tree has no clean record (owner ruling, 2026-11-05). After an all-cle
 then, record it for the commit that will be pushed:
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/audit_pii_record.py record --tip "$(git rev-parse HEAD)" \
-  --files <N scanned> [--accept FILE:TOKEN ...] [--keep-public FILE:TOKEN ...]
+PYTHONIOENCODING=utf-8 python3 tools/audit_pii_record.py record --tip "$(cat -- <file:tip>)" --files "$(cat -- <file:n_scanned>)"
+# or:
+PYTHONIOENCODING=utf-8 python3 tools/audit_pii_record.py record --tip "$(cat -- <file:tip>)" --files "$(cat -- <file:n_scanned>)" --keep-public "$(cat -- <file:keep_public>)"
+# or:
+PYTHONIOENCODING=utf-8 python3 tools/audit_pii_record.py record --tip "$(cat -- <file:tip>)" --files "$(cat -- <file:n_scanned>)" --accept "$(cat -- <file:accept>)"
+# or:
+PYTHONIOENCODING=utf-8 python3 tools/audit_pii_record.py record --tip "$(cat -- <file:tip>)" --files "$(cat -- <file:n_scanned>)" --accept "$(cat -- <file:accept>)" --keep-public "$(cat -- <file:keep_public>)"
 ```
+
+Files for the command above: `accept` holds one FILE:TOKEN; repeat `--accept` once for each; `keep_public` holds one FILE:TOKEN; repeat `--keep-public` once for each; `tip` holds the output of `git rev-parse HEAD`.
 
 - `--tip` is the commit being pushed. The record is keyed to its TREE, so rewording a commit
   message keeps it, and any content change after the audit needs a new pass. The record

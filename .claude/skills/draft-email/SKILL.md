@@ -468,11 +468,12 @@ Archive file format:
 **If recipient exists in `data/networking.md`:**
 1. Log the interaction PLAIN, linked to the draft's capture id (the `Draft captured as <id>` line `open_draft.py` printed). The writer also updates Last Interaction. Until 2026-11-04 this entry stayed plain for good, so a real send never closed the contact's open reply and their next genuine reply was refused as a possible duplicate (findings 4.F3, 5.F3). The user's fix: plain at draft time, `(outbound)` once the send is confirmed, the same as `/follow-up` and `/cold-outreach`.
    ```bash
-   PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "<Name>" \
-     --date YYYY-MM-DD --type email --summary "<Type> — <1-line summary>" \
-     --content "<full message text>" [--followup "<next action>"] \
-     --direction none --capture <capture-id> --no-todo
+   PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date YYYY-MM-DD --type email --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --direction none --capture "$(cat -- <file:capture_id>)" --no-todo
+   # or:
+   PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date YYYY-MM-DD --type email --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --followup "$(cat -- <file:next_action>)" --direction none --capture "$(cat -- <file:capture_id>)" --no-todo
    ```
+
+   Files for the command above: `summary` holds \<Type\> — \<1-line summary\>.
    `--no-todo` because the follow-up to-dos below are written separately. In a multi-round edit cycle, log once, after the user says what he sent, with the capture id of the final `open_draft.py` run; if that capture is already confirmed sent, the entry is written `(outbound)` directly. When the user says what happened to the draft, run the confirm line `open_draft.py` printed (`draft_capture.py confirm <capture-id> unchanged|edited|not-sent`). `unchanged` or `edited` marks this entry `(outbound)`, which is what counts it as a send and closes the contact's open reply; `not-sent` leaves it plain. If confirm errors (`entry_not_found`, `ambiguous_entry`, `direction_conflict`), nothing was recorded: show the user the message and never mark the entry by hand.
 
    If `open_draft.py` printed `WARNING: draft was NOT captured`, there is no capture id. Log the entry with `--direction none` and no `--capture`, and tell the user that this send stays plain and will not count as a send.
@@ -500,10 +501,12 @@ Archive file format:
 Write the row with the one row writer (never by hand: it validates the status and the Artifact cell, inserts in date order, and writes atomically):
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --append --date [YYYY-MM-DD] --skill draft-email \
-  --channel email --recipient "[Name]" --company "[Company or —]" \
-  --summary "[subject line or 1-line summary]" --status Drafted --artifact [none | <type>:<ref>]
+PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --append --date "$(cat -- <file:yyyy_mm_dd>)" --skill draft-email --channel email --recipient "$(cat -- <file:name>)" --company "$(cat -- <file:company_or>)" --summary "$(cat -- <file:subject_line_or_line_summary>)" --status Drafted --artifact none
+# or:
+PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --append --date "$(cat -- <file:yyyy_mm_dd>)" --skill draft-email --channel email --recipient "$(cat -- <file:name>)" --company "$(cat -- <file:company_or>)" --summary "$(cat -- <file:subject_line_or_line_summary>)" --status Drafted --artifact "$(cat -- <file:artifact>)"
 ```
+
+Files for the command above: `artifact` holds \<type\>:\<ref\>.
 
 `--artifact` is the Brief record line's `artifact` key: `none` when nothing rode along, otherwise a type (`cv`, `page`, `demo`, `deck`, `takehome`, `note`, ...; `tools/artifact_vocab.py`) and a ref, e.g. `cv:output/acme/102626-<cv_stem>.pdf` or `page:output/acme/BUILD-LOG.md`. The writer prints `pointer: data/outreach-log.md:<line>`; for a build, that pointer is the BUILD-LOG's `sent:` line (`framework/artifact-workflow.md` step 7).
 

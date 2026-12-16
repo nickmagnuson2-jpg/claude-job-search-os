@@ -389,14 +389,18 @@ Derive the person/company slug from the call file path: `coaching/progress/<YYYY
 **11a. Close the prep todo** — `[Person] call —` or `[Company] call —` style, created upstream of the call.
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/todo_write.py done "<slug> call"
+PYTHONIOENCODING=utf-8 python3 tools/todo_write.py done "$(cat -- <file:slug_call>)"
 ```
+
+Files for the command above: `slug_call` holds \<slug\> call.
 
 **11b. Close the debrief-reminder todo** — `Debrief after [Company] interview ... - run /debrief` style, created by `/prep-interview` Step 7 when the prep doc was generated. Search by company name (the debrief-reminder always carries the company, not the person).
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/todo_write.py done "Debrief after <Company>"
+PYTHONIOENCODING=utf-8 python3 tools/todo_write.py done "$(cat -- <file:debrief_after_company>)"
 ```
+
+Files for the command above: `debrief_after_company` holds Debrief after \<Company\>.
 
 Parse each JSON result (both 11a and 11b):
 - `status: ok` → report inline: `✓ Closed trigger todo: <task>`

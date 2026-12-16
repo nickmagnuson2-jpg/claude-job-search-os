@@ -1778,15 +1778,15 @@ FILES_2B = [
 # non-tools bash fences), which RULING Q228 none leaves unmigrated, and the listed leftovers. A
 # value inlined back into a rewritten line raises the count and turns its row red.
 TEMPLATE_DONE_2B = [
-    (".claude/skills/act/SKILL.md", 16), (".claude/skills/analyze/SKILL.md", 15),
+    (".claude/skills/act/SKILL.md", 11), (".claude/skills/analyze/SKILL.md", 15),
     (".claude/skills/analyze-stream/SKILL.md", 4), (".claude/skills/apply/SKILL.md", 21),
-    (".claude/skills/audit-pii/SKILL.md", 44), (".claude/skills/check/SKILL.md", 0),
-    (".claude/skills/checkout/SKILL.md", 20), (".claude/skills/cold-outreach/SKILL.md", 23),
+    (".claude/skills/audit-pii/SKILL.md", 43), (".claude/skills/check/SKILL.md", 0),
+    (".claude/skills/checkout/SKILL.md", 20), (".claude/skills/cold-outreach/SKILL.md", 16),
     (".claude/skills/cover-letter/SKILL.md", 3), (".claude/skills/critique-plan/SKILL.md", 8),
-    (".claude/skills/debrief/SKILL.md", 19), (".claude/skills/discover-companies/SKILL.md", 6),
-    (".claude/skills/draft-email/SKILL.md", 18), (".claude/skills/explain/SKILL.md", 1),
-    (".claude/skills/extract-identity/SKILL.md", 0), (".claude/skills/follow-up/SKILL.md", 20),
-    (".claude/skills/generate-cv/SKILL.md", 26), (".claude/skills/import-cv/SKILL.md", 0),
+    (".claude/skills/debrief/SKILL.md", 17), (".claude/skills/discover-companies/SKILL.md", 6),
+    (".claude/skills/draft-email/SKILL.md", 10), (".claude/skills/explain/SKILL.md", 1),
+    (".claude/skills/extract-identity/SKILL.md", 0), (".claude/skills/follow-up/SKILL.md", 8),
+    (".claude/skills/generate-cv/SKILL.md", 24), (".claude/skills/import-cv/SKILL.md", 0),
     (".claude/skills/learn/SKILL.md", 7), (".claude/skills/personal-todo/SKILL.md", 8),
 ]
 

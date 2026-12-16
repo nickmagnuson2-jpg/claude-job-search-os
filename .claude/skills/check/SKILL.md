@@ -15,7 +15,9 @@ counts from the same script, so the two cannot disagree.
 ## Step 1: run the script (the only source of numbers)
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/day_check.py --repo-root . --json [--target-date YYYY-MM-DD]
+PYTHONIOENCODING=utf-8 python3 tools/day_check.py --repo-root . --json
+# or:
+PYTHONIOENCODING=utf-8 python3 tools/day_check.py --repo-root . --json --target-date YYYY-MM-DD
 ```
 
 `$ARGUMENTS`, if given, is the target date. Otherwise the script uses today.

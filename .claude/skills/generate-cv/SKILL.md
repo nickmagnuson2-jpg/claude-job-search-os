@@ -86,8 +86,10 @@ If `data/plugin-activation.md` exists, read it. Glob `plugins/*/plugin.md` and c
 5. Note the rationale for each selected project (will be used in the cheat sheet).
 6. **Generate factual EXPERIENCE stubs.** Run:
    ```bash
-   PYTHONIOENCODING=utf-8 python3 tools/projects_to_yaml.py --include <slug1>,<slug2>,... --out /tmp/cv-experience-stubs.yaml --json
+   PYTHONIOENCODING=utf-8 python3 tools/projects_to_yaml.py --include "$(cat -- <file:include>)" --out /tmp/cv-experience-stubs.yaml --json
    ```
+
+   Files for the command above: `include` holds the comma-separated list \<slug1\>,\<slug2\>,....
    Where `<slug>` matches the filename (no `.md`) of each selected project, in the order they should appear on the CV (most recent first). Read the resulting YAML — it is the **source-of-truth baseline** for company, position, date, location, and highlights. Per lesson #54, every quantified claim on the final CV must trace back to either this stub or directly to `data/projects/<slug>.md`. Tailored phrasing is fine; invented numbers are not.
 
 ### Step 6: Generate the CV YAML
