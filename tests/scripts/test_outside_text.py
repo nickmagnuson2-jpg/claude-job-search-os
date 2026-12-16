@@ -1521,6 +1521,60 @@ def test_q236_rebuilt_lines_are_complete(path, span):
     assert not outside_text.find_shell_slots("Intro `" + span.rstrip("`") + "` end.\n")
 
 
+# Grok r3 non-finding, filed for 2b (org -24): Q236 b checked only the lines 2a rebuilt, so a
+# tools line elsewhere in docs/tools-reference.md could omit a required option unseen (L26
+# new_guard replay without --out). Every call is checked against its own argparse usage: a
+# --flag outside [...] in the usage is required. A tool with no ArgumentParser has no usage
+# to read and is never run; that set is listed, so a new one fails until it is named here.
+_REF_CALL = re.compile(r"tools/(\w+)\.py(?: --repo-root \S+)?(?: ([a-z][a-z-]*))?(?=[\s`]|$)([^`\n]*)")
+_NO_ARGPARSE = {"check_edit_safety", "merge_chain", "open_draft", "todo_write", "vault_paths"}
+
+
+def _required_flags(tool: str, sub: str) -> set[str]:
+    cmd = [sys.executable, str(REPO / "tools" / f"{tool}.py"), *([sub] if sub else []), "--help"]
+    out = subprocess.run(cmd, capture_output=True, text=True, cwd=REPO, timeout=60,
+                         env={**__import__("os").environ, "PYTHONIOENCODING": "utf-8"}).stdout
+    assert out.startswith("usage:"), (tool, sub, out[:120])
+    usage, depth, outside = " ".join(out.split("\n\n")[0].split()), 0, []
+    for ch in usage:
+        depth += (ch == "[") - (ch == "]")
+        if depth == 0 and ch not in "[]":
+            outside.append(ch)
+    return set(re.findall(r"--[\w-]+", "".join(outside))) - {"--help"}
+
+
+def _ref_calls() -> list[tuple[int, str, str, str]]:
+    text = (REPO / "docs/tools-reference.md").read_text(encoding="utf-8")
+    return [(n, m.group(1), m.group(2) or "", m.group(3))
+            for n, line in enumerate(text.splitlines(), 1) for m in _REF_CALL.finditer(line)
+            if (REPO / "tools" / f"{m.group(1)}.py").is_file()]
+
+
+def test_tools_reference_calls_carry_every_required_option():
+    calls, missing, unread = _ref_calls(), [], set()
+    assert calls
+    for n, tool, sub, rest in calls:
+        if "ArgumentParser" not in (REPO / "tools" / f"{tool}.py").read_text(encoding="utf-8"):
+            unread.add(tool)
+            continue
+        lack = sorted(f for f in _required_flags(tool, sub)
+                      if not re.search(rf"(?<![\w-]){re.escape(f)}(?![\w-])", rest))
+        if lack:
+            missing.append(f"L{n} {tool} {sub}: {lack}")
+    assert not missing, missing
+    assert unread == _NO_ARGPARSE, unread ^ _NO_ARGPARSE
+
+
+@pytest.mark.parametrize("rest,lack", [
+    ("replay --hook X --transcripts X --tools X --control X", ["--out"]),
+    ("replay --hook X --transcripts X --tools X --control X --out X", []),
+    ("replay --hook X --transcripts X --tools X --control X --outdir X", ["--out"]),
+])
+def test_required_option_check_reads_whole_flags(rest, lack):
+    req = _required_flags("new_guard", "replay")
+    assert sorted(f for f in req if not re.search(rf"(?<![\w-]){re.escape(f)}(?![\w-])", rest)) == lack
+
+
 # Codex r1 F2 and Grok r1 F1-F4 (org -21 rulings, 12-15): every tools call in the 8 part-2a files
 # gives each value-taking flag of its subcommand a value, never a bare flag or a literal capital
 # (A, ID, URL, T, N) standing for one, and no two flags read one file. find_shell_slots cannot see
