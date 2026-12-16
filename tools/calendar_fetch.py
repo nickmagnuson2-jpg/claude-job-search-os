@@ -45,7 +45,7 @@ from outside_text import sanitize_text  # noqa: E402
 SCOPES = ["https://www.googleapis.com/auth/calendar.readonly"]
 # Event text is untrusted: anyone can send an invite, so its title and location are
 # stranger-written, the same as an email body (how-i-work-with-ai.md, Claim 17). Both go
-# through gmail_fetch's sanitizer, capped short. Descriptions and attendees are never
+# through outside_text's sanitizer, capped short. Descriptions and attendees are never
 # fetched into the output at all. The output carries SOURCE and sanitized=true so a
 # consumer knows the strings came from outside.
 SOURCE = "google-calendar"

@@ -1,6 +1,6 @@
 # check_banned_phrase
 
-Values reach commands only by file: write each value to a file of its own with the Write tool, then put that file's path where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
+Values reach commands only by file: write each value to a file of its own with the Write tool, then put that file's path where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written. The path uses only letters, digits, `.`, `_`, `-` and `/`, and is never built from the value.
 
 Last updated: 2026-12-01
 

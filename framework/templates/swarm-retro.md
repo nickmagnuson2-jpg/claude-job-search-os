@@ -1,6 +1,6 @@
 # Swarm retro template
 
-Values reach commands only by file: write each value to a file of its own with the Write tool, then put that file's path where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
+Values reach commands only by file: write each value to a file of its own with the Write tool, then put that file's path where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written. The path uses only letters, digits, `.`, `_`, `-` and `/`, and is never built from the value.
 
 Copy this file to `output/swarm-<MMDDYY>[x]/RETRO.md` (the swarm's own folder; a swarm launched
 by `tools/launch_swarm.py` may use `output/overnight-<MMDDYY>[x]/RETRO.md`). Every swarm since

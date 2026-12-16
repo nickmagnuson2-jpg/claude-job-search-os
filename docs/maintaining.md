@@ -2,7 +2,7 @@ Last updated: 2026-12-11
 
 # Maintaining the system
 
-Values reach commands only by file: write each value to a file of its own with the Write tool, then put that file's path where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
+Values reach commands only by file: write each value to a file of its own with the Write tool, then put that file's path where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written. The path uses only letters, digits, `.`, `_`, `-` and `/`, and is never built from the value.
 
 For someone taking over this repo: how it is put together, where state lives, how changes get built and landed, how the learning loop works, and how to add a skill or a hook. It explains and links; the per-tool details stay in [tools-reference.md](tools-reference.md) and the per-hook details in [hooks.md](hooks.md).
 

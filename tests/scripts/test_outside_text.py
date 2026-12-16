@@ -1518,7 +1518,7 @@ TEMPLATE_COMPLETE_Q236 = [
 def test_q236_rebuilt_lines_are_complete(path, span):
     text = (REPO / path).read_text(encoding="utf-8")
     assert "`" + span in text
-    assert not outside_text.find_shell_slots(span.rstrip("`").join("``"))
+    assert not outside_text.find_shell_slots("Intro `" + span.rstrip("`") + "` end.\n")
 
 
 # Codex r1 F2 and Grok r1 F1-F4 (org -21 rulings, 12-15): every tools call in the 8 part-2a files
