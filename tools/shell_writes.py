@@ -396,6 +396,36 @@ def git_read_options(opts: list[list[str]]) -> bool:
             continue
         return False
     return True
+def git_output_targets(words: list[str], start: int = 0) -> tuple[list[str], bool]:
+    """(files the git command writes through a subcommand option, whether it runs a program
+    named by one). words[start] is the first word after `git`. Codex r1 F1 / Grok r1 F2 (org
+    ruling 2026-12-15): `--output=X` and `--output X` on show, log, diff and the rest write X,
+    read from git's -C directory; `git grep -O<prog>` and --open-files-in-pager run a program
+    (for diff and log, -O reads an order file and runs nothing). After git's literal `--`
+    every word is a pathspec, never an option."""
+    g, opts = git_subcommand(words, start)
+    here = ""
+    for o in opts:
+        if o[0] == "-C":
+            value = o[1] if len(o) == 2 else _UNKNOWN
+            here = value if os.path.isabs(value) else os.path.join(here, value)
+    rest = words[g + 1:]
+    rest = rest[:rest.index("--")] if "--" in rest else rest
+    out, runs, k = [], False, 0
+    while k < len(rest):
+        w = rest[k]
+        if w == "--output":
+            out.append(rest[k + 1] if k + 1 < len(rest) else _UNKNOWN)
+            k += 1
+        elif w.startswith("--output="):
+            out.append(w[len("--output="):])
+        elif words[g:g + 1] == ["grep"] and (w.startswith("-O")
+                                             or w.startswith("--open-files-in-pager")):
+            runs = True
+        k += 1
+    return [t if os.path.isabs(t) or not here else os.path.join(here, t) for t in out], runs
+
+
 # Modules whose every file-writing call the analysis below knows. Anything else imported
 # leaves the script to the heuristic, which blocks.
 _PY_SAFE_MODULES = {
@@ -798,14 +828,17 @@ class _PyWrites:
                 # Global options come first (S14): `git -C DIR show`, `git --no-pager show`.
                 # They are judged here, then dropped, so a place's unknown value does not block.
                 g, opts = git_subcommand(words, 1)
+                outputs, runs = git_output_targets(words, 1)
                 read_only = words[g:g + 1] != [] and words[g] in _READ_ONLY_GIT \
-                    and git_read_options(opts)
+                    and git_read_options(opts) and not runs
                 words = [words[0], *words[g:]]
             else:
-                read_only = head in _READ_ONLY_COMMANDS
+                outputs, read_only = [], head in _READ_ONLY_COMMANDS
             # An unknown word could be an option that writes (`git log --output=<f>`), so it
             # blocks, EXCEPT after git's literal `--`, where every word is a pathspec and
             # cannot be an option (S2c, 2026-11-25: `git log -1 -- <loop variable>`).
             known = words[:words.index("--")] if head == "git" and "--" in words else words
-            return [""] if read_only and _UNKNOWN not in "".join(known) else [_UNKNOWN]
+            # --output X writes X (Codex r1 F1): returned as a target, judged like any other.
+            return (outputs or [""]) if read_only and _UNKNOWN not in "".join(known) \
+                else [_UNKNOWN]
         return [_UNKNOWN]          # a shell string (os.system, shell=True): not followed

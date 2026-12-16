@@ -408,6 +408,11 @@ def start_count(path: Path, *, promoted: str, reopen_gate: str, reopen_at: int,
     if "occurrences" in fields:
         raise WriteRefused([f"occurrences: already {fields['occurrences']!r}; a count is "
                             "started once, and each fire after it is record_fire"])
+    present = [k for k in ("promoted", "reopen_gate", "reopen_at") if k in fields]
+    if present:                              # Grok r1 F3, org ruling 2026-12-15: fail closed
+        raise WriteRefused([f"{k}: already {fields[k]!r} without occurrences; start-count "
+                            "writes all four counting keys and never overwrites one"
+                            for k in present])
     updates = {"occurrences": 0, "promoted": promoted, "reopen_gate": reopen_gate,
                "reopen_at": reopen_at}
     new_text = _set_keys(text, updates)
