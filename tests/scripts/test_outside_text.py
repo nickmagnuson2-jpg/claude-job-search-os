@@ -1941,7 +1941,7 @@ def test_2b_real_form_spans_run_nothing(tmp_path, shell, path):
             argv_file.unlink(missing_ok=True)
             names = set(re.findall(r"<file:([a-z_]+)>", span))
             for name in names:
-                outside_text.write_value(value, tmp_path / f"v_{name}.txt")
+                outside_text.write_value(_tagged(value, name), tmp_path / f"v_{name}.txt")
             cmd = re.sub(r"(?:python3 )?tools/\w+\.py", lambda _: f"{sys.executable} tools/x.py", span)
             cmd = re.sub(r"<file:([a-z_]+)>", lambda m: str(tmp_path / f"v_{m.group(1)}.txt"), cmd)
             result = _run(shell, cmd, tmp_path)
@@ -1951,7 +1951,51 @@ def test_2b_real_form_spans_run_nothing(tmp_path, shell, path):
                 continue
             assert result.returncode == 0, (path, n, hname, result.stderr[:300])
             argv = json.loads(argv_file.read_text(encoding="utf-8"))
-            assert any(value in a for a in argv), (path, n, hname, argv)
+            assert not _argv_problems(span, value, argv), (path, n, hname, _argv_problems(span, value, argv))
+
+
+# Each form's file holds the hostile value tagged with the form's name, so a value that is split,
+# merged with another, changed by a byte, dropped or duplicated is told apart (Codex 2b r1 F3).
+# What this cannot check: a template naming the wrong file for a flag; the test reads the template.
+_STANDALONE_FORM = re.compile(r'(?:(?<=\s)|^)"\$\(cat -- <file:([a-z_]+)>\)"(?=\s|$)')
+
+
+def _tagged(value: str, name: str) -> str:
+    return f"{value}|{name}"
+
+
+def _argv_problems(span: str, value: str, argv: list[str]) -> list[str]:
+    problems = []
+    for name in sorted(set(re.findall(r"<file:([a-z_]+)>", span))):
+        want, k = _tagged(value, name), span.count(f"<file:{name}>")
+        if (got := sum(a.count(want) for a in argv)) != k:
+            problems.append(f"{name}: tagged value seen {got} times in argv, span names it {k}")
+    for m in _STANDALONE_FORM.finditer(span):
+        if _tagged(value, m.group(1)) not in argv:
+            problems.append(f"{m.group(1)}: no argument equals the tagged value")
+    return problems
+
+
+@pytest.mark.parametrize("label,span,argv,ok", [
+    ("whole", 'tools/x.py --a "$(cat -- <file:a>)"', ["--a", "V|a"], True),
+    ("glued path", 'tools/x.py --o d/"$(cat -- <file:a>)"-"$(cat -- <file:b>)".md', ["--o", "d/V|a-V|b.md"], True),
+    ("split", 'tools/x.py --a "$(cat -- <file:a>)"', ["--a", "V", "|a"], False),
+    ("byte added", 'tools/x.py --a "$(cat -- <file:a>)"', ["--a", "V|a\n"], False),
+    ("merged with neighbor", 'tools/x.py "$(cat -- <file:a>)" "$(cat -- <file:b>)"', ["V|a V|b"], False),
+    ("dropped", 'tools/x.py --a "$(cat -- <file:a>)" --b "$(cat -- <file:b>)"', ["--a", "V|a", "--b"], False),
+    ("duplicated", 'tools/x.py --a "$(cat -- <file:a>)"', ["--a", "V|a", "V|a"], False),
+    ("other name's value", 'tools/x.py --a "$(cat -- <file:a>)" --b "$(cat -- <file:b>)"', ["--a", "V|b", "--b", "V|b"], False),
+])
+def test_argv_problems_table(label, span, argv, ok):
+    assert (not _argv_problems(span, "V", argv)) is ok, label
+
+
+# Rule O (org -25): an optional flag is a line without it plus a line with it; a file whose name
+# says "or omit" makes the model write the omit phrase as the value (Grok 2b r1 F1).
+@pytest.mark.parametrize("path", SENTENCE_2B)
+def test_2b_no_form_is_named_or_omit(path):
+    hits = [f"{n}:{m}" for n, span in _form_spans(path) for m in re.findall(r"<file:(\w*_or_omit\w*)>", span)]
+    assert not hits, hits
 
 
 # ── Part C (2a): callers moved onto outside_text (PLAN-PARTC-2a.md) ───────────
