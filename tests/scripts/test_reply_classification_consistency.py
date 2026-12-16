@@ -27,6 +27,7 @@ from conftest import REPO_ROOT, TOOLS_DIR, write_fixture
 sys.path.insert(0, str(TOOLS_DIR))
 import day_check as dc  # noqa: E402
 import reply_classify as rc  # noqa: E402
+import outside_text  # noqa: E402
 
 CONSUMERS = {"networking_write.py": "from reply_classify import",
              "day_check.py": "from reply_classify import",
@@ -283,7 +284,8 @@ _TEMPLATE_HEADING = re.compile(
 # the entry outbound when the send is confirmed (tests/scripts/test_networking_write_send_confirm.py).
 DRAFTING_SKILLS = ("follow-up", "cold-outreach", "draft-email")
 _DRAFT_LOG = re.compile(
-    r"networking_write\.py --repo-root \. log .*?--direction none --capture <capture-id>", re.S)
+    r"networking_write\.py --repo-root \. log .*?--direction none --capture "
+    r"(?:<capture-id>|" + outside_text.FILE_FORM.pattern + ")", re.S)
 
 
 def _templates():
