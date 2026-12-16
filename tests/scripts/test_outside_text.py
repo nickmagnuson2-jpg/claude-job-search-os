@@ -1757,6 +1757,203 @@ def test_2a_files_carry_the_standard_sentence_with_the_path_rule(path):
     assert text.count(STANDARD_SENTENCE_2A) == 1
 
 
+# ── Part 2b: skills a-m and personal-todo (PLAN-2b.md, org -25 GO) ────────────
+# The 2a checks, run over the 20 part-2b files, plus two that 2b's real lines showed were
+# missing: a quoted literal capital standing for a value (`--role "ROLE"`), and every rewritten
+# span run as written against a stub tool in bash and zsh with each hostile value.
+FILES_2B = [
+    ".claude/skills/act/SKILL.md", ".claude/skills/analyze/SKILL.md",
+    ".claude/skills/analyze-stream/SKILL.md", ".claude/skills/apply/SKILL.md",
+    ".claude/skills/audit-pii/SKILL.md", ".claude/skills/check/SKILL.md",
+    ".claude/skills/checkout/SKILL.md", ".claude/skills/cold-outreach/SKILL.md",
+    ".claude/skills/cover-letter/SKILL.md", ".claude/skills/critique-plan/SKILL.md",
+    ".claude/skills/debrief/SKILL.md", ".claude/skills/discover-companies/SKILL.md",
+    ".claude/skills/draft-email/SKILL.md", ".claude/skills/explain/SKILL.md",
+    ".claude/skills/extract-identity/SKILL.md", ".claude/skills/follow-up/SKILL.md",
+    ".claude/skills/generate-cv/SKILL.md", ".claude/skills/import-cv/SKILL.md",
+    ".claude/skills/learn/SKILL.md", ".claude/skills/personal-todo/SKILL.md",
+]
+
+# Slots each 2b file still holds on the tip: the Q228 classes (inline spans, unlabelled, yaml and
+# non-tools bash fences), which RULING Q228 none leaves unmigrated, and the listed leftovers. A
+# value inlined back into a rewritten line raises the count and turns its row red.
+TEMPLATE_DONE_2B = [
+    (".claude/skills/act/SKILL.md", 16), (".claude/skills/analyze/SKILL.md", 15),
+    (".claude/skills/analyze-stream/SKILL.md", 4), (".claude/skills/apply/SKILL.md", 21),
+    (".claude/skills/audit-pii/SKILL.md", 44), (".claude/skills/check/SKILL.md", 0),
+    (".claude/skills/checkout/SKILL.md", 20), (".claude/skills/cold-outreach/SKILL.md", 23),
+    (".claude/skills/cover-letter/SKILL.md", 3), (".claude/skills/critique-plan/SKILL.md", 8),
+    (".claude/skills/debrief/SKILL.md", 19), (".claude/skills/discover-companies/SKILL.md", 6),
+    (".claude/skills/draft-email/SKILL.md", 18), (".claude/skills/explain/SKILL.md", 1),
+    (".claude/skills/extract-identity/SKILL.md", 0), (".claude/skills/follow-up/SKILL.md", 20),
+    (".claude/skills/generate-cv/SKILL.md", 26), (".claude/skills/import-cv/SKILL.md", 0),
+    (".claude/skills/learn/SKILL.md", 7), (".claude/skills/personal-todo/SKILL.md", 8),
+]
+
+# The files where 2b writes at least one file form: each carries the standard sentence once.
+SENTENCE_2B = [
+    ".claude/skills/act/SKILL.md", ".claude/skills/analyze/SKILL.md",
+    ".claude/skills/analyze-stream/SKILL.md", ".claude/skills/apply/SKILL.md",
+    ".claude/skills/audit-pii/SKILL.md", ".claude/skills/checkout/SKILL.md",
+    ".claude/skills/cold-outreach/SKILL.md", ".claude/skills/cover-letter/SKILL.md",
+    ".claude/skills/debrief/SKILL.md", ".claude/skills/draft-email/SKILL.md",
+    ".claude/skills/follow-up/SKILL.md", ".claude/skills/generate-cv/SKILL.md",
+    ".claude/skills/learn/SKILL.md",
+]
+
+
+def test_2b_tables_name_the_same_files():
+    assert [t[0] for t in TEMPLATE_DONE_2B] == FILES_2B
+    assert set(SENTENCE_2B) <= set(FILES_2B)
+
+
+@pytest.mark.parametrize("path,left", TEMPLATE_DONE_2B, ids=[t[0] for t in TEMPLATE_DONE_2B])
+def test_2b_template_slots_left(path, left):
+    text = (REPO / path).read_text(encoding="utf-8")
+    assert len(outside_text.find_shell_slots(text)) == left
+
+
+@pytest.mark.parametrize("path", FILES_2B)
+def test_2b_files_carry_the_standard_sentence_only_where_a_form_is(path):
+    text = (REPO / path).read_text(encoding="utf-8")
+    assert text.count(STANDARD_SENTENCE_2A) == (1 if path in SENTENCE_2B else 0)
+    assert bool(outside_text.FILE_FORM.search(text)) is (path in SENTENCE_2B)
+
+
+# A call is a reference, not a command, when nothing follows the tool and subcommand
+# (`tools/company_queue.py decide`) or its arguments are elided with `...`; it is not checked.
+def _is_reference(rest: str) -> bool:
+    return not rest.strip() or "..." in rest
+
+
+def _required_missing(path: str) -> list[str]:
+    missing = []
+    for n, line in enumerate((REPO / path).read_text(encoding="utf-8").splitlines(), 1):
+        for m in _REF_CALL.finditer(line):
+            tool, sub, rest = m.group(1), m.group(2) or "", m.group(3)
+            src = REPO / "tools" / f"{tool}.py"
+            if not src.is_file() or "ArgumentParser" not in src.read_text(encoding="utf-8"):
+                continue
+            if _is_reference(rest):
+                continue
+            lack = sorted(f for f in _required_flags(tool, sub)
+                          if not re.search(rf"(?<![\w-]){re.escape(f)}(?![\w-])", rest))
+            if lack:
+                missing.append(f"{n} {tool} {sub}: {lack}")
+    return missing
+
+
+@pytest.mark.parametrize("path", FILES_2B)
+def test_2b_tools_calls_carry_every_required_option(path):
+    assert _required_missing(path) == []
+
+
+@pytest.mark.parametrize("rest,ref", [
+    ("", True), ("  ", True), (" ... --print-only", True),
+    (" --name X --accept", False), (" decide --name X", False),
+])
+def test_reference_rule(rest, ref):
+    assert _is_reference(rest) is ref
+
+
+@pytest.mark.parametrize("path", FILES_2B)
+def test_2b_tools_calls_give_every_value_flag_a_value(path):
+    flags, bad = {}, {}
+    for n, line in enumerate((REPO / path).read_text(encoding="utf-8").splitlines(), 1):
+        for m in _CALL.finditer(line):
+            tool, sub = m.group(1), m.group(2) or ""
+            if not (REPO / "tools" / f"{tool}.py").exists():
+                continue
+            if (tool, sub) not in flags:
+                flags[(tool, sub)] = _value_flags(tool, sub)
+            if p := _value_problems(line[m.end():].split("`")[0], flags[(tool, sub)]):
+                bad[f"{n}:{tool} {sub}"] = p
+    assert not bad, bad
+
+
+@pytest.mark.parametrize("path", FILES_2B)
+def test_2b_no_bracket_or_ellipsis_touches_a_form(path):
+    lines = (REPO / path).read_text(encoding="utf-8").splitlines()
+    hits = {n: l.strip()[:160] for n, l in enumerate(lines, 1) if _GLUED.search(l)}
+    assert not hits, hits
+
+
+@pytest.mark.parametrize("path", FILES_2B)
+def test_2b_no_bracket_touches_a_flag_in_a_tools_span(path):
+    hits = [f"{n}:{tool} {sub}: {h.group(0)!r}" for n, tool, sub, span in _tools_spans(path)
+            for h in _FLAG_BRACKET.finditer(span)]
+    assert not hits, hits
+
+
+# A quoted literal capital after a flag (`--role "ROLE"`) is a value the model fills inside double
+# quotes, where `$(...)` still runs; find_shell_slots does not see it. Checked in 2a's files too.
+_QUOTED_CAPS = re.compile(r'(?<![\w-])--[\w-]+ "[A-Z][A-Z_]+"')
+
+
+@pytest.mark.parametrize("path", FILES_2B + [t[0] for t in TEMPLATE_DONE_2A])
+def test_no_quoted_capital_stands_for_a_value(path):
+    hits = [f"{n}:{h.group(0)}" for n, _, _, span in _tools_spans(path) for h in _QUOTED_CAPS.finditer(span)]
+    assert not hits, hits
+
+
+@pytest.mark.parametrize("span,hit", [
+    (' --role "ROLE" --url "URL"', True),
+    (' --source-file "FILENAME"', True),
+    (' --role "$(cat -- <file:role>)"', False),
+    (' --destinations \'[{"type":"accomplishment"}]\'', False),
+    (' --as hold_screen --id A3', False),
+])
+def test_quoted_capital_pattern(span, hit):
+    assert bool(_QUOTED_CAPS.search(span)) is hit
+
+
+# Every tools span in the 2b files that holds a file form, run as written: the tool path becomes a
+# stub that records its argv, each <file:NAME> a file holding the hostile value. Nothing may run,
+# and the value must reach the tool whole inside one argument. zsh may refuse a span with an
+# unquoted glob character outside the forms (a usage hint such as `[more...]`): refusing is safe.
+_RUN_SPAN = re.compile(r"(?:PYTHONIOENCODING=utf-8 )?(?:python3 )?tools/(\w+)\.py[^`\n]*")
+
+
+def _form_spans(path: str) -> list[tuple[int, str]]:
+    out = []
+    for n, line in enumerate((REPO / path).read_text(encoding="utf-8").splitlines(), 1):
+        for m in _RUN_SPAN.finditer(line):
+            if (REPO / "tools" / f"{m.group(1)}.py").exists() and outside_text.FILE_FORM.search(m.group(0)):
+                out.append((n, m.group(0).rstrip()))
+    return out
+
+
+@pytest.mark.parametrize("path", SENTENCE_2B)
+def test_2b_rewritten_files_hold_form_spans(path):
+    assert _form_spans(path)
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("path", SENTENCE_2B)
+def test_2b_real_form_spans_run_nothing(tmp_path, shell, path):
+    (tmp_path / "tools").mkdir()
+    stub = tmp_path / "tools" / "x.py"
+    stub.write_text(f"#!{sys.executable}\n{STUB}\n", encoding="utf-8")
+    stub.chmod(0o755)
+    for n, span in _form_spans(path):
+        for hname, value in HOSTILE:
+            argv_file = tmp_path / "ARGV"
+            argv_file.unlink(missing_ok=True)
+            names = set(re.findall(r"<file:([a-z_]+)>", span))
+            for name in names:
+                outside_text.write_value(value, tmp_path / f"v_{name}.txt")
+            cmd = re.sub(r"(?:python3 )?tools/\w+\.py", lambda _: f"{sys.executable} tools/x.py", span)
+            cmd = re.sub(r"<file:([a-z_]+)>", lambda m: str(tmp_path / f"v_{m.group(1)}.txt"), cmd)
+            result = _run(shell, cmd, tmp_path)
+            assert not (tmp_path / MARKER).exists(), f"{shell} ran {hname} at {path}:{n}"
+            outside = outside_text.FILE_FORM.sub("", span)
+            if shell == "zsh" and result.returncode != 0 and re.search(r"[\[*?]", outside):
+                continue
+            assert result.returncode == 0, (path, n, hname, result.stderr[:300])
+            argv = json.loads(argv_file.read_text(encoding="utf-8"))
+            assert any(value in a for a in argv), (path, n, hname, argv)
+
+
 # ── Part C (2a): callers moved onto outside_text (PLAN-PARTC-2a.md) ───────────
 # AppleScript: outside text goes to osascript as argv after "--", never into the -e
 # script text. One row per spelling of the hostile class.
