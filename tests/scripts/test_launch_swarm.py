@@ -151,9 +151,35 @@ def test_a_second_standby_does_not_change_the_parsed_standby():
     assert ls.parse_brief(filled_template()).standby == "proj-standby"
 
 
-def test_the_template_carries_rules_1_to_18():
+def test_the_template_carries_rules_1_to_19():
     body = TEMPLATE.read_text().split("## Rules for every session", 1)[1].split("\n## ", 1)[0]
-    assert [int(n) for n in re.findall(r"^(\d+)\. ", body, re.M)] == list(range(1, 19))
+    assert [int(n) for n in re.findall(r"^(\d+)\. ", body, re.M)] == list(range(1, 20))
+
+
+def test_rule_19_context_handover_is_in_the_template():
+    # Nick's rule, 2026-12-15: a window near its context limit hands over; the work never
+    # stalls on the owner, and a section never asks him about its own context.
+    rules = ls._rule_lines(TEMPLATE.read_text())
+    assert rules[19].startswith("19. **Context handover never stalls the work:**")
+    assert "never ask the owner about your own context" in rules[19]
+    assert "Never use it about your own context or a handover (rule 19)." in rules[13]
+
+
+def test_a_brief_without_rule_19_is_refused(run_dir):
+    t = filled_template()
+    t = re.sub(r"^19\. .*\n", "", t, flags=re.M)
+    problems = ls.brief_check(write_brief(run_dir, t), org="proj-org")
+    assert "rule 19 is missing under '## Rules for every session'" in problems
+
+
+def test_a_brief_with_the_old_rule_13_is_refused(run_dir):
+    t = filled_template().replace(" Never use it about your own context or a handover (rule 19).", "")
+    problems = ls.brief_check(write_brief(run_dir, t), org="proj-org")
+    assert any(x.startswith("rule 13 does not match") for x in problems)
+
+
+def test_the_frame_subset_carries_rule_19():
+    assert 19 in ls.FRAME_RULES
 
 
 def test_the_template_says_adoption_is_not_enforced():
