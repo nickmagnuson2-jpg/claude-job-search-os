@@ -218,21 +218,21 @@ Use `act_apply.py` for all three write types. All commands use `--repo-root .`.
 
 **Job ad → pipeline:**
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . pipeline-add "$(cat -- <file:company>)" --role "ROLE" --url "URL" --source-file "FILENAME"
+PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . pipeline-add "$(cat -- <file:company>)" --role "$(cat -- <file:role>)" --url "$(cat -- <file:url>)" --source-file "$(cat -- <file:source_file>)"
 ```
-Extract company name, role, and URL from the inbox item content. Pass `--` for any field not found.
+Extract company name, role, and URL from the inbox item content. For any field not found, write `--` into that field's file.
 
 **Contact capture → networking:**
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . contact-add "$(cat -- <file:name>)" --company "CO" --role "ROLE" --content "RAW_CONTENT" --source-file "FILENAME"
+PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . contact-add "$(cat -- <file:name>)" --company "$(cat -- <file:company>)" --role "$(cat -- <file:role>)" --content "$(cat -- <file:content>)" --source-file "$(cat -- <file:source_file>)"
 ```
 Pass the raw inbox content as `--content`. The script writes both the contacts table row and the interaction log entry.
 
 **Unclassifiable → notes:**
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . notes-add --content "RAW_CONTENT" --source-file "FILENAME"
+PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . notes-add --content "$(cat -- <file:content>)" --source-file "$(cat -- <file:source_file>)"
 # or:
-PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . notes-add --content "RAW_CONTENT" --company-slug "SLUG" --source-file "FILENAME"
+PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . notes-add --content "$(cat -- <file:content>)" --company-slug "$(cat -- <file:company_slug>)" --source-file "$(cat -- <file:source_file>)"
 ```
 Include `--company-slug` if a company name is identifiable (converts to lowercase-hyphen slug). Without it, routes to `data/notes.md` under `## From Inbox`.
 
