@@ -819,12 +819,13 @@ def locate_gated_prior(repo_root: Path, prior: str) -> tuple[Path, Path] | None:
     in_here = here.is_relative_to(root_r / REVIEW_TREE)
     if in_here and here.is_file():
         return here, here
+    # In a main checkout main_r is root_r, and this finds nothing the line above did not:
+    # a file there was already returned, so no separate "is this a worktree" branch.
     main_r = Path(vault_paths.main_checkout(root_r)).resolve()
-    if main_r != root_r:
-        main_tree = main_r / REVIEW_TREE
-        for cand in (here, (main_r / prior).resolve()):
-            if cand.is_relative_to(main_tree) and cand.is_file():
-                return cand, root_r / REVIEW_TREE / cand.relative_to(main_tree)
+    main_tree = main_r / REVIEW_TREE
+    for cand in (here, (main_r / prior).resolve()):
+        if cand.is_relative_to(main_tree) and cand.is_file():
+            return cand, root_r / REVIEW_TREE / cand.relative_to(main_tree)
     return (here, here) if in_here else None
 
 
@@ -832,7 +833,8 @@ def copy_gated_prior(source: Path, dest: Path, tokens: list[str], words: list[st
     """Copy a main-checkout prior into the run root, AFTER gate_prior passed on it. The
     bytes written are scanned again as they are written, so a file changed between the
     scan and the copy cannot carry a token in. An existing copy with the same bytes is
-    reused; one with different bytes is refused, never overwritten."""
+    reused (so source == dest is a re-scan and nothing else); one with different bytes is
+    refused, never overwritten."""
     data = source.read_bytes()
     if pii_hits(data.decode("utf-8", errors="replace"), tokens, words):
         raise SystemExit(f"codex_verify: BLOCKED, nothing sent: the --prior file {source} "
@@ -1294,9 +1296,9 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
                     f"and the {model} jail would let the model read it. Review with a model "
                     f"that has no pii_gate, or drop --prior.")
             # Only a prior that passed the scan is copied; from here on the copy is the
-            # prior: read_allow below names it, and the prompt already does.
-            if prior_source != gated_prior:
-                copy_gated_prior(prior_source, gated_prior, tokens, words)
+            # prior: read_allow below names it, and the prompt already does. A prior used
+            # where it is has source == dest, which copy_gated_prior re-scans and reuses.
+            copy_gated_prior(prior_source, gated_prior, tokens, words)
 
     report.parent.mkdir(parents=True, exist_ok=True)
     # Taken BEFORE the run so a report left behind by an EARLIER run cannot be mistaken
