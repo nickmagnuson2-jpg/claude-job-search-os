@@ -1657,14 +1657,34 @@ def test_bracketed_form_breaks(tmp_path, shell):
 # Codex r1 F3 (org -21 ruling): the HOW TO USE block of overnight-brief.md is an HTML comment,
 # where find_shell_slots reports nothing (a next item, not fixed on 2a). Its command lines are
 # checked as text: no blank left once the file forms are taken out.
-def test_overnight_brief_how_to_use_commands_hold_no_blank():
-    text = (REPO / "framework/templates/overnight-brief.md").read_text(encoding="utf-8")
-    block = text[text.index("<!--"):text.index("-->")]
+# Org -23 ruling (suite failure at 702765e0): the review lines are launch_swarm.review_command's
+# own output, which the S7 brief keeps unchanged; a line is skipped only when it equals that
+# output exactly, computed here by import, so any drift from it is checked like every other line.
+def _how_to_use_blanks(block: str) -> dict:
+    import launch_swarm
+    launcher = {launch_swarm.review_command("output/overnight-<MMDDYY>/brief.md", m)
+                for m in ("codex", "grok")}
     cmds = [l for l in block.splitlines()
             if re.match(r"\s+(?:PYTHONIOENCODING=utf-8 )?(?:python3 )?tools/\w+\.py", l)]
     assert cmds
-    left = {l.strip(): outside_text.BLANK.findall(outside_text.FILE_FORM.sub("", l)) for l in cmds}
+    return {l.strip(): outside_text.BLANK.findall(outside_text.FILE_FORM.sub("", l))
+            for l in cmds if l.strip() not in launcher}
+
+
+def test_overnight_brief_how_to_use_commands_hold_no_blank():
+    text = (REPO / "framework/templates/overnight-brief.md").read_text(encoding="utf-8")
+    left = _how_to_use_blanks(text[text.index("<!--"):text.index("-->")])
     assert not any(left.values()), left
+
+
+@pytest.mark.parametrize("model", ["codex", "grok"])
+def test_how_to_use_skip_covers_only_the_launchers_exact_line(model):
+    import launch_swarm
+    line = launch_swarm.review_command("output/overnight-<MMDDYY>/brief.md", model)
+    assert not _how_to_use_blanks("  " + line)
+    drifted = line.replace("'output/overnight-<MMDDYY>/brief.md'", "output/overnight-<MMDDYY>/brief.md")
+    assert drifted != line
+    assert any(_how_to_use_blanks("  " + drifted).values())
 
 
 # Codex r1 F1 interim (org -21 ruling): the standard sentence names what a file path may hold.
