@@ -140,10 +140,16 @@ def test_the_gated_policy_lets_the_model_read_the_copy_and_not_the_main_file(tmp
     src = _put(main, "output/analysis/p.md", CLEAN)
     _, got = _run(wt, monkeypatch, src)
     monkeypatch.undo()
-    pol = cv.sandbox_policy(wt, deny_output=True, read_allow=got["policy"]["read_allow"])
+    # The real policy builder asks git for a linked worktree's main checkout, which this
+    # fixture does not have, so the policy is built for the read_allow the run produced
+    # (that list is the run's only input to the policy's re-opened files).
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    pol = cv.sandbox_policy(plain, deny_output=True, read_allow=got["policy"]["read_allow"])
     copy = (wt / "output/analysis/p.md").resolve()
     assert f'(allow file-read* (literal "{copy}"))' in pol
-    assert str(src.resolve()) not in pol
+    allows = [l for l in pol.splitlines() if l.startswith("(allow")]
+    assert not [l for l in allows if str(src.resolve()) in l]
 
 
 # --- the refuse rows ---------------------------------------------------------------
@@ -249,3 +255,22 @@ def test_an_ungated_model_copies_nothing(tmp_path, monkeypatch):
     with pytest.raises(SystemExit):
         cv.run(wt, "t", [], "", tmp_path / "r.md", "output/analysis/p.md", False, model="codex")
     assert not (wt / "output").exists()
+
+
+def test_a_prior_changed_between_the_scan_and_the_copy_is_not_copied(tmp_path, monkeypatch):
+    """The copy scans the exact bytes it writes, so a token added after gate_prior passed
+    cannot reach the run root."""
+    main, wt = _trees(tmp_path)
+    src = _put(main, "output/analysis/p.md", CLEAN)
+    real = cv.gate_prior
+
+    def scan_then_change(path, tokens, words):
+        hits = real(path, tokens, words)
+        src.write_text(DIRTY, encoding="utf-8")
+        return hits
+
+    monkeypatch.setattr(cv, "gate_prior", scan_then_change)
+    msg, got = _run(wt, monkeypatch, "output/analysis/p.md")
+    assert "BLOCKED, nothing sent" in msg and "changed after its scan" in msg
+    assert "policy" not in got
+    assert not (wt / "output/analysis/p.md").exists()
