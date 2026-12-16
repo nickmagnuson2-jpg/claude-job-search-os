@@ -53,6 +53,7 @@
   "tools/fetch_x_source.py": "pre-existing at 2026-10-23, convert when next touched",
   "tools/filler_baseline.py": "pre-existing at 2026-10-23, convert when next touched",
   "tools/finding_write.py": "pre-existing at 2026-10-23, convert when next touched",
+  "tools/frame_sections.py": "added 2026-12-15 on frame-mode-121426 at landing: its counts are section lists for launch_swarm --frame, and a count_report change now would void its 76/76 mutation record; convert when next touched",
   "tools/frame_write.py": "pre-existing at 2026-10-23, convert when next touched",
   "tools/friction_log.py": "pre-existing at 2026-10-23, convert when next touched",
   "tools/gen_pii_denylist.py": "pre-existing at 2026-10-23, convert when next touched",

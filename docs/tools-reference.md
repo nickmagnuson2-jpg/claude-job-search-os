@@ -283,6 +283,8 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `day_check.py` | "where am I today": the day's activity, counted from the logs. Read-only. |
 | `db_sync.py` | Push the markdown pipeline into Postgres (Neon) as a DERIVED read model. |
 | `decision_write.py` | the question queue: route each open question for the user to the window of the session that will act on it. |
+| `deck_build.py` | Build a deck's PDF from its HTML in one command: craft, geometry, PDF, PDF page check, final name, page PNGs, downstream number sync. |
+| `deck_sync.py` | List every number in a deck's downstream files (draft email, speaker notes) that the deck no longer says. |
 | `deck_to_pdf.py` | Print a screen-authored deck to a single 16:9 PDF, one slide per page. |
 | `demo_numbers.py` | recompute the counts an AI-system demo says and rewrite the generated block in each private target listed in data/demo-claims.json; run by /prep-interview Step 3c. |
 | `design_checklist.py` | The 13-item design checklist every swarm build must meet: `record` appends a validated shadow row, `evaluate` runs the items over a brief, a branch or the shadow rows and prints the catch rate through `count_report`, `mutation-record` writes a branch's mutation evidence that `land_branch.py` reads at landing. |
@@ -298,6 +300,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `filler_baseline.py` | Compute the FULL ranked filler-density baseline over the Granola voice corpus. |
 | `finding_write.py` | disposition a cross-model finding, atomically. |
 | `fit_chart_viewbox.py` | Tighten a chart's viewBox to its own ink, vertically, by MEASURING it. |
+| `frame_sections.py` | the swarm sections a frame.yaml opens, for launch_swarm.py --frame. |
 | `frame_write.py` | the ONLY sanctioned mutation path for output/<slug>/frame.yaml. |
 | `friction_surface.py` | shared surface/nature derivation for the friction-log auto-capture hooks (log_tool_failure.py PostToolUseFailure + scan_transcript_failures.py Stop). |
 | `funnel_state.py` | the numbers the morning page's funnel section shows. |
