@@ -184,7 +184,7 @@ See `memory/feedback_voice_pure_diff_minimal.md` and `memory/feedback_minimize_p
 4. **Mirror their framing where agreeing:** echo the sender's own structure/words where the user is agreeing with their read.
 5. **Record any delivery signal in the thread, immediately.** If the inbound shows a bounce, a delivery receipt, or an explicit "I never got it" / "can you resend", write it to the outreach log before drafting:
    ```
-   PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --set-status --recipient "$(cat -- <file:name>)" --date YYYY-MM-DD --artifact "$(cat -- <file:token>)" --status "$(cat -- <file:bounced_delivered>)"
+   PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --set-status --recipient "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --artifact "$(cat -- <file:token>)" --status "$(cat -- <file:bounced_delivered>)"
    ```
    The `--date` is the date of the row being corrected, not today. An **unrecorded bounce is what produced an earlier suppressive-claim defect**: the log still read `Sent`, so a later prep doc concluded the CV had arrived and told the user not to re-offer it.
 
@@ -468,9 +468,9 @@ Archive file format:
 **If recipient exists in `data/networking.md`:**
 1. Log the interaction PLAIN, linked to the draft's capture id (the `Draft captured as <id>` line `open_draft.py` printed). The writer also updates Last Interaction. Until 2026-11-04 this entry stayed plain for good, so a real send never closed the contact's open reply and their next genuine reply was refused as a possible duplicate (findings 4.F3, 5.F3). The user's fix: plain at draft time, `(outbound)` once the send is confirmed, the same as `/follow-up` and `/cold-outreach`.
    ```bash
-   PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date YYYY-MM-DD --type email --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --direction none --capture "$(cat -- <file:capture_id>)" --no-todo
+   PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --type email --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --direction none --capture "$(cat -- <file:capture_id>)" --no-todo
    # or:
-   PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date YYYY-MM-DD --type email --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --followup "$(cat -- <file:next_action>)" --direction none --capture "$(cat -- <file:capture_id>)" --no-todo
+   PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --type email --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --followup "$(cat -- <file:next_action>)" --direction none --capture "$(cat -- <file:capture_id>)" --no-todo
    ```
 
    Files for the command above: `summary` holds \<Type\> — \<1-line summary\>.

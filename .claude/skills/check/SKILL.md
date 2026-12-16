@@ -12,12 +12,14 @@ Read-only. Writes nothing, logs nothing. `/checkout` is the end-of-day close-out
 the daily log; this skill can run any number of times a day. The morning page shows the same
 counts from the same script, so the two cannot disagree.
 
+Values reach commands only by file: write each value to a file of its own with the Write tool, then put that file's path where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written. The path uses only letters, digits, `.`, `_`, `-` and `/`, and is never built from the value.
+
 ## Step 1: run the script (the only source of numbers)
 
 ```bash
 PYTHONIOENCODING=utf-8 python3 tools/day_check.py --repo-root . --json
 # or:
-PYTHONIOENCODING=utf-8 python3 tools/day_check.py --repo-root . --json --target-date YYYY-MM-DD
+PYTHONIOENCODING=utf-8 python3 tools/day_check.py --repo-root . --json --target-date "$(cat -- <file:date>)"
 ```
 
 `$ARGUMENTS`, if given, is the target date. Otherwise the script uses today.

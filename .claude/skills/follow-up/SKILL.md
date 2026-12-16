@@ -213,7 +213,7 @@ Analyze the interaction history to determine the follow-up type:
 5. **Mirror their framing where agreeing:** if the user is agreeing with the contact's read, echo the contact's own structure/words (role-by-role) rather than a generic blob.
 6. **Record any delivery signal in the thread, immediately.** If the inbound shows a bounce, a delivery receipt, or an explicit "I never got it" / "can you resend", write it to the outreach log before drafting:
    ```
-   PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --set-status --recipient "$(cat -- <file:name>)" --date YYYY-MM-DD --artifact "$(cat -- <file:token>)" --status "$(cat -- <file:bounced_delivered>)"
+   PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --set-status --recipient "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --artifact "$(cat -- <file:token>)" --status "$(cat -- <file:bounced_delivered>)"
    ```
    The `--date` is the date of the row being corrected, not today. An **unrecorded bounce is what produced an earlier suppressive-claim defect**: the log still read `Sent`, so a later prep doc concluded the CV had arrived and told the user not to re-offer it.
 
@@ -474,13 +474,13 @@ Archive file format:
 Log it PLAIN, linked to the draft's capture id (the `Draft captured as <id>` line `open_draft.py` printed in Step 8). Approval is not a send: logging `(outbound)` here closed the contact's open reply before anything was sent, so the same reply could be logged twice (finding 8.F1, the user's fix 2026-11-04). The writer also updates Last Interaction.
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date YYYY-MM-DD --type email --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --direction none --capture "$(cat -- <file:capture_id>)" --no-todo
+PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --type email --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --direction none --capture "$(cat -- <file:capture_id>)" --no-todo
 # or, when there is a next action:
-PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date YYYY-MM-DD --type email --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --followup "$(cat -- <file:next_action>)" --direction none --capture "$(cat -- <file:capture_id>)" --no-todo
+PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --type email --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --followup "$(cat -- <file:next_action>)" --direction none --capture "$(cat -- <file:capture_id>)" --no-todo
 # or:
-PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date YYYY-MM-DD --type linkedin --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --direction none --capture "$(cat -- <file:capture_id>)" --no-todo
+PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --type linkedin --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --direction none --capture "$(cat -- <file:capture_id>)" --no-todo
 # or, when there is a next action:
-PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date YYYY-MM-DD --type linkedin --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --followup "$(cat -- <file:next_action>)" --direction none --capture "$(cat -- <file:capture_id>)" --no-todo
+PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --type linkedin --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --followup "$(cat -- <file:next_action>)" --direction none --capture "$(cat -- <file:capture_id>)" --no-todo
 ```
 
 Files for the command above: `summary` holds Follow-up #N — \<1-line summary\>.

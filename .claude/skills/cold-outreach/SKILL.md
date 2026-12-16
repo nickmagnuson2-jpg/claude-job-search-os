@@ -503,9 +503,9 @@ If they already exist (from Step 2, found but no interactions), the log below up
 Log it PLAIN, linked to the draft's capture id (the `Draft captured as <id>` line `open_draft.py` printed). A drafted message is not a send; it becomes one when the send is confirmed (findings 8.F1, 4.F3, 5.F3, the user's fix 2026-11-04). The writer creates the contact's Interaction Log section if it is missing.
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date YYYY-MM-DD --type email --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --followup "Wait for response — follow up in 3–5 business days if no reply" --direction none --capture "$(cat -- <file:capture_id>)" --no-todo
+PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --type email --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --followup "Wait for response — follow up in 3–5 business days if no reply" --direction none --capture "$(cat -- <file:capture_id>)" --no-todo
 # or:
-PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date YYYY-MM-DD --type linkedin --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --followup "Wait for response — follow up in 3–5 business days if no reply" --direction none --capture "$(cat -- <file:capture_id>)" --no-todo
+PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --type linkedin --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --followup "Wait for response — follow up in 3–5 business days if no reply" --direction none --capture "$(cat -- <file:capture_id>)" --no-todo
 ```
 
 Files for the command above: `summary` holds Cold outreach — \<1-line summary\>.

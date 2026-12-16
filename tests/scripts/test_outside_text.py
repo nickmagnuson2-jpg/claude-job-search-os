@@ -1794,7 +1794,8 @@ TEMPLATE_DONE_2B = [
 SENTENCE_2B = [
     ".claude/skills/act/SKILL.md", ".claude/skills/analyze/SKILL.md",
     ".claude/skills/analyze-stream/SKILL.md", ".claude/skills/apply/SKILL.md",
-    ".claude/skills/audit-pii/SKILL.md", ".claude/skills/checkout/SKILL.md",
+    ".claude/skills/audit-pii/SKILL.md", ".claude/skills/check/SKILL.md",
+    ".claude/skills/checkout/SKILL.md",
     ".claude/skills/cold-outreach/SKILL.md", ".claude/skills/cover-letter/SKILL.md",
     ".claude/skills/debrief/SKILL.md", ".claude/skills/draft-email/SKILL.md",
     ".claude/skills/follow-up/SKILL.md", ".claude/skills/generate-cv/SKILL.md",

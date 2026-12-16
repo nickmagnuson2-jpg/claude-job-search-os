@@ -105,7 +105,7 @@ Required in the prompt:
 
 Then run:
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/stream_validate.py doc output/analysis/MMDDYY-"$(cat -- <file:slug>)".md --transcript data/source-transcripts/"$(cat -- <file:date>)"-"$(cat -- <file:slug>)".vtt
+PYTHONIOENCODING=utf-8 python3 tools/stream_validate.py doc output/analysis/"$(cat -- <file:mmddyy>)"-"$(cat -- <file:slug>)".md --transcript data/source-transcripts/"$(cat -- <file:date>)"-"$(cat -- <file:slug>)".vtt
 ```
 Fix every failure (tag, quote, timestamp, name, em dash) before Step 6.
 

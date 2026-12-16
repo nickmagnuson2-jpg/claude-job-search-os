@@ -262,7 +262,7 @@ If profile name/contact is unavailable, leave those fields as `[Your Name]` / `[
 After saving the markdown in Step 9, render a printable PDF for analog reading and easy attachment. Per `memory/feedback_print_prep_pdfs`.
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/md_to_pdf_doc.py output/"$(cat -- <file:company_slug>)"/MMDDYY-cover-letter.md
+PYTHONIOENCODING=utf-8 python3 tools/md_to_pdf_doc.py output/"$(cat -- <file:company_slug>)"/"$(cat -- <file:mmddyy>)"-cover-letter.md
 ```
 
 Produces `output/<company-slug>/MMDDYY-cover-letter.pdf`. The PDF is also useful as an application-ready attachment (some ATS portals accept PDF cover letters).

@@ -207,7 +207,7 @@ Also grep the drafted content YAML for `—` before first render. No em dashes, 
 **Then the fixed-section check (BLOCKS the render):**
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/cv_fixed_sections.py output/"$(cat -- <file:company_slug>)"/MMDDYY-"$(cat -- <file:cv_stem>)".yaml
+PYTHONIOENCODING=utf-8 python3 tools/cv_fixed_sections.py output/"$(cat -- <file:company_slug>)"/"$(cat -- <file:mmddyy>)"-"$(cat -- <file:cv_stem>)".yaml
 ```
 
 Exit 2 means a fixed section the user set in `data/profile.md` is wrong: the Skills details differ from the one backticked line under `## CV defaults: Skills line`, or the Building entry is missing or does not start with `(github.com/<github-handle>)`. The CV was templated off an older CV (fired twice, `feedback_never_template_a_cv_off_a_prior_cv`). Fix the YAML from the profile, never from a prior CV, and rerun until it exits 0. Do not render before it does. stdout names which checks ran; a user whose profile sets neither section passes with both "not checked". The script reads the fixed lines from the profile, so a change to them is made there, not in the script or this file.
@@ -265,7 +265,7 @@ The `.content.yaml` MUST NOT contain a `design:` block — design lives in `fram
 Merge the content YAML with the shared design theme:
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/cv_merge_theme.py --content output/"$(cat -- <file:company_slug>)"/MMDDYY-"$(cat -- <file:cv_stem>)".content.yaml --out output/"$(cat -- <file:company_slug>)"/MMDDYY-"$(cat -- <file:cv_stem>)".yaml --json
+PYTHONIOENCODING=utf-8 python3 tools/cv_merge_theme.py --content output/"$(cat -- <file:company_slug>)"/"$(cat -- <file:mmddyy>)"-"$(cat -- <file:cv_stem>)".content.yaml --out output/"$(cat -- <file:company_slug>)"/"$(cat -- <file:mmddyy>)"-"$(cat -- <file:cv_stem>)".yaml --json
 ```
 
 The `.yaml` file is now complete and standalone — design + content baked together. Anyone with this single file can re-render the exact PDF months from now, even if the shared theme has changed since.
