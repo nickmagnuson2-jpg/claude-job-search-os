@@ -1519,8 +1519,130 @@ def data_snapshot(main: Path) -> dict[str, tuple[int, int]]:
     return snap
 
 
-def snapshot_changes(before: dict, after: dict) -> list[str]:
-    return sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
+# S14, 2026-12-15 (owner approved; orchestration.md:23725): another live session appending to
+# a log the snapshot watches refused 5 dry runs in 2 days. The snapshot still covers every file
+# under data/ and memory/; only these logs may change during the run, and only in the shape
+# their own writer makes. A rewrite, a shrink, or a change to any other file still refuses.
+#   data/workstreams/<name>.md: workstream_write add-section appends, so the new bytes start
+#     with the old bytes.
+#   memory/friction-log.md: friction_log cmd_append puts a new row at the top and rewrites
+#     the header, and a bump replaces its row, so a prefix test never matches; the ledger is
+#     read with friction_log's own read_ledger (imported, never copied).
+PREFLIGHT_WORKSTREAMS = "data/workstreams"
+PREFLIGHT_FRICTION_LOG = "memory/friction-log.md"
+
+
+def watched_log(rel: str) -> bool:
+    """Is `rel` (a path under the main checkout) a log another session's writer appends to?"""
+    parts = rel.split("/")
+    return rel == PREFLIGHT_FRICTION_LOG or (
+        len(parts) == 3 and "/".join(parts[:2]) == PREFLIGHT_WORKSTREAMS
+        and parts[2].endswith(".md"))
+
+
+def watched_bytes(main: Path) -> dict[str, bytes]:
+    """The bytes of every watched log, read before the run so allowed_change can compare."""
+    out = {}
+    for top in (PREFLIGHT_WORKSTREAMS, str(Path(PREFLIGHT_FRICTION_LOG).parent)):
+        for f in sorted((main / top).glob("*.md")):
+            rel = str(f.relative_to(main))
+            if watched_log(rel) and f.is_file() and not f.is_symlink():
+                try:
+                    out[rel] = f.read_bytes()
+                except OSError:
+                    continue
+    return out
+
+
+def _friction_ledger(text: bytes):
+    """friction_log.read_ledger on these bytes: (pre, trailing, rows), or None when it fails."""
+    import friction_log as fl
+    with tempfile.TemporaryDirectory(prefix="preflight-friction.") as d:
+        f = Path(d) / "friction-log.md"
+        f.write_bytes(text)
+        saved = fl.LEDGER
+        fl.LEDGER = f
+        try:
+            pre, _header, rows, trailing = fl.read_ledger()
+        except (SystemExit, OSError, UnicodeDecodeError):
+            return None
+        finally:
+            fl.LEDGER = saved
+    return pre, trailing, rows
+
+
+def _friction_append_only(old: bytes, new: bytes) -> bool:
+    """True when new is exactly what friction_log append makes from old, once or more: the
+    same preamble and trailing text, the header, separator and gap as friction_log.assemble
+    writes them (byte for byte, Grok r1 F1), and the rows as cmd_append orders them (Codex r1
+    F3): new rows on top, under them every old row in its old order, less each row that one
+    of the new rows bumps (same surface and nature, a higher count). Any other new row is a
+    first fire (count 1)."""
+    import friction_log as fl
+    a, b = _friction_ledger(old), _friction_ledger(new)
+    if a is None or b is None or a[0] != b[0] or a[1] != b[1]:
+        return False
+    if fl.assemble(b[0], fl.HEADER, b[2], b[1]).encode("utf-8") != new:
+        return False
+    old_rows, new_rows = a[2], b[2]
+    for h in range(len(new_rows) + 1):
+        top, rest = new_rows[:h], new_rows[h:]
+        kept, i = [], 0                  # rest must be old_rows in order, some rows left out
+        for row in old_rows:
+            if i < len(rest) and rest[i] == row:
+                i += 1
+            else:
+                kept.append(row)
+        if i != len(rest):
+            continue
+        left = list(top)
+        for row in kept:                 # each left-out old row is bumped by one top row
+            o = fl.parse_row(row)
+            match = [x for x in left if _bumps(fl.parse_row(x), o)]
+            if not match:
+                break
+            left.remove(match[0])
+        else:
+            if all((r := fl.parse_row(x)) and r["occurrences"] == "1" for x in left):
+                return True
+    return False
+
+
+def _bumps(new: dict, old: dict) -> bool:
+    """new is old's row after a bump: same surface and nature, a higher count (read with
+    friction_log's own _occ_int, as cmd_append reads it)."""
+    import friction_log as fl
+    return bool(new and old) and new["surface"] == old["surface"] \
+        and new["nature"] == old["nature"] \
+        and fl._occ_int(new["occurrences"]) > fl._occ_int(old["occurrences"])
+
+
+def allowed_change(rel: str, old: bytes | None, new: bytes | None) -> bool:
+    """May this watched log have changed while the preflight ran? Only in its writer's shape;
+    a file that appeared, vanished or is not a watched log never may."""
+    if old is None or new is None or not watched_log(rel):
+        return False
+    if rel == PREFLIGHT_FRICTION_LOG:
+        return new == old or _friction_append_only(old, new)
+    return new.startswith(old)
+
+
+def snapshot_changes(before: dict, after: dict, main: Path | None = None,
+                     logs: dict | None = None) -> list[str]:
+    """Paths whose (mtime, size) differ, less the watched logs whose change allowed_change
+    accepts against the bytes in `logs` (read before the run)."""
+    changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
+    if main is None or logs is None:
+        return changed
+    out = []
+    for k in changed:
+        try:
+            now = (main / k).read_bytes() if k in after else None
+        except OSError:
+            now = None
+        if not allowed_change(k, logs.get(k), now):
+            out.append(k)
+    return out
 
 
 def preflight(main: Path, runs=PREFLIGHT_RUNS, timeout: int = PREFLIGHT_TIMEOUT) -> dict:
@@ -1540,6 +1662,7 @@ def preflight(main: Path, runs=PREFLIGHT_RUNS, timeout: int = PREFLIGHT_TIMEOUT)
         return res
     env = {**sr.child_env(), "PYTHONDONTWRITEBYTECODE": "1"}
     before = data_snapshot(main)
+    logs = watched_bytes(main)
     start = time.monotonic()
     tmp = Path(tempfile.mkdtemp(prefix="merge-push-preflight."))
     try:
@@ -1574,7 +1697,7 @@ def preflight(main: Path, runs=PREFLIGHT_RUNS, timeout: int = PREFLIGHT_TIMEOUT)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     res["duration_s"] = round(time.monotonic() - start, 1)
-    res["data_changed"] = snapshot_changes(before, data_snapshot(main))
+    res["data_changed"] = snapshot_changes(before, data_snapshot(main), main, logs)
     res["ok"] = res["problem"] is None and not res["data_changed"]
     return res
 
@@ -1673,7 +1796,10 @@ def _merge_push(root: Path, branches: list[str], *, dry_run: bool, gh=None,
         r = results[b]
         reasons = list(r["refusals"])
         desc, probs = check_description(main, b)
-        if reasons or probs:
+        # S14 (orchestration.md:23728): a branch refused only for having no suite PASS row is
+        # what the per-branch suites below exist to fix, so on a --suite dry run it becomes a
+        # candidate and held_suites holds it only if its suite leaves no PASS row.
+        if probs or (reasons and not (dry_run and want_suite and suite_only_hold(reasons))):
             rep["held"].append({"branch": b, "tip": r.get("tip"), "reasons": reasons + probs})
         else:
             candidates[b] = (r["tip"], desc, r["worktree"])
@@ -1759,6 +1885,16 @@ def _merge_push(root: Path, branches: list[str], *, dry_run: bool, gh=None,
     rep["push_line"] = "! " + " && ".join(c.removeprefix("! ") for c in rep["commands"])
     rep["ok"] = True
     return rep
+
+
+# The pre-push hook's gate 3 line (tools/hooks/pre-push), as preview_gate's gate_reason keeps
+# it inside check_branch's refusal. Gate 3 runs only after the cross-model gate passed.
+NO_PASS_ROW = re.compile(r"push gate rc 1: BLOCKED: no suite PASS row for ")
+
+
+def suite_only_hold(reasons: list[str]) -> bool:
+    """True when every refusal is the push gate's missing-PASS-row line (and there is one)."""
+    return bool(reasons) and all(NO_PASS_ROW.match(r) for r in reasons)
 
 
 def held_suites(rep: dict, candidates: dict, suites: dict, first: list[str]) -> None:

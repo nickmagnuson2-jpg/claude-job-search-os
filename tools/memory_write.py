@@ -22,6 +22,12 @@ Subcommands:
       of the body, through memory_frontmatter.record_fire(), the only code path that
       changes `occurrences`.
 
+  start-count <file> --promoted <token> --reopen-gate "<gate>" --reopen-at <n>
+      Give a rule file that has no `occurrences` the counting keys, once, through
+      memory_frontmatter.start_count(): occurrences 0 plus promoted, reopen_gate and
+      reopen_at. Refused when the file already has occurrences. Each witnessed fire after it
+      is one `bump` (RULING Q233 a, 2026-12-15).
+
 WHO MAY CALL IT. A session recording what it saw. No detector, launchd job, scan or other
 automatic path may call `bump` (or `set` on a count it inferred): a count records a
 witnessed event. Enforcement is a TRIPWIRE, not a boundary: both subcommands refuse unless
@@ -186,6 +192,19 @@ def cmd_bump(args, memory_dir: Path) -> int:
     return emit({"action": "bumped", "file": str(args.path), "occurrences": n}, 0)
 
 
+def cmd_start_count(args, memory_dir: Path) -> int:
+    try:
+        fields = mf.start_count(args.path, promoted=args.promoted, reopen_gate=args.reopen_gate,
+                                reopen_at=args.reopen_at, memory_dir=memory_dir,
+                                repo_root=POINTER_ROOT)
+    except mf.WriteRefused as exc:
+        return emit({"action": "refused", "file": str(args.path),
+                     "reasons": list(exc.reasons)}, 1)
+    return emit({"action": "started", "file": str(args.path),
+                 "set": {k: fields.get(k) for k in
+                         ("occurrences", "promoted", "reopen_gate", "reopen_at")}}, 0)
+
+
 # A lessons.jsonl record's ref (learning_ledger.read_swarm_lessons): output/lessons-<swarm>/lessons.jsonl:<n>.
 JSONL_REF_RE = re.compile(r"^output/lessons-([0-9]{4}[a-z]?)/lessons\.jsonl:([0-9]+)$")
 AUTO_BY = "memory_write bump-from-lessons"
@@ -288,6 +307,11 @@ def main(argv: list[str] | None = None) -> int:
     pb = sub.add_parser("bump", help="record one witnessed fire")
     pb.add_argument("file")
     pb.add_argument("--fire", required=True, help="what happened, with a YYYY-MM-DD date")
+    pc = sub.add_parser("start-count", help="give a rule with no occurrences its counting keys")
+    pc.add_argument("file")
+    pc.add_argument("--promoted", required=True)
+    pc.add_argument("--reopen-gate", required=True)
+    pc.add_argument("--reopen-at", required=True, type=int)
     pl = sub.add_parser("bump-from-lessons", help="plan or apply exact-match swarm-lesson bumps")
     pl.add_argument("--repo-root", type=Path, default=POINTER_ROOT,
                     help="where output/lessons-*/ lives (default: the main checkout)")
@@ -304,7 +328,8 @@ def main(argv: list[str] | None = None) -> int:
     if not args.path.is_file():
         return emit({"action": "refused", "file": str(args.path),
                      "reasons": [f"no such file: {args.path}"]}, 1)
-    return cmd_set(args, memory_dir) if args.cmd == "set" else cmd_bump(args, memory_dir)
+    return {"set": cmd_set, "bump": cmd_bump,
+            "start-count": cmd_start_count}[args.cmd](args, memory_dir)
 
 
 if __name__ == "__main__":
