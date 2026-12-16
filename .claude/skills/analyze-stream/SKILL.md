@@ -8,6 +8,8 @@ allowed-tools: Read(*), Grep(*), Glob(*), Write(output/**), Write(data/source-tr
 
 # /analyze-stream
 
+Values reach commands only by file: write each value to a file of its own with the Write tool, then put that file's path where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written. The path uses only letters, digits, `.`, `_`, `-` and `/`, and is never built from the value.
+
 Deterministic steps run through `tools/stream_pipeline.py` and `tools/stream_validate.py`. LLM steps run through the Agent tool with the prompts below. Every command prefixes `PYTHONIOENCODING=utf-8`.
 
 **Custody rule.** The source audio (m4a) is kept. Only WAVs are deleted (`clean-wav`). Never delete the m4a unless the user asks for that specific file.
@@ -36,7 +38,7 @@ Check, and write down what each returned, before saying a recording does not exi
 ## Step 1: Acquire and transcribe
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/stream_pipeline.py acquire "<url>" --slug <slug> --date <date>
+PYTHONIOENCODING=utf-8 python3 tools/stream_pipeline.py acquire "$(cat -- <file:url>)" --slug "$(cat -- <file:slug>)" --date "$(cat -- <file:date>)"
 ```
 **Repost check (Step 0 item 5 only), before `transcribe`.** No subcommand transcribes a clip, so cut the first two minutes of the `media` file that `acquire` prints and run Whisper on that alone:
 ```bash
@@ -45,14 +47,14 @@ whisper-cli -m ~/.cache/whisper-cpp/ggml-large-v3-turbo.bin -f "<media>.head.wav
 ```
 Match one distinctive line from `<media>.head.txt` against the original's official captions and report the match to the user. If nothing matches, or it matches a different talk than the post claims, stop here.
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/stream_pipeline.py transcribe --slug <slug> --date <date>
+PYTHONIOENCODING=utf-8 python3 tools/stream_pipeline.py transcribe --slug "$(cat -- <file:slug>)" --date "$(cat -- <file:date>)"
 ```
 `acquire` tries without cookies. On HTTP 402/403, tell the user and ask before retrying with browser cookies. `transcribe` runs in the background for long streams (about 25 min per 9 h on the current machine; segmented timing is still being measured). Report `failed` segments and `seam_recovered_cues` from its output.
 
 ## Step 2: Review anomalies
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/stream_pipeline.py validate --slug <slug> --date <date>
+PYTHONIOENCODING=utf-8 python3 tools/stream_pipeline.py validate --slug "$(cat -- <file:slug>)" --date "$(cat -- <file:date>)"
 ```
 For each anomaly, read the printed context and decide:
 - `hold_screen`: a break or hold slide (repeated "Thank you." or "Bye." at a fixed cadence, bounded by "we'll be right back" and "we are back").
@@ -60,14 +62,14 @@ For each anomaly, read the printed context and decide:
 - `accept`: real repeated speech. Always add `--note`.
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/stream_pipeline.py dispose --slug <slug> --date <date> --id A3 --as hold_screen
+PYTHONIOENCODING=utf-8 python3 tools/stream_pipeline.py dispose --slug "$(cat -- <file:slug>)" --date "$(cat -- <file:date>)" --id A3 --as hold_screen
 ```
 Show the user the anomaly list with dispositions in the final report.
 
 ## Step 3: Chunk
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/stream_pipeline.py chunk --slug <slug> --date <date>
+PYTHONIOENCODING=utf-8 python3 tools/stream_pipeline.py chunk --slug "$(cat -- <file:slug>)" --date "$(cat -- <file:date>)"
 ```
 It refuses while any anomaly is undisposed.
 
@@ -82,7 +84,7 @@ Prompt template:
 > Read `<repo>/data/source-transcripts/<date>-<slug>/chunks/chunk-NN.txt` in full (in pieces if long). Extract only items whose timestamp is inside the core window in the header; `[overlap]` lines are context.
 > Write ONE JSON file to `.../forms/chunk-NN.json` with keys: `chunk_id`, `segment_summary`, `segments[{ts_start,label}]`, `speakers_inferred[{name,basis}]`, `claims[{ts,quote,speaker,kind: capability|metric|opinion|roadmap|pricing|security}]`, `demos[{ts_start,ts_end,what_was_attempted,outcome: worked|partial|failed|unclear,evidence_quote,evidence_ts}]`, `friction[{ts,quote,what_went_wrong}]`, `numbers[{ts,quote,value,self_reported}]`, `techniques[{ts,quote,pattern}]`, `audience_questions[{ts,question_quote,answer_summary,answered_directly}]`, `open_threads[]`.
 > Rules: quotes are copied character for character from one line or contiguous lines joined by a space, never edited (no dropped filler words, no expanded contractions); `ts` is the first quoted line's timestamp; name a speaker only when the transcript establishes it; record friction and failures even if laughed off; a demo "worked" only if the transcript establishes completion; record every number as self-reported unless a source is cited.
-> Before finishing, run `PYTHONIOENCODING=utf-8 python3 tools/stream_validate.py form <form path> --chunk <chunk path>` and fix any failures it lists.
+> Before finishing, run `PYTHONIOENCODING=utf-8 python3 tools/stream_validate.py form "$(cat -- <file:form_path>)" --chunk "$(cat -- <file:chunk_path>)"` and fix any failures it lists.
 > Final reply: one line `chunk-NN: claims=N demos=N friction=N numbers=N techniques=N questions=N`.
 
 After all return, run `stream_validate.py form` on every form yourself. The external run is the only authoritative one. Report totals and failure reasons.
@@ -103,7 +105,7 @@ Required in the prompt:
 
 Then run:
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/stream_validate.py doc output/analysis/MMDDYY-<slug>.md --transcript data/source-transcripts/<date>-<slug>.vtt
+PYTHONIOENCODING=utf-8 python3 tools/stream_validate.py doc output/analysis/MMDDYY-"$(cat -- <file:slug>)".md --transcript data/source-transcripts/"$(cat -- <file:date>)"-"$(cat -- <file:slug>)".vtt
 ```
 Fix every failure (tag, quote, timestamp, name, em dash) before Step 6.
 

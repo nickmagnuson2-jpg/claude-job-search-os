@@ -8,6 +8,8 @@ allowed-tools: Read(*), Write(data/job-todos.md), Write(output/**), mcp__exa__we
 
 # Act — Execute Actionable To-Dos
 
+Values reach commands only by file: write each value to a file of its own with the Write tool, then put that file's path where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written. The path uses only letters, digits, `.`, `_`, `-` and `/`, and is never built from the value.
+
 Scans `data/job-todos.md` for to-dos Claude can autonomously execute (careers page checks, company research dossiers, article reads, resource browses), previews what it found for your approval, then runs everything in parallel and reports results. Marks completed items as Done with a one-sentence result note.
 
 ## Instructions
@@ -216,13 +218,13 @@ Use `act_apply.py` for all three write types. All commands use `--repo-root .`.
 
 **Job ad → pipeline:**
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . pipeline-add "<company>" --role "ROLE" --url "URL" --source-file "FILENAME"
+PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . pipeline-add "$(cat -- <file:company>)" --role "ROLE" --url "URL" --source-file "FILENAME"
 ```
 Extract company name, role, and URL from the inbox item content. Pass `--` for any field not found.
 
 **Contact capture → networking:**
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . contact-add "<name>" --company "CO" --role "ROLE" --content "RAW_CONTENT" --source-file "FILENAME"
+PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . contact-add "$(cat -- <file:name>)" --company "CO" --role "ROLE" --content "RAW_CONTENT" --source-file "FILENAME"
 ```
 Pass the raw inbox content as `--content`. The script writes both the contacts table row and the interaction log entry.
 

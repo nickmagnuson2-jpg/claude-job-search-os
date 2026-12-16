@@ -5,6 +5,8 @@ description: Produce a deep, validated educational briefing on any topic. Fans o
 
 # /learn: Validated Deep-Briefing Generator
 
+Values reach commands only by file: write each value to a file of its own with the Write tool, then put that file's path where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written. The path uses only letters, digits, `.`, `_`, `-` and `/`, and is never built from the value.
+
 Turns a topic into a learning document you can trust, because the claims are independently verified, not assumed. Built from the pattern: **research deeply, then prove it before you rely on it.** Sibling to `/analyze` (which evaluates one artifact) and `/deep-research` (which answers one question). `/learn` is for *understanding a whole subject area* well enough to teach or interview on it.
 
 The heavy lifting runs as a multi-agent Workflow (`learn-workflow.js` in this skill directory). This SKILL.md is the conductor: gather config, launch the workflow, then assemble the outputs.
@@ -69,7 +71,7 @@ When the workflow completes, parse its JSON result file with a small Python snip
 1. Write the briefing + quiz to `output/<MMDDYY>-<topic-slug>-briefing.md` (entity-less one-off, date-prefixed per repo convention). Concatenate `briefing`, then a `---`, then `quiz` if present.
 2. Write the validation report to `output/<MMDDYY>-<topic-slug>-validation.md`.
 3. **Verify the no-em-dash rule held:** `grep -c "—"` both files; if any slipped in, replace ` — ` with ` - ` and bare `—` with `-`.
-4. If PDF is on, render: `PYTHONIOENCODING=utf-8 python3 tools/md_to_pdf_doc.py output/<MMDDYY>-<topic-slug>-briefing.md`.
+4. If PDF is on, render: `PYTHONIOENCODING=utf-8 python3 tools/md_to_pdf_doc.py output/"$(cat -- <file:mmddyy>)"-"$(cat -- <file:topic_slug>)"-briefing.md`.
 5. Confirm the briefing already reflects the auto-corrections (the workflow's Finalize phase applies them). If for any reason it did not, apply the corrections from the validation report before presenting.
 
 ## Step 4: Present

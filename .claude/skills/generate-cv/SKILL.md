@@ -8,6 +8,8 @@ allowed-tools: AskUserQuestion, Read(*), Glob(data/*), Glob(plugins/*), Glob(fra
 
 # Generate CV — Tailored Resume + Cheat Sheet
 
+Values reach commands only by file: write each value to a file of its own with the Write tool, then put that file's path where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written. The path uses only letters, digits, `.`, `_`, `-` and `/`, and is never built from the value.
+
 Generate a fully tailored CV and companion interview cheat sheet for a specific job posting. Produces ATS-optimised output in the right format for the market and saves both files to `output/`. Quality standards, tailoring rules, and the pre-output checklist are defined in `framework/application-workflow.md`.
 
 ## Arguments
@@ -191,7 +193,7 @@ yourself pasting a sentence from `output/<other-company>/*.content.yaml`, stop a
 Run this against every source project file you drew bullets from in Step 5/6:
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/source_corrections.py data/projects/<file>.md [more...]
+PYTHONIOENCODING=utf-8 python3 tools/source_corrections.py data/projects/"$(cat -- <file:file>)".md [more...]
 ```
 
 Source files carry their honesty history in HTML comments pinned to the bullet they correct. Those comments are invisible while you are reading the claim text you're paraphrasing, which is exactly how this has failed more than once, each time with the source file already read in full in the same session: a drafted bullet reintroduced an overclaimed verb that the source file had carried a dated correction against for months. Owner-specific examples: `framework/interview-prep-discipline.md` (private; skip if absent).
@@ -203,7 +205,7 @@ Also grep the drafted content YAML for `—` before first render. No em dashes, 
 **Then the fixed-section check (BLOCKS the render):**
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/cv_fixed_sections.py output/<company-slug>/MMDDYY-<cv_stem>.yaml
+PYTHONIOENCODING=utf-8 python3 tools/cv_fixed_sections.py output/"$(cat -- <file:company_slug>)"/MMDDYY-"$(cat -- <file:cv_stem>)".yaml
 ```
 
 Exit 2 means a fixed section the user set in `data/profile.md` is wrong: the Skills details differ from the one backticked line under `## CV defaults: Skills line`, or the Building entry is missing or does not start with `(github.com/<github-handle>)`. The CV was templated off an older CV (fired twice, `feedback_never_template_a_cv_off_a_prior_cv`). Fix the YAML from the profile, never from a prior CV, and rerun until it exits 0. Do not render before it does. stdout names which checks ran; a user whose profile sets neither section passes with both "not checked". The script reads the fixed lines from the profile, so a change to them is made there, not in the script or this file.
@@ -261,10 +263,7 @@ The `.content.yaml` MUST NOT contain a `design:` block — design lives in `fram
 Merge the content YAML with the shared design theme:
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/cv_merge_theme.py \
-  --content output/<company-slug>/MMDDYY-<cv_stem>.content.yaml \
-  --out     output/<company-slug>/MMDDYY-<cv_stem>.yaml \
-  --json
+PYTHONIOENCODING=utf-8 python3 tools/cv_merge_theme.py --content output/"$(cat -- <file:company_slug>)"/MMDDYY-"$(cat -- <file:cv_stem>)".content.yaml --out output/"$(cat -- <file:company_slug>)"/MMDDYY-"$(cat -- <file:cv_stem>)".yaml --json
 ```
 
 The `.yaml` file is now complete and standalone — design + content baked together. Anyone with this single file can re-render the exact PDF months from now, even if the shared theme has changed since.

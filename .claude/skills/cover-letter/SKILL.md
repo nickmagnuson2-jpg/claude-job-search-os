@@ -8,6 +8,8 @@ allowed-tools: Read(*), Glob(data/*), Glob(framework/*), Write(output/**), Write
 
 # Cover Letter — Problem-Solution Generator
 
+Values reach commands only by file: write each value to a file of its own with the Write tool, then put that file's path where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written. The path uses only letters, digits, `.`, `_`, `-` and `/`, and is never built from the value.
+
 Generate a concise, high-signal cover letter using the Problem-Solution format — the structure that outperforms traditional cover letters in recruiter response rates. The letter leads with the company's specific challenge, proves you've solved a similar problem, bridges to what you'd do for them, and closes with a direct ask. 250-350 words. Saves to `output/` with a date-prefixed filename.
 
 **Core philosophy:** The resume covers the past. The cover letter addresses the future. Never summarize the resume — add what the CV can't: the *why*, the connective tissue between experiences, and a problem-solving orientation that shows you've done your homework.
@@ -90,7 +92,7 @@ This is the most important step. You need proof points that **mirror the company
 2. Read those project files from `data/projects/`.
 2b. **Reconcile against source corrections (mandatory, before drafting any prose):**
    ```bash
-   PYTHONIOENCODING=utf-8 python3 tools/source_corrections.py data/projects/<file>.md [more...]
+   PYTHONIOENCODING=utf-8 python3 tools/source_corrections.py data/projects/"$(cat -- <file:file>)".md [more...]
    ```
    Those files carry their honesty history in HTML comments pinned to the bullet they correct, and the comment is invisible while you read the claim you're about to paraphrase. Draft from the **corrected** wording. This has fired twice on external-facing prose (a CV and an application answer), both times with the file already read in full in the same session. See `memory/feedback_cv_em_dash_and_source_verb_regression.md`.
 3. For each, extract:
@@ -260,7 +262,7 @@ If profile name/contact is unavailable, leave those fields as `[Your Name]` / `[
 After saving the markdown in Step 9, render a printable PDF for analog reading and easy attachment. Per `memory/feedback_print_prep_pdfs`.
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/md_to_pdf_doc.py output/<company-slug>/MMDDYY-cover-letter.md
+PYTHONIOENCODING=utf-8 python3 tools/md_to_pdf_doc.py output/"$(cat -- <file:company_slug>)"/MMDDYY-cover-letter.md
 ```
 
 Produces `output/<company-slug>/MMDDYY-cover-letter.pdf`. The PDF is also useful as an application-ready attachment (some ATS portals accept PDF cover letters).

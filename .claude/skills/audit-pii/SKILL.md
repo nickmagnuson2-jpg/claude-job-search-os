@@ -8,6 +8,8 @@ allowed-tools: Read(*), Glob(*), Grep(*), Bash(PYTHONIOENCODING=utf-8 python3 to
 
 # Audit PII — Pre-Commit Public-Repo Leak Gate
 
+Values reach commands only by file: write each value to a file of its own with the Write tool, then put that file's path where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written. The path uses only letters, digits, `.`, `_`, `-` and `/`, and is never built from the value.
+
 The job-search OS repo (`claude-job-search-os`) is **public**. This skill is the
 commit-time gate that stops a real contact, pipeline/target company, email, or phone
 number from shipping into a public artifact (tests, `.claude/skills/`, `framework/`,
@@ -88,7 +90,7 @@ Surface every hit and triage by hand for a small set. Do not report "clean" from
 **After ANY scrub, also run the sibling sweep (mandatory, not only before history rewrites).** Once per token removed:
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/sweep.py --pattern '<token>' -i --public --history
+PYTHONIOENCODING=utf-8 python3 tools/sweep.py --pattern "$(cat -- <file:token>)" -i --public --history
 ```
 
 `--public` scans every file git does not ignore (tracked and untracked), so a sibling still carrying the token is a hit; exit 1 means one remains. `history_commits` lists every commit that added or removed it; check which of those are on `origin/main` to know whether the token is already public. Word-boundary matching is the default. Origin: the 4th fire of `feedback_pii_sweep_must_cover_siblings_and_history`, caught only by running this sweep by hand after the scrub.
@@ -167,7 +169,7 @@ Collect the `hits[]` entries into the findings list.
 Run this whenever Step 1 found at least one public file, before the Step 2 semantic pass:
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/phrase_overlap.py --changed [--owner-file <file> ...]
+PYTHONIOENCODING=utf-8 python3 tools/phrase_overlap.py --changed [--owner-file "$(cat -- <file:file>)" ...]
 ```
 
 `--changed` takes Step 1's public-file set (committed changes against `origin/main...HEAD` plus
@@ -427,7 +429,7 @@ PYTHONIOENCODING=utf-8 python3 tools/audit_pii_record.py record --tip "$(git rev
   refusal writes no record: change the added lines, then audit again.
 - Never write a record for a pass with any SCRUB or unresolved AMBIGUOUS finding, for a pass
   whose semantic subagent did not run, or for a tree you did not scan.
-- Check with `python3 tools/audit_pii_record.py check --tip <sha>` (exit 0 = recorded).
+- Check with `python3 tools/audit_pii_record.py check --tip "$(cat -- <file:sha>)"` (exit 0 = recorded).
 - The only way past the guard without a record is the user typing `AUDIT_PII_WAIVE='<reason>' git push`,
   which is recorded. Never set it yourself.
 - Limit: you write the record, so it proves the pass ran to a clean verdict on that tree. It

@@ -8,6 +8,8 @@ allowed-tools: Read(*), Glob(data/*), Grep(data/*), Edit(data/networking.md), Wr
 
 # Cold Outreach — First-Contact Messages
 
+Values reach commands only by file: write each value to a file of its own with the Write tool, then put that file's path where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written. The path uses only letters, digits, `.`, `_`, `-` and `/`, and is never built from the value.
+
 > ## ⚠️ DEFAULT CHANGED 2026-10-01 — READ BEFORE RUNNING
 >
 > **This skill produces an Outreach Brief, stops, and waits for the user to propose the spine. It then
@@ -77,9 +79,9 @@ Before drafting, surface any accumulated voice patterns ready to be canonized:
 
    Promote now? Each goes to the file its layer names in item 5. (Y / N)
    ```
-5. **If approved (Y):** For each rule, promote by LAYER per the `memory/lessons.md` Section 2 loop (indexed in `framework/style-guidelines.md`): **voice mechanics** → the Voice Rules section of `framework/voice-reference.md` (the section `/setup-voice` writes); **drafting judgment** (what to say/cut/position per audience) → `framework/content-rules.yaml` + its `content-rules.md` index, applying the C1 generalizability gate; **CV/format** → `framework/style-guidelines.md`. Then mark the lessons.md row promoted with `PYTHONIOENCODING=utf-8 python3 tools/lessons_write.py set-promoted <row-match> Yes` (a hook blocks other writers).
+5. **If approved (Y):** For each rule, promote by LAYER per the `memory/lessons.md` Section 2 loop (indexed in `framework/style-guidelines.md`): **voice mechanics** → the Voice Rules section of `framework/voice-reference.md` (the section `/setup-voice` writes); **drafting judgment** (what to say/cut/position per audience) → `framework/content-rules.yaml` + its `content-rules.md` index, applying the C1 generalizability gate; **CV/format** → `framework/style-guidelines.md`. Then mark the lessons.md row promoted with `PYTHONIOENCODING=utf-8 python3 tools/lessons_write.py set-promoted "$(cat -- <file:row_match>)" Yes` (a hook blocks other writers).
    **A phrase the user never wants gets enforced, not only written down.** When the promoted correction names a literal phrase (a word, an opener, a sign-off, a punctuation mark), also add it to the user's own phrase list, so the draft check and the prose check both block it from the next draft on:
-   `PYTHONIOENCODING=utf-8 python3 tools/user_phrases_write.py add --phrase "<the phrase>" --replacement "<what to write instead>" --lesson "<row-match>"`
+   `PYTHONIOENCODING=utf-8 python3 tools/user_phrases_write.py add --phrase "$(cat -- <file:the_phrase>)" --replacement "$(cat -- <file:what_to_write_instead>)" --lesson "$(cat -- <file:row_match>)"`
    Use the phrase exactly as it appeared in the draft. A refusal (`already listed`, an empty replacement) is reported to the user as printed; do not reword the phrase to get it accepted. A correction about judgment ("too formal", "cut the second paragraph") has no phrase and is not added.
 6. **If declined (N):** skip and proceed. Rules remain in lessons.md for next time.
 
@@ -215,7 +217,7 @@ sentences to edit. Anything the user could paste is a violation of this step.
 
 **Warm path** (unnumbered, so items 1-8 keep their numbers): the Brief's first section after any Gate
 section, as the heading `## Warm path`, holding the verbatim text output of
-`PYTHONIOENCODING=utf-8 python3 tools/warm_path.py "<Company>" --name "<Recipient>"`. Its first line is
+`PYTHONIOENCODING=utf-8 python3 tools/warm_path.py "$(cat -- <file:company>)" --name "$(cat -- <file:recipient>)"`. Its first line is
 the tool's header `Warm path for ...: N hits`, and it always carries the tool's `scope:` lines (one per source), so a Brief
 never says "no warm path" without naming what was searched. A hit is a lead to judge, not a tie: say in
 one line whether it is a usable intro.
@@ -491,8 +493,7 @@ Archive file format:
 If the contact is not in the Contacts table, add them with the writer (it also creates their Interaction Log section, and refuses a likely duplicate of an existing contact with `possible_duplicate`):
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . add "<Name>" \
-  --company "<Company>" --role "<Role>" --relationship peer
+PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . add "$(cat -- <file:name>)" --company "$(cat -- <file:company>)" --role "$(cat -- <file:role>)" --relationship peer
 ```
 
 If they already exist (from Step 2, found but no interactions), the log below updates the Last Interaction date.

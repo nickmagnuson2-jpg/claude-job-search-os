@@ -8,6 +8,8 @@ allowed-tools: Read(*), Glob(data/*), Grep(data/*), Edit(data/networking.md), Wr
 
 # Follow-Up — Sequence-Aware Follow-Up Messages
 
+Values reach commands only by file: write each value to a file of its own with the Write tool, then put that file's path where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written. The path uses only letters, digits, `.`, `_`, `-` and `/`, and is never built from the value.
+
 Draft follow-up messages to existing contacts. Analyzes prior interaction history to determine sequence position, adds new value with each touchpoint, and matches the sender's established tone. Auto-logs and updates follow-up to-dos.
 
 ## Arguments
@@ -127,8 +129,7 @@ Before determining follow-up type, check whether the contact has replied to prio
 
    **The status write (step 5, and step 4 only when the contact is not in `networking.md`):**
    ```bash
-   PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --set-status --latest \
-     --recipient "<Name>" --status <Replied|No reply>
+   PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --set-status --latest --recipient "$(cat -- <file:name>)" --status "$(cat -- <file:replied_no_reply>)"
    ```
    `--latest` targets the newest open (Drafted/Sent) row, which is the row this step
    means. On `"ok": false`, show the user the `reason` and `candidates`; never edit the row by
@@ -195,7 +196,7 @@ Analyze the interaction history to determine the follow-up type:
 
 **This step exists because:** the highest-frequency cause of multi-spin reply churn is drafting from a *self-summary* of the inbound (including the paraphrase passed into this skill's context arg) instead of the verbatim source — which silently carries mis-assigned attributes (which thing they said about which entity) and invented positioning claims. "Quick / ASAP" makes this MORE important, not skippable. Origin: a recruiter-reply incident that took several versions. See `memory/feedback_ground_email_draft_in_verbatim_source_not_paraphrase.md`.
 
-1. **Pull the verbatim inbound.** If not already in context, fetch it: `tools/gmail_fetch.py --all-mail --search "<query>" --body`. **Check the `Mailbox:` line on each hit** — `--all-mail` includes DRAFTS, and a draft is shaped exactly like a sent message, so an unsent draft can be mistaken for a real inbound or a real send (2026-09-02). Read it line by line — do NOT work from a summary. **`<query>` must be a real non-empty query** (`from:`, `subject:`, a name). An empty one exits 2 by design since 2026-08-19: there is no empty-query listing mode, and before the guard it fell through to a SYNC that wrote to `inbox/`. To browse rather than search, use `--backfill --label-id <ID> --max N --dry-run`.
+1. **Pull the verbatim inbound.** If not already in context, fetch it: `tools/gmail_fetch.py --all-mail --search "$(cat -- <file:query>)" --body`. **Check the `Mailbox:` line on each hit** — `--all-mail` includes DRAFTS, and a draft is shaped exactly like a sent message, so an unsent draft can be mistaken for a real inbound or a real send (2026-09-02). Read it line by line — do NOT work from a summary. **`<query>` must be a real non-empty query** (`from:`, `subject:`, a name). An empty one exits 2 by design since 2026-08-19: there is no empty-query listing mode, and before the guard it fell through to a SYNC that wrote to `inbox/`. To browse rather than search, use `PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py --backfill --label-id "$(cat -- <file:id>)" --max N --dry-run`.
 2. **Build a claim→source map (working notes, not the email).** For every substantive sentence the draft will make about the contact's message — per entity / per role / per offer — quote the verbatim line it grounds in:
    ```
    - "Beacon is the stronger fit" → "Beacon looks like the closer match of the two." [verbatim]
@@ -207,8 +208,7 @@ Analyze the interaction history to determine the follow-up type:
 5. **Mirror their framing where agreeing:** if the user is agreeing with the contact's read, echo the contact's own structure/words (role-by-role) rather than a generic blob.
 6. **Record any delivery signal in the thread, immediately.** If the inbound shows a bounce, a delivery receipt, or an explicit "I never got it" / "can you resend", write it to the outreach log before drafting:
    ```
-   PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --set-status \
-     --recipient "<name>" --date YYYY-MM-DD --artifact <token> --status <Bounced|Delivered>
+   PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --set-status --recipient "$(cat -- <file:name>)" --date YYYY-MM-DD --artifact "$(cat -- <file:token>)" --status "$(cat -- <file:bounced_delivered>)"
    ```
    The `--date` is the date of the row being corrected, not today. An **unrecorded bounce is what produced an earlier suppressive-claim defect**: the log still read `Sent`, so a later prep doc concluded the CV had arrived and told the user not to re-offer it.
 
@@ -232,12 +232,12 @@ See `memory/feedback_voice_pure_diff_minimal.md`, `memory/feedback_minimize_poli
 
 **Runs for EVERY follow-up type — Post-meeting, Continue thread, Nudge, Re-establish, Collect.** Unlike Step 3b, this is not a content branch and does not depend on a transcript existing.
 
-1. **Locate the prep doc:** `PYTHONIOENCODING=utf-8 python3 tools/prep_doc_parse.py --company-slug <slug>`. If it returns `{"doc": null}`, this step is a no-op — say so in one line and continue.
+1. **Locate the prep doc:** `PYTHONIOENCODING=utf-8 python3 tools/prep_doc_parse.py --company-slug "$(cat -- <file:slug>)"`. If it returns `{"doc": null}`, this step is a no-op — say so in one line and continue.
 2. **If a prep doc exists, locate a transcript** for this contact using the Step 3b glob rule (`data/voice-corpus/granola/*.md`, name contains a contact name token, dated within ~7 days, most recent match).
 3. **Transcript found:** run
 
    ```
-   PYTHONIOENCODING=utf-8 python3 tools/transcript_exclusions.py --transcript <path> --wide
+   PYTHONIOENCODING=utf-8 python3 tools/transcript_exclusions.py --transcript "$(cat -- <file:path>)" --wide
    ```
 
    Surface every `hits` sentence verbatim to the drafting pass, and read `candidates` yourself. **If any hit or candidate's domain overlaps the proof the prep doc pre-bound, that proof is blocked.** If the prep doc carries a `**Reserve proof**` line, use it. If it does not, surface the block to the user and ask — do not improvise a substitute. *The overlap judgment is yours; running the detection is not optional.*

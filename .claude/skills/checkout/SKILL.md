@@ -8,6 +8,8 @@ allowed-tools: Read(*), Glob(data/*), Glob(output/**), Write(data/job-todos-dail
 
 # Checkout — End-of-Day Close-Out
 
+Values reach commands only by file: write each value to a file of its own with the Write tool, then put that file's path where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written. The path uses only letters, digits, `.`, `_`, `-` and `/`, and is never built from the value.
+
 End-of-day bookend to `/standup`. Owns the daily log entirely — writes today's snapshot, calculates progress trends, and surfaces tomorrow's top 3 priorities. Nothing is re-derived elsewhere; this is the single source of truth for daily progress data.
 
 Takes no arguments. Always runs for today's date.
@@ -246,8 +248,7 @@ Most days have no candidate, and a heavy build day is usually maintenance. Propo
 **Output:** feed candidates into the `#### Accomplishments check` block in Step 6. On the user's explicit confirmation, append via:
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/remember_apply.py \
-  --note-file <tmpfile> --destinations '[{"type":"accomplishment"}]' --repo-root .
+PYTHONIOENCODING=utf-8 python3 tools/remember_apply.py --note-file "$(cat -- <file:tmpfile>)" --destinations '[{"type":"accomplishment"}]' --repo-root .
 ```
 
 Match the file's entry style: a `What landed:` / `Why it matters:` / `Source:` body. The script writes a bare `## YYYY-MM-DD` header with the title on the next line; after writing, merge them into `## YYYY-MM-DD: <title>` to match the existing entries (sibling-format drift observed 2026-06-13). Wait for explicit approval before writing; if the user declines or edits the wording, honor that verbatim.
