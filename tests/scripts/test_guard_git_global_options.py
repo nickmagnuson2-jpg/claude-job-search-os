@@ -201,3 +201,17 @@ def test_a_bash_git_output_resolves_against_dash_c():
 def test_after_a_double_dash_output_is_a_pathspec_not_an_option():
     code, err = _bash(_out_script("", "log", f"'--', '--output={_G}'"))
     assert code == 0, err
+
+
+# ---- mutation survivor (shell_writes.py:409, IF_FALSE on `o[0] == "-C"`, run 3 at 1f6677a9):
+# the hook-level -C rows above block for a second reason (the script names a guard), so they
+# cannot see -C resolution. These rows assert the resolved targets directly.
+@pytest.mark.parametrize("words,targets", [
+    (["-C", "d", "diff", "--output=x"], ["d/x"]),
+    (["-C", "d", "show", "--output", "x", "HEAD"], ["d/x"]),
+    (["-C", "a", "-C", "b", "log", "--output=x"], ["a/b/x"]),
+    (["-C", "d", "diff", "--output=/private/tmp/x"], ["/private/tmp/x"]),
+    (["diff", "--output=x"], ["x"]),
+])
+def test_git_output_targets_resolve_against_dash_c(words, targets):
+    assert sw.git_output_targets(words)[0] == targets
