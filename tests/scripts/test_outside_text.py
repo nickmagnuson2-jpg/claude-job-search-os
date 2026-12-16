@@ -13,6 +13,7 @@ Placeholder names only: no real company, person or story text.
 import ast
 import json
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -1965,8 +1966,32 @@ def _tagged(value: str, name: str) -> str:
     return f"{value}|{name}"
 
 
+_FORM_IN_SPAN = re.compile(r'"\$\(cat -- <file:([a-z_]+)>\)"')
+
+
+def _expected_argv(span: str, value: str) -> list[str] | None:
+    """The argv the tool must get: the span read as words, each form replaced by its tagged value,
+    stopping at the first shell operator. None when the span holds other shell expansion."""
+    marked = _FORM_IN_SPAN.sub(lambda m: f"@@FORM_{m.group(1)}@@", span)
+    if "$(" in marked or "`" in marked:
+        return None
+    lex = shlex.shlex(marked, posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    toks = list(lex)
+    start = next(i for i, t in enumerate(toks) if re.fullmatch(r"(?:.*/)?tools/\w+\.py", t)) + 1
+    out = []
+    for t in toks[start:]:
+        if re.fullmatch(r"[();<>|&]+", t):
+            break
+        out.append(re.sub(r"@@FORM_([a-z_]+)@@", lambda m: _tagged(value, m.group(1)), t))
+    return out
+
+
 def _argv_problems(span: str, value: str, argv: list[str]) -> list[str]:
     problems = []
+    want = _expected_argv(span, value)
+    if want is not None and argv != want:
+        problems.append(f"argv differs from the span read as words: want {want!r}")
     for name in sorted(set(re.findall(r"<file:([a-z_]+)>", span))):
         want, k = _tagged(value, name), span.count(f"<file:{name}>")
         if (got := sum(a.count(want) for a in argv)) != k:
@@ -1980,6 +2005,10 @@ def _argv_problems(span: str, value: str, argv: list[str]) -> list[str]:
 @pytest.mark.parametrize("label,span,argv,ok", [
     ("whole", 'tools/x.py --a "$(cat -- <file:a>)"', ["--a", "V|a"], True),
     ("glued path", 'tools/x.py --o d/"$(cat -- <file:a>)"-"$(cat -- <file:b>)".md', ["--o", "d/V|a-V|b.md"], True),
+    ("glued path, space added", 'tools/x.py --o d/"$(cat -- <file:a>)"-"$(cat -- <file:b>)".md', ["--o", "d/V|a -V|b.md"], False),
+    ("glued path, prefix lost", 'tools/x.py --o d/"$(cat -- <file:a>)".md', ["--o", "V|a.md"], False),
+    ("literal flag lost", 'tools/x.py --json --a "$(cat -- <file:a>)"', ["--a", "V|a"], False),
+    ("stops at a pipe", 'tools/x.py --a "$(cat -- <file:a>)" | head -1', ["--a", "V|a"], True),
     ("split", 'tools/x.py --a "$(cat -- <file:a>)"', ["--a", "V", "|a"], False),
     ("byte added", 'tools/x.py --a "$(cat -- <file:a>)"', ["--a", "V|a\n"], False),
     ("merged with neighbor", 'tools/x.py "$(cat -- <file:a>)" "$(cat -- <file:b>)"', ["V|a V|b"], False),
