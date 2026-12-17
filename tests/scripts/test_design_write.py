@@ -1390,3 +1390,15 @@ def test_template_text_in_a_hit_reason_is_refused(page):                # author
     hand_edit(page, lambda d: d["sections"]["3"]["hits"][0].update(
         mark="unchanged", reason="<the reason, for unchanged>"))
     page.refused("section3.hits[0].reason")
+
+
+def test_in_the_dated_window_grok_and_fable_name_no_standin_and_miss_codex(page, monkeypatch):
+    """Fable 22.F1: the dated window let Fable fill Codex's slot for briefs, and status
+    reported standin "codex" beside missing ["openai"]. A page always needs Codex."""
+    import cross_model_gate
+    monkeypatch.setattr(cross_model_gate, "fable_standin_active", lambda today=None: True)
+    monkeypatch.setattr(cross_model_gate, "fable_sole_active", lambda today=None: False)
+    h = final_hash(page)
+    ledger_rows(page, [review("xai", "grok", h), review("anthropic", "fable", h)])
+    out = page.ok("status", expect=False)
+    assert (out["reviewed"], out["standin"], out["missing_families"]) == (False, None, ["openai"])

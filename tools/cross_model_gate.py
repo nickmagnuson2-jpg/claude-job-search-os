@@ -302,7 +302,8 @@ PREVIEW_ENV = "CROSS_MODEL_GATE_PREVIEW"
 # orchestration.md 22:47). On a design-page review (a DESIGN-*.json page reviewed through
 # codex_verify --page, judged by design_write status), Fable stands in for Grok whatever the
 # date; Codex is still required. Every other review keeps FABLE_STANDIN_UNTIL. design_write
-# imports these names, so the rule has one home.
+# calls families_cover(page=True), so the rule has one home. (Grok's PII gate refuses
+# output/, where every page lives, so Grok can never review a page: 3123.F10.)
 PAGE_STANDIN_SLOT = "xai"          # the slot Fable may fill on a page: Grok's
 PAGE_STANDIN_NEEDS = "openai"      # always required on a page: Codex
 

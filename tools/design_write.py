@@ -82,9 +82,6 @@ INPUT_CLASSES = ("fixed", "free text", "outside data", "run-time")
 TAGS = ("mechanism", "policy")
 OPTION_KINDS = ("at-source", "patch")
 MARKS = ("changed", "unchanged")
-# The owner's 2026-12-16 20:48 ruling (orchestration.md, answer to 3123.F10): Fable keeps
-# standing in for Grok on design-page reviews after 2026-12-18, with Codex still required.
-# Grok's PII gate refuses output/, where every page lives, so it can never review one.
 
 SECTION_RE = re.compile(r"^(?:[SL]\d+[A-Za-z]?|org[A-Za-z0-9-]*)$", re.I)
 ID_RE = re.compile(r"^([GD])([1-9]\d*)$")
@@ -959,15 +956,13 @@ def status(d: dict, js: Path, root: Path) -> dict:
             and not r.get("waived") and cmg.row_is_usable(r)]
     covering = [(n, r) for n, r in mine if r.get("page_hash") == h]
     fams = {cmg.row_model(r) for _n, r in covering}
-    have = ls.with_standin(fams)
-    # The page stand-in rule lives in the gate (cross_model_gate.page_standin, no end date).
-    if cmg.PAGE_STANDIN_NEEDS not in fams:  # Codex is always required on a page (20:48)
-        have = have - {cmg.PAGE_STANDIN_NEEDS}
-    standin = ls.standin_slot(fams)
-    if cmg.page_standin(have):
-        have = have | {cmg.PAGE_STANDIN_SLOT}
-        standin = ls.REVIEW_FAMILIES[cmg.PAGE_STANDIN_SLOT]
-    missing = sorted(set(ls.REVIEW_FAMILIES) - have)
+    # One rule, the gate's (cross_model_gate.families_cover page=True): Codex required, Fable
+    # stands in for Grok with no end date (Fable 22.F1, F2: two homes disagreed on standin).
+    used: list = []
+    covered = cmg.families_cover(fams, len(ls.REVIEW_FAMILIES), used, str(js), page=True)
+    have = fams | ({cmg.PAGE_STANDIN_SLOT} if used else set())
+    standin = ls.REVIEW_FAMILIES[cmg.PAGE_STANDIN_SLOT] if used else None
+    missing = [] if covered else sorted(set(ls.REVIEW_FAMILIES) - fams)
     blocking = []
     for n, r in mine:
         for f in r.get("findings") or []:
