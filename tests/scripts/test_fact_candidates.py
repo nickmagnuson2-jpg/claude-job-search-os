@@ -17,12 +17,12 @@ def _result(mid, text, kind="succeeded"):
         "content": [{"type": "text", "text": text}]}}}
 
 
-def test_request_shares_one_cached_frozen_prefix():
+def test_request_shares_one_frozen_instruction_block():
     r1 = fc.build_request(MSG, "model-x")
     r2 = fc.build_request({**MSG, "mid": "m2", "text": "other"}, "model-x")
     assert r1["custom_id"] == fc.custom_id(MSG["mid"])
     assert r1["params"]["system"] == r2["params"]["system"]
-    assert r1["params"]["system"][0]["cache_control"] == {"type": "ephemeral"}
+    assert r1["params"]["system"][0] == {"type": "text", "text": fc.INSTRUCTIONS}
     assert MSG["text"] in r1["params"]["messages"][0]["content"]
     assert MSG["text"] not in r1["params"]["system"][0]["text"]
 
@@ -206,7 +206,7 @@ def test_score_refuses_rows_without_mid():
 
 def test_bad_field_type_does_not_abort_the_batch():
     reply = json.dumps([{"type": "ruling", "source_span": 7, "value": "v"},
-                        {"type": "ruling", "subject": "s", "attribute": "a", "value": "v",
+                        {"type": "ruling", "subject": "s", "attribute": "a", "value": "no em dashes",
                          "source_span": "Never use em dashes"}])
     cands, counts = fc.candidates_from([_result(MSG["mid"], reply)], {MSG["mid"]: MSG})
     assert len(cands) == 1 and counts["rejected_bad_field_type"] == 1
@@ -224,7 +224,7 @@ def test_sensitive_is_out_of_both_denominators_and_counted():
 
 
 def test_null_optional_fields_are_accepted():
-    rec = {"type": "ruling", "subject": "s", "attribute": "a", "value": "v", "form": None,
+    rec = {"type": "ruling", "subject": "s", "attribute": "a", "value": "no em dashes", "form": None,
            "supersedes": None, "valid_from": None, "source_span": "Never use em dashes"}
     assert fc.check_record(rec, MSG["text"]) is None
 
@@ -233,7 +233,7 @@ def test_custom_id_meets_the_batch_pattern_and_parse_maps_it_back():
     import re
     req = fc.build_request(MSG, "m")
     assert re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", req["custom_id"])
-    reply = json.dumps([{"type": "ruling", "subject": "s", "attribute": "a", "value": "v",
+    reply = json.dumps([{"type": "ruling", "subject": "s", "attribute": "a", "value": "no em dashes",
                          "source_span": "Never use em dashes"}])
     cands, _ = fc.candidates_from([_result(req["custom_id"], reply)], {MSG["mid"]: MSG})
     assert cands[0]["mid"] == MSG["mid"]
@@ -323,7 +323,7 @@ def test_a_reply_cut_off_at_the_cap_is_counted_as_truncated():
 
 
 def test_cli_parse_then_score(tmp_path, capsys):
-    good = {"type": "ruling", "subject": "s", "attribute": "a", "value": "v",
+    good = {"type": "ruling", "subject": "s", "attribute": "a", "value": "no em dashes",
             "source_span": "Never use em dashes"}
     msgs = _jsonl(tmp_path / "m.jsonl", [MSG])
     res = _jsonl(tmp_path / "res.jsonl", [_result(MSG["mid"], json.dumps([good, "junk"]))])
@@ -377,7 +377,7 @@ def test_two_mids_on_one_custom_id_are_refused():
 
 
 def test_a_stated_valid_from_is_kept_and_sensitive_gets_no_date():
-    recs = [{"type": "ruling", "subject": "s", "attribute": "a", "value": "v",
+    recs = [{"type": "ruling", "subject": "s", "attribute": "a", "value": "no em dashes",
              "valid_from": "2025-05-05", "source_span": "Never use em dashes"}, {"type": "NONE"}]
     cands, counts = fc.candidates_from([_result(MSG["mid"], json.dumps(recs))], {MSG["mid"]: MSG})
     assert cands[0]["valid_from"] == "2025-05-05"
@@ -511,3 +511,147 @@ def test_a_turn_without_a_uuid_is_never_kept(tmp_path):
     got, summary = fc.collect_messages([tmp_path], None, 15)
     assert [r["uuid"] for r in got] == ["u-0"]
     assert summary["excluded"]["no_uuid"] == 1
+
+
+# ---------------------------------------------------------------- review findings 4-10 (2026-12-11)
+
+@pytest.mark.parametrize("text,want", [
+    ('[{"type": "NONE"}]\nNote: [see above]', [{"type": "NONE"}]),          # bracket after
+    ('As in [1] above: [{"type": "NONE"}]', [{"type": "NONE"}]),            # bracket before
+    ('[{"type": "NONE"}] and [{"type": "ruling"}]', [{"type": "NONE"}]),     # first array wins
+    ('[1, 2]', [1, 2]),                                    # a non-object array is still returned
+    ('[1] and [2]', [1]),                                  # ... the first of them
+    ('[{"type": "NONE"}', None),                                              # cut off
+])
+def test_parse_model_text_decodes_the_first_complete_array(text, want):
+    """Finding 4: the regex ran from the first [ to the last ], so prose with brackets around a
+    valid reply discarded the whole reply."""
+    assert fc.parse_model_text(text) == want
+
+
+@pytest.mark.parametrize("row", [{"mid": "m1", "source_span": "x"},
+                                 {"mid": "m1", "type": None, "source_span": "x"},
+                                 {"mid": "m1", "type": "", "source_span": "x"}])
+def test_a_row_without_a_type_is_an_error_not_a_skip(row):
+    """Finding 5: a gold row with no type vanished from the denominator, overstating recall."""
+    with pytest.raises(ValueError):
+        fc.score([row], [])
+    with pytest.raises(ValueError):
+        fc.score([], [row])
+
+
+def test_cli_score_reports_a_row_without_type_as_bad_input(tmp_path, capsys):
+    gold = _jsonl(tmp_path / "g.jsonl", [{"mid": "m1", "source_span": "x"}])
+    cand = _jsonl(tmp_path / "c.jsonl", [])
+    assert fc.main(["score", "--gold", str(gold), "--candidates", str(cand)]) == 1
+    assert "type" in capsys.readouterr().err
+
+
+def test_a_null_field_and_an_empty_field_are_the_same_to_similarity():
+    """Finding 6: None became the word "none", so identical records scored 0.67."""
+    x = {"subject": None, "attribute": "title", "value": "Analyst", "source_span": ""}
+    y = {"subject": "", "attribute": "title", "value": "Analyst", "source_span": ""}
+    assert fc.similarity(x, y) == 1.0
+    assert fc.similarity({**x, "attribute": None}, {**y, "attribute": ""}) == 1.0
+    assert fc.similarity({**x, "value": None}, {**y, "value": ""}) == 1.0
+
+
+def test_a_missing_transcript_folder_is_bad_input_and_keeps_the_old_output(tmp_path, capsys):
+    """Finding 7: a wrong path yielded zero messages and overwrote --out with an empty file."""
+    out = tmp_path / "out.jsonl"
+    out.write_text('{"keep": 1}\n')
+    for bad in (tmp_path / "missing", out):           # absent, and a file that is not a folder
+        assert fc.main(["messages", "--transcripts", str(bad), "--out", str(out)]) == 1
+        assert out.read_text() == '{"keep": 1}\n'
+        assert f"is not a folder: {bad}" in capsys.readouterr().err
+    with pytest.raises(ValueError):
+        fc.collect_messages([tmp_path / "missing"], None, 15)
+
+
+def test_a_value_the_quote_does_not_support_is_rejected():
+    """Finding 8: the quote "Example" validated a value the message never stated."""
+    rec = {"type": "role_title", "subject": "s", "attribute": "title",
+           "value": "Senior PM 2019-2023", "source_span": "Example"}
+    assert fc.check_record(rec, MSG["text"]) == "value_not_in_span"
+    assert fc.check_record({**rec, "value": "Analyst"}, "Example") == "value_not_in_span"
+    assert fc.check_record({**rec, "value": "the Senior PM", "source_span": "the"},
+                           "the message") == "value_not_in_span"   # a stopword is no support
+    ok = {**rec, "value": "analyst", "source_span": "was Analyst"}
+    assert fc.check_record(ok, MSG["text"]) is None
+    reply = json.dumps([rec])
+    cands, counts = fc.candidates_from([_result(MSG["mid"], reply)], {MSG["mid"]: MSG})
+    assert cands == [] and counts == {"rejected_value_not_in_span": 1}
+
+
+def test_the_shared_machine_prefixes_come_from_extract_decisions():
+    """Finding 9: the two prefix lists had drifted. The common ones are imported, the stricter
+    extras stay here."""
+    import extract_decisions as ed
+    assert set(ed.NOISE_PREFIXES) <= set(fc.MACHINE_PREFIX)
+    assert set(fc.MACHINE_PREFIX) - set(ed.NOISE_PREFIXES) == set(fc.EXTRA_MACHINE_PREFIX)
+    for p in ed.NOISE_PREFIXES:
+        if fc.clean_text(p + " body"):       # command envelopes are emptied before the test
+            assert fc.is_operator_typed(_rec(p + " long enough body text")) is False
+
+
+def test_requests_carry_no_cache_setting_the_api_would_ignore():
+    """Finding 10: the instructions are far below the minimum cacheable prompt length, so the
+    cache_control marker did nothing and the docstring claimed a shared cached prefix."""
+    req = fc.build_request(MSG, "m")
+    assert "cache_control" not in json.dumps(req)
+    assert "cache_control" not in fc.__doc__ and "cached prefix" not in fc.__doc__
+
+
+# ---------------------------------------------------------------- review round 1 of the fixes
+
+@pytest.mark.parametrize("text,want", [
+    ('Earlier I returned [] but here: [{"type": "NONE"}]', [{"type": "NONE"}]),
+    ("[]", []),
+])
+def test_an_empty_array_does_not_hide_the_real_reply(text, want):
+    """Fable r1 F1: all() over [] is True, so an empty array in prose won over the reply."""
+    assert fc.parse_model_text(text) == want
+
+
+def test_an_empty_reply_array_is_counted():
+    cands, counts = fc.candidates_from([_result(MSG["mid"], "[]")], {MSG["mid"]: MSG})
+    assert cands == [] and counts == {"empty_reply": 1}
+
+
+def test_a_non_ascii_value_quoted_verbatim_is_supported():
+    """Fable r1 F2: a value in non-Latin letters tokenized to nothing and was rejected."""
+    rec = {"type": "location", "subject": "s", "attribute": "city", "value": "東京",
+           "source_span": "東京"}
+    assert fc.check_record(rec, "Moving to 東京 next year") is None
+    assert fc.check_record({**rec, "value": "Ωμέγα"}, "Moving to 東京") == "value_not_in_span"
+
+
+@pytest.mark.parametrize("word", ["from", "with", "not", "no", "by", "that", "this", "or"])
+def test_a_shared_function_word_is_no_support(word):
+    """Fable r1 F8."""
+    rec = {"type": "ruling", "subject": "s", "attribute": "a", "value": f"{word} 2020",
+           "source_span": f"{word} the start"}
+    assert fc.check_record(rec, f"It began {word} the start.") == "value_not_in_span"
+
+
+def test_a_transcript_folder_with_no_transcripts_is_bad_input(tmp_path, capsys):
+    """Fable r1 F3: the projects/ parent instead of a project folder read as zero messages."""
+    out = tmp_path / "out.jsonl"
+    out.write_text('{"keep": 1}\n')
+    empty = tmp_path / "parent"
+    (empty / "child").mkdir(parents=True)
+    assert fc.main(["messages", "--transcripts", str(empty), "--out", str(out)]) == 1
+    assert out.read_text() == '{"keep": 1}\n'
+    assert "no *.jsonl" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("bad", ["Ruling", "NONE ", "made_up"])
+def test_a_row_with_an_unknown_type_is_an_error(bad):
+    """Fable r1 F7: a typo in the gold set's type entered the denominator silently."""
+    with pytest.raises(ValueError):
+        fc.score([{"mid": "m1", "type": bad, "source_span": "x"}], [])
+
+
+def test_the_docstring_says_none_and_sensitive_skip_the_span_check():
+    """Fable r1 F6: the docstring stated a rejection rule that NONE and SENSITIVE skip."""
+    assert "NONE and SENSITIVE" in fc.__doc__

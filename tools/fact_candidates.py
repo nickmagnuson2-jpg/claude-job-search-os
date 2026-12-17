@@ -12,12 +12,15 @@ FOUR STAGES, each a subcommand, each writing JSONL and printing a JSON summary:
              FIRST, inside the imported loader (run_metrics), never in this file: a message
              in or within 5 typed turns of a sealed touch is dropped, and the summary reports
              how many were dropped and why. Text of dropped messages is never written.
-  requests   Message Batches request lines. The instruction block is frozen text marked
-             cache_control, so every request shares one cached prefix. NO MODEL CALL HERE.
+  requests   Message Batches request lines. The instruction block is frozen text, the same
+             in every request. It is not marked for prompt caching: at about 300 tokens it is
+             under the minimum length the API reuses (review finding 10). NO MODEL CALL HERE.
   parse      Batch results -> candidate records. Each record gets provenance from the message
              row (session, line, uuid, date) and source_rank. A record whose source_span is not
-             a literal substring of its message is REJECTED and counted, never repaired: the
-             span is the only check that the model did not invent the fact.
+             a literal substring of its message, or whose value shares no word with that span,
+             is REJECTED and counted, never repaired: the span is the only check that the
+             model did not invent the fact. NONE and SENSITIVE records carry no fact and skip
+             both checks (SENSITIVE is blanked on output).
   score      Candidates vs a gold set: precision, recall, F1, with the matcher written out.
 
 WHAT STAYS WITH THE CALLER: which transcript folders, the date window, the model, the output
@@ -37,6 +40,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import count_report  # noqa: E402
+import extract_decisions  # noqa: E402  (shared transcript machinery prefixes)
 import run_metrics  # noqa: E402  (sealed-filtered loader + check_out_path)
 
 SOURCE_RANK = "operator-typed"
@@ -50,7 +54,7 @@ MATCH_THRESHOLD = 0.35
 MAX_TOKENS = 4096   # a 1024 cap cut off fact-dense replies, which then lost every record
 # NONE has no content; SENSITIVE is blank by design, so it can never match. Both are left out
 # of precision and recall, and score() reports how many there were (Fable r1 F1).
-UNSCORED = ("NONE", "SENSITIVE", None)
+UNSCORED = ("NONE", "SENSITIVE")
 
 INSTRUCTIONS = """You extract durable facts from one message a user typed to a coding agent.
 A record is something a future agent should be able to look up and rely on next week. Skip
@@ -111,8 +115,7 @@ def build_request(msg: dict, model: str, max_tokens: int = MAX_TOKENS) -> dict:
         "params": {
             "model": model,
             "max_tokens": max_tokens,
-            "system": [{"type": "text", "text": INSTRUCTIONS,
-                        "cache_control": {"type": "ephemeral"}}],
+            "system": [{"type": "text", "text": INSTRUCTIONS}],
             "messages": [{"role": "user",
                           "content": f"Message date: {msg['date']}\n\nMessage:\n{msg['text']}"}],
         },
@@ -121,19 +124,28 @@ def build_request(msg: dict, model: str, max_tokens: int = MAX_TOKENS) -> dict:
 
 # ---------------------------------------------------------------- parse
 
-_ARRAY = re.compile(r"\[.*\]", re.S)
+_DECODER = json.JSONDecoder()
 
 
-def parse_model_text(text: str) -> list[dict] | None:
-    """The JSON array in a model reply, or None if there is none."""
-    m = _ARRAY.search(text or "")
-    if not m:
-        return None
-    try:
-        val = json.loads(m.group(0))
-    except json.JSONDecodeError:
-        return None
-    return val if isinstance(val, list) else None
+def parse_model_text(text: str) -> list | None:
+    """The first complete JSON array of objects in a model reply; failing that, the first
+    complete JSON array; None if there is none. Each `[` is tried in turn, so brackets in the
+    prose around the reply do not discard it (review finding 4)."""
+    text = text or ""
+    first = None
+    i = text.find("[")
+    while i != -1:
+        try:
+            val, _ = _DECODER.raw_decode(text, i)    # from a `[`, only ever a list
+        except json.JSONDecodeError:
+            pass
+        else:
+            if val and all(isinstance(v, dict) for v in val):
+                return val
+            if first is None:
+                first = val
+        i = text.find("[", i + 1)
+    return first
 
 
 def check_record(rec, msg_text: str) -> str | None:
@@ -154,6 +166,8 @@ def check_record(rec, msg_text: str) -> str | None:
         return "span_not_in_message"
     if not str(rec.get("value") or "").strip():
         return "empty_value"
+    if not (_words(rec.get("value")) & _words(span)) - _STOPWORDS:
+        return "value_not_in_span"   # the quote must support the value, not only exist
     return None
 
 
@@ -182,6 +196,8 @@ def candidates_from(results: list[dict], messages: dict[str, dict]) -> tuple[lis
         if recs is None:
             counts["unparseable_reply"] += 1
             continue
+        if not recs:                       # [] instead of [{"type": "NONE"}]: still counted
+            counts["empty_reply"] += 1
         for rec in recs:
             why = check_record(rec, msg["text"])
             if why:
@@ -201,6 +217,17 @@ def candidates_from(results: list[dict], messages: dict[str, dict]) -> tuple[lis
 
 # ---------------------------------------------------------------- score
 
+_STOPWORDS = frozenset((
+    "a", "an", "and", "as", "at", "be", "by", "for", "from", "i", "in", "is", "it", "my", "no",
+    "not", "of", "on", "or", "that", "the", "this", "to", "was", "we", "with"))
+
+
+def _words(s) -> set:
+    """Lowercased words in any script, for the value-in-span check. Scoring keeps _tok, so
+    figures stay comparable with earlier runs."""
+    return set(re.findall(r"[^\W_]+|\$", str(s or "").lower()))
+
+
 def _tok(s) -> set:
     return set(re.findall(r"[a-z0-9$]+", str(s or "").lower()))
 
@@ -211,7 +238,7 @@ def _jac(a: set, b: set) -> float:
 
 def similarity(x: dict, y: dict) -> float:
     """max(token Jaccard of subject+attribute+value, overlap of the two source spans)."""
-    key = lambda r: _tok(f"{r.get('subject')} {r.get('attribute')} {r.get('value')}")
+    key = lambda r: _tok(" ".join(str(r.get(k) or "") for k in ("subject", "attribute", "value")))
     a, b = str(x.get("source_span") or "").lower(), str(y.get("source_span") or "").lower()
     if a and b and (a in b or b in a):
         span = min(len(a), len(b)) / max(len(a), len(b))
@@ -235,6 +262,9 @@ def match(gold: list[dict], cand: list[dict], threshold: float = MATCH_THRESHOLD
     def by_msg(rows):
         d = collections.defaultdict(list)
         for r in rows:
+            if r.get("type") not in TYPES:   # left out or miscounted silently (finding 5)
+                raise ValueError(f"record without a known type: {r.get('type')!r}, "
+                                 f"keys {sorted(r)[:6]}")
             if r.get("type") in UNSCORED:
                 continue
             if not r.get("mid"):
@@ -282,10 +312,14 @@ def score(gold: list[dict], cand: list[dict], threshold: float = MATCH_THRESHOLD
 # operator's words, and injected blocks are stripped before length is measured. That rule is
 # POLICY for this extractor, so it lives here and is passed to the loader as is_typed.
 
-MACHINE_PREFIX = ("<task-notification", "Another Claude session", "<bash-", "<local-command",
-                  "Caveat:", "[Request interrupted", "This session is being continued",
-                  "Base directory for this skill", "<system-reminder", "<tick", "<scheduled",
-                  "<user-prompt-submit-hook", "<cross-session-message")
+# The harness markers both transcript readers drop come from extract_decisions, so the two
+# lists cannot drift (review finding 9). The extras are this extractor's stricter rule.
+EXTRA_MACHINE_PREFIX = ("<task-notification", "Another Claude session", "<bash-",
+                        "<local-command", "Caveat:", "This session is being continued",
+                        "Base directory for this skill", "<system-reminder", "<tick",
+                        "<scheduled", "<user-prompt-submit-hook", "<cross-session-message")
+MACHINE_PREFIX = extract_decisions.NOISE_PREFIXES + tuple(
+    p for p in EXTRA_MACHINE_PREFIX if p not in extract_decisions.NOISE_PREFIXES)
 _STRIP = [re.compile(p, re.S) for p in (
     r"<system-reminder>.*?</system-reminder>",
     r"<pasted_content[^>]*>.*?</pasted_content[^>]*>",
@@ -336,6 +370,11 @@ def collect_messages(transcript_dirs: list[Path], since: str | None, min_chars: 
     # Pass 1: every file's sealed scan. A resumed or forked session copies history under the
     # same uuids into a file whose own scan need not seal them (a subagent's read is found only
     # beside the original file), so a uuid sealed in ANY file is dropped from all of them.
+    for d in transcript_dirs:        # a wrong path would read as zero messages (finding 7)
+        if not Path(d).is_dir():
+            raise ValueError(f"--transcripts is not a folder: {d}")
+        if not any(Path(d).glob("*.jsonl")):
+            raise ValueError(f"--transcripts has no *.jsonl transcripts: {d}")
     for d in transcript_dirs:
         for path in sorted(Path(d).glob("*.jsonl")):
             res = run_metrics.nick_messages(path, is_typed=is_operator_typed)
@@ -415,7 +454,11 @@ def main(argv=None) -> int:
         return 0
     _guard(args.out, args.repo_root)
     if args.cmd == "messages":
-        rows, summary = collect_messages(args.transcripts, args.since, args.min_chars)
+        try:
+            rows, summary = collect_messages(args.transcripts, args.since, args.min_chars)
+        except ValueError as e:
+            print(f"fact_candidates: {e}", file=sys.stderr)
+            return 1
         _write_jsonl(args.out, rows)
         count_report.report("typed operator turns in --transcripts", summary["typed_total"],
                             summary["kept"], summary["excluded"])
