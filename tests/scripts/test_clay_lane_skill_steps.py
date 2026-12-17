@@ -1,10 +1,11 @@
 """The people steps call the tools, not a copy of their contents.
 
-/apply, /scan-contacts and /cold-outreach get emails only through tools/contact_email_write.py (the
-Clay Work Email waterfall or a self-published address) and never from a domain pattern; /apply and
+/apply, /scan-contacts and /cold-outreach record every lookup and self-published address through
+tools/contact_email_write.py (the Clay Work Email waterfall) and never take one from a domain pattern
+(/cold-outreach also accepts an address the user gave or logged); /apply and
 /scan-contacts cap it at 3 lookups per role, and /cold-outreach looks up one person; every Outreach Brief
-carries warm_path.py's output. The subroutine id lives only in the gitignored tools/.clay.conf,
-never in a skill or the public tool.
+carries warm_path.py's output. The subroutine id comes from the environment or the gitignored
+tools/.clay.conf, never from a skill or the public tool.
 """
 import re
 from pathlib import Path
@@ -70,8 +71,12 @@ PEOPLE_STEP_TABLE = [
     # Round 3 review 2026-12-17 (Codex F1, Fable F1, F2).
     ("cold-outreach records a task whose poll errored as pending", COLD,
      r"`get-task-context` errored after a task id came back[^\n]{0,200}--pending"),
+    ("cold-outreach may run the networking writer", COLD,
+     r"allowed-tools:.*Bash\(PYTHONIOENCODING=utf-8 python3 tools/networking_write\.py:\*\)"),
+    ("cold-outreach reports an address that lands on the re-poll", COLD,
+     r"tell the user the address landed and which Clay task it came from"),
     ("cold-outreach writes the address to an existing contact", COLD,
-     r"networking_write\.py --repo-root \. update \"<Name>\" --email <address>"),
+     r"networking_write\.py --repo-root \. update \"<roster Name>\" --email <address>"),
     ("cold-outreach reads an earlier lookup first", COLD, r"contact-emails\.jsonl"),
     ("cold-outreach may run the recorder", COLD,
      r"allowed-tools:.*Bash\(PYTHONIOENCODING=utf-8 python3 tools/contact_email_write\.py:\*\)"),

@@ -3,7 +3,7 @@ name: cold-outreach
 description: Research a contact and produce an Outreach Brief (why-now, sourced proofs, positioning, hard don'ts), stop for the user to propose the spine, then draft the email/LinkedIn message from their spine under the voice and quality gates. Auto-logs either way.
 argument-hint: <name> <company> [role] [channel:email|linkedin] [context]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Grep(data/*), Edit(data/networking.md), Write(data/networking.md), Write(data/job-todos.md), Write(tools/.pending-draft.txt), Write(tools/.pending-draft.source), Edit(data/outreach-log.md), Write(data/outreach-log.md), Write(output/**), Edit(framework/style-guidelines.md), Write(memory/lessons.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(python3 tools/open_draft.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py:*), mcp__claude_ai_Clay__run_subroutine_direct, mcp__claude_ai_Clay__get-task-context, Bash(mkdir -p output/*), Bash(sleep 20)
+allowed-tools: Read(*), Glob(data/*), Grep(data/*), Edit(data/networking.md), Write(data/networking.md), Write(data/job-todos.md), Write(tools/.pending-draft.txt), Write(tools/.pending-draft.source), Edit(data/outreach-log.md), Write(data/outreach-log.md), Write(output/**), Edit(framework/style-guidelines.md), Write(memory/lessons.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(python3 tools/open_draft.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py:*), mcp__claude_ai_Clay__run_subroutine_direct, mcp__claude_ai_Clay__get-task-context, Bash(mkdir -p output/*), Bash(sleep 20), Bash(PYTHONIOENCODING=utf-8 python3 tools/networking_write.py:*)
 ---
 
 # Cold Outreach — First-Contact Messages
@@ -517,10 +517,10 @@ PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . add "<Nam
 
 `--email` carries the `TO:` address found before staging into the roster's Email column, where this step's source 1 finds it next time; leave the flag out when there is none.
 
-If they already exist (from Step 2, found but no interactions), the log below updates the Last Interaction date. When this run found a `TO:` address their row lacks, also write it:
+If they already exist (from Step 2, found but no interactions), the log below updates the Last Interaction date. When this run found a `TO:` address their row lacks, also write it, giving the Name cell of their roster row exactly as it appears (Step 2 matches by substring; `update` matches the whole name):
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . update "<Name>" --email <address>
+PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . update "<roster Name>" --email <address>
 ```
 
 **2. Log the interaction:**
