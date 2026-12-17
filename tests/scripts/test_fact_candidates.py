@@ -687,16 +687,16 @@ def test_a_value_whose_content_words_are_all_quoted_is_kept(value, span):
 
 
 @pytest.mark.parametrize("value,span,why", [
-    ("$200,000", "$150k", "value_not_in_span"),          # Fable r2 F2, verbatim
+    ("$70,000", "$60k", "value_not_in_span"),          # Fable r2 F2 (its figures replaced)
     ("$5", "$50 a month", "value_not_in_span"),
-    ("$", "$150k", "value_has_no_content_word"),
+    ("$", "$60k", "value_has_no_content_word"),
     # Fable r3 F1: a comma or point split one number into digit groups that matched another
     ("$10", "$10,000", "value_not_in_span"),
-    ("$150,000", "$150,000,000", "value_not_in_span"),
+    ("$60,000", "$60,000,000", "value_not_in_span"),
     ("$1,500", "$1,500,000", "value_not_in_span"),
-    ("$200,000", "$200 for 1,000 units", "value_not_in_span"),
+    ("$70,000", "$70 for 1,000 units", "value_not_in_span"),
     ("20%", "20 people", "value_not_in_span"),
-    ("$150", "$150k", "value_not_in_span"),
+    ("$60", "$60k", "value_not_in_span"),
     ("1.5", "1.55 years", "value_not_in_span"),
 ])
 def test_a_figure_is_supported_only_by_the_same_figure(value, span, why):
@@ -704,7 +704,7 @@ def test_a_figure_is_supported_only_by_the_same_figure(value, span, why):
 
 
 @pytest.mark.parametrize("value,span", [
-    ("$150,000", "$150,000 base"), ("150k", "$150k a year"), ("20%", "about 20%."),
+    ("$60,000", "$60,000 base"), ("60k", "$60k a year"), ("20%", "about 20%."),
     ("1.5 years", "for 1.5 years."), ("2019-2023", "from 2019-2023"),
 ])
 def test_a_quoted_figure_is_kept(value, span):

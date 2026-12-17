@@ -241,7 +241,7 @@ _STOPWORDS = frozenset((
 def _words(s) -> set:
     """Lowercased words in any script, for the value-in-span check. No "$" token: a bare "$"
     matched any other dollar amount (Fable r2 F2). A figure is ONE word with its commas,
-    points, unit letters and "%" (150,000 | 1.5 | 150k | 20%), so $10 is not supported by
+    points, unit letters and "%" (60,000 | 1.5 | 60k | 20%), so $10 is not supported by
     $10,000 (Fable r3 F1). Scoring keeps _tok, so figures stay comparable with earlier runs."""
     return set(re.findall(r"\d(?:[\d,.]*\d)?[^\W\d_]*%?|[^\W_]+", str(s or "").lower()))
 
