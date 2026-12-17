@@ -635,13 +635,14 @@ def test_rule10_names_the_push_line_file_and_suite():
     argv = shlex.split(_rule10_command())
     assert argv[:3] == ["PYTHONIOENCODING=utf-8", "python3", "tools/land_branch.py"]
     assert {"--merge-push", "--dry-run", "--suite", "--json"} <= set(argv)
-    assert argv[argv.index("--push-line-file") + 1] == "output/overnight-<MMDDYY>/push-line.txt"
+    assert argv[argv.index("--push-line-file") + 1] == "output/overnight-$(cat -- <file:mmddyy>)/push-line.txt"
 
 
 def test_rule10_command_parses_and_writes_the_push_line(mp, monkeypatch, tmp_path, capsys):
-    cmd = (_rule10_command().replace("[--jobs N]", "--jobs 2").replace("<MMDDYY>", "120626")
-           .replace("<b1> <b2> ...", "one two"))
-    argv = shlex.split(cmd)[3:]
+    # The template keeps --jobs in prose (org -23); the test adds it to exercise the flag.
+    cmd = (_rule10_command().replace('"$(cat -- <file:mmddyy>)"', "120626")
+           .replace('"$(cat -- <file:b_one>)" "$(cat -- <file:b_two>)"', "one two"))
+    argv = [*shlex.split(cmd)[3:], "--jobs", "2"]
     seen = {}
 
     def fake(root, branches, **kw):

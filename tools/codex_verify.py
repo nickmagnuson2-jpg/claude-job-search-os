@@ -803,6 +803,52 @@ def gate_prior(prior_path: Path, tokens: list[str], words: list[str]) -> list[st
     return pii_hits(text, tokens, words)
 
 
+def locate_gated_prior(repo_root: Path, prior: str) -> tuple[Path, Path] | None:
+    """(the file gate_prior scans, the path the gated model reads), or None to refuse.
+
+    RULING Q246 b (2026-12-15). A review run from a linked worktree usually has its prior
+    in the MAIN checkout's gitignored output/analysis, which the jail cannot open. A prior
+    under the run root's review tree is used where it is. Otherwise one under the main
+    checkout's review tree, named absolutely or by the same repo-relative path, is read
+    there and later copied to the same place under the run root. Anything else is None,
+    and the caller refuses it as before. Both trees are compared after resolve(), so a ..
+    or a symlink that leaves the review tree is refused. A prior missing from both is
+    returned as the run-root path, so gate_prior fails closed on it as before."""
+    root_r = Path(repo_root).resolve()
+    here = (root_r / prior).resolve()
+    in_here = here.is_relative_to(root_r / REVIEW_TREE)
+    if in_here and here.is_file():
+        return here, here
+    # In a main checkout main_r is root_r, and this finds nothing the line above did not:
+    # a file there was already returned, so no separate "is this a worktree" branch.
+    main_r = Path(vault_paths.main_checkout(root_r)).resolve()
+    main_tree = main_r / REVIEW_TREE
+    for cand in (here, (main_r / prior).resolve()):
+        if cand.is_relative_to(main_tree) and cand.is_file():
+            return cand, root_r / REVIEW_TREE / cand.relative_to(main_tree)
+    return (here, here) if in_here else None
+
+
+def copy_gated_prior(source: Path, dest: Path, tokens: list[str], words: list[str]) -> None:
+    """Copy a main-checkout prior into the run root, AFTER gate_prior passed on it. The
+    bytes written are scanned again as they are written, so a file changed between the
+    scan and the copy cannot carry a token in. An existing copy with the same bytes is
+    reused (so source == dest is a re-scan and nothing else); one with different bytes is
+    refused, never overwritten."""
+    data = source.read_bytes()
+    if pii_hits(data.decode("utf-8", errors="replace"), tokens, words):
+        raise SystemExit(f"codex_verify: BLOCKED, nothing sent: the --prior file {source} "
+                         f"changed after its scan and now carries PII; nothing was copied.")
+    if dest.exists():
+        if dest.read_bytes() == data:
+            return
+        raise SystemExit(f"codex_verify: the --prior copy {dest} already exists with "
+                         f"different text from {source}; delete {dest} or pass it as "
+                         f"--prior.")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(data)
+
+
 def gate_prompt(prompt: str, tokens: list[str], words: list[str]) -> tuple[str, list[str]]:
     """(the prompt to send, the hits that must block). New text (target, claims,
     questions, every non-base diff line) BLOCKS on a denylist token or a target word.
@@ -1196,7 +1242,13 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
             raise SystemExit(f"--image {img} does not exist")
     # FAILS HERE, BEFORE THE RUN, if this model cannot take an image at all.
     image_argv(model, images)
-    prompt = build_prompt(repo_root, target, question, report, prior,
+    # Located BEFORE the prompt is built, so its Read-first line names the copy the jail
+    # will open, not a main-checkout file it cannot (RULING Q246 b). Nothing is copied here.
+    located = locate_gated_prior(repo_root, prior) if (spec.pii_gate and prior) else None
+    prompt_prior = prior
+    if located is not None and located[0] != located[1]:
+        prompt_prior = str(located[1].relative_to(Path(repo_root).resolve()))
+    prompt = build_prompt(repo_root, target, question, report, prompt_prior,
                           mode=mode, paths=paths, claims=claims,
                           known_errors=known_errors)
     prompt = f"{prompt}{image_prompt_block(model, images)}"
@@ -1216,10 +1268,10 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
             raise SystemExit(f"codex_verify: {model} does not review output/ (PII); "
                              f"use codex or fable for {out_paths[:3]}")
         if prior:
-            gated_prior = (root_r / prior).resolve()
-            if not gated_prior.is_relative_to(root_r / REVIEW_TREE):
+            if located is None:
                 raise SystemExit(f"codex_verify: a {model} --prior must sit under "
                                  f"{REVIEW_TREE}/; got {prior}")
+            prior_source, gated_prior = located
         try:
             tokens = review_pii_tokens(repo_root)
         except RuntimeError as e:
@@ -1234,7 +1286,7 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
                 f"that has no pii_gate.")
         if gated_prior is not None:
             try:
-                prior_hits = gate_prior(gated_prior, tokens, words)
+                prior_hits = gate_prior(prior_source, tokens, words)
             except RuntimeError as e:
                 raise SystemExit(f"codex_verify: BLOCKED, nothing sent: {e}")
             if prior_hits:
@@ -1243,6 +1295,10 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
                     f"{len(prior_hits)} PII denylist token(s) or pipeline company word(s), "
                     f"and the {model} jail would let the model read it. Review with a model "
                     f"that has no pii_gate, or drop --prior.")
+            # Only a prior that passed the scan is copied; from here on the copy is the
+            # prior: read_allow below names it, and the prompt already does. A prior used
+            # where it is has source == dest, which copy_gated_prior re-scans and reuses.
+            copy_gated_prior(prior_source, gated_prior, tokens, words)
 
     report.parent.mkdir(parents=True, exist_ok=True)
     # Taken BEFORE the run so a report left behind by an EARLIER run cannot be mistaken

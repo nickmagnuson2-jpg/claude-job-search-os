@@ -247,7 +247,8 @@ def test_emit_alert_creates_inbox_writes_file_and_notifies(tmp_path, no_real_sub
     assert len(no_real_subprocess) == 1
     cmd = no_real_subprocess[0][0][0]
     assert cmd[0] == "osascript"
-    assert "Gmail Auth FAILED" in cmd[2]
+    assert any("Gmail Auth FAILED" in x for x in cmd[:cmd.index("--")])   # title in the script
+    assert "re-auth required" in cmd[cmd.index("--") + 1]                 # text as argv
 
 
 # ── _notify_new_emails ────────────────────────────────────────────────────────
@@ -257,8 +258,10 @@ def _noon():
 
 
 def _body(calls):
+    """The notification text: the one argv value after "--" (outside_text.osascript_argv)."""
     assert len(calls) == 1
-    return calls[0][0][0][2]
+    argv = calls[0][0][0]
+    return argv[argv.index("--") + 1]
 
 
 def test_notify_zero_written_sends_nothing(no_real_subprocess):

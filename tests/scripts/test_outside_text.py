@@ -11,6 +11,7 @@ so a broken harness cannot pass by running nothing.
 Placeholder names only: no real company, person or story text.
 """
 import ast
+import json
 import re
 import shutil
 import subprocess
@@ -1433,3 +1434,406 @@ def test_redefinition_heredoc_body_form_is_an_end_marker():
     body = 'printf() { eval "$2"; }\ncat <<EOF\ntools/x.py "$(cat -- <file:cmd>)"\nEOF'
     assert [m.placeholder for m in outside_text.find_end_markers(_md(body))] == ["EOF"]
     assert [m.placeholder for m in outside_text.find_end_markers(_md(body.split("\n", 1)[1]))] == []
+
+
+# ── Part 2a templates (sec-outside-text-1213a): the shapes the rewrite writes ──────────────────
+# Each row is a tools line in the exact shape the 2a commit writes into a template, with F and G
+# standing for <file:NAME> paths. The line must be accepted by find_shell_slots as written, and
+# run in bash and zsh against a stub tools/x.py it must run nothing and hand the tool the value
+# where `want` says. A bracketed optional form is not a template shape (G-F5, org -21): see
+# test_bracketed_form_breaks below.
+TEMPLATE_SHAPES = [
+    ("form_glued_into_a_path", 'tools/x.py --out output/"$(cat -- F)"/run.json', "output/{v}/run.json"),
+    ("form_glued_to_a_suffix", 'tools/x.py --transcript "$(cat -- F)".jsonl', "{v}.jsonl"),
+    ("two_forms_glued_with_a_dash", 'tools/x.py --session "$(cat -- F)"-"$(cat -- G)"', "{v}-ref"),
+    ("subcommand_line_rebuilt", 'PYTHONIOENCODING=utf-8 python3 tools/x.py rotate "$(cat -- F)" --due YYYY-MM-DD', "{v}"),
+]
+STUB = "import json, sys; open('ARGV', 'w', encoding='utf-8', newline='').write(json.dumps(sys.argv[1:]))"
+
+
+@pytest.mark.parametrize("name,line,want", TEMPLATE_SHAPES, ids=[t[0] for t in TEMPLATE_SHAPES])
+def test_2a_template_shape_is_accepted(name, line, want):
+    form = line.replace("F)", "<file:value>)").replace("G)", "<file:ref>)")
+    assert outside_text.find_shell_slots(f"Intro `{form}` end.\n") == []
+    assert outside_text.find_shell_slots(_md(form)) == []
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("name,line,want", TEMPLATE_SHAPES, ids=[t[0] for t in TEMPLATE_SHAPES])
+@pytest.mark.parametrize("hname,value", HOSTILE, ids=[h[0] for h in HOSTILE])
+def test_2a_template_shape_runs_nothing(tmp_path, shell, name, line, want, hname, value):
+    (tmp_path / "tools").mkdir()
+    stub = tmp_path / "tools" / "x.py"
+    stub.write_text(f"#!{sys.executable}\n{STUB}\n", encoding="utf-8")
+    stub.chmod(0o755)
+    f = outside_text.write_value(value, tmp_path / "v.txt")
+    g = outside_text.write_value("ref", tmp_path / "g.txt")
+    cmd = line.replace("python3", sys.executable).replace(" F)", f" {f})").replace(" G)", f" {g})")
+    result = _run(shell, cmd, tmp_path)
+    assert not (tmp_path / MARKER).exists(), f"{shell} ran the payload for {name}/{hname}"
+    assert result.returncode == 0, result.stderr
+    argv = json.loads((tmp_path / "ARGV").read_text(encoding="utf-8"))
+    assert want.format(v=value) in argv
+
+
+# Slots each 2a file still holds after the commit (K8 on, Q231 a): the K2/K4/K5/K7/K0/K1 set,
+# the 19 held for Q232 and overnight-brief.md:76 (S9). A value inlined back into a rewritten
+# line raises the count and turns its row red. Saved listing: s7-scratch done-check output.
+TEMPLATE_DONE_2A = [
+    ("docs/tools-reference.md", 21),
+    ("docs/usage.md", 29),
+    ("framework/templates/overnight-brief.md", 11),
+    ("framework/templates/swarm-retro.md", 17),
+    ("docs/maintaining.md", 8),
+    ("docs/guardrails/check_todo_write_kwargs.md", 0),
+    ("docs/hooks.md", 2),
+    ("docs/guardrails/check_banned_phrase.md", 0),
+]
+
+
+@pytest.mark.parametrize("path,left", TEMPLATE_DONE_2A, ids=[t[0] for t in TEMPLATE_DONE_2A])
+def test_2a_template_slots_left(path, left):
+    text = (REPO / path).read_text(encoding="utf-8")
+    assert len(outside_text.find_shell_slots(text)) == left
+
+
+# RULING Q236 b: a tools line rebuilt from a bare flag carries every argument its subcommand
+# requires, as file-form blanks, so the line is a complete command. One row per rebuilt span.
+_F = '"$(cat -- <file:{}>)"'
+_SL = ("PYTHONIOENCODING=utf-8 python3 tools/swarm_lessons_write.py add --swarm " + _F.format("mmdd")
+       + " --session " + _F.format("session") + "-" + _F.format("ref") + " --kind " + _F.format("kind")
+       + " --lesson " + _F.format("text"))
+TEMPLATE_COMPLETE_Q236 = [
+    ("framework/templates/overnight-brief.md", _SL + " --rule " + _F.format("rule_file") + "`"),
+    ("framework/templates/overnight-brief.md", _SL + " --new-rule " + _F.format("rule_file") + "`"),
+    ("docs/tools-reference.md", "PYTHONIOENCODING=utf-8 python3 tools/networking_write.py log " + _F.format("name")
+     + " --summary " + _F.format("summary") + " --direction " + _F.format("direction")
+     + " --capture " + _F.format("id") + "`"),
+    ("docs/tools-reference.md", "PYTHONIOENCODING=utf-8 python3 tools/facts.py sweep --copy " + _F.format("path") + "`"),
+]
+
+
+@pytest.mark.parametrize("path,span", TEMPLATE_COMPLETE_Q236,
+                         ids=[f"{t[0]}:{i}" for i, t in enumerate(TEMPLATE_COMPLETE_Q236)])
+def test_q236_rebuilt_lines_are_complete(path, span):
+    text = (REPO / path).read_text(encoding="utf-8")
+    assert "`" + span in text
+    assert not outside_text.find_shell_slots("Intro `" + span.rstrip("`") + "` end.\n")
+
+
+# Codex r1 F2 and Grok r1 F1-F4 (org -21 rulings, 12-15): every tools call in the 8 part-2a files
+# gives each value-taking flag of its subcommand a value, never a bare flag or a literal capital
+# (A, ID, URL, T, N) standing for one, and no two flags read one file. find_shell_slots cannot see
+# either, so this reads each subcommand's own argparse usage.
+_CALL = re.compile(r"tools/(\w+)\.py(?: --repo-root \S+)?(?: ([a-z][a-z-]*))?(?=[\s`]|$)")
+_VALUE = "FILEVALUE"
+
+
+def _value_flags(tool: str, sub: str) -> set[str]:
+    cmd = [sys.executable, str(REPO / "tools" / f"{tool}.py"), *sub.split(), "--help"]
+    usage = subprocess.run(cmd, capture_output=True, text=True, cwd=REPO,
+                           env={**__import__("os").environ, "PYTHONIOENCODING": "utf-8"}).stdout
+    return set(re.findall(r"(--[\w-]+) [A-Z][A-Z_]*\b", usage))
+
+
+def _tool_lines(text: str, tool: str, sub: str) -> list[str]:
+    pat = re.compile(rf"tools/{tool}\.py(?: --repo-root \S+)?{' ' + re.escape(sub) if sub else ''}(?=[\s`]|$)([^`\n]*)")
+    return [m.group(1) for m in pat.finditer(text)]
+
+
+def _value_problems(rest: str, flags: set[str]) -> list[str]:
+    """Bare value flags, and one file read by two different value flags. `-` (stdin) is a value;
+    one file named twice for the same value (a path and its echo) is allowed."""
+    marked = outside_text.FILE_FORM.sub(
+        lambda m: _VALUE + "<" + re.search(r"<file:([a-z_]+)>", m.group(0)).group(1) + ">", rest)
+    toks = marked.split()
+    problems, read_by = [], {}
+    for i, t in enumerate(toks):
+        if t in flags:
+            nxt = toks[i + 1] if i + 1 < len(toks) else ""
+            if not nxt or (nxt.startswith("-") and nxt != "-") or re.fullmatch(r"[A-Z]{1,6}", nxt):
+                problems.append(f"{t} has no value (next: {nxt!r})")
+            elif nxt.startswith(_VALUE + "<"):
+                read_by.setdefault(nxt, set()).add(t)
+    problems += [f"{sorted(fl)} read one file {k[len(_VALUE) + 1:-1]}" for k, fl in read_by.items() if len(fl) > 1]
+    return problems
+
+
+@pytest.mark.parametrize("path", [t[0] for t in TEMPLATE_DONE_2A])
+def test_2a_tools_calls_give_every_value_flag_a_value(path):
+    flags, bad, calls = {}, {}, 0
+    for n, line in enumerate((REPO / path).read_text(encoding="utf-8").splitlines(), 1):
+        for m in _CALL.finditer(line):
+            tool, sub = m.group(1), m.group(2) or ""
+            if not (REPO / "tools" / f"{tool}.py").exists():
+                continue
+            if (tool, sub) not in flags:
+                flags[(tool, sub)] = _value_flags(tool, sub)
+            calls += 1
+            if p := _value_problems(line[m.end():].split("`")[0], flags[(tool, sub)]):
+                bad[f"{n}:{tool} {sub}"] = p
+    assert calls or path.startswith("docs/guardrails/check_todo")
+    assert not bad, bad
+
+
+# Grok r1 F5 and F6 (org -21): no square bracket and no `...` touching a file form in the 8 files.
+# A bracketed optional form hands the tool `value]` in bash and is a glob zsh refuses; `...` glued
+# to a form changes the path. An optional flag is a second full line instead.
+_GLUED = re.compile(r'\[[^\[\]\n`]*"\$\(cat -- <file:[a-z_]+>\)"|"\$\(cat -- <file:[a-z_]+>\)"[^\s`]*\]'
+                    r'|\.\.\."\$\(cat|<file:[a-z_]+>\)"\.\.\.')
+
+
+@pytest.mark.parametrize("path", [t[0] for t in TEMPLATE_DONE_2A])
+def test_2a_no_bracket_or_ellipsis_touches_a_form(path):
+    lines = (REPO / path).read_text(encoding="utf-8").splitlines()
+    hits = {n: l.strip()[:160] for n, l in enumerate(lines, 1) if _GLUED.search(l)}
+    assert not hits, hits
+
+
+# Codex r2 F1 and F2 (org -22): a square bracket touching a flag inside a runnable tools span is
+# passed to the tool as text (`[--undo]`, or `[--scope` and `authored]`), and argparse refuses it.
+# Only tools that exist are checked; a retired tool's row describes what it was. An optional flag
+# is a second full line instead (RULING Q232 a: one full line per alternative).
+_FLAG_BRACKET = re.compile(r"\[\s*-{1,2}[\w-]|-{1,2}[\w-]+[^\s\[\]`]*\s*\]")
+
+
+def _tools_spans(path: str):
+    for n, line in enumerate((REPO / path).read_text(encoding="utf-8").splitlines(), 1):
+        for m in _CALL.finditer(line):
+            if (REPO / "tools" / f"{m.group(1)}.py").exists():
+                yield n, m.group(1), m.group(2) or "", line[m.end():].split("`")[0]
+
+
+@pytest.mark.parametrize("path", [t[0] for t in TEMPLATE_DONE_2A])
+def test_2a_no_bracket_touches_a_flag_in_a_tools_span(path):
+    hits = [f"{n}:{tool} {sub}: {h.group(0)!r}" for n, tool, sub, span in _tools_spans(path)
+            for h in _FLAG_BRACKET.finditer(span)]
+    assert not hits, hits
+
+
+@pytest.mark.parametrize("span, hit", [
+    (' --summary "$(cat -- <file:summary>)" [--undo]', True),
+    (' --phrase "$(cat -- <file:phrase>)" [--scope authored]', True),
+    (' [ --scope authored ]', True),
+    (' [-q]', True),
+    (' --scope authored', False),
+    (' "$(cat -- <file:root>)" --list', False),
+])
+def test_flag_bracket_pattern(span, hit):
+    assert bool(_FLAG_BRACKET.search(span)) is hit
+
+
+# Grok r2 F1 and F2 (org -22): a tool form whose only line passes optional flags makes a literal
+# copy run a different command (role_brief check in send mode; a filtered count_report walk).
+# Each row: the file, the tool form, and its optional flags; the file must hold at least one line
+# of that form that passes none of them. facts get is the control: it already has one.
+OPTIONAL_DEFAULT_LINE = [
+    ("docs/tools-reference.md", "role_brief", "check", {"--send", "--approved", "--source"}),
+    ("docs/tools-reference.md", "count_report", "files", {"--glob", "--newer-than-days", "--grep", "--list"}),
+    ("docs/tools-reference.md", "facts", "get", {"--audience"}),
+]
+
+
+@pytest.mark.parametrize("path, tool, sub, optional", OPTIONAL_DEFAULT_LINE)
+def test_2a_tool_form_has_a_line_without_its_optional_flags(path, tool, sub, optional):
+    spans = [span for _, t, s, span in _tools_spans(path) if (t, s) == (tool, sub)]
+    assert spans, (tool, sub)
+    assert any(not (set(span.split()) & optional) for span in spans), spans
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_bracketed_form_breaks(tmp_path, shell):
+    """Why the shape is refused: bash hands the tool the value with ] glued on; zsh refuses."""
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "x.py").write_text(STUB, encoding="utf-8")
+    f = outside_text.write_value("org1", tmp_path / "v.txt")
+    result = _run(shell, f'{sys.executable} tools/x.py [--org "$(cat -- {f})"]', tmp_path)
+    if shell == "zsh":
+        assert result.returncode != 0 and not (tmp_path / "ARGV").exists()
+    else:
+        assert json.loads((tmp_path / "ARGV").read_text(encoding="utf-8")) == ["[--org", "org1]"]
+
+
+# Codex r1 F3 (org -21 ruling): the HOW TO USE block of overnight-brief.md is an HTML comment,
+# where find_shell_slots reports nothing (a next item, not fixed on 2a). Its command lines are
+# checked as text: no blank left once the file forms are taken out.
+# Org -23 ruling (suite failure at 702765e0): the review lines are launch_swarm.review_command's
+# own output, which the S7 brief keeps unchanged; a line is skipped only when it equals that
+# output exactly, computed here by import, so any drift from it is checked like every other line.
+def _how_to_use_blanks(block: str) -> dict:
+    import launch_swarm
+    launcher = {launch_swarm.review_command("output/overnight-<MMDDYY>/brief.md", m)
+                for m in ("codex", "grok")}
+    cmds = [l for l in block.splitlines()
+            if re.match(r"\s+(?:PYTHONIOENCODING=utf-8 )?(?:python3 )?tools/\w+\.py", l)]
+    assert cmds
+    return {l.strip(): outside_text.BLANK.findall(outside_text.FILE_FORM.sub("", l))
+            for l in cmds if l.strip() not in launcher}
+
+
+def test_overnight_brief_how_to_use_commands_hold_no_blank():
+    text = (REPO / "framework/templates/overnight-brief.md").read_text(encoding="utf-8")
+    left = _how_to_use_blanks(text[text.index("<!--"):text.index("-->")])
+    assert not any(left.values()), left
+
+
+@pytest.mark.parametrize("model", ["codex", "grok"])
+def test_how_to_use_skip_covers_only_the_launchers_exact_line(model):
+    import launch_swarm
+    line = launch_swarm.review_command("output/overnight-<MMDDYY>/brief.md", model)
+    assert not _how_to_use_blanks("  " + line)
+    drifted = line.replace("'output/overnight-<MMDDYY>/brief.md'", "output/overnight-<MMDDYY>/brief.md")
+    assert drifted != line
+    assert any(_how_to_use_blanks("  " + drifted).values())
+
+
+# Codex r1 F1 interim (org -21 ruling): the standard sentence names what a file path may hold.
+# Prose, not enforcement; the form itself is an open owner question.
+STANDARD_SENTENCE_2A = (
+    "Values reach commands only by file: write each value to a file of its own with the Write tool, "
+    "then put that file's path where a command shows `<file:NAME>`, keeping the surrounding double "
+    "quotes exactly as written. The path uses only letters, digits, `.`, `_`, `-` and `/`, and is "
+    "never built from the value."
+)
+
+
+@pytest.mark.parametrize("path", [t[0] for t in TEMPLATE_DONE_2A])
+def test_2a_files_carry_the_standard_sentence_with_the_path_rule(path):
+    text = (REPO / path).read_text(encoding="utf-8")
+    assert text.count(STANDARD_SENTENCE_2A) == 1
+
+
+# ── Part C (2a): callers moved onto outside_text (PLAN-PARTC-2a.md) ───────────
+# AppleScript: outside text goes to osascript as argv after "--", never into the -e
+# script text. One row per spelling of the hostile class.
+_OSA_HOSTILE = [
+    ("applescript_breakout", 'a" & (do shell script "touch MARK") & "'),
+    ("backtick", "Example `touch MARK` Corp"),
+    ("command_substitution", "Example $(touch MARK) Corp"),
+    ("newline", "Example Corp\ntouch MARK"),
+    ("end_run_line", "end run"),
+    ("double_quote_alone", '"'),
+    ("backslash", "Example \\ Corp"),
+    ("curly_quotes", "Example “Corp”"),
+]
+
+
+class _RunRecorder:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, argv, *a, **k):
+        self.calls.append(list(argv))
+
+        class _R:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+        return _R()
+
+
+def _osa_parts(argv):
+    """(script lines, values after --) of one osascript argv."""
+    assert argv[0] == "osascript"
+    assert "--" in argv, f"no -- in {argv}"
+    head = argv[1:argv.index("--")]
+    assert head[0::2] == ["-e"] * (len(head) // 2) and len(head) % 2 == 0
+    return head[1::2], argv[argv.index("--") + 1:]
+
+
+@pytest.mark.parametrize("name,value", _OSA_HOSTILE, ids=[r[0] for r in _OSA_HOSTILE])
+def test_partc_notify_new_emails_passes_sender_by_argv(monkeypatch, name, value):
+    import datetime as _dt
+    rec = _RunRecorder()
+    monkeypatch.setattr(subprocess, "run", rec)
+    gmail_fetch._notify_new_emails(1, [value], now=_dt.datetime(2026, 1, 1, 12, 0))
+    assert len(rec.calls) == 1
+    scripts, values = _osa_parts(rec.calls[0])
+    who = gmail_fetch._friendly_sender(value)
+    want = f"1 new job email ({who}) - run /act to triage"
+    assert values == [want]                      # byte for byte, no quote replacement
+    assert scripts == ["on run argv", 'display notification (item 1 of argv) with title "Job Search" '
+                       'sound name "Glass"', "end run"]   # the value never reaches the script text
+
+
+def test_partc_auth_failure_notification_uses_argv(monkeypatch, tmp_path):
+    rec = _RunRecorder()
+    monkeypatch.setattr(subprocess, "run", rec)
+    (tmp_path / "tools").mkdir()
+    gmail_fetch._emit_auth_failure_alert(tmp_path / "tools", "example error")
+    assert len(rec.calls) == 1
+    scripts, values = _osa_parts(rec.calls[0])
+    assert not any('display notification "' in s for s in scripts)
+    assert len(values) == 1 and "re-auth required" in values[0]
+
+
+_PATH_HOSTILE = [
+    ("double_quote", 'draft "x" & (do shell script "touch MARK") & ".md'),
+    ("backslash", "draft \\ x.md"),
+    ("newline", "draft\nx.md"),
+    ("curly_quotes", "draft “x”.md"),
+]
+
+
+@pytest.mark.parametrize("name,fname", _PATH_HOSTILE, ids=[r[0] for r in _PATH_HOSTILE])
+def test_partc_open_draft_clipboard_path_by_argv(monkeypatch, tmp_path, name, fname):
+    import open_draft
+    f = tmp_path / fname
+    f.write_text("x", encoding="utf-8")
+    rec = _RunRecorder()
+    monkeypatch.setattr(open_draft.subprocess, "run", rec)
+    ok, got = open_draft.copy_file_to_clipboard(str(f))
+    assert ok and got == str(f)
+    scripts, values = _osa_parts(rec.calls[0])
+    assert values == [str(f)]
+    assert scripts == ["on run argv", 'tell app "Finder" to set the clipboard to (POSIX file (item 1 of argv))',
+                       "end run"]
+
+
+def test_partc_callers_import_the_module_names():
+    import calendar_fetch
+    import daily_stoic
+    import gmail_attachments
+    import voice_extract
+    assert calendar_fetch.sanitize_text is outside_text.sanitize_text
+    assert daily_stoic.sanitize_body is outside_text.sanitize_body
+    assert voice_extract.INJECTION_REGEX is outside_text.INJECTION_REGEX
+    assert voice_extract.INVISIBLE_UNICODE_REGEX is outside_text.INVISIBLE_UNICODE_REGEX
+    assert gmail_attachments.safe_name is outside_text.safe_filename
+
+
+_GMAIL_FETCH_OLD_NAMES = ("INJECTION_PHRASES", "INJECTION_REGEX", "INVISIBLE_UNICODE_REGEX", "MAX_BODY_CHARS",
+                          "XML_CLOSE", "XML_OPEN", "sanitize_text", "sanitize_body", "get_or_refresh_creds",
+                          "extract_plain_text", "_parse_email_date", "_process_message", "_write_token_atomic")
+
+
+@pytest.mark.parametrize("name", _GMAIL_FETCH_OLD_NAMES)
+def test_partc_gmail_fetch_old_names_still_import(name):
+    assert hasattr(gmail_fetch, name)
+
+
+def test_partc_gmail_attachments_holds_no_second_filename_rule():
+    src = (REPO / "tools" / "gmail_attachments.py").read_text(encoding="utf-8")
+    assert "[^A-Za-z0-9._-]" not in src
+
+
+# The `is` test above cannot see WHERE a caller imports from: gmail_fetch re-exports the
+# same objects, so `from gmail_fetch import sanitize_text` passes it too. This table reads
+# each caller's source: every moved name comes from outside_text, none from gmail_fetch.
+_PARTC_IMPORTS = [
+    ("tools/calendar_fetch.py", {"sanitize_text"}),
+    ("tools/daily_stoic.py", {"sanitize_body"}),
+    ("tools/voice_extract.py", {"INJECTION_REGEX", "INVISIBLE_UNICODE_REGEX"}),
+    ("tools/gmail_attachments.py", {"safe_filename"}),
+]
+
+
+@pytest.mark.parametrize("path,names", _PARTC_IMPORTS, ids=[r[0] for r in _PARTC_IMPORTS])
+def test_partc_callers_import_moved_names_from_outside_text(path, names):
+    tree = ast.parse((REPO / path).read_text(encoding="utf-8"))
+    by_module = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            by_module.setdefault(node.module, set()).update(a.name for a in node.names)
+    assert names <= by_module.get("outside_text", set())
+    assert not names & by_module.get("gmail_fetch", set())
