@@ -3,7 +3,7 @@ name: cold-outreach
 description: Research a contact and produce an Outreach Brief (why-now, sourced proofs, positioning, hard don'ts), stop for the user to propose the spine, then draft the email/LinkedIn message from their spine under the voice and quality gates. Auto-logs either way.
 argument-hint: <name> <company> [role] [channel:email|linkedin] [context]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Grep(data/*), Edit(data/networking.md), Write(data/networking.md), Write(data/job-todos.md), Write(tools/.pending-draft.txt), Write(tools/.pending-draft.source), Edit(data/outreach-log.md), Write(data/outreach-log.md), Write(output/**), Edit(framework/style-guidelines.md), Write(memory/lessons.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(python3 tools/open_draft.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py:*), mcp__claude_ai_Clay__run_subroutine_direct, mcp__claude_ai_Clay__get-task-context, Bash(mkdir -p output/*)
+allowed-tools: Read(*), Glob(data/*), Grep(data/*), Edit(data/networking.md), Write(data/networking.md), Write(data/job-todos.md), Write(tools/.pending-draft.txt), Write(tools/.pending-draft.source), Edit(data/outreach-log.md), Write(data/outreach-log.md), Write(output/**), Edit(framework/style-guidelines.md), Write(memory/lessons.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(python3 tools/open_draft.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py:*), mcp__claude_ai_Clay__run_subroutine_direct, mcp__claude_ai_Clay__get-task-context, Bash(mkdir -p output/*), Bash(sleep 20)
 ---
 
 # Cold Outreach — First-Contact Messages
@@ -398,10 +398,10 @@ If any answer is bad, the exemplar didn't drive the draft. **Regenerate from the
 **Before staging: the `TO:` address (mandatory source check, email only).** The `TO:` address comes from one of four sources, checked in this order; when the draft is presented, say which source it came from:
 
 1. The user gave it in this conversation, or it is in `data/networking.md`'s Email column for this person (an address the user logged).
-2. An earlier lookup recorded it: read `output/<company-slug>/contact-emails.jsonl` if it exists (`/apply` Step 4 item 5 and `/scan-contacts` write it). A row for this person with an address is the source; a `--none` row means Clay already found nothing, so do not look up again; a `--pending` row is polled once with `get-task-context` and its outcome recorded as a new row for the same task id.
+2. An earlier lookup recorded it: read `output/<company-slug>/contact-emails.jsonl` if it exists (`/apply` Step 4 item 5 and `/scan-contacts` write it). A row for this person with an address is the source. A `--pending` row is polled once with `get-task-context` and its outcome recorded as a new row for the same task id; if it is still running, that is the Still pending case below, and no second lookup starts. A `--none` row is recorded both when Clay found nothing and when the task errored, and the record does not tell them apart, so it does not stop a lookup: tell the user an earlier lookup found nothing or failed, and run one new lookup.
 3. An address the person published themselves (their own site, a post, a package manifest).
 4. A Clay Work Email lookup. Run it when 1 to 3 give nothing, before staging, and before telling the user an address cannot be found or offering a generic inbox (`info@`) instead:
-   - Print the call with `PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py args --name "<Full Name>" --domain <company domain> --company "<Company Name>" --linkedin <profile URL>` (it reads the subroutine id from the gitignored `tools/.clay.conf` and refuses when it or a name, domain or company name is missing), pass that object to `run_subroutine_direct` unchanged (not `run_subroutine`, which needs the taskId of an earlier search), then poll `get-task-context` with the returned task id every 20 seconds, at most 6 polls.
+   - Print the call with `PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py args --name "<Full Name>" --domain <company domain> --company "<Company Name>" --linkedin <profile URL>` (it reads the subroutine id from the gitignored `tools/.clay.conf` and refuses when it or a name, domain or company name is missing), pass that object to `run_subroutine_direct` unchanged (not `run_subroutine`, which needs the taskId of an earlier search), then poll `get-task-context` with the returned task id, running `sleep 20` between polls, at most 6 polls.
 
 Record every lookup outcome and every self-published address. The recorder refuses a missing folder, so first run `mkdir -p output/<company-slug>` (the folder the archive copy goes to). Then: `PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py record --folder output/<company-slug> --company "<Company>" --name "<Full Name>" --task <task id> --email <address>`, or `--none` in place of `--email` when the waterfall returns nothing or the task errors, or `--pending` when it is still running after the 6th poll. A self-published address is recorded with `--email <address> --self-published <URL>` in place of `--task`.
 
@@ -409,8 +409,8 @@ Then stage, and say which case applies; each needs different words:
 
 - **Address found:** stage it in `TO:`.
 - **Clay returned nothing (`--none`):** stage `TO:` blank and say "no verified email" plus the LinkedIn route.
-- **Still pending:** stage `TO:` blank and say the lookup is still running, not that no email exists. Before `open_draft.py` runs, poll the task once more; record the outcome as a new row, and if it brings an address, restage `tools/.pending-draft.txt` with it and refresh the marker (step 2) before `open_draft.py` runs.
-- **The lookup could not run** (`args` refused: no `tools/.clay.conf`, or no company domain): say so and why, and that no lookup was made; never report it as "no verified email".
+- **Still pending:** stage `TO:` blank and say the lookup is still running, not that no email exists. Then poll the task once more before `open_draft.py` runs; record the outcome as a new row, and if it brings an address, restage `tools/.pending-draft.txt` with it and refresh the marker (step 2) before opening.
+- **The lookup could not run** (`args` refused: no `tools/.clay.conf`, or no company domain; or `run_subroutine_direct` or `get-task-context` errored, for example the Clay connector is down or signed out, so no task id came back): say so and why, and that no lookup result exists. With no task id there is nothing to record. Never report it as "no verified email".
 
 An address that arrives any other way after staging (the user supplies one) also restages the draft and refreshes the marker before `open_draft.py` runs. Never build an address from a company or domain pattern (content rule J6); the recorder refuses an address with no Clay task and no published URL. Origin: `feedback_run_clay_before_declaring_no_email`, 2nd fire 2026-12-15 (a founder's address was reported unverified, and Clay returned it in about 30 seconds once the user asked). Call shape shared with `/apply` Step 4 item 5 and `/scan-contacts`.
 
@@ -473,6 +473,7 @@ This marker is read by the `check_draft_voice.py` PreToolUse hook to verify the 
 - Word count: [N] (target: the user's cold band and which source it came from, or "no band: run /setup-voice")
 - Character count: [N] (LinkedIn only — target: the connect-request limit from Step 6)
 - Suggested send time: [day/time in recipient timezone if known]
+- TO: source: [the user | networking.md | contact-emails.jsonl row | self-published <URL> | Clay task <id> | none: found nothing / still pending / could not run (why)] (email only)
 - Tone calibration: matched exemplar — [its heading in the user's framework/voice-reference.md] (cold = first contact, no prior body for this recipient)
 - Content-rules pass: [rules checked: L2, L3, I1, C1... → `ok`, or rule-id + what fired]
 - Concision pass: [rules 1-5 from `outreach-guide.md` → per rule: "before" → "after", or `no hits`]
@@ -511,8 +512,10 @@ If the contact is not in the Contacts table, add them with the writer (it also c
 
 ```bash
 PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . add "<Name>" \
-  --company "<Company>" --role "<Role>" --relationship peer
+  --company "<Company>" --role "<Role>" --relationship peer --email <address>
 ```
+
+`--email` carries the `TO:` address found before staging, so `/follow-up` and `/draft-email` start from it; leave the flag out when there is none.
 
 If they already exist (from Step 2, found but no interactions), the log below updates the Last Interaction date.
 

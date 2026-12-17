@@ -2,8 +2,9 @@
 
 /apply, /scan-contacts and /cold-outreach get emails only through tools/contact_email_write.py (the
 Clay Work Email waterfall or a self-published address), at most 3 lookups per role, and never
-from a domain pattern; every Outreach Brief carries warm_path.py's output. The subroutine id lives
-only in the tool's constant, so a skill cannot drift from it.
+from a domain pattern (/apply and /scan-contacts cap it at 3 lookups per role); every Outreach Brief
+carries warm_path.py's output. The subroutine id lives only in the gitignored tools/.clay.conf,
+never in a skill or the public tool.
 """
 import re
 from pathlib import Path
@@ -60,8 +61,12 @@ PEOPLE_STEP_TABLE = [
      r"--email <address> --self-published <URL>"),
     ("cold-outreach creates the record folder", COLD, r"mkdir -p output/<company-slug>"),
     ("cold-outreach may create the record folder", COLD, r"allowed-tools:.*Bash\(mkdir -p output/\*\)"),
-    ("cold-outreach re-polls a pending task before opening", COLD,
-     r"--pending[\s\S]{0,600}poll[\s\S]{0,200}once more[\s\S]{0,300}open_draft\.py"),
+    ("cold-outreach reads the networking Email column", COLD, r"`data/networking\.md`'s Email column"),
+    # Round 2 review 2026-12-17: a --none row is also a task error, so it never stops a lookup.
+    ("cold-outreach does not trust a --none row", COLD, r"`--none` row[^\n]{0,300}run one new lookup"),
+    ("cold-outreach waits between polls", COLD, r"allowed-tools:.*Bash\(sleep 20\)"),
+    ("cold-outreach logs the found address", COLD, r"networking_write\.py --repo-root \. add[^`]*--email"),
+    ("cold-outreach shows the TO source", COLD, r"- TO: source:"),
     ("cold-outreach reads an earlier lookup first", COLD, r"contact-emails\.jsonl"),
     ("cold-outreach may run the recorder", COLD,
      r"allowed-tools:.*Bash\(PYTHONIOENCODING=utf-8 python3 tools/contact_email_write\.py:\*\)"),
@@ -120,3 +125,10 @@ def test_no_subroutine_id_in_skill(path):
 def test_no_subroutine_id_in_the_public_tool():
     """The id lives only in the gitignored tools/.clay.conf (org ruling 2026-12-09)."""
     assert not ID_RE.search(text(REPO / "tools" / "contact_email_write.py"))
+
+
+def test_cold_outreach_repolls_a_pending_task_before_opening():
+    """The Still pending case polls once more before open_draft.py (Fable round 1 F1, round 2 F8)."""
+    line = next(l for l in text(COLD).splitlines() if l.startswith("- **Still pending:**"))
+    poll, opener = line.find("poll the task once more"), line.find("before `open_draft.py` runs")
+    assert poll != -1 and opener != -1 and poll < opener
