@@ -1,8 +1,8 @@
 """The people steps call the tools, not a copy of their contents.
 
 /apply, /scan-contacts and /cold-outreach get emails only through tools/contact_email_write.py (the
-Clay Work Email waterfall or a self-published address), at most 3 lookups per role, and never
-from a domain pattern (/apply and /scan-contacts cap it at 3 lookups per role); every Outreach Brief
+Clay Work Email waterfall or a self-published address) and never from a domain pattern; /apply and
+/scan-contacts cap it at 3 lookups per role, and /cold-outreach looks up one person; every Outreach Brief
 carries warm_path.py's output. The subroutine id lives only in the gitignored tools/.clay.conf,
 never in a skill or the public tool.
 """
@@ -67,6 +67,11 @@ PEOPLE_STEP_TABLE = [
     ("cold-outreach waits between polls", COLD, r"allowed-tools:.*Bash\(sleep 20\)"),
     ("cold-outreach logs the found address", COLD, r"networking_write\.py --repo-root \. add[^`]*--email"),
     ("cold-outreach shows the TO source", COLD, r"- TO: source:"),
+    # Round 3 review 2026-12-17 (Codex F1, Fable F1, F2).
+    ("cold-outreach records a task whose poll errored as pending", COLD,
+     r"`get-task-context` errored after a task id came back[^\n]{0,200}--pending"),
+    ("cold-outreach writes the address to an existing contact", COLD,
+     r"networking_write\.py --repo-root \. update \"<Name>\" --email <address>"),
     ("cold-outreach reads an earlier lookup first", COLD, r"contact-emails\.jsonl"),
     ("cold-outreach may run the recorder", COLD,
      r"allowed-tools:.*Bash\(PYTHONIOENCODING=utf-8 python3 tools/contact_email_write\.py:\*\)"),
@@ -109,6 +114,7 @@ def test_skill_carries_step(label, path, pattern):
 NO_GUESS_TABLE = [
     ("apply", APPLY),
     ("scan-contacts", SCAN),
+    ("cold-outreach", COLD),
 ]
 
 

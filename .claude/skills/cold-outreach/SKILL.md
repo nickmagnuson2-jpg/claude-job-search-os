@@ -409,8 +409,8 @@ Then stage, and say which case applies; each needs different words:
 
 - **Address found:** stage it in `TO:`.
 - **Clay returned nothing (`--none`):** stage `TO:` blank and say "no verified email" plus the LinkedIn route.
-- **Still pending:** stage `TO:` blank and say the lookup is still running, not that no email exists. Then poll the task once more before `open_draft.py` runs; record the outcome as a new row, and if it brings an address, restage `tools/.pending-draft.txt` with it and refresh the marker (step 2) before opening.
-- **The lookup could not run** (`args` refused: no `tools/.clay.conf`, or no company domain; or `run_subroutine_direct` or `get-task-context` errored, for example the Clay connector is down or signed out, so no task id came back): say so and why, and that no lookup result exists. With no task id there is nothing to record. Never report it as "no verified email".
+- **Still pending:** stage `TO:` blank and say the lookup is still running, not that no email exists. Then poll the task once more before `open_draft.py` runs; record the outcome as a new row, and if it brings an address, restage `tools/.pending-draft.txt` with it, refresh the marker (step 2), and tell the user the address landed and which Clay task it came from before opening.
+- **The lookup could not run** (`args` refused: no `tools/.clay.conf`, or no company domain; or `run_subroutine_direct` errored, for example the Clay connector is down or signed out, so no task id came back): say so and why, and that no lookup result exists. With no task id there is nothing to record. If `get-task-context` errored after a task id came back, the task may still be running: record it with `--pending` and treat it as the Still pending case. Never report it as "no verified email".
 
 An address that arrives any other way after staging (the user supplies one) also restages the draft and refreshes the marker before `open_draft.py` runs. Never build an address from a company or domain pattern (content rule J6); the recorder refuses an address with no Clay task and no published URL. Origin: `feedback_run_clay_before_declaring_no_email`, 2nd fire 2026-12-15 (a founder's address was reported unverified, and Clay returned it in about 30 seconds once the user asked). Call shape shared with `/apply` Step 4 item 5 and `/scan-contacts`.
 
@@ -515,9 +515,13 @@ PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . add "<Nam
   --company "<Company>" --role "<Role>" --relationship peer --email <address>
 ```
 
-`--email` carries the `TO:` address found before staging, so `/follow-up` and `/draft-email` start from it; leave the flag out when there is none.
+`--email` carries the `TO:` address found before staging into the roster's Email column, where this step's source 1 finds it next time; leave the flag out when there is none.
 
-If they already exist (from Step 2, found but no interactions), the log below updates the Last Interaction date.
+If they already exist (from Step 2, found but no interactions), the log below updates the Last Interaction date. When this run found a `TO:` address their row lacks, also write it:
+
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . update "<Name>" --email <address>
+```
 
 **2. Log the interaction:**
 
