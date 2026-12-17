@@ -85,8 +85,6 @@ MARKS = ("changed", "unchanged")
 # The owner's 2026-12-16 20:48 ruling (orchestration.md, answer to 3123.F10): Fable keeps
 # standing in for Grok on design-page reviews after 2026-12-18, with Codex still required.
 # Grok's PII gate refuses output/, where every page lives, so it can never review one.
-PAGE_STANDIN_SLOT = "xai"
-PAGE_STANDIN_NEEDS = "openai"
 
 SECTION_RE = re.compile(r"^(?:[SL]\d+[A-Za-z]?|org[A-Za-z0-9-]*)$", re.I)
 ID_RE = re.compile(r"^([GD])([1-9]\d*)$")
@@ -962,13 +960,13 @@ def status(d: dict, js: Path, root: Path) -> dict:
     covering = [(n, r) for n, r in mine if r.get("page_hash") == h]
     fams = {cmg.row_model(r) for _n, r in covering}
     have = ls.with_standin(fams)
-    if PAGE_STANDIN_NEEDS not in fams:      # Codex is always required on a page (20:48)
-        have = have - {PAGE_STANDIN_NEEDS}
+    # The page stand-in rule lives in the gate (cross_model_gate.page_standin, no end date).
+    if cmg.PAGE_STANDIN_NEEDS not in fams:  # Codex is always required on a page (20:48)
+        have = have - {cmg.PAGE_STANDIN_NEEDS}
     standin = ls.standin_slot(fams)
-    if (cmg.AUTHOR_FAMILY in fams and PAGE_STANDIN_NEEDS in have
-            and PAGE_STANDIN_SLOT not in have):
-        have = have | {PAGE_STANDIN_SLOT}
-        standin = ls.REVIEW_FAMILIES[PAGE_STANDIN_SLOT]
+    if cmg.page_standin(have):
+        have = have | {cmg.PAGE_STANDIN_SLOT}
+        standin = ls.REVIEW_FAMILIES[cmg.PAGE_STANDIN_SLOT]
     missing = sorted(set(ls.REVIEW_FAMILIES) - have)
     blocking = []
     for n, r in mine:
