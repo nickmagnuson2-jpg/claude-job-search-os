@@ -1,0 +1,441 @@
+"""deck_to_pdf: the craft refusal (S6, swarm 121426).
+
+A deck that fails tools/check_deck_craft.py gets no PDF unless the caller writes down why,
+and that reason is logged beside the PDF. Chrome and craft are stubbed where the row is
+about the decision; one row runs the real craft checker on a placeholder deck.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+import deck_to_pdf  # noqa: E402
+
+# (craft exit, override reason, allowed, overridden)
+GATE_ROWS = [
+    (0, None, True, False),
+    (0, "", True, False),
+    (0, "a reason", True, False),
+    (2, None, False, False),
+    (2, "", False, False),
+    (2, "   ", False, False),
+    (2, "\n\t", False, False),
+    (2, "chart rule misfires on a decorative icon", True, True),
+    (4, None, False, False),
+    (4, "craft could not read it", True, True),
+    (1, None, False, False),
+]
+
+
+@pytest.mark.parametrize("craft_exit,reason,allowed,overridden", GATE_ROWS)
+def test_gate_decision(craft_exit, reason, allowed, overridden):
+    assert deck_to_pdf.gate_decision(craft_exit, reason) == (allowed, overridden)
+
+
+@pytest.fixture(autouse=True)
+def _cwd_in_tmp(monkeypatch, tmp_path):
+    """Run every test from its own temp folder, so a mutant that resolves a relative
+    --out against the cwd writes there and never into the checkout."""
+    monkeypatch.chdir(tmp_path)
+
+
+@pytest.fixture
+def deck(tmp_path):
+    d = tmp_path / "deck.html"
+    d.write_text('<section class="slide"><h2>Placeholder</h2></section>', encoding="utf-8")
+    return d
+
+
+@pytest.fixture
+def stub_chrome(monkeypatch):
+    """Chrome found; printing writes a small PDF where it was told to."""
+    calls = []
+
+    def fake_print(deck, out, chrome):
+        calls.append(out)
+        out.write_bytes(b"%PDF-1.4 placeholder")
+        return 0
+
+    monkeypatch.setattr(deck_to_pdf, "require_chrome", lambda explicit=None: "chrome")
+    monkeypatch.setattr(deck_to_pdf, "print_pdf", fake_print)
+    return calls
+
+
+def _craft(monkeypatch, code, failed):
+    monkeypatch.setattr(deck_to_pdf, "run_craft", lambda deck, frame=None: (code, list(failed), "out"))
+
+
+@pytest.mark.parametrize("code,failed", [(2, ["A8", "C7"]), (4, []), (1, ["B7"])])
+def test_failing_craft_refuses_and_writes_nothing(monkeypatch, deck, stub_chrome, capsys,
+                                                 code, failed):
+    _craft(monkeypatch, code, failed)
+    out = deck.parent / "out.pdf"
+    rc = deck_to_pdf.main([str(deck), "--out", str(out)])
+    assert rc == 2
+    assert not out.exists()
+    assert stub_chrome == [], "Chrome must not run on a refused deck"
+    assert not (deck.parent / deck_to_pdf.OVERRIDE_LOG).exists()
+    err = capsys.readouterr().err
+    assert "REFUSED" in err and f"exited {code}" in err
+    for rule in failed:
+        assert rule in err
+
+
+def test_blank_override_still_refuses(monkeypatch, deck, stub_chrome):
+    _craft(monkeypatch, 2, ["A8"])
+    out = deck.parent / "out.pdf"
+    assert deck_to_pdf.main([str(deck), "--out", str(out), "--override-reason", "  "]) == 2
+    assert not out.exists()
+
+
+def test_clean_craft_prints_and_logs_nothing(monkeypatch, deck, stub_chrome, capsys):
+    _craft(monkeypatch, 0, [])
+    out = deck.parent / "out.pdf"
+    assert deck_to_pdf.main([str(deck), "--out", str(out)]) == 0
+    assert out.exists() and stub_chrome == [out]
+    assert not (deck.parent / deck_to_pdf.OVERRIDE_LOG).exists()
+    assert "wrote" in capsys.readouterr().out
+
+
+def test_clean_craft_with_reason_is_not_an_override(monkeypatch, deck, stub_chrome):
+    _craft(monkeypatch, 0, [])
+    out = deck.parent / "out.pdf"
+    assert deck_to_pdf.main([str(deck), "--out", str(out), "--override-reason", "x"]) == 0
+    assert not (deck.parent / deck_to_pdf.OVERRIDE_LOG).exists()
+
+
+def test_override_prints_and_logs_one_line(monkeypatch, deck, stub_chrome, capsys):
+    _craft(monkeypatch, 2, ["A8", "C7"])
+    out = deck.parent / "out.pdf"
+    rc = deck_to_pdf.main([str(deck), "--out", str(out),
+                           "--override-reason", "  decorative icon read as a chart  "])
+    assert rc == 0 and out.exists()
+    lines = (deck.parent / deck_to_pdf.OVERRIDE_LOG).read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    row = json.loads(lines[0])
+    assert row["reason"] == "decorative icon read as a chart"
+    assert row["craft_exit"] == 2
+    assert row["failed_rules"] == ["A8", "C7"]
+    assert row["pdf"] == str(out)
+    assert row["deck"] == str(deck)
+    assert len(row["deck_sha256"]) == 64
+    assert "T" in row["time"]
+    err = capsys.readouterr().err
+    assert "OVERRIDE" in err and deck_to_pdf.OVERRIDE_LOG in err
+
+
+def test_second_override_appends(monkeypatch, deck, stub_chrome):
+    _craft(monkeypatch, 2, ["A8"])
+    out = deck.parent / "out.pdf"
+    for reason in ("first", "second"):
+        deck_to_pdf.main([str(deck), "--out", str(out), "--override-reason", reason])
+    rows = [json.loads(x) for x in
+            (deck.parent / deck_to_pdf.OVERRIDE_LOG).read_text(encoding="utf-8").splitlines()]
+    assert [r["reason"] for r in rows] == ["first", "second"]
+
+
+def test_override_not_logged_when_chrome_prints_nothing(monkeypatch, deck):
+    _craft(monkeypatch, 2, ["A8"])
+    monkeypatch.setattr(deck_to_pdf, "require_chrome", lambda explicit=None: "chrome")
+    monkeypatch.setattr(deck_to_pdf, "print_pdf", lambda d, o, c: 1)
+    out = deck.parent / "out.pdf"
+    assert deck_to_pdf.main([str(deck), "--out", str(out), "--override-reason", "r"]) == 1
+    assert not (deck.parent / deck_to_pdf.OVERRIDE_LOG).exists()
+
+
+def test_relative_out_resolves_beside_the_deck(monkeypatch, tmp_path, stub_chrome):
+    """The deck sits in a subfolder of the cwd, so beside-the-deck and cwd-relative
+    are different places and a mutant that skips the resolution is seen."""
+    _craft(monkeypatch, 0, [])
+    deck = tmp_path / "decks" / "deck.html"
+    deck.parent.mkdir()
+    deck.write_text('<section class="slide"><h2>Placeholder</h2></section>', encoding="utf-8")
+    assert deck_to_pdf.main([str(deck), "--out", "rel.pdf"]) == 0
+    assert (deck.parent / "rel.pdf").exists()
+    assert not (tmp_path / "rel.pdf").exists()
+    assert stub_chrome == [deck.parent / "rel.pdf"]
+
+
+def test_missing_deck_exits_4_before_craft(monkeypatch, tmp_path):
+    monkeypatch.setattr(deck_to_pdf, "run_craft",
+                        lambda d, frame=None: pytest.fail("craft must not run on a missing deck"))
+    assert deck_to_pdf.main([str(tmp_path / "none.html"), "--out", "x.pdf"]) == 4
+
+
+def test_missing_browser_exits_4_after_craft_passes(monkeypatch, deck):
+    _craft(monkeypatch, 0, [])
+
+    def none(explicit=None):
+        raise deck_to_pdf.ChromeNotFound("none")
+
+    monkeypatch.setattr(deck_to_pdf, "require_chrome", none)
+    assert deck_to_pdf.main([str(deck), "--out", "x.pdf"]) == 4
+
+
+def test_refusal_message_names_the_fix(tmp_path):
+    msg = deck_to_pdf.refusal_message(2, ["A8", "B7"], tmp_path / "o.pdf")
+    assert "A8, B7" in msg and "--override-reason" in msg and "o.pdf" in msg
+    assert "see craft output" in deck_to_pdf.refusal_message(2, [], tmp_path / "o.pdf")
+
+
+def test_run_craft_real_checker_reports_fail_ids(tmp_path):
+    """The real check_deck_craft.py: an em dash fails D1, and the id comes back parsed."""
+    d = tmp_path / "deck.html"
+    d.write_text('<section class="slide"><h2>Title — with a dash</h2>'
+                 "<p>Body text</p></section>", encoding="utf-8")
+    code, failed, output = deck_to_pdf.run_craft(d)
+    assert code == 2
+    assert "D1" in failed
+    assert output
+
+
+def test_run_craft_unparseable_output_keeps_the_exit(monkeypatch, tmp_path):
+    class P:
+        returncode = 2
+        stdout = "not json"
+        stderr = ""
+
+    monkeypatch.setattr(deck_to_pdf.subprocess, "run", lambda *a, **k: P())
+    assert deck_to_pdf.run_craft(tmp_path / "d.html") == (2, [], "not json")
+
+
+def test_run_craft_reads_only_fail_states(monkeypatch, tmp_path):
+    class P:
+        returncode = 2
+        stdout = json.dumps({"results": [
+            {"rule": "A2", "state": "PASS"}, {"rule": "A8", "state": "FAIL"},
+            {"rule": "A4", "state": "CANNOT_RUN"}, {"rule": "C7", "state": "FAIL"}]})
+        stderr = "e"
+
+    monkeypatch.setattr(deck_to_pdf.subprocess, "run", lambda *a, **k: P())
+    code, failed, output = deck_to_pdf.run_craft(tmp_path / "d.html")
+    assert (code, failed) == (2, ["A8", "C7"])
+    assert output.endswith("e")
+
+
+def test_run_craft_invokes_the_craft_checker_with_json(monkeypatch, tmp_path):
+    seen = {}
+
+    class P:
+        returncode = 0
+        stdout = "{}"
+        stderr = ""
+
+    def fake(cmd, **kw):
+        seen["cmd"] = cmd
+        seen["env"] = kw.get("env", {})
+        return P()
+
+    monkeypatch.setattr(deck_to_pdf.subprocess, "run", fake)
+    deck_to_pdf.run_craft(tmp_path / "d.html")
+    assert seen["cmd"][1].endswith("check_deck_craft.py")
+    assert seen["cmd"][-1] == "--json"
+    assert seen["env"].get("PYTHONIOENCODING") == "utf-8"
+
+
+# ---------------------------------------------------------------------------
+# F15 and B11 read frame.yaml. A deck built from a folder below output/<slug>/ has no
+# frame beside it, so craft ran those rules CANNOT_RUN. find_frame walks up to the slug.
+# ---------------------------------------------------------------------------
+
+# (deck path, frame.yaml files present, expected frame or None)
+FRAME_ROWS = [
+    ("output/acme/deck.html", ["output/acme/frame.yaml"], "output/acme/frame.yaml"),
+    ("output/acme/deck/v2/deck.html", ["output/acme/frame.yaml"], "output/acme/frame.yaml"),
+    ("output/acme/deck/deck.html", ["output/acme/deck/frame.yaml", "output/acme/frame.yaml"],
+     "output/acme/deck/frame.yaml"),                       # nearest wins
+    ("output/acme/deck.html", ["output/frame.yaml"], None),  # never above the slug
+    ("output/acme/deck/deck.html", ["output/other/frame.yaml"], None),
+    ("output/acme/deck.html", [], None),
+    ("work/deck.html", ["work/frame.yaml"], "work/frame.yaml"),
+    ("work/sub/deck.html", ["work/frame.yaml"], None),       # not under output/: own folder only
+    ("output/acme/deck.html", ["output/acme/frame.yml"], None),  # the name craft reads
+]
+
+
+@pytest.mark.parametrize("deck_rel,frames,expected", FRAME_ROWS)
+def test_find_frame(tmp_path, deck_rel, frames, expected):
+    d = tmp_path / deck_rel
+    d.parent.mkdir(parents=True, exist_ok=True)
+    d.write_text("<section class='slide'>x</section>", encoding="utf-8")
+    for f in frames:
+        (tmp_path / f).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / f).write_text("x: 1\n", encoding="utf-8")
+    got = deck_to_pdf.find_frame(d)
+    if expected is None:
+        assert got is None
+    else:
+        assert got is not None and got.resolve() == (tmp_path / expected).resolve()
+
+
+def _capture_cmd(monkeypatch):
+    seen = {}
+
+    class P:
+        returncode = 0
+        stdout = "{}"
+        stderr = ""
+
+    def fake(cmd, **kw):
+        seen["cmd"] = cmd
+        return P()
+
+    monkeypatch.setattr(deck_to_pdf.subprocess, "run", fake)
+    return seen
+
+
+def _frame_arg(cmd):
+    return cmd[cmd.index("--frame") + 1] if "--frame" in cmd else None
+
+
+def test_run_craft_passes_the_found_frame(monkeypatch, tmp_path):
+    slug = tmp_path / "output" / "acme"
+    (slug / "deck").mkdir(parents=True)
+    (slug / "frame.yaml").write_text("x: 1\n", encoding="utf-8")
+    seen = _capture_cmd(monkeypatch)
+    deck_to_pdf.run_craft(slug / "deck" / "d.html")
+    assert Path(_frame_arg(seen["cmd"])).resolve() == (slug / "frame.yaml").resolve()
+    assert seen["cmd"][-1] == "--json"
+
+
+def test_run_craft_no_frame_passes_no_flag(monkeypatch, tmp_path):
+    seen = _capture_cmd(monkeypatch)
+    deck_to_pdf.run_craft(tmp_path / "d.html")
+    assert "--frame" not in seen["cmd"]
+
+
+def test_run_craft_explicit_frame_wins(monkeypatch, tmp_path):
+    (tmp_path / "frame.yaml").write_text("x: 1\n", encoding="utf-8")
+    other = tmp_path / "elsewhere.yaml"
+    seen = _capture_cmd(monkeypatch)
+    deck_to_pdf.run_craft(tmp_path / "d.html", frame=other)
+    assert _frame_arg(seen["cmd"]) == str(other)
+
+
+def test_main_passes_frame_to_craft(monkeypatch, deck, stub_chrome, tmp_path):
+    frame = tmp_path / "f.yaml"
+    frame.write_text("x: 1\n", encoding="utf-8")
+    seen = {}
+
+    def craft(d, frame=None):
+        seen["frame"] = frame
+        return 0, [], ""
+
+    monkeypatch.setattr(deck_to_pdf, "run_craft", craft)
+    assert deck_to_pdf.main([str(deck), "--out", "o.pdf", "--frame", str(frame)]) == 0
+    assert seen["frame"] == frame
+
+
+def test_main_missing_frame_exits_4_before_craft(monkeypatch, deck, tmp_path):
+    monkeypatch.setattr(deck_to_pdf, "run_craft",
+                        lambda d, frame=None: pytest.fail("craft must not run"))
+    assert deck_to_pdf.main([str(deck), "--out", "o.pdf",
+                             "--frame", str(tmp_path / "none.yaml")]) == 4
+
+
+def test_real_craft_reads_the_slug_frame(tmp_path):
+    """The real checker: with the slug's frame.yaml found, B11 and F15 name it as their
+    source instead of reporting that no frame was supplied."""
+    slug = tmp_path / "output" / "acme"
+    (slug / "deck").mkdir(parents=True)
+    (slug / "frame.yaml").write_text("question: placeholder\n", encoding="utf-8")
+    d = slug / "deck" / "deck.html"
+    d.write_text('<section class="slide"><h2>Placeholder claim</h2><p>Body</p></section>',
+                 encoding="utf-8")
+    _, _, output = deck_to_pdf.run_craft(d)
+    data = json.loads(output[: output.rindex("}") + 1])
+    by_rule = {r["rule"]: r for r in data["results"]}
+    for rule in ("B11", "F15"):
+        assert "no --frame supplied" not in by_rule[rule]["detail"], by_rule[rule]
+
+
+
+
+# ---------------------------------------------------------------------------
+# Mutation survivors (run 1 on the build commit): the no-PDF branch of print_pdf, the
+# override log's folder, main's stderr lines, and the script entry point.
+# ---------------------------------------------------------------------------
+
+class _Proc:
+    def __init__(self, code, err):
+        self.returncode = code
+        self.stderr = err
+
+
+# (what Chrome leaves at --out, expected exit, stderr names the failure)
+PRINT_ROWS = [
+    ("absent", 1, True),
+    ("empty", 1, True),
+    ("pdf", 0, False),
+]
+
+
+@pytest.mark.parametrize("left,expected,complains", PRINT_ROWS)
+def test_print_pdf_checks_the_file_and_cleans_up(monkeypatch, tmp_path, capsys,
+                                                 left, expected, complains):
+    tmpdir = tmp_path / "work"
+    tmpdir.mkdir()
+    out = tmp_path / "o.pdf"
+
+    def fake_render(deck, css, chrome, flags, timeout, prefix):
+        if left == "empty":
+            out.write_bytes(b"")
+        elif left == "pdf":
+            out.write_bytes(b"%PDF-1.4 placeholder")
+        return _Proc(3, "chrome said no"), tmpdir, None
+
+    monkeypatch.setattr(deck_to_pdf, "render_with_injection", fake_render)
+    assert deck_to_pdf.print_pdf(tmp_path / "d.html", out, "chrome") == expected
+    err = capsys.readouterr().err
+    assert ("Chrome produced no PDF (exit 3)" in err and "chrome said no" in err) == complains
+    assert not tmpdir.exists(), "the temporary folder is removed on every path"
+
+
+def test_log_override_creates_the_pdf_folder(tmp_path):
+    deck = tmp_path / "d.html"
+    deck.write_text("x", encoding="utf-8")
+    out = tmp_path / "new" / "sub" / "o.pdf"
+    log = deck_to_pdf.log_override(out, deck, 2, ["A8"], " why ")
+    assert log == out.parent / deck_to_pdf.OVERRIDE_LOG
+    assert json.loads(log.read_text(encoding="utf-8"))["reason"] == "why"
+
+
+def test_main_names_the_missing_deck(tmp_path, capsys):
+    missing = tmp_path / "none.html"
+    assert deck_to_pdf.main([str(missing), "--out", "x.pdf"]) == 4
+    assert "cannot read " + str(missing) in capsys.readouterr().err
+
+
+def test_main_names_the_missing_frame(monkeypatch, deck, tmp_path, capsys):
+    monkeypatch.setattr(deck_to_pdf, "run_craft",
+                        lambda d, frame=None: pytest.fail("craft must not run"))
+    missing = tmp_path / "none.yaml"
+    assert deck_to_pdf.main([str(deck), "--out", "o.pdf", "--frame", str(missing)]) == 4
+    assert "cannot read --frame " + str(missing) in capsys.readouterr().err
+
+
+def test_main_says_why_no_browser(monkeypatch, deck, capsys):
+    monkeypatch.setattr(deck_to_pdf, "run_craft", lambda d, frame=None: (0, [], ""))
+
+    def none(explicit=None):
+        raise deck_to_pdf.ChromeNotFound("no browser at the placeholder path")
+
+    monkeypatch.setattr(deck_to_pdf, "require_chrome", none)
+    assert deck_to_pdf.main([str(deck), "--out", "x.pdf"]) == 4
+    assert "no browser at the placeholder path" in capsys.readouterr().err
+
+
+def test_script_entry_point_runs_main(tmp_path):
+    """`python3 tools/deck_to_pdf.py` runs main and exits with its code."""
+    import subprocess
+    script = Path(deck_to_pdf.__file__)
+    proc = subprocess.run([sys.executable, str(script), str(tmp_path / "none.html"),
+                           "--out", "x.pdf"], capture_output=True, text=True, cwd=tmp_path,
+                          env={**__import__("os").environ, "PYTHONIOENCODING": "utf-8"})
+    assert proc.returncode == 4
+    assert "cannot read" in proc.stderr

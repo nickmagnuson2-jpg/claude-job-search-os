@@ -19,7 +19,7 @@ WHAT brief_check REQUIRES (framework/templates/overnight-brief.md is the shape):
     heading, not none and not a placeholder (owner ruling, 2026-11-29);
   * the headings Ranked backlog, Rules for every session, Sections and Close-out: run
     metrics, with the backlog before the sections;
-  * rules numbered 1 to 18 under Rules for every session;
+  * rules numbered 1 to 19 under Rules for every session;
   * at least one `### <ID>: <title> | moves: <...>` section, each with Owns, Log file
     (a backticked path) and Done when lines; no two sections owning the same backticked path;
   * each section's Outcome, Baseline, Target, Needs owner, Governing workstream, Requires and
@@ -63,6 +63,14 @@ have an output/swarm-MMDDYY[x]/RETRO.md that passes `tools/swarm_retro.py check`
 swarm_retro.launch_problems; only a brief dated today (or yesterday before noon) excuses its own
 swarm, so an old or impossible folder name excuses nothing.
 
+THE UNOWNED SECURITY CHECK (swarm 121326 S9). An open to-do whose task names SECURITY P0, or
+whose task or notes name the next overnight batch, refuses the launch unless a section of this
+brief, or of a launched brief whose swarm has no RETRO.md, carries it on a line
+`- **Carries to-do:** <exact task text>`. A Carries line naming no open to-do refuses too, and so
+does a to-do list that exists but cannot be read (unowned_security_problems). Origin: on
+2026-12-12 a SECURITY P0 ruled into "the next overnight batch" sat open all night because no
+brief carried it.
+
 ADOPTION: a swarm opened by hand skips all of this. A swarm launched with the Workflow tool
 skipped it on 2026-12-03 (swarm-120326: no brief, no review, 95 undisposed lessons of 1202).
 tools/check_swarm_retro.py is the Workflow hook that runs the same gate (swarm_retro.py gate); it
@@ -72,6 +80,8 @@ are not covered (swarm_retro.py STATED SCOPE).
 
 Usage:
   PYTHONIOENCODING=utf-8 python3 tools/launch_swarm.py output/overnight-<MMDDYY>/brief.md --org <name> [--dry-run] [SECTION ...]
+  PYTHONIOENCODING=utf-8 python3 tools/launch_swarm.py --frame output/<slug>/frame.yaml --run output/swarm-<MMDDYY>/ \
+      --log-file data/workstreams/<file>.md --org <name> (--dry-run | --owner-yes Q<n>)   # FRAME MODE, below
 """
 from __future__ import annotations
 
@@ -92,11 +102,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # so `import tools.<na
 import cross_model_gate as cmg  # tools/ is sys.path[0] when this runs as a script
 from finding_write import read_lines
 from vault_paths import main_checkout
+from stage_vocab import is_closed_todo_status  # closed to-do: one definition
 import design_checklist  # the 13 items: one definition, read at launch and at landing
 import swarm_events  # the one event writer; LAUNCH_SENTENCE is the prompt's first sentence
+import frame_sections  # the closable table and the derivation, one definition (frame mode)
 
 REQUIRED_HEADINGS = ("Ranked backlog", "Rules for every session", "Sections", "Close-out: run metrics")
-RULE_COUNT = 18
+RULE_COUNT = 19
 LOGGING_BLOCK_MARK = "LOGGING IS MANDATORY"
 SECTION_RE = re.compile(r"^### ([SL]\d+): (.*?)\s*$", re.M)
 PLACEHOLDER_RE = re.compile(r"<[^<>\n]+>")
@@ -228,13 +240,26 @@ def _field(body: str, name: str) -> str | None:
     return m.group(1).strip() if m and m.group(1).strip() else None
 
 
+def _blank_fenced(text: str) -> str:
+    """`text` with every line inside a code fence blanked to spaces, same length, so a match
+    found here slices the original at the same offsets. A heading-shaped line in a fenced
+    example is not a heading (Codex P0 on c2b5e3de: a fenced '### S2:' opened a section whose
+    carry line counted). Where a fence starts and ends is context_file_audit's one CommonMark
+    definition, imported; an unclosed fence runs to the end of the text."""
+    from context_file_audit import _fence_mask  # noqa: PLC0415  one definition of a fence
+    lines = text.split("\n")
+    mask, _ = _fence_mask(lines)
+    return "\n".join(" " * len(line) if fenced else line for line, fenced in zip(lines, mask))
+
+
 def _h2_block(text: str, heading: str) -> str:
-    m = re.search(rf"^## {re.escape(heading)}\s*$", text, re.M)
+    """The text under '## <heading>' up to the next '## ', with headings inside fences ignored."""
+    plain = _blank_fenced(text)
+    m = re.search(rf"^## {re.escape(heading)}\s*$", plain, re.M)
     if not m:
         return ""
-    rest = text[m.end():]
-    n = re.search(r"^## ", rest, re.M)
-    return rest[: n.start()] if n else rest
+    n = re.search(r"^## ", plain[m.end():], re.M)
+    return text[m.end(): m.end() + n.start()] if n else text[m.end():]
 
 
 def parse_brief(text: str) -> Brief:
@@ -244,10 +269,11 @@ def parse_brief(text: str) -> Brief:
     needs = re.search(rf"^({needs_labels_re()}): `([^`]+)`", text, re.M)
     head = text.split("\n## ", 1)[0]   # run-level lines sit above the first heading
     job = re.search(rf"^{re.escape(JOB_OUTPUT_FIELD)}:[ \t]*(.*)$", head, re.M)
-    headings = re.findall(r"^## (.+?)\s*$", text, re.M)
+    headings = re.findall(r"^## (.+?)\s*$", _blank_fenced(text), re.M)
     sections_block = _h2_block(text, "Sections")
     sections = []
-    matches = list(SECTION_RE.finditer(sections_block))
+    # Split on the blanked copy (same offsets), so a fenced '### S<n>:' never opens a section.
+    matches = list(SECTION_RE.finditer(_blank_fenced(sections_block)))
     for i, m in enumerate(matches):
         body = sections_block[m.end(): matches[i + 1].start() if i + 1 < len(matches) else len(sections_block)]
         head = m.group(2)
@@ -328,10 +354,22 @@ def review_text(text: str) -> str:
     return t.strip()
 
 
-def framed_briefs(row: dict) -> list:
-    """The brief text a review row carries between its START/END markers, if any, as review_text."""
-    m = BRIEF_FRAME_RE.search(row.get("target") or "")
-    return [review_text(m.group(1))] if m else []
+def framed_briefs(row: dict, marker_re: re.Pattern = BRIEF_FRAME_RE, normalize=review_text) -> list:
+    """The text a review row carries between its START/END markers, if any, as `normalize` reads
+    it. marker_re is BRIEF_FRAME_RE in brief mode and FRAME_REVIEW_RE in frame mode."""
+    m = marker_re.search(row.get("target") or "")
+    return [normalize(m.group(1))] if m else []
+
+
+def frame_reviews(row: dict, marker_re: re.Pattern, normalize=str.strip) -> list:
+    """framed_briefs for frame mode: a row counts only when its target opens with FRAME_REVIEW_ASK
+    and carries no BRIEF marker, so a review of a brief never covers a frame, even one that
+    quotes the frame between FRAME markers (Grok S5 r2 F1)."""
+    target = row.get("target") or ""
+    if (not target.startswith(FRAME_REVIEW_ASK)
+            or "===BRIEF START===" in target or "===BRIEF END===" in target):
+        return []
+    return framed_briefs(row, marker_re, normalize)
 
 
 def with_standin(have: set) -> set:
@@ -365,27 +403,34 @@ def standin_slot(have: set) -> str | None:
     return " and ".join(REVIEW_FAMILIES[f] for f in sorted(filled)) if filled else None
 
 
-def review_check(text: str, ledger_root: Path, brief_path: Path | None = None) -> list:
-    """Every reason the ledger does not show this brief text reviewed and dispositioned."""
-    body = review_text(text)
+def review_check(text: str, ledger_root: Path, brief_path: Path | None = None,
+                 marker_re: re.Pattern = BRIEF_FRAME_RE, noun: str = "brief", command=None,
+                 normalize=review_text, row_text=framed_briefs) -> list:
+    """Every reason the ledger does not show this text reviewed and dispositioned. Brief mode
+    reads ===BRIEF START/END===; frame mode passes FRAME_REVIEW_RE, noun 'frame',
+    frame_review_command, normalize=str.strip and row_text=frame_reviews, so a review of one
+    kind never covers the other and a frame is matched on its exact text (brief mode's Organizer/Org address exemptions are
+    for a brief's standby lines; a frame has none, Codex S5 r1 F1)."""
+    command = command or review_command
+    body = normalize(text)
     rows, corrupt = _ledger_rows(ledger_root)
     if corrupt:
         return [f"{cmg.ledger_path(ledger_root)} has {corrupt} unreadable line(s); "
-                f"a corrupt ledger cannot show the brief was reviewed"]
+                f"a corrupt ledger cannot show the {noun} was reviewed"]
     covering = [(n, r) for n, r in rows
-                if body and body in framed_briefs(r)
+                if body and body in row_text(r, marker_re, normalize)
                 and not r.get("waived") and cmg.row_is_usable(r)]
     problems = []
     have = with_standin({cmg.row_model(r) for _, r in covering})
     for fam, model in REVIEW_FAMILIES.items():
         if fam not in have:
-            problems.append(f"no {model} review (family {fam}) in the cross-model ledger covers this brief's "
+            problems.append(f"no {model} review (family {fam}) in the cross-model ledger covers this {noun}'s "
                             f"current text (an edit after a review voids it). Review it with:\n      "
-                            f"{review_command(brief_path or '<brief.md>', model, ledger_root)}")
+                            f"{command(brief_path or ('<brief.md>' if noun == 'brief' else f'<{noun}>'), model, ledger_root)}")
     for n, r in covering:
         for f in _open(r):
             problems.append(f"open finding {n}.{f.get('id')} ({f.get('severity', '?')}, {r.get('model', '?')}) "
-                            f"on a review of this brief; disposition it with finding_write.py set")
+                            f"on a review of this {noun}; disposition it with finding_write.py set")
     return problems
 
 
@@ -768,6 +813,129 @@ def lesson_problems(brief: Path, root: Path) -> list:
             f"<line>' to that section, and dispose it as fixed when the section lands"]
 
 
+# ---------------------------------------------------------------- unowned security work
+# Swarm 121326 S9 (orchestration.md next item 2026-12-13; memory
+# feedback_a_ruling_that_defers_to_the_next_batch_needs_a_named_brief): on 2026-12-12 the owner
+# ruled a SECURITY P0 (Q184, Q185) into "the next overnight batch". No brief carried it as a
+# section, so it stayed open all night while other swarms ran. A brief that only CITES the
+# record (as a rule telling sections to avoid the hazard) does not carry the fix, so matching is
+# on an explicit line, one open to-do per line, in exactly this form:
+#   - **Carries to-do:** <the to-do's task text, exactly as todo_write.py list prints it>
+# An open to-do of either kind below refuses the launch unless this brief, or a launched brief
+# whose swarm has no RETRO.md yet, carries it. Fail closed: a Carries line naming no open to-do
+# is a problem (a typo must not pass), and so is a to-do list that cannot be read.
+CARRIES_TODO_FIELD = "Carries to-do"
+_CARRIES_TODO_LINE_RE = re.compile(rf"^- \*\*{CARRIES_TODO_FIELD}:\*\*[ \t]*(.*)$", re.M)
+SECURITY_P0_RE = re.compile(r"security\s+p0", re.I)
+NEXT_BATCH_RE = re.compile(r"next\s+overnight\s+batch", re.I)
+
+
+def carried_todos(text: str) -> dict:
+    """{task text: [section ids]} from a brief's '- **Carries to-do:**' lines. A line inside a
+    code fence is an example, not a carrier (Codex r3 F1): _blank_fenced, the same fence rule
+    parse_brief splits sections with, so an unclosed fence runs to the end of the section."""
+    out = {}
+    for s in parse_brief(text).sections:
+        for value in _CARRIES_TODO_LINE_RE.findall(_blank_fenced(s.body)):
+            # An empty line is kept as "", which names no open to-do and so refuses (fail closed).
+            out.setdefault(value.strip(), []).append(s.id)
+    return out
+
+
+def read_todos(root: Path) -> tuple:
+    """(entries, problem or None) from `todo_write.py list` on the main checkout of `root`.
+    The list is read through the writer's own reader, never parsed here (one definition)."""
+    main_root = Path(main_checkout(Path(root)))
+    todos = main_root / "data" / "job-todos.md"
+    if not todos.exists() and not todos.is_symlink():
+        # data/ is gitignored (public repo), so a fresh clone has no to-do list and so no open
+        # to-do. A list that exists but cannot be read refuses below (fail closed); a dangling
+        # link is present, not absent, so it reaches the reader and refuses (Codex r1 F1).
+        return [], None
+    tool = Path(__file__).resolve().parent / "todo_write.py"
+    r = subprocess.run([sys.executable, str(tool), "--repo-root", str(main_root), "list"],
+                       capture_output=True, text=True, env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    try:
+        d = json.loads(r.stdout)
+    except (json.JSONDecodeError, ValueError):
+        d = None
+    if r.returncode != 0 or not isinstance(d, dict) or d.get("status") != "ok" \
+            or not isinstance(d.get("entries"), list):
+        return [], (f"todo_write.py list failed (exit {r.returncode}), so open SECURITY P0 "
+                    f"to-dos cannot be checked: {(r.stdout or r.stderr).strip()[:200]}")
+    return d["entries"], None
+
+
+def open_security_todos(entries: list) -> list:
+    """Task texts of open to-dos this gate covers: a task naming SECURITY P0, or a task or note
+    naming the next overnight batch."""
+    out = []
+    for e in entries:
+        # Closed is stage_vocab's one rule, imported: todo_write.py list stamps Completed rows
+        # Done or Withdrawn, and a dated closure left in Active ("Withdrawn 2026-01-02 (...)")
+        # is closed too (Grok r1 F1). A malformed entry is skipped.
+        if not isinstance(e, dict):
+            continue
+        if is_closed_todo_status(str(e.get("status", ""))):
+            continue
+        task, notes = str(e.get("task", "")), str(e.get("notes", ""))
+        if SECURITY_P0_RE.search(task) or NEXT_BATCH_RE.search(task) or NEXT_BATCH_RE.search(notes):
+            out.append(task.strip())
+    return list(dict.fromkeys(out))
+
+
+def launched_carriers(root: Path) -> dict:
+    """{task text: [stem/section]} carried by launched briefs whose swarm has no RETRO.md yet.
+    Launches and their brief copies are swarm_events launch rows on the main checkout. "Has a
+    RETRO.md" is swarm_retro's one definition: retro_path with the swarm's folders from
+    swarm_folders, as swarm_retro.check reads it, so a retro in swarm-<stem>-night/ or
+    swarm-<MMDD>/ counts too (Grok r2 F1)."""
+    import swarm_retro
+    main_root = Path(main_checkout(Path(root)))
+    folders = swarm_retro.swarm_folders(main_root)
+    out = {}
+    for row in swarm_events.read(main_root, "launch"):
+        key = swarm_events.parse_stem(row.get("stem"))
+        rel = row.get("brief_path")
+        if not key or not rel or swarm_retro.retro_path(main_root, key, folders.get(key, [])) is not None:
+            continue
+        p = Path(rel) if Path(rel).is_absolute() else main_root / rel
+        try:
+            text = p.read_text()
+        except OSError:
+            continue
+        for task, ids in carried_todos(text).items():
+            for sid in ids:
+                ref = f"{row.get('stem')}/{sid}"
+                if ref not in out.setdefault(task, []):
+                    out[task].append(ref)
+    return out
+
+
+def unowned_security_problems(text: str, root: Path) -> list:
+    """One problem per open SECURITY P0 / next-overnight-batch to-do that no section carries,
+    and one per Carries line that names no open to-do; [] means every such to-do has an owner."""
+    entries, problem = read_todos(root)
+    if problem:
+        return [problem]
+    open_tasks = open_security_todos(entries)
+    mine = carried_todos(text)
+    problems = [f"{', '.join(ids)}: '- **{CARRIES_TODO_FIELD}:** {task}' names no open SECURITY P0 "
+                f"or next-overnight-batch to-do; copy the task text exactly as "
+                f"PYTHONIOENCODING=utf-8 python3 tools/todo_write.py list prints it"
+                for task, ids in mine.items() if task not in open_tasks]
+    elsewhere = launched_carriers(root) if any(t not in mine for t in open_tasks) else {}
+    for task in open_tasks:
+        if task in mine or elsewhere.get(task):
+            continue
+        problems.append(f"open to-do {task!r} is carried by no section of this brief or of a "
+                        f"launched brief whose swarm has no RETRO.md: give the section that fixes "
+                        f"it a line '- **{CARRIES_TODO_FIELD}:** {task}' (a rule telling sections "
+                        f"to avoid the hazard does not carry the fix), or close the to-do through "
+                        f"todo_write.py")
+    return problems
+
+
 def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Path | None = None) -> list:
     """Every reason this brief may not launch; [] means it may."""
     path = Path(path)
@@ -877,6 +1045,7 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
     problems += review_check(raw, LEDGER_ROOT if ledger_root is None else ledger_root, path.resolve())
     problems += lesson_problems(path, root)
     problems += retro_problems(path, root)
+    problems += unowned_security_problems(raw, root)
     return problems
 
 
@@ -988,14 +1157,229 @@ def open_window(cmd: str) -> None:
                    check=True, capture_output=True)
 
 
+# ================================================================ FRAME MODE (swarm-121426 S5)
+# `--frame <frame.yaml> --run output/swarm-MMDDYY[x]/ --log-file <path>` opens sections derived
+# from the frame (tools/frame_sections.py) instead of from a brief. Owner rulings,
+# data/workstreams/analysis-method.md 2026-12-14 14:46 and 14:59: sections from FAILs, closable
+# CANNOT_RUNs and claude-owned data_requests; questions to the decision queue; assumptions open
+# nothing; a frame subset of the template rules; the gate is a Codex + Grok review of the frame's
+# CONTENT. Outside --dry-run the owner's yes is `--owner-yes Q<n>`, which must resolve to a
+# `RULING Q<n> |` line in data/workstreams/*.md (org ruling 2026-12-14: an id's format alone is a
+# presence check). The retro, lesson and unowned-security gates are the brief mode's, called on
+# the generated plan. Sections write the frame only through frame_write.py --json and own only
+# their scratch folder, so no two sections own one file and no section owns the deck.
+FRAME_REVIEW_RE = re.compile(r"===FRAME START===(.*)===FRAME END===", re.S)
+FRAME_REVIEW_ASK = ("Content review of this analysis frame (shape: framework/frame-schema.yaml) before a "
+                    "swarm opens sections from it. A finding must show a fact the frame states that its "
+                    "source does not support, an unknown with the wrong disposition or owner, a "
+                    "recommendation its facts do not carry, or a number that is not like for like. "
+                    "Severity P0/P1/P2.")
+# Template rules a frame section keeps, by number. Left out: 4 (code in a worktree), 5 (guard
+# files), 10 (READY and landing), 14 (plan before building), 16 (suite slot), 17 (code review
+# rounds): a frame section writes no code, only the frame through frame_write.py --json.
+FRAME_RULES = (1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 15, 18, 19)
+TOUCHES_DECK_FIELD = "Touches deck"
+FRAME_PLAN_GLOB = "frame-plan-*.md"
+
+
+def frame_review_command(frame: str | Path, model: str, repo: Path | None = None) -> str:
+    """The review command whose ledger row covers this frame: its text inlined between the
+    FRAME markers by $(cat), as review_command does for a brief."""
+    cd = f"cd {shlex.quote(str(repo))} && " if repo else ""
+    return (f"{cd}PYTHONIOENCODING=utf-8 python3 tools/codex_verify.py --model {model} "
+            f"--target \"{FRAME_REVIEW_ASK} ===FRAME START===$(cat {shlex.quote(str(frame))})===FRAME END===\"")
+
+
+def owner_yes_problems(qid: str | None, root: Path, dry_run: bool) -> list:
+    """[] when the owner's yes is a RULING id that resolves to a `RULING Q<n> |` line in the main
+    checkout's data/workstreams/*.md (ruling_action_probe.workstream_rulings, the existing
+    parser, which skips fenced code); a dry run needs none, but a given id is still checked."""
+    if not qid:
+        return [] if dry_run else ["a frame launch needs --owner-yes Q<n>, the owner's RULING to launch it"]
+    if not RULING_ID_RE.fullmatch(qid):
+        return [f"--owner-yes {qid!r} is not a RULING id (Q<number>)"]
+    import ruling_action_probe
+    found = [r for r in ruling_action_probe.workstream_rulings(Path(main_checkout(Path(root))))
+             if r["key"] == qid]
+    return [] if found else [f"--owner-yes {qid}: no 'RULING {qid} |' line in data/workstreams/*.md"]
+
+
+def run_folder_problems(run: Path | None) -> list:
+    if run is None:
+        return ["frame mode needs --run output/swarm-MMDDYY[x]/ (the run's folder)"]
+    if not run.is_dir():
+        return [f"--run {run} is not an existing folder"]
+    if swarm_events.stem_of_brief(str(run / "x")) is None or launch_key(run / "x") is None:
+        return [f"--run {run} is not a swarm folder (swarm-MMDDYY[x])"]
+    return []
+
+
+def deck_sections_launched(run: Path, repo: Path) -> int:
+    """Deck-touching sections already LAUNCHED from this run's folder: swarm_events launch rows
+    whose plan is a frame plan in `run` and whose section is marked touching the deck there. A dry
+    run writes a plan and no launch row, so it uses no slot (Grok S5 r1 F2)."""
+    main_root = Path(main_checkout(Path(repo))).resolve()
+    n = 0
+    for row in swarm_events.read(main_root, "launch"):
+        rel = row.get("brief_path")
+        if not rel:
+            continue
+        p = (Path(rel) if Path(rel).is_absolute() else main_root / rel).resolve()
+        if p.parent != run.resolve() or not p.match(FRAME_PLAN_GLOB):
+            continue
+        try:
+            sections = {s.id: s for s in parse_brief(p.read_text(encoding="utf-8")).sections}
+        except OSError:
+            continue
+        s = sections.get(row.get("section"))
+        if s is not None and _field(s.body, TOUCHES_DECK_FIELD) == "yes":
+            n += 1
+    return n
+
+
+def _workarounds() -> str:
+    return _field(TEMPLATE.read_text(), "Workarounds") or ""
+
+
+def frame_plan_text(d, org: str, frame_rel: str, run_rel: str, log_file: str, owner_yes: str | None) -> str:
+    """The generated plan each section reads: the frame rule subset (verbatim from the template)
+    and one brief-shaped section per derived section."""
+    rules = _rule_lines(TEMPLATE.read_text())
+    lines = [f"# Frame launch: {frame_rel}", "",
+             f"Organizer: **{org}**",
+             f"Frame: `{frame_rel}` (sections derived by tools/frame_sections.py; generated, do not edit)",
+             f"Owner yes: {('RULING ' + owner_yes) if owner_yes else 'none (dry run)'}", "",
+             "## Rules for every session", "",
+             f"The frame subset of framework/templates/overnight-brief.md, by number: "
+             f"{', '.join(str(n) for n in FRAME_RULES)}.", ""]
+    lines += [rules[n] for n in FRAME_RULES]
+    lines += ["", "## Sections", ""]
+    for s in d.sections:
+        lines += [f"### {s.id}: {s.title} | moves: speed", "",
+                  f"- **Source:** {s.source} ({s.kind})",
+                  f"- **Task:** {s.task}",
+                  f"- **Surfaces:** {', '.join(s.surfaces) or 'none'}",
+                  f"- **{TOUCHES_DECK_FIELD}:** {'yes' if s.touches_deck else 'no'}",
+                  f"- **Owns:** `{run_rel}/{s.id.lower()}-scratch/` (the frame only through frame_write.py --json)",
+                  f"- **Log file:** `{log_file}`",
+                  (f"- **Done when:** check_frame_integrity.py on `{frame_rel}` reports {s.source} PASS"
+                   if s.kind != "data_request" else
+                   f"- **Done when:** the frame records what data request {s.source} found"),
+                  f"- **Workarounds:** {_workarounds()}", ""]
+    lines += ["## Waiting", ""] + [f"- {w.rule}: {w.reason}" for w in d.waiting] + [""]
+    lines += ["## Decision queue (register with tools/decision_write.py add)", ""]
+    lines += [f"- {q.id} ({q.owner}): {q.text}" for q in d.questions] + [""]
+    lines += ["## Data requests waiting on their owner", ""]
+    lines += [f"- {u.id} ({u.owner}): {u.text}" for u in d.owner_requests] + [""]
+    lines += ["## Assumptions (open nothing)", ""] + [f"- {u.id}: {u.text}" for u in d.assumptions]
+    return "\n".join(lines) + "\n"
+
+
+def _refuse(problems: list) -> int:
+    print("launch_swarm: refusing to launch from the frame:", file=sys.stderr)
+    for p in problems:
+        print(f"  - {p}", file=sys.stderr)
+    return 2
+
+
+def frame_main(a) -> int:
+    repo = a.repo.resolve()
+    frame = a.frame.resolve()
+    if a.brief is not None:
+        print("launch_swarm: give a brief or --frame, not both", file=sys.stderr)
+        raise SystemExit(2)
+    problems = run_folder_problems(a.run.resolve() if a.run else None)
+    if not a.log_file:
+        problems.append("frame mode needs --log-file <data/workstreams/<file>.md>, the sections' log")
+    if not frame.is_file():
+        return _refuse(problems + [f"--frame {a.frame} is not a file"])
+    if problems:
+        return _refuse(problems)
+    run = a.run.resolve()
+    # Derive and print first, so the org sees what the frame would open even while the gate
+    # below refuses; nothing is written and no window opens until every check passes.
+    d = frame_sections.derive_file(frame, deck_sections_launched(run, repo))
+    frame_rel, run_rel = _rel(frame, repo), _rel(run, repo)
+
+    for s in d.sections:
+        where = f" surfaces {', '.join(s.surfaces)}" if s.surfaces else ""
+        print(f"section {s.id}: {s.title}{where}{' (touches the deck)' if s.touches_deck else ''}")
+    for w in d.waiting:
+        print(f"waiting: {w.rule}: {w.reason}")
+    for q in d.questions:
+        print(f"decision queue: {q.id} ({q.owner}): {q.text}  [register with tools/decision_write.py add]")
+    for u in d.owner_requests:
+        print(f"waiting on {u.owner}: {u.id}: {u.text}")
+    if d.assumptions:
+        print(f"assumptions (open nothing): {', '.join(u.id for u in d.assumptions)}")
+    text = frame.read_text(encoding="utf-8")
+    problems = (d.problems + review_check(text, repo, a.frame, FRAME_REVIEW_RE, "frame", frame_review_command,
+                                          normalize=str.strip, row_text=frame_reviews)
+                + owner_yes_problems(a.owner_yes, repo, a.dry_run))
+    if problems:
+        return _refuse(problems)
+    if not d.sections:
+        print("no section to open")
+        return 0
+
+    stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
+    sessions = {s.id: str(uuid.uuid4()) for s in d.sections}
+    plan_text = frame_plan_text(d, a.org, frame_rel, run_rel, a.log_file, a.owner_yes)
+    plan = run / f"frame-plan-{stamp}-{sessions[d.sections[0].id][:8]}.md"
+    with open(plan, "x", encoding="utf-8") as fh:
+        fh.write(plan_text)
+    gates = retro_problems(plan, repo) + lesson_problems(plan, repo) + unowned_security_problems(plan_text, repo)
+    if gates:
+        plan.unlink()
+        return _refuse(gates)
+
+    prompts = run / "prompts"
+    prompts.mkdir(exist_ok=True)
+    main_root = Path(main_checkout(repo)).resolve()
+    plan_rel = _rel(plan, repo)
+    print(write_org_cron(prompts, a.org, repo, plan, plan_rel))
+    stem = swarm_events.stem_of_brief(plan) or run.name
+    parsed = {s.id: s for s in parse_brief(plan_text).sections}
+    for s in d.sections:
+        session = sessions[s.id]
+        text_p = section_prompt(parsed[s.id], a.org, plan_rel)
+        p = prompts / f"{s.id}-{stamp}-{session[:8]}.txt"
+        p.write_text(text_p)
+        cmd = window_command(repo, p, session=session, name=f"{stem}-{s.id}")
+        if a.dry_run:
+            print(f"[dry-run] {s.id}: {cmd}")
+            continue
+        try:
+            open_window(cmd)
+            opened = True
+            print(f"opened {s.id}")
+        except Exception as exc:   # one window failing to open must not stop the others
+            opened = False
+            print(f"launch_swarm: {s.id} did not open: {exc}", file=sys.stderr)
+        swarm_events.append(repo, "launch", stem=stem, section=s.id, session=session,
+                            prompt_sha=swarm_events.prompt_sha(text_p), source="launch", branch="none",
+                            prompt_path=_rel(p, main_root), brief_path=_rel(plan, main_root),
+                            rulings=[a.owner_yes], opened=opened)
+        time.sleep(2)
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("brief", type=Path)
+    ap.add_argument("brief", type=Path, nargs="?")
     ap.add_argument("--org", required=True)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1])
+    ap.add_argument("--frame", type=Path)
+    ap.add_argument("--run", type=Path)
+    ap.add_argument("--log-file")
+    ap.add_argument("--owner-yes")
     ap.add_argument("sections", nargs="*")
     a = ap.parse_args(argv)
+    if a.frame:
+        return frame_main(a)
+    if a.brief is None:
+        ap.error("give a brief, or --frame <frame.yaml>")
 
     ledger_root = a.repo.resolve()
     for w in review_warnings(a.brief.read_text(), ledger_root):

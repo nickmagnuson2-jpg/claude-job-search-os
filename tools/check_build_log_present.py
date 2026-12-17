@@ -44,6 +44,7 @@ it is added there: the safe direction, since the other way lets a real build thr
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -69,6 +70,16 @@ WORK_PREFIXES = ("codify-",)
 # end in -staging. Replay since 11-21: 10 blocks, 0 under such a folder.
 STAGING_SLUG_PREFIX = "overnight-"
 STAGING_FOLDER_SUFFIX = "-staging"
+# Swarm scratch (NEEDS-OWNER item 15 of swarm 121126, ruled by Nick 2026-12-13): a swarm run
+# saves helper scripts under output/swarm-<id>/s<N>-scratch/, and swarm-<id> read as a company
+# slug, so a saved .py there was blocked (S1 22:42; S3 bar reader). Narrow on purpose: the slug
+# must be a swarm run folder, swarm-<6 digits><optional letter> (the swarm half of
+# launch_swarm._BRIEF_FOLDER_RE), AND the first inner folder must be exactly s<digits>-scratch.
+# A company slug that only starts with swarm- (swarm-acme), other swarm folders and other inner
+# folders stay gated (Codex and Grok review of 0ef0e441, F1). Not imported from swarm_events:
+# its _FOLDER_RE also accepts overnight-, 4-digit ids, any suffix after - _ . and any case.
+SWARM_RUN_SLUG = re.compile(r"swarm-\d{6}[a-z]?")
+SWARM_SCRATCH_FOLDER = re.compile(r"s\d+-scratch")
 
 # The field that names the target file, per tool.
 TARGET_FIELD = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path",
@@ -84,6 +95,9 @@ def build_slug(rel: str) -> str | None:
         return None
     if (slug.startswith(STAGING_SLUG_PREFIX) and inner
             and inner[0].endswith(STAGING_FOLDER_SUFFIX)):
+        return None
+    if (SWARM_RUN_SLUG.fullmatch(slug) and inner
+            and SWARM_SCRATCH_FOLDER.fullmatch(inner[0])):
         return None
     ext = os.path.splitext(name)[1].lower()
     if ext not in BUILD_EXT:

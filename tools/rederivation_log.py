@@ -43,11 +43,20 @@ that does not land is waste, and half-closed strands cost twice.
 
 Usage:
   rederivation_log.py append <surface> <rebuilt> --existed <path:line> --why-missed <text>
+  rederivation_log.py wire <surface> --how <text>   # record that retrieval was wired in
   rederivation_log.py list [--surface <name>] [--due]
   rederivation_log.py query <text>
   rederivation_log.py ladder            # what each surface owes right now
 
-JSON-only on stdout. Atomic write. Ledger at memory/rederivation-log.md.
+JSON-only on stdout. Atomic, locked write. Ledger at memory/rederivation-log.md.
+
+MANAGED REGIONS (2026-11-06, cross-model findings 89.F12, 89.F23, 938.F2). The tool owns three
+tables and nothing else: the main table (the first table whose header starts `| surface |
+rebuilt |`), the table under `## Retrieval wired`, and the table under `## Wiring history`.
+Every other byte of the file -- the preamble, hand-written sections, other tables -- is kept
+verbatim on every write and is never read as data. Before this, write_rows regenerated the
+whole file from a constant and read_rows took any seven-cell row anywhere in the file, so a
+hand-added notes table was first parsed as ledger rows and then deleted.
 """
 
 from __future__ import annotations
@@ -60,6 +69,9 @@ import sys
 import tempfile
 from datetime import date
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import inbox_lock  # noqa: E402
 
 LEDGER_REL = Path("memory") / "rederivation-log.md"
 
@@ -79,9 +91,10 @@ HEADER = """# Re-derivation Log
 > Origin: three instruments re-derived in one afternoon that all existed in
 > an earlier engagement corpus. See `output/analysis/091726-deck-rubric-gap-register.md`.
 
-| surface | rebuilt | already existed | why missed | count | first..last | owes |
-|---|---|---|---|---|---|---|
 """
+
+MAIN_HEAD = ("| surface | rebuilt | already existed | why missed | count | first..last | owes |\n"
+             "|---|---|---|---|---|---|---|\n")
 
 WIRED_MARK = "wired"          # recorded in the `owes` column once retrieval is in place
 OWES_WIRE = "wire retrieval into this entry point"
@@ -119,49 +132,102 @@ def _norm(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
 
 
-def _owes(wired: bool, fired_since_wiring: bool) -> str:
-    """The ladder rung. Advances on whether the fix HELD, never on raw count."""
-    if not wired:
-        return OWES_WIRE
-    return OWES_MECHANISM if fired_since_wiring else WIRED_MARK
+WIRED_HEADING = "## Retrieval wired"
+WIRED_TABLE_HEAD = "| surface | how | date | fires at wiring |\n|---|---|---|---|\n"
+HISTORY_HEADING = "## Wiring history"
+HISTORY_TABLE_HEAD = "| surface | how | date |\n|---|---|---|\n"
 
 
-WIRED_HEAD = ("\n## Retrieval wired\n\n| surface | how | date | fires at wiring |\n"
-              "|---|---|---|---|\n")
+def _is_separator(line: str) -> bool:
+    """The `|---|---|` line that makes the line above it a table header."""
+    return re.fullmatch(r"\|(\s*:?-+:?\s*\|)+", line.strip()) is not None
+
+
+def _regions(text: str) -> list[list]:
+    """Split the ledger into segments: [kind, text], kind in text|main|wired|history.
+
+    A table is a run of lines starting with `|` whose second line is a separator. A line
+    starting with `|` that no separator follows is prose. A table is MANAGED only if it is the first table
+    whose header is the main header, or the first table directly under the wired or history
+    heading (blank lines allowed between heading and table). Everything else is `text`.
+    """
+    segs: list[list] = []
+    lines = text.splitlines(keepends=True)
+    found = set()
+    under = None            # heading whose table may follow, cleared by any non-blank text
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        if ln.startswith("|") and i + 1 < len(lines) and _is_separator(lines[i + 1]):
+            j = i + 2       # the header and its separator
+            while j < len(lines) and lines[j].startswith("|"):
+                j += 1
+            block = "".join(lines[i:j])
+            kind = "text"
+            if "main" not in found and ln.startswith("| surface | rebuilt |"):
+                kind = "main"
+            elif under and under not in found:
+                kind = under
+            if kind != "text":
+                found.add(kind)
+            segs.append([kind, block])
+            under = None
+            i = j
+            continue
+        stripped = ln.strip()
+        if stripped == WIRED_HEADING:
+            under = "wired"
+        elif stripped == HISTORY_HEADING:
+            under = "history"
+        elif stripped:
+            under = None
+        if segs and segs[-1][0] == "text":
+            segs[-1][1] += ln
+        else:
+            segs.append(["text", ln])
+        i += 1
+    return segs
+
+
+def _table_rows(path: Path, kind: str) -> list[list[str]]:
+    if not path.exists():
+        return []
+    out = []
+    for k, block in _regions(path.read_text(encoding="utf-8")):
+        if k != kind:
+            continue
+        for line in block.splitlines():
+            if _is_separator(line):
+                continue
+            out.append(_split_row(line))
+        return out[1:]          # drop the header row
+    return []
 
 
 def read_wired(path: Path) -> list[dict]:
-    """Surfaces that have had retrieval wired in, and what was wired."""
-    if not path.exists():
-        return []
-    text = path.read_text(encoding="utf-8")
-    # MATCH THE HEADING AT LINE START, never the bare string. The ledger's own header
-    # explains where wirings are recorded and therefore CONTAINS the literal "## Retrieval
-    # wired" in prose; a substring split lands on that sentence and parses the entire main
-    # table as wired rows. Found 2026-09-17 by running the tool on the real ledger, where it
-    # reported `wired: True` before anything had been wired.
-    parts = re.split(r"(?m)^## Retrieval wired\s*$", text)
-    if len(parts) < 2:
-        return []
+    """Surfaces that have had retrieval wired in: the FIRST wiring, which is the watermark.
+
+    Reads only the table directly under the `## Retrieval wired` heading at line start (the
+    ledger's own preamble mentions that heading in prose; 2026-09-17), and stops there: a
+    later section's table is not a wired row (89.F23).
+    """
     out = []
-    for line in parts[-1].splitlines():
-        if not line.startswith("|") or line.startswith("|---") or "| surface |" in line:
-            continue
-        c = _split_row(line)
+    for c in _table_rows(path, "wired"):
         if len(c) >= 3:
             out.append({"surface": c[0], "how": c[1], "date": c[2],
                         "fires_at_wiring": int(c[3]) if len(c) > 3 and c[3].isdigit() else 0})
     return out
 
 
+def read_wiring_history(path: Path) -> list[dict]:
+    """Every re-wiring after the first, in order (89.F6). The first stays in read_wired."""
+    return [{"surface": c[0], "how": c[1], "date": c[2]}
+            for c in _table_rows(path, "history") if len(c) >= 3]
+
+
 def read_rows(path: Path) -> list[dict]:
-    if not path.exists():
-        return []
     rows = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if not line.startswith("|") or line.startswith("|---") or "| surface |" in line:
-            continue
-        cells = _split_row(line)
+    for cells in _table_rows(path, "main"):
         if len(cells) < 7:
             continue
         span = cells[5].split("..")
@@ -173,17 +239,39 @@ def read_rows(path: Path) -> list[dict]:
     return rows
 
 
-def write_rows(path: Path, rows: list[dict], wired: list[dict] | None = None) -> None:
-    """Atomic. A half-written ledger is worse than no ledger."""
+def write_rows(path: Path, rows: list[dict], wired: list[dict] | None = None,
+               history: list[dict] | None = None) -> None:
+    """Atomic. Rewrites the managed tables only; every other byte is kept (see MANAGED
+    REGIONS in the module docstring). A half-written ledger is worse than no ledger."""
     wired = wired if wired is not None else read_wired(path)
-    body = HEADER + "".join(
+    history = history if history is not None else read_wiring_history(path)
+    main = MAIN_HEAD + "".join(
         f"| {_cell(r['surface'])} | {_cell(r['rebuilt'])} | {_cell(r['existed'])} "
         f"| {_cell(r['why_missed'])} | {r['count']} | {r['first']}..{r['last']} "
         f"| {_cell(r['owes'])} |\n"
         for r in sorted(rows, key=lambda r: (-r["count"], r["surface"])))
-    body += WIRED_HEAD + "".join(
+    wtab = WIRED_TABLE_HEAD + "".join(
         f"| {_cell(w['surface'])} | {_cell(w['how'])} | {w['date']} "
         f"| {w.get('fires_at_wiring', 0)} |\n" for w in wired)
+    htab = HISTORY_TABLE_HEAD + "".join(
+        f"| {_cell(h['surface'])} | {_cell(h['how'])} | {h['date']} |\n" for h in history)
+    new = {"main": main, "wired": wtab, "history": htab}
+    segs = (_regions(path.read_text(encoding="utf-8")) if path.exists()
+            else [["text", HEADER], ["main", ""]])
+    present = {k for k, _ in segs}
+    for seg in segs:
+        if seg[0] in new:
+            seg[1] = new[seg[0]]
+    body = "".join(s[1] for s in segs)
+    if "main" not in present:
+        # A blank line first: joined to the last line, the new table would not be read back.
+        while body and not body.endswith("\n\n"):
+            body += "\n"
+        body += main
+    if "wired" not in present:
+        body += f"\n{WIRED_HEADING}\n\n" + wtab
+    if "history" not in present and history:
+        body += f"\n{HISTORY_HEADING}\n\n" + htab
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
     try:
@@ -226,18 +314,32 @@ def _rung(surface: str, rows: list[dict], wired: list[dict]) -> tuple[str, str]:
 
 def cmd_append(args, root: Path) -> dict:
     path = ledger_path(root)
+    # LOCKED read-modify-write (88.F7): two concurrent appends each read the file, each
+    # incremented their copy, and the second os.replace discarded the first update.
+    with inbox_lock.file_lock(path):
+        return _append_locked(args, path)
+
+
+def _append_locked(args, path: Path) -> dict:
     rows, wired = read_rows(path), read_wired(path)
     today = args.date or date.today().isoformat()
     key = (_norm(args.surface), _norm(args.rebuilt))
 
-    action = "added"
-    for r in rows:
-        if (_norm(r["surface"]), _norm(r["rebuilt"])) == key:
-            r["count"] += 1
-            r["last"] = today
-            action = "incremented"
-            break
+    # Same (surface, rebuilt) AND same existed/why_missed -> increment. Same pair with a
+    # DIFFERENT existed or why_missed is its own row (89.F7): the increment used to discard
+    # the new values, and why_missed is the one column this ledger exists to produce.
+    # A new row rather than text packed into the old cell keeps every cell one value.
+    action, variant_of = "added", None
+    same_pair = [r for r in rows if (_norm(r["surface"]), _norm(r["rebuilt"])) == key]
+    exact = next((r for r in same_pair if r["existed"] == args.existed
+                  and r["why_missed"] == args.why_missed), None)
+    if exact:
+        exact["count"] += 1
+        exact["last"] = today
+        action = "incremented"
     else:
+        if same_pair:
+            action, variant_of = "added_variant", same_pair[0]["rebuilt"]
         rows.append({"surface": args.surface, "rebuilt": args.rebuilt,
                      "existed": args.existed, "why_missed": args.why_missed,
                      "count": 1, "first": today, "last": today, "owes": ""})
@@ -247,20 +349,33 @@ def cmd_append(args, root: Path) -> dict:
         if _norm(r["surface"]) == key[0]:
             r["owes"] = owes
     write_rows(path, rows, wired)
-    return {"status": "ok", "action": action, "surface": args.surface,
-            "surface_fires": sum(1 for r in rows if _norm(r["surface"]) == key[0]),
-            "owes": owes, "ladder_note": note}
+    out = {"status": "ok", "action": action, "surface": args.surface,
+           "surface_fires": sum(1 for r in rows if _norm(r["surface"]) == key[0]),
+           "owes": owes, "ladder_note": note}
+    if variant_of is not None:
+        out["variant_of"] = variant_of
+    return out
 
 
 def cmd_wire(args, root: Path) -> dict:
     """Record that retrieval was wired in. A later fire here means the MECHANISM is wrong."""
     path = ledger_path(root)
+    with inbox_lock.file_lock(path):
+        return _wire_locked(args, path)
+
+
+def _wire_locked(args, path: Path) -> dict:
     rows, wired = read_rows(path), read_wired(path)
+    history = read_wiring_history(path)
     today = args.date or date.today().isoformat()
     at = sum(r["count"] for r in rows if _norm(r["surface"]) == _norm(args.surface))
     existing = _wired_for(args.surface, wired)
     if existing:
-        existing.update({"how": args.how, "date": today, "fires_at_wiring": at})
+        # RE-WIRE KEEPS THE WATERMARK (89.F6). Overwriting fires_at_wiring with the current
+        # count absorbed every post-wiring fire, so re-wiring a surface whose retrieval had
+        # already failed dropped its rung from "mechanism is wrong" back to "holding". The
+        # first wiring stays the baseline; each later attempt is recorded in its own table.
+        history.append({"surface": args.surface, "how": args.how, "date": today})
     else:
         wired.append({"surface": args.surface, "how": args.how, "date": today,
                       "fires_at_wiring": at})
@@ -268,7 +383,7 @@ def cmd_wire(args, root: Path) -> dict:
     for r in rows:
         if _norm(r["surface"]) == _norm(args.surface):
             r["owes"] = owes
-    write_rows(path, rows, wired)
+    write_rows(path, rows, wired, history)
     return {"status": "ok", "action": "wired", "surface": args.surface,
             "how": args.how, "date": today, "owes": owes, "ladder_note": note}
 

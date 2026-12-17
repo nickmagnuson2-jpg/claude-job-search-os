@@ -271,6 +271,36 @@ def test_verify_mode_numbers_the_claims(tmp_path, monkeypatch):
     assert "WRONG" in p
 
 
+def _mode_prompt(root, mode):
+    return cv.build_prompt(root, "t", "", root / "r.md", None, mode=mode)
+
+
+@pytest.mark.parametrize("mode", ["verify", "diverge"])
+def test_a_linked_worktree_review_is_told_gitignored_files_are_out_of_view(tmp_path, mode):
+    """2779.F1 and 2804.F1: false P0s about output/ files held in the main checkout.
+    Diverge reads the same files, so it gets the note too. The main checkout gets none:
+    output/analysis is readable there, so a missing file can be a real finding."""
+    main, wt = tmp_path / "main", tmp_path / "wt"
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*git, "init", "-q", str(main)], check=True)
+    subprocess.run([*git, "-C", str(main), "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+    subprocess.run([*git, "-C", str(main), "worktree", "add", "-q", "--detach", str(wt)], check=True)
+    p = " ".join(_mode_prompt(wt, mode).split())
+    assert "do NOT report such a file as missing" in p
+    assert "a file missing from them or from anywhere else is still a finding" in p
+    assert cv.WORKTREE_WARNING not in _mode_prompt(main, mode)
+
+
+@pytest.mark.parametrize("mode", ["verify", "diverge"])
+def test_a_git_file_that_is_not_a_worktree_gets_no_worktree_note(tmp_path, mode):
+    """--separate-git-dir also leaves a .git FILE, in a checkout that is the main one."""
+    root = tmp_path / "co"
+    subprocess.run(["git", "init", "-q", "--separate-git-dir", str(tmp_path / "store"),
+                    str(root)], check=True)
+    assert (root / ".git").is_file()
+    assert cv.WORKTREE_WARNING not in _mode_prompt(root, mode)
+
+
 def test_verify_mode_carries_my_own_known_errors(tmp_path, monkeypatch):
     """The highest-value ingredient measured so far. Telling it what I already got
     wrong let it identify which surviving conclusions rested on bad evidence."""

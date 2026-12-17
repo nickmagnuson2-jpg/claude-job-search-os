@@ -104,6 +104,8 @@ def test_concurrent_writers_produce_exactly_one_success(tmp_path):
 @pytest.mark.parametrize("field", [
     "version=99", "checks_fired=fake", "stages_run=fake",
     "operator_answer_count=0", "re_ask_count=0", "schema_version=9",
+    # 144.F1: delivery is owned by record-delivery; `set` could rewrite or delete it.
+    "delivery.version=1", "delivery=gone",
 ])
 def test_derived_fields_are_refused(tmp_path, field):
     """The model being scored does not get to score itself."""
@@ -113,6 +115,27 @@ def test_derived_fields_are_refused(tmp_path, field):
     assert code != 0
     assert "DERIVED" in res["message"]
     assert md5(f) == before
+
+
+def test_patch_payload_cannot_smuggle_a_delivery(tmp_path):
+    """144.F1: a patch could replace or delete the recorded delivery, and lock would then
+    stamp a post-room prediction because its refusal only looks at current.delivery."""
+    f = frame(tmp_path)
+    payload = tmp_path / "p.json"
+    payload.write_text(json.dumps({"delivery": {"version": 1, "at": "2026-01-01"}}))
+    code, res = run("patch", "--frame", f, "--expect-version", 1, "--json", payload)
+    assert code != 0
+    assert "delivery" in res["message"]
+
+
+def test_every_subcommand_owned_field_is_derived():
+    """A field that only a dedicated subcommand may write must be in DERIVED_FIELDS, or
+    set/patch can bypass that subcommand's refusals. `delivery` was the one missing."""
+    owned = {"delivery": "record-delivery", "prediction": "lock", "unlocks": "--unlock",
+             "segment_completed": "--complete-segment"}
+    import frame_write as fw
+    missing = sorted(k for k in owned if k not in fw.DERIVED_FIELDS)
+    assert not missing, f"subcommand-owned fields settable via set/patch: {missing}"
 
 
 def test_patch_payload_cannot_smuggle_a_derived_field(tmp_path, ):
@@ -915,6 +938,31 @@ def test_record_delivery_requires_its_version_and_date(tmp_path):
     assert f.read_bytes() == before
 
 
+def test_a_second_delivery_is_refused_without_retrospective(tmp_path):
+    """146.F4: a second record-delivery silently moved the pre/post-delivery cut."""
+    f = frame(tmp_path)
+    assert _deliver(f)[0] == 0
+    before = f.read_bytes()
+    code, res = _deliver(f, expect=2)
+    assert code != 0 and "already recorded" in res["message"]
+    assert f.read_bytes() == before
+    code, res = _deliver(f, "--basis", "  ", "--retrospective", expect=2)
+    assert code != 0 and f.read_bytes() == before
+
+
+def test_corrections_keep_every_prior_delivery_in_order(tmp_path):
+    """Codex 938.F3: one `replaced` snapshot would lose the first record on the third."""
+    f = frame(tmp_path)
+    assert run("set", "--frame", f, "--expect-version", 1, "--field", "engagement=b")[0] == 0
+    assert _deliver(f, version=1, expect=2)[0] == 0
+    assert _deliver(f, "--retrospective", "--basis", "send log", version=2, expect=3)[0] == 0
+    code, res = _deliver(f, "--retrospective", "--basis", "recipient", version=1, expect=4)
+    assert code == 0, res
+    d = yaml.safe_load(f.read_text())["delivery"]
+    assert d["version"] == 1 and d["basis"] == "recipient" and d["retrospective"] is True
+    assert [(h["version"], h.get("basis")) for h in d["history"]] == [(1, None), (2, "send log")]
+
+
 def test_record_delivery_takes_the_shared_write_flags(tmp_path):
     """--expect-version comes from the shared flag set; a wrong one writes nothing."""
     f = frame(tmp_path)
@@ -936,3 +984,261 @@ def test_missing_pyyaml_prints_the_install_hint_and_exits_3(tmp_path):
                        env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONPATH": str(tmp_path)})
     assert r.returncode == 3
     assert r.stdout == '{"status": "error", "message": "PyYAML required: pip install pyyaml"}\n'
+
+
+# ------------------------------------------------------------- shell expansion
+# A value typed as "$40K-$90K" or "$0" inside double quotes reaches the writer AFTER the
+# shell expanded it: "K-K", "/bin/zsh", "-zsh". The writer is the first place the
+# damaged value is visible, so it refuses there. Values damaged this way have
+# reached stored frames before.
+
+EXPANDED = [
+    ("dollar_range_both_args", "a budget of K-K a year"),
+    ("dollar_range_at_start", "K-K is the budget"),
+    ("dollar_range_at_end", "the range is K-K"),
+    ("dollar_zero_noninteractive_zsh", "sets the fee at /bin/zsh"),
+    ("dollar_zero_noninteractive_bash", "sets the fee at /bin/bash"),
+    ("dollar_zero_login_zsh", "sets the fee at -zsh"),
+    ("dollar_zero_login_bash", "sets the fee at -bash"),
+    ("dollar_zero_alone_zsh", "/bin/zsh"),
+    ("dollar_zero_alone_login", "-zsh"),
+    ("dollar_zero_parenthesised", "a cost of (/bin/zsh)"),
+]
+
+LITERAL_OK = [
+    ("literal_dollar_range", "a budget of $40K-$90K a year"),
+    ("literal_dollar_zero", "sets the fee at $0"),
+    ("literal_dollar_shell", "the value of $SHELL"),
+    ("prose_zsh", "the zsh shell expands dollars"),
+    ("prose_bash", "a bash script"),
+    ("real_other_path", "run /usr/local/bin/python3"),
+    ("kk_inside_word", "the OK-Ks were filed"),
+    ("kk_with_digits", "40K-90K a year"),
+    ("hyphenated_word", "zsh-compatible and bash-like"),
+    ("flag_like_word", "pass --zsh-mode"),
+    ("oh_my_zsh", "install oh-my-zsh first"),
+    ("use_bash", "use-bash is the default"),
+    ("path_suffix_zsh", "see /opt/homebrew/bin/zsh-completions"),
+    ("longer_path_zsh", "the shell at /usr/local/bin/zsh"),
+    ("empty", ""),
+]
+
+
+def _set(f, value, field="closure"):
+    return run("set", "--frame", f, "--expect-version", 1, "--field", f"{field}={value}")
+
+
+def _json_file(tmp_path, payload):
+    p = tmp_path / "payload.json"
+    p.write_text(json.dumps(payload), encoding="utf-8")
+    return p
+
+
+@pytest.mark.parametrize("name,value", EXPANDED, ids=[n for n, _ in EXPANDED])
+def test_set_refuses_an_expanded_value_and_writes_nothing(tmp_path, name, value):
+    f = frame(tmp_path)
+    before = md5(f)
+    code, res = _set(f, value)
+    assert code != 0, res
+    assert res["status"] == "error"
+    assert "shell" in res["message"].lower() and "--json" in res["message"], res
+    assert "closure" in res["message"], "the refusal names the field"
+    assert md5(f) == before
+    assert not (tmp_path / "frame.v1.yaml").exists()
+
+
+@pytest.mark.parametrize("name,value", LITERAL_OK, ids=[n for n, _ in LITERAL_OK])
+def test_set_accepts_a_literal_or_ordinary_value(tmp_path, name, value):
+    f = frame(tmp_path)
+    code, res = _set(f, value)
+    assert code == 0, res
+    assert yaml.safe_load(f.read_text())["closure"] == value
+
+
+@pytest.mark.parametrize("payload", [
+    {"closure": "a budget of K-K a year"},
+    {"d1": {"problem_statement": "a fee of /bin/zsh"}},
+    {"facts": {"f2": {"text": "fee of -zsh", "tier": "A", "first_seen": 1}}},
+    {"exclusions": [{"element": "x", "reason": "costs K-K"}]},
+], ids=["top", "nested_map", "deep_map", "inside_list"])
+def test_patch_refuses_an_expanded_value_at_any_depth(tmp_path, payload):
+    f = frame(tmp_path)
+    before = md5(f)
+    code, res = run("patch", "--frame", f, "--expect-version", 1,
+                    "--json", _json_file(tmp_path, payload))
+    assert code != 0, res
+    assert "shell" in res["message"].lower(), res
+    assert "--json" in res["message"]
+    assert md5(f) == before
+
+
+def test_patch_accepts_literal_dollars(tmp_path):
+    f = frame(tmp_path)
+    code, res = run("patch", "--frame", f, "--expect-version", 1, "--json",
+                    _json_file(tmp_path, {"closure": "a budget of $40K-$90K a year, fee $0"}))
+    assert code == 0, res
+
+
+@pytest.mark.parametrize("item", [
+    {"element": "x", "reason": "fee /bin/bash"},
+    [{"element": "x", "reason": "fine"}, {"element": "y", "reason": "budget K-K"}],
+], ids=["one_item", "second_of_list"])
+def test_append_refuses_an_expanded_value(tmp_path, item):
+    f = frame(tmp_path)
+    before = md5(f)
+    code, res = run("append", "--frame", f, "--expect-version", 1, "--list", "exclusions",
+                    "--json", _json_file(tmp_path, item))
+    assert code != 0, res
+    assert "shell" in res["message"].lower(), res
+    assert md5(f) == before
+
+
+def test_lock_refuses_an_expanded_prediction(tmp_path):
+    f = frame(tmp_path, {**MINIMAL, "segment_completed": "D"})
+    before = md5(f)
+    code, res = run("lock", "--frame", f, "--expect-version", 1, "--today", "2026-01-01",
+                    "--will-be-probed", "whether K-K holds")
+    assert code != 0, res
+    assert "shell" in res["message"].lower(), res
+    assert md5(f) == before
+
+
+def test_record_delivery_refuses_an_expanded_basis(tmp_path):
+    f = frame(tmp_path)
+    before = md5(f)
+    code, res = run("record-delivery", "--frame", f, "--expect-version", 1,
+                    "--delivered-version", 1, "--at", "2026-01-01", "--retrospective",
+                    "--basis", "sent at /bin/zsh")
+    assert code != 0, res
+    assert "shell" in res["message"].lower(), res
+    assert md5(f) == before
+
+
+def test_unlock_refuses_an_expanded_reason(tmp_path):
+    data = dict(MINIMAL, locked=True)
+    f = frame(tmp_path, data)
+    before = md5(f)
+    code, res = run("set", "--frame", f, "--expect-version", 1, "--unlock", "cost -zsh",
+                    "--field", "closure=fine")
+    assert code != 0, res
+    assert "shell" in res["message"].lower(), res
+    assert md5(f) == before
+
+
+@pytest.mark.parametrize("flag", ["--asked", "--answer"])
+def test_answers_add_refuses_an_expanded_value(tmp_path, flag):
+    f = frame(tmp_path)
+    a = tmp_path / "answers.yaml"
+    args = {"--asked": "Which range?", "--answer": "the $40K-$90K one"}
+    args[flag] = "the K-K one"
+    code, res = run("answers-add", "--answers", a, "--frame", f, "--segment", "A",
+                    "--question-id", "q1", "--asked", args["--asked"],
+                    "--answer", args["--answer"], "--answered-at", "2026-01-01")
+    assert code != 0, res
+    assert "shell" in res["message"].lower(), res
+    assert not a.exists()
+
+
+def test_an_old_damaged_value_does_not_block_an_unrelated_write(tmp_path):
+    # Only the caller's input is checked. A frame that already holds damage (as stored
+    # frames have) must still accept the write that repairs or works around it.
+    f = frame(tmp_path, dict(MINIMAL, closure="old K-K damage"))
+    code, res = _set(f, "repaired $40K-$90K", field="closure")
+    assert code == 0, res
+
+
+def test_the_pattern_is_defined_once():
+    src = SCRIPT.read_text(encoding="utf-8")
+    assert src.count("re.compile(") >= 1
+    assert src.count("SHELL_EXPANSION_RE = ") == 1
+    others = [p for p in (REPO / "tools").rglob("*.py")
+              if p.name != "frame_write.py" and "K-K" in p.read_text(encoding="utf-8")]
+    assert others == [], f"a second copy of the shell-expansion pattern: {others}"
+
+
+def test_docstring_examples_pass_values_by_json_file():
+    doc = SCRIPT.read_text(encoding="utf-8").split('"""')[1]
+    assert "<<'EOF'" in doc, "the CLI help shows a quoted heredoc for values with $"
+
+
+# Every caller-supplied string is checked unless it is on the exemption list, so a
+# flag added later is covered without anyone remembering to wire it (round 1 found
+# `init --engagement`, `lock --today` and `record-delivery --at` unchecked).
+# One row per non-exempt flag. Each row builds a valid call and puts one expanded
+# spelling into exactly that flag.
+
+def _argv_for(flag, tmp_path, bad):
+    # LOCK needs segment D complete, or `lock` refuses for an unrelated reason and the
+    # row passes without ever reaching the shell check.
+    f = frame(tmp_path, {**MINIMAL, "segment_completed": "D"})
+    vals = {"--engagement": "acme", "--today": "2026-01-01", "--at": "2026-01-01",
+            "--basis": "a sent-mail timestamp", "--will-be-probed": "the range",
+            "--unlock": "a correction", "--asked": "Which?", "--answer": "That one",
+            "--answered-at": "2026-01-01", "--question-id": "q1"}
+    vals[flag] = bad
+    if flag == "--engagement":
+        return ["init", "--frame", tmp_path / "new" / "frame.yaml",
+                "--engagement", vals["--engagement"], "--today", "2026-01-01"], tmp_path / "new" / "frame.yaml"
+    if flag == "--today":
+        return ["lock", "--frame", f, "--expect-version", 1, "--today", vals["--today"],
+                "--will-be-probed", "the range"], f
+    if flag == "--will-be-probed":
+        return ["lock", "--frame", f, "--expect-version", 1, "--today", "2026-01-01",
+                "--will-be-probed", vals["--will-be-probed"]], f
+    if flag in ("--at", "--basis"):
+        return ["record-delivery", "--frame", f, "--expect-version", 1,
+                "--delivered-version", 1, "--at", vals["--at"], "--retrospective",
+                "--basis", vals["--basis"]], f
+    if flag == "--unlock":
+        frame(tmp_path, dict(MINIMAL, locked=True))
+        return ["set", "--frame", f, "--expect-version", 1, "--unlock", vals["--unlock"],
+                "--field", "closure=fine"], f
+    a = tmp_path / "answers.yaml"
+    return ["answers-add", "--answers", a, "--frame", f, "--segment", "A",
+            "--question-id", vals["--question-id"], "--asked", vals["--asked"],
+            "--answer", vals["--answer"], "--answered-at", vals["--answered-at"]], a
+
+
+CHECKED_FLAGS = ["--engagement", "--today", "--at", "--basis", "--will-be-probed",
+                 "--unlock", "--asked", "--answer", "--answered-at"]
+
+
+@pytest.mark.parametrize("bad", ["K-K", "/bin/zsh", "-bash"])
+@pytest.mark.parametrize("flag", CHECKED_FLAGS)
+def test_every_caller_string_flag_refuses_an_expanded_value(tmp_path, flag, bad):
+    argv, written = _argv_for(flag, tmp_path, bad)
+    # A value that starts with "-" is read by argparse as an option unless it is
+    # attached with "=", so join it to its flag: the row must reach the shell check,
+    # not die early on a usage error.
+    i = argv.index(flag)
+    argv[i:i + 2] = [f"{flag}={bad}"]
+    before = md5(written) if written.exists() else None
+    code, res = run(*argv)
+    assert code != 0, (flag, res)
+    assert "shell" in res.get("message", "").lower(), (flag, res)
+    assert flag in res["message"], "the refusal names the flag"
+    after = md5(written) if written.exists() else None
+    assert after == before, f"{flag}: refused input must write nothing"
+
+
+@pytest.mark.parametrize("flag", CHECKED_FLAGS)
+def test_every_caller_string_flag_accepts_an_ordinary_value(tmp_path, flag):
+    argv, _ = _argv_for(flag, tmp_path, {"--engagement": "acme", "--today": "2026-01-01",
+                                         "--at": "2026-01-01", "--answered-at": "2026-01-01"}
+                        .get(flag, "a $40K-$90K range, fee $0"))
+    code, res = run(*argv)
+    assert code == 0, (flag, res)
+
+
+def test_no_flag_is_unchecked_by_omission():
+    # Every add_argument flag must be exempt by name (with its reason in the source),
+    # non-string by type or choices, or covered by the table above. A new string flag
+    # fails here until someone decides which.
+    import re as _re
+    src = SCRIPT.read_text(encoding="utf-8")
+    flags = set(_re.findall(r'add_argument\(\s*"(--[a-z-]+)"', src))
+    exempt = set(_re.findall(r'"(--[a-z-]+)"', src.split("SHELL_CHECK_EXEMPT = ", 1)[1].split("}", 1)[0]))
+    non_string = {"--expect-version", "--delivered-version", "--segment", "--list",
+                  "--complete-segment", "--retrospective", "--question-id"}
+    missing = flags - exempt - non_string - set(CHECKED_FLAGS)
+    assert missing == set(), f"flags neither checked nor exempt: {sorted(missing)}"

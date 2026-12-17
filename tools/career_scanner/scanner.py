@@ -275,8 +275,8 @@ def fetch_company_roles(target: dict, errors: list | None = None,
             the failure paths. Changing the return type would break them for no gain.
         cuts: Optional list. Each role the title filters or the location gate drop is
             appended as {company, title, location, url, rule, reason} (scan-drops-1106,
-            2026-11-06): those drops used to leave no record, so a founding Chief of
-            Staff on a lane-filtered board never reached any list.
+            2026-11-06): those drops used to leave no record, so an in-lane role on a
+            lane-filtered board never reached any list.
 
     Returns:
         List of standardized role dicts. [] means "no matching roles" and says NOTHING

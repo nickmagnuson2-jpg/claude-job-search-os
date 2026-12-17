@@ -97,7 +97,7 @@ from hook_runtime import read_payload  # noqa: E402
 HOOK_LIBRARIES = ("shell_tokens", "hook_runtime", "hook_command_lint", "approval_signing",
                   "calendar_approval", "vault_paths", "eic_review", "shell_writes",
                   "memory_frontmatter", "learning_state", "facts", "source_corrections",
-                  "heavy_grant", "decision_write")
+                  "heavy_grant", "decision_write", "outside_text")
 # Imported by a guard but deliberately NOT guarded (Nick's call, 2026-10-01: "just the
 # hook libraries"). Each is domain logic or tooling that ordinary work edits.
 NOT_HOOK_LIBRARIES = {
@@ -152,7 +152,8 @@ _GUARD_BASENAME = re.compile(r"^(check_[A-Za-z0-9_]+|" + "|".join(HOOK_LIBRARIES
 # A guard path as a whole string literal in a script ('tools/check_x.py', also with a
 # directory before it). A literal, not a mention: a script writing a note whose prose
 # names a guard was 2 of the first 6 replay blocks sampled (2026-10-01).
-_GUARD_IN_TEXT = re.compile(r"""['"](?:[^'"\s]*/)?(?:tools/(?:check_[A-Za-z0-9_]+|"""
+# `--output=` (Codex r1 F1): git's glued output option names its file inside the word.
+_GUARD_IN_TEXT = re.compile(r"""['"](?:--output=)?(?:[^'"\s]*/)?(?:tools/(?:check_[A-Za-z0-9_]+|"""
                             + "|".join(HOOK_LIBRARIES)
                             + r""")\.py|\.claude/settings(?:\.local)?\.json)['"]""")
 # G2 switch (Nick's call, NEEDS-NICK N1). True: N1 closed; the 2026-11-28 restraint
@@ -163,7 +164,7 @@ G2_BARE_NAMES = True
 # after `cd tools` that literal IS the guard (NEEDS-NICK N1/N12, 2026-11-28: `cd tools &&
 # python3 - <<'PY' open('check_x.py', 'w')` passed). Used only by the wide checks, which
 # can add a block and never remove one (main()).
-_GUARD_IN_TEXT_WIDE = re.compile(r"""['"](?:(?:[^'"\s]*/)?(?:tools/(?:check_[A-Za-z0-9_]+|"""
+_GUARD_IN_TEXT_WIDE = re.compile(r"""['"](?:--output=)?(?:(?:[^'"\s]*/)?(?:tools/(?:check_[A-Za-z0-9_]+|"""
                                  + "|".join(HOOK_LIBRARIES)
                                  + r""")\.py|\.claude/settings(?:\.local)?\.json)|(?:\./)*(?:check_[A-Za-z0-9_]+|"""
                                  + "|".join(HOOK_LIBRARIES) + r""")\.py)['"]""")
@@ -449,7 +450,7 @@ def _script_rewrites_a_guard(text: str, cwd: str = ".", argv: list[str] | None =
 
 # The Python write-target analysis lives in shell_writes (D5, one definition); these
 # names are re-exported for this hook and its tests.
-from shell_writes import _GUARD_HIT, _UNKNOWN, _PyWrites  # noqa: E402,F401
+from shell_writes import _GUARD_HIT, _UNKNOWN, _PyWrites, git_subcommand, git_output_targets  # noqa: E402,F401,E501
 
 
 def _may_be_guard(value: str, cwd: str, wide: bool = False) -> bool:
@@ -704,11 +705,10 @@ def bash_guard_writes(command: str, cwd: str = ".", _depth: int = 0,
             elif name == "git":
                 # Global options come first (`git -C . restore`, `git --no-pager
                 # checkout`: Grok review of 2ffecb1, F1).
-                g = 0
-                while g < len(rest) and rest[g].startswith("-"):
-                    g += 2 if rest[g] in ("-C", "-c", "--git-dir", "--work-tree") else 1
+                g = git_subcommand(rest)[0]      # one definition, in shell_writes (S14)
                 if rest[g:g + 1] and rest[g] in ("checkout", "restore", "rm", "mv", "stash"):
                     paths = _non_options(rest[g + 1:])
+                paths += git_output_targets(rest)[0]     # --output X writes X (Codex r1 F1)
             elif name in ("perl", "ruby") and any(a.startswith("-i") or a.startswith("-pi")
                                                   for a in rest):
                 paths = _non_options(rest)

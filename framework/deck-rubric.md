@@ -41,7 +41,7 @@ the whole page cold and fails on things E1 cannot see (see E7 below).
 | A7 | **Footnotes** clarify details, bottom left |
 | A8 | **Every page has a source.** Including the ones that feel like they do not need one |
 | A9 | **Consistent font sizing in the page body.** See the note below |
-| A10 | **Every number carries an inline provenance tier from the moment it is written.** Counted / modelled / supplied, or Confirmed / Assumption / Hypothesis / Unknown. A8 sources the PAGE; A10 tiers the NUMBER |
+| A10 | **Every number carries an inline provenance tier from the moment it is written.** Confirmed / Assumption / Hypothesis / Unknown, one vocabulary only (owner, 2026-11-06). A8 sources the PAGE; A10 tiers the NUMBER |
 | A11 | **An assumption that drives a decision may not sit in a footnote or in small grey type**, and it states which decision flips if it is wrong |
 
 ### The A9 rule, stated correctly
@@ -158,7 +158,7 @@ figure that invites the multiplication.
 *Subtracting ratios.* "24.6% against 1.3%, a 19.4x gap, of which a 2.1x baseline gap explains
 part and the rest is the other 17x" fails twice over: 24.6 / 1.3 = 18.9 from the printed values,
 not 19.4 (the 19.4 came from unrounded inputs), and 19.4 minus 2.1 is not a meaningful operation
-on two ratios. The ratio of ratios is 9.2x. **When a ratio is hard to print honestly, print the
+on two ratios. The ratio of ratios is 9.0x (24.6 / 1.3 / 2.1 from the printed values). **When a ratio is hard to print honestly, print the
 four underlying rates and let the reader see the gap.**
 
 ### The C11 rule, and how to keep a visual grammar anyway
@@ -205,7 +205,7 @@ Each is feedback you are guaranteed to get, so the fix goes in up front.
 | E7 | **The read-surface audit.** A reader with the artifact and nothing else, no frame, no reasoning, no talk track. Separate instrument from E1 and it fails on different things. See below |
 | E8 | **The cut pass runs the two tests, and names what is protected BEFORE it starts** |
 | E9 | **Re-render and look after any edit that ADDS text.** Fixed-height pages overprint silently. Verification is rasterize-and-look, never a numeric diff |
-| E10 | **End-of-cycle sweeps on the RENDERED text:** banned tokens, cross-page consistency on every duration and absolute, and a restatement count for each claim |
+| E10 | **End-of-cycle sweeps on the RENDERED text:** banned tokens, cross-page consistency on every duration and absolute, and a restatement count for each claim. The banned tokens are the rows `tools/check_banned_phrase.py` enforces on writes: `tools/mannered-phrases.txt` (shipped, empty), `data/mannered-phrases.txt` and `data/user-phrases.txt`. That hook has no mode for a rendered file, so this sweep runs those rows over the rendered text by hand. None of E10 is in `check_deck_craft.py` |
 
 ### E7, the read-surface audit — and why E1 cannot do its job
 
@@ -278,11 +278,11 @@ a whiteboard, a memo or a spoken answer. Where a rule says
 
 | # | Rule | Enforced by |
 |---|---|---|
-| **F1** | **Every named element carries the level below it, on the surface that names it.** Criterion to its measure. Capability to its surface and owner. Quantity to its decomposition and dominant input. Driver to the test that would kill it | checker (`measure` present and short) + blind agent (is it the right level) |
-| **F2** | **Every element traces to a named fact**, written as *"Because [fact], the decision turns on X."* **Provenance to the client's own vocabulary is not a derivation** | checker (`because` resolves to a real fact id, and that fact's `first_seen` precedes the element's) + blind agent given the brief only |
-| **F3** | **No single input is load-bearing in two elements.** Where two could be accused of overlap, name the pair and state the distinction in one sentence | checker (set intersection over `inputs` ids) |
-| **F4** | **Interaction logic is stated:** independent, sequential gate, or trade-off pair. And do any two elements recommend opposite actions on the same object? If so that is the finding, not a defect to hide | blind agent |
-| **F5** | **The set is closed and the closure is defended.** Why these N and no more, with at least one plausible element deliberately excluded and its reason given | checker (`closure` and `exclusions` non-empty) + blind agent given the brief only |
+| **F1** | **Every named element carries the level below it, on the surface that names it.** Criterion to its measure. Capability to its surface and owner. Quantity to its decomposition and dominant input. Driver to the test that would kill it | [owner: blind_agent F1_quality] checker (`measure` present and short) + blind agent (is it the right level) |
+| **F2** | **Every element traces to a named fact**, written as *"Because [fact], the decision turns on X."* **Provenance to the client's own vocabulary is not a derivation** | [owner: blind_agent F2_quality] checker (`because` resolves to a real fact id, and that fact's `first_seen` precedes the element's) + blind agent given the brief only |
+| **F3** | **No single input is load-bearing in two elements.** Where two could be accused of overlap, name the pair and state the distinction in one sentence | [owner: blind_agent F3_distinction_sentence] checker (set intersection over `inputs` ids) + blind agent (is the stated distinction real). The blind-agent half was already in the schema and the checker's delegated list; it was missing here |
+| **F4** | **Interaction logic is stated:** independent, sequential gate, or trade-off pair. And do any two elements recommend opposite actions on the same object? If so that is the finding, not a defect to hide | [owner: blind_agent F4] blind agent |
+| **F5** | **The set is closed and the closure is defended.** Why these N and no more, with at least one plausible element deliberately excluded and its reason given | [owner: blind_agent F5_quality] checker (`closure` and `exclusions` non-empty) + blind agent given the brief only |
 
 **F3 and F4 run on element names and one-line definitions only, never on the artifact.** An agent
 holding the artifact rationalises overlap as emphasis.
@@ -298,7 +298,9 @@ agent asked "is element 3 sound" finds nothing. An agent asked "state the line b
 promotion.** The pattern of the loss is the finding: the promotion kept every rule a SCRIPT can
 check and dropped nearly every test a HUMAN runs, which made the rubric scoreable and stopped
 it being operable. A presence-only check is not a valid exit under this project's own promotion
-rule, and F1, F2 and F5 had been reduced to exactly that.
+rule, and in the September promotion F1, F2 and F5 had been reduced to exactly that. Each has
+since had its human-run half restored as a blind-agent check (the F1, F2 and F5 rows above), so
+none of the three is presence-only today; the tests below are what those blind agents run.
 
 | Rule | The test you actually run |
 |---|---|
@@ -314,9 +316,9 @@ only instrument here that finds decoration rather than error.
 
 | # | Rule | Enforced by |
 |---|---|---|
-| **F6** | **The answer to the most likely probe sits on the surface carrying the claim it defends**, never downstream. Every placement names the delivery model it assumes and answers: *what happens to this if I lose the floor here?* | **blind agent given the ARTIFACT ONLY, run ONE PAGE AT A TIME**: for each page, list the probes its claims invite and where each is answered. A probe answered only on a later page, or not at all, fails F6. Run on the whole artifact at once, the agent tests only whether an answer exists somewhere, not whether it sits beside its claim. The author disposes what it returns |
-| **F7** | **Spoken vocabulary matches printed vocabulary for every metric.** Read the frame aloud against the artifact | **token diff against the rehearsal transcript is the instrument**; the author disposes the diff |
-| **F8** | **Every element traces back to the locked problem statement.** If the problem statement assigned a metric a role (guardrail, target, constraint), no element may reassign it | checker (every `because` fact appears in the D1 fact base) + blind agent |
+| **F6** | **The answer to the most likely probe sits on the surface carrying the claim it defends**, never downstream. Every placement names the delivery model it assumes and answers: *what happens to this if I lose the floor here?* | [owner: blind_agent F6] **blind agent given the ARTIFACT ONLY, run ONE PAGE AT A TIME**: for each page, list the probes its claims invite and where each is answered. A probe answered only on a later page, or not at all, fails F6. **No instrument exists for this yet**: `tools/blind_view.py` emits redacted FRAME views, not artifacts, so F6 is run by hand-dispatching a blind agent with the artifact pages only. Run on the whole artifact at once, the agent tests only whether an answer exists somewhere, not whether it sits beside its claim. The author disposes what it returns |
+| **F7** | **Spoken vocabulary matches printed vocabulary for every metric.** Read the frame aloud against the artifact | [owner: instrument F7] **token diff against the rehearsal transcript is the instrument**; the author disposes the diff |
+| **F8** | **Every element traces back to the locked problem statement.** If the problem statement assigned a metric a role (guardrail, target, constraint), no element may reassign it | [owner: blind_agent F8_quality] checker (every `because` fact appears in the D1 fact base) + blind agent |
 
 ### Why F6 and F7 are not the author's to run
 
@@ -338,15 +340,17 @@ defect they cannot see from inside.
 **Demonstrated on a take-home exercise.** Four blind reads, artifact only, no frame. A self-run
 of the same headline test had PASSED and the blind run FAILED, on the same pair of sentences,
 the same day. The self-read supplied the missing bridge from memory, which is what a frame
-defect looks like from the inside.
+defect looks like from the inside. **Scope of that evidence:** it was a headline-pair read, so it
+shows that a self-read passes what a blind read fails. It is not evidence for F6's page-surface
+placement rule, which needs the full page (a headline-only reader cannot speak for a page).
 
 ### F.3 Discipline — what the process must record
 
 | # | Rule | Enforced by |
 |---|---|---|
 | **F9** | **Compression ledger.** Every collapse, rename or cut records what the element was, what its definition was, and where that definition now lives. "Nowhere on the surface carrying the element" is a defect. **Frame elements are PROTECTED by default** | checker (diff current against the `locked:` version, fail on a dropped `measure` for a protected element) |
-| **F10** | **Every unknown is dispositioned: assumption / question / data request.** Assumption is unknowable in the timebox and carries a label, a basis and a sensitivity note. Question needs a named human's judgment. Data request exists in a system and carries an owner and a date. **The disposition changes by mode; the item does not** | checker (structure) + the author (which disposition) |
-| **F11** | **Where the frame requires data that does not exist and forbids sourcing it, the output is the named empty slot**, never a laundered characterization. *"We do not know how our own headline number is computed"* is a finding, and usually the strongest one available | the author |
+| **F10** | **Every unknown is dispositioned: assumption / question / data request.** Assumption is unknowable in the timebox and carries a label, a basis and a sensitivity note. Question needs a named human's judgment. Data request exists in a system and carries an owner and a date. **The disposition changes by mode; the item does not** | [owner: operator F10_which_disposition] checker (structure) + the author (which disposition) |
+| **F11** | **Where the frame requires data that does not exist and forbids sourcing it, the output is the named empty slot**, never a laundered characterization. *"We do not know how our own headline number is computed"* is a finding, and usually the strongest one available | [owner: blind_agent F11] **blind agent given the frame's `unknowns` list (ids and text, nothing else from the frame) plus the artifact**: for each unknown, is it drawn as a named empty slot or characterized in prose? Not artifact-only like F6: a reader without the unknowns cannot know which data does not exist. The author disposes; the author does not detect (owner, 2026-11-06) |
 | **F12** | **Every recommendation carries a confidence and a next action.** Confidence is stated, not implied. The next action names who disposes it | checker |
 
 ### The F gate
@@ -356,7 +360,7 @@ ledes test.
 
 **Blocking condition, so the gate can demonstrably fail:** the past deck this section was built against fails **nine of twelve**
 (F1, F2, F3, F4, F5, F6, F7, F8, F9). The deterministic subset of those nine is **six** (F1, F2, F3,
-F5, F8, F9), and that six is the acceptance test for `check_frame_integrity.py`. F4 and **F6** are
+F5, F8, F9), and that six is the acceptance test for `check_frame_integrity.py`. F4, **F6** and **F11** are
 blind-agent tests; **F7** is the token diff. **No rule in F is detected by unaided introspection**,
 per the correction above: the human disposes what the instrument returns.
 
@@ -389,14 +393,19 @@ the first few words (B7), a number into every lede that can carry one (B1), axis
 ## How this file reaches a build session
 
 **The link was one-way until 2026-09-17 and the gate never fired.** This file named
-`mckinsey-slides` as its execution layer from the day it was promoted; nothing pointed back.
+`mckinsey-slides` as its execution layer from the day it was promoted; no BUILD ENTRY POINT
+pointed back. (Method docs did cite it: `framework/analysis-method.md` lists it as the gate and
+`tools/check_frame_integrity.py` names it in its docstring. Neither is loaded when a deck build
+starts, which is the link that was missing.)
 Measured that day: zero matches for "deck-rubric" across `CLAUDE.md`, `docs/`, the project's
 `.claude/skills/`, and the global skill itself. A deck built minutes after loading the skill
 violated C11 three times and shipped no C7 takeaway box.
 
 **The return link now lives in the global skill as STEP 0**, written generically: any project
 carrying a `framework/deck-rubric.md` gets it read before the build, and it outranks the skill
-wherever they differ. That is mechanism, not policy, so it works for the next project too.
+wherever they differ. That is a skill-tier instruction, not a built gate: it lives in a global
+skill outside this repo and works only when that skill is loaded and followed. It does carry to
+the next project, because it is written generically.
 
 **The A-E checker now exists, and it covers nine rules, not A-E.** `tools/check_deck_craft.py`
 was built 2026-09-17 as the sibling of `check_frame_integrity.py`: **A2, A4, A8, B4, B5, B7, C2,
@@ -409,7 +418,8 @@ C7, C11**, three-state PASS / FAIL / CANNOT_RUN, exit 0 or 2.
 
 **What it deliberately does NOT check, so nobody reads a green run as a clean deck.** A10, C13,
 C14 and the B1/B8 word-quality rules need semantics the script does not have, and a weak detector
-on a good rule trains the gate to be ignored. E1, E7 and E8 describe a PROCESS rather than a
+on a good rule trains the gate to be ignored. E10's sweeps are not scripted either (see the E10
+row). E1, E7 and E8 describe a PROCESS rather than a
 property of a rendered artifact, so no artifact checker can see them. The selection criterion is
 **exclude a rule when nothing has yet tested it, not when it is new** — a freshness filter would
 have dropped A10 and E8, both taught in August and merely typed in September.

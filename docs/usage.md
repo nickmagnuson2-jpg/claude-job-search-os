@@ -2,6 +2,8 @@ Last updated: 2026-11-28
 
 # Usage Guide
 
+Values reach commands only by file: write each value to a file of its own with the Write tool, then put that file's path where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written. The path uses only letters, digits, `.`, `_`, `-` and `/`, and is never built from the value.
+
 The commands below run a job search from research to signed offer. Each one reads your own files (profile, goals, pipeline, contacts, past messages) before it writes, and every message stops for your point and waits for you to send it. For a five-minute tour with the fictional demo profile, start with [A first session](#a-first-session-with-the-demo-profile).
 
 Practical how-to for using the system. For how the system works internally, see [methodology.md](methodology.md). For extending it with plugins and custom formats, see [customization.md](customization.md).
@@ -134,7 +136,8 @@ If you subscribe to a daily newsletter and route it to `data/source-emails/daily
 /todo                  # View active list with priority and due-date flags
 /todo add <task> [priority] [due]   # Add a new item (priority High/Med/Low; due YYYY-MM-DD)
 /todo done <item>      # Mark complete
-PYTHONIOENCODING=utf-8 python3 tools/todo_write.py withdraw "<fragment>"  # Mark withdrawn (fell away, not a completion)
+# Mark withdrawn (fell away, not a completion)
+PYTHONIOENCODING=utf-8 python3 tools/todo_write.py withdraw "$(cat -- <file:fragment>)"
 /todo clear            # Archive all completed items
 ```
 
@@ -577,10 +580,7 @@ PDF + Markdown output
 PYTHONIOENCODING=utf-8 python3 tools/projects_to_yaml.py
 
 # Step 2: compose content + theme into render-ready YAML
-PYTHONIOENCODING=utf-8 python3 tools/cv_merge_theme.py \
-  --content output/<company-slug>/MMDDYY-<lastname>.content.yaml \
-  --theme   framework/cv-themes/tuck-mbb.yaml \
-  --out     output/<company-slug>/MMDDYY-<lastname>.yaml
+PYTHONIOENCODING=utf-8 python3 tools/cv_merge_theme.py --content output/"$(cat -- <file:company_slug>)"/MMDDYY-"$(cat -- <file:lastname>)".content.yaml --theme framework/cv-themes/tuck-mbb.yaml --out output/"$(cat -- <file:company_slug>)"/MMDDYY-"$(cat -- <file:lastname>)".yaml
 
 # Step 3: render to PDF
 ~/.local/bin/rendercv render output/<company-slug>/MMDDYY-<lastname>.yaml \

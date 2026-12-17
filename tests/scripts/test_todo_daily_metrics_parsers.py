@@ -102,6 +102,39 @@ def test_terminal_stages_bucket_as_terminal():
     assert tdm._bucket_for_stage(" rejected ") == "terminal"
 
 
+@pytest.mark.parametrize("stage, bucket", [
+    # Freeform closed stages: the exact-match set this tool used to keep missed all of these.
+    ("Closed - they passed", "terminal"),
+    ("Closed - rejected after final round", "terminal"),
+    ("Considered - passed (my call)", "terminal"),
+    ("Intro call done - declined, not a match", "terminal"),
+    ("Rejected (email 1/5)", "terminal"), ("Withdrawn 2026-01-05", "terminal"),
+    ("Skipped - wrong level", "terminal"), ("Accepted offer 1/5", "terminal"),
+    # The six words the old set held, each still terminal.
+    ("Closed", "terminal"), ("Rejected", "terminal"), ("Withdrawn", "terminal"),
+    ("Skipped", "terminal"), ("Archived", "terminal"), ("Accepted", "terminal"),
+    # stage_vocab reads "archived" as closed only when it is the whole cell.
+    ("Archived 2026-01-05", "active_process"),
+    # Live stages that contain or resemble a closing word.
+    ("Accepted intro, screening next", "active_process"),
+    ("Passed the screen", "active_process"),
+    ("Deprioritized", "active_process"),
+    ("Some new stage", "active_process"), ("", "active_process"),
+    # The backlog, whatever its case and spacing.
+    (" To Evaluate ", "evaluation_backlog"), ("TO APPLY", "evaluation_backlog"),
+    ("Researching", "evaluation_backlog"),
+])
+def test_bucket_for_stage_by_spelling(stage, bucket):
+    assert tdm._bucket_for_stage(stage) == bucket
+
+
+def test_the_backlog_is_checked_before_the_terminal_rule(monkeypatch):
+    """No stage is both today, so the order shows only if the terminal rule ever widens."""
+    monkeypatch.setattr(tdm, "is_terminal_stage", lambda stage: True)
+    assert tdm._bucket_for_stage("To Evaluate") == "evaluation_backlog"
+    assert tdm._bucket_for_stage("Applied") == "terminal"
+
+
 PIPE = ("# Pipeline\n\n## Active\n" + PIPE_HEAD +
         "| Acme | PM | Applied | 2026-01-01 | — | — | — | — |\n"
         "| Short | PM |\n"

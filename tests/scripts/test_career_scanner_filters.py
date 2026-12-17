@@ -115,7 +115,7 @@ def test_outside_bay_is_dropped():
 
 
 def test_remote_is_dropped():
-    # goals.md hard filter: skip remote-only (Nick, 2026-11-06).
+    # goals.md hard filter: skip remote-only (owner ruling, 2026-11-06).
     assert geo_ok("Remote") is False
     assert geo_ok("San Francisco or Remote") is True
 
@@ -289,6 +289,24 @@ def test_fetch_without_an_error_list_still_works():
     """Backward compatibility: existing callers pass no errors list."""
     from tools.career_scanner.scanner import fetch_company_roles
     assert fetch_company_roles(_target(ats="workday")) == []
+
+
+@pytest.mark.parametrize("ats,warning", [("generic", "No careers_url"),
+                                         ("workday", "Unknown ATS")])
+def test_a_config_error_without_an_error_list_raises_nothing_inside(capsys, ats, warning):
+    """With no errors list a config-error branch returns by itself. An append to None there
+    would be caught by the outer handler and still return [], so only stderr shows it."""
+    assert fetch_company_roles(_target(ats=ats)) == []
+    err = capsys.readouterr().err
+    assert warning in err
+    assert "Error fetching" not in err
+
+
+@pytest.mark.parametrize("field", ["role_filters", "role_excludes"])
+def test_a_malformed_filter_field_without_an_error_list_returns_empty(fake_ashby, field):
+    """A caller that passes no errors list gets [], not a crash, on a malformed filter."""
+    fake_ashby([_sf_role("Generic Strategist")])
+    assert fetch_company_roles(_target(**{field: 7})) == []
 
 
 def test_a_genuinely_empty_board_is_not_recorded_as_an_error(fake_ashby):
@@ -492,7 +510,7 @@ PIPELINE_WITH_CLOSED = """# Job Pipeline
 
 | Company | Role | Stage | Date Updated | Next Action | CV Used | Notes | URL |
 |---|---|---|---|---|---|---|---|
-| Acme | Chief of Staff | Applied | 2026-01-10 | follow up | — | — | — |
+| Acme | Project Coordinator | Applied | 2026-01-10 | follow up | — | — | — |
 
 ## Archived
 
@@ -522,9 +540,9 @@ def test_closed_entries_degrade_to_empty_without_a_pipeline(tmp_path):
 
 
 def test_a_role_matching_a_closed_row_is_tagged_not_dropped(tmp_path):
-    """362.F4: a role Nick already rejected came back with no sign it had been closed."""
+    """362.F4: a role the owner already rejected came back with no sign it had been closed."""
     from tools.career_scanner.dedup import load_closed_entries, tag_previously_closed
-    roles = [_role(title="Deployment Strategist"), _role(title="Chief of Staff"),
+    roles = [_role(title="Deployment Strategist"), _role(title="Project Coordinator"),
              _role(company="Beacon", title="Ops Lead")]
     n = tag_previously_closed(roles, load_closed_entries(_pipeline_repo(tmp_path)))
     assert n == 1 and len(roles) == 3
@@ -585,7 +603,7 @@ def test_pipeline_entries_degrade_to_empty(tmp_path, body):
 def test_two_url_less_roles_at_one_company_are_two_roles(tmp_path):
     from tools.career_scanner.dedup import split_new_and_standing, load_seen
     new, _ = split_new_and_standing([_role(title="Ops Lead", url=""),
-                                     _role(title="Chief of Staff", url="")], load_seen(tmp_path))
+                                     _role(title="Project Coordinator", url="")], load_seen(tmp_path))
     assert len(new) == 2
 
 

@@ -10,7 +10,7 @@ machine for a public repo, and a leak is irreversible once pushed. Among the sur
   - `return 1` -> `return None`    -> sys.exit(None) is exit 0. Blocked becomes allowed.
   - every BLOCKED / clean / override message deletable, with nothing failing.
   - the whole `PUSH_PII_OVERRIDE` branch, untested in either direction.
-  - the no-denylist fail-open path, untested.
+  - the no-denylist path, untested (it failed open then; it blocks since 2026-12-11).
   - all four path filters in tracked_public_files and public_blobs_at.
 
 The existing test file covers the 2026-07-07 regression (committed-blob vs working-tree
@@ -25,6 +25,7 @@ Token fixtures are invented (`Zorptech`, `Pat Zorp`) and never real, per the pub
 PII rule -- this file is itself a public artifact.
 """
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -190,15 +191,68 @@ def test_the_override_does_not_rescue_a_clean_run_into_a_block(repo):
 
 # --- 3. the denylist ---------------------------------------------------------
 
-def test_a_missing_denylist_fails_open_but_says_so_loudly(repo):
-    """Fail-open is deliberate -- never wedge a push on infrastructure -- but a missing
-    denylist right before a public push is itself the suspicious event."""
-    (repo / "tools" / ".pii-denylist.txt").unlink()
-    sha = commit(repo, "framework/leak.md", "Contact: Pat Zorp\n")
+# Every spelling of "this denylist holds no tokens". None means the file is absent.
+NO_TOKENS = {
+    "missing": None,
+    "empty": "",
+    "comments-only": "# nothing\n\n",
+    "blank-lines": "\n  \n\t\n",
+}
+
+
+def _set_denylist(repo, content):
+    dl = repo / "tools" / ".pii-denylist.txt"
+    dl.unlink() if content is None else dl.write_text(content, encoding="utf-8")
+
+
+@pytest.mark.parametrize("content", NO_TOKENS.values(), ids=NO_TOKENS.keys())
+@pytest.mark.parametrize("pushed", [True, False], ids=["push", "manual-run"])
+def test_no_denylist_tokens_blocks_and_names_the_regenerate_command(repo, content, pushed):
+    """Fails CLOSED. It used to warn and skip, so the push went out with no deterministic
+    scan at all. The file is clean on purpose: the block is for the missing list."""
+    _set_denylist(repo, content)
+    sha = commit(repo, "framework/fine.md", "nothing here\n")
+    r = run(repo, push_line(sha) if pushed else "")
+    assert r.returncode == 1, r.stderr
+    assert "BLOCKED" in r.stderr and "no denylist tokens" in r.stderr
+    assert str(repo.resolve() / "tools" / ".pii-denylist.txt") in r.stderr, "name the file read"
+    assert ("python3 tools/gen_pii_denylist.py --repo-root "
+            f"{repo.resolve()}") in r.stderr, "name the fix, not just the problem"
+    assert "scan clean" not in r.stderr
+
+
+def test_a_fork_with_no_contacts_can_clear_the_block_as_the_message_says(repo):
+    """A fresh clone has no data/, so the generator writes 0 tokens and regenerating alone
+    never clears the block. Follow the printed steps with the real generator."""
+    _set_denylist(repo, None)
+    sha = commit(repo, "framework/fine.md", "nothing here\n")
+    gen = [sys.executable, str(GUARD.parent / "gen_pii_denylist.py"), "--repo-root", str(repo)]
+    subprocess.run(gen, check=True, capture_output=True)
     r = run(repo, push_line(sha))
-    assert r.returncode == 0
-    assert "no denylist" in r.stderr
-    assert "gen_pii_denylist.py" in r.stderr, "name the fix, not just the problem"
+    assert r.returncode == 1 and "tools/.pii-manual-additions.txt" in r.stderr, r.stderr
+    assert "[block]" in r.stderr
+    with (repo / "tools" / ".pii-manual-additions.txt").open("a", encoding="utf-8") as f:
+        f.write("Pat Zorp\n")          # [block] is the template's last section
+    subprocess.run(gen, check=True, capture_output=True)
+    r = run(repo, push_line(sha))
+    assert r.returncode == 0 and "scan clean (1 tokens)" in r.stderr, r.stderr
+
+
+def test_a_missing_denylist_passes_only_with_the_override(repo):
+    _set_denylist(repo, None)
+    sha = commit(repo, "framework/fine.md", "nothing here\n")
+    r = run(repo, push_line(sha), env={"PUSH_PII_OVERRIDE": "1"})
+    assert r.returncode == 0, r.stderr
+    assert "UNSCANNED" in r.stderr and "scan clean" not in r.stderr
+
+
+def test_a_deletion_only_push_passes_with_no_denylist(repo):
+    """Nothing is sent, so nothing needs a scan: a branch deletion is never refused."""
+    _set_denylist(repo, None)
+    commit(repo, "README.md", "x\n")
+    r = run(repo, f"refs/heads/gone {ZERO_SHA} refs/heads/gone {'ab' * 20}\n")
+    assert r.returncode == 0, r.stderr
+    assert "BLOCKED" not in r.stderr and "scan clean" not in r.stderr
 
 
 def test_a_linked_worktree_without_lists_scans_with_the_main_checkouts(repo, tmp_path):
@@ -214,14 +268,50 @@ def test_a_linked_worktree_without_lists_scans_with_the_main_checkouts(repo, tmp
     assert "no denylist" not in r.stderr
 
 
-def test_a_comments_only_denylist_counts_as_missing(repo):
-    """An all-comment file parses to zero tokens. Treating it as a live denylist would
-    report `clean (0 tokens)` -- a pass that checked nothing, worded like a result."""
-    (repo / "tools" / ".pii-denylist.txt").write_text("# nothing\n\n", encoding="utf-8")
-    sha = commit(repo, "framework/leak.md", "Contact: Pat Zorp\n")
-    r = run(repo, push_line(sha))
-    assert r.returncode == 0
-    assert "no denylist" in r.stderr
+def test_a_clean_push_from_a_linked_worktree_passes(repo, tmp_path):
+    """A worktree has no lists of its own and reads the main checkout's, so failing closed
+    must not refuse it."""
+    commit(repo, "README.md", "x\n")
+    wt = tmp_path / "wt"
+    _git(repo, "worktree", "add", "-q", str(wt))
+    sha = commit(wt, "framework/fine.md", "nothing here\n")
+    r = run(wt, push_line(sha))
+    assert r.returncode == 0, r.stderr
+    assert "scan clean" in r.stderr
+
+
+def test_a_worktree_push_with_no_main_denylist_names_the_main_checkout(repo, tmp_path):
+    """The regenerate command must write where the guard reads: the main checkout."""
+    commit(repo, "README.md", "x\n")
+    wt = tmp_path / "wt"
+    _git(repo, "worktree", "add", "-q", str(wt))
+    _set_denylist(repo, None)
+    sha = commit(wt, "framework/fine.md", "nothing here\n")
+    r = run(wt, push_line(sha))
+    assert r.returncode == 1, r.stderr
+    assert f"--repo-root {repo.resolve()}" in r.stderr
+
+
+def test_a_worktree_user_can_clear_the_block_as_the_message_says(repo, tmp_path):
+    """The generator reads the main checkout's manual additions. The message must name that
+    file: an edit to a file of the same name in the worktree never clears the block."""
+    commit(repo, "README.md", "x\n")
+    wt = tmp_path / "wt"
+    _git(repo, "worktree", "add", "-q", str(wt))
+    _set_denylist(repo, None)
+    sha = commit(wt, "framework/fine.md", "nothing here\n")
+    gen = [sys.executable, str(GUARD.parent / "gen_pii_denylist.py"), "--repo-root", str(repo)]
+    subprocess.run(gen, check=True, capture_output=True)
+    r = run(wt, push_line(sha))
+    assert r.returncode == 1, r.stderr
+    named = re.search(r"under \[block\] in (\S+\.txt)", r.stderr)
+    assert named, r.stderr
+    # A relative path resolves against the worktree, where the user is standing.
+    with (wt / named.group(1)).open("a", encoding="utf-8") as f:
+        f.write("Pat Zorp\n")          # [block] is the template's last section
+    subprocess.run(gen, check=True, capture_output=True)
+    r = run(wt, push_line(sha))
+    assert r.returncode == 0 and "scan clean (1 tokens)" in r.stderr, r.stderr
 
 
 # --- 4. what gets scanned ----------------------------------------------------

@@ -1919,3 +1919,126 @@ def test_the_note_loads_the_gate_when_python_runs_isolated(reviewed):
     assert r.returncode == 0, r.stderr
     assert "note skipped" not in r.stderr, r.stderr
     assert "stales the review of 1 path(s)" in r.stderr, r.stderr
+
+
+# ------------------------------------------------------------ open-branch overlap note
+# D4 (orchestration.md 2026-11-17): a branch was cut by hand to change a file another open
+# branch had already changed, and nobody was told. The note says so at the first commit of
+# that file. It never changes a verdict or an exit code.
+
+@pytest.fixture
+def overlapping(repo):
+    """Branch `first-try` already changes seed.txt; `second-try` is about to commit it."""
+    _git(repo, "checkout", "-q", "-b", "first-try")
+    (repo / "seed.txt").write_text("first\n")
+    _git(repo, "commit", "-q", "-am", "first", "--no-verify")
+    _git(repo, "checkout", "-q", "-b", "second-try", "main")
+    (repo / "seed.txt").write_text("second\n")
+    _git(repo, "add", "seed.txt")
+    return repo
+
+
+def _break_prior_art(monkeypatch, how):
+    import prior_art
+    if how == "raises":
+        monkeypatch.setattr(prior_art, "commit_note", lambda *a: 1 / 0)
+    elif how == "missing":
+        real = os.path.isfile
+        monkeypatch.setattr(g.os.path, "isfile",
+                            lambda p: False if str(p).endswith("prior_art.py") else real(p))
+    elif how == "does not import":
+        monkeypatch.setitem(sys.modules, "prior_art", None)
+    elif how == "times out":
+        monkeypatch.setattr(g, "OVERLAP_SECONDS", 0)
+
+
+@pytest.mark.parametrize("how", ["works", "raises", "missing", "does not import",
+                                 "times out"])
+@pytest.mark.parametrize("outcome, code", [("allowed", 0), ("waived", 0), ("blocked", 1)])
+def test_the_overlap_note_never_changes_the_exit_code(overlapping, cfg, monkeypatch, capsys,
+                                                      outcome, code, how):
+    named = "git add seed.txt" if outcome == "allowed" else "git add -A"
+    _session(monkeypatch, cfg, _record("Bash", {"command": named}))
+    if outcome == "waived":
+        monkeypatch.setenv(g.WAIVE_ENV, "landing it on purpose")
+    _break_prior_art(monkeypatch, how)
+    assert g.main(["--repo-root", str(overlapping)]) == code
+    err = capsys.readouterr().err
+    assert ("BLOCKED" in err) is (outcome == "blocked")
+    assert ("WAIVED" in err) is (outcome == "waived")
+    if outcome == "blocked":
+        assert "first-try" not in err and "open-branch overlap" not in err
+    elif how == "works":
+        assert "    first-try: seed.txt\n" in err
+        assert "not checked" not in err
+    else:
+        lines = [ln for ln in err.splitlines() if "open-branch overlap not checked" in ln]
+        assert len(lines) == 1 and len(lines[0]) <= 200
+        assert "first-try" not in err
+
+
+def test_no_overlap_prints_nothing(overlapping, capsys, monkeypatch):
+    monkeypatch.delenv(g.SESSION_ENV, raising=False)
+    _git(overlapping, "branch", "-q", "-D", "first-try")
+    assert g.main(["--repo-root", str(overlapping)]) == 0
+    assert capsys.readouterr().err == ""
+
+
+def test_a_merge_in_progress_gets_no_overlap_note(overlapping):
+    """The staged set of a merge is the other side's files, not work being started."""
+    assert "first-try" in g.overlap_note(overlapping, ["seed.txt"])
+    head = overlapping / _git(overlapping, "rev-parse", "--git-path",
+                              "MERGE_HEAD").stdout.strip()
+    head.write_text(_git(overlapping, "rev-parse", "main").stdout)
+    assert g.overlap_note(overlapping, ["seed.txt"]) == ""
+
+
+def test_a_closed_stderr_does_not_block_the_commit(overlapping, monkeypatch):
+    monkeypatch.delenv(g.SESSION_ENV, raising=False)
+
+    class Closed:
+        def write(self, text):
+            if text:
+                raise BrokenPipeError("closed")
+
+        def flush(self):
+            pass
+    monkeypatch.setattr(g.sys, "stderr", Closed())
+    assert g.main(["--repo-root", str(overlapping)]) == 0
+
+
+def test_a_real_commit_in_a_linked_worktree_prints_the_note(overlapping, tmp_path):
+    """Through git and the tracked hook, with the environment git gives a hook."""
+    for name in ("prior_art.py", "vault_paths.py", "count_report.py"):
+        (overlapping / "tools" / name).write_bytes((REPO_ROOT / "tools" / name).read_bytes())
+    _git(overlapping, "checkout", "-q", "main", "--", "seed.txt")
+    _git(overlapping, "add", "tools")
+    _git(overlapping, "commit", "-q", "-m", "tools", "--no-verify")
+    wt = tmp_path / "linked"
+    _git(overlapping, "worktree", "add", "-q", "-b", "third-try", str(wt))
+    (wt / "seed.txt").write_text("third\n")
+    r = _git(wt, "commit", "-m", "third", "--", "seed.txt")
+    assert "    first-try: seed.txt\n" in r.stderr, r.stderr
+    assert _committed(wt) == ["seed.txt"]
+
+
+def test_the_overlap_note_works_when_python_runs_isolated(overlapping):
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("GIT_") and k not in (g.SESSION_ENV, g.WAIVE_ENV)}
+    r = subprocess.run([sys.executable, "-I", str(GUARD), "--repo-root", str(overlapping)],
+                       cwd="/", env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "    first-try: seed.txt\n" in r.stderr, r.stderr
+
+
+def test_the_overlap_note_finds_prior_art_without_the_stale_review_note(overlapping):
+    """main() prints the stale-review note first, and that one adds tools/ to sys.path only
+    when the checkout has a cross_model_gate.py, so the overlap note adds it itself."""
+    code = ("import runpy, sys; from pathlib import Path; "
+            "note = runpy.run_path(sys.argv[1])['overlap_note']; "
+            "print(note(Path(sys.argv[2]), ['seed.txt']))")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    r = subprocess.run([sys.executable, "-I", "-c", code, str(GUARD), str(overlapping)],
+                       cwd="/", env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "    first-try: seed.txt\n" in r.stdout, r.stdout

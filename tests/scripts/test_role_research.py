@@ -23,8 +23,8 @@ from tools.career_scanner import dedup, scanner  # noqa: E402
 GOALS = """# Goals
 Last reviewed: 2026-12-01
 
-- **Family A, x:** deployment strategist, solutions lead, partner manager, ops lead. Building with the customer.
-- **Family B, y:** an early chief of staff, BizOps, or strategy and operations role (note, was "x"). Building internally.
+- **Family A, x:** deployment strategist, support lead, partner manager, ops lead. Works with users.
+- **Family B, y:** an early project coordinator, RevOps, or planning and operations role (note, was "x"). Internal.
 """
 TODAY = date(2026, 12, 9)
 SF_POLICY = REPO / "tests" / "fixtures" / "location" / "sf-policy.yaml"
@@ -33,14 +33,14 @@ SF_POLICY = REPO / "tests" / "fixtures" / "location" / "sf-policy.yaml"
 # ----------------------------------------------------------------------------- titles
 
 TITLE_CASES = [
-    pytest.param(GOALS, {"A": ["deployment strategist", "solutions lead", "partner manager",
+    pytest.param(GOALS, {"A": ["deployment strategist", "support lead", "partner manager",
                                "ops lead"],
-                         "B": ["chief of staff", "BizOps", "strategy and operations"]},
+                         "B": ["project coordinator", "RevOps", "planning and operations"]},
                  id="both-families"),
     pytest.param("- **Family A, x:** Deployment Lead.", {"A": ["Deployment Lead"]}, id="one-family"),
     pytest.param("no family lines here", {}, id="none"),
-    pytest.param("- **Family A, x:** a Chief of Staff (to the CEO), or an Outcomes Lead",
-                 {"A": ["Chief of Staff", "Outcomes Lead"]}, id="parenthetical-and-articles"),
+    pytest.param("- **Family A, x:** a Project Coordinator (to the CEO), or a Program Lead",
+                 {"A": ["Project Coordinator", "Program Lead"]}, id="parenthetical-and-articles"),
     pytest.param("- **Family A, x:** ops lead, Ops Lead.", {"A": ["ops lead"]}, id="dedupe-case"),
     pytest.param("- **Family C, x:** ops lead.", {}, id="family-c-ignored"),
 ]
@@ -71,7 +71,7 @@ URL_CASES = [
     pytest.param("https://job-boards.greenhouse.io/acme/jobs/555?gh_src=x",
                  ("greenhouse", "acme", "555"), id="gh-new-host"),
     pytest.param("https://jobs.lever.co/acme/uuid-1", ("lever", "acme", "uuid-1"), id="lever"),
-    pytest.param("https://www.ycombinator.com/companies/acme/jobs/77-chief-of-staff",
+    pytest.param("https://www.ycombinator.com/companies/acme/jobs/77-project-coordinator",
                  ("yc", "acme", "77"), id="yc"),
     pytest.param("https://wellfound.com/jobs/123-chief", None, id="wellfound-other"),
     pytest.param("https://jobs.ashbyhq.com/acme", None, id="ashby-board-not-posting"),
@@ -90,10 +90,10 @@ def test_classify_url(url, expected):
 RESULT_TITLE_CASES = [
     pytest.param("Customer Deployment Manager @ Example Co", None, ("Customer Deployment Manager", "Example Co"), id="at-sign"),
     pytest.param("Job Application for Head of Ops at Acme", None, ("Head of Ops", "Acme"), id="gh-form"),
-    pytest.param("Chief of Staff at Acme | Y Combinator", None, ("Chief of Staff", "Acme"), id="yc-form"),
-    pytest.param("Chief of Staff at Acme • San Francisco", None, ("Chief of Staff", "Acme"), id="bullet"),
-    pytest.param("Acme - Chief of Staff", "lever", ("Chief of Staff", "Acme"), id="lever-form"),
-    pytest.param("Acme - Chief of Staff", "ashby", ("", ""), id="dash-not-lever-unresolved"),
+    pytest.param("Project Coordinator at Acme | Y Combinator", None, ("Project Coordinator", "Acme"), id="yc-form"),
+    pytest.param("Project Coordinator at Acme • San Francisco", None, ("Project Coordinator", "Acme"), id="bullet"),
+    pytest.param("Acme - Project Coordinator", "lever", ("Project Coordinator", "Acme"), id="lever-form"),
+    pytest.param("Acme - Project Coordinator", "ashby", ("", ""), id="dash-not-lever-unresolved"),
     pytest.param("Deployment Strategist", None, ("", ""), id="bare-title-unresolved"),
     pytest.param("", None, ("", ""), id="empty"),
 ]
@@ -105,59 +105,59 @@ def test_split_result_title(text, ats, expected):
 
 
 ROLE_STRING_CASES = [
-    pytest.param("Chief of Staff, Northwind (Developer Tools, Seed, backed by Example Ventures), SF",
-                 ("Chief of Staff", "Northwind"), id="normal"),
-    pytest.param("Federal Chief of Staff, Acme (Telecom, Series C), : Springfield, VA",
-                 ("Federal Chief of Staff", "Acme"), id="colon-location"),
-    pytest.param("Chief of Staff", ("", ""), id="no-company"),
+    pytest.param("Project Coordinator, Northwind (Developer Tools, Seed, backed by Example Ventures), SF",
+                 ("Project Coordinator", "Northwind"), id="normal"),
+    pytest.param("Federal Project Coordinator, Acme (Telecom, Series C), : Springfield, VA",
+                 ("Federal Project Coordinator", "Acme"), id="colon-location"),
+    pytest.param("Project Coordinator", ("", ""), id="no-company"),
     pytest.param("", ("", ""), id="empty"),
     # a comma inside the title: the company is the field before the "(context)"
-    pytest.param("Chief of Staff, Growth, Northwind (Robotics, Seed), Denver",
-                 ("Chief of Staff, Growth", "Northwind"), id="comma-title-suffix"),
-    pytest.param("Senior Manager, Chief of Staff, Acme Labs (Logistics, Series D), Austin",
-                 ("Senior Manager, Chief of Staff", "Acme Labs"), id="comma-title-prefix"),
-    pytest.param("Chief of Staff, Sales & Partner Success, Example Co (Retail, Series A), Remote",
-                 ("Chief of Staff, Sales & Partner Success", "Example Co"), id="comma-title-ampersand"),
-    pytest.param("Chief of Staff (Ops), Finance, Northwind (Energy, Series B), Boston",
-                 ("Chief of Staff, Finance", "Northwind"), id="paren-then-comma-title"),
-    pytest.param("Chief of Staff (to the President), Acme (Climate, Seed), Seattle",
-                 ("Chief of Staff", "Acme"), id="paren-in-title"),
-    pytest.param("Chief of Staff (Early Hire), Acme (Robotics, Series A), Austin/ Remote (EU)",
-                 ("Chief of Staff", "Acme"), id="paren-in-location"),
-    pytest.param("Chief of Staff / COO, Northwind (Agtech, Pre-seed), Columbus, OH / Remote",
-                 ("Chief of Staff / COO", "Northwind"), id="slash-title-comma-location"),
-    pytest.param("Chief of Staff, Acme (Gaming, Pre-se", ("Chief of Staff", "Acme"),
+    pytest.param("Project Coordinator, Growth, Northwind (Robotics, Seed), Denver",
+                 ("Project Coordinator, Growth", "Northwind"), id="comma-title-suffix"),
+    pytest.param("Senior Manager, Project Coordinator, Acme Labs (Logistics, Series D), Austin",
+                 ("Senior Manager, Project Coordinator", "Acme Labs"), id="comma-title-prefix"),
+    pytest.param("Project Coordinator, Sales & Partner Success, Example Co (Retail, Series A), Remote",
+                 ("Project Coordinator, Sales & Partner Success", "Example Co"), id="comma-title-ampersand"),
+    pytest.param("Project Coordinator (Ops), Finance, Northwind (Energy, Series B), Boston",
+                 ("Project Coordinator, Finance", "Northwind"), id="paren-then-comma-title"),
+    pytest.param("Project Coordinator (to the President), Acme (Climate, Seed), Seattle",
+                 ("Project Coordinator", "Acme"), id="paren-in-title"),
+    pytest.param("Project Coordinator (Early Hire), Acme (Robotics, Series A), Austin/ Remote (EU)",
+                 ("Project Coordinator", "Acme"), id="paren-in-location"),
+    pytest.param("Project Coordinator / COO, Northwind (Agtech, Pre-seed), Columbus, OH / Remote",
+                 ("Project Coordinator / COO", "Northwind"), id="slash-title-comma-location"),
+    pytest.param("Project Coordinator, Acme (Gaming, Pre-se", ("Project Coordinator", "Acme"),
                  id="truncated-context"),
     # round 3 (Codex 2734.F1/F2, Fable 2735.F1), RULING Q156 b: the "(context)" is the
     # LAST parenthetical followed by a comma (the location) or ending the line, so a
     # title's own parenthetical never becomes the company; a company ending in a legal
     # suffix keeps the field before it
-    pytest.param("Chief of Staff, Operations (Ops, Strategy), Acme (Climate, Seed), Seattle",
-                 ("Chief of Staff, Operations", "Acme"), id="comma-title-own-paren"),
-    pytest.param("Chief of Staff, Growth (B2B), Northwind (Robotics), Denver",
-                 ("Chief of Staff, Growth", "Northwind"), id="comma-title-own-paren-short"),
-    pytest.param("Chief of Staff, (Stealth) Acme (Fintech), NYC",
-                 ("Chief of Staff", "Acme"), id="paren-before-company"),
-    pytest.param("Chief of Staff, Acme, Inc. (Software, Series A), San Francisco",
-                 ("Chief of Staff", "Acme, Inc."), id="company-comma-inc"),
+    pytest.param("Project Coordinator, Operations (Ops, Strategy), Acme (Climate, Seed), Seattle",
+                 ("Project Coordinator, Operations", "Acme"), id="comma-title-own-paren"),
+    pytest.param("Project Coordinator, Growth (B2B), Northwind (Robotics), Denver",
+                 ("Project Coordinator, Growth", "Northwind"), id="comma-title-own-paren-short"),
+    pytest.param("Project Coordinator, (Stealth) Acme (Fintech), NYC",
+                 ("Project Coordinator", "Acme"), id="paren-before-company"),
+    pytest.param("Project Coordinator, Acme, Inc. (Software, Series A), San Francisco",
+                 ("Project Coordinator", "Acme, Inc."), id="company-comma-inc"),
     pytest.param("Head of Operations, Northwind, LLC (Energy, Seed), Austin",
                  ("Head of Operations", "Northwind, LLC"), id="company-comma-llc"),
-    pytest.param("Chief of Staff, Growth, Acme Labs, Ltd. (Retail, Series B), London",
-                 ("Chief of Staff, Growth", "Acme Labs, Ltd."), id="comma-title-and-company-ltd"),
-    pytest.param("Chief of Staff, Acme Inc. (Software, Series A), Remote",
-                 ("Chief of Staff", "Acme Inc."), id="company-suffix-no-comma"),
-    pytest.param("Chief of Staff (CEO Office), Growth, Acme (AI, Seed), SF/ Remote (US)",
-                 ("Chief of Staff, Growth", "Acme"), id="paren-title-comma-paren-location"),
-    pytest.param("Chief of Staff, Acme (Gaming)", ("Chief of Staff", "Acme"),
+    pytest.param("Project Coordinator, Growth, Acme Labs, Ltd. (Retail, Series B), London",
+                 ("Project Coordinator, Growth", "Acme Labs, Ltd."), id="comma-title-and-company-ltd"),
+    pytest.param("Project Coordinator, Acme Inc. (Software, Series A), Remote",
+                 ("Project Coordinator", "Acme Inc."), id="company-suffix-no-comma"),
+    pytest.param("Project Coordinator (CEO Office), Growth, Acme (AI, Seed), SF/ Remote (US)",
+                 ("Project Coordinator, Growth", "Acme"), id="paren-title-comma-paren-location"),
+    pytest.param("Project Coordinator, Acme (Gaming)", ("Project Coordinator", "Acme"),
                  id="context-ends-line"),
     pytest.param("Inc. (Software), Remote", ("", ""), id="suffix-only-no-title"),
-    pytest.param("Chief of Staff (Office (EMEA) of the CEO), Acme (AI, Seed), SF",
-                 ("Chief of Staff", "Acme"), id="nested-paren-in-title"),
-    pytest.param("Chief of Staff, Acme (AI (agents), Seed), SF",
-                 ("Chief of Staff", "Acme"), id="nested-paren-in-context"),
+    pytest.param("Project Coordinator (Office (EMEA) of the CEO), Acme (AI, Seed), SF",
+                 ("Project Coordinator", "Acme"), id="nested-paren-in-title"),
+    pytest.param("Project Coordinator, Acme (AI (agents), Seed), SF",
+                 ("Project Coordinator", "Acme"), id="nested-paren-in-context"),
     pytest.param("Acme (AI, Seed), SF", ("", ""), id="no-title-field"),
     # an inner parenthetical followed by a comma is not a context: only a whole group is
-    pytest.param("Chief of Staff, Acme (AI (agents), Seed) hiring now", ("", ""),
+    pytest.param("Project Coordinator, Acme (AI (agents), Seed) hiring now", ("", ""),
                  id="nested-inner-comma-not-context"),
     # noise-shaped lines (invented): no "(context)" after a comma, so no role
     pytest.param("A monthly digest of new operator, finance, and strategy openings.",
@@ -220,7 +220,7 @@ def _root(tmp_path: Path, pipeline: str | None = None) -> Path:
     (root / "tools").mkdir()
     (root / "data" / "goals.md").write_text(GOALS, encoding="utf-8")
     (root / "data" / "scan-targets.yaml").write_text(
-        "x-lane-filters: [chief of staff, deployment strategist]\nx-lane-excludes: [intern]\n",
+        "x-lane-filters: [project coordinator, deployment strategist]\nx-lane-excludes: [intern]\n",
         encoding="utf-8")
     if pipeline is None:   # a readable pipeline that names none of the fixture companies
         pipeline = PIPE_HEADER + _pipe_row("Zeta Corp", "Operations Lead", "Applied")
@@ -237,9 +237,9 @@ BOARD = {
                          {"title": "Software Engineer", "url": "https://jobs.ashbyhq.com/acme/p9",
                           "location": "San Francisco"}], []),
     ("ashby", "deadco"): ([], [{"reason": "HTTP 404"}]),
-    ("lever", "beta"): ([{"title": "Chief of Staff", "url": "https://jobs.lever.co/beta/u1",
+    ("lever", "beta"): ([{"title": "Project Coordinator", "url": "https://jobs.lever.co/beta/u1",
                           "location": "London"}], []),
-    ("ashby", "northwind"): ([{"title": "Chief of Staff", "url": "https://jobs.ashbyhq.com/northwind/r1",
+    ("ashby", "northwind"): ([{"title": "Project Coordinator", "url": "https://jobs.ashbyhq.com/northwind/r1",
                             "location": "San Francisco"}], []),
 }
 
@@ -252,10 +252,10 @@ HITS = [
     {"title": "Deployment Strategist @ Acme", "url": "https://jobs.ashbyhq.com/acme/p1"},   # live, secondary SF
     {"title": "Software Engineer @ Acme", "url": "https://jobs.ashbyhq.com/acme/p9"},       # title cut
     {"title": "Deployment Strategist @ Acme", "url": "https://jobs.ashbyhq.com/acme/gone"}, # dead
-    {"title": "Chief of Staff @ DeadCo", "url": "https://jobs.ashbyhq.com/deadco/x"},       # fetch failed
-    {"title": "Beta - Chief of Staff", "url": "https://jobs.lever.co/beta/u1"},              # location cut
-    {"title": "Chief of Staff", "url": "https://jobs.ashbyhq.com/acme/p3"},                 # unresolved
-    {"title": "Chief of Staff at Gamma • SF", "url": "https://wellfound.com/jobs/1-cos"},   # other host
+    {"title": "Project Coordinator @ DeadCo", "url": "https://jobs.ashbyhq.com/deadco/x"},       # fetch failed
+    {"title": "Beta - Project Coordinator", "url": "https://jobs.lever.co/beta/u1"},              # location cut
+    {"title": "Project Coordinator", "url": "https://jobs.ashbyhq.com/acme/p3"},                 # unresolved
+    {"title": "Project Coordinator at Gamma • SF", "url": "https://wellfound.com/jobs/1-cos"},   # other host
 ]
 
 
@@ -398,7 +398,7 @@ def test_unreadable_pipeline_refuses_and_writes_nothing(tmp_path, capsys, conten
 
 
 def test_drop_pipeline_companies_unreadable_raises(tmp_path):
-    role = {"company": "Gamma", "title": "Chief of Staff", "url": "u", "source": "s"}
+    role = {"company": "Gamma", "title": "Project Coordinator", "url": "u", "source": "s"}
     with pytest.raises(rr.PipelineRefused):
         rr.drop_pipeline_companies([role], tmp_path / "none.md")
 
@@ -416,8 +416,8 @@ def test_writes_only_under_repo_root(tmp_path):
 # ----------------------------------------------------------------------------- newsletter
 
 EDITION = ("Some intro\n"
-           "Chief of Staff, Northwind (Developer Tools, Seed), SF [ https://substack.com/redirect/1 ]\n"
-           "Chief of Staff, Unknownco (Fintech), NYC [ https://substack.com/redirect/2 ]\n")
+           "Project Coordinator, Northwind (Developer Tools, Seed), SF [ https://substack.com/redirect/1 ]\n"
+           "Project Coordinator, Unknownco (Fintech), NYC [ https://substack.com/redirect/2 ]\n")
 
 
 NEWS_CASES = [
@@ -439,7 +439,7 @@ def test_newsletter(tmp_path, files, done, eds, strings, resolved):
     for name, text in files.items():
         (root / "inbox" / name).write_text(text, encoding="utf-8")
     out = rr.newsletter_roles(root, {"last_alirohde_edition": done},
-                              rr.Boards(reader=_reader), {"B": ["chief of staff"]})
+                              rr.Boards(reader=_reader), {"B": ["project coordinator"]})
     summ = out["summary"]
     assert summ["edition_numbers"] == eds and summ["role_strings"] == strings
     assert summ["resolved"] == resolved and summ["unresolved"] == strings - resolved
@@ -495,7 +495,7 @@ def test_plist_shape():
 
 FAMILY_MATCH_CASES = [
     pytest.param("Senior Deployment Strategist", "", "A", id="family-a"),
-    pytest.param("Chief of Staff to the CEO", "", "B", id="family-b"),
+    pytest.param("Project Coordinator to the CEO", "", "B", id="family-b"),
     pytest.param("Office Manager", "B", "B", id="no-match-default"),
     pytest.param("Office Manager", "", "", id="no-match-empty"),
 ]
@@ -503,7 +503,7 @@ FAMILY_MATCH_CASES = [
 
 @pytest.mark.parametrize("title,default,expected", FAMILY_MATCH_CASES)
 def test_family_match(title, default, expected):
-    t = {"A": ["deployment strategist"], "B": ["chief of staff"]}
+    t = {"A": ["deployment strategist"], "B": ["project coordinator"]}
     assert rr.family_match(title, t, default) == expected
 
 
@@ -528,7 +528,7 @@ def test_run_exa(monkeypatch, out, expected):
         seen["cmd"] = cmd
         return _Proc(out)
     monkeypatch.setattr(rr.subprocess, "run", fake_run)
-    q = {"query": "chief of staff job San Francisco", "days": 7, "domains": ["a.com", "b.com"]}
+    q = {"query": "project coordinator job San Francisco", "days": 7, "domains": ["a.com", "b.com"]}
     results, err = rr.run_exa(q, 5, REPO)
     assert results == expected[0]
     assert (err is None) if expected[1] is None else expected[1] in err
@@ -626,12 +626,12 @@ def test_resolve_newsletter_role_paths():
         if (ats, slug) == ("ashby", "acmelabs"):
             return [], [{"reason": "HTTP 404"}]
         if (ats, slug) == ("greenhouse", "acmelabs"):
-            return [{"title": "Chief of Staff", "url": ""},
+            return [{"title": "Project Coordinator", "url": ""},
                     {"title": "Office Manager", "url": "https://gh/1"},
-                    {"title": "Chief of Staff", "url": "https://gh/2"}], []
+                    {"title": "Project Coordinator", "url": "https://gh/2"}], []
         return [], [{"reason": "HTTP 404"}]
     b = rr.Boards(reader=reader)
-    r = rr.resolve_newsletter_role("Chief of Staff", "Acme Labs", b)
+    r = rr.resolve_newsletter_role("Project Coordinator", "Acme Labs", b)
     assert r["url"] == "https://gh/2" and r["ats"] == "greenhouse" and r["board_slug"] == "acmelabs"
     assert rr.resolve_newsletter_role("", "Acme Labs", b) is None
     assert rr.resolve_newsletter_role("Head of Ops", "Acme Labs", b) is None
@@ -649,13 +649,13 @@ LANE_REFUSE_CASES = [
     # a non-blank string; a blank one is found in every title and passes them all
     pytest.param("x-lane-filters: ['']\n", id="blank-item"),
     pytest.param("x-lane-filters: ['   ']\n", id="whitespace-item"),
-    pytest.param("x-lane-filters:\n- chief of staff\n-\n", id="null-item"),
-    pytest.param("x-lane-filters: [chief of staff, 7]\n", id="number-item"),
-    pytest.param("x-lane-filters: [[chief of staff]]\n", id="list-item"),
-    pytest.param("x-lane-filters: [chief of staff]\nx-lane-excludes: ['']\n", id="blank-exclude"),
-    pytest.param("x-lane-filters: [chief of staff]\nx-lane-excludes: [intern, ~]\n",
+    pytest.param("x-lane-filters:\n- project coordinator\n-\n", id="null-item"),
+    pytest.param("x-lane-filters: [project coordinator, 7]\n", id="number-item"),
+    pytest.param("x-lane-filters: [[project coordinator]]\n", id="list-item"),
+    pytest.param("x-lane-filters: [project coordinator]\nx-lane-excludes: ['']\n", id="blank-exclude"),
+    pytest.param("x-lane-filters: [project coordinator]\nx-lane-excludes: [intern, ~]\n",
                  id="null-exclude"),
-    pytest.param(b"x-lane-filters: [chief of staff\xff]\n", id="bad-bytes"),
+    pytest.param(b"x-lane-filters: [project coordinator\xff]\n", id="bad-bytes"),
 ]
 
 
@@ -683,8 +683,8 @@ def test_no_title_filter_refuses_before_any_query(tmp_path, capsys, content):
 def test_lane_filters_reads_includes_and_excludes(tmp_path):
     (tmp_path / "data").mkdir()
     (tmp_path / "data" / "scan-targets.yaml").write_text(
-        "x-lane-filters: [chief of staff]\nx-lane-excludes: [intern]\n", encoding="utf-8")
-    assert rr.lane_filters(tmp_path) == (["chief of staff"], ["intern"])
+        "x-lane-filters: [project coordinator]\nx-lane-excludes: [intern]\n", encoding="utf-8")
+    assert rr.lane_filters(tmp_path) == (["project coordinator"], ["intern"])
 
 
 def test_drop_pipeline_companies_empty(tmp_path):
@@ -698,7 +698,7 @@ def test_run_clean_has_no_query_errors_and_failed_query_named(tmp_path):
     root2 = _root(tmp_path / "b")
     s2, _ = _run(root2, max_queries=2, exa=(lambda q: ([], "Exa HTTP 500"), []))
     assert s2["query_errors"] == ["research: exa ats / deployment strategist: Exa HTTP 500",
-                                  "research: exa ats / solutions lead: Exa HTTP 500"]
+                                  "research: exa ats / support lead: Exa HTTP 500"]
     assert s2["results"] == 0 and s2["unique_postings"] == 0
 
 
@@ -814,12 +814,12 @@ def test_script_entry_from_another_directory(tmp_path):
 def test_resolve_newsletter_role_skips_failed_board_and_empty_title():
     def reader(ats, slug):
         if ats == "ashby":   # a failed read that still returned rows must not be used
-            return [{"title": "Chief of Staff", "url": "https://bad/1"}], [{"reason": "HTTP 500"}]
+            return [{"title": "Project Coordinator", "url": "https://bad/1"}], [{"reason": "HTTP 500"}]
         if ats == "greenhouse":
             return [{"title": "", "url": "https://gh/empty"}], []
         return [], [{"reason": "HTTP 404"}]
     b = rr.Boards(reader=reader)
-    assert rr.resolve_newsletter_role("Chief of Staff", "Acme", b) is None
+    assert rr.resolve_newsletter_role("Project Coordinator", "Acme", b) is None
     assert rr.resolve_newsletter_role("", "Acme", b) is None
 
 
@@ -890,7 +890,7 @@ def test_pipeline_bad_bytes_refuses(tmp_path, capsys):
 
 def test_goals_bad_bytes_is_no_titles(tmp_path, capsys):
     root = _root(tmp_path)
-    (root / "data" / "goals.md").write_bytes(b"- **Family A \xff** Chief of Staff\n")
+    (root / "data" / "goals.md").write_bytes(b"- **Family A \xff** Project Coordinator\n")
     assert rr.main(["--today", "2026-12-09", "--repo-root", str(root)]) == 1
     assert "no Family A/B titles" in capsys.readouterr().err
 
@@ -903,7 +903,7 @@ def test_newsletter_scope_names_unparsed_lines_apart(tmp_path):
     (root / "inbox" / "20261209-1-alirohdejobs-edition-281-ali-rohde-jobs.md").write_text(
         EDITION + "Mastodon. [ https://substack.com/redirect/3 ]\n", encoding="utf-8")
     out = rr.newsletter_roles(root, {"last_alirohde_edition": 0},
-                              rr.Boards(reader=_reader), {"B": ["chief of staff"]})
+                              rr.Boards(reader=_reader), {"B": ["project coordinator"]})
     summ = out["summary"]
     assert (summ["role_strings"], summ["resolved"], summ["unparsed"]) == (3, 1, 1)
     assert summ["unresolved"] == 2
@@ -918,19 +918,19 @@ def test_newsletter_scope_names_unparsed_lines_apart(tmp_path):
 # Codex r4 F1 and Fable r4 F3: a non-list or empty excludes value, or an item that
 # normalizes to nothing (punctuation only), refuses instead of changing the filter.
 LANE_REFUSE_R5 = [
-    pytest.param("x-lane-filters: [chief of staff]\nx-lane-excludes: 7\n", id="excludes-number"),
-    pytest.param("x-lane-filters: [chief of staff]\nx-lane-excludes: notalist\n",
+    pytest.param("x-lane-filters: [project coordinator]\nx-lane-excludes: 7\n", id="excludes-number"),
+    pytest.param("x-lane-filters: [project coordinator]\nx-lane-excludes: notalist\n",
                  id="excludes-string"),
-    pytest.param("x-lane-filters: [chief of staff]\nx-lane-excludes: {a: b}\n",
+    pytest.param("x-lane-filters: [project coordinator]\nx-lane-excludes: {a: b}\n",
                  id="excludes-mapping"),
-    pytest.param("x-lane-filters: [chief of staff]\nx-lane-excludes:\n", id="excludes-left-empty"),
-    pytest.param("x-lane-filters: [chief of staff]\nx-lane-excludes: []\n", id="excludes-empty-list"),
+    pytest.param("x-lane-filters: [project coordinator]\nx-lane-excludes:\n", id="excludes-left-empty"),
+    pytest.param("x-lane-filters: [project coordinator]\nx-lane-excludes: []\n", id="excludes-empty-list"),
     pytest.param("x-lane-filters: ['-']\n", id="filter-hyphen"),
-    pytest.param("x-lane-filters: [chief of staff, '...']\n", id="filter-dots"),
+    pytest.param("x-lane-filters: [project coordinator, '...']\n", id="filter-dots"),
     pytest.param("x-lane-filters: ['/ ,']\n", id="filter-mixed-punct"),
-    pytest.param("x-lane-filters: [chief of staff]\nx-lane-excludes: [intern, '--']\n",
+    pytest.param("x-lane-filters: [project coordinator]\nx-lane-excludes: [intern, '--']\n",
                  id="exclude-dashes"),
-    pytest.param("x-lane-filters: [chief of staff]\nx-lane-excludes: ['—']\n",
+    pytest.param("x-lane-filters: [project coordinator]\nx-lane-excludes: ['—']\n",
                  id="exclude-em-dash"),
 ]
 
@@ -951,10 +951,10 @@ def test_r5_lane_filter_shapes_refuse_before_any_query(tmp_path, capsys, content
 
 
 LANE_OK_R5 = [
-    pytest.param("x-lane-filters: [chief of staff]\n", (["chief of staff"], []),
+    pytest.param("x-lane-filters: [project coordinator]\n", (["project coordinator"], []),
                  id="excludes-key-absent"),
-    pytest.param("x-lane-filters: [chief of staff, 'R&D ops']\nx-lane-excludes: [intern]\n",
-                 (["chief of staff", "R&D ops"], ["intern"]), id="ampersand-is-a-word"),
+    pytest.param("x-lane-filters: [project coordinator, 'R&D ops']\nx-lane-excludes: [intern]\n",
+                 (["project coordinator", "R&D ops"], ["intern"]), id="ampersand-is-a-word"),
     pytest.param("x-lane-filters: ['c.o.s.']\nx-lane-excludes: ['- intern -']\n",
                  (["c.o.s."], ["- intern -"]), id="punct-around-letters"),
 ]

@@ -41,6 +41,13 @@ The model being scored does not get to score itself.
 CLI:
   frame_write.py set    --frame <path> --expect-version N --field k=v [--field k=v ...]
   frame_write.py patch  --frame <path> --expect-version N --json <file|->
+
+  Any value holding `$` goes by --json from a QUOTED heredoc, never by --field:
+    frame_write.py patch --frame <path> --expect-version N --json - <<'EOF'
+    {"closure": "a budget of $40K-$90K a year"}
+    EOF
+  Inside double quotes the shell expands "$40K-$90K" to "K-K" and "$0" to "/bin/zsh"
+  before this script runs; those expanded spellings are refused.
   frame_write.py lock   --frame <path> --expect-version N --will-be-probed "<text>"
   frame_write.py append --frame <path> --expect-version N --list proposals --json <file|->
   frame_write.py answers-metrics --answers <path>          # derived metrics, read-only
@@ -82,6 +89,68 @@ REPO = Path(__file__).resolve().parents[1]
 # suite, which writes to pytest tmp dirs, able to run at all).
 CANONICAL_DIR = "output"
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
+
+# SHELL EXPANSION. A value typed inside double quotes on the command line reaches this
+# script AFTER the shell expanded every `$`: "$40K-$90K" arrives as "K-K" (zsh reads
+# every digit after `$` as one parameter number, so $40 and $90 are empty), "$0" as "/bin/zsh" (or "-zsh" in a login shell), "$SHELL" as "/bin/zsh". The
+# writer is the first place the damage is visible, so it refuses here. Values damaged
+# this way have reached stored frames before.
+# The spellings are the EXPANDED results only; the literal "$40K-$90K", "$0" and
+# "$SHELL" pass. Replayed over every stored frame before wiring: the only matches were
+# values already known to be damaged.
+# This is the single definition; nothing else in tools/ carries a copy.
+SHELL_EXPANSION_RE = re.compile(
+    r"(?<![\w$])K-K(?![\w-])"                         # "$40K-$90K"
+    r"|(?<![\w/.-])/bin/(?:zsh|bash)(?![\w/-])"       # "$0", "$SHELL" non-interactive
+    r"|(?<![\w/-])-(?:zsh|bash)(?![\w-])"             # "$0" in a login shell
+)
+
+
+def refuse_shell_expansion(label: str, value) -> None:
+    """Refuse caller input in which the shell already expanded a `$`.
+
+    Walks every string leaf of `value` (a str, or parsed JSON). Checks the CALLER'S
+    INPUT only, never the stored frame, so an older damaged value cannot block the
+    write that repairs it.
+    """
+    def walk(v, where):
+        if isinstance(v, str):
+            m = SHELL_EXPANSION_RE.search(v)
+            if m:
+                die(f"REFUSED: {where} contains {m.group(0)!r}, which is what the shell "
+                    "leaves after expanding a `$` (\"$40K-$90K\" -> \"K-K\", \"$0\" -> "
+                    "\"/bin/zsh\"). Pass the value by --json file written from a quoted "
+                    "heredoc (<<'EOF') so the shell does not touch it. Nothing was written.",
+                    field=where, match=m.group(0))
+        elif isinstance(v, dict):
+            for k, x in v.items():
+                walk(x, f"{where}.{k}")
+        elif isinstance(v, list):
+            for i, x in enumerate(v):
+                walk(x, f"{where}[{i}]")
+    walk(value, label)
+
+
+# Caller arguments the shell-expansion check does NOT read, each with its reason.
+# Every other string argument is checked after parsing, so a flag added later is
+# covered without being wired by hand (round 1 found three that were missed when the
+# check was a list of call sites). A test fails if a new flag is neither checked nor
+# named here.
+SHELL_CHECK_EXEMPT = {
+    "--frame": "a file path, opened, never written into the frame as a value",
+    "--answers": "a file path, opened, never written into the frame as a value",
+    "--json": "a file path or -; the parsed payload is walked leaf by leaf instead",
+    "--field": "k=v pairs; each value is checked under its own key in `set`",
+}
+
+
+def refuse_shell_expansion_in_args(a) -> None:
+    """Check every string argument of the parsed CLI call except the exempt ones."""
+    exempt = {f[2:].replace("-", "_") for f in SHELL_CHECK_EXEMPT}
+    for name, value in sorted(vars(a).items()):
+        if name == "cmd" or name in exempt or not isinstance(value, (str, list)):
+            continue
+        refuse_shell_expansion("--" + name.replace("_", "-"), value)
 
 
 def enforce_canonical_location(frame_path: Path) -> None:
@@ -145,6 +214,12 @@ DERIVED_FIELDS = {
     # `unlocks` is the record of every write made to a locked frame. Written only by
     # --unlock, so the reason cannot be authored or erased by a caller.
     "unlocks",
+    # `delivery` is written only by record-delivery (frame-schema.yaml: class derived).
+    # Missing until 2026-11-06 (finding 144.F1): `set`/`patch` could rewrite or delete it,
+    # and `lock` refuses only when current.delivery is a dict, so deleting it re-opened a
+    # post-room prediction. tests/scripts/test_frame_write.py pins every subcommand-owned
+    # field here.
+    "delivery",
 }
 
 
@@ -833,6 +908,7 @@ def main(argv=None):
     p_s.add_argument("--frame", required=True)
 
     a = ap.parse_args(argv)
+    refuse_shell_expansion_in_args(a)
 
     # Location gate: runs for EVERY subcommand that names a frame, before any read or
     # write, so a non-canonical path cannot be created, mutated, or even shown.
@@ -868,6 +944,7 @@ def main(argv=None):
             if "=" not in f:
                 die(f"--field must be k=v, got {f!r}")
             k, v = f.split("=", 1)
+            refuse_shell_expansion(k, v)
             if k.split(".")[0] in DERIVED_FIELDS:
                 die(f"`{k}` is DERIVED and cannot be set by a caller. "
                     "The model being scored does not get to score itself.")
@@ -881,6 +958,8 @@ def main(argv=None):
             die(f"--json did not parse: {exc}")
         if not isinstance(payload, dict):
             die("patch payload must be an object")
+        for k, v in payload.items():
+            refuse_shell_expansion(k, v)
         # Compare on the DOTTED ROOT, exactly as `set` does. An exact-key test let
         # {"checks_fired.F5": ...} straight past the guard, because set_dotted then
         # nests it under the derived field regardless. It happened to be caught
@@ -929,11 +1008,24 @@ def main(argv=None):
             die(f"--delivered-version {a.delivered_version} is ahead of the current "
                 f"version {current.get('version')}; a version that does not exist yet "
                 "cannot have shipped")
+        prior = current.get("delivery")
+        # A SECOND RECORD MOVES THE CUT (finding 146.F4). It is allowed only as a stated
+        # correction: --retrospective with a basis. Every earlier record is kept, in order,
+        # in delivery.history (Codex 938.F3: one `replaced` snapshot loses the first record
+        # on the third correction).
+        if isinstance(prior, dict) and not a.retrospective:
+            die(f"REFUSED: a delivery is already recorded (version {prior.get('version')} "
+                f"at {prior.get('at')}). Re-recording moves the pre/post-delivery cut; pass "
+                "--retrospective with --basis to correct it. Nothing was written.")
         delivery = {"version": a.delivered_version, "at": a.at}
         if a.basis.strip():
             delivery["basis"] = a.basis.strip()
         if a.retrospective:
             delivery["retrospective"] = True
+        if isinstance(prior, dict):
+            history = list(prior.get("history") or [])
+            history.append({k: v for k, v in prior.items() if k != "history"})
+            delivery["history"] = history
         new["delivery"] = delivery
 
     elif a.cmd == "append":
@@ -942,6 +1034,7 @@ def main(argv=None):
             item = json.loads(raw)
         except Exception as exc:
             die(f"--json did not parse: {exc}")
+        refuse_shell_expansion(a.list, item)
         cur = new.get(a.list)
         if cur is None:
             cur = []
