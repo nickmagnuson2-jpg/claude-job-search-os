@@ -17,10 +17,14 @@ FOUR STAGES, each a subcommand, each writing JSONL and printing a JSON summary:
              under the minimum length the API reuses (review finding 10). NO MODEL CALL HERE.
   parse      Batch results -> candidate records. Each record gets provenance from the message
              row (session, line, uuid, date) and source_rank. A record whose source_span is not
-             a literal substring of its message, or whose value shares no word with that span,
-             is REJECTED and counted, never repaired: the span is the only check that the
-             model did not invent the fact. NONE and SENSITIVE records carry no fact and skip
-             both checks (SENSITIVE is blanked on output).
+             a literal substring of its message, or whose value has a word (other than a short
+             list of function words) missing from that span, or no such word at all, is
+             REJECTED and counted, never repaired: the span is the only check that the model
+             did not invent the fact. The check is word containment, not their order: a
+             span holding the value's words in another order, or a negation in the quote
+             that the value drops, still passes (Fable r3 F2, an owner question).
+             NONE and SENSITIVE records carry no fact and skip both checks (both are
+             blanked on output).
   score      Candidates vs a gold set: precision, recall, F1, with the matcher written out.
 
 WHAT STAYS WITH THE CALLER: which transcript folders, the date window, the model, the output
@@ -68,7 +72,9 @@ type (one of: """ + ", ".join(TYPES) + """),
 subject, attribute, value (plain words; keep names, numbers and titles verbatim),
 form (only if the message gives more than one correct wording or says which wording suits
 which audience; else ""), source_span (the shortest EXACT substring of the message that
-supports the record), valid_from (YYYY-MM-DD the fact starts to hold if stated; else the
+supports the record; every word of value except words like "the", "of", "a" must appear in
+source_span, so copy the value from it and do not paraphrase: a record that breaks this is
+discarded), valid_from (YYYY-MM-DD the fact starts to hold if stated; else the
 message date), supersedes (what earlier statement it replaces, if the message says so; else "").
 
 Therapy, family relationships, health or mental health: return type SENSITIVE with every other
@@ -166,8 +172,11 @@ def check_record(rec, msg_text: str) -> str | None:
         return "span_not_in_message"
     if not str(rec.get("value") or "").strip():
         return "empty_value"
-    if not (_words(rec.get("value")) & _words(span)) - _STOPWORDS:
-        return "value_not_in_span"   # the quote must support the value, not only exist
+    need = _words(rec.get("value")) - _STOPWORDS
+    if not need:
+        return "value_has_no_content_word"   # only function words or punctuation: uncheckable
+    if not need <= _words(span):
+        return "value_not_in_span"   # every content word of the value must be in the quote
     return None
 
 
@@ -190,8 +199,10 @@ def candidates_from(results: list[dict], messages: dict[str, dict]) -> tuple[lis
         if reply.get("stop_reason") == "max_tokens":
             counts["truncated_reply"] += 1     # re-request with a larger --max-tokens
             continue
-        content = reply.get("content") or []
-        text = "".join(b.get("text", "") for b in content if isinstance(b, dict))
+        content = reply.get("content")
+        blocks = content if isinstance(content, list) else []
+        text = "".join(t for b in blocks if isinstance(b, dict)
+                       for t in [b.get("text")] if isinstance(t, str))   # Codex r3 F1
         recs = parse_model_text(text)
         if recs is None:
             counts["unparseable_reply"] += 1
@@ -204,8 +215,8 @@ def candidates_from(results: list[dict], messages: dict[str, dict]) -> tuple[lis
                 counts["rejected_" + why] += 1
                 continue
             row = {k: (rec.get(k) or "") for k in FIELDS}
-            if row["type"] == "SENSITIVE":
-                row = {"type": "SENSITIVE", **{k: "" for k in FIELDS if k != "type"}}
+            if row["type"] in UNSCORED:        # NONE and SENSITIVE carry no fact: blank
+                row = {"type": row["type"], **{k: "" for k in FIELDS if k != "type"}}
             elif not row["valid_from"]:
                 row["valid_from"] = msg["date"]
             row.update({"mid": mid, "session": msg["session"], "line": msg["line"],
@@ -217,15 +228,22 @@ def candidates_from(results: list[dict], messages: dict[str, dict]) -> tuple[lis
 
 # ---------------------------------------------------------------- score
 
+# Words a value may hold without the quote holding them. Owner ruling 2026-12-17 ("all content
+# words"): every OTHER word of the value must be in source_span, so this list only ever excuses
+# a word, and a word missing from it is checked, never let through. Negations (no, not) are left
+# out on purpose, so a negation in the value must be quoted. A negation in the quote that the
+# value drops is NOT checked (Fable r3 F2/F3; see the module docstring).
 _STOPWORDS = frozenset((
-    "a", "an", "and", "as", "at", "be", "by", "for", "from", "i", "in", "is", "it", "my", "no",
-    "not", "of", "on", "or", "that", "the", "this", "to", "was", "we", "with"))
+    "a", "an", "and", "as", "at", "be", "by", "for", "from", "i", "in", "is", "it", "my",
+    "of", "on", "or", "that", "the", "this", "to", "was", "we", "with"))
 
 
 def _words(s) -> set:
-    """Lowercased words in any script, for the value-in-span check. Scoring keeps _tok, so
-    figures stay comparable with earlier runs."""
-    return set(re.findall(r"[^\W_]+|\$", str(s or "").lower()))
+    """Lowercased words in any script, for the value-in-span check. No "$" token: a bare "$"
+    matched any other dollar amount (Fable r2 F2). A figure is ONE word with its commas,
+    points, unit letters and "%" (150,000 | 1.5 | 150k | 20%), so $10 is not supported by
+    $10,000 (Fable r3 F1). Scoring keeps _tok, so figures stay comparable with earlier runs."""
+    return set(re.findall(r"\d(?:[\d,.]*\d)?[^\W\d_]*%?|[^\W_]+", str(s or "").lower()))
 
 
 def _tok(s) -> set:

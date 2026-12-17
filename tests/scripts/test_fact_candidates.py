@@ -206,8 +206,8 @@ def test_score_refuses_rows_without_mid():
 
 def test_bad_field_type_does_not_abort_the_batch():
     reply = json.dumps([{"type": "ruling", "source_span": 7, "value": "v"},
-                        {"type": "ruling", "subject": "s", "attribute": "a", "value": "no em dashes",
-                         "source_span": "Never use em dashes"}])
+                        {"type": "ruling", "subject": "s", "attribute": "a",
+                         "value": "never use em dashes", "source_span": "Never use em dashes"}])
     cands, counts = fc.candidates_from([_result(MSG["mid"], reply)], {MSG["mid"]: MSG})
     assert len(cands) == 1 and counts["rejected_bad_field_type"] == 1
 
@@ -224,8 +224,8 @@ def test_sensitive_is_out_of_both_denominators_and_counted():
 
 
 def test_null_optional_fields_are_accepted():
-    rec = {"type": "ruling", "subject": "s", "attribute": "a", "value": "no em dashes", "form": None,
-           "supersedes": None, "valid_from": None, "source_span": "Never use em dashes"}
+    rec = {"type": "ruling", "subject": "s", "attribute": "a", "value": "never use em dashes",
+           "form": None, "supersedes": None, "valid_from": None, "source_span": "Never use em dashes"}
     assert fc.check_record(rec, MSG["text"]) is None
 
 
@@ -233,8 +233,8 @@ def test_custom_id_meets_the_batch_pattern_and_parse_maps_it_back():
     import re
     req = fc.build_request(MSG, "m")
     assert re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", req["custom_id"])
-    reply = json.dumps([{"type": "ruling", "subject": "s", "attribute": "a", "value": "no em dashes",
-                         "source_span": "Never use em dashes"}])
+    reply = json.dumps([{"type": "ruling", "subject": "s", "attribute": "a",
+                         "value": "never use em dashes", "source_span": "Never use em dashes"}])
     cands, _ = fc.candidates_from([_result(req["custom_id"], reply)], {MSG["mid"]: MSG})
     assert cands[0]["mid"] == MSG["mid"]
 
@@ -323,7 +323,7 @@ def test_a_reply_cut_off_at_the_cap_is_counted_as_truncated():
 
 
 def test_cli_parse_then_score(tmp_path, capsys):
-    good = {"type": "ruling", "subject": "s", "attribute": "a", "value": "no em dashes",
+    good = {"type": "ruling", "subject": "s", "attribute": "a", "value": "never use em dashes",
             "source_span": "Never use em dashes"}
     msgs = _jsonl(tmp_path / "m.jsonl", [MSG])
     res = _jsonl(tmp_path / "res.jsonl", [_result(MSG["mid"], json.dumps([good, "junk"]))])
@@ -377,7 +377,7 @@ def test_two_mids_on_one_custom_id_are_refused():
 
 
 def test_a_stated_valid_from_is_kept_and_sensitive_gets_no_date():
-    recs = [{"type": "ruling", "subject": "s", "attribute": "a", "value": "no em dashes",
+    recs = [{"type": "ruling", "subject": "s", "attribute": "a", "value": "never use em dashes",
              "valid_from": "2025-05-05", "source_span": "Never use em dashes"}, {"type": "NONE"}]
     cands, counts = fc.candidates_from([_result(MSG["mid"], json.dumps(recs))], {MSG["mid"]: MSG})
     assert cands[0]["valid_from"] == "2025-05-05"
@@ -588,7 +588,8 @@ def test_the_shared_machine_prefixes_come_from_extract_decisions():
     extras stay here."""
     import extract_decisions as ed
     assert set(ed.NOISE_PREFIXES) <= set(fc.MACHINE_PREFIX)
-    assert set(fc.MACHINE_PREFIX) - set(ed.NOISE_PREFIXES) == set(fc.EXTRA_MACHINE_PREFIX)
+    assert set(fc.MACHINE_PREFIX) - set(ed.NOISE_PREFIXES) == (set(fc.EXTRA_MACHINE_PREFIX)
+                                                               - set(ed.NOISE_PREFIXES))
     for p in ed.NOISE_PREFIXES:
         if fc.clean_text(p + " body"):       # command envelopes are emptied before the test
             assert fc.is_operator_typed(_rec(p + " long enough body text")) is False
@@ -655,3 +656,109 @@ def test_a_row_with_an_unknown_type_is_an_error(bad):
 def test_the_docstring_says_none_and_sensitive_skip_the_span_check():
     """Fable r1 F6: the docstring stated a rejection rule that NONE and SENSITIVE skip."""
     assert "NONE and SENSITIVE" in fc.__doc__
+
+
+# ---------------------------------------------------------------- review round 2: all content words
+# Owner ruling 2026-12-17 (Codex r2 F1, a repeat of Fable r1 F8): every non-stopword word of the
+# value must appear in the quote, so a missing stopword can no longer let a value through.
+
+def _rule(value, span):
+    return {"type": "ruling", "subject": "s", "attribute": "a", "value": value,
+            "source_span": span}
+
+
+@pytest.mark.parametrize("value,span", [
+    ("you 2020", "you the start"),          # Codex r2 F1, verbatim
+    ("are 2020", "are the start"),          # Fable r2 F5
+    ("you the start 2020", "you the start"),
+    ("Senior Analyst", "was Analyst"),      # one word supported, one invented
+])
+def test_every_content_word_of_the_value_must_be_quoted(value, span):
+    assert fc.check_record(_rule(value, span), f"It began {span}.") == "value_not_in_span"
+
+
+@pytest.mark.parametrize("value,span", [
+    ("you the start", "you the start"),
+    ("the Analyst", "was Analyst"),         # a stopword in the value need not be quoted
+    ("ANALYST", "was Analyst"),             # case is ignored
+])
+def test_a_value_whose_content_words_are_all_quoted_is_kept(value, span):
+    assert fc.check_record(_rule(value, span), f"It began {span}.") is None
+
+
+@pytest.mark.parametrize("value,span,why", [
+    ("$200,000", "$150k", "value_not_in_span"),          # Fable r2 F2, verbatim
+    ("$5", "$50 a month", "value_not_in_span"),
+    ("$", "$150k", "value_has_no_content_word"),
+    # Fable r3 F1: a comma or point split one number into digit groups that matched another
+    ("$10", "$10,000", "value_not_in_span"),
+    ("$150,000", "$150,000,000", "value_not_in_span"),
+    ("$1,500", "$1,500,000", "value_not_in_span"),
+    ("$200,000", "$200 for 1,000 units", "value_not_in_span"),
+    ("20%", "20 people", "value_not_in_span"),
+    ("$150", "$150k", "value_not_in_span"),
+    ("1.5", "1.55 years", "value_not_in_span"),
+])
+def test_a_figure_is_supported_only_by_the_same_figure(value, span, why):
+    assert fc.check_record(_rule(value, span), f"Pay is {span}.") == why
+
+
+@pytest.mark.parametrize("value,span", [
+    ("$150,000", "$150,000 base"), ("150k", "$150k a year"), ("20%", "about 20%."),
+    ("1.5 years", "for 1.5 years."), ("2019-2023", "from 2019-2023"),
+])
+def test_a_quoted_figure_is_kept(value, span):
+    assert fc.check_record(_rule(value, span), f"Pay is {span}") is None
+
+
+@pytest.mark.parametrize("value", ["the", "of the", "$", "--", "...", "it is"])
+def test_a_value_with_no_content_word_is_rejected(value):
+    """Decision: a value of only stopwords or punctuation states nothing the quote can be
+    checked against, so it is rejected and counted under its own reason."""
+    rec = _rule(value, "the start")
+    assert fc.check_record(rec, "It began the start.") == "value_has_no_content_word"
+    _, counts = fc.candidates_from([_result(MSG["mid"], json.dumps([_rule(value, "Analyst")]))],
+                                   {MSG["mid"]: MSG})
+    assert counts == {"rejected_value_has_no_content_word": 1}
+
+
+@pytest.mark.parametrize("neg", ["not", "no"])
+def test_a_negation_in_the_value_must_be_quoted(neg):
+    """A negation reverses a fact, so it cannot be excused as a function word."""
+    assert fc.check_record(_rule(f"{neg} remote", "fully remote"),
+                           "It is fully remote.") == "value_not_in_span"
+    assert fc.check_record(_rule(f"{neg} remote", f"{neg} remote"),
+                           f"It is {neg} remote.") is None
+
+
+def test_the_prompt_tells_the_model_the_value_is_copied_from_the_quote():
+    """Owner ruling 2026-12-17 and Fable r2 F4: the model is judged by this rule, so it is
+    told it."""
+    text = " ".join(fc.INSTRUCTIONS.split())
+    assert "every word of value" in text and "must appear in source_span" in text
+    assert "do not paraphrase" in text
+
+
+def test_a_none_record_is_written_blank():
+    """Fable r2 F6: NONE skipped the field-type check, then its raw fields were written."""
+    reply = json.dumps([{"type": "NONE", "value": {"x": 1}, "source_span": 5}])
+    cands, _ = fc.candidates_from([_result(MSG["mid"], reply)], {MSG["mid"]: MSG})
+    assert [{k: c[k] for k in fc.FIELDS} for c in cands] == [
+        {"type": "NONE", **{k: "" for k in fc.FIELDS if k != "type"}}]
+
+
+@pytest.mark.parametrize("content", [
+    [{"type": "text", "text": None}], [{"type": "text", "text": 7}], "not a list", 7,
+])
+def test_a_malformed_reply_body_is_counted_not_fatal(content):
+    """Codex r3 F1: a null text block raised TypeError and aborted the whole parse."""
+    res = {"custom_id": fc.custom_id(MSG["mid"]), "result": {"type": "succeeded",
+           "message": {"content": content}}}
+    assert fc.candidates_from([res], {MSG["mid"]: MSG}) == ([], {"unparseable_reply": 1})
+
+
+def test_the_docstring_says_the_check_is_word_containment_not_order():
+    """Fable r3 F2: the span may hold the value's words in another order, or a negation the
+    value drops, and nothing said so. Documented; a stricter check is an owner decision."""
+    doc = " ".join(fc.__doc__.split())
+    assert "not their order" in doc and "negation in the quote" in doc
