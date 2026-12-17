@@ -47,18 +47,45 @@ PEOPLE_STEP_TABLE = [
     ("scan-contacts records a slow task as pending", SCAN, r"contact_email_write\.py record[\s\S]{0,400}--pending"),
     # scan-contacts can run before /apply made the folder; the recorder refuses a missing one.
     ("scan-contacts creates the record folder", SCAN, r"mkdir -p output/<slug>"),
+    # cold-outreach looks up a missing TO: address the same way (2026-12-15 Codex review F1, F2).
+    ("cold-outreach calls the recorder", COLD, r"contact_email_write\.py args"),
+    ("cold-outreach records", COLD, r"contact_email_write\.py record"),
+    ("cold-outreach calls run_subroutine_direct", COLD, r"`run_subroutine_direct`"),
+    ("cold-outreach records a slow task as pending", COLD, r"contact_email_write\.py record[\s\S]{0,400}--pending"),
+    ("cold-outreach may call run_subroutine_direct", COLD,
+     r"allowed-tools:.*mcp__claude_ai_Clay__run_subroutine_direct"),
+    ("cold-outreach may poll the task", COLD, r"allowed-tools:.*mcp__claude_ai_Clay__get-task-context"),
+    ("cold-outreach may run the recorder", COLD,
+     r"allowed-tools:.*Bash\(PYTHONIOENCODING=utf-8 python3 tools/contact_email_write\.py:\*\)"),
 ]
 
 
 OLD_CALL_TABLE = [
     ("apply", APPLY),
     ("scan-contacts", SCAN),
+    ("cold-outreach", COLD),
 ]
 
 
 @pytest.mark.parametrize("label,path", OLD_CALL_TABLE, ids=[r[0] for r in OLD_CALL_TABLE])
 def test_no_instruction_to_pass_the_object_to_run_subroutine(label, path):
     assert not re.search(r"to `run_subroutine` unchanged", text(path))
+    assert not re.search(r"then `run_subroutine` Work Email", text(path))
+
+
+def test_cold_outreach_settles_the_address_before_staging():
+    """The TO: lookup runs before the draft is staged, and a later address restages it.
+
+    Codex review 2026-12-15 F3: a check placed after staging let open_draft.py read the earlier
+    blank or generic TO: line.
+    """
+    s = text(COLD)
+    address = s.find("**Before staging: the `TO:` address")
+    stage = s.find("**1. Stage the draft.**")
+    assert address != -1 and stage != -1, "cold-outreach lacks the address step or the stage step"
+    assert address < stage, "the TO: address step must come before the draft is staged"
+    step = s[address:stage]
+    assert re.search(r"restage[\s\S]{0,200}marker", step), "the address step must restage and refresh the marker"
 
 
 @pytest.mark.parametrize("label,path,pattern", PEOPLE_STEP_TABLE, ids=[r[0] for r in PEOPLE_STEP_TABLE])
