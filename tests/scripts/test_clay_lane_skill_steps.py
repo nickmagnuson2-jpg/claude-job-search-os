@@ -1,6 +1,6 @@
 """The people steps call the tools, not a copy of their contents.
 
-/apply and /scan-contacts get hiring-side emails only through tools/contact_email_write.py (the
+/apply, /scan-contacts and /cold-outreach get emails only through tools/contact_email_write.py (the
 Clay Work Email waterfall or a self-published address), at most 3 lookups per role, and never
 from a domain pattern; every Outreach Brief carries warm_path.py's output. The subroutine id lives
 only in the tool's constant, so a skill cannot drift from it.
@@ -55,6 +55,14 @@ PEOPLE_STEP_TABLE = [
     ("cold-outreach may call run_subroutine_direct", COLD,
      r"allowed-tools:.*mcp__claude_ai_Clay__run_subroutine_direct"),
     ("cold-outreach may poll the task", COLD, r"allowed-tools:.*mcp__claude_ai_Clay__get-task-context"),
+    # Round 1 review 2026-12-17 (Codex F1, F2; Fable F1, F2).
+    ("cold-outreach records a self-published address with it", COLD,
+     r"--email <address> --self-published <URL>"),
+    ("cold-outreach creates the record folder", COLD, r"mkdir -p output/<company-slug>"),
+    ("cold-outreach may create the record folder", COLD, r"allowed-tools:.*Bash\(mkdir -p output/\*\)"),
+    ("cold-outreach re-polls a pending task before opening", COLD,
+     r"--pending[\s\S]{0,600}poll[\s\S]{0,200}once more[\s\S]{0,300}open_draft\.py"),
+    ("cold-outreach reads an earlier lookup first", COLD, r"contact-emails\.jsonl"),
     ("cold-outreach may run the recorder", COLD,
      r"allowed-tools:.*Bash\(PYTHONIOENCODING=utf-8 python3 tools/contact_email_write\.py:\*\)"),
 ]
