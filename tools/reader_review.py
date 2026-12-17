@@ -93,6 +93,38 @@ def html_to_lines(dom: str) -> list[str]:
     return [ln for ln in lines if ln and ln != "|"]
 
 
+def deck_titles(doc: Path) -> list[str]:
+    """The deck's ledes in page order, read by check_deck_craft's own parser (the one
+    reader of decks), so this cold read sees exactly the titles the craft gate sees."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from check_deck_craft import parse_deck, _ledes
+    slides, _ = parse_deck(doc.read_text(encoding="utf-8"))
+    return [t for s in slides for t in _ledes(s)]
+
+
+TITLES_ONLY_LABEL = ("TITLES-ONLY COLD READ (deck-rubric E1, the ledes test). It saw the"
+                     " titles and nothing else, so it is NOT evidence about the pages (E7).")
+
+
+def build_titles_target(titles_path: str, reader: str, purpose: str) -> str:
+    """The titles-only prompt: does the title sequence ALONE answer the brief?"""
+    return (
+        f"{TITLES_ONLY_LABEL}\n"
+        f"Read ONLY {titles_path}: the deck's page titles, numbered in order. You have no"
+        f" page content, no images and no talk track, and must not guess what the pages"
+        f" show. Do not read anything under data/.\n"
+        f"THE READER: {reader}.\n"
+        f"WHAT THE READER NEEDS FROM IT (the brief): {purpose}.\n"
+        f"T1 ANSWERS: for each thing the brief asks, name the title number that answers it"
+        f" with a finding and a number, or write NONE.\n"
+        f"T2 STORY: read top to bottom, does the sequence state a recommendation first and"
+        f" support it? Name each title that is a label or a topic rather than a claim.\n"
+        f"T3 UNITS: list each figure in the titles with its unit; flag any title whose"
+        f" figure is in a different unit or time basis from the brief's.\n"
+        f"Start your report with this line, verbatim: {TITLES_ONLY_LABEL}"
+    )
+
+
 def build_target(text_path: str, reader: str, purpose: str, protect: str,
                  source_dir: str = "") -> str:
     """The three-question review prompt. Q3 is skipped explicitly when nothing is protected."""
@@ -634,6 +666,8 @@ def main(argv=None) -> int:
     ap.add_argument("--known-errors", default="")
     ap.add_argument("--repo-root", default=str(REPO_ROOT))
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--titles-only", action="store_true",
+                    help="E1 cold read: send only the deck's titles, never the pages")
     ap.add_argument("--panel", action="store_true",
                     help="panel mode: 3 to 5 real decision-maker seats, each reviewing in "
                          "isolation; problems named by 2+ seats are reported first")
@@ -672,11 +706,26 @@ def main(argv=None) -> int:
     models = [m.strip() for m in a.models.split(",") if m.strip()]
     slug = a.slug or _slugify(doc.stem)
     stamp = dt.date.today().strftime("%m%d%y")
-    out_dir = repo / "output" / "analysis" / "reader-review-inputs" / f"{stamp}-{slug}"
-    text_path, images = render(doc, out_dir)
     rel = lambda p: str(Path(p).resolve().relative_to(repo))  # noqa: E731
+    if a.titles_only:
+        titles = deck_titles(doc)
+        if not titles:
+            print("reader_review: --titles-only found no lede on any page", file=sys.stderr)
+            return 2
+        slug = slug + "-titles"
+        out_dir = repo / "output" / "analysis" / "reader-review-inputs" / f"{stamp}-{slug}"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        text_path = out_dir / "titles.txt"
+        text_path.write_text("".join(f"{i}. {t}\n" for i, t in enumerate(titles, 1)),
+                             encoding="utf-8")
+        images, a.source_dir = [], ""
+        target = build_titles_target(rel(text_path), a.reader, a.purpose)
+    else:
+        out_dir = repo / "output" / "analysis" / "reader-review-inputs" / f"{stamp}-{slug}"
+        text_path, images = render(doc, out_dir)
     source_paths = sorted(rel(p) for p in (repo / a.source_dir).glob("*.md")) if a.source_dir else []
-    target = build_target(rel(text_path), a.reader, a.purpose, a.protect, a.source_dir)
+    if not a.titles_only:
+        target = build_target(rel(text_path), a.reader, a.purpose, a.protect, a.source_dir)
     report_for = lambda m: f"output/analysis/{stamp}-{m}-{slug}-reader-review.md"  # noqa: E731
     plans = plan_commands(models, target, rel(text_path), [rel(i) for i in images],
                           claims(a.protect), report_for, a.known_errors, source_paths)

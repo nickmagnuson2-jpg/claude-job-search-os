@@ -72,6 +72,8 @@ fit. An inherited projection bar stands.
 | B9 | **Eliminate trailing prepositional phrases.** Key information goes in front |
 | B10 | **No filler** like "Based on the analysis" |
 | B11 | **A comparative, superlative or quantifier in a title is a separate claim with its own evidence.** *Worst, largest, faster, more than, every, all, only, never, same, replaced*: each is registered in `frame.yaml` under `lede_claims` with a type, what it asserts, the population it quantifies over, and the cell or check that backs it. See the note below |
+| B12 | **Every title is a claim**: a subject and a verb stating a finding (A1). A label ("Output by month", "Plan for the next quarter"), a topic ("What happens if X slips", "Raising uptime on Line C") or a yes/no question ("Should the plant add a shift") is not. A divider page (Appendix) owes none. Checked by `check_deck_craft.py` B12, which counts a verb only after the first word and not in its -ing form. Limit: a word that is both noun and verb ("shift") counts as a verb, so some labels pass, including a label whose last noun is such a word ("The annual costs", "The operating plan"); telling them apart needs part-of-speech tagging, which the check does not do |
+| B13 | **No machine-writing phrases** in the rendered text. The phrase list lives in `check_deck_craft.py` (`AI_TELL_PHRASES`, `AI_TELL_FRAMES`), and B13 also runs the banned-phrase rows E10 names, through `check_banned_phrase.py`'s own loaders. Checked by B13 |
 
 ### The B11 rule: B4 checks the number, B11 checks the sentence around it
 
@@ -136,7 +138,7 @@ none get bulk-replaced.**
 | C4 | **Break the axis** when one value dwarfs the others, so small values stay readable |
 | C5 | **Numbers must foot** despite rounding |
 | C6 | **Footnote the calculation** when anyone will ask how it was derived |
-| C7 | **Key takeaways box** on any chart, and call out the number |
+| C7 | **Key takeaways box** on any chart, and call out the number. A logo svg is not a chart |
 | C8 | **Consistent timeframes**, made explicit |
 | C9 | **Use color judiciously.** Red/green/yellow only if you are confident in the ratings. No elaborate color key elsewhere on the page |
 | C10 | **No more than 3 to 4 colors** |
@@ -145,6 +147,7 @@ none get bulk-replaced.**
 | C13 | **Every printed ratio recomputes from the printed values.** A reader with a calculator reaches the figure on the page, or the figure does not go on the page. See the note below |
 | C14 | **A breakdown conserves, and "other" is never its largest row.** If it is, you do not have a breakdown; reach for the client's own taxonomy before adding rows |
 | C15 | **Comparison symmetry.** A treatment applied to one side of a comparison (a range, a bracket, a sizing, a concession) is applied to the other, or you say on the page why it cannot be |
+| C16 | **Like for like.** Two numbers a reader compares share their basis: one time unit leads and the other sits only in brackets; one value per quantity (no 1,200 here and 1,201 there); thresholds in one unit (not a money-per-unit threshold beside rate thresholds); a non-integer count says it is an average. Checked by `check_deck_craft.py` C16 on those four axes (thresholds in the code). The denominator and volume-basis axes need to know what a number counts and stay a manual check. Origin: the like-for-like audit in the analysis-method workstream |
 
 ### The C13 rule, and the two ways it fails
 
@@ -205,7 +208,8 @@ Each is feedback you are guaranteed to get, so the fix goes in up front.
 | E7 | **The read-surface audit.** A reader with the artifact and nothing else, no frame, no reasoning, no talk track. Separate instrument from E1 and it fails on different things. See below |
 | E8 | **The cut pass runs the two tests, and names what is protected BEFORE it starts** |
 | E9 | **Re-render and look after any edit that ADDS text.** Fixed-height pages overprint silently. Verification is rasterize-and-look, never a numeric diff |
-| E10 | **End-of-cycle sweeps on the RENDERED text:** banned tokens, cross-page consistency on every duration and absolute, and a restatement count for each claim. The banned tokens are the rows `tools/check_banned_phrase.py` enforces on writes: `tools/mannered-phrases.txt` (shipped, empty), `data/mannered-phrases.txt` and `data/user-phrases.txt`. That hook has no mode for a rendered file, so this sweep runs those rows over the rendered text by hand. None of E10 is in `check_deck_craft.py` |
+| E10 | **End-of-cycle sweeps on the RENDERED text:** banned tokens, cross-page consistency on every duration and absolute, and a restatement count for each claim. The banned tokens are the rows `tools/check_banned_phrase.py` enforces on writes: `tools/mannered-phrases.txt` (shipped, empty), `data/mannered-phrases.txt` and `data/user-phrases.txt`. That hook has no mode for a rendered file, so this sweep runs those rows over the rendered text by hand. The banned-token sweep now runs as B13 and the one-value-per-quantity part as C16; the restatement count is still by hand |
+| E11 | **The titles alone answer the brief.** Each brief question has a title that answers it, and when the brief asks for money a title leads with a dollar figure in the brief's time unit: the figure sits in the title's first clause, before any comma, semicolon or dash ("Line C is worth $9K a month, from a second shift", not "Line C should run a second shift, worth $9K a month"). Mechanical half: `check_deck_craft.py` E11 (`--brief`, `--time-unit`); a money brief with no `--time-unit` is CANNOT_RUN, not PASS. Limit: the mechanical half asks only for ONE shared content word (stemmed, stopwords excluded) between a question and some title, so it catches a question no title touches, not a title that touches the question without answering it. Limit: the mechanical half checks the first clause only, so a one-clause title with the dollar figure after the verb ("Line C should run a second shift worth $9K a month") passes; the judgment half carries that case. Judgment half: `reader_review.py --titles-only`, an E1 read that is never evidence about the pages (E7) |
 
 ### E7, the read-surface audit — and why E1 cannot do its job
 

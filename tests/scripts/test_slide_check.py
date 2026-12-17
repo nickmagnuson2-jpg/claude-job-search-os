@@ -418,3 +418,114 @@ def test_an_explicit_page_beats_a_contradicting_slide_name(two_pages):
     sc.check("rate (slide: 88.8%)", 88.8, 88.8)
     assert sc.failures == []
     assert "page 2" in sc.coverage_note()
+
+
+# ---------------------------------------------------------------------------
+# provenance(): every printed number against the script outputs (2026-12-14, S7).
+# One row per spelling of a printed number. Invented widget figures only.
+# ---------------------------------------------------------------------------
+
+import slide_check as sc  # noqa: E402
+
+PROV_ROWS = [
+    ("plain integer, exact", "<p>470 units</p>", "units=470", True),
+    ("integer typed by hand", "<p>471 units</p>", "units=470", False),
+    ("thousands comma", "<p>2,746 units</p>", "units: 2746", True),
+    ("percent, output as a share", "<p>61.4%</p>", "rate 0.6137", True),
+    ("percent, output as a percent", "<p>61.4%</p>", "rate 61.37", True),
+    ("percent nobody computed", "<p>61.9%</p>", "rate 0.6137", False),
+    ("money with K", "<p>$27.4K a month</p>", "net 27381.6", True),
+    ("money with K, wrong", "<p>$27.7K a month</p>", "net 27381.6", False),
+    ("money, plain", "<p>$6.19 an order</p>", "fee 6.1925", True),
+    ("decimal count", "<p>4.75 parts</p>", "mean 4.75", True),
+    ("scientific notation output", "<p>0.07 per call</p>", "cost 7.0e-02", True),
+]
+
+
+@pytest.mark.parametrize("label,body,output,traced", PROV_ROWS,
+                         ids=[r[0] for r in PROV_ROWS])
+def test_provenance_traces_each_printed_number(tmp_path, label, body, output, traced):
+    deck = tmp_path / "deck.html"
+    deck.write_text('<div class="slide">' + body + "</div>", encoding="utf-8")
+    out = tmp_path / "out.txt"
+    out.write_text(output + "\n", encoding="utf-8")
+    rows = sc.provenance(deck, [out])
+    assert len(rows) == 1, rows
+    assert rows[0]["traced"] is traced and rows[0]["page"] == 1
+
+
+SKIP_ROWS = [
+    ("small ordinal", "<p>Step 3 of the plan</p>"),
+    ("year", "<p>Since 2025</p>"),
+    ("inside a word", "<p>Line L867 and v6</p>"),
+]
+
+
+@pytest.mark.parametrize("label,body", SKIP_ROWS, ids=[r[0] for r in SKIP_ROWS])
+def test_provenance_skips_what_is_not_a_quantity(tmp_path, label, body):
+    deck = tmp_path / "deck.html"
+    deck.write_text('<div class="slide">' + body + "</div>", encoding="utf-8")
+    out = tmp_path / "out.txt"
+    out.write_text("nothing\n", encoding="utf-8")
+    assert sc.provenance(deck, [out]) == []
+
+
+def test_provenance_cli_exits_2_on_an_untraced_number_and_writes_nothing(tmp_path, capsys):
+    deck = tmp_path / "deck.html"
+    deck.write_text('<div class="slide"><p>470 units</p></div>'
+                    '<div class="slide"><p>471 units</p></div>', encoding="utf-8")
+    out = tmp_path / "out.txt"
+    out.write_text("470\n", encoding="utf-8")
+    before = sorted(p.name for p in tmp_path.iterdir())
+    assert sc.main(["provenance", str(deck), "--outputs", str(out), "--json"]) == 2
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["printed"] == 2
+    assert payload["untraced"] == [{"page": 2, "printed": "471", "traced": False}]
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+
+
+def test_provenance_cli_exits_0_when_everything_traces(tmp_path):
+    deck = tmp_path / "deck.html"
+    deck.write_text('<div class="slide"><p>470 units</p></div>', encoding="utf-8")
+    out = tmp_path / "out.txt"
+    out.write_text("470\n", encoding="utf-8")
+    assert sc.main(["provenance", str(deck), "--outputs", str(out)]) == 0
+
+
+def test_provenance_cli_exits_4_on_an_unreadable_output(tmp_path):
+    deck = tmp_path / "deck.html"
+    deck.write_text('<div class="slide"><p>470</p></div>', encoding="utf-8")
+    assert sc.main(["provenance", str(deck), "--outputs", str(tmp_path / "no.txt")]) == 4
+
+
+def test_provenance_cli_text_report_names_the_count_and_each_untraced_number(tmp_path, capsys):
+    deck = tmp_path / "deck.html"
+    deck.write_text('<div class="slide"><p>380 widgets</p></div>'
+                    '<div class="slide"><p>383 widgets</p></div>', encoding="utf-8")
+    out = tmp_path / "out.txt"
+    out.write_text("widgets=380\n", encoding="utf-8")
+    assert sc.main(["provenance", str(deck), "--outputs", str(out)]) == 2
+    text = capsys.readouterr().out
+    assert not text.lstrip().startswith("{")
+    assert "1 of 2 printed numbers trace to a script output" in text
+    assert "  page 2: 383 is in no output" in text
+
+
+def test_provenance_cli_says_why_on_an_unreadable_output(tmp_path, capsys):
+    deck = tmp_path / "deck.html"
+    deck.write_text('<div class="slide"><p>380</p></div>', encoding="utf-8")
+    assert sc.main(["provenance", str(deck), "--outputs", str(tmp_path / "gone.txt")]) == 4
+    assert "cannot read:" in capsys.readouterr().err
+
+
+def test_provenance_runs_as_a_script_and_returns_the_exit_code(tmp_path):
+    import subprocess
+    deck = tmp_path / "deck.html"
+    deck.write_text('<div class="slide"><p>383 widgets</p></div>', encoding="utf-8")
+    out = tmp_path / "out.txt"
+    out.write_text("widgets=380\n", encoding="utf-8")
+    script = Path(__file__).resolve().parents[2] / "tools" / "slide_check.py"
+    r = subprocess.run([sys.executable, str(script), "provenance", str(deck),
+                        "--outputs", str(out)], capture_output=True, text=True)
+    assert r.returncode == 2, r.stderr
+    assert "page 1: 383 is in no output" in r.stdout
