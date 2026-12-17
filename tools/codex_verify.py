@@ -56,6 +56,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 from tools import cross_model_gate as gate  # noqa: E402
+from tools import validated_write as vw  # noqa: E402  (the design-page hash, one definition)
 import vault_paths  # noqa: E402  (tools/ is on sys.path via cross_model_gate)
 
 # Probes run HERE and pasted in as facts, so the model never needs to ask. Each one is a
@@ -1230,12 +1231,36 @@ def reviewed_branch(repo_root: Path) -> str | None:
     return name if name != "HEAD" and _BRANCH_RE.match(name) else None
 
 
+def page_prompt(page: Path) -> tuple[str, str]:
+    """(page hash, prompt block) for a design page sent with --page. The hash is computed
+    HERE from the exact text put in the prompt, never passed by a caller (3124.F1): it is
+    validated_write.canonical_hash, the hash design_write's status compares. Refuses a page
+    that cannot be read or is not a JSON object, before anything is dispatched."""
+    try:
+        text = page.read_text(encoding="utf-8")
+        data = json.loads(text)
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"codex_verify: --page {page} cannot be read as JSON ({e})")
+    if not isinstance(data, dict):
+        raise SystemExit(f"codex_verify: --page {page} is not a JSON object")
+    page_hash = vw.canonical_hash(data)
+    block = (f"\n\nDESIGN PAGE UNDER REVIEW: {page} (page hash {page_hash}). It is the "
+             "whole spec for its fix; review the JSON below, which is exactly what the hash "
+             "covers.\n```json\n" + text + "\n```")
+    return page_hash, block
+
+
 def run(repo_root: Path, target: str, paths: list[str], question: str,
         report: Path, prior: str | None, print_only: bool,
         mode: str = "verify", claims: list[str] | None = None,
         known_errors: str = "", model: str = DEFAULT_MODEL_NAME,
-        images: list[Path] | None = None) -> dict:
+        images: list[Path] | None = None, page: Path | None = None) -> dict:
     spec = MODELS[model]
+    # A design page is reviewed by a model that may read output/, where every page lives: a
+    # PII-gated model never does (owner ruling 2026-12-16 20:48, 3123.F10).
+    if page is not None and spec.pii_gate:
+        raise SystemExit(f"codex_verify: {model} does not review a design page (--page): "
+                         "pages live under output/ (PII); use codex or fable")
     images = list(images or [])
     for img in images:
         if not img.is_file():
@@ -1252,6 +1277,10 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
                           mode=mode, paths=paths, claims=claims,
                           known_errors=known_errors)
     prompt = f"{prompt}{image_prompt_block(model, images)}"
+    page_before = None
+    if page is not None:
+        page_before, block = page_prompt(page)
+        prompt = f"{prompt}{block}"
     if spec.report_via == "stdout":
         prompt = f"{prompt}\n\n{STDOUT_REPORT_RULES}"
     if print_only:
@@ -1378,6 +1407,14 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
         # rounds by. Always present; None (detached or unreadable) is counted for no branch.
         "branch": branch,
     }
+    if page is not None:
+        # THE PAGE KEY (3124.F1, 3125.F12): hashed before dispatch and again after the model
+        # returns. A page whose JSON VALUE changed or that vanished mid-run was not the page
+        # reviewed, so the row records no hash and design_write status counts it for nothing.
+        # The hash is of the canonical JSON (the SPEC's page hash), so a change of whitespace
+        # or key order alone is not a change (Codex r1 A-F1, Fable r1 A-F4).
+        row["page"] = str(Path(page).resolve())
+        row["page_hash"] = page_before if vw.file_hash(page) == page_before else None
     # Both real roots (this checkout and, from a linked worktree, its main checkout), and
     # whether or not append_row is stubbed: a stub-only exemption let a mutated guard write
     # the worktree's real ledger on 2026-11-16 (Codex findings-durable r1 F3).
@@ -1402,12 +1439,18 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
         mirrored = mirror_to_main(repo_root, report, row, worktree_run=position)
     status = "ok" if verified else (
         "no_report_written" if not report_fresh else "run_failed")
-    return {"status": status, "verified": verified,
-            "rc": proc.returncode, "report": row["report"],
-            "findings": len(findings),
-            "open_findings": len([f for f in findings if not f["disposition"]]),
-            "stderr_tail": proc.stderr[-500:] if proc.returncode else "",
-            "mirrored": mirrored}
+    out = {"status": status, "verified": verified,
+           "rc": proc.returncode, "report": row["report"],
+           "findings": len(findings),
+           "open_findings": len([f for f in findings if not f["disposition"]]),
+           "stderr_tail": proc.stderr[-500:] if proc.returncode else "",
+           "mirrored": mirrored}
+    if page is not None:
+        # Said at once, not only when design_write status is run later (Fable r1 A-F8).
+        out["page_hash"] = row["page_hash"]
+        if row["page_hash"] is None:
+            out["page_note"] = "the page changed while the model ran; this review covers no page"
+    return out
 
 
 def _mutation_run_alive(repo_root: Path) -> bool:
@@ -1628,6 +1671,10 @@ def main(argv=None) -> int:
     ap.add_argument("--known-errors", default="",
                     help="mistakes already made on this work, so it can say which "
                          "conclusions rest on contaminated evidence")
+    ap.add_argument("--page", default=None,
+                    help="a design page JSON (DESIGN-<page id>.json) under review. Hashed "
+                         "before dispatch and after the run; the row records the hash only "
+                         "when both match, and design_write status reads it")
     ap.add_argument("--bar", default="",
                     help="REQUIRED when --paths touch guard infrastructure: the threat "
                          "model, what counts as a finding, and when the review stops")
@@ -1676,7 +1723,8 @@ def main(argv=None) -> int:
     out = run(root, args.target, args.paths, args.question, report,
               args.prior, args.print_only, mode=args.mode, claims=args.claims,
               known_errors=args.known_errors, model=args.model,
-              images=[Path(i).resolve() for i in args.images])
+              images=[Path(i).resolve() for i in args.images],
+              page=Path(args.page).resolve() if args.page else None)
     print(json.dumps(out, indent=2))
     return 0 if out.get("status") in ("ok", "printed") else 1
 
