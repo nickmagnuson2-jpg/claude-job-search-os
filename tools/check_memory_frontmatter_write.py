@@ -59,7 +59,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hook_runtime import read_payload, claude_project_dir  # noqa: E402
 from vault_paths import main_checkout  # noqa: E402
-from shell_tokens import simple_commands, tokenize  # noqa: E402
+from shell_tokens import SimpleCommand, simple_commands, tokenize  # noqa: E402
 from check_public_pii import (extract_write_targets, command_assignments,  # noqa: E402
                               _expand_vars, _command_positions, _WRAPPERS)
 import memory_frontmatter as mf  # noqa: E402
@@ -90,6 +90,7 @@ _OPEN_FOR_WRITE = re.compile(r"open\(\s*([^,()]*(?:\([^()]*\))?[^,()]*)\s*,\s*['
 # a bump helper writing each rule file it is passed), which is opaque; or a name.
 _WRITE_METHOD = re.compile(r"((?:Path\(\s*['\"][^'\"]*['\"]\s*\))|[\w.]*Path\([^()'\"]*\)|[\w.\[\]]+)"
                            r"\.write_(?:text|bytes)\(")
+_PERL_OPEN_OUT = re.compile(r"""\bopen\s*\(?\s*(?:my\s+)?[$\w]+\s*,\s*['"]\s*(?:\+?>{1,2}|\+<)""")
 _NAME_ASSIGN = re.compile(r"^[ \t]*([A-Za-z_]\w*)[ \t]*=[ \t]*(['\"])([^'\"\n]+)\2[ \t]*$", re.M)
 _LITERAL = re.compile(r"\s*(?:Path\(\s*)?(['\"])([^'\"]+)\1\s*\)?\s*")
 _BARE_WRITE = re.compile(r"(?<!sys\.stdout)(?<!sys\.stderr)\.write\(")   # a handle's write
@@ -108,6 +109,10 @@ def _norm(path: str, cwd: str = "") -> str:
     else:                            # `$HOME/...` arrives already expanded by _expand_vars
         p = os.path.join(cwd, p)     # an absolute p, or an empty cwd, leaves p as it is
     return os.path.normpath(p) if p else p
+
+
+# A destination that starts in a fresh temp folder: `$(mktemp -d)/x`, `` `mktemp -d`/x ``.
+_TEMP_DEST = re.compile(r"""^["']?(?:\$\(\s*mktemp\b[^)]*\)|`\s*mktemp\b[^`]*`)""")
 
 
 def _is_memory_dir_or_ancestor(path: str) -> bool:
@@ -250,8 +255,12 @@ def _resolves_into_scope(inline: str, cwd: str, scope) -> bool:
         targets = w.targets(cwd)
     except (SyntaxError, ValueError, RecursionError):
         return False
-    return any(_UNKNOWN not in t and scope(_norm(t, d))
-               for i, t in enumerate(targets or []) for d in w.dirs_for(i, cwd))
+    # A copy of a rule-named file INTO the folder (or an ancestor): the destination is a
+    # folder, so the source's name decides (Fable 124114357f F4; RULING Q330 a).
+    rule_named = any(_SCOPE_NAME.match(os.path.basename(q)) for q in _QUOTED.findall(inline))
+    return any(_UNKNOWN not in t and (scope(_norm(t, d)) or (
+        rule_named and _is_memory_dir_or_ancestor(_norm(t, d))))
+        for i, t in enumerate(targets or []) for d in w.dirs_for(i, cwd))
 
 
 def script_writes(inline: str, cwd: str, scope, names_scope, folder=None,
@@ -270,6 +279,16 @@ def script_writes(inline: str, cwd: str, scope, names_scope, folder=None,
         return resolved
     if _OPAQUE_WRITE.search(inline):
         return True
+    # Perl: `open(F, '>', PATH)`, `open my $fh, '>>', PATH`, `open(F, ">PATH")`, then
+    # print/syswrite on the handle (Codex 1241148a5b F1, P0). Judged by the quoted
+    # path in the statement; a path held in a variable cannot be read, so it counts.
+    for m in _PERL_OPEN_OUT.finditer(inline):
+        stmt = inline[m.start():].split(";", 1)[0]
+        paths = [q.lstrip("+<>= \t") for q in _QUOTED.findall(stmt)]
+        paths = [q for q in paths if q]
+        if not paths or any("$" in q for q in paths) or any(
+                scope(_norm(q, cwd)) or names_scope(q) for q in paths):
+            return True
     targets = _OPEN_FOR_WRITE.findall(inline) + _WRITE_METHOD.findall(inline)
     if not targets:
         return bool(_BARE_WRITE.search(inline))
@@ -386,6 +405,25 @@ def _program_index(words: list[str]) -> int:
             return k
     return next((k for k in positions if os.path.basename(words[k]) not in _WRAPPERS),
                 len(words))
+
+
+_FIND_EXEC = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+
+
+def _find_exec_commands(words: list[str]) -> list[list[str]]:
+    """The command each -exec/-execdir/-ok/-okdir of a `find` runs, up to its `;` or `+`."""
+    out: list[list[str]] = []
+    i = 0
+    while i < len(words):
+        if words[i] in _FIND_EXEC:
+            j = i + 1
+            while j < len(words) and words[j] not in (";", "\\;", "+"):
+                j += 1
+            if j > i + 1:
+                out.append(words[i + 1:j])
+            i = j
+        i += 1
+    return out
 
 
 def _is_interpreter(prog: str) -> bool:
@@ -697,6 +735,12 @@ class _Walk:
             elif prog == "popd":            # the stack is not tracked: the dir is unknown
                 self.cur, self.prev, self.unknown = None, self.cur, True
             yield sc, words, prog
+            if prog == "find":        # `find ... -exec cp {} DEST \;` (Fable 124114357f F2)
+                for seg in _find_exec_commands(words):
+                    seg_prog = os.path.basename(seg[_program_index(seg):][0]) \
+                        if seg[_program_index(seg):] else ""
+                    yield (SimpleCommand(words=list(seg), quoted=[False] * len(seg)),
+                           seg[_program_index(seg):], seg_prog)
 
     def nested(self, op) -> "_Walk | None":
         """The walk of a shell's own code (Codex g1 W F2, Fable g1 W F5: `bash -c 'cp x
@@ -883,22 +927,45 @@ def bash_actions(command: str, cwd: str, scope, names_scope, folder=None,
                         out.append(Action(at(t), f"blocked:an in-place {prog} edit"))
             if op.kind != "copy" or prog not in COPY_PROGRAMS:
                 continue
-            # The destination, and with -t DIR each source's name inside it (7.F1).
-            lands = [op.dest] + ([os.path.join(op.dest, os.path.basename(s.rstrip("/")))
-                                  for s in op.sources] if op.into_dir else [])
-            for d in lands:
-                if prog in ("rsync", "scp") and re.match(r"^[^/]*:", op.dest):
-                    continue                                  # host:path, not a local folder
+            # RULING Q330 a: each source is judged by where it lands: the destination, and
+            # the source's base name inside it (the shell does that whenever the
+            # destination is a folder: a tree copy of `memory` into its parent lands the
+            # folder; Fable 124114357f F1, 7.F1).
+            lands = [op.dest] + [os.path.join(op.dest, os.path.basename(s.rstrip("/")))
+                                 for s in op.sources if os.path.basename(s.rstrip("/"))
+                                 not in ("", ".", "..", "{}")
+                                 and not (prog == "rsync" and s.endswith("/"))]
+            if prog in ("rsync", "scp") and re.match(r"^[^/]*:", op.dest):
+                continue                                      # host:path, not a local folder
+            substituted = "$" in op.dest or "`" in op.dest
+            # Fable 124114357f F3: a destination made in a fresh temp folder is elsewhere.
+            if substituted and _TEMP_DEST.match(op.dest):
+                continue
+            # A destination whose folder part is known is judged by that folder; only an
+            # unknown folder falls back to the names (Fable 2.F2, F3).
+            folder_known = substituted and "$" not in os.path.dirname(op.dest) \
+                and "`" not in os.path.dirname(op.dest)
+            for d in ([op.dest] if folder_known else lands):
                 nd = at(d)
                 into_dir = any(into(_norm(d, x)) for x in sorted(dirs))
+                if folder_known:
+                    into_dir = any(into(_norm(os.path.dirname(d), x)) for x in sorted(dirs))
+                    nd = at(os.path.dirname(d))
+                    if into_dir:
+                        out.append(Action(nd, f"blocked:{prog} into {where}"))
+                    continue
                 # Fable 2.F2: a variable from an earlier call stays text; the names decide.
-                unresolved = ("$" in op.dest or "`" in op.dest) and any(
+                unresolved = substituted and any(
                     scope_name.match(os.path.basename(n.rstrip("/")))
                     for n in (*op.sources, op.dest))
                 if unresolved:
                     out.append(Action(d, f"blocked:{prog} of a {what} file to a destination "
                                       "the hook cannot resolve"))
-                elif unknown and not os.path.isabs(d) and scope_name.match(os.path.basename(d)):
+                    break                                     # one report per copy
+                elif unknown and not os.path.isabs(d) and (
+                        scope_name.match(os.path.basename(d))
+                        or (d == op.dest and any(scope_name.match(os.path.basename(
+                            s.rstrip("/"))) for s in op.sources))):
                     out.append(Action(d, f"blocked:{prog} to {what} file after a cd the "
                                       "hook cannot resolve"))
                 elif scope(nd) or into_dir:
