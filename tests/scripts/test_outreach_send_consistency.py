@@ -185,6 +185,22 @@ def test_an_inbound_entry_is_not_a_send():
     assert osd.sends("", net) == []
 
 
+@pytest.mark.parametrize("kind", ["call (two-way)", "call (outbound)", "video (two-way)",
+                                  "coffee (two-way)", "in-person (two-way)", "Zoom (outbound)"])
+def test_a_live_conversation_is_not_outreach_sent(kind):
+    """Owner ruling Q303 a: only messages count; calls, video and coffee do not."""
+    net = f"## Interaction Log\n### Ann Lo\n#### 2026-01-07 | {kind} | talked\n"
+    assert osd.sends("", net) == []
+    assert not osd.entry_is_send(kind)
+
+
+@pytest.mark.parametrize("kind", ["email (outbound)", "linkedin (two-way)", "LinkedIn (outbound)",
+                                  "text (outbound)", "imessage (two-way)"])
+def test_a_message_is_outreach_sent(kind):
+    net = f"## Interaction Log\n### Ann Lo\n#### 2026-01-07 | {kind} | hi\n"
+    assert len(osd.sends("", net)) == 1
+
+
 def test_a_row_absorbs_one_entry_per_person_preferring_its_channel():
     out = ("| Date | Skill | Channel | Recipient | Company | Subject | Status |\n"
            "| 2026-01-07 | follow-up | email | Ann Lo | Iota | Re | Sent |\n")

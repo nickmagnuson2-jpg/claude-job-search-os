@@ -464,6 +464,13 @@ def write_outreach_row(capture_id: str) -> dict | None:
     record is kept in meta, so a second call (or a forced re-confirm) writes nothing."""
     meta = read_meta(capture_id)
     if meta.get("outreach_row"):
+        # A row set to Drafted by a forced not-sent goes back to Sent on a forced re-send,
+        # and only then: a row since moved to Replied is left alone.
+        if meta["outreach_row"].get("reverted") and \
+                _set_row_status(meta, ROW_STATUS) == ROW_STATUS:
+            meta["outreach_row"] = {k: v for k, v in meta["outreach_row"].items()
+                                    if k != "reverted"}
+            _write_meta(store_dir() / capture_id, meta)
         return meta["outreach_row"]
     values = outreach_row_values(meta)
     if values is None:
@@ -476,6 +483,29 @@ def write_outreach_row(capture_id: str) -> dict | None:
                             "line": out["line"], "date": values["date"]}
     _write_meta(store_dir() / capture_id, meta)
     return meta["outreach_row"]
+
+
+def _set_row_status(meta: dict, status: str) -> str:
+    """Set the status of the row this capture wrote, through outreach_status.py
+    --set-status. Returns the status, or an ERROR string when the row could not be changed."""
+    link = meta.get("networking") or {}
+    row = meta.get("outreach_row") or {}
+    if not link or "artifact" not in link or not row.get("date"):
+        return "ERROR: no link or row date to find the outreach-log row by"
+    cmd = [sys.executable, str(Path(__file__).resolve().parent / "outreach_status.py"),
+           "--log", str(Path(link["repo_root"]) / OUTREACH_LOG), "--set-status",
+           "--recipient", link.get("recipient") or link["name"], "--date", row["date"],
+           "--artifact", link["artifact"], "--status", status]
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                       env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    try:
+        out = json.loads(r.stdout)
+    except ValueError:
+        out = {}
+    if r.returncode != 0 or not out.get("ok"):
+        return (f"ERROR: the outreach-log row could not be set to {status} "
+                f"({out.get('reason') or (r.stderr or '').strip()[-200:] or 'refused'})")
+    return status
 
 
 def _row_failure(capture_id: str, exc: Exception) -> str:
@@ -571,8 +601,14 @@ def confirm(capture_id: str, outcome: str, sent_text: str | None = None,
             extra["outreach_row"] = row
             meta = {**meta, **({"outreach_row": row} if isinstance(row, dict) else {})}
     elif meta.get("outreach_row"):
-        # A send corrected to not sent keeps its row: removing a row is not this tool's to do.
+        # A send corrected to not sent keeps its row (removing a row is not this tool's to
+        # do) but the row stops saying Sent, so no metric counts it (Q302 a, 2026-12-18).
         extra["outreach_row_left"] = meta["outreach_row"]["pointer"]
+        extra["outreach_row_status"] = _set_row_status(meta, "Drafted")
+        if extra["outreach_row_status"] == "Drafted":
+            stored = read_meta(capture_id)
+            stored["outreach_row"] = {**stored["outreach_row"], "reverted": True}
+            _write_meta(store_dir() / capture_id, stored)
     meta = {**meta, **extra}
     # A sent email to the EIC opens a review that only her reply can close, and a send
     # corrected to not sent cancels it (tools/eic_review.py). Reported in the result, not

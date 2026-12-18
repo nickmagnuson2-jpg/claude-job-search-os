@@ -162,13 +162,29 @@ def test_a_forced_reconfirm_of_a_written_row_needs_no_writable_log(tmp_path):
     assert out["outreach_row"]["pointer"].startswith("data/outreach-log.md:")
 
 
-def test_a_forced_not_sent_leaves_the_row_and_says_so(tmp_path):
+def test_a_forced_not_sent_rewrites_the_row_to_drafted(tmp_path):
+    """Owner ruling Q302 a: a send corrected to not sent no longer counts as a send."""
+    import outreach_sends
     cid = capture()
     log_draft(tmp_path, cid)
     first = dc.confirm(cid, "unchanged")
+    assert [outreach_sends.row_is_send(r) for r in new_rows(tmp_path)] == [True]
     out = dc.confirm(cid, "not-sent", force=True)
-    assert len(new_rows(tmp_path)) == 1
+    got = new_rows(tmp_path)
+    assert len(got) == 1 and got[0]["status"] == "Drafted"
+    assert not outreach_sends.row_is_send(got[0])
     assert out["outreach_row_left"] == first["outreach_row"]["pointer"]
+    assert out["outreach_row_status"] == "Drafted"
+
+
+def test_a_resend_after_a_forced_not_sent_restores_the_same_row(tmp_path):
+    cid = capture()
+    log_draft(tmp_path, cid)
+    dc.confirm(cid, "unchanged")
+    dc.confirm(cid, "not-sent", force=True)
+    dc.confirm(cid, "unchanged", force=True)
+    got = new_rows(tmp_path)
+    assert len(got) == 1 and got[0]["status"] == "Sent"
 
 
 def test_a_forced_send_after_not_sent_writes_the_row(tmp_path):
@@ -375,3 +391,50 @@ def test_log_of_a_plain_draft_does_not_check_the_row(tmp_path):
     cid = capture()
     out, code = log_draft(tmp_path, cid)
     assert code == 0, out
+
+
+def test_a_reconfirm_leaves_a_row_that_moved_on_alone(tmp_path):
+    """Only a row this tool set to Drafted is restored to Sent; a Replied row stays."""
+    cid = capture()
+    log_draft(tmp_path, cid)
+    dc.confirm(cid, "unchanged")
+    row = new_rows(tmp_path)[0]
+    outreach_status.set_status(tmp_path / "data/outreach-log.md", "Jane Doe", row["date"],
+                               "none", "Replied")
+    dc.confirm(cid, "unchanged", force=True)
+    assert new_rows(tmp_path)[0]["status"] == "Replied"
+
+
+def test_the_reverted_flag_is_set_by_not_sent_and_cleared_by_a_resend(tmp_path):
+    cid = capture()
+    log_draft(tmp_path, cid)
+    dc.confirm(cid, "unchanged")
+    assert "reverted" not in dc.read_meta(cid)["outreach_row"]
+    dc.confirm(cid, "not-sent", force=True)
+    assert dc.read_meta(cid)["outreach_row"]["reverted"] is True
+    dc.confirm(cid, "unchanged", force=True)
+    row = dc.read_meta(cid)["outreach_row"]
+    assert "reverted" not in row and row["pointer"].startswith("data/outreach-log.md:")
+
+
+def test_set_row_status_says_why_it_could_not_change_a_row(tmp_path):
+    cid = capture()
+    log_draft(tmp_path, cid)
+    dc.confirm(cid, "unchanged")
+    meta = dc.read_meta(cid)
+    assert dc._set_row_status({k: v for k, v in meta.items() if k != "networking"},
+                              "Drafted").startswith("ERROR: no link")
+    wrong_day = {**meta, "outreach_row": {**meta["outreach_row"], "date": "2020-01-01"}}
+    msg = dc._set_row_status(wrong_day, "Drafted")
+    assert msg.startswith("ERROR: the outreach-log row could not be set to Drafted")
+    assert new_rows(tmp_path)[0]["status"] == "Sent"
+
+
+def test_a_failed_status_rewrite_is_reported_and_not_marked_reverted(tmp_path, monkeypatch):
+    cid = capture()
+    log_draft(tmp_path, cid)
+    dc.confirm(cid, "unchanged")
+    monkeypatch.setattr(dc, "_set_row_status", lambda meta, status: "ERROR: refused")
+    out = dc.confirm(cid, "not-sent", force=True)
+    assert out["outreach_row_status"] == "ERROR: refused"
+    assert "reverted" not in dc.read_meta(cid)["outreach_row"]

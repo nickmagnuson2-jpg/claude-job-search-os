@@ -10,7 +10,8 @@ THE RULE (owner ruling Q281 a, 2026-12-17). A send is either:
 
 So a reply inside an existing thread and a text, logged only through /networking or
 /remember, count as outreach sent. A row says Drafted, or an entry carries no direction,
-when nothing is known to have gone out, and neither counts.
+when nothing is known to have gone out, and neither counts. A call, video or coffee entry is
+a conversation, not a message, and does not count (Q303 a, 2026-12-18).
 
 WHY ONE MODULE. Before this, three definitions of the same fact ran side by side: outreach-log
 rows only (conversations_metric, outreach_metrics, outreach_pending, the reply split and the
@@ -72,9 +73,16 @@ def row_is_send(row: dict) -> bool:
     return bool(_SENT_PREFIX_RE.match((row.get("status") or "").strip().casefold()))
 
 
+# Entry types that are a conversation, not a message (owner ruling Q303 a, 2026-12-18): only
+# email, LinkedIn, thread replies and texts count as outreach sent.
+CONVERSATION_TYPES = frozenset({"call", "phone", "video", "zoom", "meet", "coffee", "lunch",
+                                "meeting", "interview", "in-person", "in person"})
+
+
 def entry_is_send(kind: str | None) -> bool:
-    """True when a networking entry's type records the user reaching the contact."""
-    return is_send(kind)
+    """True when a networking entry's type records the user sending a message to the contact:
+    outbound or two-way, and not a call, video, coffee or other live conversation."""
+    return is_send(kind) and base_type(kind).casefold() not in CONVERSATION_TYPES
 
 
 def same_person(a: str, b: str) -> bool:
