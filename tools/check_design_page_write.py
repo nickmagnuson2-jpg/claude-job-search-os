@@ -18,12 +18,28 @@ WHAT IT CHECKS (enforcement tier: a check a gate reads; a tripwire against the a
 check_memory_frontmatter_write, not a boundary):
   Write / Edit / MultiEdit / NotebookEdit   the target path is a design page: blocked.
   Bash   every write the shared walk (check_memory_frontmatter_write.bash_actions) finds to
-         a design page: a redirect, a heredoc, sed -i, tee, cp/mv onto it, an inline
-         interpreter script that names a page and writes. A script FILE under this repo's
-         tools/ is not read by that walk; here only tools/design_write.py (the writer) and
-         tools/codex_verify.py (reads a page for review) may take a design page as an
-         argument, as a word or as --name=value. Any other script under a tools/ folder that
-         is given one is blocked, whether run by an interpreter, a shell, or directly.
+         a design page: a redirect, a heredoc, sed -i, tee, cp/mv onto it, perl/ruby -i, an
+         inline interpreter script that names a page and writes. Then this hook's policy over
+         the walk's structured operations (write_ops; redesign 2026-12-17, owner ruling
+         "Redesign guard now", after 7.F1 and 7.F2 repeated fixed P0s because this hook
+         parsed command text itself):
+           copy  a page file, by source name, landing in a scratch folder, in any copier
+                 option form the walk parses (-t DIR, --target-directory=DIR), and into `.`
+                 or a folder after a cd the walk cannot follow; a folder's contents or a
+                 glob that could hold a page copied into a scratch folder; a folder on disk
+                 holding a page that the copy lands in scope; a scratch folder landing in a
+                 run folder. cp, mv, install, rsync, ln, ditto.
+           run   a script FILE under a tools/ folder, or a tools.X module: the walk does not
+                 read it (reviewed code). Only tools/design_write.py (the writer) and
+                 tools/codex_verify.py (reads a page for review) may take a design page as an
+                 argument, as a word or as --name=value. Any other tools/ script given one is
+                 blocked, run by an interpreter, a shell, `source` / `.`, directly, or as
+                 `python3 -m tools.x`. Another module given a page as its last of two or more
+                 operands (python3 -m json.tool IN OUT) is blocked.
+           script  inline code that names a page and a scratch folder and copies into the
+                 folder (24.F10).
+         Commands inside a shell's own code (`bash -c CODE`, `bash <<EOF`) are judged the
+         same way. This hook parses no command text of its own.
   A path under a tests/ folder is not judged (HOOK_AUTHORING: a content hook must not
   judge its own fixtures).
 
@@ -36,6 +52,8 @@ exits 2 when its raw text names a design page; a Bash command the walk cannot pa
 """
 from __future__ import annotations
 
+import fnmatch
+import glob
 import os
 import re
 import sys
@@ -65,144 +83,218 @@ FIXTURES = re.compile(r"(?:^|/)tests/")
 # replay 2026-12-16: 38 false blocks of 47). A relative name after a cd is still resolved by
 # the shared walk's literal check.
 NAMES = re.compile(rf"(?<![\w-]){SECTION_DIR}/DESIGN[\w.\-]*\.(?:json|md)\b", re.I)
+# Or a page name as its own literal AND a scratch folder named elsewhere in the text (Fable
+# g2 24.F10: shutil.copy('/tmp/DESIGN-x.json', '<run>/s3-scratch/') names neither together).
+PAGE_LITERAL = re.compile(r"""(?:^|['"/])DESIGN[\w.\-]*\.(?:json|md)['"]""", re.I | re.M)
+SCRATCH_NAMED = re.compile(rf"(?<![\w-]){SECTION_DIR}(?![\w-])", re.I)
 # tools/ scripts that may take a page argument: the writer, and codex_verify, which reads a
 # page for review (--page) and never writes it (Fable r1 A-F1).
 PAGE_TOOLS = {WRITER, "codex_verify.py"}
-SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
-# Interpreter options that take the next word as their value (Fable r1 C-F4).
-VALUE_OPTS = {"-X", "-W", "-Q", "-I", "-e", "-E", "-r", "--require", "--eval", "--import"}
-COPIERS = {"cp", "mv", "install", "ln", "rsync", "ditto"}
-IN_PLACE = {"perl", "ruby"}
 PAGE_NAME = re.compile(r"^DESIGN[^/]*\.(?:json|md)$", re.I)
 SCRATCH_DIR = re.compile(rf"(?:^|/)output/[^/]+/{SECTION_DIR}/?$", re.I)
-SWARM_DIR = re.compile(r"(?:^|/)output/[^/]+/?$")
+SWARM_DIR = re.compile(r"(?:^|/)output/[^/]+/?$", re.I)   # 24.F8: case-insensitive disk
+OUTPUT_DIR = re.compile(r"(?:^|/)output(?:/|$)", re.I)
+# Names a glob source is tried against: a glob that could expand to a page (Fable g1 W F6).
+_PAGE_SAMPLES = ("DESIGN.md", "DESIGN.json", "DESIGN-x.md", "DESIGN-x.json",
+                 "DESIGN-DP-x-S3-1.json", "DESIGN-DP-x-S3-1.md")
+# A source tree on disk is searched this deep, and over at most this many folders.
+_TREE_DEPTH, _TREE_DIRS = 3, 400
 
 
 def in_scope(path: str, cwd: str = "") -> bool:
     """A design page: DESIGN*.json or DESIGN*.md directly in an <id>-scratch run folder."""
-    p = cm._norm(path or "", cwd)
+    p = cm.norm(path or "", cwd)
     return bool(p) and bool(SCOPE.search(p)) and not FIXTURES.search(p)
 
 
 def names_scope(text: str) -> bool:
-    return NAMES.search(text or "") is not None
+    text = text or ""
+    return NAMES.search(text) is not None or (
+        PAGE_LITERAL.search(text) is not None and SCRATCH_NAMED.search(text) is not None)
 
 
-def _operands(word: str) -> list:
-    """A word, and for --name=value also its value (Codex r1 C-F2)."""
-    return [word] + ([word.split("=", 1)[1]] if word.startswith("-") and "=" in word else [])
+def _no_folder(_path: str) -> bool:
+    """No folder is guarded as a whole: a copy into a scratch folder is judged by the names
+    of what lands there (_op_reasons), not by the folder. Passed to the walk so its memory
+    folder rule does not apply here (6.F8)."""
+    return False
 
 
-def _cwds(command: str, cwd: str):
-    """(simple command words, the cwd it runs in): a literal `cd DIR` moves the cwd for the
-    commands after it; a `cd` to anything not literal makes it unknown (None) (Fable r1 C-F7)."""
-    env = cm.command_assignments(command)
-    for sc in cm.simple_commands(command):
-        words = list(sc.words)
-        words = words[cm._program_index(words):]
-        if words[:1] == ["cd"]:
-            dest = words[1] if len(words) > 1 else ""
-            if cwd is not None and dest and "$" not in dest and "`" not in dest:
-                cwd = os.path.normpath(os.path.join(cwd, os.path.expanduser(dest)))
-            else:
-                cwd = None
-        yield words, cwd, env           # a cd itself is no copier, interpreter or tools script
+def _scratch_folder(path: str) -> bool:
+    """A script whose write target IS a scratch folder (a copy into it) may land a page
+    there; the walk asks only for scripts that name a page (24.F10)."""
+    return bool(SCRATCH_DIR.search(path)) and not FIXTURES.search(path)
 
 
-def _judge(path: str, cwd) -> bool:
-    """A path argument is a page: in scope from the known cwd, or, after a cd this hook could
-    not follow, any relative word naming a DESIGN page file (fail closed)."""
-    if cwd is None and not path.startswith("/"):
+def _resolved(path: str, op) -> list:
+    """Where a path in an operation may be: every dir the walk says it could run in."""
+    return [cm.norm(path, d) for d in op.dirs]
+
+
+def _is_page(path: str, op) -> bool:
+    """A path in an operation is a page from some dir the command may run in. After a cd
+    the walk could not follow, a relative path is a page when its NAME is (fail closed)."""
+    if op.unknown and not os.path.isabs(path) and not path.startswith("~"):
         return bool(PAGE_NAME.match(os.path.basename(path)))
-    return in_scope(path, cwd or "")
+    return any(in_scope(q) for q in _resolved(path, op))
 
 
-def placed_pages(command: str, cwd: str) -> list:
-    """Shapes the shared walk does not see (Fable r1 C-F2, C-F5): a copy or move whose
-    destination is a scratch folder and whose source is a page file (or whose destination is
-    a run folder and whose source is a scratch folder), and an in-place perl/ruby edit."""
-    out = []
-    for words, here, env in _cwds(command, cwd):
-        if not words:
+def _looks_like_folder(path: str) -> bool:
+    """A copy destination written as a folder: a trailing /, `.`/`..`, or a scratch folder's
+    name. After a cd the walk cannot follow, a page copied there lands by its own name."""
+    base = os.path.basename(path.rstrip("/"))
+    return path.endswith("/") or base in (".", "..", "") or bool(
+        re.fullmatch(SECTION_DIR, base, re.I))
+
+
+def _braces(word: str) -> list:
+    """`a{b,c}d` as the shell expands it, one group at a time (Fable g2 W F2: a page pair
+    `DESIGN-x.{json,md}` was neither a page name nor a glob)."""
+    m = re.search(r"\{([^{}]*,[^{}]*)\}", word)
+    if not m:
+        return [word]
+    return [x for alt in m.group(1).split(",")
+            for x in _braces(word[:m.start()] + alt + word[m.end():])]
+
+
+def _landing_names(src: str, op) -> list | None:
+    """The names a folder's contents (`dir/`, `dir/.`, `.`) or a glob source lands under,
+    read from disk now (the hook runs just before the command); None when the disk cannot
+    say (a lost cd, a missing folder, a glob that matches nothing)."""
+    if op.unknown and not os.path.isabs(src) and not src.startswith("~"):
+        return None
+    # Read where the copy runs, as tree copies are (Fable g3 W F1: the starting folder's
+    # own files answered for a glob run after `cd STAGE`).
+    for q in [cm.norm(src, op.here or "")]:
+        try:
+            names = (os.listdir(q) if not any(c in os.path.basename(src) for c in "*?[")
+                     else [os.path.basename(m) for m in glob.glob(q)])
+        except OSError:
             continue
-        prog = os.path.basename(words[0])
-        args = [x for w in words[1:] for x in cm._expand(w, env)]
-        pos = [a for a in args if not a.startswith("-")]
-        if prog in COPIERS and len(pos) >= 2:
-            dest = cm._norm(pos[-1], here or "") if here is not None else pos[-1]
-            srcs = [os.path.basename(a.rstrip("/")) for a in pos[:-1]]
-            if SCRATCH_DIR.search(dest) and any(PAGE_NAME.match(x) for x in srcs):
-                out.append(f"{prog}: a page file copied or moved into a scratch folder")
-            elif SWARM_DIR.search(dest) and any(re.fullmatch(SECTION_DIR, x, re.I) for x in srcs):
-                out.append(f"{prog}: a scratch folder copied or moved into a run folder")
-        if prog in IN_PLACE and any(re.match(r"^-[a-zA-Z]*i", a) for a in args) and any(
-                _judge(a, here) for a in pos):
-            out.append(f"{prog}: an in-place edit of a design page")
+        if names:
+            return names
+    return None
+
+
+def _contents_may_hold_page(src: str, op) -> bool:
+    """A source whose landing names are not its own: a folder's contents (`dir/`, `dir/.`,
+    `.`) or a glob (Fable g1 W F6, 24.F3). Judged by the names on disk; when the disk
+    cannot say, by whether a glob could match a page name, and a folder's contents fail
+    closed."""
+    base = os.path.basename(src)
+    contents = src.endswith("/") or base in (".", "")
+    if not contents and not any(c in base for c in "*?["):
+        return False
+    names = _landing_names(src, op)
+    if names is not None:
+        return any(PAGE_NAME.match(n) for n in names)
+    return contents or any(fnmatch.fnmatch(n.lower(), base.lower()) for n in _PAGE_SAMPLES)
+
+
+def _tree_pages(root: str):
+    """(relative folder, file name) of every page-named file under `root`, to _TREE_DEPTH
+    levels and _TREE_DIRS folders."""
+    for seen, (here, subdirs, files) in enumerate(os.walk(root), 1):
+        rel = os.path.relpath(here, root)
+        if seen >= _TREE_DIRS or rel.count(os.sep) >= _TREE_DEPTH:
+            subdirs[:] = []
+        yield from ((rel, f) for f in files if PAGE_NAME.match(f))
+
+
+def _tree_lands_page(op, src: str) -> bool:
+    """A source folder on disk holding a page in a scratch folder, copied to an output/
+    folder where that page lands in scope (`cp -r /backup/swarm-x output/`). Only a
+    destination under an output/ folder: a whole checkout copied to a scratch area holds
+    pages too (restraint replay 2026-12-17: 30 false blocks without this). The source is
+    searched where the walk says the copy runs (Codex g2 W F1: the first folder the
+    command named was searched, not the last cd)."""
+    # The folder the copy runs in, as the walk followed it: a fail-closed search of every
+    # folder the command named reached the checkout root from `cd STAGE && rsync -a ./ X`
+    # (restraint replay 2026-12-17). A link lands no copy of a page (ln is judged by name).
+    lost = op.unknown and not os.path.isabs(src) and not src.startswith("~")
+    q = cm.norm(src, op.here or "")
+    # A glob of folders lands each one by its own name (Fable g3 W F4: `cp -r
+    # /backup/swarm-x/* output/swarm-x/` lands s3-scratch/ and its pages).
+    roots = [] if lost or op.prog == "ln" else [m for m in glob.glob(q) if os.path.isdir(m)]
+    to_output = any(OUTPUT_DIR.search(d) for d in _resolved(op.dest, op))
+    # `src/`: rsync and BSD cp land the contents, GNU cp the folder (Fable g2 W F5), so
+    # both. `src` lands as dest/src in a folder, or AS dest when dest is a new name.
+    into = op.into_dir or op.dest.endswith("/") or len(roots) > 1 or any(
+        os.path.isdir(d) for d in _resolved(op.dest, op))
+
+    def bases(root: str) -> list:
+        name = os.path.basename(root.rstrip("/"))
+        return ([op.dest, os.path.join(op.dest, name)] if src.endswith(("/", "/.")) else
+                [os.path.join(op.dest, name)] if into else [op.dest])
+    return to_output and any(
+        _is_page(os.path.normpath(os.path.join(b, rel, f)), op)
+        for root in roots for rel, f in _tree_pages(root) for b in bases(root))
+
+
+def _operands_of(args) -> list:
+    """A module's operands: not an option, not the value the walk split from --name=value,
+    and not a --name option's value when that value is not path-shaped (Fable g3 W F5:
+    `json.tool --indent 2 PAGE` is a read, not IN OUT)."""
+    out, skip = [], False
+    for a in args:
+        if skip:
+            skip = False
+            if "/" not in a and "." not in a:
+                continue
+        if a.startswith("-"):
+            skip = a.startswith("--")
+            continue
+        out.append(a)
     return out
 
 
-def other_tool_writers(command: str, cwd: str) -> list:
-    """A script under a tools/ folder, other than PAGE_TOOLS, given a design page as an
-    argument: run by an interpreter, by a shell (bash tools/x.sh; Codex r1 C-F1) or directly
-    (./tools/x.sh)."""
+def _op_reasons(op) -> list:
+    """Policy over the walk's operations, which the walk itself cannot decide.
+    copy  what lands in a scratch folder: a page file by source name; a folder's contents
+          or a glob that could hold a page; a folder on disk holding a page that lands in
+          scope; a scratch folder landing in a run folder. The walk's own copier check is by
+          destination only. Covers ln and ditto.
+    run   a script under a tools/ folder, or a tools.X module, other than PAGE_TOOLS given a
+          page: a tools/ script is reviewed code the walk does not read, so whether it writes
+          the page is policy (the only writer is design_write). Any way of running it: an
+          interpreter, a shell, `source` / `.`, directly, or `python3 -m tools.x`.
+          Another module (python3 -m X IN OUT) given a page as its last of two or more
+          operands: the walk does not know what a module writes; json.tool writes OUT."""
     out = []
-    for words, here, env in _cwds(command, cwd):
-        if not words:
-            continue
-        prog = os.path.basename(words[0])
-        i, module = 0, False
-        if cm._is_interpreter(prog) or prog in SHELLS:
-            i = None
-            n = 1
-            while n < len(words):
-                w = words[n]
-                if w == "-m":
-                    i, module = n + 1, True
-                    break
-                if w in VALUE_OPTS:
-                    n += 2
-                    continue
-                if not w.startswith("-"):
-                    i = n
-                    break
-                n += 1
-        if i is None or i >= len(words):
-            continue
-        rest = [x for w in words[i + 1:] for o in _operands(w) for x in cm._expand(o, env)]
-        if module:
-            # python3 -m json.tool IN OUT: a module given a page as its last positional of
-            # two or more is writing it (Fable r1 C-F4).
-            pos = [a for a in rest if not a.startswith("-")]
-            if len(pos) >= 2 and _judge(pos[-1], here):
-                out.append(f"-m {words[i]}: a module given a design page as its output")
-        script = Path(words[i])         # a module name has no tools/ folder: skipped below
-        if "tools" not in script.parts[:-1] or script.name in PAGE_TOOLS:
-            continue
-        if any(_judge(x, here) for x in rest):
-            out.append(f"{script.name}: a tools/ script other than {WRITER} given a "
-                       "design page")
+    if op.kind == "copy":
+        names = [n for s in op.sources for n in _braces(os.path.basename(s.rstrip("/")))]
+        lost = op.unknown and not os.path.isabs(op.dest) and not op.dest.startswith("~")
+        dests = [op.dest] if lost else _resolved(op.dest, op)
+        # Fable g2 W F1: -t alone is not "into a scratch folder"; it only says the sources
+        # land inside the destination.
+        to_scratch = any(SCRATCH_DIR.search(d) for d in dests) or (
+            lost and (op.into_dir or _looks_like_folder(op.dest)))
+        joined = op.into_dir or to_scratch
+        lands = [os.path.join(op.dest, n) for n in names] if joined else [op.dest]
+        if any(_is_page(x, op) for x in lands):
+            out.append(f"{op.prog}: a page file copied or moved into a scratch folder")
+        elif to_scratch and any(_contents_may_hold_page(s, op) for s in op.sources):
+            out.append(f"{op.prog}: a folder's contents or a glob that may hold a page "
+                       "copied into a scratch folder")
+        elif any(SWARM_DIR.search(d) for d in dests) and any(
+                re.fullmatch(SECTION_DIR, n, re.I) for n in names):
+            out.append(f"{op.prog}: a scratch folder copied or moved into a run folder")
+        elif any(_tree_lands_page(op, s) for s in op.sources):
+            out.append(f"{op.prog}: a folder holding a design page copied into scope")
+    elif op.kind == "run":
+        # The script as the walk resolves it (Fable g3 W F2: `cd tools && python3 x.py PAGE`
+        # named no tools/ folder).
+        script = Path(cm.norm(op.script, op.here or "")) if op.script else Path("")
+        mod = op.module.split(".")
+        tools_mod = len(mod) > 1 and mod[0] == "tools"
+        name = mod[-1] + ".py" if tools_mod else script.name
+        if op.module and not tools_mod:
+            if len(_operands_of(op.args)) >= 2 and _is_page(_operands_of(op.args)[-1], op):
+                out.append(f"-m {op.module}: a module given a design page as its output")
+        elif (tools_mod or "tools" in script.parts[:-1]) and name not in PAGE_TOOLS and any(
+                _is_page(a, op) for a in op.args):
+            out.append(f"{name}: a tools/ script other than {WRITER} given a design page")
     return out
-
-
-def _stdin_is_data(command: str) -> bool:
-    """Every interpreter in the command runs a PAGE_TOOLS script file (no -c, -e or `-`), so a
-    heredoc there is the tool's --json - input, not code. The shared walk judges a heredoc
-    as script text even beside a script file, which refused the writer's own stdin form
-    whenever a row's text spelled a write call (Fable r1 C-F3)."""
-    seen = False
-    for words, _here, _env in _cwds(command, ""):
-        prog = os.path.basename(words[0]) if words else ""
-        if not (cm._is_interpreter(prog) or prog in SHELLS):
-            continue
-        args = words[1:]
-        script = next((w for w in args if not w.startswith("-")), None)
-        if "-c" in args or "-e" in args or "-" in args[:args.index(script) if script in args
-                                                         else len(args)] or not script:
-            return False
-        if Path(script).name not in PAGE_TOOLS or "tools" not in Path(script).parts[:-1]:
-            return False
-        seen = True
-    return seen
 
 
 def judge(p) -> list:
@@ -211,12 +303,11 @@ def judge(p) -> list:
     reasons: list = []
     if tool == "Bash":
         try:
-            data = _stdin_is_data(p.command)
             reasons = [f"{Path(a.target).name}: {a.shape.removeprefix('blocked:')}"
-                       for a in cm.bash_actions(p.command, p.cwd, in_scope, names_scope)
-                       if not (data and a.target == "(script)")]
-            reasons += other_tool_writers(p.command, p.cwd)
-            reasons += placed_pages(p.command, p.cwd)
+                       for a in cm.bash_actions(p.command, p.cwd, in_scope, names_scope,
+                                                folder=_scratch_folder, into=_no_folder,
+                                                scope_name=PAGE_NAME)]
+            reasons += [r for op in cm.write_ops(p.command, p.cwd) for r in _op_reasons(op)]
         except Exception as e:
             # Fail CLOSED, as check_memory_frontmatter_write does: an uncaught error exits 1,
             # which Claude Code treats as allow.

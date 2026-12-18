@@ -25,10 +25,13 @@ WHAT IT CHECKS (policy; the reader and validator are memory_frontmatter.check_te
     heredoc / echo / printf create (`>`)  validated like a Write.
     append (`>>`)                         allowed unless the text opens a frontmatter block
                                           or sets a state key on a line of its own.
-    anything else                         blocked: `sed -i`, `tee`, `dd`, a redirect from a
-                                          program, cp/mv INTO the folder, and an interpreter
-                                          (python, node, perl, ruby) whose script names a
-                                          memory rule file and contains a write call.
+    anything else                         blocked: `sed -i`, `tee`, `dd`, `truncate`,
+                                          perl/ruby -i, a redirect from a program,
+                                          cp/mv/install/ditto INTO the folder, and an
+                                          interpreter (python, node, perl, ruby) whose
+                                          script names a memory rule file and contains a
+                                          write call. A shell's own code (`bash -c CODE`,
+                                          `bash <<EOF`) is walked the same way.
                                           Route: memory_write.py set / bump, or Edit.
   A script FILE under this repo's tools/ is reviewed code and is not judged here.
 
@@ -89,7 +92,7 @@ _WRITE_METHOD = re.compile(r"((?:Path\(\s*['\"][^'\"]*['\"]\s*\))|[\w.]*Path\([^
                            r"\.write_(?:text|bytes)\(")
 _NAME_ASSIGN = re.compile(r"^[ \t]*([A-Za-z_]\w*)[ \t]*=[ \t]*(['\"])([^'\"\n]+)\2[ \t]*$", re.M)
 _LITERAL = re.compile(r"\s*(?:Path\(\s*)?(['\"])([^'\"]+)\1\s*\)?\s*")
-_COPIERS = frozenset({"cp", "mv", "install", "rsync"})
+_COPIERS = frozenset({"cp", "mv", "install", "rsync", "ditto"})   # ln: see SCOPE
 _COMPOUND_PREFIX = frozenset({"do", "then", "else", "elif", "!", "{", "time"})
 
 
@@ -195,13 +198,17 @@ def _bound_once(name: str, inline: str) -> bool:
                           inline, re.M)) == 1
 
 
-def _python_writes(inline: str, cwd: str, scope, names_scope) -> bool | None:
+def _python_writes(inline: str, cwd: str, scope, names_scope, folder=None) -> bool | None:
     """D5 (Nick 2026-11-29, N2): a Python script's write targets from the analysis the guard
     hook uses (shell_writes._PyWrites, one definition). True when a target may be a file
     `scope` accepts; None when the analysis cannot read the script (not Python, a syntax
     error, an import or a dynamic form it does not follow), so the caller keeps its own
-    verdict. A target with an unknown part is in scope (fail closed, ORG f6 (B))."""
+    verdict. A target with an unknown part is in scope (fail closed, ORG f6 (B)).
+    `folder(path)` says a write whose target is that folder may land a guarded file in it;
+    the default is the memory folder or any folder above it (6.F8, 2026-12-17: the memory
+    rule applied to every caller of the walk)."""
     import ast
+    folder = folder or _is_memory_dir_or_ancestor
     try:
         w = _PyWrites(ast.parse(inline), [], fold_temp_dirs=True)
         targets = w.targets(cwd)
@@ -226,7 +233,7 @@ def _python_writes(inline: str, cwd: str, scope, names_scope) -> bool | None:
     def may_be(t: str, d: str) -> bool:
         if _UNKNOWN not in t:
             n = _norm(t, d)
-            return scope(n) or names_scope(t) or _is_memory_dir_or_ancestor(n)
+            return scope(n) or names_scope(t) or folder(n)
         return True
     return any(may_be(t, d) for i, t in enumerate(targets) for d in w.dirs_for(i, cwd))
 
@@ -247,15 +254,18 @@ def _resolves_into_scope(inline: str, cwd: str, scope) -> bool:
                for i, t in enumerate(targets or []) for d in w.dirs_for(i, cwd))
 
 
-def script_writes(inline: str, cwd: str, scope, names_scope) -> bool:
+def script_writes(inline: str, cwd: str, scope, names_scope, folder=None,
+                  python: bool = True) -> bool:
     """True when an interpreter script may write a file `scope` accepts. A Python script the
     shared analysis can read is judged by its resolved targets (_python_writes, D5). Any
     other script keeps the regex rule below: a write whose
     target is a string literal is judged by that literal; a write through a variable, a
     rename or a copy cannot be resolved here and counts as a write to the file (the script
     already names it). A script that only reads the file and writes a literal path
-    elsewhere is allowed."""
-    resolved = _python_writes(inline, cwd, scope, names_scope)
+    elsewhere is allowed. `python` False (node, perl, ruby) skips the Python analysis: a
+    one-line JS call also parses as Python, and finds no write there (g1, once -e code
+    was walked as its own text)."""
+    resolved = _python_writes(inline, cwd, scope, names_scope, folder) if python else None
     if resolved is not None:
         return resolved
     if _OPAQUE_WRITE.search(inline):
@@ -386,6 +396,7 @@ def _is_interpreter(prog: str) -> bool:
 # hook cannot resolve, where a bare name could be in either folder.
 _SCOPE_NAME = re.compile(r"^(?:(?:feedback|reference|project|user)_[\w.\-]*|lessons)\.md$")
 _MD_LITERAL = re.compile(r"""['"]([\w./\-]+\.md)['"]""")
+_QUOTED = re.compile(r"""['"]([^'"\n]+)['"]""")
 
 
 def _cd_target(words: list[str], env: dict, cur: str | None, prev: str | None,
@@ -403,104 +414,488 @@ def _cd_target(words: list[str], env: dict, cur: str | None, prev: str | None,
         return None, cur
     return _norm(v, cur if cur is not None else cwd), cur
 
+# ------------------------------------------------------------------ structured operations
+# What a command copies or moves, which scripts it runs or sources and with which arguments,
+# and which files a perl/ruby -i edits in place, as data (design-page guard redesign, owner
+# ruling 2026-12-17 "Redesign guard now"). Each guard judges these against its own scope.
+# Before this the design-page guard parsed command text itself, and two review rounds found
+# spellings its parser missed and this walk already had to model (7.F1, 7.F2).
 
-def bash_actions(command: str, cwd: str, scope, names_scope) -> list[Action]:
-    """Every write this command makes to a path `scope` accepts, with its shape.
-    `names_scope(text)` says whether script text names such a path."""
+COPY_PROGRAMS = frozenset({"cp", "mv", "install", "rsync", "ln", "ditto"})
+SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
+# Short options that take a value, per program (getopt: the rest of the cluster, or the next
+# word). `t` is the target folder of the GNU coreutils copiers; rsync's -t keeps times.
+_COPY_SHORT_VALUES = {"cp": "St", "mv": "St", "ln": "St", "install": "mogSt",
+                      "rsync": "efTB", "ditto": ""}
+_COPY_LONG_VALUES = frozenset({
+    "--target-directory", "--suffix", "--mode", "--owner", "--group", "--strip-program",
+    "--rsh", "--exclude", "--include", "--filter", "--files-from", "--exclude-from",
+    "--include-from", "--chmod", "--chown", "--temp-dir", "--partial-dir", "--backup-dir",
+    "--log-file", "--link-dest", "--compare-dest", "--copy-dest", "--block-size",
+    "--bwlimit", "--timeout", "--max-size", "--min-size", "--rsync-path"})
+# A runner's option grammar, getopt-style (Fable g1 W F2/F3: matching whole words read
+# `bash -euo pipefail` and `python3 -mjson.tool` wrong, and a regex read perl's -Mstrict as
+# -i). Per short option letter: "value" takes the cluster's rest or the next word, "rest"
+# takes only the cluster's rest, "next" takes the next word and the cluster goes on, "code"
+# is inline code (rest or next word), "module" is python's -m, "inplace" is perl/ruby -i
+# (its rest is a backup suffix), "digits" takes the digits that follow (perl -0777, -l0),
+# "shell_c" makes the first operand a shell's code. Any other
+# letter is a flag. python's -I takes no value (restraint replay 2026-12-17).
+_SHORT_GRAMMAR = {
+    "python": {"X": "value", "W": "value", "m": "module", "c": "code"},
+    "shell": {"o": "next", "O": "next", "c": "shell_c"},
+    "perl": {"e": "code", "E": "code", "i": "inplace", "I": "value", "M": "rest",
+             "m": "rest", "x": "rest", "0": "digits", "l": "digits", "C": "rest", "d": "rest",
+             "D": "rest", "F": "rest"},
+    "ruby": {"e": "code", "i": "inplace", "I": "value", "r": "value", "C": "value",
+             "E": "value", "0": "digits", "F": "rest", "x": "rest", "W": "rest", "T": "rest",
+             "K": "rest", "l": "digits"},
+}
+# Long options (and node's options) that take the next word as their value, or =value.
+# Codex g1 W F1: python's --check-hash-based-pycs.
+_LONG_VALUES = {
+    "python": frozenset({"--check-hash-based-pycs"}),
+    "shell": frozenset({"--rcfile", "--init-file"}),
+    "node": frozenset({"-r", "--require", "--import", "--loader", "--input-type"}),
+}
+_NODE_CODE = frozenset({"-e", "-p", "--eval", "--print"})
+
+
+def _runner(prog: str) -> str:
+    if prog in SHELLS:
+        return "shell"
+    if prog.startswith("python"):
+        return "python"
+    return "node" if prog in ("node", "nodejs") else prog
+
+
+@dataclass(frozen=True)
+class CopyOp:
+    """A copy, move or link: `sources` land at `dest`, or inside it when `into_dir`
+    (-t DIR, --target-directory=DIR). Paths are as written, variables expanded."""
+    prog: str
+    sources: tuple
+    dest: str
+    into_dir: bool
+    here: str | None         # the dir it runs in; None after a cd the walk cannot follow
+    dirs: tuple              # every dir a relative path could resolve against
+    unknown: bool            # some cd before it could not be followed
+    kind: str = "copy"
+
+
+@dataclass(frozen=True)
+class RunOp:
+    """A script run or sourced. via: interpreter | shell | source | direct. `script` is the
+    script file ("" for inline code or a module); `code` is True for inline code (-c, -e,
+    `-`, or stdin with no script); `text` is that code (the -c/-e words, or the heredoc or
+    here-string a runner with no script reads), "" when a script file or module runs;
+    `args` are the words after the script, module or code, and a --name=value word is
+    followed by its value."""
+    via: str
+    prog: str
+    script: str
+    module: str
+    code: bool
+    code_flag: bool          # the code came from -c/-e (its text is an argument)
+    args: tuple
+    here: str | None
+    dirs: tuple
+    unknown: bool
+    text: str = ""
+    kind: str = "run"
+
+
+@dataclass(frozen=True)
+class EditOp:
+    """perl -i / ruby -i / truncate: each file in `targets` is rewritten in place."""
+    prog: str
+    targets: tuple
+    here: str | None
+    dirs: tuple
+    unknown: bool
+    kind: str = "edit"
+
+
+def _operands(word: str) -> list[str]:
+    """A word, and for --name=value also its value."""
+    return [word] + ([word.split("=", 1)[1]] if word.startswith("-") and "=" in word else [])
+
+
+def copy_operands(prog: str, args: list[str]) -> tuple[list[str], str | None]:
+    """(positional operands, the -t / --target-directory folder or None) of a copier."""
+    short = _COPY_SHORT_VALUES.get(prog, "")
+    pos: list[str] = []
+    target = None
+    i, opts = 0, True
+    while i < len(args):
+        w = args[i]
+        i += 1
+        if opts and w == "--":
+            opts = False
+        elif opts and w.startswith("--"):
+            name, eq, val = w.partition("=")
+            if not eq and name in _COPY_LONG_VALUES and i < len(args):
+                val, eq = args[i], "="
+                i += 1
+            if name == "--target-directory" and eq:
+                target = val
+        elif opts and w.startswith("-") and len(w) > 1:
+            for k, ch in enumerate(w[1:], 1):
+                if ch in short:
+                    val = w[k + 1:]
+                    if not val and i < len(args):
+                        val = args[i]
+                        i += 1
+                    if ch == "t":
+                        target = val
+                    break
+        else:
+            pos.append(w)
+    return pos, target
+
+
+def truncate_targets(args: list[str]) -> list[str]:
+    """The files `truncate` rewrites: its operands past -s/-r and their values (Fable g2
+    24.F6: truncate -s 0 PAGE was neither a copier nor a redirect)."""
+    out, i, opts = [], 0, True
+    while i < len(args):
+        w = args[i]
+        i += 1
+        if opts and w == "--":
+            opts = False
+        elif opts and w in ("-s", "-r", "--size", "--reference"):
+            i += 1
+        elif not (opts and w.startswith("-") and len(w) > 1):
+            out.append(w)
+    return out
+
+
+@dataclass
+class _Parts:
+    script: str = ""
+    module: str = ""
+    texts: list = None
+    stdin: bool = False
+    first: int = 0           # index of the first argument word
+    in_place: bool = False
+
+
+def _run_parts(prog: str, words: list[str]) -> _Parts:
+    """How an interpreter or shell command runs: its script, module or inline code, where
+    its arguments start, and whether it edits files in place (perl/ruby -i). One getopt
+    walk per runner (_SHORT_GRAMMAR); options end at `--`, `-`, or the first operand."""
+    kind = _runner(prog)
+    grammar, longs = _SHORT_GRAMMAR.get(kind, {}), _LONG_VALUES.get(kind, frozenset())
+    p = _Parts(texts=[])
+    shell_c = False
+    i = 1
+    while i < len(words):
+        w = words[i]
+        if w == "--":
+            i += 1
+            break
+        if w == "-" or not w.startswith("-"):
+            break
+        i += 1
+        if kind == "node" or w.startswith("--"):
+            name, eq, val = w.partition("=")
+            if kind == "node" and (name in _NODE_CODE or re.fullmatch(r"-(?:pe|ep)", name)):
+                p.texts.append(val if eq else (words[i] if i < len(words) else ""))
+                i += 0 if eq else 1
+            elif name in longs and not eq:
+                i += 1
+            continue
+        k = 0
+        while k + 1 < len(w):
+            k += 1
+            how, rest = grammar.get(w[k]), w[k + 1:]
+            if how == "digits":
+                # -0 takes octal digits or xHEX, -l octal digits (Fable g2 W F3: a hex
+                # alphabet for -l read the e of -le as a digit).
+                k += len(re.match(r"x[0-9a-fA-F]*|[0-7]*" if w[k] == "0" else r"[0-7]*",
+                                  rest).group(0))
+            elif how == "next":
+                i += 1
+            elif how == "shell_c":
+                shell_c = True
+            elif how is None:
+                p.stdin = p.stdin or (kind == "shell" and w[k] == "s")
+            else:                              # value, rest, code, module, inplace
+                p.in_place = p.in_place or how == "inplace"
+                if how in ("value", "code", "module") and not rest and i < len(words):
+                    rest = words[i]
+                    i += 1
+                if how == "code":
+                    p.texts.append(rest)
+                    if kind == "python":       # python's argv starts after -c CODE
+                        p.first = i
+                        return p
+                elif how == "module":
+                    p.module, p.first = rest, i
+                    return p
+                break                          # the option took the cluster's rest
+    if p.texts:
+        p.first = i
+        return p
+    if shell_c:
+        p.texts.append(words[i] if i < len(words) else "")
+        p.first = i + 1
+        return p
+    if i < len(words) and words[i] == "-":
+        p.stdin, p.first = True, i + 1
+        return p
+    if i < len(words) and not p.stdin:
+        p.script, p.first = words[i], i + 1
+        return p
+    p.stdin, p.first = True, i
+    return p
+
+
+# How deep a shell's code inside a shell's code is walked (`bash -c "bash -c '...'"`).
+_MAX_NESTING = 4
+
+
+class _Walk:
+    """The simple commands of a command in order, with the dir each runs in. `dirs` is the
+    starting dir plus every dir a cd names, and a relative path is judged against ALL of
+    them: the walk does not model subshells, untaken branches or a failed `&&`, so a cd
+    there may not have moved the shell (Codex combined F1). `cur` follows the cds in order,
+    only to resolve a relative or `cd -` target; None is a cd the walk cannot resolve.
+    A walk of a shell's code (`bash -c CODE`, `bash <<EOF`) starts where its parent is."""
+
+    def __init__(self, command: str, cwd: str, env: dict, parent: "_Walk | None" = None):
+        self.command, self.cwd, self.env = command, cwd, env
+        self.cur: str | None = cwd
+        self.prev: str | None = None
+        self.dirs = {cwd}
+        self.unknown = False
+        self.depth = 0
+        if parent is not None:
+            self.cur, self.dirs = parent.cur, set(parent.dirs)
+            self.unknown, self.depth = parent.unknown, parent.depth + 1
+
+    def __iter__(self):
+        for sc in simple_commands(self.command):
+            words = list(sc.words)
+            while words and words[0] in _COMPOUND_PREFIX:  # `do printf ...`, `then cat ...`
+                words.pop(0)
+            # Leading VAR=value words and wrappers (env, sudo) are not the program (Grok
+            # install-r2 F1): an interpreter wins, then the first non-wrapper position.
+            words = words[_program_index(words):]
+            prog = os.path.basename(words[0]) if words else ""
+            if prog in ("cd", "pushd"):
+                self.cur, self.prev = _cd_target(words, self.env, self.cur, self.prev, self.cwd)
+                if self.cur is None:
+                    self.unknown = True
+                else:
+                    self.dirs.add(self.cur)
+            elif prog == "popd":            # the stack is not tracked: the dir is unknown
+                self.cur, self.prev, self.unknown = None, self.cur, True
+            yield sc, words, prog
+
+    def nested(self, op) -> "_Walk | None":
+        """The walk of a shell's own code (Codex g1 W F2, Fable g1 W F5: `bash -c 'cp x
+        PAGE'` was one opaque run). Its variables are its own assignments over the
+        parent's (an exported parent variable reaches it)."""
+        if op.kind != "run" or op.via != "shell" or not op.text.strip() \
+                or self.depth >= _MAX_NESTING:
+            return None
+        env = {**self.env, **command_assignments(op.text)}
+        return _Walk(op.text, self.cwd, env, parent=self)
+
+    def ops(self, words: list[str], prog: str, sc=None) -> list:
+        """The structured operations of one simple command (not those of a shell's code:
+        see nested). `sc` gives the heredoc or here-string a runner with no script reads."""
+        env, here = self.env, self.cur
+        dirs, unknown = tuple(sorted(self.dirs)), self.unknown
+        exp = lambda ws: [x for w in ws for x in _expand(w, env)]  # noqa: E731
+        out: list = []
+        if prog in COPY_PROGRAMS:
+            pos, target = copy_operands(prog, words[1:])
+            if target is not None and pos:
+                for d in _expand(target, env):
+                    out.append(CopyOp(prog, tuple(exp(pos)), d, True, here, dirs, unknown))
+            elif target is None and len(pos) >= 2:
+                for d in _expand(pos[-1], env):
+                    out.append(CopyOp(prog, tuple(exp(pos[:-1])), d, False, here, dirs,
+                                      unknown))
+            return out
+        if prog == "truncate":
+            files = exp(truncate_targets(words[1:]))
+            return [EditOp(prog, tuple(files), here, dirs, unknown)] if files else out
+        text = ""
+        if prog in ("source", "."):
+            via, script, module, code, flag, rest, in_place = (
+                "source", words[1] if len(words) > 1 else "", "", False, False, words[2:], False)
+        elif _is_interpreter(prog) or prog in SHELLS:
+            p = _run_parts(prog, words)
+            script, module, in_place = p.script, p.module, p.in_place
+            flag, code = bool(p.texts), not p.script and not p.module
+            via, rest = ("interpreter" if _is_interpreter(prog) else "shell"), words[p.first:]
+            if flag:
+                # A $VAR code word the command assigns is walked as its value (Fable g2
+                # W F4: CMD='cp ...'; bash -c "$CMD").
+                text = "\n".join(x for t in p.texts for x in _expand(t, env)[:1])
+            elif code and sc is not None:
+                # A heredoc or here-string is code only when no script file runs: beside a
+                # script file it is that script's stdin, its data (Fable r1 C-F3).
+                text = "".join(
+                    [r.body for r in sc.redirections if r.op in ("<<", "<<-") and r.body] +
+                    [r.target for r in sc.redirections if r.op == "<<<" and r.target][:1])
+        elif "/" in (words[0] if words else ""):
+            via, script, module, code, flag, rest, in_place = (
+                "direct", words[0], "", False, False, words[1:], False)
+        else:
+            return out
+        args = tuple(x for w in rest for o in _operands(w) for x in _expand(o, env))
+        script = _expand(script, env)[0]           # "" stays ""
+        out.append(RunOp(via, prog, script, module, code, flag, args, here, dirs, unknown,
+                         text))
+        if in_place:
+            out.append(EditOp(prog, tuple(a for a in args if not a.startswith("-")),
+                              here, dirs, unknown))
+        return out
+
+
+def _ops_of(walk: _Walk) -> list:
+    out: list = []
+    for sc, words, prog in walk:
+        for op in walk.ops(words, prog, sc):
+            out.append(op)
+            child = walk.nested(op)
+            if child is not None:
+                out += _ops_of(child)
+    return out
+
+
+def write_ops(command: str, cwd: str) -> list:
+    """Every copy, script run and in-place edit in a command, in order (CopyOp, RunOp,
+    EditOp), including those in a shell's own code (`bash -c CODE`, `bash <<EOF`), which
+    follow the shell's RunOp. Public: guards judge these against their own scope (6.F10)."""
+    return _ops_of(_Walk(command, cwd, command_assignments(command)))
+
+
+# Public names of the walk's pieces (6.F10): consumers import these, not the private names.
+norm = _norm
+expand = _expand
+program_index = _program_index
+is_interpreter = _is_interpreter
+
+
+def bash_actions(command: str, cwd: str, scope, names_scope, folder=None,
+                 scope_name=None, into=None, _parent: _Walk | None = None) -> list[Action]:
+    """Every write this command makes to a path `scope` accepts, with its shape, including
+    the writes in a shell's own code (`bash -c CODE`, `bash <<EOF`; Codex g1 W F2).
+    `names_scope(text)` says whether script text names such a path. `folder(path)` says a
+    script write whose target is that folder may land guarded files (default: the memory
+    folder or any folder above it). `into(path)` says a cp/mv/install/ditto into that folder
+    lands guarded files (default: `folder` when given, else the memory folder itself).
+    `scope_name` matches a bare file name the guard covers, used after a cd the walk cannot
+    resolve (default: a memory rule file or lessons.md). 6.F8, 2026-12-17: these were
+    memory-only before."""
     env = command_assignments(command)
+    if _parent is not None:
+        env = {**_parent.env, **env}
     literals = _literal_texts(command)
+    scope_name = scope_name or _SCOPE_NAME
+    into = into or folder or (lambda n: Path(n) == memory_dir())
+    what, where = (("a rule", "the memory folder") if folder is None else
+                   ("a guarded", "a guarded folder"))
     out: list[Action] = []
     # Where a relative path can land (data audit item 1: 121 replay calls cd into the
-    # memory folder and write a rule file by bare name). `dirs` is the starting dir plus
-    # every dir a cd names, and a relative write is judged against ALL of them: the walk
-    # does not model subshells, untaken branches or a failed `&&`, so a cd there may not
-    # have moved the shell (Codex combined F1). `cur` follows the cds in order, only to
-    # resolve a relative or `cd -` target. None: a cd the hook cannot resolve.
-    cur: str | None = cwd
-    prev: str | None = None
-    dirs = {cwd}
-    unknown = False                 # some cd could not be resolved
+    # memory folder and write a rule file by bare name): see _Walk.
+    walk = _Walk(command, cwd, env, parent=_parent)
 
     def at(path: str) -> str:
         """`path` resolved: in a guarded file from any dir it could be in, if one is.
         (An absolute or `~` path resolves the same from every dir.)"""
-        found = [q for q in (_norm(path, d) for d in sorted(dirs)) if scope(q)]
-        return found[0] if found else _norm(path, cur if cur is not None else cwd)
+        found = [q for q in (_norm(path, d) for d in sorted(walk.dirs)) if scope(q)]
+        return found[0] if found else _norm(path, walk.cur if walk.cur is not None else cwd)
     # Redirect targets, judged above against their own dir. Counted, not a set: the scan
     # below lists each write once, and `sed -i ... f && cat >> f` names f twice.
     redirected: Counter[str] = Counter()
-    for sc in simple_commands(command):
-        words = list(sc.words)
-        while words and words[0] in _COMPOUND_PREFIX:      # `do printf ...`, `then cat ...`
-            words.pop(0)
-        # Leading VAR=value words and wrappers (env, sudo) are not the program: the form
-        # CLAUDE.md requires, `PYTHONIOENCODING=utf-8 python3 ...`, was read as the
-        # program "PYTHONIOENCODING=utf-8" and never judged (Grok install-r2 F1). The
-        # PII hook's own command-position reader decides; an interpreter wins, then the
-        # first position that is not a wrapper.
-        words = words[_program_index(words):]
-        prog = os.path.basename(words[0]) if words else ""
-        if prog in ("cd", "pushd"):
-            cur, prev = _cd_target(words, env, cur, prev, cwd)
-            if cur is None:
-                unknown = True
-            else:
-                dirs.add(cur)
-        elif prog == "popd":            # the stack is not tracked: the dir is unknown
-            cur, prev, unknown = None, cur, True
+    for sc, words, prog in walk:
+        cur, dirs, unknown = walk.cur, walk.dirs, walk.unknown
         here = cur if cur is not None else cwd
+        ops = walk.ops(words, prog, sc)
         body = next((r.body for r in sc.redirections
                      if r.op in ("<<", "<<-") and r.body is not None), None)
-        here_str = next((r.target for r in sc.redirections if r.op == "<<<"), None)
-        if _is_interpreter(prog):
+        run = next((o for o in ops if o.kind == "run"), None)
+        child = walk.nested(run) if run is not None else None
+        if child is not None:
+            out += bash_actions(run.text, cwd, scope, names_scope, folder, scope_name, into,
+                                _parent=walk)
+        if _is_interpreter(prog) and run is not None:
             args = words[1:]
-            inline = (body or "") + (here_str or "")
-            if "-c" in args or "-e" in args:
-                inline += " " + " ".join(args)
-            else:
-                script = next((w for w in args if not w.startswith("-")), None)
-                if script:
-                    sf = Path(_norm(script, here))
-                    # D4 (Nick 2026-11-29, N11): this repo's tools/ in a linked worktree
-                    # is exempt like main's (shell_writes.is_repo_tools_dir).
-                    if sf.parent not in (TOOLS_DIR, REPO_ROOT / "tools") and \
-                            not is_repo_tools_dir(sf.parent, TOOLS_DIR):
-                        inline += _read(sf) or ""
+            # The code the walk reports: -c/-e text, or a heredoc or here-string when no
+            # script file runs (beside a script file it is that script's stdin, its data:
+            # Fable r1 C-F3). Before g1 the -c form was judged as ' -c CODE ARGS', which no
+            # parser reads, so the resolved-target analysis never ran (Fable g2 24.F10).
+            inline = run.text
+            if run.script:
+                sf = Path(_norm(run.script, here))
+                # D4 (Nick 2026-11-29, N11): this repo's tools/ in a linked worktree
+                # is exempt like main's (shell_writes.is_repo_tools_dir).
+                if sf.parent not in (TOOLS_DIR, REPO_ROOT / "tools") and \
+                        not is_repo_tools_dir(sf.parent, TOOLS_DIR):
+                    inline += _read(sf) or ""
             # An argument naming a rule file, or the memory folder itself (a script that
             # joins the folder with a file name it holds: replay 2026-10-14, `python3 - "$M"`).
+            # The caller's `folder` too, when the script spells a guarded file name to join
+            # onto it (Fable g3 W F3: the probe name x.md is the memory rule's own). Without
+            # the name, 17 scripts writing their own files into a scratch folder blocked
+            # (restraint replay 2026-12-17).
+            named = folder is not None and any(
+                scope_name.match(os.path.basename(m)) for m in _QUOTED.findall(inline))
             arg_hits = any(scope(_norm(x, d)) or scope(os.path.join(_norm(x, d), "x.md"))
+                           or (named and folder(_norm(x, d)))
                            for w in args for x in _expand(w, env) for d in sorted(dirs))
             # A relative name the script opens, resolved against the dir `cd` left.
             bare = [m.group(1) for m in _MD_LITERAL.finditer(inline)]
             bare_hits = any(scope(_norm(b, d)) for b in bare for d in sorted(dirs))
+            py = prog.startswith("python")
             if inline and (names_scope(inline) or arg_hits or bare_hits) and any(
-                    script_writes(inline, d, scope, names_scope) for d in sorted(dirs)):
+                    script_writes(inline, d, scope, names_scope, folder, py)
+                    for d in sorted(dirs)):
                 out.append(Action("(script)", f"blocked:a {prog} script that writes the file"))
             elif (inline and unknown
-                  and any(_SCOPE_NAME.match(os.path.basename(b)) for b in bare)
-                  and script_writes(inline, "", lambda q: True, names_scope)):
+                  and any(scope_name.match(os.path.basename(b)) for b in bare)
+                  and script_writes(inline, "", lambda q: True, names_scope, folder, py)):
                 out.append(Action("(script)", f"blocked:a {prog} script that writes a rule "
                                   "file by name after a cd the hook cannot resolve"))
-            elif inline and any(_resolves_into_scope(inline, d, scope) for d in sorted(dirs)):
+            elif py and inline and any(_resolves_into_scope(inline, d, scope)
+                                       for d in sorted(dirs)):
                 out.append(Action("(script)", f"blocked:a {prog} script whose resolved write "
                                   "target is a rule file"))
-        if prog in _COPIERS and len(words) > 1:
-            for d in _expand(words[-1], env):
+        for op in ops:
+            if op.kind == "edit":
+                for t in op.targets:
+                    if unknown and not os.path.isabs(t) and scope_name.match(
+                            os.path.basename(t)):
+                        out.append(Action(t, f"blocked:an in-place {prog} edit after a cd the "
+                                          "hook cannot resolve"))
+                    elif scope(at(t)):
+                        out.append(Action(at(t), f"blocked:an in-place {prog} edit"))
+            if op.kind != "copy" or prog not in _COPIERS:
+                continue
+            # The destination, and with -t DIR each source's name inside it (7.F1).
+            lands = [op.dest] + ([os.path.join(op.dest, os.path.basename(s.rstrip("/")))
+                                  for s in op.sources] if op.into_dir else [])
+            for d in lands:
                 nd = at(d)
-                into_dir = prog != "rsync" and any(Path(_norm(d, x)) == memory_dir()
-                                                   for x in sorted(dirs))
-                if unknown and not os.path.isabs(d) and _SCOPE_NAME.match(os.path.basename(d)):
-                    out.append(Action(d, f"blocked:{prog} to a rule file after a cd the hook "
-                                      "cannot resolve"))
+                into_dir = prog != "rsync" and any(into(_norm(d, x)) for x in sorted(dirs))
+                if unknown and not os.path.isabs(d) and scope_name.match(os.path.basename(d)):
+                    out.append(Action(d, f"blocked:{prog} to {what} file after a cd the "
+                                      "hook cannot resolve"))
                 elif scope(nd) or into_dir:
-                    out.append(Action(nd, f"blocked:{prog} into the memory folder"))
+                    out.append(Action(nd, f"blocked:{prog} into {where}"))
         for r in sc.redirections:
             if r.op not in (">", ">>", ">|"):
                 continue
             for t in _expand(r.target, env):
                 redirected[at(t)] += 1
                 lost = (unknown and not os.path.isabs(t) and not t.startswith("~")
-                        and _SCOPE_NAME.match(os.path.basename(t)))
+                        and scope_name.match(os.path.basename(t)))
                 if lost:
                     out.append(Action(t, "blocked:a redirect to a rule file after a cd the "
                                       "hook cannot resolve"))
@@ -523,20 +918,20 @@ def bash_actions(command: str, cwd: str, scope, names_scope) -> list[Action]:
                     continue
                 out.append(Action(nt, "append" if r.op == ">>" else "create", content))
     for t in extract_write_targets(command):
-        seen = next((k for k in [t, *(_norm(t, d) for d in sorted(dirs))] if redirected[k] > 0),
-                    None)
+        seen = next((k for k in [t, *(_norm(t, d) for d in sorted(walk.dirs))]
+                     if redirected[k] > 0), None)
         if seen is not None:
             redirected[seen] -= 1
             continue
         # Any dir the command was in: this scan does not know which command wrote.
-        for d in sorted(dirs):
+        for d in sorted(walk.dirs):
             nt = _norm(t, d)
             if scope(nt):
                 out.append(Action(nt, "blocked:an in-place writer (sed -i, tee, dd)"))
                 break
         else:
-            if (unknown and not os.path.isabs(t) and not t.startswith("~")
-                    and _SCOPE_NAME.match(os.path.basename(t))):
+            if (walk.unknown and not os.path.isabs(t) and not t.startswith("~")
+                    and scope_name.match(os.path.basename(t))):
                 out.append(Action(t, "blocked:an in-place writer to a rule file after a cd "
                                   "the hook cannot resolve"))
     return out
