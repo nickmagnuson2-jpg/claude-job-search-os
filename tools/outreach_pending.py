@@ -30,7 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from stage_vocab import is_terminal_stage  # noqa: E402
 from outreach_status import is_unresolved_read  # noqa: E402
-from outreach_sends import canonical_status  # noqa: E402
+from outreach_sends import canonical_status, contact_key, parse_contact_heading  # noqa: E402
 from pipe_read import parse_all_rows  # noqa: E402
 from reply_classify import is_reply  # noqa: E402  (the one reply rule, 289.F2)
 from md_table import read_file_narrow as read_file  # noqa: E402
@@ -51,23 +51,9 @@ def parse_args():
     return p.parse_args()
 
 
-def reconcile_key(name: str, company: str) -> str:
-    """Normalized reconciliation key: first name token + first company token.
-
-    Tolerant to last-name drift (e.g. "Casey Doe" vs "Casey Doe-Smith") and
-    company-label drift (e.g. "Acme" vs "Acme (BrandX)") that defeat exact-name
-    matching. Origin: 2026-06-15 — a contact's logged reply went undetected
-    because outreach-log.md and networking.md spelled the same person's name and
-    company slightly differently, so the exact-name lookup never reconciled and
-    the thread sat in awaiting-response. First-name + first-company-token still
-    disambiguates collisions (e.g. two "Casey"s at ClosedCo vs LiveCo) without
-    re-breaking on a surname suffix or a company parenthetical.
-    """
-    name_tok = name.strip().lower().lstrip("(").split()
-    comp_tok = company.strip().lower().lstrip("(").split()
-    first_name = name_tok[0] if name_tok else ""
-    first_company = comp_tok[0] if comp_tok else ""
-    return f"{first_name}|{first_company}"
+# The reply cross-reference key is the one rule of tools/outreach_sends.py (first name token
+# plus the company key; a blank company joins no other contact).
+reconcile_key = contact_key
 
 
 def parse_networking_interactions(networking_content: str) -> dict[str, date | None]:
@@ -87,9 +73,11 @@ def parse_networking_interactions(networking_content: str) -> dict[str, date | N
 
     for line in lines:
         # Match ### Name or ### Name — Company (company captured for the reconcile key)
-        m = re.match(r"^###\s+(?:\[ARCHIVED\]\s+)?(.+?)(?:\s+[—–]\s+(.+))?$", line)
-        if m:
-            current_key = reconcile_key(m.group(1), m.group(2) or "")
+        if line.startswith("## "):
+            current_key = None
+        heading = parse_contact_heading(line)
+        if heading:
+            current_key = contact_key(*heading)
             continue
 
         if current_key is None:

@@ -52,7 +52,7 @@ def main(argv=None):
     # status of cold emails
     st=defaultdict(int)
     for r in em:
-        if r["skill"]=="cold-outreach": st[r["status"].split()[0] if r["status"] else ""]+=1
+        if r["skill"]=="cold-outreach": st[canonical_status(r["status"]) or ""]+=1
     print("cold email statuses",dict(st))
     mature=[r for r in em if r["skill"]=="cold-outreach" and r["date"]<=MB and canonical_status(r["status"]) != "Bounced"]
     m=sum(replied(r,inter) for r in mature); print(f"cold emails sent <={MB}, excl bounced: {m}/{len(mature)} = {m/len(mature)*100:.1f}%")

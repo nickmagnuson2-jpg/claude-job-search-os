@@ -24,14 +24,17 @@ tests/scripts/test_outreach_send_consistency.py fails if a tool keeps its own co
 ONE ROW STANDS FOR ONE ENTRY. Each send row absorbs one networking send entry for each
 person it names: the closest by date, at most one day apart, and of the same channel before
 another. A second entry (a text after the email, a reply in the thread) is its own send.
-Same person means one name is the other plus more words ("Sam" and "Sam Example"), the rule
+Same company is company_key.same_company ("Acme" = "Acme Corp" = "Acme (BrandX)"); a blank
+or placeholder company matches nothing, so a row or entry with none absorbs nothing and
+stands as its own send (Q314 b). Same person means one name is the other plus more words ("Sam" and "Sam Example"), the rule
 day_check used. The one-day reach is for rows typed with a date other than their entry's (5
 skill-drafted sends on the live log): without it each would count twice.
 Since 2026-12-17 the row is written from the networking entry it confirms
 (draft_capture.write_outreach_row), with that entry's date, so new rows match on the day.
 
-Residual: a row with no entry of its own on its day takes a send to the same person on an
-adjacent day, so that send is not counted on its own.
+Candidate pairs are taken closest date first across all rows, so a same-day pair is never
+stolen by an adjacent-day row. Residual: a row with no entry of its own on its day takes a
+send to the same person on an adjacent day, so that send is not counted on its own.
 """
 from __future__ import annotations
 
@@ -43,6 +46,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from reply_classify import base_type, is_reply, is_send  # noqa: E402
 from outreach_read import parse_rows  # noqa: E402
+import company_key  # noqa: E402
 
 # Outreach-log statuses that mean the message went out. "Drafted" is the one that did not; a
 # status outside outreach_status.KNOWN_STATUSES is not a send either.
@@ -114,9 +118,45 @@ def same_person(a: str, b: str) -> bool:
 
 
 def same_company(a: str, b: str) -> bool:
-    """Same company, or one side names none (a row or a heading may omit it)."""
-    a, b = (a or "").strip().casefold(), (b or "").strip().casefold()
-    return not a or not b or a == b
+    """Same company by the repo's one company matcher (company_key.same_company): legal
+    suffixes and a bracketed alias do not matter ("Acme" = "Acme Corp" = "Acme (BrandX)"),
+    a descriptor word does ("Acme" != "Acme Labs"). A blank or placeholder ("—") company
+    matches NOTHING, not even another blank: it is not a wildcard (3213.F1)."""
+    return bool(company_id(a) and company_id(b)) and company_key.same_company(a or "", b or "")
+
+
+def company_id(company: str) -> str:
+    """The key a count of distinct companies uses ("" for a blank or placeholder)."""
+    return company_key.main_key(company)
+
+
+def contact_key(name: str, company: str) -> str:
+    """The key the reply cross-reference joins a log row to a networking heading on: first
+    name token plus the company key, so a surname suffix ("Lo" / "Lo-Smith") and a company
+    spelling drift ("Acme" / "Acme Corp") still join, and a first name at another company
+    does not. A blank company gives a key unique to that exact name: it joins no other
+    contact (not a wildcard)."""
+    toks = (name or "").strip().lower().lstrip("(").split()
+    first = toks[0] if toks else ""
+    comp = company_id(company)
+    return f"{first}|{comp}" if comp else f"{first}|?{' '.join(toks)}"
+
+
+def parse_contact_heading(line: str):
+    """(name, company) for a networking "### Name — Company" heading line, else None. The
+    one heading reader: the separator is an em dash, en dash or spaced hyphen."""
+    m = _HEADING_RE.match(line)
+    if not m:
+        return None
+    name = m.group(1).strip()
+    return None if not name.strip("-:| ") else (name, (m.group(2) or "").strip())
+
+
+def unsent_rows(outreach_text: str) -> list[dict]:
+    """The outreach-log rows that are not sends (Drafted, Scheduled, unknown status): the
+    rows a labeler reports as unlabeled. sends() holds every other row."""
+    return [{**r, "source": "outreach-log"} for r in parse_rows(outreach_text)
+            if not row_is_send(r)]
 
 
 def recipients(cell: str) -> list[str]:
@@ -155,27 +195,33 @@ def sends(outreach_text: str, networking_text: str) -> list[dict]:
             if row_is_send(r)]
     entries = networking_sends(networking_text)
     taken = [False] * len(entries)
-    for r in rows:
+    # Candidate (row, person, entry) pairs are taken in order of date gap, then channel
+    # mismatch, then file order: a same-day pair is never stolen by an adjacent-day row.
+    pairs = []
+    for ri, r in enumerate(rows):
         day = _day(r["date"])
         if day is None:
             continue
-        for person in recipients(r["recipient"]):
-            pool = []
-            for i, e in enumerate(entries):
+        for pi, person in enumerate(recipients(r["recipient"])):
+            for ei, e in enumerate(entries):
                 gap = _gap(day, e["date"])
-                if not taken[i] and gap is not None and gap <= MAX_GAP_DAYS \
+                if gap is not None and gap <= MAX_GAP_DAYS \
                         and same_person(person, e["recipient"]) \
                         and same_company(r.get("company", ""), e["company"]):
                     other_channel = e["channel"].casefold() != r["channel"].casefold()
-                    pool.append((gap, other_channel, i))
-            if pool:
-                i = min(pool)[2]
-                taken[i] = True
-                # A two-way entry is the send and the reply in one: the row that absorbs it
-                # keeps the reply (7.F1). A row already resolved (No reply, Closed...) stays.
-                if entries[i]["status"] == NETWORKING_REPLIED \
-                        and canonical_status(r["status"]) in ("Sent", "Delivered"):
-                    r["status"] = NETWORKING_REPLIED
+                    pairs.append((gap, other_channel, ri, pi, ei))
+    done = set()
+    for gap, _, ri, pi, ei in sorted(pairs):
+        if taken[ei] or (ri, pi) in done:
+            continue
+        taken[ei] = True
+        done.add((ri, pi))
+        r = rows[ri]
+        # A two-way entry is the send and the reply in one: the row that absorbs it keeps
+        # the reply (7.F1). A row already resolved (No reply, Closed...) stays.
+        if entries[ei]["status"] == NETWORKING_REPLIED \
+                and canonical_status(r["status"]) in ("Sent", "Delivered"):
+            r["status"] = NETWORKING_REPLIED
     return rows + [e for i, e in enumerate(entries) if not taken[i]]
 
 

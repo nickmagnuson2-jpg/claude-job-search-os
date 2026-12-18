@@ -97,7 +97,7 @@ email touch-level 6/12 = 50.0%
 cold-emailed people ever replied (any later touch/networking): 5/8 = 62.5%
 email date range 2026-01-05 2026-04-01
 cold email range 2026-01-05 TBD
-cold email statuses {'Sent': 4, 'No': 1, 'Bounced': 1, 'Replied': 2}
+cold email statuses {'Sent': 4, 'No reply': 1, 'Bounced': 1, 'Replied': 2}
 cold emails sent <=2026-02-10, excl bounced: 3/4 = 75.0%
     2026-01-05 Sent | True
     2026-01-10 No reply | False

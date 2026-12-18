@@ -270,13 +270,15 @@ def resolve_contact_outcomes(repo_root: Path) -> list:
     path = repo_root / "data" / "outreach-log.md"
     from outreach_metrics import replied
     from outreach_pending import parse_networking_interactions
-    from outreach_sends import sends
+    from outreach_sends import sends, unsent_rows
     net = repo_root / "data" / "networking.md"
     net_text = net.read_text(encoding="utf-8") if net.exists() else ""
     log_text = path.read_text(encoding="utf-8") if path.exists() else ""
     interactions = parse_networking_interactions(net_text)
-    rows = [r for r in parse_outreach_rows(log_text) if r["recipient"]]
-    rows += [r for r in sends(log_text, net_text) if r["source"] == "networking.md"]
+    # Every send comes from sends() (an absorbed two-way entry already reads Replied); the
+    # log rows that are not sends are the unlabeled ones. No consumer reads raw log rows.
+    rows = [r for r in sends(log_text, net_text) if r["recipient"]]
+    rows += [r for r in unsent_rows(log_text) if r["recipient"]]
     return [{"entity": r["recipient"], "company": r["company"], "status": r["status"],
              "label": classify_contact_outcome(r["status"], replied(r, interactions))}
             for r in rows]

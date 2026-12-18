@@ -470,9 +470,10 @@ def test_a_same_named_contact_at_another_company_is_not_absorbed():
     assert [s["source"] for s in osd.sends(ROW_0107, net)] == ["outreach-log", "networking.md"]
 
 
-def test_a_company_missing_on_either_side_still_matches():
+def test_a_company_missing_on_either_side_matches_nothing():
+    """Q314 b (3213.F1): a blank company is not a wildcard; the entry stands as its own send."""
     net = "## Interaction Log\n### Ann Lo\n#### 2026-01-07 | email (outbound) | Hi\n"
-    assert [s["source"] for s in osd.sends(ROW_0107, net)] == ["outreach-log"]
+    assert [s["source"] for s in osd.sends(ROW_0107, net)] == ["outreach-log", "networking.md"]
 
 
 _BANNED_STATUS_COPIES = [
@@ -496,3 +497,32 @@ def test_no_tool_matches_a_status_cell_exactly(path):
 def test_scorer_labels_a_noted_replied_row_positive():
     import scorer_eval
     assert scorer_eval.classify_contact_outcome("Replied, call set") == scorer_eval.POSITIVE
+
+
+# Q314 b: the company and status rules of the consumers. A consumer may not define its own
+# company matcher or contact key, split a raw status cell, or read a networking heading with
+# a regex of its own (heading readers differed on the " - " separator, 3215.F8).
+_CONSUMER_FILES = sorted(set(CONSUMERS) | {p.name for p in TOOLS_DIR.glob("outreach_*.py")}
+                         - {"outreach_sends.py", "outreach_read.py", "outreach_write.py"})
+_BANNED_CONSUMER_COPIES = [
+    re.compile(r"^\s*def\s+(?:same_company|reconcile_key|contact_key|_company_key)\b", re.M),
+    re.compile(r"status[^\n]*\.split\(\)\s*\[0\]"),
+    re.compile(re.escape("^###\\s+(") + "|" + re.escape("^###\\s+(?:")),   # a contact-heading regex
+    re.compile(r"\bfirst_company\b|comp_tok"),
+]
+
+
+@pytest.mark.parametrize("fname", _CONSUMER_FILES)
+def test_consumers_keep_no_company_or_status_matcher(fname):
+    src = (TOOLS_DIR / fname).read_text(encoding="utf-8")
+    offenders = [p.pattern for p in _BANNED_CONSUMER_COPIES if p.search(src)]
+    assert not offenders, f"{fname} matches companies or parses status itself: {offenders}"
+
+
+def test_the_company_rule_is_the_repo_matcher():
+    import company_key
+    assert osd.same_company("Acme", "Acme Corp") and company_key.same_company("Acme", "Acme Corp")
+    assert not osd.same_company("", "") and not osd.same_company("—", "—")
+    import outreach_metrics, outreach_pending
+    assert outreach_pending.reconcile_key is osd.contact_key
+    assert outreach_metrics.norm_company("Acme Inc") == osd.company_id("Acme Inc")

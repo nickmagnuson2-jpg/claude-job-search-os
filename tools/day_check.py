@@ -60,7 +60,7 @@ from conversations_metric import LIVE  # noqa: E402
 # The one "did they reply" rule, shared with networking_write.py (no local copy here).
 from reply_classify import REPLY_VERDICTS, base_type, classify  # noqa: E402
 # The one "outreach sent" rule (Q281 a), shared with every outreach metric.
-from outreach_sends import recipients, same_person, sends  # noqa: E402
+from outreach_sends import parse_contact_heading, recipients, same_person, sends  # noqa: E402
 from schema_guard import SchemaDriftError, assert_schema, find_header_line  # noqa: E402
 import todo_read  # noqa: E402
 from stage_vocab import applied_dates, is_applied_stage  # noqa: E402
@@ -69,7 +69,6 @@ COUNTS = ("sends", "replies", "calls", "applications", "pipeline_moves", "todos_
 # Shown beside applications, never added to it (see unconfirmed_applied).
 EXTRA = ("applications_unconfirmed",)
 
-CONTACT_RE = re.compile(r"^###\s+(.+?)(?:\s+[—–-]\s+(.+))?\s*$")
 INTERACTION_RE = re.compile(r"^####\s+(\d{4}-\d{2}-\d{2})\s*\|\s*([^|]+?)\s*\|\s*(.*)$")
 PIPELINE_COLUMNS = ["Company", "Role", "Stage", "Date Updated", "Next Action", "CV Used",
                     "Notes", "URL"]
@@ -100,9 +99,11 @@ def networking_events(content: str) -> list[dict]:
     """Every dated interaction, with the contact it sits under."""
     events, name = [], None
     for line in content.splitlines():
-        c = CONTACT_RE.match(line)
+        if line.startswith("##") and not line.startswith("###"):
+            name = None
+        c = parse_contact_heading(line)
         if c:
-            name = c.group(1).strip()
+            name = c[0]
         m = INTERACTION_RE.match(line)
         if not m or name is None:
             continue

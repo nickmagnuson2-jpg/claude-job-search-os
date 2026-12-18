@@ -41,18 +41,16 @@ from outreach_status import is_unresolved_read  # noqa: E402
 from outreach_read import parse_rows  # noqa: E402,F401  (the outreach-log reader; company_dim imports it from here)
 # The one "outreach sent" rule (owner ruling Q281 a, 2026-12-17): a touch is a send row, or a
 # networking.md send no row stands for (skill "networking"). A Drafted row is not a touch.
-from outreach_sends import canonical_status, sends  # noqa: E402
+from outreach_sends import canonical_status, company_id, sends  # noqa: E402
 
 COLD_SKILLS = {"cold-outreach"}
 FOLLOWUP_SKILLS = {"follow-up"}
 
 
 def norm_company(s: str) -> str:
-    """Normalise a company name for cross-file joining. Deliberately conservative:
-    strips only legal suffixes and punctuation, never distinguishing words."""
-    s = (s or "").lower().strip()
-    s = re.sub(r"\b(inc|llc|ltd|corp|co)\b", "", s)
-    return re.sub(r"[^a-z0-9]", "", s)
+    """The company key of tools/outreach_sends.py (company_key.main_key): legal suffixes,
+    punctuation and a bracketed alias dropped, descriptor words kept. "" when blank."""
+    return company_id(s or "")
 
 
 def replied(row: dict, interactions: dict) -> bool:

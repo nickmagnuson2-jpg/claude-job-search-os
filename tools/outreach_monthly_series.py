@@ -21,7 +21,7 @@ def main(argv=None):
     ap=argparse.ArgumentParser(); ap.add_argument("--repo-root",default=str(Path(__file__).resolve().parent.parent)); ap.add_argument("--end",default=date.today().isoformat())
     _a=ap.parse_args(argv); repo=Path(_a.repo_root); sys.path.insert(0,str(repo/"tools"))
     from outreach_metrics import replied
-    from outreach_sends import sends
+    from outreach_sends import parse_contact_heading, sends
     from outreach_pending import parse_networking_interactions, read_file, reconcile_key
     from reply_classify import is_reply, base_type
     import conversations_metric as cm
@@ -69,8 +69,8 @@ def main(argv=None):
     # (c) days from first outreach to first recorded reply, per person key
     replies=defaultdict(list); cur=None
     for line in net.splitlines():
-        h=re.match(r"^###\s+(.+?)(?:\s+[—–]\s+(.+))?$",line)
-        if h: cur=reconcile_key(h.group(1),h.group(2) or ""); continue
+        h=parse_contact_heading(line)
+        if h: cur=reconcile_key(*h); continue
         e=re.match(r"^####\s+(\d{4}-\d{2}-\d{2})\s*\|([^|]*)",line)
         if cur and e and is_reply(e.group(2).strip()) and d(e.group(1)) and e.group(1)<=END: replies[cur].append(d(e.group(1)))
     first={}
