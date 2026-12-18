@@ -224,3 +224,32 @@ def test_importing_the_hook_does_not_run_it():
     r = subprocess.run([sys.executable, "-c", "import check_file_form_path"], input=payload,
                        capture_output=True, text=True, timeout=60, cwd=TOOLS, env=env)
     assert (r.returncode, r.stderr) == (0, "")
+
+
+def test_hook_refuses_a_payload_cut_off_at_the_size_limit():
+    # hook_runtime stops reading at MAX_STDIN_BYTES and marks the payload truncated; the
+    # command could not be seen, so a BLOCK-tier hook refuses it.
+    import hook_runtime
+    big = json.dumps({"tool_name": "Bash",
+                      "tool_input": {"command": "echo " + "a" * hook_runtime.MAX_STDIN_BYTES}})
+    r = _run(big)
+    assert r.returncode == 2
+    assert "cut off" in r.stderr
+    assert "check failed" not in r.stderr
+
+
+def test_hook_refuses_when_the_check_raises():
+    # An error inside the check on a real command is a refusal (exit 2), never exit 1.
+    code = ("import runpy, sys\n"
+            f"sys.path.insert(0, {str(TOOLS)!r})\n"
+            "import outside_text\n"
+            "def boom(_):\n    raise RuntimeError('x')\n"
+            "outside_text.file_form_refusals = boom\n"
+            f"sys.argv = [{str(HOOK)!r}]\n"
+            f"runpy.run_path({str(HOOK)!r}, run_name='__main__')\n")
+    env = dict(os.environ, PYTHONPATH=str(REPO / "tools"))
+    payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "echo hi"}})
+    r = subprocess.run([sys.executable, "-c", code], input=payload, capture_output=True,
+                       text=True, timeout=60, env=env)
+    assert r.returncode == 2, r.stderr
+    assert "check failed on this command (RuntimeError)" in r.stderr
