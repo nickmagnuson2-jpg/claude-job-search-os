@@ -23,7 +23,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 # S16_TOOLS_DIR overrides the tools directory (S16 wave 1 builds the guarded outside_text.py
-# in a scratch tree until Nick installs it).
+# in a scratch tree until the owner installs it).
 TOOLS = Path(os.environ.get("S16_TOOLS_DIR") or REPO / "tools")
 sys.path.insert(0, str(REPO / "tools"))
 sys.path.insert(0, str(TOOLS))

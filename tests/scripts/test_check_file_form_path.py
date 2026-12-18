@@ -15,7 +15,7 @@ Every other command exits 0. A payload that is not a JSON tool call exits 0; the
 never exits 1. Placeholder paths only.
 
 S16_TOOLS_DIR overrides the tools directory (the guarded files are built in a scratch tree
-until Nick installs them).
+until the owner installs them).
 """
 from __future__ import annotations
 
