@@ -242,3 +242,10 @@ def test_round_3_allows(command):
 def test_round_3_blocks(command):
     code, err = bash(command)
     assert code == 2, err
+
+
+def test_refusal_tells_the_writer_to_migrate_an_old_page():
+    """RULING Q297 a: a page from before the check-class template is told to migrate."""
+    code, err = bash(f"echo x > {PAGE}")
+    assert code == 2
+    assert "`design_write.py migrate`" in err and "check-class" in err
