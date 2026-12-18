@@ -991,8 +991,12 @@ def _findings_array(text: str) -> list | None:
     return items
 
 
-def parse_findings(report: Path) -> list[dict]:
-    """Pull the machine-readable block. Prose-only findings reach nobody by design."""
+def parse_findings(report: Path, ask_class: bool = False) -> list[dict]:
+    """Pull the machine-readable block. Prose-only findings reach nobody by design.
+
+    ask_class (a design-page review, RULING Q278 a): each finding also records input_class
+    (the reviewer's class of input that gets through, or None) and example_only, True when
+    no class was named. Anything but non-blank text counts as no class."""
     if not report.is_file():
         return []
     items = _findings_array(report.read_text(encoding="utf-8"))
@@ -1021,6 +1025,10 @@ def parse_findings(report: Path) -> list[dict]:
                         # Unset on purpose. An undispositioned finding is what /standup
                         # keeps surfacing, so a report cannot be quietly filed away.
                         "disposition": None})
+            if ask_class:
+                cls = it.get("input_class")
+                cls = cls.strip() if isinstance(cls, str) else ""
+                out[-1].update(input_class=cls or None, example_only=not cls)
     return out
 
 
@@ -1231,6 +1239,31 @@ def reviewed_branch(repo_root: Path) -> str | None:
     return name if name != "HEAD" and _BRANCH_RE.match(name) else None
 
 
+NOT_A_CHECK = "not a check finding"
+
+# RULING Q278 a (owner, 2026-12-17). Security reviews kept finding P0s that were new
+# spellings of fixed ones: a finding named one input that got through, the fix refused that
+# input, and the next round found the next spelling. So a page review asks for the CLASS of
+# input that gets through, and parse_findings marks a finding that gives no class.
+PAGE_CLASS_RULES = f"""\
+CLASS OF INPUT, NOT ONE EXAMPLE (owner ruling, RULING Q278 a). A check that lists the bad
+spellings it has seen lets through the next one, and each round of review then finds a new
+spelling of the same defect. So:
+1. For every finding about input a check accepts, refuses or misreads, name the CLASS of
+   input that gets through: a rule every member meets (for example "any word whose value
+   is built at run time", not one string), plus one example member. Put the class in the
+   finding object as "input_class": "<the class>". A finding that is not about such input
+   sets "input_class": "{NOT_A_CHECK}". A finding with no input_class is recorded in the
+   review ledger as example_only, and tools/design_write.py status lists it.
+2. Check section 13 (Checks) of the page: every check the fix adds or changes has a row;
+   its "covers" names a class, not a list of spellings; a security check's "unrecognized"
+   is refuse; and the header's adds_check answer is true. A page that adds or changes a
+   check while adds_check says no is a finding.
+3. For each check, ask what it does with input it does not recognize. The only accepted
+   answer for a security check is refuse (recognize-or-refuse); a check that passes input
+   it cannot read is a finding, whatever examples it does catch."""
+
+
 def page_prompt(page: Path) -> tuple[str, str]:
     """(page hash, prompt block) for a design page sent with --page. The hash is computed
     HERE from the exact text put in the prompt, never passed by a caller (3124.F1): it is
@@ -1246,7 +1279,7 @@ def page_prompt(page: Path) -> tuple[str, str]:
     page_hash = vw.canonical_hash(data)
     block = (f"\n\nDESIGN PAGE UNDER REVIEW: {page} (page hash {page_hash}). It is the "
              "whole spec for its fix; review the JSON below, which is exactly what the hash "
-             "covers.\n```json\n" + text + "\n```")
+             "covers.\n```json\n" + text + "\n```\n\n" + PAGE_CLASS_RULES)
     return page_hash, block
 
 
@@ -1373,7 +1406,7 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
     # be cleared by it. Until 2026-09-06 rc and report_written were recorded here and
     # read by nobody. Found by cross-model review 2026-09-03 (F5).
     report_fresh = report_written_this_run(report, started)
-    findings = parse_findings(report) if report_fresh else []
+    findings = parse_findings(report, ask_class=page is not None) if report_fresh else []
     verified = bool(proc.returncode == 0 and report_fresh
                     and has_findings_block(report))
     row = {

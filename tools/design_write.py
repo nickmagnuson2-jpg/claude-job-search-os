@@ -33,11 +33,25 @@ nothing written):
   design_write.py refresh    --page P --expect-version N [--path P ...] [--addr 12.F3 ...]
   design_write.py add-item   --page P --expect-version N --kind G|D --json FILE|-
   design_write.py supersede  --page P --expect-version N --id D1 --by D2
+  design_write.py migrate    --page P --expect-version N
   design_write.py finalize   --page P --expect-version N
   design_write.py status     --page P
   design_write.py render     --page P [--check]
 Every subcommand takes --root (default: the main checkout), where the review ledger,
 data/workstreams/ and data/run-manifest/ are read.
+
+CHECKS (RULING Q278 a, owner 2026-12-17). Security reviews kept finding P0s that were new
+spellings of fixed ones, because checks listed bad spellings. So a schema-2 page answers, in
+header `adds_check` (yes or no), whether it adds or changes a check, and section 13 states
+for each check the file it lives in, the input class it covers and what it does with input
+it does not recognize (`unrecognized`: refuse or allow). `finalize` refuses a security check
+that does not refuse, a check in a guard file (check_guard_edit_approval.is_guarded) not
+marked security, a refusing check whose refusal test is not a section-11 row pinning a live G
+and no section-1 spelling, an allowing check with no reason, and adds_check no on a page whose
+live decisions or changed section-2 hits name a guard file. SCHEMA: `new` writes schema 2. A
+schema-1 page (from before the ruling) still renders and reports status as before, but
+`finalize` refuses it until `migrate` takes it to schema 2 (as a draft, like any write); a
+page already final stays final. Any other schema value is refused on every write.
 
 `refresh` and `run-search` take over the S3 scratch scripts (owner consolidation 2,
 2026-12-16 16:22): p0_tracker.py (finding history by run with a cause class; its cause list
@@ -66,6 +80,7 @@ import finding_write as fw  # noqa: E402  (the review-ledger reader and address 
 import cross_model_gate as cmg  # noqa: E402
 import launch_swarm as ls  # noqa: E402  (review families, the premise-check sandbox)
 import decision_write as dq  # noqa: E402  (question queue readers for the waiver)
+import check_guard_edit_approval as guards  # noqa: E402  (the repo's one guard-file test)
 
 REPO = TOOLS.parent
 TEMPLATE = REPO / "framework" / "templates" / "design-page.md"
@@ -80,6 +95,10 @@ TRIGGERS = ("cap", "repeat-P0", "owner")
 HISTORY_TRIGGERS = ("cap", "repeat-P0")
 INPUT_CLASSES = ("fixed", "free text", "outside data", "run-time")
 TAGS = ("mechanism", "policy")
+SCHEMAS = (1, 2)            # 1: before RULING Q278 a (no section 13); 2: current
+ADDS_CHECK = ("yes", "no")
+CHECK_KINDS = ("security", "other")
+UNRECOGNIZED = ("refuse", "allow")
 OPTION_KINDS = ("at-source", "patch")
 MARKS = ("changed", "unchanged")
 
@@ -93,7 +112,8 @@ FUNCTION_RE = re.compile(r"\b([A-Za-z_][\w.]*)\(\)")
 PATH_LINE_RE = re.compile(r"^(.+):([1-9]\d*)$")
 OUTPUT_CAP = 200_000       # characters of search output a page stores
 
-HEADER_SET = ("branch", "tip", "trigger", "trigger_evidence", "cause_classes", "repo_root")
+HEADER_SET = ("branch", "tip", "trigger", "trigger_evidence", "cause_classes", "repo_root",
+              "adds_check")
 ROW_KEYS = {
     "1": ("addr", "cause_class", "spelling"),
     "4": ("input", "class", "supplier", "consumer", "accepted_form"),
@@ -102,6 +122,7 @@ ROW_KEYS = {
     "9": ("step", "implements"),
     "10": ("line", "proves", "command"),
     "11": ("test", "pins"),
+    "13": ("check", "path", "kind", "covers", "unrecognized", "refusal_test", "allow_reason"),
 }
 LIST_KEYS = {"implements", "proves", "pins"}
 MARK_KEYS = ("line", "mark", "reason", "d")
@@ -125,12 +146,12 @@ def template_placeholders(template: Path = TEMPLATE) -> set:
 
 
 def section_titles(template: Path = TEMPLATE) -> dict:
-    """{"0": "Header", ..., "12": ...} from the template's "## <n>. <title>" headings.
-    The template is the schema: a template missing any of 0 to 12 stops the writer."""
+    """{"0": "Header", ..., "13": ...} from the template's "## <n>. <title>" headings.
+    The template is the schema: a template missing any of 0 to 13 stops the writer."""
     text = template.read_text(encoding="utf-8")
     found = dict(re.findall(r"^## (\d+)\. (.+?)\s*$", text, re.M))
-    if sorted(found, key=int) != [str(n) for n in range(13)]:
-        out_error(f"{template} must define sections 0 to 12 as '## <n>. <title>' headings; "
+    if sorted(found, key=int) != [str(n) for n in range(14)]:
+        out_error(f"{template} must define sections 0 to 13 as '## <n>. <title>' headings; "
                   f"it defines {sorted(found, key=int)}", "template")
     return found
 
@@ -174,7 +195,7 @@ def search_record() -> dict:
 
 def empty_page(page_id: str, header: dict) -> dict:
     return {
-        "schema": 1, "page_id": page_id, "version": 1, "state": "draft", "header": header,
+        "schema": 2, "page_id": page_id, "version": 1, "state": "draft", "header": header,
         "sections": {
             "1": {"filter": {"paths": [], "addrs": []}, "rows": []},
             "2": search_record(), "3": search_record(),
@@ -182,7 +203,7 @@ def empty_page(page_id: str, header: dict) -> dict:
             "6": {"rows": [], "waiver_question": None},
             "7": {"items": []}, "8": {"items": []},
             "9": {"rows": []}, "10": {"rows": []}, "11": {"rows": []},
-            "12": {"text": ""},
+            "12": {"text": ""}, "13": {"rows": []},
         },
         "id_counters": {"G": 0, "D": 0},
     }
@@ -210,7 +231,14 @@ def structure_problems(d: dict) -> list:
     """(field, reason) for anything the page schema refuses. Run on every candidate before
     it replaces the live page; completeness is finalize's job, not this one's."""
     out = []
+    schema = d.get("schema")
+    if not (type(schema) is int and schema in SCHEMAS):    # True == 1; "2" is not 2
+        return [("schema", f"schema is one of {SCHEMAS}; {schema!r} is not")]
     h = d.get("header") or {}
+    if schema == 1 and "adds_check" in h:
+        out.append(("section0.adds_check", "a schema-1 page has no adds_check; run `migrate`"))
+    if schema > 1 and h.get("adds_check") not in (None, *ADDS_CHECK):
+        out.append(("section0.adds_check", f"adds_check is one of {ADDS_CHECK}"))
     if h.get("trigger") not in TRIGGERS:
         out.append(("section0.trigger", f"trigger must be one of {', '.join(TRIGGERS)}"))
     ev = h.get("trigger_evidence")
@@ -231,8 +259,9 @@ def structure_problems(d: dict) -> list:
         if not _str(h.get(k)):
             out.append((f"section0.{k}", f"{k} must be text"))
     S = d.get("sections") or {}
-    if sorted(S, key=int) != [str(n) for n in range(1, 13)]:
-        return out + [("sections", "sections must be 1 to 12")]
+    last = last_section(d)
+    if sorted(S, key=int) != [str(n) for n in range(1, last + 1)]:
+        return out + [("sections", f"a schema-{schema} page has sections 1 to {last}")]
     for i, r in enumerate(S["1"].get("rows") or []):
         c = r.get("cause_class")
         if c and c not in classes:
@@ -243,9 +272,10 @@ def structure_problems(d: dict) -> list:
             if hit.get("mark") not in (None, "", *MARKS):
                 out.append((f"section{k}.hits[{i}].mark", "mark is changed or unchanged"))
     enums = {("4", "class"): INPUT_CLASSES, ("6", "at_source"): OPTION_KINDS,
-             ("6", "tag"): TAGS}
+             ("6", "tag"): TAGS, ("13", "kind"): CHECK_KINDS,
+             ("13", "unrecognized"): UNRECOGNIZED}
     for (k, key), allowed in enums.items():
-        for i, r in enumerate(S[k].get("rows") or []):
+        for i, r in enumerate(S.get(k, {}).get("rows") or []):
             if r.get(key) and r.get(key) not in allowed:
                 out.append((f"section{k}.rows[{i}].{key}", f"{key} is one of {allowed}"))
     wq = S["6"].get("waiver_question")
@@ -255,6 +285,11 @@ def structure_problems(d: dict) -> list:
         if item.get("tag") and item["tag"] not in TAGS:
             out.append((f"section8.{item.get('id')}.tag", f"tag is one of {TAGS}"))
     return out
+
+
+def last_section(d: dict) -> int:
+    """12 on a schema-1 page, 13 (Checks) from schema 2."""
+    return 12 if d.get("schema") == 1 else 13
 
 
 # ---------------------------------------------------------------- render
@@ -290,7 +325,9 @@ def render(d: dict) -> str:
         ["Page id", d["page_id"]], ["Section", h.get("section")],
         ["Branch and tip", f"{h.get('branch')} @ {h.get('tip')}"],
         ["Trigger", h.get("trigger")], ["Trigger evidence", h.get("trigger_evidence")],
-        ["Cause classes", h.get("cause_classes")], ["Repo root", h.get("repo_root")]]) + [""]
+        ["Cause classes", h.get("cause_classes")], ["Repo root", h.get("repo_root")]]
+        + ([["Adds or changes a check", h.get("adds_check") or "unanswered"]]
+           if last_section(d) > 12 else [])) + [""]
     sec("1")
     f = S["1"].get("filter") or {}
     L += [f"From the review ledger by paths {f.get('paths') or []} and addresses "
@@ -339,6 +376,10 @@ def render(d: dict) -> str:
     L += _table(["Test", "Pins"], rows("11", ROW_KEYS["11"])) + [""]
     sec("12")
     L += [S["12"].get("text") or "", ""]
+    if last_section(d) > 12:
+        sec("13")
+        L += _table(["Check", "Path", "Kind", "Input class it covers", "Unrecognized input",
+                     "Refusal test", "Why it allows"], rows("13", ROW_KEYS["13"])) + [""]
     return "\n".join(L)
 
 
@@ -397,7 +438,7 @@ def cmd_new(a) -> dict:
     header = {"section": a.section, "branch": a.branch, "tip": a.tip, "trigger": a.trigger,
               "trigger_evidence": list(a.evidence),
               "cause_classes": list(dict.fromkeys(DEFAULT_CAUSE_CLASSES + list(a.cause_class))),
-              "repo_root": str(root)}
+              "repo_root": str(root), "adds_check": None}
     prefix = f"DESIGN-DP-{sid}-{a.section}-"
     with file_lock(folder / "DESIGN-new"):
         taken = [int(m.group(1)) for p in folder.glob(f"{prefix}*.json")
@@ -463,6 +504,10 @@ def _rows(payload, n: str) -> list:
 
 def set_rows(d: dict, n: str, payload) -> dict:
     S = d["sections"]
+    # A schema-1 page's adds_check is refused by structure_problems, which names migrate.
+    if n == "13" and last_section(d) < 13:
+        raise Refused("section13", "a schema-1 page has no checks section; run `migrate` "
+                      "first (RULING Q278 a)")
     if n == "0":
         _only(payload, HEADER_SET, "section0")
         if "repo_root" in payload:
@@ -490,7 +535,7 @@ def set_rows(d: dict, n: str, payload) -> dict:
                               "the search did not print that line; a mark names a hit")
             for h in match:
                 h.update(mark=m.get("mark"), reason=m.get("reason"), d=m.get("d"))
-    elif n in ("4", "5", "9", "10", "11"):
+    elif n in ("4", "5", "9", "10", "11", "13"):
         S[n]["rows"] = _rows(payload, n)
     elif n == "6":
         _only(payload, ("rows", "waiver_question"), "section6")
@@ -650,6 +695,17 @@ def supersede(d: dict, old: str, by: str) -> dict:
     if by == old or by not in live_ids(d) or by[0] != old[0]:
         raise Refused(field, f"{by} must be another live {old[0]} item")
     all_items[old]["superseded_by"] = by
+    return d
+
+
+def migrate(d: dict) -> dict:
+    """Schema 1 to 2: an unanswered adds_check and an empty section 13 (RULING Q278 a)."""
+    if d.get("schema") != 1:
+        raise Refused("schema", f"migrate takes a schema-1 page to schema 2; this page is "
+                      f"schema {d.get('schema')!r}")
+    d["schema"] = 2
+    d["header"]["adds_check"] = None
+    d["sections"]["13"] = {"rows": []}
     return d
 
 
@@ -922,6 +978,14 @@ def refusals(d: dict, js: Path, root: Path) -> list:
     if not (S["12"].get("text") or "").strip():
         r("section12", "empty")
 
+    # 13: checks (RULING Q278 a). The ruling binds every page, so a schema-1 page is not
+    # finalized (Codex 1.F1, Fable F2); render and status still read it.
+    if last_section(d) > 12:
+        check_refusals(d, r)
+    else:
+        r("schema", "a schema-1 page has no checks section (RULING Q278 a); run `migrate`, "
+          "answer adds_check, then finalize")
+
     # IDs: never renumbered, reused or dropped since any earlier version
     for i, c in Counter(i["id"] for n in ("7", "8") for i in S[n]["items"]).items():
         if c > 1:
@@ -939,6 +1003,63 @@ def refusals(d: dict, js: Path, root: Path) -> list:
                 r(field, "the id now names different text than in an earlier version")
                 reported.add(field)
     return out
+
+
+def guard_paths(d: dict) -> list:
+    """Guard files (check_guard_edit_approval.is_guarded) the page says it changes: the path
+    of a live D's verified_against, or of a section-2 hit marked changed."""
+    live = live_ids(d)
+    refs = [i.get("verified_against") for i in d["sections"]["8"]["items"] if i["id"] in live]
+    refs += [x.get("line") for x in d["sections"]["2"].get("hits") or []
+             if x.get("mark") == "changed"]
+    return sorted({p for p in (str(ref or "").split(":", 1)[0] for ref in refs)
+                   if guards.is_guarded(p)})
+
+
+def filled(v) -> bool:
+    return bool(str(v or "").strip())
+
+
+def check_refusals(d: dict, r) -> None:
+    """A page says whether it adds or changes a check; each check states its file, the input
+    class it covers and what it does with input it does not recognize, and a security check
+    refuses it, shown by a section-11 test pinning a live G (recognize-or-refuse)."""
+    h, S = d["header"], d["sections"]
+    rows = S["13"]["rows"]
+    answer = h.get("adds_check")
+    touched = guard_paths(d)
+    if answer not in ADDS_CHECK:
+        r("section0.adds_check", "unanswered: say yes or no to whether this page adds or "
+          "changes a check (set-rows --section 0)")
+    elif answer == "no" and touched:
+        r("section0.adds_check", f"the page changes guard file(s) {', '.join(touched)}, "
+          "so it changes a check: answer yes and state it in section 13")
+    elif (answer == "yes") != bool(rows):
+        r("section13", "the page adds or changes a check and section 13 states none"
+          if answer == "yes" else "adds_check is no, and section 13 lists a check")
+    pins = {}
+    for row in S["11"]["rows"]:
+        pins.setdefault(row.get("test"), set()).update(row.get("pins") or [])
+    live_g = {i for i in live_ids(d) if i.startswith("G")}
+    spellings = {row.get("addr") for row in S["1"]["rows"]}
+    for i, row in enumerate(rows):
+        f = f"section13.rows[{i}]"
+        for k in ("check", "path", "kind", "covers", "unrecognized"):
+            if not filled(row.get(k)):
+                r(f"{f}.{k}", "empty")
+        if guards.is_guarded(str(row.get("path") or "")) and row.get("kind") != "security":
+            r(f"{f}.kind", "a check in a guard file is a security check")
+        if row.get("kind") == "security" and row.get("unrecognized") != "refuse":
+            r(f"{f}.unrecognized", "a security check refuses input it does not recognize "
+              "(RULING Q278 a, recognize-or-refuse)")
+        pinned = pins.get(row.get("refusal_test")) or set()
+        if row.get("unrecognized") == "refuse" and not (pinned & live_g
+                                                         and not pinned & spellings):
+            r(f"{f}.refusal_test", "names no section-11 test that pins a live G and no "
+              "section-1 spelling: the test feeds the check input outside its class, not "
+              "one example")
+        if row.get("unrecognized") == "allow" and not filled(row.get("allow_reason")):
+            r(f"{f}.allow_reason", "a check that lets unrecognized input through says why")
 
 
 # ---------------------------------------------------------------- status
@@ -971,6 +1092,9 @@ def status(d: dict, js: Path, root: Path) -> dict:
                     or (sev == "P1" and not (f.get("disposition") or "").strip())):
                 blocking.append({"addr": f"{n}.{f.get('id')}", "severity": sev,
                                  "disposition": f.get("disposition")})
+    # RULING Q278 a: a finding that named one input, not the class that gets through.
+    example_only = [f"{n}.{f.get('id')}" for n, r in mine for f in r.get("findings") or []
+                    if f.get("example_only") is True]
     md = page_paths(js)[1]
     drift = (md.read_text(encoding="utf-8") if md.is_file() else None) != render(d)
     return {"page_id": d["page_id"], "state": d["state"], "version": d["version"],
@@ -978,6 +1102,7 @@ def status(d: dict, js: Path, root: Path) -> dict:
             "reviewed": d["state"] == "final" and not missing and not blocking,
             "families": sorted(have), "missing_families": missing, "standin": standin,
             "reviews": [n for n, _r in covering], "blocking": blocking, "md_drift": drift,
+            "example_only": example_only,
             "cause_counts": dict(Counter(row.get("cause_class") or "UNSET"
                                          for row in d["sections"]["1"]["rows"]))}
 
@@ -1009,7 +1134,7 @@ def main(argv=None):
     p.add_argument("--repo-root", default=str(REPO))
     p.add_argument("--root", default=default_root)
     p = page_cmd("set-rows")
-    p.add_argument("--section", required=True, choices=[str(n) for n in range(13)])
+    p.add_argument("--section", required=True, choices=[str(n) for n in range(14)])
     p.add_argument("--json", required=True)
     p = page_cmd("run-search")
     p.add_argument("--section", required=True, choices=["2", "3"])
@@ -1023,6 +1148,7 @@ def main(argv=None):
     p = page_cmd("supersede")
     p.add_argument("--id", required=True)
     p.add_argument("--by", required=True)
+    page_cmd("migrate")
     page_cmd("finalize")
     page_cmd("status", mutation=False)
     p = page_cmd("render", mutation=False)
@@ -1061,6 +1187,8 @@ def main(argv=None):
                 change = lambda d: refresh(d, root, a.path, a.addr)  # noqa: E731
             elif cmd == "supersede":
                 change = lambda d: supersede(d, a.id, a.by)  # noqa: E731
+            elif cmd == "migrate":
+                change = migrate
             res = mutate(js, a.expect_version, drafted(change))
         return out_ok(cmd, f"{res['page_id']} version {res['version']}", **res)
     except vw.Refusal as e:

@@ -164,3 +164,78 @@ def test_a_relative_page_is_recorded_by_its_absolute_path(tmp_path, monkeypatch)
     cv.run(tmp_path, "review the page", [], "", report, None, False,
            page=Path(os.path.relpath(page, tmp_path)))
     assert gate.read_ledger(tmp_path)[-1]["page"] == str(page.resolve())
+
+
+# ------------------------------------------------------------------ RULING Q278 a
+# A page review asks for the CLASS of input that gets through, not one example, and a finding
+# that gives only an example is recorded as such.
+
+def fake_report(report, findings):
+    def run(cmd, **kw):
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text("## FINDINGS (machine-readable)\n" + json.dumps(findings),
+                          encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, "done", "")
+    return run
+
+
+def stub_findings(monkeypatch, report, findings):
+    real = subprocess.run
+    model = fake_report(report, findings)
+    monkeypatch.setattr(cv.subprocess, "run",
+                        lambda cmd, **kw: real(cmd, **kw)
+                        if isinstance(cmd, str) or kw.get("shell") or cmd[0] == "git"
+                        else model(cmd, **kw))
+    monkeypatch.setattr(cv, "gather_env_facts", lambda root: "FACTS")
+
+
+def test_the_page_prompt_asks_for_the_class_of_input_that_gets_through(tmp_path, monkeypatch,
+                                                                         capsys):
+    page = page_file(tmp_path)
+    monkeypatch.setattr(cv, "gather_env_facts", lambda root: "FACTS")
+    cv.run(tmp_path, "t", [], "", tmp_path / "r.md", None, True, page=page)
+    prompt = capsys.readouterr().out
+    assert '"input_class"' in prompt
+    assert "class of input" in prompt.lower()
+    assert cv.NOT_A_CHECK in prompt
+    assert "adds_check" in prompt and "refuse" in prompt
+    # Fable F6: the prompt says who reads the mark, and only what is true.
+    assert "design_write.py status" in prompt and "is told" not in prompt
+
+
+def test_a_review_without_a_page_does_not_ask_for_the_class(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cv, "gather_env_facts", lambda root: "FACTS")
+    cv.run(tmp_path, "t", [], "", tmp_path / "r.md", None, True)
+    assert '"input_class"' not in capsys.readouterr().out
+
+
+F = {"severity": "P0", "location": "x.py:1", "summary": "s"}
+
+
+@pytest.mark.parametrize("given,cls,example_only", [
+    ({"input_class": "any ${...} whose body is not a plain name"},
+     "any ${...} whose body is not a plain name", False),
+    ({"input_class": "  not a check finding  "}, "not a check finding", False),
+    ({}, None, True),
+    ({"input_class": ""}, None, True),
+    ({"input_class": "   "}, None, True),
+    ({"input_class": ["a", "b"]}, None, True),
+    ({"input_class": None}, None, True),
+])
+def test_a_page_review_records_each_findings_input_class(tmp_path, monkeypatch, given, cls,
+                                                         example_only):
+    page = page_file(tmp_path)
+    report = tmp_path / "out" / "r.md"
+    stub_findings(monkeypatch, report, [dict(F, id="F1", **given)])
+    cv.run(tmp_path, "review the page", [], "", report, None, False, page=page)
+    f = gate.read_ledger(tmp_path)[-1]["findings"][0]
+    assert f["input_class"] == cls
+    assert f["example_only"] is example_only
+
+
+def test_a_review_without_a_page_records_no_class_fields(tmp_path, monkeypatch):
+    report = tmp_path / "out" / "r.md"
+    stub_findings(monkeypatch, report, [dict(F, id="F1", input_class="x")])
+    cv.run(tmp_path, "t", [], "", report, None, False)
+    f = gate.read_ledger(tmp_path)[-1]["findings"][0]
+    assert "input_class" not in f and "example_only" not in f

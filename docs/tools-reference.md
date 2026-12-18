@@ -304,7 +304,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `fit_chart_viewbox.py` | Tighten a chart's viewBox to its own ink, vertically, by MEASURING it. |
 | `frame_sections.py` | the swarm sections a frame.yaml opens, for launch_swarm.py --frame. |
 | `frame_write.py` | the ONLY sanctioned mutation path for output/<slug>/frame.yaml. |
-| `design_write.py` | the only writer of a design page: `output/<swarm>/<section id>-scratch/DESIGN-<page id>.json` and the `.md` rendered from it, written together under one lock. Subcommands new, set-rows, run-search, refresh, add-item, supersede, finalize, status, render; template `framework/templates/design-page.md`. |
+| `design_write.py` | the only writer of a design page: `output/<swarm>/<section id>-scratch/DESIGN-<page id>.json` and the `.md` rendered from it, written together under one lock. Subcommands new, set-rows, run-search, refresh, add-item, supersede, migrate, finalize, status, render; template `framework/templates/design-page.md`. Schema 2 (RULING Q278 a): header `adds_check` and section 13 Checks state each check's file, input class and what it does with unrecognized input (a security check refuses it); `finalize` refuses a schema-1 page and `migrate` takes it to 2. |
 | `validated_write.py` | shared module behind `frame_write.py` and `design_write.py`: lock, compare-and-swap on the expected version, validate the candidate before replace, snapshot, atomic replace with rollback. Not run directly. |
 | `friction_surface.py` | shared surface/nature derivation for the friction-log auto-capture hooks (log_tool_failure.py PostToolUseFailure + scan_transcript_failures.py Stop). |
 | `funnel_state.py` | the numbers the morning page's funnel section shows. |
