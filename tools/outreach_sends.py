@@ -208,8 +208,8 @@ def reply_index(networking_text: str) -> ReplyIndex:
 def unsent_rows(outreach_text: str) -> list[dict]:
     """The outreach-log rows that are not sends (Drafted, Scheduled, unknown status): the
     rows a labeler reports as unlabeled. sends() holds every other row."""
-    return [{**r, "source": "outreach-log"} for r in parse_rows(outreach_text)
-            if not row_is_send(r)]
+    return [{**r, "source": "outreach-log", "status_cell": r["status"]}
+            for r in parse_rows(outreach_text) if not row_is_send(r)]
 
 
 def recipients(cell: str) -> list[str]:
@@ -255,8 +255,10 @@ def sends(outreach_text: str, networking_text: str) -> list[dict]:
     """Every send, outreach-log rows first (file order), then the networking entries no row
     stands for (file order). Each is a dict with date, skill, channel, recipient, company,
     subject, status and source ("outreach-log" or "networking.md")."""
-    rows = [{**r, "source": "outreach-log"} for r in parse_rows(outreach_text)
-            if row_is_send(r)]
+    # status_cell keeps the Status cell as written: a row that absorbs a two-way entry reads
+    # Replied in "status", and a writer (outreach_status) must still see what the file says.
+    rows = [{**r, "source": "outreach-log", "status_cell": r["status"]}
+            for r in parse_rows(outreach_text) if row_is_send(r)]
     entries = networking_sends(networking_text)
     taken = [False] * len(entries)
     # Candidate (row, person, entry) pairs are taken in order of date gap, then channel

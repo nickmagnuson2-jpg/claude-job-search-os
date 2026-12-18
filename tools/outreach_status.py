@@ -49,6 +49,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import artifact_vocab  # noqa: E402
 import md_table  # noqa: E402
+from outreach_read import LogError, check_structure  # noqa: E402  (structure check only; no row is read here)
 
 DEFAULT_LOG = "data/outreach-log.md"
 LOCAL_VALIDATORS = "tools/.local-validators.json"
@@ -108,17 +109,6 @@ def normalize(text: str) -> str:
 # ---------------------------------------------------------------- log parsing
 
 
-class LogError(Exception):
-    """Unreadable or structurally malformed log (exit 1)."""
-
-
-def parse_log(path: Path) -> list[dict]:
-    """The log's rows with their physical lines, for the WRITERS (set_status, set_latest_open,
-    insert_row): a write addresses one row of the file, and so needs the file's own rows and
-    its structural checks. The QUERY reads sends() (query_status), never this."""
-    return parse_text(_read(path))
-
-
 def _read(path: Path) -> str:
     try:
         return path.read_text(encoding="utf-8")
@@ -127,47 +117,24 @@ def _read(path: Path) -> str:
 
 
 def _is_separator(line: str) -> bool:
-    """A table separator row: a '|' line whose cells hold only '-' and spaces (parse_text's test)."""
+    """A table separator row: a '|' line whose cells hold only '-' and spaces (check_structure's test)."""
     if not line.lstrip().startswith("|"):
         return False
     cells = [c.strip() for c in line.strip().split("|")][1:-1]
     return bool(cells) and set("".join(cells)) <= set("- ") and "-" in "".join(cells)
 
 
-def parse_text(text: str, allow_empty: bool = False) -> list[dict]:
-    rows = []
-    width = None
-    for lineno, line in enumerate(text.splitlines(), start=1):
-        if not line.lstrip().startswith("|"):
-            continue
-        cells = [c.strip() for c in line.split("|")]
-        # A well-formed row splits into ['', 7 or 8 cells, ''] == 9 or 10 parts. The
-        # eighth cell is Artifact (added 2026-10-26); a 7-cell log is the pre-migration
-        # shape and reads as an empty Artifact on every row.
-        if len(cells) not in (9, 10):
-            raise LogError(f"malformed table row at line {lineno}: {len(cells) - 2} columns, expected 7 or 8")
-        # Every row has the width of the first table row (the header), so a half-done
-        # migration fails loudly instead of reading as a mix of recorded and unrecorded.
-        if width is None:
-            width = len(cells)
-        elif len(cells) != width:
-            raise LogError(f"malformed table row at line {lineno}: {len(cells) - 2} columns, "
-                           f"the header has {width - 2}")
-        values = cells[1:-1]
-        # Skip the header and the separator BEFORE validating the Artifact cell: the
-        # header cell reads `Artifact` and the separator `---`, and neither is a token.
-        if values[0].lower() == "date" or set("".join(values)) <= set("- "):
-            continue  # header row or the |---| separator
-        row = dict(zip(COLUMNS, values))
-        row["artifact"] = values[7] if len(values) == 8 else ""
-        problem = artifact_vocab.check_cell(row["artifact"])
-        if problem:
-            raise LogError(f"bad Artifact cell at line {lineno}: {problem}")
-        row["_line"] = lineno
-        rows.append(row)
-    if not rows and not allow_empty:   # only the appender starts from a header-only log
-        raise LogError("no data rows found in log")
-    return rows
+def log_records(text: str) -> list[dict]:
+    """Every outreach-log row, in file order, as the WRITERS address it: through
+    outreach_sends.sends() (a send row) and unsent_rows() (Drafted, unknown status), each
+    carrying its physical `_line`. No row of the file is parsed in this module (Q325 b).
+    sends() is given no networking text, so no row is changed by an absorbed entry, and the
+    record's `status` is the Status cell as written (status_cell)."""
+    recs = outreach_sends.sends(text, "") + outreach_sends.unsent_rows(text)
+    recs = [r for r in recs if r["source"] == "outreach-log"]
+    recs.sort(key=lambda r: r["_line"])
+    return [{**r, "summary": r["subject"], "status": r["status_cell"],
+             "artifact": r.get("artifact", "")} for r in recs]
 
 
 # ---------------------------------------------------------------- resolution
@@ -390,7 +357,8 @@ def write_status(path: Path, select, new_status: str) -> tuple[int, dict]:
     """
     for _ in range(WRITE_ATTEMPTS):
         text = _read(path)
-        target = select(parse_text(text))
+        check_structure(text)
+        target = select(log_records(text))
         if isinstance(target, tuple):
             return target
 
@@ -467,7 +435,8 @@ def insert_row(text: str, values: dict) -> tuple[str, int]:
     after the day's earlier ones and a backdated send lands among its own dates. Raises
     LogError on a malformed log, or on a 7-column log (run the Artifact migration first).
     """
-    rows = parse_text(text, allow_empty=True)
+    check_structure(text, allow_empty=True)
+    rows = log_records(text)
     if _table_width(text) != WIDE_LOG_PARTS:
         raise LogError("the log has no Artifact column; run the Artifact migration first")
     lines = text.splitlines(keepends=True)
@@ -477,7 +446,7 @@ def insert_row(text: str, values: dict) -> tuple[str, int]:
     elif rows:
         idx = rows[0]["_line"] - 1
     else:   # a header-only log (a new user's first send): the row goes under the separator,
-        # found with parse_text's own separator test, whatever its spacing (`| --- |` or `|---|`)
+        # found with check_structure's separator test, whatever its spacing (`| --- |` or `|---|`)
         idx = max(i for i, ln in enumerate(lines, start=1) if _is_separator(ln))
     if not lines[idx - 1].endswith("\n"):
         lines[idx - 1] += "\n"
@@ -554,7 +523,7 @@ def query_status(log_path: Path, recipient: str, company: str | None,
                  artifact: str | None, as_of: str | None,
                  networking_path: Path | None = None) -> tuple[int, dict]:
     log_text = _read(log_path)
-    parse_text(log_text)   # the log's structural check (LogError on a malformed row); rows come from sends()
+    check_structure(log_text)   # LogError on a malformed table; the rows come from sends()
     networking_path = networking_path or log_path.with_name("networking.md")
     try:
         networking_text = networking_path.read_text(encoding="utf-8")

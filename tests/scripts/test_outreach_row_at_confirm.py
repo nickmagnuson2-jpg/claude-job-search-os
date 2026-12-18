@@ -88,7 +88,7 @@ def log_draft(tmp_path, cid, *extra, name="Jane Doe", artifact="none"):
 
 
 def rows(tmp_path):
-    return outreach_status.parse_log(tmp_path / "data/outreach-log.md")
+    return outreach_status.log_records((tmp_path / "data/outreach-log.md").read_text(encoding="utf-8"))
 
 
 def new_rows(tmp_path):

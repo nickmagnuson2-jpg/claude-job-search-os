@@ -477,6 +477,17 @@ def test_the_literal_guard_catches_the_old_copies():
 # ------------------------------------------------- write_status, called directly
 
 
+def _parse_text(text, allow_empty=False):
+    """The log's rows as the writers address them: structure checked, rows from sends()."""
+    w = _writer()
+    w.check_structure(text, allow_empty)
+    return w.log_records(text)
+
+
+def _parse_log(path):
+    return _parse_text(Path(path).read_text(encoding="utf-8"))
+
+
 def _writer():
     sys.path.insert(0, str(TOOLS))
     import outreach_status
@@ -620,7 +631,7 @@ def make_wide_log(tmp_path: Path, rows: list[str], name: str = "wide.md") -> Pat
 
 
 def _parse(text: str):
-    return _writer().parse_text(text)
+    return _parse_text(text)
 
 
 def test_eight_column_log_parses_and_reads_the_artifact_cell():
@@ -650,7 +661,7 @@ def test_header_and_separator_are_skipped_before_the_artifact_cell_is_checked():
 def test_bad_artifact_cell_is_a_log_error_naming_the_line(cell, needle):
     os_ = _writer()
     with pytest.raises(os_.LogError, match=r"bad Artifact cell at line 7: .*" + re.escape(needle)):
-        os_.parse_text(WIDE_HEADER + widen(NARROW_ROWS[0], cell) + "\n")
+        _parse_text(WIDE_HEADER + widen(NARROW_ROWS[0], cell) + "\n")
 
 
 @pytest.mark.parametrize("cells", [6, 9])
@@ -658,7 +669,7 @@ def test_any_other_width_is_malformed(cells):
     row = "| " + " | ".join(["2026-10-01"] + ["x"] * (cells - 1)) + " |"
     os_ = _writer()
     with pytest.raises(os_.LogError, match=f"{cells} columns, expected 7 or 8"):
-        os_.parse_text(row + "\n")
+        _parse_text(row + "\n")
 
 
 def test_a_half_migrated_log_is_malformed():
@@ -666,7 +677,7 @@ def test_a_half_migrated_log_is_malformed():
     os_ = _writer()
     text = WIDE_HEADER + widen(NARROW_ROWS[0]) + "\n" + NARROW_ROWS[1] + "\n"
     with pytest.raises(os_.LogError, match="line 8: 7 columns, the header has 8"):
-        os_.parse_text(text)
+        _parse_text(text)
 
 
 def test_cli_query_reads_an_eight_column_log(tmp_path):
@@ -705,8 +716,8 @@ def test_seven_and_eight_column_logs_give_the_same_metric_counts(tmp_path):
     assert ([{k: r[k] for k in outreach_read.COLUMNS} for r in n_rows]
             == [{k: r[k] for k in outreach_read.COLUMNS} for r in w_rows]) and len(n_rows) == 4
     os_ = _writer()
-    assert ([{k: r[k] for k in os_.COLUMNS} for r in os_.parse_log(narrow)]
-            == [{k: r[k] for k in os_.COLUMNS} for r in os_.parse_log(wide)])
+    assert ([{k: r[k] for k in os_.COLUMNS} for r in _parse_log(narrow)]
+            == [{k: r[k] for k in os_.COLUMNS} for r in _parse_log(wide)])
 
 
 # --- --append, the one row writer ---------------------------------------------
@@ -743,7 +754,7 @@ def test_append_writes_one_row_at_the_end_and_prints_its_pointer(tmp_path):
     assert out["row"]["artifact"] == "page:acme-playbook.example.com"
     assert log.read_text(encoding="utf-8").startswith(before)
     assert list(tmp_path.glob("*.tmp")) == []
-    rows = _writer().parse_log(log)
+    rows = _parse_log(log)
     assert rows[-1]["_line"] == 11 and rows[-1]["recipient"] == "Casey Doe"
 
 
@@ -779,7 +790,7 @@ def test_append_cleans_a_pipe_and_a_newline_out_of_a_value(tmp_path):
     log = make_wide_log(tmp_path, [widen(NARROW_ROWS[0])])
     code, out = append(log, summary="Re: intro | part two\nsecond line")
     assert code == 0 and out["row"]["summary"] == "Re: intro / part two second line"
-    assert _writer().parse_log(log)[-1]["summary"] == "Re: intro / part two second line"
+    assert _parse_log(log)[-1]["summary"] == "Re: intro / part two second line"
 
 
 @pytest.mark.parametrize("missing", ["date", "skill", "channel", "recipient", "company",
@@ -889,7 +900,7 @@ def test_append_gives_up_when_the_log_keeps_changing(tmp_path, monkeypatch):
 def test_a_table_with_no_data_rows_is_a_log_error():
     os_ = _writer()
     with pytest.raises(os_.LogError, match="no data rows"):
-        os_.parse_text(WIDE_HEADER)
+        _parse_text(WIDE_HEADER)
 
 
 def test_table_width_reads_the_first_table_row():
@@ -907,7 +918,7 @@ def test_company_filter_excludes_another_company(tmp_path):
 
 def test_an_empty_candidate_never_matches_an_empty_query():
     os_ = _writer()
-    rows = os_.parse_text(HEADER + "| 2026-01-05 | cold-outreach | email | Jane Doe + . | Acme | x | Sent |\n")
+    rows = _parse_text(HEADER + "| 2026-01-05 | cold-outreach | email | Jane Doe + . | Acme | x | Sent |\n")
     assert os_.resolve_recipient(rows, ".", None)[0] == "not_found"
 
 
@@ -915,13 +926,13 @@ def test_an_empty_candidate_never_matches_an_empty_query():
                                     ("Lee", "Sam")])  # one token each, different names
 def test_a_first_name_alone_does_not_resolve_a_different_person(cell, q):
     os_ = _writer()
-    rows = os_.parse_text(HEADER + f"| 2026-01-05 | cold-outreach | email | {cell} | Acme | x | Sent |\n")
+    rows = _parse_text(HEADER + f"| 2026-01-05 | cold-outreach | email | {cell} | Acme | x | Sent |\n")
     assert os_.resolve_recipient(rows, q, None)[0] == "not_found"
 
 
 def test_a_row_naming_the_person_twice_is_matched_once():
     os_ = _writer()
-    rows = os_.parse_text(HEADER + "| 2026-01-05 | cold-outreach | email | Jane Doe + Jane Doe | Acme | x | Sent |\n")
+    rows = _parse_text(HEADER + "| 2026-01-05 | cold-outreach | email | Jane Doe + Jane Doe | Acme | x | Sent |\n")
     resolution, matched, _ = os_.resolve_recipient(rows, "Jane Doe", None)
     assert resolution == "exact" and len(matched) == 1
 
@@ -1090,11 +1101,11 @@ def test_append_starts_the_log_on_a_new_users_first_send(tmp_path):
     assert text.startswith("# Outreach Log\n")
     assert ("| Date | Skill | Channel | Recipient | Company | Subject / Summary | Status "
             "| Artifact |") in text
-    rows = _writer().parse_log(log)
+    rows = _parse_log(log)
     assert len(rows) == 1 and rows[0]["recipient"] == "Casey Doe"
     code, out = append(log, recipient="Robin Roe")
     assert code == 0 and out.get("created_file") is False
-    assert [r["recipient"] for r in _writer().parse_log(log)] == ["Casey Doe", "Robin Roe"]
+    assert [r["recipient"] for r in _parse_log(log)] == ["Casey Doe", "Robin Roe"]
 
 
 def test_append_to_a_header_only_log_with_a_compact_separator(tmp_path):
@@ -1125,7 +1136,7 @@ def test_a_backdated_row_stays_with_the_table_when_a_blank_line_follows_the_sepa
     i = next(n for n, ln in enumerate(lines) if "Robin Roe" in ln)
     assert lines[i + 1].startswith("| 2026-10-01 |"), "the new row must sit right above the first data row"
     assert lines[i - 1] == "", "the blank line stays above the new row, not inside the table"
-    assert [r["recipient"] for r in _writer().parse_log(log)][:2] == ["Robin Roe", "Casey Doe"]
+    assert [r["recipient"] for r in _parse_log(log)][:2] == ["Robin Roe", "Casey Doe"]
 
 
 @pytest.mark.parametrize("line,expected", [
