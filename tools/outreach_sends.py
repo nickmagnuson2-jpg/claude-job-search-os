@@ -273,7 +273,8 @@ def sends(outreach_text: str, networking_text: str) -> list[dict]:
                 gap = _gap(day, e["date"])
                 if gap is not None and gap <= MAX_GAP_DAYS \
                         and same_person(person, e["recipient"]) \
-                        and same_company(r.get("company", ""), e["company"]):
+                        and (same_company(r.get("company", ""), e["company"])
+                             or _own_entry(r, person, e, gap)):
                     other_channel = e["channel"].casefold() != r["channel"].casefold()
                     pairs.append((gap, other_channel, ri, pi, ei))
     done = set()
@@ -289,6 +290,20 @@ def sends(outreach_text: str, networking_text: str) -> list[dict]:
                 and canonical_status(r["status"]) in ("Sent", "Delivered"):
             r["status"] = NETWORKING_REPLIED
     return rows + [e for i, e in enumerate(entries) if not taken[i]]
+
+
+def _own_entry(row: dict, person: str, entry: dict, gap: int) -> bool:
+    """The pair the tools' own writers leave for a contact with no roster company: a row
+    written with company "—" (draft_capture) and an entry under a heading with no company
+    (networking_write). Neither file carries the capture id, so the evidence is the strongest
+    the files hold: both companies blank, the SAME full name (case and spacing aside), the
+    SAME day and the SAME channel. This pairs a row with the entry it was written from; it is
+    not company matching, and a blank company still matches nothing anywhere else (the reply
+    join, people counts, an absorption without all four)."""
+    return (not company_id(row.get("company", "")) and not company_id(entry["company"])
+            and gap == 0
+            and person.casefold().split() == entry["recipient"].casefold().split()
+            and row["channel"].casefold() == entry["channel"].casefold())
 
 
 # How far apart a row and the entry it stands for may be dated (see the module docstring).
