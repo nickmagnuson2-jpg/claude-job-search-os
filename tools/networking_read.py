@@ -35,6 +35,7 @@ from pathlib import Path
 # pipeline_staleness, networking_read, outreach_pending). See stage_vocab.py.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from stage_vocab import is_terminal_stage  # noqa: E402
+from company_key import same_company  # noqa: E402  (the one company matcher; a blank company matches nothing)
 from md_table import read_file  # noqa: E402
 
 STALE_THRESHOLD_DAYS = 14
@@ -160,11 +161,6 @@ def build_pipeline_index(pipeline_content: str) -> dict[str, dict]:
     return index
 
 
-def _company_key(company: str) -> str:
-    """Normalize company name for matching — lowercase, strip punctuation."""
-    return re.sub(r"[^a-z0-9\s]", "", company.lower()).strip()
-
-
 # ─────────────────────────────────────────────────────────────────────────────
 # Main processing
 # ─────────────────────────────────────────────────────────────────────────────
@@ -196,12 +192,10 @@ def process_contacts(
 
         # Pipeline link — check if contact's company matches any active pipeline entry
         pipeline_link = None
-        contact_co = _company_key(c["company"])
-        if contact_co:
-            for key, entry in pipeline_index.items():
-                if contact_co == _company_key(entry["company"]):
-                    pipeline_link = {"company": entry["company"], "stage": entry["stage"]}
-                    break
+        for key, entry in pipeline_index.items():
+            if same_company(c["company"], entry["company"]):
+                pipeline_link = {"company": entry["company"], "stage": entry["stage"]}
+                break
 
         enriched.append({
             **c,

@@ -2,7 +2,7 @@
 
 Reports reply rate by skill (cold-outreach, follow-up, ...), per email and per person.
 The person-level reply rate is the `strict:` line:
-people first reached by a cold email (one per outreach_pending.reconcile_key), counted as
+people first reached by a cold email (one per outreach_sends.person_ids id), counted as
 replied if any email row to them on or after that first cold email shows a reply under
 outreach_metrics.replied: status Replied, or a networking reply dated AFTER that row's send
 (a same-day networking reply does not count).
@@ -26,13 +26,14 @@ def main(argv=None):
     ap.add_argument("--mature-before",default=(_dt.date.today()-_dt.timedelta(days=15)).isoformat(),help="cold emails on or before this date count as mature (default: 15 days ago)")
     _a=ap.parse_args(argv); repo=Path(_a.repo_root); MB=_a.mature_before; sys.path.insert(0,str(repo/"tools"))
     from outreach_metrics import replied
-    from outreach_pending import parse_networking_interactions, read_file, reconcile_key
-    from outreach_sends import canonical_status, sends
+    from outreach_pending import parse_networking_interactions, read_file
+    from outreach_sends import canonical_status, person_ids, sends
     out=read_file(repo/"data/outreach-log.md"); net=read_file(repo/"data/networking.md")
     rows=sends(out,net)
     inter=parse_networking_interactions(net)
     if not out.strip() or not rows or not inter:
         sys.exit("source unavailable: data/outreach-log.md or data/networking.md parsed empty; no counts printed")
+    pid=dict(zip(map(id,rows),person_ids(rows)))   # one id per contact (same_contact); a blank company is its own person
     em=[r for r in rows if r["channel"].strip().lower()=="email"]
     print("sends",len(rows),"email sends",len(em))
     t=defaultdict(lambda:[0,0])
@@ -41,7 +42,7 @@ def main(argv=None):
     for k,(n,rp) in sorted(t.items(),key=lambda x:-x[1][0]): print(f"  {k}: {rp}/{n} = {rp/n*100:.1f}%")
     n=len(em); rp=sum(replied(r,inter) for r in em); print(f"email touch-level {rp}/{n} = {rp/n*100:.1f}%")
     # person-level: recipients first reached by a cold-outreach email; did any later touch reply?
-    def key(r): return reconcile_key(r["recipient"],r["company"])
+    def key(r): return pid[id(r)]
     cold_people={key(r) for r in em if r["skill"]=="cold-outreach"}
     anyrep=defaultdict(bool)
     for r in rows: anyrep[key(r)] |= bool(replied(r,inter))

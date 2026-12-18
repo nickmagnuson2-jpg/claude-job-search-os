@@ -73,7 +73,12 @@ def test_same_day_pair_is_not_stolen_by_an_adjacent_row():     # 3215.F4
     assert got == {"2026-01-07": "Sent", "2026-01-08": "Replied"}
 
 
-def test_contact_key_blank_company_is_not_a_wildcard():
-    assert osd.contact_key("Ann Lo", "") != osd.contact_key("Ann Roe", "")
-    assert osd.contact_key("Ann Lo", "Acme") == osd.contact_key("Ann Lo-Smith", "Acme Corp")
-    assert osd.contact_key("Ann Lo", "Acme") == osd.contact_key("Ann Lo", "Acme (BrandX)")
+def test_same_contact_blank_company_matches_nothing():
+    """Q322 a: not another blank, not a populated company, not even the identical name."""
+    assert not osd.same_contact("Ann Lo", "", "Ann Lo", "")
+    assert not osd.same_contact("Ann Lo", "—", "Ann Lo", "—")
+    assert not osd.same_contact("Ann Lo", "", "Ann Lo", "Acme")
+    assert osd.same_contact("Ann Lo", "Acme", "Ann Lo-Smith", "Acme Corp")
+    assert osd.same_contact("Ann Lo", "Acme", "Ann Lo", "Acme (BrandX)")
+    assert osd.same_contact("Ann Lo", "Acme (BrandX)", "Ann Lo", "BrandX")
+    assert not osd.same_contact("Ann Lo", "Acme", "Ann Lo", "Acme Labs")

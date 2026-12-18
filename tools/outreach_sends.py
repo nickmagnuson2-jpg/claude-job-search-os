@@ -18,8 +18,9 @@ rows only (conversations_metric, outreach_metrics, outreach_pending, the reply s
 monthly series), outreach-log plus networking (day_check, todo_daily_metrics, each with its
 own matching), and networking outbound entries (reply_classify). On the live files they
 disagreed on live data.
-Every outreach metric now reads `sends()` or the two predicates below, and
-tests/scripts/test_outreach_send_consistency.py fails if a tool keeps its own copy.
+Every outreach metric and query reads `sends()`, and the helpers beside it (canonical_status,
+same_contact, reply_index, networking_entries, person_ids). tests/scripts/test_outreach_consumers_run.py
+RUNS each consumer on one fixture and compares what it reports with sends() and a hand count.
 
 ONE ROW STANDS FOR ONE ENTRY. Each send row absorbs one networking send entry for each
 person it names: the closest by date, at most one day apart, and of the same channel before
@@ -44,7 +45,7 @@ from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reply_classify import base_type, is_reply, is_send  # noqa: E402
+from reply_classify import base_type, entry_header, is_reply, is_send  # noqa: E402
 from outreach_read import parse_rows  # noqa: E402
 import company_key  # noqa: E402
 
@@ -63,7 +64,6 @@ NETWORKING_STATUS = "Sent"
 NETWORKING_REPLIED = "Replied"
 
 _HEADING_RE = re.compile(r"^###\s+(?:\[ARCHIVED\]\s+)?(.+?)(?:\s+[—–-]\s+(.+?))?\s*$")
-_ENTRY_RE = re.compile(r"^####\s+(\d{4}-\d{2}-\d{2})\s*\|\s*([^|]+?)\s*\|\s*(.*)$")
 _SPLIT_RE = re.compile(r"\s*[+&,]\s*")
 _VIA_RE = re.compile(r"\((?:via|through|cc)\b[^)]*\)", re.I)
 
@@ -85,7 +85,7 @@ _STATUS_RE = re.compile(r"(?:" + "|".join(sorted(map(re.escape, _STATUS_WORDS), 
 def canonical_status(cell: str | None) -> str | None:
     """The status a Status cell opens with, in its canonical spelling, or None when it opens
     with none ("Sentinel", "Scheduled", "Pending", empty). A note after it is ignored."""
-    m = _STATUS_RE.match((cell or "").strip().casefold())
+    m = _STATUS_RE.match(" ".join((cell or "").casefold().split()))
     return _STATUS_WORDS[m.group(0)] if m else None
 
 
@@ -95,16 +95,36 @@ def row_is_send(row: dict) -> bool:
     return canonical_status(row.get("status")) in SENT_STATUSES
 
 
-# Entry types that are a conversation, not a message (owner ruling Q303 a, 2026-12-18): only
-# email, LinkedIn, thread replies and texts count as outreach sent.
-CONVERSATION_TYPES = frozenset({"call", "phone", "video", "zoom", "meet", "coffee", "lunch",
-                                "meeting", "interview", "in-person", "in person"})
+# THE ONE VOCABULARY FOR A LIVE CONVERSATION (owner ruling Q303 a, 2026-12-18; one set, Q322 a).
+# A live conversation is a real-time human exchange, not a message: only email, LinkedIn,
+# thread replies and texts count as outreach sent. conversations_metric counts these types as
+# conversations and day_check as calls; the send rule below refuses them. They read this set,
+# so a type cannot be a conversation to one and a send to the other (Fable F1, 3rd repeat of
+# the second-vocabulary shape). Normalization is casefold + strip.
+LIVE = frozenset({
+    "call", "video", "in-person", "in person", "coffee", "visit", "recruiter call",
+    "call + text", "meeting", "onsite", "interview", "recruiter screen",
+    "phone", "zoom", "meet", "lunch",
+})
 
 
 def entry_is_send(kind: str | None) -> bool:
     """True when a networking entry's type records the user sending a message to the contact:
-    outbound or two-way, and not a call, video, coffee or other live conversation."""
-    return is_send(kind) and base_type(kind).casefold() not in CONVERSATION_TYPES
+    outbound or two-way, and not a live conversation (LIVE)."""
+    return is_send(kind) and base_type(kind).casefold() not in LIVE
+
+
+# Open = sent or drafted, with no reply recorded. Delivered is open: a receipt says the message
+# arrived, not that anyone answered (MERGED item 4, 2026-11-27). The one gate outreach_pending
+# and outreach_metrics share for letting a later networking reply upgrade a row (5.F1): a note
+# on a send does not make it resolved. It reads canonical_status; there is no second status
+# vocabulary (Fable F5).
+OPEN_STATUSES = frozenset({"Drafted", "Sent", "Delivered"})
+
+
+def is_unresolved_read(status: str | None) -> bool:
+    """True when a Status cell opens with an open status ("Sent", "Sent 11:39 AM + resume")."""
+    return canonical_status(status) in OPEN_STATUSES
 
 
 def same_person(a: str, b: str) -> bool:
@@ -130,26 +150,59 @@ def company_id(company: str) -> str:
     return company_key.main_key(company)
 
 
-def contact_key(name: str, company: str) -> str:
-    """The key the reply cross-reference joins a log row to a networking heading on: first
-    name token plus the company key, so a surname suffix ("Lo" / "Lo-Smith") and a company
-    spelling drift ("Acme" / "Acme Corp") still join, and a first name at another company
-    does not. A blank company gives a key unique to that exact name: it joins no other
-    contact (not a wildcard)."""
-    toks = (name or "").strip().lower().lstrip("(").split()
-    first = toks[0] if toks else ""
-    comp = company_id(company)
-    return f"{first}|{comp}" if comp else f"{first}|?{' '.join(toks)}"
+def same_contact(name_a: str, company_a: str, name_b: str, company_b: str) -> bool:
+    """The reply cross-reference join: the same first name token at the same company, so a
+    surname suffix ("Lo" / "Lo-Smith") and a company spelling drift ("Acme" / "Acme Corp" /
+    "Acme (BrandX)" / "BrandX") still join, and a first name at another company does not.
+    A blank or placeholder company matches NOTHING, not even another blank (Q314 b, Q322 a):
+    there is no key to look up, so no consumer can join on one."""
+    fa = (name_a or "").strip().lower().lstrip("(").split()[:1]
+    fb = (name_b or "").strip().lower().lstrip("(").split()[:1]
+    return bool(fa) and fa == fb and same_company(company_a, company_b)
 
 
-def parse_contact_heading(line: str):
-    """(name, company) for a networking "### Name — Company" heading line, else None. The
-    one heading reader: the separator is an em dash, en dash or spaced hyphen."""
-    m = _HEADING_RE.match(line)
-    if not m:
-        return None
-    name = m.group(1).strip()
-    return None if not name.strip("-:| ") else (name, (m.group(2) or "").strip())
+def person_ids(rows: list[dict]) -> list[int]:
+    """One id per record, equal for records of the same contact (same_contact on recipient
+    and company), so "distinct people" and "any reply to this person" group the same way the
+    reply join does. A record with a blank company is its own person."""
+    ids: list[int] = []
+    for i, r in enumerate(rows):
+        for j in range(i):
+            if same_contact(r["recipient"], r["company"], rows[j]["recipient"], rows[j]["company"]):
+                ids.append(ids[j])
+                break
+        else:
+            ids.append(i)
+    return ids
+
+
+class ReplyIndex:
+    """The recorded replies of networking.md (an inbound or two-way entry, reply_classify), by
+    contact. Built by reply_index(); asked with latest()/dates(), which join on same_contact,
+    so a contact with no company is never found."""
+
+    def __init__(self, replies: list[tuple[str, str, date]]):
+        self._replies = replies
+
+    def __len__(self) -> int:
+        return len(self._replies)
+
+    def dates(self, name: str, company: str) -> list[date]:
+        return sorted(d for n, c, d in self._replies if same_contact(name, company, n, c))
+
+    def latest(self, name: str, company: str) -> date | None:
+        found = self.dates(name, company)
+        return found[-1] if found else None
+
+
+def reply_index(networking_text: str) -> ReplyIndex:
+    """Every recorded reply under a named contact (networking_entries), with a real date."""
+    out = []
+    for e in networking_entries(networking_text):
+        d = _day(e["date"])
+        if e["name"] and d is not None and is_reply(e["type"]):
+            out.append((e["name"], e["company"], d))
+    return ReplyIndex(out)
 
 
 def unsent_rows(outreach_text: str) -> list[dict]:
@@ -164,27 +217,38 @@ def recipients(cell: str) -> list[str]:
     return [p.strip() for p in _SPLIT_RE.split(_VIA_RE.sub(" ", cell or "")) if p.strip()]
 
 
-def networking_sends(networking_text: str) -> list[dict]:
-    """Every networking entry that records a send, in file order, with the contact it sits
-    under. Entries under no ### heading, or under a separator heading, belong to nobody and
-    are skipped."""
+def networking_entries(networking_text: str) -> list[dict]:
+    """Every "#### date | type | summary" entry of networking.md, in file order, with the
+    contact it sits under (name, company). The ONE reader of the file: a "## " section heading
+    or a separator heading ("### ---") ends a contact, so the entries after it belong to
+    nobody (name None). Every consumer that reads entries reads this."""
     out, name, company = [], None, ""
     for line in networking_text.splitlines():
         heading = _HEADING_RE.match(line)
-        entry = _ENTRY_RE.match(line)
+        entry = entry_header(line)
         if line.startswith("## "):
             name = None
         elif heading:
             name, company = heading.group(1).strip(), (heading.group(2) or "").strip()
             if not name.strip("-:| "):   # a separator heading ("### ---") is nobody
                 name = None
-        elif entry and name and entry_is_send(entry.group(2)):
-            out.append({"date": entry.group(1), "recipient": name, "company": company,
-                        "channel": base_type(entry.group(2)), "subject": entry.group(3).strip(),
-                        "skill": NETWORKING_SKILL,
-                        "status": NETWORKING_REPLIED if is_reply(entry.group(2)) else NETWORKING_STATUS,
-                        "source": "networking.md"})
+        elif entry:
+            out.append({"date": entry.group(1), "type": entry.group(2), "summary": entry.group(3).strip(),
+                        "name": name, "company": company if name else ""})
     return out
+
+
+def networking_sends(networking_text: str) -> list[dict]:
+    """Every networking entry that records a send, in file order, with the contact it sits
+    under. Entries under no ### heading, or under a separator heading, belong to nobody and
+    are skipped."""
+    return [{"date": e["date"], "recipient": e["name"], "company": e["company"],
+             "channel": base_type(e["type"]), "subject": e["summary"],
+             "skill": NETWORKING_SKILL,
+             "status": NETWORKING_REPLIED if is_reply(e["type"]) else NETWORKING_STATUS,
+             "source": "networking.md"}
+            for e in networking_entries(networking_text)
+            if e["name"] and entry_is_send(e["type"])]
 
 
 def sends(outreach_text: str, networking_text: str) -> list[dict]:

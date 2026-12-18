@@ -84,7 +84,9 @@ KNOWN_STATUSES = {
 # The set itself lives in tools/outreach_sends.py, the one "outreach sent" rule every metric
 # reads (owner ruling Q281 a, 2026-12-17). It added "Delivery unknown", which this copy
 # lacked: a message whose delivery is unknown still left the outbox.
-from outreach_sends import SENT_STATUSES, canonical_status  # noqa: E402
+import outreach_sends  # noqa: E402  (the one send rule: the QUERY path reads sends(), Q322 a)
+from outreach_sends import (OPEN_STATUSES, SENT_STATUSES, canonical_status,  # noqa: E402
+                            is_unresolved_read, recipients, same_company)
 # Statuses that carry information about whether the message actually ARRIVED.
 RECEIPT_STATUSES = {"Replied", "Delivered", "Bounced"}
 POSITIVE_RECEIPT = {"Replied", "Delivered"}
@@ -103,18 +105,6 @@ def normalize(text: str) -> str:
     return collapsed.strip(" .,;:!?\"'`()[]")
 
 
-def split_recipients(cell: str) -> list[str]:
-    """Split a Recipient cell into candidate people.
-
-    Live cells hold things like "Jane Doe + John Smith" and
-    "John Smith (via Robin)". The parenthetical is an introduction path, not a
-    second recipient, so it is dropped rather than split out as a person.
-    """
-    cell = re.sub(r"\((?:via|through|cc)\b[^)]*\)", " ", cell or "", flags=re.I)
-    parts = re.split(r"\s*[+&,]\s*", cell)
-    return [p.strip() for p in parts if p.strip()]
-
-
 # ---------------------------------------------------------------- log parsing
 
 
@@ -123,7 +113,9 @@ class LogError(Exception):
 
 
 def parse_log(path: Path) -> list[dict]:
-    """Parse the markdown table into row dicts, preserving file order."""
+    """The log's rows with their physical lines, for the WRITERS (set_status, set_latest_open,
+    insert_row): a write addresses one row of the file, and so needs the file's own rows and
+    its structural checks. The QUERY reads sends() (query_status), never this."""
     return parse_text(_read(path))
 
 
@@ -193,8 +185,8 @@ def resolve_recipient(rows: list[dict], query: str, company: str | None) -> tupl
     """
     pool = rows
     if company:
-        needle = normalize(company)
-        pool = [r for r in pool if needle in normalize(r["company"])]
+        # The one company matcher; a blank company on either side matches nothing.
+        pool = [r for r in pool if same_company(company, r["company"])]
 
     nquery = normalize(query)
     qtokens = nquery.split()
@@ -205,7 +197,7 @@ def resolve_recipient(rows: list[dict], query: str, company: str | None) -> tupl
     single: dict[str, list[dict]] = {}
 
     for row in pool:
-        for cand in split_recipients(row["recipient"]):
+        for cand in recipients(row["recipient"]):
             ncand = normalize(cand)
             if not ncand:
                 continue
@@ -335,26 +327,6 @@ def _public(row: dict) -> dict:
 
 
 # ---------------------------------------------------------------- writer
-
-
-# Open = sent or drafted, with no reply recorded. Delivered is open: a receipt says the
-# message arrived, not that anyone answered, so a reply must still be able to close it
-# and the readers must still list it as awaiting (MERGED item 4, 2026-11-27).
-OPEN_STATUSES = {"Drafted", "Sent", "Delivered"}
-# The readers' view of the same set: lower-cased, plus the legacy "pending" spelling that
-# old rows carry. outreach_pending and outreach_metrics read this instead of keeping
-# their own tuples, so the three tools hold one vocabulary.
-UNRESOLVED_READ_STATUSES = frozenset({s.lower() for s in OPEN_STATUSES} | {"pending"})
-_UNRESOLVED_PREFIX_RE = re.compile(
-    r"(?:" + "|".join(sorted(map(re.escape, UNRESOLVED_READ_STATUSES), key=len, reverse=True))
-    + r")(?![a-z])")
-
-
-def is_unresolved_read(status: str) -> bool:
-    """True when a Status cell is an open status, alone or followed by a note ("Sent 11:39 AM
-    + resume attached"): the one gate outreach_pending and outreach_metrics share for letting
-    a later networking reply upgrade a row (5.F1; a note on a send does not make it resolved)."""
-    return bool(_UNRESOLVED_PREFIX_RE.match((status or "").strip().lower()))  # "pending" too
 
 
 def set_status(path: Path, recipient: str, date: str, artifact: str | None,
@@ -566,9 +538,29 @@ def append_row(path: Path, values: dict) -> tuple[int, dict]:
 # ---------------------------------------------------------------- query
 
 
+def query_records(log_text: str, networking_text: str) -> list[dict]:
+    """What a query reads: every send of tools/outreach_sends.py (log rows and the networking
+    entries no row stands for, a two-way entry a row absorbed already making it Replied), plus
+    the log rows that are not sends (Drafted, unknown status), which the state reports but
+    never counts as sent. Networking entries carry no Artifact or log line."""
+    out = []
+    for r in outreach_sends.sends(log_text, networking_text) + outreach_sends.unsent_rows(log_text):
+        out.append({**r, "summary": r["subject"], "artifact": r.get("artifact", ""),
+                    "_line": r.get("_line", 0)})
+    return out
+
+
 def query_status(log_path: Path, recipient: str, company: str | None,
-                 artifact: str | None, as_of: str | None) -> tuple[int, dict]:
-    rows = parse_log(log_path)
+                 artifact: str | None, as_of: str | None,
+                 networking_path: Path | None = None) -> tuple[int, dict]:
+    log_text = _read(log_path)
+    parse_text(log_text)   # the log's structural check (LogError on a malformed row); rows come from sends()
+    networking_path = networking_path or log_path.with_name("networking.md")
+    try:
+        networking_text = networking_path.read_text(encoding="utf-8")
+    except OSError:
+        networking_text = ""
+    rows = query_records(log_text, networking_text)
     if as_of:
         rows = [r for r in rows if r["date"] <= as_of]
 
@@ -667,6 +659,8 @@ def main() -> int:
     parser.add_argument("--artifact")
     parser.add_argument("--as-of", dest="as_of")
     parser.add_argument("--log", default=DEFAULT_LOG)
+    parser.add_argument("--networking", help="networking.md, read with the log through "
+                                             "outreach_sends.sends (default: beside the log)")
     parser.add_argument("--stamp", action="store_true",
                         help="emit the frozen provenance comment instead of JSON")
     parser.add_argument("--set-status", action="store_true")
@@ -742,7 +736,8 @@ def main() -> int:
             return 2
 
         code, result = query_status(log_path, args.recipient, args.company,
-                                    args.artifact, args.as_of)
+                                    args.artifact, args.as_of,
+                                    Path(args.networking) if args.networking else None)
     except LogError as exc:
         print(json.dumps({"error": str(exc)}))
         return 1

@@ -7,7 +7,7 @@ Reads: data/outreach-log.md, data/networking.md, data/job-pipeline.md
 DISTINCT FROM outreach_pending.py, which answers "what is awaiting a reply right now"
 for /standup. This answers "what has my outreach actually done over time" and emits the
 per-dimension aggregates a dashboard groups by. Reply detection is NOT reimplemented
-here: parse_networking_interactions + reconcile_key are imported from outreach_pending
+here: parse_networking_interactions (outreach_sends.reply_index) is imported from outreach_pending
 so a reply logged in networking.md but never reflected in outreach-log's status column
 counts the same way in both tools. Company name matching is imported from stage_vocab's
 sibling normaliser below.
@@ -33,27 +33,19 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from outreach_pending import (  # noqa: E402
     parse_networking_interactions,
-    reconcile_key,
     read_file,
 )
 from pipe_read import parse_all_rows  # noqa: E402
-from outreach_status import is_unresolved_read  # noqa: E402
 from outreach_read import parse_rows  # noqa: E402,F401  (the outreach-log reader; company_dim imports it from here)
 # The one "outreach sent" rule (owner ruling Q281 a, 2026-12-17): a touch is a send row, or a
 # networking.md send no row stands for (skill "networking"). A Drafted row is not a touch.
-from outreach_sends import canonical_status, company_id, sends  # noqa: E402
+from outreach_sends import ReplyIndex, canonical_status, company_id, is_unresolved_read, sends  # noqa: E402
 
 COLD_SKILLS = {"cold-outreach"}
 FOLLOWUP_SKILLS = {"follow-up"}
 
 
-def norm_company(s: str) -> str:
-    """The company key of tools/outreach_sends.py (company_key.main_key): legal suffixes,
-    punctuation and a bracketed alias dropped, descriptor words kept. "" when blank."""
-    return company_id(s or "")
-
-
-def replied(row: dict, interactions: dict) -> bool:
+def replied(row: dict, interactions: ReplyIndex) -> bool:
     """A touch counts as replied if its own status says so, OR networking.md logged an
     interaction with that person+company DATED AFTER this touch.
 
@@ -67,15 +59,16 @@ def replied(row: dict, interactions: dict) -> bool:
         return True
     # Only an UNRESOLVED status is upgraded by the cross-reference. An explicit
     # "No reply" is a judgement already made and is never overridden — this matches
-    # outreach_pending.py exactly, and test_outreach_tool_parity.py fails if it stops
-    # matching. Dropping this condition moves the live rate from 58% to 64%.
+    # outreach_pending.py exactly (both call outreach_sends.is_unresolved_read, and
+    # tests/scripts/test_outreach_consumers_run.py runs both on one fixture). Dropping this
+    # condition moves the live rate from 58% to 64%.
     if not is_unresolved_read(status):
         return False
     try:
         sent = datetime.strptime(row["date"], "%Y-%m-%d").date()
     except ValueError:
         return False
-    latest = interactions.get(reconcile_key(row["recipient"], row["company"]))
+    latest = interactions.latest(row["recipient"], row["company"])
     return latest is not None and latest > sent
 
 
@@ -109,7 +102,7 @@ def compute(outreach: str, networking: str, pipeline_rows: list[dict],
 
     people = Counter(r["recipient"].lower().strip()
                      for r in rows if r["recipient"] not in ("", "—"))
-    companies = {norm_company(r["company"]) for r in rows if r["company"] not in ("", "—")}
+    companies = {company_id(r["company"]) for r in rows if r["company"] not in ("", "—")}
     companies.discard("")
 
     by_month = defaultdict(lambda: {"all": 0, "cold": 0, "followup": 0, "replied": 0})
@@ -137,8 +130,8 @@ def compute(outreach: str, networking: str, pipeline_rows: list[dict],
 
     # .strip() in the guard means "" can never enter, so no discard is needed here.
     # The `companies` set above DOES need one: its guard admits whitespace-only cells,
-    # which norm_company then flattens to "".
-    pipe_cos = {norm_company(r["company"]) for r in pipeline_rows if r["company"].strip()}
+    # which company_id then flattens to "".
+    pipe_cos = {company_id(r["company"]) for r in pipeline_rows if r["company"].strip()}
     covered = pipe_cos & companies
 
     n_replied = sum(1 for r in rows if replied(r, interactions))

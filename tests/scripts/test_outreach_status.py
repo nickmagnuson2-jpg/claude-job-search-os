@@ -701,7 +701,9 @@ def test_seven_and_eight_column_logs_give_the_same_metric_counts(tmp_path):
     assert n["counts"]["7d"] == 3, n  # Drafted is not a send
     n_rows = om.parse_rows(narrow.read_text(encoding="utf-8"))
     w_rows = om.parse_rows(wide.read_text(encoding="utf-8"))
-    assert n_rows == w_rows and len(n_rows) == 4
+    import outreach_read
+    assert ([{k: r[k] for k in outreach_read.COLUMNS} for r in n_rows]
+            == [{k: r[k] for k in outreach_read.COLUMNS} for r in w_rows]) and len(n_rows) == 4
     os_ = _writer()
     assert ([{k: r[k] for k in os_.COLUMNS} for r in os_.parse_log(narrow)]
             == [{k: r[k] for k in os_.COLUMNS} for r in os_.parse_log(wide)])
@@ -1069,8 +1071,11 @@ def test_a_reply_closes_the_newest_delivered_row(tmp_path):
 
 def test_readers_share_the_open_vocabulary():
     os_ = _writer()
+    import outreach_sends as osd
     assert "Delivered" in os_.OPEN_STATUSES
-    assert os_.UNRESOLVED_READ_STATUSES == {"drafted", "sent", "delivered", "pending"}
+    # One vocabulary (outreach_sends.OPEN_STATUSES); no second, lower-cased set with "pending".
+    assert os_.OPEN_STATUSES is osd.OPEN_STATUSES and os_.is_unresolved_read is osd.is_unresolved_read
+    assert not hasattr(os_, "UNRESOLVED_READ_STATUSES")
 
 
 def test_append_starts_the_log_on_a_new_users_first_send(tmp_path):

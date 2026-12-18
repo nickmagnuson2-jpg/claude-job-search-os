@@ -7,14 +7,13 @@ each with its own matching; scorer_eval treated only Sent and No reply as acted 
 live files the definitions disagreed.
 
 These tests enforce:
-  1. SINGLE SOURCE OF TRUTH - every consumer imports tools/outreach_sends.py, and no tool
-     other than it defines a send-status set or a send-matching rule.
-  2. CROSS-TOOL PARITY - on one fixture every consumer reports the same sends.
-  3. THE RULE - what counts and what does not, on the cases the ruling named.
+  1. CROSS-TOOL PARITY - on one fixture every consumer reports the same sends. (The
+     single-source guard is tests/scripts/test_outreach_consumers_run.py: it runs the
+     consumers; a source-text blocklist was replaced there, Q322 a.)
+  2. THE RULE - what counts and what does not, on the cases the ruling named.
 
 Names, companies and subjects are placeholders.
 """
-import ast
 import json
 import re
 import subprocess
@@ -29,72 +28,9 @@ from conftest import TOOLS_DIR, write_fixture
 sys.path.insert(0, str(TOOLS_DIR))
 import outreach_sends as osd  # noqa: E402
 
-# Every tool that counts, lists or labels outreach sends, and the import it must carry.
-CONSUMERS = {
-    "conversations_metric.py": "from outreach_sends import",
-    "outreach_metrics.py": "from outreach_sends import",
-    "outreach_pending.py": "from outreach_sends import",
-    "outreach_reply_split.py": "from outreach_sends import",
-    "outreach_monthly_series.py": "from outreach_sends import",
-    "day_check.py": "from outreach_sends import",
-    "todo_daily_metrics.py": "from outreach_sends import",
-    "scorer_eval.py": "from outreach_sends import",
-    "outreach_status.py": "from outreach_sends import",
-}
-
-# The local copies that were the drifting definitions. None may reappear outside
-# outreach_sends.py.
-_BANNED_LOCAL_DEFS = [
-    re.compile(r"^\s*SENT_STATES\s*=", re.M),
-    re.compile(r"^\s*SENT_STATUSES\s*=", re.M),
-    re.compile(r"^\s*def\s+same_person\b", re.M),
-    re.compile(r"^\s*def\s+parse_outreach_today\b", re.M),
-    re.compile(r"^\s*def\s+parse_networking_touches_today\b", re.M),
-    re.compile(r"""startswith\(\s*["']drafted["']\s*\)""", re.I),
-]
-
-
-def _string_collections(src: str):
-    """Every set, list or tuple literal of strings in a module, lower-cased."""
-    for node in ast.walk(ast.parse(src)):
-        if isinstance(node, (ast.Set, ast.List, ast.Tuple)):
-            vals = {e.value.strip().lower() for e in node.elts
-                    if isinstance(e, ast.Constant) and isinstance(e.value, str)}
-            if vals:
-                yield vals
-
-
-@pytest.mark.parametrize("fname", sorted(CONSUMERS))
-def test_consumer_imports_the_one_send_rule(fname):
-    src = (TOOLS_DIR / fname).read_text(encoding="utf-8")
-    assert CONSUMERS[fname] in src, f"{fname} must read sends through tools/outreach_sends.py"
-
-
-@pytest.mark.parametrize("path", sorted(p for p in TOOLS_DIR.glob("*.py")
-                                        if p.name != "outreach_sends.py"),
-                         ids=lambda p: p.name)
-def test_no_tool_keeps_its_own_send_rule(path):
-    src = path.read_text(encoding="utf-8")
-    offenders = [p.pattern for p in _BANNED_LOCAL_DEFS if p.search(src)]
-    # A collection naming "sent" and "no reply" but not "drafted" is a send-status set,
-    # whatever it is called. The full status vocabulary (with Drafted) is not.
-    offenders += [sorted(v) for v in _string_collections(src)
-                  if {"sent", "no reply"} <= v and "drafted" not in v]
-    assert not offenders, (f"{path.name} keeps a local send rule {offenders}; "
-                           f"read tools/outreach_sends.py instead")
-
-
-def test_outreach_status_shares_the_send_statuses():
-    import outreach_status
-    assert outreach_status.SENT_STATUSES is osd.SENT_STATUSES
-
-
-def test_conversations_metric_and_day_check_share_the_send_states():
-    import conversations_metric
-    import day_check
-    assert conversations_metric.SENT_STATES is osd.SENT_STATES
-    assert not hasattr(day_check, "SENT_STATES") or day_check.SENT_STATES is osd.SENT_STATES
-
+# The drift guards that read source text for banned names were replaced (Q322 a) by
+# tests/scripts/test_outreach_consumers_run.py, which RUNS every consumer on one fixture and
+# compares what each reports with sends() and with a hand-counted oracle.
 
 # ---------------------------------------------------------------------------
 # The fixture: three send rows, a Drafted row, an unknown status, and networking entries
@@ -476,53 +412,13 @@ def test_a_company_missing_on_either_side_matches_nothing():
     assert [s["source"] for s in osd.sends(ROW_0107, net)] == ["outreach-log", "networking.md"]
 
 
-_BANNED_STATUS_COPIES = [
-    re.compile(r"""status[^\n]*\.(?:lower|casefold)\(\)\s*==\s*["'](?:replied|closed|no reply)["']"""),
-    re.compile(r"""status[^\n]*\.(?:lower|casefold)\(\)\.startswith\(\s*["'](?:replied|bounced|sent)"""),
-    re.compile(r"""status["']?\]?\s+(?:not\s+)?in\s+(?:SENT_STATUSES|OPEN_STATUSES)"""),
-]
-
-
-@pytest.mark.parametrize("path", sorted(TOOLS_DIR.glob("outreach_*.py"))
-                         + [TOOLS_DIR / "scorer_eval.py"], ids=lambda p: p.name)
-def test_no_tool_matches_a_status_cell_exactly(path):
-    """7.F3: a status cell is read through outreach_sends.canonical_status, never compared raw."""
-    if path.name == "outreach_sends.py":
-        return
-    src = path.read_text(encoding="utf-8")
-    for rx in _BANNED_STATUS_COPIES:
-        assert not rx.search(src), (path.name, rx.pattern)
-
-
 def test_scorer_labels_a_noted_replied_row_positive():
     import scorer_eval
     assert scorer_eval.classify_contact_outcome("Replied, call set") == scorer_eval.POSITIVE
-
-
-# Q314 b: the company and status rules of the consumers. A consumer may not define its own
-# company matcher or contact key, split a raw status cell, or read a networking heading with
-# a regex of its own (heading readers differed on the " - " separator, 3215.F8).
-_CONSUMER_FILES = sorted(set(CONSUMERS) | {p.name for p in TOOLS_DIR.glob("outreach_*.py")}
-                         - {"outreach_sends.py", "outreach_read.py", "outreach_write.py"})
-_BANNED_CONSUMER_COPIES = [
-    re.compile(r"^\s*def\s+(?:same_company|reconcile_key|contact_key|_company_key)\b", re.M),
-    re.compile(r"status[^\n]*\.split\(\)\s*\[0\]"),
-    re.compile(re.escape("^###\\s+(") + "|" + re.escape("^###\\s+(?:")),   # a contact-heading regex
-    re.compile(r"\bfirst_company\b|comp_tok"),
-]
-
-
-@pytest.mark.parametrize("fname", _CONSUMER_FILES)
-def test_consumers_keep_no_company_or_status_matcher(fname):
-    src = (TOOLS_DIR / fname).read_text(encoding="utf-8")
-    offenders = [p.pattern for p in _BANNED_CONSUMER_COPIES if p.search(src)]
-    assert not offenders, f"{fname} matches companies or parses status itself: {offenders}"
 
 
 def test_the_company_rule_is_the_repo_matcher():
     import company_key
     assert osd.same_company("Acme", "Acme Corp") and company_key.same_company("Acme", "Acme Corp")
     assert not osd.same_company("", "") and not osd.same_company("—", "—")
-    import outreach_metrics, outreach_pending
-    assert outreach_pending.reconcile_key is osd.contact_key
-    assert outreach_metrics.norm_company("Acme Inc") == osd.company_id("Acme Inc")
+    assert not hasattr(osd, "contact_key")   # no joinable key for a blank company (Q322 a)

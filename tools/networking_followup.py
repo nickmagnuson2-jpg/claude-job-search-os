@@ -36,6 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from stage_vocab import is_terminal_stage  # noqa: E402
 from pipe_read import parse_all_rows  # noqa: E402
 from md_table import read_file_narrow as read_file  # noqa: E402
+from company_key import same_company  # noqa: E402  (the one company matcher; a blank company matches nothing)
 
 
 def build_closed_company_index(pipeline_content: str) -> dict[str, str]:
@@ -63,6 +64,12 @@ def build_closed_company_index(pipeline_content: str) -> dict[str, str]:
             latest[company] = updated
 
     return {c: d for c, d in latest.items() if c not in live}
+
+
+def closed_date(closed_index: dict[str, str], company: str) -> str:
+    """The ISO date a pipeline company matching `company` (company_key.same_company) closed,
+    or "" when none did. A blank company is closed by nothing."""
+    return max((d for name, d in closed_index.items() if same_company(company, name)), default="")
 
 
 def parse_args():
@@ -362,7 +369,7 @@ def parse_networking(content: str, today: date, days_overdue_threshold: int,
         # Silence children of a closed pipeline row — but ONLY when the contact has not
         # been touched since the close. A touch after the close is deliberate
         # relationship work and outlives the opportunity by design.
-        close_date = closed_index.get((contact["company"] or "").strip().lower())
+        close_date = closed_date(closed_index, contact["company"] or "")
         if close_date and last_interaction_str < close_date:
             entry["pipeline_closed"] = True
             entry["close_date"] = close_date

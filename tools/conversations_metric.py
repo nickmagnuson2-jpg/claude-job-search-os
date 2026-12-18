@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The one "outreach sent" rule (owner ruling Q281 a, 2026-12-17): outreach-log send rows
 # plus the networking.md sends no row stands for. SENT_STATES is re-exported for readers
 # that imported it from here.
-from outreach_sends import SENT_STATES, sends  # noqa: E402,F401
+from outreach_sends import LIVE, SENT_STATES, sends  # noqa: E402,F401  (LIVE: the one vocabulary, shared with the send rule)
 from reply_classify import base_type  # noqa: E402
 
 WINDOWS = (7, 30, 90)
@@ -39,10 +39,7 @@ WINDOWS = (7, 30, 90)
 # A LIVE conversation is a real-time human exchange. That is the thing being counted.
 # Everything else is either an async touch (an input, like outreach) or bookkeeping.
 # Normalization is casefold + strip; unmapped types are REPORTED, never dropped.
-LIVE = {
-    "call", "video", "in-person", "coffee", "visit", "recruiter call",
-    "call + text", "meeting", "onsite", "interview", "recruiter screen",
-}
+# LIVE (imported above from tools/outreach_sends.py) is the one set of live-conversation types.
 ASYNC = {
     "email", "linkedin", "text", "imessage", "sms", "email-sent", "email reply",
     "linkedin message", "inbound", "claude-chat",
