@@ -14,9 +14,14 @@ Ground truth (weak labels, byproducts of the user working his search):
     round), i.e. mutual interest was established, REGARDLESS of the eventual close.
     negative = applied/considered then closed WITHOUT reaching engagement (an early
     screen-out). unlabeled = backlog / researching / applied-and-still-pending.
-  - who-to-contact scorer -> data/outreach-log.md Status. positive = 'Replied'
-    (a received reply). not-positive = 'Sent' / 'No reply' (acted on, no reply yet).
-    'Drafted' = unlabeled (not yet acted). Never-contacted people are excluded.
+  - who-to-contact scorer -> data/outreach-log.md rows. positive = a reply, read the
+    way every outreach metric reads one (outreach_metrics.replied: Status 'Replied', or a
+    reply recorded in data/networking.md after the send on a row still open). not-positive
+    = any other row that is a send under the one rule in tools/outreach_sends.py (owner
+    ruling Q281 a, 2026-12-17): acted on, no reply. 'Drafted' or an unknown status =
+    unlabeled (not yet acted). Never-contacted people are excluded. Before 2026-12-17 only
+    'Sent' and 'No reply' were acted on, and a reply logged only in networking.md was
+    missed (Q281 a).
 
 PU / implicit-feedback discipline (per the audit doc): a non-reply or a
 not-yet-pursued item is `unlabeled`, NEVER a negative. A candidate is never docked
@@ -47,6 +52,7 @@ import facts  # noqa: E402  (owner_first: the old declined spelling)
 import stage_vocab  # single source of truth for stage classification
 from pipe_read import parse_all_rows  # noqa: E402
 from outreach_read import parse_rows as parse_outreach_rows  # noqa: E402
+from outreach_sends import row_is_send  # noqa: E402  (the one "outreach sent" rule)
 
 # Engagement in the STAGE field is reliable (the stage names the process state), so
 # the full keyword set applies there. Excludes "applied"/"researching" (contact made,
@@ -248,21 +254,27 @@ def resolve_company_outcomes(repo_root: Path) -> list:
 # Outreach (who-to-contact) resolver
 # ---------------------------------------------------------------------------
 
-def classify_contact_outcome(status: str) -> str:
-    s = (status or "").strip().lower()
-    if s == "replied":
+def classify_contact_outcome(status: str, replied: bool = False) -> str:
+    """POSITIVE on a reply (the Status says so, or `replied`, the networking.md cross-read);
+    NEGATIVE on any other send (outreach_sends.row_is_send); UNLABELED otherwise."""
+    if not row_is_send({"status": status}):
+        return UNLABELED  # 'Drafted' or unknown -> not yet acted
+    if replied or status.strip().lower() == "replied":
         return POSITIVE
-    if s in ("sent", "no reply"):
-        return NEGATIVE  # acted on, no positive outcome (precision denominator)
-    return UNLABELED  # 'Drafted' or unknown -> not yet acted
+    return NEGATIVE  # acted on, no positive outcome (precision denominator)
 
 
 def resolve_contact_outcomes(repo_root: Path) -> list:
     path = repo_root / "data" / "outreach-log.md"
     if not path.exists():
         return []
+    from outreach_metrics import replied
+    from outreach_pending import parse_networking_interactions
+    net = repo_root / "data" / "networking.md"
+    interactions = parse_networking_interactions(
+        net.read_text(encoding="utf-8") if net.exists() else "")
     return [{"entity": r["recipient"], "company": r["company"], "status": r["status"],
-             "label": classify_contact_outcome(r["status"])}
+             "label": classify_contact_outcome(r["status"], replied(r, interactions))}
             for r in parse_outreach_rows(path.read_text(encoding="utf-8")) if r["recipient"]]
 
 

@@ -33,7 +33,8 @@ from outreach_status import UNRESOLVED_READ_STATUSES  # noqa: E402
 from pipe_read import parse_all_rows  # noqa: E402
 from reply_classify import is_reply  # noqa: E402  (the one reply rule, 289.F2)
 from md_table import read_file_narrow as read_file  # noqa: E402
-from outreach_read import parse_rows as parse_outreach_rows  # noqa: E402
+# The one "outreach sent" rule (owner ruling Q281 a, 2026-12-17), read by every outreach metric.
+from outreach_sends import sends  # noqa: E402
 
 
 def parse_args():
@@ -164,8 +165,15 @@ def is_no_reply_expected(subject: str) -> bool:
 def parse_outreach_log(content: str, today: date, lookback_days: int,
                        overdue_threshold: int,
                        networking_interactions: dict[str, date | None] | None = None,
-                       pipeline_stages: dict[str, str] | None = None) -> dict:
-    """Parse outreach-log.md table rows, cross-referencing networking.md for replies.
+                       pipeline_stages: dict[str, str] | None = None,
+                       networking_content: str = "") -> dict:
+    """Count the sends in the lookback window, cross-referencing networking.md for replies.
+
+    A send is what tools/outreach_sends.py says it is: an outreach-log row whose status
+    says it went out, or a networking.md send no row stands for (a thread reply or a text,
+    owner ruling Q281 a). A Drafted row is not one. A networking-only send is counted in the
+    stats but never listed as awaiting: only outreach-log rows carry the No reply / Closed
+    outcome that takes a thread off those lists.
 
     Outreach tied to a closed pipeline company, or whose subject is a thank-you /
     graceful close, is still counted in the sent/replied stats but is suppressed
@@ -184,7 +192,7 @@ def parse_outreach_log(content: str, today: date, lookback_days: int,
     awaiting = []
     awaiting_overdue = []
 
-    for row in parse_outreach_rows(content):
+    for row in sends(content, networking_content):
         date_str, channel, name = row["date"], row["channel"], row["recipient"]
         company, subject, status = row["company"], row["subject"], row["status"]
 
@@ -206,6 +214,10 @@ def parse_outreach_log(content: str, today: date, lookback_days: int,
                 and latest_interaction > sent_date
                 and effective_status.lower() in UNRESOLVED_READ_STATUSES):
             effective_status = "Replied"
+
+        if row["source"] != "outreach-log":
+            replied_count += effective_status == "Replied"
+            continue
 
         # Suppress from the awaiting lists (but NOT from the stats) when the
         # opportunity is closed or the message expects no reply.
@@ -309,6 +321,7 @@ def main():
         overdue_threshold=args.days_threshold_overdue,
         networking_interactions=networking_interactions,
         pipeline_stages=pipeline_stages,
+        networking_content=networking_content,
     )
     result["target_date"] = today.strftime("%Y-%m-%d")
 

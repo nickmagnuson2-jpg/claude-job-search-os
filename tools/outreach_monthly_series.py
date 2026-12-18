@@ -5,7 +5,10 @@ Saved from a session scratchpad. Usage:
  Reuses the repo's own parsers:
 outreach_metrics.replied (reply = status Replied, or a recorded inbound/two-way networking
 entry dated after the send, for unresolved statuses), conversations_metric classifiers.
-A Drafted row was never sent: it is not a touch, a send or a first outreach anywhere below.
+Touches are the sends of tools/outreach_sends.py, the one "outreach sent" rule (owner ruling
+Q281 a, 2026-12-17): outreach-log rows whose status says they went out, plus the networking.md
+sends no row stands for (a thread reply or a text, skill "networking"). A Drafted row was never
+sent: it is not a touch, a send or a first outreach anywhere below.
 --end bounds every dated input, networking replies included; a status cell has no date, so
 a row whose status was set to Replied after --end still counts as replied."""
 import argparse, re, sys, statistics
@@ -17,7 +20,8 @@ from datetime import datetime, date
 def main(argv=None):
     ap=argparse.ArgumentParser(); ap.add_argument("--repo-root",default=str(Path(__file__).resolve().parent.parent)); ap.add_argument("--end",default=date.today().isoformat())
     _a=ap.parse_args(argv); repo=Path(_a.repo_root); sys.path.insert(0,str(repo/"tools"))
-    from outreach_metrics import replied, parse_rows
+    from outreach_metrics import replied
+    from outreach_sends import sends
     from outreach_pending import parse_networking_interactions, read_file, reconcile_key
     from reply_classify import is_reply, base_type
     import conversations_metric as cm
@@ -29,7 +33,7 @@ def main(argv=None):
         """networking text without the entries dated after --end."""
         return "\n".join(l for l in text.splitlines()
                          if not (m := re.match(r"^####\s+(\d{4}-\d{2}-\d{2})", l)) or m.group(1) <= END)
-    rows=[r for r in parse_rows(out) if not r["status"].strip().lower().startswith("drafted")]
+    rows=sends(out,net)
     inter=parse_networking_interactions(upto_end(net))
     def d(s):
         try: return datetime.strptime(s,"%Y-%m-%d").date()

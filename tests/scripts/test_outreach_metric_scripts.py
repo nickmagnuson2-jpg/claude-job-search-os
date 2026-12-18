@@ -5,6 +5,11 @@ hand-checked expected text. The fixture holds a Drafted row with a later network
 before --end whose reply is dated after it (Pat Yu): the two cases Codex review r3
 (output/analysis/121126-codex-metric-scripts-r3.md, F1-F5) found counted wrongly.
 Names are placeholders.
+
+Since 2026-12-17 both read sends through tools/outreach_sends.py (Q281 a). The counts did not
+move on this fixture: Uma Ng's two-way email entry on 2026-02-10 is absorbed by her row that
+day, and Kim Day's two-way video entry on 2026-02-05 by her 2026-02-04 row, which has no entry
+of its own (a row stands for one entry up to a day away).
 """
 import subprocess
 import sys
@@ -83,7 +88,7 @@ def run(tool, root, *args):
 
 
 SPLIT_EXPECTED = """\
-sent rows (Drafted excluded) 13 email rows 12
+sends 13 email sends 12
   cold-outreach: 4/8 = 50.0%
   follow-up: 1/3 = 33.3%
   thank-you: 0/1 = 0.0%

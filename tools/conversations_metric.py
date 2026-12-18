@@ -27,7 +27,10 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from outreach_read import parse_rows as parse_outreach_rows  # noqa: E402
+# The one "outreach sent" rule (owner ruling Q281 a, 2026-12-17): outreach-log send rows
+# plus the networking.md sends no row stands for. SENT_STATES is re-exported for readers
+# that imported it from here.
+from outreach_sends import SENT_STATES, sends  # noqa: E402,F401
 from reply_classify import base_type  # noqa: E402
 
 WINDOWS = (7, 30, 90)
@@ -49,11 +52,6 @@ META = {
     "decision", "research", "logistics", "calendar-invite", "linkedin-observed",
     "recruiter screen scheduled", "call scheduled", "—", "-", "",
 }
-
-# An outreach-log status that means the message went out. "Drafted" is the one that did not.
-# Shared with tools/day_check.py, so a send is one definition.
-SENT_STATES = {"sent", "replied", "delivered", "no reply", "delivery unknown", "bounced",
-               "closed"}
 
 INTERACTION_RE = re.compile(r"^####\s+(\d{4}-\d{2}-\d{2})\s*\|\s*([^|]+?)\s*\|", re.M)
 STAGE_RE = re.compile(r"^stage:\s*(.+?)\s*$", re.M)
@@ -188,21 +186,26 @@ def count_interviews(progress_dir: Path, today: date) -> dict:
     return out
 
 
-def count_outreach(path: Path, today: date) -> dict:
-    """Outreach actually sent - the INPUT side of the conversion."""
+def count_outreach(path: Path, today: date, networking_path: Path | None = None) -> dict:
+    """Outreach actually sent - the INPUT side of the conversion - under the one rule in
+    tools/outreach_sends.py. Both logs are needed: with one missing the count is a floor,
+    so it is reported as null. networking_path defaults to networking.md beside the log."""
+    networking_path = networking_path or path.with_name("networking.md")
     out = {"source": str(path), "readable": False, "counts": None}
-    if not path.exists():
-        out["error"] = "file not found"
-        return out
-    try:
-        content = path.read_text(encoding="utf-8")
-    except OSError as e:
-        out["error"] = f"unreadable: {e}"
-        return out
+    texts = []
+    for p in (path, networking_path):
+        if not p.exists():
+            out.update(error="file not found", missing=str(p))
+            return out
+        try:
+            texts.append(p.read_text(encoding="utf-8"))
+        except OSError as e:
+            out["error"] = f"unreadable: {e}"
+            return out
     counts = _empty_windows()
-    for row in parse_outreach_rows(content):
-        d = _parse_date(row["date"])
-        if d is not None and row["status"].casefold() in SENT_STATES:
+    for s in sends(*texts):
+        d = _parse_date(s["date"])
+        if d is not None:
             _add(counts, d, today)
     out.update(readable=True, counts=counts)
     return out
@@ -224,7 +227,7 @@ def main(argv=None) -> int:
 
     convo = count_conversations(root / "data" / "networking.md", today)
     ivs = count_interviews(root / "coaching" / "progress", today)
-    reach = count_outreach(root / "data" / "outreach-log.md", today)
+    reach = count_outreach(root / "data" / "outreach-log.md", today, root / "data" / "networking.md")
 
     complete = all(s["readable"] for s in (convo, ivs, reach))
     unreadable = [s["source"] for s in (convo, ivs, reach) if not s["readable"]]

@@ -39,6 +39,9 @@ from outreach_pending import (  # noqa: E402
 from pipe_read import parse_all_rows  # noqa: E402
 from outreach_status import UNRESOLVED_READ_STATUSES  # noqa: E402
 from outreach_read import parse_rows  # noqa: E402,F401  (the outreach-log reader; company_dim imports it from here)
+# The one "outreach sent" rule (owner ruling Q281 a, 2026-12-17): a touch is a send row, or a
+# networking.md send no row stands for (skill "networking"). A Drafted row is not a touch.
+from outreach_sends import sends  # noqa: E402
 
 COLD_SKILLS = {"cold-outreach"}
 FOLLOWUP_SKILLS = {"follow-up"}
@@ -103,7 +106,7 @@ def sanity_check(n_replied: int, n_touches: int, cold: int, followup: int,
 
 def compute(outreach: str, networking: str, pipeline_rows: list[dict],
             today: date) -> dict:
-    rows = parse_rows(outreach)
+    rows = sends(outreach, networking)
     interactions = parse_networking_interactions(networking)
 
     people = Counter(r["recipient"].lower().strip()

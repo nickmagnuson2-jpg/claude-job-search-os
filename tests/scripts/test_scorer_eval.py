@@ -70,6 +70,16 @@ def test_contact_sent_or_noreply_is_negative():
 
 def test_contact_drafted_is_unlabeled():
     assert se.classify_contact_outcome("Drafted") == se.UNLABELED
+    assert se.classify_contact_outcome("Scheduled") == se.UNLABELED
+
+
+def test_every_other_send_status_is_negative_and_a_networking_reply_positive():
+    """Q281 a (2026-12-17): acted on = a send under tools/outreach_sends.py."""
+    for status in ("Delivered", "Bounced", "Closed", "Delivery unknown"):
+        assert se.classify_contact_outcome(status) == se.NEGATIVE
+    assert se.classify_contact_outcome("Sent", replied=True) == se.POSITIVE
+    # A row never sent cannot have been answered, whatever networking.md holds.
+    assert se.classify_contact_outcome("Drafted", replied=True) == se.UNLABELED
 
 
 # --- tally excludes self-declined + unlabeled from resolved -----------------

@@ -99,7 +99,8 @@ def test_outside_lookback_excluded(tmp_path):
         | Date | Type | Channel | Name | Company | Subject | Status |
         |------|------|---------|------|---------|---------|--------|
         | 2025-12-01 | cold-outreach | email | Old Contact | OldCo | Old msg | No reply |
-        | 2026-02-25 | cold-outreach | email | New Contact | NewCo | New msg | Drafted |
+        | 2026-02-25 | cold-outreach | email | New Contact | NewCo | New msg | Sent |
+        | 2026-02-25 | cold-outreach | email | Draft Contact | NewCo | Not sent | Drafted |
     """)
 
     result = run_script("outreach_pending.py",
@@ -107,7 +108,9 @@ def test_outside_lookback_excluded(tmp_path):
                         "--lookback-days", "30",
                         "--repo-root", str(tmp_path))
 
-    assert result["recent_outreach"]["sent"] == 1  # Only new contact within 30 days
+    # Only the new contact: the old row is outside the window, and a Drafted row was never
+    # sent (outreach_sends, Q281 a; before 2026-12-17 this tool counted it as sent).
+    assert result["recent_outreach"]["sent"] == 1
 
 
 def test_cross_reference_networking_reply(tmp_path):

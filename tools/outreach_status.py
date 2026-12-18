@@ -32,9 +32,10 @@ Exit codes: 0 clean (including not_found) | 1 unreadable/malformed log or a fail
 write-back assertion | 2 ambiguous recipient, ambiguous --set-status target, or a missing
 or malformed --append value | 3 unrecognized status | 4 unknown artifact token.
 
-`--append` is the one writer of a NEW row (the three outreach skills call it instead of
-editing the table by hand). It refuses an unknown status or artifact token and prints the
-row's pointer, `<log>:<line>`, for a BUILD-LOG `sent:` line.
+`--append` is the one writer of a NEW row. Since 2026-12-17 (owner ruling Q280 a) one caller
+runs it: tools/draft_capture.py, once, when a send is confirmed (`--append --check` first,
+which validates and writes nothing). It refuses an unknown status or artifact token and
+prints the row's pointer, `<log>:<line>`, for a BUILD-LOG `sent:` line.
 """
 import argparse
 import json
@@ -79,7 +80,11 @@ KNOWN_STATUSES = {
 # transmission with no receipt evidence. It contributes to `sent` and never to
 # `delivered`, so it can never unlock suppression. (The spec's state-derivation
 # bullet omitted it while its OQ1 resolution required it; OQ1 is the decision.)
-SENT_STATUSES = {"Sent", "Replied", "Delivered", "Bounced", "No reply", "Closed"}
+#
+# The set itself lives in tools/outreach_sends.py, the one "outreach sent" rule every metric
+# reads (owner ruling Q281 a, 2026-12-17). It added "Delivery unknown", which this copy
+# lacked: a message whose delivery is unknown still left the outbox.
+from outreach_sends import SENT_STATUSES  # noqa: E402
 # Statuses that carry information about whether the message actually ARRIVED.
 RECEIPT_STATUSES = {"Replied", "Delivered", "Bounced"}
 POSITIVE_RECEIPT = {"Replied", "Delivered"}
@@ -492,13 +497,25 @@ def insert_row(text: str, values: dict) -> tuple[str, int]:
 
 NEW_LOG_TEXT = """# Outreach Log
 
-> Auto-appended by `/cold-outreach`, `/follow-up`, and `/draft-email` when a draft is approved for logging.
+> Appended by `tools/draft_capture.py confirm` when a send is confirmed (one row per send).
 > Chronological order — newest entries at the bottom.
 > Manual edits are fine. Status values: `Drafted` | `Sent` | `Replied` | `No reply` | `Bounced` | `Delivered` | `Delivery unknown`
 
 | Date | Skill | Channel | Recipient | Company | Subject / Summary | Status | Artifact |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 """
+
+
+def check_row(path: Path, values: dict) -> tuple[int, dict]:
+    """append_row's checks, writing nothing: the refusal, or (0, ok). Raises LogError when
+    the log exists and cannot take a row (unreadable, malformed, no Artifact column). A
+    missing log is fine: the first --append starts it."""
+    refusal = check_append(values)
+    if refusal:
+        return refusal
+    if path.exists():
+        insert_row(_read(path), values)
+    return 0, {"action": "append", "ok": True, "checked": True}
 
 
 def append_row(path: Path, values: dict) -> tuple[int, dict]:
@@ -644,6 +661,9 @@ def main() -> int:
                         help="write one new row; needs --date --skill --channel --recipient "
                              "--company --summary --status --artifact (cell order), where "
                              "--artifact is <type>:<ref> or none")
+    parser.add_argument("--check", action="store_true",
+                        help="with --append: validate the row and that the log can take it "
+                             "(readable, with an Artifact column), and write nothing")
     parser.add_argument("--skill")
     parser.add_argument("--channel")
     parser.add_argument("--summary")
@@ -660,8 +680,10 @@ def main() -> int:
         if args.set_status:
             print(json.dumps({"error": "--append and --set-status are mutually exclusive"}))
             return 2
+        values = {f: getattr(args, f) for f in APPEND_FIELDS}
         try:
-            code, payload = append_row(log_path, {f: getattr(args, f) for f in APPEND_FIELDS})
+            code, payload = (check_row(log_path, values) if args.check
+                             else append_row(log_path, values))
         except LogError as exc:
             code, payload = 1, {"action": "append", "ok": False, "reason": str(exc)}
         print(json.dumps(payload, ensure_ascii=False))

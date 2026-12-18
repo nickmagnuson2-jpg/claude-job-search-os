@@ -694,7 +694,9 @@ def test_seven_and_eight_column_logs_give_the_same_metric_counts(tmp_path):
     narrow = make_log(tmp_path, NARROW_ROWS, name="narrow.md")
     wide = make_wide_log(tmp_path, [widen(r, "none") for r in NARROW_ROWS])
     today = date(2026, 10, 6)
-    n, w = cm.count_outreach(narrow, today), cm.count_outreach(wide, today)
+    net = tmp_path / "net.md"
+    net.write_text("", encoding="utf-8")
+    n, w = cm.count_outreach(narrow, today, net), cm.count_outreach(wide, today, net)
     assert n["counts"] == w["counts"]
     assert n["counts"]["7d"] == 3, n  # Drafted is not a send
     n_rows = om.parse_rows(narrow.read_text(encoding="utf-8"))
@@ -1137,3 +1139,39 @@ def test_is_separator_returns_exactly_true_or_false(line, expected):
     """_is_separator places a new user's first row; it must accept only '|' rows whose cells
     are dashes, and return a real bool (mutation survivors at its leading-'|' guard)."""
     assert _writer()._is_separator(line) is expected
+
+
+# --- --append --check: the row writer's checks, writing nothing (Q280 a, 2026-12-17) ----------
+# draft_capture.py runs it before it records a send, so a row that would be refused stops the
+# confirm before the networking entry or the capture changes.
+
+def test_append_check_passes_a_good_row_and_writes_nothing(tmp_path):
+    log = make_wide_log(tmp_path, [widen(r) for r in NARROW_ROWS])
+    before = log.read_text(encoding="utf-8")
+    code, out = query("--append", "--check", *[x for kv in APPEND_ARGS.items() for x in kv],
+                      "--log", log)
+    assert (code, out) == (0, {"action": "append", "ok": True, "checked": True})
+    assert log.read_text(encoding="utf-8") == before
+
+
+def test_append_check_refuses_what_append_refuses(tmp_path):
+    log = make_wide_log(tmp_path, [widen(r) for r in NARROW_ROWS])
+    args = {**APPEND_ARGS, "--status": "Maybe"}
+    code, out = query("--append", "--check", *[x for kv in args.items() for x in kv], "--log", log)
+    assert code == 3 and out["ok"] is False
+
+
+def test_append_check_refuses_a_log_with_no_artifact_column(tmp_path):
+    log = make_log(tmp_path, NARROW_ROWS)
+    before = log.read_text(encoding="utf-8")
+    code, out = query("--append", "--check", *[x for kv in APPEND_ARGS.items() for x in kv],
+                      "--log", log)
+    assert code == 1 and "Artifact" in out["reason"]
+    assert log.read_text(encoding="utf-8") == before
+
+
+def test_append_check_passes_when_there_is_no_log_yet(tmp_path):
+    log = tmp_path / "none.md"
+    code, out = query("--append", "--check", *[x for kv in APPEND_ARGS.items() for x in kv],
+                      "--log", log)
+    assert code == 0 and out["checked"] is True and not log.exists()
