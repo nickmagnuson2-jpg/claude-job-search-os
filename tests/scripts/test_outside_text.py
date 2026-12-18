@@ -162,6 +162,13 @@ def test_write_value_folder_and_file_are_private(_value_dir):
     assert p.stat().st_mode & 0o777 == 0o600
 
 
+def test_write_value_narrows_an_existing_wider_folder(_value_dir):
+    _value_dir.mkdir(mode=0o755)
+    _value_dir.chmod(0o755)
+    outside_text.write_value("x")
+    assert _value_dir.stat().st_mode & 0o777 == 0o700
+
+
 def test_write_value_takes_no_path_argument():
     with pytest.raises(TypeError):
         outside_text.write_value("x", "/tmp/v.txt")
