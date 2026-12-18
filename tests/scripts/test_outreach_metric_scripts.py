@@ -7,9 +7,10 @@ before --end whose reply is dated after it (Pat Yu): the two cases Codex review 
 Names are placeholders.
 
 Since 2026-12-17 both read sends through tools/outreach_sends.py (Q281 a). The counts did not
-move on this fixture: Uma Ng's two-way email entry on 2026-02-10 is absorbed by her row that
-day, and Kim Day's two-way video entry on 2026-02-05 by her 2026-02-04 row, which has no entry
-of its own (a row stands for one entry up to a day away).
+move on this fixture except for one reply: Uma Ng's two-way email entry on 2026-02-10 is
+absorbed by her row that day, and the row now reads Replied (7.F1, 2026-12-18; before, the reply
+was dropped with the entry and her row read Sent). Kim Day's two-way video entry on 2026-02-05
+is absorbed by her 2026-02-04 row, which already reads Replied.
 """
 import subprocess
 import sys
@@ -89,26 +90,26 @@ def run(tool, root, *args):
 
 SPLIT_EXPECTED = """\
 sends 13 email sends 12
-  cold-outreach: 4/8 = 50.0%
+  cold-outreach: 5/8 = 62.5%
   follow-up: 1/3 = 33.3%
   thank-you: 0/1 = 0.0%
-email touch-level 5/12 = 41.7%
-cold-emailed people ever replied (any later touch/networking): 4/8 = 50.0%
+email touch-level 6/12 = 50.0%
+cold-emailed people ever replied (any later touch/networking): 5/8 = 62.5%
 email date range 2026-01-05 2026-04-01
 cold email range 2026-01-05 TBD
-cold email statuses {'Sent': 5, 'No': 1, 'Bounced': 1, 'Replied': 1}
-cold emails sent <=2026-02-10, excl bounced: 2/4 = 50.0%
+cold email statuses {'Sent': 4, 'No': 1, 'Bounced': 1, 'Replied': 2}
+cold emails sent <=2026-02-10, excl bounced: 3/4 = 75.0%
     2026-01-05 Sent | True
     2026-01-10 No reply | False
     2026-01-12 Bounced | False
     2026-02-04 Replied | True
-    2026-02-10 Sent | False
+    2026-02-10 Replied | True
     2026-03-20 Sent | True
     2026-04-01 Sent | True
     TBD Sent | False
 --- strict person-level: email rows only, on/after the person's first cold email
-strict: 4/8 = 50.0%
-strict, first cold email on/before 2026-02-10: 2/5 = 40.0%
+strict: 5/8 = 62.5%
+strict, first cold email on/before 2026-02-10: 3/5 = 60.0%
 """
 
 
@@ -139,7 +140,7 @@ undated outreach rows: 2
 
 (a) month | all-channel touches | email cold sent/replied (rate) | email follow-up sent/replied (rate) | email other sent/replied
 2026-01 | 4 | cold sent 3, replied 1, 1/3 (33%) | fu sent 1, replied 0, 0/1 (0%) | other replied/sent 0/0
-2026-02 | 5 | cold sent 2, replied 1, 1/2 (50%) | fu sent 1, replied 1, 1/1 (100%) | other replied/sent 0/1
+2026-02 | 5 | cold sent 2, replied 2, 2/2 (100%) | fu sent 1, replied 1, 1/1 (100%) | other replied/sent 0/1
 2026-03 | 1 | cold sent 1, replied 0, 0/1 (0%) | fu sent 0, replied 0, 0 | other replied/sent 0/0
 
 (b) month | networking live conversations | interview debriefs (non-drill) | sum   [progress files with no stage: tag, excluded: 1]

@@ -52,7 +52,7 @@ import facts  # noqa: E402  (owner_first: the old declined spelling)
 import stage_vocab  # single source of truth for stage classification
 from pipe_read import parse_all_rows  # noqa: E402
 from outreach_read import parse_rows as parse_outreach_rows  # noqa: E402
-from outreach_sends import row_is_send  # noqa: E402  (the one "outreach sent" rule)
+from outreach_sends import canonical_status, row_is_send  # noqa: E402  (the one "outreach sent" rule)
 
 # Engagement in the STAGE field is reliable (the stage names the process state), so
 # the full keyword set applies there. Excludes "applied"/"researching" (contact made,
@@ -259,7 +259,7 @@ def classify_contact_outcome(status: str, replied: bool = False) -> str:
     NEGATIVE on any other send (outreach_sends.row_is_send); UNLABELED otherwise."""
     if not row_is_send({"status": status}):
         return UNLABELED  # 'Drafted' or unknown -> not yet acted
-    if replied or status.strip().lower() == "replied":
+    if replied or canonical_status(status) == "Replied":
         return POSITIVE
     return NEGATIVE  # acted on, no positive outcome (precision denominator)
 

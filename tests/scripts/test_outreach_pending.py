@@ -672,3 +672,22 @@ def test_a_reply_under_an_archived_section_is_keyed_like_its_send():
     net = "### [ARCHIVED] Ann Lo — Iota\n\n#### 2026-01-08 | email (inbound) | hi\n"
     assert _op.parse_networking_interactions(net) == {
         _op.reconcile_key("Ann Lo", "Iota"): date(2026, 1, 8)}
+
+
+def test_a_noted_resolved_status_lands_in_its_bucket(tmp_path):
+    write_fixture(tmp_path, "data/outreach-log.md", """\
+        # Outreach Log
+
+        | Date | Type | Channel | Name | Company | Subject | Status |
+        |------|------|---------|------|---------|---------|--------|
+        | 2026-02-10 | cold-outreach | email | Jane Doe | Acme | Hello | Replied, call set |
+        | 2026-02-10 | cold-outreach | email | Sam Roe | Beta | Hello | No reply, closed |
+        | 2026-02-10 | cold-outreach | email | Kim Poe | Gamma | Hello | Closed, thanks |
+    """)
+    result = run_script("outreach_pending.py", "--target-date", "2026-02-26",
+                        "--repo-root", str(tmp_path))
+    r = result["recent_outreach"]
+    assert (r["replied"], r["sent"]) == (1, 3)
+    assert result["awaiting_response"] == []
+    assert [e["name"] for e in result["awaiting_response_overdue"]] == ["Sam Roe"]
+    assert r["no_reply"] == 1 and r["closed"] == 1 and r["sanity_warnings"] == []

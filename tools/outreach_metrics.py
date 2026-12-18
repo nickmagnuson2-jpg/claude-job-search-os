@@ -41,7 +41,7 @@ from outreach_status import is_unresolved_read  # noqa: E402
 from outreach_read import parse_rows  # noqa: E402,F401  (the outreach-log reader; company_dim imports it from here)
 # The one "outreach sent" rule (owner ruling Q281 a, 2026-12-17): a touch is a send row, or a
 # networking.md send no row stands for (skill "networking"). A Drafted row is not a touch.
-from outreach_sends import sends  # noqa: E402
+from outreach_sends import canonical_status, sends  # noqa: E402
 
 COLD_SKILLS = {"cold-outreach"}
 FOLLOWUP_SKILLS = {"follow-up"}
@@ -65,7 +65,7 @@ def replied(row: dict, interactions: dict) -> bool:
     `latest_interaction > sent_date` since a sibling bug shipped a 93% rate that should
     have been 48%; this is the same guard, and the two tools must agree."""
     status = row["status"].lower()
-    if status.startswith("replied") or status == "reply":
+    if canonical_status(status) == "Replied":
         return True
     # Only an UNRESOLVED status is upgraded by the cross-reference. An explicit
     # "No reply" is a judgement already made and is never overridden — this matches

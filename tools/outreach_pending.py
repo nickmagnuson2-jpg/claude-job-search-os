@@ -30,6 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from stage_vocab import is_terminal_stage  # noqa: E402
 from outreach_status import is_unresolved_read  # noqa: E402
+from outreach_sends import canonical_status  # noqa: E402
 from pipe_read import parse_all_rows  # noqa: E402
 from reply_classify import is_reply  # noqa: E402  (the one reply rule, 289.F2)
 from md_table import read_file_narrow as read_file  # noqa: E402
@@ -226,12 +227,13 @@ def parse_outreach_log(content: str, today: date, lookback_days: int,
             or is_no_reply_expected(subject)
         )
 
-        if effective_status.lower() in ("replied", "reply"):
+        resolved = canonical_status(effective_status)
+        if resolved == "Replied":
             replied_count += 1
-        elif effective_status.lower() == "closed":
+        elif resolved == "Closed":
             # Sent and resolved (todo #120): counted in the stats, never awaiting.
             closed_count += 1
-        elif effective_status.lower() in ("no reply", "no_reply", "noreply"):
+        elif resolved == "No reply":
             no_reply_count += 1
             if suppress_awaiting:
                 continue

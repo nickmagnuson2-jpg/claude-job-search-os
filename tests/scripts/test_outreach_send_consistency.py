@@ -431,3 +431,68 @@ def test_the_module_loads_by_path_from_anywhere(tmp_path):
     r = subprocess.run([sys.executable, "-I", "-B", "-c", code, str(TOOLS_DIR / "outreach_sends.py")],
                        capture_output=True, text=True, encoding="utf-8", cwd=str(tmp_path))
     assert (r.returncode, r.stdout.strip()) == (0, "1"), r.stderr
+
+
+# ---- 7.F1 / 7.F3 / Codex 7.F2 (2026-12-18): one status classifier, one dedup rule -------------
+
+@pytest.mark.parametrize("cell,want", [
+    ("Sent", "Sent"), ("sent 11:39 AM + resume attached", "Sent"),
+    ("Replied, call set", "Replied"), ("reply", "Replied"),
+    ("No reply, closed", "No reply"), ("no_reply", "No reply"), ("Closed", "Closed"),
+    ("Delivery unknown", "Delivery unknown"), ("Delivered 9 AM", "Delivered"),
+    ("Bounced then resent", "Bounced"), ("Drafted", "Drafted"),
+    ("Sentinel", None), ("Pending", None), ("", None)])
+def test_canonical_status_is_the_one_status_classifier(cell, want):
+    assert osd.canonical_status(cell) == want
+
+
+def test_a_two_way_entry_absorbed_by_a_row_makes_the_row_replied():
+    for d in ("2026-01-06", "2026-01-07", "2026-01-08"):
+        net = f"## Interaction Log\n### Ann Lo — Iota\n#### {d} | email (two-way) | Hi\n"
+        out = osd.sends(ROW_0107, net)
+        assert [(s["source"], s["status"]) for s in out] == [("outreach-log", "Replied")], d
+
+
+def test_a_noted_row_absorbing_a_two_way_entry_reads_replied():
+    row = ROW_0107.replace("| Sent |", "| Sent 11:39 AM + resume attached |")
+    net = "## Interaction Log\n### Ann Lo — Iota\n#### 2026-01-07 | email (two-way) | Hi\n"
+    assert [s["status"] for s in osd.sends(row, net)] == ["Replied"]
+
+
+def test_a_resolved_row_is_not_upgraded_by_an_absorbed_two_way_entry():
+    row = ROW_0107.replace("| Sent |", "| No reply |")
+    net = "## Interaction Log\n### Ann Lo — Iota\n#### 2026-01-07 | email (two-way) | Hi\n"
+    assert [s["status"] for s in osd.sends(row, net)] == ["No reply"]
+
+
+def test_a_same_named_contact_at_another_company_is_not_absorbed():
+    net = "## Interaction Log\n### Ann Lo — Kappa\n#### 2026-01-07 | email (outbound) | Hi\n"
+    assert [s["source"] for s in osd.sends(ROW_0107, net)] == ["outreach-log", "networking.md"]
+
+
+def test_a_company_missing_on_either_side_still_matches():
+    net = "## Interaction Log\n### Ann Lo\n#### 2026-01-07 | email (outbound) | Hi\n"
+    assert [s["source"] for s in osd.sends(ROW_0107, net)] == ["outreach-log"]
+
+
+_BANNED_STATUS_COPIES = [
+    re.compile(r"""status[^\n]*\.(?:lower|casefold)\(\)\s*==\s*["'](?:replied|closed|no reply)["']"""),
+    re.compile(r"""status[^\n]*\.(?:lower|casefold)\(\)\.startswith\(\s*["'](?:replied|bounced|sent)"""),
+    re.compile(r"""status["']?\]?\s+(?:not\s+)?in\s+(?:SENT_STATUSES|OPEN_STATUSES)"""),
+]
+
+
+@pytest.mark.parametrize("path", sorted(TOOLS_DIR.glob("outreach_*.py"))
+                         + [TOOLS_DIR / "scorer_eval.py"], ids=lambda p: p.name)
+def test_no_tool_matches_a_status_cell_exactly(path):
+    """7.F3: a status cell is read through outreach_sends.canonical_status, never compared raw."""
+    if path.name == "outreach_sends.py":
+        return
+    src = path.read_text(encoding="utf-8")
+    for rx in _BANNED_STATUS_COPIES:
+        assert not rx.search(src), (path.name, rx.pattern)
+
+
+def test_scorer_labels_a_noted_replied_row_positive():
+    import scorer_eval
+    assert scorer_eval.classify_contact_outcome("Replied, call set") == scorer_eval.POSITIVE

@@ -1175,3 +1175,32 @@ def test_append_check_passes_when_there_is_no_log_yet(tmp_path):
     code, out = query("--append", "--check", *[x for kv in APPEND_ARGS.items() for x in kv],
                       "--log", log)
     assert code == 0 and out["checked"] is True and not log.exists()
+
+
+# ---- 7.F3 (2026-12-18): a status with a note reads as its status, here as everywhere --------
+
+def test_a_noted_send_status_is_sent_and_awaiting(tmp_path):
+    log = make_log(tmp_path, [
+        "| 2026-01-05 | cold-outreach | email | Jane Doe | Acme Corp | Intro | Sent 11:39 AM + resume attached |",
+    ])
+    code, out = query("--recipient", "Jane Doe", "--log", log)
+    assert code == 0
+    assert (out["sent"], out["awaiting_reply"], out["unrecognized_statuses"]) == (True, True, [])
+
+
+def test_a_noted_replied_status_closes_the_loop(tmp_path):
+    log = make_log(tmp_path, [
+        "| 2026-01-05 | cold-outreach | email | Jane Doe | Acme Corp | Intro | Sent |",
+        "| 2026-01-06 | cold-outreach | email | Jane Doe | Acme Corp | Intro | Replied, call set |",
+    ])
+    code, out = query("--recipient", "Jane Doe", "--log", log)
+    assert (out["sent"], out["awaiting_reply"]) == (True, False)
+
+
+def test_set_latest_open_flips_a_noted_send_row(tmp_path):
+    log = make_log(tmp_path, [
+        "| 2026-01-05 | cold-outreach | email | Jane Doe | Acme Corp | Intro | Sent 11:39 AM + resume attached |",
+    ])
+    code, out = _writer().set_latest_open(log, "Jane Doe", "Replied")
+    assert code == 0, out
+    assert "| Replied |" in log.read_text()

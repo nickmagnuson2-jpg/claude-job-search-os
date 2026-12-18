@@ -27,7 +27,7 @@ def main(argv=None):
     _a=ap.parse_args(argv); repo=Path(_a.repo_root); MB=_a.mature_before; sys.path.insert(0,str(repo/"tools"))
     from outreach_metrics import replied
     from outreach_pending import parse_networking_interactions, read_file, reconcile_key
-    from outreach_sends import sends
+    from outreach_sends import canonical_status, sends
     out=read_file(repo/"data/outreach-log.md"); net=read_file(repo/"data/networking.md")
     rows=sends(out,net)
     inter=parse_networking_interactions(net)
@@ -54,7 +54,7 @@ def main(argv=None):
     for r in em:
         if r["skill"]=="cold-outreach": st[r["status"].split()[0] if r["status"] else ""]+=1
     print("cold email statuses",dict(st))
-    mature=[r for r in em if r["skill"]=="cold-outreach" and r["date"]<=MB and not r["status"].lower().startswith("bounced")]
+    mature=[r for r in em if r["skill"]=="cold-outreach" and r["date"]<=MB and canonical_status(r["status"]) != "Bounced"]
     m=sum(replied(r,inter) for r in mature); print(f"cold emails sent <={MB}, excl bounced: {m}/{len(mature)} = {m/len(mature)*100:.1f}%")
     for r in em:
         if r["skill"]=="cold-outreach": print("   ",r["date"],r["status"][:30],"|",replied(r,inter))

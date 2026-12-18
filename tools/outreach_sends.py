@@ -64,16 +64,31 @@ _SPLIT_RE = re.compile(r"\s*[+&,]\s*")
 _VIA_RE = re.compile(r"\((?:via|through|cc)\b[^)]*\)", re.I)
 
 
-# A status that opens with a send status, then a note ("Sent 11:39 AM + resume attached",
-# "Bounced then resent"): hand-written rows on the live log carry these.
-_SENT_PREFIX_RE = re.compile(r"(?:" + "|".join(sorted(map(re.escape, SENT_STATES), key=len,
-                                                      reverse=True)) + r")(?![a-z])")
+# THE ONE STATUS CLASSIFIER (7.F3, 2026-12-18). A Status cell opens with a status word and may
+# carry a note ("Sent 11:39 AM + resume attached", "Replied, call set", "No reply, closed"):
+# hand-written rows on the live log do. Every reader asks canonical_status() what a cell means
+# and compares the answer, never the raw cell. Aliases are the legacy spellings readers took.
+_STATUS_WORDS = {
+    "drafted": "Drafted", "sent": "Sent", "replied": "Replied", "reply": "Replied",
+    "no reply": "No reply", "no_reply": "No reply", "noreply": "No reply",
+    "bounced": "Bounced", "delivered": "Delivered", "delivery unknown": "Delivery unknown",
+    "closed": "Closed",
+}
+_STATUS_RE = re.compile(r"(?:" + "|".join(sorted(map(re.escape, _STATUS_WORDS), key=len,
+                                                reverse=True)) + r")(?![a-z])")
+
+
+def canonical_status(cell: str | None) -> str | None:
+    """The status a Status cell opens with, in its canonical spelling, or None when it opens
+    with none ("Sentinel", "Scheduled", "Pending", empty). A note after it is ignored."""
+    m = _STATUS_RE.match((cell or "").strip().casefold())
+    return _STATUS_WORDS[m.group(0)] if m else None
 
 
 def row_is_send(row: dict) -> bool:
     """True when an outreach-log row's Status says the message went out: a send status,
     alone or followed by a note. "Drafted", "Scheduled" and anything else are not."""
-    return bool(_SENT_PREFIX_RE.match((row.get("status") or "").strip().casefold()))
+    return canonical_status(row.get("status")) in SENT_STATUSES
 
 
 # Entry types that are a conversation, not a message (owner ruling Q303 a, 2026-12-18): only
@@ -96,6 +111,12 @@ def same_person(a: str, b: str) -> bool:
         return False
     short, long_ = (a, b) if len(a) <= len(b) else (b, a)
     return long_[:len(short)] == short
+
+
+def same_company(a: str, b: str) -> bool:
+    """Same company, or one side names none (a row or a heading may omit it)."""
+    a, b = (a or "").strip().casefold(), (b or "").strip().casefold()
+    return not a or not b or a == b
 
 
 def recipients(cell: str) -> list[str]:
@@ -143,11 +164,18 @@ def sends(outreach_text: str, networking_text: str) -> list[dict]:
             for i, e in enumerate(entries):
                 gap = _gap(day, e["date"])
                 if not taken[i] and gap is not None and gap <= MAX_GAP_DAYS \
-                        and same_person(person, e["recipient"]):
+                        and same_person(person, e["recipient"]) \
+                        and same_company(r.get("company", ""), e["company"]):
                     other_channel = e["channel"].casefold() != r["channel"].casefold()
                     pool.append((gap, other_channel, i))
             if pool:
-                taken[min(pool)[2]] = True
+                i = min(pool)[2]
+                taken[i] = True
+                # A two-way entry is the send and the reply in one: the row that absorbs it
+                # keeps the reply (7.F1). A row already resolved (No reply, Closed...) stays.
+                if entries[i]["status"] == NETWORKING_REPLIED \
+                        and canonical_status(r["status"]) in ("Sent", "Delivered"):
+                    r["status"] = NETWORKING_REPLIED
     return rows + [e for i, e in enumerate(entries) if not taken[i]]
 
 

@@ -84,7 +84,7 @@ KNOWN_STATUSES = {
 # The set itself lives in tools/outreach_sends.py, the one "outreach sent" rule every metric
 # reads (owner ruling Q281 a, 2026-12-17). It added "Delivery unknown", which this copy
 # lacked: a message whose delivery is unknown still left the outbox.
-from outreach_sends import SENT_STATUSES  # noqa: E402
+from outreach_sends import SENT_STATUSES, canonical_status  # noqa: E402
 # Statuses that carry information about whether the message actually ARRIVED.
 RECEIPT_STATUSES = {"Replied", "Delivered", "Bounced"}
 POSITIVE_RECEIPT = {"Replied", "Delivered"}
@@ -239,6 +239,10 @@ def resolve_recipient(rows: list[dict], query: str, company: str | None) -> tupl
 
 def derive_state(matched: list[dict], artifact: str | None) -> dict:
     """Compute sent / delivered / awaiting_reply. Monotonic over rows, not latest-wins."""
+    # Every status is read through the one classifier, so "Sent 11:39 AM + resume attached"
+    # is a Sent row here as in every other reader (7.F3). The cell is kept for display.
+    matched = [{**r, "_cell": r["status"], "status": canonical_status(r["status"]) or r["status"]}
+               for r in matched]
     statuses = [r["status"] for r in matched]
     unrecognized = sorted({s for s in statuses if s not in KNOWN_STATUSES})
     known = [r for r in matched if r["status"] in KNOWN_STATUSES]
@@ -261,7 +265,7 @@ def derive_state(matched: list[dict], artifact: str | None) -> dict:
                 else artifact in artifact_vocab.find_transmitted_in_text(r["summary"]))
         ]
 
-    sent = any(r["status"] in SENT_STATUSES for r in known)
+    sent = any(canonical_status(r["status"]) in SENT_STATUSES for r in known)
 
     # Tri-state, and ONLY over artifact-scoped rows. With no --artifact this is always
     # "unknown" -- a recipient-level query must never be able to license suppression.
@@ -283,7 +287,8 @@ def derive_state(matched: list[dict], artifact: str | None) -> dict:
     cut = _latest(closers) if closers else None
     after = [r for r in known
              if cut is None or (r["date"], r["_line"]) > (cut["date"], cut["_line"])]
-    awaiting = any(r["status"] in SENT_STATUSES and r["status"] != "Replied" for r in after)
+    awaiting = any(canonical_status(r["status"]) in SENT_STATUSES and r["status"] != "Replied"
+                   for r in after)
 
     return {
         "matched_rows": [_public(r) for r in matched],
@@ -323,7 +328,10 @@ def _row_has_artifact(row: dict, artifact: str) -> bool:
 
 
 def _public(row: dict) -> dict:
-    return {**{k: row[k] for k in COLUMNS}, "artifact": row.get("artifact", "")}
+    out = {k: row[k] for k in COLUMNS}
+    if "_cell" in row:          # derive_state classified the status; show the cell as written
+        out["status"] = row["_cell"]
+    return {**out, "artifact": row.get("artifact", "")}
 
 
 # ---------------------------------------------------------------- writer
@@ -346,7 +354,7 @@ def is_unresolved_read(status: str) -> bool:
     """True when a Status cell is an open status, alone or followed by a note ("Sent 11:39 AM
     + resume attached"): the one gate outreach_pending and outreach_metrics share for letting
     a later networking reply upgrade a row (5.F1; a note on a send does not make it resolved)."""
-    return bool(_UNRESOLVED_PREFIX_RE.match((status or "").strip().lower()))
+    return bool(_UNRESOLVED_PREFIX_RE.match((status or "").strip().lower()))  # "pending" too
 
 
 def set_status(path: Path, recipient: str, date: str, artifact: str | None,
@@ -384,7 +392,7 @@ def set_latest_open(path: Path, recipient: str, new_status: str) -> tuple[int, d
         resolution, matched, candidates = resolve_recipient(rows, recipient, None)
         if resolution == "ambiguous":
             return _refuse("ambiguous recipient", candidates)
-        open_rows = [r for r in matched if r["status"] in OPEN_STATUSES]
+        open_rows = [r for r in matched if canonical_status(r["status"]) in OPEN_STATUSES]
         if not open_rows:
             return _refuse("no open row for recipient", [])
         return _latest(open_rows)
