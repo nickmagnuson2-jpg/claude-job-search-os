@@ -31,6 +31,11 @@ REPO = Path(__file__).resolve().parents[2]
 TOOLS = Path(os.environ.get("S16_TOOLS_DIR") or REPO / "tools")
 sys.path.insert(0, str(REPO / "tools"))
 sys.path.insert(0, str(TOOLS))
+# A conftest may have imported the worktree copy of shell_tokens first; the reader under
+# test is the one in TOOLS.
+if "shell_tokens" in sys.modules and Path(sys.modules["shell_tokens"].__file__).parent != TOOLS:
+    del sys.modules["shell_tokens"]
+import shell_tokens  # noqa: E402,F401  (pins the TOOLS copy in sys.modules)
 
 import outside_text  # noqa: E402
 from outside_text import file_form_refusals  # noqa: E402
@@ -73,14 +78,18 @@ BLOCK = [
     ("quoted_cat", "echo \"$('cat' -- 'a b')\"", [CAT]),
     ("cat_semicolon", 'echo "$(cat --;id)"', [CAT]),
     ("bin_cat_basename", "x=$(/bin/cat -- 'a b')", [CAT]),                   # 3186.F10
-    ("usr_bin_cat_basename", 'echo "$(/usr/bin/cat -- a)"', [CAT]),
+    # /usr/bin/cat has basename cat, so the body has the one accepted shape; its PATH a is
+    # not write_value-made.
+    ("usr_bin_cat_basename", 'echo "$(/usr/bin/cat -- a)"', [NOT_MADE]),
     ("quoted_dashdash", "echo \"$(cat '--' 'a b')\"", [CAT]),
     ("param_word_unquoted", "echo ${X:-$(cat -- a;id)}", [CAT]),             # 3095.F1
     ("param_word_dq_apostrophe", "echo ${X:-\"it's $(cat -- a; touch MARK)\"}", [CAT]),  # 3113.F1
     ("continuation_after_dashdash", 'echo "$(cat -- \\\n/tmp/x;id)"', [CAT]),   # 3097.F2
     ("nested_bash_c", "bash -c 'echo \"$(cat -- a; touch MARK)\"'", [CAT]),
     ("nested_program_in_body", "echo \"$(bash -c 'cat -- \"a b\"')\"", [CAT]),
-    ("pipe_in_body", 'echo "$(cat -- a | sh)"', [CAT]),
+    ("pipe_in_body", 'echo "$(cat -- a | wc -c)"', [CAT]),
+    # sh reading a pipe from cat: shell stdin not literal (G19), Unreadable.
+    ("pipe_to_sh_in_body", 'echo "$(cat -- a | sh)"', [UNREADABLE]),
     ("redirect_in_body", 'echo "$(cat -- a >out)"', [CAT]),
     ("assignment_in_body", 'echo "$(X=1 cat -- ' + MADE + ')"', [CAT]),
     ("two_paths", 'echo "$(cat -- ' + MADE + ' ' + MADE2 + ')"', [CAT]),
@@ -113,6 +122,8 @@ BLOCK = [
     ("array_word", "echo ${arr[@]} $(date)", [UNREADABLE]),                  # 3182.F3
     ("backtick_in_param", "echo ${X:-`echo $(cat -- a; touch MARK)`}", [UNREADABLE]),  # 3113.F2
     ("unterminated", 'echo "$(cat -- /tmp/x;id', [UNREADABLE]),
+    # \$( leaves an unquoted ( : bash and zsh both refuse to parse it.
+    ("escaped_dollar", "echo \\$(cat -- a\\;id)", [UNREADABLE]),
 ]
 
 PASS = [
@@ -129,7 +140,6 @@ PASS = [
     ("comment_backtick", "echo hi # `cat -- a;id`"),                        # 3113.F4
     ("comment_after_made", 'echo "$(cat -- ' + MADE + ')" # $(cat -- b;id)'),  # 3114.F1
     ("quoted_heredoc_form", "cat <<'EOF'\n$(cat -- a; touch MARK)\nEOF"),
-    ("escaped_dollar", "echo \\$(cat -- a\\;id)"),
     ("plain_cat_outside_sub", "cat -- 'a b'"),
     ("cat_without_dashdash", "echo \"$(cat 'a b')\""),                       # class 3
     ("cat_help", 'echo "$(cat --help)"'),                                    # 3186.F5

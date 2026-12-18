@@ -27,6 +27,11 @@ REPO = Path(__file__).resolve().parents[2]
 TOOLS = Path(os.environ.get("S16_TOOLS_DIR") or REPO / "tools")
 sys.path.insert(0, str(REPO / "tools"))
 sys.path.insert(0, str(TOOLS))
+# A conftest may have imported the worktree copy of shell_tokens first; the reader under
+# test is the one in TOOLS.
+if "shell_tokens" in sys.modules and Path(sys.modules["shell_tokens"].__file__).parent != TOOLS:
+    del sys.modules["shell_tokens"]
+import shell_tokens  # noqa: E402,F401  (pins the TOOLS copy in sys.modules)
 import outside_text  # noqa: E402
 import gmail_fetch  # noqa: E402
 
@@ -183,12 +188,12 @@ def test_write_value_refuses_a_symlinked_folder(tmp_path, monkeypatch):
 
 
 def test_value_dir_default_is_fixed_and_absolute():
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("ot_fresh", str(Path(outside_text.__file__)))
-    fresh = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(fresh)
-    assert fresh.VALUE_DIR == Path.home() / ".cache" / "outside-text"
-    assert fresh.VALUE_DIR.is_absolute()
+    # A fresh interpreter: the autouse fixture has replaced VALUE_DIR in this one.
+    code = "import outside_text; print(outside_text.VALUE_DIR)"
+    out = subprocess.run([sys.executable, "-c", code], cwd=Path(outside_text.__file__).parent,
+                         capture_output=True, text=True, timeout=60)
+    assert out.stdout.strip() == str(Path.home() / ".cache" / "outside-text"), out.stderr
+    assert Path(out.stdout.strip()).is_absolute()
 
 
 @pytest.mark.parametrize("path,ok", [
