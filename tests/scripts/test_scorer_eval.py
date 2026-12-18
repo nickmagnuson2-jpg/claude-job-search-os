@@ -217,6 +217,26 @@ def test_resolve_contact_outcomes_reads_every_seven_cell_row_with_a_recipient(tm
     assert se.resolve_contact_outcomes(tmp_path / "missing") == []
 
 
+def test_networking_only_sends_are_contact_outcomes(tmp_path):
+    """3194.F1 / Q281 a: a send logged only in networking.md (a thread reply, a text) is a
+    send under tools/outreach_sends.py, so it is a labeled contact outcome. A call is not
+    (Q303 a). A networking entry a row already stands for is not counted twice."""
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "outreach-log.md").write_text(
+        "| Date | Skill | Channel | Recipient | Company | Subject | Status |\n"
+        "|---|---|---|---|---|---|---|\n"
+        "| 2026-02-01 | cold | email | Ann Example | Acme | Hi | Sent |\n"
+        "| 2026-02-02 | cold | email | Dee Draft | Delta | Hi | Drafted |\n", encoding="utf-8")
+    (tmp_path / "data" / "networking.md").write_text(
+        "### Ann Example — Acme\n\n#### 2026-02-01 | email (outbound) | Hi\n\n"
+        "### Cy Sample — Gamma\n\n#### 2026-02-03 | text (outbound) | texted\n\n"
+        "#### 2026-02-04 | call (outbound) | called\n", encoding="utf-8")
+    out = se.resolve_contact_outcomes(tmp_path)
+    assert sorted((r["entity"], r["label"]) for r in out) == [
+        ("Ann Example", se.NEGATIVE), ("Cy Sample", se.NEGATIVE),
+        ("Dee Draft", se.UNLABELED)]
+
+
 def test_resolve_contact_outcomes_ignores_indented_rows(tmp_path):
     """BEHAVIOR CHANGE 2026-10-24 (now read through outreach_read): an indented row
     used to be read because the line was stripped first."""

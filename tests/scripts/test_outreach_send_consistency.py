@@ -396,22 +396,28 @@ def test_parity_outreach_monthly_series(root):
     assert re.search(rf"^2026-01 \| {len(EXPECTED)} \|", out, re.M), out
 
 
-def test_parity_scorer_eval_labels_every_row_send_and_nothing_else(root):
+def test_parity_scorer_eval_labels_every_send_and_nothing_else(root):
+    """3194.F1: the labeled contact outcomes are the sends of the one rule, rows first, then
+    the networking-only sends (Q281 a); a Drafted or unknown-status row is unlabeled."""
     import scorer_eval
     rows = scorer_eval.resolve_contact_outcomes(root)
     labeled = [r for r in rows if r["label"] != scorer_eval.UNLABELED]
-    row_sends = [s for s in osd.sends(OUTREACH, NETWORKING) if s["source"] == "outreach-log"]
-    assert [r["entity"] for r in labeled] == [s["recipient"] for s in row_sends]
+    assert [r["entity"] for r in labeled] == [s["recipient"] for s in osd.sends(OUTREACH, NETWORKING)]
 
 
 def test_scorer_eval_reads_a_networking_reply_as_positive(root):
-    """Sam's row says Sent; networking.md holds the reply (Q281 a)."""
+    """Sam's row says Sent; networking.md holds the reply (Q281 a). Sam's text and Lee's
+    two-way entry stand on no row, so each is its own labeled outcome."""
     import scorer_eval
-    rows = {r["entity"]: r["label"] for r in scorer_eval.resolve_contact_outcomes(root)}
-    assert rows["Sam Example"] == scorer_eval.POSITIVE
-    assert rows["Lee Sample"] == scorer_eval.POSITIVE
-    assert rows["Kim Demo + Pat Demo"] == scorer_eval.NEGATIVE
-    assert rows["Robin Test"] == scorer_eval.UNLABELED
+    rows = [(r["entity"], r["status"], r["label"])
+            for r in scorer_eval.resolve_contact_outcomes(root)]
+    assert ("Sam Example", "Sent", scorer_eval.POSITIVE) in rows
+    assert ("Lee Sample", "Replied", scorer_eval.POSITIVE) in rows
+    assert ("Kim Demo + Pat Demo", "Bounced", scorer_eval.NEGATIVE) in rows
+    assert ("Robin Test", "Drafted", scorer_eval.UNLABELED) in rows
+    nets = [(e, l) for e, st, l in rows if st == "Sent" and (e, st, l) != ("Sam Example", st, l)]
+    assert ("Lee Sample", scorer_eval.NEGATIVE) in nets  # the 01-07 entry, no later reply
+    assert ("Max Probe", scorer_eval.NEGATIVE) in nets   # a Scheduled row is no send; its entry is
 
 
 def test_the_module_loads_by_path_from_anywhere(tmp_path):

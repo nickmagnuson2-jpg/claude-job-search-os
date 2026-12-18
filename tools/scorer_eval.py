@@ -265,17 +265,23 @@ def classify_contact_outcome(status: str, replied: bool = False) -> str:
 
 
 def resolve_contact_outcomes(repo_root: Path) -> list:
+    """Every outreach-log row with a recipient (a Drafted row is unlabeled), plus the sends
+    logged only in data/networking.md that no row stands for (outreach_sends.sends, Q281 a)."""
     path = repo_root / "data" / "outreach-log.md"
     if not path.exists():
         return []
     from outreach_metrics import replied
     from outreach_pending import parse_networking_interactions
+    from outreach_sends import sends
     net = repo_root / "data" / "networking.md"
-    interactions = parse_networking_interactions(
-        net.read_text(encoding="utf-8") if net.exists() else "")
+    net_text = net.read_text(encoding="utf-8") if net.exists() else ""
+    log_text = path.read_text(encoding="utf-8")
+    interactions = parse_networking_interactions(net_text)
+    rows = [r for r in parse_outreach_rows(log_text) if r["recipient"]]
+    rows += [r for r in sends(log_text, net_text) if r["source"] == "networking.md"]
     return [{"entity": r["recipient"], "company": r["company"], "status": r["status"],
              "label": classify_contact_outcome(r["status"], replied(r, interactions))}
-            for r in parse_outreach_rows(path.read_text(encoding="utf-8")) if r["recipient"]]
+            for r in rows]
 
 
 # ---------------------------------------------------------------------------
