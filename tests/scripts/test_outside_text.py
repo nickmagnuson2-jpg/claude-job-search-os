@@ -12,6 +12,7 @@ Placeholder names only: no real company, person or story text.
 """
 import ast
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -21,7 +22,11 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
+# S16_TOOLS_DIR overrides the tools directory (S16 wave 1 builds the guarded outside_text.py
+# in a scratch tree until Nick installs it).
+TOOLS = Path(os.environ.get("S16_TOOLS_DIR") or REPO / "tools")
 sys.path.insert(0, str(REPO / "tools"))
+sys.path.insert(0, str(TOOLS))
 import outside_text  # noqa: E402
 import gmail_fetch  # noqa: E402
 
@@ -58,12 +63,27 @@ def _cmd(arg: str) -> str:
     return f"{sys.executable} -c \"{WRITER}\" {arg}"
 
 
+def _put(path: Path, text: str) -> Path:
+    """Write a value file at a path the test chooses (by_file's own quoting rows). Every
+    other row uses write_value, which picks the path itself (RULING Q288 a)."""
+    path.write_bytes(text.encode("utf-8"))
+    return path
+
+
+@pytest.fixture(autouse=True)
+def _value_dir(tmp_path, monkeypatch):
+    """write_value writes into its one fixed folder (RULING Q288 a); each test gets its own."""
+    folder = tmp_path / "values"
+    monkeypatch.setattr(outside_text, "VALUE_DIR", folder, raising=False)
+    return folder
+
+
 # ── Pass by file: the one form ────────────────────────────────────────────────
 
 @pytest.mark.parametrize("shell", SHELLS)
 @pytest.mark.parametrize("name,value", HOSTILE, ids=[h[0] for h in HOSTILE])
 def test_by_file_runs_nothing_and_keeps_value(tmp_path, shell, name, value):
-    vfile = outside_text.write_value(value, tmp_path / "value.txt")
+    vfile = outside_text.write_value(value)
     result = _run(shell, _cmd(f'"{outside_text.by_file(vfile)}"'), tmp_path)
     assert result.returncode == 0, result.stderr
     assert not (tmp_path / MARKER).exists(), f"{shell} ran the payload for {name}"
@@ -74,7 +94,7 @@ def test_by_file_runs_nothing_and_keeps_value(tmp_path, shell, name, value):
 def test_by_file_handles_a_path_with_spaces_and_quotes(tmp_path, shell):
     odd = tmp_path / "dir with 'quote' and $(touch X)"
     odd.mkdir()
-    vfile = outside_text.write_value("Acme", odd / "v.txt")
+    vfile = _put(odd / "v.txt", "Acme")
     result = _run(shell, _cmd(f'"{outside_text.by_file(vfile)}"'), tmp_path)
     assert result.returncode == 0, result.stderr
     assert (tmp_path / "OUT").read_text(encoding="utf-8") == "Acme"
@@ -99,7 +119,7 @@ def test_by_file_shape_is_the_review_command_shape():
 @pytest.mark.parametrize("shell", SHELLS)
 @pytest.mark.parametrize("fname", ["-n", "--help", "-"])
 def test_by_file_reads_a_path_that_looks_like_an_option(tmp_path, shell, fname):
-    outside_text.write_value("Acme Corp", tmp_path / fname)
+    _put(tmp_path / fname, "Acme Corp")
     result = _run(shell, _cmd(f'"{outside_text.by_file(fname)}"'), tmp_path)
     assert result.returncode == 0, result.stderr
     assert (tmp_path / "OUT").read_text(encoding="utf-8") == "Acme Corp"
@@ -112,21 +132,115 @@ def test_by_file_output_matches_the_accepted_template_form():
     assert outside_text.find_shell_slots(_md(line)) == []
 
 
-@pytest.mark.parametrize("bad", ["", "   "])
-def test_write_value_refuses_an_empty_path(bad):
-    with pytest.raises(ValueError):
-        outside_text.write_value("x", bad)
+# ── write_value: RULING Q288 a ──
+# write_value makes the file itself, with a generated name inside its one fixed folder
+# (outside_text.VALUE_DIR), and returns the path. "write_value made it" is checked as text:
+# the PATH word is unquoted and equals str(VALUE_DIR) + "/v-" + 32 lowercase hex digits +
+# ".txt" (is_write_value_path). The file check refuses any other filled PATH.
 
-
-def test_write_value_refuses_nul(tmp_path):
-    with pytest.raises(ValueError):
-        outside_text.write_value("a\x00b", tmp_path / "v.txt")
-
-
-def test_write_value_writes_exact_bytes_and_returns_path(tmp_path):
-    p = outside_text.write_value("a\r\nb é", tmp_path / "v.txt")
-    assert p == tmp_path / "v.txt"
+def test_write_value_writes_exact_bytes_in_its_folder(_value_dir):
+    p = outside_text.write_value("a\r\nb é")
+    assert p.parent == _value_dir
+    assert re.fullmatch(r"v-[0-9a-f]{32}\.txt", p.name)
     assert p.read_bytes() == "a\r\nb é".encode("utf-8")
+    assert outside_text.is_write_value_path(str(p))
+
+
+def test_write_value_makes_a_new_file_each_call(_value_dir):
+    a, b = outside_text.write_value("x"), outside_text.write_value("x")
+    assert a != b and a.exists() and b.exists()
+
+
+def test_write_value_folder_and_file_are_private(_value_dir):
+    p = outside_text.write_value("x")
+    assert _value_dir.stat().st_mode & 0o777 == 0o700
+    assert p.stat().st_mode & 0o777 == 0o600
+
+
+def test_write_value_takes_no_path_argument():
+    with pytest.raises(TypeError):
+        outside_text.write_value("x", "/tmp/v.txt")
+
+
+def test_write_value_refuses_nul():
+    with pytest.raises(ValueError):
+        outside_text.write_value("a\x00b")
+
+
+def test_write_value_refuses_a_folder_outside_safe_path(tmp_path, monkeypatch):
+    monkeypatch.setattr(outside_text, "VALUE_DIR", tmp_path / "a b")
+    with pytest.raises(ValueError):
+        outside_text.write_value("x")
+
+
+def test_write_value_refuses_a_symlinked_folder(tmp_path, monkeypatch):
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real)
+    monkeypatch.setattr(outside_text, "VALUE_DIR", tmp_path / "link")
+    with pytest.raises(ValueError):
+        outside_text.write_value("x")
+
+
+def test_value_dir_default_is_fixed_and_absolute():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ot_fresh", str(Path(outside_text.__file__)))
+    fresh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fresh)
+    assert fresh.VALUE_DIR == Path.home() / ".cache" / "outside-text"
+    assert fresh.VALUE_DIR.is_absolute()
+
+
+@pytest.mark.parametrize("path,ok", [
+    ("{d}/v-0123456789abcdef0123456789abcdef.txt", True),
+    ("{d}/v-0123456789abcdef0123456789ABCDEF.txt", False),
+    ("{d}/v-0123456789abcdef0123456789abcde.txt", False),
+    ("{d}/x.txt", False),
+    ("{d}/../v-0123456789abcdef0123456789abcdef.txt", False),
+    ("{d}/sub/v-0123456789abcdef0123456789abcdef.txt", False),
+    ("{d}/v-0123456789abcdef0123456789abcdef.txt ", False),
+    ("{d}/v-0123456789abcdef0123456789abcdef.txt;id", False),
+    ("/tmp/v-0123456789abcdef0123456789abcdef.txt", False),
+    ("v-0123456789abcdef0123456789abcdef.txt", False),
+    ("{d}x/v-0123456789abcdef0123456789abcdef.txt", False),
+])
+def test_is_write_value_path(_value_dir, path, ok):
+    assert outside_text.is_write_value_path(path.format(d=_value_dir)) is ok
+
+
+def test_is_write_value_path_refuses_all_when_folder_is_unsafe(tmp_path, monkeypatch):
+    monkeypatch.setattr(outside_text, "VALUE_DIR", tmp_path / "a;b")
+    assert not outside_text.is_write_value_path(str(tmp_path / "a;b" / ("v-" + "0" * 32 + ".txt")))
+
+
+# Q288 a: the check refuses a filled $(cat -- PATH) whose PATH write_value did not make.
+def test_file_check_passes_a_write_value_path():
+    p = outside_text.write_value("Acme")
+    assert outside_text.file_form_refusals(f'echo "{outside_text.by_file(p)}"') == []
+
+
+@pytest.mark.parametrize("path", ["out.txt", "/tmp/v.txt", "output/x/v.txt"])
+def test_file_check_refuses_a_path_write_value_did_not_make(path):
+    refs = outside_text.file_form_refusals(f'echo "$(cat -- {path})"')
+    assert [r.reason for r in refs] == ["path_not_from_write_value"]
+
+
+def test_by_file_spaced_path_is_refused_by_the_check():          # 3113.F5
+    form = outside_text.by_file("/tmp/a b/q.txt")
+    assert [r.reason for r in outside_text.file_form_refusals(f'echo "{form}"')] == ["cat_bearing"]
+
+
+def test_q273_closing_path_is_refused():                         # 3182.F5, Q273 answer a
+    form = outside_text.by_file('a"); touch MARK; echo "')
+    assert outside_text.file_form_refusals(f'echo "{form}"') != []
+    raw = 'echo "$(cat -- a)"; touch MARK; echo "$(cat -- a)"'
+    assert [r.reason for r in outside_text.file_form_refusals(raw)] == [
+        "path_not_from_write_value", "path_not_from_write_value"]
+
+
+def test_by_file_docstring_states_the_check():                   # 3113.F5
+    doc = outside_text.by_file.__doc__
+    assert "write_value" in doc and "check_file_form_path" in doc
 
 
 def test_cleaned_text_is_not_shell_safe():
@@ -713,7 +827,7 @@ def test_exact_form_filled_with_a_generated_path_runs_nothing(tmp_path, shell, n
     (tmp_path / "tools" / "writer.py").write_text(WRITER, encoding="utf-8")
     template = 'python3 tools/writer.py "$(cat -- <file:company>)"'
     assert outside_text.find_shell_slots(_md(template)) == []
-    vfile = outside_text.write_value(value, tmp_path / "company.txt")
+    vfile = outside_text.write_value(value)
     command = template.replace("<file:company>", str(vfile)).replace("python3", sys.executable, 1)
     result = _run(shell, command, tmp_path)
     assert result.returncode == 0, result.stderr
@@ -725,7 +839,7 @@ def test_exact_form_filled_with_a_generated_path_runs_nothing(tmp_path, shell, n
 def test_exact_form_with_a_touch_command_file(tmp_path, shell):
     """Nick's test: a file holding `touch MARK`, through the accepted form, never runs."""
     mark = tmp_path / "MARK"
-    vfile = outside_text.write_value(f"touch {mark}", tmp_path / "v.txt")
+    vfile = outside_text.write_value(f"touch {mark}")
     _run(shell, f'printf "%s" "$(cat -- {vfile})" > OUT', tmp_path)
     assert not mark.exists()
     assert (tmp_path / "OUT").read_text(encoding="utf-8") == f"touch {mark}"
@@ -1083,7 +1197,7 @@ def test_control_continuation_into_a_pipe_runs_the_file(tmp_path, shell):
 @pytest.mark.parametrize("fmt", ["'%s'", "'%s\\n'", '"%s"', '"%s\\n"'])
 @pytest.mark.parametrize("name,value", HOSTILE, ids=[h[0] for h in HOSTILE])
 def test_allowed_printf_shapes_run_nothing(tmp_path, shell, fmt, name, value):
-    vfile = outside_text.write_value(value, tmp_path / "v.txt")
+    vfile = outside_text.write_value(value)
     _run(shell, f'printf {fmt} "$(cat -- {vfile})" > OUT', tmp_path)
     assert not (tmp_path / MARKER).exists()
     assert (tmp_path / "OUT").exists()
@@ -1466,8 +1580,8 @@ def test_2a_template_shape_runs_nothing(tmp_path, shell, name, line, want, hname
     stub = tmp_path / "tools" / "x.py"
     stub.write_text(f"#!{sys.executable}\n{STUB}\n", encoding="utf-8")
     stub.chmod(0o755)
-    f = outside_text.write_value(value, tmp_path / "v.txt")
-    g = outside_text.write_value("ref", tmp_path / "g.txt")
+    f = outside_text.write_value(value)
+    g = outside_text.write_value("ref")
     cmd = line.replace("python3", sys.executable).replace(" F)", f" {f})").replace(" G)", f" {g})")
     result = _run(shell, cmd, tmp_path)
     assert not (tmp_path / MARKER).exists(), f"{shell} ran the payload for {name}/{hname}"
@@ -1646,7 +1760,7 @@ def test_bracketed_form_breaks(tmp_path, shell):
     """Why the shape is refused: bash hands the tool the value with ] glued on; zsh refuses."""
     (tmp_path / "tools").mkdir()
     (tmp_path / "tools" / "x.py").write_text(STUB, encoding="utf-8")
-    f = outside_text.write_value("org1", tmp_path / "v.txt")
+    f = outside_text.write_value("org1")
     result = _run(shell, f'{sys.executable} tools/x.py [--org "$(cat -- {f})"]', tmp_path)
     if shell == "zsh":
         assert result.returncode != 0 and not (tmp_path / "ARGV").exists()
