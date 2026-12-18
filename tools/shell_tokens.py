@@ -683,8 +683,11 @@ class _Reader:
 
     # ---- words
     def blank(self, i: int) -> int:
-        s = self.s
+        s, last = self.s, -1
         while i < self.n:
+            if i <= last:                  # progress guard: fail closed
+                raise _Refuse("no progress", max(i, 0))
+            last = i
             if s[i] in " \t":
                 i += 1
             elif s.startswith("\\\n", i):
@@ -696,7 +699,11 @@ class _Reader:
     def word(self, i: int, depth: int, cond: bool) -> RWord:
         s, start = self.s, i
         literal, val, mask, subs = True, [], [], []
+        last = -1
         while i < self.n:
+            if i <= last:                  # progress guard: fail closed
+                raise _Refuse("no progress", max(i, 0))
+            last = i
             c = s[i]
             if c in " \t\n;&|<>)":
                 break
@@ -854,7 +861,11 @@ class _Reader:
             if d != depth:
                 raise _Refuse("heredoc across substitution", hd.op_offset)
             start = pos = i
+            last = -1
             while True:
+                if pos <= last:            # progress guard: fail closed
+                    raise _Refuse("no progress", hd.op_offset)
+                last = pos
                 end = s.find("\n", pos)
                 line_end = self.n if end < 0 else end
                 line = s[pos:line_end]
@@ -916,7 +927,11 @@ class _Reader:
                        "cond": now_cond(), "kind": "simple"}
             return cur
 
+        last = -1
         while True:
+            if i <= last:                  # progress guard: fail closed
+                raise _Refuse("no progress", max(i, 0))
+            last = i
             i = self.blank(i)
             if i >= self.n:
                 if opener is not None:
