@@ -1,5 +1,6 @@
 """Tests for tools/outreach_pending.py"""
 import textwrap
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -645,3 +646,29 @@ def test_my_own_later_message_does_not_turn_sent_into_replied(tmp_path, later):
     awaiting = ([e["name"] for e in result["awaiting_response"]] +
                 [e["name"] for e in result["awaiting_response_overdue"]])
     assert "Sam Carter" in awaiting
+
+
+def test_a_send_status_with_a_note_is_upgraded_by_a_later_reply(tmp_path):
+    """5.F1: outreach_pending reads "Sent 11:39 AM + resume" as unresolved, as replied() does."""
+    write_fixture(tmp_path, "data/outreach-log.md", """\
+        | Date | Type | Channel | Name | Company | Subject | Status |
+        |------|------|---------|------|---------|---------|--------|
+        | 2026-04-07 | cold-outreach | text | Sam Carter | Harbor Bikes | Coffee ask | Sent 11:39 AM + resume attached |
+    """)
+    write_fixture(tmp_path, "data/networking.md", """\
+        ### Sam Carter — Harbor Bikes
+
+        #### 2026-04-14 | text (inbound) | replied
+
+        #### 2026-04-07 | text (outbound) | first text
+    """)
+    result = run_script("outreach_pending.py", "--target-date", "2026-04-14",
+                        "--days-threshold-overdue", "5", "--repo-root", str(tmp_path))
+    assert result["recent_outreach"]["replied"] == 1
+
+
+def test_a_reply_under_an_archived_section_is_keyed_like_its_send():
+    """6.F2: "### [ARCHIVED] Ann Lo — Iota" keys as ann|iota, not [archived]|iota."""
+    net = "### [ARCHIVED] Ann Lo — Iota\n\n#### 2026-01-08 | email (inbound) | hi\n"
+    assert _op.parse_networking_interactions(net) == {
+        _op.reconcile_key("Ann Lo", "Iota"): date(2026, 1, 8)}

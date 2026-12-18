@@ -41,7 +41,7 @@ from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reply_classify import base_type, is_send  # noqa: E402
+from reply_classify import base_type, is_reply, is_send  # noqa: E402
 from outreach_read import parse_rows  # noqa: E402
 
 # Outreach-log statuses that mean the message went out. "Drafted" is the one that did not; a
@@ -54,6 +54,9 @@ NETWORKING_SKILL = "networking"
 # The status a networking-only send reads as: sent, and no reply recorded on the row. A
 # reply is then found the way every reader finds one, from the networking entries.
 NETWORKING_STATUS = "Sent"
+# A two-way entry is the send and the reply in one (reply_classify.is_reply), so it reads as
+# Replied; the readers need no later entry to see it (6.F1).
+NETWORKING_REPLIED = "Replied"
 
 _HEADING_RE = re.compile(r"^###\s+(?:\[ARCHIVED\]\s+)?(.+?)(?:\s+[—–-]\s+(.+?))?\s*$")
 _ENTRY_RE = re.compile(r"^####\s+(\d{4}-\d{2}-\d{2})\s*\|\s*([^|]+?)\s*\|\s*(.*)$")
@@ -117,7 +120,8 @@ def networking_sends(networking_text: str) -> list[dict]:
         elif entry and name and entry_is_send(entry.group(2)):
             out.append({"date": entry.group(1), "recipient": name, "company": company,
                         "channel": base_type(entry.group(2)), "subject": entry.group(3).strip(),
-                        "skill": NETWORKING_SKILL, "status": NETWORKING_STATUS,
+                        "skill": NETWORKING_SKILL,
+                        "status": NETWORKING_REPLIED if is_reply(entry.group(2)) else NETWORKING_STATUS,
                         "source": "networking.md"})
     return out
 

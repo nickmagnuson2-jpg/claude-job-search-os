@@ -37,7 +37,7 @@ from outreach_pending import (  # noqa: E402
     read_file,
 )
 from pipe_read import parse_all_rows  # noqa: E402
-from outreach_status import UNRESOLVED_READ_STATUSES  # noqa: E402
+from outreach_status import is_unresolved_read  # noqa: E402
 from outreach_read import parse_rows  # noqa: E402,F401  (the outreach-log reader; company_dim imports it from here)
 # The one "outreach sent" rule (owner ruling Q281 a, 2026-12-17): a touch is a send row, or a
 # networking.md send no row stands for (skill "networking"). A Drafted row is not a touch.
@@ -71,7 +71,7 @@ def replied(row: dict, interactions: dict) -> bool:
     # "No reply" is a judgement already made and is never overridden — this matches
     # outreach_pending.py exactly, and test_outreach_tool_parity.py fails if it stops
     # matching. Dropping this condition moves the live rate from 58% to 64%.
-    if status not in UNRESOLVED_READ_STATUSES:
+    if not is_unresolved_read(status):
         return False
     try:
         sent = datetime.strptime(row["date"], "%Y-%m-%d").date()

@@ -237,6 +237,54 @@ def test_networking_only_sends_are_contact_outcomes(tmp_path):
         ("Dee Draft", se.UNLABELED)]
 
 
+def _log(tmp_path, log, net):
+    (tmp_path / "data").mkdir(exist_ok=True)
+    if log is not None:
+        (tmp_path / "data" / "outreach-log.md").write_text(log, encoding="utf-8")
+    (tmp_path / "data" / "networking.md").write_text(net, encoding="utf-8")
+    return se.resolve_contact_outcomes(tmp_path)
+
+
+_HDR = ("| Date | Skill | Channel | Recipient | Company | Subject | Status |\n"
+        "|---|---|---|---|---|---|---|\n")
+
+
+def test_a_row_with_a_note_in_its_status_is_positive_after_a_later_reply(tmp_path):
+    """5.F1 (Q306 a): "Sent 11:39 AM + resume attached" is a send; the later inbound upgrades it."""
+    out = _log(tmp_path, _HDR + "| 2026-02-01 | cold | email | Ann Example | Acme | Hi | Sent 11:39 AM + resume attached |\n",
+               "### Ann Example — Acme\n\n#### 2026-02-05 | email (inbound) | yes\n")
+    assert [(r["entity"], r["label"]) for r in out] == [("Ann Example", se.POSITIVE)]
+
+
+def test_a_two_way_networking_entry_is_a_reply_and_so_positive(tmp_path):
+    """6.F1 (Q306 a): one entry records the send and the reply; it is POSITIVE with no later entry."""
+    out = _log(tmp_path, _HDR, "### Lee Sample — Beta\n\n#### 2026-02-05 | text (two-way) | thread\n")
+    assert [(r["entity"], r["status"], r["label"]) for r in out] == [
+        ("Lee Sample", "Replied", se.POSITIVE)]
+
+
+def test_a_reply_under_an_archived_section_reaches_its_send(tmp_path):
+    """6.F2: the archived heading must not change the key a reply is looked up by."""
+    out = _log(tmp_path, _HDR,
+               "### [ARCHIVED] Ann Lo — Iota\n\n#### 2026-02-05 | email (outbound) | hi\n\n"
+               "#### 2026-02-09 | email (inbound) | yes\n")
+    assert [(r["entity"], r["label"]) for r in out] == [("Ann Lo", se.POSITIVE)]
+
+
+def test_a_row_alone_is_positive_when_networking_holds_a_later_reply(tmp_path):
+    """6.F3: no networking send stands beside the row, so only the row-path cross-read can
+    make it POSITIVE (the Sam fixture in test_outreach_send_consistency had a text send too)."""
+    out = _log(tmp_path, _HDR + "| 2026-02-01 | cold | email | Ann Example | Acme | Hi | Sent |\n",
+               "### Ann Example — Acme\n\n#### 2026-02-05 | email (inbound) | yes\n")
+    assert [(r["entity"], r["label"]) for r in out] == [("Ann Example", se.POSITIVE)]
+
+
+def test_networking_sends_are_read_when_the_outreach_log_is_missing(tmp_path):
+    """6.F4: a networking log with no outreach log still holds sends under the one rule."""
+    out = _log(tmp_path, None, "### Cy Sample — Gamma\n\n#### 2026-02-03 | text (outbound) | hi\n")
+    assert [(r["entity"], r["label"]) for r in out] == [("Cy Sample", se.NEGATIVE)]
+
+
 def test_resolve_contact_outcomes_ignores_indented_rows(tmp_path):
     """BEHAVIOR CHANGE 2026-10-24 (now read through outreach_read): an indented row
     used to be read because the line was stripped first."""

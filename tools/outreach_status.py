@@ -337,6 +337,16 @@ OPEN_STATUSES = {"Drafted", "Sent", "Delivered"}
 # old rows carry. outreach_pending and outreach_metrics read this instead of keeping
 # their own tuples, so the three tools hold one vocabulary.
 UNRESOLVED_READ_STATUSES = frozenset({s.lower() for s in OPEN_STATUSES} | {"pending"})
+_UNRESOLVED_PREFIX_RE = re.compile(
+    r"(?:" + "|".join(sorted(map(re.escape, UNRESOLVED_READ_STATUSES), key=len, reverse=True))
+    + r")(?![a-z])")
+
+
+def is_unresolved_read(status: str) -> bool:
+    """True when a Status cell is an open status, alone or followed by a note ("Sent 11:39 AM
+    + resume attached"): the one gate outreach_pending and outreach_metrics share for letting
+    a later networking reply upgrade a row (5.F1; a note on a send does not make it resolved)."""
+    return bool(_UNRESOLVED_PREFIX_RE.match((status or "").strip().lower()))
 
 
 def set_status(path: Path, recipient: str, date: str, artifact: str | None,

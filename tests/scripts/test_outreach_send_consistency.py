@@ -274,10 +274,13 @@ def test_an_entry_outside_a_contact_section_is_nobodys():
 
 
 def test_networking_sends_carry_company_channel_and_status():
-    s = osd.networking_sends("### Ann Lo — Iota\n#### 2026-01-07 | text (two-way) | hi\n")
+    s = osd.networking_sends("### Ann Lo — Iota\n#### 2026-01-07 | text (outbound) | hi\n")
     assert s == [{"date": "2026-01-07", "recipient": "Ann Lo", "company": "Iota",
                   "channel": "text", "subject": "hi", "skill": "networking",
                   "status": "Sent", "source": "networking.md"}]
+    # 6.F1: a two-way entry is the send and the reply in one, so its status is Replied.
+    two = osd.networking_sends("### Ann Lo — Iota\n#### 2026-01-07 | text (two-way) | hi\n")
+    assert [r["status"] for r in two] == ["Replied"]
 
 
 @pytest.mark.parametrize("status,want", [
@@ -416,7 +419,7 @@ def test_scorer_eval_reads_a_networking_reply_as_positive(root):
     assert ("Kim Demo + Pat Demo", "Bounced", scorer_eval.NEGATIVE) in rows
     assert ("Robin Test", "Drafted", scorer_eval.UNLABELED) in rows
     nets = [(e, l) for e, st, l in rows if st == "Sent" and (e, st, l) != ("Sam Example", st, l)]
-    assert ("Lee Sample", scorer_eval.NEGATIVE) in nets  # the 01-07 entry, no later reply
+    assert ("Lee Sample", scorer_eval.NEGATIVE) not in nets  # the 01-07 two-way entry is a reply (6.F1)
     assert ("Max Probe", scorer_eval.NEGATIVE) in nets   # a Scheduled row is no send; its entry is
 
 

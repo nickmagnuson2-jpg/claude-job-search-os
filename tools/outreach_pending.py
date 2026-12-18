@@ -29,7 +29,7 @@ from pathlib import Path
 # Shared freeform-stage classifier (single source of truth). See stage_vocab.py.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from stage_vocab import is_terminal_stage  # noqa: E402
-from outreach_status import UNRESOLVED_READ_STATUSES  # noqa: E402
+from outreach_status import is_unresolved_read  # noqa: E402
 from pipe_read import parse_all_rows  # noqa: E402
 from reply_classify import is_reply  # noqa: E402  (the one reply rule, 289.F2)
 from md_table import read_file_narrow as read_file  # noqa: E402
@@ -86,7 +86,7 @@ def parse_networking_interactions(networking_content: str) -> dict[str, date | N
 
     for line in lines:
         # Match ### Name or ### Name — Company (company captured for the reconcile key)
-        m = re.match(r"^###\s+(.+?)(?:\s+[—–]\s+(.+))?$", line)
+        m = re.match(r"^###\s+(?:\[ARCHIVED\]\s+)?(.+?)(?:\s+[—–]\s+(.+))?$", line)
         if m:
             current_key = reconcile_key(m.group(1), m.group(2) or "")
             continue
@@ -212,7 +212,7 @@ def parse_outreach_log(content: str, today: date, lookback_days: int,
         latest_interaction = networking_interactions.get(reconcile_key(name, company))
         if (latest_interaction is not None
                 and latest_interaction > sent_date
-                and effective_status.lower() in UNRESOLVED_READ_STATUSES):
+                and is_unresolved_read(effective_status)):
             effective_status = "Replied"
 
         if row["source"] != "outreach-log":
@@ -248,7 +248,7 @@ def parse_outreach_log(content: str, today: date, lookback_days: int,
                 awaiting_overdue.append(entry)
             else:
                 awaiting.append(entry)
-        elif effective_status.lower() in UNRESOLVED_READ_STATUSES:
+        elif is_unresolved_read(effective_status):
             if suppress_awaiting:
                 continue
             days_since = (today - sent_date).days

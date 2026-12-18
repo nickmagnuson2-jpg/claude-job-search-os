@@ -85,6 +85,19 @@ def test_replied_requires_the_interaction_to_POSTDATE_the_touch():
     assert om.replied(row, {key: date(2026, 5, 10)}) is False, "same day is not after"
 
 
+def test_replied_reads_a_send_status_with_a_note_as_unresolved():
+    """5.F1: "Sent 11:39 AM + resume attached" is a send (outreach_sends.row_is_send), so a
+    later networking reply upgrades it exactly as it upgrades a bare "Sent"."""
+    key = om.reconcile_key("Jane Roe", "Acme")
+    for st in ("Sent 11:39 AM + resume attached", "Delivered, no answer yet"):
+        row = {"status": st, "date": "2026-05-10", "recipient": "Jane Roe", "company": "Acme"}
+        assert om.replied(row, {key: date(2026, 5, 20)}) is True, st
+        assert om.replied(row, {key: date(2026, 5, 1)}) is False, st
+    for st in ("No reply", "Bounced then resent", "Sentinel"):
+        row = {"status": st, "date": "2026-05-10", "recipient": "Jane Roe", "company": "Acme"}
+        assert om.replied(row, {key: date(2026, 5, 20)}) is False, st
+
+
 def test_replied_never_overrides_an_explicit_no_reply():
     """Parity with outreach_pending.py, which only upgrades sent/drafted/pending."""
     row = {"status": "No reply", "date": "2026-05-10", "recipient": "Jane Roe",
