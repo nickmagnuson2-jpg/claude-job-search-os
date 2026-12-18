@@ -27,11 +27,11 @@ def main(argv=None):
     _a=ap.parse_args(argv); repo=Path(_a.repo_root); MB=_a.mature_before; sys.path.insert(0,str(repo/"tools"))
     from outreach_metrics import replied
     from outreach_pending import parse_networking_interactions, read_file
-    from outreach_sends import canonical_status, person_ids, sends
+    from outreach_sends import canonical_status, networking_entries, person_ids, sends
     out=read_file(repo/"data/outreach-log.md"); net=read_file(repo/"data/networking.md")
     rows=sends(out,net)
     inter=parse_networking_interactions(net)
-    if not out.strip() or not rows or not inter:
+    if not out.strip() or not rows or not networking_entries(net):
         sys.exit("source unavailable: data/outreach-log.md or data/networking.md parsed empty; no counts printed")
     pid=dict(zip(map(id,rows),person_ids(rows)))   # one id per contact (same_contact); a blank company is its own person
     em=[r for r in rows if r["channel"].strip().lower()=="email"]

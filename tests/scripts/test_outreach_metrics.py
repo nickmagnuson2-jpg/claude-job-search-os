@@ -131,21 +131,6 @@ def test_followups_per_cold_is_none_when_no_cold_outreach():
     assert out["followups_per_cold"] is None, "must not divide by zero"
 
 
-def test_compute_counts_distinct_recipients_not_touches():
-    rows = [touch(who="Jane Roe"), touch(who="jane roe"), touch(who="Ada L")]
-    out = om.compute(log(*rows), "", [], date(2026, 6, 1))
-    assert out["totals"]["touches"] == 3
-    assert out["totals"]["distinct_recipients"] == 2
-    assert out["reach"]["touches_per_person"] == 1.5
-
-
-def test_reach_buckets_split_one_off_from_repeated_contacts():
-    rows = [touch(who="Solo")] + [touch(who="Repeat")] * 5
-    reach = om.compute(log(*rows), "", [], date(2026, 6, 1))["reach"]
-    assert reach["contacted_once"] == 1
-    assert reach["contacted_5_plus"] == 1
-
-
 def test_coverage_counts_pipeline_companies_with_no_outreach():
     pipeline = [{"company": "Acme"}, {"company": "Beta"}, {"company": "Gamma"}]
     out = om.compute(log(touch(company="Acme")), "", pipeline, date(2026, 6, 1))
@@ -289,20 +274,6 @@ def test_a_skill_that_is_neither_cold_nor_followup_counts_in_neither():
     assert out["totals"]["touches"] == 1
     m = out["by_month"][0]
     assert m["all"] == 1 and m["cold"] == 0 and m["followup"] == 0
-
-
-def test_contacted_once_is_exactly_one_not_at_most_one():
-    """THREE distinct counts, deliberately. With only 1x and 2x present, `== 1` and
-    `!= 1` both return 1 and the test proves nothing."""
-    rows = [touch(who="Solo")] + [touch(who="Twice")] * 2 + [touch(who="Thrice")] * 3
-    assert om.compute(log(*rows), "", [], date(2026, 6, 1))["reach"]["contacted_once"] == 1
-
-
-def test_contacted_5_plus_includes_exactly_five():
-    """Three buckets so `>= 5` and `< 5` give different answers (1 vs 2)."""
-    rows = ([touch(who="Five")] * 5 + [touch(who="Four")] * 4
-            + [touch(who="Three")] * 3)
-    assert om.compute(log(*rows), "", [], date(2026, 6, 1))["reach"]["contacted_5_plus"] == 1
 
 
 def test_company_cell_that_normalises_to_empty_is_not_a_distinct_company():

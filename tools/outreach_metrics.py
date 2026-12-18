@@ -26,7 +26,7 @@ import argparse
 import json
 import re
 import sys
-from collections import Counter, defaultdict
+from collections import defaultdict
 from datetime import date, datetime
 from pathlib import Path
 
@@ -100,8 +100,6 @@ def compute(outreach: str, networking: str, pipeline_rows: list[dict],
     rows = sends(outreach, networking)
     interactions = parse_networking_interactions(networking)
 
-    people = Counter(r["recipient"].lower().strip()
-                     for r in rows if r["recipient"] not in ("", "—"))
     companies = {company_id(r["company"]) for r in rows if r["company"] not in ("", "—")}
     companies.discard("")
 
@@ -147,17 +145,11 @@ def compute(outreach: str, networking: str, pipeline_rows: list[dict],
             "touches": len(rows),
             "replied": n_replied,
             "response_rate": round(n_replied / len(rows) * 100, 1) if rows else 0.0,
-            "distinct_recipients": len(people),
             "distinct_companies": len(companies),
             "cold": cold,
             "followup": fup,
             "cold_share": round(cold / len(rows) * 100, 1) if rows else 0.0,
             "followups_per_cold": round(fup / cold, 1) if cold else None,
-        },
-        "reach": {
-            "touches_per_person": round(len(rows) / len(people), 1) if people else 0.0,
-            "contacted_once": sum(1 for v in people.values() if v == 1),
-            "contacted_5_plus": sum(1 for v in people.values() if v >= 5),
         },
         "coverage": {
             "pipeline_companies": len(pipe_cos),

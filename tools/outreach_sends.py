@@ -23,13 +23,13 @@ same_contact, reply_index, networking_entries, person_ids). tests/scripts/test_o
 RUNS each consumer on one fixture and compares what it reports with sends() and a hand count.
 
 ONE ROW STANDS FOR ONE ENTRY. Each send row absorbs one networking send entry for each
-person it names: the closest by date, at most one day apart, and of the same channel before
-another. A second entry (a text after the email, a reply in the thread) is its own send.
+person it names: the closest by date, at most one day apart, and of the same channel (a
+different channel is never absorbed, even on the same day). A second entry (a text after the email, a reply in the thread) is its own send.
 Same company is company_key.same_company ("Acme" = "Acme Corp" = "Acme (BrandX)"); a blank
 or placeholder company matches nothing, so a row or entry with none absorbs nothing and
 stands as its own send (Q314 b). Same person means one name is the other plus more words ("Sam" and "Sam Example"), the rule
-day_check used. The one-day reach is for rows typed with a date other than their entry's (5
-skill-drafted sends on the live log): without it each would count twice.
+day_check used. The one-day reach is for rows typed with a date other than their entry's (skill-drafted
+sends whose logged date differs from their entry): without it each would count twice.
 Since 2026-12-17 the row is written from the networking entry it confirms
 (draft_capture.write_outreach_row), with that entry's date, so new rows match on the day.
 
@@ -261,8 +261,9 @@ def sends(outreach_text: str, networking_text: str) -> list[dict]:
             for r in parse_rows(outreach_text) if row_is_send(r)]
     entries = networking_sends(networking_text)
     taken = [False] * len(entries)
-    # Candidate (row, person, entry) pairs are taken in order of date gap, then channel
-    # mismatch, then file order: a same-day pair is never stolen by an adjacent-day row.
+    # Candidate (row, person, entry) pairs are of one channel only: a text the same day as an
+    # email is its own send. They are taken in order of date gap, then file order, so a
+    # same-day pair is never stolen by an adjacent-day row.
     pairs = []
     for ri, r in enumerate(rows):
         day = _day(r["date"])
@@ -272,13 +273,13 @@ def sends(outreach_text: str, networking_text: str) -> list[dict]:
             for ei, e in enumerate(entries):
                 gap = _gap(day, e["date"])
                 if gap is not None and gap <= MAX_GAP_DAYS \
+                        and e["channel"].casefold() == r["channel"].casefold() \
                         and same_person(person, e["recipient"]) \
                         and (same_company(r.get("company", ""), e["company"])
                              or _own_entry(r, person, e, gap)):
-                    other_channel = e["channel"].casefold() != r["channel"].casefold()
-                    pairs.append((gap, other_channel, ri, pi, ei))
+                    pairs.append((gap, ri, pi, ei))
     done = set()
-    for gap, _, ri, pi, ei in sorted(pairs):
+    for gap, ri, pi, ei in sorted(pairs):
         if taken[ei] or (ri, pi) in done:
             continue
         taken[ei] = True

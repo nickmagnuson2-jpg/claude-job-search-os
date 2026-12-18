@@ -147,11 +147,11 @@ def test_a_row_absorbs_one_entry_per_person_preferring_its_channel():
     assert [s["channel"] for s in left] == ["text"]
 
 
-def test_a_row_takes_any_channel_when_none_matches():
+def test_a_row_never_takes_an_entry_of_another_channel():
     out = ("| Date | Skill | Channel | Recipient | Company | Subject | Status |\n"
            "| 2026-01-07 | follow-up | email | Ann Lo | Iota | Re | Sent |\n")
     net = "## Interaction Log\n### Ann Lo — Iota\n#### 2026-01-07 | text (outbound) | a text\n"
-    assert [s["source"] for s in osd.sends(out, net)] == ["outreach-log"]
+    assert [s["source"] for s in osd.sends(out, net)] == ["outreach-log", "networking.md"]
 
 
 ROW_0107 = ("| Date | Skill | Channel | Recipient | Company | Subject | Status |\n"
@@ -297,10 +297,10 @@ def test_outreach_pending_lists_only_outreach_log_rows_as_awaiting(root):
 def test_parity_day_check(root):
     import day_check as dcheck
     out = dcheck.collect(root, D)
-    # day_check counts people per day: 01-05 Sam (the email and the text are one person),
-    # 01-06 Lee, 01-07 Kim, Pat (one row, two people), Lee and Max.
-    assert out["counts"]["sends"]["week"] == 6
-    assert out["counts"]["sends"]["today"] == 4
+    # day_check counts send events, the length of sends() per day (Q332 b): 01-07 has the
+    # Kim + Pat row, Lee's thread reply and Max's entry.
+    assert out["counts"]["sends"]["week"] == len(EXPECTED) == 6
+    assert out["counts"]["sends"]["today"] == 3
 
 
 def test_parity_todo_daily_metrics(root, capsys):
