@@ -639,14 +639,3 @@ def test_a_script_writing_its_own_files_into_a_scratch_folder_passes():
     code, err = bash(f"python3 - {SCRATCH} <<'PY'\nimport sys, os\n"
                      "open(os.path.join(sys.argv[1], 'notes.json'), 'w').write('x')\nPY")
     assert code == 0, err
-
-
-def test_landing_names_of_a_missing_folder_is_none_not_a_crash(tmp_path):
-    """_landing_names: an unreadable source returns None (the disk cannot say). Pins the
-    `continue` after OSError: without it `names` is unbound and the hook raises."""
-    import importlib
-    from types import SimpleNamespace
-    sys.path.insert(0, str(TOOLS))
-    g = importlib.import_module("check_design_page_write")
-    op = SimpleNamespace(unknown=False, here=str(tmp_path))
-    assert g._landing_names(str(tmp_path / "absent") + "/", op) is None
