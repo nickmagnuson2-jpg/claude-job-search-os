@@ -991,3 +991,31 @@ def test_a_parse_error_fails_closed(mem, monkeypatch):
         tool_name, tool_input, command, cwd = "Bash", {}, "echo hi", str(mem.parent)
     reasons = h.judge(P())
     assert reasons and "could not be parsed" in reasons[0], reasons
+
+
+# Regex fallback of script_writes (reached when the Python analysis cannot read the script:
+# the `print 'x'` line is a syntax error). Mutation survivors of the 2026-12-18 walk run.
+def _unreadable(mem, body):
+    return "python3 - <<'PY'\nprint 'x'\n" + body.format(m=mem) + "\nPY"
+
+
+@pytest.mark.parametrize("body,expected", [
+    ("open('/tmp/result-9c.md', 'w')", 0),
+    ("open('{m}/feedback_widget_rule.md', 'w')", 2),
+    ("out = '/tmp/result-9c.md'\nopen(out, 'w')", 0),
+    ("out = '{m}/feedback_widget_rule.md'\nopen(out, 'w')", 2),
+    ("out = '/tmp/result-9c.md'\nfor out in ['{m}/feedback_widget_rule.md']: pass\nopen(out, 'w')", 2),
+])
+def test_unreadable_script_write_targets_are_judged_by_literal_or_single_binding(mem, body, expected):
+    code, err = hook(bash(_unreadable(mem, body)), mem)
+    assert code == expected, err
+
+
+def test_printf_with_surplus_args_and_no_conversion_terminates_and_ignores_them(mem):
+    """A format with no %s prints once and ignores the arguments (the shell does). A loop
+    that waits for the arguments to run out never ends on it (walk mutation 2026-12-18:
+    the one timed-out mutant, printf_text's conversion count)."""
+    body = RULE.replace("widget", "fresh").replace("\n", "\\n")
+    plain = f"printf '{body}' > {mem}/feedback_fresh_rule.md"
+    surplus = f"printf '{body}' surplus-9c > {mem}/feedback_fresh_rule.md"
+    assert hook(bash(surplus), mem)[0] == hook(bash(plain), mem)[0]
