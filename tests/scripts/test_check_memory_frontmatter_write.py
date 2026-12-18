@@ -43,7 +43,7 @@ def mem(tmp_path):
     return d
 
 
-def hook(payload: dict, mem: Path, cwd: str | None = None, timeout: int = 60):
+def hook(payload: dict, mem: Path, cwd: str | None = None, timeout: int = 15):
     payload.setdefault("cwd", cwd or str(mem.parent))
     env = {**os.environ, "PYTHONPATH": str(TOOLS), "MEMORY_HOOK_DIR": str(mem),
            "MEMORY_HOOK_REPO": str(TOOLS.parent), "PYTHONIOENCODING": "utf-8"}
