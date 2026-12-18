@@ -61,3 +61,11 @@ def test_standup_collector_runs_the_probe():
 def test_standup_skill_names_the_line():
     text = (REPO_ROOT / ".claude" / "skills" / "standup" / "SKILL.md").read_text(encoding="utf-8")
     assert "results.example_only.data" in text
+
+
+def test_main_in_process_lists_each_row_and_returns_zero(tmp_path, capsys):
+    root = make_root(tmp_path, [{"findings": [f("F1", True)]}])
+    assert eop.main(["--repo-root", str(root)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "example_only findings open: 1"
+    assert len(lines) == 2 and lines[1].endswith("P2 tools/x.py:1")
