@@ -205,6 +205,9 @@ def test_the_page_prompt_asks_for_the_class_of_input_that_gets_through(tmp_path,
     assert 'adds_check answer is "yes"' in prompt and "answer is true" not in prompt
     # 4.F2: the prompt calls the mark what it measures.
     assert "class not stated" in prompt
+    # 5.F1: a page that adds no check answers "no" and is valid; rule 2 asks for "yes" only
+    # when the page adds or changes a check.
+    assert 'when it does, the header\'s adds_check answer is "yes"' in prompt
 
 
 def test_a_review_without_a_page_does_not_ask_for_the_class(tmp_path, monkeypatch, capsys):
