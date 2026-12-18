@@ -1022,3 +1022,78 @@ def test_printf_with_surplus_args_and_no_conversion_terminates_and_ignores_them(
     body = RULE.replace("widget", "fresh").replace("\n", "\\n")
     surplus = f"printf '{body}' surplus-9c > {mem}/feedback_fresh_rule.md"
     assert hook(bash(surplus), mem, timeout=10)[0] in (0, 2)   # a hang raises TimeoutExpired
+
+
+# ------------------------------------------------------------------ Q313 a: one copier table
+# A copier is judged by its destination, whatever the program (Codex 1.F1, Fable 2.F1: rsync
+# was left out of the into-the-folder check; repeats of 6.F2, 7.F1, 2.F1). The programs are
+# COPY_PROGRAMS, the table the walk also builds its CopyOps from.
+
+@pytest.mark.parametrize("cmd", [
+    "cp /tmp/a.md {m}/",
+    "mv /tmp/a.md {m}/",
+    "install -m 644 /tmp/a.md {m}/",
+    "ditto /tmp/a {m}/",
+    "rsync -a /tmp/src/ {m}/",
+    "rsync -a /tmp/src {m}",
+    "rsync -a --exclude x /tmp/src/ {m}/",
+    "rsync -a --delete /tmp/src/ {m}/",
+    "rsync -a /tmp/feedback_new_rule.md {m}/feedback_new_rule.md",
+    "scp /tmp/a.md {m}/",
+    "scp -P 22 /tmp/feedback_new_rule.md {m}/feedback_new_rule.md",
+    "ln -s /tmp/a.md {m}/feedback_new_rule.md",
+])
+def test_q313_every_copier_is_judged_by_its_destination(mem, cmd):
+    code, err = hook(bash(cmd.format(m=mem)), mem)
+    assert code == 2, err
+
+
+@pytest.mark.parametrize("cmd", [
+    "rsync -a {m}/ /tmp/backup/",
+    "rsync -a /tmp/src/ /tmp/dst/",
+    "rsync -a /tmp/src/ user@host:{m}/",
+    "scp {m}/feedback_widget_rule.md /tmp/",
+    "scp user@host:/tmp/a.md /tmp/",
+    "scp /tmp/a.md user@host:{m}/",
+    "ln -s {m}/feedback_widget_rule.md /tmp/link.md",
+])
+def test_q313_a_copier_to_elsewhere_still_passes(mem, cmd):
+    code, err = hook(bash(cmd.format(m=mem)), mem)
+    assert code == 0, err
+
+
+def test_q313_the_copier_table_is_the_one_the_hook_uses():
+    import check_memory_frontmatter_write as g
+    assert {"cp", "mv", "install", "rsync", "ditto", "scp", "ln"} <= g.COPY_PROGRAMS
+    assert not hasattr(g, "_COPIERS")
+
+
+# 2.F2: a destination the walk cannot resolve (a variable set in an earlier call) is judged
+# by what is copied: a rule file's name blocks, other names pass.
+@pytest.mark.parametrize("cmd,blocked", [
+    ('cp /tmp/feedback_x.md "$MEM/"', True),
+    ('rsync -a /tmp/feedback_x.md "$MEM/"', True),
+    ('cp /tmp/x.txt "$MEM/feedback_y.md"', True),
+    ('cp /tmp/notes.txt "$MEM/"', False),
+    ('cp feedback_x.md "$OUT/"', True),
+])
+def test_q313_2F2_an_unresolved_destination_is_judged_by_the_names(mem, cmd, blocked):
+    code, err = hook(bash(cmd), mem)
+    assert code == (2 if blocked else 0), err
+
+
+# 2.F10: a read-only script that writes to its own stdout or stderr names a rule file
+@pytest.mark.parametrize("script", [
+    "import sys\nt=open('{m}/feedback_widget_rule.md').read()\nsys.stdout.write(t)",
+    "import sys\nt=open('{m}/feedback_widget_rule.md').read()\nsys.stderr.write(t)",
+    "import yaml\nt=open('{m}/feedback_widget_rule.md').read()\nsys.stdout.write(t)",
+])
+def test_q313_2F10_writing_to_stdout_is_not_a_file_write(mem, script):
+    code, err = hook(bash("python3 - <<'PY'\n" + script.format(m=mem) + "\nPY"), mem)
+    assert code == 0, err
+
+
+def test_q313_2F10_a_file_write_beside_a_stdout_write_still_blocks(mem):
+    script = ("import sys\nt=open('{m}/feedback_widget_rule.md').read()\nsys.stdout.write(t)\n"
+              "open('{m}/feedback_widget_rule.md','w').write('x')").format(m=mem)
+    assert hook(bash("python3 - <<'PY'\n" + script + "\nPY"), mem)[0] == 2

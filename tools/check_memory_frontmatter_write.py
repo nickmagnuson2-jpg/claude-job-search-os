@@ -27,7 +27,7 @@ WHAT IT CHECKS (policy; the reader and validator are memory_frontmatter.check_te
                                           or sets a state key on a line of its own.
     anything else                         blocked: `sed -i`, `tee`, `dd`, `truncate`,
                                           perl/ruby -i, a redirect from a program,
-                                          cp/mv/install/ditto INTO the folder, and an
+                                          cp/mv/install/rsync/ditto/scp/ln INTO the folder, and an
                                           interpreter (python, node, perl, ruby) whose
                                           script names a memory rule file and contains a
                                           write call. A shell's own code (`bash -c CODE`,
@@ -36,7 +36,7 @@ WHAT IT CHECKS (policy; the reader and validator are memory_frontmatter.check_te
   A script FILE under this repo's tools/ is reviewed code and is not judged here.
 
 SCOPE. `*.md` directly in the live memory folder, except MEMORY.md, index-*, archive-*
-and promotion-backlog*, which carry no rule frontmatter. Reads, `ln`, and copies OUT of
+and promotion-backlog*, which carry no rule frontmatter. Reads and copies OUT of
 the folder are never blocked. tests/ fixtures and other folders are out of scope.
 
 ADVERSARY. The agent. It can edit this file or its settings entry (both behind
@@ -92,7 +92,7 @@ _WRITE_METHOD = re.compile(r"((?:Path\(\s*['\"][^'\"]*['\"]\s*\))|[\w.]*Path\([^
                            r"\.write_(?:text|bytes)\(")
 _NAME_ASSIGN = re.compile(r"^[ \t]*([A-Za-z_]\w*)[ \t]*=[ \t]*(['\"])([^'\"\n]+)\2[ \t]*$", re.M)
 _LITERAL = re.compile(r"\s*(?:Path\(\s*)?(['\"])([^'\"]+)\1\s*\)?\s*")
-_COPIERS = frozenset({"cp", "mv", "install", "rsync", "ditto"})   # ln: see SCOPE
+_BARE_WRITE = re.compile(r"(?<!sys\.stdout)(?<!sys\.stderr)\.write\(")   # a handle's write
 _COMPOUND_PREFIX = frozenset({"do", "then", "else", "elif", "!", "{", "time"})
 
 
@@ -216,7 +216,7 @@ def _python_writes(inline: str, cwd: str, scope, names_scope, folder=None) -> bo
         return None
     if targets is None:
         return None
-    if not targets and re.search(r"\.write\(", inline):
+    if not targets and _BARE_WRITE.search(inline):
         # A write through a handle the script never opens (`fh.write(t)`): the analysis
         # sees no target, the regex rule below counts it as opaque. Keep that verdict.
         return None
@@ -272,7 +272,7 @@ def script_writes(inline: str, cwd: str, scope, names_scope, folder=None,
         return True
     targets = _OPEN_FOR_WRITE.findall(inline) + _WRITE_METHOD.findall(inline)
     if not targets:
-        return bool(re.search(r"\.write\(", inline))
+        return bool(_BARE_WRITE.search(inline))
     # A name bound once to a string literal is judged by that literal (Grok r1 F3: a copy
     # out through `out = '/tmp/x'` was blocked). A name bound more than once, or not to a
     # literal, stays opaque.
@@ -421,12 +421,17 @@ def _cd_target(words: list[str], env: dict, cur: str | None, prev: str | None,
 # Before this the design-page guard parsed command text itself, and two review rounds found
 # spellings its parser missed and this walk already had to model (7.F1, 7.F2).
 
-COPY_PROGRAMS = frozenset({"cp", "mv", "install", "rsync", "ln", "ditto"})
+# THE copier table (Q313 a, 2026-12-18): every program that takes a destination and lands
+# files there, judged by that destination alone. cp, mv, install, rsync, ditto, scp and ln
+# are here; tee and `dd of=` are the redirect-shaped writers extract_write_targets finds.
+# The hook's check reads this table, not a list of its own: before, a second list left
+# rsync out of the into-the-folder check (Codex 1.F1, Fable 2.F1; repeats 6.F2, 7.F1, 2.F1).
+COPY_PROGRAMS = frozenset({"cp", "mv", "install", "rsync", "ln", "ditto", "scp"})
 SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 # Short options that take a value, per program (getopt: the rest of the cluster, or the next
 # word). `t` is the target folder of the GNU coreutils copiers; rsync's -t keeps times.
 _COPY_SHORT_VALUES = {"cp": "St", "mv": "St", "ln": "St", "install": "mogSt",
-                      "rsync": "efTB", "ditto": ""}
+                      "rsync": "efTB", "ditto": "", "scp": "PiocFlSJ"}
 _COPY_LONG_VALUES = frozenset({
     "--target-directory", "--suffix", "--mode", "--owner", "--group", "--strip-program",
     "--rsh", "--exclude", "--include", "--filter", "--files-from", "--exclude-from",
@@ -876,15 +881,24 @@ def bash_actions(command: str, cwd: str, scope, names_scope, folder=None,
                                           "hook cannot resolve"))
                     elif scope(at(t)):
                         out.append(Action(at(t), f"blocked:an in-place {prog} edit"))
-            if op.kind != "copy" or prog not in _COPIERS:
+            if op.kind != "copy" or prog not in COPY_PROGRAMS:
                 continue
             # The destination, and with -t DIR each source's name inside it (7.F1).
             lands = [op.dest] + ([os.path.join(op.dest, os.path.basename(s.rstrip("/")))
                                   for s in op.sources] if op.into_dir else [])
             for d in lands:
+                if prog in ("rsync", "scp") and re.match(r"^[^/]*:", op.dest):
+                    continue                                  # host:path, not a local folder
                 nd = at(d)
-                into_dir = prog != "rsync" and any(into(_norm(d, x)) for x in sorted(dirs))
-                if unknown and not os.path.isabs(d) and scope_name.match(os.path.basename(d)):
+                into_dir = any(into(_norm(d, x)) for x in sorted(dirs))
+                # Fable 2.F2: a variable from an earlier call stays text; the names decide.
+                unresolved = ("$" in op.dest or "`" in op.dest) and any(
+                    scope_name.match(os.path.basename(n.rstrip("/")))
+                    for n in (*op.sources, op.dest))
+                if unresolved:
+                    out.append(Action(d, f"blocked:{prog} of a {what} file to a destination "
+                                      "the hook cannot resolve"))
+                elif unknown and not os.path.isabs(d) and scope_name.match(os.path.basename(d)):
                     out.append(Action(d, f"blocked:{prog} to {what} file after a cd the "
                                       "hook cannot resolve"))
                 elif scope(nd) or into_dir:
