@@ -100,7 +100,7 @@ def test_an_empty_source_gives_an_empty_value_file(home):
 
 @pytest.mark.parametrize("name,data,words", [
     ("missing", None, "cannot read"),
-    ("nul", b"Acme\x00Corp", "NUL"),
+    ("nul", b"Acme\x00Corp", "holds a NUL byte"),
     ("latin1", "caf\xe9".encode("latin-1"), "UTF-8"),
     ("lone_surrogate_bytes", b"\xed\xa0\x80", "UTF-8"),
 ])
@@ -225,3 +225,16 @@ def test_no_committed_document_or_skill_gives_the_old_instruction():
             hits[n] = found
     assert not hits, hits
 
+
+
+def test_main_returns_zero_and_prints_the_path_in_process(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(outside_text, "VALUE_DIR", tmp_path / "vals")
+    src = tmp_path / "s.txt"
+    src.write_bytes(b"Example Corp")
+    assert outside_text.main(["value-path", str(src)]) == 0
+    printed = capsys.readouterr().out.strip()
+    assert outside_text.is_write_value_path(printed)
+    assert Path(printed).read_bytes() == b"Example Corp"
+    bad = tmp_path / "nul.txt"
+    bad.write_bytes(b"a\x00b")
+    assert outside_text.main(["value-path", str(bad)]) == 2
