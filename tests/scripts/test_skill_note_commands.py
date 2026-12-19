@@ -1,8 +1,15 @@
-"""Commands in /remember and /networking take a note, an email or a name only by file.
+"""No skill prints a shell command with a value from outside placed directly in it.
 
-Origin: reviews of 2026-12-19, two P0 findings. A pasted email holding $(...) ran as code,
-because both skills showed the text inside double quotes on the command line.
+Origin: reviews of 2026-12-19. Two P0 findings: a pasted email holding $(...) ran as code,
+because /remember and /networking showed the text inside double quotes on the command line.
+Part 2c extends the check to every .claude/skills/*/*.md and to commands other than tools/
+scripts (finding 3279.F1: cover-letter/SKILL.md:273 `open -R output/<company-slug>/...`).
+
+A command in a skill takes a name, company, role, address, URL, phrase, path or a slug built
+from any of them only by file: "$(cat -- <file:NAME>)". Other commands (open, rm, ls, grep,
+git, gh, curl) cannot take the file form, so a skill uses a Claude tool step or a tools/ script.
 """
+import re
 import sys
 from pathlib import Path
 
@@ -13,25 +20,110 @@ sys.path.insert(0, str(REPO / "tools"))
 
 import outside_text  # noqa: E402
 
-# Placeholders that stand for a fixed choice or an id the tools make, never outside text.
-FIXED = {"<commitments|owed|touchpoints>", "<in|none>", "<id>"}
+SKILLS = REPO / ".claude" / "skills"
+
+# First words that make a code line or span a shell command. Anything ending in .py counts too.
+SHELL_WORDS = frozenset(
+    "python3 python bash sh zsh open mkdir cp mv rm ls cat grep egrep rg git gh curl wget pdftotext "
+    "lpr ffmpeg whisper-cli rendercv wc head tail sed awk find echo touch xargs yt-dlp cd chmod "
+    "pbcopy osascript diff jq npx npm pip test printf tee ln rmdir stat file mdfind unzip tar".split())
+
+# Rows for blanks that are not outside text: (skill, blank as written, text the command holds, reason).
+# Each row must still match a command in its skill, or the stale-row test fails.
+ALLOW = [
+]
 
 
-def raw_slots(text):
-    """Blanks in a bash fence or a `python3 tools/` span; usage text such as `log <name>` is not a command."""
-    return [s for s in outside_text.find_shell_slots(text)
-            if s.placeholder not in FIXED and not s.command.startswith("#")
-            and (s.context == "fence:bash" or "python3 tools/" in s.command)]
+def _first_word(command):
+    words = command.split()
+    while words and (re.fullmatch(r"[A-Za-z_]\w*=\S*", words[0]) or words[0] == "$"):
+        words.pop(0)
+    return words[0] if words else ""
 
 
-@pytest.mark.parametrize("skill", ["remember", "networking"])
-def test_no_command_holds_outside_text_directly(skill):
-    text = (REPO / ".claude" / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
-    assert [(s.line, s.placeholder) for s in raw_slots(text)] == []
+def command_slots(text):
+    """Blanks in a shell command: a code line or span that starts with a shell word or a .py
+    script, or continues a command after a trailing backslash. Usage text and prose in a
+    fence (`Usage: ...`, output samples) are not commands."""
+    lines = text.split("\n")
+    found = []
+    for s in outside_text.find_shell_slots(text):
+        if s.command.startswith("#"):
+            continue
+        word = _first_word(s.command)
+        base = word.rsplit("/", 1)[-1]
+        is_cmd = base in SHELL_WORDS or base.endswith(".py") or word.startswith("tools/")
+        if not is_cmd and s.context.startswith("fence") and s.line >= 2:
+            is_cmd = lines[s.line - 2].rstrip().endswith("\\")
+        if is_cmd:
+            found.append(s)
+    return found
+
+
+def _allowed(skill, slot):
+    return any(r[0] == skill and r[1] == slot.placeholder and r[2] in slot.command for r in ALLOW)
+
+
+def violations(skill, text):
+    return [(s.line, s.placeholder, s.command[:90]) for s in command_slots(text)
+            if not _allowed(skill, s)]
+
+
+def _skill_files():
+    return sorted(SKILLS.glob("*/*.md"))
+
+
+@pytest.mark.parametrize("path", _skill_files(), ids=lambda p: f"{p.parent.name}/{p.name}")
+def test_no_command_holds_outside_text_directly(path):
+    text = path.read_text(encoding="utf-8")
+    assert violations(path.parent.name, text) == []
+
+
+def test_every_allow_row_still_matches_a_command():
+    texts = {}
+    stale = []
+    for skill, blank, needle, reason in ALLOW:
+        assert reason.strip(), f"allow row {(skill, blank, needle)} has no reason"
+        if skill not in texts:
+            texts[skill] = "\n".join(p.read_text(encoding="utf-8")
+                                     for p in sorted((SKILLS / skill).glob("*.md")))
+        if not any(s.placeholder == blank and needle in s.command
+                   for s in command_slots(texts[skill])):
+            stale.append((skill, blank, needle))
+    assert stale == []
 
 
 def test_the_check_sees_the_two_reported_commands():
     note = "```bash\npython3 tools/remember_classify.py --note \"[escaped $ARGUMENTS]\"\n```\n"
     log = "```bash\npython3 tools/networking_write.py log \"<name>\" --type note\n```\n"
-    assert [s.placeholder for s in raw_slots(note)] == ["$ARGUMENTS"]
-    assert [s.placeholder for s in raw_slots(log)] == ["<name>"]
+    assert [s.placeholder for s in command_slots(note)] == ["$ARGUMENTS"]
+    assert [s.placeholder for s in command_slots(log)] == ["<name>"]
+
+
+def test_the_check_sees_the_cover_letter_open_command():
+    """Finding 3279.F1: the origin line, verbatim."""
+    line = ("> Generated `output/<company-slug>/MMDDYY-cover-letter.pdf`. Run `open -R "
+            "output/<company-slug>/MMDDYY-cover-letter.pdf` to reveal in Finder (per "
+            "memory/feedback_finder_open_for_attachment, drag-from-Finder is your application workflow).\n")
+    assert [s.placeholder for s in command_slots(line)] == ["<company-slug>"]
+
+
+@pytest.mark.parametrize("command", [
+    "rm -rf /tmp/analyze-<slug>", "ls data/voice-corpus/granola/*<slug>*.md", "git grep -n <name>",
+    "gh repo view <owner>/<repo>", "grep -i \"<Company>\" data/networking.md",
+    "curl -s -d '{\"id\":\"<id>\"}' https://example.test", "mkdir -p output/<slug>",
+])
+def test_the_check_sees_other_shell_commands(command):
+    assert command_slots(f"Run `{command}` now.\n"), command
+
+
+def test_a_continuation_line_of_a_command_is_checked():
+    text = "```bash\npython3 tools/x.py add \"$(cat -- <file:a>)\" \\\n  --role \"<role>\"\n```\n"
+    assert "<role>" in [s.placeholder for s in command_slots(text)]
+
+
+def test_the_file_form_passes_on_a_tools_line_only():
+    ok = "```bash\nPYTHONIOENCODING=utf-8 python3 tools/x.py add \"$(cat -- <file:name>)\"\n```\n"
+    bad = "```bash\nopen -R \"$(cat -- <file:name>)\"\n```\n"
+    assert command_slots(ok) == []
+    assert command_slots(bad)
