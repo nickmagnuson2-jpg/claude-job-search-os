@@ -348,7 +348,10 @@ def printf_text(words: list[str]) -> str | None:
             i += 1
     n_args = sum(1 for k, _ in pieces if k == "arg")
     out = []
-    while True:
+    # Each pass takes at least one argument when the format has a %s, and a format with
+    # none runs once, so max(len(args), 1) passes are all it can need; the break below
+    # is the real stop. The bound keeps a wrong break condition from hanging the hook.
+    for _ in range(max(len(args), 1)):
         for kind, text in pieces:
             out.append(text if kind == "lit" else (args.pop(0) if args else ""))
         if not args or n_args == 0:
@@ -831,7 +834,8 @@ is_interpreter = _is_interpreter
 
 
 def bash_actions(command: str, cwd: str, scope, names_scope, folder=None,
-                 scope_name=None, into=None, _parent: _Walk | None = None) -> list[Action]:
+                 scope_name=None, into=None, _parent: _Walk | None = None,
+                 by_source_name: bool = True) -> list[Action]:
     """Every write this command makes to a path `scope` accepts, with its shape, including
     the writes in a shell's own code (`bash -c CODE`, `bash <<EOF`; Codex g1 W F2).
     `names_scope(text)` says whether script text names such a path. `folder(path)` says a
@@ -840,7 +844,8 @@ def bash_actions(command: str, cwd: str, scope, names_scope, folder=None,
     lands guarded files (default: `folder` when given, else the memory folder itself).
     `scope_name` matches a bare file name the guard covers, used after a cd the walk cannot
     resolve (default: a memory rule file or lessons.md). 6.F8, 2026-12-17: these were
-    memory-only before."""
+    memory-only before. `by_source_name` False judges a copy by its destination only,
+    not by the name each source lands under (RULING Q340 c: design pages)."""
     env = command_assignments(command)
     if _parent is not None:
         env = {**_parent.env, **env}
@@ -872,7 +877,7 @@ def bash_actions(command: str, cwd: str, scope, names_scope, folder=None,
         child = walk.nested(run) if run is not None else None
         if child is not None:
             out += bash_actions(run.text, cwd, scope, names_scope, folder, scope_name, into,
-                                _parent=walk)
+                                _parent=walk, by_source_name=by_source_name)
         if _is_interpreter(prog) and run is not None:
             args = words[1:]
             # The code the walk reports: -c/-e text, or a heredoc or here-string when no
@@ -930,8 +935,9 @@ def bash_actions(command: str, cwd: str, scope, names_scope, folder=None,
             # the source's base name inside it (the shell does that whenever the
             # destination is a folder: a tree copy of `memory` into its parent lands the
             # folder; Fable 124114357f F1, 7.F1).
+            landing = op.sources if by_source_name else ()
             lands = [op.dest] + [os.path.join(op.dest, os.path.basename(s.rstrip("/")))
-                                 for s in op.sources if os.path.basename(s.rstrip("/"))
+                                 for s in landing if os.path.basename(s.rstrip("/"))
                                  not in ("", ".", "..", "{}")
                                  and not (prog == "rsync" and s.endswith("/"))]
             if prog in ("rsync", "scp") and re.match(r"^[^/]*:", op.dest):
@@ -956,7 +962,7 @@ def bash_actions(command: str, cwd: str, scope, names_scope, folder=None,
                 # Fable 2.F2: a variable from an earlier call stays text; the names decide.
                 unresolved = substituted and any(
                     scope_name.match(os.path.basename(n.rstrip("/")))
-                    for n in (*op.sources, op.dest))
+                    for n in (*landing, op.dest))
                 if unresolved:
                     out.append(Action(d, f"blocked:{prog} of a {what} file to a destination "
                                       "the hook cannot resolve"))

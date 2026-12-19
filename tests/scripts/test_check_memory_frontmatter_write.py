@@ -657,6 +657,11 @@ def _printf():
     (["a\\tb\\\\c\\n"], "a\tb\\c\n"),
     (["plain"], "plain"),
     (["plain\\n", "extra"], "plain\n"),          # no %s: printed once, extra args ignored
+    # Two surplus args, so a loop that repeats the format once per argument (the line 349
+    # NEGATE_CMP mutant, once the loop is bounded) prints it twice and fails here.
+    (["plain\\n", "a", "b"], "plain\n"),
+    (["%s", "a", "b"], "ab"),                    # one conversion: a pass per argument
+    (["%s%s", "a", "b", "c"], "abc"),            # two conversions: two passes, padded
     (["%s"], ""),
 ])
 def test_printf_text_matches_the_shell(words, expected):
@@ -1245,3 +1250,17 @@ def test_q330_F3_a_variable_holding_a_temp_folder_is_elsewhere(mem):
 def test_q330_only_find_runs_exec_segments(mem, cmd, blocked):
     code, err = hook(bash(cmd.format(m=mem)), mem)
     assert code == (2 if blocked else 0), err
+
+
+# ------------------------------------------------------------------ nested shell inherits the parent's variables
+# Guard mutation at 96b7552c: forcing `if _parent is not None:` false in bash_actions survived.
+# The merge feeds the nested call's own `env`, which expands the interpreter's ARGUMENTS
+# (arg_hits). Here the folder reaches the inner script only through the parent's variable,
+# and the script spells no rule file name, so arg_hits is the only thing that can see it.
+
+def test_a_nested_shells_script_argument_expands_the_parents_variable(mem):
+    inner = ("python3 -c 'import sys, os; "
+             "open(os.path.join(sys.argv[1], \"x\" + \".md\"), \"w\").write(\"1\")' \"$M\"")
+    cmd = f"M={mem}\nbash <<'EOF'\n{inner}\nEOF"
+    code, err = hook(bash(cmd), mem)
+    assert code == 2, err
