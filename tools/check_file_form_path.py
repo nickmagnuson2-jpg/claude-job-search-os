@@ -37,8 +37,9 @@ FIX = {
     "cat_bearing": "a $( ) body holding cat with a later -- must be exactly "
                    "$(cat -- PATH) with PATH a path outside_text.write_value returned, "
                    "unquoted, and nothing else in the body.",
-    "path_not_from_write_value": "write the value with outside_text.write_value(text) and "
-                                 "put the path it returns in the form (RULING Q288 a).",
+    "path_not_from_write_value": "write the value to a file with the Write tool, run "
+                                 "python3 tools/outside_text.py value-path on that file's path, and "
+                                 "put the path it prints in the form (RULING Q288 a).",
 }
 
 

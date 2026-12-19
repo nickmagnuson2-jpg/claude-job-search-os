@@ -1869,18 +1869,13 @@ def test_how_to_use_skip_covers_only_the_launchers_exact_line(model):
     assert any(_how_to_use_blanks("  " + drifted).values())
 
 
-# Codex r1 F1 interim (org -21 ruling): the standard sentence names what a file path may hold.
-# Prose, not enforcement; the form itself is an open owner question.
-STANDARD_SENTENCE_2A = (
-    "Values reach commands only by file: write each value to a file of its own with the Write tool, "
-    "then put that file's path where a command shows `<file:NAME>`, keeping the surrounding double "
-    "quotes exactly as written. The path uses only letters, digits, `.`, `_`, `-` and `/`, and is "
-    "never built from the value."
-)
+# The standard sentence lives in outside_text.STANDARD_SENTENCE (one source); the copies in the
+# 2a files are checked here and by test_outside_text_value_path.py.
+STANDARD_SENTENCE_2A = outside_text.STANDARD_SENTENCE
 
 
 @pytest.mark.parametrize("path", [t[0] for t in TEMPLATE_DONE_2A])
-def test_2a_files_carry_the_standard_sentence_with_the_path_rule(path):
+def test_2a_files_carry_the_standard_sentence(path):
     text = (REPO / path).read_text(encoding="utf-8")
     assert text.count(STANDARD_SENTENCE_2A) == 1
 
