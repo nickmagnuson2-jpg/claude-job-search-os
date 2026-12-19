@@ -4,6 +4,7 @@ Page DP-121326-S7-1 v582 b244cac1. Rows T10, T24, T26, T32, T34 and C3 (wave 1).
 a Gmail Sent match (test_sent_check.py) or the owner's exact line at a prompt on the controlling
 terminal. Nothing a capture folder, a flag, an environment variable or a pipe supplies counts.
 """
+import contextlib
 import hashlib
 import json
 import re
@@ -24,6 +25,7 @@ import networking_write as nwmod  # noqa: E402
 import sent_artifact_check  # noqa: E402
 
 TODAY = datetime.now().strftime("%Y-%m-%d")
+REAL_OPEN_TTY = nwmod._open_tty     # the autouse fixture below replaces it for every test
 
 
 @pytest.fixture(autouse=True)
@@ -316,3 +318,242 @@ def test_confirm_takes_sent_message_id_and_no_message_id_spelling(repo):
                                  "Jane Doe", "--capture", "x", "--message-id", "m1") \
         and "unrecognized" in run("networking_write.py", "--repo-root", str(repo), "mark-sent",
                                   "Jane Doe", "--capture", "x", "--message-id", "m1")
+
+
+# ---- Survivors of tools/networking_write.py (RULING Q347 a) --------------------------------
+
+def test_a_time_marker_above_the_capture_marker_does_not_hide_the_capture(repo, monkeypatch):
+    """`log --time` writes `<!-- time: -->` above the capture marker. The capture is still the
+    entry's marker: Gmail proves it, an unknown id finds nothing, and the entry is one hit."""
+    cid = open_capture(repo, monkeypatch)
+    out, rc = nw(repo, "log", "Jane Doe", "--date", TODAY, "--time", "9:30 AM", "--type",
+                 "email", "--summary", "Intro note", "--content", "Hi Jane,\n\nNick",
+                 "--direction", "none", "--capture", cid, "--artifact", "none", "--no-todo")
+    assert rc == 0, out
+    assert "<!-- time: 09:30 -->\n<!-- capture " in networking_text(repo)
+    entry = {"date": TODAY, "type": "email", "summary": "Intro note", "capture": cid}
+    before = networking_text(repo)
+    res = nwmod.record_sent("Jane Doe", {**entry, "capture": "20200101-000000-nope"},
+                            repo_root=repo, service=FakeGmail([gmail_message("m1", ROSTER_EMAIL)]))
+    assert res["code"] == "capture_has_no_entry" and networking_text(repo) == before
+    res = nwmod.record_sent("Jane Doe", entry, repo_root=repo,
+                            service=FakeGmail([gmail_message("m1", ROSTER_EMAIL)]))
+    assert res["status"] == "ok" and res["proof"] == "gmail", res
+    assert "<!-- sent-proof: gmail m1 " in networking_text(repo)
+
+
+def test_an_unreadable_screenshot_is_refused_and_the_log_is_not_touched(repo, monkeypatch):
+    cid, entry = blank_to_entry(repo, monkeypatch)
+    before = networking_text(repo)
+    missing = repo / "no-such-shot.png"
+    res = nwmod.record_sent("Sam Roe", entry, repo_root=repo, tty=FakeTty(owner_line()),
+                            screenshot=str(missing))
+    assert res["status"] == "error" and res["code"] == "screenshot_unreadable", res
+    assert networking_text(repo) == before
+    out, rc = nw(repo, "mark-sent", "Sam Roe", "--capture", cid, "--screenshot", str(missing))
+    assert rc == 1 and out.get("code") == "screenshot_unreadable", out
+    assert networking_text(repo) == before
+    shot = repo / "shot.png"
+    shot.write_bytes(b"png")
+    res = nwmod.record_sent("Sam Roe", entry, repo_root=repo, tty=FakeTty(owner_line()),
+                            screenshot=str(shot))
+    assert res["status"] == "ok" and res["proof"] == "owner"
+
+
+def test_one_unconfirmed_reason_is_written_once_and_a_dry_run_writes_none(repo, monkeypatch):
+    cid, entry = blank_to_entry(repo, monkeypatch)
+    for _ in range(2):
+        out, rc = nw(repo, "mark-sent", "Sam Roe", "--capture", cid)
+        assert rc == 1 and out.get("code") == "send_unconfirmed", out
+    assert networking_text(repo).count("<!-- send: unconfirmed no_terminal ") == 1
+    res = nwmod.record_sent("Sam Roe", entry, repo_root=repo, tty=FakeTty("wrong line"))
+    assert res["code"] == "send_unconfirmed" and res["reason"] == "owner_line"
+    res = nwmod.record_sent("Sam Roe", entry, repo_root=repo, tty=FakeTty("wrong line"))
+    text = networking_text(repo)
+    assert text.count("<!-- send: unconfirmed owner_line ") == 1
+    assert text.count("<!-- send: unconfirmed no_terminal ") == 1 and not has_outbound(repo)
+    before = text
+    res = nwmod.record_sent("Sam Roe", entry, repo_root=repo, tty=FakeTty("wrong line"),
+                            dry_run=True)
+    assert res["code"] == "send_unconfirmed" and networking_text(repo) == before
+
+
+def test_record_sent_holds_the_networking_lock_unless_locked_or_dry_run(repo, monkeypatch):
+    cid, entry = blank_to_entry(repo, monkeypatch)
+    taken = []
+    real = nwmod.networking_lock
+
+    @contextlib.contextmanager
+    def spy(path, dry_run):
+        taken.append(dry_run)
+        with real(path, dry_run):
+            yield
+    monkeypatch.setattr(nwmod, "networking_lock", spy)
+    nwmod.record_sent("Sam Roe", entry, repo_root=repo, tty=FakeTty("wrong line"))
+    assert taken == [False]
+    nwmod.record_sent("Sam Roe", entry, repo_root=repo, tty=FakeTty("wrong line"), locked=True)
+    nwmod.record_sent("Sam Roe", entry, repo_root=repo, tty=FakeTty("wrong line"), dry_run=True)
+    assert taken == [False]
+
+
+def test_audit_sent_lists_only_the_outbound_entries_that_have_no_proof(repo):
+    path = repo / "data" / "networking.md"
+    path.write_text(path.read_text().replace(
+        "### Jane Doe \u2014 Acme Corp\n",
+        "### Jane Doe \u2014 Acme Corp\n\n"
+        "#### 2026-12-01 | email (outbound) | old unproven\n\n**Follow-up:** \u2014\n\n"
+        "#### 2026-12-02 | email (outbound) | old proven\n"
+        "<!-- sent-proof: owner 2026-12-02 09:00 -->\n\n**Follow-up:** \u2014\n\n"
+        "#### 2027-01-05 | email (outbound) | new unproven\n\n**Follow-up:** \u2014\n\n"
+        "#### 2027-01-06 | email (outbound) | new proven\n"
+        "<!-- sent-proof: owner 2027-01-06 09:00 -->\n\n**Follow-up:** \u2014\n"),
+        encoding="utf-8")
+    out, rc = nw(repo, "audit-sent")
+    assert rc == 0 and out.get("status") == "ok", out
+    assert [e["summary"] for e in out["legacy"]] == ["old unproven"]
+    assert [e["summary"] for e in out["without_proof_after_landing"]] == ["new unproven"]
+
+
+def test_a_draft_with_no_subject_stores_no_subject_hash_and_matches_any_subject(repo,
+                                                                                  monkeypatch):
+    cid = open_capture(repo, monkeypatch, subject=None)
+    out, rc = log_capture(repo, cid)
+    assert rc == 0, out
+    marker = next(l for l in networking_text(repo).split("\n") if l.startswith("<!-- capture "))
+    assert "subject-sha256" not in marker
+    entry = {"date": TODAY, "type": "email", "summary": "Intro note", "capture": cid}
+    res = nwmod.record_sent("Jane Doe", entry, repo_root=repo,
+                            service=FakeGmail([gmail_message("m1", ROSTER_EMAIL,
+                                                             subject="Anything at all")]))
+    assert res["status"] == "ok" and res["proof"] == "gmail", res
+    settle(repo, cid)
+    cid2 = open_capture(repo, monkeypatch, subject="Hello there", summary="Second note")
+    out, rc = log_capture(repo, cid2, summary="Second note")
+    assert rc == 0, out
+    assert any(l.startswith("<!-- capture " + cid2) and " subject-sha256 " in l
+               for l in networking_text(repo).split("\n"))
+
+
+# ---- The owner's terminal, with a fake /dev/tty: nothing here opens a real terminal ----------
+
+class RecordingDev:
+    """A stand-in for one /dev/tty handle that records what is done to it, in order."""
+
+    def __init__(self, log, label, lines=(), fail_read=False):
+        self.log, self.label, self.lines, self.fail_read = log, label, list(lines), fail_read
+        self.closed = False
+
+    def write(self, text):
+        self.log.append((self.label, "write"))
+        return len(text)
+
+    def flush(self):
+        self.log.append((self.label, "flush"))
+
+    def readline(self):
+        self.log.append((self.label, "readline"))
+        if self.fail_read:
+            raise OSError("terminal gone")
+        return (self.lines.pop(0) + "\n") if self.lines else ""
+
+    def close(self):
+        self.log.append((self.label, "close"))
+        self.closed = True
+
+
+def test_the_tty_object_opens_dev_tty_twice_and_flushes_and_closes_both(monkeypatch):
+    log, opened = [], []
+
+    def fake_open(path, mode="r", **kw):
+        opened.append((path, mode))
+        return RecordingDev(log, mode)
+    monkeypatch.setattr(nwmod, "open", fake_open, raising=False)
+    tty = nwmod._Tty()
+    assert opened == [("/dev/tty", "w"), ("/dev/tty", "r")]
+    tty.write("x")
+    tty.flush()
+    assert log == [("w", "write"), ("w", "flush")]
+    tty.close()
+    assert log[-2:] == [("w", "close"), ("r", "close")]
+
+
+def test_the_tty_object_closes_its_first_handle_when_the_second_open_fails(monkeypatch):
+    made = []
+
+    def fake_open(path, mode="r", **kw):
+        if mode == "r":
+            raise OSError("cannot open for reading")
+        made.append(RecordingDev([], mode))
+        return made[-1]
+    monkeypatch.setattr(nwmod, "open", fake_open, raising=False)
+    with pytest.raises(OSError):
+        nwmod._Tty()
+    assert len(made) == 1 and made[0].closed
+
+
+def test_the_terminal_is_not_opened_unless_stdin_is_a_terminal(monkeypatch):
+    opened = []
+    monkeypatch.setattr(nwmod, "open", lambda path, mode="r", **kw: opened.append(mode)
+                        or RecordingDev([], mode), raising=False)
+    monkeypatch.setattr(nwmod.os, "isatty", lambda fd: False)
+    with pytest.raises(OSError):
+        REAL_OPEN_TTY()
+    assert opened == []
+    monkeypatch.setattr(nwmod, "_open_tty", REAL_OPEN_TTY)
+    assert nwmod.owner_line_prompt("shown", "SENT x") == (False, "no_terminal")
+    assert opened == []
+    monkeypatch.setattr(nwmod.os, "isatty", lambda fd: True)
+    tty = REAL_OPEN_TTY()
+    assert isinstance(tty, nwmod._Tty) and opened == ["w", "r"]
+
+
+def test_the_prompt_is_flushed_before_the_read_and_an_owned_terminal_is_closed(monkeypatch):
+    log = []
+    own = RecordingDev(log, "own", ["SENT Jane Doe 2026-01-01"])
+    monkeypatch.setattr(nwmod, "_open_tty", lambda: own)
+    assert nwmod.owner_line_prompt("shown", "SENT Jane Doe 2026-01-01") == (True, "owner_line")
+    assert [a for _, a in log] == ["write", "flush", "readline", "close"]
+    wrong = RecordingDev([], "own", ["SENT Jane Doe"])
+    monkeypatch.setattr(nwmod, "_open_tty", lambda: wrong)
+    assert nwmod.owner_line_prompt("shown", "SENT Jane Doe 2026-01-01") == (False, "owner_line")
+    assert wrong.closed
+
+
+def test_a_terminal_handed_in_is_not_closed_and_one_that_fails_to_read_is_no_terminal(
+        repo, monkeypatch):
+    lent = RecordingDev([], "lent", ["SENT x"])
+    assert nwmod.owner_line_prompt("shown", "SENT x", lent) == (True, "owner_line")
+    assert not lent.closed
+    broken = RecordingDev([], "own", fail_read=True)
+    monkeypatch.setattr(nwmod, "_open_tty", lambda: broken)
+    assert nwmod.owner_line_prompt("shown", "SENT x") == (False, "no_terminal")
+    assert broken.closed
+    cid, entry = blank_to_entry(repo, monkeypatch)
+    before = networking_text(repo)
+    res = nwmod.record_sent("Sam Roe", entry, repo_root=repo,
+                            tty=RecordingDev([], "lent", fail_read=True))
+    assert res["code"] == "send_unconfirmed" and res["reason"] == "no_terminal", res
+    assert networking_text(repo).count("<!-- send: unconfirmed no_terminal ") == 1
+    assert not has_outbound(repo) and networking_text(repo) != before
+
+
+def test_mark_sent_prints_one_result_object_for_a_real_run_and_a_dry_run(repo, monkeypatch):
+    cid, entry = blank_to_entry(repo, monkeypatch)
+    before = networking_text(repo)
+    out, tty_text, rc = run_with_pty("networking_write.py", repo, "--repo-root", repo,
+                                     "--dry-run", "mark-sent", "Sam Roe", "--capture", cid,
+                                     owner_line=owner_line())
+    res = json.loads(out.strip().splitlines()[-1])
+    assert rc == 0 and res["status"] == "ok" and res["dry_run"] is True, (out, tty_text)
+    assert res["summary"].startswith("Would mark Sam Roe entry (line ")
+    assert res["proof"] == "owner" and res["changed"] is True
+    assert networking_text(repo) == before
+    out, tty_text, rc = run_with_pty("networking_write.py", repo, "--repo-root", repo,
+                                     "mark-sent", "Sam Roe", "--capture", cid,
+                                     owner_line=owner_line())
+    res = json.loads(out.strip().splitlines()[-1])
+    assert rc == 0 and res["status"] == "ok" and res["dry_run"] is False, (out, tty_text)
+    assert res["summary"].startswith("Marked Sam Roe entry (line ")
+    assert res["summary"].endswith("as email (outbound)") and res["action"] == "mark-sent"
+    assert res["type"] == "email (outbound)" and res["proof"] == "owner" and res["changed"]
+    assert has_outbound(repo)

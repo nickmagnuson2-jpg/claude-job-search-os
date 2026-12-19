@@ -125,3 +125,71 @@ def test_paste_mode_with_linkedin_logs_a_linkedin_entry(repo, opener):
     assert opener(raw) == 0 and opener.opened == []
     assert re.search(r"#### \d{4}-\d\d-\d\d \| linkedin \| Note", networking_text(repo))
     assert metas(repo)[0]["mode"] == "paste"
+
+
+# --- Q347 survivors: pending refusal (G77 c), the not-captured finish, the no-argument entry ---
+
+def test_a_second_draft_for_a_contact_with_a_pending_one_is_refused_and_opens_nothing(
+        repo, opener, capsys):
+    assert opener(draft_text()) == 0
+    (first,) = metas(repo)
+    capsys.readouterr()
+    assert opener(draft_text(summary="A second note")) == 2
+    out = capsys.readouterr().out
+    assert "pending draft" in out
+    assert len(opener.opened) == 1                  # only the first draft ever opened
+    assert [m["id"] for m in metas(repo)] == [first["id"]]
+    assert opener.draft.exists()                    # the refused draft was not consumed
+    assert networking_text(repo).count("#### ") == 1
+
+
+def test_a_second_draft_is_accepted_once_the_first_is_settled(repo, opener):
+    assert opener(draft_text()) == 0
+    (first,) = metas(repo)
+    dc.confirm(first["id"], "not-sent")
+    assert opener(draft_text(summary="A second note")) == 0
+    assert len(opener.opened) == 2 and len(metas(repo)) == 2
+
+
+def test_an_unreadable_capture_store_refuses_the_open_instead_of_skipping_the_check(
+        repo, opener, capsys):
+    (repo / "captures" / "broken").mkdir(parents=True)     # a store directory with no meta.json
+    assert opener(draft_text()) == 2
+    assert "capture_store_unreadable" in capsys.readouterr().out
+    assert opener.opened == [] and opener.draft.exists()
+    assert networking_text(repo).count("#### ") == 0
+
+
+def test_a_draft_that_could_not_be_captured_exits_one_and_is_consumed(
+        repo, opener, monkeypatch, capsys):
+    monkeypatch.setattr(od, "record_draft", lambda *a, **k: None)
+    assert opener(draft_text()) == 1
+    out = capsys.readouterr().out
+    assert "the draft was not captured" in out and "Recover it with" not in out
+    assert not opener.draft.exists()                # consumed, so it is not opened twice
+    assert networking_text(repo).count("#### ") == 0
+
+
+def test_cli_with_no_arguments_opens_the_pending_draft(monkeypatch):
+    calls = []
+    monkeypatch.setattr(od, "main", lambda: calls.append("main"))
+    assert od.cli([]) == 0 and calls == ["main"]
+
+
+def test_run_log_reports_a_writer_that_died_without_json_and_reads_a_good_result(monkeypatch):
+    class Dead:
+        returncode, stdout, stderr = 1, "", "Traceback: boom"
+
+    class Good:
+        returncode, stdout, stderr = 0, '{"status": "ok"}\n', ""
+    monkeypatch.setattr(od.subprocess, "run", lambda *a, **k: Dead)
+    ok, why = od.run_log(["x"])
+    assert ok is False and why == "log_failed: exit 1, no JSON (Traceback: boom)"
+    monkeypatch.setattr(od.subprocess, "run", lambda *a, **k: Good)
+    assert od.run_log(["x"]) == (True, "")
+
+
+def test_a_followup_line_reaches_the_logged_entry(repo, opener):
+    assert opener(draft_text(extra="FOLLOWUP: call her")) == 0
+    assert "**Follow-up:** call her" in networking_text(repo)
+    assert metas(repo)[0]["networking"]             # linked, so the entry was not refused

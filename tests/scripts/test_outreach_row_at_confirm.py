@@ -497,3 +497,100 @@ def test_a_failed_status_rewrite_is_reported_and_not_marked_reverted(tmp_path, m
     out = confirm(cid, "not-sent", force=True)
     assert out["outreach_row_status"] == "ERROR: refused"
     assert "reverted" not in dc.read_meta(cid)["outreach_row"]
+
+
+# --- proof of a send: survivors in _record_networking, _set_row_status and main -------------------
+
+from sent_support import FakeGmail as _FG, gmail_message as _gm  # noqa: E402
+
+
+def _net_text(tmp_path):
+    return (tmp_path / "data/networking.md").read_text(encoding="utf-8")
+
+
+def test_an_edited_send_with_an_explicit_id_is_proven_whatever_its_subject(tmp_path):
+    cid = capture()
+    log_draft(tmp_path, cid)
+    svc = _FG([_gm("mX1", ROSTER, subject="Totally different")])
+    out = dc.confirm(cid, "edited", sent_text="Hi Jane,\n\nThanks!\n", no_lesson="test",
+                     sent_message_id="mX1", service=svc)
+    assert out["status"] == "edited"
+    assert "sent-proof: gmail mX1" in _net_text(tmp_path)
+
+
+def test_an_unchanged_send_with_a_different_subject_is_refused_and_records_nothing(tmp_path):
+    cid = capture()
+    log_draft(tmp_path, cid)
+    svc = _FG([_gm("mX2", ROSTER, subject="Totally different")])
+    with pytest.raises(dc.CaptureError) as exc:
+        dc.confirm(cid, "unchanged", service=svc)
+    assert exc.value.code == "send_unconfirmed"
+    assert "sent-proof" not in _net_text(tmp_path)
+    assert dc.read_meta(cid)["status"] == "opened"
+
+
+def _confirm_cli(cid, monkeypatch, capsys, *args, message_id="cliX"):
+    to = dc.read_meta(cid).get("to") or ROSTER
+    monkeypatch.setattr(sent_check, "default_service", lambda: _FG(
+        [_gm(message_id, to, subject="Totally different")]))
+    code = dc.main(["confirm", cid, *args])
+    return code, json.loads(capsys.readouterr().out)
+
+
+def test_cli_sent_message_id_with_unchanged_is_refused_and_records_nothing(
+        tmp_path, monkeypatch, capsys):
+    cid = capture()
+    log_draft(tmp_path, cid)
+    code, out = _confirm_cli(cid, monkeypatch, capsys, "unchanged", "--sent-message-id", "cliX")
+    assert code == 1 and out["status"] == "error"
+    assert "goes with the outcome edited" in out["message"]
+    assert "sent-proof" not in _net_text(tmp_path)
+    assert dc.read_meta(cid)["status"] == "opened"
+    assert new_rows(tmp_path) == []
+
+
+def test_cli_sent_message_id_with_edited_is_accepted_and_proves_the_send(
+        tmp_path, monkeypatch, capsys):
+    cid = capture()
+    log_draft(tmp_path, cid)
+    body = tmp_path / "sent.txt"
+    body.write_text("Hi Jane,\n\nThanks!\n", encoding="utf-8")
+    code, out = _confirm_cli(cid, monkeypatch, capsys, "edited", "--body-file", str(body),
+                             "--no-lesson", "test", "--sent-message-id", "cliX")
+    assert code == 0 and out["status"] == "edited"
+    assert "sent-proof: gmail cliX" in _net_text(tmp_path)
+
+
+def test_set_row_status_sent_needs_the_entrys_proof_line(tmp_path):
+    cid = capture()
+    log_draft(tmp_path, cid)
+    confirm(cid, "unchanged")
+    confirm(cid, "not-sent", force=True)          # the proof is retracted, the row is Drafted
+    meta = dc.read_meta(cid)
+    before = (tmp_path / "data/outreach-log.md").read_bytes()
+    got = dc._set_row_status(meta, "Sent")
+    assert isinstance(got, str) and got.startswith("ERROR:") and got != "Sent"
+    assert (tmp_path / "data/outreach-log.md").read_bytes() == before
+    assert new_rows(tmp_path)[0]["status"] == "Drafted"
+
+
+def test_set_row_status_sent_is_accepted_with_a_proof_line_and_drafted_needs_none(tmp_path):
+    cid = capture()
+    log_draft(tmp_path, cid)
+    confirm(cid, "unchanged")
+    meta = dc.read_meta(cid)
+    assert dc._set_row_status(meta, "Drafted") == "Drafted"
+    assert new_rows(tmp_path)[0]["status"] == "Drafted"
+    assert dc._set_row_status(meta, "Sent") == "Sent"
+    assert new_rows(tmp_path)[0]["status"] == "Sent"
+
+
+def test_set_row_status_reports_an_unreadable_log_as_an_error_string(tmp_path):
+    cid = capture()
+    log_draft(tmp_path, cid)
+    confirm(cid, "unchanged")
+    meta = dc.read_meta(cid)
+    (tmp_path / "data/outreach-log.md").write_text("no table here\n", encoding="utf-8")
+    got = dc._set_row_status(meta, "Drafted")
+    assert isinstance(got, str)
+    assert got.startswith("ERROR: the outreach-log row could not be set to Drafted (")

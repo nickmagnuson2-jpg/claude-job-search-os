@@ -960,3 +960,21 @@ def test_dry_run_and_real_give_the_same_verdict(tmp_path, content, argv):
     dry, drc = run_nw_write("--repo-root", str(tmp_path), "--dry-run", *argv)
     real, rrc = run_nw_write("--repo-root", str(tmp_path), *argv)
     assert (drc, dry.get("code")) == (rrc, real.get("code")), (dry, real)
+
+
+def test_remove_archives_a_contact_whose_row_has_no_email_column(tmp_path):
+    """A roster row written before the Email column (six cells) is removed like any other."""
+    six_cells = NETWORKING_WITH_CONTACT.replace(
+        "| Jane Doe | Acme Corp | PM | peer | 2026-01-01 | — | — |",
+        "| Jane Doe | Acme Corp | PM | peer | 2026-01-01 | — |")
+    assert six_cells != NETWORKING_WITH_CONTACT
+    write_fixture(tmp_path, "data/networking.md", six_cells)
+    result, code = run_nw_write("--repo-root", str(tmp_path), "remove", "Jane Doe")
+    assert code == 0 and result["status"] == "ok", result
+    content = (tmp_path / "data/networking.md").read_text(encoding="utf-8")
+    assert "| Jane Doe |" not in content and "### [ARCHIVED] Jane Doe" in content
+    # a contact that is not there is still refused, and nothing is written
+    before = content
+    result, code = run_nw_write("--repo-root", str(tmp_path), "remove", "Nobody Atall")
+    assert code != 0 and result["code"] == "not_found"
+    assert (tmp_path / "data/networking.md").read_text(encoding="utf-8") == before

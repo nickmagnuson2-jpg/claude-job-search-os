@@ -1287,3 +1287,82 @@ def test_the_in_process_writer_needs_a_proof_line_in_networking(tmp_path):
         encoding="utf-8")
     code, payload = os_mod.set_sent_with_proof(p, net, "Jane Doe", "2026-12-01", "gmail")
     assert code == 0 and "| Sent |" in p.read_text()
+
+
+# ------------------------------------------- entry_has_proof / append_sent_row survivors
+
+_PROOF = "<!-- sent-proof: gmail m1 2026-12-01T10:00:00+00:00 to jane@example.com -->\n"
+
+
+def _net(tmp_path: Path, body: str) -> Path:
+    p = tmp_path / "networking.md"
+    p.write_text("## Interaction Log\n\n" + body, encoding="utf-8")
+    return p
+
+
+def _os_mod():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+    import outreach_status as os_mod
+    return os_mod
+
+
+def _entry(direction="email (outbound)", date="2026-12-01", under=_PROOF, name="Jane Doe"):
+    return (f"### {name} \u2014 Acme\n\n#### {date} | {direction} | Intro\n{under}\n"
+            "**Follow-up:** none\n\n")
+
+
+def test_entry_has_proof_is_false_for_a_missing_file(tmp_path):
+    assert _os_mod().entry_has_proof(tmp_path / "absent.md", "Jane Doe", "2026-12-01") is False
+
+
+@pytest.mark.parametrize("label,body", [
+    ("wrong date", _entry(date="2026-12-02")),
+    ("inbound", _entry(direction="email (inbound)")),
+    ("non-proof comment only", _entry(under="<!-- note: checked by hand -->\n")),
+    ("no comment line", _entry(under="")),
+    ("another contact", _entry(name="Casey Roe")),
+])
+def test_entry_has_proof_is_false_without_a_matching_proof(tmp_path, label, body):
+    net = _net(tmp_path, body)
+    assert _os_mod().entry_has_proof(net, "Jane Doe", "2026-12-01") is False, label
+
+
+@pytest.mark.parametrize("direction", ["email (outbound)", "email (two-way)"])
+def test_entry_has_proof_is_true_for_outbound_and_two_way(tmp_path, direction):
+    net = _net(tmp_path, _entry(direction=direction))
+    assert _os_mod().entry_has_proof(net, "Jane Doe", "2026-12-01") is True
+
+
+def test_entry_has_proof_finds_a_proof_line_after_another_comment(tmp_path):
+    net = _net(tmp_path, _entry(under="<!-- note: x -->\n" + _PROOF))
+    assert _os_mod().entry_has_proof(net, "Jane Doe", "2026-12-01") is True
+
+
+def test_entry_has_proof_ignores_a_proof_on_a_wrong_dated_entry_beside_a_right_one(tmp_path):
+    body = _entry(date="2026-12-02") + _entry(under="")
+    assert _os_mod().entry_has_proof(_net(tmp_path, body), "Jane Doe", "2026-12-01") is False
+
+
+def _sent_values():
+    return {"date": "2026-12-01", "skill": "cold-outreach", "channel": "email",
+            "recipient": "Jane Doe", "company": "Acme", "summary": "Intro",
+            "status": "Sent", "artifact": "none"}
+
+
+def test_append_sent_row_refuses_without_proof_and_leaves_the_log_alone(tmp_path):
+    log = make_wide_log(tmp_path, [widen(NARROW_ROWS[0])])
+    before = log.read_bytes()
+    net = _net(tmp_path, _entry(under=""))
+    code, payload = _os_mod().append_sent_row(log, net, _sent_values())
+    assert code == 2
+    assert payload["code"] == "send_unproven" and payload["ok"] is False
+    assert payload["action"] == "append"
+    assert log.read_bytes() == before
+
+
+def test_append_sent_row_writes_the_row_when_the_entry_holds_proof(tmp_path):
+    log = make_wide_log(tmp_path, [widen(NARROW_ROWS[0])])
+    net = _net(tmp_path, _entry())
+    code, payload = _os_mod().append_sent_row(log, net, _sent_values())
+    assert code == 0, payload
+    assert "| Sent |" in log.read_text(encoding="utf-8")

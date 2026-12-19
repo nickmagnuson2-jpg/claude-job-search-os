@@ -177,3 +177,149 @@ def test_a_stored_time_with_no_zone_is_refused_no_match(repo, monkeypatch):
     path.write_text(text, encoding="utf-8")
     res = record(repo, entry, FakeGmail([gmail_message("m1", ROSTER_EMAIL)]))
     assert res["code"] == "send_unconfirmed" and not has_outbound(repo)
+
+
+# ------------------------------------------------ match_sent / message_matches survivors
+
+import subprocess  # noqa: E402
+from datetime import datetime, timezone  # noqa: E402
+
+import sent_check as sc  # noqa: E402
+
+_ADDR = ["jane@example.com"]
+_AT = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+_NOW = datetime.now(timezone.utc)
+
+
+def _msg(mid="m1", **kw):
+    return gmail_message(mid, kw.pop("to", "jane@example.com"), **kw)
+
+
+def test_match_sent_naive_stored_time_is_refused_as_unreadable():
+    res = sc.match_sent(_ADDR, "2026-12-01T10:00:00", service=FakeGmail([_msg()]))
+    assert res == {"result": "no_match", "why": "stored time unreadable"}
+
+
+def test_match_sent_with_no_addresses_is_refused_not_a_false_proof():
+    """Without the guard a caller giving no addresses and a message id gets a proof for ANY
+    Sent message (an empty set is a subset of everything); without an id it gets
+    gmail_unreadable from an IndexError."""
+    svc = FakeGmail([_msg("any", to="stranger@example.com")])
+    for kw in ({}, {"message_id": "any"}):
+        res = sc.match_sent([], _AT, service=svc, **kw)
+        assert res == {"result": "no_match", "why": "no stored address"}, kw
+    assert svc.calls == []
+
+
+def test_match_sent_valid_time_and_address_is_found():
+    res = sc.match_sent(_ADDR, _AT, service=FakeGmail([_msg("m1")]))
+    assert res["result"] == "found" and res["id"] == "m1"
+    assert res["addresses"] == ["jane@example.com"]
+
+
+def test_match_sent_with_a_message_id_reads_only_that_message():
+    svc = FakeGmail([_msg("a"), _msg("b")])
+    res = sc.match_sent(_ADDR, _AT, message_id="b", service=svc)
+    assert res["result"] == "found" and res["id"] == "b"
+    assert [c[0] for c in svc.calls] == ["get"] and svc.calls[0][1]["id"] == "b"
+
+
+def test_match_sent_with_a_message_id_to_someone_else_is_no_match_not_another_message():
+    svc = FakeGmail([_msg("other", to="stranger@example.com"), _msg("mine")])
+    res = sc.match_sent(_ADDR, _AT, message_id="other", service=svc)
+    assert res == {"result": "no_match"}
+
+
+def test_match_sent_without_a_message_id_searches_sent_and_can_be_ambiguous():
+    svc = FakeGmail([_msg("a"), _msg("b")])
+    res = sc.match_sent(_ADDR, _AT, service=svc)
+    assert res["result"] == "ambiguous" and sorted(res["ids"]) == ["a", "b"]
+    assert svc.calls[0][0] == "list"
+
+
+def test_match_sent_names_the_id_of_a_message_that_carries_none():
+    bare = _msg("x")
+    del bare["id"]
+    svc = FakeGmail([_msg("m5")])
+    svc.store["m5"] = bare
+    res = sc.match_sent(_ADDR, _AT, message_id="m5", service=svc)
+    assert res["result"] == "found" and res["id"] == "m5"
+    claimed = sc.match_sent(_ADDR, _AT, message_id="m5", claimed={"m5"}, service=svc)
+    assert claimed == {"result": "no_match"}
+
+
+def test_message_matches_baseline_is_true():
+    assert sc.message_matches(_msg(), _ADDR, _NOW, None, "unchanged", frozenset()) is True
+
+
+@pytest.mark.parametrize("label,msg,claimed", [
+    ("no SENT label", _msg(labels=("INBOX",)), frozenset()),
+    ("also a DRAFT", _msg(labels=("SENT", "DRAFT")), frozenset()),
+    ("id already claimed", _msg("c1"), frozenset({"c1"})),
+])
+def test_message_matches_is_false_when_only_the_label_or_claim_condition_fails(
+        label, msg, claimed):
+    assert sc.message_matches(msg, _ADDR, _NOW, None, "unchanged", claimed) is False, label
+
+
+def test_message_matches_is_false_when_a_stored_address_is_missing():
+    assert sc.message_matches(_msg(), _ADDR + ["second@example.com"], _NOW, None,
+                              "unchanged", frozenset()) is False
+    assert sc.message_matches(_msg(to="jane@example.com, second@example.com"),
+                              _ADDR + ["second@example.com"], _NOW, None,
+                              "unchanged", frozenset()) is True
+
+
+@pytest.mark.parametrize("date", ["not-a-number", None])
+def test_message_matches_is_false_for_an_unreadable_date(date):
+    msg = _msg()
+    msg["internalDate"] = date
+    assert sc.message_matches(msg, _ADDR, _NOW, None, "unchanged", frozenset()) is False
+
+
+def test_message_matches_is_false_for_a_message_sent_before_the_instant():
+    old = _msg(at=_NOW.timestamp() - 3600)
+    assert sc.message_matches(old, _ADDR, _NOW, None, "unchanged", frozenset()) is False
+
+
+def test_message_matches_checks_the_subject_only_for_unchanged_with_a_stored_hash():
+    msg = _msg(subject="Re: Intro")
+    good, bad = sc.subject_hash("intro"), sc.subject_hash("something else")
+    assert sc.message_matches(msg, _ADDR, _NOW, bad, "unchanged", frozenset()) is False
+    assert sc.message_matches(msg, _ADDR, _NOW, good, "unchanged", frozenset()) is True
+    assert sc.message_matches(msg, _ADDR, _NOW, bad, "edited", frozenset()) is True
+    assert sc.message_matches(msg, _ADDR, _NOW, None, "unchanged", frozenset()) is True
+
+
+def test_message_subject_is_an_empty_string_when_there_is_no_subject_header():
+    assert sc.message_subject({"payload": {"headers": [{"name": "To", "value": "a@b.c"}]}}) == ""
+    assert sc.message_subject({}) == ""
+    assert sc.message_subject(_msg(subject="Hello")) == "Hello"
+
+
+def test_default_service_passes_connect_through_without_persisting(monkeypatch):
+    sentinel, seen = object(), []
+
+    def fake_connect(tools_dir, persist=True):
+        seen.append((tools_dir, persist))
+        return sentinel
+
+    monkeypatch.setattr(sent_artifact_check, "connect", fake_connect)
+    assert sc.default_service() is sentinel
+    assert seen == [(sc.TOOLS_DIR, False)]
+
+
+def test_default_service_turns_any_connect_failure_into_gmail_unreadable():
+    with pytest.raises(sc.GmailUnreadable, match="RuntimeError"):
+        sc.default_service()      # the autouse guard makes connect raise RuntimeError
+
+
+def test_sent_check_imports_when_loaded_from_its_file_with_tools_off_the_path(tmp_path):
+    code = ("import importlib.util, sys\n"
+            f"spec = importlib.util.spec_from_file_location('sc_probe', r'{TOOLS_DIR / 'sent_check.py'}')\n"
+            "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+            "print('ok', m.subject_hash('x') == m.subject_hash('Re: x'))\n")
+    r = subprocess.run([sys.executable, "-I", "-c", code], cwd=str(tmp_path),
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "ok True"
