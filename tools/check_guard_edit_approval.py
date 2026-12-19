@@ -132,6 +132,30 @@ NOT_HOOK_LIBRARIES = {
                         "logic shared with /standup and the suite (2026-11-23, S5)",
     "inbox_lock": "file-lock helper, imported via workstream_write; shared by every atomic "
                   "data writer, never a decision (2026-11-23, S5)",
+    # 2026-12-19, Nick installed (security part 2b, wave 1): draft_capture records a send in
+    # process through networking_write and outreach_status, so these are reachable from
+    # check_eic_review by import. That hook only reads the review records; it calls none of
+    # these when it decides to block.
+    "networking_write": "networking writer, imported via draft_capture; domain tooling",
+    "outreach_status": "outreach-log writer, imported via draft_capture; domain tooling",
+    "sent_check": "Gmail Sent match, imported via networking_write; proves a send, blocks nothing",
+    "company_dim": "company names and aliases, imported via networking_write; domain logic",
+    "company_key": "same-company rule, imported via networking_read; domain logic",
+    "gen_pii_denylist": "denylist generator, imported via todo_write; writes data, blocks nothing",
+    "md_table": "markdown-table mechanism, imported via networking_write; shared by data writers",
+    "name_dedup": "duplicate-name matching, imported via networking_write; domain logic",
+    "networking_read": "networking reader, imported via todo_daily_metrics; domain logic",
+    "outreach_metrics": "outreach analytics, imported via company_dim; reporting only",
+    "outreach_pending": "outreach follow-up reader, imported via outreach_metrics; reporting only",
+    "outreach_read": "outreach-log reader, imported via outreach_status; domain logic",
+    "outreach_sends": "outreach-sent rule, imported via outreach_status; domain logic",
+    "pipe_read": "pipeline reader, imported via company_dim; domain logic",
+    "pipe_write": "pipeline writer, imported via networking_write; domain tooling",
+    "reply_classify": "did-they-reply rule, imported via networking_write; domain logic",
+    "schema_guard": "table column check, imported via todo_read; used by readers, not by hooks",
+    "todo_daily_metrics": "daily metrics, imported via todo_write; reporting only",
+    "todo_read": "todo reader, imported via todo_write; domain logic",
+    "todo_write": "todo writer, imported via networking_write; domain tooling",
 }
 
 # Guard infrastructure. Repo-relative, matched against the tail of the path so an
