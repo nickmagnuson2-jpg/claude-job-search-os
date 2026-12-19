@@ -620,11 +620,12 @@ def confirm(capture_id: str, outcome: str, sent_text: str | None = None,
     # If a write below then fails, the mark is undone and sent.txt put back, so networking
     # and the capture still agree (round 5, 9.F3).
     # rollback: the undo flag that reverses what was marked, or None when nothing changed.
-    link, rollback = meta.get("networking"), None
+    link, rollback, proof = meta.get("networking"), None, None
     if link:
         if outcome in SENT_OUTCOMES:
             res = _record_networking(capture_id, link, outcome, False, sent_message_id,
                                      screenshots, service, tty)
+            proof = res.get("proof")
             rollback = True if res.get("changed") else None
         elif meta.get("status") in SENT_OUTCOMES:
             res = _record_networking(capture_id, link, outcome, True)
@@ -678,13 +679,25 @@ def confirm(capture_id: str, outcome: str, sent_text: str | None = None,
     # stored in the capture. It runs after the capture and the networking entry are both
     # written, so its own failure is reported and rolls nothing back.
     try:
-        if eic_review.open_for(meta, now=now):
+        if _open_review(meta, now, proof):
             return {**meta, "eic_review": "opened"}
         if eic_review.cancel_for(meta, now=now):
             return {**meta, "eic_review": "cancelled"}
     except OSError as exc:
         return {**meta, "eic_review": f"ERROR: could not update the EIC review: {exc}"}
     return meta
+
+
+def _open_review(meta: dict, now, proof) -> bool:
+    """Open the EIC review for this confirm, passing record_sent's returned proof (`gmail` or
+    `owner`) when eic_review.open_for takes it (page G82: a review opens only on that proof). An
+    open_for that has no `proof` parameter is the version before the guard edit is installed;
+    it is called as before, so confirm works both before and after the install."""
+    import inspect
+    params = inspect.signature(eic_review.open_for).parameters
+    if "proof" in params or any(p.kind is p.VAR_KEYWORD for p in params.values()):
+        return eic_review.open_for(meta, now=now, proof=proof)
+    return eic_review.open_for(meta, now=now)
 
 
 def _write_confirmation(directory: Path, meta: dict, outcome: str, sent_text: str | None,
