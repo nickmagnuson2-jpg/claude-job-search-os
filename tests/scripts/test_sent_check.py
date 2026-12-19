@@ -52,17 +52,19 @@ def test_gmail_match_writes_outbound_and_a_proof_line(repo, monkeypatch):
     assert all(c[0] != "get" or c[1]["format"] == "metadata" for c in svc.calls)
 
 
+# Built inside the test, not at collection: gmail_message stamps now + 120 s, and in a full
+# suite this test runs long after collection, when that time is already before the marker.
 @pytest.mark.parametrize("messages,reason", [
-    ([], "no_match"),
-    ([gmail_message("a", ROSTER_EMAIL), gmail_message("b", ROSTER_EMAIL)], "ambiguous"),
-    ([gmail_message("d", ROSTER_EMAIL, labels=("DRAFT",))], "no_match"),
-    ([gmail_message("o", "other@example.com")], "no_match"),
-    ([gmail_message("e", ROSTER_EMAIL, at=time.time() - 3600)], "no_match"),
-    ([gmail_message("s", ROSTER_EMAIL, subject="Something else")], "no_match"),
+    (lambda: [], "no_match"),
+    (lambda: [gmail_message("a", ROSTER_EMAIL), gmail_message("b", ROSTER_EMAIL)], "ambiguous"),
+    (lambda: [gmail_message("d", ROSTER_EMAIL, labels=("DRAFT",))], "no_match"),
+    (lambda: [gmail_message("o", "other@example.com")], "no_match"),
+    (lambda: [gmail_message("e", ROSTER_EMAIL, at=time.time() - 3600)], "no_match"),
+    (lambda: [gmail_message("s", ROSTER_EMAIL, subject="Something else")], "no_match"),
 ])
 def test_unconfirmed_results_leave_the_entry_plain(repo, monkeypatch, messages, reason):
     cid, entry, before = logged_entry(repo, monkeypatch)
-    res = record(repo, entry, FakeGmail(messages))
+    res = record(repo, entry, FakeGmail(messages()))
     assert res["status"] == "error" and res["code"] == "send_unconfirmed"
     assert res["reason"] == reason
     text = networking_text(repo)

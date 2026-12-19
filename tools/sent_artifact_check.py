@@ -326,7 +326,7 @@ def save_state(state_path: Path, today: date, flags: list[dict]) -> None:
 
 def list_sent_ids(service, since: str, extra_query: str = "") -> list[str]:
     """Ids of Sent messages since a date. `extra_query` is appended to the Gmail query (the
-    sent-proof match narrows by recipient); the default leaves the nightly scan unchanged."""
+    sent-proof match narrows by recipient); the default leaves the scheduled scan unchanged."""
     after = int(datetime.combine(date.fromisoformat(since), datetime.min.time()).timestamp())
     ids, token = [], None
     query = f"after:{after}" + (f" {extra_query}" if extra_query else "")
