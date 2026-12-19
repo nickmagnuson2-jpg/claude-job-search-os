@@ -52,7 +52,8 @@ WRITER = "design_write.py"
 ROUTE = ("route: tools/design_write.py is the only writer of design pages: "
          "`design_write.py new`, `design_write.py set-rows`, `design_write.py run-search`, "
          "`design_write.py refresh`, `design_write.py add-item`, `design_write.py supersede`, "
-         "`design_write.py finalize`, `design_write.py render`; a page from before it is "
+         "`design_write.py finalize`, `design_write.py render`; a page whose JSON says "
+         "\"schema\": 1: run `design_write.py migrate` on it; a hand-written page with no JSON is "
          "read-only history")
 # Case-insensitive: on a case-insensitive disk design.md IS DESIGN.md.
 # The folder is <section id>-scratch with design_write's section grammar (SECTION_RE: S3,

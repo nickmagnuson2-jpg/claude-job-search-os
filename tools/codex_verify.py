@@ -1028,6 +1028,10 @@ def parse_findings(report: Path, ask_class: bool = False) -> list[dict]:
             if ask_class:
                 cls = it.get("input_class")
                 cls = cls.strip() if isinstance(cls, str) else ""
+                # 4.F2: example_only measures "class not stated" (a blank input_class),
+                # not a judgment that the finding gave an example. The prompt asks a
+                # finding about no check to carry the NOT_A_CHECK sentinel; one that omits it
+                # is still example_only, because the mark measures only whether a class was stated.
                 out[-1].update(input_class=cls or None, example_only=not cls)
     return out
 
@@ -1253,11 +1257,11 @@ spelling of the same defect. So:
    input that gets through: a rule every member meets (for example "any word whose value
    is built at run time", not one string), plus one example member. Put the class in the
    finding object as "input_class": "<the class>". A finding that is not about such input
-   sets "input_class": "{NOT_A_CHECK}". A finding with no input_class is recorded in the
-   review ledger as example_only, and tools/design_write.py status lists it.
+   sets "input_class": "{NOT_A_CHECK}". A finding with no input_class (class not stated) is recorded
+   in the review ledger as example_only, and tools/design_write.py status lists it.
 2. Check section 13 (Checks) of the page: every check the fix adds or changes has a row;
    its "covers" names a class, not a list of spellings; a security check's "unrecognized"
-   is refuse; and the header's adds_check answer is true. A page that adds or changes a
+   is refuse; and, when it does, the header's adds_check answer is "yes". A page that adds or changes a
    check while adds_check says no is a finding.
 3. For each check, ask what it does with input it does not recognize. The only accepted
    answer for a security check is refuse (recognize-or-refuse); a check that passes input

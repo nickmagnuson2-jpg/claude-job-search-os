@@ -242,3 +242,12 @@ def test_round_3_allows(command):
 def test_round_3_blocks(command):
     code, err = bash(command)
     assert code == 2, err
+
+
+def test_refusal_tells_the_writer_to_migrate_an_old_page():
+    """RULING Q297 a: a page from before the check-class template is told to migrate."""
+    code, err = bash(f"echo x > {PAGE}")
+    assert code == 2
+    # Fable 5.F2: the hint names the discriminator (schema 1 JSON vs no JSON), not a private term.
+    assert "`design_write.py migrate`" in err and '"schema": 1' in err and "no JSON" in err
+    assert "check-class" not in err
