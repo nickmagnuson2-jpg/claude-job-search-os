@@ -5,7 +5,7 @@ description: Produce a deep, validated educational briefing on any topic. Fans o
 
 # /learn: Validated Deep-Briefing Generator
 
-Values reach commands only by file: write each value to a file of its own with the Write tool, then put that file's path where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written. The path uses only letters, digits, `.`, `_`, `-` and `/`, and is never built from the value.
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
 
 Turns a topic into a learning document you can trust, because the claims are independently verified, not assumed. Built from the pattern: **research deeply, then prove it before you rely on it.** Sibling to `/analyze` (which evaluates one artifact) and `/deep-research` (which answers one question). `/learn` is for *understanding a whole subject area* well enough to teach or interview on it.
 

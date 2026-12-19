@@ -8,7 +8,7 @@ allowed-tools: Read(*), Glob(data/*), Glob(framework/*), Glob(plugins/*), Write(
 
 # Apply — Research First, Outreach Second, CV Last
 
-Values reach commands only by file: write each value to a file of its own with the Write tool, then put that file's path where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written. The path uses only letters, digits, `.`, `_`, `-` and `/`, and is never built from the value.
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
 
 Run a complete application campaign for one role. **The cold outreach email to a named human is the
 deliverable, and the CV is of equal importance.** Neither supports the other; both get sent, both get read,

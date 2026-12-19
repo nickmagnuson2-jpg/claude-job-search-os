@@ -8,7 +8,7 @@ allowed-tools: Read(*), Glob(data/*), Glob(framework/*), Write(output/**), Write
 
 # Cover Letter — Problem-Solution Generator
 
-Values reach commands only by file: write each value to a file of its own with the Write tool, then put that file's path where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written. The path uses only letters, digits, `.`, `_`, `-` and `/`, and is never built from the value.
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
 
 Generate a concise, high-signal cover letter using the Problem-Solution format — the structure that outperforms traditional cover letters in recruiter response rates. The letter leads with the company's specific challenge, proves you've solved a similar problem, bridges to what you'd do for them, and closes with a direct ask. 250-350 words. Saves to `output/` with a date-prefixed filename.
 

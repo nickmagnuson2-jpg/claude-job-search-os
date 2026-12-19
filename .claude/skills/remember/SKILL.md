@@ -10,6 +10,8 @@ allowed-tools: Read(*), Write(data/job-todos.md), Glob(inbox/*), Write(output/**
 
 Quickly saves something you want to retain across sessions, routed to the right file. No setup required — just tell Claude what to remember.
 
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
+
 ## Arguments
 
 - `$ARGUMENTS` (required): The note to capture. Plain language — no special format needed.
@@ -50,10 +52,10 @@ Built 2026-08-19 (todo #10). Tests: `tests/scripts/test_remember_personal_routin
 
 ### Step 1: Classify the Note
 
-Run `remember_classify.py` with the note text from `$ARGUMENTS`:
+Write the note text from `$ARGUMENTS` to the `note` file, then run `remember_classify.py`:
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/remember_classify.py --note "[escaped $ARGUMENTS]"
+PYTHONIOENCODING=utf-8 python3 tools/remember_classify.py --note "$(cat -- <file:note>)"
 ```
 
 Parse the JSON output:
@@ -112,18 +114,11 @@ If `data/notes.md` doesn't exist, it will be created in Step 3.
 
 ### Step 3: Write the Note
 
-Write the destinations JSON to a temp file, then call `remember_apply.py`:
+Write the destinations JSON from Step 1 (a JSON array) to the `destinations` file, then call `remember_apply.py` with it and the same `note` file as Step 1:
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/remember_apply.py \
-  --note "[escaped $ARGUMENTS]" \
-  --destinations '[<destinations JSON from Step 1>]' \
-  --repo-root .
+PYTHONIOENCODING=utf-8 python3 tools/remember_apply.py --note "$(cat -- <file:note>)" --destinations "$(cat -- <file:destinations>)" --repo-root .
 ```
-
-Or use `--destinations-file` on Windows to avoid shell-escaping issues:
-1. Write destinations JSON to a temp file (e.g., `/tmp/dests.json`)
-2. Call: `remember_apply.py --note "..." --destinations-file /tmp/dests.json --repo-root .`
 
 Parse the response:
 - Single destination: `{"status":"ok","action":"<type>","file":"..."}` — use `file` in confirmation
@@ -136,7 +131,7 @@ A `possible_duplicate_reply` refusal (direction `in`; nothing in the call was wr
 
 A `locked` refusal means another `/remember`, `/follow-up` or `/networking` held `data/networking.md` for 30 seconds. This call holds that lock from its pre-flight to its last destination, so nothing in it was written: rerun the whole call once the other writer has finished.
 
-A `not_found` refusal on a `contact_note` means the contact is not in the Contacts table of `data/networking.md`: the note is logged through `networking_write.py log` (the only writer of that file, since 2026-11-04), which logs only to a listed contact, and nothing was written for it. This is not a script failure, so do not fall back to `data/notes.md`. The refusal comes from the pre-flight, so nothing in the call was written (the same holds for `file_not_found`, a missing `networking.md`). Ask the user whether to add the contact (`PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . add "<Name>" --company "<Company>"`), then rerun the whole call, or rerun it without that `contact_note` if he does not want the contact added.
+A `not_found` refusal on a `contact_note` means the contact is not in the Contacts table of `data/networking.md`: the note is logged through `networking_write.py log` (the only writer of that file, since 2026-11-04), which logs only to a listed contact, and nothing was written for it. This is not a script failure, so do not fall back to `data/notes.md`. The refusal comes from the pre-flight, so nothing in the call was written (the same holds for `file_not_found`, a missing `networking.md`). Ask the user whether to add the contact (`PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . add "$(cat -- <file:name>)" --company "$(cat -- <file:company>)"`), then rerun the whole call, or rerun it without that `contact_note` if he does not want the contact added.
 
 ### Step 4: Confirm
 

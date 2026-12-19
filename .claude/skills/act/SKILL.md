@@ -8,7 +8,7 @@ allowed-tools: Read(*), Write(data/job-todos.md), Write(output/**), mcp__exa__we
 
 # Act — Execute Actionable To-Dos
 
-Values reach commands only by file: write each value to a file of its own with the Write tool, then put that file's path where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written. The path uses only letters, digits, `.`, `_`, `-` and `/`, and is never built from the value.
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
 
 Scans `data/job-todos.md` for to-dos Claude can autonomously execute (careers page checks, company research dossiers, article reads, resource browses), previews what it found for your approval, then runs everything in parallel and reports results. Marks completed items as Done with a one-sentence result note.
 
@@ -268,7 +268,7 @@ Parse the reply:
 - `unclassifiable` → `act_apply.py notes-add` (same as non-Gmail)
 - `contact_capture` with identifiable company → call BOTH:
   1. `act_apply.py contact-add` → adds contact row + interaction log entry to `data/networking.md`
-  2. `act_apply.py company-note-add <slug> --content "<email summary>" --context "inbound email" --source-file "<filename>"` → prepends a dated entry to `data/company-notes/<slug>.md` so `/follow-up` and `/draft-email` pick it up automatically
+  2. `act_apply.py company-note-add "$(cat -- <file:slug>)" --content "$(cat -- <file:content>)" --context "inbound email" --source-file "$(cat -- <file:inbox_filename>)"` → prepends a dated entry to `data/company-notes/<slug>.md` so `/follow-up` and `/draft-email` pick it up automatically
 - `contact_capture` with no identifiable company → `act_apply.py contact-add` only (no company-note-add)
 
 `company-note-add` format:

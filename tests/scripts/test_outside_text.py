@@ -1909,7 +1909,7 @@ TEMPLATE_DONE_2B = [
     (".claude/skills/act/SKILL.md", 11), (".claude/skills/analyze/SKILL.md", 15),
     (".claude/skills/analyze-stream/SKILL.md", 4), (".claude/skills/apply/SKILL.md", 21),
     (".claude/skills/audit-pii/SKILL.md", 43), (".claude/skills/check/SKILL.md", 0),
-    (".claude/skills/checkout/SKILL.md", 20), (".claude/skills/cold-outreach/SKILL.md", 13),
+    (".claude/skills/checkout/SKILL.md", 18), (".claude/skills/cold-outreach/SKILL.md", 13),
     (".claude/skills/cover-letter/SKILL.md", 3), (".claude/skills/critique-plan/SKILL.md", 8),
     (".claude/skills/debrief/SKILL.md", 17), (".claude/skills/discover-companies/SKILL.md", 6),
     (".claude/skills/draft-email/SKILL.md", 8), (".claude/skills/explain/SKILL.md", 1),

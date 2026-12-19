@@ -368,6 +368,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `scorer_eval.py` | read-only evaluation harness for the job-search scoring systems. |
 | `scoring_probe.py` | measure whether the fit scorers still discriminate, on REAL data. |
 | `sent_artifact_check.py` | flag any artifact that left by Gmail with no record of it. |
+| `sent_check.py` | library: whether one message in Gmail Sent matches what a networking entry's capture line stored when its draft was opened. Read-only. |
 | `sf_property_records.py` | pull San Francisco public records for one street address. |
 | `shell_writes.py` | where a Bash command writes, with the shell's working directory tracked. |
 | `slide_check.py` | THE SLIDE HARNESS: assert a value PRINTED ON A PAGE against a recomputation. |
