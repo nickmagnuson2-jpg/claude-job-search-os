@@ -118,6 +118,8 @@ Exit 2 means the setting is malformed: show the user the error and stop. Then us
 - **Synthesis (Step 4) and Executive Summary writing (Step 8) stay on the orchestrator's model (the model of the user's own session).** Cross-agent contradiction detection, BLUF writing and rubric application need every agent's output in one context. Do not delegate Step 4 or Step 8 to a subagent.
 - **The competitive-landscape agent (Agent 5) needs the most tool calls**, often 15-20, to verify careers pages and compare aggregator sources. That is why `max_turns` is 20; a lower cap stops it early.
 
+**Each agent writes its full report to a file and returns a short summary (mandatory).** End every agent prompt with: "Write your complete report to `output/<slug>/agent-N-<focus>.md` (N = your agent number). Your final reply is only that path plus a summary of 200 words or fewer." Step 4 reads the files; Step 8's Raw Agent Outputs appendix is built from them. Why: on 2026-12-16 six agents returned full reports into chat, pushing the orchestrator past 75% context before synthesis, and the raw outputs could not be saved for the appendix (`feedback_fanout_agents_write_reports_to_files`, 2nd fire).
+
 **Each agent receives:**
 - The candidate context summary from Step 2
 - The company name and URL (if provided)
