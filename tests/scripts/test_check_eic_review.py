@@ -21,7 +21,7 @@ sys.path.insert(0, str(TOOLS))
 import check_eic_review as gate  # noqa: E402
 import draft_capture as dc  # noqa: E402
 import eic_review as er  # noqa: E402
-from eic_reply_stub import her_reply  # noqa: E402
+from eic_reply_stub import confirm_with_owner_proof, her_reply  # noqa: E402
 
 EIC = "editor@example.com"
 TAG = "EDITOR NOTE"
@@ -54,6 +54,7 @@ def env(tmp_path, monkeypatch):
     # just sent. One second after, not an hour: the lessons row must be dated on or after her
     # reply's day, and an hour crosses midnight after 23:00 (Fable r5 F1).
     monkeypatch.setattr(er, "fetch_reply", lambda rid: her_reply())
+    confirm_with_owner_proof(monkeypatch, dc)
     return tmp_path
 
 

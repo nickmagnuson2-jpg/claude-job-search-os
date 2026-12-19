@@ -139,7 +139,7 @@ def read(capture_id: str) -> dict:
     return record
 
 
-def open_for(meta: dict, now: float | None = None) -> bool:
+def open_for(meta: dict, now: float | None = None, proof: str | None = "manual") -> bool:
     """Open a review for a sent email to the EIC. True when one was opened now.
 
     Never overwrites an open or closed review, so re-confirming the same capture cannot
@@ -153,7 +153,8 @@ def open_for(meta: dict, now: float | None = None) -> bool:
         except ReviewError:
             existing = "unreadable"
     opening = (is_eic_email(meta) and meta.get("status") in ("unchanged", "edited")
-               and existing in (None, "cancelled"))
+               and existing in (None, "cancelled")
+               and proof in ("manual", "gmail", "owner"))
     if opening:
         _write({
             "capture_id": meta["id"],
