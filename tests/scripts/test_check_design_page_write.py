@@ -510,6 +510,9 @@ def test_q340_a_copy_onto_a_page_still_blocks(command):
     # kept branch: the copy's destination IS a page path (the walk's operation, copy kind)
     code, err = bash(command)
     assert code == 2, err
+    # The shared walk blocks these too, so the exit code alone cannot see this branch; the
+    # refusal must also say what was wrong.
+    assert "a file copied, moved or linked onto a design page" in err, err
     assert "BLOCKED by check_design_page_write" in err
 
 
