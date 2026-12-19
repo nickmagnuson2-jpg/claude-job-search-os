@@ -17,14 +17,22 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime
 
 import pytest
 
 from conftest import write_fixture, TOOLS_DIR, REPO_ROOT
+from sent_support import FakeGmail, FakeTty, gmail_message
 
 sys.path.insert(0, str(TOOLS_DIR))
 import draft_capture as dc  # noqa: E402
+import networking_write as nwmod  # noqa: E402
 import reply_classify as rc  # noqa: E402
+import sent_artifact_check  # noqa: E402
+
+# A draft-time entry is made on the day the draft opens (G77 a), so these tests date it today.
+TODAY = datetime.now().strftime("%Y-%m-%d")
+ROSTER = "jane@example.com"
 
 NETWORKING = """\
 # Networking
@@ -33,7 +41,7 @@ NETWORKING = """\
 
 | Name | Company | Role | Relationship | Added | Last Interaction | Email |
 | --- | --- | --- | --- | --- | --- | --- |
-| Jane Doe | Acme Corp | PM | peer | 2026-01-01 | — | — |
+| Jane Doe | Acme Corp | PM | peer | 2026-01-01 | — | jane@example.com |
 
 ## Interaction Log
 
@@ -49,8 +57,39 @@ OUTREACH = """\
 | 2026-06-18 | follow-up | email | Jane Doe | Acme Corp | Re: intro | Sent | none |
 """
 
-DRAFT = "TO: jane@example.com\nSUBJECT: Re: intro\nBODY:\nHi Jane,\n\nThanks for the note.\n\nNick\n"
 SUMMARY = "Follow-up #1 — thanks for the reply"
+SUBJECT = "Re: intro"
+DRAFT = (f"CONTACT: Jane Doe\nSUMMARY: {SUMMARY}\nCHANNEL: email\nTO: {ROSTER}\n"
+         f"SUBJECT: {SUBJECT}\nBODY:\nHi Jane,\n\nThanks for the note.\n\nNick\n")
+BODY = "Hi Jane,\n\nThanks for the note.\n\nNick"
+
+
+def cap():
+    """What open_draft.py stores for a form-A draft: the contact, channel, mode and the roster
+    Email beside the draft."""
+    return dc.capture(DRAFT, skill="follow-up", contact="Jane Doe", channel="email",
+                      mode="compose", cc="", to=ROSTER)
+
+
+def sent_service(subject=SUBJECT):
+    """A fake Gmail Sent holding one message to the roster Email, dated after the marker."""
+    return FakeGmail([gmail_message("m1", ROSTER, subject=subject)])
+
+
+def confirm(cid, outcome, **kw):
+    """confirm with a fake Gmail service, so a send is proven by a Sent match (G74)."""
+    kw.setdefault("service", sent_service())
+    return dc.confirm(cid, outcome, **kw)
+
+
+@pytest.fixture(autouse=True)
+def no_live_gmail_or_tty(monkeypatch):
+    """No test reaches sent_artifact_check.connect (tools/gmail_token.json) or a terminal."""
+    def boom(*a, **k):
+        raise RuntimeError("test reached sent_artifact_check.connect")
+    monkeypatch.setattr(sent_artifact_check, "connect", boom)
+    monkeypatch.setattr(nwmod, "_open_tty", lambda: (_ for _ in ()).throw(OSError("no tty")),
+                        raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -81,10 +120,10 @@ def log_reply(tmp_path, summary="Jane replied", date="2026-06-19", *extra):
               "--summary", summary, "--direction", "in", "--no-todo", *extra)
 
 
-def log_draft(tmp_path, cid, direction="none", summary=SUMMARY, date="2026-06-20"):
+def log_draft(tmp_path, cid, direction="none", summary=SUMMARY, date=TODAY):
     return nw(tmp_path, "log", "Jane Doe", "--date", date, "--type", "email",
-              "--summary", summary, "--direction", direction, "--capture", cid, "--no-todo",
-              "--artifact", "none")
+              "--summary", summary, "--content", BODY, "--direction", direction,
+              "--capture", cid, "--no-todo", "--artifact", "none")
 
 
 def text(tmp_path):
@@ -103,7 +142,7 @@ def drafted(tmp_path):
     """A reply is logged, then the follow-up draft opens and Step 9 logs it."""
     r, c = log_reply(tmp_path)
     assert c == 0, r
-    cid = dc.capture(DRAFT, skill="follow-up")
+    cid = cap()
     r, c = log_draft(tmp_path, cid)
     assert c == 0, r
     return cid
@@ -113,17 +152,23 @@ def drafted(tmp_path):
 
 def test_a_draft_time_log_is_plain_and_leaves_the_reply_open(tmp_path):
     cid = drafted(tmp_path)
-    assert headers(tmp_path)[0] == f"#### 2026-06-20 | email | {SUMMARY}"
+    assert headers(tmp_path)[0] == f"#### {TODAY} | email | {SUMMARY}"
     assert open_reply(tmp_path)[2] == "Jane replied"
     link = dc.read_meta(cid)["networking"]
     assert {k: link[k] for k in ("name", "date", "type", "summary")} == {
-        "name": "Jane Doe", "date": "2026-06-20", "type": "email", "summary": SUMMARY}
+        "name": "Jane Doe", "date": TODAY, "type": "email", "summary": SUMMARY}
 
 
 def test_the_8f1_double_log_is_refused_after_a_draft(tmp_path):
     """The second /follow-up run gets a Yes about the reply already logged."""
-    drafted(tmp_path)
+    cid = drafted(tmp_path)
     before = text(tmp_path)
+    # While the draft is pending, the log is refused outright (G77 b) ...
+    r, c = log_reply(tmp_path, "Jane replied (again)", "2026-06-21")
+    assert c != 0 and r["code"] == "pending_draft", r
+    assert text(tmp_path) == before
+    # ... and once it is settled unsent, the duplicate-reply rule still refuses it.
+    confirm(cid, "not-sent")
     r, c = log_reply(tmp_path, "Jane replied (again)", "2026-06-21")
     assert c != 0 and r["code"] == "possible_duplicate_reply", r
     assert r["existing"]["summary"] == "Jane replied"
@@ -132,7 +177,7 @@ def test_the_8f1_double_log_is_refused_after_a_draft(tmp_path):
 
 @pytest.mark.parametrize("direction", ["in", "out", "both"])
 def test_capture_takes_only_a_plain_log(tmp_path, direction):
-    cid = dc.capture(DRAFT)
+    cid = cap()
     before = text(tmp_path)
     r, c = log_draft(tmp_path, cid, direction=direction)
     assert c != 0 and r["code"] == "capture_needs_plain", r
@@ -156,8 +201,8 @@ def test_a_capture_is_linked_to_one_entry_only(tmp_path):
 
 
 def test_a_not_sent_capture_cannot_be_logged(tmp_path):
-    cid = dc.capture(DRAFT)
-    dc.confirm(cid, "not-sent")
+    cid = cap()
+    confirm(cid, "not-sent")
     before = text(tmp_path)
     r, c = log_draft(tmp_path, cid)
     assert c != 0 and r["code"] == "capture_not_sent", r
@@ -165,27 +210,31 @@ def test_a_not_sent_capture_cannot_be_logged(tmp_path):
 
 
 @pytest.mark.parametrize("outcome", ["unchanged", "edited"])
-def test_a_capture_confirmed_sent_before_the_log_is_logged_outbound(tmp_path, outcome):
-    """The deferred order (/draft-email multi-round edits): confirm first, then log."""
-    cid = dc.capture(DRAFT)
+def test_a_capture_confirmed_sent_before_the_log_is_logged_plain_until_proven(tmp_path, outcome):
+    """The deferred order (confirm first, then log: open_draft.py --log after a confirm). The
+    entry is written PLAIN, because a log supplies no proof (G73); confirming again with proof
+    (a Gmail match on the address the entry's marker stores) marks it outbound."""
+    cid = cap()
     kw = ({"sent_text": DRAFT.replace("Thanks", "Many thanks"), "no_lesson": "typo only"}
           if outcome == "edited" else {})
-    dc.confirm(cid, outcome, **kw)
+    confirm(cid, outcome, **kw)
     r, c = log_draft(tmp_path, cid)
     assert c == 0, r
-    assert headers(tmp_path)[0] == f"#### 2026-06-20 | email (outbound) | {SUMMARY}"
+    assert headers(tmp_path)[0] == f"#### {TODAY} | email | {SUMMARY}"
+    confirm(cid, outcome, force=True, **kw)
+    assert headers(tmp_path)[0] == f"#### {TODAY} | email (outbound) | {SUMMARY}"
 
 
 def test_dry_run_checks_the_capture_and_writes_nothing(tmp_path):
-    cid = dc.capture(DRAFT)
+    cid = cap()
     before = text(tmp_path)
-    r, c = nw(tmp_path, "--dry-run", "log", "Jane Doe", "--date", "2026-06-20", "--type",
-              "email", "--summary", SUMMARY, "--direction", "none", "--capture", "nope-id",
-              "--artifact", "none")
+    r, c = nw(tmp_path, "--dry-run", "log", "Jane Doe", "--date", TODAY, "--type",
+              "email", "--summary", SUMMARY, "--content", BODY, "--direction", "none",
+              "--capture", "nope-id", "--artifact", "none")
     assert c != 0 and r["code"] == "capture_not_found", r
-    r, c = nw(tmp_path, "--dry-run", "log", "Jane Doe", "--date", "2026-06-20", "--type",
-              "email", "--summary", SUMMARY, "--direction", "none", "--capture", cid,
-              "--artifact", "none")
+    r, c = nw(tmp_path, "--dry-run", "log", "Jane Doe", "--date", TODAY, "--type",
+              "email", "--summary", SUMMARY, "--content", BODY, "--direction", "none",
+              "--capture", cid, "--artifact", "none")
     assert c == 0, r
     assert text(tmp_path) == before and "networking" not in dc.read_meta(cid)
 
@@ -198,7 +247,8 @@ def test_previews_refuse_an_already_linked_capture(tmp_path, mode):
     before = text(tmp_path)
     extra = () if mode else ("--check",)
     r, c = nw(tmp_path, *mode, "log", "Jane Doe", "--date", "2026-06-21", "--type", "email",
-              "--summary", "again", "--direction", "none", "--capture", cid, "--no-todo",
+              "--summary", "again", "--content", BODY, "--direction", "none", "--capture", cid,
+              "--no-todo",
               "--artifact", "none",
               *extra)
     assert c != 0 and r["code"] == "capture_already_linked", r
@@ -212,64 +262,81 @@ def test_confirming_a_send_marks_the_entry_outbound_and_closes_the_reply(tmp_pat
     cid = drafted(tmp_path)
     kw = ({"sent_text": DRAFT.replace("Thanks", "Many thanks"), "no_lesson": "typo only"}
           if outcome == "edited" else {})
-    meta = dc.confirm(cid, outcome, **kw)
+    meta = confirm(cid, outcome, **kw)
     assert meta["status"] == outcome
-    assert headers(tmp_path)[0] == f"#### 2026-06-20 | email (outbound) | {SUMMARY}"
+    assert headers(tmp_path)[0] == f"#### {TODAY} | email (outbound) | {SUMMARY}"
     assert open_reply(tmp_path) is None
-    r, c = log_reply(tmp_path, "Jane answered the follow-up", "2026-06-22")
+    r, c = log_reply(tmp_path, "Jane answered the follow-up", TODAY)
     assert c == 0, r
 
 
 def test_not_sent_leaves_the_entry_plain(tmp_path):
     cid = drafted(tmp_path)
     before = text(tmp_path)
-    assert dc.confirm(cid, "not-sent")["status"] == "not-sent"
+    assert confirm(cid, "not-sent")["status"] == "not-sent"
     assert text(tmp_path) == before
     assert open_reply(tmp_path)[2] == "Jane replied"
 
 
 def test_a_forced_not_sent_after_a_send_puts_the_entry_back_to_plain(tmp_path):
     cid = drafted(tmp_path)
-    dc.confirm(cid, "unchanged")
-    dc.confirm(cid, "not-sent", force=True)
-    assert headers(tmp_path)[0] == f"#### 2026-06-20 | email | {SUMMARY}"
+    confirm(cid, "unchanged")
+    confirm(cid, "not-sent", force=True)
+    assert headers(tmp_path)[0] == f"#### {TODAY} | email | {SUMMARY}"
     assert open_reply(tmp_path)[2] == "Jane replied"
 
 
 def test_a_forced_reconfirm_of_a_send_keeps_one_outbound_suffix(tmp_path):
     cid = drafted(tmp_path)
-    dc.confirm(cid, "unchanged")
-    dc.confirm(cid, "edited", sent_text=DRAFT.replace("Thanks", "Many thanks"),
+    confirm(cid, "unchanged")
+    confirm(cid, "edited", sent_text=DRAFT.replace("Thanks", "Many thanks"),
                no_lesson="typo only", force=True)
-    assert headers(tmp_path)[0] == f"#### 2026-06-20 | email (outbound) | {SUMMARY}"
+    assert headers(tmp_path)[0] == f"#### {TODAY} | email (outbound) | {SUMMARY}"
 
 
 def test_a_capture_with_no_link_confirms_as_before(tmp_path):
-    cid = dc.capture(DRAFT)
+    cid = cap()
     before = text(tmp_path)
-    assert dc.confirm(cid, "unchanged")["status"] == "unchanged"
+    assert confirm(cid, "unchanged")["status"] == "unchanged"
     assert text(tmp_path) == before
 
 
 # --- confirm fails loudly when it cannot find the one entry ---------------------------
 
+def _drop_markers(tmp_path):
+    p = tmp_path / "data/networking.md"
+    p.write_text("\n".join(ln for ln in text(tmp_path).splitlines()
+                           if not ln.startswith("<!-- capture ")) + "\n", encoding="utf-8")
+    return p
+
+
 def test_confirm_errors_when_the_linked_entry_is_gone(tmp_path):
+    cid = drafted(tmp_path)
+    p = _drop_markers(tmp_path)         # a link made before the marker falls back to the header
+    p.write_text(text(tmp_path).replace(f"| email | {SUMMARY}", "| email | renamed by hand"),
+                 encoding="utf-8")
+    with pytest.raises(dc.CaptureError, match="entry_not_found"):
+        confirm(cid, "unchanged")
+    assert dc.read_meta(cid)["status"] == "opened"
+
+
+def test_a_renamed_summary_does_not_hide_an_entry_that_has_its_marker(tmp_path):
+    """The entry is found by its capture marker (D98), not by its summary."""
     cid = drafted(tmp_path)
     p = tmp_path / "data/networking.md"
     p.write_text(text(tmp_path).replace(f"| email | {SUMMARY}", "| email | renamed by hand"),
                  encoding="utf-8")
-    with pytest.raises(dc.CaptureError, match="entry_not_found"):
-        dc.confirm(cid, "unchanged")
-    assert dc.read_meta(cid)["status"] == "opened"
+    assert confirm(cid, "unchanged")["status"] == "unchanged"
+    assert headers(tmp_path)[0] == f"#### {TODAY} | email (outbound) | renamed by hand"
 
 
 def test_confirm_errors_when_the_linked_entry_is_ambiguous(tmp_path):
     cid = drafted(tmp_path)
-    p = tmp_path / "data/networking.md"
-    p.write_text(text(tmp_path) + f"#### 2026-06-20 | email | {SUMMARY}\n\n", encoding="utf-8")
+    p = _drop_markers(tmp_path)
+    p.write_text(text(tmp_path) + f"#### {TODAY} | email | {SUMMARY}\n\n", encoding="utf-8")
     before = text(tmp_path)
     with pytest.raises(dc.CaptureError, match="ambiguous_entry"):
-        dc.confirm(cid, "unchanged")
+        confirm(cid, "unchanged")
     assert dc.read_meta(cid)["status"] == "opened" and text(tmp_path) == before
 
 
@@ -279,7 +346,7 @@ def test_confirm_errors_when_the_entry_now_records_a_reply(tmp_path):
     p.write_text(text(tmp_path).replace(f"| email | {SUMMARY}", f"| email (inbound) | {SUMMARY}"),
                  encoding="utf-8")
     with pytest.raises(dc.CaptureError, match="direction_conflict"):
-        dc.confirm(cid, "unchanged")
+        confirm(cid, "unchanged")
     assert dc.read_meta(cid)["status"] == "opened"
 
 
@@ -293,9 +360,14 @@ def test_the_cli_confirm_reports_the_failure(tmp_path, capsys):
 
 # --- mark-sent, the one writer of the change -----------------------------------------
 
-def mark(tmp_path, *extra, summary=SUMMARY, date="2026-06-20", kind="email", name="Jane Doe"):
-    return nw(tmp_path, "mark-sent", name, "--date", date, "--type", kind,
-              "--summary", summary, *extra)
+def mark(tmp_path, *extra, summary=SUMMARY, date=TODAY, kind="email", name="Jane Doe",
+         tty=None, dry_run=False):
+    """mark-sent in process: a Gmail match on the stored address, or `tty` for an entry with
+    none. (A CLI call would reach Gmail through connect, which no test may do.)"""
+    entry = {"date": date, "type": kind, "summary": summary}
+    r = nwmod.record_sent(name, entry, repo_root=tmp_path, service=sent_service(), tty=tty,
+                          undo="--undo" in extra, dry_run=dry_run)
+    return r, (0 if r["status"] == "ok" else 1)
 
 
 def test_mark_sent_changes_only_the_matching_header(tmp_path):
@@ -303,9 +375,10 @@ def test_mark_sent_changes_only_the_matching_header(tmp_path):
     before = text(tmp_path)
     r, c = mark(tmp_path)
     assert c == 0 and r["changed"] is True, r
-    after = text(tmp_path)
-    assert after == before.replace(f"#### 2026-06-20 | email | {SUMMARY}",
-                                   f"#### 2026-06-20 | email (outbound) | {SUMMARY}")
+    # The header gains (outbound) and one sent-proof line is added; nothing else changes.
+    kept = [ln for ln in text(tmp_path).splitlines() if not ln.startswith("<!-- sent-proof:")]
+    assert kept == before.replace(f"#### {TODAY} | email | {SUMMARY}",
+                                  f"#### {TODAY} | email (outbound) | {SUMMARY}").splitlines()
 
 
 def test_mark_sent_is_idempotent_and_undo_reverts(tmp_path):
@@ -316,7 +389,7 @@ def test_mark_sent_is_idempotent_and_undo_reverts(tmp_path):
     assert c == 0 and r["changed"] is False and text(tmp_path) == once, r
     r, c = mark(tmp_path, "--undo")
     assert c == 0 and r["changed"] is True, r
-    assert headers(tmp_path)[0] == f"#### 2026-06-20 | email | {SUMMARY}"
+    assert headers(tmp_path)[0] == f"#### {TODAY} | email | {SUMMARY}"
     r, c = mark(tmp_path, "--undo")
     assert c == 0 and r["changed"] is False, r
 
@@ -336,25 +409,27 @@ def test_mark_sent_matches_every_field(tmp_path, field):
 def test_mark_sent_ignores_another_contacts_identical_entry(tmp_path):
     drafted(tmp_path)
     p = tmp_path / "data/networking.md"
-    p.write_text(text(tmp_path) + f"### Sam Example\n\n#### 2026-06-20 | email | {SUMMARY}\n\n",
+    p.write_text(text(tmp_path) + f"### Sam Example\n\n#### {TODAY} | email | {SUMMARY}\n\n",
                  encoding="utf-8")
     r, c = mark(tmp_path)
     assert c == 0, r
-    assert headers(tmp_path)[-1] == f"#### 2026-06-20 | email | {SUMMARY}"
+    assert headers(tmp_path)[-1] == f"#### {TODAY} | email | {SUMMARY}"
 
 
 def test_mark_sent_finds_the_entry_in_an_archived_section(tmp_path):
     p = tmp_path / "data/networking.md"
     p.write_text(NETWORKING + f"### [ARCHIVED] Jane Doe — Acme Corp\n\n"
-                 f"#### 2026-06-20 | email | {SUMMARY}\n\n", encoding="utf-8")
-    r, c = mark(tmp_path)
+                 f"#### {TODAY} | email | {SUMMARY}\n\n", encoding="utf-8")
+    # A hand-written entry has no capture marker, so no stored address: only the owner's line
+    # proves it (G74, G75).
+    r, c = mark(tmp_path, tty=FakeTty(f"SENT Jane Doe {TODAY}"))
     assert c == 0 and r["changed"] is True, r
-    assert headers(tmp_path)[0] == f"#### 2026-06-20 | email (outbound) | {SUMMARY}"
+    assert headers(tmp_path)[0] == f"#### {TODAY} | email (outbound) | {SUMMARY}"
 
 
 def test_undo_refuses_an_entry_that_records_a_reply(tmp_path):
     p = tmp_path / "data/networking.md"
-    p.write_text(NETWORKING + f"#### 2026-06-20 | email (two-way) | {SUMMARY}\n\n", encoding="utf-8")
+    p.write_text(NETWORKING + f"#### {TODAY} | email (two-way) | {SUMMARY}\n\n", encoding="utf-8")
     before = text(tmp_path)
     r, c = mark(tmp_path, "--undo")
     assert c != 0 and r["code"] == "direction_conflict", r
@@ -363,7 +438,8 @@ def test_undo_refuses_an_entry_that_records_a_reply(tmp_path):
 
 def test_mark_sent_on_a_missing_file_errors(tmp_path):
     (tmp_path / "data/networking.md").unlink()
-    r, c = mark(tmp_path)
+    r, c = nw(tmp_path, "mark-sent", "Jane Doe", "--date", TODAY, "--type", "email",
+              "--summary", SUMMARY)       # the file is read first, so nothing reaches Gmail
     assert c != 0 and r["status"] == "error", r
 
 
@@ -371,11 +447,11 @@ def test_mark_sent_on_a_missing_file_errors(tmp_path):
 
 def test_link_networking_refuses_a_second_link_directly(tmp_path):
     """The CLI checks first, but the function itself must also refuse: one entry per draft."""
-    cid = dc.capture(DRAFT)
-    dc.link_networking(cid, {"name": "Jane Doe", "date": "2026-06-20", "type": "email",
+    cid = cap()
+    dc.link_networking(cid, {"name": "Jane Doe", "date": TODAY, "type": "email",
                              "summary": "first", "repo_root": str(tmp_path)})
     with pytest.raises(dc.CaptureError, match="already linked"):
-        dc.link_networking(cid, {"name": "Jane Doe", "date": "2026-06-20", "type": "email",
+        dc.link_networking(cid, {"name": "Jane Doe", "date": TODAY, "type": "email",
                                  "summary": "second", "repo_root": str(tmp_path)})
     assert dc.read_meta(cid)["networking"]["summary"] == "first"
 
@@ -385,13 +461,13 @@ def test_not_sent_on_a_never_sent_capture_does_not_need_the_entry(tmp_path):
     cid = drafted(tmp_path)
     p = tmp_path / "data/networking.md"
     p.write_text(text(tmp_path).replace(f"| email | {SUMMARY}", "| email | gone"), encoding="utf-8")
-    assert dc.confirm(cid, "not-sent")["status"] == "not-sent"
+    assert confirm(cid, "not-sent")["status"] == "not-sent"
 
 
 def test_a_link_that_cannot_be_written_writes_no_entry(tmp_path, store):
     """All or nothing (round 5, 9.F2): a capture that cannot be linked leaves no entry, so a
     retry cannot log the draft twice."""
-    cid = dc.capture(DRAFT)
+    cid = cap()
     d = store / cid
     before = text(tmp_path)
     d.chmod(0o500)
@@ -404,11 +480,11 @@ def test_a_link_that_cannot_be_written_writes_no_entry(tmp_path, store):
     assert "networking" not in dc.read_meta(cid)
     r, c = log_draft(tmp_path, cid)
     assert c == 0, r
-    assert headers(tmp_path) == [f"#### 2026-06-20 | email | {SUMMARY}"]
+    assert headers(tmp_path) == [f"#### {TODAY} | email | {SUMMARY}"]
 
 
 def test_a_save_that_fails_unlinks_the_capture_and_a_retry_logs_once(tmp_path):
-    cid = dc.capture(DRAFT)
+    cid = cap()
     data = tmp_path / "data"
     before = text(tmp_path)
     data.chmod(0o500)
@@ -421,15 +497,15 @@ def test_a_save_that_fails_unlinks_the_capture_and_a_retry_logs_once(tmp_path):
     assert "networking" not in dc.read_meta(cid)
     r, c = log_draft(tmp_path, cid)
     assert c == 0, r
-    assert headers(tmp_path) == [f"#### 2026-06-20 | email | {SUMMARY}"]
+    assert headers(tmp_path) == [f"#### {TODAY} | email | {SUMMARY}"]
     assert dc.read_meta(cid)["networking"]["summary"] == SUMMARY
 
 
 def test_a_link_claim_holds_while_the_meta_is_not_yet_written(tmp_path):
     """The race (round 5, 9.F2): a second linker that reads the meta before the first one
     writes it must still be refused. The claim, not the meta key, decides."""
-    cid = dc.capture(DRAFT)
-    link = {"name": "Jane Doe", "date": "2026-06-20", "type": "email", "summary": "first",
+    cid = cap()
+    link = {"name": "Jane Doe", "date": TODAY, "type": "email", "summary": "first",
             "repo_root": str(tmp_path)}
     dc.link_networking(cid, link)
     meta = dc.read_meta(cid)
@@ -440,8 +516,8 @@ def test_a_link_claim_holds_while_the_meta_is_not_yet_written(tmp_path):
 
 
 def test_unlink_releases_the_claim(tmp_path):
-    cid = dc.capture(DRAFT)
-    link = {"name": "Jane Doe", "date": "2026-06-20", "type": "email", "summary": "first",
+    cid = cap()
+    link = {"name": "Jane Doe", "date": TODAY, "type": "email", "summary": "first",
             "repo_root": str(tmp_path)}
     dc.link_networking(cid, link)
     dc.unlink_networking(cid)
@@ -450,17 +526,10 @@ def test_unlink_releases_the_claim(tmp_path):
     assert dc.read_meta(cid)["networking"]["summary"] == "again"
 
 
-@pytest.mark.parametrize("prior,outcome,expect", [
-    (None, "unchanged", "email"),               # the mark is rolled back to plain
-    ("unchanged", "not-sent", "email (outbound)"),  # the undo is rolled back to outbound
-])
-def test_a_capture_write_that_fails_rolls_the_entry_back(tmp_path, monkeypatch, prior, outcome, expect):
+def test_a_capture_write_that_fails_rolls_the_mark_back(tmp_path, monkeypatch):
     """Round 5, 9.F3: confirm marks the entry, then writes the capture. If that write fails,
-    the entry goes back to what it was, so networking and the capture still agree."""
+    the entry goes back to plain, so networking and the capture still agree."""
     cid = drafted(tmp_path)
-    if prior:
-        dc.confirm(cid, prior)
-    status_before = dc.read_meta(cid)["status"]
 
     def boom(directory, meta):
         raise OSError("disk full")
@@ -468,11 +537,34 @@ def test_a_capture_write_that_fails_rolls_the_entry_back(tmp_path, monkeypatch, 
     real = dc._write_meta
     monkeypatch.setattr(dc, "_write_meta", boom)
     with pytest.raises(dc.CaptureError, match="rolled back"):
-        dc.confirm(cid, outcome, force=bool(prior))
+        confirm(cid, "unchanged")
     monkeypatch.setattr(dc, "_write_meta", real)
-    assert headers(tmp_path)[0] == f"#### 2026-06-20 | {expect} | {SUMMARY}"
-    assert dc.read_meta(cid)["status"] == status_before
+    assert headers(tmp_path)[0] == f"#### {TODAY} | email | {SUMMARY}"
+    assert dc.read_meta(cid)["status"] == "opened"
     assert not (dc.store_dir() / cid / "sent.txt").exists()
+
+
+def test_a_capture_write_that_fails_after_a_retraction_says_so_and_can_be_finished(
+        tmp_path, monkeypatch):
+    """A retracted proof's message id cannot prove a send again, so a failed capture write
+    after `not-sent --force` cannot put the entry back to outbound. The tool says the entry is
+    plain and the capture still says sent, and repeating the command finishes it."""
+    cid = drafted(tmp_path)
+    confirm(cid, "unchanged")
+
+    def boom(directory, meta):
+        raise OSError("disk full")
+
+    real = dc._write_meta
+    monkeypatch.setattr(dc, "_write_meta", boom)
+    with pytest.raises(dc.CaptureError, match="retracted") as exc:
+        confirm(cid, "not-sent", force=True)
+    assert f"confirm {cid} not-sent --force" in str(exc.value)
+    monkeypatch.setattr(dc, "_write_meta", real)
+    assert headers(tmp_path)[0] == f"#### {TODAY} | email | {SUMMARY}"
+    assert dc.read_meta(cid)["status"] == "unchanged"
+    assert confirm(cid, "not-sent", force=True)["status"] == "not-sent"
+    assert headers(tmp_path)[0] == f"#### {TODAY} | email | {SUMMARY}"
 
 
 def test_an_edited_confirm_that_fails_leaves_no_sent_file(tmp_path, monkeypatch):
@@ -484,17 +576,17 @@ def test_an_edited_confirm_that_fails_leaves_no_sent_file(tmp_path, monkeypatch)
     real = dc._write_meta
     monkeypatch.setattr(dc, "_write_meta", boom)
     with pytest.raises(dc.CaptureError):
-        dc.confirm(cid, "edited", sent_text=DRAFT.replace("Thanks", "Many thanks"),
+        confirm(cid, "edited", sent_text=DRAFT.replace("Thanks", "Many thanks"),
                    no_lesson="typo only")
     monkeypatch.setattr(dc, "_write_meta", real)
     assert not (dc.store_dir() / cid / "sent.txt").exists()
-    assert headers(tmp_path)[0] == f"#### 2026-06-20 | email | {SUMMARY}"
+    assert headers(tmp_path)[0] == f"#### {TODAY} | email | {SUMMARY}"
 
 
 def test_a_forced_reconfirm_that_fails_keeps_the_earlier_sent_file(tmp_path, monkeypatch):
     cid = drafted(tmp_path)
     first = DRAFT.replace("Thanks", "Many thanks")
-    dc.confirm(cid, "edited", sent_text=first, no_lesson="typo only")
+    confirm(cid, "edited", sent_text=first, no_lesson="typo only")
 
     def boom(directory, meta):
         raise OSError("disk full")
@@ -502,18 +594,17 @@ def test_a_forced_reconfirm_that_fails_keeps_the_earlier_sent_file(tmp_path, mon
     real = dc._write_meta
     monkeypatch.setattr(dc, "_write_meta", boom)
     with pytest.raises(dc.CaptureError):
-        dc.confirm(cid, "unchanged", force=True)
+        confirm(cid, "unchanged", force=True)
     monkeypatch.setattr(dc, "_write_meta", real)
     assert (dc.store_dir() / cid / "sent.txt").read_text(encoding="utf-8") == first
-    assert headers(tmp_path)[0] == f"#### 2026-06-20 | email (outbound) | {SUMMARY}"
+    assert headers(tmp_path)[0] == f"#### {TODAY} | email (outbound) | {SUMMARY}"
 
 
 def test_mark_sent_dry_run_reports_and_writes_nothing(tmp_path):
     drafted(tmp_path)
     before = text(tmp_path)
-    r, c = nw(tmp_path, "--dry-run", "mark-sent", "Jane Doe", "--date", "2026-06-20",
-              "--type", "email", "--summary", SUMMARY)
-    assert c == 0 and r["changed"] is True and r["dry_run"] is True, r
+    r, c = mark(tmp_path, dry_run=True)
+    assert c == 0 and r["changed"] is True, r
     assert r["type"] == "email (outbound)"
     assert text(tmp_path) == before
 
@@ -531,13 +622,13 @@ def test_mark_sent_with_nothing_to_change_leaves_the_file_untouched(tmp_path):
 
 # --- round-5 mutation review (2026-11-04) -----------------------------------------
 
-LINK = {"name": "Jane Doe", "date": "2026-06-20", "type": "email", "summary": "first",
+LINK = {"name": "Jane Doe", "date": TODAY, "type": "email", "summary": "first",
         "repo_root": "/nowhere"}
 
 
 def test_a_link_from_before_the_claim_existed_still_refuses(tmp_path):
     """f47cb99f linked captures with no claim directory. The meta key alone must refuse."""
-    cid = dc.capture(DRAFT)
+    cid = cap()
     dc.link_networking(cid, LINK)
     (dc.store_dir() / cid / dc.CLAIM_NAME).rmdir()
     with pytest.raises(dc.CaptureError, match="already linked to a networking entry"):
@@ -545,7 +636,7 @@ def test_a_link_from_before_the_claim_existed_still_refuses(tmp_path):
 
 
 def test_a_link_whose_meta_cannot_be_written_leaves_no_claim(tmp_path, monkeypatch):
-    cid = dc.capture(DRAFT)
+    cid = cap()
     real = dc._write_meta
 
     def boom(directory, meta):
@@ -561,7 +652,7 @@ def test_a_link_whose_meta_cannot_be_written_leaves_no_claim(tmp_path, monkeypat
 
 
 def test_a_failed_write_on_an_unlinked_capture_reports_rolled_back(tmp_path, monkeypatch):
-    cid = dc.capture(DRAFT)
+    cid = cap()
     real = dc._write_meta
 
     def boom(directory, meta):
@@ -569,7 +660,7 @@ def test_a_failed_write_on_an_unlinked_capture_reports_rolled_back(tmp_path, mon
 
     monkeypatch.setattr(dc, "_write_meta", boom)
     with pytest.raises(dc.CaptureError, match="rolled back"):
-        dc.confirm(cid, "unchanged")
+        confirm(cid, "unchanged")
     monkeypatch.setattr(dc, "_write_meta", real)
     assert dc.read_meta(cid)["status"] == "opened"
 
@@ -582,7 +673,7 @@ def test_a_save_that_fails_without_a_capture_reports_write_failed(tmp_path):
     before = text(tmp_path)
     data.chmod(0o500)
     try:
-        r, c = nw(tmp_path, "log", "Jane Doe", "--date", "2026-06-20", "--type", "email",
+        r, c = nw(tmp_path, "log", "Jane Doe", "--date", TODAY, "--type", "email",
                   "--summary", "plain note", "--direction", "none", "--no-todo")
     finally:
         data.chmod(0o700)
@@ -664,7 +755,7 @@ def test_a_dry_run_does_not_wait_for_the_lock(tmp_path, monkeypatch):
     monkeypatch.setenv("NETWORKING_LOCK_TIMEOUT", "0.2")
     with inbox_lock.file_lock(tmp_path / "data/networking.md"):
         r, c = nw(tmp_path, "--dry-run", "log", "Jane Doe", "--date", "2026-06-19", "--type",
-                  "email", "--summary", "x", "--direction", "out", "--no-todo")
+                  "email", "--summary", "x", "--direction", "none", "--no-todo")
     assert c == 0 and r.get("dry_run") is True, r
 
 

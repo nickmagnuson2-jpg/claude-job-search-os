@@ -1353,9 +1353,7 @@ def test_a_contact_note_without_a_direction_is_refused(tmp_path, dest):
 
 @pytest.mark.parametrize("direction,kind,flipped", [
     ("in", "remember (inbound)", True),
-    ("out", "remember (outbound)", False),
     ("none", "remember", False),
-    ("both", "remember (two-way)", True),
 ])
 def test_the_direction_is_written_into_the_type(tmp_path, direction, kind, flipped):
     write_fixture(tmp_path, "data/networking.md", NETWORKING_MD)
@@ -1369,6 +1367,22 @@ def test_the_direction_is_written_into_the_type(tmp_path, direction, kind, flipp
     assert result.get("outreach_log_updated", False) is flipped
     log = (tmp_path / "data/outreach-log.md").read_text(encoding="utf-8")
     assert ("| Replied |" in log) is flipped
+
+
+@pytest.mark.parametrize("direction", ["out", "both"])
+def test_a_note_that_says_a_message_was_sent_is_refused_without_proof(tmp_path, direction):
+    """G73: /remember's contact_note cannot write (outbound) or (two-way); only record_sent can,
+    on a Gmail match or the owner's line. The call writes nothing, and a held call or an email
+    the user sent is noted with direction none (plain), or `in` for what the contact sent."""
+    write_fixture(tmp_path, "data/networking.md", NETWORKING_MD)
+    write_fixture(tmp_path, "data/outreach-log.md", OUTREACH_MD)
+    before = (tmp_path / "data/networking.md").read_text(encoding="utf-8")
+    result, code = run_apply(
+        "--repo-root", str(tmp_path), "--note", "Jane replied with times",
+        "--destinations", dest_json({"type": "contact_note", "entity": "Jane Doe",
+                                     "direction": direction}))
+    assert code != 0 and result["code"] == "send_unproven", result
+    assert (tmp_path / "data/networking.md").read_text(encoding="utf-8") == before
 
 
 # ---------------------------------------------------------------------------
@@ -1527,17 +1541,19 @@ def test_the_remember_check_stops_at_the_next_contact(tmp_path):
     md = NETWORKING_MD + "### Sam Example — Beta Inc\n\n#### 2026-01-12 | email (inbound) | Sam replied\n\n"
     write_fixture(tmp_path, "data/networking.md", md)
     write_fixture(tmp_path, "data/outreach-log.md", OUTREACH_MD)
-    result, code = _contact_note(tmp_path, "both")
+    result, code = _contact_note(tmp_path, "in")
     assert code == 0 and result["status"] == "ok", result
 
 
-def test_an_outbound_note_after_a_reply_is_not_refused(tmp_path):
+def test_a_plain_note_after_a_reply_is_not_refused_and_an_outbound_one_is_unproven(tmp_path):
     write_fixture(tmp_path, "data/networking.md", NETWORKING_MD.replace(
         "### Jane Doe — Acme Corp\n\n",
         "### Jane Doe — Acme Corp\n\n#### 2026-01-12 | email (inbound) | Jane replied\n\n"))
     write_fixture(tmp_path, "data/outreach-log.md", OUTREACH_MD)
-    result, code = _contact_note(tmp_path, "out", note="Answered Jane")
+    result, code = _contact_note(tmp_path, "none", note="Answered Jane")
     assert code == 0 and result["status"] == "ok", result
+    result, code = _contact_note(tmp_path, "out", note="Answered Jane again")
+    assert code != 0 and result["code"] == "send_unproven", result
 
 
 @pytest.mark.parametrize("value", ["false", "true", 1, "yes"])

@@ -638,6 +638,15 @@ def confirm(capture_id: str, outcome: str, sent_text: str | None = None,
             sent_file.unlink(missing_ok=True)
         else:
             sent_file.write_text(prev_sent, encoding="utf-8")
+        if rollback is False:
+            # The send was retracted. A retracted proof's message id cannot prove a send again
+            # (G73), so the entry is not put back to outbound by this call. Say so, and name the
+            # one command that finishes it: confirm not-sent --force is safe to repeat.
+            raise CaptureError(f"the capture could not be written ({exc}) AFTER the send was "
+                               f"retracted in data/networking.md, so the entry is plain and the "
+                               f"capture still says sent. Run `draft_capture.py confirm "
+                               f"{capture_id} not-sent --force` again to finish; to keep it as "
+                               f"sent, confirm it again with proof")
         if rollback is not None:
             _record_networking(capture_id, link, outcome, undo=rollback,
                                service=service, tty=tty)

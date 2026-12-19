@@ -23,11 +23,13 @@ from __future__ import annotations
 
 import hashlib
 import re
+import sys
 from datetime import datetime, timedelta, timezone
 from email.utils import getaddresses
 from pathlib import Path
 
-import sent_artifact_check
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # importable as tools.sent_check too
+import sent_artifact_check  # noqa: E402
 
 TOOLS_DIR = Path(__file__).resolve().parent
 RECIPIENT_HEADERS = ("To", "Cc", "Bcc")

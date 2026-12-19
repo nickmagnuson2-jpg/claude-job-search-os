@@ -103,7 +103,10 @@ def test_main_refuses_opens_nothing_and_keeps_the_draft(root, tmp_path, monkeypa
     monkeypatch.setattr(od, "INTRODUCERS_FILE", str(intro))
     opened = []
     monkeypatch.setattr(od.webbrowser, "open", opened.append)
-    monkeypatch.setattr(od, "record_draft", lambda: opened.append("recorded"))
+    monkeypatch.setattr(od, "classify", lambda path, to, cc, subject: {
+        "form": "B", "contact": None, "channel": "email", "stored_to": None,
+        "mode": od.draft_mode(to, cc, subject)})  # these tests check the open modes, not the forms
+    monkeypatch.setattr(od, "record_draft", lambda *a, **k: opened.append("recorded"))
     with pytest.raises(SystemExit) as e:
         od.main()
     assert e.value.code == 2

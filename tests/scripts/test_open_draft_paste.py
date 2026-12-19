@@ -58,7 +58,10 @@ def run_main(tmp_path, monkeypatch):
         monkeypatch.setattr(od, "DRAFT_FILE", str(draft))
         monkeypatch.setattr(od.webbrowser, "open", seen["opened"].append)
         monkeypatch.setattr(od, "copy_text_to_clipboard", lambda body: copied)
-        monkeypatch.setattr(od, "record_draft", lambda: seen.__setitem__("recorded", 1))
+        monkeypatch.setattr(od, "classify", lambda path, to, cc, subject: {
+        "form": "B", "contact": None, "channel": "email", "stored_to": None,
+        "mode": od.draft_mode(to, cc, subject)})  # these tests check the open modes, not the forms
+        monkeypatch.setattr(od, "record_draft", lambda *a, **k: seen.__setitem__("recorded", 1))
         monkeypatch.setattr(od, "consume_draft", lambda: seen.__setitem__("consumed", 1))
         od.main()
         return seen

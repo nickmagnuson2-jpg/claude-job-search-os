@@ -339,6 +339,9 @@ def opener(tmp_path, monkeypatch):
     opened = []
     monkeypatch.setattr(mod.webbrowser, "open", lambda url: opened.append(url))
     monkeypatch.setattr(mod, "copy_text_to_clipboard", lambda text: True)
+    monkeypatch.setattr(mod, "classify", lambda path, to, cc, subject: {
+        "form": "B", "contact": None, "channel": "email", "stored_to": None,
+        "mode": mod.draft_mode(to, cc, subject)})  # these tests check the open modes, not the forms
     mod.opened_urls, mod.staging = opened, staging
     return mod
 

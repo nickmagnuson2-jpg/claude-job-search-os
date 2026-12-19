@@ -165,12 +165,30 @@ def test_writer_flips_exactly_when_day_check_counts_a_reply(tmp_path, kind, summ
         pytest.skip("the writer refuses a type that contradicts --direction")
     write_fixture(tmp_path, "data/networking.md", NETWORKING)
     write_fixture(tmp_path, "data/outreach-log.md", OUTREACH)
-    r = subprocess.run(
-        [sys.executable, str(TOOLS_DIR / "networking_write.py"), "--repo-root", str(tmp_path),
-         "log", "Jane Doe", "--date", "2026-06-19", "--type", kind, "--summary", summary,
-         "--direction", direction, "--no-todo"],
-        capture_output=True, text=True, encoding="utf-8",
-        env={**os.environ, "PYTHONIOENCODING": "utf-8"}, cwd=str(REPO_ROOT))
+    argv = [sys.executable, str(TOOLS_DIR / "networking_write.py"), "--repo-root", str(tmp_path),
+            "log", "Jane Doe", "--date", "2026-06-19", "--type", kind, "--summary", summary,
+            "--direction", direction, "--no-todo"]
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    if direction in ("out", "both"):
+        # G73: a log writes no send. The writer refuses and flips nothing; the entry a proven
+        # send leaves (written here as record_sent writes it) is what day_check counts.
+        before = (tmp_path / "data/networking.md").read_text(encoding="utf-8")
+        r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", env=env,
+                           cwd=str(REPO_ROOT))
+        assert r.returncode != 0 and json.loads(r.stdout)["code"] == "send_unproven"
+        assert (tmp_path / "data/networking.md").read_text(encoding="utf-8") == before
+        suffix = {"out": "outbound", "both": "two-way"}[direction]
+        base = rc.base_type(kind)
+        (tmp_path / "data/networking.md").write_text(before.replace(
+            "### Jane Doe — Acme Corp\n\n", "### Jane Doe — Acme Corp\n\n"
+            f"#### 2026-06-19 | {base} ({suffix}) | {summary}\n\n**Follow-up:** —\n\n", 1),
+            encoding="utf-8")
+        events = dc.networking_events(
+            (tmp_path / "data/networking.md").read_text(encoding="utf-8"))
+        assert len(events) == 1 and events[0]["direction"] == want, (summary, events)
+        return
+    r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", env=env,
+                       cwd=str(REPO_ROOT))
     assert r.returncode == 0, r.stderr
     flipped = json.loads(r.stdout)["outreach_log_updated"]
     events = dc.networking_events((tmp_path / "data/networking.md").read_text(encoding="utf-8"))
