@@ -156,10 +156,10 @@ def test_todo_schema_drift_is_reported_not_zeroed(tmp_path):
 
 
 def test_same_person_needs_a_word_prefix():
-    assert dc.same_person("Sam", "Sam Example") and dc.same_person("Sam Example", "sam")
-    assert not dc.same_person("Sam", "Samantha Example")
-    assert not dc.same_person("", "Sam")
-    assert dc.count_people(["Sam", "Sam Example", "Lee"]) == 2
+    from outreach_sends import same_person
+    assert same_person("Sam", "Sam Example") and same_person("Sam Example", "sam")
+    assert not same_person("Sam", "Samantha Example")
+    assert not same_person("", "Sam")
 
 
 def test_the_cli_writes_nothing_and_prints_json(tmp_path):
@@ -221,7 +221,8 @@ def test_target_rows_outside_the_table_or_without_a_target_are_ignored(tmp_path)
 
 
 def test_same_person_is_strictly_boolean():
-    assert dc.same_person("", "Sam") is False
+    from outreach_sends import same_person
+    assert same_person("", "Sam") is False
 
 
 def test_text_shows_unknown_for_a_null_and_no_error_line_when_complete(tmp_path):

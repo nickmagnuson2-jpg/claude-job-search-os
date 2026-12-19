@@ -1,5 +1,6 @@
 """Tests for tools/outreach_pending.py"""
 import textwrap
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -99,7 +100,8 @@ def test_outside_lookback_excluded(tmp_path):
         | Date | Type | Channel | Name | Company | Subject | Status |
         |------|------|---------|------|---------|---------|--------|
         | 2025-12-01 | cold-outreach | email | Old Contact | OldCo | Old msg | No reply |
-        | 2026-02-25 | cold-outreach | email | New Contact | NewCo | New msg | Drafted |
+        | 2026-02-25 | cold-outreach | email | New Contact | NewCo | New msg | Sent |
+        | 2026-02-25 | cold-outreach | email | Draft Contact | NewCo | Not sent | Drafted |
     """)
 
     result = run_script("outreach_pending.py",
@@ -107,7 +109,9 @@ def test_outside_lookback_excluded(tmp_path):
                         "--lookback-days", "30",
                         "--repo-root", str(tmp_path))
 
-    assert result["recent_outreach"]["sent"] == 1  # Only new contact within 30 days
+    # Only the new contact: the old row is outside the window, and a Drafted row was never
+    # sent (outreach_sends, Q281 a; before 2026-12-17 this tool counted it as sent).
+    assert result["recent_outreach"]["sent"] == 1
 
 
 def test_cross_reference_networking_reply(tmp_path):
@@ -159,7 +163,7 @@ def test_cross_reference_tolerates_name_and_company_drift(tmp_path):
     """Surname-suffix and company-parenthetical drift between the two files still
     reconciles; a same-first-name contact at a different company does not.
 
-    Pins both halves of reconcile_key (first name + first company token): an
+    Pins both halves of outreach_sends.same_contact (first name + the one company matcher): an
     exact-match key leaves the drifted contact stuck in awaiting_response, and a
     first-name-only key wrongly clears the other contact.
     """
@@ -497,13 +501,12 @@ def _op_log(*rows):
 def test_parse_networking_interactions_ignores_entries_before_any_heading():
     from datetime import date
     text = "#### 2026-02-01 | email (inbound) | orphan\n### Ann Example — Acme\n#### 2026-02-03 | email (inbound) | x\n"
-    assert _op.parse_networking_interactions(text) == {
-        _op.reconcile_key("Ann Example", "Acme"): date(2026, 2, 3)}
+    assert _op.parse_networking_interactions(text).latest("Ann Example", "Acme") == date(2026, 2, 3)
 
 
 def test_parse_networking_interactions_skips_an_impossible_date():
     text = "### Ann Example — Acme\n#### 2026-13-40 | email | bad\n"
-    assert _op.parse_networking_interactions(text) == {}
+    assert len(_op.parse_networking_interactions(text)) == 0
 
 
 def test_is_closed_stage_delegates_to_the_shared_classifier():
@@ -522,7 +525,7 @@ def test_rows_older_than_the_lookback_are_not_counted():
     from datetime import date
     out = _op.parse_outreach_log(_op_log(
         "| 2026-01-01 | cold | email | Old Contact | Acme | Hi | Sent |",
-        "| 2026-02-20 | cold | email | New Contact | Beta | Hi | Sent |"), date(2026, 2, 28), 30, 7, {}, {})
+        "| 2026-02-20 | cold | email | New Contact | Beta | Hi | Sent |"), date(2026, 2, 28), 30, 7, _op.ReplyIndex([]), {})
     assert out["recent_outreach"]["sent"] == 1
     assert [e["name"] for e in out["awaiting_response_overdue"]] == ["New Contact"]
 
@@ -530,7 +533,7 @@ def test_rows_older_than_the_lookback_are_not_counted():
 def test_an_unknown_status_is_counted_sent_and_nothing_else():
     from datetime import date
     out = _op.parse_outreach_log(_op_log("| 2026-02-01 | cold | email | Ann Example | Acme | Hi | Bounced |"),
-                                 date(2026, 2, 28), 30, 7, {}, {})
+                                 date(2026, 2, 28), 30, 7, _op.ReplyIndex([]), {})
     assert out["recent_outreach"]["sent"] == 1 and out["recent_outreach"]["no_reply"] == 0
     assert out["awaiting_response"] == [] and out["awaiting_response_overdue"] == []
 
@@ -542,7 +545,7 @@ def test_no_reply_rows_split_by_threshold_and_sort_most_overdue_first():
         "| 2026-02-27 | cold | email | Fresh Two | Beta | Hi | No reply |",
         "| 2026-02-25 | cold | email | Fresh Three | Gamma | Hi | No reply |",
         "| 2026-02-10 | cold | email | Stale One | Delta | Hi | No reply |",
-        "| 2026-02-01 | cold | email | Stale Two | Echo | Hi | No reply |"), date(2026, 2, 28), 30, 7, {}, {})
+        "| 2026-02-01 | cold | email | Stale Two | Echo | Hi | No reply |"), date(2026, 2, 28), 30, 7, _op.ReplyIndex([]), {})
     assert [e["name"] for e in out["awaiting_response"]] == ["Fresh Three", "Fresh One", "Fresh Two"]
     assert [e["name"] for e in out["awaiting_response_overdue"]] == ["Stale Two", "Stale One"]
     assert out["recent_outreach"]["no_reply"] == 5
@@ -554,7 +557,7 @@ def test_sent_rows_under_the_threshold_are_not_overdue_and_overdue_sorts_most_fi
         "| 2026-02-27 | cold | email | Fresh One | Acme | Hi | Sent |",
         "| 2026-02-10 | cold | email | Stale One | Beta | Hi | Sent |",
         "| 2026-02-01 | cold | email | Stale Two | Gamma | Hi | Sent |",
-        "| 2026-02-15 | cold | email | Stale Three | Delta | Hi | Sent |"), date(2026, 2, 28), 30, 7, {}, {})
+        "| 2026-02-15 | cold | email | Stale Three | Delta | Hi | Sent |"), date(2026, 2, 28), 30, 7, _op.ReplyIndex([]), {})
     assert [e["name"] for e in out["awaiting_response_overdue"]] == ["Stale Two", "Stale One", "Stale Three"]
     assert out["awaiting_response"] == []
 
@@ -563,7 +566,7 @@ def test_a_row_with_an_impossible_date_is_skipped_not_given_the_previous_date():
     from datetime import date
     out = _op.parse_outreach_log(_op_log(
         "| 2026-02-20 | cold | email | Ann Example | Acme | Hi | Sent |",
-        "| 2026-13-40 | cold | email | Bad Date | Beta | Hi | Sent |"), date(2026, 2, 28), 30, 7, {}, {})
+        "| 2026-13-40 | cold | email | Bad Date | Beta | Hi | Sent |"), date(2026, 2, 28), 30, 7, _op.ReplyIndex([]), {})
     assert out["recent_outreach"]["sent"] == 1
     assert [e["name"] for e in out["awaiting_response_overdue"]] == ["Ann Example"]
 
@@ -597,7 +600,7 @@ def test_delivered_row_is_awaiting_when_no_reply(tmp_path):
                                    "email-sent", "email (outbound)", "linkedin (outbound)"])
 def test_an_entry_not_recorded_as_a_reply_does_not_count(etype):
     text = f"### Ann Example — Acme\n#### 2026-02-03 | {etype} | something\n"
-    assert _op.parse_networking_interactions(text) == {}
+    assert len(_op.parse_networking_interactions(text)) == 0
 
 
 @pytest.mark.parametrize("etype", ["email (inbound)", "linkedin (two-way)", "inbound",
@@ -605,16 +608,14 @@ def test_an_entry_not_recorded_as_a_reply_does_not_count(etype):
 def test_a_recorded_reply_counts(etype):
     from datetime import date
     text = f"### Ann Example — Acme\n#### 2026-02-03 | {etype} | they wrote back\n"
-    assert _op.parse_networking_interactions(text) == {
-        _op.reconcile_key("Ann Example", "Acme"): date(2026, 2, 3)}
+    assert _op.parse_networking_interactions(text).latest("Ann Example", "Acme") == date(2026, 2, 3)
 
 
 def test_later_non_replies_neither_erase_nor_advance_the_reply_date():
     from datetime import date
     text = ("### Ann Example — Acme\n#### 2026-02-03 | email (inbound) | reply\n"
             "#### 2026-02-09 | email (outbound) | my nudge\n#### 2026-02-10 | email | draft\n")
-    assert _op.parse_networking_interactions(text) == {
-        _op.reconcile_key("Ann Example", "Acme"): date(2026, 2, 3)}
+    assert _op.parse_networking_interactions(text).latest("Ann Example", "Acme") == date(2026, 2, 3)
 
 
 @pytest.mark.parametrize("later", ["email (outbound) | Bumped my coffee ask",
@@ -642,3 +643,47 @@ def test_my_own_later_message_does_not_turn_sent_into_replied(tmp_path, later):
     awaiting = ([e["name"] for e in result["awaiting_response"]] +
                 [e["name"] for e in result["awaiting_response_overdue"]])
     assert "Sam Carter" in awaiting
+
+
+def test_a_send_status_with_a_note_is_upgraded_by_a_later_reply(tmp_path):
+    """5.F1: outreach_pending reads "Sent 11:39 AM + resume" as unresolved, as replied() does."""
+    write_fixture(tmp_path, "data/outreach-log.md", """\
+        | Date | Type | Channel | Name | Company | Subject | Status |
+        |------|------|---------|------|---------|---------|--------|
+        | 2026-04-07 | cold-outreach | text | Sam Carter | Harbor Bikes | Coffee ask | Sent 11:39 AM + resume attached |
+    """)
+    write_fixture(tmp_path, "data/networking.md", """\
+        ### Sam Carter — Harbor Bikes
+
+        #### 2026-04-14 | text (inbound) | replied
+
+        #### 2026-04-07 | text (outbound) | first text
+    """)
+    result = run_script("outreach_pending.py", "--target-date", "2026-04-14",
+                        "--days-threshold-overdue", "5", "--repo-root", str(tmp_path))
+    assert result["recent_outreach"]["replied"] == 1
+
+
+def test_a_reply_under_an_archived_section_is_keyed_like_its_send():
+    """6.F2: "### [ARCHIVED] Ann Lo — Iota" keys as ann|iota, not [archived]|iota."""
+    net = "### [ARCHIVED] Ann Lo — Iota\n\n#### 2026-01-08 | email (inbound) | hi\n"
+    assert _op.parse_networking_interactions(net).latest("Ann Lo", "Iota") == date(2026, 1, 8)
+
+
+def test_a_noted_resolved_status_lands_in_its_bucket(tmp_path):
+    write_fixture(tmp_path, "data/outreach-log.md", """\
+        # Outreach Log
+
+        | Date | Type | Channel | Name | Company | Subject | Status |
+        |------|------|---------|------|---------|---------|--------|
+        | 2026-02-10 | cold-outreach | email | Jane Doe | Acme | Hello | Replied, call set |
+        | 2026-02-10 | cold-outreach | email | Sam Roe | Beta | Hello | No reply, closed |
+        | 2026-02-10 | cold-outreach | email | Kim Poe | Gamma | Hello | Closed, thanks |
+    """)
+    result = run_script("outreach_pending.py", "--target-date", "2026-02-26",
+                        "--repo-root", str(tmp_path))
+    r = result["recent_outreach"]
+    assert (r["replied"], r["sent"]) == (1, 3)
+    assert result["awaiting_response"] == []
+    assert [e["name"] for e in result["awaiting_response_overdue"]] == ["Sam Roe"]
+    assert r["no_reply"] == 1 and r["closed"] == 1 and r["sanity_warnings"] == []

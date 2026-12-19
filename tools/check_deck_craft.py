@@ -117,7 +117,7 @@ class Result:
 
 
 class Node:
-    __slots__ = ("tag", "attrs", "children", "parent", "text")
+    __slots__ = ("tag", "attrs", "children", "parent", "text", "seq")
 
     def __init__(self, tag, attrs, parent=None):
         self.tag = tag
@@ -125,6 +125,17 @@ class Node:
         self.children = []
         self.parent = parent
         self.text = ""
+        # Text runs and child nodes in document order. all_text() puts a node's own
+        # text before ALL of its children, so "<li><b>$120K a year</b> ($10K a
+        # month)</li>" reads "($10K a month) $120K a year": fine for a token count,
+        # wrong for B12/C16/E11, which ask what LEADS and what sits in brackets.
+        self.seq = []
+
+    def ordered_text(self):
+        out = []
+        for part in self.seq:
+            out.append(part if isinstance(part, str) else part.ordered_text())
+        return re.sub(r"\s+", " ", " ".join(t for t in out if t)).strip()
 
     def classes(self):
         return (self.attrs.get("class") or "").lower().split()
@@ -164,6 +175,7 @@ class DeckParser(HTMLParser):
         a = {k.lower(): (v or "") for k, v in attrs}
         node = Node(tag.lower(), a, self.cur)
         self.cur.children.append(node)
+        self.cur.seq.append(node)
         if tag.lower() == "style":
             self._in_style = True
         if tag.lower() not in VOID:
@@ -171,7 +183,9 @@ class DeckParser(HTMLParser):
 
     def handle_startendtag(self, tag, attrs):
         a = {k.lower(): (v or "") for k, v in attrs}
-        self.cur.children.append(Node(tag.lower(), a, self.cur))
+        node = Node(tag.lower(), a, self.cur)
+        self.cur.children.append(node)
+        self.cur.seq.append(node)
 
     def handle_endtag(self, tag):
         tag = tag.lower()
@@ -190,6 +204,7 @@ class DeckParser(HTMLParser):
             self.style_blocks.append(data)
         elif data.strip():
             self.cur.text = (self.cur.text + " " + data.strip()).strip()
+            self.cur.seq.append(data.strip())
 
 
 # --------------------------------------------------------------------------
@@ -206,11 +221,27 @@ def _find(scope, kind):
     return [n for n in scope.walk() if _is(n, kind)]
 
 
+def _is_logo(node, slide):
+    """A logo is an svg whose own class, or an ancestor's class inside the page, names
+    a logo, or whose <use> points at a logo symbol. Origin: a deck carried a logo svg on
+    most pages, so A8 and C7 failed on pages with zero real charts on them."""
+    n = node
+    while n is not None and n is not slide:
+        if any("logo" in c for c in n.classes()):
+            return True
+        n = n.parent
+    return any(c.tag == "use" and "logo" in ((c.attrs.get("href") or "")
+                                             + (c.attrs.get("xlink:href") or "")).lower()
+               for c in node.walk())
+
+
 def _charts(slide):
     """A chart is an <svg>, or an element the author marked as one. A bare <table>
-    is NOT a chart: C7 is about charts, and C12 already says every page is a table."""
+    is NOT a chart: C7 is about charts, and C12 already says every page is a table.
+    A logo svg is not a chart either (see _is_logo)."""
     return [n for n in slide.walk()
-            if n.tag == "svg" or "chart" in " ".join(n.classes())]
+            if (n.tag == "svg" and not _is_logo(n, slide))
+            or "chart" in " ".join(n.classes())]
 
 
 def _tables(slide):
@@ -932,6 +963,505 @@ def check_f15(deck_path, frame_ctx):
 # driver
 # --------------------------------------------------------------------------
 
+# --------------------------------------------------------------------------
+# B12, B13, C16, E11: reader defects a person caught on a real deck (added 2026-12-14)
+#
+# Each one was caught by a person after automated review passed (the like-for-like
+# audit in the analysis-method workstream).
+# Every phrase list and threshold below lives HERE ONCE; framework/deck-rubric.md
+# cites the rule id and never copies a list.
+# --------------------------------------------------------------------------
+
+def _ledes(slide):
+    """The page's lede text, in document order. Nested lede elements count once."""
+    out = []
+    for n in _find(slide, "lede"):
+        anc, nested = n.parent, False
+        while anc is not None and anc is not slide:
+            if _is(anc, "lede"):
+                nested = True
+                break
+            anc = anc.parent
+        if not nested:
+            t = n.ordered_text()
+            if t:
+                out.append(t)
+    return out
+
+
+def _page_text(slide):
+    return slide.ordered_text()
+
+
+# B12. A title is a claim: a subject and a verb stating a finding (A1; no ending
+# punctuation needed). Detection is a CLOSED verb list plus its regular forms, never
+# a suffix rule: "accounts", "checks" and "costs" are nouns on most pages, and a
+# suffix rule would pass every noun-phrase title that ends in a plural. The list can
+# miss a verb (a false FAIL, seen at once on the page and fixed by adding the verb
+# here); it cannot invent one.
+_VERB_BASES = """
+add affect allow apply arrive ask beat become begin book bring build buy call carry cause
+diagnose rank
+change choose clear close collect come compare cost cover create cut decide decline
+depend deliver double drive drop earn end exceed expand explain fail fall find finish
+fix follow gain get give go grow halve happen have help hold improve increase keep
+know land lead lift lose lower make matter mean meet miss move need offer open
+outperform outpace overtake own pass pay pick plan price produce prove pull push
+put raise reach read recover reduce remain replace require rest return rise run save
+say scale see sell send set shift show shrink sit slow solve spend split stall start
+stay stop suggest take test tie track trail trigger turn use vary want win work write
+""".split()
+_IRREGULAR = """
+is are was were be been being am will would can could should must may might shall
+has had does did done isn't aren't wasn't weren't won't can't doesn't didn't
+began begun bought brought built came chose chosen cut drove driven fell fallen
+found gave given got gone grew grown held kept knew known led lost made meant met
+paid put ran rose risen said saw seen sold sent set shrank sat spent split stood
+took taken wrote written won
+""".split()
+
+
+def _verb_forms():
+    forms = set(_IRREGULAR)
+    for b in _VERB_BASES:
+        forms.add(b)
+        if b.endswith("y") and b[-2:-1] not in "aeiou":
+            forms.update({b[:-1] + "ies", b[:-1] + "ied"})
+        elif b.endswith(("s", "sh", "ch", "x", "z", "o")):
+            forms.update({b + "es", b + "ed"})
+        else:
+            forms.add(b + "s")
+            forms.add(b + "d" if b.endswith("e") else b + "ed")
+        if b.endswith("e"):
+            forms.add(b[:-1] + "ing")
+        else:
+            forms.add(b + "ing")
+    return frozenset(forms)
+
+
+VERB_FORMS = _verb_forms()
+# A finding needs a finite verb. An -ing form alone ("Raising uptime on Line C") is a
+# topic, so it does not count; a base that ends in -ing ("bring") still does.
+FINITE_VERBS = frozenset(w for w in VERB_FORMS
+                         if not w.endswith("ing") or w in _VERB_BASES) - {"being"}
+# A title that opens on one of these is a yes/no question ("Should the plant add a
+# shift"), not a finding.
+QUESTION_OPENERS = frozenset("""is are was were do does did can could should will would
+has have had may might must shall""".split())
+# A title that only names a section is a divider, not a page that owes a claim.
+DIVIDER_TITLES = frozenset({"appendix", "backup", "agenda", "contents", "questions",
+                            "thank you", "q&a", "next steps", "annex"})
+# A title that opens on one of these asks a question or names a topic ("What happens
+# if the supplier slips", "How fast the line can grow"); it states no finding.
+TOPIC_OPENERS = frozenset({"what", "why", "how", "which", "who", "where", "when",
+                           "whether"})
+_WORD_RE = re.compile(r"[a-z]+(?:'[a-z]+)?")
+_COPULA = frozenset({"is", "are", "was", "were"})
+_SUBORDINATORS = frozenset({"if", "when", "whether", "unless", "once"})
+
+
+def _pseudo_cleft(words):
+    """'What the line needs is X' is a claim; 'What happens if X slips' is a
+    topic. The claim has a copula in its main clause, after the wh-word's own clause
+    starts and before any subordinate clause ('if', 'when') opens; a copula straight
+    after the wh-word ('What is the plan') is a question."""
+    for w in words[2:]:
+        if w in _SUBORDINATORS:
+            return False
+        if w in _COPULA:
+            return True
+    return False
+
+
+def check_b12(slides):
+    """Each lede is a claim: a subject, then a finite verb; it does not open on a
+    question word. The first word is the subject's place, so a verb there with no
+    verb after it is a label ("Plan for the next quarter"), not a finding. A word
+    that is both noun and verb later in the title ("shift") still counts as a verb:
+    the list can miss a label, it cannot invent one."""
+    seen, bad = 0, []
+    for i, s in enumerate(slides, 1):
+        for lede in _ledes(s):
+            if lede.strip().lower() in DIVIDER_TITLES:
+                continue
+            seen += 1
+            words = _WORD_RE.findall(lede.lower())
+            if words and words[0] in TOPIC_OPENERS and not _pseudo_cleft(words):
+                bad.append("page " + str(i) + ": opens on '" + words[0]
+                           + "', a topic, not a finding: " + lede)
+            elif words and words[0] in QUESTION_OPENERS:
+                bad.append("page " + str(i) + ": opens on '" + words[0]
+                           + "', a question, not a finding: " + lede)
+            elif not any(w in FINITE_VERBS for w in words[1:]):
+                bad.append("page " + str(i) + ": no verb, a label, not a claim: " + lede)
+    if not seen:
+        return Result("B12", CANNOT_RUN, "no lede on any page (looked for class in "
+                      + str(CONVENTION["lede"]) + "), so no title could be read")
+    if bad:
+        return Result("B12", FAIL, str(len(bad)) + " of " + str(seen)
+                      + " titles state no finding", bad)
+    return Result("B12", PASS, "all " + str(seen) + " titles carry a verb and a finding")
+
+
+# B13. Phrases that mark machine-written text. A person reads them as filler and
+# discounts the page. Matched on whole words, case-insensitive, over the rendered
+# text of every page. Rows the owner has banned on writes (tools/check_banned_phrase.py
+# tables, rubric E10) are read from THAT module's loaders, never copied here.
+AI_TELL_PHRASES = (
+    "delve", "delves", "it's worth noting", "it is worth noting", "worth noting that",
+    "in today's", "ever-evolving", "ever-changing", "fast-paced world", "tapestry",
+    "testament to", "seamless", "seamlessly", "game-changer", "game changer",
+    "unlock", "unlocks", "unlocking", "unleash", "supercharge", "holistic",
+    "synergy", "synergies", "paradigm", "cutting-edge", "best-in-class",
+    # Not "robust": "the estimate is robust to the discount rate" is the
+    # sensitivity-analysis sense, and decks use it that way.
+    "world-class", "leverage", "leverages", "leveraging", "empower",
+    "empowers", "elevate", "elevates", "streamline", "streamlines", "transformative",
+    "pivotal", "crucial", "navigate the", "navigating the", "landscape",
+    "deep dive", "at the end of the day", "move the needle", "moving the needle",
+    "furthermore", "moreover", "in conclusion",
+    "in summary", "key insight", "actionable insights", "harness", "harnessing",
+)
+# The contrast frame counts only in its full form: "we do not only sell parts"
+# and "fixes, not just finds" are plain English; "not only X, but Y" is the tell.
+AI_TELL_FRAMES = (r"not (?:only|just)\b[^.;:]{1,80}?,?\s+but\b",)
+_AI_TELL_RES = tuple((p, re.compile(r"(?<![\w-])" + re.escape(p) + r"(?![\w-])",
+                                    re.IGNORECASE)) for p in AI_TELL_PHRASES) + tuple(
+    (f, re.compile(r"(?<![\w-])" + f, re.IGNORECASE)) for f in AI_TELL_FRAMES)
+
+
+def _banned_rows():
+    """Rows from the banned-phrase tables, through that hook's own loaders. A missing
+    or malformed table is reported, never treated as 'no rows'."""
+    try:
+        import check_banned_phrase as cbp
+    except Exception as e:  # the hook module is optional to this gate
+        return [], "banned-phrase tables not loaded (" + e.__class__.__name__ + ")"
+    rows, notes = [], []
+    for name, loader in (("shipped", lambda: cbp.load_table(cbp.TABLE_PATH,
+                                                             allow_empty=True)),
+                         ("private", cbp.load_private_table),
+                         ("user", cbp.load_user_table)):
+        try:
+            rows.extend((pat, name) for pat, *_ in loader())
+        except Exception as e:
+            notes.append(name + " table unreadable (" + e.__class__.__name__ + ")")
+    return rows, "; ".join(notes)
+
+
+def check_b13(slides, banned_rows=None):
+    if banned_rows is None:
+        banned_rows, note = _banned_rows()
+    else:
+        note = ""
+    hits = []
+    for i, s in enumerate(slides, 1):
+        text = _page_text(s)
+        for phrase, rx in _AI_TELL_RES:
+            for m in rx.finditer(text):
+                hits.append("page " + str(i) + ": '" + m.group(0) + "' (AI-tell list)")
+        for pat, table in banned_rows:
+            for m in pat.finditer(text):
+                hits.append("page " + str(i) + ": '" + m.group(0) + "' (" + table
+                            + " banned-phrase table)")
+    tail = (" [" + note + "]") if note else ""
+    if hits:
+        return Result("B13", FAIL, str(len(hits)) + " machine-writing phrase(s) in the "
+                      "rendered text" + tail, hits)
+    return Result("B13", PASS, "no AI-tell or banned phrase on " + str(len(slides))
+                  + " pages (" + str(len(AI_TELL_PHRASES)) + " list phrases, "
+                  + str(len(banned_rows)) + " table rows)" + tail)
+
+
+# C16. Like for like: two numbers a reader compares share their basis. Four axes are
+# mechanical; the denominator and volume-basis axes need to know WHAT a number
+# counts, so they are delegated (listed under needs_semantics), not guessed.
+#   time      one time unit leads; the other may follow only in brackets
+#   rounding  one value per quantity: two integers >= ROUNDING_MIN within
+#             ROUNDING_TOL of each other are one quantity printed two ways
+#   threshold thresholds sit in one unit: a rate threshold and a money-per-unit
+#             threshold in one deck make the reader compare across units
+#   average   a non-integer count ("2.5 visits") says it is an average
+ROUNDING_MIN = 100
+ROUNDING_TOL = 0.005
+_TIME_UNITS = {"month": "month", "mo": "month", "year": "year", "yr": "year",
+               "week": "week", "wk": "week", "quarter": "quarter", "day": "day",
+               "monthly": "month", "yearly": "year", "annually": "year",
+               "weekly": "week", "quarterly": "quarter", "daily": "day"}
+# One definition of "per unit of time" for dollars and counts: "a month", "per yr",
+# "/mo", or the adverb "monthly". The unit word is the last group of each pattern.
+_UNIT_WORDS = "month|mo|year|yr|week|wk|quarter|day"
+_UNIT_ADVERBS = "monthly|yearly|annually|weekly|quarterly|daily"
+_PER_TIME = (r"(?:\s*(?:,\s*)?(?:a|an|per|each|/)\s*(?=(?:" + _UNIT_WORDS + r")\b)"
+             r"|\s+(?=(?:" + _UNIT_ADVERBS + r")\b))"
+             r"(" + _UNIT_WORDS + "|" + _UNIT_ADVERBS + r")\b")
+_MONEY = r"\$\d[\d,]*(?:\.\d+)?\s?[KMB]?"
+_MONEY_TIME_RE = re.compile(
+    r"(" + _MONEY + r"(?:\s*(?:to|-|–)\s*\$?\d[\d,]*(?:\.\d+)?\s?[KMB]?)?|\$[KMB]\b)"
+    + _PER_TIME, re.IGNORECASE)
+# Not after a letter: "L867" and "v6" are references and versions, not quantities.
+_INT_RE = re.compile(
+    r"(?<![\$\d.,A-Za-z])(\d{1,3}(?:,\d{3})+|\d{3,})(?![\d.,]*\d)(?!\s?[%KMBkx])")
+_YEAR_RE = re.compile(r"^(19|20)\d\d$")
+_THRESH_RE = re.compile(
+    r"\b(?:pass(?:es)?|exceeds?|above|below|under|over|more than|less than|at least|"
+    r"at most|falls? below|rises? above|switch(?:es)?\b[^.;]{0,30}?\b(?:if|when|once))"
+    # The article is lowercase only: "under C 9" names Option C, it is not "under a 9".
+    r"\s+(?-i:an?\s+|the\s+)?(?:average\s+of\s+)?"
+    r"(\$?\d[\d,]*(?:\.\d+)?%?(?:\s?[KMB]\b)?(?:\s+(?:per|an?|each)\s+[a-z]+)?)",
+    re.IGNORECASE)
+_AVG_WORDS = ("average", "avg", "mean", "median", "typical")
+# Words after a decimal that are a measure or a unit, not a count of things.
+_NOT_COUNT = frozenset("""points pts pp percent percentage times x years months weeks
+days hours minutes seconds mins secs hrs miles km kg lbs stars degrees ratio
+across plus versus was is has does this its as us thus less unless yes his always
+perhaps besides towards whereas""".split())
+_DEC_COUNT_RE = re.compile(
+    r"(?<![\$\d.,A-Za-z−-])(\d+\.\d+)\s+(?:(?:per|an?|each)\s+([a-z]+)|([a-z]+s))\b",
+    re.IGNORECASE)
+
+
+def _bracketed(text, pos):
+    return text.count("(", 0, pos) > text.count(")", 0, pos)
+
+
+# A count over time: "1,340 crates a month", "310 crates per week". The noun keys the
+# comparison: crates a month are compared with crates a year, never with shifts a day.
+# A noun that is itself a span of time ("5 days a week") is a schedule, not a quantity.
+# A modifier before the noun ("1,340 more crates a month") is skipped: the key is crates.
+_COUNT_TIME_RE = re.compile(
+    r"(?<![\$\d.,A-Za-z])(\d[\d,]*(?:\.\d+)?\s?[KMB]?)\s+([a-z]+)(?:\s+([a-z]+))?"
+    + _PER_TIME, re.IGNORECASE)
+_SPAN_NOUNS = frozenset("""day days week weeks month months year years quarter quarters
+hour hours minute minutes hr hrs min mins time times a an per each""".split())
+_COUNT_MODIFIERS = frozenset(
+    "more fewer new extra additional other total net gross".split())
+
+
+def _odd_units(lead, want=None):
+    if want:
+        return [o + " leads in " + u + "s; the brief's unit is " + want
+                for u, offs in sorted(lead.items()) if u != want for o in offs]
+    if len(lead) < 2:
+        return []
+    main = max(sorted(lead), key=lambda u: len(lead[u]))
+    return [o + " leads in " + u + "s while " + str(len(lead[main])) + " figures lead in "
+            + main + "s" for u, offs in sorted(lead.items()) if u != main for o in offs]
+
+
+def _time_axis(pages, time_unit=None):
+    lead, counts = {}, {}
+    for i, text in pages:
+        for m in _MONEY_TIME_RE.finditer(text):
+            if _bracketed(text, m.start()):
+                continue
+            u = _TIME_UNITS[m.group(2).lower()]
+            lead.setdefault(u, []).append("page " + str(i) + ": " + m.group(0))
+        for m in _COUNT_TIME_RE.finditer(text):
+            noun = m.group(2).lower()
+            if noun in _COUNT_MODIFIERS and m.group(3):
+                noun = m.group(3).lower()
+            if noun in _SPAN_NOUNS or _bracketed(text, m.start()):
+                continue
+            u = _TIME_UNITS[m.group(4).lower()]
+            counts.setdefault(_stem(noun), {}).setdefault(u, []).append(
+                "page " + str(i) + ": " + m.group(0))
+    want = _TIME_UNITS.get(time_unit.lower(), time_unit.lower()) if time_unit else None
+    # The brief's unit governs the dollar answers; counts need only agree with each other.
+    return _odd_units(lead, want) + [o for _, c in sorted(counts.items())
+                                     for o in _odd_units(c)]
+
+
+_SCALE = {"": 1, "K": 10 ** 3, "M": 10 ** 6, "B": 10 ** 9}
+# A dollar value, scaled: "$1,340", "$52.1K", "$52.1k", "$1.5M", "$1.5m". Counts and
+# dollars are kept apart, so "$1,340" never meets "1,341 crates".
+_MONEY_VAL_RE = re.compile(r"\$\s?(\d[\d,]*(?:\.\d+)?)(?:\s?([KMBkm])\b)?")
+# A scaled count, "830K crates": capitals only, since a bare "5m" is a length.
+_SCALED_COUNT_RE = re.compile(r"(?<![\$\d.,A-Za-z])(\d[\d,]*(?:\.\d+)?)\s?([KMB])\b")
+
+
+def _near(where, label):
+    vals = sorted(where)
+    out = []
+    for a, b in zip(vals, vals[1:]):
+        if (b - a) / b <= ROUNDING_TOL:
+            out.append(label(a) + " (pages " + ", ".join(map(str, sorted(where[a])))
+                       + ") and " + label(b) + " (pages "
+                       + ", ".join(map(str, sorted(where[b])))
+                       + "): one quantity printed two ways?")
+    return out
+
+
+def _rounding_axis(pages):
+    where, money = {}, {}
+    for i, text in pages:
+        for m in _INT_RE.finditer(text):
+            raw = m.group(1)
+            if "," not in raw and _YEAR_RE.match(raw):
+                continue
+            v = int(raw.replace(",", ""))
+            if v >= ROUNDING_MIN:
+                where.setdefault(v, set()).add(i)
+        for m in _SCALED_COUNT_RE.finditer(text):
+            if text[:m.start()].rstrip().endswith("$"):
+                continue
+            v = round(float(m.group(1).replace(",", "")) * _SCALE[m.group(2)])
+            if v >= ROUNDING_MIN:
+                where.setdefault(v, set()).add(i)
+        for m in _MONEY_VAL_RE.finditer(text):
+            v = round(float(m.group(1).replace(",", ""))
+                      * _SCALE[(m.group(2) or "").upper()], 2)
+            if v >= ROUNDING_MIN:
+                money.setdefault(v, set()).add(i)
+    return (_near(where, str)
+            + _near(money, lambda v: "$" + format(v, ",.2f").rstrip("0").rstrip(".")))
+
+
+def _threshold_kind(val):
+    v = val.lower()
+    if "%" in v:
+        return "rate"
+    if "$" in v:
+        return "money per unit" if re.search(r"\s(per|an?|each)\s", v) else "money"
+    return "count"
+
+
+def _threshold_axis(pages):
+    kinds = {}
+    for i, text in pages:
+        for m in _THRESH_RE.finditer(text):
+            k = _threshold_kind(m.group(1))
+            kinds.setdefault(k, []).append("page " + str(i) + ": "
+                                           + m.group(0).strip())
+    if "rate" in kinds and "money per unit" in kinds:
+        return [o + " (money per unit) beside " + str(len(kinds["rate"]))
+                + " rate threshold(s), e.g. " + kinds["rate"][0]
+                for o in kinds["money per unit"]]
+    return []
+
+
+def _average_axis(pages):
+    out = []
+    for i, text in pages:
+        for m in _DEC_COUNT_RE.finditer(text):
+            noun = (m.group(2) or m.group(3) or "").lower()
+            if noun in _NOT_COUNT or text[:m.start()].rstrip().endswith("$"):
+                continue
+            window = text[max(0, m.start() - 60):m.end() + 20].lower()
+            if not any(w in window for w in _AVG_WORDS):
+                out.append("page " + str(i) + ": '" + m.group(0)
+                           + "' is a non-integer count with no 'average'")
+    return out
+
+
+def check_c16(slides, time_unit=None):
+    pages = [(i, _page_text(s)) for i, s in enumerate(slides, 1)]
+    if not any(_NUMBER_ANY.search(t) for _, t in pages):
+        return Result("C16", CANNOT_RUN, "no number printed on any page")
+    axes = (("time", _time_axis(pages, time_unit)), ("rounding", _rounding_axis(pages)),
+            ("threshold", _threshold_axis(pages)), ("average", _average_axis(pages)))
+    bad = [name + ": " + o for name, offs in axes for o in offs]
+    if bad:
+        return Result("C16", FAIL, "numbers set side by side on different bases ("
+                      + ", ".join(n + " " + str(len(o)) for n, o in axes if o) + ")", bad)
+    return Result("C16", PASS, "time, rounding, threshold and average axes consistent"
+                  + (" (brief unit: " + time_unit + ")" if time_unit else "")
+                  + "; denominator and volume basis need semantics, not checked")
+
+
+_NUMBER_ANY = re.compile(r"\d")
+
+# E11. The titles alone answer the brief. Mechanical half of E1: every brief question
+# shares at least E11_MIN_SHARED content words with some title, and at least one title
+# carries a dollar figure (in the brief's time unit when one is given). Whether the
+# titles TELL THE STORY is judgment: reader_review.py --titles-only.
+# One shared stemmed word. Two refused a title that answered its question while
+# sharing only one word with it. This half
+# is coarse by design; whether a title ANSWERS is the --titles-only read's job.
+E11_MIN_SHARED = 1
+_SHORT_STOP = frozenset("""the and for are was its who why how one per but not
+you all any can did has had may our out own see too use she him her his""".split())
+# A brief question that asks for money: then some title must carry a dollar figure.
+_MONEY_ASK = re.compile(r"\$|\bdollars?\b|\bhow much\b|\bworth\b|\bvalue\b|\bcosts?\b|"
+                        r"\brevenue\b|\bsavings?\b|\bprofit\b|\bmoney\b", re.IGNORECASE)
+_STOP = frozenset("""about above after again against also because been before being
+below between both could does doing down during each from further have having here
+into itself just more most other over same should some such than that their them
+then there these they this those through under until very what when where which
+while will with would your""".split())
+
+
+def _stem(w):
+    """Crude, symmetric stem: 'molds'/'mold' and 'labeling'/'label' meet. A real run
+    failed E11 on a deck because a plural never met its singular."""
+    for suf in ("ing", "ed", "es", "s"):
+        if w.endswith(suf) and len(w) - len(suf) >= 3:
+            w = w[:-len(suf)]
+            break
+    return w[:-1] if w.endswith("e") and len(w) > 3 else w
+
+
+def _content_words(text):
+    # 3 letters and up: "fix" and "pay" carry the question.
+    return {_stem(w) for w in _WORD_RE.findall(text.lower())
+            if len(w) >= 3 and w not in _STOP and w not in _SHORT_STOP}
+
+
+# A dollar figure LEADS a title when it sits in the title's first clause: before any
+# comma, semicolon or dash. "Line C is worth $9K a month, from a second shift" leads;
+# "Line C should run a second shift, worth $9K a month" trails. A thousands comma
+# ("1,340") is not a break.
+_CLAUSE_BREAK = re.compile(r",(?!\d)|;|\s[–—-]\s")
+
+
+def _in_first_clause(title, pos):
+    br = _CLAUSE_BREAK.search(title)
+    return br is None or pos < br.start()
+
+
+def check_e11(slides, brief_questions=None, time_unit=None):
+    titles = [(i, t) for i, s in enumerate(slides, 1) for t in _ledes(s)]
+    if not brief_questions:
+        return Result("E11", CANNOT_RUN, "no brief questions given (--brief FILE, one "
+                      "question per line), so 'do the titles answer the brief' has no "
+                      "question to test against")
+    if not titles:
+        return Result("E11", CANNOT_RUN, "no lede on any page")
+    bad = []
+    for q in brief_questions:
+        want = _content_words(q)
+        best = max((len(want & _content_words(t)), i) for i, t in titles)
+        if best[0] < min(E11_MIN_SHARED, len(want)):
+            bad.append("no title answers: " + q)
+    money_asked = any(_MONEY_ASK.search(q) for q in brief_questions)
+    money = [(i, t) for i, t in titles if re.search(r"\$\d", t)]
+    unit_unknown = False
+    if money_asked and not money:
+        bad.append("the brief asks for money and no title carries a dollar figure")
+    elif money_asked and not time_unit:
+        unit_unknown = True
+    elif money_asked:
+        want = _TIME_UNITS.get(time_unit.lower(), time_unit.lower())
+        ok = [(i, t) for i, t in money
+              if any(_TIME_UNITS[m.group(2).lower()] == want and not _bracketed(t, m.start())
+                     and _in_first_clause(t, m.start())
+                     for m in _MONEY_TIME_RE.finditer(t))]
+        if not ok:
+            bad.append("no title leads with a dollar figure " + "a " + want
+                       + " (the brief's unit) in its first clause; titles with dollars: "
+                       + "; ".join("page " + str(i) + ": " + t for i, t in money))
+    if bad:
+        return Result("E11", FAIL, str(len(bad)) + " brief check(s) the titles miss", bad)
+    if unit_unknown:
+        return Result("E11", CANNOT_RUN, "the brief asks for money and no time unit was "
+                      "given (--time-unit), so 'a title leads with a dollar figure in the "
+                      "brief's unit' cannot be tested; every question has a title")
+    return Result("E11", PASS, "every one of " + str(len(brief_questions)) + " brief "
+                  "questions has a title"
+                  + (", and a title leads with a dollar figure" if money_asked else
+                     "; no question asks for money"))
+
+
 def parse_deck(text):
     p = DeckParser()
     p.feed(text)
@@ -969,7 +1499,7 @@ def convention_report(slides):
 
 
 def run_checks(slides, style_blocks, bold_cap=DEFAULT_BOLD_CAP, deck_path=None,
-               frame_ctx=None):
+               frame_ctx=None, brief_questions=None, time_unit=None, banned_rows=None):
     out = [] if deck_path is None else [check_r1(deck_path)]
     return out + [
         check_a2(slides),
@@ -979,12 +1509,24 @@ def run_checks(slides, style_blocks, bold_cap=DEFAULT_BOLD_CAP, deck_path=None,
         check_b5(slides),
         check_b7(slides, bold_cap),
         check_b11(slides, frame_ctx),
+        check_b12(slides),
+        check_b13(slides, banned_rows),
         check_c2(slides),
         check_c7(slides),
         check_c11(slides, style_blocks),
         check_c13(slides),
+        check_c16(slides, time_unit),
         check_d1(slides),
+        check_e11(slides, brief_questions, time_unit),
     ] + ([] if deck_path is None else [check_f15(deck_path, frame_ctx)])
+
+
+def read_brief(path):
+    """One question per non-blank line; lines starting with # are comments."""
+    if not path:
+        return None
+    lines = Path(path).read_text(encoding="utf-8").splitlines()
+    return [ln.strip() for ln in lines if ln.strip() and not ln.strip().startswith("#")]
 
 
 def main(argv=None):
@@ -997,6 +1539,10 @@ def main(argv=None):
     ap.add_argument("--frame", default=None,
                     help="frame.yaml holding the lede_claims register B11 reads "
                          "(default: frame.yaml beside the deck)")
+    ap.add_argument("--brief", default=None,
+                    help="E11: the brief's questions, one per line")
+    ap.add_argument("--time-unit", default=None, choices=sorted(set(_TIME_UNITS.values())),
+                    help="C16/E11: the time unit the brief asks for (e.g. month)")
     args = ap.parse_args(argv)
 
     path = Path(args.deck)
@@ -1012,8 +1558,14 @@ def main(argv=None):
               "convention " + str(CONVENTION["slide"]), file=sys.stderr)
         return 4
 
+    try:
+        brief = read_brief(args.brief)
+    except OSError as e:
+        print("cannot read brief " + str(args.brief) + ": " + str(e), file=sys.stderr)
+        return 4
     results = run_checks(slides, style_blocks, args.bold_cap, deck_path=path,
-                         frame_ctx=frame_context(path, args.frame))
+                         frame_ctx=frame_context(path, args.frame),
+                         brief_questions=brief, time_unit=args.time_unit)
 
     fails = [r for r in results if r.state == FAIL]
     cannot = [r for r in results if r.state == CANNOT_RUN]
@@ -1034,7 +1586,8 @@ def main(argv=None):
             "needs_semantics": ["A10 provenance tier per number",
                                 "C13 ratio recomputation",
                                 "C14 breakdown conservation",
-                                "B1/B8 verb and adjective quality"],
+                                "B1/B8 verb and adjective quality",
+                                "C16 denominator and volume-basis axes"],
             "process_not_artifact": ["E8 the cut pass", "E7 the read-surface audit",
                                      "E1 the ledes test"],
         },

@@ -73,6 +73,7 @@ except ImportError:
     sys.exit(3)
 
 from inbox_lock import file_lock  # noqa: E402  (the existing advisory-lock primitive)
+import validated_write as vw  # noqa: E402  (lock, CAS, snapshot + replace, shared)
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -501,18 +502,17 @@ def observe(verdict: dict, version: int, segment) -> dict:
 
 def write_frame(frame_path: Path, new: dict, expect: int, segment=None,
                 complete_segment: bool = False, unlock=None) -> dict:
-    """The whole guarantee, in order. Any failure leaves frame.yaml byte-identical."""
-    with file_lock(frame_path):
-        current = load_frame(frame_path)
-        actual = current.get("version")
-        if actual != expect:
-            die(f"version mismatch: frame is at {actual}, you passed --expect-version {expect}. "
-                "Re-read the frame and retry; nothing was written.",
-                frame_version=actual, expect_version=expect)
+    """The whole guarantee, in order. Any failure leaves frame.yaml byte-identical.
 
-        new = dict(new)
-        new["version"] = actual + 1
+    The lock, the compare-and-swap, the computed version, the candidate cleanup and the
+    snapshot-then-replace live in tools/validated_write.py, shared with design_write.py
+    (owner consolidation 3, 2026-12-16). What a frame refuses stays here.
+    """
+    tmp = frame_path.with_suffix(".yaml.candidate")
+    deck: list = []
 
+    def prepare(current: dict, new: dict) -> None:
+        nonlocal deck
         # A LOCKED FRAME IS THE VERSION THAT WENT IN THE ROOM. `locked` was recorded by
         # `lock` and read only by F13, so any later write rewrote it silently (closeout
         # comb A2, build row B6, 2026-09-23). A write now needs a stated reason, which is
@@ -547,47 +547,50 @@ def write_frame(frame_path: Path, new: dict, expect: int, segment=None,
         elif complete_segment:
             die("--complete-segment requires --segment; nothing was written")
 
-        tmp = frame_path.with_suffix(".yaml.candidate")
         # Resolved before any byte is written: a refusal here leaves no candidate file.
         # Phase 2 adds only check_log, so one resolution covers both checks.
         deck = deck_argv(frame_path, new)
 
-        def check(payload: dict):
-            tmp.write_text(yaml.safe_dump(payload, sort_keys=False, allow_unicode=True),
-                           encoding="utf-8")
-            rc, v = run_checker(tmp, deck)
-            refusal = verdict_refuses(rc, v)
-            if refusal:
-                die(f"candidate frame REFUSED by the schema gate ({refusal}); nothing was written",
-                    checker=v, checker_exit=rc)
-            return v
+    def check(payload: dict):
+        tmp.write_text(yaml.safe_dump(payload, sort_keys=False, allow_unicode=True),
+                       encoding="utf-8")
+        rc, v = run_checker(tmp, deck)
+        refusal = verdict_refuses(rc, v)
+        if refusal:
+            die(f"candidate frame REFUSED by the schema gate ({refusal}); nothing was written",
+                checker=v, checker_exit=rc)
+        return v
 
-        try:
-            # Phase 1: judge the content, with no observation row in it. The row cannot
-            # exist yet -- it records this very verdict.
-            verdict = check(new)
+    def validate(new: dict):
+        # Phase 1: judge the content, with no observation row in it. The row cannot
+        # exist yet -- it records this very verdict.
+        verdict = check(new)
 
-            # Phase 2: append the observation, then RE-CHECK. Injecting after validation
-            # would mean the bytes that land were never the bytes that were validated,
-            # which silently voids the guarantee this whole script exists to provide.
-            log = list(new.get("check_log") or [])
-            log.append(observe(verdict, new["version"], segment))
-            new["check_log"] = log
-            final = check(new)
+        # Phase 2: append the observation, then RE-CHECK. Injecting after validation
+        # would mean the bytes that land were never the bytes that were validated,
+        # which silently voids the guarantee this whole script exists to provide.
+        log = list(new.get("check_log") or [])
+        log.append(observe(verdict, new["version"], segment))
+        new["check_log"] = log
+        final = check(new)
 
-            # No rule reads check_log, so appending it must not move any count. If it
-            # did, the log is perturbing what it observes. Both must be real dicts:
-            # None == None would pass vacuously and hide exactly that.
-            a, b = verdict.get("counts"), final.get("counts")
-            if not (isinstance(a, dict) and isinstance(b, dict) and a == b):
-                die("recording the observation changed the verdict; nothing was written",
-                    before=a, after=b)
+        # No rule reads check_log, so appending it must not move any count. If it
+        # did, the log is perturbing what it observes. Both must be real dicts:
+        # None == None would pass vacuously and hide exactly that.
+        a, b = verdict.get("counts"), final.get("counts")
+        if not (isinstance(a, dict) and isinstance(b, dict) and a == b):
+            die("recording the observation changed the verdict; nothing was written",
+                before=a, after=b)
+        return verdict
 
-            snapshot = frame_path.parent / f"frame.v{actual}.yaml"
-            snapshot.write_text(frame_path.read_text(encoding="utf-8"), encoding="utf-8")
-            os.replace(tmp, frame_path)
-        finally:
-            tmp.unlink(missing_ok=True)
+    try:
+        new, verdict, actual = vw.write(
+            frame_path, expect, new, load=load_frame, noun="frame", prepare=prepare,
+            validate=validate,
+            snapshot_for=lambda v: frame_path.parent / f"frame.v{v}.yaml",
+            candidates=[(tmp, frame_path)])
+    except vw.Refusal as r:
+        die(r.message, **r.extra)
 
     return {"status": "ok", "version": new["version"], "snapshot": f"frame.v{actual}.yaml",
             "clean": verdict.get("clean"), "fully_covered": verdict.get("fully_covered"),
@@ -945,7 +948,7 @@ def main(argv=None):
                 die(f"--field must be k=v, got {f!r}")
             k, v = f.split("=", 1)
             refuse_shell_expansion(k, v)
-            if k.split(".")[0] in DERIVED_FIELDS:
+            if vw.computed_keys([k], DERIVED_FIELDS):
                 die(f"`{k}` is DERIVED and cannot be set by a caller. "
                     "The model being scored does not get to score itself.")
             set_dotted(new, k, coerce(v))
@@ -965,7 +968,7 @@ def main(argv=None):
         # nests it under the derived field regardless. It happened to be caught
         # downstream only because every derived field is list-shaped today; the first
         # map-shaped derived field would land clean and self-scored.
-        bad = sorted({k for k in payload if k.split(".")[0] in DERIVED_FIELDS})
+        bad = vw.computed_keys(payload, DERIVED_FIELDS)
         if bad:
             die(f"payload sets DERIVED field(s): {', '.join(bad)}")
         for k, v in payload.items():

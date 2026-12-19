@@ -704,3 +704,69 @@ def test_gate_values_from_a_log_outside_the_repo_has_no_source_dir(tmp_path):
     (out / "BUILD-LOG.md").write_text(GATE_LOG.replace(GATE_ENTRIES, ""), encoding="utf-8")
     g = rr.gate_values(out / "BUILD-LOG.md", tmp_path / "repo")
     assert g["source_dir"] == "" and g["entry"] == "none" and g["reader"].startswith("Casey Doe")
+
+
+# ---------------------------------------------------------------------------
+# --titles-only: the E1 cold read sends the titles and nothing else (2026-12-14, S7).
+# ---------------------------------------------------------------------------
+
+TITLE_DECK = ('<div class="slide"><p class="lede">Line B should expand next quarter</p>'
+              '<p>BODY-SECRET 463 units</p></div>'
+              '<div class="slide"><p class="lede">Line B is worth $10K a month</p>'
+              '<svg viewBox="0 0 9 9"></svg></div>')
+
+
+def _title_deck(tmp_path, html=TITLE_DECK):
+    p = tmp_path / "deck.html"
+    p.write_text(html, encoding="utf-8")
+    return p
+
+
+def test_deck_titles_reads_the_ledes_in_page_order(tmp_path):
+    assert rr.deck_titles(_title_deck(tmp_path)) == [
+        "Line B should expand next quarter", "Line B is worth $10K a month"]
+
+
+def test_titles_prompt_is_labeled_e1_and_not_evidence_about_pages():
+    t = rr.build_titles_target("x/titles.txt", "plant manager", "which line, worth what")
+    assert rr.TITLES_ONLY_LABEL in t and "NOT evidence about the pages (E7)" in t
+    assert t.count(rr.TITLES_ONLY_LABEL) == 2  # once as the header, once to echo
+    assert "Q1 ACCURACY" not in t and "T1 ANSWERS" in t
+
+
+def test_titles_only_dry_run_sends_titles_without_page_text_or_images(
+        monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(rr, "run_one", lambda *a, **k: pytest.fail("dry run dispatched"))
+    monkeypatch.setattr(rr, "render", lambda *a, **k: pytest.fail("pages rendered"))
+    doc = _title_deck(tmp_path)
+    rc = rr.main([str(doc), "--reader", "plant manager", "--purpose", "which line",
+                  "--repo-root", str(tmp_path), "--slug", "demo", "--titles-only",
+                  "--dry-run", "--models", "codex"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "images: 0" in out and "demo-titles" in out
+    sent = next((tmp_path / "output" / "analysis" / "reader-review-inputs").glob(
+        "*-demo-titles/titles.txt")).read_text(encoding="utf-8")
+    assert sent == "1. Line B should expand next quarter\n2. Line B is worth $10K a month\n"
+    assert "BODY-SECRET" not in sent and "BODY-SECRET" not in out
+
+
+def test_titles_only_refuses_a_deck_with_no_titles(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(rr, "run_one", lambda *a, **k: pytest.fail("dispatched"))
+    doc = _title_deck(tmp_path, '<div class="slide"><p>no lede</p></div>')
+    assert rr.main([str(doc), "--reader", "r", "--purpose", "p", "--repo-root",
+                    str(tmp_path), "--titles-only", "--dry-run"]) == 2
+    assert "no lede" in capsys.readouterr().err
+
+
+def test_titles_only_dry_run_prints_the_titles_prompt_not_the_page_prompt(
+        monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(rr, "run_one", lambda *a, **k: pytest.fail("dry run dispatched"))
+    monkeypatch.setattr(rr, "render", lambda *a, **k: pytest.fail("pages rendered"))
+    doc = _title_deck(tmp_path)
+    assert rr.main([str(doc), "--reader", "plant manager", "--purpose", "which line",
+                    "--repo-root", str(tmp_path), "--slug", "demo", "--titles-only",
+                    "--dry-run", "--models", "codex"]) == 0
+    out = capsys.readouterr().out
+    assert rr.TITLES_ONLY_LABEL in out and "T1 ANSWERS" in out
+    assert "Q1 ACCURACY" not in out

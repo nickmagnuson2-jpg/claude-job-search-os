@@ -73,6 +73,24 @@ ALLOWED: dict[tuple[str, str, int], str] = {
     ("tools/shell_tokens.py", "_read_heredoc_bodies", 0):
         "line scan over a string of length n; pos advances to the next line end + 1 on each "
         "pass and the first check breaks at pos >= n (condition-bounded)",
+    ("tools/shell_tokens.py", "_Reader.commands", 0):
+        "command reader over a string of length n; the Q321 b progress guard at the top of "
+        "each pass raises _Refuse('no progress') when i does not advance, and the end-of-"
+        "input branch returns or raises (pinned by tests/scripts/test_shell_tokens_progress.py)",
+    ("tools/shell_tokens.py", "_Reader.read_pending", 0):
+        "heredoc line scan; the Q321 b progress guard raises _Refuse('no progress') when pos "
+        "does not advance, and a missing newline raises 'unterminated heredoc' "
+        "(pinned by tests/scripts/test_shell_tokens_progress.py)",
+    ("tools/shell_tokens.py", "_Reader.dquote", 0):
+        "scan of a double-quoted string over a string of length n; every branch advances i "
+        "(i + 1, i + 2, or the position returned by dollar, which is always greater than its "
+        "argument) or raises, and i >= n raises 'unterminated quote' (condition-bounded; no "
+        "separate progress guard)",
+    ("tools/shell_tokens.py", "_Reader.param", 0):
+        "scan of a ${...} word over a string of length n; every branch advances j (j + 1, "
+        "j + 2, or the position returned by dquote/dollar, which is always greater than its "
+        "argument) or raises, and j >= n raises 'unterminated ${' (condition-bounded; no "
+        "separate progress guard)",
     ("tools/todo_daily_metrics.py", "parse_daily_log", 0):
         "streak walk backward one day per pass; ends at the first day with no completion, "
         "bounded by the number of days in the log",

@@ -29,11 +29,13 @@ from pathlib import Path
 # Shared freeform-stage classifier (single source of truth). See stage_vocab.py.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from stage_vocab import is_terminal_stage  # noqa: E402
-from outreach_status import UNRESOLVED_READ_STATUSES  # noqa: E402
+from outreach_sends import (ReplyIndex, canonical_status, is_unresolved_read,  # noqa: E402
+                            reply_index, same_company)
 from pipe_read import parse_all_rows  # noqa: E402
 from reply_classify import is_reply  # noqa: E402  (the one reply rule, 289.F2)
 from md_table import read_file_narrow as read_file  # noqa: E402
-from outreach_read import parse_rows as parse_outreach_rows  # noqa: E402
+# The one "outreach sent" rule (owner ruling Q281 a, 2026-12-17), read by every outreach metric.
+from outreach_sends import sends  # noqa: E402
 
 
 def parse_args():
@@ -49,65 +51,17 @@ def parse_args():
     return p.parse_args()
 
 
-def reconcile_key(name: str, company: str) -> str:
-    """Normalized reconciliation key: first name token + first company token.
-
-    Tolerant to last-name drift (e.g. "Casey Doe" vs "Casey Doe-Smith") and
-    company-label drift (e.g. "Acme" vs "Acme (BrandX)") that defeat exact-name
-    matching. Origin: 2026-06-15 — a contact's logged reply went undetected
-    because outreach-log.md and networking.md spelled the same person's name and
-    company slightly differently, so the exact-name lookup never reconciled and
-    the thread sat in awaiting-response. First-name + first-company-token still
-    disambiguates collisions (e.g. two "Casey"s at ClosedCo vs LiveCo) without
-    re-breaking on a surname suffix or a company parenthetical.
-    """
-    name_tok = name.strip().lower().lstrip("(").split()
-    comp_tok = company.strip().lower().lstrip("(").split()
-    first_name = name_tok[0] if name_tok else ""
-    first_company = comp_tok[0] if comp_tok else ""
-    return f"{first_name}|{first_company}"
-
-
-def parse_networking_interactions(networking_content: str) -> dict[str, date | None]:
-    """Parse networking.md Interaction Log for the most recent RECORDED REPLY per contact.
+def parse_networking_interactions(networking_content: str) -> ReplyIndex:
+    """The recorded replies of networking.md, by contact (outreach_sends.reply_index).
 
     A reply is what tools/reply_classify.py says it is (owner ruling 2026-10-30): an
     (inbound) or (two-way) type. Any other later entry, the owner's follow-up or a draft
-    logged plain, used to count and inflated the response rate (289.F2).
-
-    Returns {reconcile_key: latest_interaction_date}, keyed by the normalized
-    first-name + first-company-token (see reconcile_key) so reconciliation against
-    outreach-log.md tolerates last-name and company-label drift between the files.
+    logged plain, used to count and inflated the response rate (289.F2). The index joins a
+    row to a contact on outreach_sends.same_contact: the same first name at the same company
+    (one company matcher, aliases included), so last-name and company-label drift between the
+    files is tolerated, and a contact with no company is never joined (Q322 a).
     """
-    interactions: dict[str, date | None] = {}
-    lines = networking_content.splitlines()
-    current_key = None
-
-    for line in lines:
-        # Match ### Name or ### Name — Company (company captured for the reconcile key)
-        m = re.match(r"^###\s+(.+?)(?:\s+[—–]\s+(.+))?$", line)
-        if m:
-            current_key = reconcile_key(m.group(1), m.group(2) or "")
-            continue
-
-        if current_key is None:
-            continue
-
-        # Match #### YYYY-MM-DD | type | summary. Only a RECORDED reply counts: an entry
-        # whose type reply_classify reads as inbound or two-way (289.F2). The owner's own
-        # follow-ups, notes and drafts (logged plain until mark-sent) are not the contact
-        # answering.
-        entry_match = re.match(r"^####\s+(\d{4}-\d{2}-\d{2})\s*\|([^|]*)", line)
-        if entry_match and is_reply(entry_match.group(2).strip()):
-            try:
-                entry_date = datetime.strptime(entry_match.group(1), "%Y-%m-%d").date()
-            except ValueError:
-                continue
-            existing = interactions.get(current_key)
-            if existing is None or entry_date > existing:
-                interactions[current_key] = entry_date
-
-    return interactions
+    return reply_index(networking_content)
 
 
 # Subject markers for messages that do not expect a reply — thank-you notes and
@@ -127,6 +81,14 @@ def parse_pipeline_stages(content: str) -> dict[str, str]:
     is the intent. Returns {} for empty/missing content.
     """
     return {r["company"].lower(): r["stage"] for r in parse_all_rows(content, date.today())}
+
+
+def company_is_dormant(pipeline_stages: dict[str, str], company: str) -> bool:
+    """True when the pipeline holds this company (the one company matcher, outreach_sends.
+    same_company) in a stage where outreach is not an open loop. A blank company is held by
+    nothing."""
+    return any(same_company(company, name) and is_outreach_dormant_stage(stage)
+               for name, stage in pipeline_stages.items())
 
 
 def is_closed_stage(stage: str) -> bool:
@@ -163,9 +125,16 @@ def is_no_reply_expected(subject: str) -> bool:
 
 def parse_outreach_log(content: str, today: date, lookback_days: int,
                        overdue_threshold: int,
-                       networking_interactions: dict[str, date | None] | None = None,
-                       pipeline_stages: dict[str, str] | None = None) -> dict:
-    """Parse outreach-log.md table rows, cross-referencing networking.md for replies.
+                       networking_interactions: ReplyIndex | None = None,
+                       pipeline_stages: dict[str, str] | None = None,
+                       networking_content: str = "") -> dict:
+    """Count the sends in the lookback window, cross-referencing networking.md for replies.
+
+    A send is what tools/outreach_sends.py says it is: an outreach-log row whose status
+    says it went out, or a networking.md send no row stands for (a thread reply or a text,
+    owner ruling Q281 a). A Drafted row is not one. A networking-only send is counted in the
+    stats but never listed as awaiting: only outreach-log rows carry the No reply / Closed
+    outcome that takes a thread off those lists.
 
     Outreach tied to a closed pipeline company, or whose subject is a thank-you /
     graceful close, is still counted in the sent/replied stats but is suppressed
@@ -173,7 +142,7 @@ def parse_outreach_log(content: str, today: date, lookback_days: int,
     """
     cutoff = today - timedelta(days=lookback_days)
     if networking_interactions is None:
-        networking_interactions = {}
+        networking_interactions = ReplyIndex([])
     if pipeline_stages is None:
         pipeline_stages = {}
 
@@ -184,7 +153,7 @@ def parse_outreach_log(content: str, today: date, lookback_days: int,
     awaiting = []
     awaiting_overdue = []
 
-    for row in parse_outreach_rows(content):
+    for row in sends(content, networking_content):
         date_str, channel, name = row["date"], row["channel"], row["recipient"]
         company, subject, status = row["company"], row["subject"], row["status"]
 
@@ -201,25 +170,30 @@ def parse_outreach_log(content: str, today: date, lookback_days: int,
         # Cross-reference: if networking.md has an interaction AFTER the outreach date,
         # treat this as replied regardless of outreach-log status
         effective_status = status
-        latest_interaction = networking_interactions.get(reconcile_key(name, company))
+        latest_interaction = networking_interactions.latest(name, company)
         if (latest_interaction is not None
                 and latest_interaction > sent_date
-                and effective_status.lower() in UNRESOLVED_READ_STATUSES):
+                and is_unresolved_read(effective_status)):
             effective_status = "Replied"
+
+        if row["source"] != "outreach-log":
+            replied_count += canonical_status(effective_status) == "Replied"
+            continue
 
         # Suppress from the awaiting lists (but NOT from the stats) when the
         # opportunity is closed or the message expects no reply.
         suppress_awaiting = (
-            is_outreach_dormant_stage(pipeline_stages.get(company.lower().strip(), ""))
+            company_is_dormant(pipeline_stages, company)
             or is_no_reply_expected(subject)
         )
 
-        if effective_status.lower() in ("replied", "reply"):
+        resolved = canonical_status(effective_status)
+        if resolved == "Replied":
             replied_count += 1
-        elif effective_status.lower() == "closed":
+        elif resolved == "Closed":
             # Sent and resolved (todo #120): counted in the stats, never awaiting.
             closed_count += 1
-        elif effective_status.lower() in ("no reply", "no_reply", "noreply"):
+        elif resolved == "No reply":
             no_reply_count += 1
             if suppress_awaiting:
                 continue
@@ -236,7 +210,7 @@ def parse_outreach_log(content: str, today: date, lookback_days: int,
                 awaiting_overdue.append(entry)
             else:
                 awaiting.append(entry)
-        elif effective_status.lower() in UNRESOLVED_READ_STATUSES:
+        elif is_unresolved_read(effective_status):
             if suppress_awaiting:
                 continue
             days_since = (today - sent_date).days
@@ -309,6 +283,7 @@ def main():
         overdue_threshold=args.days_threshold_overdue,
         networking_interactions=networking_interactions,
         pipeline_stages=pipeline_stages,
+        networking_content=networking_content,
     )
     result["target_date"] = today.strftime("%Y-%m-%d")
 

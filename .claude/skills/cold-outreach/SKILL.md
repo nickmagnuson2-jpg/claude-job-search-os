@@ -3,7 +3,7 @@ name: cold-outreach
 description: Research a contact and produce an Outreach Brief (why-now, sourced proofs, positioning, hard don'ts), stop for the user to propose the spine, then draft the email/LinkedIn message from their spine under the voice and quality gates. Auto-logs either way.
 argument-hint: <name> <company> [role] [channel:email|linkedin] [context]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Grep(data/*), Edit(data/networking.md), Write(data/networking.md), Write(data/job-todos.md), Write(tools/.pending-draft.txt), Write(tools/.pending-draft.source), Edit(data/outreach-log.md), Write(data/outreach-log.md), Write(output/**), Edit(framework/style-guidelines.md), Write(memory/lessons.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(python3 tools/open_draft.py:*)
+allowed-tools: Read(*), Glob(data/*), Grep(data/*), Edit(data/networking.md), Write(data/networking.md), Write(data/job-todos.md), Write(tools/.pending-draft.txt), Write(tools/.pending-draft.source), Edit(data/outreach-log.md), Write(data/outreach-log.md), Write(output/**), Edit(framework/style-guidelines.md), Write(memory/lessons.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(python3 tools/open_draft.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py:*), mcp__claude_ai_Clay__run_subroutine_direct, mcp__claude_ai_Clay__get-task-context, Bash(mkdir -p output/*), Bash(sleep 20), Bash(PYTHONIOENCODING=utf-8 python3 tools/networking_write.py:*)
 ---
 
 # Cold Outreach — First-Contact Messages
@@ -397,6 +397,25 @@ If any answer is bad, the exemplar didn't drive the draft. **Regenerate from the
 
 **Stage first, then present (mandatory order).** Write `tools/.pending-draft.txt` and its marker BEFORE the draft appears in chat, then present the staged text. The Message section you show is the staged `BODY:` copied, not retyped. Why: the `check_email_block_in_chat.py` Stop hook exempts an email block in chat only when its text is in a draft file this session staged, so a draft presented first and staged after is blocked when the turn ends. Every revision follows the same order: restage, refresh the marker, then show the revision. Origin: L2 Stop hook, ruled by the user 2026-12-02 14:33; swarm 120226 L6.
 
+**Before staging: the `TO:` address (mandatory source check, email only).** The `TO:` address comes from one of four sources, checked in this order; when the draft is presented, say which source it came from:
+
+1. The user gave it in this conversation, or it is in `data/networking.md`'s Email column for this person (an address the user logged).
+2. An earlier lookup recorded it: read `output/<company-slug>/contact-emails.jsonl` if it exists (`/apply` Step 4 item 5 and `/scan-contacts` write it). A row for this person with an address is the source. A `--pending` row is polled once with `get-task-context` and its outcome recorded as a new row for the same task id; if it is still running, that is the Still pending case below, and no second lookup starts. A `--none` row is recorded both when Clay found nothing and when the task errored, and the record does not tell them apart, so it does not stop a lookup: tell the user an earlier lookup found nothing or failed, and run one new lookup.
+3. An address the person published themselves (their own site, a post, a package manifest).
+4. A Clay Work Email lookup. Run it when 1 to 3 give nothing, before staging, and before telling the user an address cannot be found or offering a generic inbox (`info@`) instead:
+   - Print the call with `PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py args --name "<Full Name>" --domain <company domain> --company "<Company Name>" --linkedin <profile URL>` (it reads the subroutine id from the gitignored `tools/.clay.conf` and refuses when it or a name, domain or company name is missing), pass that object to `run_subroutine_direct` unchanged (not `run_subroutine`, which needs the taskId of an earlier search), then poll `get-task-context` with the returned task id, running `sleep 20` between polls, at most 6 polls.
+
+Record every lookup outcome and every self-published address. The recorder refuses a missing folder, so first run `mkdir -p output/<company-slug>` (the folder the archive copy goes to). Then: `PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py record --folder output/<company-slug> --company "<Company>" --name "<Full Name>" --task <task id> --email <address>`, or `--none` in place of `--email` when the waterfall returns nothing or the task errors, or `--pending` when it is still running after the 6th poll. A self-published address is recorded with `--email <address> --self-published <URL>` in place of `--task`.
+
+Then stage, and say which case applies; each needs different words:
+
+- **Address found:** stage it in `TO:`.
+- **Clay returned nothing (`--none`):** stage `TO:` blank and say "no verified email" plus the LinkedIn route.
+- **Still pending:** stage `TO:` blank and say the lookup is still running, not that no email exists. Then poll the task once more before `open_draft.py` runs; record the outcome as a new row, and if it brings an address, restage `tools/.pending-draft.txt` with it, refresh the marker (step 2), and tell the user the address landed and which Clay task it came from before opening.
+- **The lookup could not run** (`args` refused: no `tools/.clay.conf`, or no company domain; or `run_subroutine_direct` errored, for example the Clay connector is down or signed out, so no task id came back): say so and why, and that no lookup result exists. With no task id there is nothing to record. If `get-task-context` errored after a task id came back, the task may still be running: record it with `--pending` and treat it as the Still pending case. Never report it as "no verified email".
+
+An address that arrives any other way after staging (the user supplies one) also restages the draft and refreshes the marker before `open_draft.py` runs. Never build an address from a company or domain pattern (content rule J6); the recorder refuses an address with no Clay task and no published URL. Origin: `feedback_run_clay_before_declaring_no_email`, 2nd fire 2026-12-15 (a founder's address was reported unverified, and Clay returned it in about 30 seconds once the user asked). Call shape shared with `/apply` Step 4 item 5 and `/scan-contacts`.
+
 **1. Stage the draft.** Write `tools/.pending-draft.txt` with this format (overwriting any previous draft):
 
 ```
@@ -456,6 +475,7 @@ This marker is read by the `check_draft_voice.py` PreToolUse hook to verify the 
 - Word count: [N] (target: the user's cold band and which source it came from, or "no band: run /setup-voice")
 - Character count: [N] (LinkedIn only — target: the connect-request limit from Step 6)
 - Suggested send time: [day/time in recipient timezone if known]
+- TO: source: [the user | networking.md | contact-emails.jsonl row | self-published <URL> | Clay task <id> | none: found nothing / still pending / could not run (why)] (email only)
 - Tone calibration: matched exemplar — [its heading in the user's framework/voice-reference.md] (cold = first contact, no prior body for this recipient)
 - Content-rules pass: [rules checked: L2, L3, I1, C1... → `ok`, or rule-id + what fired]
 - Concision pass: [rules 1-5 from `outreach-guide.md` → per rule: "before" → "after", or `no hits`]
@@ -493,22 +513,30 @@ Archive file format:
 If the contact is not in the Contacts table, add them with the writer (it also creates their Interaction Log section, and refuses a likely duplicate of an existing contact with `possible_duplicate`):
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . add "$(cat -- <file:name>)" --company "$(cat -- <file:company>)" --role "$(cat -- <file:role>)" --relationship peer
+PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . add "$(cat -- <file:name>)" --company "$(cat -- <file:company>)" --role "$(cat -- <file:role>)" --relationship peer --email "$(cat -- <file:email>)"
 ```
 
-If they already exist (from Step 2, found but no interactions), the log below updates the Last Interaction date.
+`--email` carries the `TO:` address found before staging into the roster's Email column, where this step's source 1 finds it next time; leave the flag out when there is none. Files for the add and update commands: `name`, `company`, `role`, `email` and `roster_name` hold the values.
+
+If they already exist (from Step 2, found but no interactions), the log below updates the Last Interaction date. When this run found a `TO:` address their row lacks, also write it, giving the Name cell of their roster row exactly as it appears (Step 2 matches by substring; `update` matches the whole name):
+
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . update "$(cat -- <file:roster_name>)" --email "$(cat -- <file:email>)"
+```
 
 **2. Log the interaction:**
 
 Log it PLAIN, linked to the draft's capture id (the `Draft captured as <id>` line `open_draft.py` printed). A drafted message is not a send; it becomes one when the send is confirmed (findings 8.F1, 4.F3, 5.F3, the user's fix 2026-11-04). The writer creates the contact's Interaction Log section if it is missing.
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --type email --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --followup "Wait for response — follow up in 3–5 business days if no reply" --direction none --capture "$(cat -- <file:capture_id>)" --no-todo
+PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --type email --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --followup "Wait for response — follow up in 3–5 business days if no reply" --direction none --capture "$(cat -- <file:capture_id>)" --artifact "$(cat -- <file:artifact>)" --no-todo
 # or:
-PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --type linkedin --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --followup "Wait for response — follow up in 3–5 business days if no reply" --direction none --capture "$(cat -- <file:capture_id>)" --no-todo
+PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --type linkedin --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --followup "Wait for response — follow up in 3–5 business days if no reply" --direction none --capture "$(cat -- <file:capture_id>)" --artifact "$(cat -- <file:artifact>)" --no-todo
 ```
 
-Files for the command above: `summary` holds Cold outreach — \<1-line summary\>.
+Files for the command above: `summary` holds Cold outreach — \<1-line summary\>. `artifact` holds none or \<type\>:\<ref\>.
+
+`--artifact` is the Brief record line's `artifact` key: `none` when nothing rode along, otherwise a type (`cv`, `page`, `demo`, `deck`, `takehome`, `note`, ...; `tools/artifact_vocab.py`) and a ref, e.g. `cv:output/acme/102626-<cv_stem>.pdf` or `page:output/acme/BUILD-LOG.md`.
 
 `--no-todo` because item 3 below creates the to-do. When the user says what happened to the draft, run the confirm line `open_draft.py` printed (`draft_capture.py confirm <capture-id> unchanged|edited|not-sent`). `unchanged` or `edited` marks this entry `(outbound)`, which is what counts it as a send and closes the contact's open reply; `not-sent` leaves it plain. If confirm errors (`entry_not_found`, `ambiguous_entry`, `direction_conflict`), nothing was recorded: show the user the message and never mark the entry by hand.
 
@@ -526,24 +554,12 @@ Read `data/job-todos.md`, then add:
 - **Status:** `Pending`
 - **Notes:** `From /cold-outreach on [date]`
 
-**4. Append to `data/outreach-log.md`:**
-
-Write the row with the one row writer (never by hand: it validates the status and the Artifact cell, inserts in date order, and writes atomically):
-
-```bash
-PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --append --date "$(cat -- <file:yyyy_mm_dd>)" --skill cold-outreach --channel "$(cat -- <file:channel>)" --recipient "$(cat -- <file:name>)" --company "$(cat -- <file:company>)" --summary "$(cat -- <file:subject_line_or_line_summary>)" --status Drafted --artifact none
-# or:
-PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --append --date "$(cat -- <file:yyyy_mm_dd>)" --skill cold-outreach --channel "$(cat -- <file:channel>)" --recipient "$(cat -- <file:name>)" --company "$(cat -- <file:company>)" --summary "$(cat -- <file:subject_line_or_line_summary>)" --status Drafted --artifact "$(cat -- <file:artifact>)"
-```
-
-Files for the command above: `artifact` holds \<type\>:\<ref\>.
-
-`--artifact` is the Brief record line's `artifact` key: `none` when nothing rode along, otherwise a type (`cv`, `page`, `demo`, `deck`, `takehome`, `note`, ...; `tools/artifact_vocab.py`) and a ref, e.g. `cv:output/acme/102626-<cv_stem>.pdf` or `page:output/acme/BUILD-LOG.md`. The writer prints `pointer: data/outreach-log.md:<line>`; for a build, that pointer is the BUILD-LOG's `sent:` line (`framework/artifact-workflow.md` step 7).
+**4. The `data/outreach-log.md` row:** written once by `draft_capture.py confirm` when the send is confirmed, from the networking entry above and the contact's roster name and company (owner ruling Q280 a, 2026-12-17). Do not append a row here. The confirm output carries `outreach_row.pointer` (`data/outreach-log.md:<line>`); for a build, that pointer is the BUILD-LOG's `sent:` line (`framework/artifact-workflow.md` step 7). If confirm exits 1 saying the row was not written, run the `draft_capture.py outreach-row <capture-id>` line it prints.
 
 Confirm:
 ```
 Logged to networking.md and created follow-up to-do (due [date]).
-Outreach log updated → data/outreach-log.md
+Outreach-log row: written when the send is confirmed.
 ```
 
 ## Edge Cases

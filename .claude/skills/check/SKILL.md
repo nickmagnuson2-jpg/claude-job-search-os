@@ -48,5 +48,6 @@ applications against the weekly target). No advice list, no plan. If the user wa
 ## What the counts mean
 
 The rules live in the docstring of `tools/day_check.py`. Two worth saying when a number looks
-off: an application counts only when a pipeline row says "Applied <date>", and a send counts a
-person once per day across `data/outreach-log.md` and `data/networking.md`.
+off: an application counts only when a pipeline row says "Applied <date>", and a send is one
+send event from `sends()` across `data/outreach-log.md` and `data/networking.md`, so an email and a
+text to one person on one day are two.

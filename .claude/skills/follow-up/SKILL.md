@@ -474,16 +474,18 @@ Archive file format:
 Log it PLAIN, linked to the draft's capture id (the `Draft captured as <id>` line `open_draft.py` printed in Step 8). Approval is not a send: logging `(outbound)` here closed the contact's open reply before anything was sent, so the same reply could be logged twice (finding 8.F1, the user's fix 2026-11-04). The writer also updates Last Interaction.
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --type email --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --direction none --capture "$(cat -- <file:capture_id>)" --no-todo
+PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --type email --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --direction none --capture "$(cat -- <file:capture_id>)" --artifact "$(cat -- <file:artifact>)" --no-todo
 # or, when there is a next action:
-PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --type email --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --followup "$(cat -- <file:next_action>)" --direction none --capture "$(cat -- <file:capture_id>)" --no-todo
+PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --type email --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --followup "$(cat -- <file:next_action>)" --direction none --capture "$(cat -- <file:capture_id>)" --artifact "$(cat -- <file:artifact>)" --no-todo
 # or:
-PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --type linkedin --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --direction none --capture "$(cat -- <file:capture_id>)" --no-todo
+PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --type linkedin --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --direction none --capture "$(cat -- <file:capture_id>)" --artifact "$(cat -- <file:artifact>)" --no-todo
 # or, when there is a next action:
-PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --type linkedin --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --followup "$(cat -- <file:next_action>)" --direction none --capture "$(cat -- <file:capture_id>)" --no-todo
+PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --type linkedin --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --followup "$(cat -- <file:next_action>)" --direction none --capture "$(cat -- <file:capture_id>)" --artifact "$(cat -- <file:artifact>)" --no-todo
 ```
 
-Files for the command above: `summary` holds Follow-up #N — \<1-line summary\>.
+Files for the command above: `summary` holds Follow-up #N — \<1-line summary\>. `artifact` holds none or \<type\>:\<ref\>.
+
+`--artifact` is the Brief record line's `artifact` key: `none` when nothing rode along, otherwise a type (`cv`, `page`, `demo`, `deck`, `takehome`, `note`, ...; `tools/artifact_vocab.py`) and a ref, e.g. `cv:output/acme/102626-<cv_stem>.pdf` or `page:output/acme/BUILD-LOG.md`.
 
 `--no-todo` because item 2 below handles the to-do. When the user says what happened to the draft, run the confirm line `open_draft.py` printed (`draft_capture.py confirm <capture-id> unchanged|edited|not-sent`). `unchanged` or `edited` marks this entry `(outbound)`, which is what counts it as a send and closes the contact's open reply; `not-sent` leaves it plain. If confirm errors (`entry_not_found`, `ambiguous_entry`, `direction_conflict`), nothing was recorded: show the user the message and never mark the entry by hand.
 
@@ -500,24 +502,12 @@ If `open_draft.py` printed `WARNING: draft was NOT captured`, there is no captur
 - **Due:** Next follow-up date per the sequence cadence
 - **Notes:** `Follow-up #N sent [date]`
 
-**3. Append to `data/outreach-log.md`:**
-
-Write the row with the one row writer (never by hand: it validates the status and the Artifact cell, inserts in date order, and writes atomically):
-
-```bash
-PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --append --date "$(cat -- <file:yyyy_mm_dd>)" --skill follow-up --channel "$(cat -- <file:channel>)" --recipient "$(cat -- <file:name>)" --company "$(cat -- <file:company>)" --summary "$(cat -- <file:subject_line_or_line_summary>)" --status Drafted --artifact none
-# or:
-PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --append --date "$(cat -- <file:yyyy_mm_dd>)" --skill follow-up --channel "$(cat -- <file:channel>)" --recipient "$(cat -- <file:name>)" --company "$(cat -- <file:company>)" --summary "$(cat -- <file:subject_line_or_line_summary>)" --status Drafted --artifact "$(cat -- <file:artifact>)"
-```
-
-Files for the command above: `artifact` holds \<type\>:\<ref\>.
-
-`--artifact` is the Brief record line's `artifact` key: `none` when nothing rode along, otherwise a type (`cv`, `page`, `demo`, `deck`, `takehome`, `note`, ...; `tools/artifact_vocab.py`) and a ref, e.g. `cv:output/acme/102626-<cv_stem>.pdf` or `page:output/acme/BUILD-LOG.md`. The writer prints `pointer: data/outreach-log.md:<line>`; for a build, that pointer is the BUILD-LOG's `sent:` line (`framework/artifact-workflow.md` step 7).
+**3. The `data/outreach-log.md` row:** written once by `draft_capture.py confirm` when the send is confirmed, from the networking entry above and the contact's roster name and company (owner ruling Q280 a, 2026-12-17). Do not append a row here. The confirm output carries `outreach_row.pointer` (`data/outreach-log.md:<line>`); for a build, that pointer is the BUILD-LOG's `sent:` line (`framework/artifact-workflow.md` step 7). If confirm exits 1 saying the row was not written, run the `draft_capture.py outreach-row <capture-id>` line it prints.
 
 Confirm:
 ```
 Logged to networking.md. Follow-up to-do updated — next check-in due [date].
-Outreach log updated → data/outreach-log.md
+Outreach-log row: written when the send is confirmed.
 ```
 
 ## Edge Cases

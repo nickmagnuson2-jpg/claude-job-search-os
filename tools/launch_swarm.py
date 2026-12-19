@@ -19,7 +19,7 @@ WHAT brief_check REQUIRES (framework/templates/overnight-brief.md is the shape):
     heading, not none and not a placeholder (owner ruling, 2026-11-29);
   * the headings Ranked backlog, Rules for every session, Sections and Close-out: run
     metrics, with the backlog before the sections;
-  * rules numbered 1 to 18 under Rules for every session;
+  * rules numbered 1 to 19 under Rules for every session;
   * at least one `### <ID>: <title> | moves: <...>` section, each with Owns, Log file
     (a backticked path) and Done when lines; no two sections owning the same backticked path;
   * each section's Outcome, Baseline, Target, Needs owner, Governing workstream, Requires and
@@ -108,7 +108,7 @@ import swarm_events  # the one event writer; LAUNCH_SENTENCE is the prompt's fir
 import frame_sections  # the closable table and the derivation, one definition (frame mode)
 
 REQUIRED_HEADINGS = ("Ranked backlog", "Rules for every session", "Sections", "Close-out: run metrics")
-RULE_COUNT = 18
+RULE_COUNT = 19
 LOGGING_BLOCK_MARK = "LOGGING IS MANDATORY"
 SECTION_RE = re.compile(r"^### ([SL]\d+): (.*?)\s*$", re.M)
 PLACEHOLDER_RE = re.compile(r"<[^<>\n]+>")
@@ -544,23 +544,38 @@ def _sandbox_profile(root: Path) -> str:
             '(allow file-write* (literal "/dev/null"))')
 
 
-def _premise_problems(sid: str, premise: str, root: Path) -> list:
-    m = PREMISE_RE.match(premise)
-    if not m:
-        return [f"{sid}: Premise must read '`<command>` = <value>' ({premise!r})"]
-    cmd, want = m.group(1), m.group(2).strip()
+def run_premise_command(cmd: str, root: Path) -> tuple:
+    """Run a command the way a Premise runs: its refusals first, then sandbox-exec with the
+    premise profile, read-only git, a timeout. Returns (kind, value): ("refused", the reason),
+    ("no_sandbox", None), ("timeout", None) or ("ran", the CompletedProcess). Shared with
+    tools/design_write.py, whose page searches run in this sandbox (3123.F13)."""
     why = _premise_refusal(cmd, root)
     if why:
-        return [f"{sid}: Premise not run: the command {why}"]
+        return "refused", why
     if not os.access(SANDBOX_EXEC, os.X_OK):
-        return [f"{sid}: Premise not run: {SANDBOX_EXEC} is missing, and a Premise runs only "
-                f"inside the sandbox"]
+        return "no_sandbox", None
     env = dict(_git_env(), GIT_CONFIG_GLOBAL="/dev/null")
     try:
         r = subprocess.run([SANDBOX_EXEC, "-p", _sandbox_profile(root), "/bin/sh", "-c", cmd],
                            cwd=str(root.resolve()), capture_output=True, text=True,
                            timeout=PREMISE_TIMEOUT, env=env)
     except subprocess.TimeoutExpired:
+        return "timeout", None
+    return "ran", r
+
+
+def _premise_problems(sid: str, premise: str, root: Path) -> list:
+    m = PREMISE_RE.match(premise)
+    if not m:
+        return [f"{sid}: Premise must read '`<command>` = <value>' ({premise!r})"]
+    cmd, want = m.group(1), m.group(2).strip()
+    kind, r = run_premise_command(cmd, root)
+    if kind == "refused":
+        return [f"{sid}: Premise not run: the command {r}"]
+    if kind == "no_sandbox":
+        return [f"{sid}: Premise not run: {SANDBOX_EXEC} is missing, and a Premise runs only "
+                f"inside the sandbox"]
+    if kind == "timeout":
         return [f"{sid}: Premise command timed out after {PREMISE_TIMEOUT}s: {cmd}"]
     got = (r.stdout or "")[:PREMISE_OUTPUT_CAP].strip()
     if got != want:
@@ -1177,7 +1192,7 @@ FRAME_REVIEW_ASK = ("Content review of this analysis frame (shape: framework/fra
 # Template rules a frame section keeps, by number. Left out: 4 (code in a worktree), 5 (guard
 # files), 10 (READY and landing), 14 (plan before building), 16 (suite slot), 17 (code review
 # rounds): a frame section writes no code, only the frame through frame_write.py --json.
-FRAME_RULES = (1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 15, 18)
+FRAME_RULES = (1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 15, 18, 19)
 TOUCHES_DECK_FIELD = "Touches deck"
 FRAME_PLAN_GLOB = "frame-plan-*.md"
 

@@ -5,7 +5,10 @@ Saved from a session scratchpad. Usage:
  Reuses the repo's own parsers:
 outreach_metrics.replied (reply = status Replied, or a recorded inbound/two-way networking
 entry dated after the send, for unresolved statuses), conversations_metric classifiers.
-A Drafted row was never sent: it is not a touch, a send or a first outreach anywhere below.
+Touches are the sends of tools/outreach_sends.py, the one "outreach sent" rule (owner ruling
+Q281 a, 2026-12-17): outreach-log rows whose status says they went out, plus the networking.md
+sends no row stands for (a thread reply or a text, skill "networking"). A Drafted row was never
+sent: it is not a touch, a send or a first outreach anywhere below.
 --end bounds every dated input, networking replies included; a status cell has no date, so
 a row whose status was set to Replied after --end still counts as replied."""
 import argparse, re, sys, statistics
@@ -17,9 +20,10 @@ from datetime import datetime, date
 def main(argv=None):
     ap=argparse.ArgumentParser(); ap.add_argument("--repo-root",default=str(Path(__file__).resolve().parent.parent)); ap.add_argument("--end",default=date.today().isoformat())
     _a=ap.parse_args(argv); repo=Path(_a.repo_root); sys.path.insert(0,str(repo/"tools"))
-    from outreach_metrics import replied, parse_rows
-    from outreach_pending import parse_networking_interactions, read_file, reconcile_key
-    from reply_classify import is_reply, base_type
+    from outreach_metrics import replied
+    from outreach_sends import LIVE, person_ids, reply_index, sends
+    from outreach_pending import parse_networking_interactions, read_file
+    from reply_classify import base_type
     import conversations_metric as cm
     END=_a.end
     out=read_file(repo/"data/outreach-log.md"); net=read_file(repo/"data/networking.md")
@@ -29,7 +33,7 @@ def main(argv=None):
         """networking text without the entries dated after --end."""
         return "\n".join(l for l in text.splitlines()
                          if not (m := re.match(r"^####\s+(\d{4}-\d{2}-\d{2})", l)) or m.group(1) <= END)
-    rows=[r for r in parse_rows(out) if not r["status"].strip().lower().startswith("drafted")]
+    rows=sends(out,net)
     inter=parse_networking_interactions(upto_end(net))
     def d(s):
         try: return datetime.strptime(s,"%Y-%m-%d").date()
@@ -52,7 +56,7 @@ def main(argv=None):
     # (b) conversations (networking LIVE types) + interviews (coaching/progress non-drill, non-outcome)
     B=defaultdict(lambda:[0,0])
     for ds,t in cm.INTERACTION_RE.findall(net):
-        if d(ds) and ds<=END and base_type(t).casefold() in cm.LIVE: B[ds[:7]][0]+=1
+        if d(ds) and ds<=END and base_type(t).casefold() in LIVE: B[ds[:7]][0]+=1
     untag=0
     for f in sorted((repo/"coaching/progress").glob("*.md")):
         mm=cm.DATED_FILE_RE.match(f.name)
@@ -63,19 +67,16 @@ def main(argv=None):
     print(f"\n(b) month | networking live conversations | interview debriefs (non-drill) | sum   [progress files with no stage: tag, excluded: {untag}]")
     for m in sorted(B): print(f"{m} | {B[m][0]} | {B[m][1]} | {sum(B[m])}")
     # (c) days from first outreach to first recorded reply, per person key
-    replies=defaultdict(list); cur=None
-    for line in net.splitlines():
-        h=re.match(r"^###\s+(.+?)(?:\s+[—–]\s+(.+))?$",line)
-        if h: cur=reconcile_key(h.group(1),h.group(2) or ""); continue
-        e=re.match(r"^####\s+(\d{4}-\d{2}-\d{2})\s*\|([^|]*)",line)
-        if cur and e and is_reply(e.group(2).strip()) and d(e.group(1)) and e.group(1)<=END: replies[cur].append(d(e.group(1)))
-    first={}
+    ridx=reply_index(upto_end(net))   # dated replies by contact; a contact with no company has none
+    pid=dict(zip(map(id,rows),person_ids(rows)))
+    first={}   # person id -> (first outreach date, a row of that person)
     for r in rows:
         if d(r["date"]) and r["date"]<=END and r["recipient"] not in ("","—"):
-            k=reconcile_key(r["recipient"],r["company"]); first[k]=min(first.get(k,d(r["date"])),d(r["date"]))
+            k=pid[id(r)]
+            if k not in first or d(r["date"])<first[k][0]: first[k]=(d(r["date"]),r)
     C=defaultdict(list); noreply=defaultdict(int)
-    for k,f0 in first.items():
-        later=[x for x in replies.get(k,[]) if x>=f0]
+    for k,(f0,r0) in first.items():
+        later=[x for x in ridx.dates(r0["recipient"],r0["company"]) if x>=f0]
         if later: C[f0.strftime("%Y-%m")].append((min(later)-f0).days)
         else: noreply[f0.strftime("%Y-%m")]+=1
     print("\n(c) month of first outreach | people with a dated reply | median days | people with no dated reply")

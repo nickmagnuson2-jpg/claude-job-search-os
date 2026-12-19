@@ -304,6 +304,8 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `fit_chart_viewbox.py` | Tighten a chart's viewBox to its own ink, vertically, by MEASURING it. |
 | `frame_sections.py` | the swarm sections a frame.yaml opens, for launch_swarm.py --frame. |
 | `frame_write.py` | the ONLY sanctioned mutation path for output/<slug>/frame.yaml. |
+| `design_write.py` | the only writer of a design page: `output/<swarm>/<section id>-scratch/DESIGN-<page id>.json` and the `.md` rendered from it, written together under one lock. Subcommands new, set-rows, run-search, refresh, add-item, supersede, migrate, finalize, status, render; template `framework/templates/design-page.md`. Schema 2 (RULING Q278 a): header `adds_check` and section 13 Checks state each check's file, input class and what it does with unrecognized input (a security check refuses it); `finalize` refuses a schema-1 page and `migrate` takes it to 2. |
+| `validated_write.py` | shared module behind `frame_write.py` and `design_write.py`: lock, compare-and-swap on the expected version, validate the candidate before replace, snapshot, atomic replace with rollback. Not run directly. |
 | `friction_surface.py` | shared surface/nature derivation for the friction-log auto-capture hooks (log_tool_failure.py PostToolUseFailure + scan_transcript_failures.py Stop). |
 | `funnel_state.py` | the numbers the morning page's funnel section shows. |
 | `gmail_attachments.py` | Durably save Gmail attachments for a label or query. |
@@ -325,6 +327,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `swarm_retro.py` | the evidence half of an overnight-swarm retro, its check, and the launch gate: `evidence` (timeline, counts, hook blocks, killed runs, ledgers from the org transcript, its agents and its headless review sessions), `claims` (shas and paths in the morning package), `check` (RETRO.md per framework/templates/swarm-retro.md; the evidence is recounted), `gate` (the launch decision; check_swarm_retro.py and launch_swarm call it), `due`. Stated scope in its docstring. |
 | `swarm_events.py` | the one writer of output/swarm-events.jsonl in the main checkout: `append` under the file lock, with each kind's required fields in one table (KINDS: gate, launch, landed); `read`; `backfill-launches` (launch events from transcripts; exits 1 when it saw a launch it could not write); `rulings` (the `Rulings:` lines on main's commits). |
 | `ruling_action_probe.py` | read-only: owner rulings older than 24 hours that no to-do or pipeline row cites by key (`Q<n>` or `<workstream>@<stamp>`). `/standup` prints its one line through `standup_collect`. |
+| `example_only_probe.py` | read-only: open review-ledger findings marked example_only (a design-page finding that named one input, not the class); `/standup` prints its one line through `standup_collect.py` (RULING Q298 b). |
 | `memory_frontmatter.py` | the one reader and the one validating writer of memory-rule frontmatter. |
 | `memory_prepass.py` | the deterministic stage of the memory-mining pipeline. |
 | `memory_usage.py` | When did each memory rule file's text last enter a session? (nightly, from transcripts) |
@@ -342,6 +345,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `outreach_reply_split.py` | Read-only email reply rates by skill, per email and per person (the `strict:` line). |
 | `outreach_pending.py` | Pre-process outreach follow-up status for /standup. |
 | `outreach_read.py` | the one reader for data/outreach-log.md table rows. |
+| `outreach_sends.py` | the one rule for "outreach sent": outreach-log rows plus networking send entries no row stands for. Read-only; every outreach metric reads `sends()`. |
 | `person_history.py` | the whole record on a person or company, ORIGIN FIRST. |
 | `phrase_overlap.py` | report every 4-word phrase a public file or an assembled review prompt shares with the owner-fact files (`data/projects/*.md`, `data/profile.md`, `data/goals.md` of the main checkout, plus `--owner-file`), as file:line pairs and an 8-hex hash, never the words. `/audit-pii` Step 1b runs `--changed`; `--prompt-file` scans a `codex_verify.py --print-only` prompt; `--keep FILE:LINE:HASH` suppresses one reviewed group. Exit 1 on a group; 2 when it cannot scan or scanned zero files. |
 | `pipeline_history.py` | one pipeline-history check for both role scanners. |

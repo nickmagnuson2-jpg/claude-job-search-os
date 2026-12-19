@@ -283,7 +283,10 @@ LABEL_ALIASES = {"gpt5": "openai"}
 #               owner picked "Fable stands in to 12/11" over buying credits or waiting
 #               (orchestration.md RULING, 2026-12-08): the one-slot stand-in returns until
 #               2026-12-11, Codex still required. The sole window below is not reopened.
-FABLE_STANDIN_UNTIL = date(2026, 12, 11)
+#   2026-12-16: Grok is at its weekly limit again while Codex is in. The owner ruled
+#               RULING Q256 a (codex-verify.md, 2026-12-16): Fable stands in for one review
+#               slot until 2026-12-18, Codex still required. The sole window stays closed.
+FABLE_STANDIN_UNTIL = date(2026, 12, 18)
 # Sole-reviewer window: while active, the author family's row covers every slot a path
 # needs, with no family from outside. Separate from the one-slot stand-in above, so the
 # one-slot rule ("Fable fills one slot, never all") still holds wherever this is off.
@@ -293,6 +296,22 @@ SOLE_LEDGER = Path("tools") / ".cross-model-ledger-fable-sole.jsonl"
 # for a push that has not happened (merge-push previews, `land_branch check`, --dry-run).
 # It suppresses only the sole RECORD, never the verdict (Fable standin-1205 r2 F1).
 PREVIEW_ENV = "CROSS_MODEL_GATE_PREVIEW"
+
+
+# DESIGN-PAGE STAND-IN, no end date (owner ruling 2026-12-16, "Until you revoke it",
+# orchestration.md 22:47). On a design-page review (a DESIGN-*.json page reviewed through
+# codex_verify --page, judged by design_write status), Fable stands in for Grok whatever the
+# date; Codex is still required. Every other review keeps FABLE_STANDIN_UNTIL. design_write
+# calls families_cover(page=True), so the rule has one home. (Grok's PII gate refuses
+# output/, where every page lives, so Grok can never review a page: 3123.F10.)
+PAGE_STANDIN_SLOT = "xai"          # the slot Fable may fill on a page: Grok's
+PAGE_STANDIN_NEEDS = "openai"      # always required on a page: Codex
+
+
+def page_standin(fams: set) -> bool:
+    """Fable fills Grok's slot on a design-page review: Codex and Fable present, Grok not."""
+    return (AUTHOR_FAMILY in fams and PAGE_STANDIN_NEEDS in fams
+            and PAGE_STANDIN_SLOT not in fams)
 
 
 def fable_standin_active(today: date | None = None) -> bool:
@@ -802,8 +821,11 @@ def blob_coverage(repo_root: Path, rows, target: str | None, target_tree: str | 
 
 
 def families_cover(fams: set, need: int, standin_used: list, pth: str,
-                   sole_used: list | None = None) -> bool:
+                   sole_used: list | None = None, page: bool = False) -> bool:
     """Enough distinct families, AND at least one from outside the author's.
+
+    `page`: a design-page review. Codex is required, and Fable stands in for Grok with no
+    end date (PAGE_STANDIN_SLOT); no dated window lets a page clear without Codex.
 
     The second condition is what keeps a same-family verifier additive. Without it,
     wiring Fable would let two Anthropic rows -- or one, at tier 1 -- clear a push
@@ -820,7 +842,12 @@ def families_cover(fams: set, need: int, standin_used: list, pth: str,
     # is true at tier 1 and false at tier 2. Found by cross-model review (F2, P0,
     # 2026-09-16) on the same commit that wired the same-family model.
     outside = fams - {AUTHOR_FAMILY}
+    if page and PAGE_STANDIN_NEEDS not in fams:
+        return False
     if len(outside) >= need:
+        return True
+    if page and page_standin(fams) and len(outside) + 1 >= need:
+        standin_used.append(pth)
         return True
     # Grok-outage exception (see FABLE_STANDIN_UNTIL): Fable fills one slot, never all.
     if (fable_standin_active() and AUTHOR_FAMILY in fams and outside

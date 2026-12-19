@@ -32,9 +32,10 @@ Exit codes: 0 clean (including not_found) | 1 unreadable/malformed log or a fail
 write-back assertion | 2 ambiguous recipient, ambiguous --set-status target, or a missing
 or malformed --append value | 3 unrecognized status | 4 unknown artifact token.
 
-`--append` is the one writer of a NEW row (the three outreach skills call it instead of
-editing the table by hand). It refuses an unknown status or artifact token and prints the
-row's pointer, `<log>:<line>`, for a BUILD-LOG `sent:` line.
+`--append` is the one writer of a NEW row. Since 2026-12-17 (owner ruling Q280 a) one caller
+runs it: tools/draft_capture.py, once, when a send is confirmed (`--append --check` first,
+which validates and writes nothing). It refuses an unknown status or artifact token and
+prints the row's pointer, `<log>:<line>`, for a BUILD-LOG `sent:` line.
 """
 import argparse
 import json
@@ -48,6 +49,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import artifact_vocab  # noqa: E402
 import md_table  # noqa: E402
+from outreach_read import LogError, check_structure  # noqa: E402  (structure check only; no row is read here)
 
 DEFAULT_LOG = "data/outreach-log.md"
 LOCAL_VALIDATORS = "tools/.local-validators.json"
@@ -79,7 +81,13 @@ KNOWN_STATUSES = {
 # transmission with no receipt evidence. It contributes to `sent` and never to
 # `delivered`, so it can never unlock suppression. (The spec's state-derivation
 # bullet omitted it while its OQ1 resolution required it; OQ1 is the decision.)
-SENT_STATUSES = {"Sent", "Replied", "Delivered", "Bounced", "No reply", "Closed"}
+#
+# The set itself lives in tools/outreach_sends.py, the one "outreach sent" rule every metric
+# reads (owner ruling Q281 a, 2026-12-17). It added "Delivery unknown", which this copy
+# lacked: a message whose delivery is unknown still left the outbox.
+import outreach_sends  # noqa: E402  (the one send rule: the QUERY path reads sends(), Q322 a)
+from outreach_sends import (OPEN_STATUSES, SENT_STATUSES, canonical_status,  # noqa: E402
+                            is_unresolved_read, recipients, same_company)
 # Statuses that carry information about whether the message actually ARRIVED.
 RECEIPT_STATUSES = {"Replied", "Delivered", "Bounced"}
 POSITIVE_RECEIPT = {"Replied", "Delivered"}
@@ -98,28 +106,7 @@ def normalize(text: str) -> str:
     return collapsed.strip(" .,;:!?\"'`()[]")
 
 
-def split_recipients(cell: str) -> list[str]:
-    """Split a Recipient cell into candidate people.
-
-    Live cells hold things like "Jane Doe + John Smith" and
-    "John Smith (via Robin)". The parenthetical is an introduction path, not a
-    second recipient, so it is dropped rather than split out as a person.
-    """
-    cell = re.sub(r"\((?:via|through|cc)\b[^)]*\)", " ", cell or "", flags=re.I)
-    parts = re.split(r"\s*[+&,]\s*", cell)
-    return [p.strip() for p in parts if p.strip()]
-
-
 # ---------------------------------------------------------------- log parsing
-
-
-class LogError(Exception):
-    """Unreadable or structurally malformed log (exit 1)."""
-
-
-def parse_log(path: Path) -> list[dict]:
-    """Parse the markdown table into row dicts, preserving file order."""
-    return parse_text(_read(path))
 
 
 def _read(path: Path) -> str:
@@ -130,47 +117,24 @@ def _read(path: Path) -> str:
 
 
 def _is_separator(line: str) -> bool:
-    """A table separator row: a '|' line whose cells hold only '-' and spaces (parse_text's test)."""
+    """A table separator row: a '|' line whose cells hold only '-' and spaces (check_structure's test)."""
     if not line.lstrip().startswith("|"):
         return False
     cells = [c.strip() for c in line.strip().split("|")][1:-1]
     return bool(cells) and set("".join(cells)) <= set("- ") and "-" in "".join(cells)
 
 
-def parse_text(text: str, allow_empty: bool = False) -> list[dict]:
-    rows = []
-    width = None
-    for lineno, line in enumerate(text.splitlines(), start=1):
-        if not line.lstrip().startswith("|"):
-            continue
-        cells = [c.strip() for c in line.split("|")]
-        # A well-formed row splits into ['', 7 or 8 cells, ''] == 9 or 10 parts. The
-        # eighth cell is Artifact (added 2026-10-26); a 7-cell log is the pre-migration
-        # shape and reads as an empty Artifact on every row.
-        if len(cells) not in (9, 10):
-            raise LogError(f"malformed table row at line {lineno}: {len(cells) - 2} columns, expected 7 or 8")
-        # Every row has the width of the first table row (the header), so a half-done
-        # migration fails loudly instead of reading as a mix of recorded and unrecorded.
-        if width is None:
-            width = len(cells)
-        elif len(cells) != width:
-            raise LogError(f"malformed table row at line {lineno}: {len(cells) - 2} columns, "
-                           f"the header has {width - 2}")
-        values = cells[1:-1]
-        # Skip the header and the separator BEFORE validating the Artifact cell: the
-        # header cell reads `Artifact` and the separator `---`, and neither is a token.
-        if values[0].lower() == "date" or set("".join(values)) <= set("- "):
-            continue  # header row or the |---| separator
-        row = dict(zip(COLUMNS, values))
-        row["artifact"] = values[7] if len(values) == 8 else ""
-        problem = artifact_vocab.check_cell(row["artifact"])
-        if problem:
-            raise LogError(f"bad Artifact cell at line {lineno}: {problem}")
-        row["_line"] = lineno
-        rows.append(row)
-    if not rows and not allow_empty:   # only the appender starts from a header-only log
-        raise LogError("no data rows found in log")
-    return rows
+def log_records(text: str) -> list[dict]:
+    """Every outreach-log row, in file order, as the WRITERS address it: through
+    outreach_sends.sends() (a send row) and unsent_rows() (Drafted, unknown status), each
+    carrying its physical `_line`. No row of the file is parsed in this module (Q325 b).
+    sends() is given no networking text, so no row is changed by an absorbed entry, and the
+    record's `status` is the Status cell as written (status_cell)."""
+    recs = outreach_sends.sends(text, "") + outreach_sends.unsent_rows(text)
+    recs = [r for r in recs if r["source"] == "outreach-log"]
+    recs.sort(key=lambda r: r["_line"])
+    return [{**r, "summary": r["subject"], "status": r["status_cell"],
+             "artifact": r.get("artifact", "")} for r in recs]
 
 
 # ---------------------------------------------------------------- resolution
@@ -188,8 +152,8 @@ def resolve_recipient(rows: list[dict], query: str, company: str | None) -> tupl
     """
     pool = rows
     if company:
-        needle = normalize(company)
-        pool = [r for r in pool if needle in normalize(r["company"])]
+        # The one company matcher; a blank company on either side matches nothing.
+        pool = [r for r in pool if same_company(company, r["company"])]
 
     nquery = normalize(query)
     qtokens = nquery.split()
@@ -200,7 +164,7 @@ def resolve_recipient(rows: list[dict], query: str, company: str | None) -> tupl
     single: dict[str, list[dict]] = {}
 
     for row in pool:
-        for cand in split_recipients(row["recipient"]):
+        for cand in recipients(row["recipient"]):
             ncand = normalize(cand)
             if not ncand:
                 continue
@@ -234,6 +198,10 @@ def resolve_recipient(rows: list[dict], query: str, company: str | None) -> tupl
 
 def derive_state(matched: list[dict], artifact: str | None) -> dict:
     """Compute sent / delivered / awaiting_reply. Monotonic over rows, not latest-wins."""
+    # Every status is read through the one classifier, so "Sent 11:39 AM + resume attached"
+    # is a Sent row here as in every other reader (7.F3). The cell is kept for display.
+    matched = [{**r, "_cell": r["status"], "status": canonical_status(r["status"]) or r["status"]}
+               for r in matched]
     statuses = [r["status"] for r in matched]
     unrecognized = sorted({s for s in statuses if s not in KNOWN_STATUSES})
     known = [r for r in matched if r["status"] in KNOWN_STATUSES]
@@ -256,7 +224,7 @@ def derive_state(matched: list[dict], artifact: str | None) -> dict:
                 else artifact in artifact_vocab.find_transmitted_in_text(r["summary"]))
         ]
 
-    sent = any(r["status"] in SENT_STATUSES for r in known)
+    sent = any(canonical_status(r["status"]) in SENT_STATUSES for r in known)
 
     # Tri-state, and ONLY over artifact-scoped rows. With no --artifact this is always
     # "unknown" -- a recipient-level query must never be able to license suppression.
@@ -278,7 +246,8 @@ def derive_state(matched: list[dict], artifact: str | None) -> dict:
     cut = _latest(closers) if closers else None
     after = [r for r in known
              if cut is None or (r["date"], r["_line"]) > (cut["date"], cut["_line"])]
-    awaiting = any(r["status"] in SENT_STATUSES and r["status"] != "Replied" for r in after)
+    awaiting = any(canonical_status(r["status"]) in SENT_STATUSES and r["status"] != "Replied"
+                   for r in after)
 
     return {
         "matched_rows": [_public(r) for r in matched],
@@ -318,20 +287,13 @@ def _row_has_artifact(row: dict, artifact: str) -> bool:
 
 
 def _public(row: dict) -> dict:
-    return {**{k: row[k] for k in COLUMNS}, "artifact": row.get("artifact", "")}
+    out = {k: row[k] for k in COLUMNS}
+    if "_cell" in row:          # derive_state classified the status; show the cell as written
+        out["status"] = row["_cell"]
+    return {**out, "artifact": row.get("artifact", "")}
 
 
 # ---------------------------------------------------------------- writer
-
-
-# Open = sent or drafted, with no reply recorded. Delivered is open: a receipt says the
-# message arrived, not that anyone answered, so a reply must still be able to close it
-# and the readers must still list it as awaiting (MERGED item 4, 2026-11-27).
-OPEN_STATUSES = {"Drafted", "Sent", "Delivered"}
-# The readers' view of the same set: lower-cased, plus the legacy "pending" spelling that
-# old rows carry. outreach_pending and outreach_metrics read this instead of keeping
-# their own tuples, so the three tools hold one vocabulary.
-UNRESOLVED_READ_STATUSES = frozenset({s.lower() for s in OPEN_STATUSES} | {"pending"})
 
 
 def set_status(path: Path, recipient: str, date: str, artifact: str | None,
@@ -369,7 +331,7 @@ def set_latest_open(path: Path, recipient: str, new_status: str) -> tuple[int, d
         resolution, matched, candidates = resolve_recipient(rows, recipient, None)
         if resolution == "ambiguous":
             return _refuse("ambiguous recipient", candidates)
-        open_rows = [r for r in matched if r["status"] in OPEN_STATUSES]
+        open_rows = [r for r in matched if canonical_status(r["status"]) in OPEN_STATUSES]
         if not open_rows:
             return _refuse("no open row for recipient", [])
         return _latest(open_rows)
@@ -395,7 +357,8 @@ def write_status(path: Path, select, new_status: str) -> tuple[int, dict]:
     """
     for _ in range(WRITE_ATTEMPTS):
         text = _read(path)
-        target = select(parse_text(text))
+        check_structure(text)
+        target = select(log_records(text))
         if isinstance(target, tuple):
             return target
 
@@ -472,7 +435,8 @@ def insert_row(text: str, values: dict) -> tuple[str, int]:
     after the day's earlier ones and a backdated send lands among its own dates. Raises
     LogError on a malformed log, or on a 7-column log (run the Artifact migration first).
     """
-    rows = parse_text(text, allow_empty=True)
+    check_structure(text, allow_empty=True)
+    rows = log_records(text)
     if _table_width(text) != WIDE_LOG_PARTS:
         raise LogError("the log has no Artifact column; run the Artifact migration first")
     lines = text.splitlines(keepends=True)
@@ -482,7 +446,7 @@ def insert_row(text: str, values: dict) -> tuple[str, int]:
     elif rows:
         idx = rows[0]["_line"] - 1
     else:   # a header-only log (a new user's first send): the row goes under the separator,
-        # found with parse_text's own separator test, whatever its spacing (`| --- |` or `|---|`)
+        # found with check_structure's separator test, whatever its spacing (`| --- |` or `|---|`)
         idx = max(i for i, ln in enumerate(lines, start=1) if _is_separator(ln))
     if not lines[idx - 1].endswith("\n"):
         lines[idx - 1] += "\n"
@@ -492,13 +456,25 @@ def insert_row(text: str, values: dict) -> tuple[str, int]:
 
 NEW_LOG_TEXT = """# Outreach Log
 
-> Auto-appended by `/cold-outreach`, `/follow-up`, and `/draft-email` when a draft is approved for logging.
+> Appended by `tools/draft_capture.py confirm` when a send is confirmed (one row per send).
 > Chronological order — newest entries at the bottom.
 > Manual edits are fine. Status values: `Drafted` | `Sent` | `Replied` | `No reply` | `Bounced` | `Delivered` | `Delivery unknown`
 
 | Date | Skill | Channel | Recipient | Company | Subject / Summary | Status | Artifact |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 """
+
+
+def check_row(path: Path, values: dict) -> tuple[int, dict]:
+    """append_row's checks, writing nothing: the refusal, or (0, ok). Raises LogError when
+    the log exists and cannot take a row (unreadable, malformed, no Artifact column). A
+    missing log is fine: the first --append starts it."""
+    refusal = check_append(values)
+    if refusal:
+        return refusal
+    if path.exists():
+        insert_row(_read(path), values)
+    return 0, {"action": "append", "ok": True, "checked": True}
 
 
 def append_row(path: Path, values: dict) -> tuple[int, dict]:
@@ -531,9 +507,29 @@ def append_row(path: Path, values: dict) -> tuple[int, dict]:
 # ---------------------------------------------------------------- query
 
 
+def query_records(log_text: str, networking_text: str) -> list[dict]:
+    """What a query reads: every send of tools/outreach_sends.py (log rows and the networking
+    entries no row stands for, a two-way entry a row absorbed already making it Replied), plus
+    the log rows that are not sends (Drafted, unknown status), which the state reports but
+    never counts as sent. Networking entries carry no Artifact or log line."""
+    out = []
+    for r in outreach_sends.sends(log_text, networking_text) + outreach_sends.unsent_rows(log_text):
+        out.append({**r, "summary": r["subject"], "artifact": r.get("artifact", ""),
+                    "_line": r.get("_line", 0)})
+    return out
+
+
 def query_status(log_path: Path, recipient: str, company: str | None,
-                 artifact: str | None, as_of: str | None) -> tuple[int, dict]:
-    rows = parse_log(log_path)
+                 artifact: str | None, as_of: str | None,
+                 networking_path: Path | None = None) -> tuple[int, dict]:
+    log_text = _read(log_path)
+    check_structure(log_text)   # LogError on a malformed table; the rows come from sends()
+    networking_path = networking_path or log_path.with_name("networking.md")
+    try:
+        networking_text = networking_path.read_text(encoding="utf-8")
+    except OSError:
+        networking_text = ""
+    rows = query_records(log_text, networking_text)
     if as_of:
         rows = [r for r in rows if r["date"] <= as_of]
 
@@ -632,6 +628,8 @@ def main() -> int:
     parser.add_argument("--artifact")
     parser.add_argument("--as-of", dest="as_of")
     parser.add_argument("--log", default=DEFAULT_LOG)
+    parser.add_argument("--networking", help="networking.md, read with the log through "
+                                             "outreach_sends.sends (default: beside the log)")
     parser.add_argument("--stamp", action="store_true",
                         help="emit the frozen provenance comment instead of JSON")
     parser.add_argument("--set-status", action="store_true")
@@ -644,6 +642,9 @@ def main() -> int:
                         help="write one new row; needs --date --skill --channel --recipient "
                              "--company --summary --status --artifact (cell order), where "
                              "--artifact is <type>:<ref> or none")
+    parser.add_argument("--check", action="store_true",
+                        help="with --append: validate the row and that the log can take it "
+                             "(readable, with an Artifact column), and write nothing")
     parser.add_argument("--skill")
     parser.add_argument("--channel")
     parser.add_argument("--summary")
@@ -660,8 +661,10 @@ def main() -> int:
         if args.set_status:
             print(json.dumps({"error": "--append and --set-status are mutually exclusive"}))
             return 2
+        values = {f: getattr(args, f) for f in APPEND_FIELDS}
         try:
-            code, payload = append_row(log_path, {f: getattr(args, f) for f in APPEND_FIELDS})
+            code, payload = (check_row(log_path, values) if args.check
+                             else append_row(log_path, values))
         except LogError as exc:
             code, payload = 1, {"action": "append", "ok": False, "reason": str(exc)}
         print(json.dumps(payload, ensure_ascii=False))
@@ -702,7 +705,8 @@ def main() -> int:
             return 2
 
         code, result = query_status(log_path, args.recipient, args.company,
-                                    args.artifact, args.as_of)
+                                    args.artifact, args.as_of,
+                                    Path(args.networking) if args.networking else None)
     except LogError as exc:
         print(json.dumps({"error": str(exc)}))
         return 1

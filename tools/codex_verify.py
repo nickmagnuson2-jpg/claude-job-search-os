@@ -56,6 +56,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 from tools import cross_model_gate as gate  # noqa: E402
+from tools import validated_write as vw  # noqa: E402  (the design-page hash, one definition)
 import vault_paths  # noqa: E402  (tools/ is on sys.path via cross_model_gate)
 
 # Probes run HERE and pasted in as facts, so the model never needs to ask. Each one is a
@@ -803,6 +804,52 @@ def gate_prior(prior_path: Path, tokens: list[str], words: list[str]) -> list[st
     return pii_hits(text, tokens, words)
 
 
+def locate_gated_prior(repo_root: Path, prior: str) -> tuple[Path, Path] | None:
+    """(the file gate_prior scans, the path the gated model reads), or None to refuse.
+
+    RULING Q246 b (2026-12-15). A review run from a linked worktree usually has its prior
+    in the MAIN checkout's gitignored output/analysis, which the jail cannot open. A prior
+    under the run root's review tree is used where it is. Otherwise one under the main
+    checkout's review tree, named absolutely or by the same repo-relative path, is read
+    there and later copied to the same place under the run root. Anything else is None,
+    and the caller refuses it as before. Both trees are compared after resolve(), so a ..
+    or a symlink that leaves the review tree is refused. A prior missing from both is
+    returned as the run-root path, so gate_prior fails closed on it as before."""
+    root_r = Path(repo_root).resolve()
+    here = (root_r / prior).resolve()
+    in_here = here.is_relative_to(root_r / REVIEW_TREE)
+    if in_here and here.is_file():
+        return here, here
+    # In a main checkout main_r is root_r, and this finds nothing the line above did not:
+    # a file there was already returned, so no separate "is this a worktree" branch.
+    main_r = Path(vault_paths.main_checkout(root_r)).resolve()
+    main_tree = main_r / REVIEW_TREE
+    for cand in (here, (main_r / prior).resolve()):
+        if cand.is_relative_to(main_tree) and cand.is_file():
+            return cand, root_r / REVIEW_TREE / cand.relative_to(main_tree)
+    return (here, here) if in_here else None
+
+
+def copy_gated_prior(source: Path, dest: Path, tokens: list[str], words: list[str]) -> None:
+    """Copy a main-checkout prior into the run root, AFTER gate_prior passed on it. The
+    bytes written are scanned again as they are written, so a file changed between the
+    scan and the copy cannot carry a token in. An existing copy with the same bytes is
+    reused (so source == dest is a re-scan and nothing else); one with different bytes is
+    refused, never overwritten."""
+    data = source.read_bytes()
+    if pii_hits(data.decode("utf-8", errors="replace"), tokens, words):
+        raise SystemExit(f"codex_verify: BLOCKED, nothing sent: the --prior file {source} "
+                         f"changed after its scan and now carries PII; nothing was copied.")
+    if dest.exists():
+        if dest.read_bytes() == data:
+            return
+        raise SystemExit(f"codex_verify: the --prior copy {dest} already exists with "
+                         f"different text from {source}; delete {dest} or pass it as "
+                         f"--prior.")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(data)
+
+
 def gate_prompt(prompt: str, tokens: list[str], words: list[str]) -> tuple[str, list[str]]:
     """(the prompt to send, the hits that must block). New text (target, claims,
     questions, every non-base diff line) BLOCKS on a denylist token or a target word.
@@ -944,8 +991,12 @@ def _findings_array(text: str) -> list | None:
     return items
 
 
-def parse_findings(report: Path) -> list[dict]:
-    """Pull the machine-readable block. Prose-only findings reach nobody by design."""
+def parse_findings(report: Path, ask_class: bool = False) -> list[dict]:
+    """Pull the machine-readable block. Prose-only findings reach nobody by design.
+
+    ask_class (a design-page review, RULING Q278 a): each finding also records input_class
+    (the reviewer's class of input that gets through, or None) and example_only, True when
+    no class was named. Anything but non-blank text counts as no class."""
     if not report.is_file():
         return []
     items = _findings_array(report.read_text(encoding="utf-8"))
@@ -974,6 +1025,14 @@ def parse_findings(report: Path) -> list[dict]:
                         # Unset on purpose. An undispositioned finding is what /standup
                         # keeps surfacing, so a report cannot be quietly filed away.
                         "disposition": None})
+            if ask_class:
+                cls = it.get("input_class")
+                cls = cls.strip() if isinstance(cls, str) else ""
+                # 4.F2: example_only measures "class not stated" (a blank input_class),
+                # not a judgment that the finding gave an example. The prompt asks a
+                # finding about no check to carry the NOT_A_CHECK sentinel; one that omits it
+                # is still example_only, because the mark measures only whether a class was stated.
+                out[-1].update(input_class=cls or None, example_only=not cls)
     return out
 
 
@@ -1184,22 +1243,81 @@ def reviewed_branch(repo_root: Path) -> str | None:
     return name if name != "HEAD" and _BRANCH_RE.match(name) else None
 
 
+NOT_A_CHECK = "not a check finding"
+
+# RULING Q278 a (owner, 2026-12-17). Security reviews kept finding P0s that were new
+# spellings of fixed ones: a finding named one input that got through, the fix refused that
+# input, and the next round found the next spelling. So a page review asks for the CLASS of
+# input that gets through, and parse_findings marks a finding that gives no class.
+PAGE_CLASS_RULES = f"""\
+CLASS OF INPUT, NOT ONE EXAMPLE (owner ruling, RULING Q278 a). A check that lists the bad
+spellings it has seen lets through the next one, and each round of review then finds a new
+spelling of the same defect. So:
+1. For every finding about input a check accepts, refuses or misreads, name the CLASS of
+   input that gets through: a rule every member meets (for example "any word whose value
+   is built at run time", not one string), plus one example member. Put the class in the
+   finding object as "input_class": "<the class>". A finding that is not about such input
+   sets "input_class": "{NOT_A_CHECK}". A finding with no input_class (class not stated) is recorded
+   in the review ledger as example_only, and tools/design_write.py status lists it.
+2. Check section 13 (Checks) of the page: every check the fix adds or changes has a row;
+   its "covers" names a class, not a list of spellings; a security check's "unrecognized"
+   is refuse; and, when it does, the header's adds_check answer is "yes". A page that adds or changes a
+   check while adds_check says no is a finding.
+3. For each check, ask what it does with input it does not recognize. The only accepted
+   answer for a security check is refuse (recognize-or-refuse); a check that passes input
+   it cannot read is a finding, whatever examples it does catch."""
+
+
+def page_prompt(page: Path) -> tuple[str, str]:
+    """(page hash, prompt block) for a design page sent with --page. The hash is computed
+    HERE from the exact text put in the prompt, never passed by a caller (3124.F1): it is
+    validated_write.canonical_hash, the hash design_write's status compares. Refuses a page
+    that cannot be read or is not a JSON object, before anything is dispatched."""
+    try:
+        text = page.read_text(encoding="utf-8")
+        data = json.loads(text)
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"codex_verify: --page {page} cannot be read as JSON ({e})")
+    if not isinstance(data, dict):
+        raise SystemExit(f"codex_verify: --page {page} is not a JSON object")
+    page_hash = vw.canonical_hash(data)
+    block = (f"\n\nDESIGN PAGE UNDER REVIEW: {page} (page hash {page_hash}). It is the "
+             "whole spec for its fix; review the JSON below, which is exactly what the hash "
+             "covers.\n```json\n" + text + "\n```\n\n" + PAGE_CLASS_RULES)
+    return page_hash, block
+
+
 def run(repo_root: Path, target: str, paths: list[str], question: str,
         report: Path, prior: str | None, print_only: bool,
         mode: str = "verify", claims: list[str] | None = None,
         known_errors: str = "", model: str = DEFAULT_MODEL_NAME,
-        images: list[Path] | None = None) -> dict:
+        images: list[Path] | None = None, page: Path | None = None) -> dict:
     spec = MODELS[model]
+    # A design page is reviewed by a model that may read output/, where every page lives: a
+    # PII-gated model never does (owner ruling 2026-12-16 20:48, 3123.F10).
+    if page is not None and spec.pii_gate:
+        raise SystemExit(f"codex_verify: {model} does not review a design page (--page): "
+                         "pages live under output/ (PII); use codex or fable")
     images = list(images or [])
     for img in images:
         if not img.is_file():
             raise SystemExit(f"--image {img} does not exist")
     # FAILS HERE, BEFORE THE RUN, if this model cannot take an image at all.
     image_argv(model, images)
-    prompt = build_prompt(repo_root, target, question, report, prior,
+    # Located BEFORE the prompt is built, so its Read-first line names the copy the jail
+    # will open, not a main-checkout file it cannot (RULING Q246 b). Nothing is copied here.
+    located = locate_gated_prior(repo_root, prior) if (spec.pii_gate and prior) else None
+    prompt_prior = prior
+    if located is not None and located[0] != located[1]:
+        prompt_prior = str(located[1].relative_to(Path(repo_root).resolve()))
+    prompt = build_prompt(repo_root, target, question, report, prompt_prior,
                           mode=mode, paths=paths, claims=claims,
                           known_errors=known_errors)
     prompt = f"{prompt}{image_prompt_block(model, images)}"
+    page_before = None
+    if page is not None:
+        page_before, block = page_prompt(page)
+        prompt = f"{prompt}{block}"
     if spec.report_via == "stdout":
         prompt = f"{prompt}\n\n{STDOUT_REPORT_RULES}"
     if print_only:
@@ -1216,10 +1334,10 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
             raise SystemExit(f"codex_verify: {model} does not review output/ (PII); "
                              f"use codex or fable for {out_paths[:3]}")
         if prior:
-            gated_prior = (root_r / prior).resolve()
-            if not gated_prior.is_relative_to(root_r / REVIEW_TREE):
+            if located is None:
                 raise SystemExit(f"codex_verify: a {model} --prior must sit under "
                                  f"{REVIEW_TREE}/; got {prior}")
+            prior_source, gated_prior = located
         try:
             tokens = review_pii_tokens(repo_root)
         except RuntimeError as e:
@@ -1234,7 +1352,7 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
                 f"that has no pii_gate.")
         if gated_prior is not None:
             try:
-                prior_hits = gate_prior(gated_prior, tokens, words)
+                prior_hits = gate_prior(prior_source, tokens, words)
             except RuntimeError as e:
                 raise SystemExit(f"codex_verify: BLOCKED, nothing sent: {e}")
             if prior_hits:
@@ -1243,6 +1361,10 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
                     f"{len(prior_hits)} PII denylist token(s) or pipeline company word(s), "
                     f"and the {model} jail would let the model read it. Review with a model "
                     f"that has no pii_gate, or drop --prior.")
+            # Only a prior that passed the scan is copied; from here on the copy is the
+            # prior: read_allow below names it, and the prompt already does. A prior used
+            # where it is has source == dest, which copy_gated_prior re-scans and reuses.
+            copy_gated_prior(prior_source, gated_prior, tokens, words)
 
     report.parent.mkdir(parents=True, exist_ok=True)
     # Taken BEFORE the run so a report left behind by an EARLIER run cannot be mistaken
@@ -1288,7 +1410,7 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
     # be cleared by it. Until 2026-09-06 rc and report_written were recorded here and
     # read by nobody. Found by cross-model review 2026-09-03 (F5).
     report_fresh = report_written_this_run(report, started)
-    findings = parse_findings(report) if report_fresh else []
+    findings = parse_findings(report, ask_class=page is not None) if report_fresh else []
     verified = bool(proc.returncode == 0 and report_fresh
                     and has_findings_block(report))
     row = {
@@ -1322,6 +1444,14 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
         # rounds by. Always present; None (detached or unreadable) is counted for no branch.
         "branch": branch,
     }
+    if page is not None:
+        # THE PAGE KEY (3124.F1, 3125.F12): hashed before dispatch and again after the model
+        # returns. A page whose JSON VALUE changed or that vanished mid-run was not the page
+        # reviewed, so the row records no hash and design_write status counts it for nothing.
+        # The hash is of the canonical JSON (the SPEC's page hash), so a change of whitespace
+        # or key order alone is not a change (Codex r1 A-F1, Fable r1 A-F4).
+        row["page"] = str(Path(page).resolve())
+        row["page_hash"] = page_before if vw.file_hash(page) == page_before else None
     # Both real roots (this checkout and, from a linked worktree, its main checkout), and
     # whether or not append_row is stubbed: a stub-only exemption let a mutated guard write
     # the worktree's real ledger on 2026-11-16 (Codex findings-durable r1 F3).
@@ -1346,12 +1476,18 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
         mirrored = mirror_to_main(repo_root, report, row, worktree_run=position)
     status = "ok" if verified else (
         "no_report_written" if not report_fresh else "run_failed")
-    return {"status": status, "verified": verified,
-            "rc": proc.returncode, "report": row["report"],
-            "findings": len(findings),
-            "open_findings": len([f for f in findings if not f["disposition"]]),
-            "stderr_tail": proc.stderr[-500:] if proc.returncode else "",
-            "mirrored": mirrored}
+    out = {"status": status, "verified": verified,
+           "rc": proc.returncode, "report": row["report"],
+           "findings": len(findings),
+           "open_findings": len([f for f in findings if not f["disposition"]]),
+           "stderr_tail": proc.stderr[-500:] if proc.returncode else "",
+           "mirrored": mirrored}
+    if page is not None:
+        # Said at once, not only when design_write status is run later (Fable r1 A-F8).
+        out["page_hash"] = row["page_hash"]
+        if row["page_hash"] is None:
+            out["page_note"] = "the page changed while the model ran; this review covers no page"
+    return out
 
 
 def _mutation_run_alive(repo_root: Path) -> bool:
@@ -1572,6 +1708,10 @@ def main(argv=None) -> int:
     ap.add_argument("--known-errors", default="",
                     help="mistakes already made on this work, so it can say which "
                          "conclusions rest on contaminated evidence")
+    ap.add_argument("--page", default=None,
+                    help="a design page JSON (DESIGN-<page id>.json) under review. Hashed "
+                         "before dispatch and after the run; the row records the hash only "
+                         "when both match, and design_write status reads it")
     ap.add_argument("--bar", default="",
                     help="REQUIRED when --paths touch guard infrastructure: the threat "
                          "model, what counts as a finding, and when the review stops")
@@ -1620,7 +1760,8 @@ def main(argv=None) -> int:
     out = run(root, args.target, args.paths, args.question, report,
               args.prior, args.print_only, mode=args.mode, claims=args.claims,
               known_errors=args.known_errors, model=args.model,
-              images=[Path(i).resolve() for i in args.images])
+              images=[Path(i).resolve() for i in args.images],
+              page=Path(args.page).resolve() if args.page else None)
     print(json.dumps(out, indent=2))
     return 0 if out.get("status") in ("ok", "printed") else 1
 
