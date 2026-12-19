@@ -137,14 +137,15 @@ def test_overdue_excludes_closed_status_with_date_suffix(tmp_path):
 
 
 def test_outreach_today(tmp_path):
-    """Outreach entries for today are extracted."""
+    """Sends dated today are listed; a Drafted row is not a send (Q281 a, 2026-12-17)."""
     write_fixture(tmp_path, "data/outreach-log.md", """\
         # Outreach Log
 
         | Date | Type | Channel | Name | Company | Subject | Status |
         |------|------|---------|------|---------|---------|--------|
-        | 2026-02-26 | cold-outreach | email | Casey Doe | ClosedCo | Hello | Drafted |
-        | 2026-02-25 | follow-up | linkedin | Alex | Acme | Follow | Drafted |
+        | 2026-02-26 | cold-outreach | email | Casey Doe | ClosedCo | Hello | Sent |
+        | 2026-02-26 | cold-outreach | email | Drew Doe | ClosedCo | Hi | Drafted |
+        | 2026-02-25 | follow-up | linkedin | Alex | Acme | Follow | Sent |
     """)
 
     result = run_script("todo_daily_metrics.py",
