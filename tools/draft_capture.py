@@ -162,8 +162,12 @@ def body_of(draft_text: str) -> str:
 
 def capture(draft_text: str, kind: str = "email", skill: str = "", source: str = "",
             now: float | None = None, contact: str | None = None, channel: str | None = None,
-            mode: str | None = None, cc: str | None = None) -> str:
-    """Record a draft exactly as given and return its ID. Never overwrites a capture."""
+            mode: str | None = None, cc: str | None = None, to: str | None = None) -> str:
+    """Record a draft exactly as given and return its ID. Never overwrites a capture.
+
+    `to` is the address stored in meta; when None it is the draft's TO: line as written.
+    open_draft.py passes the contact's roster Email (G80), so the stored address is the
+    roster's, not the draft's text."""
     if now is None:
         now = time.time()
     stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
@@ -184,7 +188,7 @@ def capture(draft_text: str, kind: str = "email", skill: str = "", source: str =
                               ("cc", cc)) if v is not None}
     _write_meta(directory, {**form,
         "id": capture_id, "kind": kind, "skill": skill, "source": source,
-        "to": _header(draft_text, "TO"), "subject": _header(draft_text, "SUBJECT"),
+        "to": _header(draft_text, "TO") if to is None else to, "subject": _header(draft_text, "SUBJECT"),
         "opened_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now)),
         # opened_at is to the second; this orders two captures inside one second.
         "opened_ns": int(now * 1e9),
