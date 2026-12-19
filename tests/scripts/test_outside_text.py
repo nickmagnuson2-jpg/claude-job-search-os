@@ -11,9 +11,11 @@ so a broken harness cannot pass by running nothing.
 Placeholder names only: no real company, person or story text.
 """
 import ast
+import collections
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -1647,6 +1649,60 @@ def test_q236_rebuilt_lines_are_complete(path, span):
     assert not outside_text.find_shell_slots("Intro `" + span.rstrip("`") + "` end.\n")
 
 
+# Grok r3 non-finding, filed for 2b (org -24): Q236 b checked only the lines 2a rebuilt, so a
+# tools line elsewhere in docs/tools-reference.md could omit a required option unseen (L26
+# new_guard replay without --out). Every call is checked against its own argparse usage: a
+# --flag outside [...] in the usage is required. A tool with no ArgumentParser has no usage
+# to read and is never run; that set is listed, so a new one fails until it is named here.
+_REF_CALL = re.compile(r"tools/(\w+)\.py(?: --repo-root \S+)?(?: ([a-z][a-z-]*))?(?=[\s`]|$)([^`\n]*)")
+_NO_ARGPARSE = {"check_edit_safety", "merge_chain", "open_draft", "todo_write", "vault_paths"}
+
+
+def _required_flags(tool: str, sub: str) -> set[str]:
+    cmd = [sys.executable, str(REPO / "tools" / f"{tool}.py"), *([sub] if sub else []), "--help"]
+    out = subprocess.run(cmd, capture_output=True, text=True, cwd=REPO, timeout=60,
+                         env={**__import__("os").environ, "PYTHONIOENCODING": "utf-8"}).stdout
+    assert out.startswith("usage:"), (tool, sub, out[:120])
+    usage, depth, outside = " ".join(out.split("\n\n")[0].split()), 0, []
+    for ch in usage:
+        depth += (ch == "[") - (ch == "]")
+        if depth == 0 and ch not in "[]":
+            outside.append(ch)
+    return set(re.findall(r"--[\w-]+", "".join(outside))) - {"--help"}
+
+
+def _ref_calls() -> list[tuple[int, str, str, str]]:
+    text = (REPO / "docs/tools-reference.md").read_text(encoding="utf-8")
+    return [(n, m.group(1), m.group(2) or "", m.group(3))
+            for n, line in enumerate(text.splitlines(), 1) for m in _REF_CALL.finditer(line)
+            if (REPO / "tools" / f"{m.group(1)}.py").is_file()]
+
+
+def test_tools_reference_calls_carry_every_required_option():
+    calls, missing, unread = _ref_calls(), [], set()
+    assert calls
+    for n, tool, sub, rest in calls:
+        if "ArgumentParser" not in (REPO / "tools" / f"{tool}.py").read_text(encoding="utf-8"):
+            unread.add(tool)
+            continue
+        lack = sorted(f for f in _required_flags(tool, sub)
+                      if not re.search(rf"(?<![\w-]){re.escape(f)}(?![\w-])", rest))
+        if lack:
+            missing.append(f"L{n} {tool} {sub}: {lack}")
+    assert not missing, missing
+    assert unread == _NO_ARGPARSE, unread ^ _NO_ARGPARSE
+
+
+@pytest.mark.parametrize("rest,lack", [
+    ("replay --hook X --transcripts X --tools X --control X", ["--out"]),
+    ("replay --hook X --transcripts X --tools X --control X --out X", []),
+    ("replay --hook X --transcripts X --tools X --control X --outdir X", ["--out"]),
+])
+def test_required_option_check_reads_whole_flags(rest, lack):
+    req = _required_flags("new_guard", "replay")
+    assert sorted(f for f in req if not re.search(rf"(?<![\w-]){re.escape(f)}(?![\w-])", rest)) == lack
+
+
 # Codex r1 F2 and Grok r1 F1-F4 (org -21 rulings, 12-15): every tools call in the 8 part-2a files
 # gives each value-taking flag of its subcommand a value, never a bare flag or a literal capital
 # (A, ID, URL, T, N) standing for one, and no two flags read one file. find_shell_slots cannot see
@@ -1822,6 +1878,378 @@ STANDARD_SENTENCE_2A = outside_text.STANDARD_SENTENCE
 def test_2a_files_carry_the_standard_sentence(path):
     text = (REPO / path).read_text(encoding="utf-8")
     assert text.count(STANDARD_SENTENCE_2A) == 1
+
+
+# ── Part 2b: skills a-m and personal-todo (PLAN-2b.md, org -25 GO) ────────────
+# The 2a checks, run over the 20 part-2b files, plus two that 2b's real lines showed were
+# missing: a quoted literal capital standing for a value (`--role "ROLE"`), and every rewritten
+# span run as written against a stub tool in bash and zsh with each hostile value.
+FILES_2B = [
+    ".claude/skills/act/SKILL.md", ".claude/skills/analyze/SKILL.md",
+    ".claude/skills/analyze-stream/SKILL.md", ".claude/skills/apply/SKILL.md",
+    ".claude/skills/audit-pii/SKILL.md", ".claude/skills/check/SKILL.md",
+    ".claude/skills/checkout/SKILL.md", ".claude/skills/cold-outreach/SKILL.md",
+    ".claude/skills/cover-letter/SKILL.md", ".claude/skills/critique-plan/SKILL.md",
+    ".claude/skills/debrief/SKILL.md", ".claude/skills/discover-companies/SKILL.md",
+    ".claude/skills/draft-email/SKILL.md", ".claude/skills/explain/SKILL.md",
+    ".claude/skills/extract-identity/SKILL.md", ".claude/skills/follow-up/SKILL.md",
+    ".claude/skills/generate-cv/SKILL.md", ".claude/skills/import-cv/SKILL.md",
+    ".claude/skills/learn/SKILL.md", ".claude/skills/personal-todo/SKILL.md",
+]
+
+# Slots each 2b file still holds on the tip: the Q228 classes (inline spans, unlabelled, yaml and
+# non-tools bash fences), which RULING Q228 none leaves unmigrated, and the listed leftovers. A
+# value inlined back into a rewritten line raises the count and turns its row red.
+TEMPLATE_DONE_2B = [
+    (".claude/skills/act/SKILL.md", 11), (".claude/skills/analyze/SKILL.md", 15),
+    (".claude/skills/analyze-stream/SKILL.md", 4), (".claude/skills/apply/SKILL.md", 21),
+    (".claude/skills/audit-pii/SKILL.md", 43), (".claude/skills/check/SKILL.md", 0),
+    (".claude/skills/checkout/SKILL.md", 18), (".claude/skills/cold-outreach/SKILL.md", 13),
+    (".claude/skills/cover-letter/SKILL.md", 3), (".claude/skills/critique-plan/SKILL.md", 8),
+    (".claude/skills/debrief/SKILL.md", 17), (".claude/skills/discover-companies/SKILL.md", 6),
+    (".claude/skills/draft-email/SKILL.md", 8), (".claude/skills/explain/SKILL.md", 1),
+    (".claude/skills/extract-identity/SKILL.md", 0), (".claude/skills/follow-up/SKILL.md", 6),
+    (".claude/skills/generate-cv/SKILL.md", 24), (".claude/skills/import-cv/SKILL.md", 0),
+    (".claude/skills/learn/SKILL.md", 7), (".claude/skills/personal-todo/SKILL.md", 8),
+]
+
+# The files where 2b writes at least one file form: each carries the standard sentence once.
+SENTENCE_2B = [
+    ".claude/skills/act/SKILL.md", ".claude/skills/analyze/SKILL.md",
+    ".claude/skills/analyze-stream/SKILL.md", ".claude/skills/apply/SKILL.md",
+    ".claude/skills/audit-pii/SKILL.md", ".claude/skills/check/SKILL.md",
+    ".claude/skills/checkout/SKILL.md",
+    ".claude/skills/cold-outreach/SKILL.md", ".claude/skills/cover-letter/SKILL.md",
+    ".claude/skills/debrief/SKILL.md", ".claude/skills/draft-email/SKILL.md",
+    ".claude/skills/follow-up/SKILL.md", ".claude/skills/generate-cv/SKILL.md",
+    ".claude/skills/learn/SKILL.md",
+]
+
+
+def test_2b_tables_name_the_same_files():
+    assert [t[0] for t in TEMPLATE_DONE_2B] == FILES_2B
+    assert set(SENTENCE_2B) <= set(FILES_2B)
+
+
+@pytest.mark.parametrize("path,left", TEMPLATE_DONE_2B, ids=[t[0] for t in TEMPLATE_DONE_2B])
+def test_2b_template_slots_left(path, left):
+    text = (REPO / path).read_text(encoding="utf-8")
+    assert len(outside_text.find_shell_slots(text)) == left
+
+
+# SECURITY P0 part B (organizer, 2026-12-18): the contact_email_write.py, draft_capture.py and
+# networking_write.py commands of cold-outreach take outside text (name, company, domain, profile
+# URL, email, published URL, task id, slug). None may keep a bare blank. What is left in the file
+# (13 slots) is the usage line, output text a tool prints, the Brief record line, a prose example,
+# and the header formats of the staged draft and its marker: none is a runnable command.
+TOOL_COMMANDS_WITH_OUTSIDE_TEXT = ("contact_email_write.py", "draft_capture.py", "networking_write.py")
+
+
+def _bare_tool_slots(text):
+    return [(s.line, s.placeholder) for s in outside_text.find_shell_slots(text)
+            if any(t in s.command for t in TOOL_COMMANDS_WITH_OUTSIDE_TEXT)]
+
+
+def test_2b_cold_outreach_tool_commands_hold_no_bare_slot():
+    text = (REPO / ".claude/skills/cold-outreach/SKILL.md").read_text(encoding="utf-8")
+    assert _bare_tool_slots(text) == []
+
+
+def test_2b_the_bare_slot_check_sees_the_old_text():
+    """The check above is red on the text before this change (a slot in a contact_email_write.py
+    command), so it is not vacuous."""
+    old = 'Run `PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py args --name "<Full Name>"`.'
+    assert _bare_tool_slots(old) == [(1, "<Full Name>")]
+
+
+def test_2b_cold_outreach_slug_folder_is_in_the_form_and_no_mkdir_is_granted():
+    text = (REPO / ".claude/skills/cold-outreach/SKILL.md").read_text(encoding="utf-8")
+    assert '--folder output/"$(cat -- <file:slug>)"' in text and "mkdir" not in text
+
+
+@pytest.mark.parametrize("path", FILES_2B)
+def test_2b_files_carry_the_standard_sentence_only_where_a_form_is(path):
+    text = (REPO / path).read_text(encoding="utf-8")
+    assert text.count(STANDARD_SENTENCE_2A) == (1 if path in SENTENCE_2B else 0)
+    assert bool(outside_text.FILE_FORM.search(text)) is (path in SENTENCE_2B)
+
+
+# A call is a reference, not a command, when nothing follows the tool and subcommand
+# (`tools/company_queue.py decide`) or its arguments are elided with `...`; it is not checked.
+def _is_reference(rest: str) -> bool:
+    return not rest.strip() or "..." in rest
+
+
+def _required_missing(path: str) -> list[str]:
+    missing = []
+    for n, line in enumerate((REPO / path).read_text(encoding="utf-8").splitlines(), 1):
+        for m in _REF_CALL.finditer(line):
+            tool, sub, rest = m.group(1), m.group(2) or "", m.group(3)
+            src = REPO / "tools" / f"{tool}.py"
+            if not src.is_file() or "ArgumentParser" not in src.read_text(encoding="utf-8"):
+                continue
+            if _is_reference(rest):
+                continue
+            lack = sorted(f for f in _required_flags(tool, sub)
+                          if not re.search(rf"(?<![\w-]){re.escape(f)}(?![\w-])", rest))
+            if lack:
+                missing.append(f"{n} {tool} {sub}: {lack}")
+    return missing
+
+
+@pytest.mark.parametrize("path", FILES_2B)
+def test_2b_tools_calls_carry_every_required_option(path):
+    assert _required_missing(path) == []
+
+
+@pytest.mark.parametrize("rest,ref", [
+    ("", True), ("  ", True), (" ... --print-only", True),
+    (" --name X --accept", False), (" decide --name X", False),
+])
+def test_reference_rule(rest, ref):
+    assert _is_reference(rest) is ref
+
+
+@pytest.mark.parametrize("path", FILES_2B)
+def test_2b_tools_calls_give_every_value_flag_a_value(path):
+    flags, bad = {}, {}
+    for n, line in enumerate((REPO / path).read_text(encoding="utf-8").splitlines(), 1):
+        for m in _CALL.finditer(line):
+            tool, sub = m.group(1), m.group(2) or ""
+            if not (REPO / "tools" / f"{tool}.py").exists():
+                continue
+            if (tool, sub) not in flags:
+                flags[(tool, sub)] = _value_flags(tool, sub)
+            if p := _value_problems(line[m.end():].split("`")[0], flags[(tool, sub)]):
+                bad[f"{n}:{tool} {sub}"] = p
+    assert not bad, bad
+
+
+@pytest.mark.parametrize("path", FILES_2B)
+def test_2b_no_bracket_or_ellipsis_touches_a_form(path):
+    lines = (REPO / path).read_text(encoding="utf-8").splitlines()
+    hits = {n: l.strip()[:160] for n, l in enumerate(lines, 1) if _GLUED.search(l)}
+    assert not hits, hits
+
+
+@pytest.mark.parametrize("path", FILES_2B)
+def test_2b_no_bracket_touches_a_flag_in_a_tools_span(path):
+    hits = [f"{n}:{tool} {sub}: {h.group(0)!r}" for n, tool, sub, span in _tools_spans(path)
+            for h in _FLAG_BRACKET.finditer(span)]
+    assert not hits, hits
+
+
+# A quoted literal capital after a flag (`--role "ROLE"`) is a value the model fills inside double
+# quotes, where `$(...)` still runs; find_shell_slots does not see it. Checked in 2a's files too.
+_QUOTED_CAPS = re.compile(r'(?<![\w-])--[\w-]+ "[A-Z][A-Z_]+"')
+
+
+@pytest.mark.parametrize("path", FILES_2B + [t[0] for t in TEMPLATE_DONE_2A])
+def test_no_quoted_capital_stands_for_a_value(path):
+    hits = [f"{n}:{h.group(0)}" for n, _, _, span in _tools_spans(path) for h in _QUOTED_CAPS.finditer(span)]
+    assert not hits, hits
+
+
+@pytest.mark.parametrize("span,hit", [
+    (' --role "ROLE" --url "URL"', True),
+    (' --source-file "FILENAME"', True),
+    (' --role "$(cat -- <file:role>)"', False),
+    (' --destinations \'[{"type":"accomplishment"}]\'', False),
+    (' --as hold_screen --id A3', False),
+])
+def test_quoted_capital_pattern(span, hit):
+    assert bool(_QUOTED_CAPS.search(span)) is hit
+
+
+# Every tools span in the 2b files that holds a file form, run as written: the tool path becomes a
+# stub that records its argv, each <file:NAME> a file holding the hostile value. Nothing may run,
+# and the value must reach the tool whole inside one argument. zsh may refuse a span with an
+# unquoted glob character outside the forms (a usage hint such as `[more...]`): refusing is safe.
+_RUN_SPAN = re.compile(r"(?:PYTHONIOENCODING=utf-8 )?(?:python3 )?tools/(\w+)\.py[^`\n]*")
+
+
+def _form_spans(path: str) -> list[tuple[int, str]]:
+    out = []
+    for n, line in enumerate((REPO / path).read_text(encoding="utf-8").splitlines(), 1):
+        for m in _RUN_SPAN.finditer(line):
+            if (REPO / "tools" / f"{m.group(1)}.py").exists() and outside_text.FILE_FORM.search(m.group(0)):
+                out.append((n, m.group(0).rstrip()))
+    return out
+
+
+@pytest.mark.parametrize("path", SENTENCE_2B)
+def test_2b_rewritten_files_hold_form_spans(path):
+    assert _form_spans(path)
+
+
+# A repeat marker (`[more...]`, a bare `...`) in a span that holds a form asks the model to add
+# more values by hand, with no form for them, so they reach the shell inline. Each further value is
+# another form, said in prose beside the command. (round-1 Grok F2-F4, round-2 Codex F1/F2)
+# Spellings: a bracket holding ... or the Unicode ellipsis (spaces allowed inside), a ... that ends
+# a word (glued or not), and the Unicode ellipsis anywhere (Fable 2b r3 F1). A ... inside a word
+# (a glob such as a...b) is not a marker.
+_REPEAT = re.compile(r"\[[^\]`]*(?:\.\.\.|…)[^\]`]*\]|\.\.\.(?=\s|$)|…")
+
+
+@pytest.mark.parametrize("span,hit", [
+    ('tools/x.py data/projects/"$(cat -- <file:file>)".md [more...]', True),
+    ('tools/x.py "$(cat -- <file:company>)" --name "$(cat -- <file:person>)" ...', True),
+    ('tools/x.py "$(cat -- <file:a>)" [...] --json', True),
+    ('tools/x.py "$(cat -- <file:a>)" ... --json', True),
+    ('tools/x.py data/projects/"$(cat -- <file:file>)".md [more ...]', True),
+    ('tools/x.py data/projects/"$(cat -- <file:file>)".md \u2026', True),
+    ('tools/x.py data/projects/"$(cat -- <file:file>)".md...', True),
+    ('tools/x.py data/projects/"$(cat -- <file:file>)".md', False),
+    ('tools/x.py "$(cat -- <file:a>)" --note "$(cat -- <file:b>)"', False),
+    ('tools/x.py "$(cat -- <file:a>)" --glob "a...b"', False),
+])
+def test_repeat_marker_pattern(span, hit):
+    assert bool(_REPEAT.search(span)) is hit
+
+
+@pytest.mark.parametrize("path", FILES_2B)
+def test_2b_no_repeat_marker_in_a_form_span(path):
+    hits = [f"{n}: {s[:160]}" for n, s in _form_spans(path) if _REPEAT.search(s)]
+    assert not hits, hits
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("path", SENTENCE_2B)
+def test_2b_real_form_spans_run_nothing(tmp_path, shell, path):
+    (tmp_path / "tools").mkdir()
+    stub = tmp_path / "tools" / "x.py"
+    stub.write_text(f"#!{sys.executable}\n{STUB}\n", encoding="utf-8")
+    stub.chmod(0o755)
+    for n, span in _form_spans(path):
+        for hname, value in HOSTILE:
+            argv_file = tmp_path / "ARGV"
+            argv_file.unlink(missing_ok=True)
+            names = {name for _, name in _forms(span)}
+            for name in names:
+                (tmp_path / f"v_{name}.txt").write_bytes(_tagged(value, name).encode("utf-8"))
+            cmd = re.sub(r"(?:python3 )?tools/\w+\.py", lambda _: f"{sys.executable} tools/x.py", span)
+            cmd = outside_text.FILE_FORM.sub(lambda m: m.group(0).replace(
+                f"<file:{_form_name(m)}>", str(tmp_path / f"v_{_form_name(m)}.txt")), cmd)
+            result = _run(shell, cmd, tmp_path)
+            assert not (tmp_path / MARKER).exists(), f"{shell} ran {hname} at {path}:{n}"
+            outside = outside_text.FILE_FORM.sub("", span)
+            if shell == "zsh" and result.returncode != 0 and re.search(r"[\[*?]", outside):
+                continue
+            assert result.returncode == 0, (path, n, hname, result.stderr[:300])
+            argv = json.loads(argv_file.read_text(encoding="utf-8"))
+            assert not _argv_problems(span, value, argv), (path, n, hname, _argv_problems(span, value, argv))
+
+
+# Each form's file holds the hostile value tagged with the form's name, so a value that is split,
+# merged with another, changed by a byte, dropped or duplicated is told apart (Codex 2b r1 F3).
+# What this cannot check: a template naming the wrong file for a flag; the test reads the template.
+# Every form and its name come from outside_text.FILE_FORM alone, so a change there moves these
+# checks with it (Fable 2b r3 F2; the shape of _value_problems above).
+def _form_name(m: re.Match) -> str:
+    return m.group(0).split("<file:", 1)[1].split(">", 1)[0]
+
+
+def _forms(span: str) -> list[tuple[re.Match, str]]:
+    return [(m, _form_name(m)) for m in outside_text.FILE_FORM.finditer(span)]
+
+
+def _standalone_names(span: str) -> list[str]:
+    """Names of forms that stand as a whole word (whitespace or the span's end on both sides)."""
+    return [name for m, name in _forms(span)
+            if (m.start() == 0 or span[m.start() - 1].isspace())
+            and (m.end() == len(span) or span[m.end()].isspace())]
+
+
+def _tagged(value: str, name: str) -> str:
+    return f"{value}|{name}"
+
+
+def _expected_argv(span: str, value: str) -> list[str] | None:
+    """The argv the tool must get: the span read as words, each form replaced by its tagged value,
+    stopping at the first shell operator. None when the span holds other shell expansion."""
+    names: list[str] = []
+
+    def mark(m: re.Match) -> str:
+        names.append(_form_name(m))
+        return f"@@FORM{len(names) - 1}@@"
+
+    marked = outside_text.FILE_FORM.sub(mark, span)
+    if "$(" in marked or "`" in marked:
+        return None
+    lex = shlex.shlex(marked, posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    toks = list(lex)
+    start = next(i for i, t in enumerate(toks) if re.fullmatch(r"(?:.*/)?tools/\w+\.py", t)) + 1
+    out = []
+    for t in toks[start:]:
+        if re.fullmatch(r"[();<>|&]+", t):
+            break
+        out.append(re.sub(r"@@FORM(\d+)@@", lambda m: _tagged(value, names[int(m.group(1))]), t))
+    return out
+
+
+def _argv_problems(span: str, value: str, argv: list[str]) -> list[str]:
+    problems = []
+    want = _expected_argv(span, value)
+    if want is not None and argv != want:
+        problems.append(f"argv differs from the span read as words: want {want!r}")
+    for name, k in sorted(collections.Counter(name for _, name in _forms(span)).items()):
+        want = _tagged(value, name)
+        if (got := sum(a.count(want) for a in argv)) != k:
+            problems.append(f"{name}: tagged value seen {got} times in argv, span names it {k}")
+    for name in _standalone_names(span):
+        if _tagged(value, name) not in argv:
+            problems.append(f"{name}: no argument equals the tagged value")
+    return problems
+
+
+@pytest.mark.parametrize("label,span,argv,ok", [
+    ("whole", 'tools/x.py --a "$(cat -- <file:a>)"', ["--a", "V|a"], True),
+    ("glued path", 'tools/x.py --o d/"$(cat -- <file:a>)"-"$(cat -- <file:b>)".md', ["--o", "d/V|a-V|b.md"], True),
+    ("glued path, space added", 'tools/x.py --o d/"$(cat -- <file:a>)"-"$(cat -- <file:b>)".md', ["--o", "d/V|a -V|b.md"], False),
+    ("glued path, prefix lost", 'tools/x.py --o d/"$(cat -- <file:a>)".md', ["--o", "V|a.md"], False),
+    ("literal flag lost", 'tools/x.py --json --a "$(cat -- <file:a>)"', ["--a", "V|a"], False),
+    ("stops at a pipe", 'tools/x.py --a "$(cat -- <file:a>)" | head -1', ["--a", "V|a"], True),
+    ("split", 'tools/x.py --a "$(cat -- <file:a>)"', ["--a", "V", "|a"], False),
+    ("byte added", 'tools/x.py --a "$(cat -- <file:a>)"', ["--a", "V|a\n"], False),
+    ("merged with neighbor", 'tools/x.py "$(cat -- <file:a>)" "$(cat -- <file:b>)"', ["V|a V|b"], False),
+    ("dropped", 'tools/x.py --a "$(cat -- <file:a>)" --b "$(cat -- <file:b>)"', ["--a", "V|a", "--b"], False),
+    ("duplicated", 'tools/x.py --a "$(cat -- <file:a>)"', ["--a", "V|a", "V|a"], False),
+    ("other name's value", 'tools/x.py --a "$(cat -- <file:a>)" --b "$(cat -- <file:b>)"', ["--a", "V|b", "--b", "V|b"], False),
+])
+def test_argv_problems_table(label, span, argv, ok):
+    assert (not _argv_problems(span, "V", argv)) is ok, label
+
+
+# The argv checks take every form from outside_text.FILE_FORM, so a change to FILE_FORM (here its
+# name class widened to digits) moves them with it instead of switching them off (Fable 2b r3 F2).
+def _widened_form():
+    wide = outside_text.FILE_FORM.pattern.replace("[a-z_]", "[a-z0-9_]")
+    assert wide != outside_text.FILE_FORM.pattern
+    return re.compile(wide)
+
+
+_WIDE_SPAN = 'tools/x.py --a "$(cat -- <file:a2>)" "$(cat -- <file:b>)"'
+
+
+@pytest.mark.parametrize("label,argv,ok", [
+    ("right", ["--a", "V|a2", "V|b"], True),
+    ("dropped", ["--a", "V|b"], False),
+    ("split", ["--a", "V", "|a2", "V|b"], False),
+    ("merged", ["--a", "V|a2 V|b"], False),
+])
+def test_argv_checks_follow_file_form(monkeypatch, label, argv, ok):
+    monkeypatch.setattr(outside_text, "FILE_FORM", _widened_form())
+    assert _expected_argv(_WIDE_SPAN, "V") == ["--a", "V|a2", "V|b"]
+    assert (not _argv_problems(_WIDE_SPAN, "V", argv)) is ok, label
+
+
+# Rule O (org -25): an optional flag is a line without it plus a line with it; a file whose name
+# says "or omit" makes the model write the omit phrase as the value (Grok 2b r1 F1).
+@pytest.mark.parametrize("path", SENTENCE_2B)
+def test_2b_no_form_is_named_or_omit(path):
+    hits = [f"{n}:{name}" for n, span in _form_spans(path) for _, name in _forms(span) if "_or_omit" in name]
+    assert not hits, hits
 
 
 # ── Part C (2a): callers moved onto outside_text (PLAN-PARTC-2a.md) ───────────

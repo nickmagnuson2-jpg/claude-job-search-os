@@ -8,6 +8,8 @@ allowed-tools: Read(*), Glob(data/*), Glob(output/**), Write(data/job-todos-dail
 
 # Checkout — End-of-Day Close-Out
 
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
+
 End-of-day bookend to `/standup`. Owns the daily log entirely — writes today's snapshot, calculates progress trends, and surfaces tomorrow's top 3 priorities. Nothing is re-derived elsewhere; this is the single source of truth for daily progress data.
 
 Takes no arguments. Always runs for today's date.
@@ -246,8 +248,7 @@ Most days have no candidate, and a heavy build day is usually maintenance. Propo
 **Output:** feed candidates into the `#### Accomplishments check` block in Step 6. On the user's explicit confirmation, append via:
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/remember_apply.py \
-  --note-file <tmpfile> --destinations '[{"type":"accomplishment"}]' --repo-root .
+PYTHONIOENCODING=utf-8 python3 tools/remember_apply.py --note-file "$(cat -- <file:tmpfile>)" --destinations '[{"type":"accomplishment"}]' --repo-root .
 ```
 
 Match the file's entry style: a `What landed:` / `Why it matters:` / `Source:` body. The script writes a bare `## YYYY-MM-DD` header with the title on the next line; after writing, merge them into `## YYYY-MM-DD: <title>` to match the existing entries (sibling-format drift observed 2026-06-13). Wait for explicit approval before writing; if the user declines or edits the wording, honor that verbatim.
@@ -305,7 +306,7 @@ From the current Active to-dos in `data/job-todos.md`, rank tomorrow's top 3:
 
 #### Step 5b.1: Search Gmail for an unlogged reply before surfacing a follow-up todo
 
-For each follow-up todo that is a Top-3 candidate, search Gmail for an inbound reply from that person since the last outbound (`PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py --all-mail --search "from:<their address> after:<YYYY/MM/DD>"`). Take the address from that person's row in `data/networking.md` (`grep -i "<name>" data/networking.md`; this targeted read is allowed despite the no-re-read rule in Step 1), and write the last outbound date with slashes. With no address on file, search `from:"<First Last>"` instead. If the command exits non-zero, say "Gmail check failed: <error>" beside that follow-up and keep it; never read a failure as "no reply". `networking_activity[]` holds only what was logged, and a reply nobody logged makes the follow-up wrong. If a reply is found, do not surface the follow-up. Surface the reply instead, and offer to draft the answer with `/follow-up <person>`, which reads the thread and drafts under the voice gates. Never draft the reply inline. Origin: swarm lesson output/lessons-1202/lessons.jsonl:2.
+For each follow-up todo that is a Top-3 candidate, search Gmail for an inbound reply from that person since the last outbound (`PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py --all-mail --search "$(cat -- <file:search>)"`, where the `search` file holds from:\<their address\> after:\<YYYY/MM/DD\>). Take the address from that person's row in `data/networking.md` (`grep -i "$(cat -- <file:name>)" data/networking.md`; this targeted read is allowed despite the no-re-read rule in Step 1), and write the last outbound date with slashes. With no address on file, search `from:"<First Last>"` instead. If the command exits non-zero, say "Gmail check failed: <error>" beside that follow-up and keep it; never read a failure as "no reply". `networking_activity[]` holds only what was logged, and a reply nobody logged makes the follow-up wrong. If a reply is found, do not surface the follow-up. Surface the reply instead, and offer to draft the answer with `/follow-up <person>`, which reads the thread and drafts under the voice gates. Never draft the reply inline. Origin: swarm lesson output/lessons-1202/lessons.jsonl:2.
 
 **Ranking logic (todos, after the pins above):**
 1. Overdue items first (due date < today, status ≠ Done/Withdrawn)

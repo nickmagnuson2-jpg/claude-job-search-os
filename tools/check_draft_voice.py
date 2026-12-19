@@ -299,7 +299,7 @@ def command_attempts_inline_marker_write(command: "str | None") -> bool:
 DRAFT_FILE = Path(__file__).parent / ".pending-draft.txt"
 SOURCE_FILE = Path(__file__).parent / ".pending-draft.source"
 PERSONAL_RECIPIENTS_FILE = Path(__file__).parent / ".personal-recipients.txt"
-ALLOWED_SKILLS = {"draft-email", "cold-outreach", "follow-up"}
+ALLOWED_SKILLS = {"draft-email", "cold-outreach", "follow-up", "outreach-batch"}
 SOURCE_MAX_AGE_SECONDS = 300  # 5 min
 
 # Patterns to block. Each tuple: (compiled_regex, human-readable description, fix suggestion)

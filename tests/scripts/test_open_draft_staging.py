@@ -221,7 +221,10 @@ def test_a_new_message_with_an_attachment_stages_it(tmp_path, cv, quiet, monkeyp
     monkeypatch.setattr(od, "DRAFT_FILE", str(draft))
     monkeypatch.setattr(od, "copy_file_to_clipboard", lambda path: (True, path))
     monkeypatch.setattr(od.webbrowser, "open", opened.append)
-    monkeypatch.setattr(od, "record_draft", lambda: None)
+    monkeypatch.setattr(od, "classify", lambda path, to, cc, subject: {
+        "form": "B", "contact": None, "channel": "email", "stored_to": None,
+        "mode": od.draft_mode(to, cc, subject)})  # these tests check the open modes, not the forms
+    monkeypatch.setattr(od, "record_draft", lambda *a, **k: None)
     monkeypatch.setattr(od, "consume_draft", lambda: None)
     od.main()
     assert len(opened) == 1
@@ -235,7 +238,10 @@ def test_a_new_message_with_no_attachment_does_not_create_the_staging_folder(tmp
                      encoding="utf-8")
     monkeypatch.setattr(od, "DRAFT_FILE", str(draft))
     monkeypatch.setattr(od.webbrowser, "open", lambda url: None)
-    monkeypatch.setattr(od, "record_draft", lambda: None)
+    monkeypatch.setattr(od, "classify", lambda path, to, cc, subject: {
+        "form": "B", "contact": None, "channel": "email", "stored_to": None,
+        "mode": od.draft_mode(to, cc, subject)})  # these tests check the open modes, not the forms
+    monkeypatch.setattr(od, "record_draft", lambda *a, **k: None)
     monkeypatch.setattr(od, "consume_draft", lambda: None)
     od.main()
     assert not folder.exists()

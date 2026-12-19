@@ -8,6 +8,8 @@ allowed-tools: Read(*), Glob(data/*), Glob(framework/*), Glob(plugins/*), Write(
 
 # Apply — Research First, Outreach Second, CV Last
 
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
+
 Run a complete application campaign for one role. **The cold outreach email to a named human is the
 deliverable, and the CV is of equal importance.** Neither supports the other; both get sent, both get read,
 both get the full quality bar. What the order below buys is **context flow**: the CV is generated last so it
@@ -110,7 +112,7 @@ The dossier's people section is the starting point, not the answer. Determine sp
 2. **Who else is a legitimate door?** A vertical lead, a functional peer already in the seat, someone with a
    shared institution. Rank by whether they can actually decide, not by how reachable they are.
 3. **Check for existing ties with one command** before treating anyone as cold:
-   `PYTHONIOENCODING=utf-8 python3 tools/warm_path.py "<Company>" --name "<Person>" ...`. It searches
+   `PYTHONIOENCODING=utf-8 python3 tools/warm_path.py "$(cat -- <file:company>)" --name "$(cat -- <file:person>)"`. Each further person is one more `--name` in the same form, the name read from a file of its own. It searches
    `data/networking.md`, every `data/people/*.md` and the newest LinkedIn `Connections.csv` (Company and
    name columns), whole-word, and prints one `scope:` line per source with its size. Its output goes into the
    Outreach Brief's `## Warm path` section verbatim; "no warm path" is only ever stated with those scope lines.
@@ -121,12 +123,12 @@ The dossier's people section is the starting point, not the answer. Determine sp
    Otherwise an email comes from exactly one of two sources, at most 3 Clay lookups per role (the top 3
    hiring-side people):
    - **Clay Work Email waterfall.** For each person, print the call with
-     `PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py args --name "<Full Name>" --domain <company domain> --company "<Company Name>" --linkedin <profile URL>`
+     `PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py args --name "$(cat -- <file:full_name>)" --domain "$(cat -- <file:company_domain>)" --company "$(cat -- <file:company_name>)" --linkedin "$(cat -- <file:profile_url>)"`
      (it reads the subroutine id from the gitignored `tools/.clay.conf` and refuses when it is missing, and refuses a missing name, domain or company name, the field the 2026-12-09 calls failed on), pass that
      object to `run_subroutine_direct` unchanged (not `run_subroutine`, which needs the taskId of an earlier
      search), then poll `get-task-context` with the returned task id every 20 seconds, at most 6 polls.
      Record every outcome:
-     `PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py record --folder output/<slug> --company "<Company>" --name "<Full Name>" --task <task id> --email <address>`,
+     `PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py record --folder output/"$(cat -- <file:slug>)" --company "$(cat -- <file:company>)" --name "$(cat -- <file:full_name>)" --task "$(cat -- <file:task_id>)" --email "$(cat -- <file:address>)"`,
      or `--none` in place of `--email` when the waterfall returns nothing or the task errors, or `--pending`
      when it is still in progress after the 6th poll. A failed lookup is recorded as failed; a slow one as
      pending, never as failed. Before the people step ends, poll each pending task once more and record its

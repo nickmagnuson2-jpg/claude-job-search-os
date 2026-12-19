@@ -339,6 +339,9 @@ def opener(tmp_path, monkeypatch):
     opened = []
     monkeypatch.setattr(mod.webbrowser, "open", lambda url: opened.append(url))
     monkeypatch.setattr(mod, "copy_text_to_clipboard", lambda text: True)
+    monkeypatch.setattr(mod, "classify", lambda path, to, cc, subject: {
+        "form": "B", "contact": None, "channel": "email", "stored_to": None,
+        "mode": mod.draft_mode(to, cc, subject)})  # these tests check the open modes, not the forms
     mod.opened_urls, mod.staging = opened, staging
     return mod
 
@@ -808,3 +811,45 @@ def test_a_cited_superseded_row_resolves_against_the_main_checkout(store, tmp_pa
     cid2 = dc.capture(DRAFT.replace("role", "position"))
     with pytest.raises(dc.CaptureError):
         dc.confirm(cid2, "edited", sent_text=SENT_EDIT, lesson_ref="Casey Doe / Acme")
+
+
+# --- pending_for and CaptureError survivors ---------------------------------------------
+
+def test_pending_for_with_no_store_is_exactly_an_empty_list(store):
+    assert dc.pending_for("Casey Doe") == []
+    assert dc.pending_for("Casey Doe") is not None
+
+
+def test_pending_for_skips_a_stray_file_in_the_store(store):
+    cid = dc.capture(DRAFT, contact="Casey Doe", channel="email", kind="email")
+    (store / "stray.txt").write_text("not a capture", encoding="utf-8")
+    assert [m["id"] for m in dc.pending_for("casey  DOE")] == [cid]
+
+
+def test_pending_for_refuses_a_meta_that_is_not_an_object(store):
+    dc.capture(DRAFT, contact="Casey Doe", channel="email", kind="email")
+    bad = store / "bad"
+    bad.mkdir()
+    (bad / "meta.json").write_text("[]", encoding="utf-8")
+    with pytest.raises(dc.CaptureError, match="capture_store_unreadable"):
+        dc.pending_for("Casey Doe")
+
+
+def test_pending_for_refuses_a_directory_with_no_meta(store):
+    dc.capture(DRAFT, contact="Casey Doe", channel="email", kind="email")
+    (store / "empty").mkdir()
+    with pytest.raises(dc.CaptureError, match="capture_store_unreadable"):
+        dc.pending_for("Casey Doe")
+
+
+def test_capture_error_carries_its_message_code_and_reason():
+    err = dc.CaptureError("boom", code="send_unconfirmed", reason="no_match")
+    assert str(err) == "boom" and err.args == ("boom",)
+    assert (err.code, err.reason) == ("send_unconfirmed", "no_match")
+    plain = dc.CaptureError("plain")
+    assert str(plain) == "plain" and plain.code is None and plain.reason is None
+
+
+def test_capture_error_given_its_message_by_keyword_still_says_it():
+    err = dc.CaptureError(message="by keyword", code="c")
+    assert str(err) == "by keyword" and err.args == ("by keyword",)

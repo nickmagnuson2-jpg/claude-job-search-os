@@ -388,14 +388,30 @@ def test_direction_in_marks_the_type_and_flips_the_outreach_log(tmp_path):
     assert "| Replied |" in (tmp_path / "data/outreach-log.md").read_text(encoding="utf-8")
 
 
-def test_direction_out_marks_the_type_and_never_flips(tmp_path):
-    """Even a summary that reads like a reply: the caller said it went out."""
+def _seed(tmp_path, kind, summary, date="2026-06-19"):
+    """Put an entry of this type at the top of Jane's section. A log writes no (outbound) or
+    (two-way) type any more (G73), so a test that needs one writes it as record_sent would."""
+    p = tmp_path / "data/networking.md"
+    heading = "### Jane Doe — Acme Corp\n\n"
+    text = p.read_text(encoding="utf-8")
+    p.write_text(text.replace(
+        heading, heading + f"#### {date} | {kind} | {summary}\n\n**Follow-up:** —\n\n", 1),
+        encoding="utf-8")
+
+
+@pytest.mark.parametrize("direction", ["out", "both"])
+def test_direction_out_and_both_are_refused_without_proof_and_write_nothing(tmp_path, direction):
+    """A log never records a send (G73): even a summary that reads like a reply is refused,
+    the file and the outreach log are unchanged, and nothing flips. The (outbound) and
+    (two-way) suffixes come only from record_sent, on a Gmail match or the owner's line."""
     _setup_outreach(tmp_path)
-    result, code = _log(tmp_path, "out", summary="Heard back from Jane, replied with times")
-    assert code == 0 and result["outreach_log_updated"] is False
-    assert _header(tmp_path) == [
-        "#### 2026-06-19 | email (outbound) | Heard back from Jane, replied with times"]
-    assert "| Sent |" in (tmp_path / "data/outreach-log.md").read_text(encoding="utf-8")
+    before = (tmp_path / "data/networking.md").read_text(encoding="utf-8")
+    log_before = (tmp_path / "data/outreach-log.md").read_text(encoding="utf-8")
+    result, code = _log(tmp_path, direction, summary="Heard back from Jane, replied with times")
+    assert code != 0 and result["code"] == "send_unproven", result
+    assert (tmp_path / "data/networking.md").read_text(encoding="utf-8") == before
+    assert (tmp_path / "data/outreach-log.md").read_text(encoding="utf-8") == log_before
+    assert "| Sent |" in log_before
 
 
 def test_direction_none_keeps_the_type_plain_and_never_flips(tmp_path):
@@ -405,13 +421,16 @@ def test_direction_none_keeps_the_type_plain_and_never_flips(tmp_path):
     assert _header(tmp_path) == ["#### 2026-06-19 | email | Heard back from Jane"]
 
 
-def test_direction_both_marks_two_way_and_flips(tmp_path):
-    """Nick, 2026-10-30: a note can record a message each way; the contact replied, so
-    the outreach row flips."""
+def test_a_held_conversation_is_logged_plain_with_direction_none(tmp_path):
+    """Nick, 2026-10-30, after the sent rule (G73): a call or meeting held with the contact is a
+    note, logged `--direction none`: the type stays as given and nothing flips. `both` was the
+    two-way mark and is now refused; the reply the contact made is `in`, a send of the user's
+    is recorded only by confirm or mark-sent on proof."""
     _setup_outreach(tmp_path)
-    result, code = _log(tmp_path, "both", summary="Sent times, Jane replied")
-    assert code == 0 and result["outreach_log_updated"] is True
-    assert _header(tmp_path) == ["#### 2026-06-19 | email (two-way) | Sent times, Jane replied"]
+    result, code = _log(tmp_path, "none", kind="call", summary="Call: times, Jane replied")
+    assert code == 0 and result["outreach_log_updated"] is False
+    assert _header(tmp_path) == ["#### 2026-06-19 | call | Call: times, Jane replied"]
+    assert "| Sent |" in (tmp_path / "data/outreach-log.md").read_text(encoding="utf-8")
 
 
 def test_a_type_that_already_says_inbound_gets_no_second_suffix(tmp_path):
@@ -734,24 +753,29 @@ def test_a_second_followup_replaces_the_first_auto_row(tmp_path):
 # A reply logged twice (2026-11-02): reply_classify.open_reply
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("first,second,refused", [
-    ("in", "in", True),      # the same reply again, e.g. /follow-up then /networking
-    ("in", "both", True),
-    ("both", "in", True),    # a two-way entry holds a reply, so this is usually the same one
-    ("out", "in", False),    # Nick wrote after nothing; a reply now is the first one
-    ("none", "in", False),   # a plain entry records no direction, so there is nothing open
+@pytest.mark.parametrize("first,second,code_wanted", [
+    ("in", "in", "possible_duplicate_reply"),   # the same reply again, e.g. /follow-up then /networking
+    ("in", "both", "send_unproven"),            # a log writes no two-way entry (G73)
+    ("both", "in", "possible_duplicate_reply"), # a two-way entry holds a reply (written by record_sent)
+    ("out", "in", None),    # the user wrote after nothing; a reply now is the first one
+    ("none", "in", None),   # a plain entry records no direction, so there is nothing open
 ])
-def test_a_second_reply_with_no_send_between_is_refused(tmp_path, first, second, refused):
+def test_a_second_reply_with_no_send_between_is_refused(tmp_path, first, second, code_wanted):
     _setup_outreach(tmp_path)
-    r1, c1 = _log(tmp_path, first, summary="First")
-    assert c1 == 0, r1
+    if first in ("in", "none"):
+        r1, c1 = _log(tmp_path, first, summary="First")
+        assert c1 == 0, r1
+    else:   # an entry only record_sent writes
+        _seed(tmp_path, {"out": "email (outbound)", "both": "email (two-way)"}[first], "First")
     before = (tmp_path / "data/networking.md").read_text(encoding="utf-8")
     log_before = (tmp_path / "data/outreach-log.md").read_text(encoding="utf-8")
     r2, c2 = _log(tmp_path, second, summary="Second")
-    if refused:
-        assert c2 != 0 and r2["code"] == "possible_duplicate_reply", r2
-        assert r2["existing"] == {"date": "2026-06-19", "summary": "First",
-                                  "type": {"in": "email (inbound)", "both": "email (two-way)"}[first]}
+    if code_wanted:
+        assert c2 != 0 and r2["code"] == code_wanted, r2
+        if code_wanted == "possible_duplicate_reply":
+            assert r2["existing"] == {"date": "2026-06-19", "summary": "First",
+                                      "type": {"in": "email (inbound)",
+                                               "both": "email (two-way)"}[first]}
         assert (tmp_path / "data/networking.md").read_text(encoding="utf-8") == before
         assert (tmp_path / "data/outreach-log.md").read_text(encoding="utf-8") == log_before
     else:
@@ -773,16 +797,16 @@ def test_new_reply_logs_a_genuinely_new_message(tmp_path):
 def test_a_send_after_the_reply_reopens_logging(tmp_path):
     _setup_outreach(tmp_path)
     _log(tmp_path, "in", summary="Their reply")
-    _log(tmp_path, "out", summary="My answer")
+    _seed(tmp_path, "email (outbound)", "My answer", date="2026-06-19")   # as record_sent writes it
     result, code = _log(tmp_path, "in", summary="Their second reply")
     assert code == 0, result
 
 
-def test_an_outbound_log_is_never_refused_after_a_reply(tmp_path):
+def test_an_outbound_log_is_refused_as_unproven_never_as_a_duplicate_reply(tmp_path):
     _setup_outreach(tmp_path)
     _log(tmp_path, "in", summary="Their reply")
     result, code = _log(tmp_path, "out", summary="My answer")
-    assert code == 0, result
+    assert code != 0 and result["code"] == "send_unproven", result
 
 
 def test_the_check_reads_only_this_contacts_section(tmp_path):
@@ -936,3 +960,21 @@ def test_dry_run_and_real_give_the_same_verdict(tmp_path, content, argv):
     dry, drc = run_nw_write("--repo-root", str(tmp_path), "--dry-run", *argv)
     real, rrc = run_nw_write("--repo-root", str(tmp_path), *argv)
     assert (drc, dry.get("code")) == (rrc, real.get("code")), (dry, real)
+
+
+def test_remove_archives_a_contact_whose_row_has_no_email_column(tmp_path):
+    """A roster row written before the Email column (six cells) is removed like any other."""
+    six_cells = NETWORKING_WITH_CONTACT.replace(
+        "| Jane Doe | Acme Corp | PM | peer | 2026-01-01 | — | — |",
+        "| Jane Doe | Acme Corp | PM | peer | 2026-01-01 | — |")
+    assert six_cells != NETWORKING_WITH_CONTACT
+    write_fixture(tmp_path, "data/networking.md", six_cells)
+    result, code = run_nw_write("--repo-root", str(tmp_path), "remove", "Jane Doe")
+    assert code == 0 and result["status"] == "ok", result
+    content = (tmp_path / "data/networking.md").read_text(encoding="utf-8")
+    assert "| Jane Doe |" not in content and "### [ARCHIVED] Jane Doe" in content
+    # a contact that is not there is still refused, and nothing is written
+    before = content
+    result, code = run_nw_write("--repo-root", str(tmp_path), "remove", "Nobody Atall")
+    assert code != 0 and result["code"] == "not_found"
+    assert (tmp_path / "data/networking.md").read_text(encoding="utf-8") == before

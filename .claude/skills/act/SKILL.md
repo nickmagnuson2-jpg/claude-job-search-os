@@ -8,6 +8,8 @@ allowed-tools: Read(*), Write(data/job-todos.md), Write(output/**), mcp__exa__we
 
 # Act — Execute Actionable To-Dos
 
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
+
 Scans `data/job-todos.md` for to-dos Claude can autonomously execute (careers page checks, company research dossiers, article reads, resource browses), previews what it found for your approval, then runs everything in parallel and reports results. Marks completed items as Done with a one-sentence result note.
 
 ## Instructions
@@ -216,19 +218,21 @@ Use `act_apply.py` for all three write types. All commands use `--repo-root .`.
 
 **Job ad → pipeline:**
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . pipeline-add "<company>" --role "ROLE" --url "URL" --source-file "FILENAME"
+PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . pipeline-add "$(cat -- <file:company>)" --role "$(cat -- <file:role>)" --url "$(cat -- <file:url>)" --source-file "$(cat -- <file:source_file>)"
 ```
-Extract company name, role, and URL from the inbox item content. Pass `--` for any field not found.
+Extract company name, role, and URL from the inbox item content. For any field not found, write `--` into that field's file.
 
 **Contact capture → networking:**
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . contact-add "<name>" --company "CO" --role "ROLE" --content "RAW_CONTENT" --source-file "FILENAME"
+PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . contact-add "$(cat -- <file:name>)" --company "$(cat -- <file:company>)" --role "$(cat -- <file:role>)" --content "$(cat -- <file:content>)" --source-file "$(cat -- <file:source_file>)"
 ```
 Pass the raw inbox content as `--content`. The script writes both the contacts table row and the interaction log entry.
 
 **Unclassifiable → notes:**
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . notes-add --content "RAW_CONTENT" [--company-slug "SLUG"] --source-file "FILENAME"
+PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . notes-add --content "$(cat -- <file:content>)" --source-file "$(cat -- <file:source_file>)"
+# or:
+PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . notes-add --content "$(cat -- <file:content>)" --company-slug "$(cat -- <file:company_slug>)" --source-file "$(cat -- <file:source_file>)"
 ```
 Include `--company-slug` if a company name is identifiable (converts to lowercase-hyphen slug). Without it, routes to `data/notes.md` under `## From Inbox`.
 
@@ -264,16 +268,15 @@ Parse the reply:
 - `unclassifiable` → `act_apply.py notes-add` (same as non-Gmail)
 - `contact_capture` with identifiable company → call BOTH:
   1. `act_apply.py contact-add` → adds contact row + interaction log entry to `data/networking.md`
-  2. `act_apply.py company-note-add <slug> --content "<email summary>" --context "inbound email" --source-file "<filename>"` → prepends a dated entry to `data/company-notes/<slug>.md` so `/follow-up` and `/draft-email` pick it up automatically
+  2. `act_apply.py company-note-add "$(cat -- <file:slug>)" --content "$(cat -- <file:content>)" --context "inbound email" --source-file "$(cat -- <file:inbox_filename>)"` → prepends a dated entry to `data/company-notes/<slug>.md` so `/follow-up` and `/draft-email` pick it up automatically
 - `contact_capture` with no identifiable company → `act_apply.py contact-add` only (no company-note-add)
 
 `company-note-add` format:
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . company-note-add "<slug>" \
-  --content "From: <sender>\nSubject: <subject>\n\n<key content from email>" \
-  --context "inbound email" \
-  --source-file "<inbox filename>"
+PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . company-note-add "$(cat -- <file:slug>)" --content "$(cat -- <file:content>)" --context "inbound email" --source-file "$(cat -- <file:inbox_filename>)"
 ```
+
+Files for the command above: `content` holds From: \<sender\>\nSubject: \<subject\>\n\n\<key content from email\>.
 Pass the email's From, Subject, and a 2-3 sentence content summary as `--content`. Do NOT dump the full raw email body — summarize to preserve readability in company-notes.
 
 For each approved item: check `status: ok` in JSON response for every call → delete inbox file only after ALL calls for that item succeed; on any error, leave file in place and surface the error message to the user.

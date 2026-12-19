@@ -3,10 +3,12 @@ name: follow-up
 description: Draft follow-up messages to existing contacts — sequence-aware, tone-matched, with value-add logic
 argument-hint: [name] [channel:email|linkedin] [context]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Grep(data/*), Edit(data/networking.md), Write(data/networking.md), Write(data/job-todos.md), Write(tools/.pending-draft.txt), Write(tools/.pending-draft.source), Edit(data/outreach-log.md), Write(data/outreach-log.md), Write(output/**), Edit(framework/style-guidelines.md), Write(memory/lessons.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(python3 tools/open_draft.py:*)
+allowed-tools: Read(*), Glob(data/*), Grep(data/*), Write(data/job-todos.md), Write(tools/.pending-draft.txt), Write(tools/.pending-draft.source), Edit(data/outreach-log.md), Write(data/outreach-log.md), Write(output/**), Edit(framework/style-guidelines.md), Write(memory/lessons.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(python3 tools/open_draft.py:*)
 ---
 
 # Follow-Up — Sequence-Aware Follow-Up Messages
+
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
 
 Draft follow-up messages to existing contacts. Analyzes prior interaction history to determine sequence position, adds new value with each touchpoint, and matches the sender's established tone. Auto-logs and updates follow-up to-dos.
 
@@ -114,9 +116,14 @@ Before determining follow-up type, check whether the contact has replied to prio
    If that newest row is `Drafted`, it was never sent, so a Yes would mark an unsent draft `Replied`. Ask which message the reply answers before step 4.
 4. **If Yes (replied):** First ask: "Briefly, what did they say? (goes into the reply entry and tailors the follow-up; press Enter to skip)". Then log the reply ONCE as an inbound interaction, with that answer in the summary. This also sets the most recent open matching row's Status to `Replied`, so the reply counts on the morning page:
    ```bash
-   PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "<Name>" \
-     --type <email|linkedin|text> --summary "Reply received to <the message it answers>[: <what they said>]" --direction in --no-todo
+   PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --type email --summary "$(cat -- <file:summary>)" --direction in --no-todo
+   # or:
+   PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --type linkedin --summary "$(cat -- <file:summary>)" --direction in --no-todo
+   # or:
+   PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --type text --summary "$(cat -- <file:summary>)" --direction in --no-todo
    ```
+
+   Files for the command above: `summary` holds Reply received to \<the message it answers\>\[: \<what they said\>\].
    This entry IS the reply's record and counts as one reply. Tell the user it is logged, and never log the same reply again (not here, not through `/networking`), or it counts twice.
    Do NOT also run the status script below for a Yes: `--direction in` already sets `Replied`, and a second write could mark an older open row. Three exceptions:
    - `code == "not_found"`: nothing was logged. Step 1a.3 already stops for a contact absent from `networking.md`, so this almost always means the name passed differs from the roster's Name cell. Rerun the log with the roster's exact name. Only if the contact really is not in `networking.md`, set the status with the script below instead.
@@ -127,8 +134,7 @@ Before determining follow-up type, check whether the contact has replied to prio
 
    **The status write (step 5, and step 4 only when the contact is not in `networking.md`):**
    ```bash
-   PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --set-status --latest \
-     --recipient "<Name>" --status <Replied|No reply>
+   PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --set-status --latest --recipient "$(cat -- <file:name>)" --status "$(cat -- <file:replied_no_reply>)"
    ```
    `--latest` targets the newest open (Drafted/Sent) row, which is the row this step
    means. On `"ok": false`, show the user the `reason` and `candidates`; never edit the row by
@@ -195,7 +201,7 @@ Analyze the interaction history to determine the follow-up type:
 
 **This step exists because:** the highest-frequency cause of multi-spin reply churn is drafting from a *self-summary* of the inbound (including the paraphrase passed into this skill's context arg) instead of the verbatim source — which silently carries mis-assigned attributes (which thing they said about which entity) and invented positioning claims. "Quick / ASAP" makes this MORE important, not skippable. Origin: a recruiter-reply incident that took several versions. See `memory/feedback_ground_email_draft_in_verbatim_source_not_paraphrase.md`.
 
-1. **Pull the verbatim inbound.** If not already in context, fetch it: `tools/gmail_fetch.py --all-mail --search "<query>" --body`. **Check the `Mailbox:` line on each hit** — `--all-mail` includes DRAFTS, and a draft is shaped exactly like a sent message, so an unsent draft can be mistaken for a real inbound or a real send (2026-09-02). Read it line by line — do NOT work from a summary. **`<query>` must be a real non-empty query** (`from:`, `subject:`, a name). An empty one exits 2 by design since 2026-08-19: there is no empty-query listing mode, and before the guard it fell through to a SYNC that wrote to `inbox/`. To browse rather than search, use `--backfill --label-id <ID> --max N --dry-run`.
+1. **Pull the verbatim inbound.** If not already in context, fetch it: `tools/gmail_fetch.py --all-mail --search "$(cat -- <file:query>)" --body`. **Check the `Mailbox:` line on each hit** — `--all-mail` includes DRAFTS, and a draft is shaped exactly like a sent message, so an unsent draft can be mistaken for a real inbound or a real send (2026-09-02). Read it line by line — do NOT work from a summary. **`<query>` must be a real non-empty query** (`from:`, `subject:`, a name). An empty one exits 2 by design since 2026-08-19: there is no empty-query listing mode, and before the guard it fell through to a SYNC that wrote to `inbox/`. To browse rather than search, use `PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py --backfill --label-id "$(cat -- <file:id>)" --max 25 --dry-run`.
 2. **Build a claim→source map (working notes, not the email).** For every substantive sentence the draft will make about the contact's message — per entity / per role / per offer — quote the verbatim line it grounds in:
    ```
    - "Beacon is the stronger fit" → "Beacon looks like the closer match of the two." [verbatim]
@@ -207,8 +213,7 @@ Analyze the interaction history to determine the follow-up type:
 5. **Mirror their framing where agreeing:** if the user is agreeing with the contact's read, echo the contact's own structure/words (role-by-role) rather than a generic blob.
 6. **Record any delivery signal in the thread, immediately.** If the inbound shows a bounce, a delivery receipt, or an explicit "I never got it" / "can you resend", write it to the outreach log before drafting:
    ```
-   PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --set-status \
-     --recipient "<name>" --date YYYY-MM-DD --artifact <token> --status <Bounced|Delivered>
+   PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --set-status --recipient "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --artifact "$(cat -- <file:token>)" --status "$(cat -- <file:bounced_delivered>)"
    ```
    The `--date` is the date of the row being corrected, not today. An **unrecorded bounce is what produced an earlier suppressive-claim defect**: the log still read `Sent`, so a later prep doc concluded the CV had arrived and told the user not to re-offer it.
 
@@ -232,12 +237,12 @@ See `memory/feedback_voice_pure_diff_minimal.md`, `memory/feedback_minimize_poli
 
 **Runs for EVERY follow-up type — Post-meeting, Continue thread, Nudge, Re-establish, Collect.** Unlike Step 3b, this is not a content branch and does not depend on a transcript existing.
 
-1. **Locate the prep doc:** `PYTHONIOENCODING=utf-8 python3 tools/prep_doc_parse.py --company-slug <slug>`. If it returns `{"doc": null}`, this step is a no-op — say so in one line and continue.
+1. **Locate the prep doc:** `PYTHONIOENCODING=utf-8 python3 tools/prep_doc_parse.py --company-slug "$(cat -- <file:slug>)"`. If it returns `{"doc": null}`, this step is a no-op — say so in one line and continue.
 2. **If a prep doc exists, locate a transcript** for this contact using the Step 3b glob rule (`data/voice-corpus/granola/*.md`, name contains a contact name token, dated within ~7 days, most recent match).
 3. **Transcript found:** run
 
    ```
-   PYTHONIOENCODING=utf-8 python3 tools/transcript_exclusions.py --transcript <path> --wide
+   PYTHONIOENCODING=utf-8 python3 tools/transcript_exclusions.py --transcript "$(cat -- <file:path>)" --wide
    ```
 
    Surface every `hits` sentence verbatim to the drafting pass, and read `candidates` yourself. **If any hit or candidate's domain overlaps the proof the prep doc pre-bound, that proof is blocked.** If the prep doc carries a `**Reserve proof**` line, use it. If it does not, surface the block to the user and ask — do not improvise a substitute. *The overlap judgment is yours; running the detection is not optional.*
@@ -380,6 +385,11 @@ Both checks are mechanical (pattern-match the draft text), not judgment calls �
 **1. Stage the draft.** Write `tools/.pending-draft.txt` with this format (overwriting any previous draft):
 
 ```
+CONTACT: [the Name cell of the contact's roster row, exactly as written there]
+SUMMARY: [Follow-up #N — one-line summary]
+CHANNEL: [email, or linkedin when there is no TO, CC or SUBJECT]
+FOLLOWUP: [next action, or omit the line when there is none]
+LOG-ARTIFACT: [none, or type:ref]
 TO:
 SUBJECT: [subject line, or blank for LinkedIn]
 ATTACH: [optional absolute path — omit line entirely if no attachment]
@@ -388,7 +398,7 @@ BODY:
 [full message text]
 ```
 
-`ARTIFACT:` is read by `tools/check_draft_artifact.py`, which blocks `open_draft.py` on a draft carrying an attachment or a link other than the bio links without it, and is never sent. Write `ARTIFACT: none (<reason>)` for a plain link such as a job posting or a calendar link, and `ARTIFACT: output/<slug>/BUILD-LOG.md` for a page, demo or file built for this reader (`framework/artifact-workflow.md`). A rendered CV passes without it.
+`CONTACT:`, `SUMMARY:`, `CHANNEL:`, `FOLLOWUP:` and `LOG-ARTIFACT:` are read by `tools/open_draft.py`, which writes the contact's one plain interaction entry from them when the draft opens; this skill runs no `networking_write.py log`, and none of the five lines is ever sent. `CONTACT:` must name a row of the Contacts table exactly as written there the contact is on the roster, since this skill only follows up with existing contacts. `TO:` is blank or exactly that row's Email cell; any other address is refused (`to_not_roster_email`) and nothing opens. While the contact has an earlier draft that is not yet confirmed, `open_draft.py` refuses a new one and names it: confirm the earlier one `not-sent` (a replaced revision) or sent first. `LOG-ARTIFACT:` is the Brief record line's `artifact` key (`none`, or a type from `tools/artifact_vocab.py` and a ref such as `page:output/acme/BUILD-LOG.md`) and is not the `ARTIFACT:` line below. `ARTIFACT:` is read by `tools/check_draft_artifact.py`, which blocks `open_draft.py` on a draft carrying an attachment or a link other than the bio links without it, and is never sent. Write `ARTIFACT: none (<reason>)` for a plain link such as a job posting or a calendar link, and `ARTIFACT: output/<slug>/BUILD-LOG.md` for a page, demo or file built for this reader (`framework/artifact-workflow.md`). A rendered CV passes without it.
 
 `ATTACH:` is optional. For a file other than the CV, include it when the follow-up genuinely needs it (the recipient asked for it, or you're sending the artifact you previously offered). Whether to attach the CV follows the `/cold-outreach` CV rule (the `ATTACH:` paragraph in `.claude/skills/cold-outreach/SKILL.md`, Step 8, including its carve-out for after the user has applied); do not restate it here. When included, `open_draft.py` copies the file to the macOS clipboard so Cmd+V in Gmail compose attaches it.
 
@@ -464,26 +474,11 @@ Archive file format:
 
 #### Step 9: Auto-Logging (after user approves)
 
-**1. Log the interaction in `data/networking.md`:**
-
-Log it PLAIN, linked to the draft's capture id (the `Draft captured as <id>` line `open_draft.py` printed in Step 8). Approval is not a send: logging `(outbound)` here closed the contact's open reply before anything was sent, so the same reply could be logged twice (finding 8.F1, the user's fix 2026-11-04). The writer also updates Last Interaction.
-
-```bash
-PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "<Name>" \
-  --date YYYY-MM-DD --type <email|linkedin> --summary "Follow-up #N — <1-line summary>" \
-  --content "<full message text>" --followup "<next action, or omit for a final attempt>" \
-  --direction none --capture <capture-id> --artifact [none | <type>:<ref>] --no-todo
-```
-
-`--artifact` is the Brief record line's `artifact` key: `none` when nothing rode along, otherwise a type (`cv`, `page`, `demo`, `deck`, `takehome`, `note`, ...; `tools/artifact_vocab.py`) and a ref, e.g. `cv:output/acme/102626-<cv_stem>.pdf` or `page:output/acme/BUILD-LOG.md`.
-
-`--no-todo` because item 2 below handles the to-do. When the user says what happened to the draft, run the confirm line `open_draft.py` printed (`draft_capture.py confirm <capture-id> unchanged|edited|not-sent`). `unchanged` or `edited` marks this entry `(outbound)`, which is what counts it as a send and closes the contact's open reply; `not-sent` leaves it plain. If confirm errors (`entry_not_found`, `ambiguous_entry`, `direction_conflict`), nothing was recorded: show the user the message and never mark the entry by hand.
-
-If `open_draft.py` printed `WARNING: draft was NOT captured`, there is no capture id. Log the entry with `--direction none` and no `--capture`, and tell the user that this send stays plain and will not count as a send.
+**1. The interaction entry:** written by `open_draft.py` when the draft opens, from the staged `CONTACT:`, `SUMMARY:`, `CHANNEL:`, `FOLLOWUP:` and `LOG-ARTIFACT:` lines. It is plain and linked to the draft's capture: approval is not a send (logging `(outbound)` at approval closed the contact's open reply before anything was sent, finding 8.F1). Run no `networking_write.py log` for the draft. When the user says what happened to the draft, run `PYTHONIOENCODING=utf-8 python3 tools/draft_capture.py confirm "$(cat -- <file:capture_id>)" unchanged`, or `edited` with `--body-file` and the sent text, or `not-sent`. Files for the command above: `capture_id` holds the id `open_draft.py` printed on its `Draft captured as` line. A send is recorded only on proof: a Gmail Sent match on the address the entry stored, or the owner's typed line at the terminal. Without proof the entry stays plain and confirm exits 1 with `send_unconfirmed`; show the user the message and never mark the entry by hand. If `open_draft.py` exits 1 saying the entry was refused after the capture, run the `open_draft.py --log` line it printed; if it says the draft was not captured, no entry exists, and a send made from the draft is logged as a real send after it happens.
 
 **2. Update follow-up to-do in `data/job-todos.md`:**
 
-**If the log command's JSON has `"backdated": true`, skip this to-do step.** The entry is older than the contact's newest interaction (for example, their reply was logged first), so it records history and the live follow-up belongs to the newer interaction.
+The entry `open_draft.py` wrote is dated today, so this step is not skipped as backdated.
 
 - If a pending follow-up to-do exists for this contact: update the due date to the next follow-up window (based on sequence position), or mark complete if this was the final attempt (5th+).
 - If no pending to-do exists: create one with the next follow-up date.

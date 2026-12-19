@@ -129,6 +129,19 @@ def _draft_captures_go_to_a_throwaway_store(tmp_path_factory):
             os.environ[name] = value
 
 
+@pytest.fixture(autouse=True)
+def _each_test_gets_its_own_capture_store(tmp_path_factory, monkeypatch):
+    """A fresh, empty draft-capture store for every test (page DP-121326-S7-1 v582, G77 d).
+
+    draft_capture.store_dir() now returns the MAIN checkout's output/draft-captures unless
+    DRAFT_CAPTURE_DIR is set, and `log` reads that store for a contact's pending draft. The
+    session-wide folder above keeps a test off the live store but is shared, so one test's
+    unconfirmed draft for a contact blocked the next test's log for the same name. A folder
+    per test removes both. A test that sets its own DRAFT_CAPTURE_DIR still wins.
+    """
+    monkeypatch.setenv("DRAFT_CAPTURE_DIR", str(tmp_path_factory.mktemp("capture-store")))
+
+
 STUB_RC = 97
 
 

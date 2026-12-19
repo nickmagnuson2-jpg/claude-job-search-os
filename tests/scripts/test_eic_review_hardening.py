@@ -30,7 +30,7 @@ import check_eic_review as gate  # noqa: E402
 import check_handoff_producer as handoff  # noqa: E402
 import draft_capture as dc  # noqa: E402
 import eic_review as er  # noqa: E402
-from eic_reply_stub import her_reply  # noqa: E402
+from eic_reply_stub import confirm_with_owner_proof, her_reply  # noqa: E402
 
 EIC = "editor@example.com"
 TAG = "EDITOR NOTE"
@@ -67,6 +67,7 @@ def env(tmp_path, monkeypatch):
     # raising=False: the seam does not exist before fix B, and these tests must fail on
     # behaviour, not on a missing attribute in the fixture.
     monkeypatch.setattr(er, "fetch_reply", good_reply, raising=False)
+    confirm_with_owner_proof(monkeypatch, dc)
     return tmp_path
 
 

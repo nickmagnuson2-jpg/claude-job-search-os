@@ -8,6 +8,8 @@ allowed-tools: Read(*), Glob(*), Grep(*), Write(coaching/**), Edit(coaching/**),
 
 # /debrief — Cross-call interview debrief
 
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
+
 > **MANDATORY READ before writing any output:** `coaching/debrief-rubric.md` (Step 0 seeds it on a new clone), and `framework/two-tier-capture.md` if present (the owner's private note on the principle below; a new clone does not have it and needs nothing from it). This skill is a synthesis-producing skill operating on voice-corpus material AND a scoring skill bound to a versioned rubric. The principle: raw transcript preserved verbatim with wiki-links + synthesized debrief written separately. Both exist. Never collapse.
 
 ## Purpose
@@ -59,7 +61,7 @@ Pattern: `YYYY-MM-DD-HHMM-<slug>.md` (transcript) + `YYYY-MM-DD-HHMM-<slug>-summ
 To save a pasted or fetched transcript, write a JSON file with `meeting_id` (the Granola ID, or `pasted-<YYYY-MM-DD-HHMM>-<slug>` for a paste; with `--no-overwrite` the tool skips a second save of the same ID), `title`, `session_desc` (one line, e.g. the company and round), `captured` (`YYYY-MM-DD HH:MM`), `transcript` (verbatim), `summary` (empty string if none) and `type` (`recruiter`), then:
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/granola_save.py write --output data/voice-corpus/granola/<YYYY-MM-DD-HHMM>-<slug>.md --input <json-path> --no-overwrite
+PYTHONIOENCODING=utf-8 python3 tools/granola_save.py write --output data/voice-corpus/granola/"$(cat -- <file:yyyy_mm_dd_hhmm>)"-"$(cat -- <file:slug>)".md --input "$(cat -- <file:json_path>)" --no-overwrite
 ```
 
 In a pasted transcript, label each turn `Me:` (the user) or `Them:` (the interviewer), one turn per line. Other labels such as "Interviewer:" parse to zero turns, and the call then has no row in Step 3's filler measure.
@@ -103,7 +105,7 @@ Origin: a networking catch-up (peer, no hiring signal) was run through the inter
 Run the deterministic scan on the staged transcript before Step 2 scoring begins:
 
 ```
-PYTHONIOENCODING=utf-8 python3 tools/transcript_exclusions.py --transcript <path> --wide
+PYTHONIOENCODING=utf-8 python3 tools/transcript_exclusions.py --transcript "$(cat -- <file:path>)" --wide
 ```
 
 Read `hits` and `candidates`. If the interviewer **excluded the domain of the proof the user had intended to deploy** — said they would never do that piece, that it is commoditized, that it is table stakes, that it is not what they do — then a "proof not deployed" observation in Step 5 is **not** a detection failure by the user.
@@ -148,7 +150,7 @@ Save both under `## Claude's Takeaways` (Story Delivery final score at the top, 
 
 Two concrete outputs every networking-call debrief must produce (don't just describe them — do them, after the user confirms wording):
 
-1. **A to-do**, if NW-2 surfaced anything the user owes the contact or a next move on the relationship (a nudge date, a promised send, "follow up if X"). Run `tools/todo_write.py add "<task>" "<priority>" "<due>" "<notes>"`. If nothing is owed and no next move exists yet, say so explicitly rather than inventing a generic "stay in touch" todo.
+1. **A to-do**, if NW-2 surfaced anything the user owes the contact or a next move on the relationship (a nudge date, a promised send, "follow up if X"). Run `tools/todo_write.py add "$(cat -- <file:task>)" "$(cat -- <file:priority>)" "$(cat -- <file:due>)" "$(cat -- <file:notes>)"`. If nothing is owed and no next move exists yet, say so explicitly rather than inventing a generic "stay in touch" todo.
 2. **Additional info worth remembering** — any new fact from NW-2 that isn't already captured elsewhere (market intel, a company data point, something about the contact). Confirm the exact destination and wording with the user, then write it: append to `data/company-notes/<slug>.md` / `data/industry-notes/<slug>.md` for market intel, or note it in the `data/networking.md` interaction log entry (Step 9 still runs — this skill doesn't skip logging the interaction) if it's contact-specific color with no other natural home.
 
 If the relationship reads warm/hot and looks like it's becoming an ongoing active tie (per `data/people/` promotion criteria in project CLAUDE.md), suggest `/networking promote` — do not auto-create a person dossier.
@@ -204,7 +206,7 @@ Save under `## Claude's Annotation`.
 **Dimension 2 is MECHANICAL. Run the tool; do not hand-build a comparison table.**
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/filler_baseline.py --rank <slug-fragment>
+PYTHONIOENCODING=utf-8 python3 tools/filler_baseline.py --rank "$(cat -- <file:slug_fragment>)"
 PYTHONIOENCODING=utf-8 python3 tools/filler_baseline.py --top 12          # the ranked set
 ```
 
@@ -365,7 +367,7 @@ Skip for drills (no pipeline row). For a real interview:
 2. Run (omit `--notes` so the existing notes column is preserved):
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py --repo-root . update "<Company>" "<new stage>" --next-action "<next action>"
+PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py --repo-root . update "$(cat -- <file:company>)" "$(cat -- <file:new_stage>)" --next-action "$(cat -- <file:next_action>)"
 ```
 
 3. Parse the JSON: `status: ok` → report inline `✓ Pipeline advanced: <Company> → <stage>`. `Multiple matches` or any error → show the result and ask the user which row; never guess the company row.
@@ -387,14 +389,18 @@ Derive the person/company slug from the call file path: `coaching/progress/<YYYY
 **11a. Close the prep todo** — `[Person] call —` or `[Company] call —` style, created upstream of the call.
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/todo_write.py done "<slug> call"
+PYTHONIOENCODING=utf-8 python3 tools/todo_write.py done "$(cat -- <file:slug_call>)"
 ```
+
+Files for the command above: `slug_call` holds \<slug\> call.
 
 **11b. Close the debrief-reminder todo** — `Debrief after [Company] interview ... - run /debrief` style, created by `/prep-interview` Step 7 when the prep doc was generated. Search by company name (the debrief-reminder always carries the company, not the person).
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/todo_write.py done "Debrief after <Company>"
+PYTHONIOENCODING=utf-8 python3 tools/todo_write.py done "$(cat -- <file:debrief_after_company>)"
 ```
+
+Files for the command above: `debrief_after_company` holds Debrief after \<Company\>.
 
 Parse each JSON result (both 11a and 11b):
 - `status: ok` → report inline: `✓ Closed trigger todo: <task>`

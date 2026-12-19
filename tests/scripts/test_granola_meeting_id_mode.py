@@ -284,7 +284,9 @@ def _run_cli(args, stub_module: str):
     return subprocess.run([sys.executable, "-c", driver], capture_output=True, text=True,
                           env={"PYTHONIOENCODING": "utf-8", "PATH": "/usr/bin:/bin",
                                # the temp vault from _temp_vault, not the gitignored config
-                               "PERSONAL_VAULT_ROOT": os.environ["PERSONAL_VAULT_ROOT"]})
+                               "PERSONAL_VAULT_ROOT": os.environ["PERSONAL_VAULT_ROOT"],
+                               # a stripped env made the child read the live capture store
+                               "DRAFT_CAPTURE_DIR": os.environ["DRAFT_CAPTURE_DIR"]})
 
 
 CLI_STUBS_OK = (

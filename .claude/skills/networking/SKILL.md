@@ -12,6 +12,8 @@ Track networking contacts and interactions — coffee chats, recruiter calls, ev
 
 **Full content capture**: Interactions store the actual message/email content (not just summaries) so Claude can analyze your tone, match your voice when drafting follow-ups, and track what you've already said to each contact.
 
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
+
 ## Arguments
 
 - `$ARGUMENTS`: Optional. If empty, show all contacts.
@@ -70,7 +72,7 @@ Examples:
    - Otherwise default to `peer`
 2. Call `networking_write.py add`:
    ```bash
-   PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . add "<name>" [--company CO] [--role ROLE] [--relationship TYPE]
+   PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . add "$(cat -- <file:name>)" [--company "$(cat -- <file:company>)"] [--role "$(cat -- <file:role>)"] [--relationship "$(cat -- <file:relationship>)"]
    ```
 3. If result `action == "duplicate_warning"`: warn user, show existing company.
 4. On success: display the added contact and total contact count.
@@ -83,16 +85,14 @@ Create a per-person relationship dossier for an active relationship. The roster 
 1. Find the contact in `data/networking.md` (case-insensitive fuzzy match). If not found, ask whether to `add` them first.
 2. Scaffold the dossier:
    ```bash
-   PYTHONIOENCODING=utf-8 python3 tools/person_write.py --repo-root . create "<name>" \
-     [--company CO] [--role ROLE] [--relationship TYPE] [--profile output/<slug>/<file>.md]
+   PYTHONIOENCODING=utf-8 python3 tools/person_write.py --repo-root . create "$(cat -- <file:name>)" [--company "$(cat -- <file:company>)"] [--role "$(cat -- <file:role>)"] [--relationship "$(cat -- <file:relationship>)"] [--profile "$(cat -- <file:profile>)"]
    ```
    `--repo-root` MUST come before the subcommand. If the dossier already exists, the script returns `action: "exists"` and does not clobber it — report that and stop.
 3. **Populate from existing context, no fabrication.** Read the contact's `networking.md` interactions, any `data/company-notes/<slug>.md`, debriefs in `coaching/progress/`, and any `output/<company>/` profile. Then:
    - Fill the freeform sections (Where This Stands, Pressure Points, Next Move) by re-reading the dossier and using Write (these are not script-managed).
    - Append structured items atomically:
      ```bash
-     PYTHONIOENCODING=utf-8 python3 tools/person_write.py --repo-root . add-entry "<name>" \
-       --section <commitments|owed|touchpoints> --text "..." [--date YYYY-MM-DD]
+     PYTHONIOENCODING=utf-8 python3 tools/person_write.py --repo-root . add-entry "$(cat -- <file:name>)" --section <commitments|owed|touchpoints> --text "$(cat -- <file:text>)" [--date YYYY-MM-DD]
      ```
    - Only capture what the sources actually support. Leave a section's scaffold in place if there's nothing real to add yet.
 4. Confirm: dossier path + what was populated (e.g. `data/people/<slug>.md`, slug = name lowercased, accents folded, spaces→hyphens).
@@ -123,29 +123,28 @@ Create a per-person relationship dossier for an active relationship. The roster 
    - If none detected, ask: "Any follow-up actions from this interaction?"
 8. Decide the **direction** (required; the script refuses to log without it, and never reads it from the summary):
    - `in`: the contact reached the user (they replied, wrote, called, texted). The type is written as `<type> (inbound)` and the contact's newest open `outreach-log.md` row flips to `Replied`.
-   - `out`: the user reached the contact (he sent, replied, followed up). The type is written as `<type> (outbound)`. No flip.
-   - `both`: one entry records a message each way (the user sent, and the contact replied). The type is written as `<type> (two-way)`; it counts as a reply and a send, and the outreach row flips to `Replied`.
+   - `out` and `both` are not offered. `networking_write.py log` refuses them (`send_unproven`) because a log cannot record a send. A message the user sent is drafted through a drafting skill (`open_draft.py` logs it plain), and `draft_capture.py confirm <id> unchanged|edited` records it sent on proof: a Gmail match, or the owner's typed line (`networking_write.py mark-sent --capture <id>` for a paste-mode send).
    - `none`: neither, such as a meeting, a call both joined, or a note about the contact. The type stays plain. No flip.
    - If the content does not make it clear who reached whom, ask once: "Did they reach you, or did you reach them?" Do not guess.
 9. Call `networking_write.py log`:
    ```bash
-   PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "<name>" \
-     --date YYYY-MM-DD [--time "H:MM AM"] --type TYPE --summary "Summary line" --direction in|out|both|none \
-     [--followup "Action text"] [--content "Full message text"]
+   PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date YYYY-MM-DD [--time "H:MM AM"] --type "$(cat -- <file:type>)" --summary "$(cat -- <file:summary>)" --direction <in|none> [--followup "$(cat -- <file:followup>)"] [--content "$(cat -- <file:content>)"]
    ```
    Pass `--time` whenever the message's time is known (an email timestamp, a call start). It places the entry among that day's entries by time, so backfilling an earlier message on a day that already has entries does not put it on top. Without it, the entry goes on top of its day. When one entry covers several messages, use the time of the latest one.
    The script writes the interaction entry (newest-first), updates Last Interaction in Contacts table, and shells out to `todo_write.py` for follow-up todos automatically.
 10. If `code == "not_found"`: ask if user wants to add the contact first.
-    If `code == "possible_duplicate_reply"` (on `in` or `both`): nothing was written. The contact's newest entry is already a reply with no message from the user after it (`existing`), most often the same reply logged by `/follow-up` or `/remember`. Show it to the user. Rerun with `--new-reply` only if he says this is a new message from them. Otherwise the reply is already counted; if the refused direction was `both`, rerun with `--direction out` so the user's message is still logged.
+    If `code == "possible_duplicate_reply"` (on `in`): nothing was written. The contact's newest entry is already a reply with no message from the user after it (`existing`), most often the same reply logged by `/follow-up` or `/remember`. Show it to the user. Rerun with `--new-reply` only if he says this is a new message from them. Otherwise the reply is already counted.
 11. **Auto-generate follow-up to-dos** — if follow-up actions were identified AND the script didn't already create them (it does this when `--followup` is passed; the JSON reports `todo_added`), create manually via the command below. **Exception: if the JSON has `"backdated": true`, create nothing.** The log was older than the contact's newest interaction, so it records history; the live follow-up belongs to the newer interaction, and the writer skipped its to-do on purpose (`skipped` names it).
     ```bash
-    PYTHONIOENCODING=utf-8 python3 tools/todo_write.py add "Follow up: <name> @ <company> — <action>" Med <due-date> "From networking interaction on <date>"
+    PYTHONIOENCODING=utf-8 python3 tools/todo_write.py add "$(cat -- <file:task>)" Med "$(cat -- <file:due>)" "$(cat -- <file:notes>)"
     ```
+    Files for the command above: `task` holds Follow up: \<name\> @ \<company\> — \<action\>; `due` holds the due date; `notes` holds From networking interaction on \<date\>.
 12. Display the logged interaction and any cross-references.
 13. **Dossier sync (if promoted).** If `data/people/<slug>.md` exists for this contact, offer to append a Touchpoints entry, plus any new Commitments or What-I-Owe items surfaced in this interaction:
     ```bash
-    PYTHONIOENCODING=utf-8 python3 tools/person_write.py --repo-root . add-entry "<name>" --section touchpoints --text "<one-line summary; point to networking.md for the full content>"
+    PYTHONIOENCODING=utf-8 python3 tools/person_write.py --repo-root . add-entry "$(cat -- <file:name>)" --section touchpoints --text "$(cat -- <file:touchpoint>)"
     ```
+    The `touchpoint` file holds a one-line summary that points to `networking.md` for the full content.
     Keep the Touchpoints entry a pointer, not a paste — the full message lives in `data/networking.md`.
 
 ### Tone & Voice Analysis
@@ -163,7 +162,7 @@ When the user asks to draft a message to a contact, read their full interaction 
 
 1. Call `networking_write.py remove`:
    ```bash
-   PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . remove "<name>"
+   PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . remove "$(cat -- <file:name>)"
    ```
 2. If `code == "not_found"`: tell user the contact wasn't found.
 3. On success: confirm removal (row deleted, interaction log heading prefixed `[ARCHIVED]`).

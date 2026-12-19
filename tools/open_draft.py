@@ -27,6 +27,13 @@ An ARTIFACT: line (`ARTIFACT: output/<slug>/BUILD-LOG.md` or `ARTIFACT: none (<r
 is read by tools/check_draft_artifact.py before this script runs and is never sent: like
 any header line this parser does not name, it is dropped.
 
+CONTACT:, SUMMARY:, CHANNEL:, FOLLOWUP: and LOG-ARTIFACT: lines (page DP-121326-S7-1 v582,
+G79, G80) make this the one writer of a draft-time entry in data/networking.md. Form A: one
+CONTACT: naming a roster row, a SUMMARY:, a CHANNEL: (email, linkedin or text), optional
+FOLLOWUP: and LOG-ARTIFACT:. Form B: CONTACT: none and only personal recipients, which writes
+no entry. Anything else is refused (exit 2) before anything opens. `open_draft.py --log ID`
+writes the entry for a capture whose log step failed.
+
 A BLURBS: line names a role-brief blurb file (tools/role_brief.py) that the body carries.
 For a recipient listed in the gitignored data/introducers.txt (one address per line, an agent
 or person who forwards the owner's blurbs), the draft is refused unless it has a BLURBS: line,
@@ -34,6 +41,7 @@ that file passes `role_brief.py check --send`, and every blurb in it appears in 
 written. Like ARTIFACT:, the line is never sent.
 """
 
+import json
 import os
 import re
 import shutil
@@ -41,13 +49,17 @@ import subprocess
 import sys
 import time
 import webbrowser
+from datetime import date
 from email.utils import getaddresses
+from pathlib import Path
 import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import draft_capture  # noqa: E402
+import networking_write  # noqa: E402  the one roster rule (find_contact_row)
 import outside_text  # noqa: E402
 import role_brief  # noqa: E402
+from vault_paths import main_checkout  # noqa: E402
 
 DRAFT_FILE = os.path.join(os.path.dirname(__file__), ".pending-draft.txt")
 SOURCE_MARKER = os.path.join(os.path.dirname(__file__), ".pending-draft.source")
@@ -68,10 +80,12 @@ INTRODUCERS_FILE = os.path.join(REPO_ROOT, "data", "introducers.txt")
 FINDER_FAILED = "staged, but Finder could not be opened"
 
 
-def record_draft():
+def record_draft(form=None, mode=None, cc=None):
     """Keep the exact draft under an ID before it leaves, and say how to confirm it.
 
-    Never stops the draft from opening: a capture that fails is reported and skipped.
+    Returns the capture id, or None when the capture failed. Never stops the draft from
+    opening: a capture that fails is reported and skipped. `form` (from classify) puts the
+    contact, channel, mode and cc in the capture's meta, and the roster Email as its address.
     """
     try:
         with open(DRAFT_FILE, "r", encoding="utf-8") as f:
@@ -80,12 +94,16 @@ def record_draft():
         if os.path.exists(SOURCE_MARKER):
             with open(SOURCE_MARKER, "r", encoding="utf-8") as f:
                 skill = (f.read().splitlines() or [""])[0].strip()
-        capture_id = draft_capture.capture(text, kind="email", skill=skill)
+        extra = {}
+        if form is not None:
+            extra = {"contact": form["contact"], "channel": form["channel"], "mode": mode,
+                     "cc": cc or "", "to": form["stored_to"]}
+        capture_id = draft_capture.capture(text, kind="email", skill=skill, **extra)
         waiting = len(draft_capture.pending(kind="email"))
     except Exception as exc:
         print(f"\nWARNING: draft was NOT captured ({exc}). It still opens; there will be "
               f"no record to compare with what gets sent.")
-        return
+        return None
     print(f"\nDraft captured as {capture_id}.")
     print("After the user sends it (or decides not to), record which, in ONE of these forms:")
     print(f"  PYTHONIOENCODING=utf-8 python3 tools/draft_capture.py confirm {capture_id} unchanged")
@@ -100,6 +118,7 @@ def record_draft():
     if waiting > 1:
         print(f"NOTE: {waiting - 1} earlier draft(s) are still unconfirmed "
               f"(`draft_capture.py pending`). Ask the user what happened to them.")
+    return capture_id
 
 
 def consume_draft():
@@ -161,6 +180,198 @@ def parse_blurb_lines(path):
             if line.startswith("BLURBS:") and line[7:].strip():
                 out.append(line[7:].strip())
     return out
+
+
+# ---- the two forms (G80) and the one writer's log call (G79) -------------------------------------
+
+FORM_LINES = ("CONTACT", "SUMMARY", "CHANNEL", "FOLLOWUP", "LOG-ARTIFACT")
+FORMS_TEXT = ("Form A (a roster contact): one CONTACT: <name in data/networking.md>, one SUMMARY:, "
+              "a CHANNEL: (email, or linkedin or text for a paste-mode draft), optional "
+              "FOLLOWUP: and LOG-ARTIFACT:, and a TO: that is blank or the contact's roster Email. "
+              "Form B (personal): CONTACT: none and a TO: that holds only personal recipients.")
+
+
+class FormError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code, self.message = code, message
+
+
+def header_values(path):
+    """{NAME: [values]} for the five form lines above BODY:, by the rule parse_draft uses."""
+    found = {name: [] for name in FORM_LINES}
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f.read().split("\n"):
+            if line.startswith("BODY:"):
+                break
+            for name in FORM_LINES:
+                if line.startswith(name + ":"):
+                    found[name].append(line[len(name) + 1:].strip())
+    return found
+
+
+def draft_mode(to, cc, subject):
+    if is_reply(subject):
+        return "reply"
+    return "compose" if (to or cc or subject) else "paste"
+
+
+def networking_path():
+    return main_checkout(Path(REPO_ROOT)) \
+        / "data" / "networking.md"
+
+
+def roster_email(contact):
+    """(found, Email cell or "") for the row `contact` names, by networking_write's roster rule."""
+    try:
+        _, lines = networking_write.load_lines(networking_path())
+    except OSError as exc:
+        raise FormError("roster_unreadable", f"data/networking.md could not be read ({exc})")
+    row = networking_write.find_contact_row(lines, contact)
+    if row < 0:
+        return False, ""
+    cols = (networking_write.parse_cols(lines[row]) + ["—"] * 7)[:7]
+    email = cols[6].strip()
+    return True, "" if email in ("—", "-") else email
+
+
+def stored_to(to_header, roster, channel="email"):
+    """The address the capture stores for a form-A draft (RULING Q342 b, G89): the contact's
+    roster Email read now, for an email draft whose TO is blank or equal to it. Blank (`to -`
+    in the marker) for a contact with no roster Email and for a paste-mode draft (CHANNEL
+    linkedin or text), which is not in Gmail Sent. The one place that decides it."""
+    return roster if channel == "email" else ""
+
+
+def only_personal(to):
+    """The hook's own test (check_draft_voice), so the hook and this tool agree on who is personal."""
+    import check_draft_voice
+    return check_draft_voice.recipients_all_personal(to, check_draft_voice.load_personal_recipients())
+
+
+def classify(path, to, cc, subject):
+    """Decide form A or form B, or raise FormError (exit 2 before anything happens)."""
+    h = header_values(path)
+    for name in FORM_LINES:
+        if len(h[name]) > 1:
+            raise FormError("duplicate_line", f"the draft has {len(h[name])} {name}: lines; "
+                            f"each may appear once. {FORMS_TEXT}")
+    if not h["CONTACT"]:
+        raise FormError("no_contact_line", f"the draft has no CONTACT: line. {FORMS_TEXT}")
+    contact = h["CONTACT"][0]
+    if contact.casefold() == "none":
+        if not only_personal(to):
+            raise FormError("not_personal", f"CONTACT: none needs a TO: of only personal "
+                            f"recipients (.personal-recipients.txt). {FORMS_TEXT}")
+        return {"form": "B", "contact": None, "channel": "email", "mode": draft_mode(to, cc, subject),
+                "stored_to": None}
+    found, roster = roster_email(contact)
+    if not contact or not found:
+        raise FormError("unknown_contact", f"CONTACT: {contact!r} names no row of the Contacts "
+                        f"table in data/networking.md. {FORMS_TEXT}")
+    summary = h["SUMMARY"][0] if h["SUMMARY"] else ""
+    if not summary:
+        raise FormError("no_summary", f"form A needs a non-empty SUMMARY: line. {FORMS_TEXT}")
+    mode = draft_mode(to, cc, subject)
+    channel = (h["CHANNEL"][0] if h["CHANNEL"] else "").casefold()
+    if mode == "paste":
+        if channel not in ("linkedin", "text"):
+            raise FormError("channel_required", f"a paste-mode draft (no TO, CC or SUBJECT) needs "
+                            f"CHANNEL: linkedin or text. {FORMS_TEXT}")
+    elif channel not in ("", "email"):
+        raise FormError("channel_mismatch", f"CHANNEL: {channel} is for a paste-mode draft; this "
+                        f"one has a TO, CC or SUBJECT. {FORMS_TEXT}")
+    channel = channel or "email"
+    if to.strip():
+        addrs = networking_write._split_addresses(to)
+        if len(addrs) != 1 or not roster or addrs[0].lower() != roster.lower():
+            raise FormError("to_not_roster_email", f"TO: {to!r} is not the Email cell of "
+                            f"{contact}'s row ({roster or 'blank'}). Leave TO: blank or use the "
+                            f"roster Email; a different address is a different person. {FORMS_TEXT}")
+    return {"form": "A", "contact": contact, "summary": summary, "channel": channel, "mode": mode,
+            "followup": h["FOLLOWUP"][0] if h["FOLLOWUP"] else "",
+            "artifact": h["LOG-ARTIFACT"][0] if h["LOG-ARTIFACT"] else "none",
+            "stored_to": stored_to(to, roster, channel)}
+
+
+def refuse_pending(contact):
+    """G77 c: a contact whose earlier draft is pending gets no second draft. Exit 2."""
+    try:
+        pending = draft_capture.pending_for(contact)
+    except draft_capture.CaptureError as exc:
+        print(f"ERROR: {exc}. Nothing was opened.")
+        sys.exit(2)
+    if pending:
+        print(f"ERROR: {contact} already has a pending draft: "
+              f"{', '.join(m['id'] for m in pending)}. Nothing was opened.")
+        print("Settle it first, then run this again:")
+        for cid in [m["id"] for m in pending][:1]:
+            print(f"  draft_capture.py confirm {cid} unchanged   (it was sent as drafted)")
+            print(f"  draft_capture.py confirm {cid} edited ...  (it was sent, revised)")
+            print(f"  draft_capture.py confirm {cid} not-sent    (it was replaced or dropped)")
+        sys.exit(2)
+
+
+def networking_log_argv(name, date_, typ, summary, content, followup=None, artifact=None,
+                        capture=None, check=False):
+    """The log call as an argument list, never a shell string. Values use --flag=value so one
+    that starts with a dash is not read as a flag. No address, CC set, hash or time is passed
+    (G77): log derives them from the capture and its own clock."""
+    argv = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                         "networking_write.py"),
+            "--repo-root", str(main_checkout(Path(REPO_ROOT))),
+            "log", name, f"--date={date_}", f"--type={typ}", f"--summary={summary}",
+            f"--content={content}"]
+    if followup:
+        argv.append(f"--followup={followup}")
+    if artifact is not None:
+        argv.append(f"--artifact={artifact}")
+    argv += ["--direction", "none", "--no-todo"]
+    if capture:
+        argv += ["--capture", capture]
+    if check:
+        argv.append("--check")
+    return argv
+
+
+def run_log(argv):
+    """(ok, code or message) from one networking_write.py call, by its last JSON line."""
+    r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8")
+    try:
+        out = json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return False, f"log_failed: exit {r.returncode}, no JSON ({r.stderr.strip()[:200]})"
+    if r.returncode == 0 and out.get("status") == "ok":
+        return True, ""
+    return False, f"{out.get('code', 'log_failed')}: {out.get('message', '')}".strip()
+
+
+def preflight(form, body):
+    """G79 step 1: the same log call with --check and without --capture. Every refusal the log
+    would give stops the open with nothing written."""
+    argv = networking_log_argv(form["contact"], date.today().strftime("%Y-%m-%d"), form["channel"],
+                               form["summary"], body, form["followup"], check=True)
+    return run_log(argv)
+
+
+def log_entry_for_capture(capture_id):
+    """G79 step 4 and `--log ID`: write the plain entry and link for a capture, rebuilding the
+    call from its stored draft-v0.txt and meta. Returns (ok, code: message). Refuses a capture
+    with no contact or one already linked."""
+    try:
+        meta = draft_capture.read_meta(capture_id)
+        want = draft_capture.rebuild_log_values(capture_id)
+        stored = (draft_capture.store_dir() / capture_id / draft_capture.DRAFT_NAME).read_text(
+            encoding="utf-8")
+    except (OSError, ValueError):
+        return False, f"capture_not_found: no draft capture {capture_id!r}"
+    if not meta.get("contact"):
+        return False, f"capture_has_no_contact: capture {capture_id} names no contact"
+    if meta.get("networking"):
+        return False, f"capture_already_linked: capture {capture_id} is already logged"
+    artifact = draft_capture._header(stored, "LOG-ARTIFACT") or "none"
+    return run_log(networking_log_argv(meta["contact"], want["date"], want["type"], want["summary"],
+                                       want["content"], want["followup"], artifact, capture_id))
 
 
 def introducer_addresses(path=None):
@@ -405,6 +616,16 @@ def main():
 
     to, cc, subject, attachments, body = parse_draft(DRAFT_FILE)
 
+    # G80: the form is decided before the blurb gate and before anything opens.
+    try:
+        form = classify(DRAFT_FILE, to, cc, subject)
+    except FormError as exc:
+        print(f"ERROR: {exc.code}: {exc.message}")
+        print("Nothing was opened, captured or written, and the draft file was not consumed.")
+        sys.exit(2)
+    if form["form"] == "A":
+        refuse_pending(form["contact"])          # G77 c, before the --check call
+
     problems = blurb_gate(to, cc, parse_blurb_lines(DRAFT_FILE), body)
     if problems:
         print("ERROR: the blurbs in this draft did not pass tools/role_brief.py. Nothing was opened.")
@@ -412,14 +633,21 @@ def main():
             print(f"  - {p}")
         sys.exit(2)
 
-    if is_reply(subject) or not (to or cc or subject):
-        if is_reply(subject):
+    if form["form"] == "A":                      # G79 step 1: every refusal log would give
+        ok, why = preflight(form, body)
+        if not ok:
+            print(f"ERROR: the log of this draft would be refused ({why}). Nothing was opened, "
+                  f"captured or written, and the draft file was not consumed.")
+            sys.exit(2)
+
+    mode = form["mode"]
+    if mode in ("reply", "paste"):
+        if mode == "reply":
             copied = handle_reply(to, subject, body, attachments)
         else:
             copied = handle_paste_only(body, attachments)
         if copied:  # a paste mode delivers nothing until the clipboard holds the body
-            record_draft()
-            consume_draft()
+            finish(form, mode, cc)
         return
 
     params = {"view": "cm", "fs": "1"}
@@ -461,9 +689,50 @@ def main():
 
     webbrowser.open(url)
 
-    record_draft()
+    finish(form, mode, cc)
+
+
+def finish(form, mode, cc):
+    """G79 steps 3 and 4: capture the draft, then write its one plain entry and link."""
+    capture_id = record_draft(form if form["form"] == "A" else None, mode, cc)
+    if form["form"] == "B":
+        consume_draft()
+        return
+    if capture_id is None:
+        consume_draft()
+        print("ERROR: the draft was not captured, so no entry was written. The draft is open; "
+              "a send made from it is logged as a real send after it happens.")
+        sys.exit(1)
+    ok, why = log_entry_for_capture(capture_id)
     consume_draft()
+    if not ok:
+        print(f"ERROR: the draft is captured as {capture_id} but its log entry was refused: {why}")
+        print("Recover it with:")
+        print(f"  PYTHONIOENCODING=utf-8 python3 tools/open_draft.py --log {capture_id}")
+        sys.exit(1)
+    print(f"Logged a plain entry for {form['contact']} (capture {capture_id}).")
+
+
+def recover(capture_id):
+    """`open_draft.py --log ID`: write the entry for a capture whose log step failed."""
+    ok, why = log_entry_for_capture(capture_id)
+    if not ok:
+        print(f"ERROR: {why}")
+        return 1
+    print(f"Logged the entry for capture {capture_id}.")
+    return 0
+
+
+def cli(argv):
+    if not argv:
+        main()
+        return 0
+    if len(argv) == 2 and argv[0] == "--log":
+        return recover(argv[1])
+    print("usage: open_draft.py            open tools/.pending-draft.txt\n"
+          "       open_draft.py --log ID   write the entry for a captured draft")
+    return 2
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(cli(sys.argv[1:]))

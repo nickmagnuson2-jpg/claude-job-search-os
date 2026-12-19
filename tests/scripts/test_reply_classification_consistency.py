@@ -164,12 +164,30 @@ def test_writer_flips_exactly_when_day_check_counts_a_reply(tmp_path, kind, summ
         pytest.skip("the writer refuses a type that contradicts --direction")
     write_fixture(tmp_path, "data/networking.md", NETWORKING)
     write_fixture(tmp_path, "data/outreach-log.md", OUTREACH)
-    r = subprocess.run(
-        [sys.executable, str(TOOLS_DIR / "networking_write.py"), "--repo-root", str(tmp_path),
-         "log", "Jane Doe", "--date", "2026-06-19", "--type", kind, "--summary", summary,
-         "--direction", direction, "--no-todo"],
-        capture_output=True, text=True, encoding="utf-8",
-        env={**os.environ, "PYTHONIOENCODING": "utf-8"}, cwd=str(REPO_ROOT))
+    argv = [sys.executable, str(TOOLS_DIR / "networking_write.py"), "--repo-root", str(tmp_path),
+            "log", "Jane Doe", "--date", "2026-06-19", "--type", kind, "--summary", summary,
+            "--direction", direction, "--no-todo"]
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    if direction in ("out", "both"):
+        # G73: a log writes no send. The writer refuses and flips nothing; the entry a proven
+        # send leaves (written here as record_sent writes it) is what day_check counts.
+        before = (tmp_path / "data/networking.md").read_text(encoding="utf-8")
+        r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", env=env,
+                           cwd=str(REPO_ROOT))
+        assert r.returncode != 0 and json.loads(r.stdout)["code"] == "send_unproven"
+        assert (tmp_path / "data/networking.md").read_text(encoding="utf-8") == before
+        suffix = {"out": "outbound", "both": "two-way"}[direction]
+        base = rc.base_type(kind)
+        (tmp_path / "data/networking.md").write_text(before.replace(
+            "### Jane Doe — Acme Corp\n\n", "### Jane Doe — Acme Corp\n\n"
+            f"#### 2026-06-19 | {base} ({suffix}) | {summary}\n\n**Follow-up:** —\n\n", 1),
+            encoding="utf-8")
+        events = dc.networking_events(
+            (tmp_path / "data/networking.md").read_text(encoding="utf-8"))
+        assert len(events) == 1 and events[0]["direction"] == want, (summary, events)
+        return
+    r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", env=env,
+                       cwd=str(REPO_ROOT))
     assert r.returncode == 0, r.stderr
     flipped = json.loads(r.stdout)["outreach_log_updated"]
     events = dc.networking_events((tmp_path / "data/networking.md").read_text(encoding="utf-8"))
@@ -275,15 +293,55 @@ _TEMPLATE_HEADING = re.compile(
     r"^\s*#### (?:YYYY-MM-DD|\[YYYY-MM-DD\]|\[date\]|\{date\}|<date>) \| ([^|]+?) \|", re.M | re.I)
 
 
-# The drafting skills write NO heading by hand (2026-11-04, Nick's option (a); 8.F1, 4.F3,
-# 5.F3). /follow-up and /cold-outreach used to write `(outbound)` at draft approval, which
-# closed the contact's open reply before anything was sent, and /draft-email wrote plain
-# `email` for good, so its real sends never closed one. All three now log through
-# networking_write.py `log --direction none --capture <id>`, and draft_capture.py confirm marks
-# the entry outbound when the send is confirmed (tests/scripts/test_networking_write_send_confirm.py).
+# The drafting skills write NO heading by hand and run no draft-time log (commit 0c4af540,
+# D36, D94, D96, G27). /follow-up and /cold-outreach once wrote `(outbound)` at draft approval,
+# which closed the contact's open reply before anything was sent (8.F1), and /draft-email wrote
+# plain `email` for good, so its real sends never closed one (4.F3). Now the staged draft
+# carries CONTACT:, SUMMARY:, CHANNEL:, FOLLOWUP: and LOG-ARTIFACT: lines, tools/open_draft.py
+# writes the one plain interaction entry from them, and draft_capture.py confirm records the
+# send on proof (tests/scripts/test_one_writer_draft_log.py, test_networking_write_send_confirm.py).
 DRAFTING_SKILLS = ("follow-up", "cold-outreach", "draft-email")
-_DRAFT_LOG = re.compile(
-    r"networking_write\.py --repo-root \. log .*?--direction none --capture <capture-id>", re.S)
+HEADER_LINES = ("CONTACT:", "SUMMARY:", "CHANNEL:", "FOLLOWUP:", "LOG-ARTIFACT:")
+# A real command: `networking_write.py [--repo-root X] log <argument>`. Prose that names
+# "`networking_write.py log`" is followed by a backtick, so it does not match.
+_LOG_COMMAND = re.compile(r"networking_write\.py(?:\s+--repo-root\s+\S+)?\s+log\s+[\"$<\w]")
+_CONFIRM_STEP = re.compile(
+    r"draft_capture\.py confirm \"\$\(cat -- <file:capture_id>\)\" unchanged")
+
+
+def _skill_files(skill):
+    # Every markdown file of the skill, not only SKILL.md (round 3, F7).
+    return sorted((SKILLS_DIR / skill).glob("**/*.md"))
+
+
+def _disallowed_log_lines(text):
+    """Lines that run `networking_write.py log` other than as the record of an incoming reply
+    (`--direction in`, no `--capture`). `--direction none --capture` was the old draft-time
+    log; `out` and `both` record a send, which only draft_capture.py confirm may do."""
+    bad = []
+    for ln in text.splitlines():
+        if not _LOG_COMMAND.search(ln):
+            continue
+        d = re.search(r"--direction\s+(\w+)", ln)
+        if d is None or d.group(1) != "in" or "--capture" in ln:
+            bad.append(ln.strip())
+    return bad
+
+
+def _missing_header_lines(text):
+    """Header names that no line of `text` starts with, or that appear out of order."""
+    pos, missing = -1, []
+    for name in HEADER_LINES:
+        m = re.search(r"^" + re.escape(name) + r" ", text, re.M)
+        if m is None or m.start() < pos:
+            missing.append(name)
+        else:
+            pos = m.start()
+    return missing
+
+
+def _has_confirm_step(text):
+    return bool(_CONFIRM_STEP.search(text))
 
 
 def _templates():
@@ -309,17 +367,73 @@ def test_the_drafting_skills_write_no_heading_by_hand():
 
 
 @pytest.mark.parametrize("skill", DRAFTING_SKILLS)
-def test_the_drafting_skills_log_a_draft_plain_and_linked_to_its_capture(skill):
+def test_no_drafting_skill_file_runs_a_draft_time_or_send_log(skill):
+    files = _skill_files(skill)
+    assert files, skill
+    bad = {str(f.relative_to(SKILLS_DIR)): _disallowed_log_lines(f.read_text(encoding="utf-8"))
+           for f in files}
+    assert not any(bad.values()), bad
+
+
+@pytest.mark.parametrize("skill", DRAFTING_SKILLS)
+def test_each_drafting_skill_template_carries_the_five_header_lines(skill):
     text = (SKILLS_DIR / skill / "SKILL.md").read_text(encoding="utf-8")
-    assert _DRAFT_LOG.search(text), skill
-    assert "draft_capture.py confirm <capture-id> unchanged|edited|not-sent" in text, skill
+    assert not _missing_header_lines(text), (skill, _missing_header_lines(text))
 
 
-def test_the_draft_log_pattern_would_catch_an_outbound_draft_log():
-    assert _DRAFT_LOG.search(
-        "networking_write.py --repo-root . log \"X\" --direction none --capture <capture-id>")
-    assert not _DRAFT_LOG.search(
-        "networking_write.py --repo-root . log \"X\" --direction out --capture <capture-id>")
+@pytest.mark.parametrize("skill", DRAFTING_SKILLS)
+def test_each_drafting_skill_names_the_draft_capture_confirm_step(skill):
+    text = (SKILLS_DIR / skill / "SKILL.md").read_text(encoding="utf-8")
+    assert _has_confirm_step(text), skill
+
+
+@pytest.mark.parametrize("line", [
+    'networking_write.py --repo-root . log "X" --type email --summary s --direction none --capture <capture-id> --no-todo',
+    'networking_write.py --repo-root . log "X" --direction none --capture "$(cat -- <file:capture_id>)"',
+    'networking_write.py --repo-root . log "X" --type email --summary s --direction out --no-todo',
+    'networking_write.py --repo-root . log "X" --type email --summary s --direction both',
+    'networking_write.py --repo-root . log "X" --type email --summary s --direction in --capture <capture-id>',
+    'networking_write.py --repo-root . log "X" --type email --summary s',
+    'PYTHONIOENCODING=utf-8 python3 tools/networking_write.py log "X" --direction out',
+])
+def test_the_log_check_rejects_a_draft_time_or_send_log(line):
+    assert _disallowed_log_lines("intro\n" + line + "\noutro\n") == [line]
+
+
+@pytest.mark.parametrize("line", [
+    'networking_write.py --repo-root . log "X" --type email --summary s --direction in --no-todo',
+    "Run no `networking_write.py log` for the draft.",
+    'networking_write.py --repo-root . add "X" --company "Acme"',
+])
+def test_the_log_check_allows_an_incoming_reply_and_prose(line):
+    assert _disallowed_log_lines(line) == []
+
+
+def test_the_header_check_rejects_a_missing_or_misordered_line():
+    full = "\n".join(f"{n} x" for n in HEADER_LINES)
+    assert _missing_header_lines(full) == []
+    for name in HEADER_LINES:
+        cut = "\n".join(f"{n} x" for n in HEADER_LINES if n != name)
+        assert _missing_header_lines(cut) == [name], name
+    # Named in prose or indented, not as a header line of its own.
+    assert _missing_header_lines(full.replace("LOG-ARTIFACT: x", "  LOG-ARTIFACT: x")) \
+        == ["LOG-ARTIFACT:"]
+    swapped = "\n".join(f"{n} x" for n in (HEADER_LINES[1], HEADER_LINES[0]) + HEADER_LINES[2:])
+    assert _missing_header_lines(swapped) != []
+
+
+@pytest.mark.parametrize("text,ok", [
+    ('draft_capture.py confirm "$(cat -- <file:capture_id>)" unchanged', True),
+    ("draft_capture.py confirm <capture-id> unchanged|edited|not-sent", False),
+    ('draft_capture.py confirm "$(cat -- <file:name>)" unchanged', False),
+    ('draft_capture.py outreach-row "$(cat -- <file:capture_id>)"', False),
+    ("confirm the draft later", False),
+])
+def test_the_confirm_check_needs_the_capture_id_file_form(text, ok):
+    assert _has_confirm_step(text) is ok
+
+
+def test_the_heading_template_scan_finds_a_date_placeholder_heading():
     assert [m.group(1) for m in _TEMPLATE_HEADING.finditer(
         "#### YYYY-MM-DD | email | Thanks\n")] == ["email"]
 

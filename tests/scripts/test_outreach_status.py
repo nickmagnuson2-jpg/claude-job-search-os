@@ -725,8 +725,8 @@ def test_seven_and_eight_column_logs_give_the_same_metric_counts(tmp_path):
 APPEND_ARGS = {
     "--date": "2026-10-06", "--skill": "cold-outreach", "--channel": "email",
     "--recipient": "Casey Doe", "--company": "Acme", "--summary": "Playbook page link",
-    "--status": "Sent", "--artifact": "page:acme-playbook.example.com",
-}
+    "--status": "Drafted", "--artifact": "page:acme-playbook.example.com",
+}  # Sent is refused on the command line (send_unproven, test_append_with_status_sent...)
 
 
 def append(log, **overrides):
@@ -748,7 +748,7 @@ def test_append_writes_one_row_at_the_end_and_prints_its_pointer(tmp_path):
     assert code == 0 and out["ok"] is True
     lines = log.read_text(encoding="utf-8").splitlines()
     assert lines[-1] == ("| 2026-10-06 | cold-outreach | email | Casey Doe | Acme "
-                         "| Playbook page link | Sent | page:acme-playbook.example.com |")
+                         "| Playbook page link | Drafted | page:acme-playbook.example.com |")
     assert out["line"] == len(lines) == 11
     assert out["pointer"] == f"{log}:11"
     assert out["row"]["artifact"] == "page:acme-playbook.example.com"
@@ -838,7 +838,7 @@ def test_append_refuses_an_unknown_artifact_token(tmp_path, artifact):
 def test_append_accepts_none(tmp_path):
     log = make_wide_log(tmp_path, [widen(NARROW_ROWS[0])])
     code, out = append(log, artifact="none")
-    assert code == 0 and log.read_text(encoding="utf-8").splitlines()[-1].endswith("| Sent | none |")
+    assert code == 0 and log.read_text(encoding="utf-8").splitlines()[-1].endswith("| Drafted | none |")
 
 
 def test_append_refuses_a_seven_column_log(tmp_path):
@@ -1220,3 +1220,149 @@ def test_set_latest_open_flips_a_noted_send_row(tmp_path):
     code, out = _writer().set_latest_open(log, "Jane Doe", "Replied")
     assert code == 0, out
     assert "| Replied |" in log.read_text()
+
+
+# ---- T31: the log never takes Sent from the command line (page DP-121326-S7-1 v582 b244cac1, G73)
+
+import hashlib as _hl  # noqa: E402
+
+
+def _t31_log(tmp_path):
+    p = tmp_path / "outreach-log.md"
+    p.write_text(
+        "# Outreach Log\n\n| Date | Skill | Channel | Recipient | Company | Subject / Summary "
+        "| Status | Artifact |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n"
+        "| 2026-12-01 | cold-outreach | email | Jane Doe | Acme | Intro | Drafted | none |\n",
+        encoding="utf-8")
+    return p
+
+
+def test_set_status_sent_is_refused_from_the_command_line(tmp_path):
+    from conftest import run_script_raw
+    p = _t31_log(tmp_path)
+    before = _hl.sha256(p.read_bytes()).hexdigest()
+    for extra in (["--date", "2026-12-01"], ["--latest"]):
+        proc = run_script_raw("outreach_status.py", "--log", str(p), "--set-status",
+                              "--recipient", "Jane Doe", "--status", "Sent", *extra)
+        assert proc.returncode != 0 and "send_unproven" in proc.stdout
+    assert _hl.sha256(p.read_bytes()).hexdigest() == before
+
+
+def test_append_with_status_sent_is_refused_from_the_command_line(tmp_path):
+    from conftest import run_script_raw
+    p = _t31_log(tmp_path)
+    before = p.read_bytes()
+    proc = run_script_raw("outreach_status.py", "--log", str(p), "--append", "--date",
+                          "2026-12-02", "--skill", "cold-outreach", "--channel", "email",
+                          "--recipient", "Jane Doe", "--company", "Acme", "--summary", "Again",
+                          "--status", "Sent", "--artifact", "none")
+    assert proc.returncode != 0 and "send_unproven" in proc.stdout and p.read_bytes() == before
+
+
+@pytest.mark.parametrize("status", ["Drafted", "Replied", "No reply", "Bounced", "Delivered",
+                                    "Delivery unknown"])
+def test_other_statuses_behave_as_before(tmp_path, status):
+    from conftest import run_script_raw
+    p = _t31_log(tmp_path)
+    proc = run_script_raw("outreach_status.py", "--log", str(p), "--set-status", "--recipient",
+                          "Jane Doe", "--date", "2026-12-01", "--status", status)
+    assert proc.returncode == 0, proc.stdout
+
+
+def test_the_in_process_writer_needs_a_proof_line_in_networking(tmp_path):
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+    import outreach_status as os_mod
+    p = _t31_log(tmp_path)
+    net = tmp_path / "networking.md"
+    net.write_text("## Interaction Log\n\n### Jane Doe — Acme\n\n"
+                   "#### 2026-12-01 | email | Intro\n\n**Follow-up:** —\n", encoding="utf-8")
+    code, payload = os_mod.set_sent_with_proof(p, net, "Jane Doe", "2026-12-01", "gmail")
+    assert code != 0 and "Sent" not in p.read_text().split("Drafted")[0][-40:]
+    assert "| Sent |" not in p.read_text()
+    net.write_text(net.read_text().replace(
+        "#### 2026-12-01 | email | Intro\n",
+        "#### 2026-12-01 | email (outbound) | Intro\n"
+        "<!-- sent-proof: gmail m1 2026-12-01T10:00:00+00:00 to jane@example.com -->\n"),
+        encoding="utf-8")
+    code, payload = os_mod.set_sent_with_proof(p, net, "Jane Doe", "2026-12-01", "gmail")
+    assert code == 0 and "| Sent |" in p.read_text()
+
+
+# ------------------------------------------- entry_has_proof / append_sent_row survivors
+
+_PROOF = "<!-- sent-proof: gmail m1 2026-12-01T10:00:00+00:00 to jane@example.com -->\n"
+
+
+def _net(tmp_path: Path, body: str) -> Path:
+    p = tmp_path / "networking.md"
+    p.write_text("## Interaction Log\n\n" + body, encoding="utf-8")
+    return p
+
+
+def _os_mod():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+    import outreach_status as os_mod
+    return os_mod
+
+
+def _entry(direction="email (outbound)", date="2026-12-01", under=_PROOF, name="Jane Doe"):
+    return (f"### {name} \u2014 Acme\n\n#### {date} | {direction} | Intro\n{under}\n"
+            "**Follow-up:** none\n\n")
+
+
+def test_entry_has_proof_is_false_for_a_missing_file(tmp_path):
+    assert _os_mod().entry_has_proof(tmp_path / "absent.md", "Jane Doe", "2026-12-01") is False
+
+
+@pytest.mark.parametrize("label,body", [
+    ("wrong date", _entry(date="2026-12-02")),
+    ("inbound", _entry(direction="email (inbound)")),
+    ("non-proof comment only", _entry(under="<!-- note: checked by hand -->\n")),
+    ("no comment line", _entry(under="")),
+    ("another contact", _entry(name="Casey Roe")),
+])
+def test_entry_has_proof_is_false_without_a_matching_proof(tmp_path, label, body):
+    net = _net(tmp_path, body)
+    assert _os_mod().entry_has_proof(net, "Jane Doe", "2026-12-01") is False, label
+
+
+@pytest.mark.parametrize("direction", ["email (outbound)", "email (two-way)"])
+def test_entry_has_proof_is_true_for_outbound_and_two_way(tmp_path, direction):
+    net = _net(tmp_path, _entry(direction=direction))
+    assert _os_mod().entry_has_proof(net, "Jane Doe", "2026-12-01") is True
+
+
+def test_entry_has_proof_finds_a_proof_line_after_another_comment(tmp_path):
+    net = _net(tmp_path, _entry(under="<!-- note: x -->\n" + _PROOF))
+    assert _os_mod().entry_has_proof(net, "Jane Doe", "2026-12-01") is True
+
+
+def test_entry_has_proof_ignores_a_proof_on_a_wrong_dated_entry_beside_a_right_one(tmp_path):
+    body = _entry(date="2026-12-02") + _entry(under="")
+    assert _os_mod().entry_has_proof(_net(tmp_path, body), "Jane Doe", "2026-12-01") is False
+
+
+def _sent_values():
+    return {"date": "2026-12-01", "skill": "cold-outreach", "channel": "email",
+            "recipient": "Jane Doe", "company": "Acme", "summary": "Intro",
+            "status": "Sent", "artifact": "none"}
+
+
+def test_append_sent_row_refuses_without_proof_and_leaves_the_log_alone(tmp_path):
+    log = make_wide_log(tmp_path, [widen(NARROW_ROWS[0])])
+    before = log.read_bytes()
+    net = _net(tmp_path, _entry(under=""))
+    code, payload = _os_mod().append_sent_row(log, net, _sent_values())
+    assert code == 2
+    assert payload["code"] == "send_unproven" and payload["ok"] is False
+    assert payload["action"] == "append"
+    assert log.read_bytes() == before
+
+
+def test_append_sent_row_writes_the_row_when_the_entry_holds_proof(tmp_path):
+    log = make_wide_log(tmp_path, [widen(NARROW_ROWS[0])])
+    net = _net(tmp_path, _entry())
+    code, payload = _os_mod().append_sent_row(log, net, _sent_values())
+    assert code == 0, payload
+    assert "| Sent |" in log.read_text(encoding="utf-8")

@@ -190,7 +190,7 @@ STEP_PERMISSIONS = [
     ("draft-email", "run `python3 tools/open_draft.py`", "Bash(python3 tools/open_draft.py:*)"),
     ("follow-up", "run `python3 tools/open_draft.py`", "Bash(python3 tools/open_draft.py:*)"),
     ("cold-outreach", "run `python3 tools/open_draft.py`", "Bash(python3 tools/open_draft.py:*)"),
-    ("checkout", "PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py --all-mail --search \"from:<their address> after:<YYYY/MM/DD>\"", "Bash(PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py:*)"),
+    ("checkout", "PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py --all-mail --search \"$(cat -- <file:search>)\"", "Bash(PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py:*)"),
     ("prep-interview", "PYTHONIOENCODING=utf-8 python3 tools/todo_write.py add", "Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py add:*)"),
     ("checkout", "`/follow-up <person>`", "Skill(follow-up)"),
     ("checkout", "PYTHONIOENCODING=utf-8 python3 tools/todo_write.py done", "Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py:*)"),

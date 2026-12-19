@@ -106,7 +106,7 @@ def test_remember_apply_never_writes_networking_md_itself(tmp_path, monkeypatch)
     assert f"#### {today()} | remember | Met for coffee" in read(tmp_path)
 
 
-@pytest.mark.parametrize("direction", ["none", "out", "in", "both"])
+@pytest.mark.parametrize("direction", ["none", "in"])
 def test_the_note_is_written_exactly_as_networking_write_logs_it(tmp_path, direction):
     a, b = tmp_path / "a", tmp_path / "b"
     setup(a)
@@ -119,6 +119,23 @@ def test_the_note_is_written_exactly_as_networking_write_logs_it(tmp_path, direc
     assert c == 0, r
     assert read(a) == read(b)
     assert read(a, "data/outreach-log.md") == read(b, "data/outreach-log.md")
+
+
+@pytest.mark.parametrize("direction", ["out", "both"])
+def test_a_send_note_is_refused_exactly_as_networking_write_refuses_it(tmp_path, direction):
+    """G73: neither path writes (outbound) or (two-way). The two refuse the same way and leave
+    both files as they were, so /remember cannot log a send the writer would not."""
+    a, b = tmp_path / "a", tmp_path / "b"
+    setup(a)
+    setup(b)
+    before = (read(a), read(a, "data/outreach-log.md"))
+    r1, c1 = remember(a, note_dest(direction))
+    r2, c2 = run("networking_write.py", "--repo-root", b, "log", "Jane Doe", "--date", today(),
+                 "--type", "remember", "--summary", "Jane asked for a call next week",
+                 "--direction", direction, "--no-todo")
+    assert c1 != 0 and c2 != 0 and r1["code"] == r2["code"] == "send_unproven", (r1, r2)
+    assert (read(a), read(a, "data/outreach-log.md")) == before == (
+        read(b), read(b, "data/outreach-log.md"))
 
 
 def test_the_note_updates_last_interaction(tmp_path):
@@ -181,11 +198,18 @@ def test_two_reply_notes_for_one_contact_in_one_call_are_refused(tmp_path):
     assert (read(tmp_path), read(tmp_path, "data/outreach-log.md")) == before
 
 
-def test_a_send_between_two_reply_notes_in_one_call_lets_both_through(tmp_path):
+def test_a_send_note_in_a_call_refuses_the_whole_call(tmp_path):
+    """Retired: a send between two reply notes lets both through. /remember can no longer log
+    a send, so no call holds one. What is left of it: a call with a send note is refused as a
+    whole, and a second reply note after a first is refused without a send between them."""
     setup(tmp_path)
-    r, c = remember(tmp_path, note_dest("in"), note_dest("out"), note_dest("both"))
-    assert c == 0 and not r["has_errors"], r
-    assert read(tmp_path).count("| remember (") == 3
+    before = read(tmp_path)
+    r, c = remember(tmp_path, note_dest("in"), note_dest("out"), note_dest("in", new_reply=True))
+    assert c != 0 and r["code"] == "send_unproven", r
+    assert read(tmp_path) == before
+    r, c = remember(tmp_path, note_dest("in"), note_dest("none"), note_dest("in"))
+    assert c != 0 and r["code"] == "possible_duplicate_reply", r
+    assert read(tmp_path) == before
 
 
 def test_a_new_reply_flag_lets_a_second_note_in_one_call_through(tmp_path):
@@ -398,7 +422,7 @@ def test_a_failing_destination_still_releases_the_lock(tmp_path, monkeypatch, ca
         raise RuntimeError("handler failed")
 
     monkeypatch.setitem(ra.HANDLERS, "general_note", boom)
-    ra.apply_destinations(NOTE, [{"type": "general_note"}, note_dest("out")], tmp_path, False)
+    ra.apply_destinations(NOTE, [{"type": "general_note"}, note_dest("none")], tmp_path, False)
     capsys.readouterr()
     sys.path.insert(0, str(TOOLS_DIR))
     import inbox_lock

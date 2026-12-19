@@ -8,6 +8,8 @@ allowed-tools: AskUserQuestion, Read(*), Glob(data/*), Glob(plugins/*), Glob(fra
 
 # Generate CV — Tailored Resume + Cheat Sheet
 
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
+
 Generate a fully tailored CV and companion interview cheat sheet for a specific job posting. Produces ATS-optimised output in the right format for the market and saves both files to `output/`. Quality standards, tailoring rules, and the pre-output checklist are defined in `framework/application-workflow.md`.
 
 ## Arguments
@@ -84,8 +86,10 @@ If `data/plugin-activation.md` exists, read it. Glob `plugins/*/plugin.md` and c
 5. Note the rationale for each selected project (will be used in the cheat sheet).
 6. **Generate factual EXPERIENCE stubs.** Run:
    ```bash
-   PYTHONIOENCODING=utf-8 python3 tools/projects_to_yaml.py --include <slug1>,<slug2>,... --out /tmp/cv-experience-stubs.yaml --json
+   PYTHONIOENCODING=utf-8 python3 tools/projects_to_yaml.py --include "$(cat -- <file:include>)" --out /tmp/cv-experience-stubs.yaml --json
    ```
+
+   Files for the command above: `include` holds the comma-separated list \<slug1\>,\<slug2\>,....
    Where `<slug>` matches the filename (no `.md`) of each selected project, in the order they should appear on the CV (most recent first). Read the resulting YAML — it is the **source-of-truth baseline** for company, position, date, location, and highlights. Per lesson #54, every quantified claim on the final CV must trace back to either this stub or directly to `data/projects/<slug>.md`. Tailored phrasing is fine; invented numbers are not.
 
 ### Step 6: Generate the CV YAML
@@ -191,8 +195,10 @@ yourself pasting a sentence from `output/<other-company>/*.content.yaml`, stop a
 Run this against every source project file you drew bullets from in Step 5/6:
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/source_corrections.py data/projects/<file>.md [more...]
+PYTHONIOENCODING=utf-8 python3 tools/source_corrections.py data/projects/"$(cat -- <file:file>)".md
 ```
+
+Each further project file is one more argument on the same command, in the same `data/projects/` form as the first, its name read from a file of its own.
 
 Source files carry their honesty history in HTML comments pinned to the bullet they correct. Those comments are invisible while you are reading the claim text you're paraphrasing, which is exactly how this has failed more than once, each time with the source file already read in full in the same session: a drafted bullet reintroduced an overclaimed verb that the source file had carried a dated correction against for months. Owner-specific examples: `framework/interview-prep-discipline.md` (private; skip if absent).
 
@@ -203,7 +209,7 @@ Also grep the drafted content YAML for `—` before first render. No em dashes, 
 **Then the fixed-section check (BLOCKS the render):**
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/cv_fixed_sections.py output/<company-slug>/MMDDYY-<cv_stem>.yaml
+PYTHONIOENCODING=utf-8 python3 tools/cv_fixed_sections.py output/"$(cat -- <file:company_slug>)"/"$(cat -- <file:mmddyy>)"-"$(cat -- <file:cv_stem>)".yaml
 ```
 
 Exit 2 means a fixed section the user set in `data/profile.md` is wrong: the Skills details differ from the one backticked line under `## CV defaults: Skills line`, or the Building entry is missing or does not start with `(github.com/<github-handle>)`. The CV was templated off an older CV (fired twice, `feedback_never_template_a_cv_off_a_prior_cv`). Fix the YAML from the profile, never from a prior CV, and rerun until it exits 0. Do not render before it does. stdout names which checks ran; a user whose profile sets neither section passes with both "not checked". The script reads the fixed lines from the profile, so a change to them is made there, not in the script or this file.
@@ -261,10 +267,7 @@ The `.content.yaml` MUST NOT contain a `design:` block — design lives in `fram
 Merge the content YAML with the shared design theme:
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/cv_merge_theme.py \
-  --content output/<company-slug>/MMDDYY-<cv_stem>.content.yaml \
-  --out     output/<company-slug>/MMDDYY-<cv_stem>.yaml \
-  --json
+PYTHONIOENCODING=utf-8 python3 tools/cv_merge_theme.py --content output/"$(cat -- <file:company_slug>)"/"$(cat -- <file:mmddyy>)"-"$(cat -- <file:cv_stem>)".content.yaml --out output/"$(cat -- <file:company_slug>)"/"$(cat -- <file:mmddyy>)"-"$(cat -- <file:cv_stem>)".yaml --json
 ```
 
 The `.yaml` file is now complete and standalone — design + content baked together. Anyone with this single file can re-render the exact PDF months from now, even if the shared theme has changed since.

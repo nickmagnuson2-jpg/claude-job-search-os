@@ -74,6 +74,7 @@ SCENARIOS = {
 
 SUMMARY = "Jane asked for a call next week"
 DUP = "possible_duplicate_reply"
+UNPROVEN = "send_unproven"      # G73: a log never records a send, so out and both are refused
 
 # The verdict each scenario must get, written out by hand: (index of the refused note, code)
 # or None. With one implementation the pre-flight and the writer cannot disagree, so parity
@@ -82,12 +83,12 @@ DUP = "possible_duplicate_reply"
 EXPECTED = {
     "open reply, in": (0, DUP),
     "open reply, in with new_reply": None,
-    "open reply, out": None,
+    "open reply, out": (0, UNPROVEN),
     "open reply, none": None,
     "open two-way, in": (0, DUP),
     "answered, in then in": (1, DUP),
-    "answered, in, out, in": None,
-    "answered, both then in": (1, DUP),
+    "answered, in, out, in": (1, UNPROVEN),
+    "answered, both then in": (0, UNPROVEN),
     "open reply, whitespace alias": (0, DUP),
     "answered, two aliases in one call": (1, DUP),
     "pipe alias of an open reply": (0, DUP),
@@ -154,7 +155,7 @@ def test_the_scenarios_cover_each_outcome():
             {"name": n, "direction": d, "new_reply": nr} for n, d, nr in notes],
             log_date=today(), entry_type="remember", summary=SUMMARY)
         outcomes.add(None if r is None else r["code"])
-    assert outcomes == {None, "possible_duplicate_reply", "not_found"}
+    assert outcomes == {None, DUP, UNPROVEN, "not_found"}
 
 
 def test_check_mode_writes_nothing_and_reports_the_writers_verdict(tmp_path, monkeypatch):
@@ -169,7 +170,11 @@ def test_check_mode_writes_nothing_and_reports_the_writers_verdict(tmp_path, mon
                              encoding="utf-8", env=env, cwd=str(REPO_ROOT))
     assert refused.returncode != 0
     assert json.loads(refused.stdout)["code"] == "possible_duplicate_reply"
-    passed = subprocess.run(base + ["--direction=out"], capture_output=True, text=True,
+    unproven = subprocess.run(base + ["--direction=out"], capture_output=True, text=True,
+                              encoding="utf-8", env=env, cwd=str(REPO_ROOT))
+    assert unproven.returncode != 0
+    assert json.loads(unproven.stdout)["code"] == UNPROVEN
+    passed = subprocess.run(base + ["--direction=none"], capture_output=True, text=True,
                             encoding="utf-8", env=env, cwd=str(REPO_ROOT))
     out = json.loads(passed.stdout)
     assert passed.returncode == 0 and out["status"] == "ok" and out["checked"] is True, out
