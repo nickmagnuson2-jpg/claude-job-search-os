@@ -31,6 +31,19 @@ SHELL_WORDS = frozenset(
 # Rows for blanks that are not outside text: (skill, blank as written, text the command holds, reason).
 # Each row must still match a command in its skill, or the stale-row test fails.
 ALLOW = [
+    # An id a tool made (a capture id printed by draft_capture.py).
+    ("networking", "<id>", "draft_capture.py confirm", "capture id printed by draft_capture.py, never typed from outside"),
+    ("networking", "<id>", "mark-sent", "capture id printed by draft_capture.py"),
+    ("remember", "<id>", "draft_capture.py confirm", "capture id printed by draft_capture.py"),
+    ("remember", "<id>", "mark-sent", "capture id printed by draft_capture.py"),
+    ("draft-email", "<capture-id>", "outreach-row", "capture id printed by draft_capture.py"),
+    ("follow-up", "<capture-id>", "outreach-row", "capture id printed by draft_capture.py"),
+    # A fixed choice.
+    ("networking", "<commitments|owed|touchpoints>", "person_write.py", "one of three fixed section names"),
+    ("networking", "<in|none>", "networking_write.py", "fixed choice of direction"),
+    # A date the skill computes.
+    ("checkout", "<D>", "_morning-starter-", "logical date printed by tools/todo_read.py --logical-date"),
+    ("checkout", "<yesterday>", "git log --since", "date the skill computes from today"),
 ]
 
 

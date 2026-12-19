@@ -3,7 +3,7 @@ name: act
 description: Autonomously execute actionable to-dos (careers checks, company research, article reads) — preview first, then run in parallel with right-sized models
 argument-hint: [none]
 user-invocable: true
-allowed-tools: Read(*), Write(data/job-todos.md), Write(output/**), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch(*), WebSearch, Task, Glob(output/**), Glob(inbox/*), Bash(PYTHONIOENCODING=utf-8 python3 tools/act_apply.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/act_classify.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py:*), Bash(rm inbox/*)
+allowed-tools: Read(*), Write(data/job-todos.md), Write(output/**), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch(*), WebSearch, Task, Glob(output/**), Glob(inbox/*), Bash(PYTHONIOENCODING=utf-8 python3 tools/act_apply.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/act_classify.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py:*), Bash(rm inbox/*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Act — Execute Actionable To-Dos
@@ -268,7 +268,7 @@ Parse the reply:
 - `unclassifiable` → `act_apply.py notes-add` (same as non-Gmail)
 - `contact_capture` with identifiable company → call BOTH:
   1. `act_apply.py contact-add` → adds contact row + interaction log entry to `data/networking.md`
-  2. `act_apply.py company-note-add "$(cat -- <file:slug>)" --content "$(cat -- <file:content>)" --context "inbound email" --source-file "$(cat -- <file:inbox_filename>)"` → prepends a dated entry to `data/company-notes/<slug>.md` so `/follow-up` and `/draft-email` pick it up automatically
+  2. `PYTHONIOENCODING=utf-8 python3 tools/act_apply.py company-note-add "$(cat -- <file:slug>)" --content "$(cat -- <file:content>)" --context "inbound email" --source-file "$(cat -- <file:inbox_filename>)"` → prepends a dated entry to `data/company-notes/<slug>.md` so `/follow-up` and `/draft-email` pick it up automatically
 - `contact_capture` with no identifiable company → `act_apply.py contact-add` only (no company-note-add)
 
 `company-note-add` format:

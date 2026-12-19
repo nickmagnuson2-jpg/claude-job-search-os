@@ -3,10 +3,12 @@ name: todo
 description: Lightweight to-do list for job search tasks not tied to specific applications
 argument-hint: [add|done|daily|clear <task> [priority] [due]]
 user-invocable: true
-allowed-tools: Read(*), Read(data/job-pipeline.md), Read(data/networking.md), Read(data/job-todos-daily-log.md), Read(data/outreach-log.md), Glob(output/**), Bash(python3 tools/todo_write.py:*)
+allowed-tools: Read(*), Read(data/job-pipeline.md), Read(data/networking.md), Read(data/job-todos-daily-log.md), Read(data/outreach-log.md), Glob(output/**), Bash(python3 tools/todo_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py:*)
 ---
 
 # Job Search To-Do Manager
+
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
 
 Lightweight to-do list for job search tasks — networking follow-ups, company research, prep work, skill gaps, outreach, etc. Cross-references the job pipeline and networking contacts to show context. Tracks daily progress with an archivable summary.
 
@@ -88,7 +90,7 @@ every Active todo whose company has reached a terminal pipeline stage.
   PYTHONIOENCODING=utf-8 python3 tools/todo_write.py sync --apply
   ```
   ⚠️ `--apply` withdraws **every** candidate, not a subset. If only some should go, use
-  `todo_write.py withdraw "<fragment>"` per row instead.
+  `PYTHONIOENCODING=utf-8 python3 tools/todo_write.py withdraw "$(cat -- <file:fragment>)"` per row (the fragment goes in the `fragment` file) instead.
 - After applying, display the notice above the list:
   ```
   ⚡ Pipeline sync: N to-do(s) withdrawn — [Company] marked [Stage]
