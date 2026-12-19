@@ -193,3 +193,15 @@ def test_a_followup_line_reaches_the_logged_entry(repo, opener):
     assert opener(draft_text(extra="FOLLOWUP: call her")) == 0
     assert "**Follow-up:** call her" in networking_text(repo)
     assert metas(repo)[0]["networking"]             # linked, so the entry was not refused
+
+
+def test_a_body_line_that_looks_like_a_form_line_is_body_text(repo, opener):
+    assert opener(draft_text(body="Hi,\nSUMMARY: my notes\nNick\n")) == 0
+    assert len(opener.opened) == 1 and "> SUMMARY: my notes" in networking_text(repo)
+
+
+def test_only_personal_is_true_for_listed_recipients_and_false_for_anyone_else(monkeypatch):
+    import check_draft_voice
+    monkeypatch.setattr(check_draft_voice, "load_personal_recipients", lambda: {PERSONAL})
+    assert od.only_personal(PERSONAL) is True
+    assert od.only_personal(f"{PERSONAL}, stranger@example.com") is False
