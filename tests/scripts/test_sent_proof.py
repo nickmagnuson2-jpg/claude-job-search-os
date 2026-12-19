@@ -154,6 +154,28 @@ def test_two_entries_matching_by_date_type_summary_are_ambiguous(repo, monkeypat
     assert out.get("code") == "ambiguous_entry" and rc == 1
 
 
+def test_a_duplicated_capture_marker_is_ambiguous_not_the_first_match(repo, monkeypatch):
+    """Two entries carrying the same capture marker (a hand edit or a double write): mark-sent
+    by --capture refuses ambiguous_entry and changes neither, instead of taking the first."""
+    from sent_support import logged_entry
+    cid, entry, text = logged_entry(repo, monkeypatch)
+    lines = text.split("\n")
+    start = next(i for i, l in enumerate(lines) if l.startswith("#### ") and TODAY in l)
+    end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith(("#### ", "### ")))
+    block = lines[start:end]
+    assert any(f"capture {cid}" in l for l in block), block
+    path = repo / "data" / "networking.md"
+    path.write_text("\n".join(lines[:end] + block + lines[end:]), encoding="utf-8")
+    before = path.read_bytes()
+    assert networking_text(repo).count(f"capture {cid}") == 2
+    out, rc = nw(repo, "mark-sent", "Jane Doe", "--capture", cid)
+    assert rc != 0 and out.get("code") == "ambiguous_entry", out
+    res = nwmod.record_sent("Jane Doe", entry, repo_root=repo,
+                            service=FakeGmail([gmail_message("m1", ROSTER_EMAIL)]))
+    assert res["code"] == "ambiguous_entry"
+    assert path.read_bytes() == before and not has_outbound(repo)
+
+
 def test_a_capture_with_no_entry_gives_capture_has_no_entry(repo, monkeypatch):
     cid = open_capture(repo, monkeypatch)
     out, rc = nw(repo, "mark-sent", "Jane Doe", "--capture", cid)

@@ -378,13 +378,21 @@ def _find_entry(lines: list, name: str, entry: dict):
     entry carries one, else by exact date, type and summary. Raises ValueError(code, text)."""
     cap = entry.get("capture")
     if cap:
+        hits = []
         for i in contact_line_indices(lines, name):
             if entry_header(lines[i]):
                 _, m = entry_capture_marker(lines, i)
                 if m and m.group(1) == cap:
-                    return i, entry_header(lines[i])
-        raise ValueError("capture_has_no_entry",
-                         f"capture {cap} has no entry for {name} in data/networking.md")
+                    hits.append((i, entry_header(lines[i])))
+        if not hits:
+            raise ValueError("capture_has_no_entry",
+                             f"capture {cap} has no entry for {name} in data/networking.md")
+        if len(hits) > 1:
+            raise ValueError("ambiguous_entry",
+                             f"{len(hits)} interaction entries of {name} carry the marker of "
+                             f"capture {cap}, so none was changed. Remove the duplicate entry, "
+                             f"then confirm again")
+        return hits[0]
     found = []
     for i in contact_line_indices(lines, name):
         m = entry_header(lines[i])
