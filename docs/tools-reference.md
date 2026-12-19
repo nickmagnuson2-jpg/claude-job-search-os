@@ -1,6 +1,6 @@
 # Tools Reference
 
-Values reach commands only by file: write each value to a file with the Write tool, run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that file's path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
 
 Lookup tables moved out of `CLAUDE.md` on 2026-08-13, verbatim, when that file was 1.38x over
 its 40KB always-loaded budget. Nothing here was reworded in the move.

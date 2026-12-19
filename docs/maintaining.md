@@ -2,7 +2,7 @@ Last updated: 2026-12-11
 
 # Maintaining the system
 
-Values reach commands only by file: write each value to a file with the Write tool, run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that file's path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
 
 For someone taking over this repo: how it is put together, where state lives, how changes get built and landed, how the learning loop works, and how to add a skill or a hook. It explains and links; the per-tool details stay in [tools-reference.md](tools-reference.md) and the per-hook details in [hooks.md](hooks.md).
 

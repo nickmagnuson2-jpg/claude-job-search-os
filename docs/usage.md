@@ -2,7 +2,7 @@ Last updated: 2026-11-28
 
 # Usage Guide
 
-Values reach commands only by file: write each value to a file with the Write tool, run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that file's path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
 
 The commands below run a job search from research to signed offer. Each one reads your own files (profile, goals, pipeline, contacts, past messages) before it writes, and every message stops for your point and waits for you to send it. For a five-minute tour with the fictional demo profile, start with [A first session](#a-first-session-with-the-demo-profile).
 

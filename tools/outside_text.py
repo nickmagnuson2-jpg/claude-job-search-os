@@ -18,7 +18,8 @@ Two separate jobs, and they must not be confused:
    command reads it as `"$(cat -- <path>)"` inside double quotes (in a template: exactly
    `"$(cat -- <file:NAME>)"`). A session reaches write_value by the command
    `python3 tools/outside_text.py value-path SOURCE`: SOURCE is a file it wrote with the
-   Write tool, and the one line printed is the path to use. The value is never a command
+   Write tool at a path it chose itself (only letters, digits, `. _ - /`, never made from
+   the value), and the one line printed is the path to use. The value is never a command
    argument. The run-time check (`file_form_refusals`, used by the
    PreToolUse hook tools/check_file_form_path.py) refuses a filled form whose PATH
    write_value did not make. The text of a command
@@ -206,10 +207,11 @@ def write_value(text: str) -> Path:
 
 
 STANDARD_SENTENCE = (
-    "Values reach commands only by file: write each value to a file with the Write tool, run "
-    "`PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that file's "
-    "path, then put the path it prints where a command shows `<file:NAME>`, keeping the "
-    "surrounding double quotes exactly as written."
+    "Values reach commands only by file: write each value to a file with the Write tool, at a "
+    "path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is "
+    "never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py "
+    "value-path` followed by that path, then put the path it prints where a command shows "
+    "`<file:NAME>`, keeping the surrounding double quotes exactly as written."
 )
 
 
@@ -242,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     vp = sub.add_parser("value-path", help="print the path of a new file holding the exact "
                         "text of SOURCE, for use as \"$(cat -- PATH)\"")
-    vp.add_argument("source", help="path of a UTF-8 file the session wrote with the Write tool")
+    vp.add_argument("source", help="path of a UTF-8 file the session wrote with the Write tool; the session chooses it, using only letters, digits and . _ - / and never making it from the value")
     args = ap.parse_args(argv)
     try:
         path = value_path_from_file(args.source)

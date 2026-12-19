@@ -197,6 +197,29 @@ def test_each_document_carries_the_standard_sentence_once(path):
     assert text.count(outside_text.STANDARD_SENTENCE) == 1
 
 
+SOURCE_PATH_RULE = ("at a path you choose yourself that uses only letters, digits, `.`, `_`, "
+                    "`-` and `/` and is never made from the value")
+
+
+def test_the_standard_sentence_states_the_source_path_rule():
+    """F1 (6.F1): a SOURCE path with a space or `;` splits into more arguments, so the
+    sentence must say the session picks the path and limits its characters."""
+    assert SOURCE_PATH_RULE in outside_text.STANDARD_SENTENCE
+
+
+@pytest.mark.parametrize("path", SENTENCE_FILES)
+def test_each_document_states_the_source_path_rule(path):
+    assert SOURCE_PATH_RULE in (REPO / path).read_text(encoding="utf-8")
+
+
+def test_the_file_form_hook_fix_text_names_value_path_not_write_value():
+    """F2 (6.F2): the FIX text must send the reader to the value-path command."""
+    sys.path.insert(0, str(REPO / "tools"))
+    import check_file_form_path
+    fix = check_file_form_path.FIX["path_not_from_write_value"]
+    assert "value-path" in fix and "write_value(text)" not in fix
+
+
 def test_the_standard_sentence_names_the_route_end_to_end():
     s = outside_text.STANDARD_SENTENCE
     assert "Write tool" in s and "tools/outside_text.py value-path" in s
