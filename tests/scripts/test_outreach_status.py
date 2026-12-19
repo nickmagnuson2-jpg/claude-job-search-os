@@ -1220,3 +1220,70 @@ def test_set_latest_open_flips_a_noted_send_row(tmp_path):
     code, out = _writer().set_latest_open(log, "Jane Doe", "Replied")
     assert code == 0, out
     assert "| Replied |" in log.read_text()
+
+
+# ---- T31: the log never takes Sent from the command line (page DP-121326-S7-1 v582 b244cac1, G73)
+
+import hashlib as _hl  # noqa: E402
+
+
+def _t31_log(tmp_path):
+    p = tmp_path / "outreach-log.md"
+    p.write_text(
+        "# Outreach Log\n\n| Date | Skill | Channel | Recipient | Company | Subject / Summary "
+        "| Status | Artifact |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n"
+        "| 2026-12-01 | cold-outreach | email | Jane Doe | Acme | Intro | Drafted | none |\n",
+        encoding="utf-8")
+    return p
+
+
+def test_set_status_sent_is_refused_from_the_command_line(tmp_path):
+    from conftest import run_script_raw
+    p = _t31_log(tmp_path)
+    before = _hl.sha256(p.read_bytes()).hexdigest()
+    for extra in (["--date", "2026-12-01"], ["--latest"]):
+        proc = run_script_raw("outreach_status.py", "--log", str(p), "--set-status",
+                              "--recipient", "Jane Doe", "--status", "Sent", *extra)
+        assert proc.returncode != 0 and "send_unproven" in proc.stdout
+    assert _hl.sha256(p.read_bytes()).hexdigest() == before
+
+
+def test_append_with_status_sent_is_refused_from_the_command_line(tmp_path):
+    from conftest import run_script_raw
+    p = _t31_log(tmp_path)
+    before = p.read_bytes()
+    proc = run_script_raw("outreach_status.py", "--log", str(p), "--append", "--date",
+                          "2026-12-02", "--skill", "cold-outreach", "--channel", "email",
+                          "--recipient", "Jane Doe", "--company", "Acme", "--summary", "Again",
+                          "--status", "Sent", "--artifact", "none")
+    assert proc.returncode != 0 and "send_unproven" in proc.stdout and p.read_bytes() == before
+
+
+@pytest.mark.parametrize("status", ["Drafted", "Replied", "No reply", "Bounced", "Delivered",
+                                    "Delivery unknown"])
+def test_other_statuses_behave_as_before(tmp_path, status):
+    from conftest import run_script_raw
+    p = _t31_log(tmp_path)
+    proc = run_script_raw("outreach_status.py", "--log", str(p), "--set-status", "--recipient",
+                          "Jane Doe", "--date", "2026-12-01", "--status", status)
+    assert proc.returncode == 0, proc.stdout
+
+
+def test_the_in_process_writer_needs_a_proof_line_in_networking(tmp_path):
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+    import outreach_status as os_mod
+    p = _t31_log(tmp_path)
+    net = tmp_path / "networking.md"
+    net.write_text("## Interaction Log\n\n### Jane Doe — Acme\n\n"
+                   "#### 2026-12-01 | email | Intro\n\n**Follow-up:** —\n", encoding="utf-8")
+    code, payload = os_mod.set_sent_with_proof(p, net, "Jane Doe", "2026-12-01", "gmail")
+    assert code != 0 and "Sent" not in p.read_text().split("Drafted")[0][-40:]
+    assert "| Sent |" not in p.read_text()
+    net.write_text(net.read_text().replace(
+        "#### 2026-12-01 | email | Intro\n",
+        "#### 2026-12-01 | email (outbound) | Intro\n"
+        "<!-- sent-proof: gmail m1 2026-12-01T10:00:00+00:00 to jane@example.com -->\n"),
+        encoding="utf-8")
+    code, payload = os_mod.set_sent_with_proof(p, net, "Jane Doe", "2026-12-01", "gmail")
+    assert code == 0 and "| Sent |" in p.read_text()
