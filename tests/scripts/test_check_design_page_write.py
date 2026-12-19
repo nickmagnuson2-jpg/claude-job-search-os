@@ -639,3 +639,12 @@ def test_a_script_writing_its_own_files_into_a_scratch_folder_passes():
     code, err = bash(f"python3 - {SCRATCH} <<'PY'\nimport sys, os\n"
                      "open(os.path.join(sys.argv[1], 'notes.json'), 'w').write('x')\nPY")
     assert code == 0, err
+
+
+def test_refusal_tells_the_writer_to_migrate_an_old_page():
+    """RULING Q297 a: a page from before the check-class template is told to migrate."""
+    code, err = bash(f"echo x > {PAGE}")
+    assert code == 2
+    # Fable 5.F2: the hint names the discriminator (schema 1 JSON vs no JSON), not a private term.
+    assert "`design_write.py migrate`" in err and '"schema": 1' in err and "no JSON" in err
+    assert "check-class" not in err

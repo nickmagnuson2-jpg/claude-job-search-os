@@ -333,6 +333,17 @@ def test_kept_messages_carry_uuid_ts_text_and_the_1_based_line(tmp_path, conf):
                         {"uuid": "u-2", "ts": ts(3), "text": "second", "line": 4}]
 
 
+def test_excluded_turns_return_their_uuids_and_no_text(tmp_path, conf):
+    """The touch after turn 7 seals turns 2 to 12 (window 5)."""
+    rows = typed_session(14, touch_at=7, touch=sealed_dir_cmd(14.6))
+    humans = [r for r in rows if r.get("type") == "user"]
+    for k, r in enumerate(humans):
+        r["uuid"] = f"u-{k}"
+    res = run(tmp_path, rows, conf)
+    assert res.excluded_uuids == [f"u-{k}" for k in range(2, 13)]
+    assert set(res.excluded_uuids).isdisjoint(m["uuid"] for m in res.kept)
+
+
 def test_only_human_typed_lines_are_turns(tmp_path, conf):
     rows = [human(0, "typed"), peer(1, "proj-org", "a peer note"), dict(human(2, "aside"), isSidechain=True),
             dict(human(3, "meta"), isMeta=True), {"type": "assistant", "timestamp": ts(4), "origin": {"kind": "human"},

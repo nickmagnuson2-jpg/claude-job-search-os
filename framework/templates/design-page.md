@@ -7,12 +7,12 @@ tools/design_write.py, which also writes the rendered DESIGN-<page id>.md beside
 Never edit either file by hand; tools/check_design_page_write.py blocks it.
 
 tools/design_write.py reads the "## <n>. <title>" headings below. It refuses to run if any
-of sections 0 to 12 is missing, and renders pages in this order with these titles.
+of sections 0 to 13 is missing, and renders pages in this order with these titles.
 Text in angle brackets is template text: `finalize` refuses a page whose cell is
 whole <...> text or holds any placeholder used in this template. -->
 
 Subcommands: `new`, `set-rows`, `run-search`, `refresh`, `add-item`, `supersede`,
-`finalize`, `status`, `render`. States: `draft` (from `new`, and after any write) and
+`migrate`, `finalize`, `status`, `render`. States: `draft` (from `new`, and after any write) and
 `final` (only from `finalize`, which runs every refusal). Review status is derived by
 `status`, never stored.
 
@@ -29,6 +29,7 @@ Filled by: writer (`new`; `set-rows --section 0` for branch, tip, trigger, evide
 | Trigger evidence | <a question id such as Q1, finding addresses such as 100.F1, or a workstream heading: example.md ## 2026-01-01 09:00 ...> |
 | Cause classes | <the class list section 1 draws from; the default list is extendable per page> |
 | Repo root | <the checkout the searches in sections 2 and 3 run in> |
+| Adds or changes a check | <yes or no: does this fix add or change any check, hook, guard or validator?> |
 
 ## 1. Finding history
 
@@ -131,3 +132,22 @@ Filled by: author. Every section-1 spelling (by its addr) and every live G is pi
 Filled by: author (prose).
 
 <What is refused; what risk is left and who accepted it.>
+
+## 13. Checks
+
+Filled by: author (`set-rows --section 13`; the header's "Adds or changes a check" by
+`set-rows --section 0` with `adds_check`). RULING Q278 a (2026-12-17): security reviews kept
+finding P0s that were new spellings of fixed ones, because checks listed bad spellings. So
+every check this page adds or changes gets one row stating the CLASS of input it covers,
+described as a rule every member meets ("every Bash command string"), never a list of the
+spellings seen so far, and what it does with input it does not recognize. A security check
+refuses it (recognize-or-refuse), and a section-11 test that pins a live G (never only a
+section-1 spelling) feeds it such input and sees the refusal. A check in a guard file is a
+security check. A check that allows unrecognized input says why. `finalize` refuses a page
+that leaves "Adds or changes a check" unanswered, answers yes with no row, answers no with
+one, or answers no while a live decision or a changed section-2 hit names a guard file.
+Pages written before the ruling (schema 1) are not finalized until `migrate`.
+
+| Check | Path | Kind | Input class it covers | Unrecognized input | Refusal test | Why it allows |
+|---|---|---|---|---|---|---|
+| <check name or function> | <the repo file the check lives in> | <security or other> | <the input class, as a rule every member meets> | <refuse or allow> | <the section-11 test that feeds unrecognized input> | <reason, only for allow> |

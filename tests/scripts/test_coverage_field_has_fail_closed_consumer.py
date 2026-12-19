@@ -272,6 +272,11 @@ _FULLY_COVERED_DISPLAYED = (
     "code reads the coverage FLOOR instead, because a rule that cannot run on a given "
     "deck or frame (no register declared, a filtered run) is normal and must not fail it")
 REGISTRY: dict[tuple[str, str, str | None], object] = {
+    # S16 wave 1 (2026-12-18): `unreadable` is the reason file_form_refusals gives a command
+    # the reader cannot model. main() turns any non-empty refusals list, this reason
+    # included, into exit 2 (RULING Q287 d: Unreadable is refused, not passed).
+    ("check_file_form_path.py", "unreadable", None): [
+        Branch("check_file_form_path.py", "main", reads="refusals", closes="exit")],
     # --- fire 1: clean vs fully_covered, and the family gap buckets ------------------
     ("population_probe.py", "fully_covered", None): [
         # A library with no caller in tools/. Its consumer is the recipe a caller copies.

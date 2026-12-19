@@ -27,6 +27,9 @@ import validated_write as vw  # noqa: E402
 
 HEADING = "## 2026-01-01 09:00 by `date` | Owner: example ruling"
 EVIDENCE = "example.md ## 2026-01-01 09:00"
+CHECK_ROW = {"check": "parse_input()", "path": "src/mod.py", "kind": "security",
+             "covers": "every string handle_input passes on", "unrecognized": "refuse",
+             "refusal_test": "test_unrecognized_input_refused", "allow_reason": ""}
 SRC = "def handle_input(x):\n    return parse_input(x)\n\n\ndef parse_input(x):\n    return x\n"
 
 
@@ -148,9 +151,14 @@ def build(base: Path, capsys) -> None:
          "command": "pytest -k empty"}]})
     p.ok("set-rows", "--section", "11", payload={"rows": [
         {"test": "test_empty_refused", "pins": ["G1", "1.F1"]},
-        {"test": "test_naming", "pins": ["1.F2"]}]})
+        {"test": "test_naming", "pins": ["1.F2"]},
+        {"test": "test_unrecognized_input_refused", "pins": ["G1"]}]})
     p.ok("set-rows", "--section", "12", payload={
         "text": "An empty input is refused. Residual: none; accepted by the owner."})
+    # RULING Q278 a: a schema-2 page says whether it adds or changes a check, and states
+    # each one's input class and what it does with input it does not recognize.
+    p.ok("set-rows", "--section", "0", payload={"adds_check": "yes"})
+    p.ok("set-rows", "--section", "13", payload={"rows": [CHECK_ROW]})
 
 
 class _StdoutCapture:
@@ -256,7 +264,9 @@ def test_an_owner_trigger_may_have_an_empty_finding_history(page):
         d["sections"]["1"]["rows"] = []
         d["sections"]["1"]["filter"] = {"paths": [], "addrs": []}
         d["header"]["trigger"] = "owner"
-        d["sections"]["11"]["rows"] = [{"test": "test_empty_refused", "pins": ["G1"]}]
+        d["sections"]["11"]["rows"] = [{"test": "test_empty_refused", "pins": ["G1"]},
+                                       {"test": "test_unrecognized_input_refused",
+                                        "pins": ["G1"]}]
     hand_edit(page, edit)
     code, out = page.finalize()
     assert code == 0, out
@@ -601,10 +611,11 @@ def test_a_page_outside_a_scratch_folder_is_refused(page, capsys, tmp_path):
     assert code == 1 and out["field"] == "page"
 
 
-def test_the_template_defines_sections_0_to_12():
+def test_the_template_defines_sections_0_to_13():
     titles = dw.section_titles()
-    assert sorted(titles, key=int) == [str(n) for n in range(13)]
+    assert sorted(titles, key=int) == [str(n) for n in range(14)]
     assert titles["12"] == "Fails closed / residual risk"
+    assert titles["13"] == "Checks"
 
 
 # ------------------------------------------------------------------ status
@@ -891,6 +902,16 @@ def _problem_fields(out):
     ("section6.rows[0].tag", lambda d: d["sections"]["6"]["rows"][0].update(tag="x")),
     ("section6.waiver_question", lambda d: d["sections"]["6"].update(waiver_question="seven")),
     ("section8.D1.tag", lambda d: d["sections"]["8"]["items"][0].update(tag="x")),
+    # RULING Q278 a: the check fields are closed sets, and an unknown schema is refused.
+    ("section0.adds_check", lambda d: d["header"].update(adds_check="maybe")),
+    ("section13.rows[0].kind", lambda d: d["sections"]["13"]["rows"][0].update(kind="x")),
+    ("section13.rows[0].unrecognized",
+     lambda d: d["sections"]["13"]["rows"][0].update(unrecognized="warn")),
+    ("sections", lambda d: d["sections"].pop("13")),
+    ("schema", lambda d: d.update(schema=3)),
+    ("schema", lambda d: d.update(schema=True)),
+    ("schema", lambda d: d.update(schema="2")),
+    ("schema", lambda d: d.pop("schema")),
 ])
 def test_every_write_refuses_a_candidate_the_schema_refuses(page, field, edit):
     hand_edit(page, edit)
@@ -957,7 +978,7 @@ def test_render_check_on_a_clean_page_reports_no_drift(page):
 
 def test_a_template_missing_a_section_stops_the_writer(tmp_path):
     t = tmp_path / "design-page.md"
-    t.write_text("".join(f"## {n}. Title {n}\n" for n in range(12)), encoding="utf-8")
+    t.write_text("".join(f"## {n}. Title {n}\n" for n in range(13)), encoding="utf-8")
     with pytest.raises(SystemExit):
         dw.section_titles(t)
 
@@ -983,6 +1004,8 @@ def test_a_page_that_is_not_an_object_is_refused(page):
     ("6", {"rows": [], "extra": 1}, "section6.extra"),
     ("12", {"text": "t", "extra": 1}, "section12.extra"),
     ("12", {"text": 5}, "section12.text"),
+    ("13", {"rows": [{"check": "c", "extra": 1}]}, "section13.rows[0].extra"),
+    ("13", {"rows": [{"check": ["c"]}]}, "section13.rows[0].check"),
 ])
 def test_set_rows_refuses_bad_input(page, section, payload, field):
     code, out = page.run("set-rows", "--section", section, payload=payload)
@@ -1402,3 +1425,266 @@ def test_in_the_dated_window_grok_and_fable_name_no_standin_and_miss_codex(page,
     ledger_rows(page, [review("xai", "grok", h), review("anthropic", "fable", h)])
     out = page.ok("status", expect=False)
     assert (out["reviewed"], out["standin"], out["missing_families"]) == (False, None, ["openai"])
+
+
+# ------------------------------------------------------------------ checks (RULING Q278 a)
+# Every design page that adds or changes a check states the input class the check covers and
+# what it does with input it does not recognize; a security check refuses it.
+
+def set_check(p, **over):
+    hand_edit(p, lambda d: d["sections"]["13"].update(rows=[dict(CHECK_ROW, **over)]))
+
+
+def test_new_writes_a_schema_2_page_with_an_unanswered_check_question(page, capsys):
+    code, out = _new(page, capsys)
+    assert code == 0, out
+    d = json.loads(Path(out["page"]).read_text(encoding="utf-8"))
+    assert d["schema"] == 2
+    assert d["header"]["adds_check"] is None
+    assert d["sections"]["13"] == {"rows": []}
+
+
+def test_finalize_refuses_a_page_that_does_not_say_whether_it_adds_a_check(page):
+    hand_edit(page, lambda d: d["header"].update(adds_check=None))
+    page.refused("section0.adds_check")
+
+
+def _reason(out, field):
+    return [r["reason"] for r in out["refusals"] if r["field"] == field]
+
+
+def test_finalize_refuses_a_page_adding_a_check_that_states_none(page):
+    hand_edit(page, lambda d: d["sections"]["13"].update(rows=[]))
+    assert _reason(page.refused("section13"), "section13") == [
+        "the page adds or changes a check and section 13 states none"]
+
+
+def test_finalize_refuses_a_page_saying_no_check_that_lists_one(page):
+    hand_edit(page, lambda d: d["header"].update(adds_check="no"))
+    assert _reason(page.refused("section13"), "section13") == [
+        "adds_check is no, and section 13 lists a check"]
+
+
+def test_a_page_adding_no_check_finalizes_with_no_check_rows(page):
+    def edit(d):
+        d["header"]["adds_check"] = "no"
+        d["sections"]["13"]["rows"] = []
+    hand_edit(page, edit)
+    code, out = page.finalize()
+    assert code == 0, out
+
+
+@pytest.mark.parametrize("key", ["check", "kind", "covers", "unrecognized"])
+def test_finalize_refuses_a_check_row_missing_a_field(page, key):
+    set_check(page, **{key: ""})
+    page.refused(f"section13.rows[0].{key}")
+
+
+@pytest.mark.parametrize("unrecognized", ["allow", ""])
+def test_finalize_refuses_a_security_check_that_does_not_refuse_unrecognized_input(
+        page, unrecognized):
+    set_check(page, unrecognized=unrecognized, allow_reason="it is faster")
+    out = page.refused("section13.rows[0].unrecognized")
+    assert any("Q278" in r["reason"] for r in out["refusals"]
+               if r["field"] == "section13.rows[0].unrecognized"), out
+
+
+@pytest.mark.parametrize("test_name", ["", "test_not_on_the_page",
+                                       # Fable F1: a test pinning a section-1 spelling
+                                       # proves one example, not the class.
+                                       "test_empty_refused", "test_naming"])
+def test_finalize_refuses_a_refusing_check_with_no_section_11_refusal_test(page, test_name):
+    set_check(page, refusal_test=test_name)
+    page.refused("section13.rows[0].refusal_test")
+
+
+def test_finalize_refuses_an_allowing_check_with_no_reason(page):
+    set_check(page, kind="other", unrecognized="allow", refusal_test="", allow_reason="")
+    page.refused("section13.rows[0].allow_reason")
+
+
+def test_a_non_security_check_may_allow_unrecognized_input_with_a_reason(page):
+    set_check(page, kind="other", unrecognized="allow", refusal_test="",
+              allow_reason="a style lint; an unread line is reported, never blocked")
+    code, out = page.finalize()
+    assert code == 0, out
+
+
+def test_a_check_row_holding_template_text_is_refused(page):
+    set_check(page, covers="<the input class the check covers>")
+    page.refused("section13.rows[0].covers")
+
+
+def test_set_rows_writes_the_check_rows_and_the_answer(page):
+    row = dict(CHECK_ROW, check="handle_input()")
+    page.ok("set-rows", "--section", "13", payload={"rows": [row]})
+    page.ok("set-rows", "--section", "0", payload={"adds_check": "yes"})
+    d = page.data()
+    assert d["sections"]["13"]["rows"] == [row]
+    assert d["header"]["adds_check"] == "yes"
+
+
+def test_the_rendered_page_shows_the_checks_section(golden):
+    js = golden / "main" / "output" / "swarm-x" / "s3-scratch" / "DESIGN-DP-x-S3-1.json"
+    md = js.with_suffix(".md").read_text(encoding="utf-8")
+    assert "## 13. Checks" in md
+    assert "| Adds or changes a check | yes |" in md
+    assert ("| parse_input() | src/mod.py | security | every string handle_input passes on | "
+            "refuse | test_unrecognized_input_refused |  |") in md
+
+
+# --- the version gate: a schema-1 page (from before RULING Q278 a) keeps its rules
+
+def to_schema_1(d):
+    d["schema"] = 1
+    d["header"].pop("adds_check")
+    d["sections"].pop("13")
+
+
+def test_finalize_refuses_a_schema_1_page_and_names_migrate(page):
+    """Codex 1.F1, Fable F2: the ruling binds every page, so a schema-1 page (from before it,
+    or hand-set back to 1) cannot reach final without section 13."""
+    hand_edit(page, to_schema_1)
+    out = page.refused("schema")
+    assert "migrate" in _reason(out, "schema")[0]
+
+
+def test_a_schema_1_page_renders_as_before(page):
+    hand_edit(page, to_schema_1)
+    md = dw.render(page.data())
+    assert "## 13." not in md and "Adds or changes a check" not in md
+    assert md.rstrip().endswith("An empty input is refused. Residual: none; accepted by the owner.")
+
+
+@pytest.mark.parametrize("field,edit", [
+    ("section0.adds_check", lambda d: d["header"].update(adds_check="no")),
+    ("sections", lambda d: d["sections"].update({"13": {"rows": []}})),
+])
+def test_a_schema_1_page_carrying_schema_2_fields_is_refused(page, field, edit):
+    hand_edit(page, lambda d: (to_schema_1(d), edit(d)))
+    code, out = page.run("set-rows", "--section", "5", payload={
+        "rows": [{"rule": "r", "requires": "q"}]})
+    assert code == 1 and field in _problem_fields(out), out
+
+
+@pytest.mark.parametrize("section,payload", [
+    ("13", {"rows": [CHECK_ROW]}),
+    ("0", {"adds_check": "yes"}),
+])
+def test_set_rows_on_a_schema_1_page_says_to_migrate(page, section, payload):
+    hand_edit(page, to_schema_1)
+    before = page.path.read_bytes()
+    code, out = page.run("set-rows", "--section", section, payload=payload)
+    assert code == 1 and "migrate" in out["message"], out
+    assert page.path.read_bytes() == before
+
+
+def test_migrate_takes_a_final_schema_1_page_to_a_schema_2_draft(page):
+    hand_edit(page, lambda d: (to_schema_1(d), d.update(state="final")))
+    v = page.version()
+    out = page.ok("migrate")
+    d = page.data()
+    assert d["schema"] == 2 and d["state"] == "draft" and d["version"] == v + 1
+    assert d["header"]["adds_check"] is None and d["sections"]["13"] == {"rows": []}
+    assert out["snapshot"] == f"DESIGN-DP-x-S3-1.v{v}.json"
+    page.refused("section0.adds_check")
+
+
+def test_migrate_refuses_a_page_that_is_not_schema_1(page):
+    before = page.path.read_bytes()
+    code, out = page.run("migrate")
+    assert code == 1 and out["field"] == "schema", out
+    assert page.path.read_bytes() == before
+
+
+def test_migrate_needs_the_expected_version(page):
+    hand_edit(page, to_schema_1)
+    before = page.path.read_bytes()
+    code, out = call(page.capsys, "migrate", "--page", page.path,
+                     "--expect-version", page.version() + 1, "--root", page.main)
+    assert code == 1, out
+    assert page.path.read_bytes() == before
+
+
+def test_status_lists_findings_that_gave_only_an_example(page):
+    h = final_hash(page)
+    ledger_rows(page, [review("openai", "codex", h, [
+        {"id": "F1", "severity": "P2", "location": "x:1", "summary": "s",
+         "input_class": None, "example_only": True, "disposition": "fixed"},
+        {"id": "F2", "severity": "P2", "location": "x:2", "summary": "t",
+         "input_class": "any word holding a quote", "example_only": False,
+         "disposition": "fixed"}])])
+    out = page.ok("status", expect=False)
+    n = len(page.main.joinpath("tools", ".cross-model-ledger.jsonl").read_text().splitlines())
+    assert out["example_only"] == [f"{n}.F1"]
+
+
+def test_a_refusal_test_must_pin_a_live_guarantee(page):
+    """Fable F1: the refusal test pins a live G (what the check guarantees for the class)."""
+    page.ok("add-item", "--kind", "G", payload={"text": "a second guarantee"})
+    page.ok("supersede", "--id", "G1", "--by", "G2")
+    page.refused("section13.rows[0].refusal_test")
+
+
+@pytest.mark.parametrize("key", ["check", "path", "kind", "covers"])
+def test_a_whitespace_check_cell_counts_as_empty(page, key):
+    """Fable F5."""
+    set_check(page, **{key: "   "})
+    page.refused(f"section13.rows[0].{key}")
+
+
+def test_a_whitespace_allow_reason_counts_as_empty(page):
+    set_check(page, kind="other", unrecognized="allow", refusal_test="", allow_reason="  ")
+    page.refused("section13.rows[0].allow_reason")
+
+
+def guard_file(p):
+    """A guard file (check_guard_edit_approval.is_guarded) in the page's repo."""
+    f = p.repo / "tools" / "check_example.py"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("def judge(x):\n    return x\n", encoding="utf-8")
+
+
+def test_a_check_in_a_guard_file_must_be_kind_security(page):
+    """Fable F4: a check living in a guard file cannot call itself 'other' and allow."""
+    set_check(page, path="tools/check_example.py", kind="other", unrecognized="allow",
+              refusal_test="", allow_reason="a reason")
+    out = page.refused("section13.rows[0].kind")
+    assert "guard" in _reason(out, "section13.rows[0].kind")[0]
+
+
+def no_checks(d):
+    d["header"]["adds_check"] = "no"
+    d["sections"]["13"]["rows"] = []
+
+
+def test_adds_check_no_is_refused_when_a_decision_changes_a_guard_file(page):
+    """Codex 1.F2, Fable F3: the page's own decisions name a guard file it changes."""
+    guard_file(page)
+    hand_edit(page, lambda d: (no_checks(d), d["sections"]["8"]["items"][0].update(
+        verified_against="tools/check_example.py:1")))
+    out = page.refused("section0.adds_check")
+    assert "tools/check_example.py" in _reason(out, "section0.adds_check")[0]
+
+
+def test_adds_check_no_is_refused_when_a_changed_hit_is_in_a_guard_file(page):
+    guard_file(page)
+    page.ok("run-search", "--section", "2", "--command", "grep -rn 'return' src tools")
+    hits = [h["line"] for h in page.data()["sections"]["2"]["hits"]]
+    page.ok("set-rows", "--section", "2", payload={"marks": [
+        {"line": h, "mark": "changed", "d": "D1"} for h in hits]})
+    hand_edit(page, no_checks)
+    page.refused("section0.adds_check")
+
+
+def test_a_superseded_decision_on_a_guard_file_does_not_force_adds_check(page):
+    guard_file(page)
+    page.ok("add-item", "--kind", "D", payload={
+        "text": "parse_input() refuses empty input", "source": "1.F1", "tag": "mechanism",
+        "verified_against": "src/mod.py:2"})
+    hand_edit(page, lambda d: (no_checks(d), d["sections"]["8"]["items"][0].update(
+        verified_against="tools/check_example.py:1", superseded_by="D2"),
+        d["sections"]["9"]["rows"][0].update(implements=["D2"]),
+        [h.update(d="D2") for h in d["sections"]["2"]["hits"] if h.get("d") == "D1"]))
+    code, out = page.finalize()
+    assert code == 0, out

@@ -26,6 +26,13 @@ ends them).
 Not covered: `{fd}>` named descriptors, alias or function expansion, and heredocs opened
 inside a `$(...)`. An unterminated quote takes the rest of the input as the word; the
 shell would refuse to run it at all.
+
+S16 wave 1 adds read(), a recognize-or-refuse reader, below the functions above (which are
+unchanged). It returns a Reading, or an Unreadable naming the construct and its offset.
+Brace expansion (3186.F2): read() returns Unreadable ("brace expansion") for an unquoted
+word holding {a,b} or {a..b}. It does not expand braces, so it cannot report the argv the
+shell runs, and {cat,--} would hide a program word and a -- from any word test. `{` and `}`
+alone, and {} with no comma or .., stay plain words.
 """
 from __future__ import annotations
 
@@ -539,3 +546,683 @@ def simple_commands(s: str) -> list[SimpleCommand]:
     if cur.words or cur.redirections:
         cmds.append(cur)
     return cmds
+
+
+_READER_SECTION = "S16 wave 1: recognize-or-refuse reader, read() and its helpers"
+# Everything below is new in S16 wave 1. Nothing above this line changed (parity test:
+# tests/scripts/test_shell_tokens_read.py::test_old_functions_byte_identical).
+#
+# read(text) returns a Reading or an Unreadable. The accepted grammar is the part that
+# /bin/bash and /bin/zsh (with the Bash tool options, D14) read the same way (D15). Any
+# construct outside it is a refusal naming the construct and its offset, never a guess.
+#
+# Brace expansion (3186.F2): an unquoted word holding {a,b} or {a..b} is UNREADABLE
+# ("brace expansion"). The reader does not expand it, so it cannot report the argv the
+# shell runs, and {cat,--} would hide a program word and a -- from any word test. `{` and
+# `}` alone, and {} with no comma or .., stay plain words.
+#
+# Copied tables (3186.F9). The program-word tables below are COPIES of tables in guarded
+# hooks that migrate in later waves; tests/scripts/test_shell_tokens_read.py imports each
+# source and fails when the two differ. The source of each copy is named on its line.
+
+NG_SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}                      # check_network_git.SHELLS
+NG_WRAPPERS = {"env", "command", "exec", "nice", "nohup", "timeout", "caffeinate", "time"}  # check_network_git.WRAPPERS
+NG_WRAPPER_VALUE_OPTS = {                                             # check_network_git._WRAPPER_VALUE_OPTS
+    "env": {"-u", "--unset", "-C", "--chdir", "-P"},
+    "time": {"-o", "--output", "-f", "--format"},
+    "nice": {"-n", "--adjustment"},
+    "timeout": {"-s", "--signal", "-k", "--kill-after"},
+    "caffeinate": {"-t", "-w"},
+    "exec": {"-a"},
+}
+PII_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "su"})   # check_public_pii._SHELLS
+PII_WRAPPERS = frozenset({"sudo", "env", "command", "exec", "builtin", "nice", "nohup",  # check_public_pii._WRAPPERS
+                          "time", "timeout", "stdbuf", "xargs", "caffeinate", "arch", "!",
+                          "then", "do", "else", "elif", "if", "while", "until", "{"})
+PY_VALUE_OPTS = {"-W", "-X", "--check-hash-based-pycs"}               # check_heavy_grant.PY_VALUE_OPTS
+
+# Not copies: the reader's own additions for wrappers the copied tables name without
+# option rules. Shell keywords are handled by the grammar, not as wrappers.
+_KEYWORD_WRAPPERS = {"!", "then", "do", "else", "elif", "if", "while", "until", "{"}
+READER_WRAPPERS = (NG_WRAPPERS | set(PII_WRAPPERS)) - _KEYWORD_WRAPPERS
+READER_WRAPPER_VALUE_OPTS = {
+    **NG_WRAPPER_VALUE_OPTS,
+    "stdbuf": {"-i", "-o", "-e"},
+    "xargs": {"-n", "-I", "-L", "-P", "-s", "-E", "-d", "-a", "-J", "-R", "-S"},
+    "sudo": {"-u", "-g", "-C", "-h", "-p", "-U", "-r", "-t", "-D"},
+}
+# Shells whose nested programs are read (D14 oracle covers bash, sh and zsh only).
+_READ_SHELLS = {"bash", "sh", "zsh"}
+_ASSIGN_RAW = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
+_ARITH_OK = re.compile(r"[\s0-9A-Za-z_+\-*/%<>=!&|^~?:,()]*")
+_BRACE_EXP = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
+_PARAM_OPS = (":-", ":=", ":+", "%%", "##", "-", "=", "+", "%", "#")
+_REFUSED_KEYWORDS = {"case": "case", "esac": "case", "in": "case", "select": "select",
+                     "function": "function definition", "coproc": "coproc", "[[": "[[ ]]",
+                     "]]": "[[ ]]", "repeat": "repeat", "foreach": "foreach", "((": "(( ))"}
+_READ_REDIR = ("&>>", "<<<", "<<-", "&>", ">>", ">|", ">&", "<<", "<&", "<>", ">", "<")
+MAX_NEST = 8
+
+
+@dataclass(frozen=True)
+class Unreadable:
+    """The reader refused the text: `construct` names what it does not model, at `offset`."""
+    construct: str
+    offset: int
+
+
+@dataclass
+class RWord:
+    span: tuple[int, int]
+    raw: str
+    literal: bool                 # no unquoted $, backtick, glob character or leading ~ / =
+    value: str | None             # after quote removal, when literal
+    subs: list = field(default_factory=list)       # Substitution objects that run
+
+
+@dataclass
+class RRedirect:
+    op: str
+    span: tuple[int, int]
+    target: RWord | None
+
+
+@dataclass
+class Heredoc:
+    delimiter: str
+    quoted: bool
+    strip_tabs: bool
+    op_offset: int
+    body: str = ""
+    body_span: tuple[int, int] = (0, 0)
+    subs: list = field(default_factory=list)        # running substitutions in an unquoted body
+
+
+@dataclass
+class RCommand:
+    span: tuple[int, int]
+    words: list
+    redirects: list
+    heredocs: list
+    context: str                  # top, subst, heredoc, nested
+    conditional: bool             # after && or ||, in a branch or loop body, or in ${NAME op word}
+    kind: str = "simple"          # simple, or for-header (words of `for NAME in ...`, not run)
+    program_index: int | None = None
+    stdin_from: "RCommand | None" = None
+    nested: "Reading | None" = None
+    outer_span: tuple[int, int] | None = None       # the outer word holding a nested program
+
+
+@dataclass
+class Substitution:
+    span: tuple[int, int]
+    commands: list
+    depth: int
+    context: str                  # subst, or heredoc for one in an unquoted heredoc body
+    conditional: bool
+
+
+@dataclass
+class Reading:
+    text: str
+    commands: list
+    heredocs: list
+
+
+class _Refuse(Exception):
+    def __init__(self, construct: str, offset: int):
+        super().__init__(construct, offset)
+        self.construct, self.offset = construct, offset
+
+
+class _Reader:
+    def __init__(self, text: str):
+        self.s, self.n = text, len(text)
+        self.pending: list = []            # (Heredoc, depth, conditional, context)
+        self.heredocs: list = []
+
+    # ---- words
+    def blank(self, i: int) -> int:
+        s, last = self.s, -1
+        while i < self.n:
+            if i <= last:                  # progress guard: fail closed
+                raise _Refuse("no progress", max(i, 0))
+            last = i
+            if s[i] in " \t":
+                i += 1
+            elif s.startswith("\\\n", i):
+                i += 2
+            else:
+                break
+        return i
+
+    def word(self, i: int, depth: int, cond: bool) -> RWord:
+        s, start = self.s, i
+        literal, val, mask, subs = True, [], [], []
+        last = -1
+        while i < self.n:
+            if i <= last:                  # progress guard: fail closed
+                raise _Refuse("no progress", max(i, 0))
+            last = i
+            c = s[i]
+            if c in " \t\n;&|<>)":
+                break
+            if c == "(":
+                if s.startswith("()", i):
+                    raise _Refuse("function definition", i)
+                if "".join(mask) == "=":
+                    raise _Refuse("=( )", start)
+                raise _Refuse("glob qualifier", i)
+            if c == "\\":
+                if s.startswith("\\\n", i):
+                    i += 2
+                    continue
+                if i + 1 >= self.n:
+                    raise _Refuse("trailing backslash", i)
+                val.append(s[i + 1]); mask.append("\0"); i += 2
+                continue
+            if c == "'":
+                j = s.find("'", i + 1)
+                if j < 0:
+                    raise _Refuse("unterminated quote", i)
+                val.append(s[i + 1:j]); mask.append("\0"); i = j + 1
+                continue
+            if c == '"':
+                i, lit = self.dquote(i, depth, cond, subs, val)
+                literal &= lit; mask.append("\0")
+                continue
+            if c == "`":
+                raise _Refuse("backtick", i)
+            if c == "$":
+                i, lit = self.dollar(i, depth, cond, subs, val, "unquoted")
+                literal &= lit; mask.append("\0")
+                continue
+            if c in "*?[" or (i == start and c in "~="):
+                literal = False
+            val.append(c); mask.append(c); i += 1
+        m = "".join(mask)
+        if _BRACE_EXP.search(m):
+            raise _Refuse("brace expansion", start)
+        return RWord((start, i), s[start:i], literal, "".join(val) if literal else None, subs)
+
+    def dquote(self, i: int, depth: int, cond: bool, subs: list, val: list):
+        s, open_at, literal = self.s, i, True
+        i += 1
+        while True:
+            if i >= self.n:
+                raise _Refuse("unterminated quote", open_at)
+            c = s[i]
+            if c == '"':
+                return i + 1, literal
+            if c == "\\":
+                nx = s[i + 1] if i + 1 < self.n else ""
+                if nx == "\n":
+                    i += 2
+                elif nx in ('$', '`', '"', '\\'):
+                    val.append(nx); i += 2
+                else:
+                    val.append("\\"); i += 1
+                continue
+            if c == "`":
+                raise _Refuse("backtick", i)
+            if c == "$":
+                i, lit = self.dollar(i, depth, cond, subs, val, "dquote")
+                literal &= lit
+                continue
+            val.append(c); i += 1
+
+    def dollar(self, i: int, depth: int, cond: bool, subs: list, val: list, ctx: str):
+        s = self.s
+        nx = s[i + 1] if i + 1 < self.n else ""
+        if s.startswith("$((", i):
+            k, d = i + 3, 0
+            while k < self.n:
+                if s[k] == "(":
+                    d += 1
+                elif s[k] == ")":
+                    if d == 0:
+                        break
+                    d -= 1
+                k += 1
+            if not s.startswith("))", k) or not _ARITH_OK.fullmatch(s[i + 3:k]):
+                raise _Refuse("$((...))", i)
+            return k + 2, False
+        if nx == "(":
+            sub = self.sub(i, depth, cond, "heredoc" if ctx == "heredoc" else "subst")
+            subs.append(sub)
+            return sub.span[1], False
+        if nx == "{":
+            return self.param(i, depth, cond, subs, ctx), False
+        if nx == "'":
+            raise _Refuse("$'...'", i)
+        if nx == '"':
+            if ctx in ("unquoted", "pword"):
+                raise _Refuse('$"..."', i)
+            val.append("$")
+            return i + 1, True
+        if nx == "[":
+            raise _Refuse("$[...]", i)
+        if nx and (nx.isalpha() or nx == "_"):
+            k = i + 1
+            while k < self.n and (s[k].isalnum() or s[k] == "_"):
+                k += 1
+            return k, False
+        if nx and (nx.isdigit() or nx in "?#$!@*-"):
+            return i + 2, False
+        val.append("$")
+        return i + 1, True
+
+    def param(self, i: int, depth: int, cond: bool, subs: list, ctx: str) -> int:
+        s, j = self.s, i + 2
+        m = re.match(r"#[A-Za-z_]\w*\}|#[0-9]+\}", s[j:])
+        if m:
+            return j + len(m.group(0))
+        m = re.match(r"[A-Za-z_]\w*|[0-9]+|[?#$!@*\-]", s[j:])
+        if not m:
+            raise _Refuse("${...}", i)
+        j += len(m.group(0))
+        if s.startswith("}", j):
+            return j + 1
+        op = next((o for o in _PARAM_OPS if s.startswith(o, j)), None)
+        if op is None:
+            raise _Refuse("${...}", i)
+        j += len(op)
+        wcond = cond or op in (":-", ":=", ":+", "-", "=", "+")
+        while True:
+            if j >= self.n:
+                raise _Refuse("unterminated ${", i)
+            c = s[j]
+            if c == "}":
+                return j + 1
+            if c == "\\":
+                j += 2
+                continue
+            if c == "'" or c == "{" or (c == '"' and ctx != "unquoted"):
+                raise _Refuse("${...}", j)
+            if c == "`":
+                raise _Refuse("backtick", j)
+            if c == '"':
+                j, _ = self.dquote(j, depth, wcond, subs, [])
+                continue
+            if c == "$":
+                j, _ = self.dollar(j, depth, wcond, subs, [], "pword")
+                continue
+            j += 1
+
+    def sub(self, i: int, depth: int, cond: bool, ctx: str) -> Substitution:
+        cmds, end = self.commands(i + 2, depth + 1, cond, ctx, opener=i)
+        return Substitution((i, end), cmds, depth + 1, ctx, cond)
+
+    # ---- heredocs
+    def read_pending(self, i: int, depth: int) -> int:
+        s = self.s
+        todo, self.pending = self.pending, []
+        for hd, d, cond, ctx in todo:
+            if d != depth:
+                raise _Refuse("heredoc across substitution", hd.op_offset)
+            start = pos = i
+            last = -1
+            while True:
+                if pos <= last:            # progress guard: fail closed
+                    raise _Refuse("no progress", hd.op_offset)
+                last = pos
+                end = s.find("\n", pos)
+                line_end = self.n if end < 0 else end
+                line = s[pos:line_end]
+                if (line.lstrip("\t") if hd.strip_tabs else line) == hd.delimiter:
+                    hd.body, hd.body_span = s[start:pos], (start, pos)
+                    i = min(line_end + 1, self.n)
+                    break
+                if end < 0:
+                    raise _Refuse("unterminated heredoc", hd.op_offset)
+                pos = end + 1
+            if not hd.quoted:
+                self.heredoc_body(hd, depth, cond)
+        return i
+
+    def heredoc_body(self, hd: Heredoc, depth: int, cond: bool) -> None:
+        # G22: a backslash escapes only $, backtick, backslash and newline; quotes are text.
+        s, (j, end) = self.s, hd.body_span
+        while j < end:
+            c = s[j]
+            if c == "\\":
+                j += 2 if j + 1 < end and s[j + 1] in "$`\\\n" else 1
+            elif c == "`":
+                raise _Refuse("backtick", j)
+            elif c == "$":
+                j, _ = self.dollar(j, depth, cond, hd.subs, [], "heredoc")
+                if j > end:
+                    raise _Refuse("heredoc body", hd.body_span[0])
+            else:
+                j += 1
+
+    # ---- command lists
+    def commands(self, i: int, depth: int, cond: bool, ctx: str, opener: int | None):
+        s = self.s
+        cmds: list = []
+        stack: list = []               # one flag per open if/while/until/for: in a branch yet
+        andor = False
+        pipe_from = None
+        cur: dict | None = None
+
+        def now_cond():
+            return cond or andor or any(stack)
+
+        def finish():
+            nonlocal cur, pipe_from
+            if cur and (cur["words"] or cur["redirects"]):
+                c = RCommand((cur["start"], cur["end"]), cur["words"], cur["redirects"],
+                             cur["heredocs"], ctx, cur["cond"], cur["kind"],
+                             stdin_from=pipe_from)
+                cmds.append(c)
+                cur = None
+                return c
+            cur = None
+            return None
+
+        def begin(at):
+            nonlocal cur
+            if cur is None:
+                cur = {"start": at, "end": at, "words": [], "redirects": [], "heredocs": [],
+                       "cond": now_cond(), "kind": "simple"}
+            return cur
+
+        last = -1
+        while True:
+            if i <= last:                  # progress guard: fail closed
+                raise _Refuse("no progress", max(i, 0))
+            last = i
+            i = self.blank(i)
+            if i >= self.n:
+                if opener is not None:
+                    raise _Refuse("unterminated $(" if s.startswith("$(", opener) else "unterminated (", opener)
+                finish()
+                if stack:
+                    raise _Refuse("unterminated block", self.n - 1)
+                if self.pending:
+                    raise _Refuse("unterminated heredoc", self.pending[0][0].op_offset)
+                return cmds, i
+            c = s[i]
+            if c == "#":
+                while i < self.n and s[i] != "\n":
+                    i += 1
+                continue
+            if c == "\n":
+                finish(); pipe_from = None; andor = False
+                i = self.read_pending(i + 1, depth) if self.pending else i + 1
+                continue
+            if c in "<>" and s.startswith("(", i + 1):
+                raise _Refuse("process substitution", i)
+            if s.startswith("&!", i) or s.startswith("&|", i):
+                raise _Refuse("zsh-only operator", i)
+            op = next((o for o in _READ_REDIR if s.startswith(o, i)), None)
+            if op is not None:
+                self.redirect(i, op, begin(i), depth, ctx)
+                i = cur["end"]
+                continue
+            if s.startswith("&&", i) or s.startswith("||", i):
+                finish(); pipe_from = None; andor = True; i += 2
+                continue
+            if s.startswith(";;", i):
+                raise _Refuse("case", i)
+            if s.startswith("|&", i) or c == "|":
+                pipe_from = finish(); i += 2 if s.startswith("|&", i) else 1
+                continue
+            if c in ";&":
+                finish(); pipe_from = None; andor = False; i += 1
+                continue
+            if c == ")":
+                if opener is None:
+                    raise _Refuse("unmatched )", i)
+                finish()
+                if stack:
+                    raise _Refuse("unterminated block", i)
+                if any(p[1] == depth for p in self.pending):
+                    raise _Refuse("heredoc inside substitution", self.pending[0][0].op_offset)
+                return cmds, i + 1
+            if c == "(":
+                if cur is not None:
+                    raise _Refuse("glob qualifier", i)
+                if s.startswith("((", i):
+                    raise _Refuse("(( ))", i)
+                inner, i = self.commands(i + 1, depth, now_cond(), ctx, opener=i)
+                cmds.extend(inner)
+                continue
+            w = self.word(i, depth, cond)
+            if cur is None and w.literal and w.raw == w.value:
+                kw = w.value
+                if kw in _REFUSED_KEYWORDS and not (kw == "in"):
+                    raise _Refuse(_REFUSED_KEYWORDS[kw], i)
+                if kw in ("if", "while", "until"):
+                    stack.append(False); i = w.span[1]
+                    continue
+                if kw in ("then", "do", "else", "elif"):
+                    if not stack:
+                        raise _Refuse("unmatched keyword", i)
+                    stack[-1] = True; i = w.span[1]
+                    continue
+                if kw in ("fi", "done"):
+                    if not stack:
+                        raise _Refuse("unmatched keyword", i)
+                    stack.pop(); i = w.span[1]
+                    continue
+                if kw in ("{", "}", "!"):
+                    i = w.span[1]
+                    continue
+                if kw == "in":
+                    raise _Refuse("case", i)
+                if kw == "for":
+                    if s.startswith("((", self.blank(w.span[1])):
+                        raise _Refuse("(( ))", i)
+                    begin(i)["kind"] = "for-header"
+                    stack.append(False)
+            # a word of digits touching < or > is a descriptor number, not an argument
+            if w.literal and w.raw.isdigit() and w.span[1] < self.n and s[w.span[1]] in "<>":
+                begin(i)
+                op = next(o for o in _READ_REDIR if s.startswith(o, w.span[1]))
+                self.redirect(w.span[1], op, cur, depth, ctx)
+                i = cur["end"]
+                continue
+            if w.literal and re.fullmatch(r"\{\w+\}", w.raw) and w.span[1] < self.n and s[w.span[1]] in "<>":
+                raise _Refuse("named descriptor", i)
+            cmd = begin(i)
+            cmd["words"].append(w)
+            cmd["end"] = i = w.span[1]
+
+    def redirect(self, i: int, op: str, cmd: dict, depth: int, ctx: str) -> None:
+        j = self.blank(i + len(op))
+        if j >= self.n or self.s[j] in "\n;&|<>()":
+            raise _Refuse("redirection without target", i)
+        w = self.word(j, depth, cmd["cond"])
+        cmd["end"] = w.span[1]
+        if op in ("<<", "<<-"):
+            if w.subs or "$" in w.raw or "`" in w.raw:
+                raise _Refuse("heredoc delimiter", j)
+            quoted = any(q in w.raw for q in "'\"\\")
+            value = w.value if w.value is not None else w.raw
+            hd = Heredoc(value, quoted, op == "<<-", i)
+            cmd["heredocs"].append(hd)
+            self.heredocs.append(hd)
+            self.pending.append((hd, depth, cmd["cond"], ctx))
+        cmd["redirects"].append(RRedirect(op, (i, w.span[1]), w))
+
+
+# ---- public API
+
+def program_index(words: list) -> int | None:
+    """Index of the program word after NAME= assignments and the wrapper table, or None
+    when the command runs no program (assignments only, or a wrapper with nothing after)."""
+    i, n = 0, len(words)
+    while i < n and _ASSIGN_RAW.match(words[i].raw):
+        i += 1
+    while i < n:
+        w = words[i]
+        if not w.literal:
+            return i
+        base = w.value.rsplit("/", 1)[-1]
+        if base not in READER_WRAPPERS:
+            return i
+        opts = READER_WRAPPER_VALUE_OPTS.get(base, set())
+        i += 1
+        while i < n and words[i].literal and words[i].value.startswith("-") and words[i].value != "-":
+            v = words[i].value
+            i += 1
+            if v == "--":
+                break
+            if v in opts:
+                i += 1
+        if base == "env":
+            while i < n and _ASSIGN_RAW.match(words[i].raw):
+                i += 1
+        if base == "timeout" and i < n:
+            i += 1
+    return None
+
+
+def iter_commands(reading: Reading):
+    """Every command at any depth: top level, in substitutions (words, redirection targets,
+    unquoted heredoc bodies) and in nested programs."""
+    for c in reading.commands:
+        yield from _walk(c)
+
+
+def _subs_of(c: RCommand):
+    for w in c.words:
+        yield from w.subs
+    for r in c.redirects:
+        if r.target is not None:
+            yield from r.target.subs
+    for hd in c.heredocs:
+        yield from hd.subs
+
+
+def _walk(c: RCommand):
+    yield c
+    for sub in _subs_of(c):
+        for inner in sub.commands:
+            yield from _walk(inner)
+    if c.nested is not None:
+        yield from iter_commands(c.nested)
+
+
+def running_substitutions(reading: Reading):
+    """Every running $( ) body at any depth, including those inside nested programs and
+    unquoted heredoc bodies. Each carries its simple commands; each command carries its
+    words (literal flag, value, span) and program_index."""
+    for c in iter_commands(reading):
+        yield from _subs_of(c)
+
+
+def _stdin_program(c: RCommand, p: int):
+    """Text a shell with no -c and no script operand reads from stdin, if literal (G19)."""
+    if c.heredocs:
+        hd = c.heredocs[-1]
+        if not hd.quoted and re.search(r"[$`\\]", hd.body):
+            raise _Refuse("nested program not literal", hd.body_span[0])
+        return hd.body, hd.body_span
+    here = [r for r in c.redirects if r.op == "<<<"]
+    if here:
+        t = here[-1].target
+        if not t.literal:
+            raise _Refuse("nested program not literal", t.span[0])
+        return t.value + "\n", t.span
+    if any(r.op in ("<", "<>", "<&") for r in c.redirects):
+        raise _Refuse("shell stdin not literal", c.span[0])
+    src = c.stdin_from
+    if src is not None and src.program_index is not None:
+        args = src.words[src.program_index:]
+        prog = args[0].value.rsplit("/", 1)[-1] if args[0].literal else None
+        rest = args[1:]
+        if all(a.literal for a in rest):
+            if prog == "echo" and not any(a.value.startswith("-") for a in rest):
+                return " ".join(a.value for a in rest) + "\n", (src.span[0], src.span[1])
+            if prog == "printf" and len(rest) == 1 and not re.search(r"[%\\]", rest[0].value):
+                return rest[0].value, rest[0].span
+    raise _Refuse("shell stdin not literal", c.span[0])
+
+
+def _nested_text(c: RCommand):
+    p = c.program_index
+    if p is None or not c.words[p].literal:
+        return None
+    words = c.words
+    prog = words[p].value.rsplit("/", 1)[-1]
+    if prog == "eval":
+        args = words[p + 1:]
+        if not args:
+            return None
+        if not all(a.literal for a in args):
+            raise _Refuse("nested program not literal", args[0].span[0])
+        return " ".join(a.value for a in args), (args[0].span[0], args[-1].span[1])
+    if prog in ("dash", "ksh"):
+        raise _Refuse("nested shell not modeled", words[p].span[0])
+    if prog not in _READ_SHELLS:
+        return None
+    k, cflag, sflag = p + 1, False, False
+    while k < len(words):
+        w = words[k]
+        if not w.literal:
+            raise _Refuse("nested program not literal", w.span[0])
+        v = w.value
+        if v in ("--", "-"):
+            k += 1
+            break
+        if len(v) > 1 and v[0] in "-+":
+            if v.startswith("--"):
+                if v not in ("--norc", "--noprofile", "--posix", "--login", "--noediting"):
+                    raise _Refuse("shell option", w.span[0])
+                k += 1
+                continue
+            if not v[1:].isalpha():
+                raise _Refuse("shell option", w.span[0])
+            cflag |= "c" in v[1:]
+            sflag |= "s" in v[1:]
+            k += 2 if ("o" in v[1:] or "O" in v[1:]) else 1
+            continue
+        break
+    if cflag:
+        if k >= len(words):
+            raise _Refuse("nested program not literal", c.span[0])
+        if not words[k].literal:
+            raise _Refuse("nested program not literal", words[k].span[0])
+        return words[k].value, words[k].span
+    if k < len(words) and not sflag:
+        return None                      # a script operand: a run of that file
+    return _stdin_program(c, p)
+
+
+def _read(text: str, nest: int) -> Reading:
+    if nest > MAX_NEST:
+        raise _Refuse("nesting too deep", 0)
+    r = _Reader(text)
+    cmds, _ = r.commands(0, 0, False, "top", None)
+    reading = Reading(text, cmds, r.heredocs)
+    for c in list(iter_commands(reading)):
+        c.program_index = None if c.kind != "simple" else program_index(c.words)
+    for c in list(iter_commands(reading)):
+        found = _nested_text(c)
+        if found is None:
+            continue
+        inner_text, outer = found
+        try:
+            inner = _read(inner_text, nest + 1)
+        except _Refuse as e:
+            raise _Refuse(e.construct, outer[0]) from None
+        for ic in iter_commands(inner):
+            if ic.context == "top":
+                ic.context = "nested"
+            ic.conditional = ic.conditional or c.conditional
+            if ic.outer_span is None:
+                ic.outer_span = outer
+        c.nested = inner
+    return reading
+
+
+def read(text: str) -> Reading | Unreadable:
+    """Read a whole command text (multi-line, continuations joined) the way bash and the
+    Bash tool's zsh both read it, or refuse. Returns a Reading, or an Unreadable naming
+    the construct and its offset in `text`. Never guesses at a construct it does not model."""
+    try:
+        return _read(text, 0)
+    except _Refuse as e:
+        return Unreadable(e.construct, max(0, min(e.offset, len(text) - 1)))
