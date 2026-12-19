@@ -115,11 +115,6 @@ NON_HOOK_CHECKERS = {
     # staged settings.patch (output/overnight-120426/retro-staging/INSTALL.md, 2026-12-04).
     # Declared in hook-unwired-allow.json too; remove both entries when it is wired.
     "check_swarm_retro.py",
-    # check_file_form_path.py (S16 wave 1, 2026-12-18): a PreToolUse Bash hook, unwired in this
-    # branch on purpose. Wiring is a separate step the owner runs after landing (INSTALL.md
-    # Step 3, a guard edit to .claude/settings.json). Declared in hook-unwired-allow.json too;
-    # remove both entries in the change that wires it.
-    "check_file_form_path.py",
     # ALL FIVE OF THE 2026-08-25 "BUILT, NOT YET WIRED" ENTRIES ARE NOW WIRED and have
     # been removed from this set, which is why nothing is listed here any more. Keeping a
     # wired tool in NON_HOOK_CHECKERS is invisible to the test below -- it only flags

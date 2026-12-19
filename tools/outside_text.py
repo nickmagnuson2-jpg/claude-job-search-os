@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """outside_text.py -- the one module that cleans outside text and hands it to a command.
 
-**Library, not an entry point.** Outside text is company, person, posting, page, email,
+**A library with one command: `value-path SOURCE` (below).** Outside text is company, person, posting, page, email,
 transcript or model text, and the owner's own words when they may hold pasted text.
 
 Two separate jobs, and they must not be confused:
@@ -16,7 +16,10 @@ Two separate jobs, and they must not be confused:
    The value is written to a file by `write_value`, which picks the file's name itself
    inside its one fixed folder (VALUE_DIR) and returns the path (RULING Q288 a), and the
    command reads it as `"$(cat -- <path>)"` inside double quotes (in a template: exactly
-   `"$(cat -- <file:NAME>)"`). The run-time check (`file_form_refusals`, used by the
+   `"$(cat -- <file:NAME>)"`). A session reaches write_value by the command
+   `python3 tools/outside_text.py value-path SOURCE`: SOURCE is a file it wrote with the
+   Write tool, and the one line printed is the path to use. The value is never a command
+   argument. The run-time check (`file_form_refusals`, used by the
    PreToolUse hook tools/check_file_form_path.py) refuses a filled form whose PATH
    write_value did not make. The text of a command
    substitution inside double quotes is not parsed again by bash or zsh, so `$(`,
@@ -200,6 +203,54 @@ def write_value(text: str) -> Path:
     with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
         f.write(text)
     return p
+
+
+STANDARD_SENTENCE = (
+    "Values reach commands only by file: write each value to a file with the Write tool, run "
+    "`PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that file's "
+    "path, then put the path it prints where a command shows `<file:NAME>`, keeping the "
+    "surrounding double quotes exactly as written."
+)
+
+
+def value_path_from_file(source: str | Path) -> Path:
+    """The `value-path` command's work: read SOURCE as strict UTF-8 bytes (no newline
+    translation) and pass the exact text to write_value. Raises ValueError, with a message
+    for the person running the command, for a source that cannot be read, is not UTF-8, or
+    holds a NUL byte, and for a folder write_value refuses."""
+    try:
+        data = Path(source).read_bytes()
+    except OSError as e:
+        raise ValueError(f"cannot read {str(source)!r}: {e.strerror or type(e).__name__}") from None
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError(f"{str(source)!r} is not UTF-8 text") from None
+    if "\x00" in text:
+        raise ValueError(f"{str(source)!r} holds a NUL byte; a command argument cannot")
+    return write_value(text)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """`outside_text.py value-path SOURCE`: print only the path write_value returns."""
+    import argparse
+    import sys
+    ap = argparse.ArgumentParser(
+        prog="outside_text.py",
+        description="Hand outside text to a command by file. Write the value to a file with "
+                    "the Write tool first; the value is never an argument.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    vp = sub.add_parser("value-path", help="print the path of a new file holding the exact "
+                        "text of SOURCE, for use as \"$(cat -- PATH)\"")
+    vp.add_argument("source", help="path of a UTF-8 file the session wrote with the Write tool")
+    args = ap.parse_args(argv)
+    try:
+        path = value_path_from_file(args.source)
+    except ValueError as e:
+        print(f"outside_text.py value-path: {e}", file=sys.stderr)
+        return 2
+    print(path)
+    return 0
 
 
 # ── 2b. The run-time file-form check (S16 wave 1) ─────────────────────────────
@@ -565,3 +616,8 @@ def safe_filename(name: str, maxlen: int = 120) -> str:
     maxlen; empty becomes "unnamed"."""
     name = re.sub(r"[^A-Za-z0-9._-]+", "-", name or "unnamed").strip("-")
     return name[:maxlen] or "unnamed"
+
+
+if __name__ == "__main__":
+    import sys
+    sys.exit(main())
