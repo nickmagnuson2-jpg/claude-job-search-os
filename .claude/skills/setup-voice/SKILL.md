@@ -3,10 +3,12 @@ name: setup-voice
 description: Build your voice reference (framework/voice-reference.md) from 20-40 of your own sent emails, adding 5 dictated answers when you have fewer, and check it against up to 3 of your sent emails held out. The drafting skills write from this file, so run it once before your first outreach draft.
 argument-hint: "[pasted-emails-file | gmail | connector]"
 user-invocable: true
-allowed-tools: Read(*), Glob(*), Bash(PYTHONIOENCODING=utf-8 python3 tools/setup_voice.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/voice_extract.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/voice_features.py:*), Write(framework/voice-reference.md), Write(memory/lessons.md), Bash(PYTHONIOENCODING=utf-8 python3 tools/lessons_write.py:*)
+allowed-tools: Read(*), Glob(*), Bash(PYTHONIOENCODING=utf-8 python3 tools/setup_voice.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/voice_extract.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/voice_features.py:*), Write(framework/voice-reference.md), Write(memory/lessons.md), Bash(PYTHONIOENCODING=utf-8 python3 tools/lessons_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Setup Voice: your voice reference, built from what you actually sent
+
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
 
 `/cold-outreach`, `/follow-up` and `/draft-email` write each draft by adapting one of your real sent messages to the new recipient (see `framework/voice-reference.md`, "Exemplars"). On a fresh install that file does not exist and the drafts fall back to neutral prose. This skill builds it from your own emails, then checks that it describes you: 3 of your emails are held out, and the measured ranges from the rest must fit them.
 
@@ -25,7 +27,7 @@ Ask which source the user has. Three are supported. Lay out each one's setup and
 - **Pasted emails (works with any mail account).** Ask the user to copy 20-40 of their own sent emails into one text file (for example `files/my-emails.txt`): each email starts with a `Subject: ...` line, emails are separated by a line of `=====`. Their own writing only: cut quoted replies they did not write out of the pasted text, if the cleaner misses them. Then run:
   `PYTHONIOENCODING=utf-8 python3 tools/setup_voice.py ingest --input files/my-emails.txt --corpus data/voice-corpus`
 - **Gmail label, through the script (OAuth).** Setup: a Google Cloud project and `tools/gmail_credentials.json` once, then a browser sign-in (see the `tools/gmail_fetch.py` header). Reads: read-only, only what the script asks for, and the script is in this repo for the user to read. The user labels 20-40 sent emails `job-search/voice-ref`, then:
-  `PYTHONIOENCODING=utf-8 python3 tools/voice_extract.py --sender <their address> --include-replies`
+  `PYTHONIOENCODING=utf-8 python3 tools/voice_extract.py --sender "$(cat -- <file:address>)" --include-replies`
   Ask for their address; never guess it.
 - **The Gmail connector in Claude (only if the user turned it on).** Setup: none beyond the connector they already connected, plus one line in `data/email-sources.yaml` (copy `examples/data/email-sources.yaml`; it is `gmail_connector_access: off` by default). Two levels, and the user picks; state both before they choose:
   - `sent-search`: `tools/check_gmail_read_mcp.py` allows a `search_threads` call whose query is restricted to sent mail (for example `in:sent newer_than:1y`). It returns the threads that contain a sent message, and for each the subject, a snippet, sender and recipients of up to 5 messages, so snippets of replies the user received in those threads are visible too. No full bodies: use it to list candidate emails; the user pastes the ones they pick (the first source above).

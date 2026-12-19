@@ -3,10 +3,12 @@ name: scan-jobs
 description: Scan a job portal for matching roles. The model fetches and copies listings; tools/scan_jobs.py dedupes, gates, scores and records them deterministically
 argument-hint: <portal-url-or-name> [search query]
 user-invocable: true
-allowed-tools: WebFetch(*), mcp__exa__web_fetch_exa, mcp__exa__web_search_exa, Read(*), Edit(.claude/skills/scan-jobs/cache.md), Write(.claude/skills/scan-jobs/cache.md), Read(data/job-pipeline.md), Bash(/usr/bin/grep -i:*), Write(output/scan-jobs/**), Bash(PYTHONIOENCODING=utf-8 python3 tools/scan_jobs.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/ats_board.py:*)
+allowed-tools: WebFetch(*), mcp__exa__web_fetch_exa, mcp__exa__web_search_exa, Read(*), Edit(.claude/skills/scan-jobs/cache.md), Write(.claude/skills/scan-jobs/cache.md), Read(data/job-pipeline.md), Bash(/usr/bin/grep -i:*), Write(output/scan-jobs/**), Bash(PYTHONIOENCODING=utf-8 python3 tools/scan_jobs.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/ats_board.py:*), Grep(data/networking.md), Grep(data/outreach-log.md), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Scan Job Portal
+
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
 
 Scan a job portal for projects/roles matching the candidate's profile, deduplicate against a persistent cache of already-evaluated ads, assess fit for new listings, and output a ranked table with links.
 
@@ -60,7 +62,7 @@ band where posted. That is strictly more than a page fetch can give you, and it
 removes the separate detail-fetch in Step 4b for these listings.
 
 For the comp band on an Ashby board, use
-`PYTHONIOENCODING=utf-8 python3 tools/ats_board.py ashby <slug> --comp` (or
+`PYTHONIOENCODING=utf-8 python3 tools/ats_board.py ashby "$(cat -- <file:slug>)" --comp` (or
 `fetch_ashby_with_compensation(slug, errors)`). Do not curl the endpoint directly:
 `tools/check_ats_raw_fetch.py` blocks hand-rolled fetches of the posting APIs, because
 they lose the parsers' error channel and a dead slug reads as an empty board.
@@ -165,9 +167,7 @@ It returns `found`, `cached` (already evaluated, skipped), `new` (each with `sco
 
 `scan_jobs.py` dedupes against the cache and the pipeline only. Outreach about a role can live only in `data/networking.md` or `data/outreach-log.md`, and a pipeline row for a different, closed role does not mean this role is untouched. For each distinct company in `new`:
 
-```bash
-/usr/bin/grep -i "<Company>" data/networking.md data/outreach-log.md
-```
+Search with the Grep tool, case-insensitive, pattern the company name, naming `data/networking.md` and `data/outreach-log.md` as the paths (a named file is searched even though `data/` is gitignored).
 
 (`/usr/bin/grep`, because the shell's `grep` skips these gitignored files.) Read the latest dated entries. If outreach about this company exists, the role is not presented as a fresh find: append `(outreach: <date> <who>, from <file>)` to its Reason in Step 7 and say it first in its Step 9 proposal. Quote the date and name from the row, never from recall. A missing file is skipped and named in the Step 10 summary.
 
@@ -199,7 +199,7 @@ where `output/scan-jobs/new.json` holds the `new` array from Step 6. It appends 
 `propose_for_pipeline` is every listed role, highest score first (in the order found when `goals_stale`), except a title-only ad and a role already in the pipeline. For each entry, ask: `[Company] — [Role] (score N/10) — add to pipeline? (Y/N)`, with `(unranked)` in place of the score when it is null. If the entry has a non-empty `history`, say it first: `(history: [history])`, e.g. "they declined you 10/03 (Ops Lead)"; a role at a company with history is proposed with its label, never hidden (owner ruling, 2026-11-06), except a role at a company that declined the user, which is held back (below). If it has `possible_match`, say so: `([Company] may be [possible_match], already in the pipeline)`. A `new` row with `already_in_pipeline` is the same role already being pursued and is not proposed. List each `skipped_repeats` entry with its `history`: an exact repeat of a posting the user passed on, or (R9, owner ruling, 2026-11-18: "Move any company that's rejected me to a skipped list.") a role at a company that declined the user where they have no active process, held back, never silently. On Y:
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py --repo-root . add "<Company>" "<Role>" --url "<url>" --stage Researching
+PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py --repo-root . add "$(cat -- <file:company>)" "$(cat -- <file:role>)" --url "$(cat -- <file:url>)" --stage Researching
 ```
 
 ### Step 10: Summary

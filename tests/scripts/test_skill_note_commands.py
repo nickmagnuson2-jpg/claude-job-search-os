@@ -42,6 +42,11 @@ ALLOW = [
     ("networking", "<commitments|owed|touchpoints>", "person_write.py", "one of three fixed section names"),
     ("networking", "<in|none>", "networking_write.py", "fixed choice of direction"),
     # A date the skill computes.
+    ("standup", "<today>", "role_decision_write.py", "today's date, computed by the skill"),
+    ("standup", "<N>", "--row <N>", "row number printed in the table the skill showed"),
+    ("standup", "<newest_id>", "daily_stoic.py", "id printed by tools/daily_stoic.py"),
+    ("scan-contacts", "<count>", "contact_finder.py", "number of contacts the skill chooses"),
+    ("outreach-batch", "<count>", "contact_finder.py", "number of contacts the skill chooses"),
     ("checkout", "<D>", "_morning-starter-", "logical date printed by tools/todo_read.py --logical-date"),
     ("checkout", "<yesterday>", "git log --since", "date the skill computes from today"),
 ]
