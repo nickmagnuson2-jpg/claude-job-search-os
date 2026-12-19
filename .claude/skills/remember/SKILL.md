@@ -71,9 +71,8 @@ If `direction_needed` is `true`, ask the user once, naming the contact:
 
 Map the answer, and set it as `"direction"` on every `contact_note` in `destinations[]`:
 - they reached the user (they wrote, replied, called, texted) → `"in"`. This also marks the contact's newest open `outreach-log.md` row `Replied`.
-- The user reached them (he sent, replied, followed up) → `"out"`.
-- both, in this one note (he sent, and they replied) → `"both"`. This counts as a reply and a send, and also marks the outreach row `Replied`.
-- neither (a meeting, an observation, something heard about them) → `"none"`.
+- neither (a meeting, a call both joined, an observation, something heard about them) → `"none"`.
+- The user sent a message (`out`) or sent one and got a reply in the same note (`both`): do not offer these. `remember_apply.py` and `networking_write.py log` refuse them (`send_unproven`), because a log cannot record a send. A message the user sends is drafted through a drafting skill: `open_draft.py` logs it plain, and `draft_capture.py confirm <id> unchanged|edited` records it sent on proof (a Gmail match, or the owner's typed line for a paste-mode send, `networking_write.py mark-sent --capture <id>`). Tell the user that, and log nothing for that part of the note.
 
 Never infer the direction from the note's wording, even when it reads like a reply ("Sam replied ..."). Ask. A note can name two contacts; if the answer differs per contact, ask for each.
 
@@ -133,7 +132,7 @@ Parse the response:
 
 If the script fails or classify returned empty destinations: fall back to writing `data/notes.md` as general_note. Never for a `direction_required` refusal: that means Step 1.2 was skipped, so go back to Step 1.2, ask the direction, and rerun with ONLY the refused `contact_note` destinations (every one, if the note names several contacts), now carrying the direction (in a multi-destination call the other destinations were already written, so rerunning the whole list writes them twice); the note belongs in `networking.md`.
 
-A `possible_duplicate_reply` refusal (direction `in` or `both`; nothing in the call was written) means the contact's newest entry is already a reply with no message from the user after it, shown in `existing` (or that this same call already carries a reply note for that contact); nothing was written for that contact. Show the user the entry. Because the call wrote nothing, always rerun it: without that contact note if the note is the same reply (it is already counted), with that destination as direction `out` if the refused direction was `both` (so the user's message is still counted), or with `"new_reply": true` on it if the user says it is a new message. Every other destination in the call is rerun unchanged. (This differs from `direction_required` above, where the other destinations were already written and only the refused note is rerun.) Rerun that one destination with `"new_reply": true` only if he says it is a new message from them.
+A `possible_duplicate_reply` refusal (direction `in`; nothing in the call was written) means the contact's newest entry is already a reply with no message from the user after it, shown in `existing` (or that this same call already carries a reply note for that contact); nothing was written for that contact. Show the user the entry. Because the call wrote nothing, always rerun it: without that contact note if the note is the same reply (it is already counted), or with `"new_reply": true` on it if the user says it is a new message. Every other destination in the call is rerun unchanged. (This differs from `direction_required` above, where the other destinations were already written and only the refused note is rerun.) Rerun that one destination with `"new_reply": true` only if he says it is a new message from them.
 
 A `locked` refusal means another `/remember`, `/follow-up` or `/networking` held `data/networking.md` for 30 seconds. This call holds that lock from its pre-flight to its last destination, so nothing in it was written: rerun the whole call once the other writer has finished.
 
