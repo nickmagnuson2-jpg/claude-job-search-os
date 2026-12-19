@@ -224,9 +224,12 @@ def run_with_pty(script, repo, *args, owner_line=None, extra_env=None, wait=15):
             try:
                 chunk = os.read(master, 4096)
             except OSError:
-                break
-            if not chunk:
-                break
+                chunk = b""
+            if not chunk:                       # the child closed its terminal: it has exited
+                _, status = os.waitpid(pid, 0)
+                out = os.read(r_fd, 1 << 20).decode("utf-8", "replace")
+                os.close(r_fd)
+                return out, seen.decode("utf-8", "replace"), os.waitstatus_to_exitcode(status)
             seen += chunk
         if owner_line is not None and not sent and b"this records" in seen \
                 or owner_line is not None and not sent and b"EMAIL" in seen and b"?" in seen:
@@ -248,3 +251,10 @@ def run_with_pty(script, repo, *args, owner_line=None, extra_env=None, wait=15):
     os.kill(pid, 9)
     os.waitpid(pid, 0)
     raise AssertionError("pty run timed out: " + seen.decode("utf-8", "replace"))
+
+
+def settle(repo, capture_id, status="unchanged"):
+    """Mark a capture confirmed in its meta, so a second draft to the same contact may open
+    (the real order: confirm the first, then open the second)."""
+    p = Path(repo) / "captures" / capture_id / "meta.json"
+    p.write_text(json.dumps({**json.loads(p.read_text()), "status": status}))

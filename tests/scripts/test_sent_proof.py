@@ -14,7 +14,7 @@ from datetime import datetime
 
 import pytest
 
-from sent_support import (FakeGmail, FakeTty, ROSTER_EMAIL, gmail_message, has_outbound,
+from sent_support import (settle, FakeGmail, FakeTty, ROSTER_EMAIL, gmail_message, has_outbound,
                           log_capture, logged_entry, make_repo, networking_text, nw,
                           open_capture, run_tool, run_with_pty, TOOLS_DIR)
 
@@ -40,13 +40,16 @@ def repo(tmp_path):
 
 
 def blank_to_entry(repo, monkeypatch, summary="Blank note"):
-    cid = open_capture(repo, monkeypatch, to=None, summary=summary)
-    out, rc = log_capture(repo, cid, summary=summary)
+    """An entry that holds no stored address because its contact has no roster Email at open
+    time (Sam Roe). Unaffected by RULING Q342 b, which changes only a blank TO for a contact
+    that HAS a roster Email."""
+    cid = open_capture(repo, monkeypatch, to=None, summary=summary, contact="Sam Roe")
+    out, rc = log_capture(repo, cid, summary=summary, name="Sam Roe")
     assert rc == 0, out
     return cid, {"date": TODAY, "type": "email", "summary": summary, "capture": cid}
 
 
-def owner_line(name="Jane Doe", date=TODAY):
+def owner_line(name="Sam Roe", date=TODAY):
     return f"SENT {name} {date}"
 
 
@@ -58,7 +61,8 @@ def test_log_out_and_both_without_proof_are_refused(repo, monkeypatch):
         out, rc = nw(repo, "log", "Jane Doe", "--date", TODAY, "--type", "email",
                      "--summary", "x", "--direction", direction, "--no-todo")
         assert rc != 0 and out.get("code") == "send_unproven", out
-        cid = open_capture(repo, monkeypatch)
+    cid = open_capture(repo, monkeypatch)
+    for direction in ("out", "both"):
         out, rc = nw(repo, "log", "Jane Doe", "--date", TODAY, "--type", "email",
                      "--summary", "Intro note", "--direction", direction, "--capture", cid,
                      "--artifact", "none", "--no-todo")
@@ -71,7 +75,7 @@ def test_mark_sent_with_no_proof_or_a_screenshot_alone_is_unconfirmed(repo, monk
     shot = repo / "shot.png"
     shot.write_bytes(b"png")
     for extra in ([], ["--screenshot", str(shot)]):
-        out, rc = nw(repo, "mark-sent", "Jane Doe", "--capture", cid, *extra)
+        out, rc = nw(repo, "mark-sent", "Sam Roe", "--capture", cid, *extra)
         assert rc == 1 and out.get("code") == "send_unconfirmed", out
     assert not has_outbound(repo)
 
@@ -79,7 +83,7 @@ def test_mark_sent_with_no_proof_or_a_screenshot_alone_is_unconfirmed(repo, monk
 @pytest.mark.parametrize("flag", ["--confirmed", "--owner", "--yes"])
 def test_no_flag_stands_for_the_owner(repo, monkeypatch, flag):
     cid, entry = blank_to_entry(repo, monkeypatch)
-    out, rc = nw(repo, "mark-sent", "Jane Doe", "--capture", cid, flag)
+    out, rc = nw(repo, "mark-sent", "Sam Roe", "--capture", cid, flag)
     assert rc != 0 and not has_outbound(repo)
 
 
@@ -98,6 +102,7 @@ def test_undo_writes_a_retracted_line_and_the_id_cannot_prove_a_second_entry(rep
     assert res["status"] == "ok"
     text = networking_text(repo)
     assert "(outbound)" not in text and re.search(r"<!-- send: retracted \d{4}-\d\d-\d\d -->", text)
+    settle(repo, cid)
     cid2 = open_capture(repo, monkeypatch, summary="Again")
     log_capture(repo, cid2, summary="Again")
     entry2 = {**entry, "summary": "Again", "capture": cid2}
@@ -110,12 +115,12 @@ def test_undo_writes_a_retracted_line_and_the_id_cannot_prove_a_second_entry(rep
 def test_blank_to_entry_ignores_an_explicit_id_and_needs_the_owner_line(repo, monkeypatch):
     cid, entry = blank_to_entry(repo, monkeypatch)
     svc = FakeGmail([gmail_message("m1", ROSTER_EMAIL)])
-    res = nwmod.record_sent("Jane Doe", entry, repo_root=repo, service=svc,
+    res = nwmod.record_sent("Sam Roe", entry, repo_root=repo, service=svc,
                             sent_message_id="m1", outcome="edited")
     assert res["code"] == "send_unconfirmed" and res["reason"] == "no_terminal"
     assert not any(c[0] == "get" for c in svc.calls)
     tty = FakeTty(owner_line())
-    res = nwmod.record_sent("Jane Doe", entry, repo_root=repo, service=svc, tty=tty)
+    res = nwmod.record_sent("Sam Roe", entry, repo_root=repo, service=svc, tty=tty)
     assert res["status"] == "ok" and res["proof"] == "owner"
     assert "this records a send with no Gmail proof" in tty.text
     assert re.search(r"<!-- sent-proof: owner \d{4}-\d\d-\d\d \d\d:\d\d", networking_text(repo))
@@ -124,7 +129,7 @@ def test_blank_to_entry_ignores_an_explicit_id_and_needs_the_owner_line(repo, mo
 def test_a_wrong_owner_line_proves_nothing(repo, monkeypatch):
     cid, entry = blank_to_entry(repo, monkeypatch)
     for bad in ("SENT Jane Doe 2020-01-01", "sent jane doe " + TODAY, "yes", "SENT Jane Doe"):
-        res = nwmod.record_sent("Jane Doe", entry, repo_root=repo, tty=FakeTty(bad))
+        res = nwmod.record_sent("Sam Roe", entry, repo_root=repo, tty=FakeTty(bad))
         assert res["code"] == "send_unconfirmed"
     assert not has_outbound(repo)
 
@@ -133,7 +138,7 @@ def test_owner_line_with_a_screenshot_records_its_sha256(repo, monkeypatch):
     cid, entry = blank_to_entry(repo, monkeypatch)
     shot = repo / "shot.png"
     shot.write_bytes(b"png-bytes")
-    res = nwmod.record_sent("Jane Doe", entry, repo_root=repo, tty=FakeTty(owner_line()),
+    res = nwmod.record_sent("Sam Roe", entry, repo_root=repo, tty=FakeTty(owner_line()),
                             screenshot=str(shot))
     assert res["status"] == "ok"
     assert f" shot {hashlib.sha256(b'png-bytes').hexdigest()}" in networking_text(repo)
@@ -141,9 +146,10 @@ def test_owner_line_with_a_screenshot_records_its_sha256(repo, monkeypatch):
 
 def test_two_entries_matching_by_date_type_summary_are_ambiguous(repo, monkeypatch):
     cid, entry = blank_to_entry(repo, monkeypatch)
-    cid2 = open_capture(repo, monkeypatch, to=None, summary="Blank note")
-    log_capture(repo, cid2, summary="Blank note")
-    out, rc = nw(repo, "mark-sent", "Jane Doe", "--date", TODAY, "--type", "email",
+    settle(repo, cid)
+    cid2 = open_capture(repo, monkeypatch, to=None, summary="Blank note", contact="Sam Roe")
+    log_capture(repo, cid2, summary="Blank note", name="Sam Roe")
+    out, rc = nw(repo, "mark-sent", "Sam Roe", "--date", TODAY, "--type", "email",
                  "--summary", "Blank note")
     assert out.get("code") == "ambiguous_entry" and rc == 1
 
@@ -166,7 +172,7 @@ def forge_states(repo, cid):
          "networking": {"name": "Jane Doe"}}))
     yield "truncated", lambda: (d / "meta.json").write_text('{"id": ')
     yield "moved", lambda: shutil.move(str(d), str(repo / "moved"))
-    yield "deleted", lambda: shutil.rmtree(d)
+    yield "deleted", lambda: shutil.rmtree(d, ignore_errors=True)
 
 
 def test_capture_folder_in_any_state_cannot_record_sent(repo, monkeypatch):
@@ -239,10 +245,10 @@ def test_sent_recorded_only_on_recognized_proof(repo, monkeypatch, kind, input_,
     if input_ in ("exact", "SENT nobody"):
         line = owner_line() if input_ == "exact" else input_
         out, tty_text, rc = run_with_pty("networking_write.py", repo, "--repo-root", repo,
-                                         "mark-sent", "Jane Doe", "--capture", cid,
+                                         "mark-sent", "Sam Roe", "--capture", cid,
                                          owner_line=line)
     else:
-        out, rc = nw(repo, "mark-sent", "Jane Doe", "--capture", cid,
+        out, rc = nw(repo, "mark-sent", "Sam Roe", "--capture", cid,
                      stdin=owner_line() if input_ == "piped" else None)
     assert has_outbound(repo) is proven
     assert ("sent-proof" in networking_text(repo)) is proven

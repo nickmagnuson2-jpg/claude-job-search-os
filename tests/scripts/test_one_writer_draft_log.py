@@ -195,7 +195,7 @@ def test_an_unreadable_meta_fails_the_scan_closed_and_a_missing_store_is_empty(r
 def test_store_dir_resolves_to_the_main_checkout_and_the_override_wins(monkeypatch, tmp_path):
     monkeypatch.delenv("DRAFT_CAPTURE_DIR", raising=False)
     from vault_paths import main_checkout
-    assert dc.store_dir() == Path(main_checkout()) / "output" / "draft-captures"
+    assert dc.store_dir() == Path(main_checkout(REPO_ROOT)) / "output" / "draft-captures"
     monkeypatch.setenv("DRAFT_CAPTURE_DIR", str(tmp_path))
     assert dc.store_dir() == tmp_path
 

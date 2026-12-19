@@ -116,10 +116,11 @@ MIN_LESSON_REF = 8
 
 
 def store_dir() -> Path:
-    """Where captures live. DRAFT_CAPTURE_DIR overrides it, so a test never writes into
-    the real store."""
+    """Where captures live: the MAIN checkout's output/draft-captures, so a draft opened from a
+    worktree is seen from main and the reverse (G77 d, 3255.F9). DRAFT_CAPTURE_DIR overrides it
+    for tests. No realpath pin or tool-location check: the store is advisory."""
     override = os.environ.get("DRAFT_CAPTURE_DIR")
-    return Path(override) if override else REPO_ROOT / "output" / "draft-captures"
+    return Path(override) if override else main_checkout(REPO_ROOT) / "output" / "draft-captures"
 
 
 def lessons_path() -> Path:
@@ -160,7 +161,8 @@ def body_of(draft_text: str) -> str:
 
 
 def capture(draft_text: str, kind: str = "email", skill: str = "", source: str = "",
-            now: float | None = None) -> str:
+            now: float | None = None, contact: str | None = None, channel: str | None = None,
+            mode: str | None = None, cc: str | None = None) -> str:
     """Record a draft exactly as given and return its ID. Never overwrites a capture."""
     if now is None:
         now = time.time()
@@ -178,7 +180,9 @@ def capture(draft_text: str, kind: str = "email", skill: str = "", source: str =
             capture_id = f"{base}-{n}"
     directory = root / capture_id
     (directory / DRAFT_NAME).write_text(draft_text, encoding="utf-8")
-    _write_meta(directory, {
+    form = {k: v for k, v in (("contact", contact), ("channel", channel), ("mode", mode),
+                              ("cc", cc)) if v is not None}
+    _write_meta(directory, {**form,
         "id": capture_id, "kind": kind, "skill": skill, "source": source,
         "to": _header(draft_text, "TO"), "subject": _header(draft_text, "SUBJECT"),
         "opened_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now)),
@@ -227,6 +231,41 @@ def pending(kind: str | None = None) -> list[dict]:
     """Captures nobody has confirmed: compose was opened and that is all that is known."""
     return [m for m in captures()
             if m.get("status") == "opened" and (kind is None or m.get("kind") == kind)]
+
+
+def rebuild_log_values(capture_id: str) -> dict:
+    """What `log --capture` must be given for this capture: the values open_draft.py --log
+    rebuilds from the stored draft-v0.txt and meta. date is the capture's opened_at date."""
+    meta = read_meta(capture_id)
+    draft = (store_dir() / capture_id / DRAFT_NAME).read_text(encoding="utf-8")
+    return {"date": str(meta.get("opened_at", ""))[:10], "type": meta.get("channel") or "",
+            "summary": _header(draft, "SUMMARY"), "content": body_of(draft),
+            "followup": _header(draft, "FOLLOWUP")}
+
+
+def pending_for(contact: str, exclude: str | None = None) -> list[dict]:
+    """Captures of kind email, status opened, whose contact equals `contact` (case folded),
+    whatever their opened_at and whether linked or not. A store directory with no readable
+    meta.json raises CaptureError naming it: the scan fails closed. A store that does not exist
+    is an empty store. A capture with no contact key never counts (G77 b)."""
+    root = store_dir()
+    if not root.is_dir():
+        return []
+    want, found = " ".join(contact.split()).casefold(), []
+    for d in sorted(root.iterdir()):
+        if not d.is_dir():
+            continue
+        try:
+            meta = json.loads((d / META_NAME).read_text(encoding="utf-8"))
+            if not isinstance(meta, dict):
+                raise ValueError("not an object")
+        except (OSError, ValueError):
+            raise CaptureError(f"capture_store_unreadable: {d} has no readable meta.json")
+        if (meta.get("kind") == "email" and meta.get("status") == "opened"
+                and meta.get("contact") and meta.get("id") != exclude
+                and " ".join(str(meta["contact"]).split()).casefold() == want):
+            found.append(meta)
+    return found
 
 
 def _words(text: str) -> list[str]:
@@ -336,7 +375,12 @@ def _lesson_row_problem(ref: str) -> str | None:
 
 
 class CaptureError(Exception):
-    """A confirmation that cannot be recorded as asked."""
+    """A confirmation that cannot be recorded as asked. `code` and `reason` carry the writer's
+    refusal (send_unconfirmed and its reason) for the command line."""
+
+    def __init__(self, message, code=None, reason=None):
+        super().__init__(message)
+        self.code, self.reason = code, reason
 
 
 SENT_OUTCOMES = ("unchanged", "edited")
@@ -380,25 +424,25 @@ def unlink_networking(capture_id: str) -> None:
         pass
 
 
-def _mark_networking(link: dict, undo: bool) -> bool:
-    """Mark the linked entry outbound (or, with undo, plain) through networking_write.py.
-    True when the entry changed. Raises CaptureError with the writer's code when it cannot:
-    never a silent skip."""
-    cmd = [sys.executable, str(Path(__file__).resolve().parent / "networking_write.py"),
-           "--repo-root", str(link["repo_root"]), "mark-sent", link["name"],
-           "--date", link["date"], "--type", link["type"], "--summary", link["summary"]]
-    if undo:
-        cmd.append("--undo")
-    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
-                       env={**os.environ, "PYTHONIOENCODING": "utf-8"})
-    try:
-        out = json.loads(r.stdout)
-    except ValueError:
-        out = {"status": "error", "code": "no_output", "message": (r.stderr or "").strip()[-300:]}
-    if r.returncode != 0 or out.get("status") != "ok":
+def _record_networking(capture_id: str, link: dict, outcome: str, undo: bool,
+                       sent_message_id=None, screenshots=None, service=None, tty=None) -> dict:
+    """Mark the linked entry outbound on proof (or, with undo, plain), IN PROCESS through
+    networking_write.record_sent: no child process, no captured stdout (G75, 3255.F2). Returns
+    record_sent's result; raises CaptureError with its code when it cannot, never a quiet skip."""
+    import networking_write
+    kw = dict(repo_root=link["repo_root"], service=service, tty=tty,
+              sent_message_id=sent_message_id, outcome=outcome if outcome in SENT_OUTCOMES
+              else "unchanged", screenshot=(screenshots or [None])[0], undo=undo)
+    res = networking_write.record_sent(link["name"], {"capture": capture_id}, **kw)
+    if res.get("code") == "capture_has_no_entry":     # a link made before the capture marker
+        res = networking_write.record_sent(
+            link["name"], {"date": link["date"], "type": link["type"],
+                           "summary": link["summary"]}, **kw)
+    if res.get("status") != "ok":
         raise CaptureError(f"the networking entry for this draft was not marked "
-                           f"({out.get('code')}): {out.get('message')}. Nothing was recorded.")
-    return out.get("changed") is True
+                           f"({res.get('code')}): {res.get('message')}. Nothing was recorded.",
+                           code=res.get("code"), reason=res.get("reason"))
+    return res
 
 
 OUTREACH_LOG = "data/outreach-log.md"
@@ -424,21 +468,20 @@ def outreach_row_values(meta: dict) -> dict | None:
 
 
 def _append(link: dict, values: dict, check: bool) -> dict:
-    """Run outreach_status.py --append (with --check: validate only). Raises CaptureError
-    with the writer's reason when it refuses."""
-    cmd = [sys.executable, str(Path(__file__).resolve().parent / "outreach_status.py"),
-           "--log", str(Path(link["repo_root"]) / OUTREACH_LOG), "--append"]
-    for f in ROW_FIELDS:
-        cmd += [f"--{f}", values[f]]
-    if check:
-        cmd.append("--check")
-    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
-                       env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    """The outreach-log row, IN PROCESS: --check validates only; the write takes the proof from
+    the entry in data/networking.md (outreach_status.append_sent_row). Raises CaptureError with
+    the writer's reason when it refuses."""
+    import outreach_status
+    root = Path(link["repo_root"])
     try:
-        out = json.loads(r.stdout)
-    except ValueError:
-        out = {"ok": False, "reason": (r.stderr or "").strip()[-300:] or "no output"}
-    if r.returncode != 0 or not out.get("ok"):
+        if check:
+            code, out = outreach_status.check_row(root / OUTREACH_LOG, values)
+        else:
+            code, out = outreach_status.append_sent_row(
+                root / OUTREACH_LOG, root / "data" / "networking.md", values)
+    except outreach_status.LogError as exc:
+        raise CaptureError(str(exc))
+    if code != 0 or not out.get("ok"):
         raise CaptureError(out.get("reason") or out.get("error") or "refused")
     return out
 
@@ -486,25 +529,27 @@ def write_outreach_row(capture_id: str) -> dict | None:
 
 
 def _set_row_status(meta: dict, status: str) -> str:
-    """Set the status of the row this capture wrote, through outreach_status.py
-    --set-status. Returns the status, or an ERROR string when the row could not be changed."""
+    """Set the status of the row this capture wrote, in process. Returns the status, or an
+    ERROR string when the row could not be changed. Sent needs the entry's proof line."""
+    import outreach_status
     link = meta.get("networking") or {}
     row = meta.get("outreach_row") or {}
     if not link or "artifact" not in link or not row.get("date"):
         return "ERROR: no link or row date to find the outreach-log row by"
-    cmd = [sys.executable, str(Path(__file__).resolve().parent / "outreach_status.py"),
-           "--log", str(Path(link["repo_root"]) / OUTREACH_LOG), "--set-status",
-           "--recipient", link.get("recipient") or link["name"], "--date", row["date"],
-           "--artifact", link["artifact"], "--status", status]
-    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
-                       env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    root = Path(link["repo_root"])
+    who = link.get("recipient") or link["name"]
     try:
-        out = json.loads(r.stdout)
-    except ValueError:
-        out = {}
-    if r.returncode != 0 or not out.get("ok"):
+        if status == ROW_STATUS:
+            code, out = outreach_status.set_sent_with_proof(
+                root / OUTREACH_LOG, root / "data" / "networking.md", link["name"], row["date"])
+        else:
+            code, out = outreach_status.set_status(root / OUTREACH_LOG, who, row["date"],
+                                                   link["artifact"], status)
+    except outreach_status.LogError as exc:
+        return f"ERROR: the outreach-log row could not be set to {status} ({exc})"
+    if code != 0 or not out.get("ok"):
         return (f"ERROR: the outreach-log row could not be set to {status} "
-                f"({out.get('reason') or (r.stderr or '').strip()[-200:] or 'refused'})")
+                f"({out.get('reason') or 'refused'})")
     return status
 
 
@@ -528,7 +573,8 @@ def resolve(capture_id: str) -> str:
 def confirm(capture_id: str, outcome: str, sent_text: str | None = None,
             screenshots: list[str] | None = None, force: bool = False,
             now: float | None = None, lesson_ref: str | None = None,
-            no_lesson: str | None = None) -> dict:
+            no_lesson: str | None = None, sent_message_id: str | None = None,
+            service=None, tty=None) -> dict:
     """Record what happened to a draft. Returns the updated meta."""
     if outcome not in OUTCOMES:
         raise CaptureError(f"outcome must be one of {', '.join(OUTCOMES)}")
@@ -573,9 +619,12 @@ def confirm(capture_id: str, outcome: str, sent_text: str | None = None,
     link, rollback = meta.get("networking"), None
     if link:
         if outcome in SENT_OUTCOMES:
-            rollback = True if _mark_networking(link, undo=False) else None
+            res = _record_networking(capture_id, link, outcome, False, sent_message_id,
+                                     screenshots, service, tty)
+            rollback = True if res.get("changed") else None
         elif meta.get("status") in SENT_OUTCOMES:
-            rollback = False if _mark_networking(link, undo=True) else None
+            res = _record_networking(capture_id, link, outcome, True)
+            rollback = False if res.get("changed") else None
     prev_sent = sent_file.read_text(encoding="utf-8") if sent_file.exists() else None
     try:
         _write_confirmation(directory, meta, outcome, sent_text, draft_body, edits, revised,
@@ -586,7 +635,8 @@ def confirm(capture_id: str, outcome: str, sent_text: str | None = None,
         else:
             sent_file.write_text(prev_sent, encoding="utf-8")
         if rollback is not None:
-            _mark_networking(link, undo=rollback)
+            _record_networking(capture_id, link, outcome, undo=rollback,
+                               service=service, tty=tty)
         raise CaptureError(f"the capture could not be written ({exc}); the networking entry "
                            f"and sent.txt were rolled back, so nothing changed")
     # The row is written after the send is recorded, so it is never written for a send that
@@ -706,6 +756,9 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--force", action="store_true", help="replace an existing confirmation")
     c.add_argument("--lesson", help="text from the memory/lessons.md row these edits produced")
     c.add_argument("--no-lesson", help="why a revised email taught nothing")
+    c.add_argument("--sent-message-id", dest="sent_message_id",
+                   help="with edited: the Gmail message to test against the entry's stored "
+                        "addresses (subject not compared)")
     sub.add_parser("unlearned", help="list revised sends confirmed without a lesson")
     r = sub.add_parser("outreach-row", help="write a confirmed send's outreach-log row if it "
                                             "was not written (idempotent)")
@@ -731,9 +784,12 @@ def main(argv: list[str] | None = None) -> int:
         sent = None
         if args.body_file is not None:
             sent = args.body_file.read_text(encoding="utf-8")
+        if args.sent_message_id and args.outcome != "edited":
+            raise CaptureError("--sent-message-id goes with the outcome edited")
         meta = confirm(args.id, args.outcome, sent_text=sent,
                        screenshots=args.screenshot, force=args.force,
-                       lesson_ref=args.lesson, no_lesson=args.no_lesson)
+                       lesson_ref=args.lesson, no_lesson=args.no_lesson,
+                       sent_message_id=args.sent_message_id)
         if isinstance(meta.get("outreach_row"), str):
             # The send is recorded; its row is not. Say so and fail, never a quiet success.
             print(json.dumps({**meta, "status": "error", "capture_status": meta["status"],
@@ -742,7 +798,9 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"status": "ok", **meta}, indent=2))
         return 0
     except (CaptureError, OSError) as exc:
-        print(json.dumps({"status": "error", "message": str(exc)}))
+        extra = {k: v for k, v in (("code", getattr(exc, "code", None)),
+                                   ("reason", getattr(exc, "reason", None))) if v}
+        print(json.dumps({"status": "error", "message": str(exc), **extra}))
         return 1
 
 

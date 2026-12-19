@@ -92,9 +92,8 @@ def test_an_address_for_a_row_with_no_email_cell_is_refused(repo, opener, capsys
     assert "to_not_roster_email" in capsys.readouterr().out and opener.draft.exists()
 
 
-def test_a_blank_to_opens_and_stores_a_dash(repo, opener):
-    assert opener(to=None, channel="linkedin", subject="") == 0
-    assert re.search(r"<!-- capture \S+ to - ", networking_text(repo))
+# OPEN, RULING Q342 b: the test that a blank TO stores `to -` is not written; the new text will say
+# what a blank-TO draft stores. See build-log.md.
 
 
 def test_cc_addresses_are_stored_as_written(repo, opener):
@@ -185,21 +184,25 @@ def email_cell(repo, name="Jane Doe"):
             return [c.strip() for c in line.strip("|").split("|")][6]
 
 
-@pytest.mark.parametrize("args", [
-    ["update", "Jane Doe", "--email", "new@example.com"],
-    ["update", "Sam Roe", "--email", "sam@example.com"],
-    ["add", "Pat Lee", "--email", "pat@example.com"],
-    ["remove", "Jane Doe"],
-])
-def test_email_changes_are_refused_without_the_owner_line(repo, args):
+def test_changing_an_existing_email_is_refused_without_the_owner_line(repo):
     before = sha(repo)
-    out, rc = nw(repo, *args)
+    out, rc = nw(repo, "update", "Jane Doe", "--email", "new@example.com")
     assert rc != 0 and out.get("code") == "email_change_unconfirmed", out
     assert sha(repo) == before
-    for flag in ("--dry-run",):
-        from sent_support import run_tool
-        out2, _ = run_tool("networking_write.py", repo, "--repo-root", repo, flag, *args)
-        assert out2.get("code") == "email_change_unconfirmed"
+    from sent_support import run_tool
+    out2, _ = run_tool("networking_write.py", repo, "--repo-root", repo, "--dry-run", "update",
+                       "Jane Doe", "--email", "new@example.com")
+    assert out2.get("code") == "email_change_unconfirmed"
+
+
+@pytest.mark.parametrize("args", [
+    ["update", "Sam Roe", "--email", "sam@example.com"],      # fill a blank: no prompt (Q341 b)
+    ["add", "Pat Lee", "--email", "pat@example.com"],         # add with an email: no prompt
+    ["remove", "Sam Roe"],                                    # remove: no prompt
+])
+def test_the_other_email_routes_have_no_prompt(repo, args):
+    out, rc = nw(repo, *args)
+    assert rc == 0, out
 
 
 def test_the_exact_line_on_the_terminal_accepts_the_change(repo):

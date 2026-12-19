@@ -387,6 +387,57 @@ def write_status(path: Path, select, new_status: str) -> tuple[int, dict]:
                "reason": f"the log changed during each of {WRITE_ATTEMPTS} attempts; re-run"}
 
 
+# ---------------------------------------------------------------- sent, on proof only
+# The status Sent is never taken from the command line (G73, RULING Q334 a): --set-status and
+# --append refuse it with send_unproven. The two functions below are the only writers of Sent.
+# Each reads data/networking.md and writes only when the contact's entry for that date is marked
+# outbound and carries a sent-proof line, so no argument supplies the proof.
+
+SENT_REFUSAL = {"ok": False, "code": "send_unproven",
+                "reason": "send_unproven: the status Sent is written only by draft_capture.py "
+                          "confirm, from a proof recorded in data/networking.md"}
+_ENTRY_HEAD = re.compile(r"^####\s+(\d{4}-\d{2}-\d{2})\s*\|\s*([^|]*?)\s*\|")
+_PROOF_LINE = re.compile(r"^<!--\s*sent-proof:\s*(gmail|owner)\b")
+
+
+def entry_has_proof(networking_path: Path, name: str, date: str) -> bool:
+    """True when the contact's section holds an entry dated `date`, marked outbound or
+    two-way, with a sent-proof marker line directly under its heading."""
+    try:
+        lines = Path(networking_path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    inside, want = False, " ".join(name.split()).casefold()
+    for i, line in enumerate(lines):
+        if line.startswith("## ") or line.startswith("### "):
+            m = re.match(r"^###\s+(?:\[ARCHIVED\]\s+)?(.+?)(?:\s+[\u2014\u2013]|$)", line)
+            inside = bool(m) and " ".join(m.group(1).split()).casefold() == want
+            continue
+        h = _ENTRY_HEAD.match(line) if inside else None
+        if h and h.group(1) == date and re.search(r"\((outbound|two-way)\)", h.group(2)):
+            j = i + 1
+            while j < len(lines) and lines[j].startswith("<!--"):
+                if _PROOF_LINE.match(lines[j]):
+                    return True
+                j += 1
+    return False
+
+
+def set_sent_with_proof(path: Path, networking_path: Path, recipient: str, date: str,
+                        kind: str = "") -> tuple[int, dict]:
+    """Set the recipient's row dated `date` to Sent, when the entry holds a proof line."""
+    if not entry_has_proof(networking_path, recipient, date):
+        return 2, {"action": "set-status", **SENT_REFUSAL}
+    return set_status(path, recipient, date, None, "Sent")
+
+
+def append_sent_row(path: Path, networking_path: Path, values: dict) -> tuple[int, dict]:
+    """append_row for a Sent row, written only when the entry holds a proof line."""
+    if not entry_has_proof(networking_path, values.get("recipient", ""), values.get("date", "")):
+        return 2, {"action": "append", **SENT_REFUSAL}
+    return append_row(path, values)
+
+
 # ---------------------------------------------------------------- row writer
 
 
@@ -656,6 +707,10 @@ def main() -> int:
         code, payload = validate_local(log_path)
         print(json.dumps(payload, ensure_ascii=False))
         return code
+
+    if (args.append or args.set_status) and args.status == "Sent":
+        print(json.dumps({"action": "append" if args.append else "set-status", **SENT_REFUSAL}))
+        return 2
 
     if args.append:
         if args.set_status:

@@ -725,8 +725,8 @@ def test_seven_and_eight_column_logs_give_the_same_metric_counts(tmp_path):
 APPEND_ARGS = {
     "--date": "2026-10-06", "--skill": "cold-outreach", "--channel": "email",
     "--recipient": "Casey Doe", "--company": "Acme", "--summary": "Playbook page link",
-    "--status": "Sent", "--artifact": "page:acme-playbook.example.com",
-}
+    "--status": "Drafted", "--artifact": "page:acme-playbook.example.com",
+}  # Sent is refused on the command line (send_unproven, test_append_with_status_sent...)
 
 
 def append(log, **overrides):
@@ -748,7 +748,7 @@ def test_append_writes_one_row_at_the_end_and_prints_its_pointer(tmp_path):
     assert code == 0 and out["ok"] is True
     lines = log.read_text(encoding="utf-8").splitlines()
     assert lines[-1] == ("| 2026-10-06 | cold-outreach | email | Casey Doe | Acme "
-                         "| Playbook page link | Sent | page:acme-playbook.example.com |")
+                         "| Playbook page link | Drafted | page:acme-playbook.example.com |")
     assert out["line"] == len(lines) == 11
     assert out["pointer"] == f"{log}:11"
     assert out["row"]["artifact"] == "page:acme-playbook.example.com"
@@ -838,7 +838,7 @@ def test_append_refuses_an_unknown_artifact_token(tmp_path, artifact):
 def test_append_accepts_none(tmp_path):
     log = make_wide_log(tmp_path, [widen(NARROW_ROWS[0])])
     code, out = append(log, artifact="none")
-    assert code == 0 and log.read_text(encoding="utf-8").splitlines()[-1].endswith("| Sent | none |")
+    assert code == 0 and log.read_text(encoding="utf-8").splitlines()[-1].endswith("| Drafted | none |")
 
 
 def test_append_refuses_a_seven_column_log(tmp_path):

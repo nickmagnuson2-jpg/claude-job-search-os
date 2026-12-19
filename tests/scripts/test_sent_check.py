@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from sent_support import (FakeGmail, FakeTty, ROSTER_EMAIL, gmail_message, has_outbound,
+from sent_support import (settle, FakeGmail, FakeTty, ROSTER_EMAIL, gmail_message, has_outbound,
                           log_capture, logged_entry, make_repo, networking_text, nw,
                           open_capture, TOOLS_DIR)
 
@@ -98,6 +98,7 @@ def test_stored_address_in_bcc_only_matches(repo, monkeypatch):
 def test_an_id_claimed_by_another_entry_does_not_match(repo, monkeypatch):
     cid, entry, _ = logged_entry(repo, monkeypatch)
     assert record(repo, entry, FakeGmail([gmail_message("m1", ROSTER_EMAIL)]))["status"] == "ok"
+    settle(repo, cid)
     cid2 = open_capture(repo, monkeypatch, summary="Second note")
     out, rc = log_capture(repo, cid2, summary="Second note")
     assert rc == 0, out
@@ -109,7 +110,7 @@ def test_an_id_claimed_by_another_entry_does_not_match(repo, monkeypatch):
 def test_the_roster_email_is_never_read_at_confirm(repo, monkeypatch):
     cid, entry, _ = logged_entry(repo, monkeypatch)
     path = repo / "data" / "networking.md"
-    path.write_text(path.read_text().replace(ROSTER_EMAIL, "—"), encoding="utf-8")
+    path.write_text(path.read_text().replace(f"| {ROSTER_EMAIL} |", "| — |"), encoding="utf-8")
     res = record(repo, entry, FakeGmail([gmail_message("m1", ROSTER_EMAIL)]))
     assert res["status"] == "ok"
 
@@ -119,6 +120,7 @@ def test_edited_with_an_explicit_id_ignores_the_subject(repo, monkeypatch):
     svc = FakeGmail([gmail_message("m9", ROSTER_EMAIL, subject="Totally different")])
     res = record(repo, entry, svc, outcome="edited", sent_message_id="m9")
     assert res["status"] == "ok" and res["proof"] == "gmail"
+    settle(repo, cid)
     other = FakeGmail([gmail_message("m8", "elsewhere@example.com")])
     cid2 = open_capture(repo, monkeypatch, summary="Third")
     log_capture(repo, cid2, summary="Third")

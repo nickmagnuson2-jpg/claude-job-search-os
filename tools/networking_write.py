@@ -41,13 +41,14 @@ Usage:
   PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . remove "Jane Doe"
 """
 import contextlib
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 # Sibling import: fuzzy name-duplicate guard (stdlib-only module in tools/).
@@ -244,6 +245,288 @@ def commit_lines(path: Path, lines: list, original_content: str, dry_run: bool) 
 
 
 # ---------------------------------------------------------------------------
+# Sent proof (page DP-121326-S7-1 v582 hash b244cac1, G73, G74, G75, G77, G81)
+# ---------------------------------------------------------------------------
+# An entry becomes (outbound) or (two-way) only in record_sent, below, and only on evidence from
+# outside output/draft-captures: a Gmail Sent match on the values the entry's capture marker
+# stored (tools/sent_check.py), or the owner's exact line typed at /dev/tty. The marker lines
+# sit directly under the entry heading, the time marker first:
+#   <!-- time: HH:MM -->
+#   <!-- capture ID to ADDR[,ADDR] [subject-sha256 HASH] at ISO-TIME -->
+#   <!-- sent-proof: gmail MESSAGE-ID DATE to ADDR[,ADDR] -->
+#   <!-- sent-proof: owner DATE TIME [shot SHA256] -->
+#   <!-- send: unconfirmed REASON DATE -->      <!-- send: retracted DATE -->
+LANDING_DATE = "2026-12-19"     # entries dated on or after it that are outbound without proof
+CAPTURE_MARK_RE = re.compile(
+    r"^<!--\s*capture\s+(\S+)\s+to\s+(\S+)(?:\s+subject-sha256\s+([0-9a-f]{64}))?"
+    r"\s+at\s+(\S+)\s*-->\s*$")
+PROOF_MARK_RE = re.compile(r"^<!--\s*sent-proof:\s*(\S+)\s*(.*?)\s*-->\s*$")
+SEND_MARK_RE = re.compile(r"^<!--\s*send:\s*(\S+)\s*(.*?)\s*-->\s*$")
+ANY_MARK_RE = re.compile(r"^<!--.*-->\s*$")
+SEND_REASONS = ("no_match", "ambiguous", "gmail_unreadable", "no_terminal", "owner_line")
+
+
+def marker_lines(lines: list, i: int) -> list:
+    """Indices of the hidden marker lines directly under the entry heading at lines[i]."""
+    out, j = [], i + 1
+    while j < len(lines) and ANY_MARK_RE.match(lines[j]):
+        out.append(j)
+        j += 1
+    return out
+
+
+def entry_capture_marker(lines: list, i: int):
+    """(index, match) of the capture marker under the heading at lines[i], or (None, None)."""
+    for j in marker_lines(lines, i):
+        m = CAPTURE_MARK_RE.match(lines[j])
+        if m:
+            return j, m
+    return None, None
+
+
+def claimed_ids(lines: list) -> set:
+    """Every Gmail message id named by a sent-proof line, kept after a retraction, so an id
+    proves one entry once."""
+    out = set()
+    for ln in lines:
+        m = PROOF_MARK_RE.match(ln)
+        if m and m.group(1) == "gmail" and m.group(2).split():
+            out.add(m.group(2).split()[0])
+    return out
+
+
+class _Tty:
+    """The owner's terminal as one object: write, flush, readline, close (two handles on
+    /dev/tty, because a text-mode read-write open of a terminal is refused)."""
+
+    def __init__(self):
+        self._out = open("/dev/tty", "w", encoding="utf-8")
+        try:
+            self._in = open("/dev/tty", "r", encoding="utf-8")
+        except OSError:
+            self._out.close()
+            raise
+
+    def write(self, text):
+        return self._out.write(text)
+
+    def flush(self):
+        self._out.flush()
+
+    def readline(self):
+        return self._in.readline()
+
+    def close(self):
+        self._out.close()
+        self._in.close()
+
+
+def _open_tty():
+    """The owner's terminal, or OSError. /dev/tty only, and stdin must be a terminal too."""
+    if not os.isatty(0):
+        raise OSError("stdin is not a terminal")
+    return _Tty()
+
+
+def owner_line_prompt(shown: str, expected: str, tty=None) -> tuple:
+    """Print `shown` and ask for `expected` on the terminal, and nowhere else.
+
+    -> (True, "") when the owner typed exactly `expected`, else (False, reason) where reason is
+    no_terminal or owner_line. The prompt, the entry text and the typed line go only through
+    the file object opened here (or the in-process `tty` of a test); never stdout or stderr."""
+    own = tty is None
+    try:
+        handle = _open_tty() if own else tty
+    except OSError:
+        return False, "no_terminal"
+    try:
+        handle.write(f"\n{shown}\nType exactly this line to confirm: {expected}\n> ")
+        handle.flush()
+        typed = handle.readline()
+    except OSError:
+        return False, "no_terminal"
+    finally:
+        if own:
+            handle.close()
+    return (typed.rstrip("\r\n") == expected), "owner_line"
+
+
+def _split_addresses(to_field: str) -> list:
+    from email.utils import getaddresses
+    return [a.strip() for _, a in getaddresses([to_field or ""]) if a.strip()]
+
+
+def audit_sent(lines: list) -> dict:
+    """Entries marked outbound or two-way with no proof line: the legacy ones (dated before
+    LANDING_DATE) and any later one, which is the after-the-fact detector for a direct edit of
+    the file. Also proof lines whose address is not the contact's current roster Email."""
+    legacy, later, differs = [], [], []
+    for i, line in enumerate(lines):
+        h = entry_header(line)
+        if not h or direction(h.group(2)) not in ("out", "both"):
+            continue
+        proofs = [lines[j] for j in marker_lines(lines, i) if PROOF_MARK_RE.match(lines[j])]
+        if not proofs:
+            (later if h.group(1) >= LANDING_DATE else legacy).append(
+                {"line": i + 1, "date": h.group(1), "type": h.group(2),
+                 "summary": h.group(3).strip()})
+    return {"legacy": legacy, "without_proof_after_landing": later, "proof_address_differs": differs}
+
+
+def _find_entry(lines: list, name: str, entry: dict):
+    """(heading index, heading match) of the one entry the call names: by capture id when the
+    entry carries one, else by exact date, type and summary. Raises ValueError(code, text)."""
+    cap = entry.get("capture")
+    if cap:
+        for i in contact_line_indices(lines, name):
+            if entry_header(lines[i]):
+                _, m = entry_capture_marker(lines, i)
+                if m and m.group(1) == cap:
+                    return i, entry_header(lines[i])
+        raise ValueError("capture_has_no_entry",
+                         f"capture {cap} has no entry for {name} in data/networking.md")
+    found = []
+    for i in contact_line_indices(lines, name):
+        m = entry_header(lines[i])
+        if (m and m.group(1) == entry.get("date") and base_type(m.group(2)) == entry.get("type")
+                and m.group(3).strip() == (entry.get("summary") or "").strip()):
+            found.append((i, m))
+    where = f"{name}: {entry.get('date')} | {entry.get('type')} | {entry.get('summary')}"
+    if not found:
+        raise ValueError("entry_not_found", f"no interaction entry for {where}")
+    if len(found) > 1:
+        raise ValueError("ambiguous_entry",
+                         f"{len(found)} interaction entries match {where}, so none was changed. "
+                         f"Remove the duplicate entry, then confirm again")
+    return found[0]
+
+
+def _insert_markers(lines: list, i: int, new: list) -> None:
+    at = (marker_lines(lines, i) or [i])[-1] + 1
+    for k, text in enumerate(new):
+        lines.insert(at + k, text)
+
+
+def _err(code: str, message: str, **extra) -> dict:
+    return {"status": "error", "code": code, "message": message, **extra}
+
+
+def record_sent(name: str, entry: dict, *, repo_root, service=None, tty=None,
+                sent_message_id: str | None = None, outcome: str = "unchanged",
+                screenshot: str | None = None, undo: bool = False,
+                dry_run: bool = False, locked: bool = False) -> dict:
+    """The only code that writes (outbound) or (two-way) on an entry (G73).
+
+    `entry`: {"capture"} or {"date", "type", "summary"}. Evidence is a Gmail Sent match on the
+    values the entry's capture marker stored (an entry with no stored address is never matched,
+    and an explicit message id is ignored for it), or the owner's exact line at the terminal.
+    `service` and `tty` are for in-process tests; no flag, variable or file sets them.
+    Returns {"status": "ok", "proof": "gmail"|"owner"|None, "changed": bool, ...} or
+    {"status": "error", "code": send_unconfirmed|..., "reason": ...}. Without proof the entry
+    stays plain and gets an unconfirmed line (unless dry_run)."""
+    path = Path(repo_root) / NETWORKING_FILE
+    if locked or dry_run:
+        return _record_sent(name, entry, path, service, tty, sent_message_id, outcome,
+                            screenshot, undo, dry_run)
+    with networking_lock(path, False):
+        return _record_sent(name, entry, path, service, tty, sent_message_id, outcome,
+                            screenshot, undo, False)
+
+
+def _record_sent(name, entry, path, service, tty, sent_message_id, outcome, screenshot, undo,
+                 dry_run) -> dict:
+    import sent_check
+    content, lines = load_lines(path)
+    try:
+        i, m = _find_entry(lines, name, entry)
+    except ValueError as e:
+        return _err(e.args[0], e.args[1])
+    have = direction(m.group(2))
+    where = f"{name}: {m.group(1)} | {base_type(m.group(2))} | {m.group(3).strip()}"
+    if have not in (None, "out"):
+        return _err("direction_conflict", f"the entry for {where} records {m.group(2)!r}, a "
+                    f"reply, so it is not changed")
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    base = base_type(m.group(2))
+
+    def save():
+        if not dry_run:
+            save_lines(path, lines, content)
+
+    if undo:
+        if have != "out":
+            return {"status": "ok", "changed": False, "proof": None, "line": i + 1}
+        lines[i] = lines[i][:m.start(2)] + base + lines[i][m.end(2):]
+        _insert_markers(lines, i, [f"<!-- send: retracted {today} -->"])
+        save()
+        return {"status": "ok", "changed": True, "proof": None, "line": i + 1, "type": base}
+
+    markers = [lines[j] for j in marker_lines(lines, i)]
+    if have == "out" and any(PROOF_MARK_RE.match(x) for x in markers):
+        return {"status": "ok", "changed": False, "proof": "recorded", "line": i + 1}
+
+    _, cap = entry_capture_marker(lines, i)
+    stored = [] if not cap or cap.group(2) == "-" else cap.group(2).split(",")
+    gmail_reason, proof = None, None
+    if stored:
+        res = sent_check.match_sent(
+            stored, cap.group(4), subject_sha=cap.group(3), outcome=outcome,
+            message_id=sent_message_id, claimed=claimed_ids(lines), service=service)
+        if res["result"] == "found":
+            proof = (f"<!-- sent-proof: gmail {res['id']} {res['date']} to "
+                     f"{','.join(res['addresses'])} -->")
+        else:
+            gmail_reason = res["result"]
+    if proof is None:
+        shot_sha = None
+        if screenshot:
+            try:
+                shot_sha = hashlib.sha256(Path(screenshot).read_bytes()).hexdigest()
+            except OSError:
+                return _err("screenshot_unreadable", f"cannot read --screenshot {screenshot!r}")
+        shown = (f"Entry: {m.group(1)} | {base} | {m.group(3).strip()}\n"
+                 f"Contact: {name}\nthis records a send with no Gmail proof")
+        ok, why = owner_line_prompt(shown, f"SENT {name} {m.group(1)}", tty)
+        if ok:
+            proof = f"<!-- sent-proof: owner {today} {datetime.now(timezone.utc):%H:%M}" \
+                    + (f" shot {shot_sha}" if shot_sha else "") + " -->"
+        else:
+            reason = gmail_reason or why
+            if not dry_run and not any(x.startswith(f"<!-- send: unconfirmed {reason} ")
+                                       for x in markers):
+                _insert_markers(lines, i, [f"<!-- send: unconfirmed {reason} {today} -->"])
+                save()
+            return _err("send_unconfirmed", f"no proof that {where} was sent ({reason}); the "
+                        f"entry stays plain", reason=reason)
+    new_kind = with_direction(base, "out")
+    lines[i] = lines[i][:m.start(2)] + new_kind + lines[i][m.end(2):]
+    _insert_markers(lines, i, [proof])
+    save()
+    return {"status": "ok", "changed": True, "proof": proof.split()[2], "line": i + 1,
+            "type": new_kind, "proof_line": proof, "date": m.group(1), "name": name}
+
+
+def confirm_email_change(name: str, old: str, new: str, dry_run: bool = False) -> None:
+    """The owner's typed line for changing an Email cell that holds an address (G81, RULING
+    Q341 b: only this case; add with an address, filling a blank and remove take no prompt).
+    Exits email_change_unconfirmed unless the exact `EMAIL <name> <address>` line is typed at
+    the terminal (`none` for a cleared one). The one place that decides which changes ask."""
+    def blank(v):
+        return (v or "").strip() in ("", "—", "-")
+    if blank(old):
+        return
+    if not blank(new) and old.strip().lower() == new.strip().lower():
+        return
+    expected = f"EMAIL {name} {'none' if blank(new) else new.strip()}"
+    shown = (f"Change the roster Email of {name}?\n  from: {old}\n"
+             f"  to:   {'none' if blank(new) else new}")
+    ok, why = owner_line_prompt(shown, expected)
+    if not ok:
+        out_error(f"the Email cell of {name} was not changed: it needs the owner's typed line "
+                  f"at a terminal ({why})", "email_change_unconfirmed")
+
+
+# ---------------------------------------------------------------------------
 # Outreach-log cross-update
 # ---------------------------------------------------------------------------
 
@@ -375,7 +658,8 @@ def cmd_add(args, networking_path: Path, dry_run: bool) -> None:
 
 
 def apply_log(lines: list, name: str, log_date: str, entry_lines: list, direction: str,
-              new_reply: bool, log_time: str | None = None) -> dict | None:
+              new_reply: bool, log_time: str | None = None,
+              capture_id: str | None = None) -> dict | None:
     """The writer's whole in-memory decision for one `log`, shared by every caller.
 
     Returns the refusal ({"code", "message", ...}) and leaves `lines` untouched, or returns None
@@ -391,6 +675,27 @@ def apply_log(lines: list, name: str, log_date: str, entry_lines: list, directio
     contact_row_idx = find_contact_row(lines, name)
     if contact_row_idx == -1:
         return {"code": "not_found", "message": f"Contact not found: {name}"}
+    # G77 b: a contact with a pending draft takes no log of any direction until that draft is
+    # confirmed (RULING Q293 a). Advisory: it reads the capture store and fails open if the
+    # store is deleted, but it fails CLOSED on a store directory it cannot read.
+    import draft_capture
+    try:
+        pending = draft_capture.pending_for(name, exclude=capture_id)
+    except draft_capture.CaptureError as e:
+        return {"code": "capture_store_unreadable", "message": str(e)}
+    if pending:
+        ids = ", ".join(m["id"] for m in pending)
+        return {"code": "pending_draft",
+                "message": (f"{name} has a pending draft ({ids}); log nothing for {name} until "
+                            f"it is confirmed: draft_capture.py confirm {pending[0]['id']} "
+                            f"unchanged, edited or not-sent")}
+    # G73: a log never records a send. (outbound) and (two-way) are written by record_sent only.
+    if direction in ("out", "both"):
+        return {"code": "send_unproven",
+                "message": (f"a log cannot record {name}'s message as sent: with --direction "
+                            f"{direction} it has no proof. Log the draft plain "
+                            f"(open_draft.py does) and confirm the send with "
+                            f"draft_capture.py confirm <id> unchanged|edited")}
     # A reply when the newest directional entry is already an unanswered reply is usually the
     # same reply logged a second time (reply_classify.open_reply).
     if direction in ("in", "both") and not new_reply:
@@ -510,9 +815,13 @@ def cmd_log(args, networking_path: Path, repo_root: Path, dry_run: bool) -> None
         out_error(f"--date {log_date!r} is not a real date written YYYY-MM-DD; nothing was "
                   f"logged", "invalid_date")
     check_artifact_arg(args)
+    for field in ("summary", "content", "followup"):
+        if "<!--" in (getattr(args, field) or ""):
+            out_error(f"--{field} may not contain '<!--': an entry's text cannot carry a marker, "
+                      f"send or proof line", "comment_in_text")
     send_direction = args.direction
     if args.capture:
-        send_direction = capture_direction(args)
+        send_direction = capture_direction(args, log_date)
     try:
         kind = with_direction(args.type, send_direction)
     except ValueError as e:
@@ -537,6 +846,10 @@ def cmd_log(args, networking_path: Path, repo_root: Path, dry_run: bool) -> None
     entry_lines.append("")
 
     content, lines = load_lines(networking_path)
+    if args.capture:
+        # G77 a: the stored values come from the roster and the capture, never an argument.
+        marker = capture_marker(args, lines)
+        entry_lines.insert(1 + (1 if log_time else 0), marker)
     # A log older than the contact's newest entry records history. It must not act on the
     # present: the live follow-up to-do and the newest outreach row belong to the newer
     # interaction (cross-model review 2026-11-06, Codex F1 and Grok F2/F3).
@@ -544,7 +857,7 @@ def cmd_log(args, networking_path: Path, repo_root: Path, dry_run: bool) -> None
     backdated = prior_newest is not None and log_date < prior_newest
 
     refusal = apply_log(lines, args.name, log_date, entry_lines, args.direction, args.new_reply,
-                        log_time)
+                        log_time, capture_id=args.capture)
     if refusal:
         out_error(refusal["message"], refusal["code"],
                   **({"existing": refusal["existing"]} if "existing" in refusal else {}))
@@ -574,13 +887,6 @@ def cmd_log(args, networking_path: Path, repo_root: Path, dry_run: bool) -> None
                 "summary": args.summary, "repo_root": str(repo_root.resolve()),
                 "artifact": args.artifact, "recipient": roster[0],
                 "company": roster[1] if len(roster) > 1 else ""}
-        if send_direction == "out":
-            try:
-                draft_capture.check_outreach_row(
-                    {**draft_capture.read_meta(args.capture), "networking": link})
-            except (draft_capture.CaptureError, OSError, ValueError) as e:
-                out_error(f"capture {args.capture} is confirmed sent, and its outreach-log "
-                          f"row cannot be written ({e})", "outreach_row_refused")
 
     # A draft is linked to its capture BEFORE the entry is saved, and the link is removed if
     # the save fails: all or nothing, so a retry can never log the same draft twice (round 5,
@@ -650,14 +956,6 @@ def cmd_log(args, networking_path: Path, repo_root: Path, dry_run: bool) -> None
         outreach_updated = update_outreach_status(repo_root, args.name)
 
     extra = {}
-    if args.capture and send_direction == "out":
-        try:
-            extra["outreach_row"] = draft_capture.write_outreach_row(args.capture)
-        except (draft_capture.CaptureError, OSError) as e:
-            # The entry is saved; its row is not. Say so and fail, never a quiet success.
-            out_error(f"Logged interaction for {args.name}, but "
-                      + draft_capture._row_failure(args.capture, e), "outreach_row_failed",
-                      logged=True, name=args.name, date=log_date)
     if backdated:
         extra = {"backdated": True, "newest_entry": prior_newest,
                  "skipped": [s for s, on in (("follow-up to-do", would_todo),
@@ -686,14 +984,13 @@ def check_artifact_arg(args) -> None:
                       valid_tokens=artifact_vocab.valid_tokens())
 
 
-def capture_direction(args) -> str:
-    """The direction to write for a draft logged with --capture, after checking the capture.
+def capture_direction(args, log_date: str | None = None) -> str:
+    """Check the capture a draft is logged with (G77 a) and return the direction: always none.
 
-    The caller passes --direction none: a draft is not a send. It becomes one when
-    draft_capture.py confirm marks it (mark-sent), or here, when the capture was already
-    confirmed sent before the log (the /draft-email multi-round order). Exits on a capture
-    that does not exist, is already linked, or was not sent.
-    """
+    The call is accepted only when the capture's meta names a contact equal to the log name and
+    a channel equal to --type, the capture's date is today, and the date, type, summary, content
+    and followup equal what open_draft.py --log rebuilds from the stored draft. A capture folder
+    never decides that a send happened (G73): the entry is always written plain."""
     if args.direction != "none":
         out_error("--capture logs a draft, which is not yet a send: pass --direction none. "
                   "The entry is marked outbound when the send is confirmed "
@@ -708,47 +1005,85 @@ def capture_direction(args) -> str:
         out_error(f"capture {args.capture} is already logged as {meta['networking']}; "
                   f"do not log the same draft twice", "capture_already_linked",
                   existing=meta["networking"])
-    status = meta.get("status")
-    if status == "not-sent":
+    if meta.get("status") == "not-sent":
         out_error(f"capture {args.capture} is confirmed not sent, so there is nothing to log",
                   "capture_not_sent")
-    return "out" if status in draft_capture.SENT_OUTCOMES else "none"
+    if not meta.get("contact"):
+        out_error(f"capture {args.capture} names no contact (it was made before this rule, or "
+                  f"is a draft to a personal address)", "capture_has_no_contact")
+    if sanitize_cell(meta["contact"]).lower() != sanitize_cell(args.name).lower():
+        out_error(f"capture {args.capture} is for {meta['contact']}, not {args.name}",
+                  "capture_contact_mismatch")
+    if (meta.get("channel") or "") != args.type:
+        out_error(f"capture {args.capture} is a {meta.get('channel')} draft but --type is "
+                  f"{args.type}", "capture_contact_mismatch")
+    want = draft_capture.rebuild_log_values(args.capture)
+    if want["date"] != date.today().strftime("%Y-%m-%d"):
+        out_error(f"capture {args.capture} was opened on {want['date']}, not today; confirm it "
+                  f"or open the draft again", "capture_date_not_today")
+    got = {"date": log_date, "type": args.type, "summary": args.summary,
+           "content": args.content or "", "followup": args.followup or ""}
+    if any(got[k] != want[k] for k in got):
+        out_error(f"the log text differs from the stored draft of capture {args.capture}; use "
+                  f"open_draft.py --log {args.capture}", "capture_text_mismatch")
+    return "none"
+
+
+def capture_marker(args, lines: list) -> str:
+    """The marker line `log --capture` writes (G77 a, G74):
+    `<!-- capture ID to ADDR[,CC...] [subject-sha256 HASH] at ISO-TIME -->`. ADDR is the roster
+    Email read now, written only when the capture's stored `to` equals it (case folded), else
+    capture_address_mismatch; a blank `to` writes `-`. The time is the tool's clock as an aware
+    UTC instant; no argument sets it."""
+    import draft_capture
+    import sent_check
+    meta = draft_capture.read_meta(args.capture)
+    row = find_contact_row(lines, args.name)
+    cols = (parse_cols(lines[row]) + ["—"] * 7)[:7]
+    roster = cols[6].strip()
+    roster = "" if roster in ("—", "-") else roster
+    stored_to = _split_addresses(meta.get("to") or "")
+    if stored_to and (len(stored_to) != 1 or stored_to[0].lower() != roster.lower()):
+        out_error(f"capture {args.capture} was drafted to {meta.get('to')!r}, which is not "
+                  f"{args.name}'s roster Email; nothing was logged", "capture_address_mismatch")
+    cc = _split_addresses(meta.get("cc") or "")
+    parts = [roster if stored_to else "-", *cc] if stored_to else ["-"]
+    out = f"<!-- capture {args.capture} to {','.join(parts)}"
+    if (meta.get("subject") or "").strip():
+        out += f" subject-sha256 {sent_check.subject_hash(meta['subject'])}"
+    return out + f" at {sent_check.now_instant()} -->"
 
 
 def cmd_mark_sent(args, networking_path: Path, dry_run: bool) -> None:
-    """Mark one plain entry `(outbound)`, or with --undo put an outbound one back to plain.
+    """Mark one plain entry `(outbound)` on proof, or with --undo put an outbound one back to
+    plain. The entry is found by --capture ID (its marker line) or by exact date, type and
+    summary. Without proof (a Gmail match on the stored values, or the owner's line at the
+    terminal) it writes nothing but an unconfirmed line and exits 1 with send_unconfirmed.
 
-    Run by draft_capture.py confirm, never by hand: the entry is the draft logged with
-    --capture, found by its exact date, type and summary in the contact's sections. Exactly
-    one must match, or nothing is written. An entry that already says what is asked is left
-    as it is (changed: false); an entry that records a reply is refused.
-    """
+    Run by draft_capture.py confirm in process, and by the owner for a paste-mode send."""
+    if args.capture:
+        entry = {"capture": args.capture}
+    else:
+        missing = [f for f in ("date", "type", "summary") if not getattr(args, f)]
+        if missing:
+            out_error("mark-sent needs --capture ID, or --date, --type and --summary: missing "
+                      + ", ".join("--" + m for m in missing), "missing_entry")
+        entry = {"date": args.date, "type": args.type, "summary": args.summary}
+    res = _record_sent(args.name, entry, networking_path, None, None, args.sent_message_id,
+                       args.outcome, args.screenshot, args.undo, dry_run)
+    if res["status"] != "ok":
+        extra = {k: v for k, v in res.items() if k not in ("status", "message", "code")}
+        out_error(res["message"], res["code"], **extra)
+    out_ok("mark-sent", f"{'Would mark' if dry_run else 'Marked'} {args.name} entry "
+           f"(line {res['line']}) as {res.get('type') or 'plain'}",
+           name=args.name, line=res["line"], type=res.get("type"), changed=res["changed"],
+           proof=res.get("proof"), dry_run=dry_run)
+
+
+def cmd_audit_sent(networking_path: Path) -> None:
+    """Read-only: outbound entries with no proof line (legacy, and any after the landing)."""
     content, lines = load_lines(networking_path)
-    found = []
-    for i in contact_line_indices(lines, args.name):
-        m = entry_header(lines[i])
-        if (m and m.group(1) == args.date and base_type(m.group(2)) == args.type
-                and m.group(3).strip() == args.summary.strip()):
-            found.append((i, m))
-    where = f"{args.name}: {args.date} | {args.type} | {args.summary}"
-    if not found:
-        out_error(f"no interaction entry for {where}", "entry_not_found")
-    if len(found) > 1:
-        out_error(f"{len(found)} interaction entries match {where}, so none was changed. "
-                  f"Remove the duplicate entry, then confirm again", "ambiguous_entry",
-                  lines=[i + 1 for i, _ in found])
-    i, m = found[0]
-    have, want = direction(m.group(2)), (None if args.undo else "out")
-    if have not in (None, "out"):
-        out_error(f"the entry for {where} records {m.group(2)!r}, a reply, so it is not "
-                  f"changed", "direction_conflict")
-    new_kind = args.type if args.undo else with_direction(args.type, "out")
-    changed = have != want
-    if changed and not dry_run:
-        lines[i] = lines[i][:m.start(2)] + new_kind + lines[i][m.end(2):]
-        save_lines(networking_path, lines, content)
-    out_ok("mark-sent", f"{'Would mark' if dry_run else 'Marked'} {where} as {new_kind}",
-           name=args.name, line=i + 1, type=new_kind, changed=changed, dry_run=dry_run)
+    out_ok("audit-sent", "outbound entries with no sent-proof line", **audit_sent(lines))
 
 
 def cmd_update(args, networking_path: Path, dry_run: bool) -> None:
@@ -805,6 +1140,8 @@ def cmd_update(args, networking_path: Path, dry_run: bool) -> None:
                   f"fix the stray '|' by hand before retrying", "malformed_row",
                   row=row_idx + 1, column_count=len(cols))
 
+    if 6 in given:
+        confirm_email_change(args.name, cols[6], args.email, dry_run)
     old_company = cols[1]
     for idx, (_, val) in given.items():
         cols[idx] = val.strip() if val.strip() else "\u2014"
@@ -837,12 +1174,13 @@ def cmd_remove(args, networking_path: Path, dry_run: bool) -> None:
 
     # Remove from Contacts table
     contacts_start, contacts_end = find_section(lines, r"^##\s+Contacts")
-    removed = False
+    removed, removed_email = False, ""
     if contacts_start != -1:
         for i in range(contacts_start, contacts_end):
             if is_data_row(lines[i]):
                 cols = parse_cols(lines[i])
                 if cols and cols[0].lower() == args.name.lower():
+                    removed_email = cols[6] if len(cols) > 6 else ""
                     lines.pop(i)
                     removed = True
                     break
@@ -937,12 +1275,22 @@ def parse_args():
 
     mark_p = sub.add_parser("mark-sent")
     mark_p.add_argument("name")
-    mark_p.add_argument("--date", required=True)
-    mark_p.add_argument("--type", required=True, help="The entry's type without a suffix.")
-    mark_p.add_argument("--summary", required=True)
+    mark_p.add_argument("--capture", default=None,
+                        help="Find the entry by its capture marker (--date, --type and "
+                             "--summary are then not needed).")
+    mark_p.add_argument("--date", default=None)
+    mark_p.add_argument("--type", default=None, help="The entry's type without a suffix.")
+    mark_p.add_argument("--summary", default=None)
+    mark_p.add_argument("--sent-message-id", dest="sent_message_id", default=None,
+                        help="A Gmail message id to test against the entry's stored values "
+                             "(ignored for an entry with no stored address).")
+    mark_p.add_argument("--outcome", choices=("unchanged", "edited"), default="unchanged")
+    mark_p.add_argument("--screenshot", default=None,
+                        help="With the owner's typed line: record the file's sha256.")
     mark_p.add_argument("--undo", action="store_true",
                         help="Put an outbound entry back to plain (a send re-confirmed as "
                              "not sent).")
+    sub.add_parser("audit-sent")
 
     rem_p = sub.add_parser("remove")
     rem_p.add_argument("name")
@@ -989,7 +1337,8 @@ def main() -> None:
     # The name is escaped the way fmt_contact_row stores it, once, for every command, so
     # the row it writes and the row a later log or update looks up are the same text.
     # Every subcommand takes a positional name.
-    args.name = sanitize_cell(args.name)
+    if hasattr(args, "name"):
+        args.name = sanitize_cell(args.name)
 
     # Every command that reads networking.md and replaces it whole holds the lock from the
     # read to the save (Codex 11-27 1655.F1: add, update and remove ran without it, so a
@@ -1006,6 +1355,8 @@ def main() -> None:
     elif args.command == "mark-sent":
         with networking_lock(networking_path, args.dry_run):
             cmd_mark_sent(args, networking_path, args.dry_run)
+    elif args.command == "audit-sent":
+        cmd_audit_sent(networking_path)
     elif args.command == "remove":
         with networking_lock(networking_path, args.dry_run):
             cmd_remove(args, networking_path, args.dry_run)
