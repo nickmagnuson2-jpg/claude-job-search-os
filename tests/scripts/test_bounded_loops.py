@@ -47,10 +47,6 @@ ALLOWED: dict[tuple[str, str, int], str] = {
     ("tools/capacity_probe.py", "main", 0):
         "a sampling daemon by design: it runs until the operator stops it (SIGINT/SIGTERM) "
         "or a header mismatch returns; there is no finite count to bound it by",
-    ("tools/check_memory_frontmatter_write.py", "printf_text", 0):
-        "printf format reuse: each pass pops at least one argument when the format has "
-        "any conversion (n_args > 0), and the n_args == 0 case breaks on the first pass, "
-        "so it ends after at most len(args) passes",
     ("tools/check_replace_all_safety.py", "embedded_words", 0):
         "str.find scan; ends when find returns -1. The start offset is advanced past each "
         "hit inside the body (condition-bounded; a mutant that stops the advance hangs)",

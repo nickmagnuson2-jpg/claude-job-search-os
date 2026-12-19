@@ -43,12 +43,12 @@ def mem(tmp_path):
     return d
 
 
-def hook(payload: dict, mem: Path, cwd: str | None = None):
+def hook(payload: dict, mem: Path, cwd: str | None = None, timeout: int = 15):
     payload.setdefault("cwd", cwd or str(mem.parent))
     env = {**os.environ, "PYTHONPATH": str(TOOLS), "MEMORY_HOOK_DIR": str(mem),
            "MEMORY_HOOK_REPO": str(TOOLS.parent), "PYTHONIOENCODING": "utf-8"}
     p = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload),
-                       capture_output=True, text=True, env=env, timeout=60)
+                       capture_output=True, text=True, env=env, timeout=timeout)
     return p.returncode, p.stderr
 
 
@@ -657,6 +657,11 @@ def _printf():
     (["a\\tb\\\\c\\n"], "a\tb\\c\n"),
     (["plain"], "plain"),
     (["plain\\n", "extra"], "plain\n"),          # no %s: printed once, extra args ignored
+    # Two surplus args, so a loop that repeats the format once per argument (the line 349
+    # NEGATE_CMP mutant, once the loop is bounded) prints it twice and fails here.
+    (["plain\\n", "a", "b"], "plain\n"),
+    (["%s", "a", "b"], "ab"),                    # one conversion: a pass per argument
+    (["%s%s", "a", "b", "c"], "abc"),            # two conversions: two passes, padded
     (["%s"], ""),
 ])
 def test_printf_text_matches_the_shell(words, expected):
@@ -991,3 +996,271 @@ def test_a_parse_error_fails_closed(mem, monkeypatch):
         tool_name, tool_input, command, cwd = "Bash", {}, "echo hi", str(mem.parent)
     reasons = h.judge(P())
     assert reasons and "could not be parsed" in reasons[0], reasons
+
+
+# Regex fallback of script_writes (reached when the Python analysis cannot read the script:
+# the `print 'x'` line is a syntax error). Mutation survivors of the 2026-12-18 walk run.
+R = "x = open('{m}/feedback_widget_rule.md').read()\n"   # names the rule so the script is examined
+
+
+def _unreadable(mem, body):
+    return "python3 - <<'PY'\nprint 'x'\n" + body.format(m=mem) + "\nPY"
+
+
+@pytest.mark.parametrize("body,expected", [
+    (R + "open('/tmp/result-9c.md', 'w')", 0),
+    ("open('{m}/feedback_widget_rule.md', 'w')", 2),
+    (R + "out = '/tmp/result-9c.md'\nopen(out, 'w')", 0),
+    (R + "out = '/tmp/result-9c.md'\nopen(Path(out), 'w')", 0),
+    ("out = '{m}/feedback_widget_rule.md'\nopen(out, 'w')", 2),
+    (R + "out = '/tmp/result-9c.md'\nfor out in ['{m}/feedback_widget_rule.md']: pass\nopen(out, 'w')", 2),
+])
+def test_unreadable_script_write_targets_are_judged_by_literal_or_single_binding(mem, body, expected):
+    code, err = hook(bash(_unreadable(mem, body)), mem)
+    assert code == expected, err
+
+
+def test_printf_with_surplus_args_and_no_conversion_terminates_and_ignores_them(mem):
+    """A format with no %s prints once and ignores the arguments (the shell does). A loop
+    that waits for the arguments to run out never ends on it (walk mutation 2026-12-18:
+    the one timed-out mutant, printf_text's conversion count)."""
+    body = RULE.replace("widget", "fresh").replace("\n", "\\n")
+    surplus = f"printf '{body}' surplus-9c > {mem}/feedback_fresh_rule.md"
+    assert hook(bash(surplus), mem, timeout=10)[0] in (0, 2)   # a hang raises TimeoutExpired
+
+
+# ------------------------------------------------------------------ Q313 a: one copier table
+# A copier is judged by its destination, whatever the program (Codex 1.F1, Fable 2.F1: rsync
+# was left out of the into-the-folder check; repeats of 6.F2, 7.F1, 2.F1). The programs are
+# COPY_PROGRAMS, the table the walk also builds its CopyOps from.
+
+@pytest.mark.parametrize("cmd", [
+    "cp /tmp/a.md {m}/",
+    "mv /tmp/a.md {m}/",
+    "install -m 644 /tmp/a.md {m}/",
+    "ditto /tmp/a {m}/",
+    "rsync -a /tmp/src/ {m}/",
+    "rsync -a /tmp/src {m}",
+    "rsync -a --exclude x /tmp/src/ {m}/",
+    "rsync -a --delete /tmp/src/ {m}/",
+    "rsync -a /tmp/feedback_new_rule.md {m}/feedback_new_rule.md",
+    "scp /tmp/a.md {m}/",
+    "scp -P 22 /tmp/feedback_new_rule.md {m}/feedback_new_rule.md",
+    "ln -s /tmp/a.md {m}/feedback_new_rule.md",
+])
+def test_q313_every_copier_is_judged_by_its_destination(mem, cmd):
+    code, err = hook(bash(cmd.format(m=mem)), mem)
+    assert code == 2, err
+
+
+@pytest.mark.parametrize("cmd", [
+    "rsync -a {m}/ /tmp/backup/",
+    "rsync -a /tmp/src/ /tmp/dst/",
+    "rsync -a /tmp/src/ user@host:{m}/",
+    "scp {m}/feedback_widget_rule.md /tmp/",
+    "scp user@host:/tmp/a.md /tmp/",
+    "scp /tmp/a.md user@host:{m}/",
+    "ln -s {m}/feedback_widget_rule.md /tmp/link.md",
+])
+def test_q313_a_copier_to_elsewhere_still_passes(mem, cmd):
+    code, err = hook(bash(cmd.format(m=mem)), mem)
+    assert code == 0, err
+
+
+def test_q313_the_copier_table_is_the_one_the_hook_uses():
+    import check_memory_frontmatter_write as g
+    assert {"cp", "mv", "install", "rsync", "ditto", "scp", "ln"} <= g.COPY_PROGRAMS
+    assert not hasattr(g, "_COPIERS")
+
+
+# 2.F2: a destination the walk cannot resolve (a variable set in an earlier call) is judged
+# by what is copied: a rule file's name blocks, other names pass.
+@pytest.mark.parametrize("cmd,blocked", [
+    ('cp /tmp/feedback_x.md "$MEM/"', True),
+    ('rsync -a /tmp/feedback_x.md "$MEM/"', True),
+    ('cp /tmp/x.txt "$MEM/feedback_y.md"', True),
+    ('cp /tmp/notes.txt "$MEM/"', False),
+    ('cp feedback_x.md "$OUT/"', True),
+])
+def test_q313_2F2_an_unresolved_destination_is_judged_by_the_names(mem, cmd, blocked):
+    code, err = hook(bash(cmd), mem)
+    assert code == (2 if blocked else 0), err
+
+
+# 2.F10: a read-only script that writes to its own stdout or stderr names a rule file
+@pytest.mark.parametrize("script", [
+    "import sys\nt=open('{m}/feedback_widget_rule.md').read()\nsys.stdout.write(t)",
+    "import sys\nt=open('{m}/feedback_widget_rule.md').read()\nsys.stderr.write(t)",
+    "import yaml\nt=open('{m}/feedback_widget_rule.md').read()\nsys.stdout.write(t)",
+])
+def test_q313_2F10_writing_to_stdout_is_not_a_file_write(mem, script):
+    code, err = hook(bash("python3 - <<'PY'\n" + script.format(m=mem) + "\nPY"), mem)
+    assert code == 0, err
+
+
+def test_q313_2F10_a_file_write_beside_a_stdout_write_still_blocks(mem):
+    script = ("import sys\nt=open('{m}/feedback_widget_rule.md').read()\nsys.stdout.write(t)\n"
+              "open('{m}/feedback_widget_rule.md','w').write('x')").format(m=mem)
+    assert hook(bash("python3 - <<'PY'\n" + script + "\nPY"), mem)[0] == 2
+
+
+# ------------------------------------------------------------------ Q330 a: judge where each source lands
+# RULING Q330 a (2026-12-18): a copier is judged by where each source lands (the destination,
+# plus the source's base name when the destination is a directory), as the Python path does
+# for ancestors. Fable 124114357f F1, F2, F3, F4, F6 and Codex 1241148a5b F1.
+
+@pytest.mark.parametrize("cmd", [
+    "cp -r /tmp/backup/memory {p}/",
+    "cp -R /tmp/backup/memory/ {p}",
+    "rsync -a /tmp/backup/memory {p}/",
+    "ditto /tmp/backup/memory {p}",
+    "mv /tmp/backup/memory {p}/",
+    "scp -r /tmp/backup/memory {p}/",
+])
+def test_q330_F1_a_tree_copy_into_the_parent_lands_the_folder(mem, cmd):
+    code, err = hook(bash(cmd.format(p=mem.parent)), mem)
+    assert code == 2, err
+
+
+@pytest.mark.parametrize("cmd", [
+    "cp -r /tmp/backup/other {p}/",
+    "cp /tmp/notes.txt {p}/",
+    "rsync -a /tmp/backup/memory/ /tmp/dst/",
+    "cp -r /tmp/backup/memory /tmp/dst/",
+    "rsync -a /tmp/backup/memory/ {p}/",
+])
+def test_q330_F1_a_copy_whose_source_does_not_land_in_the_folder_passes(mem, cmd):
+    code, err = hook(bash(cmd.format(p=mem.parent)), mem)
+    assert code == 0, err
+
+
+@pytest.mark.parametrize("cmd", [
+    "find /tmp/backup -name 'feedback_*.md' -exec cp {{}} {m}/ \\;",
+    "find /tmp/backup -type f -execdir cp {{}} {m}/ \\;",
+    "find /tmp/backup -name '*.md' -exec cp -t {m} {{}} +",
+    "find /tmp/backup -name '*.md' -exec mv {{}} {m}/feedback_new_rule.md \\;",
+    "find /tmp/backup -name '*.md' -exec rsync -a {{}} {m}/ \\;",
+])
+def test_q330_F2_a_copier_run_by_find_exec_is_judged(mem, cmd):
+    code, err = hook(bash(cmd.format(m=mem)), mem)
+    assert code == 2, err
+
+
+@pytest.mark.parametrize("cmd", [
+    "find {m} -name 'feedback_*.md' -exec cp {{}} /tmp/ \\;",
+    "find {m} -name '*.md' -exec grep -l widget {{}} \\;",
+    "find /tmp/backup -name '*.md' -exec cp {{}} /tmp/dst/ \\;",
+])
+def test_q330_F2_find_exec_elsewhere_passes(mem, cmd):
+    code, err = hook(bash(cmd.format(m=mem)), mem)
+    assert code == 0, err
+
+
+@pytest.mark.parametrize("cmd", [
+    "cp {m}/feedback_widget_rule.md /tmp/$(date +%F)-feedback_x.md",
+    'cp {m}/feedback_widget_rule.md "$(mktemp -d)/"',
+    "cp {m}/feedback_widget_rule.md `mktemp -d`/",
+])
+def test_q330_F3_a_copy_out_to_a_substitution_destination_passes(mem, cmd):
+    code, err = hook(bash(cmd.format(m=mem)), mem)
+    assert code == 0, err
+
+
+@pytest.mark.parametrize("cmd", [
+    "cp /tmp/x.md {m}/$(date +%F)-feedback_x.md",
+    'cp /tmp/feedback_x.md "$MEM/"',
+])
+def test_q330_F3_a_substitution_destination_in_the_folder_still_blocks(mem, cmd):
+    code, err = hook(bash(cmd.format(m=mem)), mem)
+    assert code == 2, err
+
+
+def test_q330_F4_inline_python_copy_of_a_rule_name_into_the_folder_blocks(mem):
+    for call in ("shutil.copy('/tmp/feedback_x.md', '{m}/')",
+                 "shutil.copytree('/tmp/feedback_x.md', '{m}', dirs_exist_ok=True)"):
+        script = "import shutil; " + call.format(m=mem)
+        code, err = hook(bash(f"python3 -c \"{script}\""), mem)
+        assert code == 2, (call, err)
+
+
+def test_q330_F4_inline_python_copy_of_another_name_passes(mem):
+    script = f"import shutil; shutil.copy('/tmp/notes.txt', '/tmp/dst/')"
+    assert hook(bash(f"python3 -c \"{script}\""), mem)[0] == 0
+
+
+@pytest.mark.parametrize("cmd,blocked", [
+    ('cd "$MEM" && cp "$BACKUP/feedback_y.md" .', True),
+    ('cd "$MEM" && cp "$BACKUP/feedback_y.md" ./', True),
+    ('cd "$MEM" && cp /tmp/notes.txt .', False),
+])
+def test_q330_F6_a_rule_named_source_after_an_unresolved_cd(mem, cmd, blocked):
+    code, err = hook(bash(cmd), mem)
+    assert code == (2 if blocked else 0), err
+
+
+# Mutation survivors of 4c88f9fb (lines 890-891): the host:path skip is for rsync and scp only.
+# From inside the folder, `host:feedback_x.md` is a local file name for every other copier.
+@pytest.mark.parametrize("cmd,blocked", [
+    ("scp /tmp/a.md host:feedback_x.md", False),
+    ("rsync -a /tmp/a.md host:feedback_x.md", False),
+    ("cp /tmp/a.md host:feedback_x.md", True),
+    ("mv /tmp/a.md host:feedback_x.md", True),
+    ("rsync -a /tmp/a.md ./feedback_x.md", True),
+    ("scp /tmp/a.md ./feedback_x.md", True),
+])
+def test_q330_the_host_path_skip_is_for_rsync_and_scp_only(mem, cmd, blocked):
+    code, err = hook(bash(cmd), mem, cwd=str(mem))
+    assert code == (2 if blocked else 0), err
+
+
+# Codex 1241148a5b F1 (P0): perl's open + print/syswrite writes a named rule file.
+@pytest.mark.parametrize("code", [
+    "open(F, '>', '{m}/feedback_x.md'); print F 'x';",
+    "open(F, '>', '{m}/feedback_x.md'); syswrite F, 'x';",
+    "open my $fh, '>', '{m}/feedback_x.md'; print $fh 'x';",
+    "open(F, \\\">{m}/feedback_x.md\\\"); print F 'x';",
+    "open(F, '>>', '{m}/feedback_x.md'); print F 'x';",
+    "open(F, '+<', '{m}/feedback_x.md'); print F 'x';",
+    "$p = '{m}/feedback_x.md'; open(F, '>', $p); print F 'x';",
+])
+def test_q330_perl_open_for_output_onto_a_rule_file_blocks(mem, code):
+    rc, err = hook(bash('perl -e "' + code.format(m=mem) + '"'), mem)
+    assert rc == 2, err
+
+
+@pytest.mark.parametrize("code", [
+    "open(I, '<', '{m}/feedback_widget_rule.md'); open(O, '>', '/tmp/out.txt'); print O 'x';",
+    "open(F, '<', '{m}/feedback_widget_rule.md'); print <F>;",
+])
+def test_q330_perl_read_of_a_rule_file_and_write_elsewhere_passes(mem, code):
+    rc, err = hook(bash('perl -e "' + code.format(m=mem) + '"'), mem)
+    assert rc == 0, err
+
+
+def test_q330_F3_a_variable_holding_a_temp_folder_is_elsewhere(mem):
+    cmd = f'D=$(mktemp -d); cp {mem}/feedback_widget_rule.md "$D/"'
+    assert hook(bash(cmd), mem)[0] == 0
+
+
+@pytest.mark.parametrize("cmd,blocked", [
+    ("echo -exec cp /tmp/a.md {m}/ ';'", False),
+    ("find /tmp/backup -exec ; -name x", False),
+    ("find /tmp/backup -exec \\; -exec cp /tmp/a.md {m}/ \\;", True),
+])
+def test_q330_only_find_runs_exec_segments(mem, cmd, blocked):
+    code, err = hook(bash(cmd.format(m=mem)), mem)
+    assert code == (2 if blocked else 0), err
+
+
+# ------------------------------------------------------------------ nested shell inherits the parent's variables
+# Guard mutation at 96b7552c: forcing `if _parent is not None:` false in bash_actions survived.
+# The merge feeds the nested call's own `env`, which expands the interpreter's ARGUMENTS
+# (arg_hits). Here the folder reaches the inner script only through the parent's variable,
+# and the script spells no rule file name, so arg_hits is the only thing that can see it.
+
+def test_a_nested_shells_script_argument_expands_the_parents_variable(mem):
+    inner = ("python3 -c 'import sys, os; "
+             "open(os.path.join(sys.argv[1], \"x\" + \".md\"), \"w\").write(\"1\")' \"$M\"")
+    cmd = f"M={mem}\nbash <<'EOF'\n{inner}\nEOF"
+    code, err = hook(bash(cmd), mem)
+    assert code == 2, err
