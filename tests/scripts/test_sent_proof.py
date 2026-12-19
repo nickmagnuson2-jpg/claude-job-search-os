@@ -274,3 +274,45 @@ def test_sent_recorded_only_on_recognized_proof(repo, monkeypatch, kind, input_,
                      stdin=owner_line() if input_ == "piped" else None)
     assert has_outbound(repo) is proven
     assert ("sent-proof" in networking_text(repo)) is proven
+
+
+# ---- Round 16 findings 3270.F6 and 3269.F4 (page v633 648acc6a) ----------------------------
+
+def test_a_no_match_on_a_stored_address_falls_to_the_owner_line_in_the_same_call(repo, monkeypatch):
+    """3270.F6: with a terminal, a Gmail no_match opens the owner prompt in the same record_sent
+    call; the right line proves the entry (proof owner), no line leaves send_unconfirmed no_match."""
+    from sent_support import logged_entry
+    cid, entry, _ = logged_entry(repo, monkeypatch)
+    none = FakeGmail([gmail_message("mx", "other@example.com")])
+    res = nwmod.record_sent("Jane Doe", entry, repo_root=repo, service=none, tty=FakeTty("no"))
+    assert res["code"] == "send_unconfirmed" and res["reason"] == "no_match"
+    assert not has_outbound(repo)
+    tty = FakeTty(f"SENT Jane Doe {TODAY}")
+    res = nwmod.record_sent("Jane Doe", entry, repo_root=repo, service=none, tty=tty)
+    assert res["status"] == "ok" and res["proof"] == "owner" and has_outbound(repo)
+
+
+def test_confirm_takes_sent_message_id_and_no_message_id_spelling(repo):
+    """3269.F4: the flag is --sent-message-id on confirm and on mark-sent; --message-id is
+    not a flag of either (argparse: unrecognized arguments)."""
+    from sent_support import run_tool
+    import subprocess
+    import sys as _sys
+    from sent_support import TOOLS_DIR as T
+    def run(script, *argv):
+        r = subprocess.run([_sys.executable, str(T / script), *argv], capture_output=True,
+                           text=True, encoding="utf-8", env={**__import__("os").environ,
+                           "DRAFT_CAPTURE_DIR": str(repo / "captures"), "PYTHONIOENCODING": "utf-8"},
+                           start_new_session=True, input="")
+        return r.stdout + r.stderr
+    assert "unrecognized arguments" not in run("draft_capture.py", "confirm", "ID", "edited",
+                                              "--sent-message-id", "m1")
+    assert "unrecognized arguments: --message-id" in run("draft_capture.py", "confirm", "ID",
+                                                        "edited", "--message-id", "m1")
+    assert "unrecognized arguments" not in run("networking_write.py", "--repo-root", str(repo),
+                                              "mark-sent", "Jane Doe", "--capture", "x",
+                                              "--sent-message-id", "m1")
+    assert "--message-id" in run("networking_write.py", "--repo-root", str(repo), "mark-sent",
+                                 "Jane Doe", "--capture", "x", "--message-id", "m1") \
+        and "unrecognized" in run("networking_write.py", "--repo-root", str(repo), "mark-sent",
+                                  "Jane Doe", "--capture", "x", "--message-id", "m1")

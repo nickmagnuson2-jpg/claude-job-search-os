@@ -394,3 +394,17 @@ def test_the_one_function_decides_which_email_changes_ask():
     assert not asks("", "b@example.com") and not asks("—", "b@example.com") \
         and not asks("-", "b@example.com") and not asks("", "") \
         and not asks("a@example.com", " A@EXAMPLE.com ")
+
+
+def test_a_cell_holding_non_address_text_counts_as_held_and_asks(repo):
+    """3270.F7: a cell that is neither blank, the dash nor an address (for example TBD) is a
+    held value, so changing it asks for the line; only blank, the em dash and the dash do not."""
+    def asks(old, new):
+        try:
+            nwmod.confirm_email_change("Jane Doe", old, new)
+            return False
+        except SystemExit:
+            return True
+    assert asks("TBD", "new@example.com") and asks("n/a", "new@example.com")
+    assert not asks("", "new@example.com") and not asks("—", "new@example.com") \
+        and not asks("-", "new@example.com")
