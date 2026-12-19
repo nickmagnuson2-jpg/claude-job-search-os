@@ -419,8 +419,7 @@ def _find_exec_commands(words: list[str]) -> list[list[str]]:
             j = i + 1
             while j < len(words) and words[j] not in (";", "\\;", "+"):
                 j += 1
-            if j > i + 1:
-                out.append(words[i + 1:j])
+            out.append(words[i + 1:j])           # an empty one runs nothing
             i = j
         i += 1
     return out
@@ -962,10 +961,7 @@ def bash_actions(command: str, cwd: str, scope, names_scope, folder=None,
                     out.append(Action(d, f"blocked:{prog} of a {what} file to a destination "
                                       "the hook cannot resolve"))
                     break                                     # one report per copy
-                elif unknown and not os.path.isabs(d) and (
-                        scope_name.match(os.path.basename(d))
-                        or (d == op.dest and any(scope_name.match(os.path.basename(
-                            s.rstrip("/"))) for s in op.sources))):
+                elif unknown and not os.path.isabs(d) and scope_name.match(os.path.basename(d)):
                     out.append(Action(d, f"blocked:{prog} to {what} file after a cd the "
                                       "hook cannot resolve"))
                 elif scope(nd) or into_dir:

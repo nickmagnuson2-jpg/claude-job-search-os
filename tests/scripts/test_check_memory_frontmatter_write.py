@@ -1235,3 +1235,13 @@ def test_q330_perl_read_of_a_rule_file_and_write_elsewhere_passes(mem, code):
 def test_q330_F3_a_variable_holding_a_temp_folder_is_elsewhere(mem):
     cmd = f'D=$(mktemp -d); cp {mem}/feedback_widget_rule.md "$D/"'
     assert hook(bash(cmd), mem)[0] == 0
+
+
+@pytest.mark.parametrize("cmd,blocked", [
+    ("echo -exec cp /tmp/a.md {m}/ ';'", False),
+    ("find /tmp/backup -exec ; -name x", False),
+    ("find /tmp/backup -exec \\; -exec cp /tmp/a.md {m}/ \\;", True),
+])
+def test_q330_only_find_runs_exec_segments(mem, cmd, blocked):
+    code, err = hook(bash(cmd.format(m=mem)), mem)
+    assert code == (2 if blocked else 0), err
