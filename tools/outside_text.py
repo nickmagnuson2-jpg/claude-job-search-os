@@ -13,9 +13,12 @@ Two separate jobs, and they must not be confused:
    old name, so its importers work unchanged.
 
 2. **Handing text to a command** (`by_file`, `write_value`): the ONE pass-by-file form.
-   The value is written to a file (by a skill with the Write tool, or by Python with
-   `write_value`) and the command reads it as `"$(cat -- <path>)"` inside double quotes
-   (in a template: exactly `"$(cat -- <file:NAME>)"`). The text of a command
+   The value is written to a file by `write_value`, which picks the file's name itself
+   inside its one fixed folder (VALUE_DIR) and returns the path (RULING Q288 a), and the
+   command reads it as `"$(cat -- <path>)"` inside double quotes (in a template: exactly
+   `"$(cat -- <file:NAME>)"`). The run-time check (`file_form_refusals`, used by the
+   PreToolUse hook tools/check_file_form_path.py) refuses a filled form whose PATH
+   write_value did not make. The text of a command
    substitution inside double quotes is not parsed again by bash or zsh, so `$(`,
    backticks, quotes, newlines and end-marker lines in the file stay data.
    **Shell safety comes from this form, never from the sanitizer**: a cleaned value
@@ -141,24 +144,142 @@ def sanitize_body(raw_body: str, max_chars: int = MAX_BODY_CHARS, source: str = 
 def by_file(path: str | Path) -> str:
     """`$(cat -- <quoted path>)`, to place INSIDE double quotes in a command. `--` ends cat's
     options, and a path starting with "-" gets "./" in front, since `cat -- -` still reads
-    stdin."""
+    stdin.
+
+    The PreToolUse hook check_file_form_path passes the result only when `path` is a path
+    write_value returned (is_write_value_path). Any other path is refused at run time: a
+    path that needs quoting (a space, a quote) comes back shlex-quoted, and a quoted PATH
+    word is refused like any other cat-bearing body (3113.F5); a plain path outside
+    VALUE_DIR is refused as not made by write_value (RULING Q288 a)."""
     p = str(path)
     if p.startswith("-"):
         p = "./" + p
     return f"$(cat -- {shlex.quote(p)})"
 
 
-def write_value(text: str, path: str | Path) -> Path:
-    """Write the exact text (UTF-8, no newline translation) for a command to read by
-    by_file. Refuses an empty path and a NUL byte (a command argument cannot hold one)."""
-    if not str(path).strip():
-        raise ValueError("write_value: empty path")
+# RULING Q288 a (2026-12-17): write_value makes the file itself, with a generated name
+# inside this one fixed folder, and returns the path; callers use that path. How "write_value
+# made it" is checked (is_write_value_path), as text, with no file-system access: the PATH is
+# exactly str(VALUE_DIR) + "/v-" + 32 lowercase hex digits + ".txt", and str(VALUE_DIR) is
+# absolute and holds only SAFE_PATH characters. If the home folder's path holds any other
+# character, write_value refuses and no PATH passes (fail closed).
+VALUE_DIR = Path.home() / ".cache" / "outside-text"
+SAFE_PATH = re.compile(r"[A-Za-z0-9._/-]*")
+_MADE_NAME = r"v-[0-9a-f]{32}\.txt"
+
+
+def _value_dir_ok(folder: str) -> bool:
+    return folder.startswith("/") and bool(SAFE_PATH.fullmatch(folder)) and "/../" not in folder + "/"
+
+
+def is_write_value_path(path: str) -> bool:
+    """True when `path` is a name write_value generates, inside VALUE_DIR (see above)."""
+    folder = str(VALUE_DIR)
+    return _value_dir_ok(folder) and re.fullmatch(re.escape(folder) + "/" + _MADE_NAME, path) is not None
+
+
+def write_value(text: str) -> Path:
+    """Write the exact text (UTF-8, no newline translation) to a new file with a generated
+    name in VALUE_DIR and return its path, for a command to read by by_file. The folder is
+    made private (0700) and the file is created new (0600, never an existing file or link).
+    Refuses a NUL byte (a command argument cannot hold one), a VALUE_DIR whose path holds a
+    character outside SAFE_PATH, and a VALUE_DIR that is a symbolic link."""
+    import os
+    import secrets
     if "\x00" in text:
         raise ValueError("write_value: a NUL byte cannot be passed to a command")
-    p = Path(path)
-    with open(p, "w", encoding="utf-8", newline="") as f:
+    folder = Path(VALUE_DIR)
+    if not _value_dir_ok(str(folder)):
+        raise ValueError(f"write_value: folder path {str(folder)!r} holds a character outside SAFE_PATH")
+    if folder.is_symlink():
+        raise ValueError(f"write_value: folder {str(folder)!r} is a symbolic link")
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(folder, 0o700)
+    p = folder / f"v-{secrets.token_hex(16)}.txt"
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
         f.write(text)
     return p
+
+
+# ── 2b. The run-time file-form check (S16 wave 1) ─────────────────────────────
+# Judged on the reader in tools/shell_tokens.py (read, running_substitutions), never on
+# command text. RULING Q287 d: every command the reader returns Unreadable is refused.
+# G21 (RULING Q271 c), with RULING Q289 b's narrowing, puts each running substitution at any
+# depth (a $( ) body in a word, a ${NAME op word} word, an unquoted heredoc body, or a nested
+# program the reader reads) in one class:
+#   1. accepted form: the body is exactly one simple command `cat -- PATH` (or `cat --`):
+#      program word at index 0 whose value's basename is cat, then the separate word --,
+#      then at most one word that is unquoted (raw == value) and is_write_value_path; no
+#      redirection, heredoc, assignment or substitution. Pass. If only PATH fails, the
+#      refusal is path_not_from_write_value (RULING Q288 a).
+#   2. cat-bearing: any simple command in the body, at any depth, holds a literal word whose
+#      basename is cat with a later literal word equal to -- (a separate word, never a
+#      substring, 3186.F5; basename compare, 3186.F10). Refused.
+#   3. every other body, including a non-literal program word followed by -- (RULING Q289 b,
+#      `$($P -- a)`): passes, as before this check existed.
+REASON_UNREADABLE = "unreadable"
+REASON_CAT = "cat_bearing"
+REASON_NOT_MADE = "path_not_from_write_value"
+
+
+@dataclass(frozen=True)
+class FormRefusal:
+    reason: str        # unreadable | cat_bearing | path_not_from_write_value
+    offset: int        # offset in the command: the construct, or the $( of the body
+    detail: str        # the construct name, or the body's source text
+
+
+def _is_cat(w) -> bool:
+    return w.literal and w.value.rsplit("/", 1)[-1] == "cat"
+
+
+def _cat_dashdash(c) -> bool:
+    seen_cat = False
+    for w in c.words:
+        if seen_cat and w.literal and w.value == "--":
+            return True
+        seen_cat = seen_cat or _is_cat(w)
+    return False
+
+
+def _accepted_shape(sub) -> tuple[bool, bool]:
+    """(the body has class 1's shape, its PATH is write_value-made or absent)."""
+    if len(sub.commands) != 1:
+        return False, False
+    c = sub.commands[0]
+    w = c.words
+    if (c.kind != "simple" or c.redirects or c.heredocs or c.nested is not None
+            or c.program_index != 0 or not 2 <= len(w) <= 3 or any(x.subs for x in w)
+            or not _is_cat(w[0]) or not (w[1].literal and w[1].raw == "--")):
+        return False, False
+    if len(w) == 2:
+        return True, True
+    path = w[2]
+    if not (path.literal and path.raw == path.value):
+        return False, False
+    return True, is_write_value_path(path.value)
+
+
+def file_form_refusals(command: str) -> list[FormRefusal]:
+    """Every refusal of `command` by the run-time file-form check, in source order; [] passes.
+    An Unreadable command gives one refusal naming the construct and its offset."""
+    import shell_tokens  # here, so the template check imports no shell parser
+    reading = shell_tokens.read(command)
+    if isinstance(reading, shell_tokens.Unreadable):
+        return [FormRefusal(REASON_UNREADABLE, reading.offset, reading.construct)]
+    out: list[FormRefusal] = []
+    for sub in shell_tokens.running_substitutions(reading):
+        body = command[sub.span[0]:sub.span[1]]
+        shape, made = _accepted_shape(sub)
+        if shape:
+            if not made:
+                out.append(FormRefusal(REASON_NOT_MADE, sub.span[0], body))
+            continue
+        inner = shell_tokens.Reading(command, sub.commands, [])
+        if any(_cat_dashdash(c) for c in shell_tokens.iter_commands(inner) if c.kind == "simple"):
+            out.append(FormRefusal(REASON_CAT, sub.span[0], body))
+    return sorted(out, key=lambda r: r.offset)
 
 
 # ── 3. The template check ─────────────────────────────────────────────────────
