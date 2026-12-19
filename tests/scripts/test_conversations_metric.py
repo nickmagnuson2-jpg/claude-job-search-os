@@ -56,9 +56,27 @@ class TestUnreadableSourcesAreNullNotZero:
         assert r["counts"] is None, "must be null, never 0"
 
     def test_missing_outreach_file_yields_null_counts(self, tmp_path):
+        (tmp_path / "networking.md").write_text("", encoding="utf-8")
         r = cm.count_outreach(tmp_path / "nope.md", date(2026, 9, 1))
         assert r["readable"] is False
         assert r["counts"] is None, "must be null, never 0"
+        assert r["missing"] == str(tmp_path / "nope.md")
+
+    def test_missing_networking_file_yields_null_outreach_counts(self, tmp_path):
+        """A send logged only in networking.md counts (Q281 a), so without that file the
+        count is a floor and is reported as null."""
+        f = tmp_path / "outreach-log.md"
+        f.write_text("| 2026-08-30 | c | email | A | B | s | Sent |\n", encoding="utf-8")
+        r = cm.count_outreach(f, date(2026, 9, 1))
+        assert r["readable"] is False and r["counts"] is None
+        assert r["missing"] == str(tmp_path / "networking.md")
+
+    def test_unreadable_networking_file_yields_null_outreach_counts(self, tmp_path):
+        f = tmp_path / "outreach-log.md"
+        f.write_text("", encoding="utf-8")
+        (tmp_path / "networking.md").mkdir()
+        r = cm.count_outreach(f, date(2026, 9, 1))
+        assert r["readable"] is False and r["counts"] is None
 
     def test_incomplete_run_reports_complete_false(self, tmp_path):
         out = subprocess.run(
@@ -184,6 +202,7 @@ class TestCountOutreachOnFixtures:
     def _log(self, tmp_path, rows):
         f = tmp_path / "outreach-log.md"
         f.write_text(self.HEAD + rows, encoding="utf-8")
+        (tmp_path / "networking.md").write_text("", encoding="utf-8")
         return f
 
     def test_sent_row_counted(self, tmp_path):
@@ -219,6 +238,27 @@ class TestCountOutreachOnFixtures:
             "| 2026-08-10 | c | email | A | B | s | Sent |\n"
             "| 2026-06-20 | c | email | A | B | s | Sent |\n")
         assert cm.count_outreach(f, self.TODAY)["counts"] == {"7d": 1, "30d": 2, "90d": 3}
+
+
+class TestNetworkingSendsCount:
+    """Q281 a (2026-12-17): a thread reply or a text logged only in networking.md is a send."""
+    TODAY = date(2026, 9, 1)
+
+    def test_networking_only_send_counts_and_a_plain_entry_does_not(self, tmp_path):
+        f = tmp_path / "outreach-log.md"
+        f.write_text("| 2026-08-30 | c | email | Ann Lo | B | s | Sent |\n", encoding="utf-8")
+        (tmp_path / "networking.md").write_text(
+            "## Interaction Log\n### Ann Lo — B\n#### 2026-08-30 | email (outbound) | s\n"
+            "#### 2026-08-31 | text (outbound) | t\n#### 2026-08-31 | email | draft\n",
+            encoding="utf-8")
+        assert cm.count_outreach(f, self.TODAY)["counts"]["7d"] == 2
+
+    def test_an_explicit_networking_path_is_read(self, tmp_path):
+        f = tmp_path / "outreach-log.md"
+        f.write_text("", encoding="utf-8")
+        n = tmp_path / "other.md"
+        n.write_text("### Ann Lo\n#### 2026-08-31 | text (outbound) | t\n", encoding="utf-8")
+        assert cm.count_outreach(f, self.TODAY, n)["counts"]["7d"] == 1
 
 
 class TestMetaTypesAreSilent:
@@ -282,12 +322,14 @@ class TestOutreachMalformedRows:
             "| --- | --- | --- | --- | --- | --- | --- |\n")
 
     def test_unparseable_date_row_skipped(self, tmp_path):
+        (tmp_path / "networking.md").write_text("", encoding="utf-8")
         f = tmp_path / "outreach-log.md"
         f.write_text(self.HEAD + "| not-a-date | c | email | A | B | s | Sent |\n",
                      encoding="utf-8")
         assert cm.count_outreach(f, self.TODAY)["counts"]["90d"] == 0
 
     def test_prose_line_between_rows_skipped(self, tmp_path):
+        (tmp_path / "networking.md").write_text("", encoding="utf-8")
         f = tmp_path / "outreach-log.md"
         f.write_text(self.HEAD + "some prose\n"
                      "| 2026-08-30 | c | email | A | B | s | Sent |\n", encoding="utf-8")

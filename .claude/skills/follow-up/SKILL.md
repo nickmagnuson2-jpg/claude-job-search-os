@@ -472,8 +472,10 @@ Log it PLAIN, linked to the draft's capture id (the `Draft captured as <id>` lin
 PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "<Name>" \
   --date YYYY-MM-DD --type <email|linkedin> --summary "Follow-up #N — <1-line summary>" \
   --content "<full message text>" --followup "<next action, or omit for a final attempt>" \
-  --direction none --capture <capture-id> --no-todo
+  --direction none --capture <capture-id> --artifact [none | <type>:<ref>] --no-todo
 ```
+
+`--artifact` is the Brief record line's `artifact` key: `none` when nothing rode along, otherwise a type (`cv`, `page`, `demo`, `deck`, `takehome`, `note`, ...; `tools/artifact_vocab.py`) and a ref, e.g. `cv:output/acme/102626-<cv_stem>.pdf` or `page:output/acme/BUILD-LOG.md`.
 
 `--no-todo` because item 2 below handles the to-do. When the user says what happened to the draft, run the confirm line `open_draft.py` printed (`draft_capture.py confirm <capture-id> unchanged|edited|not-sent`). `unchanged` or `edited` marks this entry `(outbound)`, which is what counts it as a send and closes the contact's open reply; `not-sent` leaves it plain. If confirm errors (`entry_not_found`, `ambiguous_entry`, `direction_conflict`), nothing was recorded: show the user the message and never mark the entry by hand.
 
@@ -490,22 +492,12 @@ If `open_draft.py` printed `WARNING: draft was NOT captured`, there is no captur
 - **Due:** Next follow-up date per the sequence cadence
 - **Notes:** `Follow-up #N sent [date]`
 
-**3. Append to `data/outreach-log.md`:**
-
-Write the row with the one row writer (never by hand: it validates the status and the Artifact cell, inserts in date order, and writes atomically):
-
-```bash
-PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --append --date [YYYY-MM-DD] --skill follow-up \
-  --channel [channel] --recipient "[Name]" --company "[Company]" \
-  --summary "[subject line or 1-line summary]" --status Drafted --artifact [none | <type>:<ref>]
-```
-
-`--artifact` is the Brief record line's `artifact` key: `none` when nothing rode along, otherwise a type (`cv`, `page`, `demo`, `deck`, `takehome`, `note`, ...; `tools/artifact_vocab.py`) and a ref, e.g. `cv:output/acme/102626-<cv_stem>.pdf` or `page:output/acme/BUILD-LOG.md`. The writer prints `pointer: data/outreach-log.md:<line>`; for a build, that pointer is the BUILD-LOG's `sent:` line (`framework/artifact-workflow.md` step 7).
+**3. The `data/outreach-log.md` row:** written once by `draft_capture.py confirm` when the send is confirmed, from the networking entry above and the contact's roster name and company (owner ruling Q280 a, 2026-12-17). Do not append a row here. The confirm output carries `outreach_row.pointer` (`data/outreach-log.md:<line>`); for a build, that pointer is the BUILD-LOG's `sent:` line (`framework/artifact-workflow.md` step 7). If confirm exits 1 saying the row was not written, run the `draft_capture.py outreach-row <capture-id>` line it prints.
 
 Confirm:
 ```
 Logged to networking.md. Follow-up to-do updated — next check-in due [date].
-Outreach log updated → data/outreach-log.md
+Outreach-log row: written when the send is confirmed.
 ```
 
 ## Edge Cases

@@ -44,9 +44,9 @@ NETWORKING = """\
 OUTREACH = """\
 # Outreach Log
 
-| Date | Skill | Channel | Recipient | Company | Subject / Summary | Status |
-| --- | --- | --- | --- | --- | --- | --- |
-| 2026-06-18 | follow-up | email | Jane Doe | Acme Corp | Re: intro | Sent |
+| Date | Skill | Channel | Recipient | Company | Subject / Summary | Status | Artifact |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 2026-06-18 | follow-up | email | Jane Doe | Acme Corp | Re: intro | Sent | none |
 """
 
 DRAFT = "TO: jane@example.com\nSUBJECT: Re: intro\nBODY:\nHi Jane,\n\nThanks for the note.\n\nNick\n"
@@ -83,7 +83,8 @@ def log_reply(tmp_path, summary="Jane replied", date="2026-06-19", *extra):
 
 def log_draft(tmp_path, cid, direction="none", summary=SUMMARY, date="2026-06-20"):
     return nw(tmp_path, "log", "Jane Doe", "--date", date, "--type", "email",
-              "--summary", summary, "--direction", direction, "--capture", cid, "--no-todo")
+              "--summary", summary, "--direction", direction, "--capture", cid, "--no-todo",
+              "--artifact", "none")
 
 
 def text(tmp_path):
@@ -179,10 +180,12 @@ def test_dry_run_checks_the_capture_and_writes_nothing(tmp_path):
     cid = dc.capture(DRAFT)
     before = text(tmp_path)
     r, c = nw(tmp_path, "--dry-run", "log", "Jane Doe", "--date", "2026-06-20", "--type",
-              "email", "--summary", SUMMARY, "--direction", "none", "--capture", "nope-id")
+              "email", "--summary", SUMMARY, "--direction", "none", "--capture", "nope-id",
+              "--artifact", "none")
     assert c != 0 and r["code"] == "capture_not_found", r
     r, c = nw(tmp_path, "--dry-run", "log", "Jane Doe", "--date", "2026-06-20", "--type",
-              "email", "--summary", SUMMARY, "--direction", "none", "--capture", cid)
+              "email", "--summary", SUMMARY, "--direction", "none", "--capture", cid,
+              "--artifact", "none")
     assert c == 0, r
     assert text(tmp_path) == before and "networking" not in dc.read_meta(cid)
 
@@ -196,6 +199,7 @@ def test_previews_refuse_an_already_linked_capture(tmp_path, mode):
     extra = () if mode else ("--check",)
     r, c = nw(tmp_path, *mode, "log", "Jane Doe", "--date", "2026-06-21", "--type", "email",
               "--summary", "again", "--direction", "none", "--capture", cid, "--no-todo",
+              "--artifact", "none",
               *extra)
     assert c != 0 and r["code"] == "capture_already_linked", r
     assert text(tmp_path) == before

@@ -46,6 +46,25 @@ USAGE
     PYTHONIOENCODING=utf-8 python3 tools/draft_capture.py confirm <id> not-sent
     PYTHONIOENCODING=utf-8 python3 tools/draft_capture.py cv output/<slug>/MMDDYY-<cv_stem>.content.yaml
 
+THE OUTREACH-LOG ROW IS WRITTEN HERE, ONCE (2026-12-17, owner ruling Q280 a). A confirmed send of
+an email linked to its networking entry writes one data/outreach-log.md row through
+outreach_status.append_row, the one row writer: the entry's date, the capture's skill, the
+entry's type as channel, the roster name and that contact's roster company (`—` when blank),
+the subject (or the entry summary), Status `Sent`, and the Artifact cell `log --capture
+--artifact` stored on the link. The roster name and company are read by networking_write.py
+when it makes the link. The row goes through `outreach_status.py --append` as a subprocess, as
+the networking entry goes through `networking_write.py mark-sent`: each file keeps its one
+writer, and this module (which a guard library imports) imports neither. It is written when the capture is BOTH sent and linked: at
+`confirm` when the entry was logged first, or at `networking_write.py log --capture` when the
+send was confirmed first (the /draft-email multi-round order). The drafting skills no longer
+append a row of their own: that second step was the one skipped (some confirmed sends) or
+written as Sent before any send (workstream record). Every check the
+row needs runs before anything is written; a write that still fails after the send is
+recorded is reported (exit 1), and `outreach-row <id>` writes it. A link made before this
+date carries no artifact, and its send already has a skill-appended row, so it writes none.
+
+    PYTHONIOENCODING=utf-8 python3 tools/draft_capture.py outreach-row <id>
+
 A REVISED EMAIL IS NOT RECORDED AS SENT UNTIL ITS EDITS ARE LEARNED FROM (2026-10-22). An email
 is revised when the sent text differs from the draft, or when earlier drafts to the same
 recipient and subject were replaced the same day (the edits the user asked for in chat before
@@ -382,6 +401,118 @@ def _mark_networking(link: dict, undo: bool) -> bool:
     return out.get("changed") is True
 
 
+OUTREACH_LOG = "data/outreach-log.md"
+ROW_STATUS = "Sent"
+NO_SKILL = "unrecorded"
+# Cell order of a row, each passed to outreach_status.py --append as the flag of that name.
+ROW_FIELDS = ("date", "skill", "channel", "recipient", "company", "summary", "status",
+              "artifact")
+
+
+def outreach_row_values(meta: dict) -> dict | None:
+    """The outreach-log row this capture's send writes, or None when it writes none: not an
+    email, not sent, not linked, or linked before 2026-12-17 (no artifact on the link)."""
+    link = meta.get("networking")
+    if (meta.get("kind") != "email" or meta.get("status") not in SENT_OUTCOMES
+            or not link or "artifact" not in link):
+        return None
+    return {"date": link["date"], "skill": meta.get("skill") or NO_SKILL,
+            "channel": link["type"], "recipient": link.get("recipient") or link["name"],
+            "company": link.get("company") or "—",
+            "summary": meta.get("subject") or link["summary"],
+            "status": ROW_STATUS, "artifact": link["artifact"]}
+
+
+def _append(link: dict, values: dict, check: bool) -> dict:
+    """Run outreach_status.py --append (with --check: validate only). Raises CaptureError
+    with the writer's reason when it refuses."""
+    cmd = [sys.executable, str(Path(__file__).resolve().parent / "outreach_status.py"),
+           "--log", str(Path(link["repo_root"]) / OUTREACH_LOG), "--append"]
+    for f in ROW_FIELDS:
+        cmd += [f"--{f}", values[f]]
+    if check:
+        cmd.append("--check")
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                       env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    try:
+        out = json.loads(r.stdout)
+    except ValueError:
+        out = {"ok": False, "reason": (r.stderr or "").strip()[-300:] or "no output"}
+    if r.returncode != 0 or not out.get("ok"):
+        raise CaptureError(out.get("reason") or out.get("error") or "refused")
+    return out
+
+
+def check_outreach_row(meta: dict) -> None:
+    """Refuse, before anything is written, a send whose row could not be written: a bad
+    cell, or a log that cannot be read or has no Artifact column."""
+    if meta.get("outreach_row"):
+        return
+    values = outreach_row_values(meta)
+    if values is None:
+        return
+    try:
+        _append(meta["networking"], values, check=True)
+    except CaptureError as exc:
+        raise CaptureError(f"the outreach-log row would be refused ({exc}); nothing was "
+                           f"recorded")
+
+
+def write_outreach_row(capture_id: str) -> dict | None:
+    """Write this capture's outreach-log row if it has not been written. Returns the row's
+    record ({pointer, line, date}), or None when the capture writes none. Idempotent: the
+    record is kept in meta, so a second call (or a forced re-confirm) writes nothing."""
+    meta = read_meta(capture_id)
+    if meta.get("outreach_row"):
+        # A row set to Drafted by a forced not-sent goes back to Sent on a forced re-send,
+        # and only then: a row since moved to Replied is left alone.
+        if meta["outreach_row"].get("reverted") and \
+                _set_row_status(meta, ROW_STATUS) == ROW_STATUS:
+            meta["outreach_row"] = {k: v for k, v in meta["outreach_row"].items()
+                                    if k != "reverted"}
+            _write_meta(store_dir() / capture_id, meta)
+        return meta["outreach_row"]
+    values = outreach_row_values(meta)
+    if values is None:
+        return None
+    try:
+        out = _append(meta["networking"], values, check=False)
+    except CaptureError as exc:
+        raise CaptureError(f"the outreach-log row was not written ({exc})")
+    meta["outreach_row"] = {"pointer": f"{OUTREACH_LOG}:{out['line']}",
+                            "line": out["line"], "date": values["date"]}
+    _write_meta(store_dir() / capture_id, meta)
+    return meta["outreach_row"]
+
+
+def _set_row_status(meta: dict, status: str) -> str:
+    """Set the status of the row this capture wrote, through outreach_status.py
+    --set-status. Returns the status, or an ERROR string when the row could not be changed."""
+    link = meta.get("networking") or {}
+    row = meta.get("outreach_row") or {}
+    if not link or "artifact" not in link or not row.get("date"):
+        return "ERROR: no link or row date to find the outreach-log row by"
+    cmd = [sys.executable, str(Path(__file__).resolve().parent / "outreach_status.py"),
+           "--log", str(Path(link["repo_root"]) / OUTREACH_LOG), "--set-status",
+           "--recipient", link.get("recipient") or link["name"], "--date", row["date"],
+           "--artifact", link["artifact"], "--status", status]
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                       env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    try:
+        out = json.loads(r.stdout)
+    except ValueError:
+        out = {}
+    if r.returncode != 0 or not out.get("ok"):
+        return (f"ERROR: the outreach-log row could not be set to {status} "
+                f"({out.get('reason') or (r.stderr or '').strip()[-200:] or 'refused'})")
+    return status
+
+
+def _row_failure(capture_id: str, exc: Exception) -> str:
+    return (f"ERROR: the send is recorded but its outreach-log row is not ({exc}). Run "
+            f"`draft_capture.py outreach-row {capture_id}` to write it.")
+
+
 def resolve(capture_id: str) -> str:
     """`latest` is the most recently opened capture that is still unconfirmed."""
     if capture_id != "latest":
@@ -431,6 +562,9 @@ def confirm(capture_id: str, outcome: str, sent_text: str | None = None,
                 meta["lesson_ref"] = lesson_ref
             else:
                 meta["no_lesson_reason"] = no_lesson.strip()
+    # The outreach-log row is checked with the other checks, before any write (Q280 a).
+    # check_outreach_row passes a not-sent outcome: it writes no row.
+    check_outreach_row({**meta, "status": outcome})
     # The networking entry goes last among the checks and first among the writes: if it
     # cannot be marked, nothing below is written and the capture stays as it was.
     # If a write below then fails, the mark is undone and sent.txt put back, so networking
@@ -455,6 +589,27 @@ def confirm(capture_id: str, outcome: str, sent_text: str | None = None,
             _mark_networking(link, undo=rollback)
         raise CaptureError(f"the capture could not be written ({exc}); the networking entry "
                            f"and sent.txt were rolled back, so nothing changed")
+    # The row is written after the send is recorded, so it is never written for a send that
+    # was not. A failure here is reported (the CLI exits 1), and outreach-row writes it.
+    extra = {}
+    if outcome in SENT_OUTCOMES:
+        try:
+            row = write_outreach_row(capture_id)
+        except (CaptureError, OSError) as exc:
+            row = _row_failure(capture_id, exc)
+        if row is not None:
+            extra["outreach_row"] = row
+            meta = {**meta, **({"outreach_row": row} if isinstance(row, dict) else {})}
+    elif meta.get("outreach_row"):
+        # A send corrected to not sent keeps its row (removing a row is not this tool's to
+        # do) but the row stops saying Sent, so no metric counts it (Q302 a, 2026-12-18).
+        extra["outreach_row_left"] = meta["outreach_row"]["pointer"]
+        extra["outreach_row_status"] = _set_row_status(meta, "Drafted")
+        if extra["outreach_row_status"] == "Drafted":
+            stored = read_meta(capture_id)
+            stored["outreach_row"] = {**stored["outreach_row"], "reverted": True}
+            _write_meta(store_dir() / capture_id, stored)
+    meta = {**meta, **extra}
     # A sent email to the EIC opens a review that only her reply can close, and a send
     # corrected to not sent cancels it (tools/eic_review.py). Reported in the result, not
     # stored in the capture. It runs after the capture and the networking entry are both
@@ -552,6 +707,9 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--lesson", help="text from the memory/lessons.md row these edits produced")
     c.add_argument("--no-lesson", help="why a revised email taught nothing")
     sub.add_parser("unlearned", help="list revised sends confirmed without a lesson")
+    r = sub.add_parser("outreach-row", help="write a confirmed send's outreach-log row if it "
+                                            "was not written (idempotent)")
+    r.add_argument("id")
     v = sub.add_parser("cv", help="capture the first generated version of a CV")
     v.add_argument("path", type=Path)
     args = ap.parse_args(argv)
@@ -563,6 +721,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "unlearned":
             print(json.dumps({"status": "ok", "unlearned": unlearned()}, indent=2))
             return 0
+        if args.cmd == "outreach-row":
+            print(json.dumps({"status": "ok", "outreach_row": write_outreach_row(args.id)}))
+            return 0
         if args.cmd == "cv":
             cid, was_new = capture_file_once(args.path, kind="cv", skill="generate-cv")
             print(json.dumps({"status": "ok", "id": cid, "new": was_new}))
@@ -573,6 +734,11 @@ def main(argv: list[str] | None = None) -> int:
         meta = confirm(args.id, args.outcome, sent_text=sent,
                        screenshots=args.screenshot, force=args.force,
                        lesson_ref=args.lesson, no_lesson=args.no_lesson)
+        if isinstance(meta.get("outreach_row"), str):
+            # The send is recorded; its row is not. Say so and fail, never a quiet success.
+            print(json.dumps({**meta, "status": "error", "capture_status": meta["status"],
+                              "message": meta["outreach_row"]}, indent=2))
+            return 1
         print(json.dumps({"status": "ok", **meta}, indent=2))
         return 0
     except (CaptureError, OSError) as exc:

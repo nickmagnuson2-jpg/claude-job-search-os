@@ -43,22 +43,22 @@ def test_overdue_trend_compares_today_with_the_prior_seven_days(today_n, prior_n
     assert tdm.parse_daily_log(_log_with_overdue(today_n, prior_n), D)["overdue_trend"] == want
 
 
-# --- parse_outreach_today --------------------------------------------------------------
+# --- outreach_sent_on (the one send rule, tools/outreach_sends.py, Q281 a) ------------
 
 OUTREACH = ("| Date | Type | Channel | Recipient | Company | Subject | Status |\n"
             "|---|---|---|---|---|---|---|\n"
             "| 2026-01-07 | cold-outreach | email | Sam Example | Acme Corp | Hello | Sent |\n"
-            "| 2026-01-07 | follow-up | linkedin | Lee Sample | Beta Inc |\n"
+            "| 2026-01-07 | follow-up | linkedin | Lee Sample | Beta Inc | Ping | Drafted |\n"
             "| 2026-01-06 | cold-outreach | email | Old Row | Gamma | Hi | Sent |\n"
             "2026-01-07 | note | text | Not A Row | Delta | prose |\n")
 
 
-def test_outreach_today_returns_whole_rows_for_today_only():
-    assert tdm.parse_outreach_today(OUTREACH, D) == [
+def test_outreach_sent_on_returns_todays_send_rows_only():
+    """A Drafted row was never sent (before 2026-12-17 every row dated today was listed)."""
+    assert tdm.outreach_sent_on(OUTREACH, "", D) == [
         {"date": "2026-01-07", "type": "cold-outreach", "channel": "email",
-         "name": "Sam Example", "company": "Acme Corp", "subject": "Hello"},
-        {"date": "2026-01-07", "type": "follow-up", "channel": "linkedin",
-         "name": "Lee Sample", "company": "Beta Inc", "subject": ""},
+         "name": "Sam Example", "company": "Acme Corp", "subject": "Hello",
+         "source": "outreach-log"},
     ]
 
 
@@ -221,22 +221,22 @@ def test_networking_activity_skips_the_header_even_when_todos_say_name():
 
 # --- second pass: the code the first run never reached --------------------------------
 
-TOUCHES = ("#### 2026-01-07 | email | before any heading\n"
+TOUCHES = ("#### 2026-01-07 | email (outbound) | before any heading\n"
            "### Sam Example — Acme Corp\n"
-           "#### 2026-01-07 | email | " + "x" * 130 + "\n"
-           "#### 2026-01-06 | call | yesterday\n"
-           "### ---\n"
-           "#### 2026-01-07 | email | under a separator heading\n"
+           "#### 2026-01-07 | email (outbound) | " + "x" * 130 + "\n"
+           "#### 2026-01-06 | call (outbound) | yesterday\n"
            "### Lee Sample\n"
-           "#### 2026-01-07 | linkedin | hi\n")
+           "#### 2026-01-07 | linkedin (outbound) | hi\n"
+           "#### 2026-01-07 | linkedin | a draft logged plain\n")
 
 
-def test_networking_touches_today_returns_whole_entries_for_named_contacts_only():
-    assert tdm.parse_networking_touches_today(TOUCHES, D) == [
-        {"date": "2026-01-07", "name": "Sam Example", "company": "Acme Corp", "channel": "email",
-         "subject": "x" * 120, "source": "networking.md"},
-        {"date": "2026-01-07", "name": "Lee Sample", "company": "", "channel": "linkedin",
-         "subject": "hi", "source": "networking.md"},
+def test_networking_sends_today_for_named_contacts_only():
+    assert tdm.outreach_sent_on("", TOUCHES, D) == [
+        {"date": "2026-01-07", "type": "networking", "name": "Sam Example",
+         "company": "Acme Corp", "channel": "email", "subject": "x" * 120,
+         "source": "networking.md"},
+        {"date": "2026-01-07", "type": "networking", "name": "Lee Sample", "company": "",
+         "channel": "linkedin", "subject": "hi", "source": "networking.md"},
     ]
 
 
@@ -255,17 +255,23 @@ TODOS_MIN = ("# To-Dos\n\n## Active\n\n| Task | Priority | Due | Status | Notes 
              "## Completed\n\n| Task | Priority | Completed | Notes |\n|---|---|---|---|\n")
 
 
-def test_run_unions_outreach_log_and_networking_touches_without_duplicates(tmp_path, capsys):
+def test_run_lists_a_row_once_and_each_networking_send_it_does_not_stand_for(tmp_path, capsys):
     import json
     outreach = ("| Date | Type | Channel | Recipient | Company | Subject | Status |\n|---|---|---|---|---|---|---|\n"
                 "| 2026-01-07 | cold-outreach | email | Sam Example | Acme Corp | Hello | Sent |\n")
-    net = ("### Sam Example — Acme Corp\n#### 2026-01-07 | email | same send, logged twice\n"
-           "### Lee Sample — Beta Inc\n#### 2026-01-07 | linkedin | first\n#### 2026-01-07 | linkedin | second\n")
+    net = ("### Sam Example — Acme Corp\n#### 2026-01-07 | email (outbound) | same send, logged twice\n"
+           "### Lee Sample — Beta Inc\n#### 2026-01-07 | linkedin (outbound) | first\n"
+           "#### 2026-01-07 | linkedin (outbound) | second\n")
     (tmp_path / "output").mkdir()
     tdm._run(TODOS_MIN, "", "## Active\n" + PIPE_HEAD, net, outreach, "", tmp_path / "output", tmp_path, D)
-    sent = json.loads(capsys.readouterr().out)["outreach_sent_today"]
-    assert [(o["name"], o["channel"], o.get("source", "outreach-log")) for o in sent] == [
-        ("Sam Example", "email", "outreach-log"), ("Lee Sample", "linkedin", "networking.md")]
+    out = json.loads(capsys.readouterr().out)
+    # Two linkedin messages to Lee are two sends (before 2026-12-17 the name+channel
+    # de-dupe listed one).
+    assert [(o["name"], o["channel"], o["source"]) for o in out["outreach_sent_today"]] == [
+        ("Sam Example", "email", "outreach-log"), ("Lee Sample", "linkedin", "networking.md"),
+        ("Lee Sample", "linkedin", "networking.md")]
+    assert [o["source"] for o in out["outreach_touches_today_from_networking"]] == [
+        "networking.md", "networking.md"]
 
 
 DIRECTED_TOUCHES = ("### Sam Example — Acme Corp\n"
@@ -274,18 +280,15 @@ DIRECTED_TOUCHES = ("### Sam Example — Acme Corp\n"
                     "#### 2026-01-07 | linkedin-post (outbound) | hyphenated base\n")
 
 
-def test_networking_touches_read_the_base_type_and_skip_inbound():
-    """A touch is Nick reaching out: "(outbound)" counts under its base channel, and an
-    inbound entry is not a touch (the old `\\w+` pattern skipped "email (inbound)" too).
-    A base type that `\\w+` never matched stays unmatched."""
-    assert tdm.parse_networking_touches_today(DIRECTED_TOUCHES, D) == [
-        {"date": "2026-01-07", "name": "Sam Example", "company": "Acme Corp", "channel": "email",
-         "subject": "sent the deck", "source": "networking.md"},
-    ]
+def test_networking_sends_skip_inbound_and_keep_any_base_type():
+    """An inbound entry is not a send. A hyphenated or multi-word base type is a send like
+    any other (the old `\\w+` pattern dropped it; outreach_sends reads the direction only)."""
+    assert [(t["channel"], t["subject"]) for t in tdm.outreach_sent_on("", DIRECTED_TOUCHES, D)] == [
+        ("email", "sent the deck"), ("linkedin-post", "hyphenated base")]
 
 
-def test_a_two_way_entry_is_an_outreach_touch():
-    """Nick sent in it, so it is a touch (2026-10-30 two-way decision)."""
-    touches = tdm.parse_networking_touches_today(
-        "### Sam Example — Acme Corp\n#### 2026-01-07 | text (two-way) | sent, then a reply\n", D)
+def test_a_two_way_entry_is_an_outreach_send():
+    """The user sent in it, so it is a send (2026-10-30 two-way decision)."""
+    touches = tdm.outreach_sent_on(
+        "", "### Sam Example — Acme Corp\n#### 2026-01-07 | text (two-way) | sent, then a reply\n", D)
     assert [(t["name"], t["channel"]) for t in touches] == [("Sam Example", "text")]

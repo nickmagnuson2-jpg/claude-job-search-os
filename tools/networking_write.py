@@ -5,7 +5,7 @@ networking_write.py — Atomic mutations for data/networking.md.
 Subcommands:
   add <name> [--company CO] [--role ROLE] [--relationship TYPE] [--force]
   log <name> --date DATE --type TYPE --summary SUMMARY --direction in|out|both|none
-             [--followup TEXT] [--content TEXT] [--no-todo] [--capture ID]
+             [--followup TEXT] [--content TEXT] [--no-todo] [--capture ID --artifact CELL]
   mark-sent <name> --date DATE --type TYPE --summary SUMMARY [--undo]
   remove <name> [--role ROLE]
 
@@ -14,6 +14,10 @@ open_draft.py prints), and becomes `(outbound)` only when `draft_capture.py conf
 unchanged|edited` runs `mark-sent` on it (owner ruling, 2026-11-04; findings 8.F1, 4.F3, 5.F3).
 Logging it outbound at draft time closed the contact's open reply before anything was sent.
 If the capture is already confirmed sent when it is logged, the entry is written outbound.
+`--artifact` (required with --capture: `none` or `<type>:<ref>`, tools/artifact_vocab.py) is
+stored on the capture's link; draft_capture.py writes the send's one outreach-log row from the
+entry and the roster when the send is confirmed (owner ruling Q280 a, 2026-12-17), here when
+the capture was already confirmed sent.
 
 `add` blocks on a fuzzy name match to an existing contact (spelling variants like
 "Jordan Sample"/"Jordan Samples", nickname vs full name, accents) with code
@@ -505,6 +509,7 @@ def cmd_log(args, networking_path: Path, repo_root: Path, dry_run: bool) -> None
     if not is_date(log_date):
         out_error(f"--date {log_date!r} is not a real date written YYYY-MM-DD; nothing was "
                   f"logged", "invalid_date")
+    check_artifact_arg(args)
     send_direction = args.direction
     if args.capture:
         send_direction = capture_direction(args)
@@ -556,15 +561,33 @@ def cmd_log(args, networking_path: Path, repo_root: Path, dry_run: bool) -> None
                would_mutate=[{"file": str(networking_path), "entry": header}])
         return
 
+    # The link this log makes. A capture already confirmed sent writes its outreach-log row
+    # with this log, so the row is checked here, before anything is written (Q280 a).
+    link = None
+    if args.capture:
+        import draft_capture
+        # The roster row gives the outreach-log row its recipient and company (Q280 a):
+        # `log` has already refused a name the roster does not hold.
+        row = find_contact_row(lines, args.name)
+        roster = parse_cols(lines[row]) if row >= 0 else [args.name, ""]
+        link = {"name": args.name, "date": log_date, "type": args.type,
+                "summary": args.summary, "repo_root": str(repo_root.resolve()),
+                "artifact": args.artifact, "recipient": roster[0],
+                "company": roster[1] if len(roster) > 1 else ""}
+        if send_direction == "out":
+            try:
+                draft_capture.check_outreach_row(
+                    {**draft_capture.read_meta(args.capture), "networking": link})
+            except (draft_capture.CaptureError, OSError, ValueError) as e:
+                out_error(f"capture {args.capture} is confirmed sent, and its outreach-log "
+                          f"row cannot be written ({e})", "outreach_row_refused")
+
     # A draft is linked to its capture BEFORE the entry is saved, and the link is removed if
     # the save fails: all or nothing, so a retry can never log the same draft twice (round 5,
     # 9.F2). Every refusal above has already run, so nothing after this point refuses.
     if args.capture:
-        import draft_capture
         try:
-            draft_capture.link_networking(args.capture, {
-                "name": args.name, "date": log_date, "type": args.type,
-                "summary": args.summary, "repo_root": str(repo_root.resolve())})
+            draft_capture.link_networking(args.capture, link)
         except (draft_capture.CaptureError, OSError, ValueError) as e:
             out_error(f"capture {args.capture} could not be linked ({e}), so nothing was "
                       f"written", "link_failed")
@@ -627,6 +650,14 @@ def cmd_log(args, networking_path: Path, repo_root: Path, dry_run: bool) -> None
         outreach_updated = update_outreach_status(repo_root, args.name)
 
     extra = {}
+    if args.capture and send_direction == "out":
+        try:
+            extra["outreach_row"] = draft_capture.write_outreach_row(args.capture)
+        except (draft_capture.CaptureError, OSError) as e:
+            # The entry is saved; its row is not. Say so and fail, never a quiet success.
+            out_error(f"Logged interaction for {args.name}, but "
+                      + draft_capture._row_failure(args.capture, e), "outreach_row_failed",
+                      logged=True, name=args.name, date=log_date)
     if backdated:
         extra = {"backdated": True, "newest_entry": prior_newest,
                  "skipped": [s for s, on in (("follow-up to-do", would_todo),
@@ -635,6 +666,24 @@ def cmd_log(args, networking_path: Path, repo_root: Path, dry_run: bool) -> None
            name=args.name, date=log_date,
            outreach_log_updated=outreach_updated,
            todo_added=todo_added, todos_file=TODOS_FILE, **extra)
+
+
+def check_artifact_arg(args) -> None:
+    """--artifact belongs to --capture, and --capture needs it: the send's outreach-log row
+    is written from the link, and the Artifact cell is the one fact only this step knows."""
+    artifact = getattr(args, "artifact", None)
+    if artifact is not None and not args.capture:
+        out_error("--artifact is stored on a draft capture; it needs --capture",
+                  "artifact_needs_capture")
+    if args.capture and artifact is None:
+        out_error("--capture needs --artifact (`none`, or <type>:<ref> for what rode along): "
+                  "the send's outreach-log row is written from it", "artifact_required")
+    if args.capture:
+        import artifact_vocab
+        problem = artifact_vocab.check_cell(artifact) if artifact.strip() else "empty"
+        if problem:
+            out_error(f"--artifact {artifact!r}: {problem}", "invalid_artifact",
+                      valid_tokens=artifact_vocab.valid_tokens())
 
 
 def capture_direction(args) -> str:
@@ -876,6 +925,10 @@ def parse_args():
                             "Follow-up line is still logged. Use when a session must "
                             "not touch the todos file.")
 
+    log_p.add_argument("--artifact", default=None,
+                       help="With --capture (required there): `none`, or <type>:<ref> for what "
+                            "rode along (tools/artifact_vocab.py). The send's outreach-log row "
+                            "takes it as its Artifact cell.")
     log_p.add_argument("--capture", default=None,
                        help="The draft_capture id open_draft.py printed for this draft. "
                             "Requires --direction none: the entry is logged plain and linked "
