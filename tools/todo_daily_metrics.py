@@ -9,7 +9,9 @@ Outputs JSON to stdout with keys:
   completed_today[]      — tasks completed today
   active_remaining[]     — tasks still active (separator rows filtered)
   overdue[]              — tasks past due date
-  outreach_sent_today[]  — outreach sent today (outreach-log + today's networking blockquotes)
+  outreach_sent_today[]  — outreach sent today, under the one rule in tools/outreach_sends.py
+                           (Q281 a): outreach-log send rows, then the networking.md sends no
+                           row stands for; each entry's `source` says which
   research_completed_today[] — dossiers updated today
   changelog_today[]      — changelog entries for today
   metrics{}              — streak, this_week, last_7, last_30, all_time, avg_per_day, overdue_trend
@@ -56,7 +58,8 @@ from schema_guard import assert_schema, find_header_line, SchemaDriftError  # no
 from hook_runtime import claude_project_dir  # noqa: E402
 from stage_vocab import is_closed_todo_status, is_terminal_stage  # noqa: E402
 import todo_read  # noqa: E402
-from reply_classify import base_type, direction  # noqa: E402
+# The one "outreach sent" rule (owner ruling Q281 a, 2026-12-17), read by every outreach metric.
+from outreach_sends import sends  # noqa: E402
 
 # Canonical schemas (see the writers: tools/todo_write.py, tools/pipe_write.py). The
 # cols[N] indices throughout this file's parsers assume these exact column orders.
@@ -248,26 +251,15 @@ def parse_daily_log(content: str, today: date, today_completions_from_todos: int
     }
 
 
-def parse_outreach_today(content: str, today: date) -> list:
-    """Extract outreach entries sent today from outreach-log.md."""
+def outreach_sent_on(outreach_content: str, networking_content: str, today: date) -> list:
+    """The sends dated `today` (tools/outreach_sends.py), shaped as /checkout reads them:
+    date, type (the skill), channel, name, company, subject, source ("outreach-log" or
+    "networking.md"). A Drafted row and a plain networking entry are not sends."""
     today_str = today.strftime("%Y-%m-%d")
-    results = []
-
-    for line in content.splitlines():
-        if not line.startswith("|") or line.startswith("| Date") or line.startswith("|---"):
-            continue
-        cols = [c.strip() for c in line.strip("|").split("|")]
-        if len(cols) >= 5 and cols[0] == today_str:
-            results.append({
-                "date": cols[0],
-                "type": cols[1] if len(cols) > 1 else "",
-                "channel": cols[2] if len(cols) > 2 else "",
-                "name": cols[3] if len(cols) > 3 else "",
-                "company": cols[4] if len(cols) > 4 else "",
-                "subject": cols[5] if len(cols) > 5 else "",
-            })
-
-    return results
+    return [{"date": s["date"], "type": s["skill"], "channel": s["channel"],
+             "name": s["recipient"], "company": s["company"],
+             "subject": s["subject"][:120], "source": s["source"]}
+            for s in sends(outreach_content, networking_content) if s["date"] == today_str]
 
 
 def find_research_today(output_dir: Path, today: date) -> list:
@@ -508,48 +500,6 @@ def parse_networking_activity(networking_content: str, todos_content: str) -> li
                 "company": contact["company"],
                 "last_interaction": contact["last_interaction"],
                 "pending_todos": count,
-            })
-
-    return results
-
-
-def parse_networking_touches_today(networking_content: str, today: date) -> list:
-    """Find blockquoted interaction entries in networking.md dated today.
-
-    These are touches logged via networking_write.py that may not have synced
-    to outreach-log.md (the sync is conditional). Surface them as supplementary
-    outreach signal.
-    """
-    today_str = today.strftime("%Y-%m-%d")
-    results = []
-
-    # Walk per-contact subsections (### Name — Company)
-    current_name = None
-    current_company = ""
-    lines = networking_content.splitlines()
-
-    for i, line in enumerate(lines):
-        m = re.match(r"^###\s+(.+?)(?:\s+[—–-]\s+(.+))?$", line)
-        if m:
-            current_name = m.group(1).strip()
-            current_company = (m.group(2) or "").strip()
-            continue
-        # Detect today-dated interaction header: #### YYYY-MM-DD | type | summary
-        m2 = re.match(rf"^####\s+{re.escape(today_str)}\s*\|\s*([^|]+?)\s*\|\s*(.*)", line)
-        # A touch is the user reaching out, so an inbound entry is not one. The channel is the
-        # base type, and only a one-word base counts (what the old `\w+` pattern matched).
-        if (m2 and current_name and not _is_separator_row(current_name)
-                and direction(m2.group(1)) != "in"
-                and re.fullmatch(r"\w+", base_type(m2.group(1)))):
-            channel = base_type(m2.group(1))
-            summary = m2.group(2).strip()
-            results.append({
-                "date": today_str,
-                "name": current_name,
-                "company": current_company,
-                "channel": channel,
-                "subject": summary[:120],
-                "source": "networking.md",
             })
 
     return results
@@ -851,20 +801,8 @@ def _run(todos_content, daily_log_content, pipeline_content, networking_content,
     completed_today, active, overdue = parse_todos(todos_content, today)
     metrics = parse_daily_log(daily_log_content, today, today_completions_from_todos=len(completed_today),
                               today_overdue_from_todos=len(overdue))
-    outreach_today_from_log = parse_outreach_today(outreach_content, today)
-    networking_touches_today = parse_networking_touches_today(networking_content, today)
-
-    # Union outreach signals: outreach-log entries + today's networking blockquotes
-    # De-dupe by (name + channel) to avoid double-counting when networking_write.py
-    # successfully synced to outreach-log.
-    seen_keys = {(o.get("name", "").lower(), o.get("channel", "").lower())
-                 for o in outreach_today_from_log}
-    outreach_today = list(outreach_today_from_log)
-    for touch in networking_touches_today:
-        key = (touch["name"].lower(), touch["channel"].lower())
-        if key not in seen_keys:
-            outreach_today.append(touch)
-            seen_keys.add(key)
+    outreach_today = outreach_sent_on(outreach_content, networking_content, today)
+    networking_touches_today = [o for o in outreach_today if o["source"] == "networking.md"]
 
     research_today = find_research_today(output_dir, today) if output_dir.exists() else []
     changelog_today = parse_changelog_today(changelog_content, today)

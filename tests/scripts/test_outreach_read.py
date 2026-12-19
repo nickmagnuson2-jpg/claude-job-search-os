@@ -15,7 +15,7 @@ ROW = "| 2026-02-01 | cold | email | Ann Example | Acme | Hi there | Sent |\n"
 def test_reads_every_seven_cell_row_into_named_fields():
     assert orr.parse_rows(HEAD + ROW) == [{
         "date": "2026-02-01", "skill": "cold", "channel": "email", "recipient": "Ann Example",
-        "company": "Acme", "subject": "Hi there", "status": "Sent"}]
+        "company": "Acme", "subject": "Hi there", "status": "Sent", "artifact": "", "_line": 3}]
 
 
 def test_skips_header_separators_short_rows_and_prose():

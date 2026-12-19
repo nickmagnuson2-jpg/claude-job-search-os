@@ -345,6 +345,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `outreach_reply_split.py` | Read-only email reply rates by skill, per email and per person (the `strict:` line). |
 | `outreach_pending.py` | Pre-process outreach follow-up status for /standup. |
 | `outreach_read.py` | the one reader for data/outreach-log.md table rows. |
+| `outreach_sends.py` | the one rule for "outreach sent": outreach-log rows plus networking send entries no row stands for. Read-only; every outreach metric reads `sends()`. |
 | `person_history.py` | the whole record on a person or company, ORIGIN FIRST. |
 | `phrase_overlap.py` | report every 4-word phrase a public file or an assembled review prompt shares with the owner-fact files (`data/projects/*.md`, `data/profile.md`, `data/goals.md` of the main checkout, plus `--owner-file`), as file:line pairs and an 8-hex hash, never the words. `/audit-pii` Step 1b runs `--changed`; `--prompt-file` scans a `codex_verify.py --print-only` prompt; `--keep FILE:LINE:HASH` suppresses one reviewed group. Exit 1 on a group; 2 when it cannot scan or scanned zero files. |
 | `pipeline_history.py` | one pipeline-history check for both role scanners. |

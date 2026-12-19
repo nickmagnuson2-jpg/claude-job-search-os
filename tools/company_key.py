@@ -86,6 +86,17 @@ def company_keys(name, loose: bool = False) -> frozenset:
     return frozenset(main | alias)
 
 
+def main_key(name) -> str:
+    """The strict key of the name without its bracketed part ("Acme Corp (Beta)" -> "acme").
+    "" for a blank, placeholder, suffix-only or non-string name. The one key a counter of distinct
+    companies or a contact key uses; matching two names is same_company."""
+    if not isinstance(name, str):
+        return ""
+    words = normalize_name(_BRACKET.sub(" ", name)).split()
+    kept = [w for w in words if w not in STRICT_DROP]
+    return "".join(kept)   # a name of only legal suffixes ("LLC") names no company
+
+
 def _keys_match(a, b, loose: bool) -> bool:
     """A main name matches a main name or an alias; two ALIASES never match each other.
     Most bracketed text on live data is a descriptor, not an alias ("(former)",

@@ -9,6 +9,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools"))
 
 import outreach_metrics as om  # noqa: E402
+import outreach_sends as osd  # noqa: E402
 
 HDR = "| Date | Skill | Channel | Recipient | Company | Subject / Summary | Status |"
 SEP = "| --- | --- | --- | --- | --- | --- | --- |"
@@ -17,6 +18,11 @@ SEP = "| --- | --- | --- | --- | --- | --- | --- |"
 def touch(date_="2026-05-01", skill="cold-outreach", channel="email",
           who="Jane Roe", company="Acme", subject="Intro", status="Sent"):
     return f"| {date_} | {skill} | {channel} | {who} | {company} | {subject} | {status} |"
+
+
+def idx(d, name="Jane Roe", company="Acme"):
+    """A reply index holding one recorded reply, dated d."""
+    return osd.ReplyIndex([(name, company, d)])
 
 
 def log(*rows):
@@ -29,23 +35,23 @@ def netlog(*entries):
     return head + "\n".join(entries) + "\n"
 
 
-# --- norm_company ---
+# --- company_id (the one company key; outreach_metrics keeps no wrapper) ---
 
 @pytest.mark.parametrize("a,b", [
     ("Acme Inc", "acme"), ("Acme, LLC", "acme"), ("Acme Co.", "acme"),
     ("A-C-M-E", "acme"), ("  Acme  ", "acme"),
 ])
 def test_norm_company_strips_legal_suffixes_and_punctuation(a, b):
-    assert om.norm_company(a) == b
+    assert osd.company_id(a) == b
 
 
 def test_norm_company_does_not_collapse_distinct_names():
-    assert om.norm_company("Northgate Labs") != om.norm_company("Northgate Health")
+    assert osd.company_id("Northgate Labs") != osd.company_id("Northgate Health")
 
 
 def test_norm_company_handles_empty():
-    assert om.norm_company("") == ""
-    assert om.norm_company(None) == ""
+    assert osd.company_id("") == ""
+    assert osd.company_id(None) == ""
 
 
 # --- parse_rows ---
@@ -66,12 +72,12 @@ def test_parse_rows_captures_all_seven_fields():
 
 def test_replied_true_when_status_says_replied():
     assert om.replied({"status": "Replied", "date": "2026-05-01",
-                       "recipient": "X", "company": "Y"}, {}) is True
+                       "recipient": "X", "company": "Y"}, osd.ReplyIndex([])) is True
 
 
 def test_replied_false_for_plain_sent_with_no_interaction():
     assert om.replied({"status": "Sent", "date": "2026-05-01",
-                       "recipient": "X", "company": "Y"}, {}) is False
+                       "recipient": "X", "company": "Y"}, osd.ReplyIndex([])) is False
 
 
 def test_replied_requires_the_interaction_to_POSTDATE_the_touch():
@@ -79,25 +85,34 @@ def test_replied_requires_the_interaction_to_POSTDATE_the_touch():
     contacted many times scores as many replies (live file: 58% became 90%)."""
     row = {"status": "Sent", "date": "2026-05-10", "recipient": "Jane Roe",
            "company": "Acme"}
-    key = om.reconcile_key("Jane Roe", "Acme")
-    assert om.replied(row, {key: date(2026, 5, 20)}) is True, "after the touch counts"
-    assert om.replied(row, {key: date(2026, 5, 1)}) is False, "before the touch must not"
-    assert om.replied(row, {key: date(2026, 5, 10)}) is False, "same day is not after"
+    assert om.replied(row, idx(date(2026, 5, 20))) is True, "after the touch counts"
+    assert om.replied(row, idx(date(2026, 5, 1))) is False, "before the touch must not"
+    assert om.replied(row, idx(date(2026, 5, 10))) is False, "same day is not after"
+
+
+def test_replied_reads_a_send_status_with_a_note_as_unresolved():
+    """5.F1: "Sent 11:39 AM + resume attached" is a send (outreach_sends.row_is_send), so a
+    later networking reply upgrades it exactly as it upgrades a bare "Sent"."""
+    for st in ("Sent 11:39 AM + resume attached", "Delivered, no answer yet"):
+        row = {"status": st, "date": "2026-05-10", "recipient": "Jane Roe", "company": "Acme"}
+        assert om.replied(row, idx(date(2026, 5, 20))) is True, st
+        assert om.replied(row, idx(date(2026, 5, 1))) is False, st
+    for st in ("No reply", "Bounced then resent", "Sentinel"):
+        row = {"status": st, "date": "2026-05-10", "recipient": "Jane Roe", "company": "Acme"}
+        assert om.replied(row, idx(date(2026, 5, 20))) is False, st
 
 
 def test_replied_never_overrides_an_explicit_no_reply():
     """Parity with outreach_pending.py, which only upgrades sent/drafted/pending."""
     row = {"status": "No reply", "date": "2026-05-10", "recipient": "Jane Roe",
            "company": "Acme"}
-    key = om.reconcile_key("Jane Roe", "Acme")
-    assert om.replied(row, {key: date(2026, 6, 1)}) is False
+    assert om.replied(row, idx(date(2026, 6, 1))) is False
 
 
 def test_replied_false_on_unparseable_date():
     row = {"status": "Sent", "date": "not-a-date", "recipient": "Jane Roe",
            "company": "Acme"}
-    key = om.reconcile_key("Jane Roe", "Acme")
-    assert om.replied(row, {key: date(2026, 6, 1)}) is False
+    assert om.replied(row, idx(date(2026, 6, 1))) is False
 
 
 # --- compute ---
@@ -114,21 +129,6 @@ def test_compute_counts_cold_and_followup_and_their_ratio():
 def test_followups_per_cold_is_none_when_no_cold_outreach():
     out = om.compute(log(touch(skill="follow-up")), "", [], date(2026, 6, 1))["totals"]
     assert out["followups_per_cold"] is None, "must not divide by zero"
-
-
-def test_compute_counts_distinct_recipients_not_touches():
-    rows = [touch(who="Jane Roe"), touch(who="jane roe"), touch(who="Ada L")]
-    out = om.compute(log(*rows), "", [], date(2026, 6, 1))
-    assert out["totals"]["touches"] == 3
-    assert out["totals"]["distinct_recipients"] == 2
-    assert out["reach"]["touches_per_person"] == 1.5
-
-
-def test_reach_buckets_split_one_off_from_repeated_contacts():
-    rows = [touch(who="Solo")] + [touch(who="Repeat")] * 5
-    reach = om.compute(log(*rows), "", [], date(2026, 6, 1))["reach"]
-    assert reach["contacted_once"] == 1
-    assert reach["contacted_5_plus"] == 1
 
 
 def test_coverage_counts_pipeline_companies_with_no_outreach():
@@ -276,26 +276,12 @@ def test_a_skill_that_is_neither_cold_nor_followup_counts_in_neither():
     assert m["all"] == 1 and m["cold"] == 0 and m["followup"] == 0
 
 
-def test_contacted_once_is_exactly_one_not_at_most_one():
-    """THREE distinct counts, deliberately. With only 1x and 2x present, `== 1` and
-    `!= 1` both return 1 and the test proves nothing."""
-    rows = [touch(who="Solo")] + [touch(who="Twice")] * 2 + [touch(who="Thrice")] * 3
-    assert om.compute(log(*rows), "", [], date(2026, 6, 1))["reach"]["contacted_once"] == 1
-
-
-def test_contacted_5_plus_includes_exactly_five():
-    """Three buckets so `>= 5` and `< 5` give different answers (1 vs 2)."""
-    rows = ([touch(who="Five")] * 5 + [touch(who="Four")] * 4
-            + [touch(who="Three")] * 3)
-    assert om.compute(log(*rows), "", [], date(2026, 6, 1))["reach"]["contacted_5_plus"] == 1
-
-
 def test_company_cell_that_normalises_to_empty_is_not_a_distinct_company():
     """Guards `companies.discard("")`. Whitespace alone cannot reach this: parse_rows
     strips cells, so '   ' is caught by the placeholder filter. A cell that is ONLY a
     legal suffix survives that filter and norm_company then flattens it to '', which is
     the case the discard exists for. Without it, '' counts as a company."""
-    assert om.norm_company("LLC") == "", "fixture assumption"
+    assert osd.company_id("LLC") == "", "fixture assumption"
     rows = [touch(company="Acme"), touch(company="LLC")]
     out = om.compute(log(*rows), "", [], date(2026, 6, 1))
     assert out["totals"]["distinct_companies"] == 1
@@ -347,6 +333,5 @@ def test_delivered_row_with_a_later_interaction_counts_as_replied():
     and outreach_pending does the same (MERGED item 4; one vocabulary in outreach_status)."""
     row = {"status": "Delivered", "date": "2026-04-07",
            "recipient": "Sam Carter", "company": "Harbor Bikes"}
-    key = om.reconcile_key("Sam Carter", "Harbor Bikes")
-    assert om.replied(row, {key: date(2026, 4, 14)}) is True
-    assert om.replied(row, {key: date(2026, 4, 1)}) is False
+    assert om.replied(row, idx(date(2026, 4, 14), "Sam Carter", "Harbor Bikes")) is True
+    assert om.replied(row, idx(date(2026, 4, 1), "Sam Carter", "Harbor Bikes")) is False

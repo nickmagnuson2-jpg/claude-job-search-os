@@ -8,12 +8,12 @@ morning page renders the same JSON, so the two can never disagree. It never writ
 
 Six counts, each for the target date and for the week so far (Monday to the target date):
 
-  sends           people written to: outreach-log rows whose status says the message went
-                  out (the shared conversations_metric.SENT_STATES), plus networking.md
-                  interactions whose type records "(outbound)" or "(two-way)"
-                  (tools/reply_classify.py).
-                  A person counts once per day across both logs ("First" and "First Last"
-                  are one person).
+  sends           send events, each one entry of sends() under the one "outreach sent" rule in
+                  tools/outreach_sends.py (owner ruling Q281 a): outreach-log rows whose
+                  status says the message went out, plus networking.md interactions whose
+                  type records "(outbound)" or "(two-way)".
+                  A count is of events, never of people: two sends to one person in a day
+                  (an email and a text) are two, and no second matcher decides otherwise.
   replies         networking.md interactions whose type records "(inbound)" or
                   "(two-way)" (the one
                   rule in tools/reply_classify.py; the summary is never read).
@@ -56,11 +56,11 @@ from pathlib import Path
 # Read-only means no __pycache__ either: the sibling imports below would write bytecode.
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from conversations_metric import LIVE, SENT_STATES  # noqa: E402
 # The one "did they reply" rule, shared with networking_write.py (no local copy here).
-from reply_classify import REPLY_VERDICTS, SEND_VERDICTS, base_type, classify  # noqa: E402
+from reply_classify import REPLY_VERDICTS, base_type, classify  # noqa: E402
+# The one "outreach sent" rule (Q281 a), shared with every outreach metric.
+from outreach_sends import LIVE, networking_entries, sends  # noqa: E402
 from schema_guard import SchemaDriftError, assert_schema, find_header_line  # noqa: E402
-from outreach_read import parse_rows as parse_outreach_rows  # noqa: E402
 import todo_read  # noqa: E402
 from stage_vocab import applied_dates, is_applied_stage  # noqa: E402
 
@@ -68,8 +68,7 @@ COUNTS = ("sends", "replies", "calls", "applications", "pipeline_moves", "todos_
 # Shown beside applications, never added to it (see unconfirmed_applied).
 EXTRA = ("applications_unconfirmed",)
 
-CONTACT_RE = re.compile(r"^###\s+(.+?)(?:\s+[—–-]\s+(.+))?\s*$")
-INTERACTION_RE = re.compile(r"^####\s+(\d{4}-\d{2}-\d{2})\s*\|\s*([^|]+?)\s*\|\s*(.*)$")
+from reply_classify import _ENTRY_RE as INTERACTION_RE  # noqa: E402,F401  (the one entry regex; a guard test compares it)
 PIPELINE_COLUMNS = ["Company", "Role", "Stage", "Date Updated", "Next Action", "CV Used",
                     "Notes", "URL"]
 
@@ -96,20 +95,12 @@ def _read(path: Path) -> tuple[str | None, str | None]:
 
 
 def networking_events(content: str) -> list[dict]:
-    """Every dated interaction, with the contact it sits under."""
-    events, name = [], None
-    for line in content.splitlines():
-        c = CONTACT_RE.match(line)
-        if c:
-            name = c.group(1).strip()
-        m = INTERACTION_RE.match(line)
-        if not m or name is None:
-            continue
-        # A bad date ("2026-13-45") parses to None and so never equals a day counted.
-        kind = m.group(2)
-        events.append({"date": _date(m.group(1)), "name": name, "kind": base_type(kind).casefold(),
-                       "direction": classify(kind)})
-    return events
+    """Every dated interaction under a named contact (outreach_sends.networking_entries, the
+    one reader of the file: entries under a separator or a "## " section are nobody's)."""
+    # A bad date ("2026-13-45") parses to None and so never equals a day counted.
+    return [{"date": _date(e["date"]), "name": e["name"], "kind": base_type(e["type"]).casefold(),
+             "direction": classify(e["type"])}
+            for e in networking_entries(content) if e["name"]]
 
 
 def pipeline_rows(content: str) -> list[list[str]]:
@@ -138,24 +129,6 @@ def unconfirmed_applied(cols: list[str], d: date) -> bool:
     as an application: it is shown apart, as rows to confirm."""
     return (is_applied_stage(cols[2]) and _date(cols[3]) == d
             and not applied_dates(cols))
-
-
-def same_person(a: str, b: str) -> bool:
-    """The two logs spell a person differently ("First" in one, "First Last" in the
-    other). Same person when one name is the other plus more words."""
-    a, b = a.casefold().split(), b.casefold().split()
-    if not a or not b:
-        return False
-    short, long_ = (a, b) if len(a) <= len(b) else (b, a)
-    return long_[:len(short)] == short
-
-
-def count_people(names: list[str]) -> int:
-    kept: list[str] = []
-    for n in names:
-        if not any(same_person(n, k) for k in kept):
-            kept.append(n)
-    return len(kept)
 
 
 def parse_targets(content: str) -> dict:
@@ -205,7 +178,8 @@ def collect(root: Path, target: date) -> dict:
             sources["pipeline"] = {"readable": False, "error": f"schema drift: {e}"}
             pipeline = None
     events = networking_events(networking) if networking is not None else []
-    o_rows = parse_outreach_rows(outreach) if outreach is not None else []
+    all_sends = (sends(outreach, networking)
+                 if outreach is not None and networking is not None else [])
     p_rows = pipeline_rows(pipeline) if pipeline is not None else []
 
     for d in days:
@@ -213,10 +187,7 @@ def collect(root: Path, target: date) -> dict:
         # Both logs are needed to say how many went out; with one missing the number is a
         # floor, so it is reported as null rather than as a confident count.
         if outreach is not None and networking is not None:
-            people = [r["recipient"] for r in o_rows
-                      if _date(r["date"]) == d and r["status"].casefold() in SENT_STATES]
-            people += [e["name"] for e in events if e["date"] == d and e["direction"] in SEND_VERDICTS]
-            c["sends"] = count_people(people)
+            c["sends"] = sum(1 for s in all_sends if _date(s["date"]) == d)
         if networking is not None:
             c["replies"] = sum(1 for e in events if e["date"] == d and e["direction"] in REPLY_VERDICTS)
             c["calls"] = sum(1 for e in events if e["date"] == d and e["kind"] in LIVE)
