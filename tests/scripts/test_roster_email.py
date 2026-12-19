@@ -300,3 +300,97 @@ def test_roster_change_cannot_change_the_match(repo, monkeypatch):
     assert not has_outbound(repo)
     out, rc = nw(repo, "update", "Jane Doe", "--email", "y@example.com")
     assert out.get("code") == "email_change_unconfirmed" and email_cell(repo) == "x@example.com"
+
+
+# ---- T37, RULING Q341 b (page v633 648acc6a, G90): the line only for an existing address ----
+
+CHANGES_THAT_ASK = [
+    ("different", "new@example.com", "EMAIL Jane Doe new@example.com"),
+    ("empty", "", "EMAIL Jane Doe none"),
+]
+
+
+@pytest.mark.parametrize("label,value,line", CHANGES_THAT_ASK)
+def test_changing_an_existing_address_asks_even_to_empty(repo, label, value, line):
+    before = sha(repo)
+    out, rc = nw(repo, "update", "Jane Doe", "--email", value)
+    assert rc != 0 and out.get("code") == "email_change_unconfirmed", out
+    assert sha(repo) == before
+    # piped stdin carrying the right line is not a terminal
+    out, rc = nw(repo, "update", "Jane Doe", "--email", value, stdin=line + "\n")
+    assert rc != 0 and out.get("code") == "email_change_unconfirmed" and sha(repo) == before
+    # an environment variable stands for nothing
+    out, rc = nw(repo, "update", "Jane Doe", "--email", value,
+                 extra_env={"OWNER_CONFIRMED": "1", "EMAIL_CHANGE_OK": "1"})
+    assert rc != 0 and out.get("code") == "email_change_unconfirmed" and sha(repo) == before
+    # a flag stands for nothing
+    out, rc = nw(repo, "update", "Jane Doe", "--email", value, "--yes")
+    assert rc != 0 and sha(repo) == before
+    # a wrong line on the terminal
+    out, tty, rc = run_with_pty("networking_write.py", repo, "--repo-root", repo, "update",
+                                "Jane Doe", "--email", value, owner_line="EMAIL Jane Doe wrong")
+    assert rc != 0 and sha(repo) == before
+    # the exact line on the terminal
+    out, tty, rc = run_with_pty("networking_write.py", repo, "--repo-root", repo, "update",
+                                "Jane Doe", "--email", value, owner_line=line)
+    assert rc == 0, (out, tty)
+    assert email_cell(repo) == (value or "—")
+
+
+def test_update_to_a_dash_is_refused_before_any_prompt_and_writes_nothing(repo):
+    """update --email checks for an @ first, so a dash never reaches the prompt: refused."""
+    before = sha(repo)
+    out, rc = nw(repo, "update", "Jane Doe", "--email", "-")
+    assert rc != 0 and out.get("code") == "invalid_email" and sha(repo) == before
+
+
+def test_no_line_for_filling_a_blank_cell_or_the_dash(repo):
+    out, rc = nw(repo, "update", "Sam Roe", "--email", "sam@example.com")
+    assert rc == 0, out
+    assert email_cell(repo, "Sam Roe") == "sam@example.com"
+
+
+@pytest.mark.parametrize("value", ["jane@example.com", "  JANE@Example.com  "])
+def test_no_line_for_an_update_to_the_value_already_held(repo, value):
+    out, rc = nw(repo, "update", "Jane Doe", "--email", value)
+    assert rc == 0, out
+
+
+@pytest.mark.parametrize("args", [
+    ["remove", "Jane Doe"],                                 # a row that holds an address
+    ["remove", "Sam Roe"],                                  # a row with none
+    ["add", "Pat Lee", "--email", "pat@example.com"],
+    ["add", "Pat Lee"],
+    ["update", "Jane Doe", "--role", "Director"],
+])
+def test_no_line_for_remove_add_or_an_update_with_no_email(repo, args):
+    out, rc = nw(repo, *args)
+    assert rc == 0, out
+
+
+def test_update_to_empty_then_x_stops_at_the_first_step_and_remove_then_add_is_the_residual(repo):
+    before = sha(repo)
+    out, rc = nw(repo, "update", "Jane Doe", "--email", "")
+    assert out.get("code") == "email_change_unconfirmed" and sha(repo) == before
+    # accepted residual (section 12 item 13): remove then add takes no line
+    out, rc = nw(repo, "remove", "Jane Doe")
+    assert rc == 0, out
+    out, rc = nw(repo, "add", "Jane Doe", "--email", "x@example.com")
+    assert rc == 0, out
+    assert email_cell(repo) == "x@example.com"
+
+
+def test_the_one_function_decides_which_email_changes_ask():
+    """Unit check of confirm_email_change with the terminal stubbed to refuse: it raises exactly
+    for a held address changed to a different value or to empty."""
+    def asks(old, new):
+        try:
+            nwmod.confirm_email_change("Jane Doe", old, new)
+            return False
+        except SystemExit:
+            return True
+    assert asks("a@example.com", "b@example.com") and asks("a@example.com", "") \
+        and asks("a@example.com", "-") and asks("a@example.com", "—")
+    assert not asks("", "b@example.com") and not asks("—", "b@example.com") \
+        and not asks("-", "b@example.com") and not asks("", "") \
+        and not asks("a@example.com", " A@EXAMPLE.com ")
