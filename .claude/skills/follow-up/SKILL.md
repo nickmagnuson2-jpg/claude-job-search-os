@@ -3,7 +3,7 @@ name: follow-up
 description: Draft follow-up messages to existing contacts — sequence-aware, tone-matched, with value-add logic
 argument-hint: [name] [channel:email|linkedin] [context]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Grep(data/*), Edit(data/networking.md), Write(data/networking.md), Write(data/job-todos.md), Write(tools/.pending-draft.txt), Write(tools/.pending-draft.source), Edit(data/outreach-log.md), Write(data/outreach-log.md), Write(output/**), Edit(framework/style-guidelines.md), Write(memory/lessons.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(python3 tools/open_draft.py:*)
+allowed-tools: Read(*), Glob(data/*), Grep(data/*), Write(data/job-todos.md), Write(tools/.pending-draft.txt), Write(tools/.pending-draft.source), Edit(data/outreach-log.md), Write(data/outreach-log.md), Write(output/**), Edit(framework/style-guidelines.md), Write(memory/lessons.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(python3 tools/open_draft.py:*)
 ---
 
 # Follow-Up — Sequence-Aware Follow-Up Messages
@@ -385,6 +385,11 @@ Both checks are mechanical (pattern-match the draft text), not judgment calls �
 **1. Stage the draft.** Write `tools/.pending-draft.txt` with this format (overwriting any previous draft):
 
 ```
+CONTACT: [the Name cell of the contact's roster row, exactly as written there]
+SUMMARY: [Follow-up #N — one-line summary]
+CHANNEL: [email, or linkedin when there is no TO, CC or SUBJECT]
+FOLLOWUP: [next action, or omit the line when there is none]
+LOG-ARTIFACT: [none, or type:ref]
 TO:
 SUBJECT: [subject line, or blank for LinkedIn]
 ATTACH: [optional absolute path — omit line entirely if no attachment]
@@ -393,7 +398,7 @@ BODY:
 [full message text]
 ```
 
-`ARTIFACT:` is read by `tools/check_draft_artifact.py`, which blocks `open_draft.py` on a draft carrying an attachment or a link other than the bio links without it, and is never sent. Write `ARTIFACT: none (<reason>)` for a plain link such as a job posting or a calendar link, and `ARTIFACT: output/<slug>/BUILD-LOG.md` for a page, demo or file built for this reader (`framework/artifact-workflow.md`). A rendered CV passes without it.
+`CONTACT:`, `SUMMARY:`, `CHANNEL:`, `FOLLOWUP:` and `LOG-ARTIFACT:` are read by `tools/open_draft.py`, which writes the contact's one plain interaction entry from them when the draft opens; this skill runs no `networking_write.py log`, and none of the five lines is ever sent. `CONTACT:` must name a row of the Contacts table exactly as written there the contact is on the roster, since this skill only follows up with existing contacts. `TO:` is blank or exactly that row's Email cell; any other address is refused (`to_not_roster_email`) and nothing opens. While the contact has an earlier draft that is not yet confirmed, `open_draft.py` refuses a new one and names it: confirm the earlier one `not-sent` (a replaced revision) or sent first. `LOG-ARTIFACT:` is the Brief record line's `artifact` key (`none`, or a type from `tools/artifact_vocab.py` and a ref such as `page:output/acme/BUILD-LOG.md`) and is not the `ARTIFACT:` line below. `ARTIFACT:` is read by `tools/check_draft_artifact.py`, which blocks `open_draft.py` on a draft carrying an attachment or a link other than the bio links without it, and is never sent. Write `ARTIFACT: none (<reason>)` for a plain link such as a job posting or a calendar link, and `ARTIFACT: output/<slug>/BUILD-LOG.md` for a page, demo or file built for this reader (`framework/artifact-workflow.md`). A rendered CV passes without it.
 
 `ATTACH:` is optional. For a file other than the CV, include it when the follow-up genuinely needs it (the recipient asked for it, or you're sending the artifact you previously offered). Whether to attach the CV follows the `/cold-outreach` CV rule (the `ATTACH:` paragraph in `.claude/skills/cold-outreach/SKILL.md`, Step 8, including its carve-out for after the user has applied); do not restate it here. When included, `open_draft.py` copies the file to the macOS clipboard so Cmd+V in Gmail compose attaches it.
 
@@ -469,31 +474,11 @@ Archive file format:
 
 #### Step 9: Auto-Logging (after user approves)
 
-**1. Log the interaction in `data/networking.md`:**
-
-Log it PLAIN, linked to the draft's capture id (the `Draft captured as <id>` line `open_draft.py` printed in Step 8). Approval is not a send: logging `(outbound)` here closed the contact's open reply before anything was sent, so the same reply could be logged twice (finding 8.F1, the user's fix 2026-11-04). The writer also updates Last Interaction.
-
-```bash
-PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --type email --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --direction none --capture "$(cat -- <file:capture_id>)" --artifact "$(cat -- <file:artifact>)" --no-todo
-# or, when there is a next action:
-PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --type email --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --followup "$(cat -- <file:next_action>)" --direction none --capture "$(cat -- <file:capture_id>)" --artifact "$(cat -- <file:artifact>)" --no-todo
-# or:
-PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --type linkedin --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --direction none --capture "$(cat -- <file:capture_id>)" --artifact "$(cat -- <file:artifact>)" --no-todo
-# or, when there is a next action:
-PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --type linkedin --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --followup "$(cat -- <file:next_action>)" --direction none --capture "$(cat -- <file:capture_id>)" --artifact "$(cat -- <file:artifact>)" --no-todo
-```
-
-Files for the command above: `summary` holds Follow-up #N — \<1-line summary\>. `artifact` holds none or \<type\>:\<ref\>.
-
-`--artifact` is the Brief record line's `artifact` key: `none` when nothing rode along, otherwise a type (`cv`, `page`, `demo`, `deck`, `takehome`, `note`, ...; `tools/artifact_vocab.py`) and a ref, e.g. `cv:output/acme/102626-<cv_stem>.pdf` or `page:output/acme/BUILD-LOG.md`.
-
-`--no-todo` because item 2 below handles the to-do. When the user says what happened to the draft, run the confirm line `open_draft.py` printed (`draft_capture.py confirm <capture-id> unchanged|edited|not-sent`). `unchanged` or `edited` marks this entry `(outbound)`, which is what counts it as a send and closes the contact's open reply; `not-sent` leaves it plain. If confirm errors (`entry_not_found`, `ambiguous_entry`, `direction_conflict`), nothing was recorded: show the user the message and never mark the entry by hand.
-
-If `open_draft.py` printed `WARNING: draft was NOT captured`, there is no capture id. Log the entry with `--direction none` and no `--capture`, and tell the user that this send stays plain and will not count as a send.
+**1. The interaction entry:** written by `open_draft.py` when the draft opens, from the staged `CONTACT:`, `SUMMARY:`, `CHANNEL:`, `FOLLOWUP:` and `LOG-ARTIFACT:` lines. It is plain and linked to the draft's capture: approval is not a send (logging `(outbound)` at approval closed the contact's open reply before anything was sent, finding 8.F1). Run no `networking_write.py log` for the draft. When the user says what happened to the draft, run `PYTHONIOENCODING=utf-8 python3 tools/draft_capture.py confirm "$(cat -- <file:capture_id>)" unchanged`, or `edited` with `--body-file` and the sent text, or `not-sent`. Files for the command above: `capture_id` holds the id `open_draft.py` printed on its `Draft captured as` line. A send is recorded only on proof: a Gmail Sent match on the address the entry stored, or the owner's typed line at the terminal. Without proof the entry stays plain and confirm exits 1 with `send_unconfirmed`; show the user the message and never mark the entry by hand. If `open_draft.py` exits 1 saying the entry was refused after the capture, run the `open_draft.py --log` line it printed; if it says the draft was not captured, no entry exists, and a send made from the draft is logged as a real send after it happens.
 
 **2. Update follow-up to-do in `data/job-todos.md`:**
 
-**If the log command's JSON has `"backdated": true`, skip this to-do step.** The entry is older than the contact's newest interaction (for example, their reply was logged first), so it records history and the live follow-up belongs to the newer interaction.
+The entry `open_draft.py` wrote is dated today, so this step is not skipped as backdated.
 
 - If a pending follow-up to-do exists for this contact: update the due date to the next follow-up window (based on sequence position), or mark complete if this was the final attempt (5th+).
 - If no pending to-do exists: create one with the next follow-up date.

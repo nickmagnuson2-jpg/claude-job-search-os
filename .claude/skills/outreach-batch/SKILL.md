@@ -3,7 +3,7 @@ name: outreach-batch
 description: Batch cold outreach for a company — finds and ranks contacts (contact_finder + evidence gate), writes an Outreach Brief for each of the top N to one review queue file, stops for the user's spine, then drafts a user-voice cold email from each stated spine with provenance tags. No auto-send; you approve/edit/send each one.
 argument-hint: <company-name> [count] [draft:N]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Grep(data/*), Write(output/**), Write(data/networking.md), Bash(*), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch
+allowed-tools: Read(*), Glob(data/*), Grep(data/*), Write(output/**), Write(tools/.pending-draft.txt), Write(tools/.pending-draft.source), Bash(PYTHONIOENCODING=utf-8 python3 tools/contact_finder.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/warm_path.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/facts.py owner:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . add:*), Bash(python3 tools/open_draft.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py:*), Bash(date:*), mcp__exa__web_search_exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch
 ---
 
 # Outreach Batch — Contact Finder → Ranked Briefs → the user's Spine → Drafts → Review Queue
@@ -134,11 +134,15 @@ Write all Briefs, and later the drafts, to `output/outreach-queue/MMDDYY-<compan
 
 **Provenance audit:** identity → C · credibility → C · personalization → I (<source URL>) · ask → N/C
 **Quality gate:** Why you? "<quoted sentence>" · Why now? "<…>" · Why me? "<…>" · Why this class of role? "<…>"
-**To send:** write this subject+body to `tools/.pending-draft.txt` (TO blank), plus an
-`ARTIFACT: none (<reason>)` line above `BODY:` when the body carries a link other than the bio
-links (`tools/check_draft_artifact.py` blocks `open_draft.py` without it), plus an `ATTACH:` line
-with the CV path when **CV:** is attached, write
-`tools/.pending-draft.source` (`outreach-batch` + timestamp), run `python3 tools/open_draft.py`.
+**To send:** (1) if the contact is not in the Contacts table of `data/networking.md`, add them with
+`PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . add "$(cat -- <file:name>)" --company "$(cat -- <file:company>)" --role "$(cat -- <file:role>)" --relationship peer`
+(files `name`, `company` and `role` hold the values); (2) write this subject+body to `tools/.pending-draft.txt` with
+the header lines `CONTACT:` (the roster Name cell), `SUMMARY:` (Cold outreach — one-line summary) and `CHANNEL:` (email),
+`TO:` left blank, plus an `ARTIFACT: none (<reason>)` line above `BODY:` when the body carries a link other than the bio
+links (`tools/check_draft_artifact.py` blocks `open_draft.py` without it), plus an `ATTACH:` line with the CV path when
+**CV:** is attached; (3) write `tools/.pending-draft.source` (`outreach-batch` + timestamp); (4) run
+`python3 tools/open_draft.py`, which writes the contact's one plain entry. This stub runs no `networking_write.py log`
+and appends no outreach-log row; the row is written by `draft_capture.py confirm` when the send is confirmed.
 
 ---
 
@@ -157,11 +161,11 @@ the per-contact "To send" stub. **This skill never opens Gmail or sends.**
 
 ### Step 7: Logging
 
-Do NOT auto-log to `data/networking.md` / `data/outreach-log.md` at batch time —
-these are drafts, not sends. Logging happens per-contact when the user actually sends
-(handled by `/cold-outreach` Step 9, or log manually on send). You MAY add gated
-contacts to `data/networking.md` as `Source: exa-scan` rows (as `/scan-contacts`
-Step 6 does) if the user asks — otherwise leave the roster untouched.
+Log nothing at batch time: these are drafts, not sends, and this step runs no `networking_write.py log` and appends no
+`data/outreach-log.md` row. The entry for a contact is written by `open_draft.py` when the user opens that contact's draft
+from its "To send" stub, and the send is recorded by `draft_capture.py confirm` on proof. You MAY add gated contacts to
+the roster with `networking_write.py --repo-root . add` (as `/scan-contacts` Step 6 does) if the user asks; otherwise
+leave the roster untouched.
 
 ## Notes
 

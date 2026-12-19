@@ -3,7 +3,7 @@ name: cold-outreach
 description: Research a contact and produce an Outreach Brief (why-now, sourced proofs, positioning, hard don'ts), stop for the user to propose the spine, then draft the email/LinkedIn message from their spine under the voice and quality gates. Auto-logs either way.
 argument-hint: <name> <company> [role] [channel:email|linkedin] [context]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Grep(data/*), Edit(data/networking.md), Write(data/networking.md), Write(data/job-todos.md), Write(tools/.pending-draft.txt), Write(tools/.pending-draft.source), Edit(data/outreach-log.md), Write(data/outreach-log.md), Write(output/**), Edit(framework/style-guidelines.md), Write(memory/lessons.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(python3 tools/open_draft.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py:*), mcp__claude_ai_Clay__run_subroutine_direct, mcp__claude_ai_Clay__get-task-context, Bash(mkdir -p output/*), Bash(sleep 20), Bash(PYTHONIOENCODING=utf-8 python3 tools/networking_write.py:*)
+allowed-tools: Read(*), Glob(data/*), Grep(data/*), Write(data/job-todos.md), Write(tools/.pending-draft.txt), Write(tools/.pending-draft.source), Edit(data/outreach-log.md), Write(data/outreach-log.md), Write(output/**), Edit(framework/style-guidelines.md), Write(memory/lessons.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(python3 tools/open_draft.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py:*), mcp__claude_ai_Clay__run_subroutine_direct, mcp__claude_ai_Clay__get-task-context, Bash(sleep 20), Bash(PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . add:*)
 ---
 
 # Cold Outreach — First-Contact Messages
@@ -403,9 +403,9 @@ If any answer is bad, the exemplar didn't drive the draft. **Regenerate from the
 2. An earlier lookup recorded it: read `output/<company-slug>/contact-emails.jsonl` if it exists (`/apply` Step 4 item 5 and `/scan-contacts` write it). A row for this person with an address is the source. A `--pending` row is polled once with `get-task-context` and its outcome recorded as a new row for the same task id; if it is still running, that is the Still pending case below, and no second lookup starts. A `--none` row is recorded both when Clay found nothing and when the task errored, and the record does not tell them apart, so it does not stop a lookup: tell the user an earlier lookup found nothing or failed, and run one new lookup.
 3. An address the person published themselves (their own site, a post, a package manifest).
 4. A Clay Work Email lookup. Run it when 1 to 3 give nothing, before staging, and before telling the user an address cannot be found or offering a generic inbox (`info@`) instead:
-   - Print the call with `PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py args --name "<Full Name>" --domain <company domain> --company "<Company Name>" --linkedin <profile URL>` (it reads the subroutine id from the gitignored `tools/.clay.conf` and refuses when it or a name, domain or company name is missing), pass that object to `run_subroutine_direct` unchanged (not `run_subroutine`, which needs the taskId of an earlier search), then poll `get-task-context` with the returned task id, running `sleep 20` between polls, at most 6 polls.
+   - Print the call with `PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py args --name "$(cat -- <file:full_name>)" --domain "$(cat -- <file:company_domain>)" --company "$(cat -- <file:company_name>)" --linkedin "$(cat -- <file:profile_url>)"` (it reads the subroutine id from the gitignored `tools/.clay.conf` and refuses when it or a name, domain or company name is missing), pass that object to `run_subroutine_direct` unchanged (not `run_subroutine`, which needs the taskId of an earlier search), then poll `get-task-context` with the returned task id, running `sleep 20` between polls, at most 6 polls.
 
-Record every lookup outcome and every self-published address. The recorder refuses a missing folder, so first run `mkdir -p output/<company-slug>` (the folder the archive copy goes to). Then: `PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py record --folder output/<company-slug> --company "<Company>" --name "<Full Name>" --task <task id> --email <address>`, or `--none` in place of `--email` when the waterfall returns nothing or the task errors, or `--pending` when it is still running after the 6th poll. A self-published address is recorded with `--email <address> --self-published <URL>` in place of `--task`.
+Record every lookup outcome and every self-published address. The recorder refuses a missing folder, so make sure the folder `output/` plus the company's slug exists first: the Write tool creates a folder when it saves a file, so write the slug's folder's `.gitkeep` with the Write tool if the folder is new (no shell command makes the folder, because the slug is outside text). Then: `PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py record --folder output/"$(cat -- <file:slug>)" --company "$(cat -- <file:company>)" --name "$(cat -- <file:full_name>)" --task "$(cat -- <file:task_id>)" --email "$(cat -- <file:address>)"`, or `--none` in place of `--email` when the waterfall returns nothing or the task errors, or `--pending` when it is still running after the 6th poll. A self-published address is recorded with `PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py record --folder output/"$(cat -- <file:slug>)" --company "$(cat -- <file:company>)" --name "$(cat -- <file:full_name>)" --email "$(cat -- <file:address>)" --self-published "$(cat -- <file:published_url>)"` in place of `--task`. Files for the two commands above: `full_name`, `company_domain`, `company_name`, `company`, `profile_url`, `slug`, `task_id`, `address` and `published_url` hold the values.
 
 Then stage, and say which case applies; each needs different words:
 
@@ -419,6 +419,11 @@ An address that arrives any other way after staging (the user supplies one) also
 **1. Stage the draft.** Write `tools/.pending-draft.txt` with this format (overwriting any previous draft):
 
 ```
+CONTACT: [the Name cell of the contact's roster row, exactly as written there]
+SUMMARY: [Cold outreach — one-line summary]
+CHANNEL: [email, or linkedin when there is no TO, CC or SUBJECT]
+FOLLOWUP: Wait for response — follow up in 3–5 business days if no reply
+LOG-ARTIFACT: [none, or type:ref, the Brief record line's artifact key]
 TO:
 SUBJECT: [subject line, or blank for LinkedIn]
 ATTACH: [optional absolute path — omit line entirely if no attachment]
@@ -427,7 +432,7 @@ BODY:
 [full message text]
 ```
 
-`ARTIFACT:` is read by `tools/check_draft_artifact.py`, which blocks `open_draft.py` on a draft carrying an attachment or a non-bio link without it, and is never sent. It follows the Brief record line's `artifact` key, with one difference: the header's `none` needs a reason in parentheses, so a Brief's `artifact: none` becomes `ARTIFACT: none (<reason>)`, e.g. `ARTIFACT: none (job posting link)`. For a page, demo or file built for this reader it is the BUILD-LOG path. A rendered CV passes without it.
+`CONTACT:`, `SUMMARY:`, `CHANNEL:`, `FOLLOWUP:` and `LOG-ARTIFACT:` are read by `tools/open_draft.py`, which writes the contact's one plain interaction entry from them when the draft opens (this skill runs no `networking_write.py log`); none of them is ever sent. `CONTACT:` must name a row of the Contacts table, so run Step 9 item 1 (add the contact) before `open_draft.py`. `TO:` is blank or exactly that row's Email cell; any other address is refused (`to_not_roster_email`) and nothing opens. `LOG-ARTIFACT:` is the same value as the Brief's `artifact` key (`none`, or a type from `tools/artifact_vocab.py` and a ref such as `page:output/acme/BUILD-LOG.md`); it is not the `ARTIFACT:` line below. `ARTIFACT:` is read by `tools/check_draft_artifact.py`, which blocks `open_draft.py` on a draft carrying an attachment or a non-bio link without it, and is never sent. It follows the Brief record line's `artifact` key, with one difference: the header's `none` needs a reason in parentheses, so a Brief's `artifact: none` becomes `ARTIFACT: none (<reason>)`, e.g. `ARTIFACT: none (job posting link)`. For a page, demo or file built for this reader it is the BUILD-LOG path. A rendered CV passes without it.
 
 `ATTACH:` is optional and almost always omitted for cold outreach. Default behavior: do NOT attach a resume on first contact — offer to send if interested. Only include `ATTACH:` when the recipient has already asked for a CV/portfolio, or under the carve-out. **CV carve-out (the user's ruling 2026-11-22, item 8.1):** after the user has applied to a role at the company, a note to someone there carries the CV (add an `ATTACH:` line with the rendered CV). Before they have applied, attach it only if the recipient asked for it. Check `data/job-pipeline.md` for an applied row before deciding. When included, `open_draft.py` copies the file to the macOS clipboard so Cmd+V in Gmail compose attaches it.
 
@@ -524,23 +529,7 @@ If they already exist (from Step 2, found but no interactions), the log below up
 PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . update "$(cat -- <file:roster_name>)" --email "$(cat -- <file:email>)"
 ```
 
-**2. Log the interaction:**
-
-Log it PLAIN, linked to the draft's capture id (the `Draft captured as <id>` line `open_draft.py` printed). A drafted message is not a send; it becomes one when the send is confirmed (findings 8.F1, 4.F3, 5.F3, the user's fix 2026-11-04). The writer creates the contact's Interaction Log section if it is missing.
-
-```bash
-PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --type email --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --followup "Wait for response — follow up in 3–5 business days if no reply" --direction none --capture "$(cat -- <file:capture_id>)" --artifact "$(cat -- <file:artifact>)" --no-todo
-# or:
-PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" --type linkedin --summary "$(cat -- <file:summary>)" --content "$(cat -- <file:full_message_text>)" --followup "Wait for response — follow up in 3–5 business days if no reply" --direction none --capture "$(cat -- <file:capture_id>)" --artifact "$(cat -- <file:artifact>)" --no-todo
-```
-
-Files for the command above: `summary` holds Cold outreach — \<1-line summary\>. `artifact` holds none or \<type\>:\<ref\>.
-
-`--artifact` is the Brief record line's `artifact` key: `none` when nothing rode along, otherwise a type (`cv`, `page`, `demo`, `deck`, `takehome`, `note`, ...; `tools/artifact_vocab.py`) and a ref, e.g. `cv:output/acme/102626-<cv_stem>.pdf` or `page:output/acme/BUILD-LOG.md`.
-
-`--no-todo` because item 3 below creates the to-do. When the user says what happened to the draft, run the confirm line `open_draft.py` printed (`draft_capture.py confirm <capture-id> unchanged|edited|not-sent`). `unchanged` or `edited` marks this entry `(outbound)`, which is what counts it as a send and closes the contact's open reply; `not-sent` leaves it plain. If confirm errors (`entry_not_found`, `ambiguous_entry`, `direction_conflict`), nothing was recorded: show the user the message and never mark the entry by hand.
-
-If `open_draft.py` printed `WARNING: draft was NOT captured`, there is no capture id. Log the entry with `--direction none` and no `--capture`, and tell the user that this send stays plain and will not count as a send.
+**2. The interaction entry:** written by `open_draft.py` when the draft opens, from the staged `CONTACT:`, `SUMMARY:`, `CHANNEL:`, `FOLLOWUP:` and `LOG-ARTIFACT:` lines. It is plain and linked to the draft's capture: a drafted message is not a send. Run no `networking_write.py log` here. When the user says what happened to the draft, run `PYTHONIOENCODING=utf-8 python3 tools/draft_capture.py confirm "$(cat -- <file:capture_id>)" unchanged`, or `edited` with `--body-file` and the sent text, or `not-sent`. Files for the command above: `capture_id` holds the id `open_draft.py` printed on its `Draft captured as` line. A send is recorded only on proof: a Gmail Sent match on the address the entry stored, or the owner's typed line at the terminal. Without proof the entry stays plain and confirm exits 1 with `send_unconfirmed`; show the user the message and never mark the entry by hand. If `open_draft.py` exits 1 saying the entry was refused after the capture, run the `open_draft.py --log` line it printed; if it says the draft was not captured, no entry exists, and a send made from the draft is logged as a real send after it happens.
 
 **3. Create follow-up to-do in `data/job-todos.md`:**
 
@@ -554,7 +543,7 @@ Read `data/job-todos.md`, then add:
 - **Status:** `Pending`
 - **Notes:** `From /cold-outreach on [date]`
 
-**4. The `data/outreach-log.md` row:** written once by `draft_capture.py confirm` when the send is confirmed, from the networking entry above and the contact's roster name and company (owner ruling Q280 a, 2026-12-17). Do not append a row here. The confirm output carries `outreach_row.pointer` (`data/outreach-log.md:<line>`); for a build, that pointer is the BUILD-LOG's `sent:` line (`framework/artifact-workflow.md` step 7). If confirm exits 1 saying the row was not written, run the `draft_capture.py outreach-row <capture-id>` line it prints.
+**4. The `data/outreach-log.md` row:** written once by `draft_capture.py confirm` when the send is confirmed, from the networking entry above and the contact's roster name and company (owner ruling Q280 a, 2026-12-17). Do not append a row here. The confirm output carries `outreach_row.pointer` (`data/outreach-log.md:<line>`); for a build, that pointer is the BUILD-LOG's `sent:` line (`framework/artifact-workflow.md` step 7). If confirm exits 1 saying the row was not written, run the `PYTHONIOENCODING=utf-8 python3 tools/draft_capture.py outreach-row "$(cat -- <file:capture_id>)"` line it prints.
 
 Confirm:
 ```

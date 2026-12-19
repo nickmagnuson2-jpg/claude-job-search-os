@@ -1909,11 +1909,11 @@ TEMPLATE_DONE_2B = [
     (".claude/skills/act/SKILL.md", 11), (".claude/skills/analyze/SKILL.md", 15),
     (".claude/skills/analyze-stream/SKILL.md", 4), (".claude/skills/apply/SKILL.md", 21),
     (".claude/skills/audit-pii/SKILL.md", 43), (".claude/skills/check/SKILL.md", 0),
-    (".claude/skills/checkout/SKILL.md", 20), (".claude/skills/cold-outreach/SKILL.md", 28),
+    (".claude/skills/checkout/SKILL.md", 20), (".claude/skills/cold-outreach/SKILL.md", 13),
     (".claude/skills/cover-letter/SKILL.md", 3), (".claude/skills/critique-plan/SKILL.md", 8),
     (".claude/skills/debrief/SKILL.md", 17), (".claude/skills/discover-companies/SKILL.md", 6),
-    (".claude/skills/draft-email/SKILL.md", 10), (".claude/skills/explain/SKILL.md", 1),
-    (".claude/skills/extract-identity/SKILL.md", 0), (".claude/skills/follow-up/SKILL.md", 8),
+    (".claude/skills/draft-email/SKILL.md", 8), (".claude/skills/explain/SKILL.md", 1),
+    (".claude/skills/extract-identity/SKILL.md", 0), (".claude/skills/follow-up/SKILL.md", 6),
     (".claude/skills/generate-cv/SKILL.md", 24), (".claude/skills/import-cv/SKILL.md", 0),
     (".claude/skills/learn/SKILL.md", 7), (".claude/skills/personal-todo/SKILL.md", 8),
 ]
@@ -1940,6 +1940,36 @@ def test_2b_tables_name_the_same_files():
 def test_2b_template_slots_left(path, left):
     text = (REPO / path).read_text(encoding="utf-8")
     assert len(outside_text.find_shell_slots(text)) == left
+
+
+# SECURITY P0 part B (organizer, 2026-12-18): the contact_email_write.py, draft_capture.py and
+# networking_write.py commands of cold-outreach take outside text (name, company, domain, profile
+# URL, email, published URL, task id, slug). None may keep a bare blank. What is left in the file
+# (13 slots) is the usage line, output text a tool prints, the Brief record line, a prose example,
+# and the header formats of the staged draft and its marker: none is a runnable command.
+TOOL_COMMANDS_WITH_OUTSIDE_TEXT = ("contact_email_write.py", "draft_capture.py", "networking_write.py")
+
+
+def _bare_tool_slots(text):
+    return [(s.line, s.placeholder) for s in outside_text.find_shell_slots(text)
+            if any(t in s.command for t in TOOL_COMMANDS_WITH_OUTSIDE_TEXT)]
+
+
+def test_2b_cold_outreach_tool_commands_hold_no_bare_slot():
+    text = (REPO / ".claude/skills/cold-outreach/SKILL.md").read_text(encoding="utf-8")
+    assert _bare_tool_slots(text) == []
+
+
+def test_2b_the_bare_slot_check_sees_the_old_text():
+    """The check above is red on the text before this change (a slot in a contact_email_write.py
+    command), so it is not vacuous."""
+    old = 'Run `PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py args --name "<Full Name>"`.'
+    assert _bare_tool_slots(old) == [(1, "<Full Name>")]
+
+
+def test_2b_cold_outreach_slug_folder_is_in_the_form_and_no_mkdir_is_granted():
+    text = (REPO / ".claude/skills/cold-outreach/SKILL.md").read_text(encoding="utf-8")
+    assert '--folder output/"$(cat -- <file:slug>)"' in text and "mkdir" not in text
 
 
 @pytest.mark.parametrize("path", FILES_2B)
