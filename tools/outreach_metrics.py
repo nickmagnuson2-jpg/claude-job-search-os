@@ -61,7 +61,7 @@ def replied(row: dict, interactions: ReplyIndex) -> bool:
     # "No reply" is a judgement already made and is never overridden — this matches
     # outreach_pending.py exactly (both call outreach_sends.is_unresolved_read, and
     # tests/scripts/test_outreach_consumers_run.py runs both on one fixture). Dropping this
-    # condition moves the live rate from 58% to 64%.
+    # condition changes the reported reply rate on the live log.
     if not is_unresolved_read(status):
         return False
     try:
