@@ -235,11 +235,12 @@ def roster_email(contact):
     return True, "" if email in ("—", "-") else email
 
 
-def stored_to(to_header, roster):
-    """The address the capture stores for a form-A draft: the contact's roster Email, or blank
-    when the row has none. OPEN, RULING Q342 b (text in review): a blank TO stores the roster
-    Email too. This is the one place that decides it, so the reviewed text changes one function."""
-    return roster
+def stored_to(to_header, roster, channel="email"):
+    """The address the capture stores for a form-A draft (RULING Q342 b, G89): the contact's
+    roster Email read now, for an email draft whose TO is blank or equal to it. Blank (`to -`
+    in the marker) for a contact with no roster Email and for a paste-mode draft (CHANNEL
+    linkedin or text), which is not in Gmail Sent. The one place that decides it."""
+    return roster if channel == "email" else ""
 
 
 def only_personal(to):
@@ -290,7 +291,7 @@ def classify(path, to, cc, subject):
     return {"form": "A", "contact": contact, "summary": summary, "channel": channel, "mode": mode,
             "followup": h["FOLLOWUP"][0] if h["FOLLOWUP"] else "",
             "artifact": h["LOG-ARTIFACT"][0] if h["LOG-ARTIFACT"] else "none",
-            "stored_to": stored_to(to, roster)}
+            "stored_to": stored_to(to, roster, channel)}
 
 
 def refuse_pending(contact):

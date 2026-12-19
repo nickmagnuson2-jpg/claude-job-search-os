@@ -92,8 +92,62 @@ def test_an_address_for_a_row_with_no_email_cell_is_refused(repo, opener, capsys
     assert "to_not_roster_email" in capsys.readouterr().out and opener.draft.exists()
 
 
-# OPEN, RULING Q342 b: the test that a blank TO stores `to -` is not written; the new text will say
-# what a blank-TO draft stores. See build-log.md.
+# ---- RULING Q342 b (page v633 648acc6a, G89, G83, T35, T38) --------------------------------
+
+def stored_meta(repo):
+    metas = [json.loads(p.read_text()) for p in (repo / "captures").glob("*/meta.json")]
+    assert len(metas) == 1, metas
+    return metas[0]
+
+
+def test_a_blank_to_email_draft_stores_the_roster_email_and_the_window_stays_blank(repo, opener):
+    assert opener(to=None) == 0
+    assert stored_meta(repo)["to"] == ROSTER_EMAIL
+    assert len(opener.stubs.opened) == 1 and "jane%40example.com" not in opener.stubs.opened[0] \
+        and ROSTER_EMAIL not in opener.stubs.opened[0]
+    assert re.search(rf"<!-- capture \S+ to {re.escape(ROSTER_EMAIL)}", networking_text(repo))
+
+
+def test_a_blank_to_for_a_contact_with_no_roster_email_stores_a_dash(repo, opener):
+    assert opener(to=None, contact="Sam Roe") == 0
+    assert not stored_meta(repo)["to"]
+    assert re.search(r"<!-- capture \S+ to - ", networking_text(repo))
+
+
+@pytest.mark.parametrize("channel", ["linkedin", "text"])
+def test_a_paste_mode_draft_stores_a_dash_even_with_a_roster_email(repo, opener, channel):
+    assert opener(to=None, subject="", channel=channel) == 0
+    assert not stored_meta(repo)["to"]
+    assert re.search(r"<!-- capture \S+ to - ", networking_text(repo))
+
+
+def test_a_send_to_another_address_does_not_match_a_blank_to_draft(repo, opener, monkeypatch):
+    assert opener(to=None) == 0
+    cid = next(p.name for p in (repo / "captures").iterdir())
+    entry = {"date": TODAY, "type": "email", "summary": "Intro note", "capture": cid}
+    res = nwmod.record_sent("Jane Doe", entry, repo_root=repo,
+                            service=FakeGmail([gmail_message("mx", "other@example.com")]))
+    assert res["code"] == "send_unconfirmed" and res["reason"] == "no_match"
+    assert not has_outbound(repo)
+    res = nwmod.record_sent("Jane Doe", entry, repo_root=repo,
+                            service=FakeGmail([gmail_message("ma", ROSTER_EMAIL)]))
+    assert res["status"] == "ok" and res["proof"] == "gmail"
+
+
+def test_a_roster_change_after_the_open_does_not_change_the_match(repo, opener, monkeypatch):
+    assert opener(to=None) == 0
+    cid = next(p.name for p in (repo / "captures").iterdir())
+    out, tty, rc = run_with_pty("networking_write.py", repo, "--repo-root", repo, "update",
+                                "Jane Doe", "--email", "x@example.com",
+                                owner_line="EMAIL Jane Doe x@example.com")
+    assert rc == 0, (out, tty)
+    entry = {"date": TODAY, "type": "email", "summary": "Intro note", "capture": cid}
+    res = nwmod.record_sent("Jane Doe", entry, repo_root=repo,
+                            service=FakeGmail([gmail_message("mx", "x@example.com")]))
+    assert res["code"] == "send_unconfirmed" and res["reason"] == "no_match"
+    res = nwmod.record_sent("Jane Doe", entry, repo_root=repo,
+                            service=FakeGmail([gmail_message("ma", ROSTER_EMAIL)]))
+    assert res["status"] == "ok" and res["proof"] == "gmail"
 
 
 def test_cc_addresses_are_stored_as_written(repo, opener):
