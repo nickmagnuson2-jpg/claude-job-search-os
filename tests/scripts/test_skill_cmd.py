@@ -72,16 +72,109 @@ def test_repo_info_ordinary(env):
     assert calls[2].startswith("gh api repos/acme-org/widgets.js/git/trees/HEAD?recursive=1")
 
 
-def test_repo_clone_and_remove(env):
+def test_repo_clone_command(env):
     assert skill_cmd.main(["repo-clone", "acme-org/widgets"]) == 0
     dest = env.tmp / "clones" / "analyze-acme-org-widgets"
     assert env.calls() == [f"git clone --depth 1 https://github.com/acme-org/widgets {dest}"]
-    dest.mkdir()
-    (dest / "f").write_text("x")
-    keep = env.tmp / "clones" / "analyze-other"
+
+
+# ---- repo-clone-remove deletes only a clone repo-clone made (C-F2) ----
+# These tests use the real git: the stub is taken off PATH and clones are made with git init.
+
+def _git(*argv, cwd=None):
+    import subprocess
+    subprocess.run(["git", *argv], cwd=cwd, check=True, capture_output=True,
+                   env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.test",
+                        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.test"})
+
+
+@pytest.fixture
+def real_git(env):
+    import shutil
+    (env.tmp / "bin" / "git").unlink()
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    return env
+
+
+def _make_clone(path, url):
+    path.mkdir()
+    _git("init", "-q", str(path))
+    _git("-C", str(path), "remote", "add", "origin", url)
+    (path / "f").write_text("x")
+
+
+def test_remove_deletes_a_clone_whose_origin_is_the_one_repo_clone_uses(real_git):
+    dest = real_git.tmp / "clones" / "analyze-acme-org-widgets"
+    _make_clone(dest, "https://github.com/acme-org/widgets")
+    keep = real_git.tmp / "clones" / "analyze-other"
     keep.mkdir()
     assert skill_cmd.main(["repo-clone-remove", "acme-org/widgets"]) == 0
     assert not dest.exists() and keep.exists()
+
+
+def test_remove_keeps_a_plain_folder_with_a_file(real_git):
+    dest = real_git.tmp / "clones" / "analyze-acme-org-widgets"
+    dest.mkdir()
+    (dest / "notes.txt").write_text("mine")
+    assert skill_cmd.main(["repo-clone-remove", "acme-org/widgets"]) == 2
+    assert (dest / "notes.txt").read_text() == "mine"
+
+
+def test_remove_keeps_a_clone_of_another_repo(real_git):
+    dest = real_git.tmp / "clones" / "analyze-acme-org-widgets"
+    _make_clone(dest, "https://github.com/acme-org/gadgets")
+    assert skill_cmd.main(["repo-clone-remove", "acme-org/widgets"]) == 2
+    assert (dest / "f").exists()
+
+
+@pytest.mark.parametrize("url", ["https://github.com/acme-org/widgets.git", "git@github.com:acme-org/widgets.git",
+                                 "https://github.com/acme-org/widgets/", "https://github.com/Acme-Org/widgets",
+                                 "https://github.com/acme-org/widgets extra"])
+def test_remove_keeps_a_clone_whose_origin_is_not_exactly_the_repo_clone_url(real_git, url):
+    dest = real_git.tmp / "clones" / "analyze-acme-org-widgets"
+    _make_clone(dest, url)
+    assert skill_cmd.main(["repo-clone-remove", "acme-org/widgets"]) == 2
+    assert (dest / "f").exists()
+
+
+def test_remove_keeps_a_plain_folder_inside_another_repo(real_git):
+    """git answers for the enclosing repo when asked from a plain folder inside it; the folder
+    must be the top of its own repo."""
+    outer = real_git.tmp / "clones"
+    _git("init", "-q", str(outer))
+    _git("-C", str(outer), "remote", "add", "origin", "https://github.com/acme-org/widgets")
+    dest = outer / "analyze-acme-org-widgets"
+    dest.mkdir()
+    (dest / "notes.txt").write_text("mine")
+    assert skill_cmd.main(["repo-clone-remove", "acme-org/widgets"]) == 2
+    assert (dest / "notes.txt").exists()
+
+
+def test_remove_ignores_git_dir_from_the_environment(real_git, monkeypatch):
+    other = real_git.tmp / "elsewhere"
+    _make_clone(other, "https://github.com/acme-org/widgets")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    dest = real_git.tmp / "clones" / "analyze-acme-org-widgets"
+    dest.mkdir()
+    (dest / "notes.txt").write_text("mine")
+    assert skill_cmd.main(["repo-clone-remove", "acme-org/widgets"]) == 2
+    assert (dest / "notes.txt").exists()
+
+
+def test_remove_refuses_a_link_to_a_right_clone(real_git):
+    target = real_git.tmp / "elsewhere"
+    _make_clone(target, "https://github.com/acme-org/widgets")
+    (real_git.tmp / "clones" / "analyze-acme-org-widgets").symlink_to(target)
+    assert skill_cmd.main(["repo-clone-remove", "acme-org/widgets"]) == 2
+    assert (target / "f").exists()
+
+
+def test_remove_of_a_missing_folder_deletes_nothing(real_git):
+    keep = real_git.tmp / "clones" / "analyze-other"
+    keep.mkdir()
+    assert skill_cmd.main(["repo-clone-remove", "acme-org/widgets"]) == 0
+    assert keep.exists()
 
 
 def test_clone_remove_refuses_a_link_and_keeps_its_target(env):

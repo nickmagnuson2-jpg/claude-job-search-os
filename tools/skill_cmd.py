@@ -106,13 +106,46 @@ def repo_clone(arg):
     return code
 
 
+def _clean_git_env():
+    """The environment for asking git about one folder: no GIT_DIR, GIT_WORK_TREE or other GIT_*
+    variable can point git at a different repository, and no user or system config is read."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    return env
+
+
+def _git_here(dest, *args):
+    """Run git against `dest` alone: git -C dest ... Returns (exit code, stdout)."""
+    res = subprocess.run(["git", "-C", str(dest), *args], stdin=subprocess.DEVNULL,
+                         capture_output=True, text=True, env=_clean_git_env())
+    return res.returncode, res.stdout
+
+
+def _is_clone_of(dest, o, r):
+    """True only when dest is the top folder of its own git repository, its .git is a real
+    folder, and its one origin URL is exactly the one repo-clone passes to git clone."""
+    git_dir = dest / ".git"
+    if git_dir.is_symlink() or not git_dir.is_dir():
+        return False
+    code, top = _git_here(dest, "rev-parse", "--show-toplevel")
+    if code or Path(top.strip()).resolve() != dest.resolve():
+        return False
+    code, urls = _git_here(dest, "config", "--local", "--get-all", "remote.origin.url")
+    return code == 0 and urls.splitlines() == [f"https://github.com/{o}/{r}"]
+
+
 def repo_clone_remove(arg):
     o, r = owner_repo(arg)
     dest = clone_dir(o, r)
     if dest.is_symlink() or (dest.exists() and not dest.is_dir()):
         raise Refused("refused: the clone folder is not a plain folder")
-    if dest.exists():
-        shutil.rmtree(dest)
+    if not dest.exists():
+        print(f"nothing to remove at {dest}")
+        return 0
+    if not _is_clone_of(dest, o, r):
+        raise Refused(f"refused: {dest} is not a clone of https://github.com/{o}/{r} made by repo-clone; nothing deleted")
+    shutil.rmtree(dest)
     print(f"removed {dest}")
     return 0
 
