@@ -218,7 +218,7 @@ def prose(text, limit: int = PROSE_MAX) -> str:
     one line, and no backtick, so a value can never open a markdown code span (a command).
     FILED FIX (org -9, 2026-12-13): this markdown-inline step moves into outside_text in
     sec-outside-text-1213, and this function then calls it; until then it is the one local copy."""
-    return " ".join(outside_text.sanitize_text(str(text or ""), limit).split()).replace("`", "'")
+    return " ".join(outside_text.sanitize_text(str(text or ""), limit).split()).replace("`", "'").replace("<", "(").replace(">", ")")
 
 
 def file_slot(path: str) -> str:
@@ -466,8 +466,8 @@ def build(root: Path, p: dict, folder: Path, org: str, standby: str, rulings_tex
         sid = {k: s["sid"] for s in sections for k in s["roles"]}
         rows = [by_role[k] for s in sections for k in s["roles"]]
         return "\n".join(
-            f"| {i} | row {x['n']}: {prose(x['company'])}, {prose(x['title'])} ({x['decision']}) | applications | "
-            f"daily table {p['date']} row {x['n']}; source {x['source']}; score {x['score']} | {sid[x['role']]} |"
+            f"| {i} | row {x['n']}: {prose(x['company'])}, {prose(x['title'])} ({prose(x['decision'])}) | applications | "
+            f"daily table {p['date']} row {x['n']}; source {prose(x['source'])}; score {prose(x['score'])} | {sid[x['role']]} |"
             for i, x in enumerate(rows, start=1))
 
     files = {}

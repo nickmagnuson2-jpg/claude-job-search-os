@@ -60,6 +60,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -673,6 +674,10 @@ def next_step(state: dict | None) -> str:
     return next((s for s in route_steps(state.get("route") or "apply") if not step_done(state, s)), "done")
 
 
+def _brief_sha(brief) -> str:
+    return hashlib.sha256(Path(brief).read_bytes()).hexdigest()
+
+
 def write_step(run, key, step, *, route=None, section=None, text=None, decision=None, final=False,
                reason=None, brief=None, check_flags=None, source=None) -> dict:
     """Validate everything, then write the role state once. A refused write changes nothing."""
@@ -731,13 +736,14 @@ def write_step(run, key, step, *, route=None, section=None, text=None, decision=
         prior = state["steps"].get(step) if step not in ("stopped", "cv-calls") else None
         if prior is not None:
             same = (prior.get("text") == text
-                    and (step != "brief" or prior.get("brief") == str(Path(brief).resolve())))
+                    and (step != "brief" or (prior.get("brief") == str(Path(brief).resolve())
+                                             and prior.get("brief_sha256", _brief_sha(brief)) == _brief_sha(brief))))
             if not same and step not in EVIDENCE_STEPS:
                 prior = None                  # the owner's words may change: newest wins, events keep the old
         if prior is not None:
             if not same:
                 raise Refused(1, f"{key}'s {step} is already recorded with different "
-                                 f"{'text' if step != 'brief' else 'brief path'} and a recorded step is not "
+                                 f"{'text' if step != 'brief' else 'brief path, or the brief file changed after it was recorded,'} and a recorded step is not "
                                  f"replaced; to correct it, record a ruling (nightly_run.py ruling "
                                  f"--text-file) that names the step")
             return state
@@ -763,6 +769,7 @@ def write_step(run, key, step, *, route=None, section=None, text=None, decision=
                 event["text"] = text
             if step == "brief":
                 rec["brief"] = str(Path(brief).resolve())
+                rec["brief_sha256"] = _brief_sha(brief)
                 rec["check"] = flags
                 event["brief"] = rec["brief"]
             state["steps"][step] = rec

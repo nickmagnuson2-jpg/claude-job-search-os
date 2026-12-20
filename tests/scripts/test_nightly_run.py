@@ -2337,3 +2337,15 @@ def test_no_match_with_any_error_present_is_cannot_tell(capsys, root, run, monke
     _inputs(run, "https://jobs.ashbyhq.com/acme/1")
     code, _, err = _fetch(capsys, root, run)
     assert code == 4 and "gone" not in err.lower() and "one page failed" in err, err
+
+
+def test_a_brief_rewritten_after_it_was_recorded_is_refused(capsys, root, run):
+    p = brief(run, FULL)
+    assert st(capsys, root, run, "acme", "brief", "--brief", p)[0] == 0
+    first = nr.load_state(run, "acme")["steps"]["brief"]
+    assert len(first["brief_sha256"]) == 64
+    assert st(capsys, root, run, "acme", "brief", "--brief", p)[0] == 0           # same bytes: no-op
+    p.write_text(FULL + "\nAn extra line written after the record.\n")
+    code, _, err = st(capsys, root, run, "acme", "brief", "--brief", p)
+    assert code == 1 and "brief file changed after it was recorded" in err, err
+    assert nr.load_state(run, "acme")["steps"]["brief"] == first

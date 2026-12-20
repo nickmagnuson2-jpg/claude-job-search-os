@@ -1001,3 +1001,18 @@ def test_worker_liveness_says_what_to_do_for_gone_and_for_cannot_tell(stub, tmp_
     assert re.search(r"exit 3[^;.]*gone[^;.]*stop the role", line), line
     assert re.search(r"exit 4[^;.]*cannot tell[^;.]*(never|do not) stop", line), line
     assert "not on the board" not in line
+
+
+def test_angle_brackets_in_a_title_do_not_refuse_the_night(stub, tmp_path):
+    rows = [row(1, "Acme"), row(2, "Birch <Labs>")]
+    rows[0]["title"] = "Engineer <m/f/d>"
+    rows[1]["title"] = "Widget Lead <Remote>"
+    rows[1]["source"] = "board <x>"
+    repo = make_repo(tmp_path, rows)
+    r = gen(repo)
+    assert len(r["plan"]["roles"]) == 2
+    brief_text = (r["folder"] / "brief.md").read_text()
+    assert "Engineer (m/f/d)" in brief_text and "Widget Lead (Remote)" in brief_text
+    assert "<Remote>" not in brief_text and "<m/f/d>" not in brief_text
+    exact = [p for p in r["folder"].rglob("company.txt") if "Birch" in p.read_text()]
+    assert exact and exact[0].read_text() == "Birch <Labs>"
