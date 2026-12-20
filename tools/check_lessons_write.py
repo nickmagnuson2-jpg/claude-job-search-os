@@ -48,10 +48,11 @@ import learning_state as ls  # noqa: E402
 import check_memory_frontmatter_write as cm  # noqa: E402  (shared Bash write walk)
 
 NAME = "check_lessons_write"
-ROUTE = ("route: `lessons_write.py set-promoted <row-match> <value>`, "
+ROUTE = ("route: `lessons_write.py set-promoted \"$(cat -- <file:row_match>)\" <value>`, "
          "`lessons_write.py append-row --pattern ... --date YYYY-MM-DD`, "
-         "`lessons_write.py bump <row-match> --evidence \"<what, YYYY-MM-DD>\"` "
-         "for a recurrence, or a full-file Write")
+         "`lessons_write.py bump \"$(cat -- <file:row_match>)\" --evidence \"$(cat -- <file:evidence>)\"` "
+         "for a recurrence (the evidence: what happened, with its date), or a full-file Write. "
+         "Each <file:NAME> is a path: write the text to a file, then use the path outside_text.py value-path prints for it.")
 SECTION_2 = "## Section 2"
 
 

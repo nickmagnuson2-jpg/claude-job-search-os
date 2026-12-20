@@ -183,7 +183,7 @@ def main() -> int:
     for m in problems:
         print(f"  - {m}", file=sys.stderr)
     print("\nIf this block is wrong, log it:\n  PYTHONIOENCODING=utf-8 python3 "
-          'tools/friction_log.py append check_poller_self_match.py "FP: <what>"',
+          'tools/friction_log.py append check_poller_self_match.py "$(cat -- <file:reason>)"\n  (<file:reason> is a path: write the reason, starting with FP:, to a file, then use the path outside_text.py value-path prints for it)',
           file=sys.stderr)
     return 2
 

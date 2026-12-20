@@ -176,13 +176,14 @@ def has_override(command: str, envs: list[dict] | None = None) -> bool:
 MESSAGE = (
     "BLOCKED [check_ats_raw_fetch]: hand-rolled fetch of a public ATS posting API.\n"
     "Use the project parser, which reports a failed fetch instead of a silent zero:\n"
-    "  PYTHONIOENCODING=utf-8 python3 tools/ats_board.py ashby <slug> [--comp] [--title REGEX] [--json]\n"
-    "  PYTHONIOENCODING=utf-8 python3 tools/ats_board.py greenhouse|lever <slug> [--title REGEX] [--json]\n"
-    "  PYTHONIOENCODING=utf-8 python3 tools/ats_board.py yc SLUG [--title REGEX] [--json]\n"
+    "  PYTHONIOENCODING=utf-8 python3 tools/ats_board.py ashby \"$(cat -- <file:slug>)\" [--comp] [--title \"$(cat -- <file:regex>)\"] [--json]\n"
+    "  PYTHONIOENCODING=utf-8 python3 tools/ats_board.py greenhouse|lever \"$(cat -- <file:slug>)\" [--title \"$(cat -- <file:regex>)\"] [--json]\n"
+    "  PYTHONIOENCODING=utf-8 python3 tools/ats_board.py yc \"$(cat -- <file:slug>)\" [--title \"$(cat -- <file:regex>)\"] [--json]\n"
+    "  (Each <file:NAME> is a path: write the text to a file, then use the path outside_text.py value-path prints for it.)\n"
     "  (in Python: tools.career_scanner.ashby.fetch_ashby / fetch_ashby_with_compensation,\n"
     "   greenhouse.fetch_greenhouse, lever.fetch_lever, each with errors=[])\n"
     "If the parser was run and cannot do this, say why and prefix the command with\n"
-    "  ATS_RAW_FETCH_OK=\"<reason>\""
+    "  ATS_RAW_FETCH_OK=\"REASON\"  (REASON: a few plain words of your own, letters and spaces only)"
 )
 
 

@@ -204,7 +204,7 @@ def decide(content: str, root: Path = REPO_ROOT) -> str | None:
         "data/profile.md: `- **LinkedIn:** <url>` or `- **GitHub:** <url>` (/import-cv writes both).\n"
         "The log must have reader_ask filled (framework/artifact-workflow.md). A rendered CV\n"
         "passes without it. If this is a false positive, log it:\n"
-        '  PYTHONIOENCODING=utf-8 python3 tools/friction_log.py append check_draft_artifact.py "FP: <what>"\n'
+        '  PYTHONIOENCODING=utf-8 python3 tools/friction_log.py append check_draft_artifact.py "$(cat -- <file:reason>)"\n  (<file:reason> is a path: write the reason, starting with FP:, to a file, then use the path outside_text.py value-path prints for it)\n'
         "and override once with DRAFT_OVERRIDE=1 in the hook environment."
     )
 

@@ -477,7 +477,8 @@ def main() -> None:
             "\n"
             "This file holds the phrases you have corrected twice. Add a row with:\n"
             f"  PYTHONIOENCODING=utf-8 python3 {USER_TABLE_WRITER} add "
-            "--phrase \"<the phrase>\" --replacement \"<what to write instead>\"\n"
+            "--phrase \"$(cat -- <file:phrase>)\" --replacement \"$(cat -- <file:replacement>)\"\n"
+            "  (Each <file:NAME> is a path: write the text to a file, then use the path outside_text.py value-path prints for it.)\n"
             f"Run `python3 {USER_TABLE_WRITER} --help` to list or remove rows.\n",
             file=sys.stderr,
         )

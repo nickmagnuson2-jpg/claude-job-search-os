@@ -45,11 +45,12 @@ PUBLISHED = re.compile(r"(?:^|/)output/(?:[^/]+/)*[^/]*-published\.md$")
 BLOCK = """BLOCKED check_eic_review: {n} EIC review(s) still open, so {rel} cannot be written.
 
 The post went to the EIC for review. Before recording it as published:
-  1. Fetch her reply:  PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py --all-mail --search "<her address> after:<date>" --body
+  1. Fetch her reply:  PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py --all-mail --search "$(cat -- <file:query>)" --body
+     (the query: her address, then after: and the date. Each <file:NAME> is a path: write the text to a file, then use the path outside_text.py value-path prints for it.)
   2. Log each of her changes as an EIC-tagged row in memory/lessons.md Section 2.
   3. Close the review:
-     PYTHONIOENCODING=utf-8 python3 tools/eic_review.py close <capture-id> --reply-id <gmail id> --lesson "<text from that row>"
-     (or --no-edits "<why>" if her reply changed nothing)
+     PYTHONIOENCODING=utf-8 python3 tools/eic_review.py close <capture-id> --reply-id <gmail id> --lesson "$(cat -- <file:lesson>)"
+     (the lesson: the text from that row. Or --no-edits "$(cat -- <file:why>)" if her reply changed nothing)
 
 Open: {ids}
 """

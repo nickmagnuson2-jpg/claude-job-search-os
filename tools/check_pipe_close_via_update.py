@@ -139,8 +139,8 @@ def main() -> None:
         "state on 2026-08-14.\n"
         "\n"
         "Use remove instead, and ASK which terminal stage rather than deriving it:\n"
-        "  PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py remove \"<company>\" \\\n"
-        "      [--role \"<role>\"] --stage Withdrawn|Rejected|Accepted\n"
+        "  PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py remove \"$(cat -- <file:company>)\" \\\n"
+        "      [--role \"$(cat -- <file:role>)\"] --stage Withdrawn|Rejected|Accepted\n"
         "\n"
         "  Rejected  = THEY passed on Nick (declined, ghosted, stopped advancing him)\n"
         "  Withdrawn = NICK passed on them (self-pass, hard-filter fail, role evaporated)\n"
@@ -148,14 +148,14 @@ def main() -> None:
         "\n"
         "Row ALREADY in ## Archived under the wrong stage? `remove` reads ## Active only;\n"
         "use restage (keeps Date Updated, records the change in Notes):\n"
-        "  PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py restage \"<company>\" \\\n"
-        "      [--role \"<role>\"] --stage Withdrawn|Rejected|Accepted\n"
+        "  PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py restage \"$(cat -- <file:company>)\" \\\n"
+        "      [--role \"$(cat -- <file:role>)\"] --stage Withdrawn|Rejected|Accepted\n"
         "\n"
         "Never infer which one from the row's Notes — that inverts a fact about someone\n"
         "else's decision. Present the classification and let Nick confirm.\n"
         "See .claude/skills/pipe/SKILL.md (remove) and tools/HOOK_AUTHORING.md.\n"
         "False positive? PYTHONIOENCODING=utf-8 python3 tools/friction_log.py append "
-        "check_pipe_close_via_update.py \"FP: <what got wrongly blocked>\"\n",
+        "check_pipe_close_via_update.py \"$(cat -- <file:reason>)\"\n  (<file:reason> is a path: write the reason, starting with FP:, to a file, then use the path outside_text.py value-path prints for it)\n",
         file=sys.stderr,
     )
     sys.exit(2)

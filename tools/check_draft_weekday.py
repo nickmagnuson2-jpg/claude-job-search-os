@@ -202,7 +202,7 @@ def main():
         "  or a datetime call); never infer it. Fix the draft, then re-run\n"
         "  open_draft.py. Origin: wrong weekdays sent in a real outbound draft.\n"
         "  If this is a false positive, log it:\n"
-        '    python3 tools/friction_log.py append check_draft_weekday.py "FP: <what got wrongly blocked>"\n'
+        '    python3 tools/friction_log.py append check_draft_weekday.py "$(cat -- <file:reason>)"\n  (<file:reason> is a path: write the reason, starting with FP:, to a file, then use the path outside_text.py value-path prints for it)\n'
         "  and override once with DRAFT_OVERRIDE=1 in the hook environment."
     )
     print(msg, file=sys.stderr)

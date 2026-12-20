@@ -168,7 +168,7 @@ def main():
         "  Legit exception (break-up nudge, or a pleasantry the check missed):\n"
         "    DRAFT_OVERRIDE=1 python3 tools/open_draft.py\n"
         "  If this is a false positive, log it:\n"
-        '    python3 tools/friction_log.py append check_draft_pleasantry.py "FP: <what got wrongly blocked>"'
+        '    python3 tools/friction_log.py append check_draft_pleasantry.py "$(cat -- <file:reason>)"\n  (<file:reason> is a path: write the reason, starting with FP:, to a file, then use the path outside_text.py value-path prints for it)'
     )
     print(msg, file=sys.stderr)
     sys.exit(2)

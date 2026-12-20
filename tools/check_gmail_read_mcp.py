@@ -170,7 +170,8 @@ def main():
         f"BLOCKED: {short} is a Gmail READ tool. Use the script read-path instead:\n\n"
         + ("  PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py --list-labels\n\n"
            if short == "list_labels" else
-           "  PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py --search \"<gmail query>\" --all-mail --body\n\n") +
+           "  PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py --search \"$(cat -- <file:query>)\" --all-mail --body\n"
+            "  (Each <file:NAME> is a path: write the text to a file, then use the path outside_text.py value-path prints for it.)\n\n") +
         "  The script reuses the OAuth token (no interactive reauth), supports full\n"
         "  Gmail search syntax, and is read-only. The Gmail MCP read tools can silently\n"
         "  go stale mid-session.\n\n"
