@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import sys
 from pathlib import Path
 
@@ -164,7 +165,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"First draft of this CV captured as {captured}. When the CV is sent, "
                       f"record the final content file: PYTHONIOENCODING=utf-8 python3 "
                       f"tools/draft_capture.py confirm {captured} edited --body-file "
-                      f"{args.content}  (or `unchanged` / `not-sent`).")
+                      f"{shlex.quote(str(args.content))}  (or `unchanged` / `not-sent`).")
     else:
         sys.stdout.write(rendered)
 

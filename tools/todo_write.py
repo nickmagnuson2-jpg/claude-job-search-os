@@ -477,7 +477,7 @@ def _refuse_if_recurring(task: str, notes: str, todos_path: Path) -> None:
     if why:
         out_error(f"Refusing to close a recurring row with `done`: {task!r} ({why}). Closing it "
                   f"without its successor silently retires a lead source. Use "
-                  f"`source_check.py mark <id>` or `todo_write.py rotate <fragment> --due "
+                  f"`source_check.py mark <id>` or `todo_write.py rotate \"$(cat -- <file:fragment>)\" --due "
                   f"YYYY-MM-DD`. To retire it on purpose, remove it from {REGISTRY_FILE}, or "
                   f"`withdraw` it.", reason="recurring_row", task=task)
 
@@ -1486,10 +1486,11 @@ def main() -> None:
             f"Unknown flag(s): {', '.join(unknown_flags)}. "
             "todo_write.py is positional-only — pass bare values, not --flag names "
             "(except `list`, which takes --status/--grep). "
-            "Usage: add <task> [priority] [due] [notes]  |  "
-            "update <fragment> [--task|--priority|--due|--notes|--notes-append|--notes-prepend] X  |  "
-            "done <fragment>  |  rotate <fragment> --due D [...]  |  withdraw <fragment>  |  supersede <prefix>  |  clear  |  sync  |  "
-            "list [--status <Status>] [--grep <substring>]  |  audit  |  --repo-root <path> (anywhere)"
+            "Put text in by file: \"$(cat -- <file:task>)\" with the path outside_text.py value-path prints. "
+            "Usage: add TASK [PRIORITY] [DUE] [NOTES]  |  "
+            "update FRAGMENT [--task|--priority|--due|--notes|--notes-append|--notes-prepend] X  |  "
+            "done FRAGMENT  |  rotate FRAGMENT --due D [...]  |  withdraw FRAGMENT  |  supersede PREFIX  |  clear  |  sync  |  "
+            "list [--status STATUS] [--grep SUBSTRING]  |  audit  |  --repo-root PATH (anywhere)"
         )
 
     todos_path = repo_root / TODOS_FILE
