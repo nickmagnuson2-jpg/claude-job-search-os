@@ -3,10 +3,12 @@ name: research-company
 description: Deep company research with parallel agents — overview, funding, people, news, competitive landscape, Exa primary + web cross-check — with conversation starters and similar companies to target
 argument-hint: <company-name> [url] [context]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Glob(output/**), Grep(data/*), Write(output/**), Edit(output/**), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(curl:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/ats_board.py:*)
+allowed-tools: Read(*), Glob(data/*), Glob(output/**), Grep(data/*), Write(output/**), Edit(output/**), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(curl:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/ats_board.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/md_to_pdf_doc.py:*)
 ---
 
 # Research Company — Deep Dossier with Parallel Agents
+
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
 
 Research a company in depth by launching six parallel agents, each investigating a different dimension. Produces a comprehensive dossier with conversation starters tailored to the context (coffee chat, interview, networking), plus a curated list of similar companies worth targeting in your job search.
 
@@ -452,7 +454,7 @@ After the manifest, synthesize the agent findings:
    not on it as unverified and drop it from the dossier:
 
    ```bash
-   PYTHONIOENCODING=utf-8 python3 tools/ats_board.py ashby <slug> --comp --json
+   PYTHONIOENCODING=utf-8 python3 tools/ats_board.py ashby "$(cat -- <file:slug>)" --comp --json
    ```
 
    (`career_scanner.greenhouse.fetch_greenhouse` / `career_scanner.lever.fetch_lever` for those boards; the slug is the path segment of the
@@ -761,14 +763,16 @@ After writing the file, and before any PDF in Step 8b, rerun the Step 6.1 role-t
 After saving the markdown dossier in Step 8, offer a printable PDF; render it when the user wants one (some read high-stakes dossiers on paper before a live call). A declined or failed PDF goes under "Skipped" in the Step 9 summary.
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/md_to_pdf_doc.py output/<slug>/<slug>.md
+PYTHONIOENCODING=utf-8 python3 tools/md_to_pdf_doc.py "$(cat -- <file:dossier_path>)"
 ```
+
+The `dossier_path` file holds `output/` plus the slug, `/`, the slug and `.md`.
 
 Produces `output/<slug>/<slug>.pdf` (weasyprint, Georgia, multi-page).
 
 Then offer print:
 
-> Generated `output/<slug>/<slug>.pdf`. Run `lpr output/<slug>/<slug>.pdf` to send to default printer (recommended for upcoming calls with this company).
+> Generated `output/<slug>/<slug>.pdf`. Open it and print it from your PDF viewer to the default printer (recommended for upcoming calls with this company).
 
 Do NOT auto-print without the user's confirmation.
 
