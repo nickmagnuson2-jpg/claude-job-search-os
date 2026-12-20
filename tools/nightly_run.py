@@ -66,6 +66,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -1146,13 +1147,46 @@ def board_of(url: str) -> tuple[str, str] | None:
 
 
 POSTING_READ_MAX = 20000
+POSTING_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def posting_id(ats: str, url) -> str | None:
+    """The posting's own id on its board, read from a posting URL: Ashby and Lever carry it as the
+    second path segment, Greenhouse as /jobs/<id> or, on an embed link, token= (or gh_jid=). None
+    when the URL carries none (a board root, a Greenhouse embed board link, `#top`). Never the
+    board name, a query string or a fragment, so one posting reads the same in every spelling."""
+    try:
+        u = urllib.parse.urlsplit((url or "").strip())
+    except ValueError:
+        return None
+    segs = [x for x in u.path.split("/") if x]
+    got = None
+    if ats == "greenhouse":
+        if segs and segs[0].lower() == "embed":
+            q = urllib.parse.parse_qs(u.query)
+            got = next((v[0] for k in ("token", "gh_jid") for v in [q.get(k)] if v), None)
+        elif len(segs) >= 3 and segs[1].lower() == "jobs":
+            got = segs[2]
+    elif len(segs) >= 2:
+        got = segs[1]
+    return got.casefold() if got and POSTING_ID_RE.match(got) else None
+
+
+def posting_body(role: dict) -> str:
+    """The posting's description as the parsers emit it: `description_plain` (ROLE_KEYS in
+    tools/career_scanner/__init__.py). The key a hand-built dict might use (`description`) is not
+    read: no parser emits it, and reading it is how a real board's body went missing (G-F1)."""
+    return str(role.get("description_plain") or "")
 
 
 def cmd_fetch_posting(args, root: Path) -> int:
     """Fetch the role's posting from its board by script: the evidence goes to text/liveness.txt
     byte for byte as stored, a cleaned copy for the model to read to text/posting.md. The URL is
-    read from brief-inputs.json, never from a command. Exit 3, writing nothing, when the posting
-    is on no known board or not on its board."""
+    read from brief-inputs.json, never from a command. The posting is matched by its own id on the
+    board, read from the URL. Writing nothing: exit 3 when the URL is on no known board or the
+    board was read and the posting is not on it (gone); exit 4 when it cannot tell (the board
+    read failed, the URL has no readable posting id, or the posting has no description); exit 1
+    when liveness is already recorded."""
     run = _run_dir(args.run)
     key = _role_key(args.role)
     try:
@@ -1162,26 +1196,39 @@ def cmd_fetch_posting(args, root: Path) -> int:
     url = next((r.get("url") or "" for r in inputs.get("roles", []) if r.get("role") == key), None)
     if url is None:
         raise Refused(1, f"no role {key} in {run / 'brief-inputs.json'}")
+    state = load_state(run, key)
+    if state and "liveness" in state.get("steps", {}):
+        raise Refused(1, f"{key}'s liveness is already recorded: fetch-posting does not rewrite recorded evidence")
     out_dir = run / ROLES_DIR / key / TEXT_DIR
     evidence = out_dir / "liveness.txt"
+    by_hand = (f"fetch the page with /research-company's retrieval and save its text with your "
+               f"file-writing tool to {evidence}; never type it into a command")
     board = board_of(url)
     if board is None:
-        raise Refused(3, f"the posting URL is on no board ats_board.py reads: fetch the page with "
-                         f"/research-company's retrieval and save its text with your file-writing tool to "
-                         f"{evidence}; never type it into a command")
+        raise Refused(3, f"the posting URL is on no board ats_board.py reads: {by_hand}")
+    want = posting_id(board[0], url)
+    if want is None:
+        raise Refused(4, f"cannot tell whether the posting is up: the URL has no posting id to look for "
+                         f"on the {board[0]} board. Do not stop the role on this; {by_hand}")
     import ats_board
     roles, errors = ats_board.read_board(*board)
-    want = url.strip().rstrip("/")
-    match = next((r for r in roles if str(r.get("url") or "").strip().rstrip("/") == want), None)
+    if errors and not roles:
+        reasons = "; ".join(str(e.get("reason", e)) for e in errors)[:200]
+        raise Refused(4, f"cannot tell whether the posting is up: the board read failed ({reasons}). "
+                         f"Do not stop the role on this; run fetch-posting again, or {by_hand}")
+    match = next((r for r in roles if posting_id(board[0], r.get("url")) == want), None)
     if match is None:
-        why = "the board read failed" if errors and not roles else f"the posting is not among {len(roles)} roles on the board"
-        raise Refused(3, f"{why}: treat it as gone with that evidence, or fetch the page and save it to {evidence}")
+        raise Refused(3, f"gone: the board was read and posting {want} is not among its {len(roles)} roles. "
+                         f"Stop the role with that as the reason, or {by_hand}")
+    body = posting_body(match)
+    if not body.strip():
+        raise Refused(4, f"the board lists posting {want} but gives it no description, so there is no job "
+                         f"description to read. Do not stop the role on this; {by_hand}")
     out_dir.mkdir(parents=True, exist_ok=True)
     text = json.dumps(match, ensure_ascii=False, indent=2, sort_keys=True)
     write_exact(text, evidence)
     write_exact("posting\n", str(evidence) + SOURCE_SUFFIX)
     read = "\n".join(str(match.get(k) or "") for k in ("title", "location"))
-    body = match.get("description") or match.get("descriptionPlain") or match.get("content") or ""
     copy = out_dir / "posting.md"
     write_exact(outside_text.sanitize_body(f"{read}\n\n{body}", POSTING_READ_MAX, source="posting"), copy)
     print(json.dumps({"role": key, "evidence": str(evidence), "read_copy": str(copy)}))
