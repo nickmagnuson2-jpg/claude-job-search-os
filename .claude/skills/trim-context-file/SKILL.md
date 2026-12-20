@@ -3,17 +3,19 @@ name: trim-context-file
 description: Shrink an always-loaded context file (CLAUDE.md, MEMORY.md, a large SKILL.md) by moving reference-shaped sections out to on-demand docs and leaving a router pointer behind. Measures first, proposes KEEP/MOVE per section, never deletes, never acts without approval.
 argument-hint: <path> (defaults to CLAUDE.md)
 user-invocable: true  # RE-ENABLED 2026-08-11 after the capabilities landed and were mutation-verified. See Step 0.
-allowed-tools: Bash(bash tools/trim_context_gate.sh:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/context_file_audit.py:*), Bash(grep:*), Bash(wc:*), Bash(ls:*), Read(*), Write(*), Edit(*)
+allowed-tools: Bash(PYTHONIOENCODING=utf-8 python3 tools/context_file_audit.py:*), Bash(grep:*), Bash(wc:*), Bash(ls:*), Read(*), Write(*), Edit(*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*), Grep(.claude/skills/*), Grep(docs/*), Grep(framework/*), Grep(tools/*), Bash(PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py:*)
 ---
 
 # Trim Context File
+
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
 
 ## Step 0 — CAPABILITY + BASELINE GATE (mandatory, never skipped)
 
 **Run this before touching the target file. If it aborts, stop — do not edit anything.**
 
 ```bash
-bash tools/trim_context_gate.sh <target> [approved_block_count]
+PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py trim-gate "$(cat -- <file:target_path>)" ["$(cat -- <file:approved_block_count>)"]
 ```
 
 It exits 0 only when all of the following hold, each exercised against the real target:
@@ -104,7 +106,7 @@ surfaced for approval. **Nothing is ever deleted — only relocated.**
 ### Step 1 — Measure (deterministic, never skipped)
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/context_file_audit.py <path>
+PYTHONIOENCODING=utf-8 python3 tools/context_file_audit.py "$(cat -- <file:target_path>)"
 ```
 
 Reports per section: bytes, share of total, `rule_density`, `lookup_density`, and an
@@ -158,9 +160,7 @@ For each approved MOVE:
 
 Moving a section breaks every artifact that cited it by heading or line.
 
-```bash
-grep -rn "<distinctive phrase from the moved section>" .claude/skills/ docs/ framework/ tools/ *.md
-```
+Use the Grep tool, pattern a distinctive phrase from the moved section, naming `.claude/skills/`, `docs/`, `framework/`, `tools/` and the top-level `*.md` files as the paths (named paths are searched even when gitignored).
 
 Repoint every hit at the new location in the same pass. A dangling citation is a recall
 dead-end, the same failure the memory-archive rule guards against.

@@ -3,7 +3,7 @@ name: remember
 description: Capture a note mid-session and route it to the right data file — contacts, pipeline, profile, decisions, accomplishments, or a general note log
 argument-hint: "<note text>"
 user-invocable: true
-allowed-tools: Read(*), Write(data/job-todos.md), Glob(inbox/*), Write(output/**), Bash(PYTHONIOENCODING=utf-8 python3 tools/remember_classify.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/remember_apply.py:*)
+allowed-tools: Read(*), Write(data/job-todos.md), Glob(inbox/*), Write(output/**), Bash(PYTHONIOENCODING=utf-8 python3 tools/remember_classify.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/remember_apply.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Remember — Capture Notes Mid-Session
@@ -44,8 +44,9 @@ vault inbox and **nothing is written into this repo.**
   vault is unconfigured the capture FAILS LOUDLY rather than falling back to this repo.
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/remember_classify.py --note "#personal book the vet"
-# -> {"destinations":[{"type":"personal_capture","file":"<personal-vault>/data/inbox.md"}]}
+PYTHONIOENCODING=utf-8 python3 tools/remember_classify.py --note "$(cat -- <file:note>)"
+# a note that starts with #personal prints:
+# {"destinations":[{"type":"personal_capture","file":"<personal-vault>/data/inbox.md"}]}
 ```
 
 Built 2026-08-19 (todo #10). Tests: `tests/scripts/test_remember_personal_routing.py`.

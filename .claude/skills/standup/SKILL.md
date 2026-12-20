@@ -3,10 +3,12 @@ name: standup
 description: Morning briefing — pipeline health, today's top 3 actions, pending outreach, corpus state, and a momentum read of the search state
 argument-hint: [none]
 user-invocable: true
-allowed-tools: Read(*), Glob(inbox/*), Glob(data/reflections/*), Glob(data/workbooks/*), Bash(PYTHONIOENCODING=utf-8 python3 tools/standup_collect.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/fetch_source_email.py:*), Bash(ls:*), Bash(stat:*), Write(data/weekly-review-log.md)
+allowed-tools: Read(*), Glob(inbox/*), Glob(data/reflections/*), Glob(data/workbooks/*), Bash(PYTHONIOENCODING=utf-8 python3 tools/standup_collect.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/fetch_source_email.py:*), Bash(ls:*), Bash(stat:*), Write(data/weekly-review-log.md), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Standup — Morning Briefing
+
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
 
 Reads five data files and generates a focused daily brief. Output is in-chat only. The one write is Step 2w's: on the first working day of the week it prepends the week's Top 5 to `data/weekly-review-log.md` (S6, 2026-10-29); nothing else is written to disk.
 
@@ -53,7 +55,7 @@ import json, subprocess, sys
 from pathlib import Path
 sys.path.insert(0, "tools")
 import workstream_state as ws
-rows = ws.scan_registry()
+rows = list(ws.scan_registry())
 vals = {r["name"]: r["value"] for r in rows if r.get("surfaces") and "value" in r}
 if vals:
     ws.acknowledge(ws.REGISTRY / ws.OBSERVATIONS, vals)
@@ -145,15 +147,14 @@ after a new scan renumbers the rows under him. Any other exit 2 is a refusal: pr
 does not name stay in the queue for tomorrow.
 
 For each row he marks, record it with his words verbatim (one call per row). The words go
-through a quoted heredoc, so an apostrophe in them ("I'd", "don't") cannot end the string:
+in a file written with the Write tool (the `words` file), so an apostrophe in them ("I'd", "don't")
+cannot end the string:
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/role_decision_write.py --repo-root . decide --date <today> \
-  --row <N> --decision apply|skip|outreach --words "$(cat <<'WORDS'
-<his words for that row>
-WORDS
-)"
+PYTHONIOENCODING=utf-8 python3 tools/role_decision_write.py --repo-root . decide --date <today> --row <N> --decision DECISION --words "$(cat -- <file:words>)"
 ```
+
+`DECISION` is `apply`, `skip` or `outreach`, written in place.
 
 `decide` writes the mark to `data/role-decisions.jsonl` FIRST and then acks that one row out
 of the queue BY KEY (`role_queue_read.acknowledge`), never by count, so a role a scan inserted
@@ -217,7 +218,7 @@ Each company stays one line. Omit a bracket when its key is null: rows from the 
 
 - `exists: false` is NOT zero: say `⚠️ discovery queue unreadable: <reason>`.
 - Nick decides each one in plain words; run the decision for him, one company at a time:
-  `PYTHONIOENCODING=utf-8 python3 tools/company_queue.py --repo-root . decide --name "<Name>" --accept` (or `--reject --reason "<his words>"`).
+  `PYTHONIOENCODING=utf-8 python3 tools/company_queue.py --repo-root . decide --name "$(cat -- <file:name>)" --accept`, or, to reject, `PYTHONIOENCODING=utf-8 python3 tools/company_queue.py --repo-root . decide --name "$(cat -- <file:name>)" --reject --reason "$(cat -- <file:reason>)"` (his words go in the `reason` file).
   Accept checks for a public Ashby / Greenhouse / Lever board, then adds a scan target. The board check has three outcomes; say which one happened:
   - **a board was found:** scan target with `ats` and `slug` (an empty board, 0 postings, is still a scan target and shows on the empty-board line below);
   - **every probe answered and none found a board:** outreach-only target, and say so;
@@ -239,7 +240,7 @@ Nick, 2026-11-19: "empty boards can stay scan targets, but I want them to bring 
 - `source: accept` takes the first wording, `source: scan` the second (Nick 2026-11-21, "4, sure": a target whose board later drops to 0). Per his rulings the same day, the scan flags a board only the first night it reads 0 after a scan that saw postings, never one that has never had postings, and not again while it stays at 0. The line goes away by itself the first night the board has postings again, acked or not, or once it is no longer a scan target.
 - Two entries can share a name (two boards for one company). Then the ack needs the board: add `--board <ats>/<slug>`, as the line prints it; a bare `--name` that matches two is refused and clears nothing.
 - `empty_boards: null` is NOT zero: the queue was unreadable (the `⚠️ discovery queue unreadable` line already covers it).
-- After Nick has seen the line, clear it: `PYTHONIOENCODING=utf-8 python3 tools/company_queue.py --repo-root . ack-empty --name "<Name>" [--board <ats>/<slug>]`. The `--board` part is required when two lines share the name; copy `<ats>/<slug>` from the line. Reading never clears it.
+- After Nick has seen the line, clear it: `PYTHONIOENCODING=utf-8 python3 tools/company_queue.py --repo-root . ack-empty --name "$(cat -- <file:name>)" [--board "$(cat -- <file:board>)"]`. The `--board` part is required when two lines share the name; copy the `ats/slug` pair from the line into the `board` file. Reading never clears it.
 
 **Cross-model findings (from `cross_model_gate.py`) — surface whenever non-empty.**
 
@@ -601,7 +602,7 @@ PYTHONIOENCODING=utf-8 python3 tools/fetch_source_email.py --label "Interesting 
 ```
 
 `Interesting thoughts` is the label this step was built for; a user who files reading under
-another label puts that name in the command. Read-only: it enumerates the Gmail label and diffs it
+another label runs `PYTHONIOENCODING=utf-8 python3 tools/fetch_source_email.py --label "$(cat -- <file:label>)" --list --json --repo-root . --max 40` instead. Read-only: it enumerates the Gmail label and diffs it
 against `data/source-emails/` by Message-ID.
 Writes nothing. Parse the JSON and use `unpulled_count`.
 
@@ -865,7 +866,7 @@ should interrupt the day:]
 
 A thread Nick says is resolved (no reply coming, or the loop closed elsewhere) leaves this list
 when its row is marked `Closed`, the terminal status (2026-10-29, todo #120). Only on his word:
-`PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --recipient "<name>" --set-status --date <YYYY-MM-DD> --status Closed`.
+`PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --recipient "$(cat -- <file:recipient>)" --set-status --date <today> --status Closed` (the recipient's name goes in the `recipient` file).
 
 ---
 
@@ -889,8 +890,8 @@ source, not a late one:]
 > so this lead source is silently retired. Recreate it before anything else in this section.
 
 [For each source where `is_due` is true and `retired` is false:]
-- **[label]** — due [due][, N days overdue]. Checked it? → `tools/source_check.py mark <id> --none`
-  (or `--found "<what turned up>"`).
+- **[label]** — due [due][, N days overdue]. Checked it? → `PYTHONIOENCODING=utf-8 python3 tools/source_check.py mark <id> --none`
+  (or `PYTHONIOENCODING=utf-8 python3 tools/source_check.py mark <id> --found "$(cat -- <file:found>)"`, what turned up in the `found` file).
 
 (A retired source also carries `is_due: true`; the `retired` check above is what keeps it from
 rendering twice.)

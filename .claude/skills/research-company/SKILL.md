@@ -3,10 +3,12 @@ name: research-company
 description: Deep company research with parallel agents — overview, funding, people, news, competitive landscape, Exa primary + web cross-check — with conversation starters and similar companies to target
 argument-hint: <company-name> [url] [context]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Glob(output/**), Grep(data/*), Write(output/**), Edit(output/**), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(curl:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/ats_board.py:*)
+allowed-tools: Read(*), Glob(data/*), Glob(output/**), Grep(data/*), Write(output/**), Edit(output/**), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/ats_board.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/md_to_pdf_doc.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py:*)
 ---
 
 # Research Company — Deep Dossier with Parallel Agents
+
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
 
 Research a company in depth by launching six parallel agents, each investigating a different dimension. Produces a comprehensive dossier with conversation starters tailored to the context (coffee chat, interview, networking), plus a curated list of similar companies worth targeting in your job search.
 
@@ -118,13 +120,15 @@ Exit 2 means the setting is malformed: show the user the error and stop. Then us
 - **Synthesis (Step 4) and Executive Summary writing (Step 8) stay on the orchestrator's model (the model of the user's own session).** Cross-agent contradiction detection, BLUF writing and rubric application need every agent's output in one context. Do not delegate Step 4 or Step 8 to a subagent.
 - **The competitive-landscape agent (Agent 5) needs the most tool calls**, often 15-20, to verify careers pages and compare aggregator sources. That is why `max_turns` is 20; a lower cap stops it early.
 
+**Each agent writes its full report to a file and returns a short summary (mandatory).** End every agent prompt with: "Write your complete report to `output/<slug>/agent-N-<focus>.md` (N = your agent number). Your final reply is only that path plus a summary of 200 words or fewer." Step 4 reads the files; Step 8's Raw Agent Outputs appendix is built from them. Why: on 2026-12-16 six agents returned full reports into chat, pushing the orchestrator past 75% context before synthesis, and the raw outputs could not be saved for the appendix (`feedback_fanout_agents_write_reports_to_files`, 2nd fire).
+
 **Each agent receives:**
 - The candidate context summary from Step 2
 - The company name and URL (if provided)
 - The contact name (if extracted from context)
 - Their specific research focus and instructions (below)
 - The shared evidence quality standards (below)
-- **The verified current posting, when a role is in play (SM-18), as a fixed fact:** URL, `datePosted`, pay. Read it yourself before launching, never from a search hit: follow the link on the company's own careers page (`curl` it) to the posting or ATS board, and read the ATS API (`tools/ats_board.py`, Step 4a) or the posting's `application/ld+json` JobPosting block (`title`, `datePosted`, `validThrough`, `baseSalary`). A live page that the company's careers page does not link to is not the current posting. A removed range is still a historical fact: record when it was posted, not only that it is gone.
+- **The verified current posting, when a role is in play (SM-18), as a fixed fact:** URL, `datePosted`, pay. Read it yourself before launching, never from a search hit: follow the link on the company's own careers page (read the page with `PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py posting-ld "$(cat -- <file:careers_url>)"`, the page address in the `careers_url` file) to the posting or ATS board, and read the ATS API (`tools/ats_board.py`, Step 4a) or the posting's `application/ld+json` JobPosting block (`title`, `datePosted`, `validThrough`, `baseSalary`), which `posting-ld` prints for a page address. A live page that the company's careers page does not link to is not the current posting. A removed range is still a historical fact: record when it was posted, not only that it is gone.
 
 **Mark every fact you supply (mandatory, SM-19).** Any figure or claim you put into an agent prompt comes back in its report phrased as a finding, and agents sharing one prompt then agree because of the prompt. In each prompt, tag every supplied fact `[SUPPLIED: <where it came from>]` and phrase an unverified one as a task: "the listing claims X; confirm or refute it from your own source and say which." The verified posting above is tagged `[SUPPLIED: verified <fetch date>, <URL>]` and is not re-researched. At Step 4, a supplied fact that comes back counts as a finding only when the agent names a source of its own; "per the briefing" or "per research assignment" is the tell. Never count it toward agreement between agents. Origin: skills-maintenance row SM-19 (2026-09-08: a funding figure in all six prompts came back as a finding from an agent that never checked it; the agent that did check it found the figure belonged to another company).
 
@@ -450,14 +454,15 @@ After the manifest, synthesize the agent findings:
    not on it as unverified and drop it from the dossier:
 
    ```bash
-   PYTHONIOENCODING=utf-8 python3 tools/ats_board.py ashby <slug> --comp --json
+   PYTHONIOENCODING=utf-8 python3 tools/ats_board.py ashby "$(cat -- <file:slug>)" --comp --json
    ```
 
    (`career_scanner.greenhouse.fetch_greenhouse` / `career_scanner.lever.fetch_lever` for those boards; the slug is the path segment of the
    careers URL.) Also reject any cited source dated after today. Record the live role list and its fetch date in the dossier.
 
-   **Any other board (SM-18):** `curl` the company's careers page, follow its own link to the posting, and read the posting's
-   `application/ld+json` JobPosting block (`datePosted`, `validThrough`, `baseSalary`). A repost can change the URL while the old
+   **Any other board (SM-18):** read the company's careers page, then the posting its own link points to, each with
+   `PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py posting-ld "$(cat -- <file:careers_url>)"` (the page address in the `careers_url` file), which prints the posting's
+   `application/ld+json` JobPosting block (`datePosted`, `validThrough`, `baseSalary`) and the final address after redirects. When it prints `no JobPosting block` and exits 1, read the page with WebFetch instead and take the date and pay from the page text. A repost can change the URL while the old
    one redirects. A pay figure or date in the dossier comes from that record, with its URL and `datePosted`; a figure an agent read
    from a page the careers page does not link to, or from a search-index fetch, is dropped or marked `[Needs verification]`.
    Origin: skills-maintenance row SM-18 (2026-10-28 and 2026-11-17: an unlinked careers page kept a stale pay range online, and
@@ -467,9 +472,10 @@ After the manifest, synthesize the agent findings:
 
    Agent 5 reasons from the public web and cannot see `data/job-pipeline.md`. A company the user already closed looks identical to a fresh lead and the rationale is confident either way. Run:
 
+   Write every shortlisted company name, one per line, to a file at `output/<slug>/` plus a file name you choose (letters, digits, `.`, `_`, `-`), never one made from a company name. Write that file's path to a second file, the `names_path` file, and pass it by file:
+
    ```bash
-   PYTHONIOENCODING=utf-8 python3 tools/pipeline_reconcile.py --repo-root . --format markdown \
-     "Company One" "Company Two" "Company Three"
+   PYTHONIOENCODING=utf-8 python3 tools/pipeline_reconcile.py --repo-root . --format markdown --names-file "$(cat -- <file:names_path>)"
    ```
 
    Pass **every** name on the shortlist, including the ones you are sure about. Exit 1 means at least one is already in the pipeline; exit 2 means the pipeline could not be read and the result is **not** an all-clear.
@@ -759,16 +765,18 @@ After writing the file, and before any PDF in Step 8b, rerun the Step 6.1 role-t
 After saving the markdown dossier in Step 8, offer a printable PDF; render it when the user wants one (some read high-stakes dossiers on paper before a live call). A declined or failed PDF goes under "Skipped" in the Step 9 summary.
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/md_to_pdf_doc.py output/<slug>/<slug>.md
+PYTHONIOENCODING=utf-8 python3 tools/md_to_pdf_doc.py "$(cat -- <file:dossier_path>)"
 ```
+
+The `dossier_path` file holds `output/` plus the slug, `/`, the slug and `.md`.
 
 Produces `output/<slug>/<slug>.pdf` (weasyprint, Georgia, multi-page).
 
 Then offer print:
 
-> Generated `output/<slug>/<slug>.pdf`. Run `lpr output/<slug>/<slug>.pdf` to send to default printer (recommended for upcoming calls with this company).
+> Generated `output/<slug>/<slug>.pdf`. Say yes and I will send it to the default printer (recommended for upcoming calls with this company).
 
-Do NOT auto-print without the user's confirmation.
+Do NOT auto-print without the user's confirmation. On a yes: `PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py print "$(cat -- <file:pdf_path>)"` (the `pdf_path` file holds `output/<slug>/<slug>.pdf`; it runs `lpr`).
 
 ### Step 9: Display Summary
 

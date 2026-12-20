@@ -3,10 +3,12 @@ name: scan-contacts
 description: Find contacts at a target company and rank them for outreach — uses Exa search (no LinkedIn login) + a session-side evidence gate and ranking by role proximity, warm-tie, reachability, and personalization surface
 argument-hint: "<company-name> [count]"
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Bash(*), mcp__claude_ai_Clay__run_subroutine_direct, mcp__claude_ai_Clay__get-task-context
+allowed-tools: Read(*), Glob(data/*), Bash(*), mcp__claude_ai_Clay__run_subroutine_direct, mcp__claude_ai_Clay__get-task-context, Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Scan Contacts — Exa-based Outreach Target Finder
+
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
 
 Finds real people at a target company via **Exa web search** (retired the
 Selenium LinkedIn scraper — no password, no ban risk, 2026-07-15), then verifies
@@ -50,7 +52,7 @@ placeholder file, relay it and stop (tell the user to run `/import-cv` or fill
 ### Step 2: Run the finder
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/contact_finder.py --company "<company>" --num <count>
+PYTHONIOENCODING=utf-8 python3 tools/contact_finder.py --company "$(cat -- <file:company>)" --num <count>
 ```
 
 Parse the JSON. Key fields:
@@ -132,17 +134,17 @@ Then the **Top 3**, each with one line on *why* they rank high AND their
 
 ### Step 5b: Warm path and work emails for the top 3
 
-**Warm path, one command:** `PYTHONIOENCODING=utf-8 python3 tools/warm_path.py "<Company>" --name "<Name 1>" --name "<Name 2>" --name "<Name 3>"`.
+**Warm path, one command:** `PYTHONIOENCODING=utf-8 python3 tools/warm_path.py "$(cat -- <file:company>)" --name "$(cat -- <file:first_name>)" --name "$(cat -- <file:second_name>)" --name "$(cat -- <file:third_name>)"`.
 Show its output as printed, `scope:` lines included; a "no warm path" claim without those lines is not made.
 
 **Emails, at most 3 Clay lookups per role (the top 3 only), and only on the user's yes** ("Look up work
-emails for the top 3 in Clay?"): first run `mkdir -p output/<slug>` (this step can run before /apply made
-the folder, and the recorder refuses a missing one), then for each person print the call with
-`PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py args --name "<Full Name>" --domain <company domain> --company "<Company Name>" --linkedin <profile URL>`
+emails for the top 3 in Clay?"): first make sure the folder `output/` plus the company's slug exists (this step can run before /apply made
+the folder, and the recorder refuses a missing one): the Write tool creates a folder when it saves a file, so write the slug's folder's `.gitkeep` with the Write tool if the folder is new (no shell command makes the folder, because the slug is outside text). Then for each person print the call with
+`PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py args --name "$(cat -- <file:full_name>)" --domain "$(cat -- <file:company_domain>)" --company "$(cat -- <file:company_name>)" --linkedin "$(cat -- <file:profile_url>)"`
 (it reads the subroutine id from the gitignored `tools/.clay.conf` and refuses when it is missing, and refuses a missing name, domain or company name), pass that object to `run_subroutine_direct` unchanged (not `run_subroutine`, which needs the taskId of an earlier
 search), poll `get-task-context` with the returned task id every 20 seconds, at most 6 polls, then record the outcome with
-`PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py record --folder output/<slug> --company "<Company>" --name "<Full Name>" --task <task id> (--email <address> | --none | --pending)`:
-`--none` when the waterfall returned nothing or the task errored, `--pending` when it is still in progress
+`PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py record --folder output/"$(cat -- <file:slug>)" --company "$(cat -- <file:company>)" --name "$(cat -- <file:full_name>)" --task "$(cat -- <file:task_id>)" --email "$(cat -- <file:address>)"`,
+or `--none` in place of `--email` when the waterfall returned nothing or the task errored, or `--pending` when it is still in progress
 after the 6th poll (a slow task is not a failed lookup). Before finishing, poll each pending task once more
 and record its outcome as a new row for the same task id. No result is "no verified email" plus the
 LinkedIn route. Never build an address from a domain pattern.
@@ -159,8 +161,7 @@ Ask: `Save these as outreach options in data/company-notes/<slug>.md? (all / nam
 On selection, write one entry with the atomic writer:
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . company-note-add <slug> \
-  --context "possible outreach options (scan-contacts)" --content "<one line per person>"
+PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . company-note-add "$(cat -- <file:slug>)" --context "possible outreach options, scan-contacts" --content "$(cat -- <file:content>)"
 ```
 
 One line per person: **Name**, **Role/Title** (from headline), tie (warm path, if any), `[LinkedIn](url)`,

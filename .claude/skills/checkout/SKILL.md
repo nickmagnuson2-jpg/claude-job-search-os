@@ -3,7 +3,7 @@ name: checkout
 description: End-of-day close-out — writes daily log, surfaces tomorrow's top 3 priorities, optional reflection prompt. Bookend to /standup.
 argument-hint: ""
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Glob(output/**), Write(data/job-todos-daily-log.md), Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py:*), Bash(python3 tools/todo_daily_metrics.py:*), Bash(python3 tools/granola_cli.py:*), Bash(find:*), Bash(grep:*), Bash(bash tools/backup-data.sh:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/ask_capture.py backfill:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py:*), Skill(follow-up), TaskList
+allowed-tools: Read(*), Glob(data/*), Glob(output/**), Write(data/job-todos-daily-log.md), Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py:*), Bash(python3 tools/todo_daily_metrics.py:*), Bash(python3 tools/granola_cli.py:*), Bash(find:*), Bash(grep:*), Bash(bash tools/backup-data.sh:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/ask_capture.py backfill:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py:*), Skill(follow-up), TaskList, Grep(data/networking.md), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Checkout — End-of-Day Close-Out
@@ -153,7 +153,7 @@ Before computing Tomorrow's Top 3, sweep for `Pending` todos whose trigger event
 
 Patterns to sweep (run each in parallel, treat absent matches as no-op):
 
-1. **Call-prep todos with debrief evidence:** for each file in `coaching/progress/$(PYTHONIOENCODING=utf-8 python3 tools/todo_read.py --logical-date)-*.md`, extract the slug from the filename and run `PYTHONIOENCODING=utf-8 python3 tools/todo_write.py done "<slug> call"`. Report any closures.
+1. **Call-prep todos with debrief evidence:** for each file in `coaching/progress/$(PYTHONIOENCODING=utf-8 python3 tools/todo_read.py --logical-date)-*.md`, extract the slug from the filename and write `<slug> call` to the `call_todo` file and run `PYTHONIOENCODING=utf-8 python3 tools/todo_write.py done "$(cat -- <file:call_todo>)"`. Report any closures.
 2. **Morning-starter read todo:** if `data/workbooks/_morning-starter-<D>.md` exists, where D is `$(PYTHONIOENCODING=utf-8 python3 tools/todo_read.py --logical-date)`, run `PYTHONIOENCODING=utf-8 python3 tools/todo_write.py done "READ FIRST: data/workbooks/_morning-starter-<D>.md"`. If status is "No task found," skip (already closed by `/standup`). If "ok," report closure.
 3. **Print-before-call todos:** if a `Print [Company] [doc] PDF before [Person] call` todo exists and the corresponding call file exists in `coaching/progress/<D>-*.md` (D as above, the logical date), close it.
 
@@ -306,7 +306,7 @@ From the current Active to-dos in `data/job-todos.md`, rank tomorrow's top 3:
 
 #### Step 5b.1: Search Gmail for an unlogged reply before surfacing a follow-up todo
 
-For each follow-up todo that is a Top-3 candidate, search Gmail for an inbound reply from that person since the last outbound (`PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py --all-mail --search "$(cat -- <file:search>)"`, where the `search` file holds from:\<their address\> after:\<YYYY/MM/DD\>). Take the address from that person's row in `data/networking.md` (`grep -i "$(cat -- <file:name>)" data/networking.md`; this targeted read is allowed despite the no-re-read rule in Step 1), and write the last outbound date with slashes. With no address on file, search `from:"<First Last>"` instead. If the command exits non-zero, say "Gmail check failed: <error>" beside that follow-up and keep it; never read a failure as "no reply". `networking_activity[]` holds only what was logged, and a reply nobody logged makes the follow-up wrong. If a reply is found, do not surface the follow-up. Surface the reply instead, and offer to draft the answer with `/follow-up <person>`, which reads the thread and drafts under the voice gates. Never draft the reply inline. Origin: swarm lesson output/lessons-1202/lessons.jsonl:2.
+For each follow-up todo that is a Top-3 candidate, search Gmail for an inbound reply from that person since the last outbound (`PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py --all-mail --search "$(cat -- <file:search>)"`, where the `search` file holds from:\<their address\> after:\<YYYY/MM/DD\>). Take the address from that person's row in `data/networking.md` (the Grep tool on `data/networking.md`, pattern the name, case-insensitive; this targeted read is allowed despite the no-re-read rule in Step 1), and write the last outbound date with slashes. With no address on file, search `from:"<First Last>"` instead. If the command exits non-zero, say "Gmail check failed: <error>" beside that follow-up and keep it; never read a failure as "no reply". `networking_activity[]` holds only what was logged, and a reply nobody logged makes the follow-up wrong. If a reply is found, do not surface the follow-up. Surface the reply instead, and offer to draft the answer with `/follow-up <person>`, which reads the thread and drafts under the voice gates. Never draft the reply inline. Origin: swarm lesson output/lessons-1202/lessons.jsonl:2.
 
 **Ranking logic (todos, after the pins above):**
 1. Overdue items first (due date < today, status ≠ Done/Withdrawn)

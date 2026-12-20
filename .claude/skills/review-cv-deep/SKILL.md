@@ -3,10 +3,12 @@ name: review-cv-deep
 description: Multi-perspective deep-dive CV review (recruiter, hiring manager, competitor, skeptic, copy editor, source data auditor)
 argument-hint: <path-to-cv> <job-ad-url-or-path> [intermediary-name]
 user-invocable: true
-allowed-tools: Read(*), Glob(*), Grep(*), Write(output/**), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch
+allowed-tools: Read(*), Glob(*), Grep(*), Write(output/**), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Review CV Deep — Multi-Perspective Analysis
+
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
 
 Run a comprehensive, multi-perspective review of a generated CV by simulating how different stakeholders would read it. This is a thorough analysis that takes several minutes and produces an actionable report with severity-rated issues and specific rewrites.
 
@@ -58,7 +60,7 @@ From the job posting, extract:
 Use the Task tool to launch **six parallel subagents** (subagent_type: `general-purpose`, model: `sonnet`), each adopting a different perspective.
 
 **Review the shipped CV, not the export (mandatory, SM-20).** The `.md` is an export of a typeset page: it adds things the PDF does not have (a title line, a different phone format, blank-line spacing, heading levels) and has no page breaks, so agents reading it report defects of the copy. Before launching:
-1. Find the rendered PDF for this CV (same stem as the `.md`, or under `output/<company-slug>/rendercv_output/`). Extract it: `pdftotext -layout <cv>.pdf <scratchpad>/<cv-stem>-shipped.txt`. That text file is **the CV file** for Perspectives 1-5. Perspective 6 gets it too, plus the `.md` for line references against the source files.
+1. Find the rendered PDF for this CV (same stem as the `.md`, or under `output/<company-slug>/rendercv_output/`). Extract it with the layout kept: `PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py pdf-text "$(cat -- <file:pdf_path>)" "$(cat -- <file:text_path>)"` (the `pdf_path` file holds the PDF's path under `output/`; the `text_path` file holds `<scratchpad>/<cv-stem>-shipped.txt` as an absolute path, where `<scratchpad>` is this session's scratch folder under `/private/tmp` or, without one, `/tmp`: the command refuses a text file anywhere else; it runs `pdftotext -layout`). That text file is **the CV file** for Perspectives 1-5. Perspective 6 gets it too, plus the `.md` for line references against the source files.
 2. Count pages with `pypdf` and check layout on the PNG yourself. Never take a page count or layout judgment from an agent's estimate.
 3. If no PDF exists, say so in the report header, and put this sentence in all six prompts: "This Markdown is an export of a typeset page; its title line, phone format, spacing and heading levels are export artifacts and there are no page breaks, so do not report format, header, contact-line or page-length findings from it." In Step 5a, check every format, header, contact-line or page-length finding against the PDF or PNG before it enters the report.
 

@@ -3,10 +3,12 @@ name: setup-goals
 description: Identity-aware goals setup — reads professional-identity.md, derives what it can, then asks only the fields it can't infer (target titles, what you don't want, non-negotiables, comp, stage, geography, phase, thesis) and writes data/goals.md and data/location.yaml
 argument-hint: (no arguments needed)
 user-invocable: true
-allowed-tools: Read(*), Write(data/goals.md), Bash(PYTHONIOENCODING=utf-8 python3 tools/career_scanner/company_scorer.py write-location:*), Bash(date:*), Bash(PYTHONIOENCODING=utf-8 python3 -c:*)
+allowed-tools: Read(*), Write(data/goals.md), Bash(PYTHONIOENCODING=utf-8 python3 tools/career_scanner/company_scorer.py write-location:*), Bash(date:*), Bash(PYTHONIOENCODING=utf-8 python3 -c:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Setup Goals — Identity-Aware Goals File Builder
+
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
 
 Bootstrap `data/goals.md` from your professional identity. Reads `data/professional-identity.md` first, derives industries, non-negotiables, and priority stack from it, then asks only for the fields that identity doesn't cover.
 
@@ -119,13 +121,10 @@ filter set". Turn the geography answer into the policy with the writer, which ch
 with the scan's own loader before saving it:
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/career_scanner/company_scorer.py write-location \
-  --home "<home city>" --home "<its short form>" \
-  --alias "<a spelling>=<a home term>" \
-  --nearby "<commute town>" --region "<wider area>" \
-  --remote drop \
-  --check "<home city, state>" --check "<a city they would not take>" --check "Remote"
+PYTHONIOENCODING=utf-8 python3 tools/career_scanner/company_scorer.py write-location --home "$(cat -- <file:home_city>)" --home "$(cat -- <file:short_form>)" --nearby "$(cat -- <file:commute_town>)" --region "$(cat -- <file:wider_area>)" --remote drop --check "$(cat -- <file:home_city_state>)" --check "$(cat -- <file:refused_city>)" --check "Remote"
 ```
+
+When the user named a spelling that means a home term, add the flag `--alias` and then its value, `"$(cat -- <file:alias>)"`, to that one line, with the `alias` file holding `spelling=home term`.
 
 - `--home` (repeatable, required): the places that count as home, lowercase, including the
   short form people write ("new york", "nyc"). Add `--not-after south` style words when a

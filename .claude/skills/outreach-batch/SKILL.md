@@ -3,10 +3,12 @@ name: outreach-batch
 description: Batch cold outreach for a company — finds and ranks contacts (contact_finder + evidence gate), writes an Outreach Brief for each of the top N to one review queue file, stops for the user's spine, then drafts a user-voice cold email from each stated spine with provenance tags. No auto-send; you approve/edit/send each one.
 argument-hint: <company-name> [count] [draft:N]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Grep(data/*), Write(output/**), Write(tools/.pending-draft.txt), Write(tools/.pending-draft.source), Bash(PYTHONIOENCODING=utf-8 python3 tools/contact_finder.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/warm_path.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/facts.py owner:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . add:*), Bash(python3 tools/open_draft.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py:*), Bash(date:*), mcp__exa__web_search_exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch
+allowed-tools: Read(*), Glob(data/*), Grep(data/*), Write(output/**), Write(tools/.pending-draft.txt), Write(tools/.pending-draft.source), Bash(PYTHONIOENCODING=utf-8 python3 tools/contact_finder.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/warm_path.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/facts.py owner:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . add:*), Bash(python3 tools/open_draft.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py:*), Bash(date:*), mcp__exa__web_search_exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Outreach Batch — Contact Finder → Ranked Briefs → the user's Spine → Drafts → Review Queue
+
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
 
 Wire the acquisition engine (`tools/contact_finder.py`) through the ranking gate
 (from `/scan-contacts`) into batch cold-email drafting (from `/cold-outreach`),
@@ -47,7 +49,7 @@ If either is missing/placeholder, stop and tell the user to run `/import-cv` or 
 ### Step 2: Acquire + gate + rank (delegate to /scan-contacts logic)
 
 Run the `/scan-contacts` pipeline for the company, Steps 2–5:
-1. `PYTHONIOENCODING=utf-8 python3 tools/contact_finder.py --company "<company>" --num <count>` — deterministic acquisition.
+1. `PYTHONIOENCODING=utf-8 python3 tools/contact_finder.py --company "$(cat -- <file:company>)" --num <count>` — deterministic acquisition.
 2. **Evidence-span employment gate (MANDATORY):** quote-or-drop every candidate on provable CURRENT employment at THIS company. This is the fabrication guard — these are strangers the user cannot sanity-check from memory. Drop anyone without a citable current-employment quote. (scan-contacts Step 3.)
 3. Rank survivors on role_proximity / warm_tie / reachability / personalization_surface (scan-contacts Step 4).
 

@@ -3,10 +3,12 @@ name: personal-todo
 description: Lightweight to-do list for personal life (admin, household, family, finances, errands) — sibling of /todo, scoped outside the job search.
 argument-hint: [add|done|clear <task> [priority] [due] [notes]]
 user-invocable: true
-allowed-tools: Read(*), Bash(python3 tools/personal_todo_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/personal_todo_write.py:*)
+allowed-tools: Read(*), Bash(python3 tools/personal_todo_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/personal_todo_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Personal To-Do Manager
+
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
 
 Lightweight to-do list for personal life — admin, household, family, finances, errands. Mirrors the schema of `/todo` (job-todos) but writes to the vault file, not the project.
 
@@ -56,9 +58,9 @@ Examples:
    - **Priority** (optional, default: `Med`) — `High`, `Med`, or `Low`
    - **Due** (optional, default: `--`) — `YYYY-MM-DD`
    - **Notes** (optional, default: `--`) — free text
-2. Run the write script (substitute extracted values; use `--` for missing args):
+2. Run the write script (the `task`, `due` and `notes` files hold the values, `--` in a file for a missing one; `PRIORITY` is `High`, `Med` or `Low`, written in place):
    ```bash
-   PYTHONIOENCODING=utf-8 python3 tools/personal_todo_write.py add "TASK" "PRIORITY" "DUE" "NOTES"
+   PYTHONIOENCODING=utf-8 python3 tools/personal_todo_write.py add "$(cat -- <file:task>)" "PRIORITY" "$(cat -- <file:due>)" "$(cat -- <file:notes>)"
    ```
 3. Parse JSON result:
    - If `status: error`, show the message and stop.
@@ -73,8 +75,9 @@ Examples:
 1. Extract the task fragment from `$ARGUMENTS`.
 2. Run the write script:
    ```bash
-   PYTHONIOENCODING=utf-8 python3 tools/personal_todo_write.py done "FRAGMENT"
+   PYTHONIOENCODING=utf-8 python3 tools/personal_todo_write.py done "$(cat -- <file:fragment>)"
    ```
+   The `fragment` file holds the task fragment.
 3. Parse JSON result:
    - If `status: error` mentions "Multiple matches", show options and ask to be more specific. Stop.
    - If `status: error` mentions "No task found", show the error and stop.
@@ -122,7 +125,7 @@ Examples:
 When `/wispr` or `/remember` classifies a chunk as a personal action item ("I need to call Chase", "set up Lift Pink", "buy a gift for X"), route it here via:
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/personal_todo_write.py add "TASK" "PRIORITY" "DUE" "Source: [[wispr-...]] (Wispr HH:MM)"
+PYTHONIOENCODING=utf-8 python3 tools/personal_todo_write.py add "$(cat -- <file:task>)" "PRIORITY" "$(cat -- <file:due>)" "$(cat -- <file:notes>)"
 ```
 
-Always include the source backref in Notes so the to-do traces back to the moment of intent.
+The `task` and `due` files hold the values, the `notes` file holds `Source: [[wispr-...]] (Wispr HH:MM)`, and `PRIORITY` is `High`, `Med` or `Low`, written in place. Always include the source backref in Notes so the to-do traces back to the moment of intent.

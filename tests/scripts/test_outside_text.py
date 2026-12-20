@@ -1901,15 +1901,15 @@ FILES_2B = [
 # non-tools bash fences), which RULING Q228 none leaves unmigrated, and the listed leftovers. A
 # value inlined back into a rewritten line raises the count and turns its row red.
 TEMPLATE_DONE_2B = [
-    (".claude/skills/act/SKILL.md", 11), (".claude/skills/analyze/SKILL.md", 15),
-    (".claude/skills/analyze-stream/SKILL.md", 4), (".claude/skills/apply/SKILL.md", 21),
-    (".claude/skills/audit-pii/SKILL.md", 43), (".claude/skills/check/SKILL.md", 0),
-    (".claude/skills/checkout/SKILL.md", 18), (".claude/skills/cold-outreach/SKILL.md", 13),
-    (".claude/skills/cover-letter/SKILL.md", 3), (".claude/skills/critique-plan/SKILL.md", 8),
-    (".claude/skills/debrief/SKILL.md", 17), (".claude/skills/discover-companies/SKILL.md", 6),
+    (".claude/skills/act/SKILL.md", 8), (".claude/skills/analyze/SKILL.md", 5),
+    (".claude/skills/analyze-stream/SKILL.md", 0), (".claude/skills/apply/SKILL.md", 16),
+    (".claude/skills/audit-pii/SKILL.md", 25), (".claude/skills/check/SKILL.md", 0),
+    (".claude/skills/checkout/SKILL.md", 17), (".claude/skills/cold-outreach/SKILL.md", 13),
+    (".claude/skills/cover-letter/SKILL.md", 2), (".claude/skills/critique-plan/SKILL.md", 8),
+    (".claude/skills/debrief/SKILL.md", 15), (".claude/skills/discover-companies/SKILL.md", 6),
     (".claude/skills/draft-email/SKILL.md", 8), (".claude/skills/explain/SKILL.md", 1),
     (".claude/skills/extract-identity/SKILL.md", 0), (".claude/skills/follow-up/SKILL.md", 6),
-    (".claude/skills/generate-cv/SKILL.md", 24), (".claude/skills/import-cv/SKILL.md", 0),
+    (".claude/skills/generate-cv/SKILL.md", 15), (".claude/skills/import-cv/SKILL.md", 0),
     (".claude/skills/learn/SKILL.md", 7), (".claude/skills/personal-todo/SKILL.md", 8),
 ]
 
@@ -1920,9 +1920,10 @@ SENTENCE_2B = [
     ".claude/skills/audit-pii/SKILL.md", ".claude/skills/check/SKILL.md",
     ".claude/skills/checkout/SKILL.md",
     ".claude/skills/cold-outreach/SKILL.md", ".claude/skills/cover-letter/SKILL.md",
-    ".claude/skills/debrief/SKILL.md", ".claude/skills/draft-email/SKILL.md",
+    ".claude/skills/debrief/SKILL.md", ".claude/skills/discover-companies/SKILL.md",
+    ".claude/skills/draft-email/SKILL.md",
     ".claude/skills/follow-up/SKILL.md", ".claude/skills/generate-cv/SKILL.md",
-    ".claude/skills/learn/SKILL.md",
+    ".claude/skills/learn/SKILL.md", ".claude/skills/personal-todo/SKILL.md",
 ]
 
 

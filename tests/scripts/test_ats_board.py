@@ -176,7 +176,7 @@ def test_malformed_body_is_a_failed_read_not_zero(monkeypatch, capsys, body):
 def test_scan_jobs_skill_no_longer_prescribes_curl():
     text = (REPO / ".claude" / "skills" / "scan-jobs" / "SKILL.md").read_text()
     assert "calling it directly by\ncurl" not in text
-    assert "tools/ats_board.py ashby <slug> --comp" in text
+    assert 'tools/ats_board.py ashby "$(cat -- <file:slug>)" --comp' in text
 
 
 def test_non_string_fields_do_not_crash(monkeypatch, capsys):

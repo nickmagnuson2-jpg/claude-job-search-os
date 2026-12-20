@@ -3,7 +3,7 @@ name: cover-letter
 description: Generate a research-backed Problem-Solution cover letter for a specific role — leads with their challenge, proves you've solved it, bridges to what you'd do for them — saved to output/ with date prefix
 argument-hint: <job-url-or-jd> [context]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Glob(framework/*), Write(output/**), Write(data/job-pipeline.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*)
+allowed-tools: Read(*), Glob(data/*), Glob(framework/*), Write(output/**), Write(data/job-pipeline.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Cover Letter — Problem-Solution Generator
@@ -270,7 +270,7 @@ Produces `output/<company-slug>/MMDDYY-cover-letter.pdf`. The PDF is also useful
 
 Then offer print and Finder reveal:
 
-> Generated `output/<company-slug>/MMDDYY-cover-letter.pdf`. Run `open -R output/<company-slug>/MMDDYY-cover-letter.pdf` to reveal in Finder (per memory/feedback_finder_open_for_attachment, drag-from-Finder is your application workflow).
+> Generated `output/<company-slug>/MMDDYY-cover-letter.pdf`. On the user's confirmation, reveal it in Finder with `PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py reveal "$(cat -- <file:pdf_path>)"` (the `pdf_path` file holds `output/<company-slug>/MMDDYY-cover-letter.pdf`; it runs `open -R`; per memory/feedback_finder_open_for_attachment, drag-from-Finder is your application workflow).
 
 Do NOT auto-open without the user's confirmation.
 
