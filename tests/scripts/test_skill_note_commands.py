@@ -983,8 +983,11 @@ def argument_checks(skill_name, text, fixed=None, allow=None, caps=None):
                 how = "subcommand"
             elif _repo_file(d):
                 how = "repo file"
-            if not how and _fixed_hit(fixed, skill_name, keys, prog, before):
-                how = "FIXED"
+            # A path that exists only in a checkout that holds data/ is accepted above as a repo
+            # file. Its FIXED row is still marked used, so the stale-row test gives the same answer
+            # in a checkout without data/ and in one with it.
+            if (not how or how == "repo file") and _fixed_hit(fixed, skill_name, keys, prog, before):
+                how = how or "FIXED"
             if not how:
                 for r in allow:
                     if r[0] == skill_name and r[2] == prog and (r[1] == d or (r[1] in d and (skill_name, d) in AROUND)):
