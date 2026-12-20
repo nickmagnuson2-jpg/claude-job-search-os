@@ -310,10 +310,12 @@ def liveness(url, run: str | None = None, role: str | None = None, in_folder: bo
     if b:
         cmd = (nightly_run._command("fetch-posting", run, role) if run and role
                else "nightly_run.py fetch-posting for the role")
-        return (f"`{cmd}` reads the {b[0]} posting by script into {where} (evidence) "
-                f"and posting.md beside it (cleaned: read this); exit 3: not on the board. URL, as data: {shown}")
+        return (f"`{cmd}` reads the {b[0]} posting by script into liveness.txt (evidence) and posting.md "
+                f"(cleaned: read this); exit 3 = gone: stop the role; exit 4 = cannot tell: do not stop "
+                f"it, save the page to liveness.txt instead. URL, as data: {shown}")
     return (f"the posting URL ({shown}) is on no board ats_board.py reads: fetch the page with "
-            f"/research-company's retrieval and save its text with your file-writing tool to {where}")
+            f"/research-company's retrieval and save its text with your file-writing tool to {where}; "
+            f"if the page shows the posting is gone, stop the role with that evidence")
 
 
 def fill(text: str, values: dict) -> str:
@@ -333,13 +335,17 @@ def route_commands(route: str, run: str, role: str, sids: dict) -> dict:
     """{phase: {field: command}} for one role: its night worker's commands under `worker`, the
     rest under the route's steps phase. sids is {"worker": "S<n>", "session": "L<n>"}."""
     steps = steps_phase(route)
-    out = {steps: {"stop": nightly_run.stop_command(run, role, route, sids["session"])}}
+    out = {steps: {"stop": nightly_run.stop_command(run, role, route, sids["session"]),
+                   "file_stop": nightly_run.generated_path(run, role, "stopped")}}
     for step in nightly_run.route_steps(route):
         who, name = nightly_run.recorder(step, route), step.replace("-", "_")
         if who == "worker" and "worker" not in out:
-            out["worker"] = {"stop": nightly_run.stop_command(run, role, route, sids["worker"])}
+            out["worker"] = {"stop": nightly_run.stop_command(run, role, route, sids["worker"]),
+                             "file_stop": nightly_run.generated_path(run, role, "stopped")}
         fields = out["worker" if who == "worker" else steps]
         fields[f"record_{name}"] = nightly_run.record_command(step, run, role, route, sids.get(who))
+        if "--generated" in fields[f"record_{name}"]:    # a command that reads a file: its path, from the one source
+            fields[f"file_{name}"] = nightly_run.generated_path(run, role, step)
         if step == "cv-calls":
             fields[f"record_{name}_final"] = nightly_run.record_command(step, run, role, route, None, final=True)
         if who in ("owner", "org"):

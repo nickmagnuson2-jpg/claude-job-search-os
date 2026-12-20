@@ -312,13 +312,15 @@ def test_template_holds_no_typed_step_command():
 
 
 FIELD_ROWS = (
-    [("worker", f) for f in ("record_liveness", "record_research", "record_contacts", "record_brief", "stop")]
+    [("worker", f) for f in ("record_liveness", "record_research", "record_contacts", "record_brief", "stop",
+                             "file_liveness", "file_brief", "file_stop")]
     + [("steps_apply", f) for f in (
         "record_spine", "wait_spine", "record_cv", "record_cv_calls", "record_cv_calls_final", "wait_cv_calls",
-        "record_applied", "wait_applied", "record_pipeline", "wait_pipeline", "record_draft", "stop")]
+        "record_applied", "wait_applied", "record_pipeline", "wait_pipeline", "record_draft", "stop",
+        "file_spine", "file_cv", "file_cv_calls", "file_applied", "file_pipeline", "file_stop")]
     + [("steps_outreach", f) for f in (
         "record_liveness", "record_research", "record_contacts", "record_brief", "record_spine", "wait_spine",
-        "record_draft", "stop")]
+        "record_draft", "stop", "file_liveness", "file_brief", "file_spine", "file_stop")]
     + [("morning", "steps")])
 
 
@@ -567,7 +569,7 @@ def test_dropping_any_write_place_leaves_a_named_path_uncovered(stub, tmp_path, 
 
 def test_scope_line_and_scratch_line_render_the_same_list(stub, tmp_path):
     folder, rel, w = _worker(tmp_path)
-    scope = next(ln for ln in w.splitlines() if ln.startswith("Role key"))
+    scope = next(ln for ln in w.splitlines() if ln.startswith("Your folder is"))
     assert f"Write only in these places: {nb.write_places(rel, 'acme', '120926')}." in scope
     brief = (folder / "brief.md").read_text()
     scratch = next(ln for ln in brief.splitlines() if ln.startswith("- **Scratch isolation:**"))
@@ -950,3 +952,52 @@ def test_people_md_maps_each_slot_to_the_file_the_command_names(stub, tmp_path):
             slot = nb.file_slot(f"x/{kind}-{n}.txt")
             assert f"<file:{slot}> is {kind}-{n}.txt" in key, (slot, key)
             assert f"<file:{slot}>" in commands
+
+
+# --- G-F3 (Grok): the brief said text goes in the file named after --text-file, but the printed
+# commands carry --generated and no path. Each generated command that reads a file now has that
+# file's path stated right where the command is given, from nightly_run.generated_path (one source).
+def _generated_commands(text):
+    """(line index, argv) of every `--generated` nightly_run command in text, fenced or inline."""
+    out = []
+    lines = text.splitlines()
+    for cmd in shell_lines(text):
+        if "tools/nightly_run.py " in cmd and "--generated" in cmd:
+            i = next(n for n, ln in enumerate(lines) if cmd in ln)
+            out.append((i, shlex.split(cmd.split("nightly_run.py ", 1)[1])))
+    return lines, out
+
+
+@pytest.mark.parametrize("decision", ["apply", "outreach"])
+def test_each_generated_command_has_its_file_path_where_it_is_given(stub, tmp_path, decision):
+    folder = gen(make_repo(tmp_path, [row(1, "Acme", decision=decision)]))["folder"]
+    names = ["morning.md"] + (["brief.md", "roles/acme/worker.md"] if decision == "apply" else [])
+    seen = 0
+    for name in names:
+        lines, cmds = _generated_commands((folder / name).read_text())
+        for i, argv in cmds:
+            path = generated_file(argv)
+            window = "\n".join(lines[i:i + 4])          # the command, its closing fence, and the line after
+            assert f"`{path}`" in window, f"{name}:{i + 1}: {path} is not named beside {argv}"
+            seen += 1
+    assert seen == (4 if decision == "outreach" else 9), seen     # morning: outreach 4, apply 6; worker (apply) 3
+
+
+@pytest.mark.parametrize("decision", ["apply", "outreach"])
+def test_no_brief_says_a_command_names_its_file_after_a_flag(stub, tmp_path, decision):
+    """The printed commands carry --generated, so no brief may say a file follows --text-file."""
+    folder = gen(make_repo(tmp_path, [row(1, "Acme", decision=decision)]))["folder"]
+    texts = [(ROOT / nb.TEMPLATE_REL).read_text()] + [p.read_text() for p in folder.rglob("*.md")]
+    for t in texts:
+        assert "--text-file" not in t and "--reason-file" not in t, [ln for ln in t.splitlines() if "--text-file" in ln][:2]
+
+
+def test_worker_liveness_says_what_to_do_for_gone_and_for_cannot_tell(stub, tmp_path):
+    """G-F2: fetch-posting exits 3 for a posting the board no longer lists and 4 when it cannot tell
+    (failed read, no posting id in the URL, no description); the worker is told each, and told not to
+    stop the role on a 4."""
+    _, _, w = _worker(tmp_path, "https://jobs.ashbyhq.com/acme/1")
+    line = next(ln for ln in w.splitlines() if ln.startswith("- **Do (0) Liveness.**"))
+    assert re.search(r"exit 3[^;.]*gone[^;.]*stop the role", line), line
+    assert re.search(r"exit 4[^;.]*cannot tell[^;.]*(never|do not) stop", line), line
+    assert "not on the board" not in line

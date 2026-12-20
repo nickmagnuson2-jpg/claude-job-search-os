@@ -12,9 +12,11 @@ reason other than the review, retro and lesson gates. No nightly_run.py command 
 waits for or stops a step is typed here: each is a field nightly_run.py fills, and the generator
 refuses a template that lacks one. Every other command is a whole field too ({{end_cmd}},
 {{spines_cmd}} and the rest), built by shlex.join from checked values, so no value is ever filled
-into a command here. Text reaches a command only by file: a record command names its
---text-file, and the session writes the text into that file with its file-writing tool, never
-into a command; the people commands read names as "$(cat -- PATH)" of generated paths.
+into a command here. Text reaches a command only by file: a record command that carries text
+prints --generated and no path, and this file names the one file it reads (a {{file_...}} field,
+nightly_run.generated_path) beside the command; the session writes the text into that file with
+its file-writing tool, never into a command; the people commands read names as "$(cat -- PATH)"
+of generated paths.
 
 Phases: NIGHT is brief.md (apply rows only, Do (0) to (3), one worker subagent per role, ends at
 the spine). MORNING is morning.md beside it (one fresh session per role, from the CV through the
@@ -169,7 +171,7 @@ Ranked in the daily table's row order.
 
 ## The morning session (every role)
 
-Start: run the next command in your section's Target line and begin at the step it names. When it prints stopped and its morning section is null, the role was stopped in the night and takes no more writes: write one log entry naming the stop and its reason, tell the org that entry is this section's end, and do nothing else (`end` cannot exit 0 for it). Record and wait for each step with the commands in your section's Step commands list, run from the repo root exactly as printed. A command that carries text names its file after --text-file or --reason-file: write the text into that file first with the file-writing tool, exactly as it is; never put text into a command. Each waited-for step is recorded by the org; until then its wait command exits 3. Read `nightly_run.py rulings` at the start of each step.
+Start: run the next command in your section's Target line and begin at the step it names. When it prints stopped and its morning section is null, the role was stopped in the night and takes no more writes: write one log entry naming the stop and its reason, tell the org that entry is this section's end, and do nothing else (`end` cannot exit 0 for it). Record and wait for each step with the commands in your section's Step commands list, run from the repo root exactly as printed. A command printed with --generated reads one file, named right beside it: write the text into that file first with the file-writing tool, exactly as it is; never put text into a command. Each waited-for step is recorded by the org; until then its wait command exits 3. Read `nightly_run.py rulings` at the start of each step.
 
 Apply route, in order:
 - **(a) CV.** /generate-cv on the saved JD's text, every step and gate, its deep review (Step 10b) included, except one: its [context] says "skip Step 10", the update of data/job-pipeline.md (rule 3: the section does not write it). That skip is an instruction, not a gate: /generate-cv has no switch for it. Read the role's row in data/job-pipeline.md before and after the run, and report any change to the org. Apply every CV call in `nightly_run.py rulings --tag cv-call`; report one numbered list of remaining decisions, each with a lean and its source line. Run the cv record command, its text the CV file path, so the org has it at (d). When cv-base-1209 lands, its redesign is meant to replace this per-role build, the deep review on every CV, and the unenforced skip.
@@ -219,7 +221,7 @@ Draft defaults (the owner's send-time edits): read `nightly_run.py rulings --tag
 
 ## Org work
 
-The org records the owner's words and its own pipeline record with the commands in each section's Step commands list: it writes the words into the file each command names after --text-file, with its file-writing tool, then runs the command as printed. Words never go into a command.
+The org records the owner's words and its own pipeline record with the commands in each section's Step commands list: it writes the words into the file named beside each command (the command prints --generated and no path), with its file-writing tool, then runs the command as printed. Words never go into a command.
 
 - **Before launch:** every apply role's spine is in its state (the spine wait command of its section exits 0); the night sections ended, so prompts/ORG-cron-current.txt was moved to ORG-cron-night.txt by `nightly_run.py end` and this launch writes a fresh org cron.
 - **During the run:** the owner's spine, each CV call (add `--decision N` for a numbered one) and the close of the calls, and the owner's application, recorded as he gives them; the pipeline row written with pipe_write.py and then the pipeline step recorded, which the section waits for at (d); the draft slot granted one section at a time.
@@ -236,16 +238,19 @@ Spine, recorded by the org in the owner's words, before launch:
 ```
 {{record_spine}}
 ```
+File it reads: `{{file_spine}}`.
 Wait for it: `{{wait_spine}}`
 
 (a) CV, recorded by this session; the text is the CV file path:
 ```
 {{record_cv}}
 ```
+File it reads: `{{file_cv}}`.
 (b) CV calls, recorded by the org in the owner's words, one command per call:
 ```
 {{record_cv_calls}}
 ```
+File it reads, rewritten for each call: `{{file_cv_calls}}`.
 The org closes the calls: `{{record_cv_calls_final}}`
 Wait for the close: `{{wait_cv_calls}}`
 
@@ -253,12 +258,14 @@ Wait for the close: `{{wait_cv_calls}}`
 ```
 {{record_applied}}
 ```
+File it reads: `{{file_applied}}`.
 Wait for it: `{{wait_applied}}`
 
 (d) Pipeline, recorded by the org after it writes the row; the text is what it wrote:
 ```
 {{record_pipeline}}
 ```
+File it reads: `{{file_pipeline}}`.
 Wait for it: `{{wait_pipeline}}`
 
 (f) Draft, recorded by this session: `{{record_draft}}`
@@ -267,6 +274,7 @@ Stop the role, run by this session; the text is the reason:
 ```
 {{stop}}
 ```
+File it reads: `{{file_stop}}`.
 <!-- /PHASE -->
 
 <!-- PHASE steps_outreach -->
@@ -274,14 +282,17 @@ Liveness, recorded by this session; the text is the evidence:
 ```
 {{record_liveness}}
 ```
+File it reads: `{{file_liveness}}`.
 Research, recorded by this session: `{{record_research}}`
 Contacts, recorded by this session: `{{record_contacts}}`
 Brief, recorded by this session: `{{record_brief}}`
+File it reads: `{{file_brief}}`.
 
 Spine, recorded by the org in the owner's words:
 ```
 {{record_spine}}
 ```
+File it reads: `{{file_spine}}`.
 Wait for it: `{{wait_spine}}`
 
 (f) Draft, recorded by this session: `{{record_draft}}`
@@ -290,30 +301,30 @@ Stop the role, run by this session; the text is the reason:
 ```
 {{stop}}
 ```
+File it reads: `{{file_stop}}`.
 <!-- /PHASE -->
 
 <!-- PHASE worker -->
 # Night worker: {{company}}, {{title}} (row {{row_n}}, {{sid}})
 
-Role key `{{role}}`; company folder output/{{role}}/. Your folder is {{folder}}/roles/{{role}}/: text/, brief.md, people.md and words.md below are in it. Write only in these places: {{write_places}}. Before writing any file, add its repo-relative path as a line of provenance.txt in your folder. No sends, no applications, no data/ writes.
+Your folder is {{folder}}/roles/{{role}}/: text/, brief.md, people.md and words.md are in it. Write only in these places: {{write_places}}. Before writing any file, add its repo-relative path as a line of provenance.txt in your folder. No sends, no applications, no data/ writes.
 
 At the start of each step: `PYTHONIOENCODING=utf-8 python3 tools/nightly_run.py rulings`; a ruling there overrides this file.
 
-Record each step as it ends, in order, from the repo root, as printed. A command with --generated reads its step's file in your folder (text/<step>.txt, or brief.md): write it there first with your file-writing tool, never into a command.
+Record each step as it ends, in order, from the repo root, as printed. Write the file a --generated command reads first, with your file-writing tool, never into a command.
 ```
 {{record_liveness}}
 ```
+Reads `{{file_liveness}}`.
 Research: `{{record_research}}`
 Contacts: `{{record_contacts}}`
-Stop, the reason as the text:
-```
-{{stop}}
-```
+Stop (reason as text): `{{stop}}`
+Reads `{{file_stop}}`.
 
-- **Do (0) Liveness.** {{liveness}}. Then record liveness. Gone: stop the role with the evidence.
-- **Do (1) Dossier.** /research-company's retrieval (Exa MCP primary, web cross-check); refresh output/{{role}}/{{role}}.md in place, adding `## What Changed` when it is 14 or more days old. Save the JD as {{jd_new}}; then {{jd_diff}}.
-- **Do (2) People.** Run the commands in people.md as printed: warm_path first, its output pasted verbatim into the brief; then for each of 3 contacts the Clay lookup (args, run_subroutine_direct on the object it prints, record). A failed lookup is reported as failed; no guessed address.
-- **Do (3) Outreach Brief.** Write brief.md in the format `PYTHONIOENCODING=utf-8 python3 tools/nightly_run.py check-brief --print-format` prints; the owner's words on his pick (words.md) and any fit doubt are questions in it. Then `{{record_brief}}`: it runs check-brief and refuses a brief that fails, naming what is missing. Stop: the spine is the owner's.
+- **Do (0) Liveness.** {{liveness}}. Then record liveness.
+- **Do (1) Dossier.** /research-company's retrieval; refresh output/{{role}}/{{role}}.md in place, adding `## What Changed` when it is 14 or more days old. Save the JD as {{jd_new}}; then {{jd_diff}}.
+- **Do (2) People.** Run the commands in people.md as printed: warm_path first, its output pasted verbatim into the brief; then for each of 3 contacts the Clay lookup (args, run_subroutine_direct on the object it prints, record). Report a failed lookup as failed; guess no address.
+- **Do (3) Outreach Brief.** Write brief.md in the format `PYTHONIOENCODING=utf-8 python3 tools/nightly_run.py check-brief --print-format` prints; the owner's words on his pick (words.md) and any fit doubt are questions in it. Then `{{record_brief}}`, which reads `{{file_brief}}` and refuses a brief check-brief fails. Stop: the spine is the owner's.
 
-Hand back: the brief path, its hooks, and anything not run with the reason.
+Hand back: the brief path, its hooks, anything not run and why.
 <!-- /PHASE -->
