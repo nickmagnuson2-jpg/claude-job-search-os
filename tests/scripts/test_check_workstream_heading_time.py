@@ -88,10 +88,9 @@ def test_the_block_message_names_only_the_writer_and_the_target():
     assert code == 2
     assert f"workstream_write.py add-section {WS}" in err
     assert "$(date" not in err and "cat >>" not in err
-    # The command runs as printed: the heredoc closes on its own line (Codex 11-27 F1).
-    assert "<<'EOF'\n<entry lines>\nEOF\n" in err
-    # Single-quoted title: a $ or backtick in it is not expanded (Fable 11-27 F4).
-    assert "--title '<X>: <what>'" in err
+    # Title and entry go in by file, never by heredoc (security part 2c, 2026-12-19).
+    assert '--title "$(cat -- <file:title>)" --body-file ENTRY_FILE' in err
+    assert "<<" not in err
     assert "'18:12' is typed into the tool call" in err
     assert "## 2026-11-21 18:12 by `date` | x" in err
     assert "Write or Edit tool call can only carry a literal time" in err
