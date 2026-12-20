@@ -45,9 +45,7 @@ Before any per-call synthesized file is created in `coaching/progress/`, **verif
 
 **Check:** the granola corpus directory should contain a file matching the call:
 
-```bash
-ls data/voice-corpus/granola/*<YYYY-MM-DD>*<slug>*.md 2>/dev/null
-```
+Use the Glob tool on `data/voice-corpus/granola/*<YYYY-MM-DD>*<slug>*.md`, with the real date and slug in place (the Glob tool takes them as a pattern, never through a shell). An empty result means no file matches.
 
 Pattern: `YYYY-MM-DD-HHMM-<slug>.md` (transcript) + `YYYY-MM-DD-HHMM-<slug>-summary.md` (summary). Both should exist when granola_save.py / granola_auto_debrief.py have run cleanly.
 

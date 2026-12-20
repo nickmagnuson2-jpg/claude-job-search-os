@@ -3,7 +3,7 @@ name: audit-pii
 description: Pre-commit PII gate for the public repo. Regenerates the denylist, runs the deterministic scan over changed public files, then dispatches a fresh subagent for a semantic PII pass that catches real names/companies/emails the denylist misses. Run before committing or pushing public artifacts (tests, skills, framework, docs, tool code).
 argument-hint: "(no args — scans staged + unstaged changes to public files)"
 user-invocable: true
-allowed-tools: Read(*), Glob(*), Grep(*), Bash(PYTHONIOENCODING=utf-8 python3 tools/gen_pii_denylist.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/check_public_pii.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/sweep.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/scan_commit_messages.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/phrase_overlap.py:*), Bash(git status:*), Bash(git diff:*), Bash(git ls-files:*), Bash(git check-ignore:*), Task
+allowed-tools: Read(*), Glob(*), Grep(*), Bash(PYTHONIOENCODING=utf-8 python3 tools/gen_pii_denylist.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/check_public_pii.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/sweep.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/scan_commit_messages.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/phrase_overlap.py:*), Bash(git status:*), Bash(git diff:*), Bash(git ls-files:*), Bash(git check-ignore:*), Task, Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Audit PII — Pre-Commit Public-Repo Leak Gate
@@ -81,9 +81,9 @@ The routine Step 1 scope (changed/staged files in the working tree) is correct f
 
 Before any such operation, sweep three axes (not just the file you edited):
 
-1. **All tracked files, not just changed ones:** `git grep -in <name>` across the whole working tree for each denylist token and any newly-known real entity.
-2. **Git history, not just the working tree:** `git grep -in <name> $(git rev-list --all)` (inline `$(...)`, not a pre-expanded shell variable — that has silently returned empty before) and `git grep <name> origin/<branch>` per remote branch.
-3. **Contextual variants, not just exact tokens:** quoted strings, path-embedded fragments (e.g. `<topic>-<name>-transcript.md`), case variants. For short single-word company/person tokens that could also appear as a substring of an unrelated common word, use word-boundary matching (`grep -wE "\b<token>\b"`) rather than plain substring — plain substring produces false positives that both cause false alarms and can corrupt unrelated content if fed into a `--replace-text` scrub.
+1. **All tracked files, not just changed ones:** `PYTHONIOENCODING=utf-8 python3 tools/sweep.py --pattern "$(cat -- <file:token>)" -i --public` across every file git does not ignore, for each denylist token (the token goes in the `token` file) and any newly-known real entity.
+2. **Git history, not just the working tree:** `PYTHONIOENCODING=utf-8 python3 tools/sweep.py --pattern "$(cat -- <file:token>)" -i --public --history`, which also lists every commit on any ref, remote branches included, that added or removed the token (it replaces a `git grep` over `git rev-list --all`, which has silently returned empty before when its list was pre-expanded).
+3. **Contextual variants, not just exact tokens:** quoted strings, path-embedded fragments (e.g. `<topic>-<name>-transcript.md`), case variants. For short single-word company/person tokens that could also appear as a substring of an unrelated common word, use word-boundary matching (the `sweep.py` default; `--substring` is the opt-in) rather than plain substring — plain substring produces false positives that both cause false alarms and can corrupt unrelated content if fed into a `--replace-text` scrub.
 
 Surface every hit and triage by hand for a small set. Do not report "clean" from a changed-files-only scan when the operation touches the full history/tree.
 
@@ -199,8 +199,7 @@ PUBLIC:LINE:HASH — <reason>`. Never write a group's words into the report or a
 
 **Before dispatching an outside review** (Codex, Grok, Fable), scan the assembled prompt too:
 write it with `tools/codex_verify.py ... --print-only` to a file outside the repo's public
-tree and run `PYTHONIOENCODING=utf-8 python3 tools/phrase_overlap.py --prompt-file <that
-file>`; a group in a prompt is replaced with "[omitted]" before the prompt is sent.
+tree and run `PYTHONIOENCODING=utf-8 python3 tools/phrase_overlap.py --prompt-file "$(cat -- <file:prompt_path>)"` (the file's path goes in the `prompt_path` file); a group in a prompt is replaced with "[omitted]" before the prompt is sent.
 
 Why: semantic passes have kept owner phrase groups in test files as an "echo of shape" that a
 mechanical 4-word comparison found.
@@ -283,7 +282,7 @@ and that half was missing until 2026-08-14.
    `example.com` addresses is the placeholder persona, not a leak. **Cross-check first names against
    the FULL denylist entry** — a first-name collision with a real contact is not a leak.
 3. **Establish exposure state, because it sets the remediation, not just the urgency.** Run
-   `git grep -n "<token>" origin/main` and `git log -S "<token>"`. *Already on the public remote* and
+   `PYTHONIOENCODING=utf-8 python3 tools/sweep.py --pattern "$(cat -- <file:token>)" --public --history` (the history list covers every ref, `origin/main` included). *Already on the public remote* and
    *staged for the next commit* are different problems: the first is a history question, the second a
    working-tree scrub. Do not report the second as the first, or the reverse.
 4. **Check whether the finding's evidence is itself public.** A date or oblique reference that
@@ -297,8 +296,7 @@ placeholder that collided with a real first name (2026-08-14).
 
 **3b — Merge and present.** Merge deterministic hits (Step 1) with your *verified* SCRUB + AMBIGUOUS
 findings. De-duplicate by (file, text). Also list every KEEP-because-public token: a token the
-subagent or you kept because it is already on origin/main (checked with `git grep -n "<token>"
-origin/main` in 3a). Each one becomes a `--keep-public FILE:TOKEN` argument in Step 3c, so list
+subagent or you kept because it is already on origin/main (checked with `PYTHONIOENCODING=utf-8 python3 tools/sweep.py --pattern "$(cat -- <file:token>)" --history` in 3a). Each one becomes a `--keep-public FILE:TOKEN` argument in Step 3c, so list
 them under their file with that exact FILE:TOKEN. A KEEP for any other reason (a public employer,
 a placeholder) is not listed. Present grouped by file:
 
@@ -441,7 +439,7 @@ Files for the command above: `accept` holds one FILE:TOKEN; repeat `--accept` on
 - Never write a record for a pass with any SCRUB or unresolved AMBIGUOUS finding, for a pass
   whose semantic subagent did not run, or for a tree you did not scan.
 - Check with `python3 tools/audit_pii_record.py check --tip "$(cat -- <file:sha>)"` (exit 0 = recorded).
-- The only way past the guard without a record is the user typing `AUDIT_PII_WAIVE='<reason>' git push`,
+- The only way past the guard without a record is the user typing `git push` with the `AUDIT_PII_WAIVE` variable set to a reason,
   which is recorded. Never set it yourself.
 - Limit: you write the record, so it proves the pass ran to a clean verdict on that tree. It
   does not prove the pass was any good; the cross-checks in Step 3 are what make it so.

@@ -3,10 +3,12 @@ name: prep-interview
 description: One-command interview prep package — question mapping, company context digest, and tactics/logistics — saved as a single output document
 argument-hint: <company> [role] [context]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Glob(output/**), Glob(coaching/**), Write(output/**), Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py add:*), Bash(python3 tools/pipe_write.py:*), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(ls:*), Skill(granola-pull)
+allowed-tools: Read(*), Glob(data/*), Glob(output/**), Glob(coaching/**), Write(output/**), Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py add:*), Bash(python3 tools/pipe_write.py:*), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(ls:*), Skill(granola-pull), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/check_prep_doc.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/md_to_pdf_doc.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py:*)
 ---
 
 # Prep Interview — One-Command Interview Prep Package
+
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
 
 Generates a comprehensive interview prep document for a scheduled or upcoming interview. Uses 3 parallel agents to map questions to coached answers, condense the company context, and build a tactics + logistics section. Produces a single output file and creates a follow-up debrief to-do.
 
@@ -70,7 +72,7 @@ Set these before loading context; they gate which sections the prep produces. Ca
 
 Research about the company is not evidence about the interview. The recruiter or logistics call usually states the format, and that recording is the one nobody re-opens. Before Step 2:
 
-1. **List every call already held with this company.** Check, in this order: `ls data/voice-corpus/granola/*<slug>*.md` (raw transcripts, the `/granola-pull` path), `ls coaching/progress/*<slug>*.md` (debriefs), the `## YYYY-MM-DD` entries in `data/company-notes/<slug>.md`, and this company's rows in `data/networking.md`. If a call is known but no transcript is on disk, pull it with `/granola-pull` before going on. If `/granola-pull` is not installed, ask the user to paste the transcript (or point to it) and save it as `/debrief` Step 1 does; never skip the call. Print the list, one line per call: date, who, file read (or "no transcript, <reason>").
+1. **List every call already held with this company.** Check, in this order: the Glob tool on `data/voice-corpus/granola/*<slug>*.md` (raw transcripts, the `/granola-pull` path), the Glob tool on `coaching/progress/*<slug>*.md` (debriefs), each with the real slug in place (the Glob tool takes it as a pattern, never through a shell), the `## YYYY-MM-DD` entries in `data/company-notes/<slug>.md`, and this company's rows in `data/networking.md`. If a call is known but no transcript is on disk, pull it with `/granola-pull` before going on. If `/granola-pull` is not installed, ask the user to paste the transcript (or point to it) and save it as `/debrief` Step 1 does; never skip the call. Print the list, one line per call: date, who, file read (or "no transcript, <reason>").
 2. **Read each transcript or email that describes the process**: format, number and order of rounds, interviewer roles, case or no case, what is being evaluated. Quote the lines verbatim.
 3. **Instructions that live only in Gmail, a DM or a screenshot are saved to `output/<slug>/MMDDYY-process-instructions.md` first, as quoted process lines only:** each line verbatim as a `>` quote, with its sender and date above it. Leave out the greeting, `Subject:` line and sign-off; the file is a record of the process, not a copy of the email (`check_email_via_skill.py` blocks email-shaped writes outside the draft archives). If none are on disk or findable, ask the user where the process was described before choosing any drill content. Do not build a drill plan from company research alone.
 4. **Check every name in a reused question against the newest source.** Before reusing a question or a suggested ask from a prior debrief, check each person named in it against the newest dossier, intro email or networking row for that company; a debrief can carry a name that a later source corrected. Origin: swarm lesson output/lessons-1202/lessons.jsonl:55.
@@ -449,10 +451,10 @@ For panel: mix — some technical/functional, some culture, some about the panel
 Every claim about whether the user already sent someone something comes from a stamp generated **this run**, with `--artifact` set to the artifact the claim is about:
 
 ```
-PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py \
-  --recipient "<name>" --company "<company>" --artifact <cv|cover-letter|deck|portfolio|writeup|link> \
-  --as-of <doc date YYYY-MM-DD> --stamp
+PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --recipient "$(cat -- <file:name>)" --company "$(cat -- <file:company>)" --artifact ARTIFACT --as-of <doc date YYYY-MM-DD> --stamp
 ```
+
+`ARTIFACT` is one of `cv`, `cover-letter`, `deck`, `portfolio`, `writeup`, `link`, written in place.
 
 Paste the returned `<!-- outreach_status: … -->` comment into the Logistics block. Then:
 
@@ -539,8 +541,10 @@ After all 3 agents return, compile their outputs into a single document. Do not 
 
 Run the checker on the file just saved:
 
+Put the prep document's path, `output/` plus the company's slug plus `/MMDDYY-prep.md` with the real date, in the `prep_path` file.
+
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/check_prep_doc.py output/<company-slug>/MMDDYY-prep.md
+PYTHONIOENCODING=utf-8 python3 tools/check_prep_doc.py "$(cat -- <file:prep_path>)"
 ```
 
 **This runs before Step 6b by design.** The PDF is the artifact the user reads on paper, morning-of. A false send-state claim or a missing reserve proof that reaches the printed page is exactly the failure mode this gate exists to stop — catching it after the render means catching it after they have already read it.
@@ -567,14 +571,14 @@ If the user explicitly overrides a failure, note the check number and their reas
 After the Step 6a gate passes, render a printable PDF as the closing action. Per `memory/feedback_print_prep_pdfs`, the user reads high-stakes prep on paper.
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/md_to_pdf_doc.py output/<company-slug>/MMDDYY-prep.md
+PYTHONIOENCODING=utf-8 python3 tools/md_to_pdf_doc.py "$(cat -- <file:prep_path>)"
 ```
 
 This produces `output/<company-slug>/MMDDYY-prep.pdf` (weasyprint, Georgia, multi-page).
 
 Then offer print:
 
-> Generated `output/<company-slug>/MMDDYY-prep.pdf`. Run `lpr output/<company-slug>/MMDDYY-prep.pdf` to send to default printer (recommended for high-stakes calls).
+> Generated `output/<company-slug>/MMDDYY-prep.pdf`. Open it and print it from your PDF viewer to the default printer (recommended for high-stakes calls).
 
 Do NOT auto-print without the user's confirmation. The offer is the closing beat.
 
@@ -583,10 +587,10 @@ Do NOT auto-print without the user's confirmation. The offer is the closing beat
 Add the to-do through the writer, never by editing `data/job-todos.md`:
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/todo_write.py add "Debrief after [Company] interview: run /debrief" High "<YYYY-MM-DD>" "From /prep-interview on [today's date]"
+PYTHONIOENCODING=utf-8 python3 tools/todo_write.py add "$(cat -- <file:todo_title>)" High "$(cat -- <file:interview_date>)" "$(cat -- <file:todo_note>)"
 ```
 
-Replace `<YYYY-MM-DD>` with the interview date when it is known. With no interview date, pass `--` (the writer reads it as no deadline; see Edge Cases). The writer stores whatever text it is given, so never pass the placeholder or a sentence.
+The `todo_title` file holds `Debrief after ` plus the company plus ` interview: run /debrief`. The `interview_date` file holds the interview date as `YYYY-MM-DD` when it is known; with no interview date it holds `--` (the writer reads it as no deadline; see Edge Cases). The `todo_note` file holds `From /prep-interview on ` plus today's date. The writer stores whatever text it is given, so never put a placeholder or a sentence in the date file.
 
 ### Step 7b: Advance Pipeline Stage (deterministic — only when this is a scheduled round)
 
@@ -599,11 +603,11 @@ Prepping for a **confirmed, dated** round is a state change: the pipeline row mu
 When the gate passes, advance the row via `pipe_write.py` (atomic; never Edit `job-pipeline.md`):
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py --repo-root . update "<Company>" "<interview-type> booked (<interviewer if known>, <date>)" --next-action "Prep complete; run /debrief after <date>."
+PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py --repo-root . update "$(cat -- <file:company>)" "$(cat -- <file:stage>)" --next-action "$(cat -- <file:next_action>)"
 ```
 
-- Build `<new stage>` from what this run already knows (Step 1 stage + Step 1b round type + interviewer + date). Example: `Executive Screen booked (Jane Doe, Mon 3/2 10:00 AM PST)`.
-- Do NOT overwrite a richer existing next-action with judgment in it unless it's the now-stale gate this round supersedes; prefer advancing the stage + replacing only the superseded gate. When unsure which of multiple roles for the company, use the same match resolved in Step 1.
+- Write the new stage to the `stage` file, built as `<interview type> booked (<interviewer if known>, <date>)` from what this run already knows (Step 1 stage + Step 1b round type + interviewer + date). Example: `Executive Screen booked (Jane Doe, Mon 3/2 10:00 AM PST)`.
+- Do NOT overwrite a richer existing next-action with judgment in it unless it's the now-stale gate this round supersedes; prefer advancing the stage + replacing only the superseded gate. The `next_action` file holds `Prep complete; run /debrief after <date>.` with the real date. When unsure which of multiple roles for the company, use the same match resolved in Step 1.
 - Report the before→after stage in Step 8.
 
 ### Step 8: Display Summary

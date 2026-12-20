@@ -270,7 +270,7 @@ Produces `output/<company-slug>/MMDDYY-cover-letter.pdf`. The PDF is also useful
 
 Then offer print and Finder reveal:
 
-> Generated `output/<company-slug>/MMDDYY-cover-letter.pdf`. Run `open -R output/<company-slug>/MMDDYY-cover-letter.pdf` to reveal in Finder (per memory/feedback_finder_open_for_attachment, drag-from-Finder is your application workflow).
+> Generated `output/<company-slug>/MMDDYY-cover-letter.pdf`. Reveal it in Finder yourself (per memory/feedback_finder_open_for_attachment, drag-from-Finder is your application workflow). No shell command is printed here, because the path is built from the company name.
 
 Do NOT auto-open without the user's confirmation.
 

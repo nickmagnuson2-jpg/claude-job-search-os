@@ -5,6 +5,8 @@ description: Run second models (Codex, plus Grok and Fable) against work that ma
 
 # /verify
 
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
+
 A second model finds what the author cannot see. Measured across four real runs on
 2026-09-02 and 2026-09-03, Codex found something Claude had missed **every time**:
 three P0s in a plan; a counterexample that broke a framing already built into a shipped
@@ -98,12 +100,10 @@ text as-is) and runs Codex, Fable and Grok in parallel on three questions: **Q1 
 (only what `--protect` names; skipped explicitly when omitted). Grok gets text only.
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/reader_review.py output/<slug>/<file>.html \
-  --reader "Director of Operations at a mid-size manufacturer" \
-  --purpose "how to set up a monthly operating review" \
-  --protect "internal figures from the author's past employers" \
-  --source-dir output/<slug>/research --known-errors "..."
+PYTHONIOENCODING=utf-8 python3 tools/reader_review.py "$(cat -- <file:html_path>)" --reader "$(cat -- <file:reader>)" --purpose "$(cat -- <file:purpose>)" --protect "$(cat -- <file:protect>)" --source-dir "$(cat -- <file:source_dir>)" --known-errors "$(cat -- <file:known_errors>)"
 ```
+
+Each value goes in its own file. The `html_path` file holds `output/<slug>/<file>.html` and the `source_dir` file holds `output/<slug>/research`. Example values: reader `Director of Operations at a mid-size manufacturer`, purpose `how to set up a monthly operating review`, protect `internal figures from past employers of the author`.
 
 `--dry-run` prints the prompt and plan. Inputs land in `output/analysis/reader-review-inputs/`,
 reports in `output/analysis/MMDDYY-<model>-<slug>-reader-review.md`. Pair it with one
@@ -148,8 +148,8 @@ are fixes to that one class. The simpler shape is one list of candidate roots, w
 would DELETE two functions rather than add a third.
 
 It was not built then, and on 2026-10-21 the next false positive added a fifth
-mechanism (`skill_dir_hit`). The same day all five became one `candidate_paths()` list
-checked with a single `is_file()`: four helpers replaced by two, 64 lines net removed, and an
+mechanism (`skill_dir_hit`). The same day all five became one `candidate_paths` list
+checked with a single `is_file`: four helpers replaced by two, 64 lines net removed, and an
 open P1 (a directory named like a file passed the direct check) fixed in the same
 place. A replay over 2,374 real messages changed no verdict.
 
@@ -164,7 +164,7 @@ Worked example from the same run: codex found that a relative `CLAUDE_PROJECT_DI
 produced a nonsense memory-tier slug. The cheap fix was to canonicalize inside the
 one function it flagged. The upstream fix was that `root` was never canonicalized at
 its point of derivation, and FOUR resolvers consume it, all wrong for the same reason
-on a relative root. One `project_root()` at the single point of derivation fixed them
+on a relative root. One `project_root` at the single point of derivation fixed them
 together and left nothing to remember at the call sites.
 
 **The distinction that keeps this from becoming its own complexity: extract
@@ -235,14 +235,13 @@ it. This section holds only what the gate cannot know.
    tree, so a commit after a review voids it unless the tree is unchanged (a message
    amend or same-tree re-commit keeps it). Rows with no `tree` predate 2026-11-16 and
    are voided by any later commit. Before telling the user to push, run the gate's dry run
-   (`cross_model_gate.py --since <newest commit's epoch> --tip <tip sha> --numstat
-   <file>`); exit 0 means clear.
+   (`PYTHONIOENCODING=utf-8 python3 tools/cross_model_gate.py --since <epoch> --tip <tip sha> --numstat "$(cat -- <file:numstat_path>)"`, with the epoch of the newest commit); exit 0 means clear.
 
 0b. **State the stopping rule before round 1, and tie it to what the gate blocks.** The gate
    blocks on an open P0 and on missing reviews after the newest commit. It does not block on
    P1 or P2. Every fix is a commit, and every commit makes the reviews stale, so fixing each
    P1 buys a full new round. Default: fix P0s; park P1/P2 with a reason
-   (`finding_write.py set <addr> --disposition parked --why ...`) unless the fix is worth
+   (`PYTHONIOENCODING=utf-8 python3 tools/finding_write.py set <addr> --disposition parked --why "$(cat -- <file:why>)"`) unless the fix is worth
    another round, and say so when you choose it. Put the bar (what counts as a finding, when to
    stop) in `--target` from round 1. Give every run its own `--report` path: two same-day runs
    of one model with the same target prefix write to one file. Origin: 2026-10-22, nine rounds on
@@ -264,8 +263,7 @@ it. This section holds only what the gate cannot know.
 
 0d. **Before committing a file this session did not write, check who owns it (mandatory).** A
    fix to clear the gate can sweep in pre-existing uncommitted or untracked files. For each
-   one, run `/usr/bin/grep -rln "<path>" output/ data/` (name both trees: the shell's `grep`
-   skips them) and read any brief, run log or todo that names it, including the ownership
+   one, use the Grep tool with the path as the pattern, files-with-matches output, naming `output/` and `data/` as the paths (name both trees: a search that does not name them skips the gitignored files) and read any brief, run log or todo that names it, including the ownership
    lists in `output/swarm-*/brief.md` and `output/*/overnight-run-brief.md`. Put the result in
    the commit proposal to the user: "listed as owned by <session or brief>" or "no ownership
    claim found in output/ data/". Do this before asking "commit it?", not after. Origin:
@@ -277,7 +275,7 @@ it. This section holds only what the gate cannot know.
    stale: the gate counts a review only if it was recorded at or after the newest commit
    being pushed.
 2. **A real P0 you are not fixing: park it, tell the user, and stop.** Parking
-   (`finding_write.py set <addr> --disposition parked --why ...`) records why it is
+   (`PYTHONIOENCODING=utf-8 python3 tools/finding_write.py set <addr> --disposition parked --why "$(cat -- <file:why>)"`) records why it is
    deferred. It does not unblock the push. A parked P0 blocks until the user accepts it with
    `finding_write.py accept`. Never run `accept` or set `CODEX_VERIFY_WAIVE` yourself:
    nothing local can stop you, which is why every push needs the user's Touch ID. List the
