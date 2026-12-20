@@ -42,10 +42,10 @@ CLI:
   frame_write.py set    --frame <path> --expect-version N --field k=v [--field k=v ...]
   frame_write.py patch  --frame <path> --expect-version N --json <file|->
 
-  Any value holding `$` goes by --json from a QUOTED heredoc, never by --field:
-    frame_write.py patch --frame <path> --expect-version N --json - <<'EOF'
-    {"closure": "a budget of $40K-$90K a year"}
-    EOF
+  Any value holding `$` goes by --json FILE, never by --field: write the JSON to a file with
+  the file-writing tool, then pass its path (no heredoc, so no line of the value can end it):
+    frame_write.py patch --frame <path> --expect-version N --json FILE
+    where FILE holds {"closure": "a budget of $40K-$90K a year"}
   Inside double quotes the shell expands "$40K-$90K" to "K-K" and "$0" to "/bin/zsh"
   before this script runs; those expanded spellings are refused.
   frame_write.py lock   --frame <path> --expect-version N --will-be-probed "<text>"
@@ -120,8 +120,8 @@ def refuse_shell_expansion(label: str, value) -> None:
             if m:
                 die(f"REFUSED: {where} contains {m.group(0)!r}, which is what the shell "
                     "leaves after expanding a `$` (\"$40K-$90K\" -> \"K-K\", \"$0\" -> "
-                    "\"/bin/zsh\"). Pass the value by --json file written from a quoted "
-                    "heredoc (<<'EOF') so the shell does not touch it. Nothing was written.",
+                    "\"/bin/zsh\"). Pass the value by --json FILE, written with the "
+                    "file-writing tool, so the shell does not touch it. Nothing was written.",
                     field=where, match=m.group(0))
         elif isinstance(v, dict):
             for k, x in v.items():

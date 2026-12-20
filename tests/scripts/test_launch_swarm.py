@@ -251,8 +251,19 @@ def test_the_prompt_routes_logging_to_the_writer_not_cat(run_dir):
     sec = brief.sections[0]
     prompt = ls.section_prompt(sec, org="proj-org", brief_rel="output/overnight-010126/brief.md")
     assert f"tools/workstream_write.py add-section {sec.log_file}" in prompt
-    assert f"--title '{sec.id}: <what>' --body-file -" in prompt
+    assert "--body-file ENTRY_FILE" in prompt and "--body-file -" not in prompt
     assert "cat >>" not in prompt
+
+
+def test_the_prompt_holds_no_heredoc_and_no_end_marker(run_dir):
+    """The entry goes to a file the session writes; a line EOF in an entry used to end a heredoc
+    and run the rest as commands."""
+    import outside_text
+    p = write_brief(run_dir, filled_template())
+    sec = ls.parse_brief(p.read_text()).sections[0]
+    prompt = ls.section_prompt(sec, org="proj-org", brief_rel="output/overnight-010126/brief.md")
+    assert "<<" not in prompt and "file-writing tool" in prompt
+    assert outside_text.find_end_markers(prompt) == []
 
 
 def test_the_template_logging_rule_routes_to_the_writer_not_cat():
@@ -283,19 +294,22 @@ def _run_logged(cmd: str, tmp_path, log_rel: str) -> str:
 
 
 def test_the_prompts_logging_command_runs_as_written(run_dir, tmp_path):
-    """Codex 11-27 F1: the command used to print the heredoc on one line ("<<'EOF' ... EOF"),
-    which fails when run literally. The block a section receives must run as printed,
-    once its placeholders are filled, and land a clock-stamped entry."""
+    """The command a section receives, with its file-form blank and ENTRY_FILE filled as the
+    session fills them, lands a clock-stamped entry exactly as written, a line EOF included."""
+    import shlex
     p = write_brief(run_dir, filled_template())
     sec = ls.parse_brief(p.read_text()).sections[0]
-    lines = ls.section_prompt(sec, org="proj-org", brief_rel="b").splitlines()
-    start = next(i for i, l in enumerate(lines) if l.startswith("PYTHONIOENCODING=utf-8 python3 tools/workstream_write.py"))
-    end = lines.index("EOF", start)
-    block = "\n".join(lines[start:end + 1]).replace("<what>", TITLE).replace("<entry lines>", ENTRY)
-    text = _run_logged(block, tmp_path, sec.log_file)
-    assert re.search(rf"^## \d{{4}}-\d\d-\d\d \d\d:\d\d by `date` \| {re.escape(sec.id + ': ' + TITLE)}$",
-                     text, re.M), text
-    assert ENTRY in text, "the entry must land exactly as typed, $ and backticks included"
+    prompt = ls.section_prompt(sec, org="proj-org", brief_rel="b")
+    cmd = next(l for l in prompt.splitlines() if l.startswith("PYTHONIOENCODING=utf-8 python3 tools/workstream_write.py"))
+    entry = tmp_path / "entry.txt"
+    body = ENTRY + "\nEOF\ntouch " + str(tmp_path / "MARK") + "\n"
+    entry.write_text(body, encoding="utf-8")
+    cmd = cmd.replace('"$(cat -- <file:title>)"', shlex.quote(sec.id + ": " + TITLE)).replace("ENTRY_FILE", shlex.quote(str(entry)))
+    assert "<file:" not in cmd, cmd
+    text = _run_logged(cmd, tmp_path, sec.log_file)
+    assert re.search(rf"^## \d{{4}}-\d\d-\d\d \d\d:\d\d by `date` \| {re.escape(sec.id + ': ' + TITLE)}$", text, re.M), text
+    assert body.rstrip("\n") in text
+    assert not (tmp_path / "MARK").exists()
 
 
 def _rule12() -> str:
