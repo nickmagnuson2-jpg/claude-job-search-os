@@ -14,7 +14,11 @@ The properties under test, one table per subcommand where the input has several 
   * `preflight` names each failing probe and reports no budget; `evening` prints a launch
     command only when the review round and the preflight pass, and a P0 stops the night.
 """
+import io
 import json
+import re
+import shlex
+import subprocess
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -755,13 +759,55 @@ def test_end_rename_never_overwrites(capsys, root, run, night, monkeypatch):
     assert (run / "prompts" / "ORG-cron-night.txt").read_text() == "older"
 
 
-def test_end_morning_section_needs_draft_and_never_renames(capsys, root, run, night, monkeypatch):
+def _record_all(capsys, root, run, key, route, section, skip=()):
+    """Record every step of the route but `skip`, the last one first written with its section."""
+    for s in nr.route_steps(route):
+        if s in skip:
+            continue
+        extra = {"brief": ["--brief", brief(run)], "spine": ["--text", "s"], "applied": ["--text", "a"],
+                 "cv-calls": ["--final"]}.get(s, [])
+        c, _, err = st(capsys, root, run, key, s, "--section", section, "--route", route, *extra)
+        assert c == 0, err
+
+
+@pytest.mark.parametrize("route,skip,code,at", [
+    ("apply", ("pipeline",), 1, "pipeline"),          # 2855.F1: draft recorded, next still pipeline
+    ("apply", ("draft",), 1, "draft"),
+    ("apply", ("cv-calls", "pipeline"), 1, "cv-calls"),
+    ("apply", (), 0, None),
+    ("outreach", (), 0, None),                        # an outreach role has no pipeline step
+    ("outreach", ("contacts",), 1, "contacts"),
+])
+def test_end_morning_needs_every_step_of_the_route(capsys, root, run, night, monkeypatch, route, skip, code, at):
     monkeypatch.setattr(nr, "check_brief_file", lambda *a, **k: [])
-    st(capsys, root, run, "acme", "spine", "--section", "L1", "--text", "s")
-    assert call(capsys, "--root", root, "end", "--run", run, "--section", "L1", "--log", night)[0] == 1
-    st(capsys, root, run, "acme", "draft")
-    assert call(capsys, "--root", root, "end", "--run", run, "--section", "L1", "--log", night)[0] == 0
+    _record_all(capsys, root, run, "acme", route, "L1", skip)
+    c, out, err = call(capsys, "--root", root, "end", "--run", run, "--section", "L1", "--log", night)
+    assert c == code, err
+    if code:
+        assert f"acme: at {at}, not at done or stopped" in err
+    else:
+        assert "END OK L1: 1 role(s) at done or stopped, log heading present." in out
     assert (run / "prompts" / "ORG-cron-current.txt").exists()
+
+
+def test_end_morning_accepts_once_pipeline_is_recorded(capsys, root, run, night, monkeypatch):
+    monkeypatch.setattr(nr, "check_brief_file", lambda *a, **k: [])
+    _record_all(capsys, root, run, "acme", "apply", "L1", ("pipeline",))
+    end = ("--root", root, "end", "--run", run, "--section", "L1", "--log", night)
+    assert call(capsys, *end)[0] == 1
+    assert st(capsys, root, run, "acme", "pipeline", "--text", "row 4 Applied")[0] == 0
+    assert call(capsys, *end)[0] == 0
+
+
+def test_end_morning_accepts_a_stopped_role(capsys, root, run, night):
+    st(capsys, root, run, "acme", "stopped", "--reason", "closed", "--section", "L1")
+    assert call(capsys, "--root", root, "end", "--run", run, "--section", "L1", "--log", night)[0] == 0
+
+
+def test_end_night_message_names_the_brief_check(capsys, root, run, night, monkeypatch):
+    _night(capsys, root, run, "acme", "S1", monkeypatch)
+    out = call(capsys, "--root", root, "end", "--run", run, "--section", "S1", "--log", night)[1]
+    assert "END OK S1: 1 role(s) at brief or stopped, briefs pass check-brief, log heading present." in out
 
 
 # ---------------------------------------------------------------- preflight
@@ -1002,7 +1048,6 @@ def test_apply_rows_contract_with_s3():
 # ---------------------------------------------------------------- mutation round 1 (6878975e: 80 survivors)
 # One row per surviving mutant class of output/swarm-120926b/s5-scratch/mut-nightly_run-6878975e.txt.
 
-import subprocess  # noqa: E402
 import threading  # noqa: E402
 import types  # noqa: E402
 
@@ -1220,8 +1265,7 @@ def test_end_refuses_when_a_recorded_brief_is_gone(capsys, root, run, night, mon
 def test_end_morning_never_moves_the_cron_even_when_nights_are_done(capsys, root, run, night, monkeypatch):
     _night(capsys, root, run, "acme", "S1", monkeypatch)
     _night(capsys, root, run, "beta", "S2", monkeypatch)
-    st(capsys, root, run, "gamma", "liveness", "--section", "L1")
-    st(capsys, root, run, "gamma", "draft")
+    _record_all(capsys, root, run, "gamma", "apply", "L1")
     code, out, err = call(capsys, "--root", root, "end", "--run", run, "--section", "L1", "--log", night)
     assert code == 0, err
     assert (run / "prompts" / nr.ORG_CRON_CURRENT).exists() and not (run / "prompts" / nr.ORG_CRON_NIGHT).exists()
@@ -1428,3 +1472,204 @@ def test_brief_sections_both_files_lists_each_id_once(root, run):
     assert ids == ["S1", "L1"] and logs["S1"] == [root / "log.md"]
     assert nr._brief_sections(run, root, None, "night")[0] == ["S1"]
     assert nr._brief_sections(run, root, None, "morning")[0] == ["S1", "L1"]
+
+
+# ---------------------------------------------------------------- who records each step, and how
+
+PRE = "PYTHONIOENCODING=utf-8 python3 tools/nightly_run.py "
+RK = "--run output/swarm-121026a --role acme"
+DOC = "- <<'END_TEXT'\nTEXT-GOES-HERE\nEND_TEXT"           # text comes on stdin, so no shell reads it
+
+
+def argv_of(cmd):
+    """(argv after nightly_run.py, stdin text or None) of one generated command."""
+    first, _, doc = cmd.partition("\n")
+    argv = shlex.split(first.split("nightly_run.py ", 1)[1].replace(" <<'END_TEXT'", ""))
+    return argv, doc.removesuffix("END_TEXT") if doc else None
+
+# step, route, section, final -> the whole command after PRE
+COMMAND_ROWS = [
+    ("liveness", "apply", "S1", False, f"state {RK} --step liveness --section S1 --route apply --text {DOC}"),
+    ("research", "apply", "S1", False, f"state {RK} --step research --section S1"),
+    ("contacts", "apply", "S1", False, f"state {RK} --step contacts --section S1"),
+    ("brief", "apply", "S1", False, f"state {RK} --step brief --section S1 --brief BRIEF-PATH-GOES-HERE"),
+    ("spine", "apply", None, False, f"spine {RK} --text {DOC}"),
+    ("cv", "apply", "L1", False, f"state {RK} --step cv --section L1 --text {DOC}"),
+    ("cv-calls", "apply", None, False, f"state {RK} --step cv-calls --text {DOC}"),
+    ("cv-calls", "apply", None, True, f"state {RK} --step cv-calls --final"),
+    ("applied", "apply", None, False, f"state {RK} --step applied --text {DOC}"),
+    ("pipeline", "apply", None, False, f"state {RK} --step pipeline --text {DOC}"),
+    ("draft", "apply", "L1", False, f"state {RK} --step draft --section L1"),
+    ("liveness", "outreach", "L2", False, f"state {RK} --step liveness --section L2 --route outreach --text {DOC}"),
+    ("research", "outreach", "L2", False, f"state {RK} --step research --section L2"),
+    ("contacts", "outreach", "L2", False, f"state {RK} --step contacts --section L2"),
+    ("brief", "outreach", "L2", False, f"state {RK} --step brief --section L2 --brief BRIEF-PATH-GOES-HERE"),
+    ("spine", "outreach", "L2", False, f"spine {RK} --text {DOC}"),     # an owner step carries no section
+    ("draft", "outreach", "L2", False, f"state {RK} --step draft --section L2"),
+]
+
+
+@pytest.mark.parametrize("step,route,section,final,want", COMMAND_ROWS)
+def test_record_command(step, route, section, final, want):
+    got = nr.record_command(step, "output/swarm-121026a", "acme", route, section, final=final)
+    assert got == PRE + want
+    nr.build_parser().parse_args(argv_of(got)[0])
+
+
+def test_command_rows_cover_every_step_of_both_routes():
+    for route in nr.ROUTES:
+        assert {r[0] for r in COMMAND_ROWS if r[1] == route} == set(nr.route_steps(route))
+
+
+@pytest.mark.parametrize("step,route,section,why", [
+    ("liveness", "apply", None, "S<n>"), ("research", "apply", None, "S<n>"),
+    ("contacts", "apply", None, "S<n>"), ("brief", "apply", None, "S<n>"),
+    ("cv", "apply", None, "L<n>"), ("draft", "apply", None, "L<n>"),
+    ("liveness", "outreach", None, "L<n>"), ("research", "outreach", None, "L<n>"),
+    ("contacts", "outreach", None, "L<n>"), ("brief", "outreach", None, "L<n>"),
+    ("draft", "outreach", None, "L<n>"),
+    ("brief", "apply", "L1", "S<n>"), ("draft", "apply", "S1", "L<n>"),    # the wrong phase
+    ("brief", "outreach", "S1", "L<n>"), ("cv", "apply", "morning", "L<n>"),
+])
+def test_record_command_refuses_a_missing_or_wrong_section(step, route, section, why):
+    with pytest.raises(nr.Refused, match=f"{step} .*{why}"):
+        nr.record_command(step, "r", "acme", route, section)
+
+
+@pytest.mark.parametrize("step", nr.OUTREACH_SKIPS)
+def test_record_command_refuses_a_step_not_on_the_route(step):
+    with pytest.raises(nr.Refused, match=f"{step} is not a step of the outreach route"):
+        nr.record_command(step, "r", "acme", "outreach", "L1")
+
+
+def test_record_command_final_is_for_cv_calls_only():
+    with pytest.raises(nr.Refused, match="--final closes cv-calls only"):
+        nr.record_command("applied", "r", "acme", "apply", None, final=True)
+
+
+@pytest.mark.parametrize("step,route,who", [
+    ("liveness", "apply", "worker"), ("brief", "apply", "worker"),
+    ("liveness", "outreach", "session"), ("brief", "outreach", "session"),
+    ("spine", "apply", "owner"), ("spine", "outreach", "owner"), ("cv", "apply", "session"),
+    ("cv-calls", "apply", "owner"), ("applied", "apply", "owner"), ("pipeline", "apply", "org"),
+    ("draft", "apply", "session"), ("draft", "outreach", "session"),
+])
+def test_recorder(step, route, who):
+    assert nr.recorder(step, route) == who
+
+
+def test_step_groups_come_from_the_recorder_table():
+    assert nr.TEXT_STEPS == ("spine", "applied")
+    assert nr.WORKER_STEPS == {"liveness", "research", "contacts", "brief", "cv", "draft"}
+
+
+def test_wait_command_exits_0_only_once_the_step_is_recorded(capsys, root, run):
+    cmd = nr.wait_command("pipeline", run, "acme")
+    assert cmd == PRE + f"get --run {shlex.quote(str(run))} --role acme --step pipeline --json"
+    argv = ["--root", str(root), *argv_of(cmd)[0]]
+    assert call(capsys, *argv)[0] == 3
+    st(capsys, root, run, "acme", "pipeline", "--text", "row written")
+    assert call(capsys, *argv)[0] == 0
+
+
+def test_stop_command_carries_the_section_and_route(capsys, root, run, monkeypatch):
+    cmd = nr.stop_command(run, "acme", "outreach", "L2")
+    assert cmd.startswith(PRE) and cmd.endswith(f"--step stopped --section L2 --route outreach --reason {DOC}")
+    argv, doc = argv_of(cmd)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(doc.replace("TEXT-GOES-HERE", "posting closed")))
+    assert call(capsys, "--root", root, *argv)[0] == 0
+    state = nr.load_state(run, "acme")
+    assert state["section"]["morning"] == "L2" and state["route"] == "outreach"
+    assert state["stopped"]["reason"] == "posting closed"
+
+
+# one row per step whose command has a slot, plus `stopped`, whose --reason has one
+@pytest.mark.parametrize("step", ["liveness", "brief", "spine", "cv", "cv-calls", "applied", "pipeline", "stopped"])
+@pytest.mark.parametrize("wrap", ["{}", "the text: {} end"])
+def test_unreplaced_slot_is_refused_and_changes_nothing(capsys, root, run, monkeypatch, step, wrap):
+    monkeypatch.setattr(nr, "check_brief_file", lambda *a, **k: [])
+    assert st(capsys, root, run, "acme", "research")[0] == 0
+    before = (run / "roles/acme/state.json").read_bytes()
+    section = {"worker": "S1", "session": "L1"}.get(nr.recorder(step, "apply") if step != "stopped" else "worker")
+    cmd = (nr.stop_command(run, "acme", "apply", section) if step == "stopped"
+           else nr.record_command(step, run, "acme", "apply", section))
+    argv, doc = argv_of(cmd)
+    argv = [wrap.format(a) if a == "BRIEF-PATH-GOES-HERE" else a for a in argv]
+    monkeypatch.setattr(sys, "stdin", io.StringIO(wrap.format(doc)))
+    if step == "brief":                       # a file of that name must not get it past the slot check
+        monkeypatch.chdir(root)
+        (root / argv[-1]).write_text("x")
+    code, _, err = call(capsys, "--root", root, *argv)
+    assert code == 2 and "still holds the slot" in err
+    assert (run / "roles/acme/state.json").read_bytes() == before
+
+
+@pytest.mark.parametrize("old,new,needle", [
+    ('STEPS = ("liveness", ', 'STEPS = ("new-step", "liveness", ', "new-step"),     # a step with no row
+    ('"pipeline", "draft")\nOUTREACH', '"draft")\nOUTREACH', "pipeline"),           # a row with no step
+])
+def test_import_refuses_a_recorder_table_that_differs_from_steps(tmp_path, old, new, needle):
+    src = (TOOLS / "nightly_run.py").read_text()
+    changed = re.sub(r'("cv-calls", "applied",)\n\s+("pipeline")', r"\1 \2", src).replace(old, new)
+    assert changed.count(new) == 1
+    (tmp_path / "nightly_run.py").write_text(changed)
+    (tmp_path / "count_report.py").write_text("")
+    r = subprocess.run([sys.executable, str(tmp_path / "nightly_run.py"), "--help"], capture_output=True, text=True)
+    assert r.returncode != 0 and "RECORDERS" in r.stderr and needle in r.stderr
+
+
+def test_spines_prints_each_roles_own_spine_command(capsys, root, run):
+    _setup_role(capsys, root, run)
+    assert call(capsys, "--root", root, "spines", "--run", run)[0] == 0
+    text = (run / nr.SPINES_FILE).read_text()
+    cmd = nr.record_command("spine", run, "acme", "apply", None)
+    assert text.count(f"\n{cmd}\n") == 1 and "KEY" not in text
+    assert call(capsys, "--root", root, "spine", "--run", run, "--role", "acme", "--text", "words")[0] == 0
+    assert cmd not in (run / nr.SPINES_FILE).read_text()          # recorded: nothing left to type
+
+
+# Any text must reach the state unchanged through a real shell. /bin/bash here is 3.2, which
+# refuses an apostrophe inside "$(cat <<'EOF' ... EOF)"; a heredoc on stdin has no such limit.
+SHELL_TEXTS = {
+    "apostrophe": "I don't know", "double quote": 'say "yes"', "command": "$(echo ran) and $HOME",
+    "backtick": "`echo ran`", "backslash": "a\\nb \\ c\\", "newline": "one\n\ntwo",
+    "dash": "-", "accent": "r\u00e9sum\u00e9", "own newline": "kept\n",
+}
+
+
+@pytest.mark.parametrize("text", SHELL_TEXTS.values(), ids=SHELL_TEXTS.keys())
+@pytest.mark.parametrize("shell", ["/bin/bash", "/bin/zsh"])
+def test_generated_text_survives_a_real_shell(run, shell, text):
+    if not Path(shell).exists():
+        pytest.skip(f"{shell} is not on this machine")
+    env = {"PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin"}
+    for cmd in (nr.record_command("applied", run, "acme", "apply", None),
+                nr.record_command("spine", run, "acme", "apply", None),
+                nr.stop_command(run, "acme", "apply", "L1")):
+        r = subprocess.run([shell, "-c", cmd.replace("TEXT-GOES-HERE", text)], cwd=REPO_ROOT, env=env,
+                           capture_output=True, text=True, encoding="utf-8")
+        assert r.returncode == 0, r.stderr
+    state = nr.load_state(run, "acme")
+    # the heredoc's own final newline is dropped, and only that one
+    assert state["steps"]["applied"]["text"] == text
+    assert state["steps"]["spine"]["text"] == text
+    assert state["stopped"]["reason"] == text
+
+
+@pytest.mark.parametrize("stdin", ["", "\n", "  \n"])
+@pytest.mark.parametrize("step", ["liveness", "spine", "cv", "cv-calls", "applied", "pipeline", "stopped"])
+def test_empty_stdin_is_refused_and_changes_nothing(capsys, root, run, monkeypatch, step, stdin):
+    assert st(capsys, root, run, "acme", "research")[0] == 0
+    before = (run / "roles/acme/state.json").read_bytes()
+    monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
+    argv = (["spine", "--run", run, "--role", "acme", "--text", "-"] if step == "spine" else
+            ["state", "--run", run, "--role", "acme", "--step", step, "--reason" if step == "stopped" else "--text", "-"])
+    code, _, err = call(capsys, "--root", root, *argv)
+    assert code == 1 and "stdin is empty" in err
+    assert (run / "roles/acme/state.json").read_bytes() == before
+
+
+@pytest.mark.parametrize("text", ["a - b", "--", "plain words"])
+def test_text_on_the_command_line_still_works(capsys, root, run, text):
+    assert st(capsys, root, run, "acme", "cv", f"--text={text}")[0] == 0
+    assert nr.load_state(run, "acme")["steps"]["cv"]["text"] == text

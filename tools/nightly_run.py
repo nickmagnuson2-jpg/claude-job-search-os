@@ -26,6 +26,8 @@ checkout):
   get --run DIR --role KEY [--step STEP] [--json]  exit 0 recorded, 3 not recorded, 4 unreadable
   next --run DIR --role KEY [--json]
   spine --run DIR --role KEY --text T              stores the owner's words, rebuilds SPINES.md
+      `--text -` and `--reason -` (state, spine) read stdin and drop its one final newline, so a
+      quoted heredoc carries any text; the generated commands use that form
   spines --run DIR
   status --run DIR [--log FILE] [--since ISO] [--json]   exit 1 when anything is STALE;
       reads only the running phase's brief (morning.md once ORG-cron-night.txt exists)
@@ -35,8 +37,10 @@ checkout):
       runs only the reviews the ledger lacks for the current text; dispositioned findings
       do not block, so a rerun after the org dispositions prints the launch line
 
-ONE DEFINITION. The Outreach Brief format (BRIEF_FORMAT) and the role steps (STEPS) are
-constants here; the night brief template calls `check-brief` and `state`, never copies them.
+ONE DEFINITION. The Outreach Brief format (BRIEF_FORMAT), the role steps (STEPS) and who records
+each step (RECORDERS) are constants here. record_command, wait_command and stop_command build the
+commands of a step; nightly_brief.py fills them into the night brief, morning.md and the worker
+files, so the template holds no typed copy of one.
 The launch gates are launch_swarm.brief_check (imported), staleness is swarm_watch.classify
 (imported, stale_min 55 = 30 minutes plus 25 for crons that fired up to 22 minutes late,
 run-evidence.md:72), the review command is launch_swarm.review_command, and the apply-rows
@@ -50,6 +54,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -68,11 +73,34 @@ import count_report  # noqa: E402  (counts printed here state their population)
 STEPS = ("liveness", "research", "contacts", "brief", "spine", "cv", "cv-calls", "applied",
          "pipeline", "draft")
 OUTREACH_SKIPS = ("cv", "cv-calls", "applied", "pipeline")      # org ruling 17:11
-TEXT_STEPS = ("spine", "applied")                               # owner's words, verbatim
-WORKER_STEPS = {"liveness", "research", "contacts", "brief", "cv", "draft"}   # can go stale
+# Who records each step, and what its command needs. `by`: the night worker, the morning session,
+# the owner (he gives the words, the org types them in) or the org. On the outreach route the
+# morning session records the worker's steps (recorder). `words`: whose text the command carries,
+# None when it needs none. `brief`: the command carries a brief path.
+RECORDERS = {
+    "liveness": dict(by="worker", words="worker", brief=False),
+    "research": dict(by="worker", words=None, brief=False),
+    "contacts": dict(by="worker", words=None, brief=False),
+    "brief": dict(by="worker", words=None, brief=True),
+    "spine": dict(by="owner", words="owner", brief=False),
+    "cv": dict(by="session", words="session", brief=False),
+    "cv-calls": dict(by="owner", words="owner", brief=False),
+    "applied": dict(by="owner", words="owner", brief=False),
+    "pipeline": dict(by="org", words="org", brief=False),
+    "draft": dict(by="session", words=None, brief=False),
+}
+if set(RECORDERS) != set(STEPS):
+    raise ImportError(f"nightly_run.RECORDERS and STEPS differ on {sorted(set(RECORDERS) ^ set(STEPS))}: "
+                      f"each step needs one row saying who records it")
+# owner's words, verbatim (cv-calls has its own check: it may close with none)
+TEXT_STEPS = tuple(s for s in STEPS if RECORDERS[s]["words"] == "owner" and s != "cv-calls")
+WORKER_STEPS = {s for s in STEPS if RECORDERS[s]["by"] in ("worker", "session")}   # can go stale
+# What a generated command leaves to replace; never <...>, which launch_swarm reads as unfilled.
+TEXT_SLOT, BRIEF_SLOT = "TEXT-GOES-HERE", "BRIEF-PATH-GOES-HERE"
+HEREDOC_END = "END_TEXT"
 ROUTES = ("apply", "outreach")
 PHASES = {"S": "night", "L": "morning"}
-PHASE_DONE_STEP = {"night": "brief", "morning": "draft"}
+PHASE_DONE_STEP = {"night": "brief", "morning": "done"}         # morning: next_step's own "done"
 ROLE_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 SECTION_RE = re.compile(r"^([SL])(\d+)$")
 TAG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -500,6 +528,57 @@ def route_steps(route: str) -> list:
     return [s for s in STEPS if not (route == "outreach" and s in OUTREACH_SKIPS)]
 
 
+def recorder(step: str, route: str) -> str:
+    """Who records `step` on `route`: worker, session, owner or org."""
+    by = RECORDERS[step]["by"]
+    return "session" if route == "outreach" and by == "worker" else by
+
+
+def _command(sub: str, run, role: str, *args: str, slot_flag: str | None = None) -> str:
+    """One runnable command. With slot_flag its text comes from a quoted heredoc on stdin, which
+    bash 3.2 and zsh both pass through unread ("$(cat <<'EOF')" fails there on an apostrophe)."""
+    cmd = "PYTHONIOENCODING=utf-8 python3 tools/nightly_run.py " + shlex.join(
+        [sub, "--run", str(run), "--role", role, *args])
+    return cmd if slot_flag is None else f"{cmd} {slot_flag} - <<'{HEREDOC_END}'\n{TEXT_SLOT}\n{HEREDOC_END}"
+
+
+def record_command(step: str, run, role: str, route: str, section: str | None, *, final: bool = False) -> str:
+    """The command that records `step`. A worker or session command carries its section, because
+    `end` finds a role only through the section in its state; an owner or org command carries none.
+    `final` is the cv-calls form that closes the calls."""
+    if step not in route_steps(route):
+        raise Refused(2, f"{step} is not a step of the {route} route")
+    if final and step != "cv-calls":
+        raise Refused(2, "--final closes cv-calls only")
+    row, args = RECORDERS[step], ["--step", step]
+    letter = {"worker": "S", "session": "L"}.get(recorder(step, route))
+    if letter:
+        m = SECTION_RE.match(section or "")
+        if not m or m.group(1) != letter:
+            raise Refused(2, f"{step} on the {route} route needs --section {letter}<n>, not {section!r}")
+        args += ["--section", section]
+    if step == STEPS[0]:
+        args += ["--route", route]
+    if row["brief"]:
+        args += ["--brief", BRIEF_SLOT]
+    if final:
+        return _command("state", run, role, *args, "--final")
+    if step == "spine":                       # its own subcommand, which also rebuilds SPINES.md
+        return _command("spine", run, role, slot_flag="--text")
+    return _command("state", run, role, *args, slot_flag="--text" if row["words"] else None)
+
+
+def stop_command(run, role: str, route: str, section: str) -> str:
+    """The command that stops the role, with its reason."""
+    return _command("state", run, role, "--step", "stopped", "--section", section, "--route", route,
+                    slot_flag="--reason")
+
+
+def wait_command(step: str, run, role: str) -> str:
+    """Exits 0 once `step` is recorded, 3 before."""
+    return _command("get", run, role, "--step", step, "--json")
+
+
 def step_done(state: dict, step: str) -> bool:
     if step == "cv-calls":
         return bool(state.get("cv_calls_closed_at"))
@@ -519,6 +598,10 @@ def write_step(run, key, step, *, route=None, section=None, text=None, decision=
     """Validate everything, then write the role state once. A refused write changes nothing."""
     run = _run_dir(run)
     key = _role_key(key)
+    for flag, value in (("--text", text), ("--reason", reason), ("--brief", brief)):
+        slot = next((s for s in (TEXT_SLOT, BRIEF_SLOT) if s in str(value or "")), None)
+        if slot:
+            raise Refused(2, f"{flag} still holds the slot {slot}; replace it with the {step} text or path")
     phase = None
     if section is not None:
         m = SECTION_RE.match(section)
@@ -600,10 +683,21 @@ def _check_flags(args, brief_path) -> dict:
                         args.no_warm_path, args.s4_landed, args.s5_landed)
 
 
+def _stdin_text(value: str | None) -> str | None:
+    """`-` reads stdin, less the one newline a heredoc adds; any other value is the text itself."""
+    if value != "-":
+        return value
+    text = sys.stdin.read().removesuffix("\n")
+    if not text.strip():
+        raise Refused(1, "stdin is empty: the text goes between the heredoc's two lines")
+    return text
+
+
 def cmd_state(args, root: Path) -> int:
     flags = _check_flags(args, args.brief) if args.step == "brief" and args.brief else None
     state = write_step(args.run, args.role, args.step, route=args.route, section=args.section,
-                       text=args.text, decision=args.decision, final=args.final, reason=args.reason,
+                       text=_stdin_text(args.text), decision=args.decision, final=args.final,
+                       reason=_stdin_text(args.reason),
                        brief=args.brief, check_flags=flags)
     print(json.dumps({"role": state["role"], "step": args.step, "next": next_step(state)}))
     return 0
@@ -727,12 +821,13 @@ def build_spines(run: Path, standing: Path) -> str:
         spines += spine is not None
         b += ["", "### Your spine", ""]
         b += ([f"Recorded {spine['recorded_at']}, the owner's words verbatim:", "", spine["text"]]
-              if spine else ["_(blank)_"])
+              if spine else ["_(blank)_ To record it, replace the slot line and run:", "", "```",
+                             record_command("spine", run, key, state["route"], None), "```"])
         blocks.append("\n".join(b))
     n = len(states)
     head = [f"# Spines for {run.name}", "",
             f"Generated by tools/nightly_run.py spines at {_now().strftime(STAMP)}. Do not edit by hand: "
-            f"record a spine with `nightly_run.py spine --run {run} --role KEY --text '...'`.", "",
+            f"record a spine with the command under its role.", "",
             f"Briefs recorded: {briefs} of {n}. Spines in: {spines} of {n}.",
             count_report.format_line(f"role state files under {run / ROLES_DIR}", n, n), ""]
     return "\n".join(head) + "\n" + "\n\n".join(blocks) + ("\n" if blocks else "")
@@ -749,7 +844,7 @@ def cmd_spines(args, root: Path) -> int:
 
 
 def cmd_spine(args, root: Path) -> int:
-    write_step(args.run, args.role, "spine", text=args.text)
+    write_step(args.run, args.role, "spine", text=_stdin_text(args.text))
     return cmd_spines(args, root)
 
 
@@ -850,10 +945,11 @@ def section_problems(run: Path, root: Path, section: str, log: str | None, since
     for key, s in roles.items():
         if s.get("stopped"):
             continue
-        if not (done_step == "draft" and step_done(s, "draft") or done_step == "brief" and "brief" in s["steps"]):
-            probs.append(f"{key}: at {next_step(s)}, not at {done_step} or stopped")
+        at = next_step(s)
+        if not (at == "done" if phase == "morning" else "brief" in s["steps"]):
+            probs.append(f"{key}: at {at}, not at {done_step} or stopped")
             continue
-        if done_step == "brief":
+        if phase == "night":
             rec = s["steps"]["brief"]
             bp = Path(rec["brief"])
             if not bp.is_file():
@@ -896,7 +992,8 @@ def cmd_end(args, root: Path) -> int:
                 note = f" Last night section: moved {cur.name} to {night.name}, so the morning launch writes a fresh org cron."
             else:
                 note = f" Last night section: no {cur} to move."
-    print(f"END OK {args.section}: {n} role(s) at {PHASE_DONE_STEP[phase]} or stopped, briefs pass check-brief, "
+    checked = "briefs pass check-brief, " if phase == "night" else ""
+    print(f"END OK {args.section}: {n} role(s) at {PHASE_DONE_STEP[phase]} or stopped, {checked}"
           f"log heading present.{note} Org: SIGTERM the {args.section} session by the pid mapped from its socket "
           f"and confirmed in its launch prompt, after its close-out entry and lessons file exist.")
     return 0
