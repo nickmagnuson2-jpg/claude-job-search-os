@@ -19,6 +19,7 @@ starts. No action runs an arbitrary command.
   outreach-search TEXT                                     (scan-jobs: two fixed gitignored files)
 Exit: 0 ok, 2 a value refused, other codes come from the program that ran.
 """
+import http.client
 import json
 import os
 import re
@@ -119,6 +120,8 @@ def repo_clone(arg):
     code = run(["git", "clone", "--depth", "1", f"https://github.com/{o}/{r}", str(dest)])
     if code == 0 and (dest / ".git").is_dir():
         (dest / ".git" / CLONE_MARK).write_text(f"https://github.com/{o}/{r}\n", encoding="utf-8")
+    elif code and dest.is_dir() and not dest.is_symlink():
+        shutil.rmtree(dest)      # what a failed clone left: dest did not exist when this action started
     print(dest)
     return code
 
@@ -262,8 +265,8 @@ _LD_BLOCK = re.compile(r"<script[^>]*type\s*=\s*[\"']?application/ld\+json[\"']?
 
 def _public_url(url):
     """An ordinary http(s) URL whose host resolves only to public addresses. The name is checked
-    before the fetch and again at each redirect; the address is not pinned between the check
-    and the connection."""
+    before the fetch and again at each redirect; the address the connection really reached is
+    checked too (_check_peer), since a name can resolve differently the second time."""
     import ipaddress
     if (not isinstance(url, str) or not url or len(url) > 2000 or url.startswith("-")
             or re.search(r"[\x00-\x20\"'<>\\^`{|};$]", url)):
@@ -287,6 +290,36 @@ def _public_url(url):
     return url
 
 
+def _check_peer(sock):
+    """Refuse a connection that reached a private address. Runs before any request is sent."""
+    import ipaddress
+    if not ipaddress.ip_address(sock.getpeername()[0].split("%")[0]).is_global:
+        sock.close()
+        raise Refused("refused: the connection reached an address that is not public")
+
+
+class _PeerHTTP(http.client.HTTPConnection):
+    def connect(self):
+        super().connect()
+        _check_peer(self.sock)
+
+
+class _PeerHTTPS(http.client.HTTPSConnection):
+    def connect(self):
+        super().connect()
+        _check_peer(self.sock)
+
+
+class _PeerHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_PeerHTTP, req)
+
+
+class _PeerHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_PeerHTTPS, req)
+
+
 class _CheckedRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         _public_url(newurl)
@@ -294,8 +327,10 @@ class _CheckedRedirects(urllib.request.HTTPRedirectHandler):
 
 
 def _get(url):
-    """(final url, text) of one page, at most 3 MB, every redirect checked like the first URL."""
-    opener = urllib.request.build_opener(_CheckedRedirects)
+    """(final url, text) of one page, at most 3 MB, every redirect checked like the first URL. No
+    proxy is used: with one, the address checked would be the proxy's, not the page's."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _PeerHTTPHandler,
+                                         _PeerHTTPSHandler, _CheckedRedirects)
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; skill_cmd)"})
     with opener.open(req, timeout=30) as resp:
         return resp.geturl(), resp.read(3_000_000).decode("utf-8", errors="replace")

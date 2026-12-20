@@ -121,6 +121,7 @@ def test_remove_keeps_a_clone_the_user_made(real_git, mark):
     """Review 2c round 2, F1: the right origin alone does not show that repo-clone made it."""
     dest = real_git.tmp / "clones" / "analyze-acme-org-widgets"
     _make_clone(dest, "https://github.com/acme-org/widgets", mark)
+    assert skill_cmd._is_clone_of(dest, "acme-org", "widgets") is False
     assert skill_cmd.main(["repo-clone-remove", "acme-org/widgets"]) == 2
     assert (dest / "f").exists()
 
@@ -148,11 +149,72 @@ def test_clone_then_remove(env):
     assert not dest.exists()
 
 
-def test_a_failed_clone_is_not_marked(env):
+def test_a_failed_clone_leaves_nothing_behind(env):
     dest = env.tmp / "clones" / "analyze-acme-org-widgets"
     (env.tmp / "bin" / "git").write_text(f'#!/bin/sh\nmkdir -p "{dest}/.git"\nexit 1\n')
     assert skill_cmd.main(["repo-clone", "acme-org/widgets"]) == 1
-    assert not (dest / ".git" / skill_cmd.CLONE_MARK).exists()
+    assert not dest.exists()
+    assert (env.tmp / "clones").is_dir()
+
+
+@pytest.mark.parametrize("peer", ["127.0.0.1", "10.0.0.5", "169.254.1.1", "::1", "fe80::1%en0"])
+def test_a_connection_that_reached_a_private_address_is_closed(peer):
+    """Review 2c round 3, codex F1: the name was public when checked, private when connected."""
+    closed = []
+
+    class Sock:
+        getpeername = staticmethod(lambda: (peer, 443))
+        close = staticmethod(lambda: closed.append(1))
+    with pytest.raises(skill_cmd.Refused):
+        skill_cmd._check_peer(Sock)
+    assert closed == [1]
+
+
+def test_a_connection_to_a_public_address_is_kept():
+    class Sock:
+        getpeername = staticmethod(lambda: ("93.184.216.34", 443))
+        close = staticmethod(lambda: pytest.fail("closed a public connection"))
+    assert skill_cmd._check_peer(Sock) is None
+
+
+def test_get_checks_the_address_it_reached_and_sends_no_request(monkeypatch):
+    """The real _get with its real address check against a local server, past the name check."""
+    import http.server
+    import threading
+    hits = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{srv.server_port}")
+    try:
+        with pytest.raises(skill_cmd.Refused):
+            skill_cmd._get(f"http://127.0.0.1:{srv.server_port}/")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert hits == []
+
+
+def test_https_uses_the_checked_connection(monkeypatch):
+    import io
+    seen, sock = [], io.BytesIO()
+    monkeypatch.setattr(skill_cmd.http.client.HTTPSConnection, "connect", lambda self: setattr(self, "sock", sock))
+
+    def stop(sock):
+        seen.append(sock)
+        raise skill_cmd.Refused("stop")
+    monkeypatch.setattr(skill_cmd, "_check_peer", stop)
+    with pytest.raises(skill_cmd.Refused):
+        skill_cmd._get("https://acme.example/")
+    assert seen == [sock]
 
 
 def test_remove_keeps_a_plain_folder_with_a_file(real_git):
@@ -245,10 +307,11 @@ def _files(env):
 
 
 @pytest.mark.parametrize("value", ["note.md", "-rf", "a b.md", "$(id).md", "`id`;x.md", "*"])
-def test_inbox_remove_deletes_that_file_only(env, inbox, value):
+def test_inbox_remove_deletes_that_file_only(env, inbox, value, capsys):
     before = _files(env)
     (inbox / value).write_text("x")
     assert skill_cmd.main(["inbox-remove", value]) == 0
+    assert "removed 1 file from inbox/" in capsys.readouterr().out
     assert _files(env) == before and env.calls() == []
 
 
@@ -620,6 +683,7 @@ def _serve(handler_body):
 
 def test_get_returns_the_page_and_follows_nothing_private(monkeypatch):
     """The real _get against a local server: a 200 is read; a redirect is checked like the first URL."""
+    monkeypatch.setattr(skill_cmd, "_check_peer", lambda sock: None)
     def ok(h):
         h.send_response(200)
         h.end_headers()
@@ -789,6 +853,7 @@ def test_get_follows_a_redirect_the_check_accepts(monkeypatch):
         h.end_headers()
     first = _serve(redirect)
     monkeypatch.setattr(skill_cmd, "_public_url", lambda u: u)
+    monkeypatch.setattr(skill_cmd, "_check_peer", lambda sock: None)
     try:
         final, text = skill_cmd._get(f"http://127.0.0.1:{first.server_port}/a")
     finally:

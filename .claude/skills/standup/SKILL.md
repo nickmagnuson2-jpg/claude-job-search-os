@@ -602,7 +602,7 @@ PYTHONIOENCODING=utf-8 python3 tools/fetch_source_email.py --label "Interesting 
 ```
 
 `Interesting thoughts` is the label this step was built for; a user who files reading under
-another label puts that name in the command. Read-only: it enumerates the Gmail label and diffs it
+another label runs `PYTHONIOENCODING=utf-8 python3 tools/fetch_source_email.py --label "$(cat -- <file:label>)" --list --json --repo-root . --max 40` instead. Read-only: it enumerates the Gmail label and diffs it
 against `data/source-emails/` by Message-ID.
 Writes nothing. Parse the JSON and use `unpulled_count`.
 

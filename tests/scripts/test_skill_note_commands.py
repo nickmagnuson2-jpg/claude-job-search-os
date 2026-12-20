@@ -653,7 +653,8 @@ def test_every_heredoc_allow_row_still_matches():
 #   1. the file form alone, or joined to fixed path text around it;
 #   2. a flag name, the program or script path, the subcommand word (one plain lower-case word: the
 #      first word that is not a flag and not straight after a flag), or the path of a file that
-#      exists in the repository;
+#      exists in the repository. A flag or subcommand counts only when the program has it: a script
+#      names it in its own source, any other program has it in WORDS;
 #   3. covered by an ALLOW or CAPS_ALLOW row (the same rule as row_fits, applied to this argument);
 #   4. listed in FIXED: the same text on every run, for one program and the words straight before it.
 # Nothing else is. There is no "looks like a blank" test in this check.
@@ -915,6 +916,24 @@ def _shown(raw):
     return "form" if d == _MARK else d
 
 
+# Subcommands of programs that are not scripts of this repository.
+WORDS = {"gh": {"api", "repo"}, "launchctl": {"print"}, "ls": {"xargs"}, "ps": {"aux"}, "rendercv": {"render"},
+         "git": {"add", "clone", "diff", "filter-repo", "grep", "log", "ls-remote", "ls-tree", "push", "rev-list",
+                 "rev-parse", "status"}}
+_SOURCES = {"x.py": "'add' 'log' 'list' '--name' '--format' '--days' '--role' '--note' '--dry-run' '--out'"}  # x.py: tests
+
+
+def _knows(prog, word, flag):
+    """True when the program has this flag or subcommand. Without this, a lower-case company name
+    in first place passes as a subcommand (review 2c round 3: codex F2, grok F3)."""
+    if not prog.endswith(".py"):
+        return flag or word in WORDS.get(prog, ())
+    if prog not in _SOURCES:
+        _SOURCES[prog] = "\n".join(p.read_text(encoding="utf-8", errors="replace")
+                                   for top in ("tools", ".claude/skills") for p in sorted((REPO / top).rglob(prog)))
+    return f"'{word}'" in _SOURCES[prog] or f'"{word}"' in _SOURCES[prog]
+
+
 _USED = set()
 
 
@@ -955,11 +974,12 @@ def argument_checks(skill_name, text, fixed=None, allow=None, caps=None):
                 how = "file form" if _PATHISH.fullmatch(w.replace(f'"{_MARK}"', "")) else ""
             elif w == "PYTHONIOENCODING=utf-8":
                 how = "env"
-            elif _FLAG.fullmatch(w):
+            elif _FLAG.fullmatch(w) and _knows(prog, w, True):
                 how = "flag"
             elif python and not script_seen and _SCRIPT.fullmatch(d) and not prev_flag:
                 how, script_seen = "script", True
-            elif _SUBCMD.fullmatch(w) and a == w and not prev_flag and positional < 1:
+            elif _SUBCMD.fullmatch(w) and a == w and not prev_flag and positional < 1 \
+                    and _knows(prog, w, False):
                 how = "subcommand"
             elif _repo_file(d):
                 how = "repo file"
@@ -1018,6 +1038,10 @@ def argument_violations(skill_name, text, **tables):
 # ---- the default-deny tests ----
 
 @pytest.mark.parametrize("skill, text", [
+    ("pipe", "```bash\npython3 tools/pipe_write.py acme\n```\n"),
+    ("pipe", "```bash\npython3 tools/pipe_write.py --danger\n```\n"),
+    ("pipe", "```bash\npython3 tools/no_such_tool.py add\n```\n"),
+    ("analyze", "```bash\ngit acme\n```\n"),
     ("act", "delete it with `Bash(rm inbox/[filename])`."),
     ("act", "delete it with `Bash(rm inbox/notes.txt)`."),
     ("pipe", "```bash\npython3 tools/pipe_write.py remove acme\n```\n"),
