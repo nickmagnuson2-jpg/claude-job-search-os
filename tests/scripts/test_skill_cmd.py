@@ -452,3 +452,107 @@ def test_outreach_search_refuses_a_file_that_is_a_link_out_of_data(env):
 def test_outreach_search_refuses_bad_text(env, value):
     _outreach_files(env, "acme\n", "")
     refused(env, "outreach-search", value)
+
+
+# ---- posting-ld: read a careers or posting page's JSON-LD without curl (G-F8) ----
+
+import socket  # noqa: E402
+
+_REAL_GETADDRINFO = socket.getaddrinfo
+
+PAGE = ('<html><head><script type="application/ld+json">{"@type": "BreadcrumbList"}</script>'
+        '<script type="application/ld+json">{"@context": "https://schema.org", "@type": "JobPosting", '
+        '"title": "Analyst", "datePosted": "2026-12-01", "validThrough": "2027-01-15"}</script></head></html>')
+
+
+@pytest.fixture
+def web(env, monkeypatch):
+    asked = []
+
+    def fake_get(url):
+        asked.append(url)
+        return url + "?final=1", PAGE
+    monkeypatch.setattr(skill_cmd, "_get", fake_get)
+    monkeypatch.setattr(skill_cmd.socket, "getaddrinfo",
+                        lambda host, port, *a, **k: [(2, 1, 6, "", ("93.184.216.34", 0))])
+    env.asked = asked
+    return env
+
+
+def test_posting_ld_prints_the_final_url_and_the_jobposting_block(web, capsys):
+    assert skill_cmd.main(["posting-ld", "https://careers.example.test/jobs/123"]) == 0
+    out = capsys.readouterr().out
+    assert "final url: https://careers.example.test/jobs/123?final=1" in out
+    assert '"datePosted": "2026-12-01"' in out and '"validThrough": "2027-01-15"' in out
+    assert "BreadcrumbList" not in out.split("JobPosting", 1)[1]
+    assert web.calls() == [], "curl and every other program stay unused"
+
+
+def test_posting_ld_says_when_the_page_has_no_jobposting_block(web, monkeypatch, capsys):
+    monkeypatch.setattr(skill_cmd, "_get", lambda url: (url, "<html>no data</html>"))
+    assert skill_cmd.main(["posting-ld", "https://careers.example.test/jobs/1"]) == 1
+    assert "no JobPosting block" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("url", [
+    "", "-x", "ftp://example.test/a", "file:///etc/passwd", "javascript:alert(1)", "example.test/a",
+    "https://user:pw@example.test/a", "https://example.test:8080/a", "https://exa mple.test/a",
+    "https://example.test/a b", "https://example.test/a\nb", "https://example.test/a;id", "https://example.test/$(id)",
+    "https://example.test/`id`", "https://example.test/" + "a" * 2100, "https:///a", "https://example.test/a'b",
+])
+def test_posting_ld_refuses_bad_urls_before_any_network_use(web, url):
+    refused(web, "posting-ld", url)
+    assert web.asked == []
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "10.0.0.5", "192.168.1.1", "169.254.169.254", "::1", "172.16.0.9"])
+def test_posting_ld_refuses_a_host_that_resolves_to_a_private_address(web, monkeypatch, address):
+    monkeypatch.setattr(skill_cmd.socket, "getaddrinfo", lambda host, port, *a, **k: [(2, 1, 6, "", (address, 0))])
+    refused(web, "posting-ld", "https://careers.example.test/jobs/1")
+    assert web.asked == []
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1/a", "https://[::1]/a", "http://localhost/a", "https://10.1.2.3/a"])
+def test_posting_ld_refuses_a_private_address_literal_with_the_real_resolver(web, monkeypatch, url):
+    monkeypatch.setattr(skill_cmd.socket, "getaddrinfo", _REAL_GETADDRINFO)
+    refused(web, "posting-ld", url)
+    assert web.asked == []
+
+
+def _serve(handler_body):
+    import http.server
+    import threading
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            handler_body(self)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def test_get_returns_the_page_and_follows_nothing_private(monkeypatch):
+    """The real _get against a local server: a 200 is read; a redirect is checked like the first URL."""
+    def ok(h):
+        h.send_response(200)
+        h.end_headers()
+        h.wfile.write(b"hello")
+    srv = _serve(ok)
+    try:
+        assert skill_cmd._get(f"http://127.0.0.1:{srv.server_port}/")[1] == "hello"
+    finally:
+        srv.shutdown()
+
+    def redirect(h):
+        h.send_response(302)
+        h.send_header("Location", "http://127.0.0.1:9/secret")
+        h.end_headers()
+    srv = _serve(redirect)
+    try:
+        with pytest.raises(skill_cmd.Refused):
+            skill_cmd._get(f"http://127.0.0.1:{srv.server_port}/")
+    finally:
+        srv.shutdown()

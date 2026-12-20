@@ -3,7 +3,7 @@ name: research-company
 description: Deep company research with parallel agents — overview, funding, people, news, competitive landscape, Exa primary + web cross-check — with conversation starters and similar companies to target
 argument-hint: <company-name> [url] [context]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Glob(output/**), Grep(data/*), Write(output/**), Edit(output/**), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(curl:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/ats_board.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/md_to_pdf_doc.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py:*)
+allowed-tools: Read(*), Glob(data/*), Glob(output/**), Grep(data/*), Write(output/**), Edit(output/**), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/ats_board.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/md_to_pdf_doc.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py:*)
 ---
 
 # Research Company — Deep Dossier with Parallel Agents
@@ -128,7 +128,7 @@ Exit 2 means the setting is malformed: show the user the error and stop. Then us
 - The contact name (if extracted from context)
 - Their specific research focus and instructions (below)
 - The shared evidence quality standards (below)
-- **The verified current posting, when a role is in play (SM-18), as a fixed fact:** URL, `datePosted`, pay. Read it yourself before launching, never from a search hit: follow the link on the company's own careers page (`curl` it) to the posting or ATS board, and read the ATS API (`tools/ats_board.py`, Step 4a) or the posting's `application/ld+json` JobPosting block (`title`, `datePosted`, `validThrough`, `baseSalary`). A live page that the company's careers page does not link to is not the current posting. A removed range is still a historical fact: record when it was posted, not only that it is gone.
+- **The verified current posting, when a role is in play (SM-18), as a fixed fact:** URL, `datePosted`, pay. Read it yourself before launching, never from a search hit: follow the link on the company's own careers page (read the page with `PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py posting-ld "$(cat -- <file:careers_url>)"`, the page address in the `careers_url` file) to the posting or ATS board, and read the ATS API (`tools/ats_board.py`, Step 4a) or the posting's `application/ld+json` JobPosting block (`title`, `datePosted`, `validThrough`, `baseSalary`), which `posting-ld` prints for a page address. A live page that the company's careers page does not link to is not the current posting. A removed range is still a historical fact: record when it was posted, not only that it is gone.
 
 **Mark every fact you supply (mandatory, SM-19).** Any figure or claim you put into an agent prompt comes back in its report phrased as a finding, and agents sharing one prompt then agree because of the prompt. In each prompt, tag every supplied fact `[SUPPLIED: <where it came from>]` and phrase an unverified one as a task: "the listing claims X; confirm or refute it from your own source and say which." The verified posting above is tagged `[SUPPLIED: verified <fetch date>, <URL>]` and is not re-researched. At Step 4, a supplied fact that comes back counts as a finding only when the agent names a source of its own; "per the briefing" or "per research assignment" is the tell. Never count it toward agreement between agents. Origin: skills-maintenance row SM-19 (2026-09-08: a funding figure in all six prompts came back as a finding from an agent that never checked it; the agent that did check it found the figure belonged to another company).
 
@@ -460,8 +460,9 @@ After the manifest, synthesize the agent findings:
    (`career_scanner.greenhouse.fetch_greenhouse` / `career_scanner.lever.fetch_lever` for those boards; the slug is the path segment of the
    careers URL.) Also reject any cited source dated after today. Record the live role list and its fetch date in the dossier.
 
-   **Any other board (SM-18):** `curl` the company's careers page, follow its own link to the posting, and read the posting's
-   `application/ld+json` JobPosting block (`datePosted`, `validThrough`, `baseSalary`). A repost can change the URL while the old
+   **Any other board (SM-18):** read the company's careers page, then the posting its own link points to, each with
+   `PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py posting-ld "$(cat -- <file:careers_url>)"` (the page address in the `careers_url` file), which prints the posting's
+   `application/ld+json` JobPosting block (`datePosted`, `validThrough`, `baseSalary`) and the final address after redirects. A repost can change the URL while the old
    one redirects. A pay figure or date in the dossier comes from that record, with its URL and `datePosted`; a figure an agent read
    from a page the careers page does not link to, or from a search-index fetch, is dropped or marked `[Needs verification]`.
    Origin: skills-maintenance row SM-18 (2026-10-28 and 2026-11-17: an unlinked careers page kept a stale pay range online, and

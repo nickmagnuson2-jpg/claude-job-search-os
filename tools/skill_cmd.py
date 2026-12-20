@@ -14,6 +14,7 @@ starts. No action runs an arbitrary command.
   trim-gate TARGET [COUNT]                                 (trim-context-file)
   reveal PATH | print PATH | pdf-text PATH [OUT]           (cover-letter, prep-interview,
                                                             research-company, review-cv-deep)
+  posting-ld URL                                           (research-company: a page's JobPosting JSON-LD)
   outreach-search TEXT                                     (scan-jobs: two fixed gitignored files)
 Exit: 0 ok, 2 a value refused, other codes come from the program that ran.
 """
@@ -21,9 +22,11 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -221,6 +224,72 @@ def grep_ref(ref, text):
     return run(["git", "-C", str(ROOT), "grep", "-n", "-i", "-F", "-e", text, ref, "--"])
 
 
+_LD_BLOCK = re.compile(r"<script[^>]*type\s*=\s*[\"']?application/ld\+json[\"']?[^>]*>(.*?)</script>", re.I | re.S)
+
+
+def _public_url(url):
+    """An ordinary http(s) URL whose host resolves only to public addresses. The name is checked
+    before the fetch and again at each redirect; the address is not pinned between the check
+    and the connection."""
+    import ipaddress
+    if (not isinstance(url, str) or not url or len(url) > 2000 or url.startswith("-")
+            or re.search(r"[\x00-\x20\"'<>\\^`{|};$]", url)):
+        raise Refused("refused: url is not an ordinary web address")
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password:
+        raise Refused("refused: url must be http or https with a host and no login")
+    try:
+        port = parts.port
+    except ValueError:
+        raise Refused("refused: url has a bad port") from None
+    if port not in (None, 80, 443):
+        raise Refused("refused: url uses a port other than 80 or 443")
+    try:
+        infos = socket.getaddrinfo(parts.hostname, port or 443)
+    except OSError:
+        raise Refused("refused: host does not resolve") from None
+    for info in infos:
+        if not ipaddress.ip_address(info[4][0].split("%")[0]).is_global:
+            raise Refused("refused: host is not a public address")
+    return url
+
+
+class _CheckedRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _public_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _get(url):
+    """(final url, text) of one page, at most 3 MB, every redirect checked like the first URL."""
+    opener = urllib.request.build_opener(_CheckedRedirects)
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; skill_cmd)"})
+    with opener.open(req, timeout=30) as resp:
+        return resp.geturl(), resp.read(3_000_000).decode("utf-8", errors="replace")
+
+
+def posting_ld(url):
+    """Print the final URL and each JobPosting block (title, datePosted, validThrough, baseSalary
+    live there) of a page; exit 1 when the page has none."""
+    final, html = _get(_public_url(url))
+    print(f"final url: {final}")
+    found = 0
+    for raw in _LD_BLOCK.findall(html):
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            continue
+        items = data if isinstance(data, list) else data.get("@graph", [data]) if isinstance(data, dict) else []
+        for item in items:
+            kind = item.get("@type") if isinstance(item, dict) else None
+            if kind == "JobPosting" or (isinstance(kind, list) and "JobPosting" in kind):
+                found += 1
+                print(json.dumps(item, indent=2, sort_keys=True))
+    if not found:
+        print("no JobPosting block (application/ld+json) on this page")
+    return 0 if found else 1
+
+
 OUTREACH_FILES = ("data/networking.md", "data/outreach-log.md")
 
 
@@ -336,7 +405,7 @@ ACTIONS = {"repo-info": (repo_info, 1, 1), "repo-clone": (repo_clone, 1, 1),
            "ignored": (ignored, 1, 1), "grep-ref": (grep_ref, 2, 2), "render-cv": (render_cv, 2, 2),
            "render-cv-clean": (render_cv_clean, 1, 1), "trim-gate": (trim_gate, 1, 2),
            "reveal": (reveal, 1, 1), "print": (print_file, 1, 1), "pdf-text": (pdf_text, 1, 2),
-           "outreach-search": (outreach_search, 1, 1)}
+           "outreach-search": (outreach_search, 1, 1), "posting-ld": (posting_ld, 1, 1)}
 
 
 def main(argv=None):
