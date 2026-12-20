@@ -85,11 +85,9 @@ BLOCK_MSG = """BLOCKED (check_workstream_heading_time): a dated heading for {tar
 Rule feedback_log_timestamps_from_date_not_estimates: a time in a log heading comes from the clock, never from the keyboard (2026-11-21: "18:12" typed at 18:47).
 Why: {why}.
 Fix: write it through the writer, which stamps '## YYYY-MM-DD HH:MM by `date` | <X>: <what>' itself.
-Run this, with the entry's lines between the two EOF lines (the closing EOF must start the line;
-the quoted <<'EOF' keeps $ and backticks as typed):
-PYTHONIOENCODING=utf-8 python3 tools/workstream_write.py add-section {target} --title '<X>: <what>' --body-file - <<'EOF'
-<entry lines>
-EOF
+Write the entry's lines to a file with your file-writing tool and the title to another, then run:
+PYTHONIOENCODING=utf-8 python3 tools/workstream_write.py add-section {target} --title "$(cat -- <file:title>)" --body-file ENTRY_FILE
+(replace <file:title> with the path `outside_text.py value-path` prints for the title file, ENTRY_FILE with the entry file's path)
 A Write or Edit tool call can only carry a literal time, so dated workstream headings never go through Write/Edit."""
 
 
