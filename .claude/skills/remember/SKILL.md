@@ -3,7 +3,7 @@ name: remember
 description: Capture a note mid-session and route it to the right data file — contacts, pipeline, profile, decisions, accomplishments, or a general note log
 argument-hint: "<note text>"
 user-invocable: true
-allowed-tools: Read(*), Write(data/job-todos.md), Glob(inbox/*), Write(output/**), Bash(PYTHONIOENCODING=utf-8 python3 tools/remember_classify.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/remember_apply.py:*)
+allowed-tools: Read(*), Write(data/job-todos.md), Glob(inbox/*), Write(output/**), Bash(PYTHONIOENCODING=utf-8 python3 tools/remember_classify.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/remember_apply.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Remember — Capture Notes Mid-Session

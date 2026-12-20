@@ -417,3 +417,50 @@ def test_a_caps_row_needs_the_phrase_in_the_skill():
     row = next(r for r in CAPS_ALLOW if r[:2] == ("pipe", "VERDICT"))
     assert row[3] in _skill_text("pipe")
     assert row[3] not in _skill_text("todo")
+
+
+# ---- Round 2c-3 item 5: a skill that uses the file form must be allowed to run value-path ----
+
+VALUE_PATH_ALLOW = "Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)"
+
+# Skills that use the file form and have an allowed-tools line with no Write entry at all: the
+# value source file (the Write step before value-path) has no grant to land under, so each
+# value file asks the user first. Pinned so a new skill cannot join silently (round 2c-3 item 5).
+NO_WRITE_GRANT = frozenset({"audit-pii", "check", "new-guard", "personal-todo", "pipe",
+                            "scan-contacts", "start", "todo"})
+
+
+def _allowed_tools_line(text):
+    m = re.search(r"^allowed-tools:[ \t]*(.*)$", text, re.MULTILINE)
+    return m.group(1) if m else None
+
+
+def _unrestricted(entries, tool):
+    return re.search(rf"(?<![\w(]){tool}(?![\w(])", entries) is not None
+
+
+def _file_form_skills():
+    out = []
+    for p in sorted(SKILLS.glob("*/SKILL.md")):
+        text = p.read_text(encoding="utf-8")
+        if "<file:" in text and _allowed_tools_line(text) is not None:
+            out.append((p.parent.name, _allowed_tools_line(text)))
+    return out
+
+
+@pytest.mark.parametrize("skill,entries", _file_form_skills(), ids=lambda v: v if isinstance(v, str) and len(v) < 40 else "")
+def test_a_skill_using_the_file_form_allows_value_path(skill, entries):
+    assert VALUE_PATH_ALLOW in entries or _unrestricted(entries, "Bash"), skill
+
+
+def test_the_value_path_check_sees_a_skill_that_lacks_it():
+    entries = "Read(*), Write(output/**), Bash(PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py:*)"
+    assert not (VALUE_PATH_ALLOW in entries or _unrestricted(entries, "Bash"))
+    assert _unrestricted("Read(*), Bash", "Bash")
+    assert not _unrestricted("Read(*), Bash(ls:*)", "Bash")
+
+
+def test_skills_with_no_write_grant_are_the_pinned_list():
+    lacking = {s for s, entries in _file_form_skills() if not _unrestricted(entries, "Write")
+               and "Write(" not in entries}
+    assert lacking == NO_WRITE_GRANT

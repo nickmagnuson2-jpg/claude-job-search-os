@@ -3,7 +3,7 @@ name: networking
 description: Track networking contacts and conversations — real-world and Claude chats — with auto-generated follow-up to-dos
 argument-hint: [add|log|remove <name> [company] [role] [summary]]
 user-invocable: true
-allowed-tools: Read(*), Write(data/job-todos.md), Read(data/job-pipeline.md), Glob(data/*), Bash(PYTHONIOENCODING=utf-8 python3 tools/networking_read.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/networking_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/person_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py:*)
+allowed-tools: Read(*), Write(data/job-todos.md), Read(data/job-pipeline.md), Glob(data/*), Bash(PYTHONIOENCODING=utf-8 python3 tools/networking_read.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/networking_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/person_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Networking Tracker

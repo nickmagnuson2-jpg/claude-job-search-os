@@ -3,7 +3,7 @@ name: debrief
 description: Debrief a real interview or drill — user-first cold scoring against the v0.9+ rubric, then Claude annotates, then ≥1pt disagreements trigger reconciliation. Updates progress/_summary.md, hypotheses.md, anti-pattern-tracker.md.
 argument-hint: <path-to-cv-or-call-context>
 user-invocable: true
-allowed-tools: Read(*), Glob(*), Grep(*), Write(coaching/**), Edit(coaching/**), Write(data/company-notes/**), Bash(python3 tools/pipe_write.py:*), Bash(python3 tools/todo_write.py:*), Bash(cp -Rn examples/coaching/. coaching/), Bash(PYTHONIOENCODING=utf-8 python3 tools/granola_save.py write:*)
+allowed-tools: Read(*), Glob(*), Grep(*), Write(coaching/**), Edit(coaching/**), Write(data/company-notes/**), Bash(python3 tools/pipe_write.py:*), Bash(python3 tools/todo_write.py:*), Bash(cp -Rn examples/coaching/. coaching/), Bash(PYTHONIOENCODING=utf-8 python3 tools/granola_save.py write:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # /debrief — Cross-call interview debrief

@@ -3,7 +3,7 @@ name: review-cv-deep
 description: Multi-perspective deep-dive CV review (recruiter, hiring manager, competitor, skeptic, copy editor, source data auditor)
 argument-hint: <path-to-cv> <job-ad-url-or-path> [intermediary-name]
 user-invocable: true
-allowed-tools: Read(*), Glob(*), Grep(*), Write(output/**), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py:*)
+allowed-tools: Read(*), Glob(*), Grep(*), Write(output/**), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Review CV Deep — Multi-Perspective Analysis

@@ -89,7 +89,7 @@ Build the factual layer before any synthesis. Every later claim must trace to it
   ```bash
   PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py repo-clone-remove "$(cat -- <file:owner_repo>)"
   ```
-  It removes only that clone folder.
+  It removes that clone folder only when it is a git clone of that repo made by `repo-clone`; otherwise it refuses and deletes nothing.
 - If Pass 1 already showed the repo is irrelevant/abandoned/low-maturity, STOP - do not clone (this is the triage bail for repos).
 
 *Article:* `mcp__exa__web_fetch_exa`; capture the core claim and any evidence. An `x_post` is NOT fetched here: it already has its text from `tools/fetch_x_source.py` (Step 1).
