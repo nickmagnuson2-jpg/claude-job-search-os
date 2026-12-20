@@ -90,6 +90,8 @@ def test_sm18_step4a_reads_the_linked_jobposting_on_other_boards():
     step = _between(_skill("research-company"), "4a. **Verify the company's open roles", "4b. **Reconcile")
     assert "**Any other board (SM-18):**" in step
     assert "application/ld+json" in step
+    assert "tools/skill_cmd.py posting-ld" in step
+    assert "curl" not in _skill("research-company")
 
 
 # --- SM-19: facts supplied in agent prompts are tagged and not counted as findings (/research-company) ---
@@ -168,6 +170,7 @@ def test_sm20_reviewers_read_the_pdftotext_of_the_shipped_pdf():
     rule = step3.index("**Review the shipped CV, not the export (mandatory, SM-20).**")
     assert rule < step3.index("**Context strategy")
     assert "pdftotext -layout" in step3
+    assert "tools/skill_cmd.py pdf-text" in step3, "the extraction is the fixed action, not a bare pdftotext"
     assert "pypdf" in step3
     assert "the extracted shipped text from the step above" in step3
 
@@ -188,7 +191,7 @@ def test_sm16_process_lines_reach_the_agent_prompts():
 STEP_PERMISSIONS = [
     ("prep-interview", "the Glob tool on `data/voice-corpus/granola/*<slug>*.md`", "Glob(data/*)"),
     ("prep-interview", "pull it with `/granola-pull`", "Skill(granola-pull)"),
-    ("research-company", "**Any other board (SM-18):** `curl`", "Bash(curl:*)"),
+    ("research-company", "**Any other board (SM-18):** read the company's careers page", "Bash(PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py:*)"),
     ("research-company", "python3 tools/ats_board.py ashby", "Bash(PYTHONIOENCODING=utf-8 python3 tools/ats_board.py:*)"),
     ("draft-email", "run `python3 tools/open_draft.py`", "Bash(python3 tools/open_draft.py:*)"),
     ("follow-up", "run `python3 tools/open_draft.py`", "Bash(python3 tools/open_draft.py:*)"),
