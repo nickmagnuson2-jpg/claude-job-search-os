@@ -262,6 +262,13 @@ def people_commands(run: str, role: str) -> list:
     return out
 
 
+def slot_key(t: str) -> str:
+    """Which file each <file:NAME> in people.md's commands is, built from file_slot so the key
+    cannot disagree with the commands (it once said name_a was name-1.txt; file_slot gives name_b)."""
+    return "; ".join(f"<file:{file_slot(f'{kind}-{n}.txt')}> is {kind}-{n}.txt"
+                     for n in range(1, CONTACTS + 1) for kind in ("name", "domain", "email"))
+
+
 def people_file(run: str, role: str, company: str) -> str:
     """roles/<key>/people.md: Do (2)'s generated commands, kept out of worker.md (WORKER_MAX_BYTES)."""
     t = text_dir(run, role)
@@ -271,8 +278,7 @@ def people_file(run: str, role: str, company: str) -> str:
         f"command, write each value it reads into its file with your file-writing tool: name-N.txt and "
         f"domain-N.txt from the contact, email-N.txt from the lookup's result, all under {t}/. "
         f"company.txt is written already. {outside_text.STANDARD_SENTENCE} <file:company> is "
-        f"company.txt; <file:name_a>, <file:domain_a> and <file:email_a> are name-1.txt, domain-1.txt and "
-        f"email-1.txt, and so on by letter. Never type a name or an address into a command.", "",
+        f"company.txt; {slot_key(t)}. Never type a name or an address into a command.", "",
         "```", *people_commands(run, role), "```", ""])
 
 

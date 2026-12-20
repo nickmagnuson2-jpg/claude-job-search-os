@@ -2226,3 +2226,34 @@ def test_fetch_posting_does_not_rewrite_evidence_once_liveness_is_recorded(capsy
     assert not (text_dir / "liveness.txt").exists()                       # the used file is not recreated
     assert nr.load_state(run, "acme")["steps"]["liveness"]["text"] == recorded
     assert "A changed description." not in (text_dir / "posting.md").read_text(encoding="utf-8")
+
+
+# --- C-F1 (Codex, reported P0, refuted 2026-12-19): the trailing newlines of a step file reach the
+# state. `--generated` carries no `"$(cat ...)"`: the shell passes a flag, and Python reads the file's
+# bytes, so nothing strips a final newline. Every text step, through bash and zsh.
+NEWLINE_TEXTS = {"one newline": "A\n", "two newlines": "A\n\n", "four newlines": "A\n\n\n\n",
+                 "leading and trailing": "\n\nA\n\n", "crlf": "A\r\n\r\n"}
+TEXT_STEP_CMDS = [("liveness", "state"), ("cv", "state"), ("applied", "state"), ("pipeline", "state"),
+                  ("spine", "spine"), ("stopped", "state")]
+
+
+@pytest.mark.parametrize("text", NEWLINE_TEXTS.values(), ids=NEWLINE_TEXTS.keys())
+@pytest.mark.parametrize("shell", ["/bin/bash", "/bin/zsh"])
+def test_generated_command_keeps_the_trailing_newlines_of_every_text_step(root, run, shell, text):
+    if not Path(shell).exists():
+        pytest.skip(f"{shell} is not on this machine")
+    env = {"PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin"}
+    script = shlex.quote(str(TOOLS / "nightly_run.py"))
+    for step, _ in TEXT_STEP_CMDS:
+        cmd = (nr.stop_command(REL_RUN, "acme", "apply", "L1") if step == "stopped"
+               else nr.record_command(step, REL_RUN, "acme", "apply", {"liveness": "S1", "cv": "L1"}.get(step)))
+        assert "$(" not in cmd and "cat" not in cmd, cmd              # no command substitution in the command
+        _text_file(run, "acme", f"{step}.txt", text)
+        cmd = cmd.replace("tools/nightly_run.py ", f"{script} --root {shlex.quote(str(root))} ", 1)
+        r = subprocess.run([shell, "-c", cmd], cwd=root, env=env, capture_output=True, text=True, encoding="utf-8")
+        assert r.returncode == 0, f"{step}: {r.stderr}"
+    state = nr.load_state(run, "acme")
+    for step, _ in TEXT_STEP_CMDS:
+        got = state["stopped"]["reason"] if step == "stopped" else state["steps"][step]["text"]
+        assert got == text, f"{step}: {got!r} != {text!r}"             # byte for byte, final newlines kept
+    assert (run / "roles/acme/state.json").read_bytes().count(b"\\n") >= 1       # the text is stored JSON-escaped

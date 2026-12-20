@@ -918,3 +918,35 @@ def test_worst_case_worker_fits_the_byte_limit(stub, tmp_path):
     w = (folder / "roles" / key / "worker.md").read_bytes()
     assert len(w) <= nb.WORKER_MAX_BYTES
     assert nb.prose(company) in w.decode() and nb.prose("T " * nb.PROSE_MAX) in w.decode()
+
+
+# --- C-F1 (Codex, reported P0, refuted 2026-12-19): only the values below go through
+# `"$(cat -- <file:NAME>)"`, which drops a final newline. Each is a one-line value, so nothing is lost:
+# the company name is a pipeline table cell written to company.txt with no newline (a cell cannot hold
+# one), and a person's name, a domain and an e-mail address are one line by nature. Step text (spine,
+# CV, applied, pipeline, liveness, stop reason) never takes this form: it goes by `--generated`, which
+# Python reads (test_nightly_run.py::test_generated_command_keeps_the_trailing_newlines_of_every_text_step).
+CAT_VALUE_FILES = {"company", "name_b", "name_c", "name_d", "domain_b", "domain_c", "domain_d",
+                   "email_b", "email_c", "email_d"}      # file_slot turns the digit n of name-n.txt into letter n of "abcdefghij"
+
+
+def test_only_one_line_values_go_through_cat_substitution(stub, tmp_path):
+    folder = gen(make_repo(tmp_path, [row(1, "Acme"), row(2, "Beta Works", decision="outreach")]))["folder"]
+    slots = set()
+    for p in folder.glob("roles/*/people.md"):
+        slots |= set(re.findall(r"\"\$\(cat -- <file:([a-z_]+)>\)\"", p.read_text().split("```", 1)[1]))
+    assert slots == CAT_VALUE_FILES, slots ^ CAT_VALUE_FILES
+    for company in folder.glob("roles/*/text/company.txt"):
+        assert b"\n" not in company.read_bytes() and company.read_bytes() == company.read_bytes().strip()
+
+
+def test_people_md_maps_each_slot_to_the_file_the_command_names(stub, tmp_path):
+    """The people.md key said name_a was name-1.txt; the commands carry name_b for contact 1."""
+    folder = gen(make_repo(tmp_path, [row(1, "Acme")]))["folder"]
+    text = (folder / "roles/acme/people.md").read_text()
+    key, commands = text.split("```", 1)
+    for n in range(1, nb.CONTACTS + 1):
+        for kind in ("name", "domain", "email"):
+            slot = nb.file_slot(f"x/{kind}-{n}.txt")
+            assert f"<file:{slot}> is {kind}-{n}.txt" in key, (slot, key)
+            assert f"<file:{slot}>" in commands
