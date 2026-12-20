@@ -311,7 +311,7 @@ SKILL_CASES = ["role_decision_write.py --repo-root . table --date",
                "`exists: false` is NOT zero", "`is_stale: true`", "`fetch_failures > 0`",
                "`pending_overflow: true`", "BY KEY",
                "a table for <today> already exists", "Never pass `--replace` once he has seen",
-               "--words \"$(cat <<'WORDS'"]
+               "--words \"$(cat -- <file:words>)\""]
 
 
 @pytest.mark.parametrize("text", SKILL_CASES)
