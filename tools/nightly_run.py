@@ -36,6 +36,7 @@ checkout):
       `--text T` stays for the org's hand-typed rulings and records.
   fetch-posting --run DIR --role KEY             reads a board posting by script: the exact
       record to text/liveness.txt (evidence, source posting) and a cleaned posting.md to read
+      (finds the posting by its id; exit 3 gone, exit 4 cannot tell; never rewrites a recorded liveness)
   spines --run DIR
   status --run DIR [--log FILE] [--since ISO] [--json]   exit 1 when anything is STALE;
       reads only the running phase's brief (morning.md once ORG-cron-night.txt exists)
