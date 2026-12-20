@@ -30,6 +30,11 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+try:
+    from count_report import report
+except ImportError:  # imported as tools.skill_cmd
+    from tools.count_report import report
+
 ROOT = Path(__file__).resolve().parent.parent
 STREAM_CACHE = Path.home() / ".cache" / "stream-analysis"
 WHISPER_MODEL = Path.home() / ".cache" / "whisper-cpp" / "ggml-large-v3-turbo.bin"
@@ -300,7 +305,7 @@ def outreach_search(text):
             or re.search(r"[\x00\n\r]", text)):
         raise Refused("refused: text is empty, too long, or holds a line break")
     needle = text.lower()
-    reads, matches, missing = [], 0, []
+    reads, population, matches, missing = [], 0, 0, []
     for rel in OUTREACH_FILES:
         p = inside(rel, [ROOT / "data"], rel, exists=False)
         if not p.is_file():
@@ -308,12 +313,14 @@ def outreach_search(text):
             print(f"MISSING {rel}")
             continue
         lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
-        reads.append(f"{rel} ({len(lines)} lines)")
+        reads.append(rel)
+        population += len(lines)
         for n, line in enumerate(lines, 1):
             if needle in line.lower():
                 matches += 1
                 print(f"{rel}:{n}:{line}")
-    print(f"searched {', '.join(reads) or 'nothing'}; {matches} matches")
+    report(f"lines naming the text, in {', '.join(reads) or 'no file (none could be read)'}",
+           population, matches, {"lines without it": population - matches})
     return 1 if len(missing) == len(OUTREACH_FILES) else 0
 
 

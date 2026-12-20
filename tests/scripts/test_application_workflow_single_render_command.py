@@ -19,4 +19,5 @@ def test_application_workflow_carries_no_render_command():
 
 def test_the_skill_still_carries_the_one_command():
     text = (REPO / ".claude" / "skills" / "generate-cv" / "SKILL.md").read_text(encoding="utf-8")
-    assert "rendercv render" in text and "--output-folder  rendercv_output" in text
+    assert "rendercv render" in text and "--output-folder rendercv_output" in text
+    assert "tools/skill_cmd.py render-cv" in text, "the one render command is the fixed action"

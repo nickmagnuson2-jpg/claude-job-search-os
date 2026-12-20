@@ -414,7 +414,8 @@ def test_outreach_search_says_what_it_searched_when_nothing_matches(env, capsys)
     _outreach_files(env, "a\nb\n", "c\n")
     assert skill_cmd.main(["outreach-search", "nothing-here"]) == 0
     out = capsys.readouterr().out
-    assert "0 matches" in out and "data/networking.md (2 lines)" in out and "data/outreach-log.md (1 lines)" in out
+    assert "population 3 | included 0" in out
+    assert "data/networking.md, data/outreach-log.md" in out
 
 
 def test_outreach_search_names_a_missing_file_loudly(env, capsys):
