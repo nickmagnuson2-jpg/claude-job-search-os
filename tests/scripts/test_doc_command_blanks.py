@@ -33,7 +33,6 @@ USAGE = "usage line of a slash command the user types into Claude; no shell runs
 ALLOW_DOCS = [
     ("CLAUDE.md", "{pushed_at}", "gh", "jq field name written in the command itself, the same on every run"),
     ("CLAUDE.md", "<file>", "mutation_check.py", "path of a source file the session or owner names"),
-    ("CLAUDE.md", "<surface>", "friction_log.py", "name of the script or hook that failed"),
     ("CLAUDE.md", "<label>", "", "launchd job label"),
     ("CLAUDE.md", "TERM_FILE", "grep", "path of a file the session chose; grep reads the term from it"),
     ("CLAUDE.md", "TERM_FILE", "xargs", "path of a file the session chose; grep reads the term from it"),
