@@ -105,6 +105,7 @@ TOOLS = (
     "networking_read",
     "networking_write",
     "new_guard",
+    "nightly_brief",
     "note_divergence",
     "outreach_pending",
     "person_write",

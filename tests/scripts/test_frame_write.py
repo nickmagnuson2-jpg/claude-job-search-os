@@ -1158,7 +1158,8 @@ def test_the_pattern_is_defined_once():
 
 def test_docstring_examples_pass_values_by_json_file():
     doc = SCRIPT.read_text(encoding="utf-8").split('"""')[1]
-    assert "<<'EOF'" in doc, "the CLI help shows a quoted heredoc for values with $"
+    assert "<<" not in doc, "the CLI help shows no heredoc: an entry line EOF would end it"
+    assert "--json FILE" in doc or "--json <file>" in doc
 
 
 # Every caller-supplied string is checked unless it is on the exemption list, so a
