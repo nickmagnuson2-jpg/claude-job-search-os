@@ -289,7 +289,7 @@ def jd_paths(root: Path, role: str, mmddyy: str) -> tuple[str, str | None]:
     new = f"output/{key}/{mmddyy}-jd.md"
     d = root / "output" / key
     olds = [f for f in d.glob("*jd*.md") if f.is_file() and f.name != Path(new).name
-            and JD_NAME_RE.match(f.name)] if d.is_dir() else []
+            and JD_NAME_RE.fullmatch(f.name)] if d.is_dir() else []
     old = max(olds, key=lambda f: (f.stat().st_mtime, f.name)) if olds else None
     return new, (f"output/{key}/{old.name}" if old else None)
 
@@ -404,7 +404,7 @@ def build(root: Path, p: dict, folder: Path, org: str, standby: str, rulings_tex
     check_step_fields(tpl)
     rel = nightly_run.checked_run_path(folder.relative_to(root).as_posix())
     for name, value in (("--org", org), ("--standby", standby)):
-        if not ORG_RE.match(value or ""):
+        if not ORG_RE.fullmatch(value or ""):
             raise Refused(f"{name} {value!r} is not [A-Za-z0-9_-]+")
     run_id = nightly_run.checked_run_path(folder.name)
     by_role = {x["role"]: x for x in p["roles"]}
@@ -434,7 +434,7 @@ def build(root: Path, p: dict, folder: Path, org: str, standby: str, rulings_tex
     def section(s: dict) -> dict:
         rs = [by_role[k] for k in s["roles"]]
         cmd, value = baseline(root, s["roles"])
-        if not nightly_run.SECTION_RE.match(s["sid"]):
+        if not nightly_run.SECTION_RE.fullmatch(s["sid"]):
             raise Refused(f"section id {s['sid']!r} is not S<n> or L<n>")
         return {"sid": s["sid"], "role_keys": ", ".join(s["roles"]),
                 "roles_title": ", ".join(f"{prose(x['company'])} {prose(x['title'])}" for x in rs),

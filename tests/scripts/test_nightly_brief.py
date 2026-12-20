@@ -1016,3 +1016,75 @@ def test_angle_brackets_in_a_title_do_not_refuse_the_night(stub, tmp_path):
     assert "<Remote>" not in brief_text and "<m/f/d>" not in brief_text
     exact = [p for p in r["folder"].rglob("company.txt") if "Birch" in p.read_text()]
     assert exact and exact[0].read_text() == "Birch <Labs>"
+
+
+# --- mutation survivors: outside values, the people commands, company.txt, the module import ---
+@pytest.mark.parametrize("flag,org,standby", [
+    ("--org", "org x", "org-y"), ("--org", "org;x", "org-y"), ("--org", "org$(x)", "org-y"),
+    ("--org", "", "org-y"), ("--org", "org\n", "org-y"), ("--standby", "org-x", "org y"),
+    ("--standby", "org-x", "o`x`"), ("--standby", "org-x", ""), ("--standby", "org-x", "org-y\n")])
+def test_org_and_standby_names_outside_the_pattern_are_refused(stub, tmp_path, flag, org, standby):
+    repo = make_repo(tmp_path, [row(1, "Acme")])
+    with pytest.raises(nb.Refused, match=re.escape(f"{flag} ") + r".*is not \[A-Za-z0-9_-\]\+"):
+        nb.generate(repo, DATE, org, standby, ledger_root=repo)
+    assert not list((repo / "output").glob("swarm-*"))        # nothing was written
+
+
+@pytest.mark.parametrize("bad", ["X1", "S", "s1", "L", "S1x", "1", "", "S1\n", "L2\n"])
+def test_a_section_id_outside_s_or_l_number_is_refused(stub, tmp_path, bad):
+    repo = make_repo(tmp_path, [row(1, "Acme"), row(2, "Beta", "outreach")])
+    p = nb.plan(repo, nb.load_rows(repo, DATE), DATE)
+    p["night"][0]["sid"] = bad
+    with pytest.raises(nb.Refused, match=r"section id .* is not S<n> or L<n>"):
+        nb.build(repo, p, nb.run_folder(repo, DATE), "org-x", "org-y", "rulings", nb.shared_rules(repo),
+                 nb.now_stamp())
+
+
+def test_people_line_is_offered_to_outreach_sections_only(stub, tmp_path):
+    repo = make_repo(tmp_path, [row(1, "Acme"), row(2, "Beta", "outreach")])
+    morning = (gen(repo)["folder"] / "morning.md").read_text()
+    apply_sec, outreach_sec = section_text(morning, "L1"), section_text(morning, "L2")
+    marker = "- **People (outreach route only):**"
+    assert marker not in apply_sec
+    assert "None" not in apply_sec                      # a missing line is empty, not the word None
+    assert outreach_sec.count(marker) == 1
+    line = next(ln for ln in outreach_sec.splitlines() if ln.startswith(marker))
+    assert "/roles/beta/people.md" in line              # the first role of that section
+    assert line.endswith("as that file prints them.")  # the whole line, not None
+    assert "None" not in outreach_sec
+
+
+def test_people_file_is_written_for_every_role_apply_and_outreach(stub, tmp_path):
+    repo = make_repo(tmp_path, [row(1, "Acme"), row(2, "Beta", "outreach")])
+    r = gen(repo)
+    assert {"roles/acme/people.md", "roles/beta/people.md"} <= set(r["files"])
+    for k in ("acme", "beta"):
+        assert (r["folder"] / f"roles/{k}/people.md").read_text().strip()
+
+
+def test_only_company_txt_is_written_by_the_exact_writer(stub, tmp_path, monkeypatch):
+    repo = make_repo(tmp_path, [row(1, "Acme"), row(2, "Beta", "outreach")])
+    calls = []
+    real = nb.nightly_run.write_exact
+    monkeypatch.setattr(nb.nightly_run, "write_exact",
+                        lambda text, path: (calls.append(Path(path).relative_to(repo).as_posix()),
+                                            real(text, path))[1])
+    r = gen(repo)
+    assert sorted(Path(c).name for c in calls) == ["company.txt", "company.txt"]
+    for k, name in (("acme", "Acme"), ("beta", "Beta")):
+        assert (r["folder"] / f"roles/{k}/text/company.txt").read_bytes() == name.encode()
+    assert (r["folder"] / "brief.md").read_text().endswith("\n")       # a text file still goes the plain way
+
+
+def test_module_imports_its_siblings_when_loaded_from_another_directory(tmp_path):
+    """tools/ is put on sys.path by the file itself (isolated interpreter: no cwd, no PYTHONPATH)."""
+    code = ("import importlib.util\n"
+            f"spec = importlib.util.spec_from_file_location('nb_probe', {str(ROOT / 'tools/nightly_brief.py')!r})\n"
+            "m = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(m)\n"
+            "print(m.launch_swarm.__name__, m.nightly_run.__name__)\n")
+    work = tmp_path / "elsewhere"
+    work.mkdir()
+    r = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, cwd=work)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split() == ["launch_swarm", "nightly_run"]

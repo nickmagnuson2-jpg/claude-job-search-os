@@ -347,3 +347,17 @@ def test_bold_first_body_line_stays_in_body(first):
     parsed = jd_diff.parse(head + first + "\n\n" + BODY)
     assert set(parsed["meta"]) == {"last_updated", "location"}
     assert len(parsed["body"]) == 1 + len(jd_diff.parse(BODY)["body"])
+
+
+def test_module_imports_count_report_when_loaded_from_another_directory(tmp_path):
+    """jd_diff puts its own folder on sys.path (isolated interpreter: no cwd, no PYTHONPATH)."""
+    code = ("import importlib.util\n"
+            f"spec = importlib.util.spec_from_file_location('jd_probe', {str(ROOT / 'tools/jd_diff.py')!r})\n"
+            "m = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(m)\n"
+            "print(m.format_line.__module__)\n")
+    work = tmp_path / "elsewhere"
+    work.mkdir()
+    r = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, cwd=work)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "count_report"
