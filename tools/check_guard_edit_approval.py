@@ -235,7 +235,7 @@ If this is a false positive -- you are editing something that is not a guard --
 log it so the FP is visible, since PreToolUse blocks are invisible to the
 auto-logger:
   PYTHONIOENCODING=utf-8 python3 tools/friction_log.py append \\
-      check_guard_edit_approval.py "FP: <what got wrongly blocked>"
+      check_guard_edit_approval.py "$(cat -- <file:reason>)"\n  (<file:reason> is a path: write the reason, starting with FP:, to a file, then use the path outside_text.py value-path prints for it)
 
 Rule: memory/feedback_never_modify_guard_hook_to_unblock_self.md (2 fires)
 """

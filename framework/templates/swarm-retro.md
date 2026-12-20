@@ -88,8 +88,8 @@ Column rules, each read by `swarm_retro.py check`:
   `verification-skipped`, `contention`, `report-inaccurate`, `harness-limit`, `owner-input`.
 - **Rule broken:** the existing rule this failure is a fire of: one memory file name
   (`feedback_x.md`, must exist in the live tier) or one repo file (a file, not a directory; must
-  exist). Search before writing GAP: `grep -lE "<terms>" <live memory tier>/feedback_*.md
-  framework/*.md tools/*.py`. `GAP` when no rule covered it. A memory rule must be the `rule` of
+  exist). Search before writing GAP: use the Grep tool on the lesson's key terms in the live
+  memory tier's `feedback_*.md`, `framework/*.md` and `tools/*.py`. `GAP` when no rule covered it. A memory rule must be the `rule` of
   the cited lesson row; a GAP's lesson row must carry `new_rule`.
 - **Correction:** what changes so it cannot recur.
 - **Tier:** where the correction is enforced, per the Hard Rule on enforcement tier: `gate`

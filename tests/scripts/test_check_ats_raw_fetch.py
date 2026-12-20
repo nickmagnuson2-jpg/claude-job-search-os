@@ -329,5 +329,5 @@ def test_message_names_every_board_choice():
         if m:
             named.update(m.group(1).split("|"))
     assert named == set(ATS_CHOICES)
-    assert ("  PYTHONIOENCODING=utf-8 python3 tools/ats_board.py yc SLUG [--title REGEX] [--json]"
-            in hook.MESSAGE.splitlines())
+    assert ("  PYTHONIOENCODING=utf-8 python3 tools/ats_board.py yc \"$(cat -- <file:slug>)\" "
+            "[--title \"$(cat -- <file:regex>)\"] [--json]" in hook.MESSAGE.splitlines())

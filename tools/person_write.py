@@ -88,15 +88,15 @@ _Freeform. What they care about, what moves them, sensitivities, how they like t
 
 ## Commitments (what they committed to)
 
-<!-- newest first; append via: person_write.py add-entry <name> --section commitments --text "..." -->
+<!-- newest first; append via: person_write.py add-entry "$(cat -- <file:name>)" --section commitments --text "$(cat -- <file:text>)" -->
 
 ## What I Owe
 
-<!-- newest first; append via: person_write.py add-entry <name> --section owed --text "..." -->
+<!-- newest first; append via: person_write.py add-entry "$(cat -- <file:name>)" --section owed --text "$(cat -- <file:text>)" -->
 
 ## Touchpoints
 
-<!-- newest first; pointer to the full log in data/networking.md; append via: person_write.py add-entry <name> --section touchpoints --text "..." -->
+<!-- newest first; pointer to the full log in data/networking.md; append via: person_write.py add-entry "$(cat -- <file:name>)" --section touchpoints --text "$(cat -- <file:text>)" -->
 
 ## Next Move
 

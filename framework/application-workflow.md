@@ -62,8 +62,8 @@ CVs are generated as **YAML, not markdown**, and rendered to PDF by RenderCV (Ty
 Do not reason about layout from the markdown alone — rendercv quirks are only visible in the actual render.
 
 1. **Render a PNG and `Read` it.** The Step 9b command already writes one; open the PNG (`output/<slug>/rendercv_output/*_1.png`) with the Read tool to visually confirm italics, line breaks, spacing, and page fill. This catches broken emphasis, stray asterisks, and awkward wraps that the markdown hides.
-2. **Count pages.** `PYTHONIOENCODING=utf-8 python3 -c "from pypdf import PdfReader; print(len(PdfReader('output/<slug>/MMDDYY-<cv_stem>.pdf').pages))"`. For the candidate this must be 1; trim per Length & One-Page Verification if over. **Delete the PDF before each render** (`rm -f output/<slug>/MMDDYY-<cv_stem>.pdf`): a failed render writes no PDF, and a leftover one from the previous run then counts as a pass.
-3. **Clean up** `rm -rf output/<slug>/rendercv_output/` once verified.
+2. **Count pages.** Read the `PAGES:` line that `tools/skill_cmd.py render-cv` prints (`.claude/skills/generate-cv/SKILL.md`, Step 9b). For the candidate this must be 1; trim per Length & One-Page Verification if over. The action deletes the old PDF before each render, so a failed render prints `PAGES: none` and never a leftover count.
+3. **Clean up** once verified with the `render-cv-clean` action of `tools/skill_cmd.py` (`.claude/skills/generate-cv/SKILL.md`, Step 9b-verify, item 4). It deletes only that company's `rendercv_output/` folder.
 
 **RenderCV layout gotchas (learned 2026-06-11):**
 - **Bare year renders as "Jan YYYY".** A quoted `date: '2024'` renders with a spurious month and reads as a one-month/open-ended tenure. Use an unquoted integer `date: 2024` for a clean year, or a literal range string `date: 2022 – 2024`.

@@ -45,7 +45,7 @@ The page is always generated from the template. Change the design in the templat
    - the buyer lists (seniority levels, company-size buckets, job titles) matching who the recipient sells to, and their display names
 
    For a refresh of an existing readout, reuse its config unchanged.
-3. **Build.** Run `python3 -I tools/linkedin_post_readout.py build output/<company>/readout-config.json <export.xlsx> output/<company>/MMDDYY-linkedin-post-readout.html --vercel-dir output/<company>/<vercel-folder>`.
+3. **Build.** Run `PYTHONIOENCODING=utf-8 python3 tools/linkedin_post_readout.py build "$(cat -- <file:config_path>)" "$(cat -- <file:export_path>)" "$(cat -- <file:page_path>)" --vercel-dir "$(cat -- <file:vercel_dir>)"`. The four files hold the paths `output/<company>/readout-config.json`, the export, `output/<company>/MMDDYY-linkedin-post-readout.html` and the Vercel folder. Values reach commands only by file: write each path to a file with the Write tool, run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` on it, and put the path it prints where the command shows `<file:NAME>`.
    - It reads the xlsx with the standard library, because openpyxl is not installed, and shared strings must be read by cell position.
    - It fails loudly if a metric or post field is missing or empty, if a demographic row has an empty or missing cell, if profile viewers exceed members reached, if any of the six demographic categories is missing, or if the config lacks a key, at any level including list items, that the template's CONFIG block defines, or gives it a different type (the template is the only list of keys).
    - The Vercel folder name must be lowercase letters, digits and hyphens, because it becomes the cookie salt and the package name.

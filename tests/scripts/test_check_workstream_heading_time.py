@@ -20,15 +20,18 @@ SCRIPT = ROOT / "tools" / "check_workstream_heading_time.py"
 WS = "data/workstreams/hooks.md"
 
 
-def _run(tool: str, tool_input: dict):
-    payload = json.dumps({"tool_name": tool, "tool_input": tool_input})
+def _run(tool: str, tool_input: dict, cwd=None):
+    body = {"tool_name": tool, "tool_input": tool_input}
+    if cwd is not None:
+        body["cwd"] = str(cwd)
+    payload = json.dumps(body)
     r = subprocess.run([sys.executable, str(SCRIPT)], input=payload, capture_output=True,
                        text=True)
     return r.returncode, r.stderr
 
 
-def _bash(command: str):
-    return _run("Bash", {"command": command})
+def _bash(command: str, cwd=None):
+    return _run("Bash", {"command": command}, cwd)
 
 
 @pytest.fixture
@@ -136,8 +139,12 @@ def test_the_block_message_names_a_typed_variable():
     f"git commit -q -F - <<'EOF'\nfix {WS}\n## 2026-11-21 18:12 heading\nEOF",
     f"git log -1 2>/dev/null; grep -c '## 2026' {WS}",
 ])
-def test_allows(command):
-    code, err = _bash(command)
+def test_allows(command, tmp_path):
+    # A registry of its own: the rows must not depend on the newest next item of the live
+    # data/workstreams/hooks.md, which is older than today in a checkout that was not touched today.
+    (tmp_path / "data" / "workstreams").mkdir(parents=True)
+    (tmp_path / "data" / "workstreams" / "hooks.md").write_text("# Workstream: hooks\n", encoding="utf-8")
+    code, err = _bash(command, tmp_path)
     assert code == 0, (command, err)
     assert err == "", err  # allowed cleanly, not by the fail-open error path
 

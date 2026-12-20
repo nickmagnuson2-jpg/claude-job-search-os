@@ -315,7 +315,7 @@ def main() -> int:
         "If this is a false positive (you meant a narrower scope, such as "
         "'untouched by these commits'), say so explicitly and log it:\n"
         "  PYTHONIOENCODING=utf-8 python3 tools/friction_log.py append "
-        'check_stale_file_claim.py "FP: <what got wrongly blocked>"\n'
+        'check_stale_file_claim.py "$(cat -- <file:reason>)"\n  (<file:reason> is a path: write the reason, starting with FP:, to a file, then use the path outside_text.py value-path prints for it)\n'
         f"Override for this turn: {OVERRIDE_ENV}=1\n"
     )
     return 2

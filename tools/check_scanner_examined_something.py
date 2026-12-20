@@ -230,10 +230,10 @@ def main() -> None:
         f"  {hint}\n"
         "\n"
         "Do instead one of:\n"
-        f"  PYTHONIOENCODING=utf-8 python3 {script} "
-        f"{flags[0] if flags else '<sweep-flag>'} {' '.join(positionals[:3])}\n"
+        f"  PYTHONIOENCODING=utf-8 python3 {shlex.quote(str(script))} "
+        f"{flags[0] if flags else '<sweep-flag>'} {shlex.join(positionals[:3])}\n"
         "  echo '{\"tool_input\": {...}}' | PYTHONIOENCODING=utf-8 python3 "
-        f"{script}\n"
+        f"{shlex.quote(str(script))}\n"
         "\n"
         "Then read the scope out of the output ('scanned: N'), not the exit code.\n"
         "Reference: memory/feedback_wrong_cli_interface_returns_a_false_pass.md\n",

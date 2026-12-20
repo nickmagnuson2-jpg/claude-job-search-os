@@ -583,10 +583,7 @@ PYTHONIOENCODING=utf-8 python3 tools/projects_to_yaml.py
 PYTHONIOENCODING=utf-8 python3 tools/cv_merge_theme.py --content output/"$(cat -- <file:company_slug>)"/MMDDYY-"$(cat -- <file:lastname>)".content.yaml --theme framework/cv-themes/tuck-mbb.yaml --out output/"$(cat -- <file:company_slug>)"/MMDDYY-"$(cat -- <file:lastname>)".yaml
 
 # Step 3: render to PDF
-~/.local/bin/rendercv render output/<company-slug>/MMDDYY-<lastname>.yaml \
-  --pdf-path MMDDYY-<lastname>.pdf \
-  --markdown-path MMDDYY-<lastname>.md \
-  --dont-generate-html --dont-generate-png
+PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py render-cv "$(cat -- <file:company_slug>)" "$(cat -- <file:cv_file_stem>)"
 ```
 
 Reference YAML: `examples/output/sample-cv-priya-anand.yaml`. Theme: `framework/cv-themes/tuck-mbb.yaml`. Source of truth for experience entries: `data/projects/*.md`.

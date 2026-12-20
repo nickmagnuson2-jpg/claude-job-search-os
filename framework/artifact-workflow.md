@@ -80,7 +80,7 @@ Written as the header of `output/<slug>/BUILD-LOG.md` (template: `framework/temp
 
 Write `output/<slug>/BUILD-LOG.md` from `framework/templates/build-log.md` and print into it: prior art (`output/<slug>/`, the contact's block in `data/networking.md`, `data/company-notes/<slug>.md`, `coaching/progress/*<slug>*`, the nearest build of the same variant), `prior_outcomes` for the variant, and the `[artifact]` ledger rows. Then fill the Phase 0 fields and save the reader's ask or the brief **verbatim** as the first file. The dossier `output/<slug>/<slug>.md` exists first (`/research-company`): `tools/check_build_log_present.py` blocks a build file without it.
 
-- SCRIPT (`tools/build_check.py --open <log>`): the log exists; the Phase 0 fields for the variant's tier are non-empty. SCRIPT (unbuilt): the brief file's own `saved:` timestamp precedes the first Entry that names a draft.
+- SCRIPT (`tools/build_check.py --open`, given the build log by file): the log exists; the Phase 0 fields for the variant's tier are non-empty. SCRIPT (unbuilt): the brief file's own `saved:` timestamp precedes the first Entry that names a draft.
 - Why: AR10 (B07:87, B04:71, B06:68), AR25 (B16:55, B14:42), AR16.
 
 ### Step 2. Inputs: real, fetched, dated, tiered, staged
@@ -124,7 +124,7 @@ Design has its own budget (D2). Render the ugly page and look at it before any c
 
 ### Step 6. Reader review, with a loop budget
 
-Run `tools/reader_review.py --gate output/<slug>/BUILD-LOG.md` on the rendered artifact; `--gate` reads `reader` and `value_item` from Phase 0 and refuses a log with either blank. Add `--protect` and `--source-dir output/<slug>/sources`. The terminal run sees only the brief and the artifact, never a claim list. Attachments go through the same review.
+Run `tools/reader_review.py --gate` on the rendered artifact, giving the build log `output/<slug>/BUILD-LOG.md` by file; `--gate` reads `reader` and `value_item` from Phase 0 and refuses a log with either blank. Add `--protect` and `--source-dir output/<slug>/sources`. The terminal run sees only the brief and the artifact, never a claim list. Attachments go through the same review.
 
 - **Open P0 = 0 is not enough to send.** Every P0 dispositioned as accepted-risk or won't-fix, and any reviewer verdict of 'do not send', needs a dated `signoff: nick YYYY-MM-DD` line a script can read; a written waiver without that line is not a sign-off. `tools/build_check.py` reports an open P0 or an undated sign-off as a failed check on the `/standup` `Builds:` line; nothing stops the send itself, so read that line before sending (B09:98, B07:95).
 - **If the review tool refuses to run** (`tools/codex_verify.py` refuses a path it cannot show the reviewer), log the refusal as an Entry; the send waits for one completed review or a user sign-off line (B13:149).

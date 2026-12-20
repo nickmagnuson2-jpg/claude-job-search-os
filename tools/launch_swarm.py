@@ -822,7 +822,7 @@ def lesson_problems(brief: Path, root: Path) -> list:
     return problems + [f"{len(rows)} lesson row(s) of {', '.join(swarms)} have no disposition ({scope}): "
             f"{first}. Dispose each: PYTHONIOENCODING=utf-8 python3 tools/swarm_lessons_write.py "
             f"dispose --swarm <S> --line <N> --session <name-ref> --disposition "
-            f"<{'|'.join(ll.DISPOSITION_KINDS)}> --detail '<rule file, reason or evidence>' "
+            f"<{'|'.join(ll.DISPOSITION_KINDS)}> --detail \"$(cat -- <file:detail>)\" "
             f"(or tools/learning_ledger.py dispose for a markdown lesson). A row that a section "
             f"of this brief fixes: add '- **{FIXES_LESSON_FIELD}:** lessons-<MMDD[x]>/lessons.jsonl:"
             f"<line>' to that section, and dispose it as fixed when the section lands"]
@@ -1419,7 +1419,7 @@ def main(argv=None) -> int:
               f"'{FIXES_LESSON_FIELD}' line); it is still undisposed. When {', '.join(ids)} lands: "
               f"PYTHONIOENCODING=utf-8 python3 tools/swarm_lessons_write.py dispose "
               f"--swarm {folder[len('lessons-'):]} --line {line} --session <name-ref> "
-              f"--disposition fixed --detail '<commit sha or quoted file line>'")
+              f"--disposition fixed --detail \"$(cat -- <file:detail>)\"")
 
     repo = a.repo.resolve()
     main_root = Path(main_checkout(repo)).resolve()   # where swarm_events writes the rows

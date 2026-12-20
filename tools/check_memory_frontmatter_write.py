@@ -72,8 +72,8 @@ HOME = os.path.expanduser("~")
 
 NAME = "check_memory_frontmatter_write"
 ROUTE = ("route: `memory_write.py set <file> key=value` for a state field, "
-         "`memory_write.py bump <file> --fire \"<what happened, YYYY-MM-DD>\"` for a fire, "
-         "or the Edit/Write tool for prose")
+         "`memory_write.py bump <file> --fire \"$(cat -- <file:fire>)\"` for a fire "
+         "(what happened, with its date), or the Edit/Write tool for prose. Each <file:NAME> is a path: write the text to a file, then use the path outside_text.py value-path prints for it.")
 
 STATE_KEYS = ("promoted", "occurrences", "reopen_gate", "reopen_at", "exit_path", "terminal",
               "last_cited", "promoted_date", "exit1_gate", "exit1_evidence", "skill_file",
@@ -171,7 +171,7 @@ def judge_text(path: Path, new: str) -> list[str]:
     before, after = _occurrences(old), _occurrences(new)
     if before is not None and after != before:
         reasons.append(f"occurrences: {before} -> {after} is a count change; record "
-                       f"a fire with `memory_write.py bump {path.name} --fire \"...\"`")
+                       f"a fire with `memory_write.py bump {path.name} --fire \"$(cat -- <file:fire>)\"`")
     reasons += mf.check_text(new, old, memory_dir=memory_dir(), repo_root=REPO_ROOT)
     return reasons
 

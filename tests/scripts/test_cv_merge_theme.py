@@ -9,6 +9,7 @@ follows a failed merge fail loudly on a missing file instead.
 from __future__ import annotations
 
 import importlib.util
+import shlex
 from pathlib import Path
 
 import pytest
@@ -77,3 +78,15 @@ def test_out_pointing_at_the_content_file_does_not_delete_the_content(files, cap
     content, theme, _ = files
     assert _load().main(["--content", str(content), "--theme", str(theme), "--out", str(content)]) == 0
     assert "Casey Doe" in content.read_text(encoding="utf-8")
+
+
+def test_the_printed_confirm_command_quotes_the_content_path(files, capsys, monkeypatch):
+    """The path holds a company name: a shell character in it must stay one argument."""
+    content, theme, out = files
+    odd = content.with_name("a b; $(id).content.yaml")
+    content.rename(odd)
+    merge = _load()
+    monkeypatch.setattr(merge, "_capture_first_draft", lambda p: "c1")
+    assert merge.main(["--content", str(odd), "--theme", str(theme), "--out", str(out)]) == 0
+    printed = capsys.readouterr().out
+    assert f"confirm c1 edited --body-file {shlex.quote(str(odd))}  (" in printed

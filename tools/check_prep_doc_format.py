@@ -77,7 +77,7 @@ def _block(lines: list[str]) -> int:
     print(
         "\nIf this block is wrong, log it now — it is the only telemetry for a false "
         "positive:\n  PYTHONIOENCODING=utf-8 python3 tools/friction_log.py append "
-        'check_prep_doc_format.py "FP: <what got wrongly blocked>"',
+        'check_prep_doc_format.py "$(cat -- <file:reason>)"\n  (<file:reason> is a path: write the reason, starting with FP:, to a file, then use the path outside_text.py value-path prints for it)',
         file=sys.stderr,
     )
     return 2
@@ -95,7 +95,8 @@ def check_content(text: str) -> list[str]:
             f"    Expected the frozen v{check_prep_doc.EXPECTED_TOOL_VERSION} format with an "
             f"`artifact=` field. Never hand-edit a stamp — regenerate it:\n"
             f"      PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --recipient "
-            f'"<name>" --artifact <token> --as-of <YYYY-MM-DD> --stamp'
+            f'"$(cat -- <file:name>)" --artifact <token> --as-of <YYYY-MM-DD> --stamp\n'
+            f"      (Each <file:NAME> is a path: write the text to a file, then use the path outside_text.py value-path prints for it.)"
         )
 
     # --- 2. proof domains, only when BOTH lines are present
@@ -110,7 +111,8 @@ def check_content(text: str) -> list[str]:
                     f"  - {slot.capitalize()} domain tag '{tag}' is not in the closed enum.\n"
                     f"    Valid tags: {', '.join(proof_domains.valid_tags())}\n"
                     f"    Resolve it: PYTHONIOENCODING=utf-8 python3 tools/proof_domains.py "
-                    f"--canonicalize '{tag}'"
+                    f'--canonicalize "$(cat -- <file:tag>)"\n'
+                    f"      (Each <file:NAME> is a path: write the text to a file, then use the path outside_text.py value-path prints for it.)"
                 )
             canon[slot] = resolved
         if canon.get("primary") and canon.get("primary") == canon.get("reserve"):

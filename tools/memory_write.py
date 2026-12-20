@@ -249,7 +249,7 @@ def plan_lesson_bumps(repo_root: Path, memory_dir: Path) -> dict:
             fire = f"{r['when']}: swarm lesson {r['ref']} names this rule (exact match)"
             plan["bump"].append(dict(item, fire=fire, command=(
                 "PYTHONIOENCODING=utf-8 python3 tools/memory_write.py bump "
-                f"{r['rule']} --fire {shlex.quote(fire)}"), **_dispose_fields(r["ref"], r["rule"])))
+                f"{shlex.quote(r['rule'])} --fire {shlex.quote(fire)}"), **_dispose_fields(r["ref"], r["rule"])))
         elif st == "recorded":
             extra = _dispose_fields(r["ref"], r["rule"])
             (plan["dispose_only"] if extra else plan["already_recorded"]).append(dict(item, **extra))

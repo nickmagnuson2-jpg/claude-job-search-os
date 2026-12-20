@@ -1038,7 +1038,7 @@ def check(repo_root: Path, changes: list[tuple[str, int, int]],
         f"Uncovered: {', '.join(missing[:6])}"
         f"{f' (+{len(missing) - 6} more)' if len(missing) > 6 else ''}\n\n"
         f"  Run one:   PYTHONIOENCODING=utf-8 python3 tools/codex_verify.py \\\n"
-        f"               --target '<what to check>' --paths {suggest}\n"
+        f"               --target \"$(cat -- <file:target>)\" --paths {suggest}\n"
         f"  Or the user waives:  CODEX_VERIFY_WAIVE='<why>' git push\n\n"
         f"A waiver is recorded and counted; /standup surfaces the running total."
         + (f"\n\nAlso: {_p0_block_text(blocking)}" if blocking else ""))
@@ -1291,7 +1291,8 @@ def _p0_block_text(blocking: list[dict]) -> str:
             f"  List:      PYTHONIOENCODING=utf-8 python3 tools/finding_write.py list "
             f"--severity P0\n"
             f"  Resolve:   PYTHONIOENCODING=utf-8 python3 tools/finding_write.py set "
-            f"<addr> --disposition fixed|rejected|parked --why '<reason>'\n"
+            f"<addr> --disposition fixed|rejected|parked --why \"$(cat -- <file:why>)\"\n"
+            f"             (Each <file:NAME> is a path: write the text to a file, then use the path outside_text.py value-path prints for it.)\n"
             f"             a park names its source fix in --why: the branch that fixes it,\n"
             f"             or the user's words when the fix is the user's call\n"
             f"  A parked P0 still blocks until the user accepts it:\n"

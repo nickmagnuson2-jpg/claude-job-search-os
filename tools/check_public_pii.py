@@ -2029,7 +2029,7 @@ def judge(content: str, public_targets: list[str], root: Path) -> None:
         "",
         "Rule: feedback_generalize_examples_in_public_artifacts. If this is a false positive",
         "(the token is genuinely generic here), log it:",
-        f"  PYTHONIOENCODING=utf-8 python3 tools/friction_log.py append check_public_pii.py \"FP: {uniq[0]}\"",
+        f"  PYTHONIOENCODING=utf-8 python3 tools/friction_log.py append check_public_pii.py \"$(cat -- <file:reason>)\"\n  (<file:reason> is a path: write the reason, starting with FP:, to a file, then use the path outside_text.py value-path prints for it)",
     ]
     print("\n".join(msg), file=sys.stderr)
     sys.exit(2)

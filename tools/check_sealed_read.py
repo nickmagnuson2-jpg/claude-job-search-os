@@ -1260,7 +1260,7 @@ def main() -> None:
         "  - rest of a call: put  export SEAL_READ_OK=1  before the reads",
         "",
         "If this block is wrong, log it:",
-        '  PYTHONIOENCODING=utf-8 python3 tools/friction_log.py append check_sealed_read.py "FP: <what>"',
+        '  PYTHONIOENCODING=utf-8 python3 tools/friction_log.py append check_sealed_read.py "$(cat -- <file:reason>)"\n  (<file:reason> is a path: write the reason, starting with FP:, to a file, then use the path outside_text.py value-path prints for it)',
     ]
     print("\n".join(msg), file=sys.stderr)
     sys.exit(2)
