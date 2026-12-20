@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""skill_cmd.py: the fixed commands skills used to run with outside text inside them.
+
+Each action is named, takes its values as arguments (a skill passes each one through the file
+form "$(cat -- <file:NAME>)"), and starts programs from a fixed argv list, never a shell.
+Every value is checked first; a bad one prints a plain message and exits 2 before any program
+starts. No action runs an arbitrary command.
+
+  repo-info O/R | repo-clone O/R | repo-clone-remove O/R   (analyze)
+  repost-check MEDIA                                       (analyze-stream)
+  ashby-posting ORG ID [form]                              (apply)
+  remote-heads | ignored PATH | grep-ref REF TEXT          (audit-pii)
+  render-cv SLUG CV_STEM | render-cv-clean SLUG            (generate-cv)
+  trim-gate TARGET [COUNT]                                 (trim-context-file)
+  reveal PATH | print PATH | pdf-text PATH [OUT]           (cover-letter, prep-interview,
+                                                            research-company, review-cv-deep)
+Exit: 0 ok, 2 a value refused, other codes come from the program that ran.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+STREAM_CACHE = Path.home() / ".cache" / "stream-analysis"
+WHISPER_MODEL = Path.home() / ".cache" / "whisper-cpp" / "ggml-large-v3-turbo.bin"
+MEMORY_TIER = Path.home() / ".claude" / "projects"
+CLONE_BASE = Path("/tmp")
+ASHBY_URL = "https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiJobPosting"
+_HEAD = "id title departmentName locationName employmentType descriptionHtml"
+_FORM = ("id title applicationForm { sections { title descriptionHtml fieldEntries "
+         "{ ... on FormFieldEntry { isRequired descriptionHtml field } } } }")
+_QUERY = ("query ApiJobPosting($organizationHostedJobsPageName: String!, $jobPostingId: String!) "
+          "{ jobPosting(organizationHostedJobsPageName: $organizationHostedJobsPageName, "
+          "jobPostingId: $jobPostingId) { %s } }")
+
+OWNER = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})"
+REPO = r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}"
+NAME = r"[A-Za-z0-9][A-Za-z0-9._-]{0,119}"
+
+
+class Refused(Exception):
+    pass
+
+
+def name(value, what, pattern=NAME):
+    if not isinstance(value, str) or value.startswith("-") or ".." in value or not re.fullmatch(pattern, value):
+        raise Refused(f"refused: {what} is not an ordinary name")
+    return value
+
+
+def owner_repo(value):
+    if not isinstance(value, str) or value.startswith("-") or value.count("/") != 1:
+        raise Refused("refused: expected OWNER/REPO")
+    o, r = value.split("/")
+    name(o, "owner", OWNER)
+    name(r, "repo", REPO)
+    return o, r
+
+
+def inside(value, roots, what, exists=True):
+    """Resolve value (links followed) and require it under one of roots."""
+    if not isinstance(value, str) or not value or value.startswith("-") or re.search(r"[\x00-\x1f$;|&<>`\\\"']", value):
+        raise Refused(f"refused: {what} is not an ordinary path")
+    p = Path(value)
+    p = (ROOT / p) if not p.is_absolute() else p
+    real = p.resolve()
+    for root in roots:
+        base = Path(root).resolve()
+        if real == base or base in real.parents:
+            if exists and not real.exists():
+                raise Refused(f"refused: {what} does not exist")
+            return real
+    raise Refused(f"refused: {what} is outside the folder this action may touch")
+
+
+def run(argv, **kw):
+    return subprocess.run(argv, stdin=subprocess.DEVNULL, **kw).returncode
+
+
+def clone_dir(o, r):
+    return CLONE_BASE / f"analyze-{o}-{r}"
+
+
+def repo_info(arg):
+    o, r = owner_repo(arg)
+    cmds = [["gh", "repo", "view", f"{o}/{r}"],
+            ["gh", "api", f"repos/{o}/{r}", "--jq", "{stars:.stargazers_count, forks:.forks_count, "
+             "open_issues:.open_issues_count, pushed:.pushed_at, archived:.archived, license:.license.spdx_id}"],
+            ["gh", "api", f"repos/{o}/{r}/git/trees/HEAD?recursive=1", "--jq", ".tree[].path"]]
+    return max(run(c) for c in cmds)
+
+
+def repo_clone(arg):
+    o, r = owner_repo(arg)
+    dest = clone_dir(o, r)
+    if dest.exists() or dest.is_symlink():
+        raise Refused(f"refused: {dest} already exists; run repo-clone-remove first")
+    code = run(["git", "clone", "--depth", "1", f"https://github.com/{o}/{r}", str(dest)])
+    print(dest)
+    return code
+
+
+def repo_clone_remove(arg):
+    o, r = owner_repo(arg)
+    dest = clone_dir(o, r)
+    if dest.is_symlink() or (dest.exists() and not dest.is_dir()):
+        raise Refused("refused: the clone folder is not a plain folder")
+    if dest.exists():
+        shutil.rmtree(dest)
+    print(f"removed {dest}")
+    return 0
+
+
+def repost_check(media):
+    src = inside(media, [STREAM_CACHE], "media")
+    if not src.is_file():
+        raise Refused("refused: media is not a file")
+    wav, stem = Path(f"{src}.head.wav"), Path(f"{src}.head")
+    code = run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-t", "120", "-i", str(src),
+                "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(wav)])
+    if code:
+        return code
+    code = run(["whisper-cli", "-m", str(WHISPER_MODEL), "-f", str(wav), "-l", "en", "-otxt",
+                "-of", str(stem), "-np"])
+    txt = Path(f"{stem}.txt")
+    if not code and txt.is_file():
+        print(txt.read_text(encoding="utf-8", errors="replace"))
+    return code
+
+
+def _post(body):
+    req = urllib.request.Request(ASHBY_URL, data=json.dumps(body).encode(),
+                                 headers={"content-type": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return resp.read().decode("utf-8", errors="replace")
+
+
+def ashby_posting(org, pid, mode=None):
+    name(org, "org")
+    name(pid, "id", r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
+    if mode not in (None, "form"):
+        raise Refused("refused: the third word, if given, is form")
+    body = {"operationName": "ApiJobPosting",
+            "variables": {"organizationHostedJobsPageName": org, "jobPostingId": pid},
+            "query": _QUERY % (_FORM if mode else _HEAD)}
+    print(_post(body))
+    return 0
+
+
+def _origin_repo():
+    out = subprocess.run(["git", "-C", str(ROOT), "remote", "get-url", "origin"], stdin=subprocess.DEVNULL,
+                         capture_output=True, text=True).stdout.strip()
+    m = re.fullmatch(rf"(?:git@github\.com:|https://github\.com/)({OWNER})/({REPO}?)(?:\.git)?", out)
+    if not m:
+        raise Refused("refused: origin is not a github.com remote")
+    return m.group(1), m.group(2)
+
+
+def remote_heads():
+    o, r = _origin_repo()
+    print("== branches ==", flush=True)
+    a = run(["gh", "api", "--paginate", f"repos/{o}/{r}/git/matching-refs/heads", "--jq",
+             '.[].ref | sub("^refs/heads/"; "")'])
+    print("== open PR heads in this repository ==", flush=True)
+    b = run(["gh", "api", "--paginate", f"repos/{o}/{r}/pulls?state=open", "--jq",
+             f'.[] | select(.head.repo.full_name == "{o}/{r}") | .head.ref'])
+    return max(a, b)
+
+
+def ignored(path):
+    p = inside(path, [ROOT], "path", exists=False)
+    return run(["git", "-C", str(ROOT), "check-ignore", "-v", "--", str(p.relative_to(ROOT.resolve()))])
+
+
+def grep_ref(ref, text):
+    if (not isinstance(ref, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}", ref)
+            or ".." in ref or "//" in ref or ref.endswith(("/", ".lock"))):
+        raise Refused("refused: ref is not an ordinary branch name")
+    if not text or text.startswith("-") or "\0" in text or len(text) > 200:
+        raise Refused("refused: text is empty, starts with a dash, or is too long")
+    return run(["git", "-C", str(ROOT), "grep", "-n", "-i", "-F", "-e", text, ref, "--"])
+
+
+def _cv_paths(slug, stem):
+    name(slug, "slug", r"[a-z0-9][a-z0-9._-]{0,99}")
+    name(stem, "cv stem")
+    folder = inside(f"output/{slug}", [ROOT / "output"], "folder")
+    if not folder.is_dir():
+        raise Refused("refused: the company folder does not exist")
+    return folder
+
+
+def _pages(pdf):
+    from pypdf import PdfReader
+    return len(PdfReader(str(pdf)).pages)
+
+
+def render_cv(slug, stem):
+    folder = _cv_paths(slug, stem)
+    yaml, pdf = folder / f"{stem}.yaml", folder / f"{stem}.pdf"
+    if not yaml.is_file():
+        raise Refused("refused: the CV yaml does not exist")
+    pdf.unlink(missing_ok=True)  # a failed render must not leave the last PDF behind
+    exe = shutil.which("rendercv") or str(Path.home() / ".local" / "bin" / "rendercv")
+    code = run([exe, "render", str(yaml), "--pdf-path", f"{stem}.pdf", "--markdown-path", f"{stem}.md",
+                "--output-folder", "rendercv_output", "--dont-generate-html"])
+    if not pdf.is_file():
+        print("PAGES: none (no PDF was written)")
+        return code or 1
+    print(f"PAGES: {_pages(pdf)}")
+    return code
+
+
+def render_cv_clean(slug):
+    name(slug, "slug", r"[a-z0-9][a-z0-9._-]{0,99}")
+    target = inside(f"output/{slug}/rendercv_output", [ROOT / "output"], "folder", exists=False)
+    if target.exists() and (not target.is_dir() or target.parent.parent != (ROOT / "output").resolve()):
+        raise Refused("refused: not the rendercv_output folder of a company folder")
+    if target.exists():
+        shutil.rmtree(target)
+    print(f"removed {target}")
+    return 0
+
+
+def trim_gate(target, count=None):
+    t = inside(target, [ROOT, MEMORY_TIER], "target")
+    argv = ["bash", str(ROOT / "tools" / "trim_context_gate.sh"), str(t)]
+    if count is not None:
+        if not re.fullmatch(r"[0-9]{1,6}", count):
+            raise Refused("refused: count is not a number")
+        argv.append(count)
+    return run(argv, cwd=ROOT)
+
+
+def _output_file(path):
+    p = inside(path, [ROOT / "output"], "path")
+    if not p.is_file():
+        raise Refused("refused: path is not a file")
+    return p
+
+
+def reveal(path):
+    return run(["open", "-R", str(_output_file(path))])
+
+
+def print_file(path):
+    return run(["lpr", str(_output_file(path))])
+
+
+def pdf_text(path, out=None):
+    p = _output_file(path)
+    if p.suffix.lower() != ".pdf":
+        raise Refused("refused: path is not a PDF")
+    if out is None:
+        return run(["pdftotext", "-layout", str(p), "-"])
+    o = Path(out)
+    if not o.is_absolute() or not out.endswith("-shipped.txt") or out.startswith("-"):
+        raise Refused("refused: the text file must be an absolute path ending in -shipped.txt")
+    real = o.parent.resolve() / o.name
+    temps = {Path(tempfile.gettempdir()).resolve(), Path("/tmp").resolve()}
+    if not o.parent.is_dir() or not any(t in real.parents for t in temps) or real.is_symlink():
+        raise Refused("refused: the text file must sit in an existing scratch folder under the temp folder")
+    return run(["pdftotext", "-layout", str(p), str(real)])
+
+
+ACTIONS = {"repo-info": (repo_info, 1, 1), "repo-clone": (repo_clone, 1, 1),
+           "repo-clone-remove": (repo_clone_remove, 1, 1), "repost-check": (repost_check, 1, 1),
+           "ashby-posting": (ashby_posting, 2, 3), "remote-heads": (remote_heads, 0, 0),
+           "ignored": (ignored, 1, 1), "grep-ref": (grep_ref, 2, 2), "render-cv": (render_cv, 2, 2),
+           "render-cv-clean": (render_cv_clean, 1, 1), "trim-gate": (trim_gate, 1, 2),
+           "reveal": (reveal, 1, 1), "print": (print_file, 1, 1), "pdf-text": (pdf_text, 1, 2)}
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv or argv[0] not in ACTIONS:
+        print("usage: skill_cmd.py ACTION [VALUE...]; actions: " + ", ".join(ACTIONS), file=sys.stderr)
+        return 2
+    fn, lo, hi = ACTIONS[argv[0]]
+    if not lo <= len(argv) - 1 <= hi:
+        print(f"refused: {argv[0]} takes {lo}-{hi} values", file=sys.stderr)
+        return 2
+    try:
+        return fn(*argv[1:])
+    except Refused as e:
+        print(e, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

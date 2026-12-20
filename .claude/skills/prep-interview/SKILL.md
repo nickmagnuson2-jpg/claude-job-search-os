@@ -3,7 +3,7 @@ name: prep-interview
 description: One-command interview prep package — question mapping, company context digest, and tactics/logistics — saved as a single output document
 argument-hint: <company> [role] [context]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Glob(output/**), Glob(coaching/**), Write(output/**), Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py add:*), Bash(python3 tools/pipe_write.py:*), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(ls:*), Skill(granola-pull), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/check_prep_doc.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/md_to_pdf_doc.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py:*)
+allowed-tools: Read(*), Glob(data/*), Glob(output/**), Glob(coaching/**), Write(output/**), Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py add:*), Bash(python3 tools/pipe_write.py:*), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(ls:*), Skill(granola-pull), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/check_prep_doc.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/md_to_pdf_doc.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py:*)
 ---
 
 # Prep Interview — One-Command Interview Prep Package
@@ -578,9 +578,9 @@ This produces `output/<company-slug>/MMDDYY-prep.pdf` (weasyprint, Georgia, mult
 
 Then offer print:
 
-> Generated `output/<company-slug>/MMDDYY-prep.pdf`. Open it and print it from your PDF viewer to the default printer (recommended for high-stakes calls).
+> Generated `output/<company-slug>/MMDDYY-prep.pdf`. Say yes and I will send it to the default printer (recommended for high-stakes calls).
 
-Do NOT auto-print without the user's confirmation. The offer is the closing beat.
+Do NOT auto-print without the user's confirmation. The offer is the closing beat. On a yes: `PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py print "$(cat -- <file:pdf_path>)"` (the `pdf_path` file holds `output/<company-slug>/MMDDYY-prep.pdf`; it runs `lpr`).
 
 ### Step 7: Add Debrief To-Do
 

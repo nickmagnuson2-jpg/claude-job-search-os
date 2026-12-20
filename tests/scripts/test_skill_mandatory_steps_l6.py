@@ -106,7 +106,7 @@ def test_sm19_supplied_facts_are_tagged_and_not_counted():
 def test_sm21_scan_contacts_writes_options_to_the_company_note():
     text = _skill("scan-contacts")
     step = _between(text, "### Step 6: Record the options in the company note", "### Step 7:")
-    assert "act_apply.py --repo-root . company-note-add <slug>" in step
+    assert 'act_apply.py --repo-root . company-note-add "$(cat -- <file:slug>)"' in step
     assert "Never offer to add scan results to `data/networking.md`" in step
     assert "Add any of these to data/networking.md" not in text
     assert "Write(data/networking.md)" not in text.split("---", 2)[1]
@@ -117,7 +117,7 @@ def test_sm21_scan_contacts_writes_options_to_the_company_note():
 def test_sm22_scan_jobs_checks_networking_and_outreach_log_before_output():
     text = _skill("scan-jobs")
     step = _between(text, "### Step 6b: Check outreach already in flight (mandatory", "### Step 7: Output")
-    assert '/usr/bin/grep -i "<Company>" data/networking.md data/outreach-log.md' in step
+    assert "naming `data/networking.md` and `data/outreach-log.md` as the paths" in step
     assert "never from recall" in step
     assert "Bash(/usr/bin/grep -i:*)" in text.split("---", 2)[1]
 
@@ -164,7 +164,7 @@ def test_sm20_reviewers_read_the_pdftotext_of_the_shipped_pdf():
     step3 = _between(_skill("review-cv-deep"), "### Step 3: Launch Six Parallel Reviews", "#### Perspective 1:")
     rule = step3.index("**Review the shipped CV, not the export (mandatory, SM-20).**")
     assert rule < step3.index("**Context strategy")
-    assert "pdftotext -layout <cv>.pdf" in step3
+    assert "pdftotext -layout" in step3
     assert "pypdf" in step3
     assert "the extracted shipped text from the step above" in step3
 
@@ -183,7 +183,7 @@ def test_sm16_process_lines_reach_the_agent_prompts():
 # --- Codex review 7 F2-F4: each new step's command is pre-approved in its skill ---
 
 STEP_PERMISSIONS = [
-    ("prep-interview", "`ls data/voice-corpus/granola/*<slug>*.md`", "Bash(ls:*)"),
+    ("prep-interview", "the Glob tool on `data/voice-corpus/granola/*<slug>*.md`", "Glob(data/*)"),
     ("prep-interview", "pull it with `/granola-pull`", "Skill(granola-pull)"),
     ("research-company", "**Any other board (SM-18):** `curl`", "Bash(curl:*)"),
     ("research-company", "python3 tools/ats_board.py ashby", "Bash(PYTHONIOENCODING=utf-8 python3 tools/ats_board.py:*)"),
@@ -237,11 +237,11 @@ def test_prep_interview_never_writes_todos_by_hand():
 
 def test_prep_interview_todo_due_is_a_date_not_a_sentence():
     text = _skill("prep-interview")
-    assert '"<YYYY-MM-DD>"' in text
+    assert "holds the interview date as `YYYY-MM-DD` when it is known" in text
     assert "<interview date if known, otherwise today>" not in text
-    assert "never pass the placeholder or a sentence" in text
+    assert "never put a placeholder or a sentence in the date file" in text
     assert "otherwise today's date" not in text
-    assert "pass `--`" in text
+    assert "with no interview date it holds `--`" in text
 
 
 def test_checkout_gmail_failure_is_not_no_reply():

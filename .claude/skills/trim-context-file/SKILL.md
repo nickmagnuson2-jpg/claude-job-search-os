@@ -3,7 +3,7 @@ name: trim-context-file
 description: Shrink an always-loaded context file (CLAUDE.md, MEMORY.md, a large SKILL.md) by moving reference-shaped sections out to on-demand docs and leaving a router pointer behind. Measures first, proposes KEEP/MOVE per section, never deletes, never acts without approval.
 argument-hint: <path> (defaults to CLAUDE.md)
 user-invocable: true  # RE-ENABLED 2026-08-11 after the capabilities landed and were mutation-verified. See Step 0.
-allowed-tools: Bash(bash tools/trim_context_gate.sh:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/context_file_audit.py:*), Bash(grep:*), Bash(wc:*), Bash(ls:*), Read(*), Write(*), Edit(*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*), Grep(.claude/skills/*), Grep(docs/*), Grep(framework/*), Grep(tools/*)
+allowed-tools: Bash(PYTHONIOENCODING=utf-8 python3 tools/context_file_audit.py:*), Bash(grep:*), Bash(wc:*), Bash(ls:*), Read(*), Write(*), Edit(*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*), Grep(.claude/skills/*), Grep(docs/*), Grep(framework/*), Grep(tools/*), Bash(PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py:*)
 ---
 
 # Trim Context File
@@ -15,7 +15,7 @@ Values reach commands only by file: write each value to a file with the Write to
 **Run this before touching the target file. If it aborts, stop — do not edit anything.**
 
 ```bash
-bash tools/trim_context_gate.sh <target> [approved_block_count]
+PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py trim-gate "$(cat -- <file:target_path>)" ["$(cat -- <file:approved_block_count>)"]
 ```
 
 It exits 0 only when all of the following hold, each exercised against the real target:

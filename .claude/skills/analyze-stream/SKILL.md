@@ -42,9 +42,9 @@ PYTHONIOENCODING=utf-8 python3 tools/stream_pipeline.py acquire "$(cat -- <file:
 ```
 **Repost check (Step 0 item 5 only), before `transcribe`.** No subcommand transcribes a clip, so cut the first two minutes of the `media` file that `acquire` prints and run Whisper on that alone:
 ```bash
-ffmpeg -hide_banner -loglevel error -y -t 120 -i "<media>" -ar 16000 -ac 1 -c:a pcm_s16le "<media>.head.wav"
-whisper-cli -m ~/.cache/whisper-cpp/ggml-large-v3-turbo.bin -f "<media>.head.wav" -l en -otxt -of "<media>.head" -np
+PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py repost-check "$(cat -- <file:media>)"
 ```
+The `media` file holds the `media` path `acquire` printed (it must sit under `~/.cache/stream-analysis/`). The action runs `ffmpeg` on the first 120 seconds, runs `whisper-cli` with `ggml-large-v3-turbo.bin` on that clip, and prints the text (also saved as `<media>.head.txt`).
 Match one distinctive line from `<media>.head.txt` against the original's official captions and report the match to the user. If nothing matches, or it matches a different talk than the post claims, stop here.
 ```bash
 PYTHONIOENCODING=utf-8 python3 tools/stream_pipeline.py transcribe --slug "$(cat -- <file:slug>)" --date "$(cat -- <file:date>)"

@@ -55,36 +55,6 @@ ALLOW = [
     ("checkout", "<yesterday>", "git log --since", "date the skill computes from today"),
 ]
 
-# Commands that still hold outside text because no tools/ script takes the value as an argument
-# and no Claude tool does the job. Each row is a case for the org: the reason names the smallest
-# fix. Delete a row when the fix lands; the stale-row test then keeps the table honest.
-PENDING = [
-    ("analyze", "<owner>", "gh ", "no tools/ script wraps gh repo view / gh api; fix: tools/repo_probe.py OWNER REPO (file form)"),
-    ("analyze", "<repo>", "gh ", "same as above"),
-    ("analyze", "<owner>", "git clone", "no tools/ script clones a repo; fix: the same script with a clone subcommand into a folder it names"),
-    ("analyze", "<repo>", "git clone", "same as above"),
-    ("analyze", "<slug>", "git clone", "same as above; the script also removes the clone, so the rm -rf line goes"),
-    ("analyze", "<slug>", "rm -rf /tmp/analyze-", "same as above"),
-    ("analyze-stream", "<media>", "ffmpeg", "no stream_pipeline.py subcommand cuts a clip; fix: a repost-check subcommand that cuts and transcribes the first two minutes"),
-    ("analyze-stream", "<media>", "whisper-cli", "same as above"),
-    ("apply", "<org>", "-d '{", "no tools/ script fetches one Ashby posting; fix: ats_board.py ashby posting ORG ID, or a sibling script"),
-    ("apply", "<id>", "-d '{", "same as above"),
-    ("audit-pii", "<owner>", "gh api", "owner and repo are this repo's own remote; fix: a no-argument tools/ script that reads the remote and lists branches and PR heads"),
-    ("audit-pii", "<repo>", "gh api", "same as above"),
-    ("audit-pii", "<path>", "git check-ignore", "no tools/ script answers 'is this path ignored'; fix: sweep.py or a small script taking the path by file"),
-    ("generate-cv", "<company-slug>", "rm -f output/", "no tools/ script deletes a generated PDF; fix: tools/render_cv.py YAML_PATH (file form) that deletes, renders, counts pages and cleans up"),
-    ("generate-cv", "<cv_stem>", "rm -f output/", "same as above"),
-    ("generate-cv", "<company-slug>", "rendercv render", "same as above"),
-    ("generate-cv", "<cv_stem>", "rendercv render", "same as above"),
-    ("generate-cv", "<cv_stem>", "--pdf-path", "same as above"),
-    ("generate-cv", "<cv_stem>", "--markdown-path", "same as above"),
-    ("generate-cv", "<company-slug>", "PdfReader", "same as above (page count)"),
-    ("generate-cv", "<cv_stem>", "PdfReader", "same as above (page count)"),
-    ("generate-cv", "<company-slug>", "rm -rf output/", "same as above (cleanup)"),
-    ("trim-context-file", "<target>", "trim_context_gate.sh", "a .sh script cannot take the file form; fix: a tools/ .py wrapper or a Python port of the gate"),
-]
-
-
 def _first_word(command):
     words = command.split()
     while words and (re.fullmatch(r"[A-Za-z_]\w*=\S*", words[0]) or words[0] == "$"):
@@ -113,7 +83,7 @@ def command_slots(text):
 
 def _allowed(skill, slot):
     return any(r[0] == skill and r[1] == slot.placeholder and r[2] in slot.command
-               for r in ALLOW + PENDING)
+               for r in ALLOW)
 
 
 def violations(skill, text):
@@ -134,7 +104,7 @@ def test_no_command_holds_outside_text_directly(path):
 def test_every_allow_row_still_matches_a_command():
     texts = {}
     stale = []
-    for skill, blank, needle, reason in ALLOW + PENDING:
+    for skill, blank, needle, reason in ALLOW:
         assert reason.strip(), f"allow row {(skill, blank, needle)} has no reason"
         if skill not in texts:
             texts[skill] = "\n".join(p.read_text(encoding="utf-8")

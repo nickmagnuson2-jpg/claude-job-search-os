@@ -77,16 +77,19 @@ Build the factual layer before any synthesis. Every later claim must trace to it
 *Repo (adaptive depth):*
 - **Pass 1 (always, cheap):** README + metadata via `gh`:
   ```bash
-  gh repo view <owner>/<repo>
-  gh api repos/<owner>/<repo> --jq '{stars:.stargazers_count, forks:.forks_count, open_issues:.open_issues_count, pushed:.pushed_at, archived:.archived, license:.license.spdx_id}'
-  gh api repos/<owner>/<repo>/git/trees/HEAD?recursive=1 --jq '.tree[].path'
+  PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py repo-info "$(cat -- <file:owner_repo>)"
   ```
-  This alone answers most relevance calls.
+  The `owner_repo` file holds `OWNER/REPO`. The action runs `gh repo view`, then `gh api` for stars, forks, open issues, last push, archived and license, then `gh api` for the file tree of HEAD. This alone answers most relevance calls.
 - **Pass 2 (only if Pass 1 clears the bar):** shallow-clone and read the load-bearing code:
   ```bash
-  git clone --depth 1 https://github.com/<owner>/<repo> /tmp/analyze-<slug> 2>&1 | tail -2
+  PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py repo-clone "$(cat -- <file:owner_repo>)"
   ```
-  Read entry points, core modules, tests. For a large repo, dispatch an `Explore` subagent (Task tool) to read the code so it does not flood the main context; ask it for the architecture, how it actually works, and adoption cost. **Delete the temp clone when done** (`rm -rf /tmp/analyze-<slug>`).
+  It runs `git clone --depth 1 https://github.com/OWNER/REPO` into `/tmp/analyze-OWNER-REPO` and prints that folder.
+  Read entry points, core modules, tests. For a large repo, dispatch an `Explore` subagent (Task tool) to read the code so it does not flood the main context; ask it for the architecture, how it actually works, and adoption cost. **Delete the temp clone when done:**
+  ```bash
+  PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py repo-clone-remove "$(cat -- <file:owner_repo>)"
+  ```
+  It removes only that clone folder.
 - If Pass 1 already showed the repo is irrelevant/abandoned/low-maturity, STOP - do not clone (this is the triage bail for repos).
 
 *Article:* `mcp__exa__web_fetch_exa`; capture the core claim and any evidence. An `x_post` is NOT fetched here: it already has its text from `tools/fetch_x_source.py` (Step 1).

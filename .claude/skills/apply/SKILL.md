@@ -3,7 +3,7 @@ name: apply
 description: Research a role end to end and produce the outreach that actually gets sent - dossier, then the people, then a cold-outreach brief for the hiring manager, then a CV seeded with all of it. Cover letter only when the application demands one.
 argument-hint: "<job-url-or-jd> [context] [--cover-letter] [--no-deep-review] [--skip-research]"
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Glob(framework/*), Glob(plugins/*), Write(output/**), Bash(PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py:*), Bash(curl -s https://jobs.ashbyhq.com/api/non-user-graphql*), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/warm_path.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py:*), mcp__claude_ai_Clay__run_subroutine_direct, mcp__claude_ai_Clay__get-task-context
+allowed-tools: Read(*), Glob(data/*), Glob(framework/*), Glob(plugins/*), Write(output/**), Bash(PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py:*), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/warm_path.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py:*), mcp__claude_ai_Clay__run_subroutine_direct, mcp__claude_ai_Clay__get-task-context, Bash(PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py:*)
 ---
 
 # Apply — Research First, Outreach Second, CV Last
@@ -66,10 +66,9 @@ Exit 0: continue. Exit 2: stop, show the user the `message` field of its JSON, a
 2. If the first remaining token is a URL, fetch it. **Ashby, Greenhouse and Lever postings are
    JavaScript-rendered and WebFetch returns a shell.** For Ashby, hit the GraphQL API directly:
    ```bash
-   curl -s "https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiJobPosting" -H 'content-type: application/json' \
-     -d '{"operationName":"ApiJobPosting","variables":{"organizationHostedJobsPageName":"<org>","jobPostingId":"<id>"},"query":"query ApiJobPosting($organizationHostedJobsPageName: String!, $jobPostingId: String!) { jobPosting(organizationHostedJobsPageName: $organizationHostedJobsPageName, jobPostingId: $jobPostingId) { id title departmentName locationName employmentType descriptionHtml } }"}'
+   PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py ashby-posting "$(cat -- <file:org>)" "$(cat -- <file:id>)"
    ```
-   Both values come from the posting URL. Strip the HTML. If the fetch fails, ask for a paste; do not
+   Both values come from the posting URL (`org` and `id` files). The action posts the same `ApiJobPosting` query (id, title, department, location, employment type, description) to that endpoint. Strip the HTML. If the fetch fails, ask for a paste; do not
    reconstruct a JD from the URL slug.
 3. Derive the company slug and role slug. Record the **department** (it tells you which org the seat sits in,
    which matters for Step 3).
@@ -225,11 +224,10 @@ sheet names belong to the delegate.
 (added 2026-09-23, verified live):
 
 ```bash
-curl -s "https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiJobPosting" -H 'content-type: application/json' \
-  -d '{"operationName":"ApiJobPosting","variables":{"organizationHostedJobsPageName":"<org>","jobPostingId":"<id>"},"query":"query ApiJobPosting($organizationHostedJobsPageName: String!, $jobPostingId: String!) { jobPosting(organizationHostedJobsPageName: $organizationHostedJobsPageName, jobPostingId: $jobPostingId) { id title applicationForm { sections { title descriptionHtml fieldEntries { ... on FormFieldEntry { isRequired descriptionHtml field } } } } } }"}'
+PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py ashby-posting "$(cat -- <file:org>)" "$(cat -- <file:id>)" form
 ```
 
-Each field carries `isRequired`, a `type` (String, Email, ValueSelect, Location, Boolean, File, Url, LongText)
+The `org` and `id` files hold the same two values as in Step 1; the trailing word `form` makes the action post the application-form query instead. Each field carries `isRequired`, a `type` (String, Email, ValueSelect, Location, Boolean, File, Url, LongText)
 and, for selects, its `selectableValues`. Fill factual fields from `data/profile.md`. **Never infer pronouns;
 ask.** Draft LongText answers per `framework/application-workflow.md` § Application Answers (150-170 words,
 hard-filter gate, no volunteered disqualifiers) and save everything, with a provenance note per answer, to

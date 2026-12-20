@@ -3,7 +3,7 @@ name: audit-pii
 description: Pre-commit PII gate for the public repo. Regenerates the denylist, runs the deterministic scan over changed public files, then dispatches a fresh subagent for a semantic PII pass that catches real names/companies/emails the denylist misses. Run before committing or pushing public artifacts (tests, skills, framework, docs, tool code).
 argument-hint: "(no args — scans staged + unstaged changes to public files)"
 user-invocable: true
-allowed-tools: Read(*), Glob(*), Grep(*), Bash(PYTHONIOENCODING=utf-8 python3 tools/gen_pii_denylist.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/check_public_pii.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/sweep.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/scan_commit_messages.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/phrase_overlap.py:*), Bash(git status:*), Bash(git diff:*), Bash(git ls-files:*), Bash(git check-ignore:*), Task, Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
+allowed-tools: Read(*), Glob(*), Grep(*), Bash(PYTHONIOENCODING=utf-8 python3 tools/gen_pii_denylist.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/check_public_pii.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/sweep.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/scan_commit_messages.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/phrase_overlap.py:*), Bash(git status:*), Bash(git diff:*), Bash(git ls-files:*), Task, Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py:*)
 ---
 
 # Audit PII — Pre-Commit Public-Repo Leak Gate
@@ -56,8 +56,7 @@ is SSH through a Touch ID key, so it raises a prompt the user did not start (fir
 `memory/feedback_no_network_git_without_checking_touch_id_rule.md`).
 
 ```bash
-gh api --paginate repos/<owner>/<repo>/git/matching-refs/heads --jq '.[].ref | sub("^refs/heads/"; "")'
-gh api --paginate 'repos/<owner>/<repo>/pulls?state=open' --jq '.[] | select(.head.repo.full_name == "<owner>/<repo>") | .head.ref'
+PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py remote-heads
 ```
 
 The first lists every branch by bare name; the second (paged, hence `--paginate`) lists the branches in THIS repository that have an open PR (a fork's PR
@@ -82,7 +81,7 @@ The routine Step 1 scope (changed/staged files in the working tree) is correct f
 Before any such operation, sweep three axes (not just the file you edited):
 
 1. **All tracked files, not just changed ones:** `PYTHONIOENCODING=utf-8 python3 tools/sweep.py --pattern "$(cat -- <file:token>)" -i --public` across every file git does not ignore, for each denylist token (the token goes in the `token` file) and any newly-known real entity.
-2. **Git history, not just the working tree:** `PYTHONIOENCODING=utf-8 python3 tools/sweep.py --pattern "$(cat -- <file:token>)" -i --public --history`, which also lists every commit on any ref, remote branches included, that added or removed the token (it replaces a `git grep` over `git rev-list --all`, which has silently returned empty before when its list was pre-expanded).
+2. **Git history, not just the working tree:** `PYTHONIOENCODING=utf-8 python3 tools/sweep.py --pattern "$(cat -- <file:token>)" -i --public --history`, which also lists every commit on any ref, remote branches included, that added or removed the token (it replaces a `git grep` over `git rev-list --all`, which has silently returned empty before when its list was pre-expanded). **And the content of each remote branch**, which the commit list does not show: for each branch name `remote-heads` printed, `PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py grep-ref "$(cat -- <file:ref>)" "$(cat -- <file:token>)"` (the `ref` file holds `origin/BRANCH`, the `token` file the token; case-insensitive, fixed-string, with line numbers).
 3. **Contextual variants, not just exact tokens:** quoted strings, path-embedded fragments (e.g. `<topic>-<name>-transcript.md`), case variants. For short single-word company/person tokens that could also appear as a substring of an unrelated common word, use word-boundary matching (the `sweep.py` default; `--substring` is the opt-in) rather than plain substring — plain substring produces false positives that both cause false alarms and can corrupt unrelated content if fed into a `--replace-text` scrub.
 
 Surface every hit and triage by hand for a small set. Do not report "clean" from a changed-files-only scan when the operation touches the full history/tree.
@@ -108,7 +107,7 @@ git status --porcelain
 ```
 
 For each changed/untracked path, keep it if:
-- `git check-ignore -q <path>` returns non-zero (NOT ignored).
+- `PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py ignored "$(cat -- <file:path>)"` exits non-zero (NOT ignored; the `path` file holds the path, which must be inside this repo; it prints the matching ignore rule when ignored).
 
 **That single condition IS the definition of a public artifact.** Anything git does not
 ignore reaches the public remote on the next `git add -A`. `tests/`, `.claude/skills/`,
@@ -282,12 +281,12 @@ and that half was missing until 2026-08-14.
    `example.com` addresses is the placeholder persona, not a leak. **Cross-check first names against
    the FULL denylist entry** — a first-name collision with a real contact is not a leak.
 3. **Establish exposure state, because it sets the remediation, not just the urgency.** Run
-   `PYTHONIOENCODING=utf-8 python3 tools/sweep.py --pattern "$(cat -- <file:token>)" --public --history` (the history list covers every ref, `origin/main` included). *Already on the public remote* and
+   `PYTHONIOENCODING=utf-8 python3 tools/sweep.py --pattern "$(cat -- <file:token>)" --public --history` (the history list covers every ref, `origin/main` included) and `PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py grep-ref "$(cat -- <file:ref>)" "$(cat -- <file:token>)"` with `origin/main` in the `ref` file (the content of `origin/main` now). *Already on the public remote* and
    *staged for the next commit* are different problems: the first is a history question, the second a
    working-tree scrub. Do not report the second as the first, or the reverse.
 4. **Check whether the finding's evidence is itself public.** A date or oblique reference that
    resolves to a company only via a gitignored tree (`coaching/`, `data/`, `output/`) is not
-   walkable by a public reader. Verify with `git check-ignore -v <path>` and
+   walkable by a public reader. Verify with `PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py ignored "$(cat -- <file:path>)"` and
    `git ls-tree -r origin/main --name-only`.
 
 **Assign your own SCRUB/AMBIGUOUS/CLEAR verdict.** The subagent's is an input. It has been wrong in
@@ -296,7 +295,7 @@ placeholder that collided with a real first name (2026-08-14).
 
 **3b — Merge and present.** Merge deterministic hits (Step 1) with your *verified* SCRUB + AMBIGUOUS
 findings. De-duplicate by (file, text). Also list every KEEP-because-public token: a token the
-subagent or you kept because it is already on origin/main (checked with `PYTHONIOENCODING=utf-8 python3 tools/sweep.py --pattern "$(cat -- <file:token>)" --history` in 3a). Each one becomes a `--keep-public FILE:TOKEN` argument in Step 3c, so list
+subagent or you kept because it is already on origin/main (checked in 3a with `PYTHONIOENCODING=utf-8 python3 tools/sweep.py --pattern "$(cat -- <file:token>)" --history` and `PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py grep-ref "$(cat -- <file:ref>)" "$(cat -- <file:token>)"` with `origin/main` in the `ref` file). Each one becomes a `--keep-public FILE:TOKEN` argument in Step 3c, so list
 them under their file with that exact FILE:TOKEN. A KEEP for any other reason (a public employer,
 a placeholder) is not listed. Present grouped by file:
 
