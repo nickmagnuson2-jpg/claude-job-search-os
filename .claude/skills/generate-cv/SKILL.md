@@ -408,7 +408,7 @@ the decisions instead of the artifact.
 
 ### Suggested Next Step
 - Review output: `/review-cv output/<company-slug>/MMDDYY-<cv_stem>.md`
-- Open the printable PDF: `open output/<company-slug>/MMDDYY-<cv_stem>.pdf`
+- On the user's yes, reveal the printable PDF in Finder: `PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py reveal "$(cat -- <file:pdf_path>)"` (the `pdf_path` file holds `output/<company-slug>/MMDDYY-<cv_stem>.pdf`)
 - When ready to apply: `/pipe update "[Company]" Applied`
 - Before interview: `/prep-interview "[Company]"`
 ```

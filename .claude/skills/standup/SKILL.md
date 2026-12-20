@@ -866,7 +866,7 @@ should interrupt the day:]
 
 A thread Nick says is resolved (no reply coming, or the loop closed elsewhere) leaves this list
 when its row is marked `Closed`, the terminal status (2026-10-29, todo #120). Only on his word:
-`PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --recipient "<name>" --set-status --date <YYYY-MM-DD> --status Closed`.
+`PYTHONIOENCODING=utf-8 python3 tools/outreach_status.py --recipient "$(cat -- <file:recipient>)" --set-status --date <today> --status Closed` (the recipient's name goes in the `recipient` file).
 
 ---
 
@@ -890,8 +890,8 @@ source, not a late one:]
 > so this lead source is silently retired. Recreate it before anything else in this section.
 
 [For each source where `is_due` is true and `retired` is false:]
-- **[label]** — due [due][, N days overdue]. Checked it? → `tools/source_check.py mark <id> --none`
-  (or `--found "<what turned up>"`).
+- **[label]** — due [due][, N days overdue]. Checked it? → `PYTHONIOENCODING=utf-8 python3 tools/source_check.py mark <id> --none`
+  (or `PYTHONIOENCODING=utf-8 python3 tools/source_check.py mark <id> --found "$(cat -- <file:found>)"`, what turned up in the `found` file).
 
 (A retired source also carries `is_due: true`; the `retired` check above is what keeps it from
 rendering twice.)

@@ -152,8 +152,9 @@ Then read `data/job-todos.md` (it may have been updated by the sync) along with 
    - **Due** (optional, default: none) — date in YYYY-MM-DD format
 2. Run the write script (substitute extracted values; use a bare `-` for any omitted priority/due/notes):
    ```bash
-   PYTHONIOENCODING=utf-8 python3 tools/todo_write.py add "TASK" "PRIORITY" "DUE" "-"
+   PYTHONIOENCODING=utf-8 python3 tools/todo_write.py add "$(cat -- <file:task>)" "PRIORITY" "$(cat -- <file:due>)" "-"
    ```
+   The `task` file holds the task text and the `due` file holds the due date as `YYYY-MM-DD` (or a bare `-` when there is none). `PRIORITY` is `High`, `Med` or `Low`, written in place.
    Use a bare `-` (single dash) as the placeholder for any omitted argument — NOT `--` (a `--`-prefixed token reads as a kwarg flag) and NOT `--flag` names. `todo_write.py` is positional-only. You may also simply omit trailing optional args.
 3. Parse JSON result:
    - If `status: error`, show the message and stop.
@@ -170,8 +171,9 @@ Then read `data/job-todos.md` (it may have been updated by the sync) along with 
 1. Extract the task fragment from `$ARGUMENTS`.
 2. Run the write script:
    ```bash
-   PYTHONIOENCODING=utf-8 python3 tools/todo_write.py done "FRAGMENT"
+   PYTHONIOENCODING=utf-8 python3 tools/todo_write.py done "$(cat -- <file:fragment>)"
    ```
+   The `fragment` file holds the task fragment.
 3. Parse JSON result:
    - If `status: error` and message mentions "Multiple matches", show the listed options and ask the user to be more specific. Stop.
    - If `status: error` and message mentions "No task found", show the error and stop.
