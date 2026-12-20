@@ -1486,7 +1486,7 @@ def main() -> None:
             f"Unknown flag(s): {', '.join(unknown_flags)}. "
             "todo_write.py is positional-only — pass bare values, not --flag names "
             "(except `list`, which takes --status/--grep). "
-            "Put text in by file: \"$(cat -- <file:task>)\" with the path outside_text.py value-path prints. "
+            "Put every TASK, NOTES, FRAGMENT and SUBSTRING in by file: \"$(cat -- <file:text>)\" with the path outside_text.py value-path prints. "
             "Usage: add TASK [PRIORITY] [DUE] [NOTES]  |  "
             "update FRAGMENT [--task|--priority|--due|--notes|--notes-append|--notes-prepend] X  |  "
             "done FRAGMENT  |  rotate FRAGMENT --due D [...]  |  withdraw FRAGMENT  |  supersede PREFIX  |  clear  |  sync  |  "
