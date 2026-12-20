@@ -228,6 +228,47 @@ def test_clone_remove_refuses_a_link_and_keeps_its_target(env):
     assert (outside / "f").exists()
 
 
+# ---- inbox-remove deletes one ordinary file directly in inbox/ ----
+
+@pytest.fixture
+def inbox(env):
+    box = env.root / "inbox"
+    (box / "sub").mkdir(parents=True)
+    for f in (box / "keep.md", box / "README.md", box / "sub" / "deep.md", env.root / "outside.md"):
+        f.write_text("x")
+    (box / "link.md").symlink_to(env.root / "outside.md")
+    return box
+
+
+def _files(env):
+    return sorted(str(p.relative_to(env.root)) for p in env.root.rglob("*") if p.is_file())
+
+
+@pytest.mark.parametrize("value", ["note.md", "-rf", "a b.md", "$(id).md", "`id`;x.md", "*"])
+def test_inbox_remove_deletes_that_file_only(env, inbox, value):
+    before = _files(env)
+    (inbox / value).write_text("x")
+    assert skill_cmd.main(["inbox-remove", value]) == 0
+    assert _files(env) == before and env.calls() == []
+
+
+@pytest.mark.parametrize("value", ["", ".", "..", "sub", "sub/deep.md", "../outside.md", "README.md", "readme.md",
+                                   "link.md", "missing.md", "*", "a\0b"])
+def test_inbox_remove_refuses_everything_else(env, inbox, value):
+    before = _files(env)
+    refused(env, "inbox-remove", value)
+    assert _files(env) == before
+
+
+def test_inbox_remove_refuses_when_inbox_is_a_link(env):
+    real = env.tmp / "elsewhere"
+    real.mkdir()
+    (real / "note.md").write_text("x")
+    (env.root / "inbox").symlink_to(real)
+    refused(env, "inbox-remove", "note.md")
+    assert (real / "note.md").exists()
+
+
 def test_clone_refuses_an_existing_folder(env):
     (env.tmp / "clones" / "analyze-acme-org-widgets").mkdir()
     refused(env, "repo-clone", "acme-org/widgets")

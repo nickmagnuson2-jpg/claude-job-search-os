@@ -651,9 +651,9 @@ def test_every_heredoc_allow_row_still_matches():
 #
 # An argument of a command is allowed when it is:
 #   1. the file form alone, or joined to fixed path text around it;
-#   2. a flag name, the program or script path, a subcommand word (a plain lower-case word, among
-#      the first two words that are not flags and not straight after a flag), or the path of a file
-#      that exists in the repository;
+#   2. a flag name, the program or script path, the subcommand word (one plain lower-case word: the
+#      first word that is not a flag and not straight after a flag), or the path of a file that
+#      exists in the repository;
 #   3. covered by an ALLOW or CAPS_ALLOW row (the same rule as row_fits, applied to this argument);
 #   4. listed in FIXED: the same text on every run, for one program and the words straight before it.
 # Nothing else is. There is no "looks like a blank" test in this check.
@@ -763,16 +763,16 @@ def shell_units(text):
                 k = j + 1
             for inner in parser.parse(tok.content):
                 for c in inner.children or []:
-                    if c.type == "code_inline" and looks_like_command_strict(c.content):
-                        out += _units_of(_strip_lead(c.content), first + (inner.map[0] if inner.map else 0))
+                    if c.type == "code_inline" and looks_like_command_strict(_typed(c.content)):
+                        out += _units_of(_typed(c.content), first + (inner.map[0] if inner.map else 0))
         elif tok.type == "code_block":
             for k, line in enumerate(tok.content.split("\n")):
                 if looks_like_command_strict(line):
                     out += _units_of(_strip_lead(line), tok.map[0] + 1 + k)
         else:
             for c in tok.children or []:
-                if c.type == "code_inline" and looks_like_command_strict(c.content):
-                    out += _units_of(_strip_lead(c.content), tok.map[0] + 1 if tok.map else 1)
+                if c.type == "code_inline" and looks_like_command_strict(_typed(c.content)):
+                    out += _units_of(_typed(c.content), tok.map[0] + 1 if tok.map else 1)
     return out
 
 
@@ -784,6 +784,7 @@ def shell_units(text):
 # belongs here: the skill passes it by file.
 FIXED = [
     # shared pairs
+    ("analyze", "view", "gh", "repo", "the second word of the gh command"),
     ("*", ".", "*", "--repo-root", "the repository root, the same on every run"),
     ("*", "/dev/null", "*", ">", "output thrown away"),
     ("*", "form", "skill_cmd.py", "ashby-posting form form", "the action's own word for the application-form query"),
@@ -875,6 +876,20 @@ FIXED = [
 ]
 
 
+# Arguments that hold an ALLOW blank with other fixed text around it, whole. Any other text beside
+# the blank is unaccounted for.
+AROUND = frozenset({
+    ("checkout", "READ FIRST: data/workbooks/_morning-starter-<D>.md"),
+    ("checkout", '--since="<yesterday> 12:00"'),
+})
+
+
+def _typed(span):
+    """The command in a span, with the tool-call form `Bash(...)` taken off: it runs what it holds."""
+    m = re.fullmatch(r"\s*Bash\((.*)\)\s*", span, re.S)
+    return _strip_lead(m.group(1) if m else span)
+
+
 def _bare(raw):
     return raw.strip("[]")
 
@@ -944,7 +959,7 @@ def argument_checks(skill_name, text, fixed=None, allow=None, caps=None):
                 how = "flag"
             elif python and not script_seen and _SCRIPT.fullmatch(d) and not prev_flag:
                 how, script_seen = "script", True
-            elif _SUBCMD.fullmatch(w) and a == w and not prev_flag and positional < 2:
+            elif _SUBCMD.fullmatch(w) and a == w and not prev_flag and positional < 1:
                 how = "subcommand"
             elif _repo_file(d):
                 how = "repo file"
@@ -952,7 +967,7 @@ def argument_checks(skill_name, text, fixed=None, allow=None, caps=None):
                 how = "FIXED"
             if not how:
                 for r in allow:
-                    if r[0] == skill_name and r[1] in w and r[2] == prog:
+                    if r[0] == skill_name and r[2] == prog and (r[1] == d or (r[1] in d and (skill_name, d) in AROUND)):
                         head = w.split(r[1], 1)[0]
                         pres = [(before + " " + head).rstrip("\"' ") or " ",
                                 (u.prog + " " + " ".join(_shown(x) for x in u.args[:i]) + " " + head).rstrip("\"' ")]
@@ -1001,6 +1016,18 @@ def argument_violations(skill_name, text, **tables):
 
 
 # ---- the default-deny tests ----
+
+@pytest.mark.parametrize("skill, text", [
+    ("act", "delete it with `Bash(rm inbox/[filename])`."),
+    ("act", "delete it with `Bash(rm inbox/notes.txt)`."),
+    ("pipe", "```bash\npython3 tools/pipe_write.py remove acme\n```\n"),
+    ("networking", "```bash\npython3 tools/draft_capture.py confirm \"<id> acme\"\n```\n"),
+    ("networking", "```bash\npython3 tools/draft_capture.py confirm \"acme <id>\"\n```\n"),
+    ("checkout", "```bash\npython3 tools/todo_write.py done \"acme _morning-starter-<D>.md\"\n```\n"),
+])
+def test_text_beside_an_allowed_word_or_inside_a_tool_call_is_not_accounted_for(skill, text):
+    assert argument_violations(skill, text) != []
+
 
 @pytest.mark.parametrize("path", _skill_files(), ids=lambda p: f"{p.parent.name}/{p.name}")
 def test_every_argument_of_every_command_is_accounted_for(path):
@@ -1053,7 +1080,7 @@ def test_the_default_deny_check_refuses_a_value_whatever_it_looks_like(command):
     'python3 tools/x.py add "$(cat -- <file:name>)" \\\n  --role "$(cat -- <file:role>)"',
     'python3 tools/x.py log data/notes/"$(cat -- <file:slug>)".md',
     'python3 tools/x.py list --dry-run',
-    'python3 tools/x.py add form',
+    'python3 tools/x.py add',
 ])
 def test_the_default_deny_check_passes_the_file_form_flags_and_subcommands(command):
     assert _deny(command) == [], command

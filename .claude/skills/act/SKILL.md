@@ -3,7 +3,7 @@ name: act
 description: Autonomously execute actionable to-dos (careers checks, company research, article reads) — preview first, then run in parallel with right-sized models
 argument-hint: [none]
 user-invocable: true
-allowed-tools: Read(*), Write(data/job-todos.md), Write(output/**), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch(*), WebSearch, Task, Glob(output/**), Glob(inbox/*), Bash(PYTHONIOENCODING=utf-8 python3 tools/act_apply.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/act_classify.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py:*), Bash(rm inbox/*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
+allowed-tools: Read(*), Write(data/job-todos.md), Write(output/**), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch(*), WebSearch, Task, Glob(output/**), Glob(inbox/*), Bash(PYTHONIOENCODING=utf-8 python3 tools/act_apply.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/act_classify.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py inbox-remove:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Act — Execute Actionable To-Dos
@@ -238,9 +238,9 @@ Include `--company-slug` if a company name is identifiable (converts to lowercas
 
 Check `status` in the returned JSON before deleting the inbox file. Only delete on `"status": "ok"`.
 
-**Inbox cleanup — delete source files:** After each inbox item is successfully processed (executed OR immediately written), delete the source file with `Bash(rm inbox/[filename])`. Do NOT delete if: the write or execution failed; the user skipped the item; or `cancel` was typed.
+**Inbox cleanup — delete source files:** After each inbox item is successfully processed (executed OR immediately written), delete the source file with `PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py inbox-remove "$(cat -- <file:inbox_filename>)"` (the file's name alone, without `inbox/`). It deletes one ordinary file directly in `inbox/` and nothing else. Do NOT delete if: the write or execution failed; the user skipped the item; or `cancel` was typed.
 
-**Stale auto-delete (mandatory, runs on `run` / `run [numbers]` / `run fast` / `run research` — anything that isn't `cancel`):** For each item in `inbox_items` with `stale: true`, run `Bash(rm inbox/[filename])` in parallel with the regular execution. No per-item approval required — staleness was detected deterministically by `act_classify.py`. Report the count under "Inbox Routed → Stale" in the results section. On `cancel`, do NOT auto-delete stale files (the whole run is aborted).
+**Stale auto-delete (mandatory, runs on `run` / `run [numbers]` / `run fast` / `run research` — anything that isn't `cancel`):** For each item in `inbox_items` with `stale: true`, run `PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py inbox-remove "$(cat -- <file:inbox_filename>)"` (one value file per name) in parallel with the regular execution. No per-item approval required — staleness was detected deterministically by `act_classify.py`. Report the count under "Inbox Routed → Stale" in the results section. On `cancel`, do NOT auto-delete stale files (the whole run is aborted).
 
 **Secondary Gmail triage — display after Immediate Routes writes complete:** If any Gmail items of type `job_ad`, `contact_capture`, or `unclassifiable` exist, show the following prompt and wait for the user's reply before proceeding to Step 5:
 

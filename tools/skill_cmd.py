@@ -7,6 +7,7 @@ Every value is checked first; a bad one prints a plain message and exits 2 befor
 starts. No action runs an arbitrary command.
 
   repo-info O/R | repo-clone O/R | repo-clone-remove O/R   (analyze)
+  inbox-remove NAME                                        (act)
   repost-check MEDIA                                       (analyze-stream)
   ashby-posting ORG ID [form]                              (apply)
   remote-heads | ignored PATH | grep-ref REF TEXT          (audit-pii)
@@ -168,6 +169,21 @@ def repo_clone_remove(arg):
         raise Refused(f"refused: {dest} is not a clone of https://github.com/{o}/{r} made by repo-clone; nothing deleted")
     shutil.rmtree(dest)
     print(f"removed {dest}")
+    return 0
+
+
+def inbox_remove(filename):
+    """Delete one ordinary file directly in inbox/. No program gets the name, so any character a
+    file name can hold is fine; a path, a link, a folder and README.md are refused."""
+    if not filename or filename in (".", "..") or "/" in filename or "\0" in filename:
+        raise Refused("refused: expected the name of one file in inbox/, not a path")
+    if filename.lower() == "readme.md":
+        raise Refused("refused: inbox/README.md is not an inbox item")
+    target = ROOT / "inbox" / filename
+    if target.parent.is_symlink() or target.is_symlink() or not target.is_file():
+        raise Refused("refused: no ordinary file of that name in inbox/; nothing deleted")
+    target.unlink()
+    print("removed 1 file from inbox/")
     return 0
 
 
@@ -425,7 +441,8 @@ def pdf_text(path, out=None):
 
 
 ACTIONS = {"repo-info": (repo_info, 1, 1), "repo-clone": (repo_clone, 1, 1),
-           "repo-clone-remove": (repo_clone_remove, 1, 1), "repost-check": (repost_check, 1, 1),
+           "repo-clone-remove": (repo_clone_remove, 1, 1), "inbox-remove": (inbox_remove, 1, 1),
+           "repost-check": (repost_check, 1, 1),
            "ashby-posting": (ashby_posting, 2, 3), "remote-heads": (remote_heads, 0, 0),
            "ignored": (ignored, 1, 1), "grep-ref": (grep_ref, 2, 2), "render-cv": (render_cv, 2, 2),
            "render-cv-clean": (render_cv_clean, 1, 1), "trim-gate": (trim_gate, 1, 2),
