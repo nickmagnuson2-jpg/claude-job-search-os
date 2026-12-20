@@ -328,3 +328,86 @@ def test_ignore_case_reaches_the_history_query(git_repo):
     assert [c.split(" ", 2)[2] for c in out["history_commits"]] == ["base"]
     _, out = _run_in(git_repo, "--pattern", "ZEBRACORP", "--public", "--history")
     assert out["history_commits"] == [], "without -i the pickaxe stays case-sensitive"
+
+
+# --- history covers merge commits (round 2c-3 item 8) -----------------------------------
+# `git log --all -S` shows no diff for a merge commit, so a token typed only while resolving a
+# merge conflict is not listed. The old audit-pii text searched every commit's content.
+
+def _gitter(path):
+    env = {"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "HOME": str(path),
+           "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+    def git(*a, check=True):
+        return subprocess.run(["git", *a], cwd=path, check=check, capture_output=True, text=True, env=env)
+    return git
+
+
+@pytest.fixture
+def merge_repo(tmp_path):
+    """main and side change the same line; the conflict is resolved by hand into text holding
+    the token Quokkaware. Neither parent holds it."""
+    git = _gitter(tmp_path)
+    git("init", "-q", "-b", "main")
+    (tmp_path / "f.txt").write_text("base\nline\n")
+    git("add", "f.txt"); git("commit", "-qm", "base")
+    git("checkout", "-q", "-b", "side")
+    (tmp_path / "f.txt").write_text("base\nside change\n")
+    git("commit", "-qam", "side change")
+    git("checkout", "-q", "main")
+    (tmp_path / "f.txt").write_text("base\nmain change\n")
+    git("commit", "-qam", "main change")
+    git("merge", "side", check=False)
+    (tmp_path / "f.txt").write_text("base\nresolved with Quokkaware here\n")
+    git("add", "f.txt"); git("commit", "-qm", "resolve conflict")
+    return tmp_path, git
+
+
+def _subjects(out):
+    return [c.split(" ", 2)[2] for c in out["history_commits"]]
+
+
+def test_plain_pickaxe_misses_a_token_added_only_in_a_merge_resolution(merge_repo):
+    """The proof: git log --all -S alone lists nothing, though the merge commit added the token."""
+    path, git = merge_repo
+    assert git("log", "--all", "--format=%s", "-S", "Quokkaware").stdout == ""
+    assert "Quokkaware" in git("show", "--cc", "HEAD").stdout
+
+
+def test_history_lists_a_merge_that_added_the_token_by_resolving_a_conflict(merge_repo):
+    path, _ = merge_repo
+    _, out = _run_in(path, "--pattern", "Quokkaware", "--history", str(path / "f.txt"))
+    assert _subjects(out) == ["resolve conflict"]
+
+
+def test_history_does_not_list_a_merge_that_only_brings_a_branch_in(merge_repo):
+    path, git = merge_repo
+    git("checkout", "-q", "-b", "feature", "main")
+    (path / "g.txt").write_text("Zebracorp only on the feature branch\n")
+    git("add", "g.txt"); git("commit", "-qm", "feature adds token")
+    git("checkout", "-q", "main")
+    git("merge", "--no-ff", "-qm", "merge feature", "feature")
+    _, out = _run_in(path, "--pattern", "Zebracorp", "--history", str(path / "f.txt"))
+    assert _subjects(out) == ["feature adds token"], "the merge itself added nothing"
+
+
+def test_history_merge_check_honours_ignore_case_and_regex(merge_repo):
+    path, _ = merge_repo
+    _, out = _run_in(path, "--pattern", "QUOKKAWARE", "-i", "--history", str(path / "f.txt"))
+    assert _subjects(out) == ["resolve conflict"]
+    _, out = _run_in(path, "--pattern", "QUOKKAWARE", "--history", str(path / "f.txt"))
+    assert out["history_commits"] == []
+    _, out = _run_in(path, "--pattern", "Quokka[w]are", "--regex", "--history", str(path / "f.txt"))
+    assert _subjects(out) == ["resolve conflict"]
+
+
+def test_history_does_not_list_a_merge_that_only_removed_the_token(merge_repo):
+    path, git = merge_repo
+    git("checkout", "-q", "-b", "cleanup")
+    (path / "f.txt").write_text("base\nclean\n")
+    git("commit", "-qam", "remove token")
+    git("checkout", "-q", "main")
+    git("merge", "--no-ff", "-qm", "merge cleanup", "cleanup")
+    _, out = _run_in(path, "--pattern", "Quokkaware", "--history", str(path / "f.txt"))
+    assert _subjects(out) == ["remove token", "resolve conflict"]
