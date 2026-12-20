@@ -158,7 +158,7 @@ nothing comes back in `ambiguous_accept_unused[]`; treat it as a typo to fix.
 matching, and a short brand token then fires inside unrelated common words — a 2026-08-12
 pre-push sweep produced ~190 such false hits before being redone. Worse, a substring
 sweep feeding a `git filter-repo --replace-text` scrub corrupts unrelated content. If you
-genuinely must grep, use word boundaries: `grep -E '\b(tok1|tok2)\b'`. See
+genuinely must grep, use word boundaries with `grep -E` and `\b` around the tokens. See
 [[feedback_replace_all_substring_check]].
 
 Collect the `hits[]` entries into the findings list.
@@ -197,7 +197,7 @@ nothing) into the report under "3b — Merge and present", and list kept groups 
 PUBLIC:LINE:HASH — <reason>`. Never write a group's words into the report or a public file.
 
 **Before dispatching an outside review** (Codex, Grok, Fable), scan the assembled prompt too:
-write it with `tools/codex_verify.py ... --print-only` to a file outside the repo's public
+write it with `tools/codex_verify.py` and its `--print-only` flag to a file outside the repo's public
 tree and run `PYTHONIOENCODING=utf-8 python3 tools/phrase_overlap.py --prompt-file "$(cat -- <file:prompt_path>)"` (the file's path goes in the `prompt_path` file); a group in a prompt is replaced with "[omitted]" before the prompt is sent.
 
 Why: semantic passes have kept owner phrase groups in test files as an "echo of shape" that a

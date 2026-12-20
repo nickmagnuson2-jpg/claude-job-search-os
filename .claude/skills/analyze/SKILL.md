@@ -84,7 +84,7 @@ Build the factual layer before any synthesis. Every later claim must trace to it
   ```bash
   PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py repo-clone "$(cat -- <file:owner_repo>)"
   ```
-  It runs `git clone --depth 1 https://github.com/OWNER/REPO` into `/tmp/analyze-OWNER-REPO` and prints that folder.
+  It makes a shallow `git clone` (depth 1) of that repository from github.com into the folder `/tmp/analyze-OWNER-REPO` and prints that folder.
   Read entry points, core modules, tests. For a large repo, dispatch an `Explore` subagent (Task tool) to read the code so it does not flood the main context; ask it for the architecture, how it actually works, and adoption cost. **Delete the temp clone when done:**
   ```bash
   PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py repo-clone-remove "$(cat -- <file:owner_repo>)"

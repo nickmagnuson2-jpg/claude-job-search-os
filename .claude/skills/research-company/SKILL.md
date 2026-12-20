@@ -462,7 +462,7 @@ After the manifest, synthesize the agent findings:
 
    **Any other board (SM-18):** read the company's careers page, then the posting its own link points to, each with
    `PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py posting-ld "$(cat -- <file:careers_url>)"` (the page address in the `careers_url` file), which prints the posting's
-   `application/ld+json` JobPosting block (`datePosted`, `validThrough`, `baseSalary`) and the final address after redirects. A repost can change the URL while the old
+   `application/ld+json` JobPosting block (`datePosted`, `validThrough`, `baseSalary`) and the final address after redirects. When it prints `no JobPosting block` and exits 1, read the page with WebFetch instead and take the date and pay from the page text. A repost can change the URL while the old
    one redirects. A pay figure or date in the dossier comes from that record, with its URL and `datePosted`; a figure an agent read
    from a page the careers page does not link to, or from a search-index fetch, is dropped or marked `[Needs verification]`.
    Origin: skills-maintenance row SM-18 (2026-10-28 and 2026-11-17: an unlinked careers page kept a stale pay range online, and
@@ -472,9 +472,10 @@ After the manifest, synthesize the agent findings:
 
    Agent 5 reasons from the public web and cannot see `data/job-pipeline.md`. A company the user already closed looks identical to a fresh lead and the rationale is confident either way. Run:
 
+   Write every shortlisted company name, one per line, to a file at `output/<slug>/` plus a file name you choose (letters, digits, `.`, `_`, `-`), never one made from a company name. Write that file's path to a second file, the `names_path` file, and pass it by file:
+
    ```bash
-   PYTHONIOENCODING=utf-8 python3 tools/pipeline_reconcile.py --repo-root . --format markdown \
-     "Company One" "Company Two" "Company Three"
+   PYTHONIOENCODING=utf-8 python3 tools/pipeline_reconcile.py --repo-root . --format markdown --names-file "$(cat -- <file:names_path>)"
    ```
 
    Pass **every** name on the shortlist, including the ones you are sure about. Exit 1 means at least one is already in the pipeline; exit 2 means the pipeline could not be read and the result is **not** an all-clear.

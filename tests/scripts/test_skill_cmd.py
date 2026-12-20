@@ -33,6 +33,7 @@ def env(tmp_path, monkeypatch):
     cache = tmp_path / "cache"
     cache.mkdir()
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setattr(skill_cmd, "ROOT", root)
     monkeypatch.setattr(skill_cmd, "STREAM_CACHE", cache)
     monkeypatch.setattr(skill_cmd, "CLONE_BASE", tmp_path / "clones")
@@ -97,11 +98,13 @@ def real_git(env):
     return env
 
 
-def _make_clone(path, url):
+def _make_clone(path, url, mark="https://github.com/acme-org/widgets\n"):
     path.mkdir()
     _git("init", "-q", str(path))
     _git("-C", str(path), "remote", "add", "origin", url)
     (path / "f").write_text("x")
+    if mark is not None:
+        (path / ".git" / skill_cmd.CLONE_MARK).write_text(mark)
 
 
 def test_remove_deletes_a_clone_whose_origin_is_the_one_repo_clone_uses(real_git):
@@ -111,6 +114,45 @@ def test_remove_deletes_a_clone_whose_origin_is_the_one_repo_clone_uses(real_git
     keep.mkdir()
     assert skill_cmd.main(["repo-clone-remove", "acme-org/widgets"]) == 0
     assert not dest.exists() and keep.exists()
+
+
+@pytest.mark.parametrize("mark", [None, "", "https://github.com/acme-org/gadgets\n"])
+def test_remove_keeps_a_clone_the_user_made(real_git, mark):
+    """Review 2c round 2, F1: the right origin alone does not show that repo-clone made it."""
+    dest = real_git.tmp / "clones" / "analyze-acme-org-widgets"
+    _make_clone(dest, "https://github.com/acme-org/widgets", mark)
+    assert skill_cmd.main(["repo-clone-remove", "acme-org/widgets"]) == 2
+    assert (dest / "f").exists()
+
+
+def test_remove_keeps_a_clone_whose_mark_is_a_link(real_git):
+    dest = real_git.tmp / "clones" / "analyze-acme-org-widgets"
+    _make_clone(dest, "https://github.com/acme-org/widgets", None)
+    (real_git.tmp / "m").write_text("https://github.com/acme-org/widgets\n")
+    (dest / ".git" / skill_cmd.CLONE_MARK).symlink_to(real_git.tmp / "m")
+    assert skill_cmd.main(["repo-clone-remove", "acme-org/widgets"]) == 2
+    assert (dest / "f").exists()
+
+
+def test_clone_then_remove(env):
+    """The git stub makes the folder and answers as git would: repo-clone marks it, remove deletes it."""
+    dest = env.tmp / "clones" / "analyze-acme-org-widgets"
+    (env.tmp / "bin" / "git").write_text(
+        '#!/bin/sh\ncase " $* " in\n'
+        f'*" clone "*) mkdir -p "{dest}/.git";;\n'
+        f'*" rev-parse "*) echo "{dest}";;\n'
+        '*" config "*) echo https://github.com/acme-org/widgets;;\nesac\n')
+    assert skill_cmd.main(["repo-clone", "acme-org/widgets"]) == 0
+    assert (dest / ".git" / skill_cmd.CLONE_MARK).read_text() == "https://github.com/acme-org/widgets\n"
+    assert skill_cmd.main(["repo-clone-remove", "acme-org/widgets"]) == 0
+    assert not dest.exists()
+
+
+def test_a_failed_clone_is_not_marked(env):
+    dest = env.tmp / "clones" / "analyze-acme-org-widgets"
+    (env.tmp / "bin" / "git").write_text(f'#!/bin/sh\nmkdir -p "{dest}/.git"\nexit 1\n')
+    assert skill_cmd.main(["repo-clone", "acme-org/widgets"]) == 1
+    assert not (dest / ".git" / skill_cmd.CLONE_MARK).exists()
 
 
 def test_remove_keeps_a_plain_folder_with_a_file(real_git):
@@ -557,3 +599,312 @@ def test_get_returns_the_page_and_follows_nothing_private(monkeypatch):
             skill_cmd._get(f"http://127.0.0.1:{srv.server_port}/")
     finally:
         srv.shutdown()
+
+
+# ---- mutation survivors of 03f61c3a: tests that assert what each part does ----
+
+def _stub(env, prog, body):
+    p = env.tmp / "bin" / prog
+    p.write_text(f'#!/bin/sh\necho "{prog} $*" >> "{env.log}"\n{body}\n')
+    p.chmod(p.stat().st_mode | stat.S_IXUSR)
+
+
+def test_name_returns_the_value_it_accepted():
+    assert skill_cmd.name("abc-1", "x") == "abc-1"
+
+
+def test_clean_git_env_drops_git_variables_and_reads_no_config(monkeypatch):
+    monkeypatch.setenv("GIT_DIR", "/nowhere")
+    monkeypatch.setenv("GIT_WORK_TREE", "/nowhere")
+    monkeypatch.setenv("KEEP_ME", "1")
+    e = skill_cmd._clean_git_env()
+    assert not [k for k in e if k.startswith("GIT_") and k not in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")]
+    assert e["GIT_CONFIG_GLOBAL"] == os.devnull and e["GIT_CONFIG_NOSYSTEM"] == "1" and e["KEEP_ME"] == "1"
+
+
+def test_repo_clone_prints_the_folder_it_made(env, capsys):
+    assert skill_cmd.main(["repo-clone", "acme-org/widgets"]) == 0
+    assert capsys.readouterr().out.strip() == str(env.tmp / "clones" / "analyze-acme-org-widgets")
+
+
+def test_remove_keeps_a_clone_whose_git_entry_is_a_link(real_git):
+    """The mark and origin are right, but .git is a link to a folder elsewhere: nothing is deleted."""
+    target = real_git.tmp / "elsewhere"
+    _make_clone(target, "https://github.com/acme-org/widgets")
+    dest = real_git.tmp / "clones" / "analyze-acme-org-widgets"
+    dest.mkdir()
+    (dest / ".git").symlink_to(target / ".git")
+    (dest / "f").write_text("mine")
+    assert skill_cmd.main(["repo-clone-remove", "acme-org/widgets"]) == 2
+    assert (dest / "f").exists() and (target / "f").exists()
+    assert skill_cmd._is_clone_of(dest, "acme-org", "widgets") is False
+
+
+def test_remove_keeps_a_folder_whose_git_entry_is_a_file(real_git):
+    dest = real_git.tmp / "clones" / "analyze-acme-org-widgets"
+    dest.mkdir()
+    (dest / ".git").write_text("gitdir: /nowhere\n")
+    assert skill_cmd.main(["repo-clone-remove", "acme-org/widgets"]) == 2
+    assert (dest / ".git").exists()
+    assert skill_cmd._is_clone_of(dest, "acme-org", "widgets") is False
+
+
+def test_remove_keeps_a_folder_that_is_not_the_top_of_its_own_repo(real_git):
+    """dest/.git is a folder holding the mark but is no repository, so git answers for the outer
+    repo, whose origin is the right one: the folder is still not a clone."""
+    outer = real_git.tmp / "clones"
+    _git("init", "-q", str(outer))
+    _git("-C", str(outer), "remote", "add", "origin", "https://github.com/acme-org/widgets")
+    dest = outer / "analyze-acme-org-widgets"
+    (dest / ".git").mkdir(parents=True)
+    (dest / ".git" / skill_cmd.CLONE_MARK).write_text("https://github.com/acme-org/widgets\n")
+    (dest / "notes.txt").write_text("mine")
+    assert skill_cmd.main(["repo-clone-remove", "acme-org/widgets"]) == 2
+    assert (dest / "notes.txt").exists()
+    assert skill_cmd._is_clone_of(dest, "acme-org", "widgets") is False
+
+
+def test_remove_says_what_it_did(real_git, capsys):
+    assert skill_cmd.main(["repo-clone-remove", "acme-org/widgets"]) == 0
+    dest = real_git.tmp / "clones" / "analyze-acme-org-widgets"
+    assert capsys.readouterr().out.strip() == f"nothing to remove at {dest}"
+    _make_clone(dest, "https://github.com/acme-org/widgets")
+    assert skill_cmd.main(["repo-clone-remove", "acme-org/widgets"]) == 0
+    assert capsys.readouterr().out.strip() == f"removed {dest}"
+
+
+# repost-check
+
+def test_repost_check_refuses_a_folder(env):
+    (env.cache / "talk").mkdir()
+    refused(env, "repost-check", str(env.cache / "talk"))
+
+
+def test_repost_check_stops_when_ffmpeg_fails(env, capsys):
+    media = env.cache / "talk.mp4"
+    media.write_text("x")
+    (env.cache / "talk.mp4.head.txt").write_text("old words")
+    _stub(env, "ffmpeg", "exit 3")
+    assert skill_cmd.main(["repost-check", str(media)]) == 3
+    assert [c.split()[0] for c in env.calls()] == ["ffmpeg"], "whisper-cli must not start after a failed ffmpeg"
+    assert capsys.readouterr().out == ""
+
+
+def test_repost_check_prints_the_text_whisper_wrote(env, capsys):
+    media = env.cache / "talk.mp4"
+    media.write_text("x")
+    (env.cache / "talk.mp4.head.txt").write_text("the first two minutes")
+    assert skill_cmd.main(["repost-check", str(media)]) == 0
+    assert "the first two minutes" in capsys.readouterr().out
+
+
+def test_repost_check_prints_nothing_when_whisper_fails(env, capsys):
+    media = env.cache / "talk.mp4"
+    media.write_text("x")
+    (env.cache / "talk.mp4.head.txt").write_text("stale words")
+    _stub(env, "whisper-cli", "exit 4")
+    assert skill_cmd.main(["repost-check", str(media)]) == 4
+    assert capsys.readouterr().out == ""
+
+
+# the network post and the redirect check, against local servers
+
+def test_post_sends_the_json_body_and_returns_the_reply(monkeypatch):
+    import http.server
+    import json
+    import threading
+    seen = {}
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen["type"] = self.headers["content-type"]
+            seen["body"] = self.rfile.read(int(self.headers["content-length"]))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"ok": 1}')
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setattr(skill_cmd, "ASHBY_URL", f"http://127.0.0.1:{srv.server_port}/x")
+        assert skill_cmd._post({"a": 1}) == '{"ok": 1}'
+    finally:
+        srv.shutdown()
+    assert seen["type"] == "application/json" and json.loads(seen["body"]) == {"a": 1}
+
+
+def test_get_follows_a_redirect_the_check_accepts(monkeypatch):
+    def ok(h):
+        h.send_response(200)
+        h.end_headers()
+        h.wfile.write(b"second page")
+    second = _serve(ok)
+
+    def redirect(h):
+        h.send_response(302)
+        h.send_header("Location", f"http://127.0.0.1:{second.server_port}/b")
+        h.end_headers()
+    first = _serve(redirect)
+    monkeypatch.setattr(skill_cmd, "_public_url", lambda u: u)
+    try:
+        final, text = skill_cmd._get(f"http://127.0.0.1:{first.server_port}/a")
+    finally:
+        first.shutdown()
+        second.shutdown()
+    assert text == "second page" and final.endswith(f":{second.server_port}/b")
+
+
+# remote-heads
+
+def test_remote_heads_refuses_an_origin_that_is_not_github(env):
+    _stub(env, "git", 'echo https://example.test/acme-org/widgets')
+    assert skill_cmd.main(["remote-heads"]) == 2
+    assert not [c for c in env.calls() if c.startswith("gh")], "no gh call after a refused origin"
+
+
+def test_remote_heads_prints_both_headings(env, capsys):
+    assert skill_cmd.main(["remote-heads"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out == ["== branches ==", "== open PR heads in this repository =="]
+
+
+# posting-ld
+
+def _page(*blocks):
+    return "<html>" + "".join(f'<script type="application/ld+json">{b}</script>' for b in blocks) + "</html>"
+
+
+def test_posting_ld_prints_only_the_jobposting_and_does_not_say_none(web, capsys):
+    assert skill_cmd.main(["posting-ld", "https://careers.example.test/jobs/123"]) == 0
+    out = capsys.readouterr().out
+    assert "BreadcrumbList" not in out and "no JobPosting block" not in out
+
+
+def test_posting_ld_skips_a_block_that_is_not_json_and_prints_each_posting_once(web, monkeypatch, capsys):
+    good = '{"@type": "JobPosting", "title": "Analyst"}'
+    monkeypatch.setattr(skill_cmd, "_get", lambda url: (url, _page(good, "{not json", )))
+    assert skill_cmd.main(["posting-ld", "https://careers.example.test/jobs/1"]) == 0
+    assert capsys.readouterr().out.count('"title": "Analyst"') == 1
+    monkeypatch.setattr(skill_cmd, "_get", lambda url: (url, _page("{not json", good)))
+    assert skill_cmd.main(["posting-ld", "https://careers.example.test/jobs/1"]) == 0
+    assert capsys.readouterr().out.count('"title": "Analyst"') == 1
+
+
+def test_posting_ld_reads_a_type_list_only_when_it_names_jobposting(web, monkeypatch, capsys):
+    monkeypatch.setattr(skill_cmd, "_get", lambda url: (url, _page('{"@type": ["Thing", "JobPosting"], "title": "A"}')))
+    assert skill_cmd.main(["posting-ld", "https://careers.example.test/jobs/1"]) == 0
+    assert '"title": "A"' in capsys.readouterr().out
+    monkeypatch.setattr(skill_cmd, "_get", lambda url: (url, _page('{"@type": ["Thing", "Other"], "title": "B"}',
+                                                                      '{"@type": "Other", "title": "C"}')))
+    assert skill_cmd.main(["posting-ld", "https://careers.example.test/jobs/1"]) == 1
+    out = capsys.readouterr().out
+    assert '"title"' not in out and "no JobPosting block" in out
+
+
+# render-cv and render-cv-clean
+
+def test_render_cv_refuses_an_uppercase_slug_and_a_stem_with_a_space(env):
+    (env.root / "output" / "Zed").mkdir()
+    (env.root / "output" / "Zed" / "s.yaml").write_text("cv: {}")
+    refused(env, "render-cv", "Zed", "s")
+    (env.root / "output" / "acme" / "a b.yaml").write_text("cv: {}")
+    refused(env, "render-cv", "acme", "a b")
+
+
+def test_render_cv_says_which_thing_is_missing(env, capsys):
+    (env.root / "output" / "afile").write_text("not a folder")
+    assert skill_cmd.main(["render-cv", "afile", "s"]) == 2
+    assert "company folder does not exist" in capsys.readouterr().err
+    assert skill_cmd.main(["render-cv", "acme", "s"]) == 2
+    err = capsys.readouterr().err
+    assert "CV yaml does not exist" in err and env.calls() == []
+
+
+def test_pages_counts_the_pages_of_a_pdf(tmp_path):
+    from pypdf import PdfWriter
+    w = PdfWriter()
+    for _ in range(3):
+        w.add_blank_page(50, 50)
+    w.write(tmp_path / "x.pdf")
+    assert skill_cmd._pages(tmp_path / "x.pdf") == 3
+
+
+def test_render_cv_says_when_no_pdf_was_written(env, capsys):
+    (env.root / "output" / "acme" / "s.yaml").write_text("cv: {}")
+    assert skill_cmd.main(["render-cv", "acme", "s"]) == 1
+    assert "PAGES: none (no PDF was written)" in capsys.readouterr().out
+
+
+def test_render_cv_clean_refuses_an_uppercase_slug(env):
+    folder = env.root / "output" / "Zed" / "rendercv_output"
+    folder.mkdir(parents=True)
+    refused(env, "render-cv-clean", "Zed")
+    assert folder.exists()
+
+
+def test_render_cv_clean_refuses_a_file_in_place_of_the_folder(env):
+    f = env.root / "output" / "acme" / "rendercv_output"
+    f.write_text("mine")
+    assert skill_cmd.main(["render-cv-clean", "acme"]) == 2
+    assert f.read_text() == "mine"
+
+
+def test_render_cv_clean_with_no_folder_removes_nothing_and_says_so(env, capsys):
+    assert skill_cmd.main(["render-cv-clean", "acme"]) == 0
+    assert capsys.readouterr().out.strip() == f"removed {env.root.resolve() / 'output' / 'acme' / 'rendercv_output'}"
+
+
+def test_render_cv_clean_says_what_it_removed(env, capsys):
+    mine = env.root / "output" / "acme" / "rendercv_output"
+    mine.mkdir()
+    assert skill_cmd.main(["render-cv-clean", "acme"]) == 0
+    assert capsys.readouterr().out.strip() == f"removed {mine.resolve()}" and not mine.exists()
+
+
+# trim-gate, output actions, main
+
+def test_trim_gate_without_a_count_passes_none(env):
+    (env.root / "CLAUDE.md").write_text("x")
+    assert skill_cmd.main(["trim-gate", "CLAUDE.md"]) == 0
+    assert env.calls() == [f"bash {env.root / 'tools' / 'trim_context_gate.sh'} {env.root.resolve() / 'CLAUDE.md'}"]
+
+
+@pytest.mark.parametrize("action", ["reveal", "print", "pdf-text"])
+def test_output_actions_refuse_a_folder(env, action):
+    refused(env, action, "output/acme")
+
+
+def test_pdf_text_refuses_a_file_that_is_not_a_pdf(env):
+    (env.root / "output" / "acme" / "a.txt").write_text("x")
+    refused(env, "pdf-text", "output/acme/a.txt")
+
+
+def test_main_explains_itself_on_stderr(env, capsys):
+    assert skill_cmd.main([]) == 2
+    assert capsys.readouterr().err.startswith("usage: skill_cmd.py ACTION [VALUE...]; actions: repo-info")
+    assert skill_cmd.main(["reveal", "a", "b"]) == 2
+    assert capsys.readouterr().err.strip() == "refused: reveal takes 1-1 values"
+    assert skill_cmd.main(["reveal", "output/missing.pdf"]) == 2
+    assert capsys.readouterr().err.strip() == "refused: path does not exist"
+
+
+def test_run_as_a_script_exits_with_the_action_code():
+    import subprocess
+    res = subprocess.run([sys.executable, skill_cmd.__file__, "no-such-action"], capture_output=True, text=True,
+                         stdin=subprocess.DEVNULL)
+    assert res.returncode == 2 and res.stderr.startswith("usage: skill_cmd.py")
+
+
+def test_render_cv_prefers_the_rendercv_in_the_home_bin_folder_then_the_one_on_path(env):
+    (env.root / "output" / "acme" / "s.yaml").write_text("cv: {}")
+    # no ~/.local/bin/rendercv: the one on PATH runs
+    assert skill_cmd.main(["render-cv", "acme", "s"]) == 1
+    assert env.calls()[-1].startswith("rendercv render ")
+    local = env.tmp / "home" / ".local" / "bin"
+    local.mkdir(parents=True)
+    (local / "rendercv").write_text(f'#!/bin/sh\necho "local-rendercv $*" >> "{env.log}"\n')
+    (local / "rendercv").chmod(0o755)
+    assert skill_cmd.main(["render-cv", "acme", "s"]) == 1
+    assert env.calls()[-1].startswith("local-rendercv render ")

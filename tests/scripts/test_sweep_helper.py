@@ -411,3 +411,56 @@ def test_history_does_not_list_a_merge_that_only_removed_the_token(merge_repo):
     git("merge", "--no-ff", "-qm", "merge cleanup", "cleanup")
     _, out = _run_in(path, "--pattern", "Quokkaware", "--history", str(path / "f.txt"))
     assert _subjects(out) == ["remove token", "resolve conflict"]
+
+
+# ---- mutation survivors of 03f61c3a: sweep.py lines 212 and 236 ----
+
+class _Done:
+    returncode = 0
+
+    def __init__(self, out):
+        self.stdout = out
+
+
+def test_merge_added_does_not_read_file_names_of_the_next_file_as_added_lines(monkeypatch):
+    """A hunk header sets the width; the next file's `+++ b/<name>` line must not count as an added
+    line, so a token that appears only in a file name is not a hit."""
+    out = "\n".join([
+        "@@COMMIT aaa1111",
+        "diff --cc first.txt",
+        "--- a/first.txt",
+        "+++ b/first.txt",
+        "@@@ -1,1 -1,1 +1,1 @@@",
+        "  unchanged",
+        "diff --cc secretname.txt",
+        "--- a/secretname.txt",
+        "+++ b/secretname.txt",
+        "@@COMMIT bbb2222",
+        "diff --cc other.txt",
+        "@@@ -1,1 -1,1 +1,2 @@@",
+        "++secretname typed in the resolution",
+    ])
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _Done(out))
+    assert sweep_mod._merge_added("secretname", False, False) == {"bbb2222"}
+
+
+def test_history_commits_without_merge_hits_returns_the_pickaxe_result_untouched(monkeypatch):
+    calls = []
+
+    def fake_git(*args):
+        calls.append(args)
+        return ["abc1234 2026-01-01 picked"] if "-S" in args else ["zzz9999 2026-01-02 everything"]
+    monkeypatch.setattr(sweep_mod, "_git", fake_git)
+    monkeypatch.setattr(sweep_mod, "_merge_added", lambda *a: set())
+    assert sweep_mod.history_commits("tok") == ["abc1234 2026-01-01 picked"]
+    assert len(calls) == 1, "no second walk of the whole history when no merge added the token"
+
+
+def test_history_commits_with_a_merge_hit_lists_picked_and_merge_commits_in_log_order(monkeypatch):
+    def fake_git(*args):
+        if "-S" in args:
+            return ["ccc3333 2026-01-03 picked"]
+        return ["mmm1111 2026-01-04 merge", "ccc3333 2026-01-03 picked", "ddd4444 2026-01-02 other"]
+    monkeypatch.setattr(sweep_mod, "_git", fake_git)
+    monkeypatch.setattr(sweep_mod, "_merge_added", lambda *a: {"mmm1111"})
+    assert sweep_mod.history_commits("tok") == ["mmm1111 2026-01-04 merge", "ccc3333 2026-01-03 picked"]

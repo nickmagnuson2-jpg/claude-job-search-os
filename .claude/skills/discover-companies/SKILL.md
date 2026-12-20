@@ -18,8 +18,8 @@ company). This skill does NOT modify `data/scan-targets.yaml`.
 
 ## Arguments
 
-`$ARGUMENTS`: a preset name (`lane-a`, `lane-b`), or a freeform `--query "..."`
-with optional `--criteria "..."` (repeatable). No argument defaults to `lane-a`.
+`$ARGUMENTS`: a preset name (`lane-a`, `lane-b`), or a freeform `--query` text
+with optional `--criteria` text (repeatable). No argument defaults to `lane-a`.
 
 ## Steps
 
@@ -44,12 +44,10 @@ PYTHONIOENCODING=utf-8 python3 tools/agent_discover.py --preset lane-a \
   --exclude-names-from data/scan-targets.yaml data/job-pipeline.md
 ```
 
-For a freeform run (fold geo/stage constraints into the query itself):
+For a freeform run, fold geo/stage constraints into the query text itself (for example, the industry, the home area and the funding range), write that text to a file, and pass it by file:
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/agent_discover.py \
-  --query "AI for restaurants, Bay Area HQ, Series A-C" --entity company \
-  --exclude-names-from data/scan-targets.yaml data/job-pipeline.md
+PYTHONIOENCODING=utf-8 python3 tools/agent_discover.py --query "$(cat -- <file:query>)" --entity company --exclude-names-from data/scan-targets.yaml data/job-pipeline.md
 ```
 
 Discovery runs on the **Exa Agent API** (`tools/agent_discover.py`, engine
@@ -68,9 +66,10 @@ this account and is deprecating in favor of Agent.)
 tool reasons from the public web and cannot see `data/job-pipeline.md`, so a company already
 closed arrives looking exactly like a fresh lead:
 
+Write every candidate name, one per line, to a file at `output/discover-companies/` plus a file name you choose (letters, digits, `.`, `_`, `-`), never one made from a company name. Write that file's path to a second file, the `names_path` file, and pass it by file:
+
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/pipeline_reconcile.py --repo-root . --format markdown \
-  "Candidate One" "Candidate Two"
+PYTHONIOENCODING=utf-8 python3 tools/pipeline_reconcile.py --repo-root . --format markdown --names-file "$(cat -- <file:names_path>)"
 ```
 
 Pass every candidate. Exit 1 means at least one is already tracked; **exit 2 means the pipeline

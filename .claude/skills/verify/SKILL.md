@@ -27,14 +27,13 @@ the claims so that cannot happen by oversight.
 
 ## Running it
 
+Every value below is text you choose, so each one goes by file: the `target` file holds what to verify
+(for example the name of a fix and the system it touches), each `path` file holds one repository path,
+each `claim` file holds one claim the work makes, the `known_errors` file holds the mistakes already
+found in earlier passes, and the `prior` file holds the path of an earlier report.
+
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/codex_verify.py \
-  --target "the pending-log fix for the career-scan drain" \
-  --paths tools/career_scanner/scanner.py tools/role_queue_read.py \
-  --claim "an unacknowledged role can never be lost" \
-  --claim "every parser signals a swallowed failure" \
-  --known-errors "I ran one diagnostic pass with a stripped env and got 20 spurious failures" \
-  --prior output/analysis/090226-CODEX-VERIFY-DRAIN.md
+PYTHONIOENCODING=utf-8 python3 tools/codex_verify.py --target "$(cat -- <file:target>)" --paths "$(cat -- <file:path_one>)" "$(cat -- <file:path_two>)" --claim "$(cat -- <file:claim_one>)" --claim "$(cat -- <file:claim_two>)" --known-errors "$(cat -- <file:known_errors>)" --prior "$(cat -- <file:prior>)"
 ```
 
 `--print-only` assembles the prompt without spending a run. `--mode diverge` for the
@@ -61,9 +60,13 @@ refuses with exit 4 unless `--bar` states, in at least a sentence, the threat mo
 guard serves, what a finding must show to count, and when the review stops. The bar is
 sent to the reviewer. Quote the guard's own contract if its docstring has one.
 
+The `bar` file holds that text, for example: the guard's own contract, what a finding must show,
+and the round on which to stop. Pass it by file:
+
+Add `--bar` and the file form to that command:
+
 ```bash
-  --bar "Accidental reads only, per the hook's docstring; a finding must be an ordinary
-         read path, not a script written to evade; stop when a round finds no new class"
+PYTHONIOENCODING=utf-8 python3 tools/codex_verify.py --target "$(cat -- <file:target>)" --paths "$(cat -- <file:path_one>)" --bar "$(cat -- <file:bar>)"
 ```
 
 Why it is a gate: on 2026-10-20/21 one hook fix took ten review rounds with no stated
@@ -206,7 +209,7 @@ Every run appends a row to `tools/.cross-model-ledger.jsonl`, which has two real
 
 - **`tools/cross_model_gate.py`** — the pre-push gate. A push carrying a governed
   document, a wired hook, or a large/broad code change is BLOCKED unless a verification
-  covers it, or the user types `CODEX_VERIFY_WAIVE="why" git push`.
+  covers it, or the user pushes with the variable `CODEX_VERIFY_WAIVE` set to a reason.
 - **`/standup`** — surfaces open findings and the running waiver count.
 
 **Findings arrive undispositioned on purpose.** A finding stays open until someone marks

@@ -214,7 +214,7 @@ Build the final **execute list** from the parsed response.
 
 Use `act_apply.py` for all three write types. All commands use `--repo-root .`.
 
-**`--repo-root`/`--dry-run` MUST come BEFORE the subcommand** (`act_apply.py --repo-root . pipeline-add ...`, not `act_apply.py pipeline-add ... --repo-root .`) — they're top-level-only argparse flags; putting them after the subcommand raises "unrecognized arguments" (this was the #1 friction-log occurrence for this script, 10 fires, fixed 2026-07-08).
+**`--repo-root`/`--dry-run` MUST come BEFORE the subcommand** (write `act_apply.py --repo-root . pipeline-add`, then the subcommand's own arguments; never `act_apply.py pipeline-add`, then `--repo-root .` last) — they're top-level-only argparse flags; putting them after the subcommand raises "unrecognized arguments" (this was the #1 friction-log occurrence for this script, 10 fires, fixed 2026-07-08).
 
 **Job ad → pipeline:**
 ```bash

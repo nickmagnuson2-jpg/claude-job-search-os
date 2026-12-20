@@ -62,8 +62,10 @@ For each anomaly, read the printed context and decide:
 - `accept`: real repeated speech. Always add `--note`.
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/stream_pipeline.py dispose --slug "$(cat -- <file:slug>)" --date "$(cat -- <file:date>)" --id A3 --as hold_screen
+PYTHONIOENCODING=utf-8 python3 tools/stream_pipeline.py dispose --slug "$(cat -- <file:slug>)" --date "$(cat -- <file:date>)" --id "$(cat -- <file:id>)" --as "$(cat -- <file:disposition>)"
 ```
+
+The `id` file holds the anomaly id from the validate report (for example `A3`) and the `disposition` file holds one of the words above, such as `hold_screen`.
 Show the user the anomaly list with dispositions in the final report.
 
 ## Step 3: Chunk

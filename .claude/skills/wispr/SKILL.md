@@ -227,10 +227,10 @@ Disambiguate any filename that exists in multiple folders (e.g., `[[projects/zuo
 **Route to a voice-pure living log (garden / practice / coffee / farmers-market).** When a chunk is a dated entry for one of these logs, DO NOT Write/Edit/MultiEdit the log file directly — a PreToolUse hook (`tools/check_living_log_purity.py`) blocks that. Append via the sanctioned deterministic script, one invocation per labeled entry:
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/living_log_append.py LOG "$(cat -- <file:entry_date>)" "$(cat -- <file:label>)" "$(cat -- <file:chunk>)" [wispr-source-basename]
+PYTHONIOENCODING=utf-8 python3 tools/living_log_append.py LOG "$(cat -- <file:entry_date>)" "$(cat -- <file:label>)" "$(cat -- <file:chunk>)" ["$(cat -- <file:source_basename>)"]
 ```
 
-`LOG` is one of `garden`, `practice`, `coffee`, `farmers-market`, written in place. The `entry_date` file holds the entry's date as `YYYY-MM-DD`, the `label` file holds the bold label, and the `chunk` file holds the verbatim chunk text, written with the Write tool exactly as dictated.
+`LOG` is one of `garden`, `practice`, `coffee`, `farmers-market`, written in place. The `entry_date` file holds the entry's date as `YYYY-MM-DD`, the `label` file holds the bold label, and the `chunk` file holds the verbatim chunk text, written with the Write tool exactly as dictated. The optional fifth word is the Wispr source file's base name, also passed by file: the `source_basename` file holds it. Leave the fifth word out when there is no source file.
 
 The script is the ONLY sanctioned writer (deterministic, verbatim — it never paraphrases; it preserves the file's newline style and writes atomically). Run one invocation per entry. Do not batch a Write with a consuming Bash call — sequential only (per `feedback_no_batch_write_then_consume`).
 

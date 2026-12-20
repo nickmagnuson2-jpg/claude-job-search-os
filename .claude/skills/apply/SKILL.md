@@ -279,7 +279,12 @@ Use `tools/pipe_write.py` (never Edit — rows exceed the Edit-safe length).
 - **A move into `Applied` stamps `Applied <today>` in Notes** (pipe_write.py, 2026-11-18). That text is
   what `tools/day_check.py` counts as an application on the morning page and in `/check`. Run this step
   the day the user confirms the submission (Step 8); if he submitted on an earlier day, add
-  the flag `--notes-append`, its value in a file as above and holding the word `Applied` and that date, so the stamp is skipped and the right day counts.
+  `--notes-append` with its value by file, so the stamp is skipped and the right day counts. The
+  `applied_note` file holds `Applied` and the date he submitted, such as `Applied 2026-12-01`:
+
+  ```bash
+  PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py --repo-root . update "$(cat -- <file:company>)" "$(cat -- <file:new_stage>)" --notes-append "$(cat -- <file:applied_note>)"
+  ```
 
 ### Step 11: Display summary
 

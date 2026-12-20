@@ -322,8 +322,8 @@ After all files are written, present a summary:
 
 ### Changes
 - **Profile:** [created | updated N fields | unchanged]
-- **Skills:** [N new skills added, M updated | file created with N skills]
-- **Certifications:** [N new certs added | file created with N certs | no certs found]
+- **Skills:** [N new skills added, M updated | new file with N skills]
+- **Certifications:** [N new certs added | new file with N certs | no certs found]
 - **Education:** [N entries added | unchanged]
 - **Companies:** [N entries added | skipped (not freelancer) | unchanged]
 - **Projects:** [N new projects created, M existing projects enriched]

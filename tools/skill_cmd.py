@@ -92,6 +92,11 @@ def run(argv, **kw):
     return subprocess.run(argv, stdin=subprocess.DEVNULL, **kw).returncode
 
 
+# repo-clone writes this file inside the clone's .git folder; repo-clone-remove deletes nothing
+# without it. git never checks out a path under .git, so a cloned repo cannot bring its own.
+CLONE_MARK = "made-by-skill-cmd-repo-clone"
+
+
 def clone_dir(o, r):
     return CLONE_BASE / f"analyze-{o}-{r}"
 
@@ -111,6 +116,8 @@ def repo_clone(arg):
     if dest.exists() or dest.is_symlink():
         raise Refused(f"refused: {dest} already exists; run repo-clone-remove first")
     code = run(["git", "clone", "--depth", "1", f"https://github.com/{o}/{r}", str(dest)])
+    if code == 0 and (dest / ".git").is_dir():
+        (dest / ".git" / CLONE_MARK).write_text(f"https://github.com/{o}/{r}\n", encoding="utf-8")
     print(dest)
     return code
 
@@ -132,10 +139,15 @@ def _git_here(dest, *args):
 
 
 def _is_clone_of(dest, o, r):
-    """True only when dest is the top folder of its own git repository, its .git is a real
-    folder, and its one origin URL is exactly the one repo-clone passes to git clone."""
+    """True only when repo-clone made dest: its .git is a real folder holding the mark repo-clone
+    writes for this repo, dest is the top folder of its own git repository, and its one origin
+    URL is exactly the one repo-clone passes to git clone."""
     git_dir = dest / ".git"
     if git_dir.is_symlink() or not git_dir.is_dir():
+        return False
+    mark = git_dir / CLONE_MARK
+    if mark.is_symlink() or not mark.is_file() or \
+            mark.read_text(encoding="utf-8", errors="replace") != f"https://github.com/{o}/{r}\n":
         return False
     code, top = _git_here(dest, "rev-parse", "--show-toplevel")
     if code or Path(top.strip()).resolve() != dest.resolve():
@@ -338,13 +350,19 @@ def _pages(pdf):
     return len(PdfReader(str(pdf)).pages)
 
 
+def _rendercv():
+    """The installed rendercv: ~/.local/bin/rendercv when it exists, else the one on PATH."""
+    local = Path.home() / ".local" / "bin" / "rendercv"
+    return str(local) if local.is_file() else (shutil.which("rendercv") or str(local))
+
+
 def render_cv(slug, stem):
     folder = _cv_paths(slug, stem)
     yaml, pdf = folder / f"{stem}.yaml", folder / f"{stem}.pdf"
     if not yaml.is_file():
         raise Refused("refused: the CV yaml does not exist")
     pdf.unlink(missing_ok=True)  # a failed render must not leave the last PDF behind
-    exe = shutil.which("rendercv") or str(Path.home() / ".local" / "bin" / "rendercv")
+    exe = _rendercv()
     code = run([exe, "render", str(yaml), "--pdf-path", f"{stem}.pdf", "--markdown-path", f"{stem}.md",
                 "--output-folder", "rendercv_output", "--dont-generate-html"])
     if not pdf.is_file():

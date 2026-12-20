@@ -307,12 +307,27 @@ def main(argv=None) -> int:
         description="Reconcile a company list against data/job-pipeline.md.")
     ap.add_argument("names", nargs="*",
                     help="company names; omit to read stdin, one per line")
+    ap.add_argument("--names-file", default=None, metavar="PATH",
+                    help="read the names from this file, one per line, as stdin is read (a skill "
+                         "writes the file, so no name is typed into a shell command)")
     ap.add_argument("--repo-root", default=None)
     ap.add_argument("--format", choices=("json", "markdown"), default="json")
     args = ap.parse_args(argv)
 
     root = Path(args.repo_root) if args.repo_root else Path(__file__).resolve().parent.parent
-    names = args.names or [ln.strip() for ln in sys.stdin.read().splitlines() if ln.strip()]
+    if args.names_file is not None:
+        if args.names:
+            print(json.dumps({"status": "error", "message": "give names or --names-file, not both"}))
+            return 2
+        try:
+            with open(args.names_file, encoding="utf-8") as fh:
+                names = [ln.strip() for ln in fh.read().splitlines() if ln.strip()]
+        except (OSError, ValueError) as exc:  # a missing or unreadable file is never an all-clear
+            print(json.dumps({"status": "error",
+                              "message": f"cannot read --names-file {args.names_file}: {getattr(exc, 'strerror', None) or exc}"}))
+            return 2
+    else:
+        names = args.names or [ln.strip() for ln in sys.stdin.read().splitlines() if ln.strip()]
     if not names:
         print(json.dumps({"status": "error", "message": "no names supplied"}))
         return 2
