@@ -1605,12 +1605,12 @@ def test_2a_template_shape_runs_nothing(tmp_path, shell, name, line, want, hname
 
 
 # Slots each 2a file still holds after the commit (K8 on, Q231 a): the K2/K4/K5/K7/K0/K1 set,
-# the 19 held for Q232 and overnight-brief.md:76 (S9). A value inlined back into a rewritten
+# the 19 held for Q232; overnight-brief.md holds none since its rules 6, 10, 12 and 16 were rewritten (S8). A value inlined back into a rewritten
 # line raises the count and turns its row red. Saved listing: s7-scratch done-check output.
 TEMPLATE_DONE_2A = [
     ("docs/tools-reference.md", 21),
     ("docs/usage.md", 29),
-    ("framework/templates/overnight-brief.md", 11),
+    ("framework/templates/overnight-brief.md", 0),
     ("framework/templates/swarm-retro.md", 17),
     ("docs/maintaining.md", 8),
     ("docs/guardrails/check_todo_write_kwargs.md", 0),

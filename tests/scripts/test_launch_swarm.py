@@ -298,15 +298,53 @@ def test_the_prompts_logging_command_runs_as_written(run_dir, tmp_path):
     assert ENTRY in text, "the entry must land exactly as typed, $ and backticks included"
 
 
+def _rule12() -> str:
+    return next(l for l in TEMPLATE.read_text(encoding="utf-8").splitlines() if l.startswith("12. **Logging:**"))
+
+
+def test_rule_12_names_no_heredoc_and_logs_by_a_file():
+    """An entry holding a line `EOF` ended a heredoc early and the rest ran as commands, so the
+    entry is written to a file with the file-writing tool and passed as --body-file PATH."""
+    rule12 = _rule12()
+    assert "<<" not in rule12 and "--body-file -" not in rule12
+    assert "file-writing tool" in rule12
+    assert re.search(r"--body-file ENTRY_FILE", rule12)
+
+
+def test_the_template_holds_no_shell_slot_and_no_end_marker():
+    """find_shell_slots and find_end_markers read the whole template, so every rule copied into a
+    generated brief is clean (the nightly brief generator copies the numbered rule lines)."""
+    import outside_text
+    text = TEMPLATE.read_text(encoding="utf-8")
+    assert outside_text.find_shell_slots(text) == []
+    assert outside_text.find_end_markers(text) == []
+
+
 def test_the_templates_logging_command_runs_as_written(tmp_path):
-    rule12 = next(l for l in TEMPLATE.read_text(encoding="utf-8").splitlines()
-                  if l.startswith("12. **Logging:**"))
-    cmd = re.search(r"`(PYTHONIOENCODING=utf-8 python3 tools/workstream_write\.py [^`]+)`", rule12).group(1)
-    cmd = cmd.replace("<X>: <what>", "L9: " + TITLE) + "\n" + ENTRY + "\nEOF"
-    text = _run_logged(cmd, tmp_path, "<log file>")
-    assert re.search(rf"^## \d{{4}}-\d\d-\d\d \d\d:\d\d by `date` \| {re.escape('L9: ' + TITLE)}$",
-                     text, re.M), text
-    assert ENTRY in text, "the entry must land exactly as typed, $ and backticks included"
+    """Run rule 12's command for real: the two file-form blanks become the paths a session passes,
+    ENTRY_FILE becomes the entry file, and an entry with a line EOF, $ and backticks lands exactly."""
+    import shlex
+    cmd = re.search(r"`(PYTHONIOENCODING=utf-8 python3 tools/workstream_write\.py [^`]+)`", _rule12()).group(1)
+    target = tmp_path / "data" / "workstreams" / "probe.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("# Probe\n", encoding="utf-8")
+    entry = tmp_path / "entry.txt"
+    body = ENTRY + "\nEOF\ntouch " + str(tmp_path / "MARK") + "\n"
+    entry.write_text(body, encoding="utf-8")
+    title = tmp_path / "title.txt"
+    title.write_text("L9: " + TITLE, encoding="utf-8")
+    logf = tmp_path / "logfile.txt"
+    logf.write_text(str(target), encoding="utf-8")
+    cmd = (cmd.replace('"$(cat -- <file:log_file>)"', shlex.quote(str(target)))
+              .replace('"$(cat -- <file:title>)"', shlex.quote("L9: " + TITLE))
+              .replace("ENTRY_FILE", shlex.quote(str(entry))))
+    assert "<file:" not in cmd and "$(" not in cmd, cmd
+    r = subprocess.run(["bash", "-c", cmd], cwd=ROOT, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+    text = target.read_text(encoding="utf-8")
+    assert re.search(rf"^## \d{{4}}-\d\d-\d\d \d\d:\d\d by `date` \| {re.escape('L9: ' + TITLE)}$", text, re.M), text
+    assert body.rstrip("\n") in text, "the entry must land exactly as written, a line EOF included"
+    assert not (tmp_path / "MARK").exists(), "a line of the entry ran as a command"
 
 
 # ---------------------------------------------------------------- structure

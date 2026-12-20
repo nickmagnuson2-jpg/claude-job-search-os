@@ -1178,14 +1178,22 @@ def cmd_fetch_posting(args, root: Path) -> int:
         raise Refused(3, f"{why}: treat it as gone with that evidence, or fetch the page and save it to {evidence}")
     out_dir.mkdir(parents=True, exist_ok=True)
     text = json.dumps(match, ensure_ascii=False, indent=2, sort_keys=True)
-    outside_text.write_value(text, evidence)
-    outside_text.write_value("posting\n", str(evidence) + SOURCE_SUFFIX)
+    write_exact(text, evidence)
+    write_exact("posting\n", str(evidence) + SOURCE_SUFFIX)
     read = "\n".join(str(match.get(k) or "") for k in ("title", "location"))
     body = match.get("description") or match.get("descriptionPlain") or match.get("content") or ""
     copy = out_dir / "posting.md"
-    outside_text.write_value(outside_text.sanitize_body(f"{read}\n\n{body}", POSTING_READ_MAX, source="posting"), copy)
+    write_exact(outside_text.sanitize_body(f"{read}\n\n{body}", POSTING_READ_MAX, source="posting"), copy)
     print(json.dumps({"role": key, "evidence": str(evidence), "read_copy": str(copy)}))
     return 0
+
+
+def write_exact(text: str, path) -> None:
+    """Write the exact text (UTF-8, no newline translation) to a file this tool names itself
+    inside a run folder. Not outside_text.write_value: that makes a generated name in its own
+    folder, for a path a command reads; this file is read later by --generated."""
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
 
 
 def cmd_end(args, root: Path) -> int:

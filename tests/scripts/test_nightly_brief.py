@@ -725,7 +725,10 @@ def test_generated_files_hold_no_shell_slot_and_no_heredoc(stub, tmp_path, decis
 def test_template_holds_no_shell_slot_and_no_heredoc():
     t = (ROOT / nb.TEMPLATE_REL).read_text()
     assert "<<" not in t and "GOES-HERE" not in t
-    assert outside_text.find_shell_slots(t) == []
+    # The only blanks the template holds are generator fields, `{{name}}`, which nightly_brief fills
+    # before any file is written; test_generated_files_hold_no_shell_slot_and_no_heredoc reads the filled files.
+    left = [x for x in outside_text.find_shell_slots(t) if not re.fullmatch(r"\{\{[a-z_]+\}\}", x.placeholder)]
+    assert left == [], left[:3]
     assert outside_text.find_end_markers(t) == []
 
 
@@ -750,7 +753,7 @@ def _cat_paths(line):
 
 @pytest.mark.parametrize("shell", ["bash", "zsh"])
 @pytest.mark.parametrize("decision", ["apply", "outreach"])
-def test_hostile_text_runs_nothing_through_any_generated_command(stub, tmp_path, shell, decision):
+def test_hostile_text_runs_nothing_through_any_generated_command(stub, tmp_path, shell, decision, monkeypatch):
     """Every tool command in every generated file, run by the shell with the hostile text in each
     file it reads: the marker is never created, and each by-file value reaches the tool whole."""
     if not shutil.which(shell):
@@ -763,8 +766,21 @@ def test_hostile_text_runs_nothing_through_any_generated_command(stub, tmp_path,
     log = tmp_path / "argv.jsonl"
     env = dict(os.environ, ARGV_LOG=str(log))
     by_file = 0
+    monkeypatch.setattr(outside_text, "VALUE_DIR", tmp_path / "vals")      # the folder write_value makes files in
+    text_dir = next(folder.glob("roles/*")) / "text"
     for line in lines:
-        for rel in _cat_paths(line):
+        slots = re.findall(r"<file:([a-z_]+)>", line)
+        for slot in slots:
+            # the session's own steps: the file is written, `value-path` makes the path, the slot becomes it
+            src = next((text_dir / f"{stem}.txt" for stem in ["company", *(f"{k}-{n}" for k in ("name", "domain", "email") for n in range(1, 10))]
+                        if nb.file_slot(stem) == slot), tmp_path / "slots" / f"{slot}.txt")      # a rule's own blank
+            src.parent.mkdir(parents=True, exist_ok=True)
+            if not src.exists() or src.name != "company.txt":
+                src.write_text(HOSTILE_TEXT)
+            line = line.replace(f"<file:{slot}>", str(outside_text.value_path_from_file(src)))
+            by_file += 1
+        assert outside_text.file_form_refusals(line) == [], line         # main's run-time hook accepts it
+        for rel in ([] if slots else _cat_paths(line)):               # a made path was filled above
             p = repo / rel
             if not p.exists() or p.name != "company.txt":
                 p.parent.mkdir(parents=True, exist_ok=True)
@@ -775,6 +791,7 @@ def test_hostile_text_runs_nothing_through_any_generated_command(stub, tmp_path,
     assert by_file > 5
     logged = [json.loads(ln) for ln in log.read_text().splitlines()]
     assert len(logged) == len(lines)
+    assert any(a[0] == "contact_email_write.py" for a in logged), "the people commands did not run"
     company_calls = [a for a in logged if a[0] == "warm_path.py"]
     if decision == "apply":
         assert company_calls and company_calls[0][1] == HOSTILE_COMPANY
@@ -793,10 +810,11 @@ def test_company_file_holds_the_exact_name_and_people_commands_read_it(stub, tmp
     people = [ln for ln in shell_lines(people_md) if re.search(r"tools/(warm_path|contact_email_write)\.py", ln)]
     assert len(people) >= 4          # warm_path, and args + record for each contact
     for ln in people:
-        rest = re.sub(r"\"\$\(cat (?:-- )?'?[^')]+'?\)\"", "", ln)
-        assert "Acme" not in rest and "$(" not in rest and "`" not in rest, ln
-        for rel in _cat_paths(ln):
-            assert rel.startswith(f"{folder.relative_to(repo).as_posix()}/roles/{role}/text/"), ln
+        rest = re.sub(r"\"\$\(cat -- <file:[a-z_]+>\)\"", "", ln)          # the one accepted file form
+        assert "Acme" not in rest and "$(" not in rest and "`" not in rest and "<" not in rest, ln
+        assert outside_text.FILE_FORM.search(ln), ln                           # every value is a file, never typed
+    assert outside_text.STANDARD_SENTENCE in people_md                         # how a slot becomes a path
+    assert f"roles/{role}/text/" in people_md                                  # where the files are written
 
 
 def test_model_read_copies_are_cleaned(stub, tmp_path):
