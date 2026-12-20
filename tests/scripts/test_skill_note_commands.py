@@ -464,3 +464,102 @@ def test_skills_with_no_write_grant_are_the_pinned_list():
     lacking = {s for s, entries in _file_form_skills() if not _unrestricted(entries, "Write")
                and "Write(" not in entries}
     assert lacking == NO_WRITE_GRANT
+
+
+# ---- Follow-up: a heredoc whose body takes a value is the original P0 shape ----
+# A line of the filled body equal to the delimiter ends the heredoc and the shell runs the rest.
+
+WISPR_ORIGIN = (
+    "```bash\n"
+    "PYTHONIOENCODING=utf-8 python3 \\\n"
+    "  tools/inbox_lock.py prepend \\\n"
+    "  --inbox data/inbox.md --stdin <<'BLOCK'\n"
+    "<the entry below>\n"
+    "BLOCK\n"
+    "```\n")
+
+DISCOVER_ORIGIN = (
+    "```bash\n"
+    "PYTHONIOENCODING=utf-8 python3 tools/company_queue.py --repo-root . add --preset lane-a <<'JSON'\n"
+    "[{\"name\": \"Acme AI\", \"description\": \"<from the tool>\", \"score\": 9,\n"
+    "  \"lane\": \"A\", \"geo_band\": \"home\", \"geo_flag\": false, \"stage_text\": \"Series C\",\n"
+    "  \"fit\": \"<one-line fit read>\", \"url\": \"<careers link>\", \"slug_guess\": \"acme-ai\",\n"
+    "  \"recommendation\": \"promote\", \"bench\": \"thin\", \"bench_note\": \"<what you found>\",\n"
+    "  \"pipeline_note\": \"Previously closed: <stage, date>\"}]\n"
+    "JSON\n"
+    "```\n")
+
+# Heredocs with a fixed body (no blank): (skill, text of the opener line, reason). Each row must
+# still match, or the stale-row test fails.
+HEREDOC_ALLOW = [
+    ("standup", "python3 - <<'PY'", "fixed program: reads local registry state, no value is typed into its body"),
+]
+
+
+def heredoc_openers(text):
+    """(line, delimiter, opener text, body lines) for every heredoc in a code fence, an indented
+    block or an inline span (an inline opener's body is filled outside the span: always unsafe)."""
+    out = []
+    parser = outside_text._parser()
+    for tok in parser.parse(text):
+        if tok.type in ("fence", "code_block"):
+            first = tok.map[0] + (2 if tok.type == "fence" else 1)
+            lines = tok.content.split("\n")
+            k = 0
+            while k < len(lines):
+                m = outside_text._HEREDOC.search(lines[k])
+                if not m or lines[k].lstrip().startswith("#"):
+                    k += 1
+                    continue
+                delim = m.group(3) or m.group(4) or m.group(5)
+                j = k + 1
+                while j < len(lines) and lines[j].lstrip("\t" if m.group(1) else "") != delim:
+                    j += 1
+                out.append((first + k, delim, lines[k].strip(), lines[k + 1:j]))
+                k = j + 1
+        else:
+            for c in tok.children or []:
+                if c.type == "code_inline" and outside_text._HEREDOC.search(c.content):
+                    out.append((tok.map[0] + 1 if tok.map else 1, "?", c.content.strip(), ["<filled outside the span>"]))
+    return out
+
+
+def heredoc_violations(skill, text):
+    bad = []
+    for line, delim, opener, body in heredoc_openers(text):
+        has_blank = any(outside_text.BLANK.search(b) for b in body) or "<filled outside the span>" in body
+        listed = any(r[0] == skill and r[1] in opener for r in HEREDOC_ALLOW)
+        if has_blank or not listed:
+            bad.append((line, delim, opener[:80]))
+    return bad
+
+
+@pytest.mark.parametrize("origin", [WISPR_ORIGIN, DISCOVER_ORIGIN], ids=["wispr", "discover-companies"])
+def test_the_heredoc_check_sees_both_origin_blocks(origin):
+    assert heredoc_violations("wispr", origin) != []
+
+
+def test_a_heredoc_with_a_fixed_body_passes_only_through_an_allow_row():
+    text = "```bash\nPYTHONIOENCODING=utf-8 python3 - <<'PY'\nprint(1)\nPY\n```\n"
+    assert heredoc_violations("standup", text) == []
+    assert heredoc_violations("other", text) != []
+
+
+def test_a_blank_in_a_listed_heredoc_is_still_a_violation():
+    text = "```bash\nPYTHONIOENCODING=utf-8 python3 - <<'PY'\nprint('<name>')\nPY\n```\n"
+    assert heredoc_violations("standup", text) != []
+
+
+def test_an_inline_heredoc_opener_is_a_violation():
+    assert heredoc_violations("x", "Run `python3 tools/w.py --body-file - <<'EOF'` then the lines.\n") != []
+
+
+@pytest.mark.parametrize("path", _skill_files(), ids=lambda p: f"{p.parent.name}/{p.name}")
+def test_no_skill_heredoc_takes_a_value(path):
+    assert heredoc_violations(path.parent.name, path.read_text(encoding="utf-8")) == []
+
+
+def test_every_heredoc_allow_row_still_matches():
+    stale = [r[:2] for r in HEREDOC_ALLOW
+             if not any(r[1] in opener for _, _, opener, _ in heredoc_openers(_skill_text(r[0])))]
+    assert stale == [] and all(r[2].strip() for r in HEREDOC_ALLOW)

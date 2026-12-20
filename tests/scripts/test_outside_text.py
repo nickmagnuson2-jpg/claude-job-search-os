@@ -1920,7 +1920,8 @@ SENTENCE_2B = [
     ".claude/skills/audit-pii/SKILL.md", ".claude/skills/check/SKILL.md",
     ".claude/skills/checkout/SKILL.md",
     ".claude/skills/cold-outreach/SKILL.md", ".claude/skills/cover-letter/SKILL.md",
-    ".claude/skills/debrief/SKILL.md", ".claude/skills/draft-email/SKILL.md",
+    ".claude/skills/debrief/SKILL.md", ".claude/skills/discover-companies/SKILL.md",
+    ".claude/skills/draft-email/SKILL.md",
     ".claude/skills/follow-up/SKILL.md", ".claude/skills/generate-cv/SKILL.md",
     ".claude/skills/learn/SKILL.md", ".claude/skills/personal-todo/SKILL.md",
 ]

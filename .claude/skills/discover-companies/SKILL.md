@@ -3,10 +3,12 @@ name: discover-companies
 description: Discover new target companies (or people) via the Exa Agent API, score them against your thesis, and queue them for review in the company queue /standup reads
 argument-hint: "[preset-name | --query \"...\"]"
 user-invocable: true
-allowed-tools: Bash(*), Read(*), Write(data/discover-presets.yaml)
+allowed-tools: Bash(*), Read(*), Write(data/discover-presets.yaml), Write(output/discover-companies/**), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Discover Companies (Exa Agent API)
+
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
 
 Discover *new* companies matching the user's role-shape thesis, score them
 deterministically, and queue a review-gated proposal in the company queue
@@ -120,16 +122,20 @@ company there (`tools/company_queue.py decide`), which is what turns a company i
 scan target. Write through the queue's own writer, never a raw Write: it holds the file
 lock and skips a company already pending or already decided.
 
-Pass one JSON list, one object per candidate, on stdin:
+Write one JSON list, one object per candidate, to a file with the Write tool at `output/discover-companies/` plus a file name you choose (letters, digits, `.`, `_`, `-`), never one made from a company name. Text from the web goes in as JSON strings and nowhere else. The list looks like this (the blanks are what you fill in):
 
-```bash
-PYTHONIOENCODING=utf-8 python3 tools/company_queue.py --repo-root . add --preset lane-a <<'JSON'
+```json
 [{"name": "Acme AI", "description": "<from the tool>", "score": 9,
   "lane": "A", "geo_band": "home", "geo_flag": false, "stage_text": "Series C",
   "fit": "<one-line fit read>", "url": "<careers link>", "slug_guess": "acme-ai",
   "recommendation": "promote", "bench": "thin", "bench_note": "<what you found>",
   "pipeline_note": "Previously closed: <stage, date>"}]
-JSON
+```
+
+Then queue it, the path to that file in the `candidates_path` file:
+
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/company_queue.py --repo-root . add --preset lane-a --json-file "$(cat -- <file:candidates_path>)"
 ```
 
 | Step 3 / table field | Key |

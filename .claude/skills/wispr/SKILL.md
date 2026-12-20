@@ -177,12 +177,10 @@ Default to option 3 when in doubt — never silently proceed to Step 5 with a mi
 writer, never a raw Write/Edit** — one call per dictation chunk:
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 \
-  tools/inbox_lock.py prepend \
-  --inbox data/inbox.md --stdin <<'BLOCK'
-<the entry below>
-BLOCK
+PYTHONIOENCODING=utf-8 python3 tools/inbox_lock.py prepend --inbox data/inbox.md --block "$(cat -- <file:block>)"
 ```
+
+The entry (shape below) goes in the `block` file, written with the Write tool. The writer strips the file's trailing newlines and the lines read the same as with `--stdin`.
 
 A raw Write cannot hold the lock across its read-think-write cycle and can silently
 revert a concurrent write from the launchd collectors. Entry shape:
