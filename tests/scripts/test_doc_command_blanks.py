@@ -71,7 +71,6 @@ ALLOW_DOCS = [
     ("framework/templates/overnight-brief.md", "ENTRY_FILE", "workstream_write.py", "path of the entry file the session wrote"),
     ("framework/templates/swarm-retro.md", "<MMDD>", "swarm_lessons_write.py", "the session's own date"),
     ("framework/templates/swarm-retro.md", "<name>", "swarm_lessons_write.py", "the session's own name"),
-    ("tools/HOOK_AUTHORING.md", "<hook>", "friction_log.py", "hook name"),
     ("tools/HOOK_AUTHORING.md", "EOF", "git", "heredoc end marker in an example of a pattern a hook strips; never run"),
     ("tools/HOOK_SPEC_status_query_verification.md", "<relative>", "cd", "names the command shape a hook looks for; never run"),
 ]
