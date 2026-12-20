@@ -35,6 +35,8 @@ ALLOW_DOCS = [
     ("CLAUDE.md", "<file>", "mutation_check.py", "path of a source file the session or owner names"),
     ("CLAUDE.md", "<surface>", "friction_log.py", "name of the script or hook that failed"),
     ("CLAUDE.md", "<label>", "", "launchd job label"),
+    ("CLAUDE.md", "TERM_FILE", "grep", "path of a file the session chose; grep reads the term from it"),
+    ("CLAUDE.md", "TERM_FILE", "xargs", "path of a file the session chose; grep reads the term from it"),
     ("CLAUDE.md", "<entry-slug>", "grep", "file name of a memory entry the owner or session made"),
     ("CLAUDE.md", "BLOCKS", "promotion_schema.py", NOT_A_COMMAND),
     ("CLAUDE.md", "PDF", "", NOT_A_COMMAND),
@@ -75,19 +77,6 @@ ALLOW_DOCS = [
     ("tools/HOOK_SPEC_status_query_verification.md", "<relative>", "cd", "names the command shape a hook looks for; never run"),
 ]
 
-# CLAUDE.md is the owner's file and is not edited here. These blanks stand where a search word or
-# free text is typed, and no valid reason covers them. They are listed so the test stays honest:
-# the table may hold CLAUDE.md rows only and may not grow. Each is open for the owner.
-OWNER_OPEN = [
-    ("CLAUDE.md", "<term>", "grep", "OPEN: a search term; it can be a company or person name"),
-    ("CLAUDE.md", "<term>", "xargs", "OPEN: a search term; it can be a company or person name"),
-    ("CLAUDE.md", "<vendor/technique>", "grep", "OPEN: a vendor name"),
-    ("CLAUDE.md", "<function>", "grep", "OPEN: a search word"),
-    ("CLAUDE.md", "<signature>", "audit_rule_violations.py", "OPEN: a pattern the session writes from a correction"),
-    ("CLAUDE.md", "<nature>", "friction_log.py", "OPEN: free text describing a failure"),
-    ("CLAUDE.md", "<what you did instead>", "friction_log.py", "OPEN: free text"),
-]
-
 # The exact text, before the fix, of each line that took an outside value.
 OLD_LINES = [
     ('docs/tools-reference.md', 392, '| `warm_path.py` | One warm-path search for an Outreach Brief: `warm_path.py "<Company>" [--name "<Person>" ...] [--json]` searches `data/networking.md`, every `data/people/*.md` and the newest LinkedIn `Connections.csv` (Company and name columns only), read from the main checkout even when run from a worktree, case-insensitive and whole-word (a short name inside a longer word is not a hit, unlike `records_lookup.py`\'s substring match), prints each hit as path:line and one `count_report.py` `scope:` line per source (lines or rows searched, lines with a hit). A missing source is named in the headline, which never reads "0 hits" while any source is missing; with all three missing it says "not searched" and exits 3. Reads only. |'),
@@ -106,7 +95,7 @@ def doc_files():
 
 
 def _rows(allow):
-    return ALLOW_DOCS + OWNER_OPEN if allow is None else allow
+    return ALLOW_DOCS if allow is None else allow
 
 
 def blank_violations(path, text, allow=None):
@@ -143,12 +132,6 @@ def test_every_allow_row_still_matches_a_command():
         if not hit:
             stale.append(row[:3])
     assert stale == []
-
-
-def test_the_open_table_holds_claude_md_only_and_is_pinned():
-    assert {r[0] for r in OWNER_OPEN} == {"CLAUDE.md"}
-    assert len(OWNER_OPEN) == 7
-    assert all(r[3].startswith("OPEN:") for r in OWNER_OPEN)
 
 
 def test_the_scope_names_the_tracked_files_it_means_to():
