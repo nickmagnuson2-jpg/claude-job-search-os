@@ -535,13 +535,11 @@ def test_state_writer_is_the_only_writer():
 
 
 def test_events_keep_history(capsys, root, run):
-    """Every record is an event. A second spine with different text is refused (C-F2: a recorded
-    step is not replaced), so the history holds the first only and the step still says "first"."""
-    assert st(capsys, root, run, "acme", "spine", "--text", "first")[0] == 0
-    assert st(capsys, root, run, "acme", "spine", "--text", "second")[0] == 1
+    st(capsys, root, run, "acme", "spine", "--text", "first")
+    st(capsys, root, run, "acme", "spine", "--text", "second")
     raw = json.loads((run / "roles" / "acme" / nr.STATE_FILE).read_text())
-    assert [e.get("text") for e in raw["events"]] == ["first"]
-    assert raw["steps"]["spine"]["text"] == "first"
+    assert [e.get("text") for e in raw["events"]] == ["first", "second"]
+    assert raw["steps"]["spine"]["text"] == "second"
 
 
 # ---------------------------------------------------------------- spines / spine
@@ -1942,9 +1940,10 @@ def test_fetch_posting_off_board_writes_nothing(capsys, root, run, monkeypatch, 
     monkeypatch.setattr(ats_board, "read_board", lambda *a, **k: pytest.fail("no board read"))
     _inputs(run, url)
     code, _, err = _fetch(capsys, root, run)
-    assert code == 3, err
+    assert code == 4, err
     assert "liveness.txt" in err
     assert not (run / "roles" / "acme" / "text" / "liveness.txt").exists()
+    assert "cannot tell" in err and "gone" not in err.lower()
 
 
 # G-F2: the posting is found by its own id on the board, read from the URL, not by exact URL.
@@ -2257,3 +2256,84 @@ def test_generated_command_keeps_the_trailing_newlines_of_every_text_step(root, 
         got = state["stopped"]["reason"] if step == "stopped" else state["steps"][step]["text"]
         assert got == text, f"{step}: {got!r} != {text!r}"             # byte for byte, final newlines kept
     assert (run / "roles/acme/state.json").read_bytes().count(b"\\n") >= 1       # the text is stored JSON-escaped
+
+
+# --- follow-up 2026-12-19: owner decisions may change; only liveness and brief are evidence ---------
+@pytest.mark.parametrize("step", ["spine", "cv", "applied", "pipeline"])
+def test_an_owner_step_recorded_again_takes_the_newest_and_keeps_the_old_in_events(root, run, step):
+    nr.write_step(run, "acme", step, text="first")
+    nr.write_step(run, "acme", step, text="second")
+    st_ = nr.load_state(run, "acme")
+    assert st_["steps"][step]["text"] == "second"
+    assert [e.get("text") for e in st_["events"]] == ["first", "second"]
+
+
+@pytest.mark.parametrize("step", ["spine", "cv", "applied", "pipeline"])
+def test_an_identical_owner_record_is_still_a_no_op(root, run, step):
+    nr.write_step(run, "acme", step, text="same")
+    before = (run / "roles/acme/state.json").read_bytes()
+    nr.write_step(run, "acme", step, text="same")
+    assert (run / "roles/acme/state.json").read_bytes() == before
+
+
+# --- follow-up 1 and 3: gone only when the board was read cleanly and the posting is not on it ---
+def _serve_rows(monkeypatch, ats, rows, errors=None):
+    """A board of several raw rows through the real parser. errors: a URLError-free way to put an
+    entry in the error channel is not available, so a failing second read is not used here."""
+    import urllib.request
+
+    def fake(req, timeout=None):
+        return _Resp(json.dumps(rows).encode("utf-8"))
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+
+
+GH_OWN = "https://careers.example.com/open-role?gh_jid=123"
+
+
+def _gh(url, jid):
+    import html
+    return {"id": jid, "title": "Widget Lead", "absolute_url": url, "location": {"name": "Remote"},
+            "content": html.escape("<p>Own the widgets.</p>")}
+
+
+@pytest.mark.parametrize("row_url", [
+    "https://boards.greenhouse.io/acme/jobs/123",
+    "https://careers.example.com/open-role?gh_jid=123",
+    "https://careers.example.com/open-role?gh_jid=123&utm=x#app",
+])
+@pytest.mark.parametrize("posting_url", [
+    "https://boards.greenhouse.io/acme/jobs/123",
+    "https://boards.greenhouse.io/acme?gh_jid=123",
+    "https://boards.greenhouse.io/acme?utm=x&gh_jid=123#app",
+    "https://boards.greenhouse.io/embed/job_app?for=acme&token=123",
+])
+def test_greenhouse_posting_on_the_company_site_is_found_by_gh_jid(capsys, root, run, monkeypatch, row_url, posting_url):
+    _serve_rows(monkeypatch, "greenhouse", {"jobs": [_gh(row_url, 123)]})
+    _inputs(run, posting_url)
+    code, _, err = _fetch(capsys, root, run)
+    assert code == 0, err
+
+
+def test_greenhouse_company_site_posting_that_is_not_there_is_gone(capsys, root, run, monkeypatch):
+    _serve_rows(monkeypatch, "greenhouse", {"jobs": [_gh("https://careers.example.com/open-role?gh_jid=999", 999)]})
+    _inputs(run, "https://boards.greenhouse.io/acme/jobs/123")
+    code, _, err = _fetch(capsys, root, run)
+    assert code == 3 and "gone" in err, err
+
+
+def test_a_board_row_with_no_readable_id_means_cannot_tell_not_gone(capsys, root, run, monkeypatch):
+    rows = [_gh("https://careers.example.com/open-role", 5), _gh("https://boards.greenhouse.io/acme/jobs/999", 999)]
+    _serve_rows(monkeypatch, "greenhouse", {"jobs": rows})
+    _inputs(run, "https://boards.greenhouse.io/acme/jobs/123")
+    code, _, err = _fetch(capsys, root, run)
+    assert code == 4 and "gone" not in err.lower() and "cannot tell" in err, err
+
+
+def test_no_match_with_any_error_present_is_cannot_tell(capsys, root, run, monkeypatch):
+    import ats_board
+    monkeypatch.setattr(ats_board, "read_board", lambda *a, **k: (
+        [{"url": "https://jobs.ashbyhq.com/acme/2", "title": "x", "location": "", "description_plain": "d"}],
+        [{"reason": "one page failed"}]))
+    _inputs(run, "https://jobs.ashbyhq.com/acme/1")
+    code, _, err = _fetch(capsys, root, run)
+    assert code == 4 and "gone" not in err.lower() and "one page failed" in err, err

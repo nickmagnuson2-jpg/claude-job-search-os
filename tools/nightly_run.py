@@ -36,7 +36,7 @@ checkout):
       `--text T` stays for the org's hand-typed rulings and records.
   fetch-posting --run DIR --role KEY             reads a board posting by script: the exact
       record to text/liveness.txt (evidence, source posting) and a cleaned posting.md to read
-      (finds the posting by its id; exit 3 gone, exit 4 cannot tell; never rewrites a recorded liveness)
+      (finds the posting by its id; exit 3 gone = board read cleanly, posting not on it; exit 4 cannot tell; never rewrites a recorded liveness)
   spines --run DIR
   status --run DIR [--log FILE] [--since ISO] [--json]   exit 1 when anything is STALE;
       reads only the running phase's brief (morning.md once ORG-cron-night.txt exists)
@@ -726,12 +726,15 @@ def write_step(run, key, step, *, route=None, section=None, text=None, decision=
                     f"{p.get('heading', p['key'])}: {p['message']}" for p in probs))
         # every check passed. A recorded step is evidence (C-F2, 2026-12-19; DESIGN-3 is silent on a
         # second record, so the default holds): an identical record is a no-op, a different one is
-        # refused. cv-calls is an append-only list of calls and `stopped` ends the role, so neither
-        # is a recorded step here.
+        # refused, but only for liveness and brief (evidence). The owner's steps may change: newest wins,
+        # events keep the old text. cv-calls is append-only and `stopped` ends the role.
         prior = state["steps"].get(step) if step not in ("stopped", "cv-calls") else None
         if prior is not None:
             same = (prior.get("text") == text
                     and (step != "brief" or prior.get("brief") == str(Path(brief).resolve())))
+            if not same and step not in EVIDENCE_STEPS:
+                prior = None                  # the owner's words may change: newest wins, events keep the old
+        if prior is not None:
             if not same:
                 raise Refused(1, f"{key}'s {step} is already recorded with different "
                                  f"{'text' if step != 'brief' else 'brief path'} and a recorded step is not "
@@ -1161,12 +1164,13 @@ def board_of(url: str) -> tuple[str, str] | None:
 
 
 POSTING_READ_MAX = 20000
+EVIDENCE_STEPS = ("brief", "liveness")      # a different second record is refused; the others hold owner decisions
 POSTING_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 def posting_id(ats: str, url) -> str | None:
     """The posting's own id on its board, read from a posting URL: Ashby and Lever carry it as the
-    second path segment, Greenhouse as /jobs/<id> or, on an embed link, token= (or gh_jid=). None
+    second path segment, Greenhouse as gh_jid= (any URL, a company-site one too), else /jobs/<id>, or on an embed link token=. None
     when the URL carries none (a board root, a Greenhouse embed board link, `#top`). Never the
     board name, a query string or a fragment, so one posting reads the same in every spelling."""
     try:
@@ -1176,10 +1180,11 @@ def posting_id(ats: str, url) -> str | None:
     segs = [x for x in u.path.split("/") if x]
     got = None
     if ats == "greenhouse":
-        if segs and segs[0].lower() == "embed":
-            q = urllib.parse.parse_qs(u.query)
-            got = next((v[0] for k in ("token", "gh_jid") for v in [q.get(k)] if v), None)
-        elif len(segs) >= 3 and segs[1].lower() == "jobs":
+        q = urllib.parse.parse_qs(u.query)
+        got = (q.get("gh_jid") or [None])[0]       # on any Greenhouse URL, a company-site one included
+        if got is None and segs and segs[0].lower() == "embed":
+            got = (q.get("token") or [None])[0]
+        elif got is None and len(segs) >= 3 and segs[1].lower() == "jobs":
             got = segs[2]
     elif len(segs) >= 2:
         got = segs[1]
@@ -1197,9 +1202,10 @@ def cmd_fetch_posting(args, root: Path) -> int:
     """Fetch the role's posting from its board by script: the evidence goes to text/liveness.txt
     byte for byte as stored, a cleaned copy for the model to read to text/posting.md. The URL is
     read from brief-inputs.json, never from a command. The posting is matched by its own id on the
-    board, read from the URL. Writing nothing: exit 3 when the URL is on no known board or the
-    board was read and the posting is not on it (gone); exit 4 when it cannot tell (the board
-    read failed, the URL has no readable posting id, or the posting has no description); exit 1
+    board, read from the URL. Writing nothing: exit 3 only when the board was read with no error, every
+    row had a readable id, and the posting is not on it (gone); exit 4 when it cannot tell (the URL
+    is on no known board, the read had any error, the URL or a board row has no readable posting
+    id, or the posting has no description); exit 1
     when liveness is already recorded."""
     run = _run_dir(args.run)
     key = _role_key(args.role)
@@ -1219,19 +1225,25 @@ def cmd_fetch_posting(args, root: Path) -> int:
                f"file-writing tool to {evidence}; never type it into a command")
     board = board_of(url)
     if board is None:
-        raise Refused(3, f"the posting URL is on no board ats_board.py reads: {by_hand}")
+        raise Refused(4, f"cannot tell whether the posting is up: the URL is on no board ats_board.py reads. "
+                         f"Do not stop the role on this; {by_hand}")
     want = posting_id(board[0], url)
     if want is None:
         raise Refused(4, f"cannot tell whether the posting is up: the URL has no posting id to look for "
                          f"on the {board[0]} board. Do not stop the role on this; {by_hand}")
     import ats_board
     roles, errors = ats_board.read_board(*board)
-    if errors and not roles:
+    match = next((r for r in roles if posting_id(board[0], r.get("url")) == want), None)
+    if match is None and errors:
         reasons = "; ".join(str(e.get("reason", e)) for e in errors)[:200]
         raise Refused(4, f"cannot tell whether the posting is up: the board read failed ({reasons}). "
                          f"Do not stop the role on this; run fetch-posting again, or {by_hand}")
-    match = next((r for r in roles if posting_id(board[0], r.get("url")) == want), None)
     if match is None:
+        blind = sum(1 for r in roles if posting_id(board[0], r.get("url")) is None)
+        if blind:
+            raise Refused(4, f"cannot tell whether the posting is up: {blind} of the board's {len(roles)} roles "
+                             f"have no posting id in their URL, so the posting may be one of them. "
+                             f"Do not stop the role on this; {by_hand}")
         raise Refused(3, f"gone: the board was read and posting {want} is not among its {len(roles)} roles. "
                          f"Stop the role with that as the reason, or {by_hand}")
     body = posting_body(match)
