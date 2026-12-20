@@ -274,7 +274,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `commit_msg_pii_guard.py` | refuse a commit whose MESSAGE names a known real entity. |
 | `company_dim.py` | the company dimension: canonical names, aliases, and type. |
 | `company_key.py` | the one answer to "is this the same company?". |
-| `company_queue.py` | the discovery queue: where discovered companies wait for the user's call. |
+| `company_queue.py` | the discovery queue: where discovered companies wait for the user's call. `add --preset P [--json-file PATH]` takes the candidate list from a file (a skill writes it; the default is stdin). |
 | `conflict_diff.py` | Mechanically diff v1 (workbook Contact Register) against v3 (records TSV). |
 | `conftest_guard.py` | Shared definitions for the mutation guard in tests/conftest.py. |
 | `contact_finder.py` | deterministic contact discovery via Exa search. |

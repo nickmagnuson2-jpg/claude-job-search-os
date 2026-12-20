@@ -21,7 +21,7 @@ act_apply reported success, so a failed write leaves the company in the queue.
 
 CLI (top-level options before the subcommand):
   company_queue.py [--repo-root R] read [--top 4]
-  company_queue.py [--repo-root R] add --preset lane-a [--entity company] [--today D] < cands.json
+  company_queue.py [--repo-root R] add --preset lane-a [--entity company] [--today D] [--json-file PATH | < cands.json]
   company_queue.py [--repo-root R] decide --name "Acme" --accept [--lane a|b] [--dry-run]
   company_queue.py [--repo-root R] decide --name "Acme" --reject [--reason "..."]
   company_queue.py [--repo-root R] import-inbox [--inbox data/inbox.md] [--remove]
@@ -775,6 +775,9 @@ def main(argv=None) -> int:
     n.add_argument("--preset", required=True)
     n.add_argument("--entity", choices=("company", "person"), default="company")
     n.add_argument("--today", default=None, help="YYYY-MM-DD; default the local date")
+    n.add_argument("--json-file", default=None, metavar="PATH",
+                   help="read the JSON list from this file instead of stdin (a skill writes the "
+                        "file; no shell heredoc holds the text)")
     k = sub.add_parser("ack-empty", help="clear one empty-board flag after the user has seen it")
     k.add_argument("--name", required=True)
     k.add_argument("--board", default=None, metavar="ATS/SLUG",
@@ -788,12 +791,19 @@ def main(argv=None) -> int:
     elif a.cmd == "ack-empty":
         out = ack_empty(root, a.name, a.board)
     elif a.cmd == "add":
+        src = a.json_file or "stdin"
         try:
-            cands = json.loads(sys.stdin.read())
-        except ValueError as exc:
-            cands, out = None, {"status": "error", "error": f"stdin is not JSON: {exc}"}
+            if a.json_file:
+                with open(a.json_file, encoding="utf-8") as fh:
+                    cands = json.loads(fh.read())
+            else:
+                cands = json.loads(sys.stdin.read())
+        except OSError as exc:
+            cands, out = None, {"status": "error", "error": f"cannot read {src}: {exc.strerror or exc}"}
+        except ValueError as exc:  # includes UnicodeDecodeError
+            cands, out = None, {"status": "error", "error": f"{src} is not JSON: {exc}"}
         if cands is not None and not isinstance(cands, list):
-            cands, out = None, {"status": "error", "error": "stdin must be a JSON list"}
+            cands, out = None, {"status": "error", "error": f"{src} must be a JSON list"}
         if cands is not None:
             today = a.today or datetime.now().date().isoformat()
             out = {"status": "ok", **add(root, a.preset, a.entity, cands, today)}

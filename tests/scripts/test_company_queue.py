@@ -767,6 +767,49 @@ def test_cli_add_refuses_input_that_is_not_a_json_list(tmp_path, monkeypatch, ca
     assert not cq.queue_path(tmp_path).exists()
 
 
+# --- add --json-file PATH: the candidates by file, not by a heredoc the shell could end early ---
+
+def test_add_json_file_queues_the_candidates_like_stdin(tmp_path, monkeypatch, capsys):
+    f = tmp_path / "cands.json"
+    f.write_text(json.dumps([SKILL_ROW]), encoding="utf-8")
+    rc, out = _cli_stdin(monkeypatch, capsys, tmp_path,
+                         ["add", "--preset", "lane-a", "--today", "2026-11-24", "--json-file", str(f)],
+                         stdin="not read when a file is named")
+    assert rc == 0 and out["added"] == 1
+    _, shown = _cli_stdin(monkeypatch, capsys, tmp_path, ["read"])
+    assert shown["companies"][0]["name"] == SKILL_ROW["name"]
+
+
+def test_add_json_file_missing_is_an_error_and_writes_nothing(tmp_path, monkeypatch, capsys):
+    rc, out = _cli_stdin(monkeypatch, capsys, tmp_path,
+                         ["add", "--preset", "lane-a", "--json-file", str(tmp_path / "nope.json")])
+    assert rc == 1 and out["status"] == "error" and "nope.json" in out["error"]
+    assert not cq.queue_path(tmp_path).exists()
+
+
+@pytest.mark.parametrize("body", ["not json", json.dumps({"name": "Acme"}), "\xff\xfe"])
+def test_add_json_file_bad_content_is_an_error(tmp_path, monkeypatch, capsys, body):
+    f = tmp_path / "cands.json"
+    f.write_bytes(body.encode("latin-1") if body == "\xff\xfe" else body.encode())
+    rc, out = _cli_stdin(monkeypatch, capsys, tmp_path, ["add", "--preset", "lane-a", "--json-file", str(f)])
+    assert rc == 1 and out["status"] == "error"
+    assert not cq.queue_path(tmp_path).exists()
+
+
+def test_add_json_file_hostile_value_is_stored_as_plain_text(tmp_path, monkeypatch, capsys):
+    """A description holding a line of only JSON, then a command: data, not shell, because the
+    file is read by the program and no shell sees it."""
+    marker = tmp_path / "pwned"
+    hostile = f"line one\nJSON\ntouch {marker}\n$(touch {marker})"
+    f = tmp_path / "cands.json"
+    f.write_text(json.dumps([{**SKILL_ROW, "description": hostile}]), encoding="utf-8")
+    rc, out = _cli_stdin(monkeypatch, capsys, tmp_path, ["add", "--preset", "lane-a", "--json-file", str(f)])
+    assert rc == 0 and out["added"] == 1
+    _, shown = _cli_stdin(monkeypatch, capsys, tmp_path, ["read"])
+    assert shown["companies"][0]["description"] == hostile
+    assert not marker.exists()
+
+
 # --- load() fails closed on a queue path that is not a regular file -----------------------
 # Codex row 1359 P1 (l1b-funnel-fixes-1124, parked): load() used is_file(), so a directory or
 # a broken symlink at the queue path read as an empty queue, and agent_discover's exclusions
