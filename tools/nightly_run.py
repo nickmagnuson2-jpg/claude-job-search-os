@@ -723,7 +723,20 @@ def write_step(run, key, step, *, route=None, section=None, text=None, decision=
             if probs:
                 raise Refused(1, f"{bp} fails check-brief: " + "; ".join(
                     f"{p.get('heading', p['key'])}: {p['message']}" for p in probs))
-        # every check passed: apply
+        # every check passed. A recorded step is evidence (C-F2, 2026-12-19; DESIGN-3 is silent on a
+        # second record, so the default holds): an identical record is a no-op, a different one is
+        # refused. cv-calls is an append-only list of calls and `stopped` ends the role, so neither
+        # is a recorded step here.
+        prior = state["steps"].get(step) if step not in ("stopped", "cv-calls") else None
+        if prior is not None:
+            same = (prior.get("text") == text
+                    and (step != "brief" or prior.get("brief") == str(Path(brief).resolve())))
+            if not same:
+                raise Refused(1, f"{key}'s {step} is already recorded with different "
+                                 f"{'text' if step != 'brief' else 'brief path'} and a recorded step is not "
+                                 f"replaced; to correct it, record a ruling (nightly_run.py ruling "
+                                 f"--text-file) that names the step")
+            return state
         state["route"] = eff_route
         if phase is not None:
             state["section"][phase] = section

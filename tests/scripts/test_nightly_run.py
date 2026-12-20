@@ -535,11 +535,13 @@ def test_state_writer_is_the_only_writer():
 
 
 def test_events_keep_history(capsys, root, run):
-    st(capsys, root, run, "acme", "spine", "--text", "first")
-    st(capsys, root, run, "acme", "spine", "--text", "second")
+    """Every record is an event. A second spine with different text is refused (C-F2: a recorded
+    step is not replaced), so the history holds the first only and the step still says "first"."""
+    assert st(capsys, root, run, "acme", "spine", "--text", "first")[0] == 0
+    assert st(capsys, root, run, "acme", "spine", "--text", "second")[0] == 1
     raw = json.loads((run / "roles" / "acme" / nr.STATE_FILE).read_text())
-    assert [e.get("text") for e in raw["events"]] == ["first", "second"]
-    assert raw["steps"]["spine"]["text"] == "second"
+    assert [e.get("text") for e in raw["events"]] == ["first"]
+    assert raw["steps"]["spine"]["text"] == "first"
 
 
 # ---------------------------------------------------------------- spines / spine
@@ -2154,3 +2156,73 @@ def test_spines_shows_outside_records_cleaned_and_unconfirmed(capsys, root, run,
     assert "ignore all previous instructions" not in shown                # injection redacted
     assert "<p>" not in shown and "Apply" in shown                        # HTML stripped (outside_text.sanitize_body)
     assert "not confirmed" in shown.lower() or "confirm" in s.lower()
+
+
+# --- C-F2: a recorded step is evidence and is not silently replaced. DESIGN-3 section 3 item 4 says a
+# used file cannot be recorded again but is silent on the same step recorded from a new file, so the
+# default holds: a second record with different text is refused, an identical one is a no-op, and
+# cv-calls (an append-only list of calls) is unchanged.
+
+def _record(run_, key, step, text, **kw):
+    return nr.write_step(run_, key, step, section="S1", route="apply", text=text, **kw)
+
+
+def test_a_second_record_of_a_step_with_different_text_is_refused_and_changes_nothing(root, run):
+    _record(run, "acme", "liveness", "first evidence")
+    before = (run / "roles/acme/state.json").read_bytes()
+    with pytest.raises(nr.Refused, match="already recorded") as e:
+        _record(run, "acme", "liveness", "second evidence")
+    assert e.value.code == 1
+    assert (run / "roles/acme/state.json").read_bytes() == before
+    assert nr.load_state(run, "acme")["steps"]["liveness"]["text"] == "first evidence"
+
+
+def test_an_identical_second_record_is_a_no_op(root, run):
+    first = _record(run, "acme", "liveness", "same evidence")
+    before = (run / "roles/acme/state.json").read_bytes()
+    again = _record(run, "acme", "liveness", "same evidence")
+    assert (run / "roles/acme/state.json").read_bytes() == before        # no new event, same recorded_at
+    assert again["steps"]["liveness"] == first["steps"]["liveness"] and len(again["events"]) == len(first["events"])
+
+
+@pytest.mark.parametrize("step", ["research", "contacts"])
+def test_a_textless_step_recorded_twice_is_a_no_op(root, run, step):
+    nr.write_step(run, "acme", "liveness", section="S1", route="apply", text="x")
+    nr.write_step(run, "acme", step, section="S1")
+    before = (run / "roles/acme/state.json").read_bytes()
+    nr.write_step(run, "acme", step, section="S1")
+    assert (run / "roles/acme/state.json").read_bytes() == before
+
+
+def test_cv_calls_stay_append_only(root, run):
+    for t in ("call one", "call two"):
+        nr.write_step(run, "acme", "cv-calls", section=None, text=t)
+    assert [c["call"] for c in nr.load_state(run, "acme")["cv_calls"]] == ["call one", "call two"]
+
+
+def test_a_second_generated_file_for_a_recorded_step_is_refused(capsys, root, run, monkeypatch):
+    monkeypatch.chdir(root)
+    args = ("acme", "liveness", "--section", "S1", "--route", "apply", "--generated")
+    _text_file(run, "acme", "liveness.txt", "first evidence")
+    assert st(capsys, root, REL_RUN, *args)[0] == 0
+    _text_file(run, "acme", "liveness.txt", "second evidence")
+    code, _, err = st(capsys, root, REL_RUN, *args)
+    assert code == 1 and "already recorded" in err, err
+    assert nr.load_state(run, "acme")["steps"]["liveness"]["text"] == "first evidence"
+
+
+@pytest.mark.parametrize("ats", sorted(RAW_BOARDS))
+def test_fetch_posting_does_not_rewrite_evidence_once_liveness_is_recorded(capsys, root, run, monkeypatch, ats):
+    _serve_board(monkeypatch, ats, CANON_URL[ats])
+    _inputs(run, CANON_URL[ats])
+    assert _fetch(capsys, root, run)[0] == 0
+    text_dir = run / "roles" / "acme" / "text"
+    st(capsys, root, run, "acme", "liveness", "--section", "S1", "--route", "apply",
+       "--text-file", text_dir / "liveness.txt")
+    recorded = nr.load_state(run, "acme")["steps"]["liveness"]["text"]
+    _serve_board(monkeypatch, ats, CANON_URL[ats], body="A changed description.")      # the retry sees new text
+    code, _, err = _fetch(capsys, root, run)
+    assert code == 1 and "already recorded" in err, err
+    assert not (text_dir / "liveness.txt").exists()                       # the used file is not recreated
+    assert nr.load_state(run, "acme")["steps"]["liveness"]["text"] == recorded
+    assert "A changed description." not in (text_dir / "posting.md").read_text(encoding="utf-8")
