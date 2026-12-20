@@ -389,3 +389,66 @@ def test_unknown_action_and_wrong_value_count_are_refused(env):
     refused(env, "repo-info")
     refused(env, "reveal", "a", "b")
     assert skill_cmd.main([]) == 2
+
+
+# ---- outreach-search: the fixed-file search /scan-jobs Step 6b uses (G-F7) ----
+
+def _outreach_files(env, networking="", outreach=""):
+    (env.root / "data").mkdir(exist_ok=True)
+    if networking is not None:
+        (env.root / "data" / "networking.md").write_text(networking)
+    if outreach is not None:
+        (env.root / "data" / "outreach-log.md").write_text(outreach)
+
+
+def test_outreach_search_finds_a_match_in_a_named_file_whatever_the_case(env, capsys):
+    _outreach_files(env, "- Pat Example @ Acme Widgets, sent 12/01\n- other\n", "2026-12-02 acme widgets reply\n")
+    assert skill_cmd.main(["outreach-search", "ACME widgets"]) == 0
+    out = capsys.readouterr().out
+    assert "data/networking.md:1:" in out and "data/outreach-log.md:1:" in out
+    assert "other" not in out
+    assert env.calls() == [], "no program starts"
+
+
+def test_outreach_search_says_what_it_searched_when_nothing_matches(env, capsys):
+    _outreach_files(env, "a\nb\n", "c\n")
+    assert skill_cmd.main(["outreach-search", "nothing-here"]) == 0
+    out = capsys.readouterr().out
+    assert "0 matches" in out and "data/networking.md (2 lines)" in out and "data/outreach-log.md (1 lines)" in out
+
+
+def test_outreach_search_names_a_missing_file_loudly(env, capsys):
+    _outreach_files(env, "Acme\n", None)
+    assert skill_cmd.main(["outreach-search", "acme"]) == 0
+    out = capsys.readouterr().out
+    assert "MISSING data/outreach-log.md" in out and "data/networking.md:1:Acme" in out
+
+
+def test_outreach_search_with_both_files_missing_is_not_a_clean_empty_result(env, capsys):
+    assert skill_cmd.main(["outreach-search", "acme"]) == 1
+    out = capsys.readouterr().out
+    assert "MISSING data/networking.md" in out and "MISSING data/outreach-log.md" in out
+
+
+def test_outreach_search_treats_the_text_as_plain_words(env, capsys):
+    _outreach_files(env, "a.c\nabc\n[x]\n", "")
+    assert skill_cmd.main(["outreach-search", "a.c"]) == 0
+    out = capsys.readouterr().out
+    assert "data/networking.md:1:a.c" in out and "abc" not in out
+    assert skill_cmd.main(["outreach-search", "[x]"]) == 0
+    assert "[x]" in capsys.readouterr().out
+
+
+def test_outreach_search_refuses_a_file_that_is_a_link_out_of_data(env):
+    outside = env.tmp / "secret.md"
+    outside.write_text("acme\n")
+    (env.root / "data").mkdir()
+    (env.root / "data" / "networking.md").symlink_to(outside)
+    (env.root / "data" / "outreach-log.md").write_text("")
+    refused(env, "outreach-search", "acme")
+
+
+@pytest.mark.parametrize("value", ["", "   ", "a\nb", "a\0b", "x" * 201])
+def test_outreach_search_refuses_bad_text(env, value):
+    _outreach_files(env, "acme\n", "")
+    refused(env, "outreach-search", value)

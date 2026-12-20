@@ -14,6 +14,7 @@ starts. No action runs an arbitrary command.
   trim-gate TARGET [COUNT]                                 (trim-context-file)
   reveal PATH | print PATH | pdf-text PATH [OUT]           (cover-letter, prep-interview,
                                                             research-company, review-cv-deep)
+  outreach-search TEXT                                     (scan-jobs: two fixed gitignored files)
 Exit: 0 ok, 2 a value refused, other codes come from the program that ran.
 """
 import json
@@ -220,6 +221,33 @@ def grep_ref(ref, text):
     return run(["git", "-C", str(ROOT), "grep", "-n", "-i", "-F", "-e", text, ref, "--"])
 
 
+OUTREACH_FILES = ("data/networking.md", "data/outreach-log.md")
+
+
+def outreach_search(text):
+    """Case-insensitive plain-text search of the two files that hold outreach in flight. The files
+    are fixed; a missing one is named, never read as empty; the result always says what it read."""
+    if (not isinstance(text, str) or not text.strip() or len(text) > 200
+            or re.search(r"[\x00\n\r]", text)):
+        raise Refused("refused: text is empty, too long, or holds a line break")
+    needle = text.lower()
+    reads, matches, missing = [], 0, []
+    for rel in OUTREACH_FILES:
+        p = inside(rel, [ROOT / "data"], rel, exists=False)
+        if not p.is_file():
+            missing.append(rel)
+            print(f"MISSING {rel}")
+            continue
+        lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+        reads.append(f"{rel} ({len(lines)} lines)")
+        for n, line in enumerate(lines, 1):
+            if needle in line.lower():
+                matches += 1
+                print(f"{rel}:{n}:{line}")
+    print(f"searched {', '.join(reads) or 'nothing'}; {matches} matches")
+    return 1 if len(missing) == len(OUTREACH_FILES) else 0
+
+
 def _cv_paths(slug, stem):
     name(slug, "slug", r"[a-z0-9][a-z0-9._-]{0,99}")
     name(stem, "cv stem")
@@ -307,7 +335,8 @@ ACTIONS = {"repo-info": (repo_info, 1, 1), "repo-clone": (repo_clone, 1, 1),
            "ashby-posting": (ashby_posting, 2, 3), "remote-heads": (remote_heads, 0, 0),
            "ignored": (ignored, 1, 1), "grep-ref": (grep_ref, 2, 2), "render-cv": (render_cv, 2, 2),
            "render-cv-clean": (render_cv_clean, 1, 1), "trim-gate": (trim_gate, 1, 2),
-           "reveal": (reveal, 1, 1), "print": (print_file, 1, 1), "pdf-text": (pdf_text, 1, 2)}
+           "reveal": (reveal, 1, 1), "print": (print_file, 1, 1), "pdf-text": (pdf_text, 1, 2),
+           "outreach-search": (outreach_search, 1, 1)}
 
 
 def main(argv=None):

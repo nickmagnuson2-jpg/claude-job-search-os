@@ -117,9 +117,12 @@ def test_sm21_scan_contacts_writes_options_to_the_company_note():
 def test_sm22_scan_jobs_checks_networking_and_outreach_log_before_output():
     text = _skill("scan-jobs")
     step = _between(text, "### Step 6b: Check outreach already in flight (mandatory", "### Step 7: Output")
-    assert "naming `data/networking.md` and `data/outreach-log.md` as the paths" in step
+    assert "skill_cmd.py outreach-search" in step
+    assert "`data/networking.md` and `data/outreach-log.md`" in step
     assert "never from recall" in step
-    assert "Bash(/usr/bin/grep -i:*)" in text.split("---", 2)[1]
+    head = text.split("---", 2)[1]
+    assert "Bash(PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py:*)" in head
+    assert "/usr/bin/grep" not in text and "/usr/bin/grep" not in head
 
 
 # --- SM-11 and SM-12: /generate-cv summary names the latest role, cuts listed, profile dates first ---

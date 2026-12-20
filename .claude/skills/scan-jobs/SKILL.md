@@ -3,7 +3,7 @@ name: scan-jobs
 description: Scan a job portal for matching roles. The model fetches and copies listings; tools/scan_jobs.py dedupes, gates, scores and records them deterministically
 argument-hint: <portal-url-or-name> [search query]
 user-invocable: true
-allowed-tools: WebFetch(*), mcp__exa__web_fetch_exa, mcp__exa__web_search_exa, Read(*), Edit(.claude/skills/scan-jobs/cache.md), Write(.claude/skills/scan-jobs/cache.md), Read(data/job-pipeline.md), Bash(/usr/bin/grep -i:*), Write(output/scan-jobs/**), Bash(PYTHONIOENCODING=utf-8 python3 tools/scan_jobs.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/ats_board.py:*), Grep(data/networking.md), Grep(data/outreach-log.md), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
+allowed-tools: WebFetch(*), mcp__exa__web_fetch_exa, mcp__exa__web_search_exa, Read(*), Edit(.claude/skills/scan-jobs/cache.md), Write(.claude/skills/scan-jobs/cache.md), Read(data/job-pipeline.md), Write(output/scan-jobs/**), Bash(PYTHONIOENCODING=utf-8 python3 tools/scan_jobs.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/ats_board.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py:*)
 ---
 
 # Scan Job Portal
@@ -167,9 +167,9 @@ It returns `found`, `cached` (already evaluated, skipped), `new` (each with `sco
 
 `scan_jobs.py` dedupes against the cache and the pipeline only. Outreach about a role can live only in `data/networking.md` or `data/outreach-log.md`, and a pipeline row for a different, closed role does not mean this role is untouched. For each distinct company in `new`:
 
-Search with the Grep tool, case-insensitive, pattern the company name, naming `data/networking.md` and `data/outreach-log.md` as the paths (a named file is searched even though `data/` is gitignored).
+Search with `PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py outreach-search "$(cat -- <file:company>)"`, the company name in the `company` file. It reads two fixed files, `data/networking.md` and `data/outreach-log.md` (gitignored, and read all the same), matches the name case-insensitively as plain text, prints `file:line:text` for each hit, prints `MISSING <file>` for a file it cannot find, and ends with one line saying which files it read and how many matches it found. If both files are missing it exits 1: report that, never read it as "no outreach".
 
-(`/usr/bin/grep`, because the shell's `grep` skips these gitignored files.) Read the latest dated entries. If outreach about this company exists, the role is not presented as a fresh find: append `(outreach: <date> <who>, from <file>)` to its Reason in Step 7 and say it first in its Step 9 proposal. Quote the date and name from the row, never from recall. A missing file is skipped and named in the Step 10 summary.
+Read the latest dated entries. If outreach about this company exists, the role is not presented as a fresh find: append `(outreach: <date> <who>, from <file>)` to its Reason in Step 7 and say it first in its Step 9 proposal. Quote the date and name from the row, never from recall. A missing file is skipped and named in the Step 10 summary.
 
 Origin: skills-maintenance row SM-22 (a role the user had already re-engaged a contact about, logged only in networking.md, was listed as new).
 
