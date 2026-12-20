@@ -158,9 +158,8 @@ USAGE_REMINDER = (
     "\n"
     '  python3 tools/todo_write.py add "$(cat -- <file:task>)" "High" "2026-06-10" "$(cat -- <file:notes>)"\n'
     "  (Each <file:NAME> is a path: write the text to a file, then use the path outside_text.py value-path prints for it.)\n"
-    '  python3 tools/todo_write.py add "Apply to Acme AI" "High" "2026-06-10" "warm intro via a former colleague"\n'
-    '  python3 tools/todo_write.py add "Quick task" "Low"   # priority only\n'
-    '  python3 tools/todo_write.py add "Med task" "Med" "" "notes only, no due"\n'
+    '  python3 tools/todo_write.py add "$(cat -- <file:task>)" "Low"   # priority only\n'
+    '  python3 tools/todo_write.py add "$(cat -- <file:task>)" "Med" "" "$(cat -- <file:notes>)"   # notes, no due\n'
     "\n"
     "Other subcommands:\n"
     "  python3 tools/todo_write.py done \"$(cat -- <file:fragment>)\"      # fuzzy substring match (a completion)\n"

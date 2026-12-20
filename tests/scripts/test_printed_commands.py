@@ -31,6 +31,7 @@ import outside_text  # noqa: E402
 PROGRAM = re.compile(
     r"(?:PYTHONIOENCODING=utf-8\s+)?python3?\s+(?:-\w+\s+)*[\w/.${}-]*\.py\b"
     r"|PYTHONIOENCODING=utf-8\s"
+    r"|(?<![\w}])(?:\{\w+\}|[A-Z][A-Z0-9_]+)=(?:'[^']*'|\"[^\"]*\")\s+(?:git|gh|python3?)\s"
     r"|(?<![\w/.-])(?:tools/)?[\w-]+\.py(?=\s+(?:[a-z][\w-]*|--?[\w-]+|[\"'<{]))"
     r"|(?:(?<=`)|(?<=: )|^(?:\d+[.)]\s+[^:]{0,40}:\s+|[-*]\s+)?)"
     r"(?:(?:git|gh|rm|mv|cp|mkdir|grep|curl|launchctl|bash)\s(?=\S)|open\s+(?=[-/\"~{]))")
@@ -46,6 +47,7 @@ FILE_OPTION = re.compile(r"--(?:body|text|input|message|reason|lesson|note)-file
 # number, a path or name we generate, a fixed choice, the session's own words, a message that is no
 # command. Never: a company, person, role, URL, quoted text.
 MSG = "a message, not a command"
+OWNER = "a waiver: only the owner types this line, in their own words"
 ALLOW_PRINTED = {
     "tools/audit_pii_record.py": {"{fix}": "a command built just above, each value through shlex.quote"},
     "tools/calendar_fetch.py": {"{tool}": "a tool name fixed in the code"},
@@ -77,10 +79,10 @@ ALLOW_PRINTED = {
     "tools/check_workstream_heading_time.py": {"{target}": "a workstream file name we chose"},
     "tools/concurrent_commit_guard.py": {
         "<your paths>": "the session's own file paths",
-        '"..."': "a commit message in the session's own words"},
+        "{WAIVE_ENV}": OWNER, "<why>": OWNER},
     "tools/cross_model_gate.py": {
         "<addr>": "a generated finding address", "<paths>": "repo file paths",
-        "<reason>": "typed by the owner, in their own words",
+        "<reason>": OWNER, "<why>": OWNER,
         "{suggest}": "repo file paths"},
     "tools/cv_merge_theme.py": {"{captured}": "a generated id"},
     "tools/design_checklist.py": {"{branch}": "a branch name", "<run json>": "a path we generate"},
@@ -128,7 +130,9 @@ ALLOW_PRINTED = {
     "tools/open_draft.py": {
         "{capture_id}": "a generated id", "{cid}": "a generated id",
         "<image>": "a screenshot path the session chose"},
+    "tools/precommit_pii_guard.py": {"{OVERRIDE_ENV}": OWNER, "<why>": OWNER},
     "tools/prepush_pii_guard.py": {
+        "<reason>": OWNER,
         "{cp.list_path(root, 'tools/.pii-manual-additions.txt').resolve()}":
             "a sentence after the command"},
     "tools/prior_art.py": {"{_show(own)}": "a branch name"},
@@ -282,6 +286,8 @@ def test_every_allow_row_still_matches_a_printed_field():
     'print("route: `memory_write.py list` or `memory_write.py bump x --fire \\"<what>\\"`")',
     'print("Use:\\n" + ("  python3 tools/a.py --list" if x else "  python3 tools/a.py --search \\"<query>\\""))',
     'print("python3 tools/x.py add " + name)',
+    'print("waive it: SOME_WAIVE=\'<why>\' git commit")',
+    'print(f"    {WAIVE_ENV}=\'<why>\' git commit")',
     'print("python3 tools/x.py add %s" % name)',
 ])
 def test_a_printed_command_with_a_blank_or_field_is_refused(src):

@@ -816,7 +816,7 @@ def _message(v: Verdict, peers: list[int]) -> str:
         f"{why}\n{peer_line}\n\n{listing}\n\n"
         "If they are another session's work, leave them out. This form commits only\n"
         "the paths you name and ignores the rest of the index:\n"
-        "    git commit -m \"...\" -- <your paths>\n"
+        "    git commit -F MESSAGE_FILE -- <your paths>   (MESSAGE_FILE: write the message there first)\n"
         "To unstage one instead:  git restore --staged <path>\n"
         "    (not `git rm --cached`, which stages a deletion of a tracked file)\n\n"
         "If they ARE yours (a script generated them, or you are landing a peer's\n"
