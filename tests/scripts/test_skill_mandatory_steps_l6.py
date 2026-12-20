@@ -90,6 +90,8 @@ def test_sm18_step4a_reads_the_linked_jobposting_on_other_boards():
     step = _between(_skill("research-company"), "4a. **Verify the company's open roles", "4b. **Reconcile")
     assert "**Any other board (SM-18):**" in step
     assert "application/ld+json" in step
+    assert "tools/skill_cmd.py posting-ld" in step
+    assert "curl" not in _skill("research-company")
 
 
 # --- SM-19: facts supplied in agent prompts are tagged and not counted as findings (/research-company) ---
@@ -106,7 +108,7 @@ def test_sm19_supplied_facts_are_tagged_and_not_counted():
 def test_sm21_scan_contacts_writes_options_to_the_company_note():
     text = _skill("scan-contacts")
     step = _between(text, "### Step 6: Record the options in the company note", "### Step 7:")
-    assert "act_apply.py --repo-root . company-note-add <slug>" in step
+    assert 'act_apply.py --repo-root . company-note-add "$(cat -- <file:slug>)"' in step
     assert "Never offer to add scan results to `data/networking.md`" in step
     assert "Add any of these to data/networking.md" not in text
     assert "Write(data/networking.md)" not in text.split("---", 2)[1]
@@ -117,9 +119,12 @@ def test_sm21_scan_contacts_writes_options_to_the_company_note():
 def test_sm22_scan_jobs_checks_networking_and_outreach_log_before_output():
     text = _skill("scan-jobs")
     step = _between(text, "### Step 6b: Check outreach already in flight (mandatory", "### Step 7: Output")
-    assert '/usr/bin/grep -i "<Company>" data/networking.md data/outreach-log.md' in step
+    assert "skill_cmd.py outreach-search" in step
+    assert "`data/networking.md` and `data/outreach-log.md`" in step
     assert "never from recall" in step
-    assert "Bash(/usr/bin/grep -i:*)" in text.split("---", 2)[1]
+    head = text.split("---", 2)[1]
+    assert "Bash(PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py:*)" in head
+    assert "/usr/bin/grep" not in text and "/usr/bin/grep" not in head
 
 
 # --- SM-11 and SM-12: /generate-cv summary names the latest role, cuts listed, profile dates first ---
@@ -164,7 +169,8 @@ def test_sm20_reviewers_read_the_pdftotext_of_the_shipped_pdf():
     step3 = _between(_skill("review-cv-deep"), "### Step 3: Launch Six Parallel Reviews", "#### Perspective 1:")
     rule = step3.index("**Review the shipped CV, not the export (mandatory, SM-20).**")
     assert rule < step3.index("**Context strategy")
-    assert "pdftotext -layout <cv>.pdf" in step3
+    assert "pdftotext -layout" in step3
+    assert "tools/skill_cmd.py pdf-text" in step3, "the extraction is the fixed action, not a bare pdftotext"
     assert "pypdf" in step3
     assert "the extracted shipped text from the step above" in step3
 
@@ -183,9 +189,9 @@ def test_sm16_process_lines_reach_the_agent_prompts():
 # --- Codex review 7 F2-F4: each new step's command is pre-approved in its skill ---
 
 STEP_PERMISSIONS = [
-    ("prep-interview", "`ls data/voice-corpus/granola/*<slug>*.md`", "Bash(ls:*)"),
+    ("prep-interview", "the Glob tool on `data/voice-corpus/granola/*<slug>*.md`", "Glob(data/*)"),
     ("prep-interview", "pull it with `/granola-pull`", "Skill(granola-pull)"),
-    ("research-company", "**Any other board (SM-18):** `curl`", "Bash(curl:*)"),
+    ("research-company", "**Any other board (SM-18):** read the company's careers page", "Bash(PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py:*)"),
     ("research-company", "python3 tools/ats_board.py ashby", "Bash(PYTHONIOENCODING=utf-8 python3 tools/ats_board.py:*)"),
     ("draft-email", "run `python3 tools/open_draft.py`", "Bash(python3 tools/open_draft.py:*)"),
     ("follow-up", "run `python3 tools/open_draft.py`", "Bash(python3 tools/open_draft.py:*)"),
@@ -237,11 +243,11 @@ def test_prep_interview_never_writes_todos_by_hand():
 
 def test_prep_interview_todo_due_is_a_date_not_a_sentence():
     text = _skill("prep-interview")
-    assert '"<YYYY-MM-DD>"' in text
+    assert "holds the interview date as `YYYY-MM-DD` when it is known" in text
     assert "<interview date if known, otherwise today>" not in text
-    assert "never pass the placeholder or a sentence" in text
+    assert "never put a placeholder or a sentence in the date file" in text
     assert "otherwise today's date" not in text
-    assert "pass `--`" in text
+    assert "with no interview date it holds `--`" in text
 
 
 def test_checkout_gmail_failure_is_not_no_reply():

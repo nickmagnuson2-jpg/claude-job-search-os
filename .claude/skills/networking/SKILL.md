@@ -3,7 +3,7 @@ name: networking
 description: Track networking contacts and conversations — real-world and Claude chats — with auto-generated follow-up to-dos
 argument-hint: [add|log|remove <name> [company] [role] [summary]]
 user-invocable: true
-allowed-tools: Read(*), Write(data/job-todos.md), Read(data/job-pipeline.md), Glob(data/*), Bash(PYTHONIOENCODING=utf-8 python3 tools/networking_read.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/networking_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/person_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py:*)
+allowed-tools: Read(*), Write(data/job-todos.md), Read(data/job-pipeline.md), Glob(data/*), Bash(PYTHONIOENCODING=utf-8 python3 tools/networking_read.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/networking_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/person_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Networking Tracker
@@ -92,8 +92,9 @@ Create a per-person relationship dossier for an active relationship. The roster 
    - Fill the freeform sections (Where This Stands, Pressure Points, Next Move) by re-reading the dossier and using Write (these are not script-managed).
    - Append structured items atomically:
      ```bash
-     PYTHONIOENCODING=utf-8 python3 tools/person_write.py --repo-root . add-entry "$(cat -- <file:name>)" --section <commitments|owed|touchpoints> --text "$(cat -- <file:text>)" [--date YYYY-MM-DD]
+     PYTHONIOENCODING=utf-8 python3 tools/person_write.py --repo-root . add-entry "$(cat -- <file:name>)" --section <commitments|owed|touchpoints> --text "$(cat -- <file:text>)" [--date "$(cat -- <file:date>)"]
      ```
+   - The `date` file holds the entry's date as `YYYY-MM-DD`.
    - Only capture what the sources actually support. Leave a section's scaffold in place if there's nothing real to add yet.
 4. Confirm: dossier path + what was populated (e.g. `data/people/<slug>.md`, slug = name lowercased, accents folded, spaces→hyphens).
 
@@ -128,9 +129,9 @@ Create a per-person relationship dossier for an active relationship. The roster 
    - If the content does not make it clear who reached whom, ask once: "Did they reach you, or did you reach them?" Do not guess.
 9. Call `networking_write.py log`:
    ```bash
-   PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date YYYY-MM-DD [--time "H:MM AM"] --type "$(cat -- <file:type>)" --summary "$(cat -- <file:summary>)" --direction <in|none> [--followup "$(cat -- <file:followup>)"] [--content "$(cat -- <file:content>)"]
+   PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . log "$(cat -- <file:name>)" --date "$(cat -- <file:date>)" [--time "$(cat -- <file:time>)"] --type "$(cat -- <file:type>)" --summary "$(cat -- <file:summary>)" --direction <in|none> [--followup "$(cat -- <file:followup>)"] [--content "$(cat -- <file:content>)"]
    ```
-   Pass `--time` whenever the message's time is known (an email timestamp, a call start). It places the entry among that day's entries by time, so backfilling an earlier message on a day that already has entries does not put it on top. Without it, the entry goes on top of its day. When one entry covers several messages, use the time of the latest one.
+   The `date` file holds the interaction's date as `YYYY-MM-DD` and the `time` file holds its time as `H:MM AM` or `H:MM PM`. Pass `--time` whenever the message's time is known (an email timestamp, a call start). It places the entry among that day's entries by time, so backfilling an earlier message on a day that already has entries does not put it on top. Without it, the entry goes on top of its day. When one entry covers several messages, use the time of the latest one.
    The script writes the interaction entry (newest-first), updates Last Interaction in Contacts table, and shells out to `todo_write.py` for follow-up todos automatically.
 10. If `code == "not_found"`: ask if user wants to add the contact first.
     If `code == "possible_duplicate_reply"` (on `in`): nothing was written. The contact's newest entry is already a reply with no message from the user after it (`existing`), most often the same reply logged by `/follow-up` or `/remember`. Show it to the user. Rerun with `--new-reply` only if he says this is a new message from them. Otherwise the reply is already counted.

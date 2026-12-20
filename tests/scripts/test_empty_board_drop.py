@@ -557,7 +557,7 @@ def test_ack_accepts_the_board_as_the_standup_line_prints_it(tmp_path):
 
 def test_the_standup_ack_instruction_names_the_board_option():
     text = (REPO / ".claude" / "skills" / "standup" / "SKILL.md").read_text(encoding="utf-8")
-    assert 'ack-empty --name "<Name>" [--board <ats>/<slug>]' in text
+    assert 'ack-empty --name "$(cat -- <file:name>)" [--board "$(cat -- <file:board>)"]' in text
 
 
 # --- merge with company-key-1121 (Grok resolution review F2) -----------------------------

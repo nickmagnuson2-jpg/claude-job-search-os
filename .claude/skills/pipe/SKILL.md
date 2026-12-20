@@ -3,10 +3,12 @@ name: pipe
 description: Track job applications through stages with auto-generated action items per stage
 argument-hint: [add|update|remove <company> [role|stage] [url]]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Grep(data/*), Bash(PYTHONIOENCODING=utf-8 python3 tools/pipe_read.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py:*)
+allowed-tools: Read(*), Glob(data/*), Grep(data/*), Bash(PYTHONIOENCODING=utf-8 python3 tools/pipe_read.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Job Application Pipeline
+
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
 
 Track job applications through a stage-based pipeline with auto-generated action items per stage transition.
 
@@ -55,11 +57,12 @@ All pipeline data lives in `data/job-pipeline.md`.
 
 ### Command: `add <company> <role> [url]`
 
-0. **Fit-reason capture (do this first).** Ask the user a one-line fit read: *"Quick fit read — why is (or isn't) this in your lane?"* If they give one, pass it through in step 1 as `--fit-reason "<their words>"`, plus `--fit-verdict {fit|not-fit|neutral|unknown}` if they name a verdict. Keep it optional and light (one prompt, accept a skip) — do NOT block the add on it. Rationale: this one line is the source-coverage input the calibration loop was starving for: when a fit call is never written down, the scoring has nothing to learn from on that role.
+0. **Fit-reason capture (do this first).** Ask the user a one-line fit read: *"Quick fit read — why is (or isn't) this in your lane?"* If they give one, pass it through in step 1 as the `--fit-reason` flag, its value in a file holding their words, plus `--fit-verdict {fit|not-fit|neutral|unknown}` if they name a verdict. Keep it optional and light (one prompt, accept a skip) — do NOT block the add on it. Rationale: this one line is the source-coverage input the calibration loop was starving for: when a fit call is never written down, the scoring has nothing to learn from on that role.
 1. Call `pipe_write.py add`:
    ```bash
-   PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py --repo-root . add "<company>" "<role>" [--url URL] [--fit-reason "..."] [--fit-verdict fit|not-fit|neutral|unknown]
+   PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py --repo-root . add "$(cat -- <file:company>)" "$(cat -- <file:role>)" [--url "$(cat -- <file:url>)"] [--fit-reason "$(cat -- <file:fit_reason>)"] [--fit-verdict VERDICT]
    ```
+   `VERDICT` is one of `fit`, `not-fit`, `neutral`, `unknown`. Each optional flag is written only when it has a value, and its value goes in its own file.
 2. If result `action == "duplicate_warning"`: warn user and show `existing_roles[]`. Ask if they want to add a second role anyway (if yes, re-run with `--stage` override) or update the existing entry.
 3. On success: display the new entry and its auto-generated action items (see Stage Actions below). If the result has `"created_file": true`, this was the first entry: say "Started your pipeline at `data/job-pipeline.md`." The file is created only by `add`; every other command still reports `file_not_found` until the first `add`.
 4. **Cross-reference**: Check if this company/role appears in `.claude/skills/scan-jobs/cache.md` — if found, mention the fit score from the scan.
@@ -81,14 +84,15 @@ All pipeline data lives in `data/job-pipeline.md`.
 
 1. **Fit-reason capture on fit-forming stage changes.** When the user declines, self-passes, or a company
    passes — the **highest-signal fit-negatives** — OR the user volunteers a fit read, ask one line: *"One-line
-   fit read for the ledger — why did this fit or not?"* and pass it as `--fit-reason "<their words>"`
+   fit read for the ledger — why did this fit or not?"* and pass it as the `--fit-reason` flag, its value in a file holding their words
    (+ `--fit-verdict` if named) **on the `remove` call**. Light and optional (accept a skip); do not
    block. Skip the prompt for routine mechanical advances (e.g. Researching → Applied) unless the user
    offers a read.
 1. Call `pipe_write.py update`:
    ```bash
-   PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py --repo-root . update "<company>" "<new-stage>" [--role ROLE] [--new-role ROLE] [--next-action TEXT] [--fit-reason "..."] [--fit-verdict fit|not-fit|neutral|unknown]
+   PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py --repo-root . update "$(cat -- <file:company>)" "$(cat -- <file:new_stage>)" [--role "$(cat -- <file:role>)"] [--new-role "$(cat -- <file:new_role>)"] [--next-action "$(cat -- <file:next_action>)"] [--fit-reason "$(cat -- <file:fit_reason>)"] [--fit-verdict VERDICT]
    ```
+   The `new_stage` file holds the new stage name; `VERDICT` is as under `add`.
    `--role` SELECTS which row when a company has several; `--new-role` SETS the Role cell.
    Use `--new-role` to correct a title that arrived after the row was created. Do NOT
    remove-and-re-add for a rename: `remove` soft-deletes, so it leaves a duplicate company
@@ -117,9 +121,9 @@ All pipeline data lives in `data/job-pipeline.md`.
 
 2. Call `pipe_write.py remove`:
    ```bash
-   PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py --repo-root . remove "<company>" \
-     [--role ROLE] --stage Withdrawn|Rejected|Accepted [--fit-reason "..."] [--fit-verdict ...]
+   PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py --repo-root . remove "$(cat -- <file:company>)" [--role "$(cat -- <file:role>)"] --stage STAGE [--fit-reason "$(cat -- <file:fit_reason>)"] [--fit-verdict VERDICT]
    ```
+   `STAGE` is `Withdrawn`, `Rejected` or `Accepted`, written in place.
    `--stage` defaults to `Withdrawn` if omitted — do not rely on the default when the company passed.
 3. If `code == "ambiguous_match"`: show `matches[]` and ask user which role to remove. A company with
    two roles can have two different outcomes; resolve each separately.
@@ -131,9 +135,9 @@ All pipeline data lives in `data/job-pipeline.md`.
 under the wrong outcome is corrected with `restage`, never by hand-editing the file. The same rule
 as `remove` step 1 applies: **ask the user which stage, do not derive it from Notes.**
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py --repo-root . restage "<company>" \
-  [--role ROLE] --stage Withdrawn|Rejected|Accepted
+PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py --repo-root . restage "$(cat -- <file:company>)" [--role "$(cat -- <file:role>)"] --stage STAGE
 ```
+`STAGE` is `Withdrawn`, `Rejected` or `Accepted`, written in place.
 Date Updated is kept (a correction is not a pipeline move) and Notes gets
 `[restaged <date>: Old -> New]`. Codes: `not_found` (no archived row; an active row closes with
 `remove`), `ambiguous_match` (pass `--role`), `unchanged_stage`, `invalid_stage`.

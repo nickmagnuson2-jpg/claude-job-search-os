@@ -3,10 +3,12 @@ name: start
 description: Set up this job search for a new user by doing it for real, one step at a time - goals page in their own words, where their emails come from and what each choice can read, their voice reference, one researched company, one outreach draft they send themselves, logging it - saying at each step what Claude is doing and why. Ends with turning a repeated correction into a check of their own. Use when a new user says "/start", "set me up", "where do I begin", or runs the repo for the first time.
 argument-hint: "(no arguments; resumes where you left off)"
 user-invocable: true
-allowed-tools: Read(*), Glob(*), Bash(PYTHONIOENCODING=utf-8 python3 tools/career_scanner/company_scorer.py write-location:*), Bash(cp -n examples/data/location.yaml data/location.yaml), Bash(PYTHONIOENCODING=utf-8 python3 tools/explain_block.py:*), Skill(*)
+allowed-tools: Read(*), Glob(*), Bash(PYTHONIOENCODING=utf-8 python3 tools/career_scanner/company_scorer.py write-location:*), Bash(cp -n examples/data/location.yaml data/location.yaml), Bash(PYTHONIOENCODING=utf-8 python3 tools/explain_block.py:*), Skill(*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Start: your real setup, one step at a time
+
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
 
 ## How to talk
 
@@ -58,7 +60,7 @@ On a first run, before Step 1, say: the basics of Claude Code itself are covered
 **Do:** never copy the example over a file that is already there: `/setup-goals` (Step 2) usually writes this one from their own answers.
 
 - If `data/location.yaml` exists: show it to them (home terms, commute towns, wider region, whether remote roles count) and ask whether it is right. **Wait.** To change it, rerun the writer with their corrected answers and `--replace`:
-  `PYTHONIOENCODING=utf-8 python3 tools/career_scanner/company_scorer.py write-location --replace --home "<home>" --nearby "<commute town>" --region "<wider area>" --remote drop --check "<a place>"` (`--remote pass` only if they said remote roles count). Show them the printed `checks`.
+  `PYTHONIOENCODING=utf-8 python3 tools/career_scanner/company_scorer.py write-location --replace --home "$(cat -- <file:home>)" --nearby "$(cat -- <file:commute_town>)" --region "$(cat -- <file:wider_area>)" --remote drop --check "$(cat -- <file:place>)"` (`--remote pass` only if they said remote roles count). Show them the printed `checks`.
 - If it does not exist: ask the same questions (**Wait**), then write it with the same command without `--replace`.
 - The writer worked only if it printed JSON with `"written"` and `data/location.yaml` now exists. In an older copy of the repo, `company_scorer.py` has no command line: the call prints nothing, writes nothing and still exits 0. Then, and only when the file is still absent: `cp -n examples/data/location.yaml data/location.yaml`, which never overwrites, and go through it with them, editing it to their answers.
 

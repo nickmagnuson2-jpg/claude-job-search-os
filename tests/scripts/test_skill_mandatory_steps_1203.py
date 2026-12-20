@@ -31,7 +31,7 @@ def _between(text: str, start: str, end: str) -> str:
 def test_sm30_blocked_push_checks_ownership_before_committing_unauthored_files():
     section = _between(_skill("verify"), "## Ending a blocked push", "## Before relaying anything it says")
     step = _between(section, "0d. **Before committing a file this session did not write", "1. **Run `/audit-pii`")
-    assert '/usr/bin/grep -rln "<path>" output/ data/' in step
+    assert "use the Grep tool with the path as the pattern, files-with-matches output, naming `output/` and `data/` as the paths" in step
     assert "output/swarm-*/brief.md" in step
     assert "no ownership\n   claim found in output/ data/" in step
     assert 'before asking "commit it?"' in step

@@ -5,6 +5,8 @@ description: Pull recent Wispr Flow voice dictations and use them in the current
 
 # Wispr — Voice Dictation Ingest
 
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
+
 Bridge between Wispr Flow's voice-captured Notes and the current Claude conversation. Lets the user dictate context (for thank-you notes, debriefs, brain dumps, mid-task captures) and have it land in the conversation as text Claude can use immediately.
 
 ## When to invoke
@@ -175,12 +177,10 @@ Default to option 3 when in doubt — never silently proceed to Step 5 with a mi
 writer, never a raw Write/Edit** — one call per dictation chunk:
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 \
-  tools/inbox_lock.py prepend \
-  --inbox data/inbox.md --stdin <<'BLOCK'
-<the entry below>
-BLOCK
+PYTHONIOENCODING=utf-8 python3 tools/inbox_lock.py prepend --inbox data/inbox.md --block "$(cat -- <file:block>)"
 ```
+
+The entry (shape below) goes in the `block` file, written with the Write tool. The writer strips the file's trailing newlines and the lines read the same as with `--stdin`.
 
 A raw Write cannot hold the lock across its read-think-write cycle and can silently
 revert a concurrent write from the launchd collectors. Entry shape:
@@ -227,10 +227,10 @@ Disambiguate any filename that exists in multiple folders (e.g., `[[projects/zuo
 **Route to a voice-pure living log (garden / practice / coffee / farmers-market).** When a chunk is a dated entry for one of these logs, DO NOT Write/Edit/MultiEdit the log file directly — a PreToolUse hook (`tools/check_living_log_purity.py`) blocks that. Append via the sanctioned deterministic script, one invocation per labeled entry:
 
 ```bash
-PYTHONIOENCODING=utf-8 python3 tools/living_log_append.py \
-    <garden|practice|coffee|farmers-market> <YYYY-MM-DD> \
-    "<bold label>" "<verbatim chunk text>" [wispr-source-basename]
+PYTHONIOENCODING=utf-8 python3 tools/living_log_append.py LOG "$(cat -- <file:entry_date>)" "$(cat -- <file:label>)" "$(cat -- <file:chunk>)" ["$(cat -- <file:source_basename>)"]
 ```
+
+`LOG` is one of `garden`, `practice`, `coffee`, `farmers-market`, written in place. The `entry_date` file holds the entry's date as `YYYY-MM-DD`, the `label` file holds the bold label, and the `chunk` file holds the verbatim chunk text, written with the Write tool exactly as dictated. The optional fifth word is the Wispr source file's base name, also passed by file: the `source_basename` file holds it. Leave the fifth word out when there is no source file.
 
 The script is the ONLY sanctioned writer (deterministic, verbatim — it never paraphrases; it preserves the file's newline style and writes atomically). Run one invocation per entry. Do not batch a Write with a consuming Bash call — sequential only (per `feedback_no_batch_write_then_consume`).
 

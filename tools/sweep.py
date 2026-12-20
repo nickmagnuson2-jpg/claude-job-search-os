@@ -194,17 +194,50 @@ def public_paths() -> list[str]:
     return [p for p in paths if not os.path.islink(p)]
 
 
+def _merge_added(pattern: str, regex: bool, ignore_case: bool) -> set[str]:
+    """Short hashes of merge commits whose resolution holds `pattern` on a line that neither
+    parent had (a conflict resolved by typing it). `git log -S` shows no diff for a merge, so it
+    never lists these. The combined diff (--cc) shows only lines differing from every parent, and
+    a line added against all n parents starts with n plus signs, so a merge that merely brings in
+    a branch shows nothing."""
+    import subprocess
+    rx = re.compile(pattern if regex else re.escape(pattern), re.IGNORECASE if ignore_case else 0)
+    r = subprocess.run(["git", "log", "--all", "--merges", "--cc", "-p", "--format=@@COMMIT %h"],
+                       capture_output=True, text=True, errors="replace")
+    hits: set[str] = set()
+    sha, width = "", 0
+    for line in r.stdout.splitlines() if r.returncode == 0 else []:
+        if line.startswith("@@COMMIT "):
+            sha, width = line.split(" ", 1)[1], 0
+        elif line.startswith("diff "):
+            width = 0
+        elif line.startswith("@@") and line.rstrip().endswith(line.split(" ", 1)[0]):
+            width = len(line.split(" ", 1)[0]) - 1  # @@@ means two parents, @@@@ three
+        elif width and line[:width] == "+" * width and rx.search(line[width:]):
+            hits.add(sha)
+    return hits
+
+
 def history_commits(pattern: str, *, regex: bool = False, ignore_case: bool = False) -> list[str]:
-    """Commits on any ref whose diff added or removed `pattern` (git log -S pickaxe).
+    """Commits on any ref whose diff added or removed `pattern` (git log -S pickaxe), plus merge
+    commits that added it while resolving a conflict.
 
     -i must reach this query too: a scrub check that is case-insensitive on the tree and
-    case-sensitive on history misses a commit carrying another capitalization."""
+    case-sensitive on history misses a commit carrying another capitalization.
+    The pickaxe skips merge commits, so a second query reads their combined diffs. A merge that
+    only removed the token is not listed: the commit that added it is."""
     flags = ["--pickaxe-regex"] if regex else []
     if ignore_case:
         flags = ["--pickaxe-regex", "--regexp-ignore-case"]
         if not regex:
             pattern = re.escape(pattern)
-    return _git("log", "--all", "--format=%h %ad %s", "--date=short", *flags, "-S", pattern)
+    picked = _git("log", "--all", "--format=%h %ad %s", "--date=short", *flags, "-S", pattern)
+    merges = _merge_added(pattern, regex or ignore_case, ignore_case)
+    if not merges:
+        return picked
+    have = {ln.split(" ", 1)[0] for ln in picked}
+    everything = _git("log", "--all", "--format=%h %ad %s", "--date=short")
+    return [ln for ln in everything if ln.split(" ", 1)[0] in have | merges]
 
 
 def main(argv: list[str]) -> int:

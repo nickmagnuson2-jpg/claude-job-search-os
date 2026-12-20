@@ -386,6 +386,54 @@ def test_cli_with_no_names_at_all_errors_rather_than_reporting_clean(tmp_path):
     assert json.loads(r.stdout)["status"] == "error"
 
 
+def test_cli_reads_names_from_a_file_exactly_as_stdin_is_read(tmp_path):
+    (tmp_path / "data").mkdir()
+    _pipeline(tmp_path / "data", _row("ClosedCo", "R", "Rejected"))
+    names = tmp_path / "names.txt"
+    names.write_text("ClosedCo\n\n  Other  \n", encoding="utf-8")
+    r = _cli(["--repo-root", str(tmp_path), "--names-file", str(names)], tmp_path)
+    assert r.returncode == 1
+    assert json.loads(r.stdout)["names_in"] == 2
+
+
+def test_cli_names_file_that_is_missing_is_exit_2_not_an_all_clear(tmp_path):
+    (tmp_path / "data").mkdir()
+    _pipeline(tmp_path / "data", _row("ClosedCo", "R", "Rejected"))
+    r = _cli(["--repo-root", str(tmp_path), "--names-file", str(tmp_path / "nope.txt")], tmp_path)
+    assert r.returncode == 2
+    out = json.loads(r.stdout)
+    assert out["status"] == "error" and "nope.txt" in out["message"]
+
+
+@pytest.mark.parametrize("body", ["", "\n  \n"])
+def test_cli_names_file_with_no_names_is_exit_2(tmp_path, body):
+    (tmp_path / "data").mkdir()
+    _pipeline(tmp_path / "data", _row("ClosedCo", "R", "Rejected"))
+    names = tmp_path / "names.txt"
+    names.write_text(body, encoding="utf-8")
+    r = _cli(["--repo-root", str(tmp_path), "--names-file", str(names)], tmp_path, stdin="ClosedCo\n")
+    assert r.returncode == 2
+    assert json.loads(r.stdout)["status"] == "error"
+
+
+def test_cli_names_file_that_is_not_utf8_is_exit_2(tmp_path):
+    (tmp_path / "data").mkdir()
+    _pipeline(tmp_path / "data", _row("ClosedCo", "R", "Rejected"))
+    names = tmp_path / "names.txt"
+    names.write_bytes(b"\xff\xfe\x00bad")
+    r = _cli(["--repo-root", str(tmp_path), "--names-file", str(names)], tmp_path)
+    assert r.returncode == 2 and json.loads(r.stdout)["status"] == "error"
+
+
+def test_cli_names_file_with_names_on_the_command_line_is_refused(tmp_path):
+    (tmp_path / "data").mkdir()
+    _pipeline(tmp_path / "data", _row("ClosedCo", "R", "Rejected"))
+    names = tmp_path / "names.txt"
+    names.write_text("ClosedCo\n", encoding="utf-8")
+    r = _cli(["--repo-root", str(tmp_path), "--names-file", str(names), "Other"], tmp_path)
+    assert r.returncode == 2 and "not both" in json.loads(r.stdout)["message"]
+
+
 def test_cli_markdown_format_emits_the_artifact_block_not_json(tmp_path):
     (tmp_path / "data").mkdir()
     _pipeline(tmp_path / "data", _row("ClosedCo", "R", "Rejected"))

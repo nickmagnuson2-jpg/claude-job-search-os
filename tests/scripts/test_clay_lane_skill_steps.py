@@ -48,7 +48,7 @@ PEOPLE_STEP_TABLE = [
     ("apply records a slow task as pending", APPLY, r"contact_email_write\.py record[\s\S]{0,400}--pending"),
     ("scan-contacts records a slow task as pending", SCAN, r"contact_email_write\.py record[\s\S]{0,400}--pending"),
     # scan-contacts can run before /apply made the folder; the recorder refuses a missing one.
-    ("scan-contacts creates the record folder", SCAN, r"mkdir -p output/<slug>"),
+    ("scan-contacts creates the record folder", SCAN, r"write the slug's folder's `\.gitkeep` with the Write tool"),
     # cold-outreach looks up a missing TO: address the same way (2026-12-15 Codex review F1, F2).
     ("cold-outreach calls the recorder", COLD, r"contact_email_write\.py args"),
     ("cold-outreach records", COLD, r"contact_email_write\.py record"),
