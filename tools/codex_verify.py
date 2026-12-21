@@ -59,6 +59,7 @@ from tools import cross_model_gate as gate  # noqa: E402
 from tools import validated_write as vw  # noqa: E402  (the design-page hash, one definition)
 import vault_paths  # noqa: E402  (tools/ is on sys.path via cross_model_gate)
 import review_rounds  # noqa: E402  (the round cap, one definition: RULING Q104)
+import swarm_events  # noqa: E402  (the swarm's end time, on its launch rows)
 
 # Probes run HERE and pasted in as facts, so the model never needs to ask. Each one is a
 # question a sandboxed model has already answered wrongly, or would.
@@ -1263,6 +1264,7 @@ def reviewed_head(repo_root: Path) -> str | None:
 
 
 ROUND_CAP_RC = 7
+SWARM_ENDED_RC = 8
 
 
 def refuse_past_round_cap(repo_root: Path) -> str:
@@ -1790,6 +1792,12 @@ def main(argv=None) -> int:
         if refusal:
             print(refusal, file=sys.stderr)
             return 5
+        # After the swarm's window end no new review starts (brief 122026 S2, Window line).
+        root_ = Path(args.repo_root).resolve()
+        refusal = swarm_events.end_refusal(root_, reviewed_branch(root_), "codex_verify")
+        if refusal:
+            print(refusal, file=sys.stderr)
+            return SWARM_ENDED_RC
         refusal = refuse_past_round_cap(Path(args.repo_root).resolve())
         if refusal:
             print(refusal, file=sys.stderr)

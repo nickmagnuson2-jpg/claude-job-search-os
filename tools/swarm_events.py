@@ -58,12 +58,14 @@ KINDS = {
     "gate": {"required": ("stem", "via"), "optional": ()},
     "launch": {
         "required": ("stem", "section", "session", "prompt_sha", "source"),
-        "optional": (),
+        # ends_at (round-cap-1220): when the swarm's window ends, ISO 8601 with an offset;
+        # codex_verify and mutation_check refuse to start after it (ended() below).
+        "optional": ("ends_at",),
         "by": {"source": {
             "launch": (("branch", "prompt_path", "brief_path", "rulings", "opened"),
                        ("transcript", "line", "at_source")),
             "backfill": (("transcript", "line", "at_source"),
-                         ("branch", "prompt_path", "brief_path", "rulings", "opened")),
+                         ("branch", "prompt_path", "brief_path", "rulings", "opened", "ends_at")),
         }},
     },
     "landed": {"required": ("base", "tip", "branches"), "optional": ()},
@@ -172,10 +174,27 @@ def check_fields(kind: str, fields: dict) -> None:
         if not isinstance(b, list) or not all(
                 isinstance(x, dict) and set(x) == {"branch", "tip"} and x["branch"] and x["tip"] for x in b):
             raise EventError("landed: branches must be a list of {branch, tip}")
+    if "ends_at" in fields:
+        parse_end(fields["ends_at"])
     if kind == "launch" and fields["source"] == "launch":
         r = fields["rulings"]
         if not isinstance(r, list) or not all(isinstance(x, str) and RULING_ID_RE.fullmatch(x) for x in r):
             raise EventError("launch: rulings must be a list of Q ids")
+
+
+def parse_end(value) -> datetime:
+    """`value` as an aware datetime, or EventError: an end with no offset names no instant."""
+    try:
+        end = datetime.fromisoformat(value) if isinstance(value, str) and value else None
+    except ValueError:
+        end = None
+    if end is None:
+        raise EventError(f"launch: ends_at {value!r} is not an ISO 8601 time "
+                         "(e.g. 2026-12-22T16:00:00-08:00)")
+    if end.tzinfo is None or end.utcoffset() is None:
+        raise EventError(f"launch: ends_at {value!r} has no UTC offset; write it as "
+                         "2026-12-22T16:00:00-08:00")
+    return end
 
 
 def append(root, kind: str, **fields) -> dict:
@@ -214,6 +233,54 @@ def read(root, kind: str | None = None, stem: str | None = None) -> list:
             if (kind is None or d.get("kind") == kind) and (stem is None or d.get("stem") == stem):
                 out.append(d)
     return out
+
+
+def ended(root, branch: str | None, now: datetime | None = None) -> dict | None:
+    """The end of `branch`'s swarm when it has passed, else None.
+
+    The branch's swarm is the stem of the newest source-launch row naming the branch; its end
+    is the `ends_at` of the newest source-launch row of that stem, so a relaunch that moves the
+    end wins. No row, or a newest row with no end (written before ends_at existed), is no end.
+    An end that does not parse counts as passed: a window nobody can read is not an open one."""
+    if not branch:
+        return None
+    launches = [r for r in read(root, "launch") if r.get("source") == "launch"]
+    mine = [r for r in launches if r.get("branch") == branch]
+    if not mine:
+        return None
+    stem = mine[-1].get("stem")
+    newest = [r for r in launches if r.get("stem") == stem][-1]
+    value = newest.get("ends_at")
+    if value is None:
+        return None
+    try:
+        end = parse_end(value)
+    except EventError:
+        return {"stem": stem, "ends_at": value, "section": newest.get("section"),
+                "unreadable": True}
+    if (now or datetime.now(timezone.utc)) < end:
+        return None
+    return {"stem": stem, "ends_at": value, "section": newest.get("section")}
+
+
+def branch_of(root) -> str | None:
+    """The branch checked out at `root`; None on a detached HEAD or when git fails."""
+    name = _git(Path(root), "rev-parse", "--abbrev-ref", "HEAD")
+    return name if name and name != "HEAD" else None
+
+
+def end_refusal(root, branch: str | None, tool: str, now: datetime | None = None) -> str:
+    """The message `tool` prints and stops on when `branch`'s swarm has ended, else ""."""
+    e = ended(root, branch, now=now)
+    if e is None:
+        return ""
+    why = ("its end is unreadable" if e.get("unreadable") else "its window has ended")
+    return (f"{tool}: BLOCKED, nothing started: swarm {e['stem']} ends at {e['ends_at']} "
+            f"and {why} (launch row of {e.get('section')}); no new review or mutation run "
+            "starts after the window end. File the unfinished work as a dated next item:\n"
+            "  PYTHONIOENCODING=utf-8 python3 tools/workstream_write.py add-next "
+            "data/workstreams/orchestration.md --action \"$(cat -- <file:action>)\" "
+            "--done-when \"$(cat -- <file:done_when>)\"")
 
 
 def launch_time(row: dict) -> str | None:
