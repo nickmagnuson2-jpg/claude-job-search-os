@@ -150,6 +150,37 @@ def case_legacy_no_head(root):
     return rows, "feat-x-2"
 
 
+def case_b_empty_commits(root):
+    """Reviewed commits that carry no patch (empty commits, each reviewed with uncommitted
+    edits, so each row has its own tree): only the lineage clause counts them."""
+    sh(root, "checkout", "-q", "-b", "feat-x")
+    rows = []
+    for i in range(3):
+        sh(root, "commit", "-q", "--allow-empty", "-m", f"empty {i}")
+        rows.append({"model": "codex", "tree": "%040x" % (100 + i), "branch": "feat-x",
+                     "head": sh(root, "rev-parse", "HEAD")})
+    sh(root, "checkout", "-q", "-b", "feat-x-2")
+    commit(root, "g.txt", "next\n")
+    return rows, "feat-x-2"
+
+
+def case_d_patch_on_main_copied_from_old_base(root):
+    """The capped patches reached main by cherry-pick; a branch from the OLD base copies them
+    again. `git cherry` marks them '-' (on main), so they count for nothing."""
+    old_base = sh(root, "rev-parse", "main")
+    rows = capped(root)
+    picks = sh(root, "rev-list", "--reverse", "HEAD", "^main").split()
+    sh(root, "checkout", "-q", "main")
+    commit(root, "main-moved.txt", "m\n")        # so the picks are new commits, not the same ones
+    for c in picks:
+        sh(root, "cherry-pick", "--allow-empty", "--keep-redundant-commits", c)
+    sh(root, "checkout", "-q", "-b", "redo", old_base)
+    commit(root, "unrelated.txt", "u\n")
+    for c in picks:
+        sh(root, "cherry-pick", "--allow-empty", "--keep-redundant-commits", c)
+    return rows, "redo"
+
+
 def case_other_work(root):
     rows = capped(root)
     sh(root, "checkout", "-q", "-b", "other", "main")
@@ -167,6 +198,9 @@ TABLE = [
     ("d landed name reused", case_d_same_name, False),
     ("d patches landed by cherry-pick", case_d_cherry_landed, False),
     ("legacy rows found by tree", case_legacy_no_head, True),
+    ("b empty reviewed commits, new branch", case_b_empty_commits, True),
+    ("d patches on main, copied from an old base", case_d_patch_on_main_copied_from_old_base,
+     False),
     ("unrelated work", case_other_work, False),
 ]
 
