@@ -134,9 +134,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dry-run", action="store_true", help="print the command, open nothing")
     a = ap.parse_args(argv)
     root = Path(a.root) if a.root else main_checkout(REPO_ROOT)
-    swarm_dir = Path(a.swarm_dir)
-    if not swarm_dir.is_absolute():
-        swarm_dir = root / swarm_dir
+    swarm_dir = root / a.swarm_dir      # an absolute --swarm-dir replaces root (pathlib join)
     stem = stem_of_dir(swarm_dir)
     successor = a.successor.strip()
     problems = [] if stem else [f"{swarm_dir.name!r} is not a swarm folder"]
@@ -145,8 +143,7 @@ def main(argv: list[str] | None = None) -> int:
     prompt = swarm_dir / PROMPT_REL
     if not prompt.is_file():
         problems.append(f"{prompt} does not exist")
-    if stem:
-        problems += handover_problems(root, stem, a.outgoing)
+    problems += handover_problems(root, stem or "", a.outgoing)
     if problems:
         print(json.dumps({"status": "refused", "reasons": problems}, ensure_ascii=False))
         return 1

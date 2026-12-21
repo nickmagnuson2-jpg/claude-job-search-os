@@ -142,10 +142,17 @@ def test_the_launching_org_refusal_names_the_launch(tmp_path):
     assert "since its launch at 2026-12-20T20:00:00+00:00" in check(tmp_path)[0]
 
 
-@pytest.mark.parametrize("org,stem", [("", STEM), ("   ", STEM), (ORG, "nonsense"), (ORG, "")])
-def test_bad_inputs_refuse(tmp_path, org, stem):
+@pytest.mark.parametrize("org,stem,reason", [
+    ("", STEM, "no outgoing org named"), ("   ", STEM, "no outgoing org named"),
+    (ORG, "nonsense", "is not a swarm stem"), (ORG, "", "is not a swarm stem")])
+def test_bad_inputs_refuse_with_their_reason(tmp_path, org, stem, reason):
     takeover(tmp_path, ORG); lesson(tmp_path, f"{ORG}-4c791f", AFTER)
-    assert osu.handover_problems(tmp_path, stem, org)
+    assert reason in osu.handover_problems(tmp_path, stem, org)[0]
+
+
+def test_an_empty_org_never_matches_a_bare_ref_session(tmp_path):
+    launch(tmp_path); lesson(tmp_path, "-4c791f", AFTER)
+    assert osu.handover_problems(tmp_path, STEM, "") == ["no outgoing org named"]
 
 
 def test_a_corrupt_decision_queue_refuses(tmp_path):
@@ -216,6 +223,40 @@ def test_cli_refuses_a_missing_prompt(tmp_path, capsys, monkeypatch):
                      "--outgoing", ORG, "--successor", "x"])
     assert code == 1 and opened == []
     assert "does not exist" in capsys.readouterr().out
+
+
+def test_cli_takes_a_swarm_dir_relative_to_the_root(tmp_path, capsys, monkeypatch):
+    takeover(tmp_path, ORG); lesson(tmp_path, f"{ORG}-4c791f", AFTER)
+    _cli_tree(tmp_path)
+    opened = []
+    monkeypatch.setattr(osu.launch_swarm, "open_window", lambda cmd: opened.append(cmd))
+    code = osu.main(["--root", str(tmp_path), "--swarm-dir", "output/swarm-122026",
+                     "--outgoing", ORG, "--successor", "x", "--dry-run"])
+    assert code == 0, capsys.readouterr().out
+
+
+def test_cli_refuses_a_folder_that_is_no_swarm(tmp_path, capsys, monkeypatch):
+    takeover(tmp_path, ORG); lesson(tmp_path, f"{ORG}-4c791f", AFTER)
+    d = tmp_path / "output" / "notes" / "prompts"
+    d.mkdir(parents=True)
+    (d / "ORG-successor-current.txt").write_text("x\n")
+    code = osu.main(["--root", str(tmp_path), "--swarm-dir", str(d.parent),
+                     "--outgoing", ORG, "--successor", "x", "--dry-run"])
+    assert code == 1 and "is not a swarm folder" in capsys.readouterr().out
+
+
+def test_the_script_runs_as_a_program(tmp_path):
+    """Run as a file, not imported: the tools path and the exit code are its own."""
+    takeover(tmp_path, ORG)
+    _cli_tree(tmp_path)
+    import os
+    import subprocess
+    p = subprocess.run([sys.executable, str(ROOT / "tools" / "open_successor.py"), "--root", str(tmp_path),
+                        "--swarm-dir", "output/swarm-122026", "--outgoing", ORG, "--successor", "x",
+                        "--dry-run"], capture_output=True, text=True, cwd=str(tmp_path),
+                       env=dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONPATH=""), timeout=60)
+    assert p.returncode == 1, p.stderr
+    assert json.loads(p.stdout)["status"] == "refused"
 
 
 # ---- one definition ------------------------------------------------------------------------
