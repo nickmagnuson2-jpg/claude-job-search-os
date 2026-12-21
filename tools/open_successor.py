@@ -14,6 +14,7 @@ THE CHECK. A row of output/lessons-<swarm>/lessons.jsonl counts when
   * its `session` is the outgoing org's name, or that name plus "-" and a 6-hex ref (the
     rule 6 '<session>-<ref>' form; org dispatch of 2026-12-20, Codex 3320.F2), so another
     lane's lesson never counts, and
+  * its `swarm` field is the swarm of the file it sits in, and
   * its `at` is not before the org's start: the newest sealed decision_write takeover event
     naming the org, else (the launching org writes no takeover) the earliest launch row of
     the swarm's stem in swarm_events. With neither, the handover is refused.
@@ -103,15 +104,19 @@ def handover_problems(root: Path, stem: str, org: str) -> list[str]:
     swarm = lessons_swarm(stem or "")
     if swarm is None:
         return [f"{stem!r} is not a swarm stem like 122026"]
+    # The takeover queue and the lessons file are gitignored data of the MAIN checkout; a linked
+    # worktree root (a brief or a tool run from one) reads them there (Codex r1 F1).
+    root = main_checkout(Path(root))
     try:
-        start, source = start_time(Path(root), stem, org)
+        start, source = start_time(root, stem, org)
     except decision_write.Refusal as exc:
         return [f"the decision queue cannot be read: {exc}"]
     if start is None:
         return [source]
-    rows = slw.read_rows(slw.path_for(Path(root), swarm))
+    rows = slw.read_rows(slw.path_for(root, swarm))
     mine = [r for _, r in rows
             if isinstance(r, dict) and not slw.is_event(r) and not slw.validate(r)
+            and r.get("swarm") == swarm                     # a mislabeled row never counts (Codex r1 F2)
             and is_orgs_session(r.get("session"), org)
             and _counts_from(r.get("at"), start)]
     if mine:
@@ -130,7 +135,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--swarm-dir", required=True)
     ap.add_argument("--outgoing", required=True)
     ap.add_argument("--successor", required=True)
-    ap.add_argument("--root", default=None, help="the main checkout (default: this tool's)")
+    ap.add_argument("--root", default=None, help="a checkout of the repo; its main checkout is read (default: the main checkout of this tool's)")
     ap.add_argument("--dry-run", action="store_true", help="print the command, open nothing")
     a = ap.parse_args(argv)
     root = Path(a.root) if a.root else main_checkout(REPO_ROOT)

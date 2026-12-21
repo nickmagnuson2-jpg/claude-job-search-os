@@ -122,3 +122,20 @@ def test_a_successor_organizer_hands_over_only_on_its_own_row(bw, brief, capsys,
     assert (code == 1) is refused, out
     if refused:
         assert out["code"] == "handover_refused" and sha(brief) == before
+
+
+def test_a_brief_in_a_linked_worktree_reads_the_main_checkout(bw, capsys, tmp_path):
+    """Codex r1 F1: the takeover and the lesson are in the main checkout only."""
+    main = tmp_path / "main"
+    (main / ".git").mkdir(parents=True)
+    t.takeover(main, ORG); t.lesson(main, f"{ORG}-4c791f", t.AFTER)
+    wt = t.linked_worktree(main)
+    d = wt / "output" / "swarm-122026"
+    d.mkdir(parents=True)
+    (d / "NEEDS-OWNER.md").write_text("# Needs owner\n")
+    (wt / "data" / "workstreams").mkdir(parents=True)
+    (wt / "data" / "workstreams" / "filled.md").write_text("# filled\n")
+    p = d / "brief.md"
+    p.write_text(filled_template().replace("Organizer: **proj-org**", f"Organizer: **{ORG}**", 1))
+    code, out = set_org(bw, capsys, p, "proj-org-122026b")
+    assert code == 0, out

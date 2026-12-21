@@ -46,9 +46,18 @@ def takeover(root: Path, org: str, at: str = TAKEOVER, seal: bool = True) -> Non
 
 
 def lesson(root: Path, session: str, at: str, kind: str = "mistake", text: str = TEXT,
-           swarm: str = SWARM) -> None:
+           swarm: str = SWARM, field_swarm: str | None = None) -> None:
     _append(slw.path_for(root, swarm),
-            {"at": at, "swarm": swarm, "session": session, "kind": kind, "lesson": text})
+            {"at": at, "swarm": field_swarm or swarm, "session": session, "kind": kind, "lesson": text})
+
+
+def linked_worktree(main: Path) -> Path:
+    """A linked worktree of `main`: its .git is a FILE naming main's .git/worktrees/<name>."""
+    (main / ".git" / "worktrees" / "wt").mkdir(parents=True, exist_ok=True)
+    wt = main.parent / "wt"
+    wt.mkdir(exist_ok=True)
+    (wt / ".git").write_text(f"gitdir: {main / '.git' / 'worktrees' / 'wt'}\n")
+    return wt
 
 
 def check(root: Path, org: str = ORG) -> list:
@@ -79,6 +88,7 @@ def s_row_bad_schema(r):                  takeover(r, ORG); lesson(r, f"{ORG}-4c
 def s_row_short_text(r):                  takeover(r, ORG); lesson(r, f"{ORG}-4c791f", AFTER, text="short")
 def s_row_naive_time(r):                  takeover(r, ORG); lesson(r, f"{ORG}-4c791f", "2026-12-21T03:00:00")
 def s_row_other_swarm_file(r):            takeover(r, ORG); lesson(r, f"{ORG}-4c791f", AFTER, swarm="1213")
+def s_row_swarm_field_mismatch(r):      takeover(r, ORG); lesson(r, f"{ORG}-4c791f", AFTER, field_swarm="9999")
 def s_validated_kind(r):                  takeover(r, ORG); lesson(r, f"{ORG}-4c791f", AFTER, kind="validated")
 
 
@@ -92,6 +102,7 @@ TABLE = [
     (s_newest_takeover_wins, True), (s_unsealed_takeover_ignored, True),
     (s_other_swarm_launch_ignored, True), (s_row_bad_schema, True), (s_row_short_text, True),
     (s_row_naive_time, True), (s_row_other_swarm_file, True), (s_validated_kind, False),
+    (s_row_swarm_field_mismatch, True),  # Codex r1 F2
 ]
 
 
@@ -134,6 +145,22 @@ def test_the_predecessor_still_passes_on_its_own_row(tmp_path):
     launch(tmp_path); lesson(tmp_path, f"{ORG}-4c791f", AFTER)
     assert osu.handover_problems(tmp_path, STEM, ORG) == []
     assert osu.handover_problems(tmp_path, STEM, SUCCESSOR)
+
+
+# ---- the data lives in the main checkout (Codex r1 F1) ----------------------------------------
+
+@pytest.mark.parametrize("setup,refused", [(s_one_lesson, False), (s_zero_rows, True),
+                                           (s_row_before_takeover, True)],
+                         ids=["lesson", "zero_rows", "row_before_takeover"])
+def test_a_linked_worktree_root_reads_the_main_checkout(tmp_path, setup, refused):
+    main = tmp_path / "main"
+    (main / ".git").mkdir(parents=True)
+    setup(main)
+    wt = linked_worktree(main)
+    problems = osu.handover_problems(wt, STEM, ORG)
+    assert bool(problems) is refused, problems
+    if refused:
+        assert "since its takeover" in problems[0]
 
 
 # ---- the none row ----------------------------------------------------------------------------
