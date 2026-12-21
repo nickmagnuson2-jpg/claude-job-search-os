@@ -133,6 +133,12 @@ CANONICAL_MEMORY="$HOME/.claude/projects/$(printf '%s' "$WORK_TREE" | tr '/' '-'
 
 GIT="git --git-dir=$GIT_DIR --work-tree=$WORK_TREE"
 
+# Every mirror below is a copy without .git. A skill or hook installed as a git clone
+# (2026-12-20: ~/.claude/skills/<clone>) would otherwise land as a nested repo inside
+# the work tree, which the scan before staging refuses, and git would have stored it as
+# a bare gitlink, not its files. --delete-excluded removes a .git an older run copied in.
+MIRROR_EXCLUDE=(--exclude=.git --delete-excluded)
+
 # The canonical auto-memory sidecar lives outside the repo entirely (Claude Code's
 # actual session-loaded memory dir), so it's invisible to the git add below unless
 # mirrored in first. rsync into a repo-local subfolder (gitignored from the PUBLIC
@@ -140,7 +146,7 @@ GIT="git --git-dir=$GIT_DIR --work-tree=$WORK_TREE"
 if [ -d "$CANONICAL_MEMORY" ]; then
   echo "Mirroring canonical memory sidecar..."
   mkdir -p "$WORK_TREE/memory/canonical-sidecar"
-  rsync -a --delete "$CANONICAL_MEMORY/" "$WORK_TREE/memory/canonical-sidecar/"
+  rsync -a --delete "${MIRROR_EXCLUDE[@]}" "$CANONICAL_MEMORY/" "$WORK_TREE/memory/canonical-sidecar/"
 else
   echo "WARNING: canonical memory sidecar not found at $CANONICAL_MEMORY" >&2
 fi
@@ -169,7 +175,7 @@ if [ -d "$GLOBAL_CLAUDE" ]; then
   for sub in hooks skills; do
     if [ -d "$GLOBAL_CLAUDE/$sub" ]; then
       mkdir -p "$GLOBAL_MIRROR/$sub"
-      rsync -a --delete "$GLOBAL_CLAUDE/$sub/" "$GLOBAL_MIRROR/$sub/"
+      rsync -a --delete "${MIRROR_EXCLUDE[@]}" "$GLOBAL_CLAUDE/$sub/" "$GLOBAL_MIRROR/$sub/"
     else
       echo "WARNING: $GLOBAL_CLAUDE/$sub not found -- not mirrored" >&2
     fi
@@ -191,7 +197,7 @@ if [ -d "$GLOBAL_CLAUDE" ]; then
     [ -n "$(ls -A "$mem")" ] || continue
     slug=$(basename "$(dirname "$mem")")
     mkdir -p "$GLOBAL_MIRROR/projects/$slug/memory"
-    rsync -a --delete "$mem/" "$GLOBAL_MIRROR/projects/$slug/memory/"
+    rsync -a --delete "${MIRROR_EXCLUDE[@]}" "$mem/" "$GLOBAL_MIRROR/projects/$slug/memory/"
   done
 else
   echo "WARNING: $GLOBAL_CLAUDE not found -- global Claude config NOT backed up" >&2

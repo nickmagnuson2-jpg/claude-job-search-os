@@ -187,3 +187,40 @@ def test_no_discarded_staging_error_in_script():
     """The Baseline grep of the brief: the staging add must not discard git's stderr."""
     text = SCRIPT.read_text(encoding="utf-8")
     assert 'add --force "$path" 2>/dev/null' not in text
+
+
+# The mirrors copy a .git-less tree: a skill installed as a git clone under ~/.claude
+# must not turn into a nested repo inside the backup (2026-12-20 real-tree scan found
+# exactly that: memory/global-claude-mirror/skills/<clone>).
+def _home_with_cloned_skill(world, stale_mirror_git=False):
+    work, _, _, tmp = world
+    skill = tmp / "home" / ".claude" / "skills" / "cloned"
+    skill.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(skill)], check=True)
+    (skill / "SKILL.md").write_text("skill\n", encoding="utf-8")
+    hook = tmp / "home" / ".claude" / "hooks" / "cloned-hook"
+    hook.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(hook)], check=True)
+    (hook / "h.js").write_text("hook\n", encoding="utf-8")
+    peer = tmp / "home" / ".claude" / "projects" / "peer" / "memory"
+    peer.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(peer)], check=True)
+    (peer / "rule.md").write_text("rule\n", encoding="utf-8")
+    if stale_mirror_git:
+        stale = work / "memory" / "global-claude-mirror" / "skills" / "cloned"
+        stale.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(stale)], check=True)
+
+
+@pytest.mark.parametrize("stale", [False, True], ids=["fresh_mirror", "stale_git_in_mirror"])
+def test_mirrors_drop_git_and_keep_files(world, stale):
+    work, overlay, remote, _ = world
+    _home_with_cloned_skill(world, stale_mirror_git=stale)
+    r = _backup(world)
+    assert r.returncode == 0, r.stdout + r.stderr
+    files = _git(overlay, "ls-tree", "-r", "--name-only", "HEAD")
+    assert "memory/global-claude-mirror/skills/cloned/SKILL.md" in files
+    assert "memory/global-claude-mirror/hooks/cloned-hook/h.js" in files
+    assert "memory/global-claude-mirror/projects/peer/memory/rule.md" in files
+    assert not (work / "memory" / "global-claude-mirror" / "skills" / "cloned" / ".git").exists()
+    assert not [f for f in files if f.endswith("/.git") or "/.git/" in f]
