@@ -71,6 +71,11 @@ STAGE_PATHS=(
   "$WORK_TREE/tools/.local-validators.json"
 )
 
+# The sealed tree's sibling directory (staged from there further down). Set here so the
+# nested-repo scan below covers it as well as the STAGE_PATHS (Codex 2.F1, 2026-12-20).
+SEALED_HOME="${SEALED_HOME:-$(dirname "$WORK_TREE")/$(basename "$WORK_TREE")-sealed}"
+SEALED_REL="data/project-background"
+
 # A nested git repo (a `.git` directory, or a `.git` file as in a worktree checkout)
 # anywhere below a staged path. 2026-12-20: one under output/ made `git add output/`
 # fail, the loop below threw git's message away, and the run still printed "Done":
@@ -82,13 +87,15 @@ scan_nested_repos() {
   scan_errors=0
   local p hit rc list
   list=$(mktemp) || { echo "ERROR: mktemp failed; the nested-repo scan did not run." >&2; scan_errors=1; return 1; }
-  for p in "${STAGE_PATHS[@]}"; do
+  for p in "${STAGE_PATHS[@]}" "$SEALED_HOME/$SEALED_REL/"; do
     [ -d "$p" ] || continue
     find "${p%/}" -name .git -prune -print0 >"$list"
     rc=$?
     while IFS= read -r -d '' hit; do
       hit="${hit%/.git}"
-      echo "NESTED GIT REPO: ${hit#"$WORK_TREE"/}" >&2
+      hit="${hit#"$WORK_TREE"/}"
+      hit="${hit#"$SEALED_HOME"/}"
+      echo "NESTED GIT REPO: $hit" >&2
       nested_count=$((nested_count + 1))
     done <"$list"
     if [ "$rc" -ne 0 ]; then
@@ -247,8 +254,7 @@ fi
 #
 # Never mirror it into the work tree the way memory/ is mirrored. A copy inside the repo
 # is reachable by a recursive read again, which is what the move exists to prevent.
-SEALED_HOME="${SEALED_HOME:-$(dirname "$WORK_TREE")/$(basename "$WORK_TREE")-sealed}"
-SEALED_REL="data/project-background"
+# (SEALED_HOME and SEALED_REL are set above the nested-repo scan, which covers this tree too.)
 if [ -d "$SEALED_HOME/$SEALED_REL" ]; then
   echo "Staging the sealed tree from $SEALED_HOME ..."
   if ! git --git-dir="$GIT_DIR" --work-tree="$SEALED_HOME" add --force "$SEALED_HOME/$SEALED_REL/"; then
