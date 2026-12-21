@@ -2961,7 +2961,7 @@ def test_the_branch_key_adds_to_the_row_and_drops_nothing(tmp_path, monkeypatch)
     row = gate.read_ledger(tmp_path)[-1]
     assert set(row) == {"recorded", "target", "report", "paths", "findings", "waived", "model",
                         "family", "images", "rc", "report_written", "report_fresh", "verified",
-                        "tree", "branch"}
+                        "tree", "branch", "head"}
 
 
 def test_a_mirrored_row_keeps_the_worktrees_branch(main_and_worktree, monkeypatch):

@@ -1,0 +1,310 @@
+"""tools/review_rounds.py: one definition of the review-round cap, counted by the work.
+
+Brief 122026 S2 Target, as a table: a 4th distinct reviewed tree is refused for (a) the same
+branch, (b) a new branch cut from the capped branch's tip, (c) a new branch carrying the same
+patches, each unless a grant names it; (d) a branch cut from main after the capped work landed
+starts at 0. Real git repos in tmp_path; ledger rows written as codex_verify writes them.
+"""
+from __future__ import annotations
+
+import ast
+import json
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+TOOLS = Path(__file__).resolve().parents[2] / "tools"
+sys.path.insert(0, str(TOOLS))
+import decision_write as dw  # noqa: E402
+import review_rounds as rr  # noqa: E402
+
+
+def sh(root: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+def commit(root: Path, name: str, text: str) -> str:
+    (root / name).write_text(text)
+    sh(root, "add", name)
+    sh(root, "commit", "-q", "-m", f"edit {name}")
+    return sh(root, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def repo(tmp_path):
+    root = tmp_path / "r"
+    root.mkdir()
+    sh(root, "init", "-q", "-b", "main")
+    sh(root, "config", "user.email", "t@example.com")
+    sh(root, "config", "user.name", "t")
+    commit(root, "base.txt", "base\n")
+    return root
+
+
+def tree(root: Path, rev: str = "HEAD") -> str:
+    return sh(root, "rev-parse", f"{rev}^{{tree}}")
+
+
+def row(root: Path, branch: str | None, rev: str = "HEAD", head=True, **extra) -> dict:
+    r = {"model": "codex", "tree": tree(root, rev), "branch": branch}
+    if head:
+        r["head"] = sh(root, "rev-parse", rev)
+    r.update(extra)
+    return r
+
+
+def ledger(tmp_path: Path, rows: list[dict]) -> list[Path]:
+    p = tmp_path / "ledger.jsonl"
+    p.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return [p]
+
+
+def capped(root: Path, branch: str = "feat-x", head=True) -> list[dict]:
+    """`branch` with three reviewed commits, one row each; HEAD left on its tip."""
+    sh(root, "checkout", "-q", "-b", branch)
+    rows = []
+    for i in range(3):
+        commit(root, "f.txt", f"v{i}\n")
+        rows.append(row(root, branch, head=head))
+    return rows
+
+
+def check(tmp_path, root, rows, branch):
+    head = sh(root, "rev-parse", "HEAD")
+    return rr.cap_check(ledger(tmp_path, rows), root, None, branch, head, tree(root))
+
+
+# ------------------------------------------------------------------- the table
+def case_a(root):
+    rows = capped(root)
+    commit(root, "f.txt", "v3\n")
+    return rows, "feat-x"
+
+
+def case_a_amended(root):
+    """Same branch, earlier reviewed commits rewritten away (not on main, not in lineage)."""
+    rows = capped(root)
+    sh(root, "reset", "-q", "--hard", "main")
+    commit(root, "f.txt", "rewritten\n")
+    return rows, "feat-x"
+
+
+def case_b(root):
+    rows = capped(root)
+    sh(root, "checkout", "-q", "-b", "feat-x-2")
+    commit(root, "g.txt", "next\n")
+    return rows, "feat-x-2"
+
+
+def case_c(root):
+    rows = capped(root)
+    tip = sh(root, "rev-parse", "HEAD")
+    sh(root, "checkout", "-q", "-b", "feat-x-copy", "main")
+    commit(root, "unrelated.txt", "u\n")          # a different lineage and tree ...
+    for c in sh(root, "rev-list", "--reverse", tip, "^main").split():
+        sh(root, "cherry-pick", "--allow-empty", "--keep-redundant-commits", c)
+    return rows, "feat-x-copy"                     # ... carrying the same patches
+
+
+def case_d(root):
+    rows = capped(root)
+    sh(root, "checkout", "-q", "main")
+    sh(root, "merge", "-q", "--no-ff", "-m", "land feat-x", "feat-x")
+    sh(root, "checkout", "-q", "-b", "after-landing")
+    commit(root, "h.txt", "new work\n")
+    return rows, "after-landing"
+
+
+def case_d_same_name(root):
+    """The landed branch's name reused for new work cut from main."""
+    rows = capped(root)
+    sh(root, "checkout", "-q", "main")
+    sh(root, "merge", "-q", "--no-ff", "-m", "land feat-x", "feat-x")
+    sh(root, "branch", "-q", "-D", "feat-x")
+    sh(root, "checkout", "-q", "-b", "feat-x")
+    commit(root, "h.txt", "new work\n")
+    return rows, "feat-x"
+
+
+def case_d_cherry_landed(root):
+    """The capped patches reached main by cherry-pick, then a new branch copies them again."""
+    rows = capped(root)
+    tip = sh(root, "rev-parse", "HEAD")
+    sh(root, "checkout", "-q", "main")
+    for c in sh(root, "rev-list", "--reverse", tip, "^main").split():
+        sh(root, "cherry-pick", "--allow-empty", "--keep-redundant-commits", c)
+    sh(root, "checkout", "-q", "-b", "later")
+    commit(root, "h.txt", "new work\n")
+    return rows, "later"
+
+
+def case_legacy_no_head(root):
+    """Rows written before codex_verify recorded `head`: their commit is found by tree."""
+    rows = capped(root, head=False)
+    sh(root, "checkout", "-q", "-b", "feat-x-2")
+    commit(root, "g.txt", "next\n")
+    return rows, "feat-x-2"
+
+
+def case_other_work(root):
+    rows = capped(root)
+    sh(root, "checkout", "-q", "-b", "other", "main")
+    commit(root, "o.txt", "other\n")
+    return rows, "other"
+
+
+TABLE = [
+    # (name, build, refused)
+    ("a same branch", case_a, True),
+    ("a same branch, amended", case_a_amended, True),
+    ("b new branch from the capped tip", case_b, True),
+    ("c new branch, same patches", case_c, True),
+    ("d new branch from main after landing", case_d, False),
+    ("d landed name reused", case_d_same_name, False),
+    ("d patches landed by cherry-pick", case_d_cherry_landed, False),
+    ("legacy rows found by tree", case_legacy_no_head, True),
+    ("unrelated work", case_other_work, False),
+]
+
+
+@pytest.mark.parametrize("name,build,refused", TABLE, ids=[t[0] for t in TABLE])
+def test_fourth_tree_of_the_work_is_refused(tmp_path, repo, name, build, refused):
+    rows, branch = build(repo)
+    res = check(tmp_path, repo, rows, branch)
+    assert res["ok"] is (not refused), res
+    if refused:
+        assert res["rounds"] == 4
+        assert "nothing sent" in res["problem"]
+    else:
+        assert res["rounds"] == 1
+
+
+@pytest.mark.parametrize("name,build,refused", TABLE, ids=[t[0] for t in TABLE])
+def test_a_grant_admits_the_fourth_round(tmp_path, repo, monkeypatch, name, build, refused):
+    rows, branch = build(repo)
+    seen = []
+    monkeypatch.setattr(rr, "round_cap_grant",
+                        lambda main, b, tip: seen.append((main, b, tip)) or "Q900")
+    head = sh(repo, "rev-parse", "HEAD")
+    res = rr.cap_check(ledger(tmp_path, rows), repo, repo, branch, head, tree(repo))
+    assert res["ok"] is True
+    if refused:
+        assert res["grant"] == "Q900" and seen == [(repo, branch, head)]
+    else:
+        assert "grant" not in res and seen == []
+
+
+def test_rereviewing_a_reviewed_tree_is_not_a_new_round(tmp_path, repo):
+    rows = capped(repo)
+    res = check(tmp_path, repo, rows, "feat-x")
+    assert res["ok"] is True and res["rounds"] == 3
+
+
+def test_third_round_is_allowed(tmp_path, repo):
+    rows = capped(repo)[:2]
+    commit(repo, "f.txt", "v9\n")
+    res = check(tmp_path, repo, rows, "feat-x")
+    assert res["ok"] is True and res["rounds"] == 3
+
+
+@pytest.mark.parametrize("extra", [{"waived": True}, {"tree": None}], ids=["waived", "tree-null"])
+def test_waived_and_treeless_rows_count_for_nothing(tmp_path, repo, extra):
+    rows = [dict(r, **extra) for r in capped(repo)]
+    commit(repo, "f.txt", "v3\n")
+    res = check(tmp_path, repo, rows, "feat-x")
+    assert res["ok"] is True and res["rounds"] == 1
+
+
+def test_trees_from_every_ledger_are_counted_once(tmp_path, repo):
+    rows = capped(repo)
+    a, b = tmp_path / "a.jsonl", tmp_path / "b.jsonl"
+    a.write_text("".join(json.dumps(r) + "\n" for r in rows[:2]))
+    b.write_text("".join(json.dumps(r) + "\n" for r in rows[1:]))
+    commit(repo, "f.txt", "v3\n")
+    head = sh(repo, "rev-parse", "HEAD")
+    res = rr.cap_check([a, b], repo, None, "feat-x", head, tree(repo))
+    assert res["ok"] is False and res["rounds"] == 4
+
+
+def test_a_tree_no_commit_carries_counts_by_branch_name(tmp_path, repo):
+    rows = [{"model": "codex", "tree": "%040x" % (i + 1), "branch": "feat-x"} for i in range(3)]
+    sh(repo, "checkout", "-q", "-b", "feat-x")
+    commit(repo, "f.txt", "v\n")
+    assert check(tmp_path, repo, rows, "feat-x")["ok"] is False
+    sh(repo, "checkout", "-q", "-b", "elsewhere")
+    assert check(tmp_path, repo, rows, "elsewhere")["ok"] is True
+
+
+# ------------------------------------------------------------------- the printed question
+def printed_command(problem: str) -> str:
+    return next(ln.strip() for ln in problem.splitlines() if "decision_write.py add" in ln)
+
+
+def test_printed_question_parses_with_decision_writes_own_parser(tmp_path, repo):
+    rows, branch = case_a(repo)
+    cmd = printed_command(check(tmp_path, repo, rows, branch)["problem"])
+    argv = shlex.split(cmd)
+    i = argv.index("tools/decision_write.py")
+    args = dw.parser().parse_args(argv[i + 1:])
+    assert args.cmd == "add" and args.owner == "org" and args.cls == rr.GRANT_CLASS
+    assert args.cls in dw.CLASSES
+    assert args.group in dw.GROUPS
+    assert len(args.option) == 3
+
+
+def test_every_printed_value_goes_in_by_file():
+    argv = shlex.split(rr.ASK_COMMAND)
+    i = argv.index("tools/decision_write.py") + 2      # past `add`
+    fixed = {"--owner": "org", "--class": "round-cap", "--group": "policy"}
+    opts = argv[i:]
+    for flag, val in zip(opts[::2], opts[1::2]):
+        if flag in fixed:
+            assert val == fixed[flag]
+        else:
+            assert val.startswith("$(cat -- <file:") and val.endswith(">)"), (flag, val)
+
+
+def test_the_question_binds_the_grant_to_this_branch_and_tip(tmp_path, repo):
+    rows, branch = case_a(repo)
+    head = sh(repo, "rev-parse", "HEAD")
+    vals = rr.design_values(branch, head[:8], 3)
+    q = {"class": rr.GRANT_CLASS, "question": vals["question"]}
+    assert rr.question_binds(q, branch, head)
+    assert not rr.question_binds(q, "feat-y", head)
+    assert rr.LAND_OPTION_RE.match(vals["option_a"].split(": ", 1)[1])
+    assert all(dw.OPTION_RE.match(vals[k]) for k in ("option_a", "option_b", "option_c"))
+
+
+def test_the_problem_names_every_value_the_command_reads(tmp_path, repo):
+    rows, branch = case_a(repo)
+    problem = check(tmp_path, repo, rows, branch)["problem"]
+    blanks = set(__import__("re").findall(r"<file:(\w+)>", rr.ASK_COMMAND))
+    listed = {k for k in blanks if f"  {k}: " in problem}
+    assert blanks - listed == {"predict", "predict_reason"}
+    assert "predict" in problem and "predict_reason" in problem
+
+
+# ------------------------------------------------------------------- one definition
+def _defines(path: Path, names: set[str]) -> set[str]:
+    tree_ = ast.parse(path.read_text(encoding="utf-8"))
+    found = set()
+    for node in tree_.body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in names:
+            found.add(node.name)
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            found |= {t.id for t in targets if isinstance(t, ast.Name) and t.id in names}
+    return found
+
+
+ONE_HOME = {"REVIEW_ROUND_CAP", "review_rounds", "round_cap_grant", "question_binds",
+            "GRANT_CLASS"}
+
+
+def test_codex_verify_defines_no_copy_of_the_count():
+    assert _defines(TOOLS / "codex_verify.py", ONE_HOME) == set()
+    assert "import review_rounds" in (TOOLS / "codex_verify.py").read_text(encoding="utf-8")

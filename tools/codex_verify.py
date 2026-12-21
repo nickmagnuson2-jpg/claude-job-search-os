@@ -58,6 +58,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from tools import cross_model_gate as gate  # noqa: E402
 from tools import validated_write as vw  # noqa: E402  (the design-page hash, one definition)
 import vault_paths  # noqa: E402  (tools/ is on sys.path via cross_model_gate)
+import review_rounds  # noqa: E402  (the round cap, one definition: RULING Q104)
 
 # Probes run HERE and pasted in as facts, so the model never needs to ask. Each one is a
 # question a sandboxed model has already answered wrongly, or would.
@@ -1243,6 +1244,38 @@ def reviewed_branch(repo_root: Path) -> str | None:
     return name if name != "HEAD" and _BRANCH_RE.match(name) else None
 
 
+def reviewed_head(repo_root: Path) -> str | None:
+    """The commit checked out in the run's cwd, recorded on the row (round-cap-1220) so
+    review_rounds can tell the work's lineage from landed work. None when git fails."""
+    try:
+        p = subprocess.run(["git", "rev-parse", "--verify", "--quiet", "HEAD"],
+                           capture_output=True, text=True, cwd=str(repo_root), timeout=60)
+    except (subprocess.SubprocessError, OSError):
+        return None
+    head = p.stdout.strip() if p.returncode == 0 and isinstance(p.stdout, str) else ""
+    return head if re.fullmatch(r"[0-9a-f]{40}", head) else None
+
+
+ROUND_CAP_RC = 7
+
+
+def refuse_past_round_cap(repo_root: Path) -> str:
+    """A refusal, before anything is sent, when reviewing what is on disk now would be a
+    review round past REVIEW_ROUND_CAP for this work (tools/review_rounds.py: counted by
+    lineage and patch-id, so a new branch name does not reset it), and no owner grant names
+    this branch at HEAD. Brief 122026 S2: 12 of 31 code branches ran past the cap while only
+    landing refused (output/swarm-121326/audit/REPORT.md:35)."""
+    try:
+        main = _main_checkout(repo_root)
+    except RuntimeError:
+        main = None
+    ledgers = [gate.ledger_path(repo_root)] + ([gate.ledger_path(main)] if main else [])
+    res = review_rounds.cap_check(ledgers, repo_root, main or repo_root,
+                                  reviewed_branch(repo_root), reviewed_head(repo_root),
+                                  reviewed_tree(repo_root))
+    return "" if res["ok"] else "codex_verify: BLOCKED, " + res["problem"]
+
+
 NOT_A_CHECK = "not a check finding"
 
 # RULING Q278 a (owner, 2026-12-17). Security reviews kept finding P0s that were new
@@ -1388,6 +1421,7 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
     # was reading, no single tree was reviewed, and the row records None (covers nothing).
     tree_before = reviewed_tree(repo_root)
     branch = reviewed_branch(repo_root)
+    head = reviewed_head(repo_root)
     try:
         if spec.prompt_via == "argv":
             proc = subprocess.run(argv + [prompt], capture_output=True, text=True,
@@ -1443,6 +1477,9 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
         # THE BRANCH KEY (ready-by-morning C2, 2026-12-04): what land_branch counts review
         # rounds by. Always present; None (detached or unreadable) is counted for no branch.
         "branch": branch,
+        # THE HEAD KEY (round-cap-1220): the commit the tree was read from, so
+        # review_rounds counts this round toward the work's lineage and patches.
+        "head": head,
     }
     if page is not None:
         # THE PAGE KEY (3124.F1, 3125.F12): hashed before dispatch and again after the model
@@ -1747,6 +1784,10 @@ def main(argv=None) -> int:
         if refusal:
             print(refusal, file=sys.stderr)
             return 5
+        refusal = refuse_past_round_cap(Path(args.repo_root).resolve())
+        if refusal:
+            print(refusal, file=sys.stderr)
+            return ROUND_CAP_RC
 
     root = Path(args.repo_root)
     if args.report:
