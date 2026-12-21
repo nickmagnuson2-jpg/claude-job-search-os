@@ -102,6 +102,7 @@ def test_a_brief_outside_a_swarm_folder_refuses_the_handover(bw, capsys, tmp_pat
     before = sha(p)
     code, out = set_org(bw, capsys, p, "proj-org-2")
     assert code == 1 and out["code"] == "handover_refused"
+    assert "is not a swarm stem" in out["message"]
     assert sha(p) == before
 
 

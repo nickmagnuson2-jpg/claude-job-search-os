@@ -166,10 +166,8 @@ def set_organizer(text: str, value: str, brief: Path) -> str:
     new_org = _ls.parse_brief(new).org
     if old_org is None or old_org.strip() == (new_org or "").strip():
         return new
-    stem = swarm_events.stem_of_brief(str(brief))
-    if stem is None:
-        raise WriteError("handover_refused", f"{brief} is not in a swarm folder, so the outgoing "
-                         f"org's lesson rows cannot be found", reasons=[])
+    # A brief outside a swarm folder has no stem; handover_problems refuses "" as no swarm stem.
+    stem = swarm_events.stem_of_brief(str(brief)) or ""
     root = _ls.repo_root_of(brief, vault_paths.main_checkout(_ls.LEDGER_ROOT))
     problems = open_successor.handover_problems(root, stem, old_org.strip())
     if problems:
