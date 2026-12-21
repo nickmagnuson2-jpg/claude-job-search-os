@@ -102,6 +102,40 @@ def test_handover_table(tmp_path, setup, refused):
     assert bool(problems) is refused, problems
 
 
+# ---- a successor org with no takeover event (decision_write takeover refuses it while the swarm
+# keeps no SESSIONS.md board; org 122026-2, 2026-12-20): its start falls back to the launch row,
+# and only its own session's rows count, never its predecessor's.
+
+SUCCESSOR = f"{ORG}-2"
+SUCCESSOR_TABLE = [
+    ("predecessor_row_only", [(f"{ORG}-4c791f", AFTER)], True),
+    ("predecessor_bare_name_row", [(ORG, AFTER)], True),
+    ("own_session_row", [(f"{SUCCESSOR}-abc123", AFTER)], False),
+    ("own_bare_name_row", [(SUCCESSOR, AFTER)], False),
+    ("both_rows", [(f"{ORG}-4c791f", AFTER), (f"{SUCCESSOR}-abc123", AFTER)], False),
+    ("own_row_before_launch", [(f"{SUCCESSOR}-abc123", BEFORE_LAUNCH)], True),
+]
+
+
+@pytest.mark.parametrize("rows,refused", [(r, x) for _, r, x in SUCCESSOR_TABLE],
+                         ids=[n for n, _, _ in SUCCESSOR_TABLE])
+def test_successor_without_a_takeover_event(tmp_path, rows, refused):
+    launch(tmp_path)
+    for session, at in rows:
+        lesson(tmp_path, session, at)
+    problems = osu.handover_problems(tmp_path, STEM, SUCCESSOR)
+    assert bool(problems) is refused, problems
+    if refused:
+        assert "since its launch at 2026-12-20T20:00:00+00:00" in problems[0]
+
+
+def test_the_predecessor_still_passes_on_its_own_row(tmp_path):
+    """The same tree: the predecessor's row lets the predecessor go and not the successor."""
+    launch(tmp_path); lesson(tmp_path, f"{ORG}-4c791f", AFTER)
+    assert osu.handover_problems(tmp_path, STEM, ORG) == []
+    assert osu.handover_problems(tmp_path, STEM, SUCCESSOR)
+
+
 # ---- the none row ----------------------------------------------------------------------------
 
 @needs_none

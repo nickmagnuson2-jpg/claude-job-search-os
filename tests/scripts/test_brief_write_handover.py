@@ -110,3 +110,15 @@ def test_a_value_refusal_still_comes_first(bw, brief, capsys, tmp_path):
     """A bad Organizer value is refused for its value, before any handover check."""
     code, out = set_org(bw, capsys, brief, "a**b")
     assert code == 1 and out["code"] == "bad_value"
+
+
+@pytest.mark.parametrize("session,refused", [(f"{ORG}-4c791f", True), (f"{ORG}-2-abc123", False)])
+def test_a_successor_organizer_hands_over_only_on_its_own_row(bw, brief, capsys, tmp_path, session, refused):
+    """The brief names the successor (no takeover event); its predecessor's row does not count."""
+    brief.write_text(brief.read_text().replace(f"Organizer: **{ORG}**", f"Organizer: **{ORG}-2**", 1))
+    t.launch(tmp_path); t.lesson(tmp_path, session, t.AFTER)
+    before = sha(brief)
+    code, out = set_org(bw, capsys, brief, "proj-org-122026-3")
+    assert (code == 1) is refused, out
+    if refused:
+        assert out["code"] == "handover_refused" and sha(brief) == before
