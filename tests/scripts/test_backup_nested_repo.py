@@ -224,3 +224,23 @@ def test_mirrors_drop_git_and_keep_files(world, stale):
     assert "memory/global-claude-mirror/projects/peer/memory/rule.md" in files
     assert not (work / "memory" / "global-claude-mirror" / "skills" / "cloned" / ".git").exists()
     assert not [f for f in files if f.endswith("/.git") or "/.git/" in f]
+
+
+def test_unreadable_directory_fails_the_scan(world):
+    """A directory find cannot read could hide a nested repo: the scan fails, nothing commits."""
+    work, overlay, remote, _ = world
+    if os.geteuid() == 0:
+        pytest.skip("root can read a mode-000 directory")
+    shut = work / "output" / "shut"
+    shut.mkdir()
+    shut.chmod(0)
+    try:
+        r = _backup(world, "--check-nested")
+        full = _backup(world)
+    finally:
+        shut.chmod(0o755)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "could not scan every directory below" in r.stderr
+    assert full.returncode != 0
+    assert "could not scan every directory below" in full.stderr
+    assert _commits(overlay) == [] and _commits(remote) == []
