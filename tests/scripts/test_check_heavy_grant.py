@@ -355,3 +355,115 @@ def test_gate_read_failure_is_false(chg, monkeypatch):
         raise OSError("unreadable")
     monkeypatch.setattr(chg, "gate_active", boom)
     assert chg._gate_on(Path("/w")) is False
+
+
+# --- swarm 122026 S5: the printed grant command quotes every value (REPORT.md:14, path S2) ---
+# A worktree whose path holds shell syntax reaches the printed `--worktree` value through the
+# blocked command's cd target. The printed line must read it as one literal word.
+import re  # noqa: E402
+import shlex  # noqa: E402
+import shutil  # noqa: E402
+
+import shell_tokens  # noqa: E402
+
+HOSTILE_DIRS = [
+    ("command substitution", "w$(touch PWN)"),
+    ("backtick", "w" + chr(96) + "touch PWN" + chr(96)),
+    ("semicolon", "w;touch PWN"),
+    ("ampersand", "w&touch PWN"),
+    ("pipe", "w|touch PWN"),
+    ("single quote", "w'x"),
+    ("space", "w two"),
+    ("parameter expansion", "w$HOME"),
+]
+RUN_TIME = "<a directory set at run time>"
+
+
+def _expected_worktree(path):
+    """A cd target holding `$` or a backtick, even quoted, is resolved as a directory known only
+    at run time (find_heavy), so the hook prints its fixed RUN_TIME text in place of the path;
+    every other spelling prints the path itself. A bare $VAR is expanded even inside single
+    quotes (find_heavy, 6fefddd5): a resolution defect outside this change, reported to the org
+    on 2026-12-20; the row pins today's value so the quoting is what it measures."""
+    if "$(" in path.name or chr(96) in path.name:
+        return RUN_TIME
+    return os.path.expandvars(str(path))
+
+
+def _grant_line(err):
+    lines = [ln.strip() for ln in err.splitlines() if "heavy_grant.py grant" in ln]
+    assert len(lines) == 1, err
+    return lines[0]
+
+
+@pytest.fixture
+def hostile_wt(repo, request):
+    wt = repo["main"].parent / request.param
+    _git(repo["main"], "worktree", "add", "-q", "-b", "h", str(wt))
+    return wt.resolve()
+
+
+@pytest.mark.parametrize("hostile_wt", [d for _, d in HOSTILE_DIRS], indirect=True,
+                         ids=[n for n, _ in HOSTILE_DIRS])
+def test_the_printed_worktree_is_one_literal_word_to_the_oracle(repo, hostile_wt):
+    code, err = hook(repo, f"cd {shlex.quote(str(hostile_wt))} && {MUT}")
+    assert code == 2, err
+    cmds = shell_tokens.simple_commands(_grant_line(err))
+    assert len(cmds) == 1, _grant_line(err)
+    words = cmds[0].words
+    assert words[words.index("--worktree") + 1] == _expected_worktree(hostile_wt)
+    assert cmds[0].subs == []
+
+
+@pytest.mark.parametrize("shell", [s for s in ("bash", "zsh") if shutil.which(s)])
+@pytest.mark.parametrize("hostile_wt", [d for _, d in HOSTILE_DIRS], indirect=True,
+                         ids=[n for n, _ in HOSTILE_DIRS])
+def test_the_printed_grant_line_runs_with_the_worktree_as_one_word(repo, hostile_wt, shell,
+                                                                    tmp_path):
+    """Run the printed line the way a session would, its placeholders filled, with python3
+    stubbed to print its argv: the worktree comes back whole and nothing else runs."""
+    code, err = hook(repo, f"cd {shlex.quote(str(hostile_wt))} && {MUT}")
+    assert code == 2, err
+    line = _grant_line(err)
+    for ph, v in (("<pct>", "55"), ("<n>", "3"), ("<org>", "org-test")):
+        assert line.count(ph) == 1, line
+        line = line.replace(ph, v)
+    bindir = tmp_path / "stubbin"
+    bindir.mkdir()
+    (bindir / "python3").write_text("#!" + sys.executable +
+                                    "\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n")
+    (bindir / "python3").chmod(0o755)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    flags = {"bash": ["--norc", "--noprofile", "-c"], "zsh": ["-f", "-c"]}[shell]
+    p = subprocess.run([shell, *flags, line], cwd=run_dir, capture_output=True, text=True,
+                       env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}, timeout=30)
+    assert p.returncode == 0, (line, p.stderr)
+    argv = json.loads(p.stdout)
+    assert argv[argv.index("--worktree") + 1] == _expected_worktree(hostile_wt)
+    assert argv[:4] == ["tools/heavy_grant.py", "grant", "--kind", "mutation"]
+    assert list(run_dir.iterdir()) == []
+
+
+def test_the_placeholders_print_bare_for_the_reader_to_fill(repo):
+    """Raw exclusions, each with its reason: <pct>, <n> and <org> are blanks the organizer
+    replaces with a number, a number and its own session name. They print bare so the line
+    reads as a template; left unfilled, `<pct>` is a redirect from a missing file, which fails
+    before anything runs, and runs nothing."""
+    code, err = hook(repo, MUT)
+    assert code == 2
+    line = _grant_line(err)
+    assert re.search(r"--mem-free <pct> --load1 <n> --by <org>$", line), line
+
+
+def test_the_blocked_command_is_shown_as_one_inert_word(repo, tmp_path):
+    """The BLOCKED line repeats the session's command in backticks; a session can copy it, so
+    it is printed through render_command too (ORG ruling 2026-12-20 16:49)."""
+    cmd = "python3 tools/mutation_check.py 'x$(touch PWN)'"   # the hook dequotes it
+    code, err = hook(repo, cmd)
+    assert code == 2
+    m = re.search(r"no grant from the organizer: `(.*)` \(mutation, in ", err, re.S)
+    assert m, err
+    shown = m.group(1)
+    cmds = shell_tokens.simple_commands(shown)
+    assert len(cmds) == 1 and cmds[0].subs == [] and len(cmds[0].words) == 1, shown

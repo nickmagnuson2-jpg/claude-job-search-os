@@ -10,12 +10,14 @@ The hook must be NARROW: quoted delimiters and $VAR-only bodies are legitimate a
 common, and a hook that blocks them would be turned off within a day.
 """
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-HOOK = REPO / "tools" / "check_heredoc_quoting.py"
+# STAGED_HOOKS_DIR runs these tests against a staged copy before install (rule 5).
+HOOK = Path(os.environ.get("STAGED_HOOKS_DIR") or REPO / "tools") / "check_heredoc_quoting.py"
 BT = chr(96)
 
 
@@ -222,3 +224,115 @@ def test_a_non_mapping_tool_input_fails_open_without_crashing():
     p = subprocess.run([sys.executable, str(HOOK)], input=json.dumps({"tool_input": ["x"]}),
                        capture_output=True, text=True)
     assert p.returncode == 0 and "Traceback" not in p.stderr
+
+
+# --- swarm 122026 S5: the printed fix quotes the delimiter whatever it holds ----------------
+# The delimiter comes from the session's own command, which may carry pasted outside text.
+# The "Fix:" line must print it single-quoted (quoting turns expansion off) through
+# outside_text.render_command, and the quoted heredoc it shows must write its body literally.
+import ast  # noqa: E402
+import re  # noqa: E402
+import shutil  # noqa: E402
+
+import pytest  # noqa: E402
+
+sys.path.insert(0, str(REPO / "tools"))
+import shell_tokens  # noqa: E402
+
+DELIMS = [
+    ("plain", "EOF"),
+    ("command substitution", "a$(touch PWN)"),
+    ("parameter expansion", "a$HOME"),
+    ("brace", "a${X}b"),
+]
+
+
+def _stderr(command: str) -> str:
+    p = subprocess.run([sys.executable, str(HOOK)],
+                       input=json.dumps({"tool_input": {"command": command}}),
+                       capture_output=True, text=True)
+    assert p.returncode == 2, p.stderr
+    return p.stderr
+
+
+def _fix_word(err: str) -> str:
+    m = re.search(r"^    <<(.+?)      # expansion OFF", err, re.M)
+    assert m, err
+    return m.group(1)
+
+
+@pytest.mark.parametrize("name,d", DELIMS, ids=[n for n, _ in DELIMS])
+def test_the_fix_prints_the_delimiter_single_quoted(name, d):
+    word = _fix_word(_stderr("cat <<" + d + "\n" + BT + "x" + BT + "\n" + d + "\n"))
+    assert word.startswith("'") and word.endswith("'"), word
+    toks = shell_tokens.tokenize("cat <<" + word + "\nbody\n" + d + "\n")
+    hd = [t for t in toks if t.kind == "heredoc"]
+    assert len(hd) == 1 and hd[0].quoted, word
+
+
+@pytest.mark.parametrize("shell", [s for s in ("bash", "zsh") if shutil.which(s)])
+@pytest.mark.parametrize("name,d", DELIMS, ids=[n for n, _ in DELIMS])
+def test_the_printed_fix_writes_the_body_literally(shell, name, d, tmp_path):
+    body = "a " + BT + "touch PWN" + BT + " and $(touch PWN) and $HOME"
+    word = _fix_word(_stderr("cat <<" + d + "\n" + BT + "x" + BT + "\n" + d + "\n"))
+    script = "cat <<" + word + "\n" + body + "\n" + d + "\n"
+    flags = {"bash": ["--norc", "--noprofile", "-c"], "zsh": ["-f", "-c"]}[shell]
+    p = subprocess.run([shell, *flags, script], cwd=tmp_path, capture_output=True, text=True,
+                       timeout=30)
+    assert p.returncode == 0, p.stderr
+    assert p.stdout == body + "\n"
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_named_delimiter_is_one_inert_word():
+    err = _stderr("cat <<a$(touch PWN)\n" + BT + "x" + BT + "\na$(touch PWN)\n")
+    m = re.search(r"unquoted heredoc \(<<(.*?)\) whose body", err)
+    assert m, err
+    cmds = shell_tokens.simple_commands(m.group(1))
+    assert len(cmds) == 1 and cmds[0].words == ["a$(touch PWN)"] and cmds[0].subs == []
+
+
+# --- the four S5 files parse on Python 3.10 (CLAUDE.md: Python 3.10+) ------------------------
+# ast.parse(feature_version=(3, 10)) does NOT catch PEP 701 f-strings (measured 2026-12-20 on
+# 3.14.7: it accepts a nested same-quote f-string), so this walks every f-string and fails
+# when a replacement field holds the enclosing quote or a backslash, both illegal before 3.12.
+
+def pre312_fstring_problems(src: str) -> list[str]:
+    tree = ast.parse(src)
+    out = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.JoinedStr):
+            continue
+        seg = ast.get_source_segment(src, node)
+        if seg is None:
+            continue
+        body = seg.lstrip("rRbBfFuU")
+        quote = body[:3] if body[:3] in ('"""', "'''") else body[:1]
+        for v in node.values:
+            if not isinstance(v, ast.FormattedValue):
+                continue
+            expr = ast.get_source_segment(src, v.value) or ""
+            if quote in expr:
+                out.append(f"line {v.value.lineno}: {quote} inside {expr!r}")
+            if "\\" in expr:
+                out.append(f"line {v.value.lineno}: backslash inside {expr!r}")
+    return out
+
+
+@pytest.mark.parametrize("src,bad", [
+    ('x = f"<<{d.replace(chr(39), "")}"\n', True),
+    ("x = f'<<{d.replace(chr(39), \"\")}'\n", False),
+    ('x = f"{a!r} {b}"\n', False),
+    ('x = f"{\'\\\\n\'.join(a)}"\n', True),
+    ('x = f"""{d["k"]}"""\n', False),
+], ids=["same quote nested", "other quote", "plain", "backslash", "triple with single"])
+def test_the_pre312_walk_sees_each_shape(src, bad):
+    """The walk itself, so a clean result below is not a walk that sees nothing."""
+    assert bool(pre312_fstring_problems(src)) is bad, pre312_fstring_problems(src)
+
+
+@pytest.mark.parametrize("name", ["outside_text.py", "check_heavy_grant.py",
+                                  "check_heredoc_quoting.py", "check_network_git.py"])
+def test_the_s5_files_parse_on_python_310(name):
+    path = HOOK.parent / name
+    assert pre312_fstring_problems(path.read_text()) == []
