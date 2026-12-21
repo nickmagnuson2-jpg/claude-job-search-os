@@ -253,3 +253,24 @@ def test_unreadable_directory_fails_the_scan(world):
     assert full.returncode != 0
     assert "could not scan every directory below" in full.stderr
     assert _commits(overlay) == [] and _commits(remote) == []
+
+
+# The sealed tree is staged from its own sibling directory, so the scan covers it too
+# (Codex 2.F1, 2026-12-20). The sibling here is a temp directory: no test reads the real one.
+@pytest.mark.parametrize("check_only", [False, True], ids=["full_run", "check_nested"])
+def test_nested_repo_in_sealed_tree_refuses(world, check_only):
+    work, overlay, remote, tmp = world
+    sealed = tmp / "sealed-home"
+    inner = sealed / "data" / "project-background" / "sub" / "repo"
+    inner.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(inner)], check=True)
+    (inner / "note.md").write_text("n\n", encoding="utf-8")
+    home = tmp / "home"
+    home.mkdir(exist_ok=True)
+    args = ["--check-nested"] if check_only else []
+    r = subprocess.run(
+        ["bash", str(work / "tools" / "backup-data.sh"), *args], capture_output=True, text=True,
+        cwd=str(tmp), env={**os.environ, "HOME": str(home), "SEALED_HOME": str(sealed)})
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert "NESTED GIT REPO: data/project-background/sub/repo\n" in r.stderr, r.stderr
+    assert _commits(overlay) == [] and _commits(remote) == []
