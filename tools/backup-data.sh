@@ -16,95 +16,18 @@
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORK_TREE="$(dirname "$SCRIPT_DIR")"
-CONF="$SCRIPT_DIR/.private-backup.conf"
 
-if [ ! -f "$CONF" ]; then
-  echo "ERROR: $CONF not found." >&2
-  echo "Private backup is not configured on this machine. Create it with:" >&2
-  echo '  PRIVATE_GIT_DIR="$HOME/.your-private-git"' >&2
-  echo '  PRIVATE_REPO_URL="https://github.com/<account>/<private-repo>"' >&2
-  exit 1
-fi
-# shellcheck source=/dev/null
-. "$CONF"
+# --check-nested: run ONLY the nested-repo scan below and exit (0 clean, 1 found).
+# It needs no config, mirrors nothing and writes nothing to any git dir, so it can be
+# run on the real tree at any time.
+CHECK_ONLY=0
+for arg in "$@"; do
+  case "$arg" in
+    --check-nested) CHECK_ONLY=1 ;;
+    *) echo "ERROR: unknown argument: $arg (the only flag is --check-nested)" >&2; exit 2 ;;
+  esac
+done
 
-if [ -z "$PRIVATE_GIT_DIR" ]; then
-  echo "ERROR: PRIVATE_GIT_DIR unset in $CONF" >&2
-  exit 1
-fi
-
-GIT_DIR="$PRIVATE_GIT_DIR"
-# Claude Code's project-memory dir slug is the work-tree path with '/' replaced by '-'.
-# Derived rather than hardcoded so this carries no username.
-CANONICAL_MEMORY="$HOME/.claude/projects/$(printf '%s' "$WORK_TREE" | tr '/' '-')/memory"
-
-GIT="git --git-dir=$GIT_DIR --work-tree=$WORK_TREE"
-
-# The canonical auto-memory sidecar lives outside the repo entirely (Claude Code's
-# actual session-loaded memory dir), so it's invisible to the git add below unless
-# mirrored in first. rsync into a repo-local subfolder (gitignored from the PUBLIC
-# repo like the rest of memory/) so the existing add/commit/push picks it up as-is.
-if [ -d "$CANONICAL_MEMORY" ]; then
-  echo "Mirroring canonical memory sidecar..."
-  mkdir -p "$WORK_TREE/memory/canonical-sidecar"
-  rsync -a --delete "$CANONICAL_MEMORY/" "$WORK_TREE/memory/canonical-sidecar/"
-else
-  echo "WARNING: canonical memory sidecar not found at $CANONICAL_MEMORY" >&2
-fi
-
-# The global Claude config -- hooks, skills, and the settings.json that WIRES them -- lives
-# in ~/.claude and was covered by nothing until 2026-08-13. Restoring 145MB of data while
-# losing the machinery that produces it is not a backup: `lessons-learned` is the skill that
-# writes the memory corpus, and `memory-last-cited-stamp.js` is the instrument behind the
-# whole demotion signal.
-#
-# Mirrored UNDER memory/ deliberately. A new top-level directory would NOT be gitignored by
-# the public repo (verified with `git check-ignore`), and these files carry real contact and
-# company names -- so a top-level mirror would publish them. `/memory/` is already ignored
-# (.gitignore line 48), so this inherits protection that exists and is tested, rather than
-# depending on a new ignore rule staying correct forever.
-#
-# Everything is mirrored, including the ~26 gsd-* plugin files. Filtering to "just the custom
-# ones" means inferring provenance from a filename prefix, and a NEW custom hook that did not
-# match the filter would silently never be backed up. The bytes (~1.7MB against ~145MB) are
-# free; the filter is the risk. See feedback_shape_is_not_provenance_for_destructive_ops.
-GLOBAL_CLAUDE="$HOME/.claude"
-GLOBAL_MIRROR="$WORK_TREE/memory/global-claude-mirror"
-if [ -d "$GLOBAL_CLAUDE" ]; then
-  echo "Mirroring global Claude config (hooks, skills, settings)..."
-  mkdir -p "$GLOBAL_MIRROR"
-  for sub in hooks skills; do
-    if [ -d "$GLOBAL_CLAUDE/$sub" ]; then
-      mkdir -p "$GLOBAL_MIRROR/$sub"
-      rsync -a --delete "$GLOBAL_CLAUDE/$sub/" "$GLOBAL_MIRROR/$sub/"
-    else
-      echo "WARNING: $GLOBAL_CLAUDE/$sub not found -- not mirrored" >&2
-    fi
-  done
-  if [ -f "$GLOBAL_CLAUDE/settings.json" ]; then
-    cp "$GLOBAL_CLAUDE/settings.json" "$GLOBAL_MIRROR/settings.json"
-  else
-    echo "WARNING: $GLOBAL_CLAUDE/settings.json not found -- hooks would restore unwired" >&2
-  fi
-  # Every OTHER project's auto-memory (other project repos keep
-  # theirs here, outside any repo, and nothing else backs them up). All of them, not a named
-  # list: a new peer repo must not need an edit here to be covered. This repo's own memory is
-  # already mirrored as canonical-sidecar above, so it is skipped rather than copied twice.
-  # Under global-claude-mirror/ on purpose: that tree is already gitignored from the public
-  # repo and already pruned by every documented corpus search.
-  for mem in "$GLOBAL_CLAUDE"/projects/*/memory; do
-    [ -d "$mem" ] || continue
-    [ "$mem" = "$CANONICAL_MEMORY" ] && continue
-    [ -n "$(ls -A "$mem")" ] || continue
-    slug=$(basename "$(dirname "$mem")")
-    mkdir -p "$GLOBAL_MIRROR/projects/$slug/memory"
-    rsync -a --delete "$mem/" "$GLOBAL_MIRROR/projects/$slug/memory/"
-  done
-else
-  echo "WARNING: $GLOBAL_CLAUDE not found -- global Claude config NOT backed up" >&2
-fi
-
-echo "Staging changes..."
 # One `git add` per path. Until 2026-10-13 all of these went to a single `git add` with
 # its errors discarded, and git stages NOTHING when one pathspec matches no file: delete
 # or rename any one path below and every later backup committed an empty change and
@@ -147,13 +70,176 @@ STAGE_PATHS=(
   "$WORK_TREE/tools/.personal-recipients.txt"
   "$WORK_TREE/tools/.local-validators.json"
 )
+
+# The sealed tree's sibling directory (staged from there further down). Set here so the
+# nested-repo scan below covers it as well as the STAGE_PATHS (Codex 2.F1, 2026-12-20).
+SEALED_HOME="${SEALED_HOME:-$(dirname "$WORK_TREE")/$(basename "$WORK_TREE")-sealed}"
+SEALED_REL="data/project-background"
+
+# A nested git repo (a `.git` directory, or a `.git` file as in a worktree checkout)
+# anywhere below a staged path. 2026-12-20: one under output/ made `git add output/`
+# fail, the loop below threw git's message away, and the run still printed "Done":
+# nothing under output/ reached the backup from 2026-12-09 to 2026-12-20. Every one
+# found is named and the run stops before anything is staged. A find error (an
+# unreadable directory could hide one) fails the scan too.
+scan_nested_repos() {
+  nested_count=0
+  scan_errors=0
+  local p hit rc list
+  list=$(mktemp) || { echo "ERROR: mktemp failed; the nested-repo scan did not run." >&2; scan_errors=1; return 1; }
+  for p in "${STAGE_PATHS[@]}" "$SEALED_HOME/$SEALED_REL/"; do
+    [ -d "$p" ] || continue
+    find "${p%/}" -name .git -prune -print0 >"$list"
+    rc=$?
+    while IFS= read -r -d '' hit; do
+      hit="${hit%/.git}"
+      hit="${hit#"$WORK_TREE"/}"
+      hit="${hit#"$SEALED_HOME"/}"
+      echo "NESTED GIT REPO: $hit" >&2
+      nested_count=$((nested_count + 1))
+    done <"$list"
+    if [ "$rc" -ne 0 ]; then
+      echo "ERROR: could not scan every directory below ${p%/} (find's message above)." >&2
+      scan_errors=$((scan_errors + 1))
+    fi
+  done
+  rm -f "$list"
+  [ "$nested_count" -eq 0 ] && [ "$scan_errors" -eq 0 ]
+}
+
+if [ "$CHECK_ONLY" -eq 1 ]; then
+  if scan_nested_repos; then
+    echo "0 nested git repos under the ${#STAGE_PATHS[@]} backup paths."
+    exit 0
+  fi
+  echo "$nested_count nested git repo(s) and $scan_errors unreadable path(s) under the backup paths (named above)."
+  exit 1
+fi
+
+CONF="$SCRIPT_DIR/.private-backup.conf"
+
+if [ ! -f "$CONF" ]; then
+  echo "ERROR: $CONF not found." >&2
+  echo "Private backup is not configured on this machine. Create it with:" >&2
+  echo '  PRIVATE_GIT_DIR="$HOME/.your-private-git"' >&2
+  echo '  PRIVATE_REPO_URL="https://github.com/<account>/<private-repo>"' >&2
+  exit 1
+fi
+# shellcheck source=/dev/null
+. "$CONF"
+
+if [ -z "$PRIVATE_GIT_DIR" ]; then
+  echo "ERROR: PRIVATE_GIT_DIR unset in $CONF" >&2
+  exit 1
+fi
+
+GIT_DIR="$PRIVATE_GIT_DIR"
+# Claude Code's project-memory dir slug is the work-tree path with '/' replaced by '-'.
+# Derived rather than hardcoded so this carries no username.
+CANONICAL_MEMORY="$HOME/.claude/projects/$(printf '%s' "$WORK_TREE" | tr '/' '-')/memory"
+
+GIT="git --git-dir=$GIT_DIR --work-tree=$WORK_TREE"
+
+# Every mirror below is a copy without .git. A skill or hook installed as a git clone
+# (2026-12-20: ~/.claude/skills/<clone>) would otherwise land as a nested repo inside
+# the work tree, which the scan before staging refuses, and git would have stored it as
+# a bare gitlink, not its files. --delete-excluded removes a .git an older run copied in.
+MIRROR_EXCLUDE=(--exclude=.git --delete-excluded)
+
+# The canonical auto-memory sidecar lives outside the repo entirely (Claude Code's
+# actual session-loaded memory dir), so it's invisible to the git add below unless
+# mirrored in first. rsync into a repo-local subfolder (gitignored from the PUBLIC
+# repo like the rest of memory/) so the existing add/commit/push picks it up as-is.
+if [ -d "$CANONICAL_MEMORY" ]; then
+  echo "Mirroring canonical memory sidecar..."
+  mkdir -p "$WORK_TREE/memory/canonical-sidecar"
+  rsync -a --delete "${MIRROR_EXCLUDE[@]}" "$CANONICAL_MEMORY/" "$WORK_TREE/memory/canonical-sidecar/"
+else
+  echo "WARNING: canonical memory sidecar not found at $CANONICAL_MEMORY" >&2
+fi
+
+# The global Claude config -- hooks, skills, and the settings.json that WIRES them -- lives
+# in ~/.claude and was covered by nothing until 2026-08-13. Restoring 145MB of data while
+# losing the machinery that produces it is not a backup: `lessons-learned` is the skill that
+# writes the memory corpus, and `memory-last-cited-stamp.js` is the instrument behind the
+# whole demotion signal.
+#
+# Mirrored UNDER memory/ deliberately. A new top-level directory would NOT be gitignored by
+# the public repo (verified with `git check-ignore`), and these files carry real contact and
+# company names -- so a top-level mirror would publish them. `/memory/` is already ignored
+# (.gitignore line 48), so this inherits protection that exists and is tested, rather than
+# depending on a new ignore rule staying correct forever.
+#
+# Everything is mirrored, including the ~26 gsd-* plugin files. Filtering to "just the custom
+# ones" means inferring provenance from a filename prefix, and a NEW custom hook that did not
+# match the filter would silently never be backed up. The bytes (~1.7MB against ~145MB) are
+# free; the filter is the risk. See feedback_shape_is_not_provenance_for_destructive_ops.
+GLOBAL_CLAUDE="$HOME/.claude"
+GLOBAL_MIRROR="$WORK_TREE/memory/global-claude-mirror"
+if [ -d "$GLOBAL_CLAUDE" ]; then
+  echo "Mirroring global Claude config (hooks, skills, settings)..."
+  mkdir -p "$GLOBAL_MIRROR"
+  for sub in hooks skills; do
+    if [ -d "$GLOBAL_CLAUDE/$sub" ]; then
+      mkdir -p "$GLOBAL_MIRROR/$sub"
+      rsync -a --delete "${MIRROR_EXCLUDE[@]}" "$GLOBAL_CLAUDE/$sub/" "$GLOBAL_MIRROR/$sub/"
+    else
+      echo "WARNING: $GLOBAL_CLAUDE/$sub not found -- not mirrored" >&2
+    fi
+  done
+  if [ -f "$GLOBAL_CLAUDE/settings.json" ]; then
+    cp "$GLOBAL_CLAUDE/settings.json" "$GLOBAL_MIRROR/settings.json"
+  else
+    echo "WARNING: $GLOBAL_CLAUDE/settings.json not found -- hooks would restore unwired" >&2
+  fi
+  # Every OTHER project's auto-memory (other project repos keep
+  # theirs here, outside any repo, and nothing else backs them up). All of them, not a named
+  # list: a new peer repo must not need an edit here to be covered. This repo's own memory is
+  # already mirrored as canonical-sidecar above, so it is skipped rather than copied twice.
+  # Under global-claude-mirror/ on purpose: that tree is already gitignored from the public
+  # repo and already pruned by every documented corpus search.
+  for mem in "$GLOBAL_CLAUDE"/projects/*/memory; do
+    [ -d "$mem" ] || continue
+    [ "$mem" = "$CANONICAL_MEMORY" ] && continue
+    [ -n "$(ls -A "$mem")" ] || continue
+    slug=$(basename "$(dirname "$mem")")
+    mkdir -p "$GLOBAL_MIRROR/projects/$slug/memory"
+    rsync -a --delete "${MIRROR_EXCLUDE[@]}" "$mem/" "$GLOBAL_MIRROR/projects/$slug/memory/"
+  done
+else
+  echo "WARNING: $GLOBAL_CLAUDE not found -- global Claude config NOT backed up" >&2
+fi
+
+echo "Staging changes..."
+if ! scan_nested_repos; then
+  echo "ERROR: $nested_count nested git repo(s), $scan_errors path(s) the scan could not read (named above)." >&2
+  echo "       git cannot stage a repo inside the backup's work tree. Nothing was staged or" >&2
+  echo "       committed. Move each one out, or remove its .git, and rerun." >&2
+  exit 1
+fi
+
+# git's own message is shown, never discarded. A path that matches no file keeps the
+# 2026-10-13 contract (named, and the rest go in); any OTHER staging error fails the run.
+# git is run in the C locale so the missing-path text is the same in every language
+# (Grok r1 F2: under a German locale every missing path aborted the backup).
 not_staged=0
+refused=0
 for path in "${STAGE_PATHS[@]}"; do
-  if ! $GIT add --force "$path" 2>/dev/null; then
-    echo "WARNING: not staged (missing, or git refused it): $path" >&2
-    not_staged=$((not_staged + 1))
+  if ! err=$(LC_ALL=C LANGUAGE= $GIT add --force -- "$path" 2>&1); then
+    if printf '%s' "$err" | grep -q 'did not match any files'; then
+      echo "WARNING: not staged (missing): $path" >&2
+      not_staged=$((not_staged + 1))
+    else
+      printf '%s\n' "$err" >&2
+      echo "ERROR: git refused to stage: $path" >&2
+      refused=$((refused + 1))
+    fi
   fi
 done
+if [ "$refused" -gt 0 ]; then
+  echo "ERROR: $refused backup path(s) could not be staged (git's message above). Nothing was committed." >&2
+  exit 1
+fi
 if [ "$not_staged" -eq "${#STAGE_PATHS[@]}" ]; then
   echo "ERROR: none of the ${#STAGE_PATHS[@]} backup paths could be staged. Nothing was committed." >&2
   exit 1
@@ -168,8 +254,7 @@ fi
 #
 # Never mirror it into the work tree the way memory/ is mirrored. A copy inside the repo
 # is reachable by a recursive read again, which is what the move exists to prevent.
-SEALED_HOME="${SEALED_HOME:-$(dirname "$WORK_TREE")/$(basename "$WORK_TREE")-sealed}"
-SEALED_REL="data/project-background"
+# (SEALED_HOME and SEALED_REL are set above the nested-repo scan, which covers this tree too.)
 if [ -d "$SEALED_HOME/$SEALED_REL" ]; then
   echo "Staging the sealed tree from $SEALED_HOME ..."
   if ! git --git-dir="$GIT_DIR" --work-tree="$SEALED_HOME" add --force "$SEALED_HOME/$SEALED_REL/"; then
