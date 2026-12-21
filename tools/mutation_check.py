@@ -2540,7 +2540,8 @@ def main() -> int:
                          "isolation_only. For a hand-mutation record, whose mutants are its "
                          "own rows (design_checklist isolation_run, Q218 b). Implies "
                          "--isolation; allowed on mutation_check.py itself, since it writes "
-                         "no mutant")
+                         "no mutant, and on a target Python cannot parse (a shell "
+                         "script), since it parses none")
     ap.add_argument("--strict", action="store_true",
                     help="also FAIL on weak kills (mutants killed without any assertion "
                          "firing) and on assertion-free / tautological tests. Off by "
