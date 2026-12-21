@@ -275,9 +275,11 @@ def bump_evidence_defect(memory_dir: Path | None, rule: str, ref: str) -> str | 
         return f"disposition bump: rule file {f} is missing"
     if ll.lesson_cited(body, ref):
         return None
+    from outside_text import render_command
     return (f"disposition bump: {rule} does not record a fire of {ref}. Either run "
-            f"PYTHONIOENCODING=utf-8 python3 tools/memory_write.py bump {rule} --fire "
-            f"'<YYYY-MM-DD>: swarm lesson {ref} ...' first (the fire line must name the lesson), "
+            + render_command(["PYTHONIOENCODING=utf-8", "python3", "tools/memory_write.py"]
+                             + ['bump'] + [rule, "--fire", f"<YYYY-MM-DD>: swarm lesson {ref} ..."]) +
+            " first (the fire line must name the lesson), "
             f"or leave the lesson open: memory_write.py bump-from-lessons bumps the rule and writes "
             f"the disposition. If you already bumped without naming the lesson, tell the org; "
             f"do not dispose it")

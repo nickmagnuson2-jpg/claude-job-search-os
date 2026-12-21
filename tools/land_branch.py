@@ -85,6 +85,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from count_report import format_line  # noqa: E402  (a count states its reach)
+from outside_text import Raw, render_command  # noqa: E402
 import merge_chain as mc  # noqa: E402  (one rule for a valid merge, shared with both gates)
 import stack_check  # noqa: E402  (codify #3: one stacking rule, shared with suite_record)
 import decision_write as dw  # noqa: E402  (one RULING-line hash rule, shared with its check)
@@ -1085,8 +1086,9 @@ def check(root: Path, branches: list[str], want_suite: bool = False, gh=gh_json,
         title, body = pr_text(r, main, commit_subjects(root, main["ref"], r["tip"]), conflicts,
                               checkers)
         landing.append({"branch": r["branch"],
-                        "push": f"cd {r['worktree']} && git push origin "
-                                f"refs/heads/{r['branch']}:refs/heads/{r['branch']}",
+                        "push": render_command([Raw("cd"), r["worktree"], Raw("&&"), "git", "push",
+                                                "origin",
+                                                f"refs/heads/{r['branch']}:refs/heads/{r['branch']}"]),
                         "compare_url": compare_url(slug, r["branch"], title, body),
                         "pushed": r.get("github_tip") == r["tip"]})
     return {"repo": slug, "remote_url": remote_url, "main": main, "checkers": checkers,
@@ -1875,10 +1877,10 @@ def _merge_push(root: Path, branches: list[str], *, dry_run: bool, gh=None,
         rep["refusals"].append(f"push gate rc {g['rc']}: {g.get('reason')}")
         return rep
     rep["commands"] = [
-        f"! git -C {main} push origin {cur}:refs/heads/main",
+        "! " + render_command(["git", "-C", main, "push", "origin", f"{cur}:refs/heads/main"]),
         ff_main_command(main, cur),
-        f"! PYTHONIOENCODING=utf-8 python3 {main}/tools/land_branch.py --verify-landed "
-        f"{base}..{cur}",
+        "! " + render_command(["PYTHONIOENCODING=utf-8", "python3", f"{main}/tools/land_branch.py",
+                               "--verify-landed", f"{base}..{cur}"]),
     ]
     # R9 (design 120426 C2): the same commands as ONE line for the morning clipboard, one
     # leading "!", each next command run only if the one before it succeeded.
@@ -1918,8 +1920,9 @@ def ff_main_command(main: Path, tip: str) -> str:
     when it is pasted: `merge --ff-only` moves whatever branch is checked out, and `fetch .
     TIP:refs/heads/main` is refused while main is checked out. One line, for bash and zsh."""
     m = shlex.quote(str(main))
+    t = shlex.quote(str(tip))
     return (f'! if [ "$(git -C {m} symbolic-ref -q --short HEAD)" = main ]; then '
-            f"git -C {m} merge --ff-only {tip}; else git -C {m} fetch . {tip}:refs/heads/main; "
+            f"git -C {m} merge --ff-only {t}; else git -C {m} fetch . {shlex.quote(str(tip) + ':refs/heads/main')}; "
             "fi")
 
 

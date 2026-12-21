@@ -1520,7 +1520,9 @@ def cmd_evening(args, root: Path) -> int:
             print(f"  {p}", file=sys.stderr)
         return 1
     print("Reviews and preflight pass. On the owner's go, the org runs:")
-    print(f"cd {root} && PYTHONIOENCODING=utf-8 python3 tools/launch_swarm.py --org {args.org} {brief}")
+    print(outside_text.render_command([outside_text.Raw("cd"), root, outside_text.Raw("&&"),
+                                       "PYTHONIOENCODING=utf-8", "python3", "tools/launch_swarm.py",
+                                       "--org", args.org, brief]))
     return 0
 
 

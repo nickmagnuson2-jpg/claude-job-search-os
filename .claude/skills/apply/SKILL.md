@@ -133,7 +133,7 @@ The dossier's people section is the starting point, not the answer. Determine sp
      pending, never as failed. Before the people step ends, poll each pending task once more and record its
      outcome as a new row for the same task id.
    - **An address the person published themselves** (their own site, a package manifest, a post), recorded
-     with `--self-published <URL>` in place of `--task`.
+     with `--self-published "$(cat -- <file:published_url>)"` in place of `--task`.
    No result means "no verified email" plus the LinkedIn route. Never build an address from a domain pattern;
    the recorder refuses an address with no Clay task and no published URL.
 
