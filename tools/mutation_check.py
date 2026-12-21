@@ -104,7 +104,6 @@ ALLOW_FILE = REPO_ROOT / "tools" / "mutation-allow.json"
 # module unimportable outside a pytest run that had already inserted tools/.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import vault_paths  # noqa: E402
-import swarm_events  # noqa: E402  (the swarm's end time, read before any run starts)
 from conftest_guard import (  # noqa: E402
     CONFTEST_REFUSAL, backup_dir, backup_path, prune_orphans,
 )
@@ -2600,6 +2599,9 @@ def main() -> int:
         ap.error("--changed-lines-only and --whole-file are opposite scopes; pass one")
     # After the swarm's window end no new mutation run starts (brief 122026 S2). Read before
     # the worktree dispatch, so neither the parent nor a child starts.
+    # Imported here, not at the top: design_checklist imports this module as a library, and
+    # a fake main checkout in test_land_branch carries only the files that import needs.
+    import swarm_events
     ended = swarm_events.end_refusal(REPO_ROOT, swarm_events.branch_of(REPO_ROOT),
                                      "mutation_check")
     if ended:
