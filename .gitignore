@@ -120,8 +120,8 @@ tools/.daily_stoic_state*
 .privacy-backup/
 
 # Personal side-business analysis tools (real family PII — private)
-/tools/generate_sidebiz_pitch.py
-/tools/generate_sidebiz_model.py
+/tools/private_gen_a.py
+/tools/private_gen_b.py
 
 # PII denylist (generated from private data; never commit)
 tools/.pii-denylist.txt
