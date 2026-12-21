@@ -79,6 +79,14 @@ def test_a_non_dict_event_line_is_skipped(tmp_path):
     assert grant(tools) == "Q127"
 
 
+def test_a_question_whose_options_cannot_be_read_is_skipped(tmp_path):
+    """A sealed question with a non-string option raises inside the read (TypeError from the
+    option pattern); that question is skipped, not a crash and not a grant (mutation
+    99159dc0 survivor at the except's `continue`)."""
+    tools, _ = build(tmp_path, options=["A: land it as is", 5])
+    assert grant(tools) is None
+
+
 def test_no_questions_file_returns_none(tmp_path):
     tools, _ = build(tmp_path)
     (tools.parent / "data" / "run-manifest" / "questions.jsonl").unlink()
