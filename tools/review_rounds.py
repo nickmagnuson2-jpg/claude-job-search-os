@@ -122,7 +122,9 @@ def counts_toward(row: dict, lin: Lineage, branch: str | None) -> bool:
         else lin.commits_of_tree(row["tree"])
     same_name = branch is not None and row.get("branch") == branch
     if not commits:
-        return same_name
+        # By name alone only for a branch: the main ref is landed work by definition, and its
+        # legacy dirty-tree rows (6 in the real ledger, 2026-12-20) would cap main forever.
+        return same_name and branch != lin.main_ref
     for c in commits:
         if c in lin.on_main:
             continue

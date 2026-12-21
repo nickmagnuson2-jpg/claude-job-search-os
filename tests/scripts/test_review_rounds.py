@@ -264,6 +264,15 @@ def test_trees_from_every_ledger_are_counted_once(tmp_path, repo):
     assert res["ok"] is False and res["rounds"] == 4
 
 
+def test_main_itself_is_not_capped_by_unresolvable_legacy_rows(tmp_path, repo):
+    """Real ledger 2026-12-20: 6 legacy rows on branch `main` (dirty-tree reviews from the main
+    checkout, no head, a tree no commit carries) would refuse every review run from main.
+    The main ref is landed work by definition; only a branch's own name falls back."""
+    rows = [{"model": "codex", "tree": "%040x" % (i + 1), "branch": "main"} for i in range(6)]
+    commit(repo, "f.txt", "on main\n")
+    assert check(tmp_path, repo, rows, "main")["ok"] is True
+
+
 def test_a_tree_no_commit_carries_counts_by_branch_name(tmp_path, repo):
     rows = [{"model": "codex", "tree": "%040x" % (i + 1), "branch": "feat-x"} for i in range(3)]
     sh(repo, "checkout", "-q", "-b", "feat-x")
