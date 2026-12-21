@@ -213,10 +213,12 @@ fi
 
 # git's own message is shown, never discarded. A path that matches no file keeps the
 # 2026-10-13 contract (named, and the rest go in); any OTHER staging error fails the run.
+# git is run in the C locale so the missing-path text is the same in every language
+# (Grok r1 F2: under a German locale every missing path aborted the backup).
 not_staged=0
 refused=0
 for path in "${STAGE_PATHS[@]}"; do
-  if ! err=$($GIT add --force -- "$path" 2>&1); then
+  if ! err=$(LC_ALL=C LANGUAGE= $GIT add --force -- "$path" 2>&1); then
     if printf '%s' "$err" | grep -q 'did not match any files'; then
       echo "WARNING: not staged (missing): $path" >&2
       not_staged=$((not_staged + 1))

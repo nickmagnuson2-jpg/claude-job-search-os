@@ -51,7 +51,7 @@ def world(tmp_path):
     return work, overlay, remote, tmp_path
 
 
-def _backup(world, *args):
+def _backup(world, *args, env=None):
     work, _, _, tmp = world
     home = tmp / "home"          # an empty HOME: no ~/.claude to mirror
     home.mkdir(exist_ok=True)
@@ -59,7 +59,8 @@ def _backup(world, *args):
     sealed.mkdir(exist_ok=True)
     return subprocess.run(
         ["bash", str(work / "tools" / "backup-data.sh"), *args], capture_output=True, text=True,
-        cwd=str(tmp), env={**os.environ, "HOME": str(home), "SEALED_HOME": str(sealed)})
+        cwd=str(tmp),
+        env={**os.environ, "HOME": str(home), "SEALED_HOME": str(sealed), **(env or {})})
 
 
 def _commits(git_dir):
@@ -131,16 +132,24 @@ def test_refused_path_exits_nonzero_with_gits_message(world):
         bad.chmod(0o644)
     assert r.returncode != 0, r.stdout + r.stderr
     assert "locked.md" in r.stderr, "git's own message must reach stderr: " + r.stderr
+    assert _commits(overlay) == [], "nothing may be committed"
     assert _commits(remote) == [], "nothing may be pushed"
     assert "Done." not in r.stdout
 
 
-def test_missing_optional_path_is_named_and_run_goes_on(world):
+# One row per locale git may answer in: the missing-path verdict must not depend on the
+# language of git's message (Grok r1 F2: git here prints German, French, Spanish).
+LOCALES = [None, "de_DE.UTF-8", "fr_FR.UTF-8", "es_ES.UTF-8"]
+
+
+@pytest.mark.parametrize("locale", LOCALES, ids=["default", "de", "fr", "es"])
+def test_missing_optional_path_is_named_and_run_goes_on(world, locale):
     """The 2026-10-13 contract: a path that matches no file is named and the rest go in."""
     work, overlay, remote, _ = world
     gone = work / "framework" / "voice-reference.md"
     gone.unlink()
-    r = _backup(world)
+    env = {"LC_ALL": locale, "LANG": locale, "LANGUAGE": ""} if locale else None
+    r = _backup(world, env=env)
     assert r.returncode == 0, r.stdout + r.stderr
     assert str(gone) in r.stderr
     assert len(_commits(remote)) == 1
