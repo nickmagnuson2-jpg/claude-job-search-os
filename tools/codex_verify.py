@@ -908,6 +908,11 @@ def review_pii_tokens(repo_root: Path) -> list[str]:
 
 
 FINDINGS_MARKER = "## FINDINGS (machine-readable)"
+# The marker as READ: any case, any spacing (org item 2026-12-20, next item orchestration.md:1033).
+# Codex wrote "## Findings (machine-readable)" on swarm 122026 S3 round 1, and an exact match
+# recorded that real report as run_failed with 0 findings. The prompt still asks for the exact
+# spelling above; only the reader is lenient.
+FINDINGS_MARKER_RE = re.compile(r"##[ \t]*findings[ \t]*\(machine-readable\)", re.IGNORECASE)
 
 
 def report_written_this_run(report: Path, started: float) -> bool:
@@ -959,9 +964,10 @@ def _findings_array(text: str) -> list | None:
     equivalent mutant -- a branch that could be deleted with no observable change.
     Returning from inside the scan removes them.
     """
-    if FINDINGS_MARKER not in text:
+    marker = FINDINGS_MARKER_RE.search(text)
+    if marker is None:
         return None
-    tail = text.split(FINDINGS_MARKER, 1)[1]
+    tail = text[marker.end():]
     # json.raw_decode instead of counting brackets by hand. The hand-rolled scanner
     # had no idea what a JSON string was, so an UNBALANCED bracket inside any string
     # ("the trailing ] is unmatched") closed the array early, json.loads failed on the
