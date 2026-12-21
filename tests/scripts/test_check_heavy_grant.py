@@ -445,15 +445,16 @@ def test_the_printed_grant_line_runs_with_the_worktree_as_one_word(repo, hostile
     assert list(run_dir.iterdir()) == []
 
 
-def test_the_placeholders_print_bare_for_the_reader_to_fill(repo):
-    """Raw exclusions, each with its reason: <pct>, <n> and <org> are blanks the organizer
-    replaces with a number, a number and its own session name. They print bare so the line
-    reads as a template; left unfilled, `<pct>` is a redirect from a missing file, which fails
-    before anything runs, and runs nothing."""
+def test_the_placeholders_print_quoted_and_the_line_stays_readable(repo):
+    """<pct>, <n> and <org> are blanks the organizer fills. Bare, each is a redirection with no
+    target, so the unfilled line is not one readable command (S1 corpus 7c866819); quoted, the
+    line parses and an unfilled blank is an inert word."""
     code, err = hook(repo, MUT)
     assert code == 2
     line = _grant_line(err)
-    assert re.search(r"--mem-free <pct> --load1 <n> --by <org>$", line), line
+    assert re.search(r"--mem-free '<pct>' --load1 '<n>' --by '<org>'$", line), line
+    cmds = shell_tokens.simple_commands(line)
+    assert len(cmds) == 1 and cmds[0].redirections == [] and cmds[0].subs == [], line
 
 
 def test_the_blocked_command_is_shown_as_one_inert_word(repo, tmp_path):
