@@ -2697,11 +2697,17 @@ def main() -> int:
                   f"restores the content it started from, not HEAD.",
                   file=sys.stderr, flush=True)
     src_lines = original.splitlines()
-    try:
-        tree = ast.parse(original)
-    except SyntaxError as e:
-        print(json.dumps({"status": "error", "message": f"unparseable: {e}"}))
-        return 1
+    if args.isolation_only:
+        # Builds no mutant, so the target is never parsed: an empty module yields no
+        # mutation point, and any file type works (org-4 ruling 2026-12-21 08:44: a hand
+        # record of tools/backup-data.sh needs its isolation pass too).
+        tree = ast.Module(body=[], type_ignores=[])
+    else:
+        try:
+            tree = ast.parse(original)
+        except SyntaxError as e:
+            print(json.dumps({"status": "error", "message": f"unparseable: {e}"}))
+            return 1
 
     rel = str(target.relative_to(REPO_ROOT))
     test_files = ([_under_root(t) for t in args.tests] if args.tests else map_tests(target))

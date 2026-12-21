@@ -90,6 +90,48 @@ def test_isolation_only_refuses_flags_that_say_nothing_in_it(tmp_path, flag):
     assert not r.stdout.strip()
 
 
+def _shell_target_repo(tmp_path, body):
+    """A repo whose target is a shell script: ast.parse cannot read it (org-4 ruling
+    2026-12-21 08:44: a hand record of tools/backup-data.sh needs its isolation pass)."""
+    _killing_tiny_repo(tmp_path)
+    sh = tmp_path / "tools" / "sample.sh"
+    sh.write_text(body, encoding="utf-8")
+    t = tmp_path / "tests" / "scripts" / "test_sample_sh.py"
+    t.write_text("from pathlib import Path\n\n\ndef test_sh():\n"
+                 "    p = Path(__file__).resolve().parents[2] / 'tools' / 'sample.sh'\n"
+                 "    assert 'echo' in p.read_text()\n", encoding="utf-8")
+    return sh, t
+
+
+# One row per spelling of a target ast.parse cannot read.
+@pytest.mark.parametrize("body", [
+    "#!/bin/bash\nset -euo pipefail\necho \"$1\"\n",
+    "#!/bin/sh\nif [ -n \"$1\" ]; then echo x; fi\n",
+    "echo $(( 1 + ))\n",
+], ids=["bash_script", "sh_if_then_fi", "not_python_at_all"])
+def test_isolation_only_runs_on_a_target_python_cannot_parse(tmp_path, body):
+    sh, t = _shell_target_repo(tmp_path, body)
+    before = _sha(sh)
+    r = _run([str(sh), "--tests", str(t), "--isolation-only", "--json"], cwd=tmp_path,
+             env_extra={"MUTATION_BACKUP_DIR": str(tmp_path / "_bakstore")})
+    d = json.loads(r.stdout)
+    assert d["status"] == "isolation_only", d
+    assert r.returncode == 0, d
+    assert [Path(x).name for x in d["isolation_failures"]] == [], d
+    assert d["killed"] == 0 and d["scope"]["mutants_in_scope"] == 0, d
+    assert _sha(sh) == before
+
+
+def test_a_mutating_run_still_refuses_a_target_python_cannot_parse(tmp_path):
+    """Control: only --isolation-only skips the parse; a run that builds mutants needs it."""
+    sh, t = _shell_target_repo(tmp_path, "#!/bin/bash\necho \"$1\"\n")
+    r = _run([str(sh), "--tests", str(t), "--isolation", "--json"], cwd=tmp_path,
+             env_extra={"MUTATION_BACKUP_DIR": str(tmp_path / "_bakstore")})
+    d = json.loads(r.stdout)
+    assert r.returncode == 1 and d["status"] == "error", d
+    assert d["message"].startswith("unparseable"), d
+
+
 def _self_copy_repo(tmp_path):
     """A throwaway repo holding a COPY of mutation_check.py, so the copy is its own SELF.
 
