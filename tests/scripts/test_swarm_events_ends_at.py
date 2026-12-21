@@ -102,6 +102,12 @@ READS = [
      [launch(ends_at=FUTURE), {"kind": "launch", **BACKFILL}], "round-cap-1220", False),
     ("an unreadable end fails closed", [launch(ends_at="soon")], "round-cap-1220", True),
     ("no branch (detached HEAD)", [launch(ends_at=PAST)], None, False),
+    # A detached HEAD is no branch even when an ended launch row carries no branch either
+    # (mutation c9fd4295: dropping `if not branch` matched None to None and refused).
+    ("no branch, a launch row with branch null", [launch(branch=None, ends_at=PAST)], None,
+     False),
+    ("empty branch name, a launch row with an empty branch", [launch(branch="", ends_at=PAST)],
+     "", False),
 ]
 
 
