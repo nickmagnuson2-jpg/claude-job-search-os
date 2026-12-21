@@ -264,6 +264,21 @@ def test_trees_from_every_ledger_are_counted_once(tmp_path, repo):
     assert res["ok"] is False and res["rounds"] == 4
 
 
+@pytest.mark.parametrize("bad", ["{not json", "[1, 2]", '"a string"', "7"],
+                         ids=["malformed", "list", "string", "number"])
+def test_a_ledger_line_that_is_not_a_row_is_skipped(tmp_path, repo, bad):
+    """A malformed or non-object line, FIRST in the ledger, is skipped and the rows after it
+    still count (mutation 41026106 survivors at _rows lines 114 and 115)."""
+    rows = capped(repo)
+    p = tmp_path / "ledger.jsonl"
+    p.write_text(bad + "\n" + "".join(json.dumps(r) + "\n" for r in rows))
+    assert [r["tree"] for r in rr._rows([p])] == [r["tree"] for r in rows]
+    commit(repo, "f.txt", "v3\n")
+    head = sh(repo, "rev-parse", "HEAD")
+    res = rr.cap_check([p], repo, None, "feat-x", head, tree(repo))
+    assert res["ok"] is False and res["rounds"] == 4
+
+
 def test_main_itself_is_not_capped_by_unresolvable_legacy_rows(tmp_path, repo):
     """Real ledger 2026-12-20: 6 legacy rows on branch `main` (dirty-tree reviews from the main
     checkout, no head, a tree no commit carries) would refuse every review run from main.
