@@ -16,6 +16,99 @@
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORK_TREE="$(dirname "$SCRIPT_DIR")"
+
+# --check-nested: run ONLY the nested-repo scan below and exit (0 clean, 1 found).
+# It needs no config, mirrors nothing and writes nothing to any git dir, so it can be
+# run on the real tree at any time.
+CHECK_ONLY=0
+for arg in "$@"; do
+  case "$arg" in
+    --check-nested) CHECK_ONLY=1 ;;
+    *) echo "ERROR: unknown argument: $arg (the only flag is --check-nested)" >&2; exit 2 ;;
+  esac
+done
+
+# One `git add` per path. Until 2026-10-13 all of these went to a single `git add` with
+# its errors discarded, and git stages NOTHING when one pathspec matches no file: delete
+# or rename any one path below and every later backup committed an empty change and
+# still printed "Done". A path that cannot be staged is now named, and the rest go in.
+STAGE_PATHS=(
+  "$WORK_TREE/data/"
+  "$WORK_TREE/output/"
+  "$WORK_TREE/coaching/"
+  "$WORK_TREE/memory/"
+  "$WORK_TREE/inbox/"
+  "$WORK_TREE/frames/"
+  "$WORK_TREE/_archive/"
+  "$WORK_TREE/framework/voice-reference.md"
+  "$WORK_TREE/framework/slide-craft-mckinsey.md"
+  "$WORK_TREE/framework/problem-solving-mckinsey.md"
+  "$WORK_TREE/framework/personal-vs-job-os-architecture.md"
+  "$WORK_TREE/framework/two-tier-capture.md"
+  "$WORK_TREE/framework/voice-pure-dictation.md"
+  "$WORK_TREE/framework/verification-umbrella.md"
+  "$WORK_TREE/framework/interview-prep-discipline.md"
+  "$WORK_TREE/framework/overnight-queue-design.md"
+  "$WORK_TREE/framework/outreach-guide.md"
+  "$WORK_TREE/framework/content-rules.md"
+  "$WORK_TREE/framework/content-rules.yaml"
+  "$WORK_TREE/framework/answering-strategies/case-flow-2022-mbb-to-ai-native.md"
+  "$WORK_TREE/docs/superpowers/"
+  "$WORK_TREE/docs/data-file-conventions.md"
+  "$WORK_TREE/docs/self-improvement-loop.md"
+  "$WORK_TREE/docs/framework-index.md"
+  "$WORK_TREE/tools/granola_split_existing.py"
+  "$WORK_TREE/CLAUDE.local.md"
+  "$WORK_TREE/tests/skills/SCAN_CONTACTS_TESTING.md"
+  "$WORK_TREE/.claude/skills/scan-jobs/cache.md"
+  "$WORK_TREE/tools/generate_sidebiz_pitch.py"
+  "$WORK_TREE/tools/generate_sidebiz_model.py"
+  "$WORK_TREE/tools/.owner-identity.txt"
+  "$WORK_TREE/tools/.private-backup.conf"
+  "$WORK_TREE/tools/.cross-model-ledger.jsonl"
+  "$WORK_TREE/tools/.cross-model-ledger-fable-sole.jsonl"
+  "$WORK_TREE/tools/.personal-recipients.txt"
+  "$WORK_TREE/tools/.local-validators.json"
+)
+
+# A nested git repo (a `.git` directory, or a `.git` file as in a worktree checkout)
+# anywhere below a staged path. 2026-12-20: one under output/ made `git add output/`
+# fail, the loop below threw git's message away, and the run still printed "Done":
+# nothing under output/ reached the backup from 2026-12-09 to 2026-12-20. Every one
+# found is named and the run stops before anything is staged. A find error (an
+# unreadable directory could hide one) fails the scan too.
+scan_nested_repos() {
+  nested_count=0
+  scan_errors=0
+  local p hit rc list
+  list=$(mktemp) || { echo "ERROR: mktemp failed; the nested-repo scan did not run." >&2; scan_errors=1; return 1; }
+  for p in "${STAGE_PATHS[@]}"; do
+    [ -d "$p" ] || continue
+    find "${p%/}" -name .git -prune -print0 >"$list"
+    rc=$?
+    while IFS= read -r -d '' hit; do
+      hit="${hit%/.git}"
+      echo "NESTED GIT REPO: ${hit#"$WORK_TREE"/}" >&2
+      nested_count=$((nested_count + 1))
+    done <"$list"
+    if [ "$rc" -ne 0 ]; then
+      echo "ERROR: could not scan every directory below ${p%/} (find's message above)." >&2
+      scan_errors=$((scan_errors + 1))
+    fi
+  done
+  rm -f "$list"
+  [ "$nested_count" -eq 0 ] && [ "$scan_errors" -eq 0 ]
+}
+
+if [ "$CHECK_ONLY" -eq 1 ]; then
+  if scan_nested_repos; then
+    echo "0 nested git repos under the ${#STAGE_PATHS[@]} backup paths."
+    exit 0
+  fi
+  echo "$nested_count nested git repo(s) and $scan_errors unreadable path(s) under the backup paths (named above)."
+  exit 1
+fi
+
 CONF="$SCRIPT_DIR/.private-backup.conf"
 
 if [ ! -f "$CONF" ]; then
@@ -105,55 +198,33 @@ else
 fi
 
 echo "Staging changes..."
-# One `git add` per path. Until 2026-10-13 all of these went to a single `git add` with
-# its errors discarded, and git stages NOTHING when one pathspec matches no file: delete
-# or rename any one path below and every later backup committed an empty change and
-# still printed "Done". A path that cannot be staged is now named, and the rest go in.
-STAGE_PATHS=(
-  "$WORK_TREE/data/"
-  "$WORK_TREE/output/"
-  "$WORK_TREE/coaching/"
-  "$WORK_TREE/memory/"
-  "$WORK_TREE/inbox/"
-  "$WORK_TREE/frames/"
-  "$WORK_TREE/_archive/"
-  "$WORK_TREE/framework/voice-reference.md"
-  "$WORK_TREE/framework/slide-craft-mckinsey.md"
-  "$WORK_TREE/framework/problem-solving-mckinsey.md"
-  "$WORK_TREE/framework/personal-vs-job-os-architecture.md"
-  "$WORK_TREE/framework/two-tier-capture.md"
-  "$WORK_TREE/framework/voice-pure-dictation.md"
-  "$WORK_TREE/framework/verification-umbrella.md"
-  "$WORK_TREE/framework/interview-prep-discipline.md"
-  "$WORK_TREE/framework/overnight-queue-design.md"
-  "$WORK_TREE/framework/outreach-guide.md"
-  "$WORK_TREE/framework/content-rules.md"
-  "$WORK_TREE/framework/content-rules.yaml"
-  "$WORK_TREE/framework/answering-strategies/case-flow-2022-mbb-to-ai-native.md"
-  "$WORK_TREE/docs/superpowers/"
-  "$WORK_TREE/docs/data-file-conventions.md"
-  "$WORK_TREE/docs/self-improvement-loop.md"
-  "$WORK_TREE/docs/framework-index.md"
-  "$WORK_TREE/tools/granola_split_existing.py"
-  "$WORK_TREE/CLAUDE.local.md"
-  "$WORK_TREE/tests/skills/SCAN_CONTACTS_TESTING.md"
-  "$WORK_TREE/.claude/skills/scan-jobs/cache.md"
-  "$WORK_TREE/tools/generate_sidebiz_pitch.py"
-  "$WORK_TREE/tools/generate_sidebiz_model.py"
-  "$WORK_TREE/tools/.owner-identity.txt"
-  "$WORK_TREE/tools/.private-backup.conf"
-  "$WORK_TREE/tools/.cross-model-ledger.jsonl"
-  "$WORK_TREE/tools/.cross-model-ledger-fable-sole.jsonl"
-  "$WORK_TREE/tools/.personal-recipients.txt"
-  "$WORK_TREE/tools/.local-validators.json"
-)
+if ! scan_nested_repos; then
+  echo "ERROR: $nested_count nested git repo(s), $scan_errors path(s) the scan could not read (named above)." >&2
+  echo "       git cannot stage a repo inside the backup's work tree. Nothing was staged or" >&2
+  echo "       committed. Move each one out, or remove its .git, and rerun." >&2
+  exit 1
+fi
+
+# git's own message is shown, never discarded. A path that matches no file keeps the
+# 2026-10-13 contract (named, and the rest go in); any OTHER staging error fails the run.
 not_staged=0
+refused=0
 for path in "${STAGE_PATHS[@]}"; do
-  if ! $GIT add --force "$path" 2>/dev/null; then
-    echo "WARNING: not staged (missing, or git refused it): $path" >&2
-    not_staged=$((not_staged + 1))
+  if ! err=$($GIT add --force -- "$path" 2>&1); then
+    if printf '%s' "$err" | grep -q 'did not match any files'; then
+      echo "WARNING: not staged (missing): $path" >&2
+      not_staged=$((not_staged + 1))
+    else
+      printf '%s\n' "$err" >&2
+      echo "ERROR: git refused to stage: $path" >&2
+      refused=$((refused + 1))
+    fi
   fi
 done
+if [ "$refused" -gt 0 ]; then
+  echo "ERROR: $refused backup path(s) could not be staged (git's message above). Nothing was committed." >&2
+  exit 1
+fi
 if [ "$not_staged" -eq "${#STAGE_PATHS[@]}" ]; then
   echo "ERROR: none of the ${#STAGE_PATHS[@]} backup paths could be staged. Nothing was committed." >&2
   exit 1
