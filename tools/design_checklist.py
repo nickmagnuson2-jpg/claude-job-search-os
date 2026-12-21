@@ -557,9 +557,11 @@ def _from_hand(d: dict, wt: Path, head: str) -> dict:
             "unexplained": n["survived"] - explained}
 
 
-# Statuses a hand record's isolation_run may carry. no_changed_mutants is accepted only here:
-# the hand rows are the mutants, the run supplies only the isolation pass (Q218 b).
-ISOLATION_RUN_STATUSES = ("ok", "no_changed_mutants")
+# Statuses a hand record's isolation_run may carry. no_changed_mutants and isolation_only are
+# accepted only here: the hand rows are the mutants, the run supplies only the isolation pass
+# (Q218 b). isolation_only is mutation_check --isolation-only, which runs no mutant at all
+# (iso-only-1220); a plain record still needs "ok" (_from_run).
+ISOLATION_RUN_STATUSES = ("ok", "no_changed_mutants", "isolation_only")
 
 
 def _require_committed_blobs(run: dict, wt: Path, run_commit: str, paths: list) -> None:
