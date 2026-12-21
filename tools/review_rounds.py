@@ -263,9 +263,9 @@ def cap_check(ledgers: list[Path], root: Path, main: Path | None, branch: str | 
         res.update(ok=True, grant=grant)
         return res
     at = (head or "")[:8] or "<tip sha>"
-    res["problem"] = (
-        f"review round {rounds} of this work exceeds the cap of {REVIEW_ROUND_CAP} (RULING "
-        f"Q104; {len(trees)} distinct trees already reviewed, counted by tools/review_rounds.py "
-        f"across branch names): nothing sent; run no further round; "
-        + design_question(branch, at, len(trees)))
+    head_line = (f"review round {rounds} of this work exceeds the cap of {REVIEW_ROUND_CAP} "
+                 f"(RULING Q104; {len(trees)} distinct trees already reviewed, counted by "
+                 f"lineage and patch-id, not by branch name): nothing sent; run no further "
+                 f"round; ")
+    res["problem"] = head_line + design_question(branch, at, len(trees))
     return res
