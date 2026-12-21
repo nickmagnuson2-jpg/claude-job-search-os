@@ -2768,9 +2768,6 @@ def main() -> int:
                    if in_scope(spans.get((e["line"], e["col"], e["op"]),
                                          (e["line"], e["line"]), ),
                                scope, functions)]
-    if args.isolation_only:
-        # No mutant is run: the run is the baseline plus the isolation pass.
-        catalog = []
     scope_out = {"mode": scope["mode"], "base": scope["base"], "reason": scope["reason"],
                  "mutants_in_file": mutants_in_file, "mutants_in_scope": len(catalog)}
     if args.isolation_only:
