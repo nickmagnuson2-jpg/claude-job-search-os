@@ -113,6 +113,8 @@ def test_ended_reads_the_newest_launch_row_of_the_branchs_swarm(tmp_path, name, 
     assert (got is not None) is is_ended, got
     if is_ended:
         assert got["stem"] == "122026"
+        assert got["why"] == ("its end does not parse" if name.startswith("an unreadable")
+                              else "its window has ended")
 
 
 def test_the_refusal_names_the_swarm_and_the_next_step(tmp_path):

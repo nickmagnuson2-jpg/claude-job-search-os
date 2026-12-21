@@ -257,10 +257,11 @@ def ended(root, branch: str | None, now: datetime | None = None) -> dict | None:
         end = parse_end(value)
     except EventError:
         return {"stem": stem, "ends_at": value, "section": newest.get("section"),
-                "unreadable": True}
+                "why": "its end does not parse"}
     if (now or datetime.now(timezone.utc)) < end:
         return None
-    return {"stem": stem, "ends_at": value, "section": newest.get("section")}
+    return {"stem": stem, "ends_at": value, "section": newest.get("section"),
+            "why": "its window has ended"}
 
 
 def branch_of(root) -> str | None:
@@ -274,9 +275,8 @@ def end_refusal(root, branch: str | None, tool: str, now: datetime | None = None
     e = ended(root, branch, now=now)
     if e is None:
         return ""
-    why = ("its end is unreadable" if e.get("unreadable") else "its window has ended")
     return (f"{tool}: BLOCKED, nothing started: swarm {e['stem']} ends at {e['ends_at']} "
-            f"and {why} (launch row of {e.get('section')}); no new review or mutation run "
+            f"and {e['why']} (launch row of {e.get('section')}); no new review or mutation run "
             "starts after the window end. File the unfinished work as a dated next item:\n"
             "  PYTHONIOENCODING=utf-8 python3 tools/workstream_write.py add-next "
             "data/workstreams/orchestration.md --action \"$(cat -- <file:action>)\" "
