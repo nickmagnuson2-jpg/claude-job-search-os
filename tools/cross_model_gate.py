@@ -236,9 +236,8 @@ DEFAULT_MODEL = "codex"
 # cheapest thing it can produce.
 #
 # WHY IT IS WIRED AT ALL (2026-09-16). codex_verify previously REFUSED any Anthropic
-# model outright. On a live client deliverable, a Fable pass found the single most valuable
-# defect of the day -- that 97% of the rows counted as bookings were logged as transfers,
-# which no other pass reached -- after codex and grok had each returned findings from
+# model outright. On one real review, a Fable pass found the most valuable defect, which
+# no other pass reached, after codex and grok had each returned findings from
 # their own targets. Refusing it outright cost more than it protected. So the rule moved
 # from "never" to "never ALONE": a path is covered only when the models that looked at it
 # include at least one OUTSIDE this family. Fable can raise the count; it cannot be the
@@ -1014,7 +1013,9 @@ def check(repo_root: Path, changes: list[tuple[str, int, int]],
     if not missing:
         v.message = f"This push {v.reason}.\n" + _p0_block_text(blocking)
         return v
-    suggest = " ".join(missing[:3])
+    from outside_text import render_command
+    # A path starting with "-" would be read as an option; "./" names the same file.
+    suggest = render_command([f"./{p}" if p.startswith("-") else p for p in missing[:3]])
     notes = []
     if stale:
         notes.append(f"{stale} matching record(s) are OLDER than the work, so they "

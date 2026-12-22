@@ -52,7 +52,7 @@ After any user correction, run the **full tiered protocol** — not just a lesso
    metadata:
      node_type: memory
      type: feedback
-     occurrences: 1        # 1 at creation; each repeat fire: tools/memory_write.py bump <file> --fire "<what, YYYY-MM-DD>"
+     occurrences: 1        # 1 at creation; each repeat fire: the bump command of tools/memory_write.py, the --fire text (what, YYYY-MM-DD) put in by file
      promoted: no          # no | partial | "<tier>, <date>" (yes, skill, hook, principle, hard-rule, framework, script, doc, schema) | pointer form below
      reopen_gate: "<trigger + target; MUST name a number ('3rd fire'), never 'the next dated fire'>"
      reopen_at: 3          # the number the gate names; due when occurrences >= reopen_at (none = never due)

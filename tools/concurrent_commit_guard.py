@@ -924,8 +924,11 @@ def stale_review_note(root: Path) -> str:
                          f"covers yet:")
             lines += [f"    {p}" for p in also]
         lines.append("Re-review all of them in one round before the push:")
-        lines.append("    PYTHONIOENCODING=utf-8 python3 tools/codex_verify.py --paths "
-                     + " ".join(staled + also) + " ...")
+        from outside_text import Raw, render_command
+        # A path starting with "-" would be read as an option; "./" names the same file.
+        lines.append("    " + render_command(
+            ["PYTHONIOENCODING=utf-8", "python3", "tools/codex_verify.py", Raw("--paths")]
+            + [f"./{p}" if p.startswith("-") else p for p in staled + also]) + " ...")
         return "\n".join(lines) + "\n"
     except Exception as exc:  # noqa: BLE001 -- a note must never change the commit
         return f"(stale-review note skipped: {exc})\n"

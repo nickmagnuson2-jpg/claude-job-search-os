@@ -92,13 +92,11 @@ ALLOW_PRINTED = {
         "<deck>": "a deck path we generate"},
     "tools/inbox_drain_apply.py": {"<id>": "a generated id"},
     "tools/land_branch.py": {
-        "<branch>": "a branch name", "{base}": "a sha", "{cur}": "a sha",
-        "{main}": "the main checkout's path", "{rc}": MSG, "{why[0][:200]}": MSG},
+        "<branch>": "a branch name", "{rc}": MSG, "{why[0][:200]}": MSG},
     "tools/launch_swarm.py": {
         "{model}": "a fixed choice", "{REVIEW_ASK}": "text fixed in the code",
-        "{FRAME_REVIEW_ASK}": "text fixed in the code", "{brief_rel}": "a path we generate",
-        "{run_rel}": "a path we generate", "{since}": "a time", "{org}": "a session name",
-        "<name-ref>": "a session name", "{run}": "a generated run id", "{line}": "a number",
+        "{FRAME_REVIEW_ASK}": "text fixed in the code",
+        "<name-ref>": "a session name", "{line}": "a number",
         "{folder[len('lessons-'):]}": "a generated swarm id", "{frame_rel}": MSG, "{s.source}": MSG,
         "{section.log_file}": "a workstream file name we chose", "<S>": "a generated swarm id",
         "<N>": "a number", "{'|'.join(ll.DISPOSITION_KINDS)}": "a fixed choice",
@@ -121,8 +119,7 @@ ALLOW_PRINTED = {
         "{control}": "a fixed option"},
     "tools/nightly_brief.py": {"{where}": "a path we generate"},
     "tools/nightly_run.py": {
-        "{_now().strftime(STAMP)}": MSG, "{by_hand}": MSG, "{e}": MSG, "{S3_BRANCH}": MSG,
-        "{args.org}": "a session name", "{brief}": "a path we generate"},
+        "{_now().strftime(STAMP)}": MSG, "{by_hand}": MSG, "{e}": MSG, "{S3_BRANCH}": MSG},
     "tools/open_draft.py": {
         "{capture_id}": "a generated id", "{cid}": "a generated id",
         "<image>": "a screenshot path the session chose"},
@@ -131,15 +128,11 @@ ALLOW_PRINTED = {
         "<reason>": OWNER,
         "{cp.list_path(root, 'tools/.pii-manual-additions.txt').resolve()}":
             "a sentence after the command"},
-    "tools/prior_art.py": {"{_show(own)}": "a branch name"},
     "tools/profile_ready.py": {"{template_rel}": "a template path fixed in the code"},
     "tools/scan_jobs.py": {"{version}": MSG},
     "tools/source_check.py": {"{NOTES_REL}": MSG},
-    "tools/swarm_lessons_write.py": {
-        "{rule}": "a memory file name we chose", "<YYYY-MM-DD>": "a date",
-        "{ref}": "a generated lesson address"},
     "tools/swarm_retro.py": {
-        "{c['window'][0]}": MSG, "{c['window'][1]}": MSG, "{sid}": "a generated swarm id"},
+        "{c['window'][0]}": MSG, "{c['window'][1]}": MSG},
     "tools/todo_write.py": {
         "<id>": "a source id from our own list", "[PRIORITY]": "usage text, a fixed choice",
         "[DUE]": "usage text, a date", "[NOTES]": "usage text; the same message gives the file form"},

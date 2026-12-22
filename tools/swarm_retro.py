@@ -96,6 +96,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from outside_text import Raw, render_command  # noqa: E402
 import friction_surface as fs  # noqa: E402  hook-block / harness classification: one definition
 # Swarm folder names and stems: one parser, in swarm_events (Grok 2586.F1 = Codex 2585.F1).
 from swarm_events import folder_key as _folder_key, parse_stem, stem_of  # noqa: E402
@@ -1164,8 +1165,9 @@ def gate_problems(stem: str | None, root: Path, memory_dir: Path | None = None,
                 key = None
     for sid, ps in due(root, memory_dir, key, today).items():
         probs.append(f"swarm {sid} has no passing retro ({len(ps)} problem(s); first: {ps[0]}). Run "
-                     f"PYTHONIOENCODING=utf-8 python3 tools/swarm_retro.py check --swarm {sid} and "
-                     f"follow framework/templates/swarm-retro.md")
+                     + render_command(["PYTHONIOENCODING=utf-8", "python3", "tools/swarm_retro.py",
+                                       "check", Raw("--swarm"), sid]) +
+                     " and follow framework/templates/swarm-retro.md")
     if lessons:
         import launch_swarm
         brief = Path(root) / "output" / f"swarm-{stem_of(key) if key else f'{today:%m%d%y}'}" / "brief.md"

@@ -7,10 +7,12 @@ no test swept the class across every generator and guard; reviews worked file by
 One oracle: tools/shell_tokens.py (imported; this file holds no lexer and no pattern list of
 its own). A printed line is SAFE for a value V when shell_tokens.read(line):
   * reads the line (not Unreadable),
-  * has no running substitution and no more commands or words than the same line built from a
-    benign value of the same producer,
+  * has no more running substitutions, commands or words than the same line built from a benign
+    value of the same producer (a line may hold a fixed `$(git ...)` of its own),
   * holds V whole inside one literal word,
-  * and, when V starts with "-" in a positional word, an earlier word of that command is "--".
+  * and, when V starts with "-", no word starts with V unless an earlier word of that command
+    is "--" (an option before it proves nothing: it may take no argument, and argparse reads
+    `--name --force` as two options).
 Every row with a marker path is also run in bash and zsh with git, gh and python3 stubbed on
 PATH: the marker file must not appear.
 
@@ -49,7 +51,6 @@ import outside_text  # noqa: E402
 import shell_tokens  # noqa: E402
 
 # The items that close each open path. A strict mark names one of these.
-FIX_TOOLS = "sec-gaps-tools-1220 (S1 port of sec-gaps-1220; REPORT.md section 1 paths S1, S2, S4)"
 FIX_P3 = "P3, check_file_form_path argument refusal (data/workstreams/hooks.md:683, deferred)"
 FIX_DOCS = "next item: docs/CHANGELOG.md todo_write rotate blank to the by-file form (S1 report)"
 
@@ -98,8 +99,7 @@ def oracle_problems(line: str, value: str, benign_line: str | None = None) -> li
     if isinstance(r, shell_tokens.Unreadable):
         return [f"unreadable: {r.construct} at {r.offset}"]
     probs = []
-    if list(shell_tokens.running_substitutions(r)):
-        probs.append("a substitution runs")
+    fixed = 0
     if benign_line is not None:
         b = shell_tokens.read(benign_line)
         if isinstance(b, shell_tokens.Unreadable):
@@ -111,17 +111,17 @@ def oracle_problems(line: str, value: str, benign_line: str | None = None) -> li
                 probs.append(f"{len(_words(r))} words, benign line has {len(_words(b))}")
             if len(r.heredocs) != len(b.heredocs):
                 probs.append("a heredoc opens")
+            fixed = len(list(shell_tokens.running_substitutions(b)))
+    if len(list(shell_tokens.running_substitutions(r))) != fixed:
+        probs.append("a substitution runs")
     holders = [(c, i) for c in _commands(r) for i, w in enumerate(c.words)
                if w.literal and w.value is not None and value in w.value]
     if not holders:
         probs.append("no literal word holds the value whole")
     for c, i in holders:
         w = c.words[i]
-        if value.startswith("-") and w.value == value:
-            before = [x.value for x in c.words[:i] if x.literal]
-            prev = before[-1] if before else None
-            after_option = prev is not None and prev.startswith("-") and prev != "--"
-            if "--" not in before and not after_option:
+        if value.startswith("-") and w.value.startswith(value):
+            if "--" not in [x.value for x in c.words[:i] if x.literal]:
                 probs.append("a value starting with '-' sits where an option is read")
     return probs
 
@@ -130,7 +130,9 @@ def heredoc_problems(line: str, value: str, benign_line: str | None = None) -> l
     """oracle_problems for a value printed as a heredoc delimiter, which is no word of a command.
     shell_tokens.read refuses a delimiter holding `$` or a backtick, quoted or not, so this asks
     the same module's tokenize and simple_commands: one command, no substitution, and one
-    heredoc, quoted, whose delimiter is the whole value."""
+    heredoc, quoted, whose delimiter is the whole value. Everything else on the line is compared
+    with the benign line, so an extra word (`${x:-$(y)}` holds a substitution no reader lists)
+    is refused."""
     cmds = shell_tokens.simple_commands(line)
     docs = [t for t in shell_tokens.tokenize(line) if t.kind == "heredoc"]
     probs = []
@@ -142,6 +144,13 @@ def heredoc_problems(line: str, value: str, benign_line: str | None = None) -> l
         probs.append("not one quoted heredoc")
     if [d.target for c in cmds for d in c.redirections if d.op == "<<"] != [value]:
         probs.append("the delimiter is not the whole value")
+    if benign_line is not None:
+        def rest(ln):
+            return [(c.words,
+                     [(d.op, d.target) for d in c.redirections if d.op != "<<"])
+                    for c in shell_tokens.simple_commands(ln)]
+        if rest(line) != rest(benign_line):
+            probs.append("a word or redirection beside the delimiter differs from the benign line")
     return probs
 
 
@@ -193,9 +202,7 @@ def assert_safe(line: str, value: str, benign_line: str, tmp_path: Path, live: b
 # --------------------------------------------------------------------------------------------
 
 def _quoted_line(v: str) -> str:
-    # A fixed quoting written here only as an oracle fixture; tools use outside_text (S5).
-    import shlex
-    return f"PYTHONIOENCODING=utf-8 python3 tools/x.py --name {shlex.quote(v)} -- {shlex.quote(v)}"
+    return "PYTHONIOENCODING=utf-8 python3 tools/x.py -- " + outside_text.render_command([v])
 
 
 def _raw_line(v: str) -> str:
@@ -215,15 +222,44 @@ def test_oracle_refuses_a_raw_line(sid, value, tmp_path):
     assert probs or ran, f"the oracle accepted a raw line for {sid}: {_raw_line(value)!r}"
 
 
+@pytest.mark.parametrize("line,benign,ok", [
+    ("echo $(git x) 'a$(y)'", "echo $(git x) b", True),
+    ("echo $(git x) 'a$(y)' $(y)", "echo $(git x) b c", False),     # one more than the benign line
+    ("echo $(git x) 'a$(y)'", None, False),                         # no benign line: none may run
+])
+def test_only_the_benign_line_s_own_substitution_may_run(line, benign, ok):
+    assert (oracle_problems(line, "a$(y)", benign) == []) is ok
+
+
 def test_live_run_sees_a_running_substitution(tmp_path):
     """The live check is real: an unquoted substitution creates the marker in each shell."""
     assert live_runs(f"echo a$(touch {MARK})", tmp_path) == SHELLS
 
 
-def test_dash_value_after_double_dash_or_option_is_accepted():
-    assert oracle_problems("git push origin -- --force", "--force", "git push origin -- b") == []
-    assert oracle_problems("tool.py --name --force", "--force", "tool.py --name b") == []
-    assert oracle_problems("git push origin --force", "--force", "git push origin b")
+@pytest.mark.parametrize("line,benign,ok", [
+    ("git push origin -- --force", "git push origin -- b", True),
+    ("git push origin refs/heads/--force", "git push origin refs/heads/b", True),
+    ("tool.py ./--force/x.py", "tool.py ./b/x.py", True),
+    ("git push origin --force", "git push origin b", False),
+    ("git merge --ff-only --force", "git merge --ff-only b", False),   # --ff-only takes no value
+    ("tool.py --name --force", "tool.py --name b", False),             # argparse: two options
+    ("tool.py --paths --force/x.py", "tool.py --paths b/x.py", False),
+])
+def test_a_dash_value_is_safe_only_after_double_dash_or_inside_a_word(line, benign, ok):
+    assert (oracle_problems(line, "--force", benign) == []) is ok
+
+
+HB = f"cat <<'{BENIGN}' > o\nb\n{BENIGN}\n"
+
+
+@pytest.mark.parametrize("line,value,ok", [
+    ("cat <<'a' extra > o\nb\na\n", "a", False),
+    ("cat <<'a' ${x:-$(y)} > o\nb\na\n", "a", False),
+    ("cat <<'a' > p\nb\na\n", "a", False),
+    ("cat <<'a' > o\nb\na\n", "a", True),
+])
+def test_heredoc_oracle_compares_the_rest_with_the_benign_line(line, value, ok):
+    assert (heredoc_problems(line, value, HB) == []) is ok
 
 
 @pytest.mark.parametrize("line,value,ok", [
@@ -284,23 +320,25 @@ def test_file_form_hook_passes_the_by_file_form():
 
 FILE_FORM = '"$(cat -- <file:'
 
-# The REPORT S1/S4 lines (REPORT.md:13 and :16), each as (file, inline text that must be gone).
+# The REPORT S1/S4 lines (REPORT.md:13 and :16): (file, inline text that must be gone, the
+# by-file text that replaced it).
 REPORT_LINES = [
-    (".claude/workflows/research-audit.js", '--reader "<READER>"'),
-    (".claude/workflows/research-audit.js", '--purpose "<PURPOSE>"'),
-    (".claude/workflows/research-audit.js", '--claim "<claim 1>"'),
-    (".claude/skills/apply/SKILL.md", "--self-published <URL>"),
-    ("CLAUDE.md", '--fire "<what, YYYY-MM-DD>"'),
-    ("framework/templates/swarm-retro.md", '--lesson "..."'),
+    (".claude/workflows/research-audit.js", '--reader "<READER>"', "--reader " + FILE_FORM + "reader>)\""),
+    (".claude/workflows/research-audit.js", '--purpose "<PURPOSE>"', "--purpose " + FILE_FORM + "purpose>)\""),
+    (".claude/workflows/research-audit.js", '--claim "<claim 1>"', "--claim " + FILE_FORM + "claim_1>)\""),
+    (".claude/skills/apply/SKILL.md", "--self-published <URL>",
+     "--self-published " + FILE_FORM + "published_url>)\""),
+    ("CLAUDE.md", '--fire "<what, YYYY-MM-DD>"', "the --fire text (what, YYYY-MM-DD) put in by file"),
+    ("framework/templates/swarm-retro.md", '--lesson "..."', "--lesson " + FILE_FORM + "lesson>)\""),
 ]
 
 
-@pytest.mark.parametrize("path,inline", [
-    pytest.param(p, t, id=f"{Path(p).name}:{t}", marks=pytest.mark.xfail(strict=True, reason=FIX_TOOLS))
-    for p, t in REPORT_LINES])
-def test_report_line_takes_outside_text_by_file(path, inline):
+@pytest.mark.parametrize("path,inline,by_file", REPORT_LINES,
+                         ids=[f"{Path(p).name}:{t}" for p, t, _b in REPORT_LINES])
+def test_report_line_takes_outside_text_by_file(path, inline, by_file):
     text = (REPO / path).read_text(encoding="utf-8")
     assert inline not in text, f"{path} still writes {inline!r} inline"
+    assert by_file in text
 
 
 # Blanks a tool or the session fills with a value it generates itself (org ruling 2026-12-20:
@@ -324,9 +362,6 @@ GENERATED = [
     ("framework/multi-model-architecture.md", "<head>", "git", "a commit sha"),
     ("framework/multi-model-architecture.md", "<why>", "git",
      "a waiver only the owner types, in their own words"),
-    ("framework/templates/swarm-retro.md", "<MMDD>", "swarm_lessons_write.py", "the swarm's date"),
-    ("framework/templates/swarm-retro.md", "<name>", "swarm_lessons_write.py",
-     "the session name the launcher generated"),
 ]
 # Blanks that can hold outside text, still inline on main: each names the item that fixes it.
 OPEN_SLOTS = {
@@ -362,6 +397,20 @@ def _program_of(command: str) -> str | None:
     return None
 
 
+SLOT_CUT = 200      # outside_text.find_shell_slots cuts Slot.command here
+
+
+def _whole_command(text: str, s) -> str:
+    """The slot's command without the 200-character cut, which would leave a quote open and
+    make the reader refuse the line: to the end of its line, or of its inline span."""
+    if len(s.command) < SLOT_CUT:
+        return s.command
+    i = text.index(s.command)
+    end = min(k for k in (text.find("\n", i), len(text)) if k >= 0)
+    whole = text[i:end]
+    return whole.split("`")[0] if s.context.startswith("inline") else whole
+
+
 def command_slots() -> list[tuple[str, int, str, str]]:
     found = []
     for path in _tracked(".claude/workflows", "framework", "docs", "CLAUDE.md"):
@@ -369,7 +418,7 @@ def command_slots() -> list[tuple[str, int, str, str]]:
         for s in outside_text.find_shell_slots(text):
             if s.placeholder.startswith("<file:"):
                 continue
-            prog = _program_of(s.command)
+            prog = _program_of(_whole_command(text, s))
             if prog:
                 found.append((path, s.line, s.placeholder, prog))
     return found
@@ -381,6 +430,21 @@ def _key(slot):
 
 
 GENERATED_KEYS = {(r[0], r[1], r[2]) for r in GENERATED}
+
+
+@pytest.mark.parametrize("text,whole", [
+    ("```bash\npython3 tools/x.py --note \"{long}\" --company \"<Company>\"\nnext\n```\n",
+     "python3 tools/x.py --note \"{long}\" --company \"<Company>\""),
+    ("Run `python3 tools/x.py --note \"{long}\" --company \"<Company>\"` now.\n",
+     "python3 tools/x.py --note \"{long}\" --company \"<Company>\""),
+], ids=["fence", "inline"])
+def test_a_slot_past_the_200_character_cut_keeps_its_program(text, whole):
+    text, whole = (t.replace("{long}", "word " * 60) for t in (text, whole))
+    slots = [s for s in outside_text.find_shell_slots(text) if s.placeholder == "<Company>"]
+    assert slots and all(len(s.command) == SLOT_CUT for s in slots)
+    assert _program_of(slots[0].command) is None             # what the cut alone gives
+    assert _whole_command(text, slots[0]) == whole
+    assert _program_of(whole) == "x.py"
 
 
 def test_no_command_slot_in_docs_holds_outside_text():
@@ -575,6 +639,10 @@ def produce_cross_model_gate(value, tmp):
         v = cmg.check(root, [(_gate_path(value), 3, 1)], since=0)
     msg = v.message
     block = msg[msg.index("Run one:") + len("Run one:"):msg.index("\n  Or the user waives:")]
+    # The --target blank is fixed text in the accepted by-file form, which the reader refuses
+    # because of its `<`; a fixed word stands for it so the row judges the paths (3326.F1).
+    block, n = outside_text.FILE_FORM.subn("target", block)
+    assert n == 1, block
     return re.sub(r" \\\n\s+", " ", block, count=1).strip(" ")
 
 
@@ -773,37 +841,37 @@ def produce_check_network_git_stash(value, tmp):
     return _quoted_cmd(_hook("check_network_git.py", f"git stash push -m {_sq(value)}", tmp))
 
 
-# (id, producer, adapter, fix item; None once the fix is in this tree). ff_main_command's real caller passes a git sha; the row
-# calls the function directly because it is the printing helper other callers may reuse.
+# (id, producer, adapter). ff_main_command's real caller passes a git sha; the row calls the
+# function directly because it is the printing helper other callers may reuse.
 EMITTERS = [
-    ("land_branch_push_branch", produce_land_branch_push_branch, branch_safe, FIX_TOOLS),
-    ("land_branch_push_worktree", produce_land_branch_push_worktree, name_safe, FIX_TOOLS),
-    ("land_branch_merge_push", produce_land_branch_merge_push, name_safe, FIX_TOOLS),
-    ("land_branch_verify_landed", produce_land_branch_verify_landed, name_safe, FIX_TOOLS),
-    ("land_branch_ff_main", produce_ff_main_command, _same, FIX_TOOLS),
-    ("cross_model_gate", produce_cross_model_gate, _same, FIX_TOOLS),
-    ("concurrent_commit_guard", produce_concurrent_commit_guard, _same, FIX_TOOLS),
-    ("prior_art", produce_prior_art, branch_safe, FIX_TOOLS),
-    ("swarm_lessons_write_rule", produce_swarm_lessons_write_rule, name_safe, FIX_TOOLS),
-    ("swarm_lessons_write_ref", produce_swarm_lessons_write_ref, _same, FIX_TOOLS),
-    ("launch_swarm_org", _launch("org"), _same, FIX_TOOLS),
-    ("launch_swarm_run", _launch("run"), _same, FIX_TOOLS),
-    ("launch_swarm_run_rel", _launch("run_rel"), _same, FIX_TOOLS),
-    ("launch_swarm_brief_rel", _launch("brief_rel"), _same, FIX_TOOLS),
-    ("launch_swarm_since", _launch("since"), _same, FIX_TOOLS),
-    ("nightly_run_org", produce_nightly_run_org, _same, FIX_TOOLS),
-    ("nightly_run_brief", produce_nightly_run_brief, name_safe, FIX_TOOLS),
-    ("check_heavy_grant", produce_check_heavy_grant, name_safe, None),
-    ("check_heredoc_quoting", produce_check_heredoc_quoting, _same, None),
-    ("check_network_git", produce_check_network_git, _same, None),
-    ("check_network_git_stash", produce_check_network_git_stash, _same, None),
+    ("land_branch_push_branch", produce_land_branch_push_branch, branch_safe),
+    ("land_branch_push_worktree", produce_land_branch_push_worktree, name_safe),
+    ("land_branch_merge_push", produce_land_branch_merge_push, name_safe),
+    ("land_branch_verify_landed", produce_land_branch_verify_landed, name_safe),
+    ("land_branch_ff_main", produce_ff_main_command, _same),
+    ("cross_model_gate", produce_cross_model_gate, _same),
+    ("concurrent_commit_guard", produce_concurrent_commit_guard, _same),
+    ("prior_art", produce_prior_art, branch_safe),
+    ("swarm_lessons_write_rule", produce_swarm_lessons_write_rule, name_safe),
+    ("swarm_lessons_write_ref", produce_swarm_lessons_write_ref, _same),
+    ("launch_swarm_org", _launch("org"), _same),
+    ("launch_swarm_run", _launch("run"), _same),
+    ("launch_swarm_run_rel", _launch("run_rel"), _same),
+    ("launch_swarm_brief_rel", _launch("brief_rel"), _same),
+    ("launch_swarm_since", _launch("since"), _same),
+    ("nightly_run_org", produce_nightly_run_org, _same),
+    ("nightly_run_brief", produce_nightly_run_brief, name_safe),
+    ("check_heavy_grant", produce_check_heavy_grant, name_safe),
+    ("check_heredoc_quoting", produce_check_heredoc_quoting, _same),
+    ("check_network_git", produce_check_network_git, _same),
+    ("check_network_git_stash", produce_check_network_git_stash, _same),
 ]
 EMITTER_BY_ID = {e[0]: e for e in EMITTERS}
 
 
 def emitter_outcome(eid: str, sid: str, tmp: Path) -> tuple[str, str]:
     """('safe'|'unsafe'|'unreached', detail) for one emitter and one shape."""
-    _id, produce, adapt, _fix = EMITTER_BY_ID[eid]
+    _id, produce, adapt = EMITTER_BY_ID[eid]
     value = adapt(dict(SHAPES)[sid])
     (tmp / "b").mkdir()
     (tmp / "h").mkdir()
@@ -824,24 +892,7 @@ def emitter_outcome(eid: str, sid: str, tmp: Path) -> tuple[str, str]:
     return "safe", line
 
 
-# Measured on main 6fefddd5 (output/swarm-122026/s1-scratch/main-matrix.json, 378 rows =
-# 21 emitters x 18 shapes: 293 unsafe, 80 safe, 5 unreached). Every other row is open on main.
-SAFE_ON_MAIN = {
-    'land_branch_push_branch': ['dash', 'glob'],
-    'land_branch_push_worktree': ['dash'],
-    'land_branch_merge_push': ['dash'],
-    'land_branch_verify_landed': ['dash'],
-    'concurrent_commit_guard': ['dash'],
-    'prior_art': ['dash', 'glob'],
-    'swarm_lessons_write_ref': ['ampersand', 'and_list', 'backtick', 'cmdsub', 'cmdsub_ifs', 'dash', 'double_quote', 'glob', 'heredoc', 'newline', 'or_list', 'param', 'param_bare', 'pipe', 'redirect', 'semicolon', 'space'],
-    'launch_swarm_org': ['ampersand', 'and_list', 'backtick', 'cmdsub', 'cmdsub_ifs', 'dash', 'double_quote', 'glob', 'heredoc', 'newline', 'or_list', 'param', 'param_bare', 'pipe', 'redirect', 'semicolon', 'space'],
-    'launch_swarm_run': ['ampersand', 'and_list', 'backtick', 'cmdsub', 'cmdsub_ifs', 'dash', 'double_quote', 'glob', 'heredoc', 'newline', 'or_list', 'param', 'param_bare', 'pipe', 'redirect', 'semicolon', 'space'],
-    'launch_swarm_run_rel': ['dash'],
-    'launch_swarm_brief_rel': ['dash'],
-    'launch_swarm_since': ['ampersand', 'and_list', 'backtick', 'cmdsub', 'cmdsub_ifs', 'dash', 'double_quote', 'glob', 'heredoc', 'newline', 'or_list', 'param', 'param_bare', 'pipe', 'redirect', 'semicolon', 'space'],
-    'nightly_run_org': ['dash'],
-    'nightly_run_brief': ['dash'],
-}
+DASH_REFUSED = 'render_command refuses a part that starts with "-", so no command is printed'
 # The value never reaches the printed line: (emitter, shape) -> why. A test keeps each true.
 UNREACHED = {
     ('land_branch_push_worktree', 'newline'): 'git worktree list cannot carry a newline; check() says the branch does not resolve',
@@ -851,23 +902,22 @@ UNREACHED = {
     ('check_heredoc_quoting', 'double_quote'): 'a quote in the delimiter makes the heredoc quoted, so the hook does not block',
     **{('check_heredoc_quoting', s): 'an unquoted delimiter ends at a blank or an operator, so the hook never holds the value'
        for s in ('semicolon', 'ampersand', 'and_list', 'or_list', 'pipe', 'newline', 'heredoc', 'redirect', 'space')},
+    **{(e, 'dash'): DASH_REFUSED for e in (
+        'swarm_lessons_write_rule', 'launch_swarm_org', 'launch_swarm_run_rel',
+        'launch_swarm_brief_rel', 'launch_swarm_since', 'nightly_run_org')},
     ('check_heredoc_quoting', 'dash'): '`<<-` is an operator, so the delimiter loses its first dash',
 }
 
 
-def _b_rows():
-    rows = []
-    for eid, _p, _a, fix in EMITTERS:
-        for sid, _v in SHAPES:
-            if (eid, sid) in UNREACHED:
-                continue
-            open_ = fix is not None and sid not in SAFE_ON_MAIN.get(eid, [])
-            marks = (pytest.mark.xfail(strict=True, reason=fix),) if open_ else ()
-            rows.append(pytest.param(eid, sid, id=f"{eid}-{sid}", marks=marks))
-    return rows
+# (emitter, shape) that no caller can produce, with the test that shows it.
+NO_CALLER = {
+    ('land_branch_ff_main', 'dash'): 'the tip is a commit sha: test_the_ff_main_line_names_only_a_sha',
+}
+B_ROWS = [(e[0], sid) for e in EMITTERS for sid in SHAPE_IDS
+          if (e[0], sid) not in UNREACHED and (e[0], sid) not in NO_CALLER]
 
 
-@pytest.mark.parametrize("eid,sid", _b_rows())
+@pytest.mark.parametrize("eid,sid", B_ROWS, ids=[f"{e}-{s}" for e, s in B_ROWS])
 def test_emitter_prints_the_value_as_one_inert_word(eid, sid, tmp_path):
     outcome, detail = emitter_outcome(eid, sid, tmp_path)
     assert outcome == "safe", detail
@@ -879,6 +929,14 @@ def test_unreached_value_still_does_not_reach_the_line(eid, sid, tmp_path):
     assert outcome == "unreached", UNREACHED[(eid, sid)]
     if eid == "check_heredoc_quoting" and sid not in ("single_quote", "double_quote"):
         assert detail == f"RuntimeError: {DELIMITER_CUT}"     # not some other error
+    if UNREACHED[(eid, sid)] == DASH_REFUSED:
+        assert detail.startswith("ValueError: render_command: part ")
+
+
+def test_the_ff_main_line_names_only_a_sha(tmp_path):
+    line = _lb_merge_push(BENIGN, tmp_path)["commands"][1]
+    assert re.search(r" merge --ff-only [0-9a-f]{40}; else ", line), line
+    assert re.search(r" fetch \. [0-9a-f]{40}:refs/heads/main; fi$", line), line
 
 
 def test_the_heavy_grant_row_reads_the_line_to_its_last_word(tmp_path):

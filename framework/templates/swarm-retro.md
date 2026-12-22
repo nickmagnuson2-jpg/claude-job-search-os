@@ -99,8 +99,9 @@ Column rules, each read by `swarm_retro.py check`:
   staged file such as `output/.../retro-staging/INSTALL.md`). For `none`:
   `REOPEN when <condition with a number, e.g. "a 2nd fire"> -> <gate|schema|record|import> <file>`.
 - **Ledger:** the lesson row this failure became, `lessons-<MMDD>[x]/lessons.jsonl:<line>`, written by
-  `tools/swarm_lessons_write.py add --swarm <MMDD>[x] --session <name>-<6 hex> --kind mistake
-  --lesson "..." --incident "..." [--rule feedback_x.md | --new-rule feedback_new_name.md]`.
+  `tools/swarm_lessons_write.py add --swarm "$(cat -- <file:swarm_mmdd_with_optional_letter>)" --session "$(cat -- <file:session_name_and_hex>)" --kind mistake --lesson "$(cat -- <file:lesson>)" --incident "$(cat -- <file:incident>)"`; when it is a fire of an existing rule, by
+  `tools/swarm_lessons_write.py add --swarm "$(cat -- <file:swarm_mmdd_with_optional_letter>)" --session "$(cat -- <file:session_name_and_hex>)" --kind mistake --lesson "$(cat -- <file:lesson>)" --incident "$(cat -- <file:incident>)" --rule "$(cat -- <file:rule_file_name>)"`; when it should become a new rule, by
+  `tools/swarm_lessons_write.py add --swarm "$(cat -- <file:swarm_mmdd_with_optional_letter>)" --session "$(cat -- <file:session_name_and_hex>)" --kind mistake --lesson "$(cat -- <file:lesson>)" --incident "$(cat -- <file:incident>)" --new-rule "$(cat -- <file:new_rule_file_name>)"`.
   The row must be a valid lesson row of THIS swarm, cited by one failure only. `--rule` names the
   rule this is a fire of, so `memory_write.py bump-from-lessons` can bump its occurrences once
   the owner disposes the row.
