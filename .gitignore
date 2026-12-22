@@ -64,7 +64,7 @@ tools/.hook-trace*
 tools/launchd/logs/
 logs/
 
-# Opportunity evaluation (private financial analysis)
+# Private framework doc (never commit)
 /framework/opportunity-evaluation-playbook.md
 
 # Environment variables
@@ -119,7 +119,7 @@ tools/.daily_stoic_state*
 # Local-only backups of pre-redaction files (never commit)
 .privacy-backup/
 
-# Personal side-business analysis tools (real family PII — private)
+# Private local scripts (never commit)
 /tools/private_gen_a.py
 /tools/private_gen_b.py
 
