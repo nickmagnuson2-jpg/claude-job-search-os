@@ -87,7 +87,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from count_report import format_line  # noqa: E402  (a count states its reach)
 import merge_chain as mc  # noqa: E402  (one rule for a valid merge, shared with both gates)
 import stack_check  # noqa: E402  (codify #3: one stacking rule, shared with suite_record)
-import decision_write as dw  # noqa: E402  (one RULING-line hash rule, shared with its check)
+import review_rounds  # noqa: E402  (the round cap, one definition: RULING Q104)
 
 ZERO = "0" * 40
 # Env vars that turn a gate dry run into a recorded waiver. A read-only check must never
@@ -653,116 +653,28 @@ def mutation_record_check(tools: Path | None, wt: Path, branch: str, tip: str,
             "records": res.get("records")}
 
 
-# RULING Q104 (design 120426 C2, R6): at most 3 review rounds per branch, counted by a tool.
-REVIEW_ROUND_CAP = 3
-
-
-def review_rounds(ledgers: list[Path], branch: str) -> list[str]:
-    """The distinct reviewed trees among the review rows whose `branch` is this branch, read
-    from every ledger given (main's, and the worktree's in case a mirror failed). One tree is
-    one round, whichever models reviewed it. Rows with no branch (written before codex_verify
-    recorded it), with tree null, or waived are not counted."""
-    return sorted({r["tree"] for path in ledgers for r in _jsonl(path)
-                   if r.get("branch") == branch and r.get("tree") and not r.get("waived")})
-
-
-LAND_OPTION_RE = re.compile(r"^land\b", re.IGNORECASE)
-GRANT_CLASS = "round-cap"                    # decision_write.CLASSES: what the refusal asks with
-LEGACY_GRANT_TOPIC = "review-round-cap-extension"   # questions asked before the class (Q127)
-# A name ends at a character that cannot continue a branch name; a sentence's full stop may follow.
-_NAME_END = r"(?!(?:[\w/-]|\.[\w/-]))"
-NAMED_AT_RE = re.compile(r"(?<![\w./-])([\w./-]+) at ([0-9a-f]{7,40})(?![0-9A-Za-z_])")
-
-
-def one_named_at(text: str) -> tuple[str, str] | None:
-    """The single `<name> at <sha>` in `text`, or None when there is none or more than one
-    (round-grant r3 F2: a ruling naming two branches grants neither)."""
-    hits = NAMED_AT_RE.findall(text or "")
-    return hits[0] if len(hits) == 1 else None
-
-
-def names_branch(text: str, branch: str) -> bool:
-    return re.search(r"(?<![\w./-])" + re.escape(branch) + _NAME_END, text or "") is not None
-
-
-def question_binds(q: dict, branch: str, tip: str) -> bool:
-    """The sealed question text, the text the owner read, binds the grant to this branch
-    (round-grant r3 F1: the class is the asker's label, so alone it binds nothing).
-    A `round-cap` question names exactly one `<name> at <sha>`: this branch at a prefix of
-    `tip`. A question asked before that class, carrying the legacy cap topic (Q127), names the
-    branch; its RULING line supplies the tip."""
-    text = q.get("question") if isinstance(q.get("question"), str) else ""
-    if q.get("class") == GRANT_CLASS:
-        hit = one_named_at(text)
-        return hit is not None and hit[0] == branch and tip.startswith(hit[1])
-    na = q.get("not_answered")
-    return (isinstance(na, dict) and LEGACY_GRANT_TOPIC in (na.get("topics") or [])
-            and names_branch(text, branch))
-
-
-def round_cap_grant(main: Path, branch: str, tip: str) -> str | None:
-    """The id of an owner question that grants landing `branch` at `tip` past the round cap,
-    or None. Read from the MAIN checkout. Valid only when all hold:
-      - exactly one `asked` event for the id, its record_hash and question_hash verify, and a
-        `resolved` event for it whose record_hash verifies (decision_write's seal predicates);
-      - the sealed question text binds this branch (question_binds);
-      - the resolved RULING line lies under main's data/workstreams/ and still hashes to its
-        line_hash (decision_write.intact_ruling_line);
-      - the option the line names equals the resolved option, and that option's label in the
-        sealed asked event begins with "land";
-      - the line's reason names exactly one `<name> at <sha>`: this branch, sha 7+ hex and a
-        prefix of `tip`, so a later commit voids it."""
-    p = dw.paths(main)
-    events, _ = dw.read_lines(p["questions"]) if p["questions"].is_file() else ([], [])
-    events = [e for e in events if isinstance(e, dict)]
-    asked: dict = {}
-    for e in events:
-        if e.get("type") == "asked":
-            asked.setdefault(e.get("id"), []).append(e)
-    for e in events:
-        if e.get("type") != "resolved" or not dw.record_sealed(e):
-            continue
-        qs = asked.get(e.get("id")) or []
-        if len(qs) != 1 or not (dw.record_sealed(qs[0]) and dw.question_sealed(qs[0])) \
-                or not question_binds(qs[0], branch, tip):
-            continue
-        try:
-            line = dw.intact_ruling_line(p, e)
-            labels = {o.group(1): o.group(2)
-                      for o in map(dw.OPTION_RE.match, qs[0].get("options") or []) if o}
-        except (dw.Refusal, OSError, KeyError, TypeError):
-            continue
-        m = dw.RULING_RE.match(line or "")
-        if not m or m.group(2) != e.get("option") \
-                or not LAND_OPTION_RE.match(labels.get(m.group(2), "")):
-            continue
-        hit = one_named_at(m.group(3))
-        if hit is not None and hit[0] == branch and tip.startswith(hit[1]):
-            return e["id"]
-    return None
-
-
-def review_round_check(tools: Path | None, wt: Path, branch: str, tip: str) -> dict:
+def review_round_check(tools: Path | None, wt: Path, branch: str, tip: str,
+                       main_ref: str | None = None) -> dict:
+    """RULING Q104 at landing: the review rounds of the work at `tip` against the cap. The cap,
+    the count and the owner's grant are review_rounds.py's, the ones codex_verify refuses a
+    dispatch with; `main_ref` is the main landed onto, so landed work is not counted."""
     ledgers = [wt / "tools" / CROSS_LEDGER] + ([tools / CROSS_LEDGER] if tools else [])
-    trees = review_rounds(ledgers, branch)
-    res = {"ok": len(trees) <= REVIEW_ROUND_CAP, "rounds": len(trees),
-           "cap": REVIEW_ROUND_CAP, "trees": trees}
+    trees = review_rounds.review_rounds(ledgers, wt, branch, tip, main_ref or "origin/main")
+    cap = review_rounds.REVIEW_ROUND_CAP
+    res = {"ok": len(trees) <= cap, "rounds": len(trees), "cap": cap, "trees": trees}
     if res["ok"]:
         return res
-    grant = round_cap_grant(tools.parent, branch, tip) if tools is not None and tip else None
+    grant = review_rounds.round_cap_grant(tools.parent, branch, tip) \
+        if tools is not None and tip else None
     if grant:
         res.update(ok=True, grant=grant, note=(
-            f"{len(trees)} review rounds exceed the cap of {REVIEW_ROUND_CAP} (RULING Q104); "
+            f"{len(trees)} review rounds exceed the cap of {cap} (RULING Q104); "
             f"landing at {short(tip)} is granted by RULING {grant}"))
         return res
-    at = short(tip) or "<tip sha>"
     res["problem"] = (
-        f"{len(trees)} review rounds (distinct reviewed trees for {branch} in the "
-        f"cross-model ledger) exceed the cap of {REVIEW_ROUND_CAP} (RULING Q104): run no "
-        f"further round; register one design question with `decision_write.py add --class "
-        f"{GRANT_CLASS} --question \"Branch {branch} at {at} had {len(trees)} review rounds, "
-        f"past the cap of {REVIEW_ROUND_CAP}. Land it?\" ...`; the RULING line must name the "
-        "same branch at sha once (RULING Q105)")
+        f"{len(trees)} review rounds (distinct reviewed trees of the work on {branch}, counted "
+        f"by lineage and patch-id) exceed the cap of {cap} (RULING Q104): run no further round; "
+        + review_rounds.design_question(branch, short(tip) or "<tip sha>", len(trees)))
     return res
 
 
@@ -967,7 +879,7 @@ def check_branch(root: Path, branch: str, worktrees: dict, gh_state: dict | None
         r["refusals"].append(cl["problem"])
     elif not cl["ok"]:
         r["refusals"].append(cl["problem"])
-    rr = r["steps"]["review_rounds"] = review_round_check(tools, wt, branch, tip)
+    rr = r["steps"]["review_rounds"] = review_round_check(tools, wt, branch, tip, main_ref)
     if not rr["ok"]:
         r["refusals"].append(rr["problem"])
     elif rr.get("grant"):

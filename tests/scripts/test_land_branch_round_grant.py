@@ -115,11 +115,10 @@ def check(tools, wt, tip=TIP):
 
 
 def refusal_text(n=4):
-    return (f"{n} review rounds (distinct reviewed trees for {BRANCH} in the cross-model "
-            f"ledger) exceed the cap of 3 (RULING Q104): run no further round; register one "
-            "design question with `decision_write.py add --class round-cap --question "
-            f"\"Branch {BRANCH} at 0ebf77fb had {n} review rounds, past the cap of 3. Land "
-            "it?\" ...`; the RULING line must name the same branch at sha once (RULING Q105)")
+    """The landing refusal: the count, then review_rounds' own design question (RULING Q105)."""
+    return (f"{n} review rounds (distinct reviewed trees of the work on {BRANCH}, counted by "
+            "lineage and patch-id) exceed the cap of 3 (RULING Q104): run no further round; "
+            + lb.review_rounds.design_question(BRANCH, "0ebf77fb", n))
 
 
 def _edit_options(asked, res):
@@ -297,7 +296,7 @@ def test_a_round_cap_question_with_a_full_sha_grants(tmp_path):
 
 def test_the_refusal_names_the_round_cap_class_command(tmp_path):
     tools, wt = build(tmp_path, resolved=False)
-    assert "decision_write.py add --class round-cap" in check(tools, wt)["problem"]
+    assert "decision_write.py add --owner org --class round-cap" in check(tools, wt)["problem"]
 
 
 def test_a_grant_whose_line_moved_still_counts(tmp_path):
@@ -320,7 +319,7 @@ def test_at_or_under_the_cap_needs_no_grant_lookup(tmp_path, monkeypatch, rounds
 
     def boom(*a, **k):
         raise AssertionError("grant looked up under the cap")
-    monkeypatch.setattr(lb, "round_cap_grant", boom, raising=False)
+    monkeypatch.setattr(lb.review_rounds, "round_cap_grant", boom)
     res = check(tools, wt)
     assert res["ok"] is True and res["rounds"] == rounds
     assert "grant" not in res and "problem" not in res

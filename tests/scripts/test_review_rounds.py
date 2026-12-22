@@ -19,6 +19,7 @@ import pytest
 TOOLS = Path(__file__).resolve().parents[2] / "tools"
 sys.path.insert(0, str(TOOLS))
 import decision_write as dw  # noqa: E402
+import land_branch as lb  # noqa: E402
 import review_rounds as rr  # noqa: E402
 
 
@@ -363,6 +364,45 @@ ONE_HOME = {"REVIEW_ROUND_CAP", "review_rounds", "round_cap_grant", "question_bi
             "GRANT_CLASS"}
 
 
-def test_codex_verify_defines_no_copy_of_the_count():
-    assert _defines(TOOLS / "codex_verify.py", ONE_HOME) == set()
-    assert "import review_rounds" in (TOOLS / "codex_verify.py").read_text(encoding="utf-8")
+@pytest.mark.parametrize("tool", ["codex_verify.py", "land_branch.py"])
+def test_a_reader_defines_no_copy_of_the_count(tool):
+    """Dispatch and landing read one count; land_branch held its own until 2026-12-21."""
+    assert _defines(TOOLS / tool, ONE_HOME) == set()
+    assert "import review_rounds" in (TOOLS / tool).read_text(encoding="utf-8")
+
+
+# ------------------------------------------------------------------- landing reads the same count
+@pytest.mark.parametrize("name,build,refused", TABLE, ids=[t[0] for t in TABLE])
+def test_landing_counts_what_dispatch_counts(tmp_path, repo, name, build, refused):
+    """The table's tip, once reviewed itself: land_branch's rounds and trees are dispatch's."""
+    rows, branch = build(repo)
+    rows.append(row(repo, branch))
+    tools = tmp_path / "main" / "tools"
+    tools.mkdir(parents=True)
+    [led] = ledger(tmp_path, rows)
+    (tools / lb.CROSS_LEDGER).write_text(led.read_text())
+    tip = sh(repo, "rev-parse", "HEAD")
+    landing = lb.review_round_check(tools, repo, branch, tip, "main")
+    dispatch = rr.cap_check([led], repo, None, branch, tip, tree(repo))
+    assert (landing["rounds"], landing["trees"]) == (dispatch["rounds"], dispatch["trees"])
+    assert landing["rounds"] == (4 if refused else 1)
+    assert landing["ok"] is dispatch["ok"] is (not refused)
+    if refused:
+        assert rr.ASK_COMMAND in landing["problem"]
+        assert f"Branch {branch} at {tip[:8]} had 4 review rounds" in landing["problem"]
+
+
+def test_landing_counts_against_the_main_it_is_given(tmp_path, repo):
+    """Landed work is what is on the main being landed onto, not a stale local `main`."""
+    rows = capped(repo)
+    commit(repo, "f.txt", "v3\n")
+    rows.append(row(repo, "feat-x"))
+    tip = sh(repo, "rev-parse", "HEAD")
+    sh(repo, "update-ref", "refs/remotes/origin/main", tip)
+    tools = tmp_path / "main" / "tools"
+    tools.mkdir(parents=True)
+    [led] = ledger(tmp_path, rows)
+    (tools / lb.CROSS_LEDGER).write_text(led.read_text())
+    assert lb.review_round_check(tools, repo, "feat-x", tip, "main")["rounds"] == 4
+    assert lb.review_round_check(tools, repo, "feat-x", tip, "origin/main")["rounds"] == 0
+    assert lb.review_round_check(tools, repo, "feat-x", tip)["rounds"] == 0   # the default
