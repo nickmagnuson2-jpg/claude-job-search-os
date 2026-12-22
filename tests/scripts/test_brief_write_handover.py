@@ -68,10 +68,9 @@ def test_handover_table_through_brief_write(bw, brief, capsys, tmp_path, setup, 
         assert ls.parse_brief(brief.read_text()).org == "proj-org-122026b"
 
 
-@t.needs_none
 def test_a_none_row_lets_the_organizer_change_go(bw, brief, capsys, tmp_path):
     t.takeover(tmp_path, ORG)
-    t.lesson(tmp_path, f"{ORG}-4c791f", t.AFTER, kind="none", text="no lesson: a 20 minute tenure, one dispatch")
+    assert t.add_none(tmp_path, t.NONE_REASON) == 0
     assert set_org(bw, capsys, brief, "proj-org-122026b")[0] == 0
 
 

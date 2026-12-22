@@ -23,9 +23,6 @@ STEM, SWARM, ORG, OTHER = "122026", "1220", "proj-org-122026", "proj-standby-122
 LAUNCH, TAKEOVER = "2026-12-20T20:00:00+00:00", "2026-12-21T02:00:00+00:00"
 BEFORE_LAUNCH, BETWEEN, AFTER = "2026-12-20T19:00:00+00:00", "2026-12-21T01:00:00+00:00", "2026-12-21T03:00:00+00:00"
 TEXT = "Guessed a time in a log entry instead of running date."
-NONE_OK = "none" in slw.KINDS
-needs_none = pytest.mark.xfail(not NONE_OK, strict=True,
-                               reason="the none kind lands after sec-gaps-tools-1220 (S1) is on main")
 
 
 def _append(path: Path, row: dict) -> None:
@@ -89,6 +86,13 @@ def s_row_short_text(r):                  takeover(r, ORG); lesson(r, f"{ORG}-4c
 def s_row_naive_time(r):                  takeover(r, ORG); lesson(r, f"{ORG}-4c791f", "2026-12-21T03:00:00")
 def s_row_other_swarm_file(r):            takeover(r, ORG); lesson(r, f"{ORG}-4c791f", AFTER, swarm="1213")
 def s_row_swarm_field_mismatch(r):      takeover(r, ORG); lesson(r, f"{ORG}-4c791f", AFTER, field_swarm="9999")
+def s_dispose_event_only(r):
+    """The org disposed another lane's lesson: a valid event under its own session, no lesson of its own."""
+    takeover(r, ORG); lesson(r, "proj-s4-abc123", AFTER)
+    out = slw.dispose(r, SWARM, 1, f"{ORG}-4c791f", "drop", "duplicate of an earlier lesson row", memory_dir=r)
+    assert out["action"] == "disposed", out
+
+
 def s_validated_kind(r):                  takeover(r, ORG); lesson(r, f"{ORG}-4c791f", AFTER, kind="validated")
 
 
@@ -103,6 +107,7 @@ TABLE = [
     (s_other_swarm_launch_ignored, True), (s_row_bad_schema, True), (s_row_short_text, True),
     (s_row_naive_time, True), (s_row_other_swarm_file, True), (s_validated_kind, False),
     (s_row_swarm_field_mismatch, True),  # Codex r1 F2
+    (s_dispose_event_only, True),        # Grok r1 F1
 ]
 
 
@@ -165,19 +170,31 @@ def test_a_linked_worktree_root_reads_the_main_checkout(tmp_path, setup, refused
 
 # ---- the none row ----------------------------------------------------------------------------
 
-@needs_none
+NONE_REASON = "no lesson: a 20 minute tenure, one dispatch"
+
+
+def add_none(root: Path, reason: str) -> int:
+    """The writer's own CLI, the command the refusal prints."""
+    return slw.main(["--root", str(root), "add", "--swarm", SWARM, "--session", f"{ORG}-4c791f",
+                     "--kind", "none", "--lesson", reason])
+
+
 def test_a_none_row_with_a_reason_lets_the_handover_go(tmp_path):
     takeover(tmp_path, ORG)
-    lesson(tmp_path, f"{ORG}-4c791f", AFTER, kind="none", text="no lesson: a 20 minute tenure, one dispatch")
+    assert check(tmp_path)
+    assert add_none(tmp_path, NONE_REASON) == 0
     assert check(tmp_path) == []
 
 
-@needs_none
 @pytest.mark.parametrize("reason", ["", "   ", "too short"])
-def test_the_writer_refuses_a_none_row_without_a_reason(tmp_path, reason):
-    row = {"at": AFTER, "swarm": SWARM, "session": f"{ORG}-4c791f", "kind": "none", "lesson": reason}
-    assert slw.validate(row)
-    assert not slw.validate({**row, "lesson": "no lesson: a 20 minute tenure"})
+def test_the_writer_refuses_a_none_row_without_a_reason(tmp_path, capsys, reason):
+    """Through cmd_add (Grok r1 F2): refused, nothing written, and the handover stays refused."""
+    takeover(tmp_path, ORG)
+    assert add_none(tmp_path, reason) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["action"] == "refused" and any(r.startswith("lesson: ") for r in out["reasons"]), out
+    assert not slw.path_for(tmp_path, SWARM).exists()
+    assert check(tmp_path)
 
 
 def test_a_none_row_with_an_empty_reason_never_counts(tmp_path):

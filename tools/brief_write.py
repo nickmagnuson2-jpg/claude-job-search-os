@@ -158,9 +158,9 @@ def set_field(text: str, name: str, value: str) -> str:
 
 def set_organizer(text: str, value: str, brief: Path) -> str:
     """set_field for the Organizer line, refused while the outgoing org (the line's current
-    value) may not hand over: open_successor.handover_problems, imported, never copied. The
-    lessons and event files are read in the checkout holding the brief. Setting the same name
-    again is no handover and is not checked."""
+    value) may not hand over: open_successor.handover_problems, imported, never copied. It
+    reads the lessons and event files in the main checkout of the checkout holding the brief.
+    Setting the same name again is no handover and is not checked."""
     new = set_field(text, "Organizer", value)
     old_org = _ls.parse_brief(text).org
     new_org = _ls.parse_brief(new).org
