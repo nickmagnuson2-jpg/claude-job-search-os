@@ -215,6 +215,12 @@ def test_the_refusal_prints_both_writer_commands_in_the_by_file_form(tmp_path):
     assert "since its takeover at 2026-12-21T02:00:00+00:00" in problems[0]
 
 
+def test_a_row_under_a_shortened_org_name_is_refused_and_the_refusal_names_the_session(tmp_path):
+    """Swarm 122026's orgs 5 and 6 keyed their rows '122026-org5-<ref>', not by their own name."""
+    takeover(tmp_path, ORG); lesson(tmp_path, "122026-org5-4c791f", AFTER)
+    assert f"under the session {ORG}-<6-hex ref>" in check(tmp_path)[0]
+
+
 def test_the_launching_org_refusal_names_the_launch(tmp_path):
     launch(tmp_path)
     assert "since its launch at 2026-12-20T20:00:00+00:00" in check(tmp_path)[0]

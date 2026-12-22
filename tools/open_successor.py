@@ -122,7 +122,7 @@ def handover_problems(root: Path, stem: str, org: str) -> list[str]:
     if mine:
         return []
     return [f"{org!r} wrote no lesson row and no none row to output/lessons-{swarm}/lessons.jsonl "
-            f"since its {source} at {start.isoformat()}; write one of:", *fix_commands(swarm, org)]
+            f"since its {source} at {start.isoformat()}, under the session {org}-<6-hex ref>; write one of:", *fix_commands(swarm, org)]
 
 
 def stem_of_dir(swarm_dir: Path) -> str | None:
