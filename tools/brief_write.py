@@ -10,6 +10,9 @@ WHAT IT DOES. Each subcommand builds a candidate brief from fields, runs brief_c
 and writes it only when the check passes:
   set-field FILE FIELD VALUE     Organizer, Standby org, Needs Nick or Org address; the line
                                  must exist exactly once. Text after the value is kept.
+                                 A new Organizer is a handover: refused while the outgoing
+                                 org wrote no lesson or none row since its takeover
+                                 (open_successor.handover_problems, swarm 122026 S4).
   add-row / replace-row FILE     a Ranked backlog row from --rank --item --moves --evidence
                                  --section. add refuses a rank already in the table; replace
                                  needs exactly one row with that rank.
@@ -62,6 +65,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from inbox_lock import ConcurrentModification, LockTimeout, atomic_update  # noqa: E402
 import launch_swarm as _ls  # noqa: E402
+import open_successor  # noqa: E402  (handover_problems: the one handover check, swarm 122026 S4)
+import swarm_events  # noqa: E402
 import vault_paths  # noqa: E402
 from launch_swarm import brief_check, review_check  # noqa: E402
 
@@ -149,6 +154,25 @@ def set_field(text: str, name: str, value: str) -> str:
     m = pat.match(lines[i])
     lines[i] = lines[i][: m.start(1)] + value + lines[i][m.end(1):]
     return "\n".join(lines)
+
+
+def set_organizer(text: str, value: str, brief: Path) -> str:
+    """set_field for the Organizer line, refused while the outgoing org (the line's current
+    value) may not hand over: open_successor.handover_problems, imported, never copied. It
+    reads the lessons and event files in the main checkout of the checkout holding the brief.
+    Setting the same name again is no handover and is not checked."""
+    new = set_field(text, "Organizer", value)
+    old_org = _ls.parse_brief(text).org
+    new_org = _ls.parse_brief(new).org
+    if old_org is None or old_org.strip() == (new_org or "").strip():
+        return new
+    # A brief outside a swarm folder has no stem; handover_problems refuses "" as no swarm stem.
+    stem = swarm_events.stem_of_brief(str(brief)) or ""
+    root = _ls.repo_root_of(brief, vault_paths.main_checkout(_ls.LEDGER_ROOT))
+    problems = open_successor.handover_problems(root, stem, old_org.strip())
+    if problems:
+        raise WriteError("handover_refused", problems[0], reasons=problems)
+    return new
 
 
 def _render_row(a) -> str:
@@ -346,7 +370,8 @@ def main(argv: list[str] | None = None) -> int:
                        help="write even when the edit voids review rows covering the current text")
     a = ap.parse_args(argv)
     edits = {
-        "set-field": lambda t: set_field(t, a.field, a.value),
+        "set-field": lambda t: (set_organizer(t, a.value, Path(a.file).resolve())
+                                if a.field == "Organizer" else set_field(t, a.field, a.value)),
         "add-row": lambda t: edit_row(t, a, replace=False),
         "replace-row": lambda t: edit_row(t, a, replace=True),
         "add-section": lambda t: edit_section(t, a, replace=False),
