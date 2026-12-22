@@ -1611,7 +1611,7 @@ TEMPLATE_DONE_2A = [
     ("docs/tools-reference.md", 18),
     ("docs/usage.md", 25),
     ("framework/templates/overnight-brief.md", 0),
-    ("framework/templates/swarm-retro.md", 15),
+    ("framework/templates/swarm-retro.md", 13),
     ("docs/maintaining.md", 8),
     ("docs/guardrails/check_todo_write_kwargs.md", 0),
     ("docs/hooks.md", 2),
@@ -1902,7 +1902,7 @@ FILES_2B = [
 # value inlined back into a rewritten line raises the count and turns its row red.
 TEMPLATE_DONE_2B = [
     (".claude/skills/act/SKILL.md", 8), (".claude/skills/analyze/SKILL.md", 5),
-    (".claude/skills/analyze-stream/SKILL.md", 0), (".claude/skills/apply/SKILL.md", 16),
+    (".claude/skills/analyze-stream/SKILL.md", 0), (".claude/skills/apply/SKILL.md", 15),
     (".claude/skills/audit-pii/SKILL.md", 25), (".claude/skills/check/SKILL.md", 0),
     (".claude/skills/checkout/SKILL.md", 17), (".claude/skills/cold-outreach/SKILL.md", 13),
     (".claude/skills/cover-letter/SKILL.md", 2), (".claude/skills/critique-plan/SKILL.md", 8),

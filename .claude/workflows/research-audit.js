@@ -13,8 +13,8 @@ export const meta = {
 // REUSABLE TEMPLATE — no personal/subject data hardcoded; supply it via `args`. args = {
 //   subject:  string   // 1-paragraph "who/what this serves" context every agent needs
 //   systems:  [{ name, currentState, angles: [string] }]   // systems to audit + research angles
-//   date:     string   // for the output filename
-//   outDir?:  string   // default output/analysis
+//   date:     string   // MMDDYY, for the output filename
+//   outDir?:  string   // a plain relative path, default output/analysis
 //   crossCutting?: { name, currentState, angles:[string] }  // optional Nth "system" spanning all
 //   reader?:  string   // who reads the final doc, for /verify's reader review (default: derived from subject)
 //   purpose?: string   // what that reader needs from it (default: decide keep / change / remove per system)
@@ -32,6 +32,12 @@ if (!SYSTEMS.length) throw new Error('research-audit: args.systems is required (
 // the run completes and writes `undefined-best-practices-audit.md` — a silent success with a
 // corrupt name, which is worse than an abort. Found by audit 2026-08-21.
 if (!cfg.date) throw new Error('research-audit: args.date is required (it lands in the output filename; fail loud).')
+// Both values also land in the shell commands of verifyPhasePrompt, so each has one accepted form.
+if (!/^\d{6}$/.test(cfg.date)) throw new Error('research-audit: args.date must be six digits, MMDDYY.')
+const OUT_DIR = cfg.outDir || 'output/analysis'
+if (!/^\w[\w.-]*(\/\w[\w.-]*)*$/.test(OUT_DIR)) {
+  throw new Error('research-audit: args.outDir must be a plain relative path (letters, digits, ".", "_", "-", "/").')
+}
 
 const ANGLES = SYSTEMS.flatMap((s) =>
   (s.angles || []).map((a, i) => ({ system: s.name, currentState: s.currentState, angle: a, idx: i })),
@@ -254,7 +260,7 @@ const sections = rawSections.filter(Boolean)
 const unsynthesized = researched.filter((_, i) => !rawSections[i]).map((s) => s.name)
 if (unsynthesized.length) log(`⚠️ Research succeeded but synthesis FAILED for: ${unsynthesized.join(', ')}`)
 
-const outPath = `${cfg.outDir || 'output/analysis'}/${cfg.date}-best-practices-audit.md`
+const outPath = `${OUT_DIR}/${cfg.date}-best-practices-audit.md`
 const sectionsText = capped(sections.join('\n\n---\n\n'), 'system sections -> final doc')
 const coverage = [
   `Angles requested: ${ANGLES.length}. Angles that returned research: ${live.length}.`,
