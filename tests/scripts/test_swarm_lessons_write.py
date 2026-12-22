@@ -654,3 +654,49 @@ def test_add_keeps_the_form_reason_when_the_form_is_bad(tmp_path):
     # well-formed disposition, so a malformed one is refused for its form, by name.
     code, out, p = run(NEW + ["--disposition", "bump", "--detail", "x"], tmp_path)
     assert code == 1 and any(r.startswith("disposition bump:") for r in out["reasons"]), out
+
+
+# --- swarm 122026 S4 (audit P5): the none kind. A none row records that a session had no lesson,
+# with its reason; it asks nobody for anything, so the writer closes it as a drop when it writes it.
+
+NONE_ROW = ["add", "--swarm", "1220", "--session", "proj-org-abc123", "--kind", "none", "--lesson"]
+
+
+@pytest.mark.parametrize("reason", ["no lesson: a 20 minute tenure, one dispatch",
+                                    "nothing new; feedback_x.md already covers the one slip"],
+                         ids=["plain", "names_a_rule"])
+def test_a_none_row_is_written_closed_and_is_never_a_fire(tmp_path, reason):
+    import learning_ledger as ll
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    (mem / "feedback_x.md").write_text(
+        "---\nname: feedback_x\nmetadata:\n  type: feedback\n  occurrences: 1\n"
+        "  reopen_at: 3\n---\nbody\n", encoding="utf-8")
+    code, out, p = run(["--memory-dir", str(mem), *NONE_ROW, reason], tmp_path)
+    assert code == 0, p.stdout + p.stderr
+    (r,) = rows(tmp_path, "1220")
+    assert r["kind"] == "none" and r["lesson"] == reason
+    assert ll.sealed_disposition(r["disposition"])["kind"] == "drop"
+    assert r["disposition"]["detail"] == reason
+    assert run(["open"], tmp_path)[0] == 0          # never blocks the next launch
+    assert run(["check"], tmp_path)[0] == 0
+    (rec,) = ll.classify_swarm_lessons(ll.read_swarm_lessons(tmp_path, mem), mem)
+    assert rec["state"] == "dropped" and rec["due"] is False
+
+
+def test_an_explicit_disposition_on_a_none_row_is_kept(tmp_path):
+    code, out, _ = run([*NONE_ROW, "no lesson: a 20 minute tenure", "--disposition", "drop",
+                        "--detail", "a reason of its own, given by the caller"], tmp_path)
+    assert code == 0, out
+    assert rows(tmp_path, "1220")[0]["disposition"]["detail"] == "a reason of its own, given by the caller"
+
+
+def test_a_detail_without_a_disposition_is_still_refused_on_a_none_row(tmp_path):
+    code, out, _ = run([*NONE_ROW, "no lesson: a 20 minute tenure", "--detail", "a stray detail value"],
+                       tmp_path)
+    assert code == 1 and any("disposition" in r for r in out["reasons"]), out
+
+
+def test_only_a_none_row_is_closed_by_the_writer(tmp_path):
+    assert run(NEW, tmp_path)[0] == 0
+    assert "disposition" not in rows(tmp_path, "1202")[0]

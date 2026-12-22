@@ -2387,3 +2387,138 @@ def test_partc_callers_import_moved_names_from_outside_text(path, names):
             by_module.setdefault(node.module, set()).update(a.name for a in node.names)
     assert names <= by_module.get("outside_text", set())
     assert not names & by_module.get("gmail_fetch", set())
+
+
+# ------------------------------------------------------------------ render_command (swarm 122026 S5)
+# The one way a tool prints a command for a session to copy and run (sec-gaps-1220 port, S5).
+# One row per spelling of the outside-text class. Each value must come back as exactly one
+# literal word: to the oracle tools/shell_tokens.py (words match, no substitution found) and
+# to a real bash and zsh (a stub prints its argv; no file named PWN appears).
+
+RC_HOSTILE = [
+    ("command substitution", "a$(touch PWN)"),
+    ("backtick", "a" + chr(96) + "touch PWN" + chr(96)),
+    ("semicolon", "a;touch PWN"),
+    ("ampersand", "a&touch PWN"),
+    ("and-list", "a&&touch PWN"),
+    ("pipe", "a|touch PWN"),
+    ("newline", "a\ntouch PWN"),
+    ("parameter expansion", "$HOME"),
+    ("brace parameter", "${HOME}x"),
+    ("single quote", "it's $(touch PWN)"),
+    ("double quote", 'say "$(touch PWN)"'),
+    ("space", "two words"),
+    ("empty", ""),
+    ("glob", "*"),
+    ("tilde", "~"),
+    ("redirect", "a>PWN"),
+    ("history bang", "a!b"),
+    ("process substitution", "<(touch PWN)"),
+    ("unicode", "caf\u00e9 $(touch PWN)"),
+]
+RC_SHELLS = [s for s in ("bash", "zsh") if shutil.which(s)]
+RC_SHELL_FLAGS = {"bash": ["--norc", "--noprofile", "-c"], "zsh": ["-f", "-c"]}
+
+
+@pytest.fixture
+def argv_stub(tmp_path):
+    stub = tmp_path / "bin" / "stub"
+    stub.parent.mkdir()
+    stub.write_text("#!" + sys.executable + "\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n")
+    stub.chmod(0o755)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    return stub, run_dir
+
+
+def _rc_run(shell, line, cwd):
+    p = subprocess.run([shell, *RC_SHELL_FLAGS[shell], line], cwd=cwd, capture_output=True,
+                       text=True, timeout=30)
+    assert p.returncode == 0, (shell, line, p.stderr)
+    return json.loads(p.stdout)
+
+
+def test_both_shells_are_present():
+    """The shell rows below are parametrized over the shells found; with none, they would
+    collect nothing and pass. The owner's Mac has both."""
+    assert RC_SHELLS == ["bash", "zsh"]
+
+
+@pytest.mark.parametrize("shell", RC_SHELLS)
+@pytest.mark.parametrize("name,value", RC_HOSTILE, ids=[r[0] for r in RC_HOSTILE])
+def test_render_command_value_is_one_inert_word_in_each_shell(shell, name, value, argv_stub):
+    stub, run_dir = argv_stub
+    line = outside_text.render_command([str(stub), "x", value])
+    assert _rc_run(shell, line, run_dir) == ["x", value]
+    assert list(run_dir.iterdir()) == [], (shell, name, line)
+
+
+@pytest.mark.parametrize("name,value", RC_HOSTILE, ids=[r[0] for r in RC_HOSTILE])
+def test_render_command_value_is_one_literal_word_to_the_oracle(name, value):
+    line = outside_text.render_command(["stub", "x", value])
+    cmds = shell_tokens.simple_commands(line)
+    assert len(cmds) == 1, (name, line)
+    assert cmds[0].words == ["stub", "x", value]
+    assert cmds[0].subs == []
+
+
+def test_a_raw_part_prints_as_written_and_a_plain_part_never_does():
+    R = outside_text.Raw
+    assert outside_text.render_command(["a", R("&&"), "b"]) == "a && b"
+    assert outside_text.render_command([R("<pct>")]) == "<pct>"
+    assert outside_text.render_command(["<pct>"]) == "'<pct>'"
+    assert outside_text.render_command(["&&"]) == "'&&'"
+
+
+def test_a_non_str_part_is_quoted_by_its_text():
+    assert outside_text.render_command([Path("a b"), 3]) == "'a b' 3"
+    # a str subclass that is not Raw is still outside text
+    class Name(str):
+        pass
+    assert outside_text.render_command([Name("a;b")]) == "'a;b'"
+
+
+@pytest.mark.parametrize("value", ["EOF", "PY", "a$(touch PWN)", "it's", ""])
+def test_a_quoted_part_is_always_single_quoted(value):
+    """A heredoc delimiter must be printed quoted even when it is a safe word (quoting is what
+    turns expansion off), so Quoted forces the quoted form shlex.quote gives an unsafe word."""
+    out = outside_text.render_command([outside_text.Quoted(value)])
+    assert out.startswith("'") and out.endswith("'")
+    assert shlex.split(out) == [value]
+
+
+@pytest.mark.parametrize("shell", RC_SHELLS)
+@pytest.mark.parametrize("name,value", RC_HOSTILE, ids=[r[0] for r in RC_HOSTILE])
+def test_a_quoted_part_is_one_inert_word_in_each_shell(shell, name, value, argv_stub):
+    stub, run_dir = argv_stub
+    line = outside_text.render_command([str(stub), "x", outside_text.Quoted(value)])
+    assert _rc_run(shell, line, run_dir) == ["x", value]
+    assert list(run_dir.iterdir()) == []
+
+
+# A value that starts with a dash is an option to the program however it is quoted (S1 corpus,
+# 7c866819; REPORT.md:92). After the first part render_command refuses it; the first part is
+# the program word; a tool's own option names pass as Raw.
+RC_DASH = [("long option", "--help"), ("short option", "-x"), ("bare dash", "-"),
+           ("end of options", "--"), ("option with value", "--upload-pack=touch PWN"),
+           ("dash then substitution", "-$(touch PWN)")]
+
+
+@pytest.mark.parametrize("name,value", RC_DASH, ids=[r[0] for r in RC_DASH])
+@pytest.mark.parametrize("wrap", [str, outside_text.Quoted], ids=["plain", "quoted"])
+def test_a_dash_value_after_the_first_part_is_refused(name, value, wrap):
+    with pytest.raises(ValueError, match="starts with '-'"):
+        outside_text.render_command(["git", "push", wrap(value)])
+
+
+@pytest.mark.parametrize("name,value", RC_DASH, ids=[r[0] for r in RC_DASH])
+def test_a_dash_value_in_the_first_part_is_one_word(name, value):
+    line = outside_text.render_command([value])
+    cmds = shell_tokens.simple_commands(line)
+    assert len(cmds) == 1 and cmds[0].words == [value] and cmds[0].subs == []
+
+
+def test_a_raw_option_name_is_not_refused():
+    R = outside_text.Raw
+    assert outside_text.render_command(["git", R("--"), "a b"]) == "git -- 'a b'"
+    assert outside_text.render_command(["x", R("--kind"), "m"]) == "x --kind m"

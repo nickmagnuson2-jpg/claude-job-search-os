@@ -14,7 +14,8 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = REPO_ROOT / "tools" / "check_network_git.py"
+# STAGED_HOOKS_DIR runs these tests against a staged copy before install (rule 5).
+SCRIPT = Path(__import__("os").environ.get("STAGED_HOOKS_DIR") or REPO_ROOT / "tools") / "check_network_git.py"
 
 
 # Hermetic by default: the hook reads the user's gitignored data/hook-config.json, so every
@@ -487,3 +488,49 @@ def test_a_linked_worktree_reads_the_main_checkouts_config(tmp_path):
                        input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "git pull"}}),
                        capture_output=True, text=True, timeout=30, env=env)
     assert r.returncode == 2 and "PLANTED-REASON" in r.stderr, r.stderr
+
+
+# --- swarm 122026 S5: the blocked command is shown as one inert word -------------------------
+# The hook repeats the command with its quotes removed (`git fetch origin 'a$(touch X)'` comes
+# back as `git fetch origin a$(touch X)`), inside backticks a session may copy. It is printed
+# through outside_text.render_command, so the shown text is one literal word (ORG ruling
+# 2026-12-20 16:49: a command shown in backticks counts as printed).
+import re as _re  # noqa: E402
+import shutil as _shutil  # noqa: E402
+
+sys.path.insert(0, str(REPO_ROOT / "tools"))
+import shell_tokens as _st  # noqa: E402
+
+_SHOWN = [
+    ("network, command substitution", "git fetch origin 'a$(touch PWN)'", "network git"),
+    ("network, backtick", "git pull origin 'a" + chr(96) + "touch PWN" + chr(96) + "'",
+     "network git"),
+    ("network, semicolon", "git push origin 'a;touch PWN'", "network git"),
+    ("stash, command substitution", "git stash push -m 'a$(touch PWN)'", "git stash"),
+    ("stash, pipe", "git stash push -m 'a|touch PWN'", "git stash"),
+]
+
+
+def _shown(err: str) -> str:
+    m = _re.search(r"from a Claude Bash call: `(.*)`\.\n\n", err, _re.S)
+    assert m, err
+    return m.group(1)
+
+
+@pytest.mark.parametrize("cmd,label", [(c, l) for _, c, l in _SHOWN], ids=[n for n, _, _ in _SHOWN])
+def test_the_shown_command_is_one_literal_word_to_the_oracle(cmd, label):
+    code, err = _run(cmd)
+    assert code == 2 and label in err, err
+    cmds = _st.simple_commands(_shown(err))
+    assert len(cmds) == 1 and len(cmds[0].words) == 1 and cmds[0].subs == [], _shown(err)
+
+
+@pytest.mark.parametrize("shell", [s for s in ("bash", "zsh") if _shutil.which(s)])
+@pytest.mark.parametrize("cmd,label", [(c, l) for _, c, l in _SHOWN], ids=[n for n, _, _ in _SHOWN])
+def test_the_shown_command_runs_nothing_when_copied(cmd, label, shell, tmp_path):
+    code, err = _run(cmd)
+    assert code == 2, err
+    flags = {"bash": ["--norc", "--noprofile", "-c"], "zsh": ["-f", "-c"]}[shell]
+    subprocess.run([shell, *flags, "printf '%s' " + _shown(err)], cwd=tmp_path,
+                   capture_output=True, text=True, timeout=30)
+    assert list(tmp_path.iterdir()) == []

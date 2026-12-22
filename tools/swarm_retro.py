@@ -746,6 +746,11 @@ def _today() -> date:
 
 
 LATE_CUTOFF_HOUR = 12   # before noon, yesterday's stem is still the night's swarm
+SWARM_MAX_HOURS = 48
+"""How long after its FIRST launch row a swarm still counts as running, so it is excused from its
+own retro at reopen (RULING Q368 a, 2026-12-21). 48 h is the owner's "48 h scope" for a swarm
+(ruling of 2026-12-20 15:26). Measured from the first row, not the last: every reopen writes a
+newer row, and a bound on the last would never expire."""
 
 
 def swarm_id(key: tuple) -> str:
@@ -795,14 +800,32 @@ def launched(root: Path) -> set:
     return {k for k in (parse_stem(r.get("stem")) for r in read_launches(root)) if k}
 
 
-def last_launch(root: Path, key: tuple) -> datetime | None:
-    """The time of the swarm's newest launch event: `at` for source launch, `at_source` for
-    backfill, so backfilled history is dated by its transcript."""
+def _launch_times(root: Path, key: tuple) -> list:
+    """The times of the swarm's launch events: `at` for source launch, `at_source` for backfill,
+    so backfilled history is dated by its transcript."""
     import swarm_events
     times = [record_time(swarm_events.launch_time(r)) for r in swarm_events.read(root, "launch")
              if parse_stem(r.get("stem")) == key]
-    times = [t for t in times if t is not None]
+    return [t for t in times if t is not None]
+
+
+def last_launch(root: Path, key: tuple) -> datetime | None:
+    """The time of the swarm's newest launch event."""
+    times = _launch_times(root, key)
     return max(times) if times else None
+
+
+def first_launch(root: Path, key: tuple) -> datetime | None:
+    """The time of the swarm's oldest launch event."""
+    times = _launch_times(root, key)
+    return min(times) if times else None
+
+
+def launched_within_window(key: tuple, root: Path, now: datetime) -> bool:
+    """True while the swarm has a launch event and `now` is before its first launch plus
+    SWARM_MAX_HOURS. A naive `now` is read as local time, as _now gives it."""
+    first = first_launch(root, key)
+    return first is not None and now.astimezone() < first + timedelta(hours=SWARM_MAX_HOURS)
 
 
 def retro_path(root: Path, key: tuple, folders: list = ()) -> Path | None:
@@ -1118,7 +1141,8 @@ def gate_problems(stem: str | None, root: Path, memory_dir: Path | None = None,
     """Every reason a swarm named swarm-<stem> may not start now; [] lets it start.
 
     The stem must be a real date: today, or yesterday before LATE_CUTOFF_HOUR local (a swarm runs
-    past midnight). Only that swarm's own retro is excused; every other swarm since
+    past midnight), or a stem whose swarm is launched and inside its window (launched_within_window,
+    RULING Q368 a). Only that swarm's own retro is excused; every other swarm since
     RETRO_REQUIRED_FROM must have one, whatever date it carries (red team P0 1: older, impossible
     or reused names). stem None (an undated brief) excuses nothing. name_rule False (brief_check,
     which also validates old briefs): a stale stem excuses nothing but is not itself a problem."""
@@ -1137,7 +1161,8 @@ def gate_problems(stem: str | None, root: Path, memory_dir: Path | None = None,
             if name_rule:
                 probs.append(f"swarm name carries {key[0]}; a swarm started now is named with "
                              f"today's date ({today:%m%d%y})")
-            key = None
+            if not launched_within_window(key, root, now):
+                key = None
     for sid, ps in due(root, memory_dir, key, today).items():
         probs.append(f"swarm {sid} has no passing retro ({len(ps)} problem(s); first: {ps[0]}). Run "
                      + render_command(["PYTHONIOENCODING=utf-8", "python3", "tools/swarm_retro.py",
@@ -1154,7 +1179,7 @@ def launch_problems(key: tuple | None, root: Path, memory_dir: Path | None = Non
                     now: datetime | None = None) -> list:
     """For launch_swarm.brief_check: gate_problems without the lesson part (brief_check runs
     lesson_problems itself). A brief folder that is undated, or dated other than today (or
-    yesterday before noon), excuses no swarm."""
+    yesterday before noon) and not launched inside its window, excuses no swarm."""
     return gate_problems(stem_of(key) if key else None, root, memory_dir, now, lessons=False,
                         name_rule=False)
 

@@ -60,8 +60,9 @@ block, so that text has one copy.
 THE RETRO CHECK (2026-12-04). Every earlier swarm since swarm_retro.RETRO_REQUIRED_FROM must
 have an output/swarm-MMDDYY[x]/RETRO.md that passes `tools/swarm_retro.py check`
 (framework/templates/swarm-retro.md is its shape). retro_problems() calls
-swarm_retro.launch_problems; only a brief dated today (or yesterday before noon) excuses its own
-swarm, so an old or impossible folder name excuses nothing.
+swarm_retro.launch_problems; only a brief dated today (or yesterday before noon), or one whose
+swarm is launched and inside swarm_retro.SWARM_MAX_HOURS of its first launch (a reopen, RULING
+Q368 a), excuses its own swarm, so an old or impossible folder name excuses nothing.
 
 THE UNOWNED SECURITY CHECK (swarm 121326 S9). An open to-do whose task names SECURITY P0, or
 whose task or notes name the next overnight batch, refuses the launch unless a section of this

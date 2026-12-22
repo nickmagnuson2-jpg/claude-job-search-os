@@ -215,7 +215,22 @@ def test_set_field_sets_the_path_brief_check_parses(bw, brief, capsys):
     assert ls.parse_brief(brief.read_text()).needs_owner == "output/overnight-010126/NEEDS-OWNER-2.md"
 
 
-def test_set_field_organizer_is_checked_against_its_own_value(bw, brief, capsys):
+def outgoing_org_wrote_a_lesson(root: Path, org: str = "proj-org") -> None:
+    """A launch row for the fixture's swarm and one lesson row by its org after it, so a new
+    Organizer passes open_successor.handover_problems (swarm 122026 S4); the refusals are
+    tested in test_brief_write_handover.py."""
+    ev = root / "output" / "swarm-events.jsonl"
+    ev.write_text(json.dumps({"kind": "launch", "at": "2026-01-01T00:00:00+00:00", "stem": "010126",
+                              "section": "S1", "session": "x", "prompt_sha": "0" * 64,
+                              "source": "launch"}) + "\n")
+    f = root / "output" / "lessons-0101" / "lessons.jsonl"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"at": "2026-01-01T01:00:00+00:00", "swarm": "0101", "session": org,
+                             "kind": "validated", "lesson": "a lesson row before the handover"}) + "\n")
+
+
+def test_set_field_organizer_is_checked_against_its_own_value(bw, brief, capsys, tmp_path):
+    outgoing_org_wrote_a_lesson(tmp_path)
     code, out = call(bw, capsys, "set-field", brief, "Organizer", "proj-org-2")
     assert code == 0, out
     assert ls.parse_brief(brief.read_text()).org == "proj-org-2"
@@ -487,7 +502,8 @@ def test_a_carriage_return_is_refused(bw, brief, capsys):
     assert out["code"] == "bad_value"
 
 
-def test_values_are_stripped(bw, brief, capsys):
+def test_values_are_stripped(bw, brief, capsys, tmp_path):
+    outgoing_org_wrote_a_lesson(tmp_path)
     code, out = call(bw, capsys, "add-row", brief, "--rank", " 2 ", "--item", "  padded  ",
                      "--moves", " speed ", "--evidence", " e ", "--section", " S1 ")
     assert code == 0, out
