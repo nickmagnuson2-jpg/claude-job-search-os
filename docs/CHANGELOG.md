@@ -2440,14 +2440,10 @@ Also: `backup-data.sh` now backs up the newly-private config files, and derives 
 
 ---
 
-## 2026-03-04 — Opportunity evaluation generators
+## 2026-03-04 — Private local files
 
 ### Added
-- A private side-business analysis script — financial model generator for an acquisition thesis with computed economics (not hardcoded); COGS reconciled to 10–18% EBITDA industry benchmarks.
-- A private side-business analysis script — investor pitch deck generator for the acquisition thesis.
-- A private financial-model generator script (original pattern; gitignored).
-- A private investor-pitch-deck generator script (gitignored).
-- **`framework/opportunity-evaluation-playbook.md`** — end-to-end process for evaluating acquisition/investment/business opportunities, from initial research through financial model and pitch deck. Gitignored (private financial analysis).
+- Private local scripts and one private framework doc (gitignored).
 
 ---
 

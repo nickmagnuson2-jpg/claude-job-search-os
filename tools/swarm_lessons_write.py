@@ -21,7 +21,10 @@ Lessons of a swarm dated 2026-12-02 or later must be disposed before the next la
   (learning_ledger.requires_disposition; launch_swarm refuses otherwise). Older swarms' rows are
   exempt by their swarm id, not by the field being absent (org note 2199.F12).
   - swarm: the folder suffix, e.g. 1129b for output/lessons-1129b/
-  - kind: mistake | validated | friction (the three kinds the 11-28 extractors tagged)
+  - kind: mistake | validated | friction (the three kinds the 11-28 extractors tagged), or
+    none: the session had no lesson, and --lesson carries the reason. An organizer hands over on
+    a lesson row or a none row (open_successor.handover_problems, swarm 122026 S4). add closes a
+    none row as a drop with that reason, so it never waits for a disposition or counts as a fire.
   - rule: a rule file the lesson is a fire of (feedback_x.md). Naming one makes the lesson an
     exact match for learning_ledger.exact_rule_match, and so a planned bump in
     `memory_write.py bump-from-lessons`, if the file exists in the live tier.
@@ -55,7 +58,10 @@ import learning_ledger as ll  # noqa: E402  the disposition vocabulary and seal:
 from vault_paths import main_checkout  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-KINDS = ("mistake", "validated", "friction")
+KIND_NONE = "none"   # the session had no lesson; its reason is the lesson text
+KINDS = ("mistake", "validated", "friction", KIND_NONE)
+# The one disposition whose closure contract is a reason: how add closes a none row.
+NONE_CLOSE = next(k for k, c in ll.CLOSE_CONTRACTS["swarm-lessons"].items() if c == "reason")
 SWARM_RE = re.compile(r"^\d{4}[a-z]?$")
 RULE_RE = re.compile(r"^(?:feedback|reference|project|user)_[a-z0-9_]+\.md$")
 MIN_LESSON = 12
@@ -217,6 +223,8 @@ def cmd_add(a, root: Path) -> int:
         if v and v.strip():
             row[k] = v.strip()
     reasons = validate(row)
+    if a.kind == KIND_NONE and not (a.disposition or a.detail):
+        a.disposition, a.detail = NONE_CLOSE, row["lesson"]
     if a.disposition or a.detail:
         bad = ll.disposition_defects(a.disposition or "", a.detail or "")
         if not bad:     # the closure contract, as dispose runs it (Grok 2576.F1)

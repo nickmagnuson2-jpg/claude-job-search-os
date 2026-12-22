@@ -50,7 +50,6 @@ import shell_tokens  # noqa: E402
 
 # The items that close each open path. A strict mark names one of these.
 FIX_TOOLS = "sec-gaps-tools-1220 (S1 port of sec-gaps-1220; REPORT.md section 1 paths S1, S2, S4)"
-FIX_GUARD = "sec-guard-1220 (S5 guard lane; render_command and the three hooks)"
 FIX_P3 = "P3, check_file_form_path argument refusal (data/workstreams/hooks.md:683, deferred)"
 FIX_DOCS = "next item: docs/CHANGELOG.md todo_write rotate blank to the by-file form (S1 report)"
 
@@ -124,6 +123,25 @@ def oracle_problems(line: str, value: str, benign_line: str | None = None) -> li
             after_option = prev is not None and prev.startswith("-") and prev != "--"
             if "--" not in before and not after_option:
                 probs.append("a value starting with '-' sits where an option is read")
+    return probs
+
+
+def heredoc_problems(line: str, value: str, benign_line: str | None = None) -> list[str]:
+    """oracle_problems for a value printed as a heredoc delimiter, which is no word of a command.
+    shell_tokens.read refuses a delimiter holding `$` or a backtick, quoted or not, so this asks
+    the same module's tokenize and simple_commands: one command, no substitution, and one
+    heredoc, quoted, whose delimiter is the whole value."""
+    cmds = shell_tokens.simple_commands(line)
+    docs = [t for t in shell_tokens.tokenize(line) if t.kind == "heredoc"]
+    probs = []
+    if len(cmds) != 1:
+        probs.append(f"{len(cmds)} commands, not 1")
+    if any(c.subs for c in cmds):
+        probs.append("a substitution runs")
+    if len(docs) != 1 or not docs[0].quoted:
+        probs.append("not one quoted heredoc")
+    if [d.target for c in cmds for d in c.redirections if d.op == "<<"] != [value]:
+        probs.append("the delimiter is not the whole value")
     return probs
 
 
@@ -206,6 +224,20 @@ def test_dash_value_after_double_dash_or_option_is_accepted():
     assert oracle_problems("git push origin -- --force", "--force", "git push origin -- b") == []
     assert oracle_problems("tool.py --name --force", "--force", "tool.py --name b") == []
     assert oracle_problems("git push origin --force", "--force", "git push origin b")
+
+
+@pytest.mark.parametrize("line,value,ok", [
+    ("cat <<'a$(x)' > o\nb\na$(x)\n", "a$(x)", True),
+    ("cat <<a$(x) > o\nb\na$(x)\n", "a$(x)", False),              # expansion on
+    ("cat <<a > o\nb $(x)\na\n", "a", False),                     # unquoted, body runs
+    ("cat <<'a' > o\nb\na\n", "a;x", False),                      # value cut short
+    ("cat <<'a' > o; x\nb\na\n", "a", False),                     # a second command
+    ("cat a > o", "a", False),                                    # no heredoc
+    ("cat <<a > o\nb\na\n", "a", False),                          # only the quoting is missing
+    ("cat <<'a' $(x) > o\nb\na\n", "a", False),                   # only a substitution
+])
+def test_heredoc_oracle(line, value, ok):
+    assert (heredoc_problems(line, value) == []) is ok
 
 
 # --------------------------------------------------------------------------------------------
@@ -705,13 +737,21 @@ def produce_check_heavy_grant(value, tmp):
     err = _hook("check_heavy_grant.py", "PYTHONIOENCODING=utf-8 python3 tools/mutation_check.py "
                 "tools/x.py", target, {"JOBSEARCH_LOCK_DIR": str(lock)})
     i = err.index("heavy_grant.py grant")
-    return err[err.rfind("\n", 0, i) + 1:err.index("--by <org>", i) + len("--by <org>")].strip()
+    return err[err.rfind("\n", 0, i) + 1:err.index("\nThen run the same command again", i)].strip()
+
+
+DELIMITER_CUT = "the shell ends the unquoted delimiter before the value does"
 
 
 def produce_check_heredoc_quoting(value, tmp):
-    err = _hook("check_heredoc_quoting.py", f"cat <<{value} > out.txt\nsee `tools/x.py`\n{value}\n", tmp)
+    """The printed `<<'DELIM'` used as a session would use it: with a body and its terminator."""
+    command = f"cat <<{value} > out.txt\nsee `tools/x.py`\n{value}\n"
+    first = shell_tokens.simple_commands(command)[0]
+    if [d.target for d in first.redirections if d.op == "<<"] != [value]:
+        raise RuntimeError(DELIMITER_CUT)
+    err = _hook("check_heredoc_quoting.py", command, tmp)
     line = next(ln for ln in err.splitlines() if "# expansion OFF" in ln)
-    return "cat " + line.strip().split("      #")[0] + " > out.txt"
+    return "cat " + line.strip().split("      #")[0] + f" > out.txt\nbody\n{value}\n"
 
 
 def _sq(value):
@@ -719,9 +759,9 @@ def _sq(value):
 
 
 def _quoted_cmd(err):
-    """The blocked command the hook quotes between backticks after 'BLOCKED: ...: '."""
-    i = err.index("BLOCKED:")
-    i = err.index(": `", i) + 3
+    """The blocked command the hook quotes between backticks after 'from a Claude Bash call: '."""
+    label = "from a Claude Bash call: `"
+    i = err.index(label, err.index("BLOCKED:")) + len(label)
     return err[i:err.index("`.\n", i)]
 
 
@@ -733,7 +773,7 @@ def produce_check_network_git_stash(value, tmp):
     return _quoted_cmd(_hook("check_network_git.py", f"git stash push -m {_sq(value)}", tmp))
 
 
-# (id, producer, adapter, fix item). ff_main_command's real caller passes a git sha; the row
+# (id, producer, adapter, fix item; None once the fix is in this tree). ff_main_command's real caller passes a git sha; the row
 # calls the function directly because it is the printing helper other callers may reuse.
 EMITTERS = [
     ("land_branch_push_branch", produce_land_branch_push_branch, branch_safe, FIX_TOOLS),
@@ -753,10 +793,10 @@ EMITTERS = [
     ("launch_swarm_since", _launch("since"), _same, FIX_TOOLS),
     ("nightly_run_org", produce_nightly_run_org, _same, FIX_TOOLS),
     ("nightly_run_brief", produce_nightly_run_brief, name_safe, FIX_TOOLS),
-    ("check_heavy_grant", produce_check_heavy_grant, name_safe, FIX_GUARD),
-    ("check_heredoc_quoting", produce_check_heredoc_quoting, _same, FIX_GUARD),
-    ("check_network_git", produce_check_network_git, _same, FIX_GUARD),
-    ("check_network_git_stash", produce_check_network_git_stash, _same, FIX_GUARD),
+    ("check_heavy_grant", produce_check_heavy_grant, name_safe, None),
+    ("check_heredoc_quoting", produce_check_heredoc_quoting, _same, None),
+    ("check_network_git", produce_check_network_git, _same, None),
+    ("check_network_git_stash", produce_check_network_git_stash, _same, None),
 ]
 EMITTER_BY_ID = {e[0]: e for e in EMITTERS}
 
@@ -776,7 +816,8 @@ def emitter_outcome(eid: str, sid: str, tmp: Path) -> tuple[str, str]:
     finally:
         os.environ.clear()
         os.environ.update(saved)
-    probs = oracle_problems(line, value, benign)
+    judge = heredoc_problems if eid == "check_heredoc_quoting" else oracle_problems
+    probs = judge(line, value, benign)
     ran = live_runs(line, tmp) if MARK in value else []
     if probs or ran:
         return "unsafe", f"{line!r}: {probs} ran in {ran}"
@@ -808,6 +849,9 @@ UNREACHED = {
     ('concurrent_commit_guard', 'double_quote'): 'git diff --numstat quotes the path, so it does not qualify and no command is printed',
     ('check_heredoc_quoting', 'single_quote'): 'a quote in the delimiter makes the heredoc quoted, so the hook does not block',
     ('check_heredoc_quoting', 'double_quote'): 'a quote in the delimiter makes the heredoc quoted, so the hook does not block',
+    **{('check_heredoc_quoting', s): 'an unquoted delimiter ends at a blank or an operator, so the hook never holds the value'
+       for s in ('semicolon', 'ampersand', 'and_list', 'or_list', 'pipe', 'newline', 'heredoc', 'redirect', 'space')},
+    ('check_heredoc_quoting', 'dash'): '`<<-` is an operator, so the delimiter loses its first dash',
 }
 
 
@@ -817,7 +861,7 @@ def _b_rows():
         for sid, _v in SHAPES:
             if (eid, sid) in UNREACHED:
                 continue
-            open_ = sid not in SAFE_ON_MAIN.get(eid, [])
+            open_ = fix is not None and sid not in SAFE_ON_MAIN.get(eid, [])
             marks = (pytest.mark.xfail(strict=True, reason=fix),) if open_ else ()
             rows.append(pytest.param(eid, sid, id=f"{eid}-{sid}", marks=marks))
     return rows
@@ -831,7 +875,15 @@ def test_emitter_prints_the_value_as_one_inert_word(eid, sid, tmp_path):
 
 @pytest.mark.parametrize("eid,sid", sorted(UNREACHED), ids=[f"{e}-{s}" for e, s in sorted(UNREACHED)])
 def test_unreached_value_still_does_not_reach_the_line(eid, sid, tmp_path):
-    assert emitter_outcome(eid, sid, tmp_path)[0] == "unreached", UNREACHED[(eid, sid)]
+    outcome, detail = emitter_outcome(eid, sid, tmp_path)
+    assert outcome == "unreached", UNREACHED[(eid, sid)]
+    if eid == "check_heredoc_quoting" and sid not in ("single_quote", "double_quote"):
+        assert detail == f"RuntimeError: {DELIMITER_CUT}"     # not some other error
+
+
+def test_the_heavy_grant_row_reads_the_line_to_its_last_word(tmp_path):
+    cmd = shell_tokens.simple_commands(produce_check_heavy_grant(BENIGN, tmp_path))
+    assert len(cmd) == 1 and cmd[0].words[-2:] == ["--by", "<org>"]
 
 
 def test_swarm_retro_swarm_id_cannot_carry_a_value(tmp_path):

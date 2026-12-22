@@ -57,6 +57,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hook_runtime import read_payload  # noqa: E402
 from shell_tokens import simple_commands, tokenize  # noqa: E402
+from outside_text import Quoted, render_command  # noqa: E402
 from check_public_pii import (  # noqa: E402
     command_assignments, scripts_run_by)
 
@@ -133,7 +134,8 @@ def main() -> int:
     if not bad:
         return 0
 
-    names = ", ".join(f"<<{d}" for d in dict.fromkeys(bad))
+    names = ", ".join("<<" + render_command([d]) for d in dict.fromkeys(bad))
+    fix = "<<" + render_command([Quoted(bad[0])])   # quoted always: that turns expansion off
     print(
         f"BLOCKED: unquoted heredoc ({names}) whose body contains a backtick.\n\n"
         "An unquoted delimiter turns on shell expansion for the WHOLE document, so every\n"
@@ -142,7 +144,7 @@ def main() -> int:
         "those identifiers. Grepping for an empty backtick PAIR does NOT find it: the\n"
         "substitution leaves nothing at all.\n\n"
         "Fix: quote the delimiter.\n"
-        f"    <<\x27{bad[0]}\x27      # expansion OFF, content written literally\n\n"
+        f"    {fix}      # expansion OFF, content written literally\n\n"
         "If you left it bare to interpolate a variable, pass it as an argument instead:\n"
         "    python3 - \"$MY_PATH\" <<\x27PY\x27\n"
         "    import sys; p = sys.argv[1]\n"

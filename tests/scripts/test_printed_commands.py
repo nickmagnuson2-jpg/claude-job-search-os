@@ -56,9 +56,7 @@ ALLOW_PRINTED = {
     "tools/check_bare_python.py": {"<script>": "a script name in tools/"},
     "tools/check_eic_review.py": {"<capture-id>": "a generated id", "<gmail id>": "a generated id"},
     "tools/check_heavy_grant.py": {
-        "{kind}": "a fixed choice", "<kind>": "a fixed choice", "{top}": "a worktree path we made",
-        "<path>": "a worktree path we made", "<pct>": "a number", "<n>": "a number",
-        "<org>": "a session name"},
+        "<kind>": "a fixed choice", "<path>": "a worktree path we made"},
     "tools/check_lessons_write.py": {"<value>": "a fixed choice (Yes, No, Partial)"},
     "tools/check_memory_frontmatter_write.py": {
         "<file>": "a memory file name we chose", "{path.name}": "a memory file name we chose"},
