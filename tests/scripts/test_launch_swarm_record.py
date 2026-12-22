@@ -268,3 +268,75 @@ def test_a_launch_from_a_worktree_of_a_brief_in_the_main_checkout_records_it_rel
     for key in ("prompt_path", "brief_path"):
         assert not Path(row[key]).is_absolute() and row[key].startswith("output/overnight-010126/prompts/")
         assert (main / row[key]).is_file()
+
+
+# ---- the swarm's end time (brief 122026 S2): one run-level line, written on every launch row
+
+END = "2026-12-22T16:00-08:00"
+
+
+def _with_head_line(text: str, line: str) -> str:
+    """`line` above the first heading of the brief, where the run-level lines sit."""
+    head, sep, rest = text.partition("\n## ")
+    assert sep
+    return head.rstrip("\n") + "\n" + line + "\n" + sep + rest
+
+
+@pytest.mark.parametrize("line", [f"Ends at: {END}", f"Ends at:  {END}  ", f"Ends at: `{END}`"])
+def test_the_briefs_end_is_written_on_every_launch_row(tmp_path, line):
+    d = _folder(tmp_path, "overnight-010126")
+    p = T.write_brief(d, _with_head_line(_two_sections(T.filled_template()), line))
+    assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)]) == 0
+    assert [r["ends_at"] for r in swarm_events.read(tmp_path, "launch")] == [END, END]
+    # The reader the review and mutation tools use sees it, for each section's branch.
+    after = swarm_events.parse_end("2026-12-22T16:00:01-08:00")
+    for b in ("events-x", "events-y"):
+        assert swarm_events.ended(tmp_path, b, now=after)["ends_at"] == END
+        assert swarm_events.ended(tmp_path, b, now=swarm_events.parse_end("2026-12-22T15:59-08:00")) is None
+
+
+def test_a_brief_with_no_end_launches_with_a_warning_and_no_field(tmp_path, capsys):
+    d = _folder(tmp_path, "overnight-010126")
+    p = T.write_brief(d, T.filled_template())
+    assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)]) == 0
+    assert "ends_at" not in swarm_events.read(tmp_path, "launch")[0]
+    assert "WARNING: the brief has no 'Ends at: " in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("line,why", [
+    ("Ends at:", "is not an ISO 8601 time"),
+    ("Ends at: Tue 2026-12-22 16:00 PST", "is not an ISO 8601 time"),
+    ("Ends at: 2026-12-22T16:00", "has no UTC offset"),
+    (f"Ends at: {END}\nEnds at: 2026-12-23T16:00-08:00", "2 'Ends at' lines"),
+    (f"ends at: {END}", "write it as"),
+    (f"Ends At: {END}", "write it as"),
+    (f"**Ends at:** {END}", "write it as"),
+    (f"- Ends at: {END}", "write it as"),
+    (f"  Ends at: {END}", "write it as"),
+    (f"Ends_at: {END}", "write it as"),
+    (f"Ends at {END}", "write it as"),
+], ids=["empty", "prose_time", "no_offset", "two_lines", "lower", "title", "bold", "bullet",
+        "indented", "underscore", "no_colon"])
+def test_an_end_line_nobody_could_read_is_refused(tmp_path, capsys, line, why):
+    d = _folder(tmp_path, "overnight-010126")
+    p = T.write_brief(d, _with_head_line(T.filled_template(), line))
+    for extra in ([], ["--dry-run"]):
+        assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)] + extra) == 2
+        assert why in capsys.readouterr().err
+    assert not (tmp_path / swarm_events.EVENTS).exists()
+
+
+def test_an_end_line_below_the_first_heading_is_refused(tmp_path, capsys):
+    d = _folder(tmp_path, "overnight-010126")
+    p = T.write_brief(d, T.filled_template().rstrip("\n") + f"\nEnds at: {END}\n")
+    assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)]) == 2
+    assert "above the first heading" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("wrap", ["<!-- Ends at: {} -->", "```\nEnds at: {}\n```"],
+                         ids=["comment", "fence"])
+def test_an_end_line_in_a_comment_or_fence_is_not_the_end(tmp_path, wrap):
+    d = _folder(tmp_path, "overnight-010126")
+    p = T.write_brief(d, _with_head_line(T.filled_template(), wrap.format(END)))
+    assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)]) == 0
+    assert "ends_at" not in swarm_events.read(tmp_path, "launch")[0]

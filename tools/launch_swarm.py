@@ -294,6 +294,41 @@ def parse_brief(text: str) -> Brief:
                  headings=headings, sections=sections, text=text)
 
 
+ENDS_AT_FIELD = "Ends at"
+ENDS_AT_FORM = f"{ENDS_AT_FIELD}: YYYY-MM-DDTHH:MM-08:00"
+ENDS_AT_RE = re.compile(rf"^{ENDS_AT_FIELD}:[ \t]*(.*?)[ \t]*$", re.M)
+# A run-level line meant as the end in another spelling. Read as "no end", it would switch the
+# review and mutation refusals off without a word, so it is refused instead.
+ENDS_AT_LOOSE_RE = re.compile(r"^[ \t>*_-]*ends[ _]at\b.*$", re.M | re.I)
+
+
+def brief_end(text: str) -> tuple:
+    """(end, problems): the swarm's end as the brief's one run-level 'Ends at:' line gives it,
+    or None when it has none. swarm_events.parse_end is the one definition of a readable end.
+    Comments and fenced lines do not count."""
+    plain = _blank_fenced(_strip_comments(text))
+    head, _, rest = plain.partition("\n## ")
+    probs = []
+    if ENDS_AT_RE.search(rest):
+        probs.append(f"an '{ENDS_AT_FIELD}:' line sits below a heading; put it above the first heading")
+    exact = ENDS_AT_RE.findall(head)
+    loose = ENDS_AT_LOOSE_RE.findall(head)
+    if len(loose) > len(exact):
+        odd = next(x for x in loose if not ENDS_AT_RE.match(x))
+        probs.append(f"{odd.strip()!r} looks like the swarm's end but is not read; write it as "
+                     f"'{ENDS_AT_FORM}'")
+    if len(exact) > 1:
+        probs.append(f"{len(exact)} '{ENDS_AT_FIELD}' lines; the swarm has one end")
+    if probs or not exact:
+        return None, probs
+    end = exact[0].strip("`")
+    try:
+        swarm_events.parse_end(end)
+    except swarm_events.EventError as exc:
+        return None, [str(exc)]
+    return end, []
+
+
 def _rule_lines(text: str) -> dict:
     block = _h2_block(_strip_comments(text), "Rules for every session")
     return {int(m.group(1)): m.group(0).strip() for m in re.finditer(r"^(\d+)\. .*$", block, re.M)}
@@ -1051,6 +1086,7 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
 
     head = b.text.split("\n## ", 1)[0]   # the run-level lines sit above the first heading
     problems += design_checklist.run_problems(head)
+    problems += brief_end(raw)[1]
 
     checked = "\n".join(
         [ln for ln in b.text.splitlines() if re.match(rf"^(# |Organizer:|Standby org:|Handover:|{needs_labels_re()}:|{re.escape(JOB_OUTPUT_FIELD)}:)", ln)]
@@ -1406,6 +1442,11 @@ def main(argv=None) -> int:
         for p in problems:
             print(f"  - {p}", file=sys.stderr)
         return 2
+    ends_at, _ = brief_end(a.brief.read_text())
+    if ends_at is None:
+        print(f"WARNING: the brief has no '{ENDS_AT_FORM}' line above its first heading; "
+              "codex_verify and mutation_check will not refuse a run after the window",
+              file=sys.stderr)
     b = parse_brief(a.brief.read_text())
     by_id = {s.id: s for s in b.sections}
     wanted = a.sections or list(by_id)
@@ -1475,7 +1516,8 @@ def main(argv=None) -> int:
         swarm_events.append(repo, "launch", stem=stem, section=x, session=session,
                             prompt_sha=swarm_events.prompt_sha(text), source="launch", branch=branch,
                             prompt_path=_rel(p, main_root), brief_path=_rel(brief_copy, main_root),
-                            rulings=rulings, opened=opened)
+                            rulings=rulings, opened=opened,
+                            **({"ends_at": ends_at} if ends_at else {}))
         time.sleep(2)
     return 0
 
