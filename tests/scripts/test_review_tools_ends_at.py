@@ -55,11 +55,12 @@ def launch_row(root: Path, ends_at: str | None, branch: str = BRANCH) -> None:
 
 
 CASES = [
-    # (name, ends_at, branch on the row, refused)
-    ("ended", _iso(-0.5), BRANCH, True),
-    ("open", _iso(+0.5), BRANCH, False),
+    # (name, hours from now to the end, branch on the row, refused). The end is computed inside
+    # the test: computed here, at import, it had passed by the time a 49-minute suite ran the row.
+    ("ended", -0.5, BRANCH, True),
+    ("open", +0.5, BRANCH, False),
     ("no end recorded", None, BRANCH, False),
-    ("another branch's swarm", _iso(-0.5), "other", False),
+    ("another branch's swarm", -0.5, "other", False),
 ]
 
 
@@ -73,10 +74,10 @@ def no_dispatch(monkeypatch):
     return sent
 
 
-@pytest.mark.parametrize("name,ends_at,branch,refused", CASES, ids=[c[0] for c in CASES])
-def test_codex_verify_refuses_after_the_end(repo, no_dispatch, capsys, name, ends_at, branch,
+@pytest.mark.parametrize("name,ends_in,branch,refused", CASES, ids=[c[0] for c in CASES])
+def test_codex_verify_refuses_after_the_end(repo, no_dispatch, capsys, name, ends_in, branch,
                                             refused):
-    launch_row(repo, ends_at, branch)
+    launch_row(repo, None if ends_in is None else _iso(ends_in), branch)
     rc = cv.main(["--target", "t", "--repo-root", str(repo), "--model", "codex"])
     err = capsys.readouterr().err
     if refused:
@@ -86,10 +87,10 @@ def test_codex_verify_refuses_after_the_end(repo, no_dispatch, capsys, name, end
         assert rc == 0 and len(no_dispatch) == 1
 
 
-@pytest.mark.parametrize("name,ends_at,branch,refused", CASES, ids=[c[0] for c in CASES])
-def test_mutation_check_refuses_after_the_end(repo, monkeypatch, capsys, name, ends_at, branch,
+@pytest.mark.parametrize("name,ends_in,branch,refused", CASES, ids=[c[0] for c in CASES])
+def test_mutation_check_refuses_after_the_end(repo, monkeypatch, capsys, name, ends_in, branch,
                                               refused):
-    launch_row(repo, ends_at, branch)
+    launch_row(repo, None if ends_in is None else _iso(ends_in), branch)
     monkeypatch.setattr(mc, "REPO_ROOT", repo)
     # A sentinel one step past the check: reaching it means the run would have started.
     reached = []
