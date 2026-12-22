@@ -1522,7 +1522,7 @@ def cmd_evening(args, root: Path) -> int:
     print("Reviews and preflight pass. On the owner's go, the org runs:")
     print(outside_text.render_command([outside_text.Raw("cd"), root, outside_text.Raw("&&"),
                                        "PYTHONIOENCODING=utf-8", "python3", "tools/launch_swarm.py",
-                                       "--org", args.org, brief]))
+                                       outside_text.Raw("--org"), args.org, brief]))
     return 0
 
 

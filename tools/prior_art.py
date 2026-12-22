@@ -44,11 +44,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import count_report  # noqa: E402
-try:
-    from outside_text import render_command as _rc  # noqa: E402
-except ImportError:  # a copied hook with no sibling modules: the same quoting
-    import shlex as _shlex
-    _rc = lambda parts: " ".join(_shlex.quote(str(x)) for x in parts)  # noqa: E731
+from outside_text import Raw, render_command  # noqa: E402
 from vault_paths import main_checkout  # noqa: E402
 
 MAIN = "main"
@@ -211,8 +207,9 @@ def commit_note(root: Path, staged: list[str], seconds: float) -> str:
                          + (f" (+{more} more)" if more > 0 else ""))
         if len(found) > MAX_BRANCHES:
             lines.append(f"    and {len(found) - MAX_BRANCHES} more branch(es). After the "
-                         f"commit: " + _rc(["PYTHONIOENCODING=utf-8", "python3", "tools/prior_art.py",
-                                         "overlap", "--branch", own]))
+                         f"commit: " + render_command(["PYTHONIOENCODING=utf-8", "python3",
+                                                     "tools/prior_art.py", "overlap",
+                                                     Raw("--branch"), own]))
     if report["errors"]:
         lines.append(f"(open-branch overlap: {len(report['errors'])} branch(es) could not be "
                      f"compared; first: {_show(report['errors'][0])})")

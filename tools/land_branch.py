@@ -1877,10 +1877,10 @@ def _merge_push(root: Path, branches: list[str], *, dry_run: bool, gh=None,
         rep["refusals"].append(f"push gate rc {g['rc']}: {g.get('reason')}")
         return rep
     rep["commands"] = [
-        "! " + render_command(["git", "-C", main, "push", "origin", f"{cur}:refs/heads/main"]),
+        "! " + render_command(["git", Raw("-C"), main, "push", "origin", f"{cur}:refs/heads/main"]),
         ff_main_command(main, cur),
         "! " + render_command(["PYTHONIOENCODING=utf-8", "python3", f"{main}/tools/land_branch.py",
-                               "--verify-landed", f"{base}..{cur}"]),
+                               Raw("--verify-landed"), f"{base}..{cur}"]),
     ]
     # R9 (design 120426 C2): the same commands as ONE line for the morning clipboard, one
     # leading "!", each next command run only if the one before it succeeded.

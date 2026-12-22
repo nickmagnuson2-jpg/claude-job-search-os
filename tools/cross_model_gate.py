@@ -1014,12 +1014,9 @@ def check(repo_root: Path, changes: list[tuple[str, int, int]],
     if not missing:
         v.message = f"This push {v.reason}.\n" + _p0_block_text(blocking)
         return v
-    try:
-        from outside_text import render_command
-    except ImportError:  # a copied gate with no sibling modules (its own test): same quoting
-        import shlex
-        render_command = lambda parts: " ".join(shlex.quote(str(x)) for x in parts)  # noqa: E731
-    suggest = render_command(missing[:3])
+    from outside_text import render_command
+    # A path starting with "-" would be read as an option; "./" names the same file.
+    suggest = render_command([f"./{p}" if p.startswith("-") else p for p in missing[:3]])
     notes = []
     if stale:
         notes.append(f"{stale} matching record(s) are OLDER than the work, so they "

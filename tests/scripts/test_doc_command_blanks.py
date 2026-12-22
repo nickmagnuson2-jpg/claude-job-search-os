@@ -70,8 +70,6 @@ ALLOW_DOCS = [
     ("framework/multi-model-architecture.md", "<why>", "", "the owner types this line, never the session; the reason is the owner's own text"),
     ("framework/templates/build-log.md", "<slug>", "frame:", "a field line of the build-log template, not a command; names a file path"),
     ("framework/templates/overnight-brief.md", "ENTRY_FILE", "workstream_write.py", "path of the entry file the session wrote"),
-    ("framework/templates/swarm-retro.md", "<MMDD>", "swarm_lessons_write.py", "the session's own date"),
-    ("framework/templates/swarm-retro.md", "<name>", "swarm_lessons_write.py", "the session's own name"),
     ("tools/HOOK_AUTHORING.md", "EOF", "git", "heredoc end marker in an example of a pattern a hook strips; never run"),
     ("tools/HOOK_SPEC_status_query_verification.md", "<relative>", "cd", "names the command shape a hook looks for; never run"),
 ]

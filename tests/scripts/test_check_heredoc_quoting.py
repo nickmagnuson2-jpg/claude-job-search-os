@@ -333,6 +333,7 @@ def test_the_pre312_walk_sees_each_shape(src, bad):
 
 @pytest.mark.parametrize("name", ["outside_text.py", "check_heavy_grant.py",
                                   "check_heredoc_quoting.py", "check_network_git.py"])
-def test_the_s5_files_parse_on_python_310(name):
+def test_the_s5_files_hold_no_fstring_that_python_310_refuses(name):
+    """f-strings only: a quote or backslash that needs Python 3.12. Not a full 3.10 parse."""
     path = HOOK.parent / name
     assert pre312_fstring_problems(path.read_text()) == []

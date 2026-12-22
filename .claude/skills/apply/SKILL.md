@@ -133,7 +133,8 @@ The dossier's people section is the starting point, not the answer. Determine sp
      pending, never as failed. Before the people step ends, poll each pending task once more and record its
      outcome as a new row for the same task id.
    - **An address the person published themselves** (their own site, a package manifest, a post), recorded
-     with `--self-published "$(cat -- <file:published_url>)"` in place of `--task`.
+     with the page's URL in place of the task id:
+     `PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py record --folder output/"$(cat -- <file:slug>)" --company "$(cat -- <file:company>)" --name "$(cat -- <file:full_name>)" --self-published "$(cat -- <file:published_url>)" --email "$(cat -- <file:address>)"`.
    No result means "no verified email" plus the LinkedIn route. Never build an address from a domain pattern;
    the recorder refuses an address with no Clay task and no published URL.
 

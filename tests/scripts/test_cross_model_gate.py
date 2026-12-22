@@ -1904,7 +1904,8 @@ def _hook_push(tmp_path, *, old_hook, old_gate, rows):
     # tip; the old hook has no such gate. Seeded for both so only the cross-model gate differs.
     # suite_record imports inbox_lock.held_fd, which the old gate's inbox_lock predates; the
     # current inbox_lock only adds functions, and both hooks of a comparison get the same one.
-    for f in ("tools/suite_record.py", "tools/stack_check.py", "tools/inbox_lock.py"):
+    for f in ("tools/suite_record.py", "tools/stack_check.py", "tools/inbox_lock.py",
+              "tools/outside_text.py"):
         (repo / f).write_text(_source(f, False), encoding="utf-8")
     (repo / "tools" / ".suite-ledger.jsonl").write_text(json.dumps(
         {"kind": "suite", "verdict": "pass", "tree": tree, "branch": "w", "base": base,
