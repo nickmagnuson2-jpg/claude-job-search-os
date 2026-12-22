@@ -275,8 +275,17 @@ def test_a_launch_from_a_worktree_of_a_brief_in_the_main_checkout_records_it_rel
 END = "2026-12-22T16:00-08:00"
 
 
+def _no_end(text: str) -> str:
+    """The filled template without its own end line."""
+    out = re.sub(r"^Ends at: .*\n", "", text, flags=re.M)
+    assert out != text
+    return out
+
+
 def _with_head_line(text: str, line: str) -> str:
-    """`line` above the first heading of the brief, where the run-level lines sit."""
+    """`line`, in place of the template's own, above the first heading, where the run-level
+    lines sit."""
+    text = _no_end(text)
     head, sep, rest = text.partition("\n## ")
     assert sep
     return head.rstrip("\n") + "\n" + line + "\n" + sep + rest
@@ -295,9 +304,20 @@ def test_the_briefs_end_is_written_on_every_launch_row(tmp_path, line):
         assert swarm_events.ended(tmp_path, b, now=swarm_events.parse_end("2026-12-22T15:59-08:00")) is None
 
 
+def test_the_templates_own_end_line_is_the_line_the_parser_reads(tmp_path):
+    """The template's line, filled, gives the end; left unfilled, it is refused, so a brief
+    copied from the template cannot launch with an end nobody set."""
+    raw = T.TEMPLATE.read_text()
+    blank = f"<{ls.ENDS_AT_FORM.partition(': ')[2]}>"
+    assert raw.count(f"\nEnds at: {blank}\n") == 1
+    assert ls.brief_end(raw.replace(blank, END)) == (END, [])
+    end, probs = ls.brief_end(raw)
+    assert end is None and len(probs) == 1 and "is not an ISO 8601 time" in probs[0]
+
+
 def test_a_brief_with_no_end_launches_with_a_warning_and_no_field(tmp_path, capsys):
     d = _folder(tmp_path, "overnight-010126")
-    p = T.write_brief(d, T.filled_template())
+    p = T.write_brief(d, _no_end(T.filled_template()))
     assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)]) == 0
     assert "ends_at" not in swarm_events.read(tmp_path, "launch")[0]
     assert "WARNING: the brief has no 'Ends at: " in capsys.readouterr().err
@@ -328,7 +348,7 @@ def test_an_end_line_nobody_could_read_is_refused(tmp_path, capsys, line, why):
 
 def test_an_end_line_below_the_first_heading_is_refused(tmp_path, capsys):
     d = _folder(tmp_path, "overnight-010126")
-    p = T.write_brief(d, T.filled_template().rstrip("\n") + f"\nEnds at: {END}\n")
+    p = T.write_brief(d, _no_end(T.filled_template()).rstrip("\n") + f"\nEnds at: {END}\n")
     assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)]) == 2
     assert "above the first heading" in capsys.readouterr().err
 
