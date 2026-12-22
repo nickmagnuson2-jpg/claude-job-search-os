@@ -2535,6 +2535,13 @@ def main() -> int:
     ap.add_argument("--isolation", action="store_true",
                     help="also run each mapped test file ALONE (catches suites that only "
                          "pass because another file polluted sys.path during collection)")
+    ap.add_argument("--isolation-only", action="store_true",
+                    help="run the baseline and the isolation pass, and no mutant: status "
+                         "isolation_only. For a hand-mutation record, whose mutants are its "
+                         "own rows (design_checklist isolation_run, Q218 b). Implies "
+                         "--isolation; allowed on mutation_check.py itself, since it writes "
+                         "no mutant, and on a target Python cannot parse (a shell "
+                         "script), since it parses none")
     ap.add_argument("--strict", action="store_true",
                     help="also FAIL on weak kills (mutants killed without any assertion "
                          "firing) and on assertion-free / tautological tests. Off by "
@@ -2597,6 +2604,11 @@ def main() -> int:
     args = ap.parse_args()
     if args.changed_lines_only and args.whole_file:
         ap.error("--changed-lines-only and --whole-file are opposite scopes; pass one")
+    if args.isolation_only:
+        for flag, given in (("--list", args.list), ("--strict", args.strict)):
+            if given:
+                ap.error(f"--isolation-only runs no mutant, so {flag} says nothing in it")
+        args.isolation = True
     # After the swarm's window end no new mutation run starts (brief 122026 S2). Read before
     # the worktree dispatch, so neither the parent nor a child starts.
     # Imported here, not at the top: design_checklist imports this module as a library, and
@@ -2635,7 +2647,7 @@ def main() -> int:
                                      f"copy of mutation_check in the target's own repo."}))
         return 1
 
-    if target.resolve() == SELF:
+    if target.resolve() == SELF and not args.isolation_only:
         print(json.dumps({"status": "error", "code": "self_mutation_refused",
                           "message": "refusing to mutate mutation_check.py itself. A "
                                      "mutant that breaks the restore logic corrupts "
@@ -2696,11 +2708,17 @@ def main() -> int:
                   f"restores the content it started from, not HEAD.",
                   file=sys.stderr, flush=True)
     src_lines = original.splitlines()
-    try:
-        tree = ast.parse(original)
-    except SyntaxError as e:
-        print(json.dumps({"status": "error", "message": f"unparseable: {e}"}))
-        return 1
+    if args.isolation_only:
+        # Builds no mutant, so the target is never parsed: an empty module yields no
+        # mutation point, and any file type works (org-4 ruling 2026-12-21 08:44: a hand
+        # record of tools/backup-data.sh needs its isolation pass too).
+        tree = ast.Module(body=[], type_ignores=[])
+    else:
+        try:
+            tree = ast.parse(original)
+        except SyntaxError as e:
+            print(json.dumps({"status": "error", "message": f"unparseable: {e}"}))
+            return 1
 
     rel = str(target.relative_to(REPO_ROOT))
     test_files = ([_under_root(t) for t in args.tests] if args.tests else map_tests(target))
@@ -2762,6 +2780,8 @@ def main() -> int:
                                scope, functions)]
     scope_out = {"mode": scope["mode"], "base": scope["base"], "reason": scope["reason"],
                  "mutants_in_file": mutants_in_file, "mutants_in_scope": len(catalog)}
+    if args.isolation_only:
+        scope_out["isolation_only"] = True
     changed_ids: set[int] = set()   # mutants on changed lines (changed_first)
     if scope.get("tests_changed"):
         scope_out["tests_changed"] = scope["tests_changed"]
@@ -3109,7 +3129,11 @@ def main() -> int:
         # "ok" claims every mutant got a verdict, so timeouts are their own status.
         # "no_changed_mutants": a diff-scoped run whose diff touched no mutable line. Its
         # own status, never "ok", so that "nothing was measured" cannot read as "all killed".
-        "status": ("incomplete" if unfinished
+        # "isolation_only": --isolation-only ran no mutant by design. Its own status, never
+        # "ok", so a plain record (which needs "ok") refuses it; the isolation pass below
+        # still overrides it with isolation_failed / isolation_unmeasured.
+        "status": ("isolation_only" if args.isolation_only
+                   else "incomplete" if unfinished
                    else "survivors" if survived
                    else "mutants_timed_out" if timed_out
                    else "no_changed_mutants" if not catalog else "ok"),
