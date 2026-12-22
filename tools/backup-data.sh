@@ -61,8 +61,8 @@ STAGE_PATHS=(
   "$WORK_TREE/CLAUDE.local.md"
   "$WORK_TREE/tests/skills/SCAN_CONTACTS_TESTING.md"
   "$WORK_TREE/.claude/skills/scan-jobs/cache.md"
-  "$WORK_TREE/tools/generate_sidebiz_pitch.py"
-  "$WORK_TREE/tools/generate_sidebiz_model.py"
+  "$WORK_TREE/tools/private_gen_a.py"
+  "$WORK_TREE/tools/private_gen_b.py"
   "$WORK_TREE/tools/.owner-identity.txt"
   "$WORK_TREE/tools/.private-backup.conf"
   "$WORK_TREE/tools/.cross-model-ledger.jsonl"
@@ -159,7 +159,7 @@ else
 fi
 
 # The global Claude config -- hooks, skills, and the settings.json that WIRES them -- lives
-# in ~/.claude and was covered by nothing until 2026-08-13. Restoring 145MB of data while
+# in ~/.claude and was covered by nothing until 2026-08-13. Restoring the data while
 # losing the machinery that produces it is not a backup: `lessons-learned` is the skill that
 # writes the memory corpus, and `memory-last-cited-stamp.js` is the instrument behind the
 # whole demotion signal.
@@ -170,9 +170,9 @@ fi
 # (.gitignore line 48), so this inherits protection that exists and is tested, rather than
 # depending on a new ignore rule staying correct forever.
 #
-# Everything is mirrored, including the ~26 gsd-* plugin files. Filtering to "just the custom
+# Everything is mirrored, including the gsd-* plugin files. Filtering to "just the custom
 # ones" means inferring provenance from a filename prefix, and a NEW custom hook that did not
-# match the filter would silently never be backed up. The bytes (~1.7MB against ~145MB) are
+# match the filter would silently never be backed up. The extra bytes are small and
 # free; the filter is the risk. See feedback_shape_is_not_provenance_for_destructive_ops.
 GLOBAL_CLAUDE="$HOME/.claude"
 GLOBAL_MIRROR="$WORK_TREE/memory/global-claude-mirror"
