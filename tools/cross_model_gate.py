@@ -236,9 +236,8 @@ DEFAULT_MODEL = "codex"
 # cheapest thing it can produce.
 #
 # WHY IT IS WIRED AT ALL (2026-09-16). codex_verify previously REFUSED any Anthropic
-# model outright. On a live client deliverable, a Fable pass found the single most valuable
-# defect of the day -- that 97% of the rows counted as bookings were logged as transfers,
-# which no other pass reached -- after codex and grok had each returned findings from
+# model outright. On one real review, a Fable pass found the most valuable defect, which
+# no other pass reached, after codex and grok had each returned findings from
 # their own targets. Refusing it outright cost more than it protected. So the rule moved
 # from "never" to "never ALONE": a path is covered only when the models that looked at it
 # include at least one OUTSIDE this family. Fable can raise the count; it cannot be the

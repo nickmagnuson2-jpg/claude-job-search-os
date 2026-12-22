@@ -2609,6 +2609,16 @@ def main() -> int:
             if given:
                 ap.error(f"--isolation-only runs no mutant, so {flag} says nothing in it")
         args.isolation = True
+    # After the swarm's window end no new mutation run starts (brief 122026 S2). Read before
+    # the worktree dispatch, so neither the parent nor a child starts.
+    # Imported here, not at the top: design_checklist imports this module as a library, and
+    # a fake main checkout in test_land_branch carries only the files that import needs.
+    import swarm_events
+    ended = swarm_events.end_refusal(REPO_ROOT, swarm_events.branch_of(REPO_ROOT),
+                                     "mutation_check")
+    if ended:
+        print(json.dumps({"status": "error", "code": "swarm_ended", "message": ended}))
+        return 1
     if args.changed_lines_only and not args.base and os.environ.get(SWEEP_ENV):
         print(json.dumps({"status": "error", "code": "changed_lines_only_under_sweep",
                           "message": "the overnight sweep measures the corpus; "

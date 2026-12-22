@@ -92,10 +92,7 @@ ALLOW_PRINTED = {
         "<deck>": "a deck path we generate"},
     "tools/inbox_drain_apply.py": {"<id>": "a generated id"},
     "tools/land_branch.py": {
-        "{GRANT_CLASS}": "a fixed word", "{branch}": "a branch name", "<branch>": "a branch name",
-        "{at}": "a sha", "{REVIEW_ROUND_CAP}": "a number",
-        "{len(trees)}": "a number", "{rc}": MSG,
-        "{why[0][:200]}": MSG},
+        "<branch>": "a branch name", "{rc}": MSG, "{why[0][:200]}": MSG},
     "tools/launch_swarm.py": {
         "{model}": "a fixed choice", "{REVIEW_ASK}": "text fixed in the code",
         "{FRAME_REVIEW_ASK}": "text fixed in the code",

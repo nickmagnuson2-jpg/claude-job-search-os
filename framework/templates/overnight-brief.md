@@ -44,6 +44,8 @@ Needs owner: `output/overnight-<MMDDYY>/NEEDS-OWNER.md` (exists before the first
 Job-search output: <what this run produces that the job search uses (drafts stopped before send, applications prepared, targets researched), with counts; none is refused (the owner, 2026-11-29)>
 Review bar: <every review's bar for this run: threat model, what counts as a finding, when review stops>
 Clean base: <the commit every section branches from; no branch cut from an unlanded branch>
+Ends at: <YYYY-MM-DDTHH:MM-08:00>
+<!-- The swarm's window end, one ISO 8601 time with its UTC offset and nothing else on the line. launch_swarm.py writes it on every launch row (ends_at); codex_verify.py and mutation_check.py refuse to start a run after it. -->
 Provider fallback: <which sections keep landing, in what order, if a review provider runs out; the rest stop at their last reviewed commit>
 
 **Governing test (the owner, 2026-11-18):** "Will this help me get a job?" Each section names which of conversations, applications or speed of a repeatable workflow it moves.
