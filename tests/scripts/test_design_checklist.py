@@ -359,6 +359,8 @@ def test_hand_record_counts_from_verdicts(repo):
     ({"status": "error"}, "status"),
     ({"status": "isolation_unmeasured", "isolation_timed_out": ["tests/test_t.py"]}, "status"),
     ({"status": "isolation_failed", "isolation_failures": ["tests/test_t.py"]}, "status"),
+    # iso-only-1220: an isolation-only run measured no mutant, so it is never a record
+    ({"status": "isolation_only", "killed": 0}, "status"),
     ({"survived": 1}, "survivors list"),
     ({"target_matched_head_at_start": False}, "matching HEAD"),
     ({"killed": "4"}, "integer"),
@@ -1512,6 +1514,7 @@ def _iso_json(repo, **over):
 @pytest.mark.parametrize("over,needle", [
     ({}, None),                                                    # the sec-module-1213-rd case
     ({"status": "ok"}, None),
+    ({"status": "isolation_only"}, None),                          # iso-only-1220
     ({"isolation_failures": [], "isolation_timed_out": [], "isolation_refused": []}, None),
     ({"isolation_failures": ["tests/test_t.py"]}, ISO_FAILS),
     ({"isolation_timed_out": ["tests/test_t.py"]}, ISO_UNMEASURED),
@@ -1534,6 +1537,9 @@ def test_hand_record_with_isolation_run_lands_by_its_result(repo, over, needle):
     ({"status": "error"}, "status"),
     ({"status": "baseline_timeout"}, "status"),
     ({"status": "isolation_unmeasured"}, "status"),
+    ({"status": "incomplete"}, "status"),                         # a capped run
+    ({"status": "survivors"}, "status"),
+    ({"status": "mutants_timed_out"}, "status"),
     ({"status": _DROP}, "status"),
     ({"target": "tools/other.py"}, "target"),
     ({"target": _DROP}, "target"),
