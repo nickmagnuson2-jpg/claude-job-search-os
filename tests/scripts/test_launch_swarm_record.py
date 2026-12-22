@@ -292,11 +292,12 @@ def _with_head_line(text: str, line: str) -> str:
 
 
 @pytest.mark.parametrize("line", [f"Ends at: {END}", f"Ends at:  {END}  ", f"Ends at: `{END}`"])
-def test_the_briefs_end_is_written_on_every_launch_row(tmp_path, line):
+def test_the_briefs_end_is_written_on_every_launch_row(tmp_path, capsys, line):
     d = _folder(tmp_path, "overnight-010126")
     p = T.write_brief(d, _with_head_line(_two_sections(T.filled_template()), line))
     assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)]) == 0
     assert [r["ends_at"] for r in swarm_events.read(tmp_path, "launch")] == [END, END]
+    assert "has no 'Ends at: " not in capsys.readouterr().err
     # The reader the review and mutation tools use sees it, for each section's branch.
     after = swarm_events.parse_end("2026-12-22T16:00:01-08:00")
     for b in ("events-x", "events-y"):
