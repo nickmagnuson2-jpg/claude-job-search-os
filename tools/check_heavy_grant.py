@@ -45,6 +45,7 @@ from hook_runtime import read_payload  # noqa: E402
 from shell_tokens import simple_commands  # noqa: E402
 from check_network_git import SHELLS, _strip_prefix  # noqa: E402
 from heavy_grant import fresh_grant, gate_active, toplevel  # noqa: E402
+from outside_text import Raw, render_command  # noqa: E402
 
 MUTATION = {"mutation_check.py", "mutation_sweep.py"}
 SUITE = "suite_record.py"
@@ -241,14 +242,20 @@ def main() -> None:
         sys.exit(0)
     kind, top, text = misses[0]
     print(
-        f"BLOCKED: heavy job with no grant from the organizer: `{text}` ({kind}, in {top}).\n\n"
+        f"BLOCKED: heavy job with no grant from the organizer: `{render_command([text])}` "
+        f"({kind}, in {top}).\n\n"
         "A mutation run or a full suite starts only on the organizer's live GO, recorded as "
         "a grant (owner-approved 2026-11-29; two recurring swarm failures: a heavy job "
         "started without the org's GO).\n\n"
         "Instead: message the organizer \"ready for a <kind> slot in <worktree>\" and wait. "
         "The organizer reads memory and load, then writes the grant:\n"
-        f"  PYTHONIOENCODING=utf-8 python3 tools/heavy_grant.py grant --kind {kind} "
-        f"--worktree {top} --mem-free <pct> --load1 <n> --by <org>\n"
+        # Raw: only the option names, fixed words of this hook. kind, top and the three
+        # <placeholders> (blanks the organizer fills) are quoted, so the line stays one
+        # readable command even before it is filled.
+        "  " + render_command(["PYTHONIOENCODING=utf-8", "python3", "tools/heavy_grant.py",
+                               "grant", Raw("--kind"), kind, Raw("--worktree"), top,
+                               Raw("--mem-free"), "<pct>", Raw("--load1"), "<n>",
+                               Raw("--by"), "<org>"]) + "\n"
         "Then run the same command again. `heavy_grant.py check --kind <kind> --worktree "
         "<path>` shows whether a grant is in force. Do not respell the command to get past "
         "this hook.\n",

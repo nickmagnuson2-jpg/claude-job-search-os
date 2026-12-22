@@ -161,6 +161,46 @@ def by_file(path: str | Path) -> str:
     return f"$(cat -- {shlex.quote(p)})"
 
 
+class Raw(str):
+    """A fixed shell token the tool itself chose (`&&`, `<<`, a `<placeholder>` the reader
+    replaces). render_command prints it as written. A value that came from outside the tool
+    (a branch name, a path, a cd target, a URL, the session's own command) is a plain str and
+    is always quoted. Every Raw part at a call site carries its reason there or in a test."""
+
+
+class Quoted(str):
+    """A value render_command must print single-quoted even when it is a safe word: a heredoc
+    delimiter, where the quoting itself is what turns expansion of the body off."""
+
+
+def render_command(parts) -> str:
+    """The one way a tool prints a command (or a piece of one) for a session to copy and run.
+
+    Every part that is not Raw is quoted: a value such as `a$(touch X)`, `a;touch X` or one
+    holding a backtick or a newline prints as one inert word in bash and zsh. shlex.quote leaves
+    a word of safe characters bare; a Quoted part is single-quoted always. A Raw part prints as
+    written. Joined with single spaces. Tests: tests/scripts/test_outside_text.py (each value
+    run in bash and zsh against a stub, and read back by tools/shell_tokens.py).
+
+    Quoting cannot stop a program reading a value that starts with `-` as an option (`-` and
+    `--` included), so such a part after the first raises ValueError: the tool passes its own
+    option names as Raw, and puts an outside value after a `--` the target command takes, or
+    refuses the value. The first part is the program word, which no program reads as an option."""
+    out = []
+    for i, p in enumerate(parts):
+        if isinstance(p, Raw):
+            out.append(str(p))
+            continue
+        if i > 0 and str(p).startswith("-"):
+            raise ValueError(f"render_command: part {i} starts with '-' and would be read as an "
+                             f"option; pass a fixed option name as Raw, or the value after '--'")
+        if isinstance(p, Quoted):
+            out.append("'" + str(p).replace("'", "'\"'\"'") + "'")
+        else:
+            out.append(shlex.quote(str(p)))
+    return " ".join(out)
+
+
 # RULING Q288 a (2026-12-17): write_value makes the file itself, with a generated name
 # inside this one fixed folder, and returns the path; callers use that path. How "write_value
 # made it" is checked (is_write_value_path), as text, with no file-system access: the PATH is

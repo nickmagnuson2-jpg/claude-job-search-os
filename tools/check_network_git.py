@@ -61,6 +61,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hook_runtime import read_payload  # noqa: E402
 from shell_tokens import simple_commands  # noqa: E402
+from outside_text import render_command  # noqa: E402
 
 import json  # noqa: E402
 
@@ -304,7 +305,7 @@ def main() -> None:
         if not stash:
             sys.exit(0)
         print(
-            f"BLOCKED: `git stash` from a Claude Bash call: `{stash}`.\n\n"
+            f"BLOCKED: `git stash` from a Claude Bash call: `{render_command([stash])}`.\n\n"
             "The stash list is one stack shared by the main checkout and every worktree, so "
             "another session can pop your entry or you can pop theirs; a stash taken for a "
             "red check has also stashed the test itself.\n\n"
@@ -319,7 +320,7 @@ def main() -> None:
     reason = hook_config().get("network_git_owner_reason")
     reason_line = f"{reason.strip()}\n\n" if isinstance(reason, str) and reason.strip() else ""
     print(
-        f"BLOCKED: network git from a Claude Bash call: `{hit}`.\n\n"
+        f"BLOCKED: network git from a Claude Bash call: `{render_command([hit])}`.\n\n"
         "This hook does not let Claude run a command that contacts a git remote.\n\n"
         f"{reason_line}"
         "Instead:\n"
