@@ -233,6 +233,8 @@ def test_dash_value_after_double_dash_or_option_is_accepted():
     ("cat <<'a' > o\nb\na\n", "a;x", False),                      # value cut short
     ("cat <<'a' > o; x\nb\na\n", "a", False),                     # a second command
     ("cat a > o", "a", False),                                    # no heredoc
+    ("cat <<a > o\nb\na\n", "a", False),                          # only the quoting is missing
+    ("cat <<'a' $(x) > o\nb\na\n", "a", False),                   # only a substitution
 ])
 def test_heredoc_oracle(line, value, ok):
     assert (heredoc_problems(line, value) == []) is ok
@@ -877,6 +879,11 @@ def test_unreached_value_still_does_not_reach_the_line(eid, sid, tmp_path):
     assert outcome == "unreached", UNREACHED[(eid, sid)]
     if eid == "check_heredoc_quoting" and sid not in ("single_quote", "double_quote"):
         assert detail == f"RuntimeError: {DELIMITER_CUT}"     # not some other error
+
+
+def test_the_heavy_grant_row_reads_the_line_to_its_last_word(tmp_path):
+    cmd = shell_tokens.simple_commands(produce_check_heavy_grant(BENIGN, tmp_path))
+    assert len(cmd) == 1 and cmd[0].words[-2:] == ["--by", "<org>"]
 
 
 def test_swarm_retro_swarm_id_cannot_carry_a_value(tmp_path):
