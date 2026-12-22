@@ -298,3 +298,12 @@ WORK = [
 def test_a_run_is_bound_by_the_work_not_the_branch_name(work, name, move, bound):
     move(work)
     assert (se.ended(work, se.branch_of(work), now=NOW, session="") is not None) is bound
+
+
+def test_no_declared_branch_reads_no_lineage(work, monkeypatch):
+    """A checkout whose launches declare no branch asks git and review_rounds for nothing: a
+    copy of the tool without review_rounds.py still answers."""
+    monkeypatch.setitem(sys.modules, "review_rounds", None)   # importing it now raises
+    for rows in ([], [launch(branch="none", ends_at=PAST)]):
+        write(work, rows)
+        assert se.ended(work, "feat-one", now=NOW, session="") is None
