@@ -3250,10 +3250,11 @@ def test_the_round_cap_refusal_names_the_cap_and_the_design_question(repo):
 
 
 def test_review_rounds_helper_reads_only_existing_files(tmp_path):
-    assert lb.review_rounds([tmp_path / "missing.jsonl"], "feat") == []
+    count = lb.review_rounds.review_rounds
+    assert count([tmp_path / "missing.jsonl"], tmp_path, "feat", None) == []
     p = tmp_path / "l.jsonl"
     _ledger(p, [_row(T[1]), _row(T[0]), _row(T[1], model="grok")])
-    assert lb.review_rounds([p, tmp_path / "missing.jsonl"], "feat") == sorted([T[0], T[1]])
+    assert count([p, tmp_path / "missing.jsonl"], tmp_path, "feat", None) == sorted([T[0], T[1]])
 
 
 def test_render_shows_the_round_cap_refusal(repo):
@@ -3309,7 +3310,8 @@ def test_mp_lists_each_refused_branch_with_its_first_refusal(mp):
     text = lb.render_merge_push(rep)
     assert "Not ready (first refusal each):" in text
     for b in ("nodesc", "feat"):
-        assert f"  {b}: {h[b][0]}" in text.splitlines()
+        # Whole lines: a round-cap refusal carries the design question, so it spans several.
+        assert f"\n  {b}: {h[b][0]}\n" in text + "\n"
 
 
 def _cli_mp(mp, monkeypatch):

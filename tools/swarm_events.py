@@ -39,6 +39,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -58,12 +59,14 @@ KINDS = {
     "gate": {"required": ("stem", "via"), "optional": ()},
     "launch": {
         "required": ("stem", "section", "session", "prompt_sha", "source"),
-        "optional": (),
+        # ends_at (round-cap-1220): when the swarm's window ends, ISO 8601 with an offset;
+        # codex_verify and mutation_check refuse to start after it (ended() below).
+        "optional": ("ends_at",),
         "by": {"source": {
             "launch": (("branch", "prompt_path", "brief_path", "rulings", "opened"),
                        ("transcript", "line", "at_source")),
             "backfill": (("transcript", "line", "at_source"),
-                         ("branch", "prompt_path", "brief_path", "rulings", "opened")),
+                         ("branch", "prompt_path", "brief_path", "rulings", "opened", "ends_at")),
         }},
     },
     "landed": {"required": ("base", "tip", "branches"), "optional": ()},
@@ -172,10 +175,27 @@ def check_fields(kind: str, fields: dict) -> None:
         if not isinstance(b, list) or not all(
                 isinstance(x, dict) and set(x) == {"branch", "tip"} and x["branch"] and x["tip"] for x in b):
             raise EventError("landed: branches must be a list of {branch, tip}")
+    if "ends_at" in fields:
+        parse_end(fields["ends_at"])
     if kind == "launch" and fields["source"] == "launch":
         r = fields["rulings"]
         if not isinstance(r, list) or not all(isinstance(x, str) and RULING_ID_RE.fullmatch(x) for x in r):
             raise EventError("launch: rulings must be a list of Q ids")
+
+
+def parse_end(value) -> datetime:
+    """`value` as an aware datetime, or EventError: an end with no offset names no instant."""
+    try:
+        end = datetime.fromisoformat(value) if isinstance(value, str) and value else None
+    except ValueError:
+        end = None
+    if end is None:
+        raise EventError(f"launch: ends_at {value!r} is not an ISO 8601 time "
+                         "(e.g. 2026-12-22T16:00:00-08:00)")
+    if end.tzinfo is None or end.utcoffset() is None:
+        raise EventError(f"launch: ends_at {value!r} has no UTC offset; write it as "
+                         "2026-12-22T16:00:00-08:00")
+    return end
 
 
 def append(root, kind: str, **fields) -> dict:
@@ -214,6 +234,91 @@ def read(root, kind: str | None = None, stem: str | None = None) -> list:
             if (kind is None or d.get("kind") == kind) and (stem is None or d.get("stem") == stem):
                 out.append(d)
     return out
+
+
+_NAME = r"`?(\w(?:[\w./-]*\w)?)`?"
+_FIRST_RE = re.compile(rf"\s*{_NAME}(?: \([^)]*\))?(?:,? and {_NAME})?")
+_THEN_RE = re.compile(rf", then {_NAME}")
+SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
+
+
+def declared_branches(line) -> set:
+    """The branches a brief's Branch line says its section builds on: the name it opens with,
+    one joined to it by "and", and each name after a ", then", up to the first ";".
+    launch_swarm records the whole line, and the rest of it is prose that names other branches
+    (cut from main, merges main after another branch lands); those are not the section's, so
+    they are not returned."""
+    text = line.partition(";")[0] if isinstance(line, str) else ""
+    first = _FIRST_RE.match(text)
+    names = {n for n in (first.groups() if first else ()) if n} | set(_THEN_RE.findall(text))
+    return names - {"none", "main"}
+
+
+def _shares_work(root: Path, branches: set) -> set:
+    """Those of `branches` whose unlanded work HEAD holds too, by review_rounds' definition of
+    the same work (patch-id, so a new name, a detached HEAD or a cherry-pick does not hide it)."""
+    head = _git(root, "rev-parse", "--verify", "--quiet", "HEAD") if branches else None
+    if not head:
+        return set()
+    # Here, not at the top: launch_swarm and the retro import this module for its records only.
+    from review_rounds import Lineage
+    lin = Lineage(root, head)
+    tips = {b: _git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{b}") for b in branches}
+    return {b for b, tip in tips.items() if tip and lin.shares_patch(tip)}
+
+
+def ended(root, branch: str | None, now: datetime | None = None,
+          session: str | None = None) -> dict | None:
+    """The end of the swarm this run belongs to when it has passed, else None.
+
+    The run belongs to the swarm of the newest source-launch row that launched its session
+    (`session`, by default the one Claude Code names in the environment), declares `branch`, or
+    declares a branch whose unlanded work HEAD holds. That swarm's end is the newest `ends_at`
+    among its source-launch rows: a relaunch that moves the end wins, a row with none changes
+    nothing. No row, or no end on any of them, is no end. An end that does not parse counts as
+    passed: a window nobody can read is not an open one."""
+    session = os.environ.get(SESSION_ENV) if session is None else session
+    launches = [r for r in read(root, "launch") if r.get("source") == "launch"]
+    declared = [declared_branches(r.get("branch")) for r in launches]
+    same = _shares_work(Path(root), set().union(*declared)) | ({branch} if branch else set())
+    mine = [r for r, names in zip(launches, declared)
+            if names & same or (session and r.get("session") == session)]
+    if not mine:
+        return None
+    stem = mine[-1].get("stem")
+    ends = [r for r in launches if r.get("stem") == stem and r.get("ends_at") is not None]
+    if not ends:
+        return None
+    newest = ends[-1]
+    value = newest["ends_at"]
+    try:
+        end = parse_end(value)
+    except EventError:
+        return {"stem": stem, "ends_at": value, "section": newest.get("section"),
+                "why": "its end does not parse"}
+    if (now or datetime.now(timezone.utc)) < end:
+        return None
+    return {"stem": stem, "ends_at": value, "section": newest.get("section"),
+            "why": "its window has ended"}
+
+
+def branch_of(root) -> str | None:
+    """The branch checked out at `root`; None on a detached HEAD or when git fails."""
+    name = _git(Path(root), "rev-parse", "--abbrev-ref", "HEAD")
+    return name if name and name != "HEAD" else None
+
+
+def end_refusal(root, branch: str | None, tool: str, now: datetime | None = None) -> str:
+    """The message `tool` prints and stops on when `branch`'s swarm has ended, else ""."""
+    e = ended(root, branch, now=now)
+    if e is None:
+        return ""
+    return (f"{tool}: BLOCKED, nothing started: swarm {e['stem']} ends at {e['ends_at']} "
+            f"and {e['why']} (launch row of {e.get('section')}); no new review or mutation run "
+            "starts after the window end. File the unfinished work as a dated next item:\n"
+            "  PYTHONIOENCODING=utf-8 python3 tools/workstream_write.py add-next "
+            "data/workstreams/orchestration.md --action \"$(cat -- <file:action>)\" "
+            "--done-when \"$(cat -- <file:done_when>)\"")
 
 
 def launch_time(row: dict) -> str | None:

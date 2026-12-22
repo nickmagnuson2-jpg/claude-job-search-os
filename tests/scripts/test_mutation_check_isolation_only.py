@@ -139,7 +139,9 @@ def _self_copy_repo(tmp_path):
     tool corrupted two files on 2026-08-19."""
     (tmp_path / "tools").mkdir()
     (tmp_path / "tests" / "scripts").mkdir(parents=True)
-    for name in ("mutation_check.py", "vault_paths.py", "conftest_guard.py"):
+    # swarm_events (and its inbox_lock): main() reads the swarm's end before any run starts.
+    for name in ("mutation_check.py", "vault_paths.py", "conftest_guard.py", "swarm_events.py",
+                 "inbox_lock.py"):
         (tmp_path / "tools" / name).write_bytes((REPO_ROOT / "tools" / name).read_bytes())
     (tmp_path / "tests" / "conftest.py").write_bytes(
         (REPO_ROOT / "tests" / "conftest.py").read_bytes())

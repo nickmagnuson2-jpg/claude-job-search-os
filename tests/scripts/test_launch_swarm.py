@@ -44,6 +44,7 @@ def filled_template() -> str:
     # S1 events-s1-1206: the launch event's branch and RULING ids come from these two lines.
     t = re.sub(r"^- \*\*Rulings:\*\* .*$", "- **Rulings:** Q121, Q122", t, flags=re.M)
     t = re.sub(r"^- \*\*Branch:\*\* .*$", "- **Branch:** events-x", t, flags=re.M)
+    t = t.replace("<YYYY-MM-DDTHH:MM-08:00>", "2026-01-01T06:00-08:00")   # the window end (S2 round-cap-1220)
     t = re.sub(r"<[^<>\n]*>", "filled", t)
     return t
 
