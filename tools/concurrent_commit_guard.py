@@ -924,7 +924,6 @@ def stale_review_note(root: Path) -> str:
                          f"covers yet:")
             lines += [f"    {p}" for p in also]
         lines.append("Re-review all of them in one round before the push:")
-        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         from outside_text import Raw, render_command
         # A path starting with "-" would be read as an option; "./" names the same file.
         lines.append("    " + render_command(
