@@ -147,3 +147,20 @@ def test_every_raw_part_is_fixed_text(tool):
         assert isinstance(arg, ast.Constant), f"{tool}.py:{n.lineno}: Raw() of a value"
         assert arg.value in ("cd", "&&") or (arg.value.startswith("-") and arg.value.strip("-").replace("-", "").isalpha()), \
             f"{tool}.py:{n.lineno}: Raw({arg.value!r})"
+
+
+@pytest.mark.parametrize("eid", ["cross_model_gate", "concurrent_commit_guard"])
+def test_a_changed_path_that_starts_with_a_dash_prints_as_a_path(eid, tmp_path):
+    """`--paths --force/x` would be read as an option; `./--force/x` names the same file."""
+    _id, produce, _adapt = corpus.EMITTER_BY_ID[eid]
+    line = produce("--force", tmp_path)
+    words = line.split()
+    assert any(w.startswith("./--force") for w in words) and "--paths" in words, line
+    assert not any(w.startswith("--force") for w in words), line
+
+
+@pytest.mark.parametrize("eid", ["cross_model_gate", "concurrent_commit_guard"])
+def test_an_ordinary_path_prints_unchanged(eid, tmp_path):
+    _id, produce, _adapt = corpus.EMITTER_BY_ID[eid]
+    line = produce(corpus.BENIGN, tmp_path)
+    assert f" --paths {corpus.BENIGN}" in line and "./" + corpus.BENIGN not in line, line
