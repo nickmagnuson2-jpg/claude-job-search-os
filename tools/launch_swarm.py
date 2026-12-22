@@ -299,7 +299,8 @@ ENDS_AT_FORM = f"{ENDS_AT_FIELD}: YYYY-MM-DDTHH:MM-08:00"
 ENDS_AT_RE = re.compile(rf"^{ENDS_AT_FIELD}:[ \t]*(.*?)[ \t]*$", re.M)
 # A run-level line meant as the end in another spelling. Read as "no end", it would switch the
 # review and mutation refusals off without a word, so it is refused instead.
-ENDS_AT_LOOSE_RE = re.compile(r"^[ \t>*_-]*ends[ _]at\b.*$", re.M | re.I)
+# Any case, separator or leading mark, and "End at" (round 1: 3345.F1, 3346.F4).
+ENDS_AT_LOOSE_RE = re.compile(r"^(?:[^\w\n]|[\d_])*ends?(?:[^\w\n]|_)*at(?![^\W_]).*$", re.M | re.I)
 
 
 def brief_end(text: str) -> tuple:

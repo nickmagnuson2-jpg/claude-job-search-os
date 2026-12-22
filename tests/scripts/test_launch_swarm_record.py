@@ -336,8 +336,18 @@ def test_a_brief_with_no_end_launches_with_a_warning_and_no_field(tmp_path, caps
     (f"  Ends at: {END}", "write it as"),
     (f"Ends_at: {END}", "write it as"),
     (f"Ends at {END}", "write it as"),
+    (f"Ends  at: {END}", "write it as"),
+    (f"Ends\tat: {END}", "write it as"),
+    (f"Ends\u00a0at: {END}", "write it as"),
+    (f"Ends-at: {END}", "write it as"),
+    (f"EndsAt: {END}", "write it as"),
+    (f"ends_at: {END}", "write it as"),
+    (f"End at: {END}", "write it as"),
+    (f"# Ends at: {END}", "write it as"),
+    (f"1. Ends at: {END}", "write it as"),
 ], ids=["empty", "prose_time", "no_offset", "two_lines", "lower", "title", "bold", "bullet",
-        "indented", "underscore", "no_colon"])
+        "indented", "underscore", "no_colon", "two_spaces", "tab", "no_break_space", "hyphen",
+        "joined", "field_name", "end_at", "heading_mark", "numbered"])
 def test_an_end_line_nobody_could_read_is_refused(tmp_path, capsys, line, why):
     d = _folder(tmp_path, "overnight-010126")
     p = T.write_brief(d, _with_head_line(T.filled_template(), line))
@@ -345,6 +355,29 @@ def test_an_end_line_nobody_could_read_is_refused(tmp_path, capsys, line, why):
         assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)] + extra) == 2
         assert why in capsys.readouterr().err
     assert not (tmp_path / swarm_events.EVENTS).exists()
+
+
+@pytest.mark.parametrize("line", ["Ends attached to nothing.", "Endless attempts.",
+                                  "Window: ends at 16:00 Tuesday."])
+def test_a_line_that_is_not_an_end_line_launches_as_before(line):
+    assert ls.brief_end(f"# T\n\n{line}\n\n## Sections\n") == (None, [])
+
+
+def test_the_end_binds_the_branches_a_prose_branch_line_declares(tmp_path):
+    """Writer to reader, with the Branch line real briefs carry (round 1, 3346.F1)."""
+    d = _folder(tmp_path, "overnight-010126")
+    text = _with_head_line(T.filled_template(), f"Ends at: {END}")
+    line = "events-x, then events-z, each cut from main; merges main after events-dep lands"
+    text, n = re.subn(r"^- \*\*Branch:\*\* .*$", f"- **Branch:** {line}", text, flags=re.M)
+    assert n
+    p = T.write_brief(d, text)
+    assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)]) == 0
+    assert {r["branch"] for r in swarm_events.read(tmp_path, "launch")} == {line}
+    after = swarm_events.parse_end("2026-12-22T16:00:01-08:00")
+    got = {b: swarm_events.ended(tmp_path, b, now=after, session="") is not None
+           for b in ("events-x", "events-z", "main", "events-dep", "events-x-r2")}
+    assert got == {"events-x": True, "events-z": True, "main": False, "events-dep": False,
+                   "events-x-r2": False}
 
 
 def test_an_end_line_below_the_first_heading_is_refused(tmp_path, capsys):

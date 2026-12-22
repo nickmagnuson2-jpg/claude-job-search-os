@@ -7,6 +7,7 @@ swarm has an end in the past; codex_verify and mutation_check refuse to start wh
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -93,6 +94,10 @@ READS = [
     ("newest row of the swarm decides: a later row ended it",
      [launch(ends_at=FUTURE), launch(section="S4", branch="x", ends_at=PAST)],
      "round-cap-1220", True),
+    ("a later row with no end leaves the end standing (3346.F3)",
+     [launch(ends_at=PAST), launch(section="S4", branch="none")], "round-cap-1220", True),
+    ("a later row with no end leaves a future end standing",
+     [launch(ends_at=FUTURE), launch(section="S4", branch="none")], "round-cap-1220", False),
     ("another swarm's end does not apply",
      [launch(ends_at=FUTURE), launch(stem="122126", branch="x", ends_at=PAST)],
      "round-cap-1220", False),
@@ -138,3 +143,158 @@ def test_ended_defaults_to_the_clock(tmp_path):
     assert se.ended(tmp_path, "round-cap-1220") is None
     write(tmp_path, [launch(ends_at=gone)])
     assert se.ended(tmp_path, "round-cap-1220") is not None
+
+
+# ------------------------------------------------------------------ which swarm a run belongs to
+# launch_swarm writes the brief's whole Branch line on the row, so a bare name is the exception:
+# 0 of the 16 rows of stem 122026 were one when an equality match was found here (round 1,
+# 3346.F1). Invented names, the shapes of real Branch lines.
+PROSE = ("feat-one, then feat-two, each cut from main 6fefddd5 in a worktree under ~/x/; "
+         "feat-two merges main after feat-guard lands")
+NAMED = [
+    # (branch checked out, bound to the swarm?)
+    ("feat-one", True), ("feat-two", True),   # a line that declares two
+    ("main", False),                 # "cut from main"
+    ("feat-guard", False),           # a dependency
+    ("feat", False), ("feat-one-r2", False), ("feat-tw", False), ("x/feat-one", False),
+    ("feat.one", False), ("worktree", False),
+]
+
+
+@pytest.mark.parametrize("branch,bound", NAMED, ids=[n[0] for n in NAMED])
+def test_a_run_is_bound_by_a_branch_the_branch_line_declares(tmp_path, branch, bound):
+    write(tmp_path, [launch(branch=PROSE, ends_at=PAST)])
+    assert (se.ended(tmp_path, branch, now=NOW, session="") is not None) is bound
+
+
+DECLARED = [
+    ("feat-one", {"feat-one"}), ("`feat-one`", {"feat-one"}), ("f", {"f"}),
+    ("feat-one (S9a)", {"feat-one"}), ("feat-one (S9a) and feat-two", {"feat-one", "feat-two"}),
+    ("feat-one and feat-two", {"feat-one", "feat-two"}),
+    ("feat-one, and `feat-two`, cut from main", {"feat-one", "feat-two"}),
+    ("feat-one from main abc after feat-dep lands, then feat-two from main after feat-one lands",
+     {"feat-one", "feat-two"}),
+    ("feat-one, then feat-two, then feat-three.", {"feat-one", "feat-two", "feat-three"}),
+    ("feat-one from main; write the entry, then add-section logs it", {"feat-one"}),
+    ("feat-one lands and the org then installs it", {"feat-one"}),
+    ("feat-one (S6a); S6b gets its branch at install", {"feat-one"}),
+    ("feat-one, cut from main after feat-dep and feat-dep-b land", {"feat-one"}),
+    ("none", set()), ("none (read-only section: no branch, no commit)", set()),
+    ("main", set()), ("", set()), (None, set()), (7, set()), ("(later)", set()),
+]
+
+
+@pytest.mark.parametrize("line,names", DECLARED, ids=[str(d[0])[:40] for d in DECLARED])
+def test_the_branches_a_branch_line_declares(line, names):
+    assert se.declared_branches(line) == names
+
+
+SESSIONS = [
+    # (session of the run, session on the row, bound?)
+    ("u-1", "u-1", True), ("u-2", "u-1", False), ("", "", False), ("", None, False),
+]
+
+
+@pytest.mark.parametrize("branch", ["feat-new", "main", None])
+@pytest.mark.parametrize("mine,row,bound", SESSIONS)
+def test_a_run_is_bound_by_the_session_the_swarm_launched(tmp_path, branch, mine, row, bound):
+    write(tmp_path, [launch(branch="none", session=row, ends_at=PAST)])
+    assert (se.ended(tmp_path, branch, now=NOW, session=mine) is not None) is bound
+
+
+def test_the_session_defaults_to_the_one_claude_code_names(tmp_path, monkeypatch):
+    write(tmp_path, [launch(branch="none", ends_at=PAST)])
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "u-1")
+    assert se.ended(tmp_path, "feat-new", now=NOW) is not None
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "u-2")
+    assert se.ended(tmp_path, "feat-new", now=NOW) is None
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
+    assert se.ended(tmp_path, "feat-new", now=NOW) is None
+
+
+def git(root, *args):
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                          cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def commit(root, name):
+    (root / name).write_text(name)
+    git(root, "add", name)
+    git(root, "commit", "-qm", name)
+
+
+@pytest.fixture
+def work(tmp_path):
+    """main, and feat-one with one unlanded commit; the swarm that launched feat-one has ended."""
+    root = tmp_path / "r"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    commit(root, "base")
+    git(root, "checkout", "-qb", "feat-one")
+    commit(root, "one")
+    write(root, [launch(branch=PROSE, ends_at=PAST)])
+    return root
+
+
+def _new_name(root):
+    git(root, "checkout", "-qb", "feat-new")
+
+
+def _new_commit(root):
+    _new_name(root)
+    commit(root, "more")
+
+
+def _detached(root):
+    git(root, "checkout", "-q", "--detach")
+
+
+def _same_patch(root):
+    git(root, "checkout", "-qb", "feat-new", "main")
+    commit(root, "other")
+    git(root, "cherry-pick", "feat-one")
+
+
+def _fresh(root):
+    git(root, "checkout", "-qb", "feat-new", "main")
+    commit(root, "other")
+
+
+def _landed(root):
+    git(root, "checkout", "-q", "main")
+    git(root, "merge", "-q", "--no-ff", "-m", "land", "feat-one")
+    _fresh(root)
+
+
+def _on_main(root):
+    git(root, "checkout", "-q", "main")
+
+
+def _on_dependency(root):
+    git(root, "checkout", "-qb", "feat-guard", "main")
+    commit(root, "guard")
+
+
+def _relaunched(root):
+    _new_commit(root)
+    write(root, [launch(branch=PROSE, ends_at=PAST),
+                 launch(stem="122126", branch="feat-new, cut from main", ends_at=FUTURE)])
+
+
+WORK = [
+    ("a new name on the same tip", _new_name, True),
+    ("a new name and a new commit", _new_commit, True),
+    ("a detached HEAD on the work", _detached, True),
+    ("the same patch on a branch cut from main", _same_patch, True),
+    ("unrelated work cut from main", _fresh, False),
+    ("a later branch after the work landed", _landed, False),
+    ("main", _on_main, False),
+    ("a dependency the line names", _on_dependency, False),
+    ("a later swarm took the work over", _relaunched, False),
+]
+
+
+@pytest.mark.parametrize("name,move,bound", WORK, ids=[w[0] for w in WORK])
+def test_a_run_is_bound_by_the_work_not_the_branch_name(work, name, move, bound):
+    move(work)
+    assert (se.ended(work, se.branch_of(work), now=NOW, session="") is not None) is bound

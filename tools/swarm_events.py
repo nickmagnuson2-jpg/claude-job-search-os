@@ -39,6 +39,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -235,24 +236,61 @@ def read(root, kind: str | None = None, stem: str | None = None) -> list:
     return out
 
 
-def ended(root, branch: str | None, now: datetime | None = None) -> dict | None:
-    """The end of `branch`'s swarm when it has passed, else None.
+_NAME = r"`?(\w(?:[\w./-]*\w)?)`?"
+_FIRST_RE = re.compile(rf"\s*{_NAME}(?: \([^)]*\))?(?:,? and {_NAME})?")
+_THEN_RE = re.compile(rf", then {_NAME}")
+SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
 
-    The branch's swarm is the stem of the newest source-launch row naming the branch; its end
-    is the `ends_at` of the newest source-launch row of that stem, so a relaunch that moves the
-    end wins. No row, or a newest row with no end (written before ends_at existed), is no end.
-    An end that does not parse counts as passed: a window nobody can read is not an open one."""
-    if not branch:
-        return None
+
+def declared_branches(line) -> set:
+    """The branches a brief's Branch line says its section builds on: the name it opens with,
+    one joined to it by "and", and each name after a ", then", up to the first ";".
+    launch_swarm records the whole line, and the rest of it is prose that names other branches
+    (cut from main, merges main after another branch lands); those are not the section's, so
+    they are not returned."""
+    text = line.partition(";")[0] if isinstance(line, str) else ""
+    first = _FIRST_RE.match(text)
+    names = {n for n in (first.groups() if first else ()) if n} | set(_THEN_RE.findall(text))
+    return names - {"none", "main"}
+
+
+def _shares_work(root: Path, branches: set) -> set:
+    """Those of `branches` whose unlanded work HEAD holds too, by review_rounds' definition of
+    the same work (patch-id, so a new name, a detached HEAD or a cherry-pick does not hide it)."""
+    head = _git(root, "rev-parse", "--verify", "--quiet", "HEAD") if branches else None
+    if not head:
+        return set()
+    # Here, not at the top: launch_swarm and the retro import this module for its records only.
+    from review_rounds import Lineage
+    lin = Lineage(root, head)
+    tips = {b: _git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{b}") for b in branches}
+    return {b for b, tip in tips.items() if tip and lin.shares_patch(tip)}
+
+
+def ended(root, branch: str | None, now: datetime | None = None,
+          session: str | None = None) -> dict | None:
+    """The end of the swarm this run belongs to when it has passed, else None.
+
+    The run belongs to the swarm of the newest source-launch row that launched its session
+    (`session`, by default the one Claude Code names in the environment), declares `branch`, or
+    declares a branch whose unlanded work HEAD holds. That swarm's end is the newest `ends_at`
+    among its source-launch rows: a relaunch that moves the end wins, a row with none changes
+    nothing. No row, or no end on any of them, is no end. An end that does not parse counts as
+    passed: a window nobody can read is not an open one."""
+    session = os.environ.get(SESSION_ENV) if session is None else session
     launches = [r for r in read(root, "launch") if r.get("source") == "launch"]
-    mine = [r for r in launches if r.get("branch") == branch]
+    declared = [declared_branches(r.get("branch")) for r in launches]
+    same = _shares_work(Path(root), set().union(*declared)) | ({branch} if branch else set())
+    mine = [r for r, names in zip(launches, declared)
+            if names & same or (session and r.get("session") == session)]
     if not mine:
         return None
     stem = mine[-1].get("stem")
-    newest = [r for r in launches if r.get("stem") == stem][-1]
-    value = newest.get("ends_at")
-    if value is None:
+    ends = [r for r in launches if r.get("stem") == stem and r.get("ends_at") is not None]
+    if not ends:
         return None
+    newest = ends[-1]
+    value = newest["ends_at"]
     try:
         end = parse_end(value)
     except EventError:
