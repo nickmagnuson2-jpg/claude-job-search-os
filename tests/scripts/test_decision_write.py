@@ -6,6 +6,7 @@ output/question-queue-1106/110626-spec-threat-model.md).
 import contextlib
 import json
 import os
+import re
 import sys
 import threading
 from pathlib import Path
@@ -45,6 +46,7 @@ def main(tmp_path):
     board = root / "output" / "overnight-merge-back"
     board.mkdir(parents=True)
     (board / "SESSIONS.md").write_text(BOARD, encoding="utf-8")
+    brief(root, "swarm-010120", "org", "2020-01-01T00:00-08:00")
     return root
 
 
@@ -519,12 +521,6 @@ def test_T11_routing_is_one_row_or_unrouted(main, capsys):
                      "Q4": "UNROUTED: delta-work has no Owner row", "Q5": "org"}
 
 
-def test_board_session_name_parsing():
-    assert dw.session_name("**8f** [5fe949]") == "8f"
-    assert dw.session_name("**org** (job-search-4c)") == "org"
-    assert dw.session_name(" plain ") == "plain"
-
-
 def test_a_missing_workstreams_folder_leaves_everything_unrouted(main, capsys):
     add(main, capsys)
     import shutil
@@ -552,7 +548,7 @@ def test_list_filters_by_owner(main, capsys):
 
 # ------------------------------------------------------------------ T10: organizer handover
 
-def test_T10_takeover_checks_the_board_records_the_step_and_shows_org_work(main, capsys):
+def test_T10_takeover_checks_the_brief_records_the_step_and_shows_org_work(main, capsys):
     set_owner(main, "alpha-work", "aa")
     add(main, capsys, owner="org", cls="order", question="Land which first?")
     add(main, capsys, owner="delta-work", question="Unrouted one?")
@@ -563,9 +559,9 @@ def test_T10_takeover_checks_the_board_records_the_step_and_shows_org_work(main,
     assert events(main)[-1]["type"] == "takeover" and events(main)[-1]["org"] == "org"
 
 
-def test_takeover_refuses_a_session_the_board_does_not_name_as_org(main, capsys):
+def test_takeover_refuses_a_session_the_brief_does_not_name_as_org(main, capsys):
     code, data, _, _ = run(main, "takeover", "--org", "aa", capsys=capsys)
-    assert code == 1 and data["code"] == "board_disagrees"
+    assert code == 1 and data["code"] == "brief_disagrees"
     assert not (main / "data" / "run-manifest" / "questions.jsonl").exists()
 
 
@@ -803,10 +799,6 @@ def test_routes_come_only_from_routing(main, capsys, monkeypatch):
     code, data, _, _ = run(main, "takeover", "--org", "org", capsys=capsys)
     assert code == 0 and data["org_questions"][0]["route"] == "via-seam:org"
 
-
-def test_takeover_accepts_the_session_named_in_the_org_row(main, capsys):
-    code, data, _, _ = run(main, "takeover", "--org", "job-search-zz", capsys=capsys)
-    assert code == 0 and data["org"] == "job-search-zz"
 
 
 # ------------------------------------------------------------------ resolve_main contract (shared with
@@ -2216,3 +2208,197 @@ def test_add_still_refuses_a_person_as_owner(main, capsys, owner):
     code, data, _, _ = add(main, capsys, owner=owner)
     assert code == 1 and data["code"] == "unknown_owner"
     assert _queue_len(main) == before
+
+
+# --- swarm 122226 S8, root fix 3: takeover reads the newest swarm brief's Organizer line -------
+
+def brief(root, folder, org, ends):
+    d = root / "output" / folder
+    d.mkdir(parents=True, exist_ok=True)
+    end = f"Ends at: {ends}\n" if ends else ""
+    (d / "brief.md").write_text(f"# Swarm\n\nOrganizer: **{org}**\n{end}\n## Rules\n\nx\n",
+                                encoding="utf-8")
+
+
+def test_takeover_accepts_the_org_on_the_brief_with_no_sessions_board(main, capsys):
+    """orchestration.md:2263 item 3."""
+    (main / "output" / "overnight-merge-back" / "SESSIONS.md").unlink()
+    brief(main, "swarm-010227", "job-search-org-2", "2099-01-02T16:00-08:00")
+    code, data, _, _ = run(main, "takeover", "--org", "job-search-org-2", capsys=capsys)
+    assert code == 0 and data["org"] == "job-search-org-2"
+    assert events(main)[-1]["org"] == "job-search-org-2"
+
+
+@pytest.mark.parametrize("org,code", [("job-search-new", 0), ("job-search-old", 1)])
+def test_the_newest_brief_is_the_one_that_ends_last_not_the_last_folder_name(main, capsys, org,
+                                                                            code):
+    brief(main, "swarm-123126", "job-search-old", "2098-12-31T23:00-08:00")
+    brief(main, "swarm-010127", "job-search-new", "2099-01-01T03:00-05:00")
+    brief(main, "swarm-999999", "job-search-old", None)          # no end: not counted
+    got, data, _, _ = run(main, "takeover", "--org", org, capsys=capsys)
+    assert got == code, data
+    if code:
+        assert data["code"] == "brief_disagrees" and "job-search-new" in data["message"]
+        assert "swarm-010127" in data["message"]
+
+
+def test_takeover_with_no_dated_brief_is_refused_and_writes_nothing(main, capsys):
+    for f in (main / "output").glob("swarm-*/brief.md"):
+        f.unlink()
+    brief(main, "swarm-010227", "job-search-org-2", None)
+    code, data, _, _ = run(main, "takeover", "--org", "job-search-org-2", capsys=capsys)
+    assert code == 1 and data["code"] == "no_brief"
+    assert not (main / "data" / "run-manifest" / "questions.jsonl").exists()
+
+
+# --- swarm 122226 S8, root fix 4: resolve writes the RULING line itself ------------------------
+
+def ws_text(root, owner="alpha-work"):
+    return (root / "data" / "workstreams" / f"{owner}.md").read_text(encoding="utf-8")
+
+
+def write_args(option="a", reason="it is ready", window="job-search-s1"):
+    return ["--option", option, "--reason", reason, "--window", window]
+
+
+def test_one_resolve_call_records_the_ruling(main, capsys):
+    """orchestration.md:2263 item 4: no hand-written line, no add-next first."""
+    with_header(main, "alpha-work")
+    add(main, capsys)
+    code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", *write_args(), capsys=capsys)
+    assert code == 0, data
+    line = "RULING Q1 | option: a | reason: it is ready | window: job-search-s1"
+    assert ws_text(main).splitlines().count(line) == 1
+    ev = events(main)[-1]
+    assert ev["type"] == "resolved" and ev["line_hash"] == dw.sha(line)
+    assert ws_text(main).splitlines()[ev["line"] - 1] == line
+    assert ev["file"] == "data/workstreams/alpha-work.md" and ev["next_item"]["status"] == "written"
+    assert run(main, "check", capsys=capsys)[0] == 0
+
+
+def test_one_call_clears_a_stale_next_item(main, capsys):
+    """add_section refuses while the file's newest next item is old; resolve adds its own first."""
+    import workstream_write as ww
+    f = with_header(main, "alpha-work")
+    f.write_text(re.sub(r'"date": "\d{4}-\d\d-\d\d"', '"date": "2020-01-01"',
+                        f.read_text(encoding="utf-8")), encoding="utf-8")
+    with pytest.raises(ww.WriteError) as e:
+        ww.add_section(f, "x", "y")
+    assert e.value.code == "stale_next"
+    add(main, capsys)
+    code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", *write_args(), capsys=capsys)
+    assert code == 0, data
+
+
+@pytest.mark.parametrize("args,code", [
+    (["--option", "a", "--reason", "r"], "ruling_flags"),
+    (["--window", "w"], "ruling_flags"),
+    (write_args(option="z"), "bad_ruling"),
+    (write_args(reason="  "), "bad_ruling"),
+    (write_args(window=" "), "bad_ruling"),
+    (write_args(reason="one\nRULING Q1 | option: b | reason: x | window: y"), "bad_ruling"),
+    (write_args(reason="x | window: other"), "bad_ruling"),
+    (write_args(window="w | window: v"), "bad_ruling"),
+    ([*write_args(), "--topic", "t", "--pattern", "ship"], "ruling_flags"),
+    ([*write_args(), "--ruling-line", "3"], "ruling_flags"),
+    (write_args(option="b"), "reason_flag_on_correction"),
+])
+def test_a_refused_ruling_writes_nothing(main, capsys, args, code):
+    add(main, capsys)
+    before, n = ws_text(main), len(events(main))
+    got, data, _, _ = run(main, "resolve", "Q1", "--same-reason", *args, capsys=capsys)
+    assert got == 1 and data["code"] == code, data
+    assert ws_text(main) == before and len(events(main)) == n
+
+
+def test_a_correction_and_a_none_ruling_are_written_too(main, capsys):
+    for qid, option in (("Q1", "b"), ("Q2", "none")):
+        add(main, capsys, question=f"Question {qid}?")
+        code, data, _, _ = run(main, "resolve", qid, "--why", "because", *write_args(option=option),
+                               capsys=capsys)
+        assert code == 0 and data["ruling"]["option"] == option, data
+
+
+def test_a_ruling_line_already_in_the_file_is_not_written_twice(main, capsys):
+    add(main, capsys)
+    rule(main, "alpha-work", "RULING Q1 | option: a | reason: by hand | window: w")
+    before = ws_text(main)
+    code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", *write_args(), capsys=capsys)
+    assert code == 1 and data["code"] == "ruling_exists" and ws_text(main) == before
+    assert run(main, "resolve", "Q1", "--same-reason", capsys=capsys)[0] == 0
+
+
+def refuse_section(monkeypatch):
+    import workstream_write as ww
+
+    def refuse(*a, **k):
+        raise ww.WriteError("lock_timeout", "held")
+    monkeypatch.setattr(ww, "add_section", refuse)
+
+
+def test_a_rerun_after_a_refused_section_writes_no_second_next_item(main, capsys, monkeypatch):
+    with_header(main, "alpha-work")
+    add(main, capsys)
+    with monkeypatch.context() as m:
+        refuse_section(m)
+        for _ in range(2):
+            code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", *write_args(),
+                                   capsys=capsys)
+            assert code == 1 and data["code"] == "ruling_not_written", data
+            assert "lock_timeout" in data["message"]
+    assert "RULING Q1" not in ws_text(main) and events(main)[-1]["type"] != "resolved"
+    assert ws_text(main).count('"action": "Q1 ruled') == 1
+    code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", *write_args(), capsys=capsys)
+    assert code == 0 and data["next_item"]["status"] == "written", data
+    assert ws_text(main).count('"action": "Q1 ruled') == 1
+    assert run(main, "check", capsys=capsys)[0] == 0
+
+
+@pytest.mark.parametrize("change", [{"option": "none"}, {"reason": "another reason"}])
+def test_a_rerun_with_another_ruling_gets_its_own_next_item(main, capsys, monkeypatch, change):
+    with_header(main, "alpha-work")
+    add(main, capsys)
+    with monkeypatch.context() as m:
+        refuse_section(m)
+        run(main, "resolve", "Q1", "--same-reason", *write_args(), capsys=capsys)
+    how = ["--why", "because"] if "option" in change else ["--same-reason"]
+    code, data, _, _ = run(main, "resolve", "Q1", *how, *write_args(**change), capsys=capsys)
+    assert code == 0, data
+    assert ws_text(main).count('"action": "Q1 ruled') == 2
+
+
+def test_another_questions_recorded_item_is_not_reused(main, capsys, monkeypatch):
+    with_header(main, "alpha-work")
+    add(main, capsys)
+    add(main, capsys, question="A second question?")
+    with monkeypatch.context() as m:
+        refuse_section(m)
+        run(main, "resolve", "Q1", "--same-reason", *write_args(), capsys=capsys)
+    assert run(main, "resolve", "Q2", "--same-reason", *write_args(), capsys=capsys)[0] == 0
+    assert ws_text(main).count('"action": "Q2 ruled') == 1
+
+
+def test_a_rerun_writes_the_next_item_that_no_file_took_the_first_time(main, capsys, monkeypatch):
+    """An unwritten item is not recorded as written, so the rerun still writes it."""
+    import workstream_write as ww
+    with_header(main, "alpha-work")
+    add(main, capsys)
+
+    def refuse(*a, **k):
+        raise ww.WriteError("lock_timeout", "held")
+    with monkeypatch.context() as m:
+        m.setattr(ww, "add_next", refuse)
+        m.setattr(ww, "add_section", refuse)
+        code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", *write_args(), capsys=capsys)
+        assert code == 1 and data["code"] == "ruling_not_written", data
+    code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", *write_args(), capsys=capsys)
+    assert code == 0 and data["next_item"]["status"] == "written", data
+    assert ws_text(main).count('"action": "Q1 ruled') == 1
+
+
+def test_the_newest_brief_is_chosen_by_the_instant_not_by_the_text_of_its_end(main, capsys):
+    brief(main, "swarm-010199", "job-search-later", "2099-01-01T21:00-08:00")
+    brief(main, "swarm-010299", "job-search-earlier", "2099-01-01T23:00-05:00")   # 1 hour before
+    assert run(main, "takeover", "--org", "job-search-later", capsys=capsys)[0] == 0
+    code, data, _, _ = run(main, "takeover", "--org", "job-search-earlier", capsys=capsys)
+    assert code == 1 and data["code"] == "brief_disagrees"
