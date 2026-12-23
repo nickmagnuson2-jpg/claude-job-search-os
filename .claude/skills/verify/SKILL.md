@@ -250,8 +250,8 @@ it. This section holds only what the gate cannot know.
    of one model with the same target prefix write to one file. Origin: 2026-10-22, nine rounds on
    a small tool; one P0 in round 2, then one P1 per round from Codex while Grok was clean from
    round 5. In an overnight section the order of work is
-   `framework/templates/overnight-brief.md` rule 4 (build with table tests, mutation, /audit-pii,
-   review last) and rule 17 caps review at 3 rounds, after which a P0 still open goes to the owner
+   `framework/templates/overnight-brief.md` rule 4 (build with table tests, sweep, /audit-pii,
+   review, then one mutation run and one suite on the reviewed tip) and rule 17 caps review at 3 rounds, after which a P0 still open goes to the owner
    as one `decision_write.py add` question.
 
 0c. **Before committing a fix for a bypass finding, list the input class (mandatory).** When a
