@@ -86,7 +86,8 @@ STATED SCOPE (what this does not cover, red team 2026-12-04):
     reviewer session other than the one on the Author line; it cannot prove that the verdict is
     right or that the Author line is true. NOT TESTABLE NOW needs a result, not a follow_up. A
     proposal counts as approved when its clause of the rulings block says "approved"; a ruling
-    the brief does not list has no row.
+    the brief does not list has no row. A swarm launched only from a frame (launch_swarm
+    --frame) has no brief and owes no plan review.
   - Lesson dispositions. A correction reaches the memory tier when the owner disposes its lesson row
     (swarm_lessons_write.py dispose; bump goes through memory_write.py bump-from-lessons). The
     retro does not create rule files, and the disposition detail is not checked here.
@@ -132,6 +133,7 @@ FAILURE_COLUMNS = ("ID", "What happened", "Count", "Root cause", "Rule broken",
 PLAN_REVIEW_FROM = "2026-12-23"   # the first swarm date that owes one; swarm-122226 launched before it
 PLAN_FILE = Path("analysis") / "plan-review.jsonl"
 PLAN_MAP = "LEARNINGS-MAP.tsv"
+PLAN_UNFILLED = "`PATH_TO_PLAN_REVIEW_JSONL`"   # the template's own line; it opts no swarm in
 PLAN_FIELDS = ("id", "source", "claim", "evidence", "result", "verdict", "follow_up", "reviewer",
                "main_sha")
 PLAN_VERDICTS = ("MET", "PARTLY", "NOT MET", "NOT TESTABLE NOW")
@@ -1149,6 +1151,16 @@ def _swarm_brief(key: tuple, root: Path) -> Path | None:
     return retro_path(root, key, swarm_folders(root).get(key, []), "brief.md")
 
 
+def _brief_launched(root: Path, key: tuple) -> bool:
+    """True when a section of the swarm was launched from something other than a frame plan. A
+    Workflow swarm has no section launch, and a --frame launch reads a generated frame-plan-*.md
+    that states no outcome or target; neither has a brief to review."""
+    import launch_swarm
+    import swarm_events
+    return any(not Path(r.get("brief_path") or "").match(launch_swarm.FRAME_PLAN_GLOB)
+               for r in swarm_events.read(root, "launch") if parse_stem(r.get("stem")) == key)
+
+
 def plan_claims(swarm: str, root: Path) -> dict:
     """Write the stubs beside the brief. A filled row whose claim is unchanged is kept; one whose
     claim changed becomes a new stub that carries the old row under `previous`."""
@@ -1220,12 +1232,13 @@ def _sha_problem(sha: str, last: str, root: Path) -> str | None:
 def plan_review(text: str, sid: str, key: tuple, root: Path) -> tuple[list, list]:
     """(problems, cited): every reason the plan review of swarm `sid` does not count, and each
     follow_up with the first words of the item it names, for the reader to compare."""
-    if key[0] < PLAN_REVIEW_FROM and _field(text, "Plan review") is None:
+    if key[0] < PLAN_REVIEW_FROM and \
+            (_field(text, "Plan review") or PLAN_UNFILLED).startswith(PLAN_UNFILLED):
         return [], []
     brief = _swarm_brief(key, root)
     if brief is None:
-        if first_launch(root, key) is None:
-            return [], []       # a Workflow swarm: launch_swarm wrote no section launch, so no brief
+        if not _brief_launched(root, key):
+            return [], []
         return ["the swarm launched sections and has no brief.md to review"], []
     author = (_field(text, "Author") or "").strip("`* ").lower()
     probs = [] if _UUID_RE.match(author) else ["no 'Author: <session uuid>' line"]

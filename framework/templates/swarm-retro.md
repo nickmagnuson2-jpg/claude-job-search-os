@@ -58,8 +58,9 @@ Sources: <transcripts and workflow dirs read>
 ## Step 2: the plan review, by sessions other than the author's
 
 The retro finds failures; the plan review tests what the brief promised. Swarms dated 2026-12-23 or
-later owe one, and an earlier swarm's retro that carries a `Plan review:` line is checked the same
-way. Write the stubs, then give the two prompts of `framework/templates/swarm-plan-review.md` to two
+later owe one, and an earlier swarm's retro whose `Plan review:` line is filled in is checked the
+same way; leave that line as it is in the retro of an earlier swarm that owes none. A swarm launched
+only from a frame (`launch_swarm.py --frame`) has no brief and owes none. Write the stubs, then give the two prompts of `framework/templates/swarm-plan-review.md` to two
 sessions that did not write this retro:
 
 ```

@@ -17,6 +17,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import launch_swarm  # noqa: E402
+import swarm_events  # noqa: E402
 import swarm_retro as sr  # noqa: E402
 
 KEY, SID, STEM = ("2026-12-23", ""), "1223", "122326"
@@ -346,13 +347,51 @@ def test_an_earlier_swarm_owes_none_unless_it_opts_in(repo):
     assert sr.plan_review_problems(text + "Plan review: none\n", "1222", old, repo)
 
 
-def test_a_swarm_with_no_brief_owes_none_unless_a_section_was_launched(repo, monkeypatch):
-    (repo / "output" / f"swarm-{STEM}" / "brief.md").unlink()
-    text = f"Swarm: {SID}\nWindow: {WINDOW}\n"
+def test_the_unfilled_template_line_opts_in_no_earlier_swarm(repo):
+    """Grok round 1 F2: every retro is a copy of the template, so its own line cannot be the opt-in."""
+    tpl = (ROOT / "framework" / "templates" / "swarm-retro.md").read_text()
+    line = next(ln for ln in tpl.splitlines() if ln.startswith("Plan review:"))
+    (repo / "output" / "swarm-122226").mkdir()
+    (repo / "output" / "swarm-122226" / "brief.md").write_text(BRIEF)
+    old = ("2026-12-22", "")
+    assert sr.plan_review_problems(tpl, "1222", old, repo) == []
+    assert sr.plan_review_problems(line.replace("PATH_TO_PLAN_REVIEW_JSONL", "analysis/x.jsonl") + "\n",
+                                   "1222", old, repo)
+    _fill(repo)
+    assert any("Plan review" in p for p in sr.plan_review_problems(
+        f"Swarm: {SID}\nWindow: {WINDOW}\nAuthor: {AUTHOR}\n{line}\n", SID, KEY, repo))
+
+
+FRAME, OTHER = "frame-plan-20261223T170000-abcd1234.md", "plan.md"
+
+
+@pytest.mark.parametrize("plans,owes", [
+    ([], False),                    # a Workflow swarm: a gate event and no section launch
+    ([FRAME], False), ([FRAME, FRAME], False),
+    ([OTHER], True), ([FRAME, OTHER], True), ([None], True),
+])
+def test_a_swarm_with_no_brief_owes_none_unless_a_brief_section_was_launched(repo, plans, owes):
+    """Grok round 1 F4: a --frame launch writes frame-plan-*.md, which holds no outcome or target."""
+    folder = f"output/swarm-{STEM}"
+    (repo / folder / "brief.md").unlink()
     sr.record_launch(repo, STEM, "workflow")
-    assert sr.plan_review_problems(text, SID, KEY, repo) == []
-    monkeypatch.setattr(sr, "first_launch", lambda root, key: sr.to_utc("2026-12-23T17:00:00-08:00"))
-    assert any("brief.md" in p for p in sr.plan_review_problems(text, SID, KEY, repo))
+    for n, plan in enumerate(plans, 1):
+        how = ({"source": "launch", "branch": "none", "prompt_path": "p.txt", "rulings": [],
+                "opened": True, "brief_path": f"{folder}/{plan}"} if plan else
+               {"source": "backfill", "transcript": "t.jsonl", "line": 1,   # its row names no plan
+                "at_source": "2026-12-23T17:00:00-08:00"})
+        swarm_events.append(repo, "launch", stem=STEM, section=f"S{n}", session=REVIEWER,
+                            prompt_sha="0" * 64, **how)
+    probs = sr.plan_review_problems(f"Swarm: {SID}\nWindow: {WINDOW}\n", SID, KEY, repo)
+    assert any("brief.md" in p for p in probs) is owes, probs
+    assert owes or probs == []
+
+
+def test_a_frame_launch_does_not_excuse_a_swarm_that_has_a_brief(repo):
+    swarm_events.append(repo, "launch", stem=STEM, section="S1", session=REVIEWER, prompt_sha="0" * 64,
+                        source="launch", branch="none", prompt_path="p.txt",
+                        brief_path=f"output/swarm-{STEM}/{FRAME}", rulings=[], opened=True)
+    assert sr.plan_review_problems(f"Swarm: {SID}\nWindow: {WINDOW}\n", SID, KEY, repo)
 
 
 # ------------------------------------------------------------------ the command and the gate
