@@ -174,6 +174,7 @@ def test_the_source_names_the_brief_line(repo):
     ("**Owner rulings this run builds:**\n\n- 13:35: P1, P2 and P9 approved", 1, 3),
     ("**Owner rulings this run builds:**\n- 13:35: P4 (P5 refused) moves to swarm 2", 1, 0),
     ("**Owner rulings this run builds:**\n- an open ( bracket; second", 2, 0),
+    ("**Owner rulings this run builds:**\n- go tonight;; S1 first;", 2, 0),
     ("", 0, 0),
 ])
 def test_ruling_blocks_in_each_shape(repo, block, rulings, proposals):
@@ -275,7 +276,7 @@ def test_a_complete_plan_review_passes(repo):
     ({"verdict": "PARTLY"}, "S1.outcome: PARTLY needs a follow_up"),
     ({"verdict": "NOT MET"}, "S1.outcome: NOT MET needs a follow_up"),
     ({"verdict": "NOT MET", "follow_up": ["later"]}, "names no existing"),
-    ({"verdict": "NOT MET", "follow_up": NEXT}, "must be a list"),
+    ({"verdict": "NOT MET", "follow_up": [5]}, "follow_up 5 names no existing"),
     ({"verdict": "NOT MET", "follow_up": [NEXT, "RULING Q8"]}, "'RULING Q8' names no existing"),
     ({"verdict": "MET", "follow_up": ["RULING Q8"]}, "'RULING Q8' names no existing"),
     ({"verdict": "NOT MET", "follow_up": ["lessons-1223/lessons.jsonl:2"]}, "names no existing"),
@@ -289,6 +290,25 @@ def test_each_row_defect_is_named(repo, change, needle):
     _fill(repo, **change)
     probs = _probs(repo)
     assert any(needle in p for p in probs), probs
+
+
+def test_a_follow_up_that_is_not_a_list_is_one_problem(repo):
+    _fill(repo, verdict="NOT MET", follow_up=NEXT)
+    assert _probs(repo) == ["plan review: S1.outcome: follow_up must be a list"]
+
+
+def test_a_brief_edited_into_an_unreadable_one_is_a_problem(repo):
+    _fill(repo)
+    p = repo / "output" / f"swarm-{STEM}" / "brief.md"
+    p.write_text(BRIEF.replace("- **Target:** the count prints 0\n", ""))
+    assert _probs(repo) == ["plan review: section S1 has no Target line"]
+
+
+def test_each_main_sha_is_looked_up_in_git_once(repo, monkeypatch):
+    _fill(repo)
+    seen, real = [], sr._sha_problem
+    monkeypatch.setattr(sr, "_sha_problem", lambda sha, last, root: seen.append(sha) or real(sha, last, root))
+    assert _probs(repo) == [] and seen == [_shas(repo)[1]]
 
 
 @pytest.mark.parametrize("change", [
