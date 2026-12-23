@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """tools/heavy_grant.py: the organizer's grant for one heavy job in one worktree (swarm
 112926b S8; two recurring lessons: a heavy job started without the organizer's GO)."""
+import contextlib
 import json
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -251,3 +253,209 @@ def test_gate_off_refuses_a_blank_organizer(repo):
         hg.gate_off(wt, by="  ", now=T0 + timedelta(minutes=1))
     assert e.value.code == "no_grantor"
     assert hg.gate_active(wt, now=T0 + timedelta(minutes=2)) is True
+
+
+# --- the cap and release (swarm 122226 S8): at most MAX_CONCURRENT of a kind in force --------
+
+@pytest.fixture
+def wts(repo):
+    """Four linked worktrees of one repository."""
+    main, wt = repo
+    out = [wt]
+    for n in ("c", "d", "e"):
+        w = main.parent / f"wt-{n}"
+        _git(main, "worktree", "add", "-q", "-b", n, str(w))
+        out.append(w.resolve())
+    return out
+
+
+def _rows(wt):
+    return hg.grants_file(wt).read_text(encoding="utf-8").splitlines()
+
+
+def test_the_cap_is_two():
+    """The owner's limit: 2 suites and 2 mutation runs on the machine at once."""
+    assert hg.MAX_CONCURRENT == 2
+
+
+@pytest.mark.parametrize("kind", hg.KINDS)
+def test_the_grant_past_the_cap_is_refused_and_names_the_holders(wts, kind):
+    for w in wts[:2]:
+        _g(w, kind=kind)
+    before = _rows(wts[0])
+    with pytest.raises(hg.GrantError) as e:
+        _g(wts[2], kind=kind, now=T0 + timedelta(minutes=1))
+    assert e.value.code == "cap_reached"
+    assert str(wts[0]) in str(e.value) and str(wts[1]) in str(e.value)
+    assert _rows(wts[0]) == before
+
+
+def test_the_cap_counts_each_kind_on_its_own(wts):
+    for w in wts[:2]:
+        _g(w, kind="mutation")
+    assert _g(wts[2], kind="suite")["kind"] == "suite"
+
+
+def test_an_expired_grant_frees_its_slot(wts):
+    _g(wts[0], minutes=10)
+    _g(wts[1], minutes=30)
+    with pytest.raises(hg.GrantError):
+        _g(wts[2], now=T0 + timedelta(minutes=9))
+    assert _g(wts[2], now=T0 + timedelta(minutes=10))
+
+
+def test_a_second_grant_for_a_worktree_that_holds_one_is_the_same_slot(wts):
+    """A restart, or more minutes for a long run, is not a third run, cap full or not."""
+    _g(wts[0])
+    _g(wts[0], now=T0 + timedelta(minutes=1))
+    _g(wts[1], now=T0 + timedelta(minutes=2))
+    assert _g(wts[0], now=T0 + timedelta(minutes=3))
+    with pytest.raises(hg.GrantError):
+        _g(wts[2], now=T0 + timedelta(minutes=4))
+
+
+def test_release_ends_every_grant_of_that_kind_and_worktree_and_frees_the_slot(wts):
+    _g(wts[0], minutes=60)
+    _g(wts[0], minutes=90, now=T0 + timedelta(minutes=1))
+    _g(wts[0], kind="suite", minutes=60)
+    _g(wts[1], minutes=60)
+    row = hg.release("mutation", wts[0], by=" org-x ", now=T0 + timedelta(minutes=5))
+    assert row == {"kind": "mutation", "worktree": str(wts[0]), "by": "org-x",
+                   "released_at": (T0 + timedelta(minutes=5)).isoformat(timespec="seconds")}
+    later = T0 + timedelta(minutes=6)
+    assert hg.fresh_grant("mutation", wts[0], now=later) is None
+    assert hg.fresh_grant("suite", wts[0], now=later)
+    assert hg.fresh_grant("mutation", wts[1], now=later)
+    assert _g(wts[2], now=later)
+
+
+def test_a_grant_after_a_release_is_in_force(wts):
+    """Same second as the release: file order decides, not the clock."""
+    _g(wts[0])
+    hg.release("mutation", wts[0], by="org-x", now=T0)
+    new = _g(wts[0], minutes=30)
+    assert hg.fresh_grant("mutation", wts[0], now=T0 + timedelta(minutes=1)) == new
+
+
+@pytest.mark.parametrize("kw,code", [
+    ({"kind": "lint"}, "bad_kind"),
+    ({"by": "  "}, "no_grantor"),
+    ({"kind": "suite"}, "no_grant"),           # held for the other kind only
+    ({"held_by_another": True}, "no_grant"),   # held by another worktree only
+])
+def test_release_refuses_bad_input_and_writes_nothing(wts, kw, code):
+    _g(wts[0])
+    before = _rows(wts[0])
+    where = wts[1] if kw.get("held_by_another") else wts[0]
+    with pytest.raises(hg.GrantError) as e:
+        hg.release(kw.get("kind", "mutation"), where, by=kw.get("by", "org-x"),
+                   now=T0 + timedelta(minutes=1))
+    assert e.value.code == code
+    assert _rows(wts[0]) == before
+    assert hg.fresh_grant("mutation", wts[0], now=T0 + timedelta(minutes=2))
+
+
+def test_a_removed_worktree_can_still_be_released(wts):
+    main = hg.main_checkout(wts[0])
+    _g(wts[0])
+    _git(main, "worktree", "remove", "--force", str(wts[0]))
+    hg.release("mutation", wts[0], by="org-x", repo=main, now=T0 + timedelta(minutes=1))
+    assert hg.in_force(main, "mutation", now=T0 + timedelta(minutes=2)) == []
+
+
+def test_grants_asked_for_at_once_cannot_both_take_the_last_slot(wts):
+    _g(wts[0])
+
+    def take(w):
+        try:
+            return _g(w)["worktree"]
+        except hg.GrantError as e:
+            return e.code
+    with ThreadPoolExecutor(3) as ex:
+        got = list(ex.map(take, wts[1:]))
+    assert got.count("cap_reached") == 2, got
+
+
+def test_the_count_is_read_while_the_lock_is_held(wts, monkeypatch):
+    real_lock, real_in_force, held, seen = hg.file_lock, hg.in_force, [], []
+
+    @contextlib.contextmanager
+    def lock(f, *a, **k):
+        with real_lock(f, *a, **k):
+            held.append(1)
+            try:
+                yield
+            finally:
+                held.pop()
+
+    def in_force(*a, **k):
+        seen.append(bool(held))
+        return real_in_force(*a, **k)
+    monkeypatch.setattr(hg, "file_lock", lock)
+    monkeypatch.setattr(hg, "in_force", in_force)
+    _g(wts[0])
+    hg.release("mutation", wts[0], by="org-x", now=T0 + timedelta(minutes=1))
+    assert seen == [True, True]
+
+
+def _clock_moves_while_waiting(monkeypatch, meanwhile):
+    """The next caller waits for the lock; `meanwhile` runs 170 ms later, in the next second."""
+    clock, real, waiting = [T0 + timedelta(milliseconds=850)], hg.file_lock, [True]
+
+    @contextlib.contextmanager
+    def lock(f, *a, **k):
+        if waiting:
+            waiting.clear()
+            clock[0] += timedelta(milliseconds=170)
+            meanwhile()
+            clock[0] += timedelta(milliseconds=80)
+        with real(f, *a, **k):
+            yield
+    monkeypatch.setattr(hg, "_now", lambda: clock[0])
+    monkeypatch.setattr(hg, "file_lock", lock)
+
+
+def _live(w):
+    return hg.grant("mutation", w, mem_free_pct=48, load1=4.5, by="org-x")
+
+
+def test_a_grant_written_while_another_waits_for_the_lock_is_counted(wts, monkeypatch):
+    """Rows hold whole seconds. A clock read before the wait put the other grant in the
+    future, so it was not counted and a third run was granted (review round 2)."""
+    _g(wts[0])
+    _clock_moves_while_waiting(monkeypatch, lambda: _live(wts[1]))
+    with pytest.raises(hg.GrantError) as e:
+        _live(wts[2])
+    assert e.value.code == "cap_reached"
+    assert len(_rows(wts[0])) == 2
+
+
+def test_a_grant_written_while_a_release_waits_for_the_lock_is_released(wts, monkeypatch):
+    _clock_moves_while_waiting(monkeypatch, lambda: _live(wts[0]))
+    hg.grants_file(wts[0]).parent.mkdir(parents=True, exist_ok=True)
+    row = hg.release("mutation", wts[0], by="org-x")
+    assert row["released_at"] == (T0 + timedelta(seconds=1)).isoformat(timespec="seconds")
+    assert hg.in_force(wts[0], "mutation") == []
+
+
+def test_cli_cap_release_and_list(repo):
+    main, wt = repo
+    other = main.parent / "wt-z"
+    _git(main, "worktree", "add", "-q", "-b", "z", str(other))
+
+    def run(*a):
+        p = subprocess.run([sys.executable, str(TOOL), *a], capture_output=True, text=True,
+                           cwd=str(main))
+        return p.returncode, json.loads(p.stdout)
+
+    def g(w):
+        return run("grant", "--kind", "suite", "--worktree", str(w), "--mem-free", "48",
+                   "--load1", "4.5", "--by", "org-x")
+    assert g(wt)[0] == 0 and g(other)[0] == 0
+    code, out = g(main)
+    assert code == 2 and out["code"] == "cap_reached"
+    assert len(run("list")[1]["in_force"]) == 2
+    code, out = run("release", "--kind", "suite", "--worktree", str(wt), "--by", "org-x")
+    assert code == 0 and out["released"]["worktree"] == str(wt)
+    assert [r["worktree"] for r in run("list")[1]["in_force"]] == [str(other.resolve())]
+    assert g(main)[0] == 0

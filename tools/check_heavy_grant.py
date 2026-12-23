@@ -42,7 +42,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hook_runtime import read_payload  # noqa: E402
-from shell_tokens import simple_commands  # noqa: E402
+from shell_tokens import simple_commands, tokenize  # noqa: E402
 from check_network_git import SHELLS, _strip_prefix  # noqa: E402
 from heavy_grant import fresh_grant, gate_active, toplevel  # noqa: E402
 from outside_text import Raw, render_command  # noqa: E402
@@ -118,6 +118,55 @@ def _repo_root_arg(args: list[str]) -> str | None:
     return None
 
 
+# A `$` or backtick the shell reads as plain text (inside single quotes, or escaped) is held
+# as a private-use character while the line's variables are resolved, then put back.
+# simple_commands drops the quotes, so without this `cd '$VAR'` read as `cd $VAR`
+# (orchestration.md, 2026-12-20). Not covered: a `$` spelled as a code in $'\x24'.
+_HELD = {"$": "\ue000", "`": "\ue001"}
+_HOLD = str.maketrans(_HELD)
+_RESTORE = str.maketrans({v: k for k, v in _HELD.items()})
+
+
+def _hold_literals(command: str) -> str:
+    """`command` with every literal `$` and backtick held. The body of a `$( )` or backtick
+    substitution is left as written: find_heavy reads it as its own command."""
+    out, last = [], 0
+    for t in tokenize(command):
+        if t.kind != "word":
+            continue
+        ends = {start: (kind, end) for kind, start, end in t.spans if kind in ("sq", "sub")}
+        i = t.start
+        # an unfinished quote gives a word that ends past the text
+        while i < min(t.end, len(command)):
+            kind, end = ends.get(i, ("", i))
+            if kind == "sq":
+                q = i + 1 if command[i] == "'" else i + 2          # past ' or $'
+                out += [command[last:q], command[q:end].translate(_HOLD)]
+                i = last = end
+            elif kind == "sub" and end > i:
+                i = end
+            elif command[i] == "\\":
+                if command[i + 1:i + 2] in _HELD:
+                    out += [command[last:i], _HELD[command[i + 1]]]
+                    last = i + 2
+                i += 2
+            else:
+                i += 1
+    return "".join(out) + command[last:]
+
+
+def _restore(text: str) -> str:
+    return text.translate(_RESTORE)
+
+
+def _outer_expands(text: str) -> bool:
+    """True when the shell expands something in `text` before it hands it to `bash -c` or
+    `eval`: a `$` or backtick that _hold_literals did not hold. In `bash -c "cd '$X'"` the
+    outer shell puts in X's value and only then does the inner shell read the quotes, so
+    those quotes do not make the `$` plain text."""
+    return any(ch in text for ch in _HELD)
+
+
 TOPLEVEL_SUB = re.compile(r"^\$\(\s*git\s+rev-parse\s+--show-toplevel\s*\)$")
 
 
@@ -132,7 +181,7 @@ def _cd(cwd: Path | None, words: list[str]) -> Path | None:
     target = os.path.expandvars(os.path.expanduser(target))
     if "$" in target or "`" in target:
         return None
-    p = Path(target)
+    p = Path(_restore(target))
     if p.is_absolute():
         return p
     return None if cwd is None else cwd / p
@@ -154,13 +203,16 @@ def _expand(word: str, env: dict) -> str:
 
 
 def find_heavy(command: str, cwd: Path, depth: int = 0,
-               env: dict | None = None) -> list[tuple[str, Path, str]]:
-    """Every heavy job in `command`: (kind, directory it runs in, text for the message)."""
+               env: dict | None = None, hold: bool = True) -> list[tuple[str, Path, str]]:
+    """Every heavy job in `command`: (kind, directory it runs in, text for the message).
+    hold False: an outer shell already expanded this text (_outer_expands), so a `$` inside
+    its quotes is still read as a variable."""
     if depth > MAX_DEPTH:
         return [("mutation", cwd, "(command nested too deep to check)")]
-    env = dict(env or {})
+    # hold False: a name's value is part of the text the outer shell already expanded
+    env = {k: v if hold else _restore(v) for k, v in (env or {}).items()}
     out = []
-    for sc in simple_commands(command):
+    for sc in simple_commands(_hold_literals(command) if hold else command):
         if sc.words and all(ASSIGN_RE.match(w) for w in sc.words):
             for w in sc.words:                 # `TOOL=...` alone: remembered for later
                 k, v = ASSIGN_RE.match(w).groups()
@@ -174,7 +226,7 @@ def find_heavy(command: str, cwd: Path, depth: int = 0,
             # its substitutions are still judged (a first version skipped them; the
             # restraint replay found 20 such runs).
             for sub in sc.subs:
-                out += find_heavy(sub, cwd, depth + 1, env)
+                out += find_heavy(sub, cwd, depth + 1, env, hold)
             continue
         words = [_expand(w, env) for w in _strip_prefix(sc.words)]
         if words:
@@ -184,10 +236,14 @@ def find_heavy(command: str, cwd: Path, depth: int = 0,
             elif head in SHELLS:
                 for j, w in enumerate(words[1:-1], start=1):
                     if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", w):
-                        out += find_heavy(words[j + 1], cwd, depth + 1, env)
+                        # the inner shell reads this text itself, so it expands there
+                        out += find_heavy(_restore(words[j + 1]), cwd, depth + 1, env,
+                                          not _outer_expands(words[j + 1]))
                         break
             elif head == "eval":
-                out += find_heavy(" ".join(words[1:]), cwd, depth + 1, env)
+                text = " ".join(words[1:])
+                out += find_heavy(_restore(text), cwd, depth + 1, env,
+                                  not _outer_expands(text))
             else:
                 kind = heavy_kind(words)
                 if kind:
@@ -195,9 +251,9 @@ def find_heavy(command: str, cwd: Path, depth: int = 0,
                     root = _repo_root_arg(words) if kind == "suite" else None
                     if root:
                         where = _cd(cwd, ["cd", root])
-                    out.append((kind, where, " ".join(words[:6])))
+                    out.append((kind, where, _restore(" ".join(words[:6]))))
         for sub in sc.subs:
-            out += find_heavy(sub, cwd, depth + 1, env)
+            out += find_heavy(sub, cwd, depth + 1, env, hold)
     return out
 
 
