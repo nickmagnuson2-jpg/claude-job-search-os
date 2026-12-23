@@ -31,7 +31,7 @@ import check_handoff_producer as handoff  # noqa: E402
 import draft_capture as dc  # noqa: E402
 import eic_review as er  # noqa: E402
 from eic_reply_stub import confirm_with_owner_proof, her_reply  # noqa: E402
-from frozen_clock import today_at_local_noon  # noqa: E402,F401  (autouse: sets TODAY)
+from frozen_clock import local_noon  # noqa: E402
 
 EIC = "editor@example.com"
 TAG = "EDITOR NOTE"
@@ -39,7 +39,6 @@ REPLY = "0123456789abcdef"
 SUBJECT = "LinkedIn post for review"
 VOICE = "output/linkedin-profile/voice-sources"
 PUBLISHED = f"{VOICE}/110126-linkedin-post-published.md"
-TODAY = None      # set for each test by today_at_local_noon
 
 
 def draft(to: str, subject: str = SUBJECT) -> str:
@@ -52,7 +51,12 @@ def good_reply(reply_id: str) -> dict:
 
 
 @pytest.fixture(autouse=True)
-def env(tmp_path, monkeypatch, today_at_local_noon):
+def env(tmp_path, monkeypatch):
+    with local_noon() as today:
+        yield _fill_env(tmp_path, monkeypatch, today)
+
+
+def _fill_env(tmp_path, monkeypatch, today):
     cfg = tmp_path / "eic.txt"
     cfg.write_text(f"{EIC}\ntag: {TAG}\n", encoding="utf-8")
     monkeypatch.setenv("EIC_REVIEWERS_PATH", str(cfg))
@@ -61,7 +65,7 @@ def env(tmp_path, monkeypatch, today_at_local_noon):
     lessons = tmp_path / "lessons.md"
     lessons.write_text(
         "| Pattern | Rule | Occ | Promoted | Date |\n|---|---|---|---|---|\n"
-        f"| **{TAG}.** She cut the second hook. | One hook. | 1 | No | {TODAY} |\n"
+        f"| **{TAG}.** She cut the second hook. | One hook. | 1 | No | {today} |\n"
         f"| **{TAG}.** She reordered the opener. | Lead with the shared thing. | 1 | No | 2026-01-05 |\n",
         encoding="utf-8")
     monkeypatch.setenv("LESSONS_PATH", str(lessons))

@@ -21,13 +21,12 @@ import check_eic_review as gate  # noqa: E402
 import draft_capture as dc  # noqa: E402
 import eic_review as er  # noqa: E402
 from eic_reply_stub import confirm_with_owner_proof, her_reply  # noqa: E402
-from frozen_clock import today_at_local_noon  # noqa: E402,F401  (autouse: sets TODAY)
+from frozen_clock import local_noon  # noqa: E402
 
 EIC = "editor@example.com"
 TAG = "EDITOR NOTE"
 REPLY = "0123456789abcdef"
 PUBLISHED = "output/linkedin-profile/voice-sources/103026-linkedin-post-published.md"
-TODAY = None      # set for each test by today_at_local_noon
 
 
 def draft(to: str) -> str:
@@ -35,7 +34,12 @@ def draft(to: str) -> str:
 
 
 @pytest.fixture(autouse=True)
-def env(tmp_path, monkeypatch, today_at_local_noon):
+def env(tmp_path, monkeypatch):
+    with local_noon() as today:
+        yield _fill_env(tmp_path, monkeypatch, today)
+
+
+def _fill_env(tmp_path, monkeypatch, today):
     """Throwaway config, review store, capture store and lessons log for every test."""
     cfg = tmp_path / "eic.txt"
     cfg.write_text(f"# the EIC\n{EIC}\ntag: {TAG}\n", encoding="utf-8")
@@ -45,8 +49,8 @@ def env(tmp_path, monkeypatch, today_at_local_noon):
     lessons = tmp_path / "lessons.md"
     lessons.write_text(
         "| Pattern | Rule | Occ | Promoted | Date |\n|---|---|---|---|---|\n"
-        f"| **{TAG}.** She reordered the hook. | Lead with the shared thing. | 1 | No | {TODAY} |\n"
-        f"| **NICK EDIT.** He linked a word. | Link a word, not a URL. | 1 | No | {TODAY} |\n",
+        f"| **{TAG}.** She reordered the hook. | Lead with the shared thing. | 1 | No | {today} |\n"
+        f"| **NICK EDIT.** He linked a word. | Link a word, not a URL. | 1 | No | {today} |\n",
         encoding="utf-8")
     monkeypatch.setenv("LESSONS_PATH", str(lessons))
     # close() looks her reply and its thread up in Gmail (tested in

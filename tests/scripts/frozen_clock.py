@@ -90,7 +90,8 @@ def local_noon():
 def today_at_local_noon(request, monkeypatch):
     """Import this into a test file: every test there runs at local noon with the module's TODAY
     set to that day. TODAY taken at import is the wrong day once a suite has crossed midnight.
-    A fixture that reads TODAY must name this one as an argument, so that it runs after it."""
+    A fixture that needs the date enters local_noon() itself. It must not take this one as an
+    argument: a file that imports that fixture would then fail without importing this one too."""
     with local_noon() as today:
         monkeypatch.setattr(request.module, "TODAY", today, raising=False)
         yield today

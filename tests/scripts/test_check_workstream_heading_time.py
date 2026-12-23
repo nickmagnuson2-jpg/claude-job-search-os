@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from frozen_clock import today_at_local_noon  # noqa: F401  (autouse: sets TODAY)
+from frozen_clock import local_noon  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "tools" / "check_workstream_heading_time.py"
@@ -295,9 +295,12 @@ TODAY = YESTERDAY = None      # set for each test below
 
 
 @pytest.fixture(autouse=True)
-def yesterday(today_at_local_noon, monkeypatch):
-    day = _date.fromisoformat(today_at_local_noon) - _td(days=1)
-    monkeypatch.setitem(globals(), "YESTERDAY", day.isoformat())
+def two_days(monkeypatch):
+    with local_noon() as today:
+        monkeypatch.setitem(globals(), "TODAY", today)
+        day = _date.fromisoformat(today) - _td(days=1)
+        monkeypatch.setitem(globals(), "YESTERDAY", day.isoformat())
+        yield
 
 
 def _ws_file(tmp_path, newest):
