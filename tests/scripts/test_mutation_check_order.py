@@ -282,6 +282,24 @@ def test_a_target_never_mutated_keeps_its_own_refusal(repo, monkeypatch, capsys,
     assert json.loads(capsys.readouterr().out)["code"] == code
 
 
+def test_a_missing_target_is_refused_before_the_dispatch(repo, monkeypatch, capsys):
+    monkeypatch.setattr(mc, "REPO_ROOT", repo)
+    monkeypatch.setattr(mc, "run_in_worktree", lambda *a, **k: pytest.fail("dispatched"))
+    monkeypatch.setattr(sys, "argv", ["mutation_check.py", "tools/gone.py", "--in-worktree"])
+    assert mc.main() == 1
+    assert "no such file" in json.loads(capsys.readouterr().out)["message"]
+
+
+def test_an_isolation_only_run_of_this_tool_is_dispatched(repo, monkeypatch):
+    """--isolation-only writes no mutant, so mutation_check.py itself is a target then."""
+    monkeypatch.setattr(mc, "REPO_ROOT", repo)
+    monkeypatch.setattr(mc, "SELF", (repo / "tools" / "subject.py").resolve())
+    monkeypatch.setattr(mc, "run_in_worktree", lambda *a, **k: 7)
+    monkeypatch.setattr(sys, "argv", ["mutation_check.py", "tools/subject.py", "--in-worktree",
+                                      "--isolation-only"])
+    assert mc.main() == 7
+
+
 def test_the_worktree_child_is_not_asked_again(repo, monkeypatch):
     monkeypatch.setenv(mc.IN_WORKTREE_CHILD_ENV, str(repo))
     assert _refusal(repo, monkeypatch) is None

@@ -2661,6 +2661,20 @@ def review_order_refusal(args, root: Path) -> dict | None:
     return None
 
 
+def _outside_repo(target: Path) -> bool:
+    return not (target.is_relative_to(REPO_ROOT) and target.resolve().is_relative_to(REPO_ROOT))
+
+
+def _is_self_target(target: Path, args) -> bool:
+    return target.resolve() == SELF and not args.isolation_only
+
+
+def never_mutated(args) -> bool:
+    """main() refuses this target by its own code: missing, outside the repo, or this file."""
+    target = _under_root(args.target)
+    return not target.exists() or _outside_repo(target) or _is_self_target(target, args)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -2761,6 +2775,19 @@ def main() -> int:
                           "message": "the overnight sweep measures the corpus; "
                                      "--changed-lines-only needs an explicit --base there"}))
         return 1
+    # Honored from anywhere, a linked worktree included (FT:26, 2026-11-16). It used to be
+    # skipped there, so the run mutated the caller's worktree in place and froze it (one
+    # froze ~8 h). The child never sees the flag (worktree_argv drops it in any
+    # abbreviation), and the child env marker stops a second dispatch regardless.
+    # A target this tool never mutates is not dispatched: the checks below refuse it by its
+    # own code, whatever the branch's review state (3388.F2, 3389.F1).
+    if args.in_worktree and not _is_worktree_child() and not never_mutated(args):
+        refusal = review_order_refusal(args, REPO_ROOT)
+        if refusal:
+            print(json.dumps({"status": "error", **refusal}))
+            return 1
+        return run_in_worktree(sys.argv[1:], args)
+
     target = _under_root(args.target)
     if not target.exists():
         print(json.dumps({"status": "error", "message": f"no such file: {target}"}))
@@ -2770,14 +2797,14 @@ def main() -> int:
     # row 2026-08-31..2026-10-23, 5 fires on a skill script under the home directory).
     # Resolved too (Codex 2336.F2): an in-checkout symlink to an outside file passed the
     # lexical check, and the backup and mutant writes follow the link.
-    if not (target.is_relative_to(REPO_ROOT) and target.resolve().is_relative_to(REPO_ROOT)):
+    if _outside_repo(target):
         print(json.dumps({"status": "error", "code": "target_outside_repo",
                           "message": f"{target} is not under {REPO_ROOT}. mutation_check "
                                      f"mutates files of the checkout it runs from: run the "
                                      f"copy of mutation_check in the target's own repo."}))
         return 1
 
-    if target.resolve() == SELF and not args.isolation_only:
+    if _is_self_target(target, args):
         print(json.dumps({"status": "error", "code": "self_mutation_refused",
                           "message": "refusing to mutate mutation_check.py itself. A "
                                      "mutant that breaks the restore logic corrupts "
@@ -2786,20 +2813,6 @@ def main() -> int:
                                      "unrelated files. Test this tool with "
                                      "tests/scripts/test_mutation_check.py instead."}))
         return 1
-
-    # The order refusal and the dispatch come after the refusals above: a target this tool
-    # never mutates is refused by its own code whatever the branch's review state, with
-    # --in-worktree too (3388.F2, 3389.F1).
-    # Honored from anywhere, a linked worktree included (FT:26, 2026-11-16). It used to be
-    # skipped there, so the run mutated the caller's worktree in place and froze it (one
-    # froze ~8 h). The child never sees the flag (worktree_argv drops it in any
-    # abbreviation), and the child env marker stops a second dispatch regardless.
-    if args.in_worktree and not _is_worktree_child():
-        refusal = review_order_refusal(args, REPO_ROOT)
-        if refusal:
-            print(json.dumps({"status": "error", **refusal}))
-            return 1
-        return run_in_worktree(sys.argv[1:], args)
 
     refusal = live_wired_refusal(target, args) or review_order_refusal(args, REPO_ROOT)
     if refusal:
