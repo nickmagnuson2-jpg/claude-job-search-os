@@ -2497,28 +2497,101 @@ def test_preflight_refusal_says_when_a_test_writes_live_data(pf_main):
     assert "writes live data" not in lb.preflight_refusal(lb.preflight(pf_main))
 
 
-@pytest.mark.parametrize("rel", ["data/networking.md", "data/workstreams/a.md",
+REAL_TABLES = ("job-todos.md", "job-pipeline.md", "outreach-log.md", "networking.md")
+
+
+@pytest.fixture
+def pf_real_conftest(pf_main):
+    """pf_main with this repo's own tests/conftest.py, whose autouse fixture compares the real
+    tables before and after every test, and the tools that conftest imports."""
+    repo = Path(__file__).resolve().parents[2]
+    shutil.copy(repo / "tests" / "conftest.py", pf_main / "tests" / "conftest.py")
+    (pf_main / "tools").mkdir()
+    for tool in ("conftest_guard.py", "hook_runtime.py", "vault_paths.py"):
+        shutil.copy(repo / "tools" / tool, pf_main / "tools" / tool)
+    live = pf_main / "tests" / "test_live.py"
+    live.write_text(live.read_text().replace("mark.live_data", "mark.live_data('data/notes.md')"))
+    for name in REAL_TABLES:
+        (pf_main / "data" / name).write_text("row\n")
+    _pf_commit(pf_main)
+    return pf_main
+
+
+@pytest.mark.parametrize("rel", [*(f"data/{t}" for t in REAL_TABLES), "data/workstreams/a.md",
                                  "memory/other.md", "memory/canonical-sidecar/x.md"])
-def test_preflight_passes_while_another_session_writes_live_data(pf_main, rel):
+def test_preflight_passes_while_another_session_writes_live_data(pf_real_conftest, rel):
     """Root fix 2 (orchestration.md, 2026-12-21): mail capture wrote data/networking.md during
-    the preflight and the landing was refused."""
-    f = pf_main / rel
+    the preflight and the landing was refused. Runs under the real conftest (Grok 3372.F1):
+    its real-table comparison failed the waiting test for the other session's write."""
+    m = pf_real_conftest
+    f = m / rel
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text("STATUS: active\n")
-    (pf_main / "tests" / "test_wait.py").write_text(
-        "import pathlib, time, pytest\n\n\n@pytest.mark.live_data\ndef test_waits():\n"
+    (m / "tests" / "test_wait.py").write_text(
+        f"import pathlib, time, pytest\n\n\n@pytest.mark.live_data({rel!r})\ndef test_waits():\n"
         f"    p = pathlib.Path({rel!r})\n    end = time.monotonic() + 20\n"
+        "    pathlib.Path('running').touch()\n"
         "    while 'other session' not in p.read_text():\n"
         "        assert time.monotonic() < end\n        time.sleep(0.02)\n")
-    _pf_commit(pf_main)
-    other = subprocess.Popen(["/bin/sh", "-c", 'sleep 0.5; echo "other session" >> "$1"', "sh",
-                              str(f)])
+    _pf_commit(m)
+    # The write waits for the test to be running, so it always falls inside the comparison.
+    other = subprocess.Popen(["/bin/sh", "-c", 'i=0; while [ ! -e "$2" ] && [ $i -lt 600 ]; do '
+                              'sleep 0.1; i=$((i+1)); done; echo "other session" >> "$1"', "sh",
+                              str(f), str(m / "running")])
     try:
-        pf = lb.preflight(pf_main)
+        pf = lb.preflight(m)
     finally:
         other.wait()
     assert pf["ok"], pf
     assert pf["retried"] == [] and "other session" in f.read_text()
+
+
+# The other side: the conftest check goes quiet only where a sandbox refuses writes to EVERY
+# real table. (id, tables the jail denies, tables made read-only, what the test does)
+WRITE = "pathlib.Path('data/{}').write_text('x')"
+STILL_CHECKED = [
+    ("no jail", (), (), WRITE.format("job-todos.md")),
+    ("jail on all but the first", REAL_TABLES[1:], (), WRITE.format("job-todos.md")),
+    ("jail on all but the last", REAL_TABLES[:-1], (), WRITE.format("networking.md")),
+    ("read-only files, one replaced", (), REAL_TABLES,
+     "n = pathlib.Path('new'); n.write_text('x'); n.chmod(0o444); n.replace('data/job-todos.md')"),
+    ("no jail, every table deleted", (), (),
+     f"[pathlib.Path('data', t).unlink() for t in {REAL_TABLES!r}]"),
+]
+
+
+@pytest.mark.parametrize("denied,read_only,act", [c[1:] for c in STILL_CHECKED],
+                         ids=[c[0] for c in STILL_CHECKED])
+def test_a_test_that_can_write_a_real_table_still_fails(pf_real_conftest, denied, read_only, act):
+    m = pf_real_conftest
+    (m / "tests" / "test_writer.py").write_text(
+        f"import pathlib\n\n\ndef test_writes():\n    {act}\n")
+    for name in read_only:
+        (m / "data" / name).chmod(0o444)
+    jail = lb.write_jail([m / "data" / n for n in denied]) if denied else []
+    r = subprocess.run([*jail, sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                        "tests/test_writer.py"], cwd=m, capture_output=True, text=True)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "test_writes changed the real data/" in r.stdout
+
+
+@pytest.mark.parametrize("name", REAL_TABLES)
+def test_asking_whether_writes_are_denied_changes_no_table(pf_real_conftest, name):
+    """Outside a sandbox the question opens the owner's real file for writing: it must leave
+    the content, size and mtime alone, and must not create a table that is missing."""
+    m = pf_real_conftest
+    for other in REAL_TABLES:
+        if other != name:
+            (m / "data" / other).unlink()
+    f = m / "data" / name
+    os.utime(f, ns=(10**18, 10**18))
+    r = subprocess.run([sys.executable, "-B", "-c",
+                        "import conftest; print(conftest._table_writes_are_denied())"],
+                       cwd=m / "tests", capture_output=True, text=True)
+    assert r.stdout == "False\n", r.stdout + r.stderr
+    st = f.stat()
+    assert (f.read_text(), st.st_size, st.st_mtime_ns) == ("row\n", 4, 10**18)
+    assert [t for t in REAL_TABLES if (m / "data" / t).exists()] == [name]
 
 
 def _fails_until(pf_main, runs):

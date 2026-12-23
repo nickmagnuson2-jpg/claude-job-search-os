@@ -174,6 +174,11 @@ def _dirty_deleted(root):
     (root / "shared.json").unlink()
 
 
+def _untracked_foo_dir(root):
+    (root / "foo" / "sub").mkdir(parents=True)
+    (root / "foo" / "sub" / "mine.txt").write_text("mine\n")
+
+
 # (id, what is dirty in the main checkout, the branch's files, the named file)
 BLOCKED = [
     ("modified", _dirty_modified, {"shared.json": '{\n  "a": 2\n}\n'}, "shared.json"),
@@ -181,6 +186,10 @@ BLOCKED = [
     ("deleted", _dirty_deleted, {"shared.json": '{\n  "a": 2\n}\n'}, "shared.json"),
     ("untracked, added by the branch", lambda r: (r / "new file.py").write_text("mine\n"),
      {"new file.py": "x = 1\n"}, "new file.py"),
+    ("untracked file where the branch adds a directory",
+     lambda r: (r / "foo").write_text("mine\n"), {"foo/bar.py": "x = 1\n"}, "foo"),
+    ("untracked directory where the branch adds a file", _untracked_foo_dir,
+     {"foo": "x\n"}, "foo/sub/mine.txt"),
 ]
 
 
@@ -208,9 +217,11 @@ def test_a_file_the_branch_deletes_or_renames_counts(mp, monkeypatch):
 
 
 def test_dirt_the_landing_does_not_change_is_allowed(mp):
-    ready_branch(mp, "one", {"one.py": "x = 1\n"})
+    ready_branch(mp, "one", {"one.py": "x = 1\n", "foo/bar.py": "x = 1\n"})
     _dirty_modified(mp["root"])
-    (mp["root"] / "notes.txt").write_text("mine\n")
+    (mp["root"] / "foo").mkdir()
+    for name in ("notes.txt", "foo/other.txt", "foo.txt", "foo-bar", "one"):
+        (mp["root"] / name).write_text("mine\n")
     rep = run_mp(mp, ["one"])
     assert rep["ok"], rep["refusals"]
 

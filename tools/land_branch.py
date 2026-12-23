@@ -1452,7 +1452,8 @@ def held_inside(root: Path, held: list[dict], base: str, tip: str) -> list[str]:
 # sandbox-exec with every write under data/ and memory/ denied, their child processes
 # included: a test that writes there fails by name and the data is untouched. Until 2026-12-22
 # the guard compared the files before and after instead, and another session's write refused
-# the landing. A jail that does not hold refuses (fail closed).
+# the landing. A jail that does not hold refuses (fail closed). tests/conftest.py compares the
+# real tables around every test; it asks whether writes are denied and then ignores a change.
 #
 # One re-run: a live test can also fail because another session wrote between two of its reads
 # (test_due_reader_parity, 2026-12-21, passed alone). A failing selection is run once
@@ -1495,7 +1496,9 @@ def ff_blockers(main: Path, base: str, tips: list[str]) -> tuple[list[str] | Non
         if rc != 0:
             return None, f"git diff {rng} in the main checkout failed: {err.strip()[:200]}"
         changed.update(out.split("\0"))
-    return [p for p in dirty if p in changed], None
+    # A file where the landing needs a directory of that name, or the reverse, stops it too.
+    return [p for p in dirty if p in changed
+            or any(c.startswith(p + "/") or p.startswith(c + "/") for c in changed)], None
 
 
 def write_jail(denied: list[Path]) -> list[str]:
