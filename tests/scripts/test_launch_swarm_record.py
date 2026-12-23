@@ -346,6 +346,7 @@ def test_a_launch_after_the_ends_at_is_refused(tmp_path, capsys, monkeypatch, cl
     d = _folder(tmp_path, "overnight-010126")
     p = T.write_brief(d, _with_head_line(T.filled_template(), f"Ends at: {END}"))
     if not refused:
+        assert ls.launch_end_problems(END) == [] and ls.launch_end_problems(None) == []
         assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path), *flags]) == 0
         return
     _refused(tmp_path, d, p, *flags)
