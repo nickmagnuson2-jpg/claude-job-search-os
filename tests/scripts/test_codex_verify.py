@@ -3240,6 +3240,44 @@ SWEPT = [
 ]
 
 
+def test_the_sweep_runs_every_test_once_over_its_shards(sweeping):
+    root, _git_ = sweeping
+    d = root / "tests" / "scripts"
+    names = []
+    for i in range(7):
+        (d / f"test_s{i}.py").write_text("#" * (i * 50) + "\ndef test_a():\n    pass\n")
+        names.append(f"tests/scripts/test_s{i}.py")
+    shards = cv.sweep_shards(root, names, 3)
+    assert sorted(t for s in shards for t in s) == names
+    sizes = [sum((root / t).stat().st_size for t in s) for s in shards]
+    assert len(shards) == 3 and max(sizes) - min(sizes) <= 300
+    assert len(cv.sweep_shards(root, names[:2], 3)) == 2
+    got = cv._sweep_pytest(root, names)
+    assert got["rc"] == 0 and got["counts"]["passed"] == 7 and got["failing"] == []
+
+
+@pytest.mark.parametrize("bad", ["test_s0.py", "test_s1.py", "test_s2.py"])
+def test_one_failing_shard_fails_the_sweep(sweeping, bad):
+    root, _git_ = sweeping
+    d = root / "tests" / "scripts"
+    names = [f"test_s{i}.py" for i in range(3)]
+    for n in names:
+        (d / n).write_text(f"def test_a():\n    assert {n != bad}\n")
+    got = cv._sweep_pytest(root, [f"tests/scripts/{n}" for n in names])
+    assert got["rc"] == 1 and got["counts"]["failed"] == 1 and got["counts"]["passed"] == 2
+    assert len(got["failing"]) == 1 and bad[:-3] in got["failing"][0]
+
+
+def test_a_sweep_past_its_time_limit_has_no_pass(sweeping, monkeypatch):
+    root, _git_ = sweeping
+    t = root / "tests" / "scripts" / "test_slow.py"
+    t.write_text("import time\ndef test_a():\n    time.sleep(60)\n")
+    monkeypatch.setattr(cv, "SWEEP_TIMEOUT", 1)
+    got = cv._sweep_pytest(root, ["tests/scripts/test_slow.py"])
+    assert got["rc"] is None and got["counts"] is None
+    assert cv.sweep_passed({"pytest": got, "preview": {"ran": True}}) is False
+
+
 def test_which_tests_a_sweep_runs(sweeping):
     root, git = sweeping
     git("checkout", "-q", "main")
@@ -3258,8 +3296,9 @@ def test_which_tests_a_sweep_runs(sweeping):
 def test_the_sweep_finds_the_tests_that_were_found_late():
     """test_tools_announce_reach.py failed only in the full suite after two rounds
     (output/lessons-1220, the rule's 4th fire)."""
-    got = {Path(t).name for t in cv.sweep_tests(REPO_ROOT)}
-    assert {"test_tools_announce_reach.py", "test_tools_documented.py"} <= got
+    d = REPO_ROOT / "tests" / "scripts"
+    for name in ("test_tools_announce_reach.py", "test_tools_documented.py"):
+        assert cv.REPO_WIDE_RE.search((d / name).read_text(encoding="utf-8")), name
 
 
 def test_target_is_still_required_without_sweep(capsys):

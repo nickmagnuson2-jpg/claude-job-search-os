@@ -1330,6 +1330,7 @@ def framed_brief(repo_root: Path, target: str) -> tuple[dict | None, str]:
 SWEEP_LEDGER = ".cross-model-ledger-sweep.jsonl"     # gitignored by .cross-model-ledger*
 SWEEP_RC = 9
 SWEEP_TIMEOUT = 3600
+SWEEP_JOBS = 2
 SWEEP_COMMAND = "PYTHONIOENCODING=utf-8 python3 tools/codex_verify.py --sweep"
 # A test is repo-wide when it lists the repo's own files: through git, through _repo_tools, or
 # by globbing for code files anywhere but tmp_path. The names catch the parity and
@@ -1372,20 +1373,47 @@ def sweep_tests(repo_root: Path) -> list[str]:
     return out
 
 
+def sweep_shards(repo_root: Path, tests: list[str], jobs: int = SWEEP_JOBS) -> list[list[str]]:
+    """`tests` split over at most `jobs` lists, largest file first onto the lightest list."""
+    shards = [[0, []] for _ in range(min(jobs, len(tests)))]
+    for t in sorted(tests, key=lambda t: (-(repo_root / t).stat().st_size, t)):
+        lightest = min(shards, key=lambda s: s[0])
+        lightest[0] += (repo_root / t).stat().st_size
+        lightest[1].append(t)
+    return [s[1] for s in shards]
+
+
 def _sweep_pytest(repo_root: Path, tests: list[str]) -> dict:
-    """pytest on `tests` from an argv list; counts from its JUnit report (suite_record's)."""
+    """pytest on `tests`, SWEEP_JOBS processes at once, each from an argv list; counts are the
+    sum of their JUnit reports (suite_record's reader). `rc` is 0 only when every process
+    exited 0, and `counts` is None when any report is missing."""
     import suite_record as sr
     with tempfile.TemporaryDirectory(prefix="sweep-") as d:
-        junit = Path(d) / "junit.xml"
+        shards = sweep_shards(repo_root, tests)
+        logs = [open(Path(d) / f"{i}.log", "wb") for i in range(len(shards))]
+        procs = [subprocess.Popen([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                                   f"--junitxml={Path(d) / f'{i}.xml'}", *shard],
+                                  cwd=str(repo_root), env=sr.child_env(), stdout=logs[i],
+                                  stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+                 for i, shard in enumerate(shards)]
+        deadline = time.monotonic() + SWEEP_TIMEOUT
         try:
-            rc = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                                 f"--junitxml={junit}", *tests], cwd=str(repo_root),
-                                env=sr.child_env(), stdin=subprocess.DEVNULL,
-                                capture_output=True, text=True, timeout=SWEEP_TIMEOUT).returncode
+            rcs = [p.wait(timeout=max(0, deadline - time.monotonic())) for p in procs]
         except subprocess.TimeoutExpired:
-            rc = None
-        return {"rc": rc, "counts": sr.parse_junit(junit),
-                "failing": sr.junit_cases(junit)["failing"]}
+            rcs = [None]
+        finally:
+            for p in procs:
+                if p.poll() is None:
+                    p.kill()
+                    p.wait()
+            for f in logs:
+                f.close()
+        reports = [Path(d) / f"{i}.xml" for i in range(len(shards))]
+        counts = [sr.parse_junit(x) for x in reports]
+        return {"rc": next((r for r in rcs if r != 0), 0) if rcs else None,
+                "counts": {k: sum(c[k] for c in counts) for k in counts[0]}
+                if counts and all(counts) else None,
+                "failing": [f for x in reports for f in sr.junit_cases(x)["failing"]]}
 
 
 def _sweep_preview(repo_root: Path, branch: str) -> dict:
