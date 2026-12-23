@@ -1374,13 +1374,15 @@ def sweep_tests(repo_root: Path) -> list[str]:
 
 
 def sweep_shards(repo_root: Path, tests: list[str], jobs: int = SWEEP_JOBS) -> list[list[str]]:
-    """`tests` split over at most `jobs` lists, largest file first onto the lightest list."""
+    """`tests` split over at most `jobs` lists, largest file first onto the lightest list. Each
+    list keeps the order it was given (the suite's), because a test file can leave sys.path
+    changed for the ones after it."""
     shards = [[0, []] for _ in range(min(jobs, len(tests)))]
     for t in sorted(tests, key=lambda t: (-(repo_root / t).stat().st_size, t)):
         lightest = min(shards, key=lambda s: s[0])
         lightest[0] += (repo_root / t).stat().st_size
         lightest[1].append(t)
-    return [s[1] for s in shards]
+    return [[t for t in tests if t in s[1]] for s in shards]
 
 
 def _sweep_pytest(repo_root: Path, tests: list[str]) -> dict:

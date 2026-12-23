@@ -3249,6 +3249,7 @@ def test_the_sweep_runs_every_test_once_over_its_shards(sweeping):
         names.append(f"tests/scripts/test_s{i}.py")
     shards = cv.sweep_shards(root, names, 3)
     assert sorted(t for s in shards for t in s) == names
+    assert all(s == sorted(s) for s in shards)      # the suite's order, inside each process
     sizes = [sum((root / t).stat().st_size for t in s) for s in shards]
     assert len(shards) == 3 and max(sizes) - min(sizes) <= 300
     assert len(cv.sweep_shards(root, names[:2], 3)) == 2

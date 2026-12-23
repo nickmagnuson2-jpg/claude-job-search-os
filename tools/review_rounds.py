@@ -91,6 +91,7 @@ class Lineage:
         self._trees: dict[str, list[str]] | None = None
         self._unlanded_ids: dict[str, set[str]] = {}
         self._combined: dict[str, set[str]] = {}
+        self._children: dict[str, list[str]] | None = None
         self.reviewed: list[str] = []      # every row's head: a deleted branch has no ref
 
     def commits_of_tree(self, tree: str) -> list[str]:
@@ -124,10 +125,24 @@ class Lineage:
         """The work holds, as one commit, the whole line of `commit` or of a descendant."""
         if not self.patches:
             return False
-        line = _lines(_git(self.root, "rev-list", "--ignore-missing",
-                           f"--ancestry-path={commit}", "--all", *self.reviewed,
-                           f"^{self.main_ref}"))
-        return any(self._combined_ids(c) & self.patches for c in {commit, *line} - self.work)
+        return any(self._combined_ids(c) & self.patches
+                   for c in self._with_descendants(commit) - self.work)
+
+    def _with_descendants(self, commit: str) -> set[str]:
+        """`commit` and every unlanded commit built on it, from one read of the graph."""
+        if self._children is None:
+            self._children = {}
+            for line in _lines(_git(self.root, "rev-list", "--parents", "--ignore-missing",
+                                    "--all", *self.reviewed, f"^{self.main_ref}")):
+                child, *parents = line.split()
+                for p in parents:
+                    self._children.setdefault(p, []).append(child)
+        found, todo = {commit}, [commit]
+        while todo:
+            new = set(self._children.get(todo.pop(), [])) - found
+            found |= new
+            todo += new
+        return found
 
 
 # ---------------------------------------------------------------- the count
