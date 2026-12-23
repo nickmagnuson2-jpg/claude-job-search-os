@@ -196,6 +196,34 @@ def test_order_table(repo, monkeypatch, name, setup, refused):
         assert got["code"] == "review_round_required" and got["message"]
 
 
+def _reviewed_as_landed_work(root):
+    """A verified row with HEAD's tree that names another branch and a commit on main."""
+    _review(root, branch="other-work", head=_git(root, "rev-parse", "main"))
+
+
+def _reviewed_without_a_main_ref(root):
+    _review(root)
+    _git(root, "update-ref", "-d", "refs/remotes/origin/main")
+    _git(root, "branch", "-D", "main")
+
+
+WHY = [
+    ("no row", lambda r: None, "no review round covers the tree"),
+    ("this tree, reviewed as other work", _reviewed_as_landed_work,
+     "no review round covers the tree"),
+    ("one family of two", lambda r: _tier2(r, "openai"), "is not complete"),
+    ("no main ref, reviewed tip", _reviewed_without_a_main_ref, "neither origin/main nor main"),
+    ("uncommitted target", _dirty_target, "uncommitted changes"),
+]
+
+
+@pytest.mark.parametrize("name,setup,why", WHY, ids=[c[0] for c in WHY])
+def test_each_refusal_names_its_own_reason(repo, monkeypatch, name, setup, why):
+    setup(repo)
+    got = _refusal(repo, monkeypatch)
+    assert got is not None and why in got["message"], got
+
+
 EXEMPT = [("--list", {"list": True}), ("--isolation-only", {"isolation_only": True}),
           ("--changed-lines-only", {"changed_lines_only": True})]
 
@@ -227,6 +255,14 @@ def test_the_order_is_checked_before_the_worktree_dispatch(repo, monkeypatch, ca
     monkeypatch.setattr(sys, "argv", ["mutation_check.py", "tools/subject.py", "--in-worktree"])
     assert mc.main() == 1
     assert json.loads(capsys.readouterr().out)["code"] == "review_round_required"
+
+
+def test_a_reviewed_tip_is_dispatched_and_its_exit_code_returned(repo, monkeypatch):
+    _review(repo)
+    monkeypatch.setattr(mc, "REPO_ROOT", repo)
+    monkeypatch.setattr(mc, "run_in_worktree", lambda *a, **k: 7)
+    monkeypatch.setattr(sys, "argv", ["mutation_check.py", "tools/subject.py", "--in-worktree"])
+    assert mc.main() == 7
 
 
 @pytest.mark.parametrize("flags", [[], ["--in-worktree"]], ids=["in place", "in a worktree"])
@@ -362,6 +398,41 @@ def test_a_test_that_can_read_the_helper_text_adds_its_lines(repo, name, line):
     ("os.walk(d)", True), ("('git', 'grep', 'x')", True)])
 def test_what_counts_as_reading_a_helper(line, reads):
     assert mc._may_read_text(line, "helper_mod") is reads
+
+
+def _scope_after_a_comment_edit(repo, tests):
+    helper = repo / "tools" / "helper_mod.py"
+    helper.write_text(HELPER.replace("# a comment", "# another"))
+    args = SimpleNamespace(whole_file=False, base=None, changed_lines_only=False)
+    return mc.resolve_scope(args, repo / "tools" / "subject.py", repo, tests)
+
+
+def test_a_new_test_file_that_reads_the_text_is_listed_once(repo):
+    (repo / "tools" / "helper_mod.py").write_text(HELPER)
+    _commit(repo, "helper")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    reader = repo / "tests" / "scripts" / "test_reader.py"
+    reader.write_text("import helper_mod\ndef test_text(): assert helper_mod.__doc__\n")
+    s = _scope_after_a_comment_edit(repo, [reader])
+    assert s["pending_tests"] == ["tests/scripts/test_reader.py"], s
+
+
+def test_a_text_reader_outside_the_repo_is_not_listed(repo):
+    (repo / "tools" / "helper_mod.py").write_text(HELPER)
+    _commit(repo, "helper")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    outside = repo.parent / "test_outside.py"
+    outside.write_text("import helper_mod\ndef test_text(): assert helper_mod.__doc__\n")
+    s = _scope_after_a_comment_edit(repo, [outside])
+    assert s["helpers_text_only"] == ["tools/helper_mod.py"] and not s.get("pending_tests"), s
+
+
+def test_a_diff_with_no_helper_change_has_no_text_only_key(repo):
+    args = SimpleNamespace(whole_file=False, base=None, changed_lines_only=False)
+    s = mc.resolve_scope(args, repo / "tools" / "subject.py", repo,
+                         [repo / "tests" / "scripts" / "test_subject.py"])
+    assert s["mode"] == "diff" and "helpers_text_only" not in s, s
+    assert "helpers_text_only" not in s["reason"]
 
 
 def test_the_lines_a_text_reader_executes_are_measured(repo):
