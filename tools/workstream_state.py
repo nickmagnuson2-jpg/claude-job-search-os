@@ -49,7 +49,9 @@ Files) and a fenced ```json next block between that table and the first heading,
 list of {"date": "YYYY-MM-DD", "action": "...", "done_when": "..."} items. done_when states the
 observable result that means the item is done (a file exists, a test passes, a page shows X,
 a number is read). It is optional before DONE_WHEN_CUTOVER and required on items dated from
-it; older items are grandfathered. check_workstream() returns the
+it; older items are grandfathered. An entry {"date", "closes", "by"} closes an earlier item
+(workstream_write.py done; the form is defined there): the backlog shows and ranks open items
+only, while the newest date still comes from every item, closed or not. check_workstream() returns the
 reasons a file is refused; backlog() ranks the valid ones (free before blocked, then Value
 descending, Size ascending, OLDEST next date, slug) and lists overlapping Files. Staleness
 compares the NEWEST next date with the newest heading that STARTS with a date
@@ -433,7 +435,10 @@ def _no_constant(name):
 
 
 def _read_next(lines: list[str], table_end: int, today: _dt.date) -> tuple[list, list]:
-    """(items, reasons) for the ```json next block."""
+    """(entries, reasons) for the ```json next block: next items, and the closing entries
+    workstream_write.done appends. Their form is defined in workstream_write, imported here
+    and not at the top because it imports this module."""
+    import workstream_write as ww
     starts = [i for i, line in enumerate(lines) if line.strip() == NEXT_FENCE]
     if not starts:
         return [], ["missing next block (```json next under the header table)"]
@@ -457,8 +462,14 @@ def _read_next(lines: list[str], table_end: int, today: _dt.date) -> tuple[list,
     if not items:
         return [], ["next block must hold at least one item"]
     reasons = []
+    bad_close = ww.walk_next(items)[1]
     for n, item in enumerate(items, 1):
-        if not isinstance(item, dict) or not NEXT_KEYS <= set(item) <= NEXT_KEYS | NEXT_OPTIONAL:
+        if n - 1 in bad_close:
+            reasons.append(f"next item {n}: {bad_close[n - 1]}")
+            continue
+        closing = ww.is_close(item)
+        if not closing and (not isinstance(item, dict)
+                            or not NEXT_KEYS <= set(item) <= NEXT_KEYS | NEXT_OPTIONAL):
             reasons.append(f"next item {n}: must be an object with date and action, "
                            "and optionally done_when")
             continue
@@ -467,6 +478,8 @@ def _read_next(lines: list[str], table_end: int, today: _dt.date) -> tuple[list,
             reasons.append(f"next item {n}: date {item['date']!r} is not YYYY-MM-DD")
         elif d > today:
             reasons.append(f"next item {n}: date {d} is after today ({today})")
+        if closing:
+            continue
         action = item["action"]
         if not isinstance(action, str) or len(action.strip()) < MIN_ACTION:
             reasons.append(f"next item {n}: action must be at least {MIN_ACTION} characters")
@@ -551,10 +564,11 @@ def check_workstream(slug: str, text: str, *, today: _dt.date, root: Path,
 
     items, next_reasons = _read_next(lines, header["end"], today)
     reasons += next_reasons
-    dates = sorted(d for d in (_date(i.get("date")) for i in items if isinstance(i, dict)) if d)
     if not next_reasons:
-        r["next"] = items
-        r["oldest"], r["newest"] = dates[0].isoformat(), dates[-1].isoformat()
+        import workstream_write as ww
+        r["next"] = ww.open_items(items)
+        r["newest"] = ww.newest_item_date(items)
+        r["oldest"] = min((i["date"] for i in r["next"]), default=r["newest"])
         if newest_due and r["newest"] < newest_due:
             reasons.append(f"newest next item {r['newest']} is older than the newest "
                            f"dated section ({newest_heading})")
@@ -742,6 +756,25 @@ def backlog_sources(repo_root: Path, dw=None) -> dict:
                                          else "resolved" if q in asked else None),
             "branch_state": lambda b: _git_branch_state(main, b),
             "board_owner": None}
+
+
+class QueueUnreadable(ValueError):
+    """decision_write refused to read the queue; `code` is its refusal code."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def resolved_rulings(repo_root: Path) -> set:
+    """The question ids the MAIN checkout's queue records as resolved, for workstream_write
+    done. A linked worktree's own copy is never read, and only events decision_write sealed
+    count, so a hand-written one does not."""
+    dw = importlib.import_module("decision_write")
+    try:
+        return dw.resolved_ids(dw.load_events(dw.paths(dw.resolve_main(repo_root))["questions"]))
+    except dw.Refusal as exc:
+        raise QueueUnreadable(exc.code, exc.message) from None
 
 
 def _backlog_error(as_json: bool, code: str, message: str) -> int:
