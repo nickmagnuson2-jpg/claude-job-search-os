@@ -1104,9 +1104,10 @@ SECOND = {"date": "2026-11-20", "action": "Second item, the newest before this t
 
 
 def _git(repo, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     r = subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com",
                         "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, env=env)
     assert r.returncode == 0, r.stderr
     return r.stdout.strip()
 
@@ -1134,9 +1135,10 @@ def closable(wsn):
     queue = dw.paths(repo)["questions"]
     queue.parent.mkdir(parents=True, exist_ok=True)
     queue.write_text("".join(json.dumps(e) + "\n" for e in (
-        {"type": "asked", "id": "Q7"}, {"type": "resolved", "id": "Q7", "option": "a"},
-        {"type": "asked", "id": "Q8"}, {"type": "cited", "id": "Q8"})), encoding="utf-8")
-    return {"file": wsn, "main": on_main, "side": side, "tree": tree, "tag": tag,
+        {"type": "asked", "id": "Q7"}, dw.sealed({"type": "resolved", "id": "Q7", "option": "a"}),
+        {"type": "asked", "id": "Q8"}, dw.sealed({"type": "cited", "id": "Q8"}),
+        {"type": "resolved", "id": "Q6"})), encoding="utf-8")   # Q6: not written by the tool
+    return {"dw": dw, "file": wsn, "main": on_main, "side": side, "tree": tree, "tag": tag,
             "queue": queue}
 
 
@@ -1170,6 +1172,7 @@ def _entries(path):
     (["--ruling", "Q7\n"], "bad_ruling"),
     (["--ruling", "Q8"], "ruling_not_resolved"),
     (["--ruling", "Q9"], "ruling_not_resolved"),
+    (["--ruling", "Q6"], "ruling_not_resolved"),
 ])
 def test_done_refuses_without_commit_or_ruling(ww, closable, capsys, proof, code_):
     f = closable["file"]
@@ -1208,7 +1211,55 @@ def test_done_with_a_resolved_ruling(ww, closable, capsys):
     assert out["entry"]["by"] == "RULING Q7"
 
 
-def test_done_needs_no_repo_for_a_ruling_and_no_queue_for_a_commit(ww, closable, capsys):
+def _linked(closable, tmp_path):
+    """The demo registry copied into a linked worktree of the same repo."""
+    repo = closable["file"].parents[2]
+    linked = tmp_path / "linked"
+    _git(repo, "worktree", "add", "-q", "--detach", str(linked), "main")
+    f = linked / "data" / "workstreams" / "demo.md"
+    f.parent.mkdir(parents=True)
+    f.write_text(closable["file"].read_text(encoding="utf-8"), encoding="utf-8")
+    return linked, f
+
+
+@pytest.mark.parametrize("own_queue,ruling,code_", [
+    (None, "Q7", None),                    # resolved in main's queue, no queue here
+    ("Q8", "Q7", None),                    # a queue here without Q7 changes nothing
+    ("Q8", "Q8", "ruling_not_resolved"),   # resolved only in the worktree's own copy
+])
+def test_done_reads_the_main_checkouts_queue_from_a_linked_worktree(
+        ww, closable, capsys, tmp_path, own_queue, ruling, code_):
+    linked, f = _linked(closable, tmp_path)
+    if own_queue:
+        q = linked / closable["queue"].relative_to(closable["file"].parents[2])
+        q.parent.mkdir(parents=True, exist_ok=True)
+        q.write_text(json.dumps(closable["dw"].sealed({"type": "resolved", "id": own_queue}))
+                     + "\n", encoding="utf-8")
+    code, out = _done(ww, capsys, f, SECOND, "--ruling", ruling)
+    assert (code, out.get("code")) == ((1, code_) if code_ else (0, None)), out
+
+
+def test_done_refuses_a_ruling_when_there_is_no_main_checkout(ww, wsn, capsys):
+    code, out = _done(ww, capsys, wsn, SECOND, "--ruling", "Q7")
+    assert (code, out["code"]) == (1, "no_main_checkout")
+
+
+def test_done_asks_the_files_own_repo_whatever_git_dir_says(ww, closable, capsys, tmp_path,
+                                                           monkeypatch):
+    # A hook can export GIT_DIR, which makes `git -C root` ignore root.
+    other = tmp_path / "other"
+    other.mkdir()
+    _git(other, "init", "-q", "-b", "main")
+    _git(other, "commit", "-q", "--allow-empty", "-m", "main of another repo")
+    foreign = _git(other, "rev-parse", "HEAD")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    code, out = _done(ww, capsys, closable["file"], SECOND, "--commit", foreign)
+    assert (code, out.get("code")) == (1, "no_such_commit"), out
+    code, out = _done(ww, capsys, closable["file"], SECOND, "--commit", closable["main"])
+    assert code == 0, out
+
+
+def test_done_needs_no_queue_for_a_commit(ww, closable, capsys):
     closable["queue"].unlink()
     code, out = _done(ww, capsys, closable["file"], FIRST, "--commit", closable["main"])
     assert code == 0, out

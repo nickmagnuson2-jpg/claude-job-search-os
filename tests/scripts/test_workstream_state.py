@@ -592,6 +592,13 @@ def test_the_registry_reads_open_items_and_keeps_the_newest_date(tmp_path, items
     assert (r["next"], r["oldest"], r["newest"]) == (want_next, oldest, "2026-11-20")
 
 
+def test_the_registry_and_the_writer_share_one_newest_date(tmp_path, monkeypatch):
+    monkeypatch.setattr(ww, "newest_item_date", lambda items: "2026-11-21")
+    assert _check_items(tmp_path, [_A, _B])["newest"] == "2026-11-21"
+    text = _GRACE_WS
+    assert ww.newest_next_date(text, ws._dt.date(2026, 11, 21)) == "2026-11-21"
+
+
 @pytest.mark.parametrize("items,fragment", [
     ([_closing(_A), _A], "next item 1: closes"),                   # before its item
     ([_A, _closing(_B)], "next item 2: closes"),                   # no such item

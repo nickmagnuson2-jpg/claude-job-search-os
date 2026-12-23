@@ -567,9 +567,7 @@ def check_workstream(slug: str, text: str, *, today: _dt.date, root: Path,
     if not next_reasons:
         import workstream_write as ww
         r["next"] = ww.open_items(items)
-        # A closed item's date still counts as the newest: if it did not, closing the newest
-        # item would make this check, and every suite, fail.
-        r["newest"] = max(i["date"] for i in items if not ww.is_close(i))
+        r["newest"] = ww.newest_item_date(items)
         r["oldest"] = min((i["date"] for i in r["next"]), default=r["newest"])
         if newest_due and r["newest"] < newest_due:
             reasons.append(f"newest next item {r['newest']} is older than the newest "
@@ -758,6 +756,25 @@ def backlog_sources(repo_root: Path, dw=None) -> dict:
                                          else "resolved" if q in asked else None),
             "branch_state": lambda b: _git_branch_state(main, b),
             "board_owner": None}
+
+
+class QueueUnreadable(ValueError):
+    """decision_write refused to read the queue; `code` is its refusal code."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def resolved_rulings(repo_root: Path) -> set:
+    """The question ids the MAIN checkout's queue records as resolved, for workstream_write
+    done. A linked worktree's own copy is never read, and only events decision_write sealed
+    count, so a hand-written one does not."""
+    dw = importlib.import_module("decision_write")
+    try:
+        return dw.resolved_ids(dw.load_events(dw.paths(dw.resolve_main(repo_root))["questions"]))
+    except dw.Refusal as exc:
+        raise QueueUnreadable(exc.code, exc.message) from None
 
 
 def _backlog_error(as_json: bool, code: str, message: str) -> int:

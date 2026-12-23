@@ -158,6 +158,13 @@ def open_items(items: list) -> list:
     return walk_next(items)[0]
 
 
+def newest_item_date(items: list) -> str:
+    """The newest date of a valid block's items, closed ones included and closing entries not.
+    The stale-next refusal and the suite's check both call this. If a closed item stopped
+    counting, closing the newest item would make both fail."""
+    return max(i["date"] for i in items if not is_close(i))
+
+
 def _now() -> datetime:
     """The only source of the stamp. Tests replace this; the CLI has no way to."""
     return datetime.now().astimezone()
@@ -219,7 +226,7 @@ def newest_next_date(text: str, today) -> str | None:
     items, reasons = _ws._read_next(_ws._visible_lines(text), header["end"], today)
     if reasons:
         return None
-    return max(i["date"] for i in items if not is_close(i))
+    return newest_item_date(items)
 
 
 def stale_next_message(target, newest: str, today: str) -> str:
@@ -368,7 +375,13 @@ def add_next(path: Path, action: str, done_when: str) -> dict:
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+    """git in `root`, with GIT_* dropped: a GIT_DIR exported by a hook would override -C (the
+    same rule as suite_record._git). A copy on purpose: a hook imports this module, and no tool
+    that holds the rule is classified in check_guard_edit_approval.py. The guard-lane next item
+    "one classified git helper that drops GIT_*" (orchestration.md, 2026-12-22) replaces it."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
+                          env=env)
 
 
 def _commit_proof(root: Path, commit: str) -> str:
@@ -392,12 +405,11 @@ def _ruling_proof(root: Path, ruling: str) -> str:
     """'RULING Q<n>' for a question the decision queue records as resolved, or WriteError."""
     if not RULING_ARG.fullmatch(ruling):
         raise WriteError("bad_ruling", f"--ruling {ruling!r} is not Q<n>")
-    import decision_write as dw                            # lazy: it imports this module too
     try:
-        events = dw.load_events(dw.paths(root)["questions"])
-    except dw.Refusal as e:
-        raise WriteError(e.code, e.message) from None
-    if not any(e.get("type") == "resolved" and e.get("id") == ruling for e in events):
+        resolved = _ws.resolved_rulings(root)
+    except _ws.QueueUnreadable as e:
+        raise WriteError(e.code, str(e)) from None
+    if ruling not in resolved:
         raise WriteError("ruling_not_resolved", f"{ruling} has no resolved event in the decision "
                          "queue; record the ruling with tools/decision_write.py first")
     return f"RULING {ruling}"
