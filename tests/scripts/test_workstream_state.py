@@ -600,11 +600,11 @@ def test_the_registry_and_the_writer_share_one_newest_date(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("items,fragment", [
-    ([_closing(_A), _A], "next item 1: closes"),                   # before its item
-    ([_A, _closing(_B)], "next item 2: closes"),                   # no such item
-    ([_A, _closing(_A), _closing(_A)], "next item 3: closes"),     # closed twice
-    ([_A, _closing(closes=7)], "next item 2: closes"),
-    ([_A, _closing(closes=["x"])], "next item 2: closes"),
+    ([_closing(_A), _A], f"next item 1: closes {ww.item_id(_A)!r} names no item before it"),  # before its item
+    ([_A, _closing(_B)], f"next item 2: closes {ww.item_id(_B)!r} names no item before it"),  # no such item
+    ([_A, _closing(_A), _closing(_A)], f"next item 3: closes {ww.item_id(_A)!r}, which is already closed"),  # closed twice
+    ([_A, _closing(closes=7)], "next item 2: closes 7 names no item before it"),
+    ([_A, _closing(closes=["x"])], "next item 2: closes ['x'] names no item before it"),
     ([_A, _closing(by="done by hand")], "next item 2: by"),
     ([_A, _closing(by="commit abc1234")], "next item 2: by"),
     ([_A, _closing(by="RULING Q7\n")], "next item 2: by"),
